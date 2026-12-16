@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 
+import gen_ui_api_docs as docs
 import migrate_ui_api
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +21,8 @@ def declaration(text):
 
 def sdk_contract(header):
     """Read the C SDK's named records and callbacks, before the plugin implementation macros."""
-    source = re.sub(r"/\*.*?\*/|//[^\n]*", "", header, flags=re.S).split("#ifndef HAILSTONE_HOST", 1)[0]
+    uncommented = re.sub(r"/\*.*?\*/|//[^\n]*", "", header.replace("\\\n", " "), flags=re.S)
+    source = uncommented.split("#ifndef HAILSTONE_HOST", 1)[0]
     records = {}
     packed = False
     for m in re.finditer(r"#pragma\s+pack\s*\(([^)]*)\)|typedef\s+struct\s+(\w+)\s*\{([^{}]*)\}\s*(\w+)\s*;", source):
@@ -39,22 +41,122 @@ def sdk_contract(header):
                  re.findall(r"typedef\s+([^;{}]*?)\(\s*\*\s*(\w+)\s*\)(\s*\([^;{}]*\))\s*;", source)}
     numbers = dict(re.findall(r"^#define[ \t]+((?:HS_BULK|HAILSTONE)_\w+)[ \t]+(0x[\da-fA-F]+|\d+)[uUlL]*[ \t]*$",
                               source, re.M))
-    return dict(records=records, callbacks=callbacks, numbers=numbers)
+    # Also pin expression-valued flags and string entry names in the included SDK headers.
+    for name, value in re.findall(r"^#define[ \t]+((?:HS_BULK|HAILSTONE)_\w+)[ \t]+(\([^\n]+\))[ \t]*$",
+                                  source, re.M):
+        numbers[name] = re.sub(r"\s+", "", value)
+    strings = dict(re.findall(r'^#define[ \t]+(HAILSTONE_\w+)[ \t]+("(?:\\.|[^"\\\n])*")[ \t]*$', source, re.M))
+    enums = {}
+    for body in re.findall(r"\benum\s*\w*\s*\{([^{}]*)\}", source):
+        for entry in body.split(","):
+            if not entry.strip():
+                continue
+            name, assignment, expression = entry.partition("=")
+            if not assignment:
+                raise ValueError("SDK enum needs an explicit value: " + name.strip())
+            enums[name.strip()] = declaration(expression)
+    exports = {}
+    # Export macros also define the compatibility entry points. Examples in comments are not declarations.
+    for result, name, params in re.findall(r"\bHAILSTONE_API\s+(\w+)\s+(\w+)\s*\(([^)]*)\)", uncommented):
+        exports[name] = declaration(f"{result}({params})")
+    return dict(records=records, callbacks=callbacks, numbers=numbers, strings=strings, enums=enums, exports=exports)
+
+
+def ui_contract(source, constants):
+    hooks = set(re.findall(r'^\s*UI_HOOK_POLICY\("([\w.]+)"\)', source, re.M))
+    members = {}
+    for kind, flat, module, name, caps in docs.ROW.findall(source):
+        if kind == "CONSTANT":
+            detail = constants[flat]["value"]
+        else:
+            gate = sorted(cap.strip().removeprefix("plugin::") for cap in caps.split("|"))
+            detail = "|".join(gate) + (" hookable" if flat in hooks else " closed")
+        members[f"{module}.{name}"] = f"{kind} {flat} {detail}"
+    return members
+
+
+def binding_shapes(bindings):
+    """Collect review signals from direct Lua stack operations. Delegated behaviors still need runtime tests."""
+    result, sources = {}, {}
+    for flat, binding in bindings.items():
+        path = binding["path"]
+        if path not in sources:
+            text = path.read_text(encoding="utf-8")
+            sources[path] = docs.masked_cpp(text), [0] + [m.end() for m in re.finditer("\n", text)]
+        masked, lines = sources[path]
+        start = masked.index("{", lines[binding["line"] - 1])
+        body = masked[start:docs.body_end(masked, start)]
+        reads = re.findall(r"\bluaL?_(check\w+|opt\w+|to\w+|is\w+|type)\s*\(\s*L\s*,\s*([1-9]\d*)\b", body)
+        arguments = sorted({index + ":" + action for action, index in reads})
+        returns = sorted(set(re.findall(r"\breturn\s+(\d+)\s*;", body)))
+        pushes = re.findall(r"\blua_(push\w+|newtable|createtable)\s*\(\s*L\b", body)
+        if arguments or returns or pushes:
+            result[flat] = (" ".join(arguments) + " -> " + "|".join(returns) + " " + ",".join(pushes)).strip()
+    return result
+
+
+def widget_contract(root):
+    """Pin each public widget's host context and flag expression independently of hs.UI."""
+    def registration(path, begin, end):
+        source = (root / path).read_text(encoding="utf-8")
+        return source.split(begin, 1)[1].split(end, 1)[0]
+
+    common = registration("src/ui/lua/lua_imgui.cpp", "void register_ui_api(", 'lua_setglobal(L, "ui")')
+    host = registration("src/ui/lua/lua_host.cpp", "register_ui_api(L);", "paint::track_ui_state(L)")
+    chat = registration("src/app/chat_tab_bar.cpp", "void register_modern_chat_tabs(", "lua_pop(L, 1)")
+    widgets = {}
+    for scope, group in (("shared", common.split("luaL_newlib(", 1)[0]), ("pack", host), ("pack", chat)):
+        mask = docs.masked_cpp(group)
+        for pair in docs.PAIR.finditer(group):
+            if mask[pair.start()] == "{":
+                widgets[pair[1]] = scope
+    mask = docs.masked_cpp(common)
+    for table in re.finditer(r'SetInts\(L, "(\w+)", \{', common):
+        if mask[table.start()] != "S":
+            continue
+        end = docs.body_end(mask, table.end() - 1)
+        for pair in docs.PAIR.finditer(common, table.end(), end):
+            if mask[pair.start()] == "{":
+                widgets[f"{table[1]}.{pair[1]}"] = pair[2]
+    # The contiguous alphanumeric ranges are registered in loops, covered at runtime too.
+    for first, count in (("A", 26), ("0", 10)):
+        if f"lua_pushinteger(L, ImGuiKey_{first} + i)" not in mask:
+            raise ValueError("review the UI key ranges")
+        for i in range(count):
+            key = chr(ord(first) + i)
+            widgets["Key." + key] = "ImGuiKey_" + key
+    return widgets
 
 
 def contract(root):
-    result = sdk_contract((root / "sdk/hailstone_plugin.h").read_text(encoding="utf-8"))
+    # Included records, the separately versioned upscaler and the main header all ship to authors.
+    plugin = (root / "sdk/hailstone_plugin.h").read_text(encoding="utf-8")
+    headers = re.findall(r'^#include "(hailstone_\w+\.h)"', plugin, re.M)
+    headers.append("hailstone_upscaler.h")
+    result = sdk_contract("\n".join([(root / "sdk" / h).read_text(encoding="utf-8") for h in headers] + [plugin]))
     catalog = root / "src/app/lua_ui_api.inc"
-    migrate_ui_api.catalog(catalog)  # Also reject duplicate bindings and duplicate targets.
-    result["ui"] = {f"{module}.{member}": kind for kind, _, module, member in
-                    migrate_ui_api.ROW.findall(catalog.read_text(encoding="utf-8"))}
+    mapping = migrate_ui_api.catalog(catalog)
+    bindings, constants = docs.implementation_index(root)
+    result["ui"] = ui_contract(catalog.read_text(encoding="utf-8"), constants)
+    if len(result["ui"]) != len(mapping):
+        raise ValueError("incomplete UI registration scan")
+    result["widgets"] = widget_contract(root)
+    result["ui_stack"] = binding_shapes({key: value for key, value in bindings.items() if key in mapping})
+    calls = {}
+    for kind, flat, module, name, _ in docs.ROW.findall(catalog.read_text(encoding="utf-8")):
+        if kind == "METHOD":
+            path = f"{module}.{name}"
+            note = docs.documented_excerpt(bindings.get(flat))
+            args = docs.call_parameters(flat, "hs.UI." + path, note)
+            calls[path] = "..." if args is None else ",".join(n + ("?" if opt else "") for n, opt in args)
+    result["ui_parameters"] = calls
     return result
 
 
 def changes(old, now):
-    for group in ("callbacks", "numbers", "ui"):
-        for name, value in old[group].items():
-            if now[group].get(name) != value:
+    for group in ("callbacks", "numbers", "strings", "enums", "exports", "ui", "widgets", "ui_stack", "ui_parameters"):
+        for name, value in old.get(group, {}).items():
+            if now.get(group, {}).get(name) != value:
                 yield f"{group}: removed or changed {name} (was {value})"
     for name, record in old["records"].items():
         new = now["records"].get(name)

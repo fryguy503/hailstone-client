@@ -1,0 +1,73 @@
+#version 450
+
+// Specialize away the diagnostic writes when measuring a complete material.
+layout(constant_id = 0) const uint mode = 0; // 0 = raw grid, 1 = TSNC, 2 = BC7
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D latent[4];
+layout(std430, binding = 1) readonly buffer Model { float model[]; };
+layout(std430, binding = 2) writeonly buffer Output { uint result[]; } maps[3];
+layout(push_constant) uniform Level {
+    uvec2 extent;
+    uint offset;
+    uint mip;
+    vec4 lod;
+    ivec2 origin;
+    uvec2 full_size;
+};
+
+uint rgba(vec3 rgb) {
+    uvec3 c = uvec3(floor(clamp(rgb, 0.0, 1.0) * 255.0 + 0.5));
+    return c.r | (c.g << 8) | (c.b << 16) | 0xff000000u;
+}
+
+void main() {
+    uvec2 xy = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(xy, extent))) return;
+    // A page includes the neighbouring texels for bilinear filtering. Only
+    // clamp at the material boundary, never at an internal page boundary.
+    ivec2 texel = clamp(ivec2(xy) + origin, ivec2(0), ivec2(full_size) - 1);
+    vec2 uv = (vec2(texel) + 0.5) / vec2(full_size);
+    uint pixel = offset + xy.y * extent.x + xy.x;
+    if (mode == 2) {
+        maps[0].result[pixel] = rgba(textureLod(latent[0], uv, float(mip)).rgb);
+        maps[1].result[pixel] = rgba(textureLod(latent[1], uv, float(mip)).rgb);
+        maps[2].result[pixel] = rgba(textureLod(latent[2], uv, float(mip)).rgb);
+        return;
+    }
+
+    float inputs[12];
+    for (int i = 0; i < 4; ++i) {
+        float level = floor(lod[i]);
+        vec3 rgb = textureLod(latent[i], uv, level).rgb;
+        if (lod[i] > level)
+            rgb = mix(rgb, textureLod(latent[i], uv, level + 1.0).rgb, fract(lod[i]));
+        rgb = floor(rgb * 255.0 + 0.5) / 255.0;
+        for (int j = 0; j < 3; ++j) {
+            inputs[3*i+j] = rgb[j];
+            if (mode == 0) maps[0].result[21*pixel + 3*i+j] = floatBitsToUint(rgb[j]);
+        }
+    }
+    float a[16], b[16];
+    for (int o = 0; o < 16; ++o) {
+        float sum = model[192 + o];
+        for (int i = 0; i < 12; ++i) sum += inputs[i] * model[16*i + o];
+        a[o] = max(0.0, sum);
+    }
+    for (int o = 0; o < 16; ++o) {
+        float sum = model[464 + o];
+        for (int i = 0; i < 16; ++i) sum += a[i] * model[208 + 16*i + o];
+        b[o] = max(0.0, sum);
+    }
+    float channels[9];
+    for (int o = 0; o < 9; ++o) {
+        float sum = model[624 + o];
+        for (int i = 0; i < 16; ++i) sum += b[i] * model[480 + 9*i + o];
+        channels[o] = sum;
+        if (mode == 0) maps[0].result[21*pixel + 12 + o] = floatBitsToUint(sum);
+    }
+    if (mode == 1) {
+        maps[0].result[pixel] = rgba(vec3(channels[0], channels[1], channels[2]));
+        maps[1].result[pixel] = rgba(vec3(channels[3], channels[4], channels[5]));
+        maps[2].result[pixel] = rgba(vec3(channels[6], channels[7], channels[8]));
+    }
+}

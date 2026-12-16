@@ -1,6 +1,7 @@
 #include "plugin/ui_bridge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 
 #include "core/ui_revision.h"
@@ -149,6 +150,13 @@ std::optional<UiValue> UiBridge::call(std::string_view plugin, std::string_view 
 
 bool UiBridge::has_plugin(std::string_view plugin) const { return !resolve(plugin).empty(); }
 
+bool UiBridge::has_function(std::string_view plugin, std::string_view name) const {
+    const std::string owner = resolve(plugin);
+    return !owner.empty() && std::any_of(functions_.begin(), functions_.end(), [&](const Function& f) {
+        return owned_by(f.kind, f.plugin, owner) && f.name == name;
+    });
+}
+
 bool UiBridge::valid_option_section(std::string_view section) {
     if (section.empty()) return true;
     if (!display_text(section, kMaxOptionSectionBytes)) return false;
@@ -199,12 +207,16 @@ UiBridge::Option* UiBridge::find_option(std::string_view plugin, std::string_vie
 }
 
 bool UiBridge::add_menu(MenuEntry e) {
+    static std::atomic<std::int64_t> serial{0};
     for (MenuEntry& old : menu_)
         if (old.kind == e.kind && iequal(old.plugin, e.plugin) && old.label == e.label) {
+            if (old.command == e.command) return true;
             old.command = std::move(e.command);
+            old.token = ++serial;
             return true;
         }
     if (owned(menu_, e.kind, e.plugin) >= kMaxMenuEntries) return false;
+    e.token = ++serial;
     menu_.push_back(std::move(e));
     return true;
 }

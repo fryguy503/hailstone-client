@@ -95,4 +95,8 @@ std::vector<std::string> unknown_argument_warnings(const LoginLaunch& launch, co
 // ambiguous matches stay at server select; they never fall back to another world.
 const net::ServerInfo* launcher_world(std::span<const net::ServerInfo> servers, std::string_view selector);
 
+// Quick Play and box sets store a name, including names made entirely of digits. A saved character's
+// world may have been cleaned for use as an INI key. Never pick the first of two possible matches.
+const net::ServerInfo* saved_character_world(std::span<const net::ServerInfo> servers, std::string_view name);
+
 } // namespace hailstone::app

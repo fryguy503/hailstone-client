@@ -313,19 +313,43 @@ end
 function W.chat(text) GPSTATE.chatText = text end
 
 -- A Yes / No question over the current window (removing a friend, promoting a member): state.confirm =
--- { text, action } asks it; while it is up the window draws W.confirm(state) in place of its body (it takes the
+-- { text, action } asks it; optional rows and summary show a paged list. While it is up the window draws
+-- W.confirm(state) in place of its body (it takes the
 -- pad's focus on No), and gives W.finish's answer to W.back. Returns true while it is up.
 function W.confirm(state)
   local q = state.confirm
   if not q then return false end
   local c = current
   local w, h = math.min(c.w - 2 * c.pd, T.px(760)), T.px(230)
+  local perPage
+  if q.rows then
+    perPage = math.max(1, math.min(8, #q.rows, math.floor((c.h - h) / T.px(36))))
+    h = h + perPage * T.px(36)
+  end
   local x0, y0 = c.x + (c.w - w) / 2, c.y + (c.h - h) / 2
   ui.DrawRectFilled(c.x, c.y, c.x + c.w, c.y + c.h, 0, 0, 0, 0.55, T.px(18))
   T.panel(x0, y0, x0 + w, y0 + h, 1, T.px(16), T.C.raised)
   T.font(24)
   T.textIn(x0 + T.px(24), y0 + T.px(20), x0 + w - T.px(24), y0 + T.px(90), T.fit(q[1], w - T.px(48)), T.C.text, 0.5)
   T.unfont()
+  if q.rows then
+    local pages = math.ceil(#q.rows / perPage)
+    local wheel = W.focused() and (ui.GetIO().wheel or 0) or 0
+    local step = (W.pressed("lb") or wheel > 0) and -1 or (W.pressed("rb") or wheel < 0) and 1 or 0
+    q.page = math.max(1, math.min(pages, (q.page or 1) + step))
+    local summary = q.summary
+    if pages > 1 then summary = summary .. string.format("   LB / RB   %d / %d", q.page, pages) end
+    T.font(19)
+    local left, right = x0 + T.px(24), x0 + w - T.px(24)
+    T.textIn(left, y0 + T.px(86), right, y0 + T.px(116), T.fit(summary, right - left), T.C.accent, 0.5)
+    for i = 1, perPage do
+      local row = q.rows[(q.page - 1) * perPage + i]
+      if not row then break end
+      local top = y0 + T.px(116) + (i - 1) * T.px(36)
+      T.textIn(left, top, right, top + T.px(36), T.fit(row, right - left), T.C.text, 0)
+    end
+    T.unfont()
+  end
   local bw = (w - T.px(24) * 2 - T.px(16)) / 2
   ui.SetCursorPos(x0 + T.px(24) - c.x, y0 + h - T.px(24) - T.px(72) - c.y)
   if T.button("##confirmyes", "Yes", bw, T.px(72), { primary = true }, pad) then

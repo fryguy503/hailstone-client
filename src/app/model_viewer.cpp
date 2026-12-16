@@ -189,9 +189,12 @@ int run_model_viewer(const ModelViewerOptions& opts) {
     render::ActorRenderer actors(vk, library, shader_dir);
     render::Daylight sky = render::daylight(opts.hour, true);
     // The zone's baked light where the models stand (render/ambient_probe.h), as the client lights its characters.
+    render::WorldDetail world_detail;
+    render::AmbientProbe ambient;
     glm::vec4 probe(0.0f);
     if (zone) {
-        glm::vec4 at = render::AmbientProbe(*zone).sample(opts.at.value_or(glm::vec3(0.0f)) + glm::vec3(0.0f, 0.0f, 3.0f));
+        ambient = render::AmbientProbe(*zone);
+        glm::vec4 at = ambient.sample(opts.at.value_or(glm::vec3(0.0f)) + glm::vec3(0.0f, 0.0f, 3.0f));
         probe = render::ProbeBlend().update(at, 0.0f);
     }
 
@@ -403,7 +406,10 @@ int run_model_viewer(const ModelViewerOptions& opts) {
             camera.yaw = a + glm::pi<float>(); // facing the centre
         }
 
-        for (auto& a : draws) a.time = a.upper_time = opts.anim_time.value_or(static_cast<float>(t));
+        for (auto& a : draws) {
+            a.time = a.upper_time = opts.anim_time.value_or(static_cast<float>(t));
+            a.global_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(t * 1000.0));
+        }
         if (opts.spin != 0.0f)
             for (auto& a : draws) a.yaw = game::heading_to_yaw(opts.heading) + glm::radians(opts.spin) * static_cast<float>(t);
         if (opts.ride)
@@ -506,6 +512,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
 
         auto f = vk.begin_frame_commands();
         if (!f) continue;
+        if (zone_renderer) zone_renderer->stream_textures(*f, camera.position);
         int width = static_cast<int>(f->extent.width), height = static_cast<int>(f->extent.height);
         if (opts.modern) {
             // The models and the zone in the modern lighting, with the sun's shadows.
@@ -530,12 +537,14 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                                                                 render::kShadowCasterReach, vk.shadow_size()),
                                     vk.shadow_size(), camera.position, camera.forward());
             render::set_haze(lighting, camera.position, std::min(view.fog_end, view.far_plane), view.fog_color);
-            actors.set_lighting(lighting);
+            world_detail.update(lighting, ambient, camera.position, opts.scene.quality, true, dt);
             if (zone_renderer) {
+                zone_renderer->update_ray_light(*f, lighting);
                 zone_renderer->set_lighting(lighting);
                 zone_renderer->share_light_grid(*f);
                 zone_renderer->set_shadow_time(t);
             }
+            actors.set_lighting(lighting);
             actors.prepare(*f, draws);
             if (shadows)
                 for (std::uint32_t c = 0; c < render::kShadowCascades; ++c) {
@@ -549,14 +558,28 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         // through the temporal upscaler's jitter (none without it).
         const glm::mat4 plain_proj = camera.projection(width, height, view.far_plane);
         vk.set_temporal_view(camera.view(), plain_proj);
+        const glm::mat4 vp = render::jittered(plain_proj, vk.projection_jitter()) * camera.view();
+        if (zone_renderer && opts.modern)
+            zone_renderer->prepare_reflection(*f, vp, camera.position, {}, &actors);
         vk.begin_scene(*f, glm::vec4(view.fog_color, 1.0f));
         if (opts.modern) vk.set_ao_view(camera.ao_view(width, height, view.far_plane));
-        glm::mat4 vp = render::jittered(plain_proj, vk.projection_jitter()) * camera.view();
-        if (zone_renderer) zone_renderer->draw(*f, vp, camera.position, view, t);
+        const bool mirror = zone_renderer && opts.modern && opts.scene.quality.reflections && zone_renderer->water_in_view(vp);
+        if (zone_renderer) {
+            if (opts.modern && opts.scene.depth_prepass) {
+                zone_renderer->draw_depth(*f, vp, camera.position, view, t);
+                if (zone_renderer->gpu_visibility()) zone_renderer->cull_opaque(*f);
+            }
+            zone_renderer->draw(*f, vp, camera.position, view, t,
+                                mirror ? render::ZonePhase::Opaque : render::ZonePhase::All);
+        }
         if (opts.modern)
             actors.draw_prepared(*f, vp, camera.position, view);
         else
             actors.draw(*f, vp, camera.position, view, draws);
+        if (mirror) {
+            vk.begin_translucent(*f, true);
+            zone_renderer->draw(*f, vp, camera.position, view, t, render::ZonePhase::Translucent);
+        }
         actor_emitters.draw(*f, vp, camera.view(), opts.modern ? render::kParticleGlow : 1.0f);
         actor_glows.draw(*f, vp, camera.view(), opts.modern ? render::kParticleGlow : 1.0f);
         if (particle_renderer) particle_renderer->draw(*f, vp, camera.view(), particles, opts.modern ? render::kParticleGlow : 1.0f);

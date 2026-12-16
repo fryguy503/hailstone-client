@@ -137,7 +137,7 @@ public:
     // modern SceneLighting, its haze and screen set) they are drawn the modern way, after begin_translucent.
     void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
               const game::ParticleSystem& particles, float glow = 1.0f, std::span<const std::uint8_t> hidden = {},
-              const SceneLighting* modern = nullptr);
+              const SceneLighting* modern = nullptr, bool zone_air = false);
     // A loaded texture's colour, its brightest channel 1 (what its additive particles add, on average): the hue of
     // the light they give off (game::particle_lights). No colour until the sprite can draw.
     std::optional<glm::vec3> texture_color(const std::string& name) const;

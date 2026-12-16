@@ -6,6 +6,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/zone.h"
+#include "render/scene_lighting.h"
 
 namespace hailstone::render {
 
@@ -74,6 +75,99 @@ glm::vec4 ProbeBlend::update(const glm::vec4& sample, float dt) {
     float k = 1.0f - std::exp(-std::clamp(dt, 0.0f, 1.0f) * 6.0f);
     current_ = glm::mix(current_, target, k);
     return current_;
+}
+
+void WorldDetail::update(SceneLighting& lighting, const AmbientProbe& probe, const glm::vec3& eye,
+                         const RenderQuality& quality, bool outdoor, float dt) {
+    active_ = quality.world_light;
+    const float step = std::clamp(dt, 0.0f, 1.0f);
+    lighting.detail = {active_ ? 1.0f : 0.0f, quality.world_fx ? 1.0f : 0.0f, outdoor ? 1.0f : 0.0f, 0.0f};
+    if (quality.world_fx) {
+        for (auto& track : tracks_) track.age += step;
+        for (auto& mark : marks_) mark.point.w += step;
+    }
+    lighting.shadow_params.z = 0.0f;
+    lighting.local_origin = glm::vec4(0.0f);
+    if (!active_) return;
+    lighting.shadow_params.z = 1.0f;
+    if (!probe.empty() && glm::all(glm::lessThan(glm::abs(eye), glm::vec3(1e7f)))) {
+        constexpr float cell = AmbientProbe::kCell;
+        const auto centre = glm::floor(eye / cell) + 0.5f;
+        glm::vec4 origin((centre - glm::vec3(3, 3, 1)) * cell, 1.0f / cell);
+        if (origin != origin_) {
+            // A one-cell step sideways only needs 21 new samples. Copy
+            // overlapping cells from the last grid before moving its origin.
+            const auto shift = glm::ivec3((glm::vec3(origin) - glm::vec3(origin_)) / cell);
+            auto previous = samples_;
+            for (unsigned i = 0; i < samples_.size(); ++i) {
+                const glm::ivec3 offset(i % 7, (i / 7) % 7, i / 49);
+                const auto old = offset + shift;
+                if (origin_.w > 0.0f && glm::all(glm::greaterThanEqual(old, glm::ivec3(0))) &&
+                    glm::all(glm::lessThan(old, glm::ivec3(7, 7, 3)))) {
+                    samples_[i] = previous[static_cast<unsigned>(old.x + 7 * old.y + 49 * old.z)];
+                    continue;
+                }
+                const auto v = probe.sample(glm::vec3(origin) + cell * glm::vec3(offset));
+                samples_[i] = v.w < 0.0f ? glm::vec4(0.0f) : glm::vec4(glm::vec3(v), 1.0f + v.w);
+            }
+            origin_ = origin;
+        }
+        lighting.local_origin = origin_;
+        lighting.local_light = samples_;
+    }
+    // Adapt to local baked light, never to bright overlays or transient spells.
+    const auto v = lighting.probe;
+    const float sky = v.w > 0.5f ? std::clamp(v.w - 1.0f, 0.0f, 1.0f) : lighting.detail.z;
+    const float luma = glm::dot(glm::vec3(v), glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    const float target = 1.0f + (1.0f - sky) * std::clamp(0.30f - 0.45f * luma, 0.0f, 0.25f);
+    exposure_ = glm::mix(exposure_, target, 1.0f - std::exp(-step * (target > exposure_ ? 1.2f : 3.0f)));
+}
+
+glm::vec4 WorldDetail::grade(glm::vec4 mood, glm::vec3 fog) const {
+    if (!active_) return mood;
+    const float luma = glm::dot(fog, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    const auto accent = glm::clamp((fog - luma) / (0.15f + luma), -0.6f, 0.6f);
+    return glm::vec4(glm::vec3(mood) * (1.0f + 0.08f * accent) * exposure_, mood.a * 1.035f);
+}
+
+void WorldDetail::track(std::uint32_t id, glm::vec3 feet, float size) {
+    if (!glm::all(glm::lessThan(glm::abs(feet), glm::vec3(1e7f))) || !std::isfinite(size)) return;
+    auto* slot = &tracks_.front();
+    for (auto& candidate : tracks_) {
+        if (candidate.id == id && candidate.age < 0.75f) {
+            const auto d = feet - candidate.last;
+            const float reach = glm::length(glm::vec2(d));
+            candidate.age = 0.0f;
+            if (reach < std::clamp(size * 0.32f, 1.2f, 4.0f)) return;
+            candidate.last = feet;
+            if (reach > 12.0f || std::abs(d.z) > 3.0f) return; // warp or jump
+            const auto axis = glm::vec2(d) / reach;
+            const float width = std::clamp(size * 0.04f, 0.14f, 0.5f);
+            candidate.left = !candidate.left;
+            feet += glm::vec3(-axis.y, axis.x, 0.0f) * (candidate.left ? width : -width);
+            marks_[next_++ % marks_.size()] = {glm::vec4(feet, 0.0f), glm::vec4(axis, width, 0.0f)};
+            return;
+        }
+        if (candidate.age > slot->age) slot = &candidate;
+    }
+    if (slot->age >= 0.75f) *slot = {feet, id, 0.0f, false};
+}
+
+void WorldDetail::impact(glm::vec3 at, float radius, float delay) {
+    if (!glm::all(glm::lessThan(glm::abs(at), glm::vec3(1e7f))) || !std::isfinite(radius)) return;
+    if (!std::isfinite(delay)) return;
+    marks_[next_++ % marks_.size()] = {glm::vec4(at, -std::max(delay, 0.0f)),
+                                       glm::vec4(1, 0, std::clamp(radius, 0.3f, 2.5f), 1)};
+}
+
+void WorldDetail::write_marks(SceneLighting& lighting) const {
+    unsigned i = 0;
+    for (const auto& mark : marks_) {
+        if (mark.point.w < 0.0f || mark.point.w >= 4.0f) continue;
+        lighting.marks[i] = mark.point;
+        lighting.mark_axes[i++] = mark.axis;
+    }
+    lighting.detail.w = static_cast<float>(i);
 }
 
 } // namespace hailstone::render

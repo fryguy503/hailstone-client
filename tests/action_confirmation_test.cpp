@@ -47,7 +47,7 @@ int cursor_deletes(const Rig& rig) {
     return n;
 }
 
-void click_and_confirm(bool attune, bool swap) {
+void click_and_confirm(bool attune, bool swap, bool gamepad = false, bool hide = false) {
     auto config = MockConfig::standard();
     auto a = make_item(8001, "Amber", 24);
     auto b = make_item(8002, "Beryl", 25);
@@ -57,7 +57,7 @@ void click_and_confirm(bool attune, bool swap) {
     Rig rig(std::move(config));
     auto& c = rig.conn;
     enter_zone(rig);
-    c.set_client_option_for_session(game::ClientOption::FastItemDestroy, 0);
+    c.set_client_option_for_session(game::ClientOption::FastItemDestroy, gamepad ? 1 : 0);
     ScratchDir scratch("cursor_dialog");
     std::filesystem::create_directories(scratch.path() / "pack");
     std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> imgui{ImGui::CreateContext(), ImGui::DestroyContext};
@@ -83,12 +83,18 @@ void click_and_confirm(bool attune, bool swap) {
     REQUIRE(c.inventory().cursor());
     REQUIRE(c.inventory().cursor()->id == 8001u);
     if (attune) click("return hs.UI.inventory.ClickSlot(13,nil,'left')");
+    else if (gamepad) click("return hs.UI.windows.ClickChild('InventoryWindow','Hailstone_ConfirmDestroy','left')");
     else click("return hs.UI.windows.ClickChild('InventoryWindow','IW_Destroy','left')");
     REQUIRE(c.confirmation());
     REQUIRE(c.confirmation()->id == (attune ? net::kConfirmAttune : net::kConfirmDestroy));
     const auto prompt = c.confirmation()->text;
     CAPTURE(prompt);
     REQUIRE(prompt.find("Amber") != std::string::npos);
+    if (hide) {
+        api.show("InventoryWindow", false);
+        CHECK_FALSE(c.confirmation());
+        api.show("InventoryWindow", true);
+    }
     if (swap) {
         click("return hs.UI.inventory.ClickSlot(25,nil,'left')");
         REQUIRE(c.inventory().cursor());
@@ -126,6 +132,12 @@ void click_and_confirm(bool attune, bool swap) {
         CHECK(primary_id == 1001u);
         CHECK(deletes == 0);
     }
+}
+
+TEST_CASE("action confirmation: Gamepad LB asks even with Fast Item Destroy and binds the answer to the held item") {
+    SUBCASE("same item") { click_and_confirm(false, false, true); }
+    SUBCASE("cursor replaced") { click_and_confirm(false, true, true); }
+    SUBCASE("inventory hidden and reopened") { click_and_confirm(false, true, true, true); }
 }
 
 TEST_CASE("action confirmation: Destroy sends one delete for the original cursor item") {

@@ -292,6 +292,8 @@ TEST_CASE("zone renderer: terrain without a plain ground material leaves the hor
     REQUIRE(warm.build);
     REQUIRE(warm.build->field.terrain);
     CHECK(warm.triangles == cold.triangles);
+    CHECK(cold.build->skyline.radius > render::kHorizonReach);
+    CHECK(warm.build->skyline.samples == cold.build->skyline.samples);
     CHECK(warm.build->field.terrain->delta == cold.build->field.terrain->delta);
 
     // A different seed would replace the cached hills if the generator ran.

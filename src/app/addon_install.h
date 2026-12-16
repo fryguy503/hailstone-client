@@ -58,6 +58,7 @@ struct InstalledAddon {
     std::vector<AddonDependency> dependencies; // the manifest's requires and wants (core/addon_dependency.h)
     std::vector<AddonHostSlot> hosts; // a plugin's: the folders it takes hosted add-ons into (its manifest's hosts)
     std::string host, slot;           // a hosted add-on's: its host plugin, and the host's folder it is in
+    std::optional<PackKey> pack_key;  // an animation pack's: its sealed files' key, from its manifest
 };
 
 std::filesystem::path addons_dir(const std::filesystem::path& data_dir);
@@ -118,6 +119,10 @@ AddonRegistry read_addon_registry(const std::filesystem::path& data_dir);
 
 // read_addon_registry's records that read.
 std::vector<InstalledAddon> read_installed_addons(const std::filesystem::path& data_dir);
+// Each installed animation pack's folder with its key (pack_key), for its sealed files
+// (assets::set_animation_pack_keys). A pack without one is left out.
+std::vector<std::pair<std::filesystem::path, PackKey>> installed_animation_pack_keys(
+    const std::filesystem::path& data_dir);
 // Managed activation records, including disabled/modified ones so they cannot fall back to manual autorun.
 std::vector<mq::ManagedScript> managed_addon_scripts(const std::filesystem::path& data_dir);
 bool set_addon_enabled(const std::filesystem::path& data_dir, std::string_view name, bool enabled);

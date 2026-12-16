@@ -11,6 +11,7 @@ local API = hs.UI
 local P = dofile("lib/pregame.lua")
 local T = P.T
 local C = T.color
+local asked
 
 local function drawCharacterDetails(c, x, y, right)
   local ids = c.classes
@@ -35,11 +36,13 @@ local function drawCharacterDetails(c, x, y, right)
   ui.PopClipRect()
 end
 
-local function card(view, s, bh)
+local lastSelection, lastHeight
+local function card(view, s, bh, maxHeight)
   local title = view.world ~= "" and view.world or "Characters"
   P.Title(title, view.server ~= "" and view.server or nil, s)
   local picked = view.characters[view.selected]
   local canCreate = view.canCreate ~= false
+  local _, lh = ui.CalcTextSize("Ag")
   ui.BeginDisabled(view.busy)
   if #view.characters == 0 then
     ui.Dummy(0, 10 * s)
@@ -48,14 +51,19 @@ local function card(view, s, bh)
     ui.Dummy(0, 10 * s)
     if P.Primary("Create Character", -1, bh * 1.2, not view.busy and canCreate) then API.pregame.CharacterSelectDo("create") end
   else
-    local _, lh = ui.CalcTextSize("Ag")
     local rowH = lh * 2 + 12 * s
     local shown = math.min(#view.characters, view.scene and 8 or 10)
+    -- Keep Enter, Create/Delete, Home, status and Back below the list. Measure from the cursor so
+    -- title, subtitle and font changes all count, including the first frame of an auto-sized card.
+    local _, top = ui.GetCursorPos()
+    local footer = bh * 1.2 + 3 * (lh + 10 * s) + lh + 80 * s
+    local listH = math.max(lh, math.min(shown * (rowH + 3 * s), maxHeight - top - footer))
     ui.PushStyleVar(ui.StyleVar.ItemSpacing, 8 * s, 3 * s)
-    ui.BeginChild("##characters", 0, shown * (rowH + 3 * s), false)
+    ui.BeginChild("##characters", 0, listH, false)
     for i, c in ipairs(view.characters) do
       ui.PushID(i)
       local clicked, double, x0, y0, x1 = P.Row("##char", view.selected == i, rowH, s)
+      if view.selected == i and (i ~= lastSelection or listH ~= lastHeight) then ui.SetScrollHereY(0.5) end
       if clicked and view.selected ~= i then API.pregame.CharacterSelectDo("select", i) end
       if double then API.pregame.CharacterSelectDo("enter", i) end
       if ui.IsItemHovered() and c.className ~= "" then
@@ -72,6 +80,7 @@ local function card(view, s, bh)
       ui.PopID()
     end
     ui.EndChild()
+    lastSelection, lastHeight = view.selected, listH
     ui.PopStyleVar()
     ui.Dummy(0, 2 * s)
     if P.Primary(picked and ("Enter World as " .. picked.name) or "Enter World", -1, bh * 1.2, picked ~= nil) then
@@ -82,10 +91,16 @@ local function card(view, s, bh)
     if ui.Button("Create Character", half, 0) then API.pregame.CharacterSelectDo("create") end
     ui.EndDisabled()
     ui.SameLine()
-    if P.Danger("Delete", half, 0, picked ~= nil) then ui.OpenPopup("##deletecharacter") end
+    if P.Danger("Delete", half, 0, picked ~= nil) then
+      asked = view.revision
+      ui.OpenPopup("##deletecharacter")
+    end
     -- Return Home: only when the server lets this character go home (asked first)
     ui.BeginDisabled(not (picked and picked.canGoHome))
-    if ui.Button("Return Home", -1, 0) then ui.OpenPopup("##returnhome") end
+    if ui.Button("Return Home", -1, 0) then
+      asked = view.revision
+      ui.OpenPopup("##returnhome")
+    end
     ui.EndDisabled()
     P.Tip("Enter the world in the character's home city")
   end
@@ -94,16 +109,19 @@ local function card(view, s, bh)
   ui.Separator()
   local status = view.status
   if not canCreate and status.text == "" then status = { text = "Character slots full." } end
+  ui.BeginChild("##rosterStatus", 0, lh + 2 * s, false)
   P.Status(status, view.busy, s)
+  ui.EndChild()
   if ui.Button("Back") then API.pregame.CharacterSelectDo("back") end
   P.Tip("Log out, back to the login screen")
 
-  if picked and P.Confirm("##deletecharacter", string.format("Delete %s permanently?", picked.name),
-      "The server removes the character; this cannot be undone.", "Delete", s) then
-    API.pregame.CharacterSelectDo("delete")
+  local valid = picked ~= nil and asked == view.revision
+  if P.Confirm("##deletecharacter", valid and string.format("Delete %s permanently?", picked.name),
+      "The server removes the character; this cannot be undone.", "Delete", s, valid) then
+    API.pregame.CharacterSelectDo("delete", asked)
   end
-  if picked and picked.canGoHome and P.Confirm("##returnhome", picked.homeQuestion, nil, "Return Home", s) then
-    API.pregame.CharacterSelectDo("home")
+  if P.Confirm("##returnhome", valid and picked.homeQuestion, nil, "Return Home", s, valid and picked.canGoHome) then
+    API.pregame.CharacterSelectDo("home", asked)
   end
 end
 
@@ -112,17 +130,18 @@ local held = nil -- the view drawn last frame: hs.CharacterSelect gives true whi
 ui.window("Character Select", function()
   local view = API.pregame.CharacterSelect(held and held.revision)
   if view == true then view = held else held = view end
-  if not view then return end
+  if not view then lastSelection = nil return end
   local s = P.Scale()
   local io = ui.GetIO()
   local _, lh = ui.CalcTextSize("Ag")
   local bh = lh + 14 * s
-  local w = (view.scene and 360 or 460) * s
+  local w = math.min((view.scene and 360 or 460) * s, io.width - 32 * s)
+  local maxHeight = io.height - 32 * s
   local _, h = P.Size("charselect", w, 460 * s)
   local x = view.scene and 16 * s or (io.width - w) / 2
   local failure
-  if P.Begin("charselect", x, math.max(16 * s, (io.height - h) / 2), w, s) then
-    local ok, err = pcall(card, view, s, bh)
+  if P.Begin("charselect", x, math.max(16 * s, (io.height - h) / 2), w, s, maxHeight) then
+    local ok, err = pcall(card, view, s, bh, maxHeight)
     if not ok then failure = err end
   end
   P.End()

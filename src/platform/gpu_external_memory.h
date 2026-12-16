@@ -2,8 +2,8 @@
 
 // The OS-specific part of sharing a GPU texture's memory between processes (render/gpu_shared_cache.h): which
 // Vulkan handle type and device extension carry it here, and the import and export calls whose structs name OS
-// handle types. Windows only for now (opaque NT handles); elsewhere nothing is supported and callers keep private
-// textures.
+// handle types. Windows uses opaque NT handles and Linux uses opaque file descriptors. Other platforms keep
+// private textures.
 
 #include <cstdint>
 

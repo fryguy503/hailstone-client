@@ -1,4 +1,5 @@
 #include "app/lua_ui_extensions.h"
+#include "app/lua_ui.h"
 
 #include <algorithm>
 #include <atomic>
@@ -40,6 +41,7 @@ struct Entry {
 };
 struct Registry {
     UiCallbackContext context;
+    const UiHost* host = nullptr;
     std::vector<std::shared_ptr<Entry>> entries;
     std::uint64_t generation = ++gGeneration, serial = 0;
     int dispatching = 0;
@@ -63,6 +65,51 @@ std::string_view text(lua_State* L, int at, std::size_t limit = 128) {
         if (static_cast<unsigned char>(value[i]) < 32 || value[i] == 127) luaL_argerror(L, at, "control characters are not allowed");
     return {value, length};
 }
+// Declaration describes the presenter contract. The current window can be closed or have no selection.
+struct Declared { const char* window; const char* section; bool actions; bool replace; };
+constexpr Declared kDeclared[] = {
+    {"RaidWindow", "member_actions", true, false},
+    {"MapViewWnd", "controls", true, false},
+    {"MapViewWnd", "map.canvas", false, true},
+    {"MapViewWnd", "toolbar.*", false, true},
+    {"UnitFrameManager", "addon.settings", false, false},
+    {"UnitFrameManager", "addon.design", false, false},
+    {"UnitFrameManager", "addon.preview", false, false},
+    {"UnitFrameManager", "addon.draft", false, false},
+};
+
+// hs.ExtensionPoints() lists host-declared display patterns and their built-in presenter modes.
+// The optional offered field describes the loaded built-in pack. Custom packs choose their own presenters.
+int Points(lua_State* L) {
+    const auto& r = registry(L);
+    bool modern = false, gamepad = false;
+    if (!r.context.lifetime.expired() && r.host && r.host->interface_status) {
+        plugin::cxx_guard(L, [&] {
+            const auto status = r.host->interface_status();
+            modern = ui::trusted_ui_pack(status.loaded) && status.loaded.id == "modern";
+            gamepad = ui::trusted_ui_pack(status.loaded) && status.loaded.id == "gamepad";
+        });
+    }
+    lua_createtable(L, static_cast<int>(std::size(kDeclared)), 0);
+    lua_Integer index = 0;
+    for (const auto& d : kDeclared) {
+        const bool managed = managed_settings_point(d.window, d.section);
+        lua_createtable(L, 0, 7);
+        lua_pushstring(L, d.window); lua_setfield(L, -2, "window");
+        lua_pushstring(L, d.section); lua_setfield(L, -2, "section");
+        lua_pushboolean(L, d.actions); lua_setfield(L, -2, "actions");
+        lua_pushboolean(L, !managed); lua_setfield(L, -2, "before");
+        lua_pushboolean(L, true); lua_setfield(L, -2, "after");
+        lua_pushboolean(L, d.replace); lua_setfield(L, -2, "replace");
+        if (modern || gamepad) {
+            lua_pushboolean(L, modern || !managed);
+            lua_setfield(L, -2, "offered");
+        }
+        lua_rawseti(L, -2, ++index);
+    }
+    return 1;
+}
+
 bool point(std::string_view window, std::string_view section) {
     const auto identifier = [](std::string_view value) {
         return !value.empty() && value.size() <= 128 && std::ranges::all_of(value, [](unsigned char c) {
@@ -71,23 +118,11 @@ bool point(std::string_view window, std::string_view section) {
         });
     };
     if (!identifier(window) || !identifier(section)) return false;
-    // The display points the interfaces offer, nothing else: an add-on cannot claim a window's other parts by naming
-    // them. A trailing '*' takes any rest (the map toolbar's buttons, "toolbar.zin", ...). docs/ui-api.md lists them.
-    struct Declared { std::string_view window, section; };
-    static constexpr Declared kDeclared[] = {
-        {"RaidWindow", "member_actions"},
-        {"MapViewWnd", "controls"},
-        {"MapViewWnd", "map.canvas"},
-        {"MapViewWnd", "toolbar.*"},
-        {"UnitFrameManager", "addon.settings"},
-        {"UnitFrameManager", "addon.design"},
-        {"UnitFrameManager", "addon.preview"},
-        {"UnitFrameManager", "addon.draft"},
-    };
     return std::ranges::any_of(kDeclared, [&](const Declared& d) {
         if (d.window != window) return false;
-        if (d.section.ends_with('*')) return section.starts_with(d.section.substr(0, d.section.size() - 1));
-        return d.section == section;
+        const std::string_view pattern = d.section;
+        if (pattern.ends_with('*')) return section.starts_with(pattern.substr(0, pattern.size() - 1));
+        return pattern == section;
     });
 }
 bool visible(const Entry& e) {
@@ -293,12 +328,18 @@ int Register(lua_State* L, bool action) {
     if (managed_settings_point(window, section)) ui::lua::LuaUi::managed_frames_changed(L);
     lua_pushlstring(L, e.handle.data(), e.handle.size()); return 1;
 }
+// ExtensionRegisterAction(window, section, id, label, optionsOrNil, callback) -> handle, or nil and a reason.
+// The callback receives window, id, phase, context and review token and returns a response table.
 int RegisterAction(lua_State* L) { return Register(L, true); }
+// ExtensionRegisterSection(window, section, placement, id, callback [, options]) -> handle, or nil and a reason.
+// The callback receives window, section, placement and context. Placement is before, after or replace.
 int RegisterSection(lua_State* L) { return Register(L, false); }
+// ExtensionIsRegistered(handle) -> boolean indicating whether the registration is visible and still active.
 int IsRegistered(lua_State* L) {
     const auto handle = text(L, 1); auto& r = registry(L); plugin::cxx_guard(L, [&] { prune(L, r); });
     const auto* e = find(r, handle); lua_pushboolean(L, e && visible(*e)); return 1;
 }
+// ExtensionRemove(handle) -> boolean indicating whether the caller removed its own registration.
 int Remove(lua_State* L) {
     const auto handle = text(L, 1); auto& r = registry(L); plugin::cxx_guard(L, [&] { prune(L, r); });
     auto* e = find(r, handle);
@@ -306,6 +347,8 @@ int Remove(lua_State* L) {
     if (own) retire(L, *e);
     lua_pushboolean(L, own); return 1;
 }
+// ExtensionListActions(window, section [, context]) -> ordered array of visible actions with a sections field.
+// For actions that require a selection, context.selection.name determines whether a member is selected.
 int ListActions(lua_State* L) {
     const auto window = text(L, 1), section = text(L, 2);
     if (!point(window, section)) return luaL_error(L, "Not a display point an interface offers (docs/ui-api.md)");
@@ -334,6 +377,8 @@ int ListActions(lua_State* L) {
     lua_setfield(L, -2, "sections");
     return 1;
 }
+// ExtensionInvokeAction(handle, phase, context [, token]) -> {ok, message, reviewToken?}.
+// Use invoke for a direct action. For review actions, pass the returned review token to confirm or cancel.
 int InvokeAction(lua_State* L) {
     const auto handle = text(L, 1), phase = text(L, 2, 16);
     const bool selected = selection(L, 3);
@@ -365,6 +410,8 @@ int InvokeAction(lua_State* L) {
         return response(L, false, "Action callback returned an invalid review");
     return response(L, ok->b, note, reviewToken);
 }
+// ExtensionDrawSection(window, section, placement, context) -> count for before or after, boolean for replace.
+// Managed add-on drafts can return 1, ok, message. Previews can return 1, width, height.
 int DrawSection(lua_State* L) {
     const auto window = text(L, 1), section = text(L, 2), placement = text(L, 3, 16);
     if (!point(window, section) || (placement != "before" && placement != "after" && placement != "replace")) return luaL_error(L, "Invalid display point or placement");
@@ -411,7 +458,7 @@ int DrawSection(lua_State* L) {
 }
 } // namespace
 
-void register_ui_extensions(lua_State* L, const UiCallbackContext& context) {
+void register_ui_extensions(lua_State* L, const UiCallbackContext& context, const UiHost& host) {
     const int root = lua_absindex(L, -1);
     Registry* data = nullptr;
     if (lua_rawgetp(L, LUA_REGISTRYINDEX, &kRegistry) == LUA_TUSERDATA) {
@@ -430,8 +477,10 @@ void register_ui_extensions(lua_State* L, const UiCallbackContext& context) {
         lua_createtable(L, static_cast<int>(kMaximum), 0); lua_setiuservalue(L, -2, 1);
         lua_pushvalue(L, -1); lua_rawsetp(L, LUA_REGISTRYINDEX, &kRegistry);
     }
+    data->host = &host;
     const int state = lua_absindex(L, -1);
     for (const auto& binding : std::initializer_list<std::pair<const char*, lua_CFunction>>{
+            {"ExtensionPoints", &Points},
             {"ExtensionDrawSection", &DrawSection}, {"ExtensionInvokeAction", &InvokeAction},
             {"ExtensionIsRegistered", &IsRegistered}, {"ExtensionListActions", &ListActions}, {"ExtensionRegisterAction", &RegisterAction},
             {"ExtensionRegisterSection", &RegisterSection}, {"ExtensionRemove", &Remove}}) {

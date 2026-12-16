@@ -191,6 +191,13 @@ std::string action_clip(std::uint8_t action, const std::function<bool(std::strin
 float classic_action_rate(std::uint8_t anim, float speed, std::uint16_t race, std::uint8_t gender,
                           bool tunic_point, bool luclin_elementals);
 
+// Hailstone (animation packs, look-only): classic_action_rate for a clip an animation pack gives the slot. 0x4afc90
+// doubles a styled model's gender-1 animations 2 and 4 (and race 2's 5), the original's own female attacks; a
+// pack's clip is made at its own pace, and the same clip in C03 (not doubled) and C04 swung twice as fast in C04.
+// Here those play at the action's rate; every other rule stands.
+float pack_action_rate(std::uint8_t anim, float speed, std::uint16_t race, std::uint8_t gender, bool tunic_point,
+                       bool luclin_elementals);
+
 // Hailstone (M2 extension, docs/m2-models.md "Walk and run speed"): the rate of a looping clip that carries its model
 // `clip_move_speed` EQ units a second at rate 1 (AnimationClip::move_speed, at an actor scale of 1), for a spawn
 // moving at `velocity` (units per 50 ms tick) drawn at `model_scale`: its speed over the clip's, as the reference

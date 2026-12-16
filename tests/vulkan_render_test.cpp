@@ -25,10 +25,13 @@
 #include "net/game_connection.h"
 #include "platform/paths.h"
 #include "platform/window.h"
+#include "render/camera.h"
 #include "render/cover_map.h"
 #include "render/sky_renderer.h"
 #include "render/target_ring_renderer.h"
 #include "render/zone_renderer.h"
+#include "render/ambient_probe.h"
+#include "render/zone_visibility.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
@@ -508,6 +511,8 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         }
         SUBCASE("Cutouts with temporal rendering, both motion keys and all point shadow faces") {
             options.upscaler = render::Upscaler::Taa;
+            options.quality = render::render_quality({3});
+            options.modern_lighting = true;
             options.light_shadows = 8;
             options.light_shadow_size = 128;
             vk.set_scene_options(options, shaders);
@@ -526,7 +531,8 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
             test::ScratchDir startup("object_shaders");
             for (const char* name : {"object.vert.spv", "object.frag.spv", "motion_object.vert.spv",
                                      "motion_object.frag.spv", "object_shadow.vert.spv",
-                                     "object_shadow.frag.spv", "object_point_shadow.vert.spv", "object_point_shadow.frag.spv"})
+                                     "object_shadow.frag.spv", "object_mirror.vert.spv", "dynamic_mirror.frag.spv",
+                                     "object_point_shadow.vert.spv", "object_point_shadow.frag.spv"})
                 std::filesystem::copy_file(shaders / name, startup.path() / name);
             objects = std::make_unique<app::WorldObjects>(vk, game, startup.path());
         }
@@ -542,7 +548,25 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         assets::Zone zone;
         zone.terrain.push_back(mesh);
         zone.lights.push_back({{0, 0, 2}, {1, 1, 1}, 5});
+        if (options.quality.reflections) {
+            auto water = mesh;
+            water.materials.front().eqg_shader = assets::EqgShader::Water;
+            zone.terrain.push_back(std::move(water));
+        }
+        render::WorldDetail detail;
+        render::AmbientProbe room;
+        room.add(glm::vec3(0), 0x80804020u);
+        detail.update(lighting, room, glm::vec3(0), options.quality, true, 0.1f);
+        if (options.quality.world_fx) {
+            detail.track(1, glm::vec3(-2, 0, 0), 4);
+            detail.track(1, glm::vec3(0), 4);
+            detail.impact(glm::vec3(0), 1);
+            detail.write_marks(lighting);
+            REQUIRE(lighting.detail.w == 2);
+        }
         render::ZoneRenderer lamps(vk, zone, shaders);
+        lamps.set_lighting(lighting);
+        if (options.quality.reflections) REQUIRE(lamps.has_water());
         const auto empty_grid = vk.lamp_grid({});
         REQUIRE(empty_grid != VK_NULL_HANDLE);
         std::array<VkDescriptorSet, render::VkContext::kFramesInFlight> grids{};
@@ -634,6 +658,8 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
                 vk.begin_shadow_cascade(*frame, 0);
                 renderer->draw_shadow(*frame, 0);
                 vk.end_shadow_cascade(*frame);
+                if (options.quality.reflections)
+                    lamps.prepare_reflection(*frame, glm::mat4(1.0f), glm::vec3(0, 0, 1), {}, nullptr, renderer);
                 vk.begin_scene(*frame, glm::vec4(0.0f));
                 renderer->draw_prepared(*frame, glm::mat4(1.0f), glm::vec3(0.0f), {});
                 REQUIRE(vk.end_frame(*frame).submitted);
@@ -646,6 +672,49 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
             CHECK_FALSE(objects->renderer()->any_in_reach(glm::vec3(0.0f), 5.0f));
             REQUIRE_FALSE(vk.device_lost());
         }
+    }
+    SUBCASE("GPU visibility rejects occluded, out-of-view, disabled and out-of-band chunks") {
+        options.msaa = 1;
+        options.modern_lighting = true;
+        vk.set_scene_options(options, shaders);
+        if (!render::zone_visibility_supported(vk.caps(), vk.scene_samples(), 5)) return;
+        std::array<render::VisibilityChunk, 1030> chunks{};
+        for (auto& c : chunks) {
+            c.lo = {-0.1f, -0.1f, 0.7f, 0};
+            c.hi = {0.1f, 0.1f, 0.8f, 0};
+            c.draw = {3, 2, 0, 1};
+        }
+        // Force multiple workgroups for one material. Keep just the first and last chunks visible.
+        for (std::size_t i = 5; i + 1 < chunks.size(); ++i) chunks[i].origin.w = 1.0f;
+        chunks[1].lo.z = 0.1f;
+        chunks[1].hi.z = 0.2f;
+        chunks[2].lo.x = 2.0f;
+        chunks[2].hi.x = 3.0f;
+        chunks[3].origin.w = 1.0f;
+        chunks[4].hi.w = 3.0f;
+        chunks[4].origin.x = 4.0f;
+        render::ZoneVisibility visibility(vk);
+        const std::array ranges{glm::uvec2{0, 3}, glm::uvec2{3, 1027}};
+        visibility.create(chunks, shaders, ranges);
+        render::VisibilityCounts counts{};
+        for (unsigned i = 0; i <= render::VkContext::kFramesInFlight; ++i) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0));
+            VkClearAttachment attachment{};
+            attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            attachment.clearValue.depthStencil.depth = 0.6f;
+            const VkClearRect rect{{{0, 0}, frame->extent}, 0, 1};
+            vkCmdClearAttachments(frame->cmd, 1, &attachment, 1, &rect);
+            REQUIRE(vk.after_zone_depth(*frame, [&](VkDescriptorImageInfo depth) {
+                counts = visibility.dispatch(*frame, depth, glm::mat4(1), glm::vec3(0), 1.0f, 1);
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+        }
+        CHECK(counts.visible == 2);
+        CHECK(counts.hidden == 1);
+        CHECK(counts.triangles == 4);
     }
     SUBCASE("Zone glass follows the camera across materials and repeated placements") {
         options.dither = false;
@@ -872,7 +941,58 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         CHECK(world.object_actors().size() == 8192);
         REQUIRE(vk.wait_idle());
     }
+    SUBCASE("Distant ranges change the horizon and disappear again in thick fog") {
+        options.quality.atmosphere = true;
+        options.dither = false;
+        vk.set_scene_options(options, shaders);
+        assets::Sky sky;
+        sky.index = 1;
+        auto& mesh = sky.dome.emplace().mesh;
+        mesh.vertices = {{{-0.5f, -0.5f, 0.5f}}, {{0.5f, -0.5f, 0.5f}}, {{0.0f, 0.5f, 0.5f}}};
+        mesh.indices = {0, 1, 2};
+        mesh.parts.push_back({0, 3, 0});
+        mesh.materials.emplace_back();
+        render::SkyRenderer renderer(vk, sky, shaders);
+        render::HorizonSkyline rings;
+        rings.radius = 15000.0f;
+        rings.samples.fill(glm::vec4(0.16f, 0.24f, 0.0f, 0.0f));
+        render::FlyCamera camera;
+        camera.pitch = 0.12f;
+        render::SkyFrame state;
+        state.atmosphere = true;
+        state.horizon_haze = glm::vec4(0.05f, 0.07f, 0.1f, 1.0f);
+        state.haze_length = 2000.0f;
+        auto capture = [&] {
+            REQUIRE(window.poll_events());
+            const auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0.0f));
+            renderer.draw(*frame, camera.projection(320, 240, 1000.0f), camera.view(), state);
+            vk.begin_translucent(*frame, false);
+            unsigned red = 0;
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                red = std::to_integer<unsigned>(pixels.at((std::size_t{h / 2} * w + w / 2) * 4));
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return red;
+        };
+        const auto clear = capture();
+        state.skyline = &rings;
+        CHECK(capture() < clear);
+        state.haze_length = 300.0f;
+        CHECK(capture() == clear);
+        // Full overcast hides both ridges but leaves a dark rain cell along the initial bearing.
+        state.haze_length = 2000.0f;
+        state.storm = 1.0f;
+        camera.pitch = 0.27f;
+        const auto rain = capture();
+        state.skyline = nullptr;
+        CHECK(rain < capture());
+        REQUIRE(vk.wait_idle());
+    }
     SUBCASE("Skies reuse cloud noise and compatible pipelines, recovering from partial construction") {
+        options.quality.atmosphere = true;
+        vk.set_scene_options(options, shaders);
         assets::Sky sky;
         sky.index = 1;
         auto& mesh = sky.dome.emplace().mesh;
@@ -900,6 +1020,7 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
                 REQUIRE(frame);
                 renderer.prepare(*frame, identity, identity, state);
                 CHECK(renderer.volumetric_ready() == expect_clouds);
+                CHECK((renderer.cloud_shade().imageView != VK_NULL_HANDLE) == expect_clouds);
                 vk.begin_scene(*frame, glm::vec4(0.0f));
                 renderer.draw(*frame, identity, identity, state);
                 vk.begin_translucent(*frame, false);

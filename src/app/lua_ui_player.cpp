@@ -22,6 +22,7 @@
 #include "app/lua_ui_windows.h"
 #include "app/ui_input.h"
 #include "game/augments.h"
+#include "game/accessibility.h"
 #include "game/combat.h"
 #include "game/xtarget.h"
 #include "game/hot_button_state.h"
@@ -805,7 +806,11 @@ public:
                 out.text = std::to_string(aggro.pct[type]) + "%";
         } else if (id.rfind("ETW_Gauge", 0) == 0 && spawn) {
             game::Con con = game::con_level(*spawn, host.conn->player_status().level, host.conn->pvp_rules());
-            if (con != game::Con::None) out.color = argb_to_rgb(0xff000000u | game::con_rgb(con));
+            if (con != game::Con::None) {
+                out.color = argb_to_rgb(0xff000000u | game::con_rgb(con));
+                if (game::accessibility().con_labels && !spawn->is_corpse && spawn->id != host.conn->world().player_id)
+                    out.tooltip = game::con_colour_name(con);
+            }
         } else if (id.rfind("ETW_Role", 0) == 0) {
             int cell = game::xtarget_role_icon_cell(slot.type);
             out.shown = cell >= 0;
@@ -1517,9 +1522,21 @@ void draw_client_confirm(UiHost& host) {
         ImGui::PushTextWrapPos(em * 26.0f);
         ImGui::TextUnformatted(host.client_confirm->text.c_str());
         ImGui::PopTextWrapPos();
-        if (ImGui::Button("Yes", ImVec2(em * 6.0f, 0.0f))) answer = true;
-        ImGui::SameLine();
-        if (ImGui::Button("No", ImVec2(em * 6.0f, 0.0f))) answer = false;
+        auto& question = *host.client_confirm;
+        if (question.action_label.empty()) {
+            if (ImGui::Button("Yes", ImVec2(em * 6.0f, 0.0f))) answer = true;
+            ImGui::SameLine();
+            if (ImGui::Button("No", ImVec2(em * 6.0f, 0.0f))) answer = false;
+        } else {
+            // A refreshed question can occupy the same window on the next frame. Reset the pad to Cancel too.
+            if (question.focus_cancel) ImGui::SetKeyboardFocusHere();
+            question.focus_cancel = false;
+            if (ImGui::Button("Cancel", ImVec2(em * 7.0f, 0.0f))) answer = false;
+            ImGui::SameLine();
+            if (ImGui::Button(question.action_label.c_str(), ImVec2(em * 7.0f, 0.0f))) answer = true;
+            const auto cancel = ImGui::GetIO().ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight;
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(cancel, false)) answer = false;
+        }
     }
     ImGui::End();
     if (!open) answer = false;

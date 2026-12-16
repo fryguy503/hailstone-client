@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/model.h"
+#include "core/ascii_case.h"
 
 namespace hailstone::render {
 
@@ -40,6 +41,41 @@ constexpr std::uint32_t kActorSurfaceBanner = 128;
 constexpr std::uint32_t kActorSurfaceAnimated = 256; // tint and uv_u / uv_v apply
 constexpr std::uint32_t kActorSurfaceAlphaAdd = 512; // added scaled by its alpha (the additive pass adds whole)
 constexpr std::uint32_t kActorSurfaceLava2 = 1024;
+
+// A visual hint for modern lighting only, in slots.z bits 11..13.
+// Match separate words so e.g. "chair" and "surface" stay matte.
+enum class ActorMaterial : unsigned { Plain, Cloth, Leather, Metal, Skin, Fur };
+inline ActorMaterial actor_material(std::string_view name) {
+    // Classic body textures use CODE + part + four digits (character_dress.cpp).
+    // Limit these visual presets to the bear and human sets. NPC body
+    // texture numbers are not generally armour materials.
+    if (name.size() == 13 && iends_with(name, ".bmp") &&
+        name.substr(5, 4).find_first_not_of("0123456789") == name.npos) {
+        auto part = name.substr(3, 2);
+        const bool body = iequals(part, "ch") || iequals(part, "ua") || iequals(part, "fa") ||
+                          iequals(part, "hn") || iequals(part, "lg") || iequals(part, "ft");
+        if (istarts_with(name, "bea") && (body || iequals(part, "he"))) return ActorMaterial::Fur;
+        if (istarts_with(name, "hum") || istarts_with(name, "huf")) {
+            auto variation = name.substr(5, 2);
+            if (body && variation == "03") return ActorMaterial::Metal;
+            if (body && variation == "01") return ActorMaterial::Leather;
+            if (iequals(part, "he") && variation == "00") return ActorMaterial::Skin;
+        }
+    }
+    while (!name.empty()) {
+        auto end = name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+        auto word = name.substr(0, end);
+        if (iequals(word, "cloth") || iequals(word, "fabric") || iequals(word, "robe")) return ActorMaterial::Cloth;
+        if (iequals(word, "leather") || iequals(word, "hide")) return ActorMaterial::Leather;
+        if (iequals(word, "plate") || iequals(word, "steel") || iequals(word, "chain") || iequals(word, "metal"))
+            return ActorMaterial::Metal;
+        if (iequals(word, "skin") || iequals(word, "face")) return ActorMaterial::Skin;
+        if (iequals(word, "hair") || iequals(word, "fur")) return ActorMaterial::Fur;
+        if (end == name.npos) break;
+        name.remove_prefix(end + 1);
+    }
+    return ActorMaterial::Plain;
+}
 
 // An animated part's record for this frame: `animation` sampled at `time_ms` into `surface`.
 // An animated part's colour and alpha, and its texture coordinates' transform.

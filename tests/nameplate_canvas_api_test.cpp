@@ -141,6 +141,81 @@ assert(type(handle)=='string')
     CHECK_FALSE(h.registry->owner_valid(result[0].owner));
 }
 
+TEST_CASE("nameplate canvas API: projection bounds independent snapshots without changing full callbacks") {
+    CanvasLua h;
+    REQUIRE(h.code(R"lua(
+local options={limit=2,spawn=false,context=false}
+np.Register('positions',function(f)
+    assert(#f.candidates==2)
+    local c=f.candidates[1]
+    assert(c.x==200 and c.depth==40 and c.spawn==nil and c.context==nil)
+    c.x=9
+    return {model(f)}
+end,options)
+options.limit=1
+np.Register(function(f)
+    assert(#f.candidates==1 and f.candidates[1].spawn.id==1 and f.candidates[1].context==nil)
+    compact=true
+end,{limit=1,context=false})
+np.Register('default-shape',function(f)
+    assert(#f.candidates==1024 and f.candidates[1].x==200 and f.candidates[1].spawn.id==1)
+    assert(f.candidates[1].context.secondary_caption=='<Guild>')
+    assert(f.candidates[2].context.secondary_caption==nil)
+    full=true
+end)
+for _,bad in ipairs{{limit=0},{limit=1025},{limit=1.5},{context=0},{spawn='yes'},setmetatable({},{})} do
+    assert(not pcall(np.Register,'positions',function()end,bad))
+end
+)lua"));
+    auto f = canvas_frame(kCanvasMaxCandidates);
+    f.candidates[0].context.secondary_caption = "<Guild>";
+    CHECK(h.registry->frame(f).size() == 1);
+    CHECK(h.code("assert(compact and full)"));
+}
+
+TEST_CASE("nameplate canvas API: retained casts survive other providers, refresh and collection") {
+    for (const int count : {1, 100, 1024}) {
+        for (const int providers : {1, 4}) {
+            CAPTURE(count);
+            CAPTURE(providers);
+            CanvasLua h;
+            lua_pushinteger(h.L, providers);
+            lua_setglobal(h.L, "providers");
+            lua_pushinteger(h.L, count);
+            lua_setglobal(h.L, "count");
+            REQUIRE(h.code(R"lua(
+local retained={}
+completed=0
+for provider=1,providers do
+    np.Register('provider'..provider,function(f)
+        assert(#f.candidates==count)
+        local c=f.candidates[count]
+        assert(c.context.casting.name=='Cast' and c.spawn.name=='Example_unit01')
+        if retained[provider] then
+            local old=retained[provider].candidates[count]
+            assert(old.token~=c.token and old.context.casting.name==provider and old.spawn.name=='saved')
+            assert(old.context.casting.elapsed_ms==7 and c.context.casting.elapsed_ms==9)
+            completed=completed+1
+        end
+        retained[provider]=f
+        c.context.casting.name=provider
+        c.spawn.name='saved'
+        return {model(f)}
+    end)
+end
+)lua"));
+            auto f = canvas_frame(static_cast<std::size_t>(count));
+            for (auto& c : f.candidates) c.context.casting = CanvasCast{32, "Cast", 7, 10};
+            CHECK(h.registry->frame(f).size() == 1);
+            lua_gc(h.L, LUA_GCCOLLECT);
+            for (auto& c : f.candidates) c.context.casting->elapsed_ms = 9;
+            CHECK(h.registry->frame(f).size() == 1);
+            CHECK(h.calls == 2 * providers);
+            CHECK(h.code("assert(completed==providers)"));
+        }
+    }
+}
+
 TEST_CASE("nameplate canvas API: stale duplicate and foreign tokens never claim current entities") {
     CanvasLua h;
     REQUIRE(

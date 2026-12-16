@@ -1564,8 +1564,37 @@ TEST_CASE("TLO: Me's Invulnerable, Mount, favour, tribute, spell bonuses, PetBuf
     tribute.points = 1500;
     tribute.career = 9000;
     CHECK(f.p("${Me.CurrentFavor} ${Me.CareerFavor} ${Me.TributeActive}") == "1500 9000 FALSE");
+    // Off: no benefits chosen, no cost; the timer is the full period the server sent (ten minutes, 100 ticks).
+    tribute.timer_ms = 600000;
+    tribute.timer_at = net::GameConnection::now_ms();
+    CHECK(f.p("${Me.ActiveFavorCost}") == "0");
+    CHECK(f.p("${Me.TributeTimer} ${Me.TributeTimer.TotalSeconds}") == "100 600");
+    // A chosen benefit's tier gives the active cost.
+    net::TributeAbility clarity;
+    clarity.id = 23;
+    clarity.tier_count = 2;
+    clarity.tiers[1].cost = 75;
+    tribute.abilities[23] = clarity;
+    tribute.settings.tributes[0] = 23;
+    tribute.settings.tiers[0] = 1;
+    // The cost shows while off too (a deliberate difference: MQ gives NULL then).
+    CHECK(f.p("${Me.ActiveFavorCost}") == "75");
+    // Freeze the timer while checking the whole-tick boundary.
+    tribute.timer_ms = 5999;
+    CHECK(f.p("${Me.TributeTimer} ${Me.TributeTimer.TotalSeconds}") == "0 0");
+    tribute.timer_ms = 6000;
+    CHECK(f.p("${Me.TributeTimer} ${Me.TributeTimer.TotalSeconds}") == "1 6");
+    tribute.timer_ms = 6001;
+    CHECK(f.p("${Me.TributeTimer} ${Me.TributeTimer.TotalSeconds}") == "1 6");
     tribute.settings.active = true;
     CHECK(f.p("${Me.TributeActive}") == "TRUE");
+    CHECK(f.p("${Me.ActiveFavorCost}") == "75");
+    tribute.timer_ms = 130000;
+    tribute.timer_at = 1000;
+    CHECK(tribute.time_left(6000) == 125000);
+    CHECK(tribute.time_left(131000) == 0);
+    tribute.timer_at = net::GameConnection::now_ms() - 200000;
+    CHECK(f.p("${Me.TributeTimer}") == "0");
     // The items' spell shielding and spell damage.
     CHECK(f.p("${Me.SpellShieldBonus} ${Me.SpellDamageBonus}") == "0 0");
     net::Item robe;
@@ -1762,6 +1791,27 @@ TEST_CASE("TLO: Window.Open from the connection's state, with no UI") {
     CHECK(f.p("${Window[GiveWnd].Open} ${Window[TradeWnd].Open}") == "FALSE TRUE");
     // A window the connection knows nothing of asks the UI.
     CHECK(f.p("${Window[InventoryWindow].Open} ${Window[FriendsWindow].Open}") == "TRUE FALSE");
+}
+
+TEST_CASE("TLO: Window[CastingWindow] closes when a bard song's cast time ends, while the song pulses") {
+    Fixture f;
+    auto& c = *f.world.conn;
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "717"}, {1, "Fixture Song"}, {13, "3000"}})) == 1);
+    c.set_spell_table_for_test(table);
+    auto& cast = net::GameConnectionTestAccess::spells(c).casting;
+    cast.spell = 717;
+    cast.cast_time = 3000;
+    cast.eta_ms = net::GameConnection::now_ms() + 2000;
+    CHECK(f.p("${Window[CastingWindow].Open}") == "TRUE");
+    // Past its ETA the song is still the spell being cast (it pulses), but the cast bar is gone: E3's twist waits
+    // on this window before it sings the next song.
+    cast.eta_ms = net::GameConnection::now_ms() - 1000;
+    cast.song_pulse_start_ms = cast.eta_ms;
+    CHECK(cast.casting());
+    CHECK(f.p("${Window[CastingWindow].Open}") == "FALSE");
+    cast = {};
+    CHECK(f.p("${Window[CastingWindow].Open}") == "FALSE");
 }
 
 TEST_CASE("TLO: /doortarget and DoorTarget") {

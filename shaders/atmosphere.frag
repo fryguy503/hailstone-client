@@ -259,6 +259,151 @@ vec3 moon_disc(vec3 dir, vec3 moon, vec3 sun, float pixel, float mie_scale, floa
     return surface * 0.5 * (day_side + 0.012) * air * cover + halo;
 }
 
+// Shared with sky.vert and render/sky_renderer.cpp. The two profiles live on concentric cylinders in
+// world space so they move at different rates as the camera crosses the zone.
+layout(set = 0, binding = 1) uniform Skyline {
+    vec4 colors[18];
+    vec4 activity; // xy flock direction, z storm bearing, w storm strength in clear air
+    vec4 eye; // relative to the common centre in inner radii, w: visibility
+    vec4 ridge[768]; // nearer and further heights, snow, settlement roof
+} land;
+
+// Rotate the finer octaves, so a rock face does not follow the lattice of the noise.
+float cliff(vec2 p) {
+    p.x += 1.6 * (noise2(p * 0.42) - 0.5);
+    mat2 turn = mat2(1.6, 1.2, -1.2, 1.6);
+    float rock = 0.5 * noise2(p);
+    p = turn * p;
+    rock += 0.28 * noise2(p);
+    p = turn * p;
+    return rock + 0.15 * noise2(p) + 0.07 * noise2(turn * p);
+}
+
+// Distant storm cell. The bolt follows the weather system's actual flash, including its second stroke.
+// Keep it behind the ranges. The storm can still show when overcast has hidden the mountains.
+vec3 storm_cell(vec3 color, vec3 dir, float pixel) {
+    float storm = land.activity.w;
+    if (storm <= 0.0 || dir.z < 0.0 || dir.z > 0.47) return color;
+    vec2 axis = vec2(cos(land.activity.z), sin(land.activity.z));
+    float bearing = dot(dir.xy, axis);
+    if (bearing < 0.58) return color;
+    float x = dot(dir.xy, vec2(-axis.y, axis.x)), h = dir.z;
+    float clock = pc.params.x * (2.0 * kPi / 1024.0);
+    vec2 drift = vec2(cos(clock * 3.0), sin(clock * 3.0));
+    vec2 q = vec2(x, h * 2.5) * 6.0 + drift;
+    float rolls = 0.65 * noise2(q) + 0.25 * noise2(q * 3.1) + 0.1 * noise2(q * 8.0);
+    float base = 0.17 + 0.065 * rolls;
+    float cap = 0.41 - 0.25 * x * x;
+    float bank = smoothstep(base - 0.055, base, h) * (1.0 - smoothstep(cap - 0.06, cap + 0.05, h));
+    float rain = noise2(vec2(x * 36.0 + h * 5.0, h * 2.0) + drift) * 0.45;
+    float fade = storm * smoothstep(0.58, 0.91, bearing) * smoothstep(0.01, 0.11, h);
+    color = mix(color, pc.haze.rgb * vec3(0.45, 0.50, 0.61) * (0.48 + 0.78 * rolls),
+                fade * mix(rain, 0.78, bank) * (1.0 - smoothstep(0.36, 0.47, h)));
+    if (pc.params.w > 0.0 && h < base + 0.09) {
+        float bolt = x - 0.12 * (noise2(vec2(h * 24.0, 7.0)) - 0.5)
+                       - 0.025 * (noise2(vec2(h * 146.0, 5.0)) - 0.5);
+        float stroke = (1.0 - smoothstep(0.0, max(pixel, 0.0015), abs(bolt))) * (1.0 - bank);
+        float glow = exp(-24.0 * abs(bolt)) * (1.0 - smoothstep(base, base + 0.09, h));
+        color += vec3(0.69, 0.8, 1.0) * pc.params.w * fade * (stroke * 2.8 + glow * 0.54);
+    }
+    return color;
+}
+
+// A small flock at great distance, moving across the sky in two loose lines. The wings fold towards
+// the body on the upstroke. Both the orbit and wingbeats repeat at the sky clock's wrap.
+vec3 flock(vec3 color, vec3 dir, float pixel, float night) {
+    if (land.eye.w <= 0.0 || night >= 1.0 || dir.z < 0.09 || dir.z > 0.29 ||
+        dot(dir.xy, land.activity.xy) < 0.94) return color;
+    float time = pc.params.x * (2.0 * kPi / 1024.0);
+    float x = dot(dir.xy, vec2(-land.activity.y, land.activity.x));
+    float y = dir.z - (0.19 + 0.046 * sin(time * 14.0));
+    if (abs(x) > 0.085 || abs(y) > 0.052) return color;
+    float cover = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        float k = float(i);
+        float flap = sin(time * (2200.0 + 11.0 * k) + k * 3.7);
+        float dx = x + k * 0.014 - 0.055 + 0.004 * sin(time * 74.0 + k);
+        float dy = y + (mod(k, 2.0) - 0.5) * k * 0.008 + 0.004 * sin(time * 48.0 + k * k);
+        float wing = abs(dx) / (0.006 - 0.001 * flap);
+        float arc = wing * (0.003 * flap + 0.004 * (1.0 - wing));
+        float d = max(abs(dy - arc) - 0.00085, (wing - 1.0) * 0.006);
+        cover = max(cover, 1.0 - smoothstep(0.0, pixel, d));
+    }
+    return mix(color, pc.haze.rgb * 0.18, cover * land.eye.w * (1.0 - night) * 0.8);
+}
+
+vec3 skyline(vec3 color, vec3 air, vec3 dir, vec3 sun, float pixel, float night) {
+    if (land.eye.w <= 0.0 || abs(dir.z) > 0.98) return color;
+    vec2 ray = normalize(dir.xy);
+    float along = dot(ray, land.eye.xy);
+    float side = dot(land.eye.xy, vec2(-ray.y, ray.x));
+    float slope = dir.z / length(dir.xy);
+    for (int layer = 1; layer >= 0; --layer) {
+        float radius = 1.0 + float(layer);
+        float distance_xy = sqrt(radius * radius - side * side) - along;
+        float z = (land.eye.z + slope * distance_xy) / radius;
+        if (z <= 0.0 || z > 0.55) continue;
+        vec2 hit = land.eye.xy + ray * distance_xy;
+        float u = fract(atan(hit.y, hit.x) / (2.0 * kPi)) * 768.0;
+        int index = int(u) % 768;
+        vec4 a = land.ridge[index], b = land.ridge[(index + 1) % 768];
+        float f = fract(u);
+        vec4 r = mix(a, b, f);
+        float aa = max(0.0006, pixel * distance_xy / radius);
+        float roof = 0.0, eaves = 0.0;
+        if (layer == 0 && (a.w > 0.0 || b.w > 0.0)) {
+            vec4 house = f < 0.5 ? a : b;
+            float offset = f < 0.5 ? f : f - 1.0;
+            float tower = smoothstep(0.026, 0.046, house.w - house.x);
+            // Narrow spires on the taller towers, low gables along the wall.
+            eaves = mix(a.w, b.w, smoothstep(0.39, 0.61, f));
+            roof = eaves + (0.004 + tower * 0.012) * max(0.0, 1.0 - abs(offset) * 2.6);
+            // A few low chimneys. Keep each plume inside its own roof's span and loop with the sky clock.
+            float rise = (z - house.w - 0.002) / 0.035;
+            if (house.w > 0.0 && tower < 0.1 && rise > 0.0 && rise < 1.0 && mod(floor(u + 0.5), 8.0) == 0.0) {
+                float t = pc.params.x * (2.0 * kPi * 98.0 / 1024.0);
+                float drift = 0.05 + rise * (0.17 + 0.05 * sin(t - rise * 4.0));
+                float smoke = 1.0 - smoothstep(0.0, 0.08 + 0.16 * rise, abs(offset - drift));
+                color = mix(color, pc.haze.rgb * 1.55, smoke * (1.0 - rise) * 0.55 * land.eye.w);
+            }
+        }
+        if (z > max(r[layer], roof) + aa + 0.008 || r[layer] <= 0.0) continue;
+        // Finer outcrops between the profile samples. World coordinates join across the wrap at north.
+        vec2 p = hit * (65.0 / radius);
+        float tooth = 0.009 * (noise2(p * 2.7) - 0.5) + 0.004 * (noise2(p * 6.9) - 0.5);
+        float top = max(r[layer] + tooth, roof);
+        float cover = 1.0 - smoothstep(top - aa, top + aa, z);
+        float wall = roof > r.x ? smoothstep(r.x - aa, r.x + aa, z) : 0.0;
+        // Use vertical planes and blend towards the one seen face-on as the bearing changes.
+        float rock = mix(cliff(vec2(p.x, z * 38.0)), cliff(vec2(p.y, z * 38.0)),
+                         smoothstep(0.35, 0.85, abs(hit.x) / radius));
+        float lit = smoothstep(0.3, 0.78, rock) * smoothstep(-0.15, 0.35, sun.z);
+        float snow = r.z * smoothstep(0.055, 0.17, z + 0.16 * (rock - 0.5));
+        vec3 stone = mix(vec3(0.22, 0.34, 0.48), vec3(0.56, 0.65, 0.73), lit);
+        stone = mix(stone, vec3(0.86, 0.94, 1.0) + vec3(1.4, 1.25, 1.12) * lit, snow);
+        // Slow, broad patches of shade slide over both ranges, anchored in world space.
+        float clock = pc.params.x * (2.0 * kPi * 5.0 / 1024.0);
+        vec2 shadow = hit * 7.0 + vec2(cos(clock), sin(clock)) * 2.6;
+        stone *= 1.0 - (1.0 - night) * 0.28 * smoothstep(0.38, 0.76, noise2(shadow));
+        vec3 haze = mix(pc.haze.rgb, air, smoothstep(0.01, 0.14, z) * 0.52);
+        vec3 silhouette = haze * mix(stone, vec3(0.24, 0.31, 0.39), wall);
+        if (wall > 0.0 && night > 0.0 && z < eaves - aa) {
+            // Small warm windows, anchored to the wall. A slow flicker with the sky clock's 1024 s period.
+            vec2 pane = vec2(u * 2.0, z * 160.0);
+            float seed = hash13(vec3(floor(pane), 3.0));
+            float light = 1.0 - smoothstep(0.08, 0.36, length(fract(pane) - 0.5));
+            float flicker = 0.85 + 0.15 * sin(pc.params.x * (2.0 * kPi * 130.0 / 1024.0) + seed * 20.0);
+            silhouette += vec3(0.42, 0.19, 0.055) * wall * night * light * step(0.72, seed) * flicker;
+        }
+        // The valleys disappear into the bank below. Leave less contrast on the second range.
+        float mist = smoothstep(0.015, 0.105, z);
+        float contrast = (layer == 0 ? 0.66 : 0.36) * mist;
+        vec3 mountain = mix(haze, silhouette, contrast);
+        color = mix(color, mountain, cover * land.eye.w * smoothstep(0.0, 0.035, z));
+    }
+    return color;
+}
+
 void main() {
     vec4 far = pc.inverse_view_proj * vec4(v_ndc.x, v_ndc.y, 0.0, 1.0);
     vec4 near = pc.inverse_view_proj * vec4(v_ndc.x, v_ndc.y, 1.0, 1.0);
@@ -296,6 +441,7 @@ void main() {
         color += aurora(dir, pc.params.x, max(pc.haze.a - 1.0, 0.0)) * night * (1.0 - pc.params.z);
     }
 
+    vec3 air = color;
     // The sun and moon.
     if (dir.z > -0.02) color += sun_disc(dir, sun, pixel, sun_transmittance(sun, pc.to_sun.w)) * (1.0 - cover) + moon;
 
@@ -319,5 +465,7 @@ void main() {
         float h = 1.0 - smoothstep(-0.02, 0.12, dir.z);
         color = mix(color, pc.haze.rgb, h * h * min(pc.haze.a, 1.0));
     }
-    o_color = vec4(color, 1.0);
+    color = storm_cell(color, dir, pixel);
+    color = skyline(color, air, dir, sun, pixel, night);
+    o_color = vec4(flock(color, dir, pixel, night), 1.0);
 }

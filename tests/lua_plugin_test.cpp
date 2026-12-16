@@ -183,6 +183,46 @@ end)
     CHECK(h.canvas.empty());
 }
 
+TEST_CASE("Lua plugin: pausing suspends a canvas but deactivating retires its registration") {
+    Host h;
+    h.write("canvas.lua", R"lua(
+local hs,mq=require('hailstone'),require('mq')
+local function register()
+    hs.nameplates.Register(function(f) return {{token=f.candidates[1].token,hide=true}} end)
+end
+register()
+mq.bind('/canvasoff', function()
+    hs.set_active(false)
+    assert(not pcall(register))
+end)
+mq.bind('/canvason', function() hs.set_active(true) end)
+mq.bind('/canvasnew', register)
+)lua");
+    REQUIRE(h.scripts->run("canvas", {}));
+    h.scripts->pulse();
+    game::NameplateCanvasFrame frame;
+    frame.viewport = {0, 0, 640, 480};
+    auto& c = frame.candidates.emplace_back();
+    c.spawn.id = 10;
+    c.spawn.incarnation = 17;
+    c.depth = 10;
+    const auto first = h.canvas.frame(frame);
+    REQUIRE(first.size() == 1);
+    REQUIRE(h.scripts->pause("canvas", true));
+    CHECK(h.canvas.frame(frame).empty());
+    REQUIRE(h.scripts->pause("canvas", false));
+    REQUIRE(h.canvas.frame(frame).size() == 1);
+    h.run("/canvasoff");
+    CHECK(h.canvas.empty());
+    h.run("/canvason");
+    CHECK(h.canvas.frame(frame).empty());
+    CHECK_FALSE(h.canvas.owner_valid(first.front().owner));
+    h.run("/canvasnew");
+    const auto fresh = h.canvas.frame(frame);
+    REQUIRE(fresh.size() == 1);
+    CHECK(fresh.front().owner != first.front().owner);
+}
+
 TEST_CASE("Lua plugin: Options sections are metadata and invalid labels preserve the old option") {
     Host h;
     h.write("options/init.lua", R"lua(
@@ -303,7 +343,8 @@ TEST_CASE("Lua plugin: canvas callbacks restore ImGui windows styles and pending
         ImGuiContext* current=ImGui::CreateContext();
         Context(){
             auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={640,480};io.DeltaTime=1.0f/60.0f;
-            io.ConfigErrorRecoveryEnableAssert=false;io.ConfigErrorRecoveryEnableDebugLog=false;io.ConfigErrorRecoveryEnableTooltip=false;
+            io.ConfigErrorRecoveryEnableAssert = false;
+            io.ConfigErrorRecoveryEnableTooltip = false;
             io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
         }
         ~Context(){if(current->WithinFrameScope)ImGui::EndFrame();ImGui::DestroyContext(current);ImGui::SetCurrentContext(previous);}

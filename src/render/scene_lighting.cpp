@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <numbers>
 
@@ -329,6 +330,13 @@ FrameBuffers::FrameBuffers(VkContext& vk, VkDeviceSize size, VkBufferUsageFlags 
 
 FrameBuffers::~FrameBuffers() {
     for (auto& b : buffers_) b.destroy(vk_.allocator());
+}
+
+void FrameBuffers::write(std::uint32_t frame_slot, VkDeviceSize offset, const void* data, VkDeviceSize size) {
+    if (offset >= size_) return;
+    const VkDeviceSize n = std::min(size, size_ - offset);
+    std::memcpy(static_cast<std::byte*>(mapped_[frame_slot]) + offset, data, static_cast<std::size_t>(n));
+    vk_check(vmaFlushAllocation(vk_.allocator(), buffers_[frame_slot].allocation, offset, n), "flush per-frame buffer");
 }
 
 void FrameBuffers::write(std::uint32_t frame_slot, const void* data, VkDeviceSize size) {

@@ -217,6 +217,7 @@ const AddonHostSlot* addon_host_slot(const std::vector<AddonHostSlot>& hosts, st
 }
 
 std::uint64_t addon_max_unpacked(AddonKind kind) {
+    if (kind == AddonKind::Animation) return kAddonMaxAnimationBytes;
     return kind == AddonKind::Script || kind == AddonKind::Ui ? kAddonMaxScriptBytes : kAddonMaxPluginBytes;
 }
 
@@ -232,7 +233,8 @@ const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string
 }
 
 const AddonPackage* addon_package_to_install(const AddonManifest& manifest, std::string_view platform) {
-    if (manifest.kind == AddonKind::Script || manifest.kind == AddonKind::Ui) return addon_package_for(manifest, "any");
+    if (manifest.kind == AddonKind::Script || manifest.kind == AddonKind::Ui || manifest.kind == AddonKind::Animation)
+        return addon_package_for(manifest, "any");
     const AddonPackage* own = platform.empty() ? nullptr : addon_package_for(manifest, platform);
     if (own || manifest.kind != AddonKind::Hosted) return own;
     return addon_package_for(manifest, "any");
@@ -281,14 +283,15 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
         } else if (f[0] == "kind") {
             if (f.size() != 2 || have_kind ||
                 (f[1] != "script" && f[1] != "plugin" && f[1] != "tool" && f[1] != "upscaler" && f[1] != "ui" &&
-                 f[1] != "hosted"))
-                return fail(error, where + ": the kind is script, plugin, tool, upscaler, ui or hosted");
+                 f[1] != "hosted" && f[1] != "animation"))
+                return fail(error, where + ": the kind is script, plugin, tool, upscaler, ui, hosted or animation");
             m.kind = f[1] == "script"     ? AddonKind::Script
                      : f[1] == "plugin"   ? AddonKind::Plugin
                      : f[1] == "tool"     ? AddonKind::Tool
                      : f[1] == "upscaler" ? AddonKind::Upscaler
                      : f[1] == "ui"       ? AddonKind::Ui
-                                           : AddonKind::Hosted;
+                     : f[1] == "hosted"   ? AddonKind::Hosted
+                                           : AddonKind::Animation;
             have_kind = true;
         } else if (f[0] == "autoload") {
             if (f.size() != 2 || have_autoload || (f[1] != "0" && f[1] != "1"))
@@ -395,6 +398,10 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
             if (f.size() != 2 || key) return fail(error, where + " has a bad key");
             key = hex_decode<32>(f[1]);
             if (!key) return fail(error, where + " has a bad key");
+        } else if (f[0] == "pack_key") {
+            if (f.size() != 2 || m.pack_key) return fail(error, where + " has a bad pack key");
+            m.pack_key = parse_pack_key(f[1]);
+            if (!m.pack_key) return fail(error, where + " has a bad pack key");
         }
         // Any other record is a later version's.
     }
@@ -403,12 +410,14 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
     if (!have_kind) return fail(error, "the add-on's manifest has no kind");
     if (m.autoload && m.kind != AddonKind::Script) return fail(error, "autoload is only for managed Lua add-ons");
     if (!have_version) return fail(error, "the add-on's manifest has no version");
-    if (!have_caps && m.kind != AddonKind::Ui)
+    if (!have_caps && m.kind != AddonKind::Ui && m.kind != AddonKind::Animation)
         return fail(error, "the add-on's manifest does not say what it needs (caps)");
     if (m.packages.empty()) return fail(error, "the add-on's manifest has no package");
     for (const auto& p : m.packages) {
         if ((m.kind == AddonKind::Script || m.kind == AddonKind::Ui) && p.platform != "any")
             return fail(error, "a script or UI package is for any platform (package any ...)");
+        if (m.kind == AddonKind::Animation && p.platform != "any")
+            return fail(error, "an animation pack is for any platform (package any ...)");
         if (m.kind == AddonKind::Plugin && p.platform == "any")
             return fail(error, "a plugin's packages are each for one platform (package linux-x64 ...)");
         if (m.kind == AddonKind::Tool && p.platform == "any")
@@ -424,6 +433,10 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
     if (m.kind == AddonKind::Upscaler && !m.caps.empty())
         return fail(error, "an upscaler asks for no capabilities (caps none)");
     if (m.kind == AddonKind::Ui && !m.caps.empty()) return fail(error, "a UI pack asks for no capabilities (caps none)");
+    // An animation pack is data: nothing of it runs.
+    if (m.kind == AddonKind::Animation && !m.caps.empty())
+        return fail(error, "an animation pack asks for no capabilities (caps none)");
+    if (m.pack_key && m.kind != AddonKind::Animation) return fail(error, "only an animation pack has a pack key");
     // A hosted add-on runs with what its host may do: it has nothing of its own to ask for.
     if (m.kind == AddonKind::Hosted && !m.caps.empty())
         return fail(error, "a hosted add-on asks for no capabilities (caps none): it has its host's");

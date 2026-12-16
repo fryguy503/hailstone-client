@@ -411,11 +411,27 @@ local function bulkDryRuns(places, busy)
   return c.n, c.err
 end
 -- Asks, then runs `mode` on the selected places if they still hold the same items (read afresh at the Yes).
-local function bulkAsk(mode, places, n)
-  local snapshots = {}
+local function bulkAsk(mode, places)
+  local n, err, plan = API.inventory.BulkItems(mode, places, true, true)
+  if err or n == 0 or not plan then
+    M.SetNote(err or "The selected items changed. Select them again.")
+    return
+  end
+  local snapshots, labels, rows, eligible = {}, {}, {}, {}
   for _, p in ipairs(places) do
     local s = sel.places[p]
     snapshots[p] = { id = s.id, serial = s.serial, quantity = s.quantity }
+  end
+  for _, r in ipairs(data.rows) do
+    if selected(r) then labels[r.place] = r._name .. " (" .. r._place .. ")" end
+  end
+  for _, p in ipairs(plan) do
+    eligible[p] = true
+    rows[#rows + 1] = labels[p]
+  end
+  local skipped = mode == "withdraw" and "Skipped or inside a bag" or "Skipped"
+  for _, p in ipairs(places) do
+    if not eligible[p] then rows[#rows + 1] = skipped .. ": " .. labels[p] end
   end
   local b = BULK[mode]
   local text = string.format("%s %d item%s?%s", b.verb, n, n == 1 and "" or "s",
@@ -430,10 +446,16 @@ local function bulkAsk(mode, places, n)
         return
       end
     end
-    local _, why = API.inventory.BulkItems(mode, places)
+    -- A job can only use the reviewed places, even if a previously skipped row becomes eligible.
+    if API.inventory.BulkItems(mode, plan, true) ~= #plan then
+      selClear()
+      M.SetNote("The selected items changed. Select them again.")
+      return
+    end
+    local _, why = API.inventory.BulkItems(mode, plan)
     M.SetNote(why)
     if not why then selClear() end
-  end }
+  end, rows = rows, summary = #places > n and (skipped .. ": " .. (#places - n)) or "" }
 end
 
 -- ---------------------------------------------------------------- the row's actions (X)
@@ -773,7 +795,7 @@ ui.window("Advanced Inventory", function()
           local subText = err or (num == 0 and "None of these" or (num .. " of the " .. #places .. " selected"))
           if sideButton("##advbulk" .. mode, num > 0 and (b.word .. " (" .. num .. ")") or b.word, subText, k, 5, rw, bh,
               err ~= nil or num == 0, mode ~= "destroy" and err == nil and num > 0) then
-            bulkAsk(mode, places, num)
+            bulkAsk(mode, places)
           end
         end
         at(5)

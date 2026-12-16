@@ -8,6 +8,8 @@
 #include "app/qol_policy.h"
 #include "app/frame_pace.h"
 #include "app/ui_refresh_option.h"
+#include "app/addon_install.h"
+#include "assets/animation_packs.h"
 #include "assets/mesh_tangents.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
@@ -237,6 +239,7 @@ bool ClientApp::choose_asset_folder() {
         if (r.reason.empty()) log::info("asset folder: none chosen yet, asking");
         else log::info("asset folder: {} {}", r.reason, r.check.is_directory ? describe(r.check) : "");
         ui::AssetPickerView view;
+        view.gamepad_enabled = config_.get_bool("gamepad.enabled", true);
         view.reason = r.reason;
         view.data_folder = platform::data_dir();
         view.recent = recent_asset_folders(config_);
@@ -269,6 +272,7 @@ void ClientApp::change_asset_folder_at_login() {
         return;
     log::info("asset folder: changing it ({} now)", game_.root().string());
     ui::AssetPickerView view;
+    view.gamepad_enabled = gamepad_ && gamepad_->settings().enabled;
     view.reason = "Choose the asset folder to play with.";
     view.data_folder = platform::data_dir();
     view.recent = recent_asset_folders(config_);
@@ -424,6 +428,11 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
     if (name == "texture_pack") {
         out.push_back("Off");
         for (auto& p : assets::texture_pack_names(platform::textures_dir())) out.push_back(std::move(p));
+    }
+    // The animation pack (display.animation_packs, one pack): "Off", then each folder of animations/.
+    if (name == "animation_pack") {
+        out.push_back("Off");
+        for (auto& p : assets::animation_pack_names(platform::animations_dir())) out.push_back(std::move(p));
     }
     // The Options window's font list (EnumerateSystemFonts): "Default" (the Arial-class font), then every family.
     if (name == "font_face") {
@@ -625,6 +634,11 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
         return assets::texture_pack_choice(config_.get_string("display.texture_folder", ""),
                                            assets::texture_pack_names(platform::textures_dir()));
     if (o == "texture_studio") return texture_studio_installed() ? 1 : 0;
+    // The animation pack: its index in option_choices("animation_pack") (0 off; -1 several packs, a path or a missing
+    // folder, which only hailstone.ini can name).
+    if (o == "animation_pack")
+        return assets::animation_pack_choice(config_.get_string("display.animation_packs", ""),
+                                             assets::animation_pack_names(platform::animations_dir()));
     if (o == "asset_folder_override") return asset_source_ == AssetFolderSource::Override ? 1 : 0;
     audio::AudioSettings s = audio_ ? audio_->settings() : audio::load_audio_settings(config_);
     if (o == "master") return s.master;
@@ -922,6 +936,19 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         log::info("texture pack: {} (from the next start)", value->empty() ? "default" : *value);
         return;
     }
+    if (o == "animation_pack") {
+        // At once: the models already built read the packs again on the file thread (as /debug_anipack reload),
+        // and each animation changes as it next starts; models built later take the new pack as they load.
+        auto value = assets::animation_pack_value(v, assets::animation_pack_names(platform::animations_dir()));
+        if (!value) return;
+        config_.set("display.animation_packs", *value);
+        save_config_soon();
+        assets::set_animation_packs(assets::animation_pack_setting(*value, platform::animations_dir()));
+        assets::set_animation_pack_keys(installed_animation_pack_keys(platform::data_dir()));
+        anipack_reload_wanted_ = true;
+        log::info("animation pack: {}", *value);
+        return;
+    }
     if (o == "texture_studio") {
         if (v == 0) return;
         std::string error;
@@ -995,6 +1022,12 @@ void ClientApp::apply_settings() {
         assets::texture_folder_setting(config_.get_string("display.texture_folder", ""), platform::textures_dir());
     if (textures != assets::texture_overrides().folder() || !settings_applied_) assets::texture_overrides().set_folder(textures);
     assets::texture_overrides().set_material_maps(config_.get_bool("display.material_maps", true));
+    // display.animation_packs: the player's animation packs (assets/animation_packs.h), first wins; models built
+    // from now on take their clips (a zone's models are built as it loads).
+    assets::set_animation_packs(
+        assets::animation_pack_setting(config_.get_string("display.animation_packs", ""), platform::animations_dir()));
+    // An installed pack's sealed files (.hsglb) open with the key its add-on record keeps.
+    assets::set_animation_pack_keys(installed_animation_pack_keys(platform::data_dir()));
     // display.mesh_tangents: the normal maps on the meshes' own tangents (assets/mesh_tangents.h), or off the per-pixel
     // frame as before; zones loaded after the change.
     assets::set_mesh_tangents_enabled(config_.get_bool("display.mesh_tangents", true));

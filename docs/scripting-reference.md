@@ -1,6 +1,6 @@
 # Scripting and plugin reference
 
-This page lists everything a script or plugin can use: the TLOs and their members, the spawn search words, the
+This page covers the TLOs and their members, the spawn search words, the
 commands, the Lua modules (`mq`, `hailstone`, `ImGui`, `ui`, `hs`) and the compiled plugin SDK
 (`sdk/hailstone_plugin.h`). It is for people writing add-ons by hand.
 
@@ -9,8 +9,8 @@ Read docs/plugins.md first. It covers where scripts and plugins live, how they a
 one. docs/addons.md covers packaging and releasing an add-on, and docs/navigation.md covers `/nav`, `/stick` and the
 `Navigation` TLO.
 
-Names follow MacroQuest, so an MQ reference mostly carries over. Where Hailstone differs, or has something MQ lacks,
-this page says so.
+Names follow MacroQuest. Some compatibility details are still open. See the
+[unverified script behavior](unknowns.md#scripts-macroquests-tlos) for the current choices and outstanding checks.
 
 ## Contents
 
@@ -44,6 +44,11 @@ this page says so.
 - **NULL.** An unknown TLO or member, a member of nothing (`Target.Level` with no target) and a value that does not
   exist are NULL. That is `nil` in Lua and the text `NULL` in `${...}`. It is never an error.
 - **Case.** TLO and member names are not case sensitive (`${me.pcthps}` works).
+- **Retained Lua values.** A root such as `mq.TLO.Target` looks up the current target. An indexed spawn or a
+  spawn from `mq.getAllSpawns()` keeps its identity even if another spawn reuses its ID. A saved buff checks the
+  owner, spell, caster and receipt time. A saved aura checks the player, position, spawn ID, icon and available
+  spawn identity. A mismatch gives `nil`, including on saved methods. Look up the slot again to act on the
+  current occupant. See [Saving a TLO for later](plugins.md#saving-a-tlo-for-later).
 - **Text form.** In `${...}`, `TRUE`/`FALSE` stand for booleans and floats get two decimals.
 - **Inheritance.** A member a type does not have is looked up on its parent: `character` → `spawn`, `buff` → `spell`,
   `groupmember` → `spawn`. If no type in the chain has the member, it is looked up on the plain value, so
@@ -111,6 +116,7 @@ manifest's `caps` (docs/addons.md).
 | `Window` | window name | `window` | a window, to ask whether it is open |
 | `Plugin` | plugin name | `plugin` | a compiled plugin, to ask whether it is loaded |
 | `EverQuest` | | `everquest` | the game state and server name |
+| `MacroQuest` | | `macroquest` | inherits `EverQuest` and shares `Build` (4), `BuildName` (`Emu`), `BuildDate`, `Version` and `Path[config]` / `Path[resources]` with `Hailstone` |
 | `Hailstone` | | `hailstone` | client information. `NativeNameplateManager` is true on builds with the built-in manager |
 | `Time` | | `time` | the computer's local time |
 | `GameTime` | | `gametime` | Norrath's time of day; NULL before the server sent it |
@@ -136,10 +142,12 @@ manifest's `caps` (docs/addons.md).
 `LineOfSight` is NULL before the zone's collision is loaded, and for a coordinate that is not a finite number below
 1 000 000 in size.
 
-A compiled plugin can add TLOs (`AddTopLevelObject`). It cannot replace one that exists. `Spell.StacksWithDiscs` is
-not given: it is a later live client's spell field (ToB and after), not in the RoF2 spell file. MQ TLOs that are missing:
-`Ground`, `Macro`, and other MQ plugins' TLOs (`Navigation` and
-`Stick` are built in).
+A compiled plugin can add TLOs (`AddTopLevelObject`). It cannot replace one that exists. Hailstone omits
+`Ground`, `Macro` and third-party MQ plugin roots unless explicitly supported. `Navigation` and `Stick` are built in.
+`Spell.StacksWithDiscs` returns NULL because its RoF2 data source is unconfirmed. The
+[open compatibility list](unknowns.md#scripts-macroquests-tlos) also covers `Spell.WillLandPet`, AA ranks,
+item spell selection and container fields, `Group.MarkNpc`, `Group.MasterLooter`, `Merchant.ItemsReceived`,
+skill names, string comparisons and numeric edge cases. A callable member need not match every MQ release.
 
 ## Data types
 
@@ -238,6 +246,8 @@ character's name.
 | `Invulnerable` | `buff` | the buff that makes the player invulnerable (SPA 40); NULL when none does |
 | `CurrentFavor`, `CareerFavor` | int | tribute favour |
 | `TributeActive` | bool | the player's tribute is on |
+| `TributeTimer` | `ticks` | the active time left, in whole ticks of 6 s (as MQ's); while off, the full period the server last sent |
+| `ActiveFavorCost` | int | the chosen benefits' cost per period (the benefit window's Active Cost). Also while tribute is off, where MQ gives NULL (a deliberate difference) |
 | `SpellShieldBonus`, `SpellDamageBonus` | int | the items' spell shielding and spell damage. Spell shielding is the whole total, past RoF2's cap of 35 (which MQ applies, and the stats window shows), since a server may allow more |
 | `PetBuff[n]` | `spell` | the spell in the pet's buff slot n |
 | `PetBuff[name]` | int | the pet buff slot that holds that spell |
@@ -799,28 +809,48 @@ The global `mq` (also `require('mq')`) in every script, Lua social and Lua plugi
 | `mq.parse(text)` | `read` | `${...}` expanded |
 | `mq.gettime()` | | milliseconds since an arbitrary start, for timing |
 | `mq.exit()` | | ends the script |
-| `mq.event(name, pattern, fn)` | `events` | calls `fn(line, arg1, ...)` for a chat line that matches the whole pattern (below) |
-| `mq.unevent(name)` | | |
+| `mq.event(name, pattern, fn [, {keepLinks = true}])` | `events` | queues a matching line for `fn(line, arg1, ...)`. By default item links are replaced with their visible text |
+| `mq.unevent(name)` | | removes the registration and any queued matches for that name |
 | `mq.doevents([name])` | | runs the handlers of the lines that matched since the last call |
 | `mq.flushevents([name])` | | drops lines that matched but have not been handled |
 | `mq.bind('/cmd', fn)` | `commands` | a command of the script's; `fn` gets the words and may `mq.delay` |
-| `mq.unbind('/cmd')` | | |
+| `mq.unbind('/cmd')` | | removes the script's command |
 | `mq.getAllSpawns()` | `read` | every spawn in the zone as `spawn` values, in an array sorted by id |
 | `mq.getFilteredSpawns(fn)` | `read` | those for which `fn(spawn)` is true |
 | `mq.imgui.init(name, fn)` | `ui` | `fn` is called every frame to draw with `ImGui` |
-| `mq.imgui.destroy(name)`, `mq.imgui.exists(name)` | | |
-| `mq.pickle(path, table)` | | writes the table as Lua to `path` under `mq.configDir`, read back with `dofile` / `loadfile`. Data only: a table holding a function is refused. At most 8 MiB a file; `mq.configDir` at most 1000 files or 64 MiB |
+| `mq.imgui.destroy(name)`, `mq.imgui.exists(name)` | | removes a registered window or returns whether it is registered, respectively |
+| `mq.pickle(path, table)` | | waits for an atomic save under `mq.configDir` or raises. Read back immediately with `dofile` / `loadfile`. At most 8 MiB per file, 1000 files and 64 MiB per directory |
+| `mq.addon(name)` | | version of the running add-on, `""` for one installed by hand, or nil |
+| `mq.CreateTexture(file)` | | `{fileName, size = {x, y}, GetTextureID}` or nil. Call `tex:GetTextureID()` again when drawing because the cached ID can change |
+| `mq.ExtractLinks(text)` | | up to 11 links in order as `{type, link, text}` records |
+| `mq.StripTextLinks(text)` | | the visible line without link markup |
+| `mq.ParseItemLink(link)` | | item fields for an item link or its body, or nil. See [Chat links](plugins.md#chat-links) |
+| `mq.LinkTypes` | | `Item` 0, `Player` 1, `Spam` 2, `Achievement` 3, `Dialog` 4, `Command` 5, `Spell` 6, `Faction` 7 and `Invalid` -1 |
 | `mq.web.*` | `web` | the script's own browser tabs (below) |
 | `mq.luaDir` | | the script folder the script was found in |
 | `mq.configDir` | | the folder `mq.pickle` writes to: the script's own `scripts/config/<script>/`, made as it starts |
 | `print(...)`, `printf(fmt, ...)` | | a line in the chat window; MacroQuest's colour codes (`\ag`, `\ax` ...) colour it (docs/plugins.md "Colour codes") |
 | `require(name)` | | `mq`, `ImGui`, `hailstone`, or a module file next to the script or in the script folders |
 
-**Event patterns** (`mq/event_pattern.h`): the pattern must match the whole line. `#*#` matches any text, as much as
-it can. `#1#`, `#2#`, ... match as little as they can and are passed to `fn` in their number's order. Neither
-matches across a line break, and any other `#` is literal. A script can have at most 256 events. A pattern can be at
-most 1024 bytes and a name 256, and all of a script's patterns together at most 32 KB. Lines that other scripts or
-plugins write raise events too.
+**Saving settings.** Use `mq.pickle` for explicit saves, outside per-frame drawing. It accepts string, boolean
+and finite numeric keys and values, plus nested tables up to 64 levels including the outer table. Cycles and
+unsupported data raise before writing. Shared tables reload as separate copies. See [Settings files](plugins.md#settings-files).
+
+**Scheduling.** Even `mq.delay(0)` waits for a later pulse, including inside a nested bind or chat handler.
+ImGui callbacks, actor handlers and press-only socials cannot wait. Pausing a script suspends its running
+threads and windows and ignores new bind calls. Chat matches can queue until resume. Stopping discards pending work.
+
+**Event patterns.** Match the entire line, ignoring ASCII case. `#*#`, `#1#` and other `#name#` wildcards take
+text up to the first occurrence of the next literal, or the remaining text at the end. They can cross line breaks.
+For example, `#*# says #1#` on `A says B says C` captures `B says C`. Only numbered captures 1..255 supply
+arguments, in number order. Gaps give empty strings. Use `##` and `||` for literal delimiters. A `|text|` expands
+embedded `${...}` at match time when the script has `read`.
+
+A script can have 256 events, names of 256 bytes and patterns of 1024 bytes each, up to 32 KiB combined.
+Empty lines and lines of 2048 bytes or more are skipped. New matches drop while 1000 are pending.
+`mq.doevents` normally waits for each handler, including through its delays. A line from code that limits
+the handler's capabilities or TLO access starts a separate thread so those limits survive each resume.
+See [Chat events](plugins.md#chat-events).
 
 ```lua
 mq.event('tell', '#1# tells you, \'#2#\'', function(line, who, what)
@@ -868,7 +898,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | Function | Gives |
 |---|---|
 | `player()` | `{spawn_id, name, level, race, class, visible_class, class_mask, cur_hp, max_hp, cur_mana, max_mana, cur_endurance, max_endurance, target_id, zone_id, game_state, in_group, in_raid, spell_book_open, buff_slots, xtarget_slots, casting_spell_id, scribing_spell_id, stand_state, pet_id, filter_pc_spells, in_zone, aa_points, aa_spent}`; `cur_hp` / `max_hp` include the items' HP |
-| `spawn(id)` | `{id, name, level, class, race, owner, guild, npc, corpse, x, y, z, heading, hp_percent, rider, mercenary, gm, body_type}`, or nil. x, y, z are the zone's coordinates and `heading` is 0..512 |
+| `spawn(id)` | `{id, incarnation, name, level, class, race, owner, guild, npc, corpse, x, y, z, heading, hp_percent, rider, mercenary, gm, body_type}`, or nil. Compare both `id` and `incarnation` to detect ID reuse. x, y, z are the zone's coordinates and `heading` is 0..512 |
 | `spawns()` | every spawn in the zone as such tables, in an array sorted by id |
 | `spell(id)` | `{id, name, class_level (16 entries, 255 cannot use), timer_id, cast_time, recovery_time, recast_time (ms), mana, target_type, skill, is_skill, gem_icon, range, ae_range, push_back, duration_formula, duration_cap (ticks), spell_type, resist, resist_adj, spell_icon, category, subcategory, cast_on_you, cast_on_other, wear_off, effects}`. `effects` has 12 1-based `{effect, base, base2, max, formula}` entries; all raw record values |
 | `item(slot [, sub])` or `item{type, slot, sub, aug}` | `{id, name, type, item_class, classes, races, icon, stack, charges, req_level, bag_slots, click_spell, scroll_spell}`. An item with a click effect adds `click_type, click_level, click_cast_time (ms), click_recast (s), click_recast_type, click_max_charges (-1 unlimited), click_ready_in (s, 0 ready)`. `sub` is the place in a bag, from 0 |
@@ -902,6 +932,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | Function | Needs | What |
 |---|---|---|
 | `chat(text [, color])` | | a chat line in one of the game's chat colours (15 yellow, 2 green, 6 grey, ...) |
+| `chat_group(title, lines)` | | posts a local, initially collapsed group of plain text rows. Returns a boolean |
 | `on_packet(stream, direction, opcode, fn)` | `packets` | `fn(opcode, data)` for each matching packet; `stream` is `'world'` or `'zone'`, `direction` `'in'` or `'out'`, and opcode 0 matches every packet. Return `true` to drop the packet, or a string to replace its data. Use `string.pack` / `string.unpack` for the layout |
 | `send_packet(stream, opcode, data)` | `packets` | sends a packet to the server |
 | `server_message(addon, payload)` | `net` | sends `payload` (at most 8192 bytes, any bytes) to the zone's server add-on named `addon` (OP_HailstoneAddonMessage, docs/protocol/rof2-packets.md "Hailstone add-on messages"); true when it went out. A stock EQEmu zone drops it |
@@ -909,13 +940,19 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `ui_function(name, fn)` | `ui` | a function the script's windows call as `hs.Plugin("<script>").<name>(...)`. Not from a Lua social, nor `option` or `menu` |
 | `option{name, label, section, min, max, get, set}` | `ui` | an option in **Options > Addons**. Optional `section` groups options within the add-on. Omit it or use an empty string for General. A 0–1 range makes a switch. |
 | `menu(label, command)` | `ui` | an entry in the EQ menu's Plugins submenu that runs `command` |
+| `ui_contribution(record)` | `ui`, `extend` | adds or replaces a notice or disabled setting at a supported location. Returns a boolean. See [Adding to a pack's window](plugins.md#adding-to-a-packs-window) |
+| `remove_ui_contribution(id)` | `ui`, `extend` | returns whether the caller's contribution was removed |
+| `nameplates.Register([name,] fn [, options])` | `read`, `ui`, `extend` | registers a [world caption](ui-api.md#optional-world-nameplate-presentations) and returns a handle, or nil and a reason |
+| `nameplates.Unregister(handle)` | `read`, `ui`, `extend` | returns whether the caller's registration was removed |
+| `nameplates.MeasureText(text [, size=16 [, font=0]])` | `read`, `ui`, `extend` | width, height and ink bounds in a table, or nil |
+| `nameplates.SpellIcon(id)` | `read`, `ui`, `extend` | texture, u0, v0, u1, v1, or nil |
 
 ### Server extensions (`extend`)
 
 | Function | What |
 |---|---|
 | `hooks{name = fn, ...}` | answers the core's questions (below) |
-| `set_active(on)` | the hooks, switches and vitals apply only while active (the default). Turn it off until the script has seen its server |
+| `set_active(on)` | the hooks, switches and vitals apply only while active (the default). Deactivation removes UI contributions and nameplate registrations. Register them again on reactivation. The script can keep running to detect its server |
 | `set_flag(name [, on])` | a rule switch: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure`, `block_fast_camp` (as [`HAILSTONE_FLAG_*`](#constants); `block_fast_camp` is `BLOCK_CLIENT_FAST_CAMP`) |
 | `set_player_classes(mask)` | the player's classes, bit c-1 for class c (multiclass) |
 | `set_character_classes(name, mask)` | a character's classes at character select; 0 removes them |
@@ -977,12 +1014,13 @@ Three Lua APIs draw windows:
 
 ### `ImGui` (MQ scripts)
 
-`ImGui = setmetatable({}, {__index = ui})`: every `ui.*` name above is reachable as `ImGui.*`. These are overridden
-to take MQ's argument and return order:
+`ImGui` inherits the script's drawing functions from `ui`. The window host functions below belong to UI packs
+and their add-on windows. The following wrappers use MQ's argument and return order.
 
 - `ImGui.Begin(name, open, flags)` returns `still_open, visible` when `open` is given, else `visible`.
-- `ImGui.Text`, `TextWrapped`, `TextDisabled` and `BulletText` take `(fmt, ...)` and string.format it.
-- `ImGui.TextColored` takes `(r, g, b, a, fmt, ...)` or `(ImVec4, fmt, ...)`.
+- `ImGui.Text`, `TextWrapped`, `TextDisabled` and `BulletText` take `(fmt, ...)`.
+- `ImGui.TextColored` takes `(r, g, b, a, fmt, ...)` or `(ImVec4, fmt, ...)`. All these text calls display
+  a lone string such as `'100%'` literally. Supplying any further argument, including nil, invokes `string.format`.
 - `ImGui.Button(label, w, h | ImVec2)`, `ImGui.SetNextWindowSize(w, h, cond | ImVec2, cond)`,
   `ImGui.SetNextWindowPos(x, y, cond | ImVec2, cond)` and
   `ImGui.SetNextWindowSizeConstraints(min_w, min_h, max_w, max_h | ImVec2 min, ImVec2 max)`.
@@ -1018,12 +1056,28 @@ rectangle (`u0, v0, u1, v1`).
 
 #### Host functions (lua_host.cpp)
 
+Available in the UI pack host. An MQ script uses `mq.imgui.init` to register its own windows. Managed frame
+IDs are local to an add-on's UI folder. The pack can use the opaque key returned in each descriptor.
+See [Unit Frame Manager](plugins.md#unit-frame-manager) for the descriptor format and presenter calls.
+
 | Function | Args → returns | What |
 |---|---|---|
 | window | (name, drawFn) → — | Register or replace a window drawn by calling drawFn each frame. A plugin's window covers the pack's of the same name |
 | base_window | () → bool | From a draw function: draw the window this one covers (false = none) |
-| GetSetting | (key [, default]) → string | A saved setting. Plugin code reads "plugin.<tag>.<key>" |
-| SetSetting | (key, value) → bool | Save a setting (refused if it holds '=' or a newline) |
+| GetSetting | (key [, default [, previous]]) → string or default | Reads the caller's setting, returning the default (nil if omitted) when absent. An equal previous string can be reused |
+| SetSetting | (key, value) → bool | Saves a setting. Keys cannot contain `=`. Keys and values cannot contain line breaks or NUL |
+| FlushSettings | () → bool | The pack can request a confirmed save. Returns false for an add-on |
+| managed_frame_register | (id, descriptor) → bool | Register an add-on frame |
+| managed_frame_unregister | (id) → bool | Remove an active registration |
+| managed_frames | () → array | List the caller's descriptors, or all frames for the pack |
+| managed_frame_revision | ([id]) → registration, settings, layout | Without an ID the first result is the list revision. An unknown ID gives nil as the first result |
+| managed_frame_settings | (id) → table or nil | Fresh settings table, empty for defaults, nil for an unknown frame |
+| managed_frame_set_settings | (key, values) → bool | Pack only. Save the frame's settings |
+| managed_frame_publish_rect | (id, x, y, width, height) → bool | Publish a drawn rectangle in screen pixels |
+| managed_frame_rect | (key) → x, y, width, height or no results | Read a recent attachment rectangle |
+| managed_frame_open | (id [, "Arrange"]) → bool | Request a frame in the manager |
+| managed_frame_take_open | () → key, arrange or no results | The pack's Unit Frame Manager consumes a pending request once |
+| managed_frame_hud | (id, operation, ...) → up to two results | Calls the pack's presenter during drawing for `scale`, `window`, `drag` or `menu`. The pack registers its presenter with `managed_frame_hud(fn)` |
 | DisableWindow | (name) → — | Turn a script window off (saved) |
 | Log | (text) → — | Write a line to the client log |
 
@@ -1135,6 +1189,7 @@ rectangle (`u0, v0, u1, v1`).
 | EndTable | () → — | |
 | TableNextRow | () → — | |
 | TableNextColumn | () → bool | |
+| TableSetColumnIndex | (column) → bool | 0-based, returns false without an active row or for an invalid column |
 | TableSetupColumn | (label [, flags [, width [, user_id]]]) → — | `user_id` comes back in `TableSortSpecs` |
 | TableSetupScrollFreeze | (cols, rows) → — | |
 | TableHeadersRow | () → — | |
@@ -1184,14 +1239,15 @@ rectangle (`u0, v0, u1, v1`).
 | IsKeyDown | (key) → bool | ui.Key value, or Ctrl/Shift/Alt/Super modifiers |
 | IsKeyPressed | (key) → bool | Went down this frame (no repeat) |
 | CaptureKeyboard | () → — | Keyboard goes to the UI next frame |
-| GetIO | () → {width, height, fps, ctrl, shift, alt, wheel, mouseDX, mouseDY, uiScale, nav_active, nav_visible, typing} | One shared table, its values the frame's. Read-only: a write raises an error |
+| GetIO | () → {width, height, fps, ctrl, shift, alt, wheel, mouseDX, mouseDY, uiScale, fontRevision, nav_active, nav_visible, typing} | Shared read-only table. Font revision can change within a frame |
 | GetTime | () → seconds | On a cached HUD a window that reads it, `GetFrameCount` or `GetIO().fps` is drawn on every refresh (docs/dev-ui.md "Kept windows") |
 | Clock | () → seconds | `GetTime`, but a cached HUD still keeps the window: say when what you drew from it changes with `RedrawIn` |
 | RedrawIn | (seconds) → — | The window drawing is kept until then at most (`0`: drawn again on the next refresh). The earliest asked wins |
 | Seconds | () → int | `GetTime` in whole seconds. A cached HUD still keeps a window that reads it, and draws it again at the next whole second: for a refresh or a timeout counted in seconds |
 | GetFrameCount | () → int | the frame number: ImGui's count widened to 64 bits, so it only grows and never wraps |
+| MemoFrame | () → int | frame number for a window's private cache. Use `FrameShared` to share read dependencies across windows |
 | FrameShared | (key, build) → value | `build()` once a frame for every window asking for `key` (any value but nil; a local table keeps it the module's own), its value shared. A cached HUD keeps a window given the value only while what `build` read is unchanged, as if it had read it itself |
-| StateRevision | () → int | changes whenever a setting, an option or another script action may have changed what windows read: a cache key that does not make the window drawn every refresh |
+| StateRevision | ([withOwner]) → revision [, owner] | Cache key for setting and script changes. With `true` also returns the settings owner's folder tag, or nil for the pack |
 | Invalidate | () → — | Lua state other windows read has changed: every window draws on the next refresh instead of being kept |
 
 #### Drag and drop (string payloads)
@@ -1261,7 +1317,8 @@ and `CursorSlot` (33) are fields, not functions.
 The `hs.UI` services added since are documented in docs/ui-api.md only, with flat names of their own: `UiImage`
 (assets), `ItemExpTransfer*` and `ItemDisplay*Transfer` (evolving), `Extension*` (extensions), `UiHook*` (hooks),
 `Interface*` (interfaces), `MapPolicy` (map) and `Nameplate*` (nameplates). docs/ui-api-reference.md maps every
-flat name to its `hs.UI` one.
+flat name to its `hs.UI` one. See [window lists and checked actions](ui-api.md#window-list-conventions)
+for row tokens, revisions and which lists include subject identity.
 
 The **item table** that `hs.Item`, `SlotItem`, `BagSlotItem`, `BankItem` and others return is `{name, id, icon,
 count, charges, stackSize, stackable, bagSlots, weight, magic, lore, type, size, ac, hp, mana, category, sellable}`,
@@ -1301,6 +1358,8 @@ plus `cooldown` (0..1 of the recast left) on the slot readers while a recast run
 |---|---|---|---|
 | ReplaceWindow | (name [, sizable]) → shown, x, y, w, h, sized, place | Call every frame from a replacing window. Marks the stock window replaced and gives its INI place. A plugin cannot replace "PluginConsent", "AddonPolicy" nor the dialogs that act when answered (ConfirmationDialogBox, TradeWnd, GiveWnd, QuantityWnd, BazaarConfirmationWnd, GroupInvite, RespawnWnd, LargeDialogWindow, TaskSelectWnd) | — |
 | WindowShown | (name) → bool | ReplaceWindow's `shown` alone (also counts as replaced), with no place worked out | — |
+| PeekWindowShown | (name) → bool | Read visibility without claiming the window | — |
+| TargetIdentity | () → token, meterMatches, context, incarnation \| nil | Display identity of the current in-zone actor and whether its player aggro reading is available | — |
 | WindowPlaced | (name, x, y, w, h [, sizable]) → — | Report where the window is this frame, stored in the UI ini | — |
 | ShowWindow | (name, show) → — | Show or hide a game window | commands |
 | WindowTitle | (name) → string | Title the game set ("" = the XML's) | — |
@@ -1335,7 +1394,9 @@ plus `cooldown` (0..1 of the recast left) on the slot readers while a recast run
 | SetSlider | (window, child, value) → ok | Drag the slider to a value | actions |
 | ComboInfo | (name, child) → {choices}, selected \| nil | Combo choices and the chosen one (0-based) | — |
 | ComboSelect | (name, child, index) → ok | Pick a combo choice (0-based) | actions |
-| ListInfo | (name, child) → rows, columns, selected, labels, widths \| nil | List shape | — |
+| ListInfo | (name, child) → rows, columns, selected, labels, widths [, multi] \| nil | The optional selection uses zero-based row keys | — |
+| ListRange | (name, child, first, count [, known [, into]]) → revision, rows, total \| nil | Up to 256 rows from zero-based first. An unchanged revision returns nil for rows | — |
+| ListActivate | (name, child, row, token [, button [, column [, mods]]]) → ok | Check the ListRange token and dispatch a current enabled row | actions |
 | ListRow | (name, child, row) → texts, r, g, b [, tex,u0,v0,u1,v1] | Row (0-based). texts.altRight / .comboColumn / .iconColumn / .colors / .disabled (a line the window left disabled) | — |
 | ListClick | (name, child, row [, "left"\|"right"\|"double" [, column [, mods]]]) → ok | Click a list row. mods: 1 shift, 2 ctrl | actions |
 | ListHeaderClick | (name, child, column) → ok | Click a column header (0-based) | actions |
@@ -1467,7 +1528,7 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | SetItemSellMarked | (id, name, on) → stored | Mark or unmark every copy as Sell; a kept item is not marked. stored: kept for the character (false before one is in the world) | actions |
 | SetItemsSellMarked | ({{id, name}…}, on) → stored | SetItemSellMarked for many items at once, with one write (up to 4096; name optional) | actions |
 | ItemStats | () → {{key, label}} (array pairs) | Stats the window filters and sorts by | — |
-| BulkItems | (mode, {place…} [, dry]) → count, err\|nil [, asked] | Bulk "sell", "destroy", "tribute" or "withdraw" (bank to your packs, never equipped) of the chosen items; Keep-marked items are refused. A destroy asks the client's confirmation first (count, nil, true) unless Fast Item Destroy is on, in a window of the client's own that no script can answer | actions |
+| BulkItems | (mode, {place…} [, dry [, details]]) → count, err\|nil [, asked\|plan] | Bulk "sell", "destroy", "tribute" or "withdraw" (bank to your packs, never equipped). Keep excludes items except for withdrawal. With dry and details both true, the third result lists eligible places in job order. A destroy asks the client's confirmation first (count, nil, true) unless Fast Item Destroy is on, in a window of the client's own that no script can answer | actions |
 | TakeItemSearch | () → text\|nil | /finditem's search, once | — |
 
 #### Abilities (lua_ui_abilities.cpp)
@@ -1558,6 +1619,7 @@ achievement and reward-selection APIs.
 | ChatReplyNames | () → {names} | The players to reply to, newest first (the Reply to... menu's); the reply index stays | — |
 | ChatPage | (slot) → -1\|1\|nil | PageUp / PageDown for this window, once. Nil to plugin code | — |
 | ChatLink | (slot, message, data) → — | A link clicked in the output (27 item, 1001 name, 1002 achievement). An item link's data in ChatText's STML is `x` and the tag as hex, so the sender's text cannot add markup; a raw tag is taken too | commands |
+| ChatLinkColors | () → item, achievement | The two chat link colors as `0xRRGGBB`. Say links use the item color. | — |
 | ChatActivate | (slot) → — | Make it the active window | commands |
 | ChatMenu | (slot[, modern]) → — | Opens the window's full menu at the mouse. With true, uses the Modern menu for a logical tab slot. | — |
 | ChatSetAlwaysHere | (slot, on) → — | Always Chat Here | commands |
@@ -1707,7 +1769,8 @@ An item display's stat rows name the stat each shows: `hs.Text("ItemDisplayWindo
 | gamepad.set_setting | (name, value) → ok | Set and save to hailstone.ini | commands |
 | gamepad.rumble | (low, high, ms) → ok | Rumble | — |
 | gamepad.request_focus | (window) → — | Menu mode, ImGui focus on that window | commands |
-| gamepad.drop_cursor | () → ok | Drop the cursor item on the ground | actions |
+| gamepad.drop_cursor | () → ok | True when prompting or sending a drop request | actions |
+| gamepad.request_drop_cursor | () → status | `empty`, `refused`, `confirm` or `sent`. A local result before any server reply | actions |
 | gamepad.takes_b | () → — | A window closes itself on B this frame | — |
 
 #### Plugins (lua_ui_plugins.cpp)
@@ -1720,7 +1783,9 @@ AddonPolicy and AddonPolicyAction are refused to plugin code (nil / false).
 | Plugin | (name) → p\|nil | Plugin object: p.name, p.owner, p.f() calls, p.call('f') | self |
 | PluginOptions | () → {{plugin, owner, name, label, min, max, value, section}} | Add-on options. `section` is always a string and is empty when omitted. | self |
 | SetPluginOption | (plugin, name, value) → — | Set a plugin option | self |
-| PluginMenu | () → {{plugin, owner, label, command}} | Plugin menu entries (a plugin's own alone) | self |
+| PluginHasFunction | (plugin, name) → bool | Check for a callable export without invoking it | self |
+| PluginMenu | () → {{plugin, owner, label, command, token}} | Plugin menu entries (a plugin's own alone) | self |
+| PluginMenuActivate | (token) → ok | Dispatch the observed entry while its registration is current | self |
 | PluginMenuClick | (i) → — | Run entry i of PluginMenu's list as its owner | self |
 | PluginConsent | () → {server, serial, warning, plugins={{name, file, size, sha256, short}}} \| nil | Pending consent question for the server's compiled plugins | self |
 | AnswerPluginConsent | (true\|false\|nil, serial) → ok | Answer the question with that serial (nil = ask later); false when it is not the one pending, or the caller is not the shipped interface's own code | self |

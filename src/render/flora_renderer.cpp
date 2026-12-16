@@ -13,6 +13,7 @@
 #include "assets/zone.h"
 #include "assets/zone_flora.h"
 #include "core/log.h"
+#include "render/lighting_plus.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
 #include "render/scene_shader.h"
@@ -50,7 +51,7 @@ namespace {
 // flora.vert / flora.frag's Frame buffer.
 struct FloraFrame {
     glm::vec4 classic{0.0f}; // rgb the classic lighting's one light (linear), w 1 modern
-    glm::vec4 params{0.0f};  // x the pushers
+    glm::vec4 params{0.0f};  // x the pushers, y the enhanced cutout sample count
     std::array<glm::vec4, FloraRenderer::kMaxPushers> pushers{};
 };
 
@@ -74,6 +75,12 @@ float flora_keep(float d) {
     if (d <= kFloraReach) return 1.0f;
     const float r = kFloraReach / d;
     return r * r;
+}
+
+float flora_coverage(float keep, float rank) {
+    // Spread each plant's removal over the final fifth of its own retention band.
+    const float t = std::clamp((keep - rank) / std::max(0.00001f, 0.2f * (1.0f - rank)), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
 }
 
 namespace {
@@ -163,7 +170,7 @@ FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std:
         assets::Image white;
         white.width = white.height = 1;
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
-        textures_.push_back(upload.texture(white));
+        textures_.push_back(upload.immutable_texture(white));
         // Each definition's texture, once per name.
         std::vector<std::pair<std::string, std::uint32_t>> loaded;
         for (const auto& def : zone_.flora.definitions) {
@@ -180,7 +187,7 @@ FloraRenderer::FloraRenderer(VkContext& vk, const assets::Zone& zone, const std:
                 if (data) bytes = std::span<const std::byte>(*data);
                 if (auto image = assets::decode_game_texture(def.texture, bytes, {.reads_alpha = true})) {
                     slot = static_cast<std::uint32_t>(textures_.size());
-                    textures_.push_back(upload.texture(*image, TextureUse::Color));
+                    textures_.push_back(upload.immutable_texture(*image, TextureUse::Color));
                 } else {
                     log::debug("flora texture {} not found", def.texture);
                     // Hailstone's zone flora leaves out a donor's plant without its picture (elddar.eqg's flowers
@@ -433,9 +440,14 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
                 continue;
             }
             // Past kFloraReach, a share of the plants by distance, the same ones from frame to frame (by index).
-            if (dist2 > kFloraReach * kFloraReach &&
-                static_cast<float>((i * 2654435761u) >> 8 & 0xffffu) / 65536.0f >= flora_keep(std::sqrt(dist2)))
-                continue;
+            float coverage = 1.0f;
+            if (dist2 > kFloraReach * kFloraReach) {
+                const float rank = static_cast<float>((i * 2654435761u) >> 8 & 0xffffu) / 65536.0f;
+                const float keep = flora_keep(std::sqrt(dist2));
+                if (rank >= keep) continue;
+                if (modern && vk_.scene_options().quality.materials)
+                    coverage = flora_coverage(keep, rank);
+            }
             // Behind the camera, out of reach of the view.
             glm::vec4 clip = view_proj * glm::vec4(p.position + glm::vec3(0.0f, 0.0f, p.height * 0.5f), 1.0f);
             if (clip.w < -std::max(p.width, p.height)) continue;
@@ -447,6 +459,7 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
             if (def.quad_texture) quarter = static_cast<std::uint32_t>(std::clamp(def.texture_index, 0, 3));
             GpuPlant g;
             g.position_turn = glm::vec4(p.position, glm::radians(p.rotation));
+            fade *= coverage;
             g.size = glm::vec4(p.width * fade, p.height * fade, def.sway ? def.sway_displacement : 0.0f,
                                def.sway ? std::max(def.sway_period, 0.1f) : 0.0f);
             if (def.inherit_vertex_color) g.color = p.color; // the terrain's colour (RGBA bytes), 0x80 the neutral grey
@@ -475,6 +488,7 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
         to_linear(glm::min(glm::vec3(lighting.ambient) + glm::vec3(lighting.directional) * 0.5f, glm::vec3(1.0f))),
         modern ? 1.0f : 0.0f);
     ff.params.x = static_cast<float>(pushers_.size());
+    if (modern && vk_.scene_options().quality.materials) ff.params.y = static_cast<float>(vk_.scene_samples());
     std::copy(pushers_.begin(), pushers_.end(), ff.pushers.begin());
     frame_buffers_->write(frame.frame_slot, &ff, sizeof(ff));
     VkCommandBuffer cmd = frame.cmd;

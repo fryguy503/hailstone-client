@@ -76,6 +76,7 @@ void set_bool(lua_State* L, const char* k, bool v) {
 
 std::int32_t as_id(std::uint32_t spell) { return spell == game::kNoSpell ? -1 : static_cast<std::int32_t>(spell); }
 
+// hs.SpellBook() returns an array of scribed spell records with zero-based slot and optional zero-based gem.
 int SpellBook(lua_State* L) {
     auto& h = host(L);
     // The names made for a row, in a box the state owns across their pushes (plugin/lua_keep.h).
@@ -130,6 +131,8 @@ int SpellBook(lua_State* L) {
     return 1;
 }
 
+// hs.SpellBookState() returns a table with book, posture, memorization and cursor state and a one-based gems array.
+// It returns an empty table while disconnected.
 int SpellBookState(lua_State* L) {
     auto& h = host(L);
     lua_createtable(L, 0, 10);
@@ -160,6 +163,7 @@ int SpellBookState(lua_State* L) {
     return 1;
 }
 
+// hs.SpellIcon(icon) returns texture, u0, v0, u1, v1 or nil if the texture is unavailable.
 int SpellIcon(lua_State* L) {
     auto& h = host(L);
     auto icon = h.textures ? h.textures->spell_icon(static_cast<std::int32_t>(luaL_checkinteger(L, 1))) : std::nullopt;
@@ -175,6 +179,7 @@ int SpellIcon(lua_State* L) {
     return 5;
 }
 
+// hs.SpellBookClick(slot) returns true if the click on a zero-based slot requested scribing or picked up a spell.
 int SpellBookClick(lua_State* L) {
     auto& h = host(L);
     int slot = held_int(luaL_checkinteger(L, 1));
@@ -197,12 +202,14 @@ int SpellBookClick(lua_State* L) {
     return 1;
 }
 
+// hs.SpellBookSwap(slot) clicks a zero-based book slot for a swap and returns nothing.
 int SpellBookSwap(lua_State* L) {
     auto& h = host(L);
     if (h.conn) h.conn->spell_book_swap_click(held_int(luaL_checkinteger(L, 1)));
     return 0;
 }
 
+// hs.SpellBookMemorize(slot, gem) requests memorization from the book. Both indices start at zero. Returns nothing.
 int SpellBookMemorize(lua_State* L) {
     auto& h = host(L);
     int slot = held_int(luaL_checkinteger(L, 1)), gem = held_int(luaL_checkinteger(L, 2));
@@ -220,6 +227,7 @@ int SpellBookMemorize(lua_State* L) {
     return 0;
 }
 
+// hs.ShowSpell(spellId [, temporary]) opens the spell display and returns nothing.
 int ShowSpell(lua_State* L) {
     host(L).show_spell(static_cast<std::int32_t>(luaL_checkinteger(L, 1)), lua_toboolean(L, 2) != 0);
     return 0;
@@ -241,6 +249,8 @@ struct SlotLinesCache {
     lua_Integer revision = 0;
 };
 
+// hs.SpellSlotLines(spellId [, knownRevision]) returns revision, text or just revision when unchanged.
+// It returns nil when the spell is unknown or slot details are disabled.
 int SpellSlotLines(lua_State* L) {
     auto& h = host(L);
     const auto id = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
@@ -273,6 +283,7 @@ int SpellSlotLines(lua_State* L) {
     return 2;
 }
 
+// hs.SpellDetails(spellId) returns title, description or nil for an unknown spell.
 int SpellDetails(lua_State* L) {
     auto& h = host(L);
     const game::SpellData* s =
@@ -295,7 +306,7 @@ int SpellDetails(lua_State* L) {
     return 2;
 }
 
-// The actual display instance, not a lookup by its (possibly non-unique) title.
+// hs.DisplaySpellId(index) returns the spell ID for the one-based display instance, or nil.
 int DisplaySpellId(lua_State* L) {
     lua_Integer n = luaL_checkinteger(L, 1);
     const auto& displays = host(L).spell_displays;
@@ -307,6 +318,7 @@ int DisplaySpellId(lua_State* L) {
     return 1;
 }
 
+// hs.DisplayItemData(index) returns the item record for the one-based item display index, or nil.
 int DisplayItemData(lua_State* L) {
     lua_Integer n = luaL_checkinteger(L, 1);
     const auto* displays = host(L).item_displays;
@@ -344,6 +356,7 @@ int DisplayItemData(lua_State* L) {
     return 1;
 }
 
+// hs.SpellSets() returns a one-based array of {name, inUse, spells} records, including unused slots.
 int SpellSets(lua_State* L) {
     auto& h = host(L);
     lua_createtable(L, game::kSpellLoadouts, 0);
@@ -380,6 +393,8 @@ std::array<std::int32_t, game::kLoadoutGems> loadout_spells(lua_State* L, int id
     return spells;
 }
 
+// hs.SaveSpellSet(name) saves the current gems and returns nothing. hs.SaveSpellSet(name, spells) takes a one-based
+// array of spell ids (-1 for empty) and returns the one-based set index or nil on failure.
 int SaveSpellSet(lua_State* L) {
     auto& h = host(L);
     if (lua_isnoneornil(L, 2)) {
@@ -398,6 +413,8 @@ int SaveSpellSet(lua_State* L) {
     return 1;
 }
 
+// hs.EditSpellSet(index, name, spells) takes a one-based set index and a spell array as for hs.SaveSpellSet.
+// Returns the resulting one-based index or nil on failure.
 int EditSpellSet(lua_State* L) {
     auto& h = host(L);
     int n = held_index(luaL_checkinteger(L, 1));
@@ -412,12 +429,14 @@ int EditSpellSet(lua_State* L) {
     return 1;
 }
 
+// hs.MemorizeSpellSet(index) returns whether the client accepted the one-based set index for memorization.
 int MemorizeSpellSet(lua_State* L) {
     auto& h = host(L);
     lua_pushboolean(L, h.conn && h.conn->memorize_loadout(held_index(luaL_checkinteger(L, 1))));
     return 1;
 }
 
+// hs.DeleteSpellSet(index) deletes the set at the one-based index and returns nothing.
 int DeleteSpellSet(lua_State* L) {
     auto& h = host(L);
     if (h.conn) h.conn->delete_loadout(held_index(luaL_checkinteger(L, 1)));

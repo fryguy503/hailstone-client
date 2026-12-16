@@ -16,7 +16,10 @@
 #include "platform/window.h"
 #include "render/actor_capacity.h"
 #include "render/actor_renderer.h"
+#include "render/flora_renderer.h"
 #include "render/particle_renderer.h"
+#include "render/render_quality.h"
+#include "render/zone_texture_stream.h"
 #include "render/pipeline_objects.h"
 #include "scratch_dir.h"
 #include "ui/imgui_vk_textures.h"
@@ -24,6 +27,101 @@
 #include "web/browser_host.h"
 
 using namespace hailstone;
+
+TEST_CASE("Quality presets preserve defaults, allow overrides and bound the UI keys") {
+    using namespace render;
+    const auto original = render_quality({});
+    CHECK(original.culling == CullMode::Cpu);
+    CHECK_FALSE(original.streaming);
+    CHECK_FALSE(original.indirect);
+    const auto economy = render_quality({1});
+    CHECK(economy.culling == CullMode::Adaptive);
+    CHECK(economy.streaming);
+    CHECK(economy.animation_lod);
+    CHECK_FALSE(economy.materials);
+    const auto balanced = render_quality({2});
+    CHECK(balanced.horizons);
+    CHECK(balanced.materials);
+    CHECK_FALSE(balanced.reflections);
+    const auto cinema = render_quality({3, 3, 1, 2});
+    CHECK(cinema.culling == CullMode::Gpu);
+    CHECK_FALSE(cinema.streaming);
+    CHECK(cinema.animation_lod);
+    CHECK(cinema.reflections);
+    CHECK(cinema.atmosphere);
+    CHECK(cinema.indirect);
+    CHECK_FALSE(original.world_light);
+    CHECK_FALSE(balanced.world_fx);
+    CHECK(cinema.world_light);
+    CHECK(cinema.world_fx);
+    CHECK_FALSE(render_quality({3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}).world_light);
+    CHECK(quality_limit("world_fx") == 2);
+    CHECK(quality_limit("animation_lod") == 2);
+    CHECK(quality_limit("render_preset") == 3);
+    CHECK(quality_limit("unknown") == -1);
+}
+
+TEST_CASE("Ray lighting is a separate opt-in at device creation") {
+    CHECK_FALSE(render::DeviceOptions{}.ray_light);
+    CHECK(render::quality_limit("ray_light") == -1);
+}
+
+TEST_CASE("Adaptive culling ignores warmup and needs a sustained GPU win") {
+    auto winner = [](double gpu) {
+        render::CullTrial trial;
+        bool active = false;
+        for (int i = 0; i < 240; ++i)
+            active = trial.sample(i % 60 < 12 ? 80.0 : active ? gpu : 2.0);
+        CHECK(trial.decided());
+        for (int i = 0; i < 1800; ++i) CHECK(trial.sample(4) == active);
+        CHECK_FALSE(trial.sample(2));
+        return active;
+    };
+    CHECK(winner(1.8));
+    CHECK_FALSE(winner(1.96));
+    CHECK_FALSE(winner(2.1));
+    CHECK_FALSE(winner(120));
+}
+
+TEST_CASE("Character and zone texture detail share heap headroom") {
+    using namespace render::zone_stream;
+    constexpr std::uint64_t mib = 1 << 20;
+    for (auto total : {0u, 3u, 120u, 1024u}) {
+        auto bytes = total * mib;
+        CHECK(pool_share(bytes, true, true) + pool_share(bytes, false, true) == bytes);
+        CHECK(pool_share(bytes, true, true) <= 64 * mib);
+        CHECK(pool_share(bytes, false, false) == bytes);
+    }
+    CHECK(pool_share(120 * mib, true, true) == 30 * mib);
+    CHECK(pool_share(120 * mib, true, true, 115 * mib) == 5 * mib);
+    CHECK(pool_share(120 * mib, false, true, 200 * mib) == 0);
+    CHECK(pool_share(120 * mib, true, false) == 64 * mib);
+}
+
+TEST_CASE("Distant vegetation shrinks smoothly before each plant leaves the retained fraction") {
+    CHECK(render::flora_coverage(1, 0.75f) == 1);
+    CHECK(render::flora_coverage(0.775f, 0.75f) == doctest::Approx(0.5));
+    CHECK(render::flora_coverage(0.75f, 0.75f) == 0);
+    CHECK(render::flora_coverage(0.23f, 0.5f) == 0);
+}
+
+TEST_CASE("Only small, distant, non-focus characters can reduce their animation rate") {
+    using render::pose_interval_ms;
+    CHECK(pose_interval_ms(89, 1, false) == 0);
+    CHECK(pose_interval_ms(130, 1, false) == 33);
+    CHECK(pose_interval_ms(300, 2, false) == 66);
+    CHECK(pose_interval_ms(300, 20, false) == 0);
+    CHECK(pose_interval_ms(300, 1, true) == 0);
+}
+
+TEST_CASE("Character detail keeps a wider exit band but always obeys the remaining heap budget") {
+    using namespace render;
+    CHECK(actor_detail_fits(actor_detail_priority(120.0f, false), 12, 12));
+    CHECK_FALSE(actor_detail_fits(actor_detail_priority(121.0f, false), 12, 12));
+    CHECK(actor_detail_fits(actor_detail_priority(150.0f, true), 12, 12));
+    CHECK_FALSE(actor_detail_fits(actor_detail_priority(151.0f, true), 12, 12));
+    CHECK_FALSE(actor_detail_fits(actor_detail_priority(1.0f, true), 12, 11));
+}
 
 TEST_CASE("Actor resources leave room for other pools and grow previews only on demand") {
     using namespace render;

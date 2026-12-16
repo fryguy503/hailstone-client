@@ -174,6 +174,11 @@ namespace {
 
 } // namespace
 
+namespace {
+// The idle fidgets 0x4afe60 plays after 5 s still: O01 (standing), O02 (after an action), O03 (seated).
+bool idle_fidget(std::string_view code) { return code == "O01" || code == "O02" || code == "O03"; }
+} // namespace
+
 SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput& in,
                                        const std::function<const assets::AnimationClip*(std::string_view)>& find_clip,
                                        bool clip_done,
@@ -187,6 +192,18 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
         // The same animation asked again does not restart it (0x4b0900); a
         // one-shot clip then holds its last frame.
         bool same = st.started && clip == st.clip && reverse == st.reverse;
+        // Hailstone (animation packs): an idle fidget a pack fills with the clip already playing (its stand or seated
+        // loop standing in for a fidget it lacks), or the stand after it, goes on with that clip instead of starting
+        // it again from its first frame, which showed as a twitch. A game clip never resolves so (look-only).
+        if (!same && st.started && reverse == st.reverse && (idle_fidget(clip) || idle_fidget(st.clip)))
+            if (const assets::AnimationClip* a = find_clip(clip); a && a->from_pack && a == find_clip(st.clip))
+                same = true;
+        // An animation pack's clip settings (assets::AnimationClip::pack_loop, pack_speed): a turn the manifest
+        // loops keeps stepping while the spawn turns; a Hailstone extension, look-only.
+        if (const assets::AnimationClip* a = find_clip(clip)) {
+            if (a->pack_loop) loop = *a->pack_loop;
+            rate *= a->pack_speed;
+        }
         SpawnAnimChoice c{clip, reverse, rate, loop, !same, blend_ms, anim, in.follow_up};
         st.started = true;
         st.track.clear();
@@ -321,6 +338,15 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
     }
 
     // Old-style (classic) models.
+    // A crouched spawn that has just stopped: 0x4afe60 plays the crouch (L08, at 10000, held at its last frame)
+    // when the display time equals +0x360, but nothing here sets +0x360 to the display time as a spawn stops
+    // (moving clears it to 0), so the crouched walk (L06, looping) went on after a ducking spawn stopped. Safest
+    // behaviour until the original's write of +0x360 is traced (docs/unknowns.md "Crouched stop"): a crouched
+    // spawn still (and not turning) while its duck walk plays counts as "still since now", which plays the crouch
+    // once; a duck-down still playing, standing spawns and turning in a crouch keep the paths they had.
+    if (in.stand_state == 111 && st.anim == num(AnimationType::DuckWalk) && !in.turning && !in.mounted &&
+        mech::movement_still(vy, vx, vz, fpu))
+        st.still_since = in.now_ms;
     mech::OldStyleAnimInput o;
     o.speed_y = vy;
     o.speed_x = vx;
@@ -498,6 +524,18 @@ float classic_action_rate(std::uint8_t anim, float speed, std::uint16_t race, st
                           bool tunic_point, bool luclin_elementals) {
     const float pre = mech::old_action_speed(anim, speed, race, gender, tunic_point);
     return static_cast<float>(mech::old_model_anim_speed(anim, pre, race, gender, tunic_point, luclin_elementals));
+}
+
+float pack_action_rate(std::uint8_t anim, float speed, std::uint16_t race, std::uint8_t gender, bool tunic_point,
+                       bool luclin_elementals) {
+    constexpr std::uint8_t kFemale = 1, kMale = 0;
+    constexpr std::uint16_t kRaceBarbarian = 2;
+    const bool attack = anim == num(AnimationType::Piercing) || anim == num(AnimationType::TwoHandBluntPiercing) ||
+                        (race == kRaceBarbarian && anim == num(AnimationType::ThrowOrOneHandSlash));
+    const bool female_attack = tunic_point && gender == kFemale && attack;
+    // Read as the male's: 0x4afc90's only test of gender 1 is that doubling, and 0x4b15b0's pre-processing tests
+    // gender 2 alone, so nothing else changes.
+    return classic_action_rate(anim, speed, race, female_attack ? kMale : gender, tunic_point, luclin_elementals);
 }
 
 bool classic_idle_request(std::uint8_t requested) {

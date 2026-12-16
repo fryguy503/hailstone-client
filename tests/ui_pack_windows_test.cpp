@@ -2071,6 +2071,118 @@ end
     }
 }
 
+TEST_CASE("UI packs: character and inventory actions stay on the screen at high scale") {
+    struct ScaleGuard {
+        float previous = ui::ui_scale();
+        ~ScaleGuard() { ui::set_ui_scale(previous); }
+    } scale_guard;
+    test::ScratchDir scratch("ui_pack_action_bounds");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    const auto source = fs::path(__FILE__).parent_path().parent_path() / "ui";
+    for (const char* pack : {"modern", "gamepad"}) fs::copy(source / pack, dir / pack, fs::copy_options::recursive);
+    std::ofstream(dir / "UI_Test_Server.ini") << "[Tips]\nShowTips=0\nShowTOTD=0\n";
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        const bool gamepad = pack == "gamepad";
+        const float scale = gamepad ? 1.0f : 2.0f;
+        ui::set_ui_scale(scale);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        ImFontConfig font;
+        font.SizePixels = 15.0f * scale;
+        io.Fonts->AddFontDefault(&font);
+        ImGui::GetStyle().ScaleAllSizes(scale);
+        auto observe = [&](Session& s) {
+            s.display_size = gamepad ? ImVec2(720, 700) : ImVec2(1280, 720);
+            s.host.ui_ready = true;
+            REQUIRE(luaL_dostring(s.lua.state(), R"lua(
+                local frame = -1
+                local function observe(button)
+                    return function(id, ...)
+                        local clicked = button(id, ...)
+                        if ui.GetFrameCount() ~= frame then frame, bounds = ui.GetFrameCount(), {} end
+                        bounds[id] = { ui.GetItemRect() }
+                        return clicked
+                    end
+                end
+                ui.Button, ui.InvisibleButton = observe(ui.Button), observe(ui.InvisibleButton)
+            )lua") == LUA_OK);
+        };
+        auto check = [](Session& s, const char* id) {
+            CAPTURE(id);
+            auto* L = s.lua.state();
+            lua_getglobal(L, "bounds");
+            REQUIRE(lua_istable(L, -1));
+            lua_getfield(L, -1, id);
+            REQUIRE(lua_istable(L, -1));
+            std::array<float, 4> v{};
+            for (int i = 0; i < 4; ++i) {
+                lua_rawgeti(L, -1, i + 1);
+                v[static_cast<std::size_t>(i)] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 2);
+            ImRect rect(v[0], v[1], v[2], v[3]);
+            CHECK(ImRect(0, 0, s.display_size.x, s.display_size.y).Contains(rect));
+            CHECK(rect.GetWidth() > 0);
+            CHECK(rect.GetHeight() > 0);
+            return rect;
+        };
+        if (!gamepad) {
+            Session s(dir, pack, {}, false);
+            observe(s);
+            ui::CharacterSelectView chars;
+            chars.server_name = "World One";
+            for (int i = 0; i < 8; ++i) chars.characters.push_back({"Aster", 12, 1, {1}, "North Qeynos"});
+            chars.selected = 0;
+            chars.scene = true;
+            s.host.game_state = 1;
+            s.host.char_select = &chars;
+            s.frames(5);
+            check(s, "Back");
+            check(s, "Return Home");
+            check(s, "Enter World as Aster");
+            s.host.char_select = nullptr;
+            ui::CharacterCreateView create;
+            create.options.push_back({1, 1, 201, 2, {}, {}});
+            s.host.game_state = 2;
+            s.host.char_create_view = &create;
+            for (bool scene : {true, false}) {
+                create.scene = scene;
+                s.frames(5);
+                check(s, "Cancel");
+                CHECK(check(s, "Create").GetWidth() > 80);
+            }
+            s.host.char_create_view = nullptr;
+            CHECK(s.lua.load_status().error_count == 0);
+        }
+        Session s(dir, pack);
+        observe(s);
+        s.frames(3);
+        s.api.show("TipWindow", false);
+        s.api.show("InventoryWindow", true);
+        s.frames(5);
+        if (gamepad) {
+            // The detail pane begins at x=512. Leave space for the focus ring around the last bag.
+            CHECK(check(s, "##gen32").Max.x <= 508);
+            CHECK(check(s, "##gen23").Min.x < check(s, "##gen32").Min.x);
+        } else {
+            check(s, "##Hailstone_AdvancedInventory");
+            check(s, "##Hailstone_AutoInventory");
+            check(s, "##IW_DoneButton");
+            s.api.show("InventoryManagerWnd", true);
+            s.frames(5);
+            check(s, "##advsell");
+            check(s, "##advtoolsstack");
+            check(s, "##advtoolssort");
+        }
+        CHECK(s.lua.load_status().error_count == 0);
+    }
+}
+
 TEST_CASE("UI packs (modern): login Add-ons opens within narrow and short viewports") {
     const auto src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
     test::ScratchDir scratch("ui_pack_login_addon_bounds");

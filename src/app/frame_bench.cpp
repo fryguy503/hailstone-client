@@ -10,6 +10,13 @@
 
 namespace hailstone::app {
 
+std::string BenchCrowd::line(std::size_t frames) const {
+    const double count = static_cast<double>(std::max<std::size_t>(frames, 1));
+    return std::format("bench-crowd: mean_spawns={:.1f} mean_instances={:.1f} mean_actor_draws={:.1f}",
+                       static_cast<double>(spawns) / count, static_cast<double>(instances) / count,
+                       static_cast<double>(draws) / count);
+}
+
 BenchStats bench_stats(const std::vector<float>& frame_ms) {
     BenchStats s;
     if (frame_ms.empty()) return s;

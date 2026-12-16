@@ -491,3 +491,69 @@ TEST_CASE("Held models: a bow shot shows the range item in the left hand and sen
     CHECK(sent[1].armor.material == 200);
     CHECK(sent[1].slot == game::kSlotSecondary);
 }
+
+TEST_CASE("/debug_model: your own model changes on this client alone and comes back") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    using M = net::GameConnection::DebugModel;
+    auto& world = rig.conn.world_for_test();
+    REQUIRE(world.spawns.contains(world.player_id));
+    auto& me = world.spawns.at(world.player_id);
+    me.heights.height = 2.5f; // a height of the player's own, which the new race's must replace
+    const auto race = me.race;
+    const auto gender = me.gender;
+    const auto height = me.heights.height;
+    const auto look = me.appearance;
+    me.actor_made = true;
+
+    CHECK(rig.conn.debug_model("") == M::NotChanged); // nothing to put back
+    CHECK(rig.conn.debug_model("XYZ") == M::UnknownCode);
+    CHECK(me.race == race);
+
+    // Any race's code, in any case: the Dark Elf female (race 6, female), then an Ogre's (race 10, male).
+    CHECK(rig.conn.debug_model(" daf ") == M::Changed);
+    CHECK(me.race == 6);
+    CHECK(me.gender == 1);
+    CHECK_FALSE(me.actor_made); // the actor is made again with the new model
+    CHECK(rig.conn.debug_model("OGM") == M::Changed);
+    CHECK(me.race == 10);
+    CHECK(me.gender == 0);
+    // the new race's own height, not the player's (a size of 0 kept the Dark Elf's for the Ogre)
+    CHECK(me.heights.height > 0.0f);
+    CHECK(me.heights.height != doctest::Approx(2.5f));
+
+    // Off: the race, gender, height and look from before the first change, whatever came between.
+    me.actor_made = true;
+    CHECK(rig.conn.debug_model("off") == M::Restored);
+    CHECK(me.race == race);
+    CHECK(me.gender == gender);
+    CHECK(me.heights.height == height);
+    CHECK(me.appearance == look);
+    CHECK_FALSE(me.actor_made);
+    CHECK(rig.conn.debug_model("off") == M::NotChanged);
+
+    // The server's own illusion, which shares the form change, still applies as before.
+    auto s = make_spawn("Bystander", 302, 1, 1, 0, 0, 3);
+    rig.conn.receive_zone_packet_for_test(net::encode(s));
+    rig.conn.receive_zone_packet_for_test(illusion(s.spawn_id, 6));
+    CHECK(world.spawns.at(s.spawn_id).race == 6);
+
+    REQUIRE(rig.conn.debug_model("DAF") == M::Changed);
+    me.appearance.show_helm = !look.show_helm;
+    rig.conn.receive_zone_packet_for_test(illusion(world.player_id, 10));
+    CHECK(rig.conn.debug_model("off") == M::NotChanged);
+    CHECK(me.race == 10);
+    CHECK(me.gender == gender);
+    CHECK(me.appearance.show_helm != look.show_helm);
+
+    REQUIRE(rig.conn.debug_model("DAF") == M::Changed);
+    ByteWriter size;
+    size.le<std::uint32_t>(world.player_id);
+    size.f32(3.5f);
+    size.le<std::uint32_t>(0);
+    size.f32(1.0f);
+    rig.conn.receive_zone_packet_for_test({net::to_wire(net::Op::ChangeSize), size.take()});
+    CHECK(rig.conn.debug_model("off") == M::NotChanged);
+    CHECK(me.race == 10);
+    CHECK(me.size == 3.5f);
+}

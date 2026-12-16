@@ -44,6 +44,7 @@ std::optional<net::ItemSlot> bank_slot(lua_State* L, int first) {
     return net::ItemSlot{shared ? net::kInvSharedBank : net::kInvBank, slot, bag, -1, 0, 0};
 }
 
+// hs.BankItem(slot [, bagSlot, shared]) returns the item record or nil. Slots start at zero. Pass nil for no bag.
 int BankItem(lua_State* L) {
     auto& h = host(L);
     if (!h.conn || !h.in_game) return push_item(L, nullptr);
@@ -53,6 +54,8 @@ int BankItem(lua_State* L) {
     return push_item(L, h.conn->inventory().at(net::ItemSlot{shared ? net::kInvSharedBank : net::kInvBank, slot, bag, -1, 0, 0}));
 }
 
+// hs.BankSlotClick(slot, bagSlot, button [, shared]) returns false if the bank is closed or slot arguments are out
+// of range, otherwise true. Pass nil for no bag. Buttons include "left", "right", "rightup" and "rightheld".
 int BankSlotClick(lua_State* L) {
     auto& h = host(L);
     // Only while the bank window is open (pinstActiveBanker), as its slots and its bags' windows are.
@@ -80,6 +83,7 @@ int BankSlotClick(lua_State* L) {
     return 1;
 }
 
+// denomination, amount = hs.CursorCoin() returns the held coin or a single nil.
 int CursorCoin(lua_State* L) {
     auto& h = host(L);
     if (!h.conn || !h.in_game) {
@@ -95,6 +99,7 @@ int CursorCoin(lua_State* L) {
     return 1;
 }
 
+// trade = hs.TradeState() returns the current trade snapshot or nil outside a trade.
 int TradeState(lua_State* L) {
     auto& h = host(L);
     const auto* t = h.conn && h.in_game && h.conn->trade() ? &*h.conn->trade() : nullptr;

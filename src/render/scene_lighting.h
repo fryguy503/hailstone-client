@@ -148,7 +148,7 @@ struct SceneLighting {
     std::array<glm::mat4, kShadowCascades> shadow_view_proj{};
     glm::vec4 shadow_splits{0.0f};  // the far view depth of each cascade
     glm::vec4 shadow_texel{0.0f};   // a texel's world size in each cascade
-    glm::vec4 shadow_params{0.0f};  // x: 1 shadows drawn, y: 1 / map size
+    glm::vec4 shadow_params{0.0f};  // x: 1 shadows drawn, y: 1 / map size, z: soft edges
     glm::vec4 shadow_origin{0.0f};  // the camera position
     glm::vec4 shadow_forward{0.0f}; // the camera's forward (view depth for the cascade choice)
     // The modern mode's haze (set_haze; shaders/lighting.glsl apply_haze).
@@ -185,6 +185,16 @@ struct SceneLighting {
     // x: its cube's first layer, y: its strength, z: a zone light's shadow key (point_shadow_keys), 0 a moving light
     std::array<glm::vec4, kMaxPointShadows> point_shadow_slot{};
     glm::vec4 point_shadow_params{0.0f}; // x: how many, y: 1 / face size, z: kPointShadowFaceScale, w: kPointShadowNear
+    // World-space samples around the camera and a short, fixed history of contact marks.
+    // Camera neighbourhood, 5 x 5 x 3. Each probe stores indirect colour and
+    // directional distances to blockers along the positive and negative axes.
+    glm::vec4 ray_origin{0.0f}; // xyz origin, w inverse spacing, zero when disabled
+    std::array<glm::vec4, 225> ray_samples{};
+    glm::vec4 local_origin{0.0f}; // xyz first cell centre, w inverse cell width, zero without a grid
+    glm::vec4 detail{0.0f}; // local lighting, environment effects, outdoor, mark count
+    std::array<glm::vec4, 147> local_light{}; // 7 x 7 x 3, xyz baked light, w 1 + sky share
+    std::array<glm::vec4, 8> marks{}; // xyz foot or impact, w age
+    std::array<glm::vec4, 8> mark_axes{}; // xy direction, z width, w kind
     std::array<GpuPointLight, kMaxSceneLights> lights{}; // color.w: its shadow entry + 1 (tag_shadowed_lights)
 };
 
@@ -274,6 +284,8 @@ public:
     FrameBuffers& operator=(const FrameBuffers&) = delete;
 
     void write(std::uint32_t frame_slot, const void* data, VkDeviceSize size);
+    // `size` bytes at `offset` (what lies past the buffer's end is left out), the rest of the buffer as it was.
+    void write(std::uint32_t frame_slot, VkDeviceSize offset, const void* data, VkDeviceSize size);
     VkBuffer buffer(std::size_t frame_slot) const { return buffers_[frame_slot].buffer; }
     VkDeviceSize size() const { return size_; }
 

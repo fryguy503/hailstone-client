@@ -5,7 +5,7 @@
 // (render/vk_context.h SceneOptions).
 
 layout(set = 0, binding = 0) uniform sampler2D scene;
-layout(set = 0, binding = 1) uniform sampler2D ao_map;    // shaders/ao.frag
+layout(set = 0, binding = 1) uniform usampler2D ao_map;   // shaders/ao.frag: the term and its depth (ao_pack.glsl)
 layout(set = 0, binding = 2) uniform sampler2D depth_map; // the scene's depth (sample 0)
 layout(set = 0, binding = 3) uniform sampler2D bloom_map; // shaders/bloom_up.frag: the sum of 6 levels, half size
 
@@ -18,7 +18,7 @@ layout(push_constant) uniform Push {
     vec4 grade;     // brightness, contrast, gamma (render/vk_context.h SceneOptions); w: the bloom's share
     vec4 sun;       // the shafts (render/vk_context.h SunShafts): the sun's UV, strength (0 none)
     vec4 sun_color; // their light, linear
-    vec4 offset;    // the scene's place on the image (xy, pixels; /viewport)
+    vec4 offset;    // the scene's place on the image (xy, pixels; /viewport), tan half field of view (zw)
     vec4 mood;      // the colour grade (render/atmosphere.h ColorGrade): rgb a tint before the tonemap, w saturation
     uvec4 zone_effects;
 } pc;
@@ -28,12 +28,21 @@ layout(location = 0) out vec4 o_color;
 const uint kEncodeOutput = 2u;
 const uint kDither = 4u;
 const uint kAo = 8u;
+const uint kLightingPlus = 32u;
 const uint kBlur = 16u;
+const uint kAoTerm = 128u; // the viewer's --ao-term: the filtered AO term alone
+const uint kAoHalf = 64u; // the AO image is half size (display.ao_half)
 
 #include "ao_blur.glsl"
 #include "classic_light.glsl"
 
 float view_depth(float d) { return ao_view_depth(d, pc.depth.xy); }
+
+// The filtered AO at pixel p, whose depth `d` is a surface's (above 0), from whichever AO image this frame drew.
+float filtered_ao(ivec2 p, float d) {
+    if ((pc.flags & kAoHalf) != 0u) return blurred_ao_half(ao_map, p, view_depth(d), pc.depth.xy);
+    return blurred_ao(ao_map, p, pc.depth.xy);
+}
 
 // The depth texel under view texel `p`. Under the temporal upscaler this pass runs at the view's size while the
 // depth stays at the scene's; otherwise the two are the same.
@@ -45,6 +54,11 @@ ivec2 depth_texel(ivec2 p) {
 vec3 linear_to_srgb(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
+}
+
+// For an SRGB swapchain, which encodes what is written again.
+vec3 srgb_to_linear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
 }
 
 // AgX (Troy Sobotka), the minimal fit by Benjamin Wrensch: linear Rec.709 in, linear Rec.709 out.
@@ -127,8 +141,22 @@ vec3 zone_color_effects(vec3 color) {
     return color;
 }
 
+#include "indirect.glsl"
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy - pc.offset.xy);
+    if ((pc.flags & kAoTerm) != 0u) {
+        // White where nothing is occluded and over the sky; stored as the term itself, whatever the swapchain's
+        // format: no exposure, tonemap, grade, dither, bloom, blur or shafts.
+        float term = 1.0;
+        if ((pc.flags & kAo) != 0u) {
+            float d = texelFetch(depth_map, p, 0).r;
+            if (d > 0.0) term = filtered_ao(p, d);
+        }
+        vec3 t = vec3(term);
+        o_color = vec4((pc.flags & kEncodeOutput) == 0u ? srgb_to_linear(t) : t, 1.0);
+        return;
+    }
     vec3 c = texelFetch(scene, p, 0).rgb;
     if ((pc.flags & kBlur) != 0u) {
         // The distance softens: up to 1.75 pixels at the far plane, from a quarter of the way out. Not the sky: its
@@ -148,8 +176,12 @@ void main() {
         }
     }
     // (Under the temporal upscaler temporal_prep.frag applied it, at the scene's size, and kAo is not set.)
-    if ((pc.flags & kAo) != 0u && texelFetch(depth_map, p, 0).r > 0.0)
-        c *= mix(1.0, blurred_ao(ao_map, depth_map, p, pc.depth.xy), pc.depth.z);
+    if ((pc.flags & kAo) != 0u) {
+        float d = texelFetch(depth_map, p, 0).r;
+        if (d > 0.0) c *= mix(1.0, filtered_ao(p, d), pc.depth.z);
+    }
+    if ((pc.flags & kLightingPlus) != 0u && texelFetch(depth_map, depth_texel(p), 0).r > 0.0)
+        c = indirect_light(p, c, pc.depth.w, 0.0, 10);
     if (pc.grade.w > 0.0) {
         vec2 uv = (vec2(p) + 0.5) / vec2(textureSize(scene, 0));
         c = mix(c, texture(bloom_map, uv).rgb / 6.0, pc.grade.w);
@@ -181,6 +213,6 @@ void main() {
         c += (hash(p) + hash(p + 71.3) - 1.0) / 255.0;
     }
     // An SRGB swapchain encodes it again.
-    if ((pc.flags & kEncodeOutput) == 0u) c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+    if ((pc.flags & kEncodeOutput) == 0u) c = srgb_to_linear(c);
     o_color = vec4(c, 1.0);
 }

@@ -4,6 +4,7 @@
 #include <iterator>
 
 #include "assets/item_model_hooks.h"
+#include "game/animation_types.h"
 #include "game/appearance_data.h"
 #include "game/race_models.h"
 #include "net/commerce_compat_packets.h"
@@ -256,5 +257,26 @@ Spawn WorldState::make_preview_actor(const Spawn& base, const net::CommercePrevi
 													 11356, 11364, 11372, 11391, 11399, 14000, 11443 };
 		return std::find(std::begin(kSingles), std::end(kSingles), m) != std::end(kSingles);
 	}
+
+HeldTypes held_types(const Spawn& s, const ActorTagTable* tags) {
+    HeldTypes out;
+    std::uint8_t* hand[2] = {&out.primary, &out.secondary};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::uint32_t model = s.appearance.material[i == 0 ? kSlotPrimary : kSlotSecondary];
+        if (model == 0 || (i == 1 && is_shield_model(model, tags))) continue;
+        *hand[i] = s.hand_item_model[i] == model ? s.hand_item_type[i] : kHeldUnknown;
+    }
+    return out;
+}
+
+void learn_held_type_from_attack(Spawn& s, std::uint8_t action) {
+    // mech::attack_animation: C02 is the primary's attack for every skill but the ones with their own animation
+    // (slashing and blunt C05, two-handed C03, bash, kicks, hand to hand ...): in practice the piercers'.
+    if (action != static_cast<std::uint8_t>(AnimationType::Piercing)) return;
+    const std::uint32_t model = s.appearance.material[kSlotPrimary];
+    if (model == 0) return;
+    s.hand_item_type[0] = kHeldType1HP;
+    s.hand_item_model[0] = model;
+}
 
 } // namespace hailstone::game

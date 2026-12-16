@@ -8,9 +8,26 @@ local depthGuard={__close=function(g)depth=g.previous end}
 local nextGuard={__close=function(g)g.active=false;g.run=nil;g.owner=nil end}
 local limits = {total=128, owner=16, method=16, depth=8, values=64, nodes=4096, bytes=65536}
 
+-- Fresh table.pack records of scalar arguments/results have at most 2*64+3 nodes. Check the string budget
+-- including the key 'n'. A Gauge read normally needs no graph walk, links or temporary validation copy.
+local function scalars(values)
+  if values.n>limits.values then return false end
+  local bytes=1
+  for i=1,values.n do
+    local v=values[i]
+    local kind=type(v)
+    if kind=='string' then
+      bytes=bytes+#v
+      if bytes>limits.bytes then return false end
+    elseif kind~='nil' and kind~='boolean' and kind~='number' then return false end
+  end
+  return true
+end
+
 -- Observers never receive the caller's tables or mutable result records. Unknown values and excess data
 -- bypass hooks; they are never truncated, substituted or passed across another owner's boundary.
 local function copy(values,track)
+  if not track and scalars(values) then return pack(unpack(values,1,values.n)) end
   local nodes, bytes, active = 0, 0, {}
   local links={}
   local function clone(v, level)
@@ -110,7 +127,7 @@ local function invoke(r,...)
   if not ready(r,true) then return nil end
   -- Catch ordinary callback errors inside its source runner. A data-budget escape must not retire a
   -- still-valid source; the dispatcher decides whether a failure is an actual hook error or a skipped result.
-  local result=pack(native.invoke(r.owner,r.need,true,r.handle,pcall,r.fn,...))
+  local result=pack(native.invoke(r.owner,r.need,true,r.handle,r.passive,pcall,r.fn,...))
   ready(r)
   if result[1]==nil then return nil end
   if not result[1] then r.active=false; r.fn=nil; return false end
@@ -131,6 +148,8 @@ local function register(method,phase,fn,options)
   if type(fn)~='function' then error('hook callback must be a function',2) end
   options=options or {}
   if type(options)~='table' or getmetatable(options) then error('hook options must be a plain table',2) end
+  if options.passive~=nil and type(options.passive)~='boolean' then error('passive must be a boolean',2) end
+  if options.passive and phase=='around' then error('only before and after observers can be passive',2) end
   local priority=options.priority or 0
   if type(priority)~='number' or priority~=floor(priority) or priority < -1000 or priority>1000 then error('hook priority must be an integer from -1000 to 1000',2) end
   local id=options.id
@@ -150,7 +169,7 @@ local function register(method,phase,fn,options)
   if #registrations>=limits.total or owned>=limits.owner or methodCount>=limits.method then return nil,'UI hook registration limit reached' end
   sequence=sequence+1
   local r={handle='hook:'..sequence,owner=owner,key=key,tag=tag,id=id or '',method=method,phase=phase,
-    priority=priority,order=sequence,fn=fn,need=policy.requiredCaps,active=true}
+    priority=priority,order=sequence,fn=fn,need=policy.requiredCaps,active=true,passive=options.passive==true}
   registrations[#registrations+1]=r
   methods[method]=true
   generation=generation+1
@@ -175,7 +194,7 @@ local function list(method)
     if owner and r.key==key and (not method or r.method==method) then
       local enabled=ready(r,true)
       out[#out+1]={handle=r.handle,id=r.id,method=r.method,phase=r.phase,priority=r.priority,order=r.order,owner=r.tag,
-        enabled=enabled,unavailableReason=enabled and '' or 'Callback role or live native authority exceeds this call ceiling'}
+        passive=r.passive,enabled=enabled,unavailableReason=enabled and '' or 'Callback role or live native authority exceeds this call ceiling'}
     end
   end
   return out
@@ -195,19 +214,19 @@ local function wrap(original,method,context)
     local caller=native.capture(context)
     if not caller or not native.ready(caller,policy.requiredCaps,false) then return original(...) end
     local arguments=pack(...)
-    if not copy(arguments) then return original(...) end
+    if not scalars(arguments) and not copy(arguments) then return original(...) end
     local frame={originalCalled=false,unsafe=false}
     local function originalCall(args)
       if frame.originalCalled then error('original UI action already called',0) end
       frame.originalCalled=true
       -- The original runs through its captured caller scope; active hook scopes can only reduce its authority.
-      local returned=pack(native.invoke(caller,policy.requiredCaps,false,nil,pcall,original,unpack(args,1,args.n)))
+      local returned=pack(native.invoke(caller,policy.requiredCaps,false,nil,false,pcall,original,unpack(args,1,args.n)))
       if not returned[1] then error('original UI caller is no longer available',0) end
       if not returned[2] then frame.hasOriginalError=true; frame.originalError=returned[3]; error(returned[3],0) end
       local result={n=returned.n-2}
       for i=3,returned.n do result[i-2]=returned[i] end
       frame.originalResult=result
-      if not copy(result) then frame.unsafe=true end
+      if not scalars(result) and not copy(result) then frame.unsafe=true end
       return result
     end
     local function around(index,args)
@@ -266,7 +285,8 @@ local function wrap(original,method,context)
     local function dispatch()
       for _,r in ipairs(selected) do
         if r.phase=='before' and ready(r,true) then
-          local ok,why=invoke(r,copy(arguments));if ok==false then failed(r,why) end
+          local args=copy(arguments)
+          local ok,why=invoke(r,args);if ok==false then failed(r,why) end
         end
       end
       local result=around(1,arguments)
@@ -274,7 +294,10 @@ local function wrap(original,method,context)
       for _,r in ipairs(selected) do
         if r.phase=='after' and ready(r,true) then
           local visible=copy(result)
-          if visible then local ok,why=invoke(r,visible,copy(arguments));if ok==false then failed(r,why) end end
+          if visible then
+            local args=copy(arguments)
+            local ok,why=invoke(r,visible,args);if ok==false then failed(r,why) end
+          end
         end
       end
       return result

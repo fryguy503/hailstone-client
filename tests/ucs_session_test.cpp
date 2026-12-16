@@ -5,9 +5,13 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include <imgui.h>
+
+#include "app/lua_ui.h"
 #include "core/byte_io.h"
 #include "manual_clock.h"
 #include "mock_server/harness.h"
@@ -600,6 +604,49 @@ TEST_CASE("UCS chat displays literal percents and escapes them in replies") {
     const auto& reply = rig.server.ucs_log[sent];
     CHECK(reply.opcode == 0x02);
     CHECK(reply.data == strings(0x02, {";tell Friend a rat reached 75&PCT;", ""}).data);
+}
+
+TEST_CASE("UCS mail: Empty Trash confirms the mailbox and the exact message set, including hidden rows") {
+    std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> imgui{ImGui::CreateContext(), ImGui::DestroyContext};
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return !rig.server.ucs_log.empty(); }));
+    rig.server.ucs.send_reliable(mailbox_reply());
+    REQUIRE(rig.until([&] { return rig.conn.mail().mailboxes.size() == 2; }));
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &rig.conn;
+    host.game = &rig.game;
+    app::UiApi api(host);
+    rig.conn.mail_open();
+    auto& peer = rig.server.ucs;
+    peer.send_reliable(strings(0x0d, {"0", "0", "1", "3"}));
+    peer.send_reliable(strings(0x0e, {"0", "0", "0", "41", "1700000000", "4", "Friend", "Visible"}));
+    peer.send_reliable(strings(0x0e, {"0", "0", "1", "42", "1700000000", "4", "Friend", "Hidden"}));
+    peer.send_reliable(strings(0x0e, {"0", "0", "2", "43", "1700000000", "3", "Friend", "Inbox"}));
+    REQUIRE(rig.until([&] { return rig.conn.mail().headers.size() == 3; }));
+    REQUIRE(api.click_child("MailWindow", "ButtonTrashEmpty"));
+    REQUIRE(host.client_confirm);
+    CHECK(host.client_confirm->text.find("Hero") != std::string::npos);
+    CHECK(host.client_confirm->text.find("2 messages") != std::string::npos);
+    CHECK(host.client_confirm->focus_cancel);
+    app::answer_client_confirm(host, false);
+    CHECK(rig.conn.mail().trash().size() == 2);
+
+    REQUIRE(api.click_child("MailWindow", "ButtonTrashEmpty"));
+    // Replace a message with another one without changing the count.
+    rig.conn.mail_undelete({41});
+    rig.conn.mail_delete({43});
+    app::answer_client_confirm(host, true);
+    REQUIRE(host.client_confirm);
+    CHECK(host.client_confirm->text.find("changed") != std::string::npos);
+    CHECK(rig.conn.mail().trash().size() == 2);
+    app::answer_client_confirm(host, true);
+    CHECK_FALSE(host.client_confirm);
+    REQUIRE(rig.conn.mail().headers.size() == 1);
+    CHECK(rig.conn.mail().headers.contains(41));
 }
 
 TEST_CASE("UCS mail integration authenticates, switches boxes, reads and deletes mail, and retires on loss") {

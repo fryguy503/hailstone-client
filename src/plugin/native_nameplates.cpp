@@ -110,8 +110,10 @@ bool copy_command(const HailstoneNameplateCommand& source, game::CanvasCommand& 
 }
 } // namespace
 
-NativeNameplateFrame::NativeNameplateFrame(game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame)
-    : registry_(registry), frame_(frame) {
+NativeNameplateFrame::NativeNameplateFrame(game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame,
+                                           Candidates* storage)
+    : registry_(registry), frame_(frame), candidates_(storage ? *storage : local_) {
+    candidates_.clear();
     candidates_.reserve(frame.candidates.size());
     for (const auto& candidate : frame.candidates) candidates_.push_back(candidate_view(candidate));
     view_ = {sizeof(view_), static_cast<std::uint32_t>(candidates_.size()),

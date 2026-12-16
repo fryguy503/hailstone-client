@@ -2,7 +2,7 @@
 
 // Shared GPU textures, the client's side (docs/graphics.md "Shared GPU textures"): an immutable texture's memory
 // comes from the broker (tools/gpu_lab) as an imported handle instead of a private upload, so several clients on one
-// machine hold one copy. Experimental and opt-in (HAILSTONE_GPU_IPC_*), Windows only. Every client keeps its own
+// machine hold one copy. Experimental and opt-in (HAILSTONE_GPU_IPC_*), Windows and Linux. Every client keeps its own
 // device, UI and presentation; only the payload is shared, and only while the broker is reachable: the link
 // (render/gpu_share_link.h) detaches on failure, and the renderer restarts with private uploads from the source assets.
 

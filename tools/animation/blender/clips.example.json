@@ -1,0 +1,14 @@
+{
+  "_about": "An example of clips.json, the recipe list build_clips.py bakes from (README.md \"clips.json\"). The file and action names are made up: the real list names the bought library's files and stays in the work folder.",
+  "library": "/path/to/the/library/",
+  "clips": [
+    {"name": "L01_LIB_1H_Up", "src": "One Hand/Walk/Walk_Forward.fbx", "src_action": "SRC_Walk_F"},
+    {"name": "P01_LIB_1H_Up", "src": "One Hand/Idle/Idle.fbx", "src_action": "SRC_1H_Idle"},
+    {"name": "D05_LIB_Die_Back", "src": "Common/Death/Die_Back.fbx", "src_action": "SRC_Die_Back", "options": {"ground_mode": "each"}},
+    {"name": "C05_LIB_1H_Swing_AB", "src_action": "SRC_1H_Swing_AB", "options": {"drop_repeated_last": false}, "join": [{"src": "One Hand/Attack/Swing_A.fbx", "src_action": "SRC_1H_Swing_A", "frames": [1, 19]}, {"src": "One Hand/Attack/Swing_B.fbx", "src_action": "SRC_1H_Swing_B"}]},
+    {"name": "C06_LIB_DW_Stab", "src": "One Hand/Attack/Stab.fbx", "src_action": "SRC_1H_Stab", "mirror": true, "options": {"drop_repeated_last": false, "items": {"L_POINT_TRACK": ["_IT166_L", "SRC_Sword_L", "blade"]}}},
+    {"name": "P01_LIB_1H_Up_EQArm", "from": "P01_LIB_1H_Up", "src_action": "SRC_1H_Idle", "pose": {"arm": "P01B", "match_shoulder": true, "sword_aim": [0.12, -0.05, -1.0]}},
+    {"name": "P03_LIB_Turn", "src": "Common/Turn/Turn_Left_90.fbx", "src_action": "SRC_Turn_L90", "options": {"ground_mode": "each"}, "pose": {"cancel_turn": true}},
+    {"name": "P02_LIB_DW_Sit", "src": "One Hand/Rest/Sit_Down.fbx", "src_action": "SRC_1H_Sit_Down", "options": {"ground_mode": "each", "no_follow": ["SHIELD_POINT_TRACK"], "items": {"L_POINT_TRACK": ["_IT166_L", "SRC_Sword_L", "blade"]}}, "pose": {"aim_point": [{"point": "L_POINT", "aim": [0.0, -1.0, -0.2], "ramp": [0.5, 1.0]}]}}
+  ]
+}

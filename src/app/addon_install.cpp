@@ -310,6 +310,7 @@ std::string_view kind_folder(AddonKind kind) {
            : kind == AddonKind::Tool     ? "tools"
            : kind == AddonKind::Upscaler ? "upscalers"
            : kind == AddonKind::Hosted   ? "plugins" // and the host's folder: hosted_folder_text
+           : kind == AddonKind::Animation ? "animations"
                                          : "ui-addons";
 }
 
@@ -344,6 +345,7 @@ std::string_view addon_kind_word(AddonKind kind) {
            : kind == AddonKind::Tool     ? "tool"
            : kind == AddonKind::Upscaler ? "upscaler"
            : kind == AddonKind::Hosted   ? "hosted"
+           : kind == AddonKind::Animation ? "animation"
                                          : "ui";
 }
 
@@ -377,6 +379,7 @@ std::optional<AddonKind> kind_of_word(std::string_view w) {
     if (w == "upscaler") return AddonKind::Upscaler;
     if (w == "ui") return AddonKind::Ui;
     if (w == "hosted") return AddonKind::Hosted;
+    if (w == "animation") return AddonKind::Animation;
     return std::nullopt;
 }
 
@@ -439,6 +442,9 @@ ParsedRegistry parse_registry(const fs::path& file) {
         else if (what == "key") {
             a.key = hex_decode<32>(rest);
             bad = bad || !a.key;
+        } else if (what == "pack_key") {
+            a.pack_key = parse_pack_key(rest);
+            bad = bad || !a.pack_key || a.kind != AddonKind::Animation;
         } else if (what == "kept_removal") a.kept_removal = parse_sha256(rest);
         else if (what == "autoupdate") a.auto_update = rest == "1";
         else if (what == "autoload" || what == "enabled") {
@@ -549,6 +555,13 @@ std::vector<InstalledAddon> read_installed_addons(const fs::path& data_dir) {
     return read_addon_registry(data_dir).addons;
 }
 
+std::vector<std::pair<fs::path, PackKey>> installed_animation_pack_keys(const fs::path& data_dir) {
+    std::vector<std::pair<fs::path, PackKey>> out;
+    for (const auto& a : read_installed_addons(data_dir))
+        if (a.kind == AddonKind::Animation && a.pack_key) out.emplace_back(addon_folder(data_dir, a), *a.pack_key);
+    return out;
+}
+
 std::vector<mq::ManagedScript> managed_addon_scripts(const fs::path& data_dir) {
     std::vector<mq::ManagedScript> out;
     for (const auto& addon : read_installed_addons(data_dir)) {
@@ -625,6 +638,7 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
             text += std::string(d.required ? "requires " : "wants ") + addon_dependency_text(d) + "\n";
         for (const auto& h : a.hosts) text += "hosts " + addon_host_slot_text(h) + "\n";
         if (a.kind == AddonKind::Hosted) text += "host " + a.host + "\nslot " + a.slot + "\n";
+        if (a.pack_key) text += "pack_key " + pack_key_hex(*a.pack_key) + "\n";
         for (const auto& f : a.files) text += "file " + to_hex(f.sha256) + " " + std::to_string(f.size) + " " + f.path + "\n";
     }
     return text;
@@ -783,7 +797,8 @@ std::string taken_on_disk(const fs::path& data_dir, AddonKind kind, std::string_
     }
     // Nothing but add-ons is put in tools/ or upscalers/ (but the example provider a build from source puts there):
     // any folder or file of the name is in the way.
-    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler)
+    // animations/ holds the player's own packs too: a folder of the name is one of them.
+    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Animation)
         return fs::exists(folder, ec) ? where + std::string(name) + " is there already" : std::string();
     // A plugin's folder that holds no library is only the settings a plugin left beside it (host->config_dir), as
     // after an update took out a plugin an older release shipped: the install keeps them, as an update does.
@@ -820,7 +835,9 @@ std::string addon_name_taken(const fs::path& data_dir, const std::vector<Install
     // A hosted add-on's folder is its host's: hosted_addon_problem looks there.
     if (kind == AddonKind::Hosted) return {};
     if (std::string why = taken_on_disk(data_dir, kind, name); !why.empty()) return why;
-    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui) return {};
+    if (kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui ||
+        kind == AddonKind::Animation)
+        return {};
     // Nor a script and a compiled plugin of one name: their windows are told apart by kind
     // (plugin::UiBridge::owner_tag), but the player would not tell them apart.
     const AddonKind other = kind == AddonKind::Script ? AddonKind::Plugin : AddonKind::Script;
@@ -894,7 +911,8 @@ bool addon_owns_folder(const fs::path& data_dir, std::string_view folder) {
         if (iequal(folder_text(a), folder)) return true;
     // One whose record does not read is still taken for an add-on's: the updater leaves it alone.
     for (const auto& u : reg.unreadable)
-        for (AddonKind k : {AddonKind::Script, AddonKind::Plugin, AddonKind::Tool, AddonKind::Upscaler, AddonKind::Ui})
+        for (AddonKind k : {AddonKind::Script, AddonKind::Plugin, AddonKind::Tool, AddonKind::Upscaler, AddonKind::Ui,
+                            AddonKind::Animation})
             if ((!u.kind || *u.kind == k) && iequal(std::string(kind_folder(k)) + "/" + u.name, folder)) return true;
     return false;
 }
@@ -1180,6 +1198,41 @@ std::optional<std::vector<AddonFile>> unpack_ui(const fs::path& data_dir, const 
     return write_unpacked(data_dir, m.name, zip, files, {}, error);
 }
 
+// An animation pack's package (docs/addons.md "Animation packs"): at its top, each model's clips (<CODE>.glb, or
+// sealed <CODE>.hsglb) and manifest (<CODE>.ini), the pack's pack.ini, and its notices; nothing else, and no folders.
+// Sealed files need the manifest's pack_key, which goes in installed.txt, never in the package.
+std::optional<std::vector<AddonFile>> unpack_animation(const fs::path& data_dir, const AddonManifest& m, ZipReader& zip,
+                                                       std::string* error) {
+    auto fail = [&](std::string why) -> std::optional<std::vector<AddonFile>> {
+        if (error) *error = std::move(why);
+        return std::nullopt;
+    };
+    std::vector<const ZipEntry*> files;
+    std::map<std::string, std::string> seen;
+    std::uint64_t total = 0;
+    bool clips = false, sealed = false;
+    for (const auto& e : zip.entries()) {
+        if (e.is_directory()) continue;
+        if (files.size() >= kMaxFiles) return fail("the package holds too many files");
+        total += e.size;
+        if (total > kAddonMaxAnimationBytes) return fail("the package is too large");
+        if (!net::is_safe_file_path_shape(e.name) || e.name.find('/') != std::string::npos)
+            return fail(e.name + ": an animation pack's files go at the top of its package");
+        if (!seen.emplace(lower(e.name), e.name).second) return fail(e.name + " is in the package twice");
+        const std::string ext = extension_of(e.name);
+        const bool notice = e.name == "LICENSE" || e.name == "NOTICE" || e.name == "NOTICE.md" ||
+                            e.name == "README.md" || e.name == "LICENSE.md";
+        if (!notice && !valid_animation_filename(e.name))
+            return fail(e.name + ": expected an uppercase model code and .glb, .hsglb or .ini, pack.ini or a notice");
+        if (ext == ".glb") clips = true;
+        else if (ext == kSealedPackExtension) clips = sealed = true;
+        files.push_back(&e);
+    }
+    if (!clips) return fail("the package holds no clips (<CODE>.glb or <CODE>.hsglb)");
+    if (sealed && !m.pack_key) return fail("the package has sealed clips (.hsglb), and its manifest no pack_key");
+    return write_unpacked(data_dir, m.name, zip, files, {}, error);
+}
+
 // Why the library `name`, of header `h`, may not go in a folder that takes `managed` and/or `native` code ("" it may):
 // a hosted add-on's slot, a plugin's bundled folder. `where` names the folder ("hsmono's apps"). Native code comes only
 // in a package for one platform, and only for that platform.
@@ -1267,6 +1320,7 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     if (m.kind == AddonKind::Tool) return unpack_tool(data_dir, m, zip, platform, error);
     if (m.kind == AddonKind::Upscaler) return unpack_upscaler(data_dir, m, zip, platform, error);
     if (m.kind == AddonKind::Ui) return unpack_ui(data_dir, m, zip, error);
+    if (m.kind == AddonKind::Animation) return unpack_animation(data_dir, m, zip, error);
     if (m.kind == AddonKind::Hosted) return unpack_hosted(data_dir, m, zip, platform, error, staged);
     const bool script = m.kind == AddonKind::Script;
     const std::string top = std::string(script ? "scripts/" : "plugins/") + m.name + "/";

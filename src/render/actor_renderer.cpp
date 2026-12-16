@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -17,6 +18,9 @@
 #include "assets/mesh_tangents.h"
 #include "assets/texture.h"
 #include "core/frame_sections.h"
+#include "core/file_writer.h"
+#include "core/env.h"
+#include "render/zone_texture_stream.h"
 #include "core/log.h"
 #include "core/worker_pool.h"
 #include "core/work_budget.h"
@@ -43,6 +47,31 @@ namespace hailstone::render {
 
 namespace {
 
+// What an animation pack's `style=` and `combat` conditions read for a spawn (docs/research/animation-packs.md
+// "Weapon styles"): a shield in the secondary is SH, something in both hands DW, an instrument or empty hands none.
+// A primary alone is taken as two-handed, the proposal's guess before an attack tells; the attack that would correct
+// it, the local player's own item types and the two-handed kinds are not read yet. Shields are the stock list's
+// (game::is_shield_model without ActorTagInfo.txt's table, which the renderer does not hold).
+assets::PackState pack_state(const game::Spawn& s) {
+    assets::PackState st;
+    st.class_id = s.class_id;
+    // +0x14c's 0x4 / 0x8: aggressive, the flags the EQG ready stance reads (game/spawn_animation.h).
+    st.combat = (s.player_state & 0xcu) != 0;
+    const std::uint32_t primary = s.appearance.material[game::kSlotPrimary];
+    const std::uint32_t secondary = s.appearance.material[game::kSlotSecondary];
+    if (game::holds_instrument(s) || (!primary && !secondary)) st.style = assets::kPackStyleNone;
+    else if (secondary && game::is_shield_model(secondary, nullptr)) st.style = assets::kPackStyleSH;
+    else if (primary && secondary) st.style = assets::kPackStyleDW;
+    else if (primary) st.style = assets::kPackStyle2H;
+    else st.style = assets::kPackStyle1H;
+    // `weapon=`: the hands' item types as known (game::held_types): the local player's exact, another spawn's from
+    // its attacks; a weapon not known yet matches no weapon= rule.
+    static_assert(game::kHeldNothing == assets::kPackHandNothing && game::kHeldUnknown == assets::kPackHandUnknown);
+    const game::HeldTypes held = game::held_types(s, nullptr);
+    assets::set_pack_weapons(st, held.primary, held.secondary);
+    return st;
+}
+
 // Frames an appearance may wait for a texture another appearance job is reading (prepare_spawns), about half a second.
 constexpr int kMaxDressDefer = 30;
 
@@ -59,22 +88,13 @@ struct GpuVertex {
     std::uint32_t tangent; // assets/mesh_tangents.h, packed (R8G8B8A8_SNORM), in the vertex's skin space; 0: none
 };
 
-// Matches the push_constant block in actor.vert / actor.frag.
-struct PushConstants {
-    glm::mat4 view_proj;
-    glm::vec4 fog_color;
-    glm::vec4 fog; // start, end, alpha_ref, opacity
-    glm::vec4 camera_pos; // w: actor_surface_token (surface index and material flags)
-    std::uint32_t texture;
-    std::uint32_t bone_offset;
-    std::uint32_t tint; // 0xAARRGGBB; high byte 0 = none
-    // SkinMeshLuclin's second texture, 0xffffffff = none. In the colour pass the high 16 bits of `texture` carry a
-    // texture pack's roughness map slot and those of `texture2` its normal map slot (0 = none; 0xffff in texture2's
-    // low bits = no second texture).
-    std::uint32_t texture2;
-};
-static_assert(sizeof(PushConstants) <= 128);
+// The push block and the view records: render/actor_constants.h, shaders/actor_view.glsl. AMD keeps a push block of
+// 13 dwords or less in registers; a larger one is copied to memory for every draw that changes it.
+constexpr std::size_t kMaxRegisterPushBytes = 13 * 4;
+static_assert(sizeof(ActorPush) <= kMaxRegisterPushBytes);
 static_assert(sizeof(SceneLighting) % 16 == 0);
+// The per-view records' set (ActorView), after the actor set, the shadow set and the lamp grid.
+constexpr std::uint32_t kViewSet = 3;
 
 // Cross-fades: CBoneGroup::BlendToAnimation @0x1003fcc0 fades the new track
 // in and the old one out linearly over (new.blendIn + current.blendOut) / 2
@@ -93,6 +113,8 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
                              const std::filesystem::path& shader_dir, std::unique_ptr<Kept> kept, bool scene)
     : ActorRenderer(vk, std::move(library), scene) {
     vk_.check_device("ActorRenderer construction");
+    stream_actors_ = scene_ && vk_.scene_options().quality.streaming && vk_.caps().bc_textures &&
+                     !vk_.gpu_shared_cache();
     VkDevice d = vk_.device();
     // A texture pack gives a material up to three slots (its colour, normal and roughness maps), and a busy zone (the
     // bazaar) has well over a thousand character materials; the slots go to the shaders in 16 bits (0xffff: none).
@@ -143,6 +165,7 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
 
     lighting_buffers_ = std::make_unique<FrameBuffers>(vk_, sizeof(SceneLighting) + sizeof(ActorSurface) * kMaxActorSurfaces,
                                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    create_view_sets();
     if (kept) adopt(*kept);
     // Texture slot 0 is plain white, for anything that fails to load.
     if (textures_.empty()) {
@@ -164,6 +187,7 @@ ActorRenderer::~ActorRenderer() {
     vk_.wait_idle();
     for (VkPipeline p : pipelines_)
         if (p) vkDestroyPipeline(d, p, nullptr);
+    if (mirror_pipeline_) vkDestroyPipeline(d, mirror_pipeline_, nullptr);
     if (shadow_pipeline_) vkDestroyPipeline(d, shadow_pipeline_, nullptr);
     if (silhouette_pipeline_) vkDestroyPipeline(d, silhouette_pipeline_, nullptr);
     if (point_shadow_pipeline_) vkDestroyPipeline(d, point_shadow_pipeline_, nullptr);
@@ -171,7 +195,16 @@ ActorRenderer::~ActorRenderer() {
     for (VkDescriptorPool pool : pools_)
         if (pool) vkDestroyDescriptorPool(d, pool, nullptr);
     if (set_layout_) vkDestroyDescriptorSetLayout(d, set_layout_, nullptr);
+    if (view_pool_) vkDestroyDescriptorPool(d, view_pool_, nullptr);
+    if (view_set_layout_) vkDestroyDescriptorSetLayout(d, view_set_layout_, nullptr);
     if (sampler_) vkDestroySampler(d, sampler_, nullptr);
+    if (!detail_.empty()) {
+        const auto full = std::count_if(detail_.begin(), detail_.end(), [](const auto& pair) {
+            return pair.second.image.image != VK_NULL_HANDLE;
+        });
+        log::debug("character texture streaming: {} of {} slots at full detail", full, detail_.size());
+    }
+    for (auto& kv : detail_) kv.second.image.destroy(d, vk_.allocator());
     for (auto& t : textures_) t.destroy(d, vk_.allocator());
     for (auto& [m, g] : models_) free_model(g);
     for (auto& b : bones_) b.destroy(vk_.allocator());
@@ -224,6 +257,8 @@ void for_each_slot(const Parts& parts, Fn&& fn) {
 std::unique_ptr<ActorRenderer::Kept> ActorRenderer::release_kept() {
     stop_dresser(); // before the next zone's library is made (CharacterArchiveCache::library_for_zone)
     vk_.wait_idle();
+    for (auto& kv : detail_) kv.second.image.destroy(vk_.device(), vk_.allocator());
+    detail_.clear();
     auto kept = std::make_unique<Kept>();
     kept->vk = &vk_;
     // Only what the libraries' shared cache holds can be handed out the same in another zone (a zone archive's model
@@ -333,11 +368,81 @@ void ActorRenderer::adopt(Kept& kept) {
         if (!textures_[i].image) free_textures_.push_back(i);
     }
     std::erase_if(texture_slots_, [&](const auto& kv) { return !slots.contains(kv.second.slot); });
+    for (const auto& [key, entry] : texture_slots_)
+        if (entry.source) detail_[entry.slot].source = entry.source;
     // Lowest first: the array's end stays free for the descriptor writes.
     std::sort(free_textures_.rbegin(), free_textures_.rend());
     stats_.models = models_.size();
     log::info("character models kept from the last zone: {} meshes, {} textures", models_.size(),
               textures_.size() - 1 - free_textures_.size());
+}
+
+void ActorRenderer::create_view_sets() {
+    const VkDevice d = vk_.device();
+    VkDescriptorSetLayoutBinding binding{};
+    binding.binding = 0;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 1;
+    li.pBindings = &binding;
+    check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &view_set_layout_), view_set_layout_,
+                  "vkCreateDescriptorSetLayout (actor views)");
+    view_buffers_ = std::make_unique<FrameBuffers>(vk_, VkDeviceSize{kActorViewStride} * kMaxActorViews,
+                                                   VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VkContext::kFramesInFlight};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = VkContext::kFramesInFlight;
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &size;
+    check_created(vkCreateDescriptorPool(d, &pi, nullptr, &view_pool_), view_pool_,
+                  "vkCreateDescriptorPool (actor views)");
+    std::array<VkDescriptorSetLayout, VkContext::kFramesInFlight> layouts;
+    layouts.fill(view_set_layout_);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = view_pool_;
+    ai.descriptorSetCount = VkContext::kFramesInFlight;
+    ai.pSetLayouts = layouts.data();
+    vk_check(vkAllocateDescriptorSets(d, &ai, view_sets_.data()), "vkAllocateDescriptorSets (actor views)");
+    for (std::uint32_t slot = 0; slot < VkContext::kFramesInFlight; ++slot) {
+        // One record's range; bind_view's dynamic offset picks the record.
+        VkDescriptorBufferInfo info{view_buffers_->buffer(slot), 0, sizeof(ActorView)};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = view_sets_[slot];
+        w.dstBinding = 0;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        w.pBufferInfo = &info;
+        vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
+    }
+}
+
+bool ActorRenderer::bind_view(const FrameInfo& frame, const ActorView& view) {
+    if (views_frame_ != vk_.frames_begun()) {
+        views_frame_ = vk_.frames_begun();
+        views_used_ = 0;
+    }
+    // Passes after each other with the same view (opaque then translucent, a light's six faces) share its record.
+    const bool same = views_used_ > 0 && std::memcmp(&last_view_, &view, sizeof(ActorView)) == 0;
+    if (!same) {
+        if (views_used_ == kMaxActorViews) {
+            if (!views_full_reported_) {
+                log::warn("actor view table full ({} views this frame): further character passes are not drawn",
+                          kMaxActorViews);
+                views_full_reported_ = true;
+            }
+            return false;
+        }
+        // Written before the frame is submitted, into this frame slot's table, which no frame in flight reads.
+        view_buffers_->write(frame.frame_slot, VkDeviceSize{views_used_} * kActorViewStride, &view, sizeof(ActorView));
+        last_view_ = view;
+        ++views_used_;
+    }
+    const std::uint32_t offset = (views_used_ - 1) * kActorViewStride;
+    vkCmdBindDescriptorSets(frame.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, kViewSet, 1,
+                            &view_sets_[frame.frame_slot], 1, &offset);
+    return true;
 }
 
 void ActorRenderer::write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer) {
@@ -412,6 +517,90 @@ void ActorRenderer::ensure_descriptors(std::size_t slot) {
     write_buffer(slot, 1, lighting_buffers_->buffer(slot));
 }
 
+void ActorRenderer::drop_detail(std::uint32_t slot, Detail& detail) {
+    if (!detail.image.image) return;
+    auto old = std::exchange(detail.image, Texture{});
+    vk_.retire([d = vk_.device(), a = vk_.allocator(), old]() mutable { old.destroy(d, a); });
+    for (auto& written : descriptor_textures_) written = std::min(written, slot);
+}
+
+void ActorRenderer::stream_detail(std::span<const ActorDraw> actors, UploadBatch& upload) {
+    // Shared appearances request the nearest wearer's detail. Keep the small texture
+    // in textures_ so a failed read or a newly distant crowd always has a valid view.
+    if (vk_.frames_begun() >= next_detail_plan_) {
+        next_detail_plan_ = vk_.frames_begun() + 12;
+        std::vector<std::uint32_t> order;
+        order.reserve(detail_.size());
+        std::uint64_t resident = 0;
+        for (auto& [slot, item] : detail_) {
+            item.distance = std::numeric_limits<float>::max();
+            if (item.image.image) resident += item.source->file_bytes;
+            order.push_back(slot);
+        }
+        for (std::size_t i = 0; i < actors.size(); ++i) {
+            const auto* g = prepared_[i].gpu;
+            if (!g) continue;
+            const float distance = glm::distance(stream_eye_, actors[i].position);
+            for_each_slot(g->parts, [&](std::uint32_t slot) {
+                if (auto it = detail_.find(slot); it != detail_.end())
+                    it->second.distance = std::min(it->second.distance, distance);
+            });
+        }
+        auto budget = vk_.texture_allowance(true, resident);
+        auto priority = [&](unsigned slot) {
+            const auto& item = detail_.at(slot);
+            return actor_detail_priority(item.distance, item.image.image != VK_NULL_HANDLE);
+        };
+        std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+            return priority(a) == priority(b) ? a < b : priority(a) < priority(b);
+        });
+        for (auto slot : order) {
+            auto& item = detail_.at(slot);
+            item.wanted = !item.failed && actor_detail_fits(priority(slot), item.source->file_bytes, budget);
+            if (item.wanted) budget -= item.source->file_bytes;
+            else drop_detail(slot, item);
+        }
+    }
+    if (detail_read_.valid()) {
+        if (detail_read_.wait_for(std::chrono::seconds(0)) != std::future_status::ready ||
+            vk_.upload_staging_in_flight() >= VkContext::kMaxStagingInFlight / 2) return;
+        // A freed appearance slot may have been reassigned while the read was queued.
+        auto found = detail_.find(pending_slot_);
+        auto source = std::move(pending_source_);
+        std::optional<assets::Image> image;
+        try {
+            image = detail_read_.get();
+        } catch (const std::exception& e) {
+            log::warn("character texture read: {}", e.what());
+        }
+        if (found != detail_.end() && found->second.source == source && found->second.wanted) {
+            auto& item = found->second;
+            if (!image) {
+                item.failed = true;
+            } else {
+                try {
+                    item.image = upload.texture(*image);
+                    for (auto& written : descriptor_textures_) written = std::min(written, pending_slot_);
+                } catch (const DeviceLost&) {
+                    throw;
+                } catch (const std::exception& e) {
+                    item.failed = true;
+                    log::warn("character texture slot {} kept its smaller mips: {}", pending_slot_, e.what());
+                }
+            }
+        }
+    }
+    float nearest = std::numeric_limits<float>::max();
+    for (const auto& [slot, item] : detail_) {
+        if (!item.wanted || item.image.image || item.failed || item.distance >= nearest) continue;
+        nearest = item.distance;
+        pending_slot_ = slot;
+        pending_source_ = item.source;
+    }
+    if (pending_source_)
+        detail_read_ = core::file_writer().read([source = pending_source_] { return source->reload(); });
+}
+
 void ActorRenderer::rebuild_descriptors(std::uint32_t slot) {
     ensure_descriptors(slot);
     // Only the slot's own set: its last frame's fence has passed (VkContext::begin_frame), while the other slot's
@@ -420,9 +609,11 @@ void ActorRenderer::rebuild_descriptors(std::uint32_t slot) {
     auto& written = descriptor_textures_[slot];
     if (written == textures_.size()) return;
     std::vector<VkDescriptorImageInfo> infos;
-    for (std::size_t i = written; i < textures_.size(); ++i) // a freed slot: plain white
-        infos.push_back({sampler_, textures_[i].view ? textures_[i].view : textures_[0].view,
-                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+    for (std::uint32_t i = written; i < textures_.size(); ++i) {
+        auto view = textures_[i].view;
+        if (auto it = detail_.find(i); it != detail_.end() && it->second.image.view) view = it->second.image.view;
+        infos.push_back({sampler_, view ? view : textures_[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+    }
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = sets_[slot];
     w.dstBinding = 2;
@@ -468,7 +659,7 @@ std::string ActorRenderer::TextureRef::key() const {
     return id;
 }
 
-ActorRenderer::ReadTexture ActorRenderer::read_texture(const assets::CharacterLibrary& library, const TextureRef& ref) {
+ActorRenderer::ReadTexture ActorRenderer::read_texture(const assets::CharacterLibrary& library, const TextureRef& ref, bool stream) {
     ReadTexture t;
     {
         assets::CharacterLookups rec; // what the image depends on, for the next zone (adopt)
@@ -476,6 +667,16 @@ ActorRenderer::ReadTexture ActorRenderer::read_texture(const assets::CharacterLi
         if (ref.environment) {
             if (auto data = library.read_file(ref.name, archive)) t.image = assets::decode_environment_as_octahedral(*data);
             if (!t.image) t.error = "missing or invalid environment map";
+        } else if (stream && ref.map && !ref.name.starts_with("layers:")) {
+            assets::PackMipSource source;
+            t.image = assets::decode_texture_map(ref.name, library.read_file(ref.name, archive), *ref.map, true, {}, &source);
+            if (source.drop) t.source = std::make_shared<assets::PackMipSource>(std::move(source));
+        } else if (stream && !ref.map && ref.use == TextureUse::OpaqueColor && !ref.masked &&
+                   !ref.name.starts_with("layers:")) {
+            auto data = library.read_file(ref.name, archive);
+            assets::PackMipSource source;
+            t.image = assets::decode_game_texture(ref.name, data, {.wld_bmp_rows = true}, &t.error, {}, nullptr, &source);
+            if (source.drop) t.source = std::make_shared<assets::PackMipSource>(std::move(source));
         } else {
             t.image = ref.map ? library.texture_map(ref.name, *ref.map, archive)
                               : library.texture(ref.name, ref.masked, &t.error, archive);
@@ -511,7 +712,7 @@ std::uint32_t ActorRenderer::slot_for(const TextureRef& ref, MeshPlan& plan, Upl
     } else {
         // Read here: a default mesh, the model viewer's draws, or (after prepare_spawns waited its frames for it) a
         // texture another job claimed.
-        t = read_texture(*library_, ref);
+        t = read_texture(*library_, ref, stream_actors_);
     }
     if (claims_) claims_->installed(key); // has its slot from here on: no job reads it again
     std::uint32_t slot = 0;
@@ -532,7 +733,11 @@ std::uint32_t ActorRenderer::slot_for(const TextureRef& ref, MeshPlan& plan, Upl
             log::warn("character texture {}: {}", key, t.image ? "texture array full" : t.error);
         }
     }
-    texture_slots_.emplace(std::move(key), TextureSlot{slot, std::move(t.lookups), capacity_blocked});
+    if (slot && t.source) {
+        detail_[slot].source = t.source;
+        next_detail_plan_ = 0;
+    }
+    texture_slots_.emplace(std::move(key), TextureSlot{slot, std::move(t.lookups), capacity_blocked, std::move(t.source)});
     return slot;
 }
 
@@ -575,10 +780,17 @@ ActorRenderer::MeshPlan ActorRenderer::plan_mesh(const assets::CharacterMesh& mo
         const bool lava = actor_lava_surface(m.eqg_shader);
         const bool lava2 = m.eqg_shader == assets::EqgShader::Lava2;
         const bool banner = m.banner_base_tint != 0;
+        auto kind = ActorMaterial::Plain;
+        if (st.lit && m.blend == assets::BlendMode::Opaque && !banner && !lava &&
+            m.eqg_shader != assets::EqgShader::WaterFall) {
+            kind = actor_material(m.frames.front());
+            if (kind == ActorMaterial::Plain) kind = actor_material(m.name);
+        }
         part.native_surface = has_actor_surface(m.effect) || m.eqg_shader == assets::EqgShader::WaterFall || lava ||
                               banner || m.animation || m.additive_by_alpha;
-        if (part.native_surface) {
+        if (part.native_surface || kind != ActorMaterial::Plain) {
             part.surface = actor_surface(m.effect, 0, 0);
+            part.surface.slots.z |= static_cast<unsigned>(kind) << 11;
             if (m.animation) {
                 part.surface.slots.z |= kActorSurfaceAnimated;
                 part.animation = m.animation;
@@ -684,6 +896,15 @@ const ActorRenderer::GpuModel* ActorRenderer::install(const assets::CharacterMes
     }
     std::stable_sort(g.parts.begin(), g.parts.end(), [](const Part& a, const Part& b) { return a.pass < b.pass; });
     g.pass_offsets = pass_offsets_of(g.parts);
+    {
+        std::vector<ShadowPart> shadow_parts;
+        shadow_parts.reserve(g.parts.size());
+        for (const Part& part : g.parts)
+            shadow_parts.push_back({part.first_index, part.index_count, part.pass == Pass::Opaque, part.alpha_ref});
+        g.shadow_draws = shadow_draws_of(shadow_parts);
+        g.hides_parts =
+            std::any_of(g.parts.begin(), g.parts.end(), [](const Part& part) { return part.animation != nullptr; });
+    }
     g.used = true;
     g.last_frame = vk_.frames_begun();
     g.last_ms = now_ms_;
@@ -713,7 +934,7 @@ ActorRenderer::Dressing ActorRenderer::dress_off_thread(const assets::CharacterL
                                                         std::shared_ptr<const assets::CharacterModel> model,
                                                         const game::Appearance& appearance,
                                                         std::shared_ptr<TextureClaims> claims,
-                                                        std::shared_ptr<const assets::CharacterMesh> cached) {
+                                                        std::shared_ptr<const assets::CharacterMesh> cached, bool stream) {
     Dressing d;
     d.held = ClaimHold(std::move(claims));
     d.model = std::move(model);
@@ -731,7 +952,7 @@ ActorRenderer::Dressing ActorRenderer::dress_off_thread(const assets::CharacterL
     d.plan = plan_mesh(*d.mesh);
     auto read = [&](const TextureRef& ref) {
         std::string key = ref.key();
-        if (!d.plan->textures.contains(key) && d.held.claim(key)) d.plan->textures.emplace(key, read_texture(library, ref));
+        if (!d.plan->textures.contains(key) && d.held.claim(key)) d.plan->textures.emplace(key, read_texture(library, ref, stream));
     };
     for (const auto& pp : d.plan->parts) {
         for (const auto& frame : pp.frames) read(frame);
@@ -755,8 +976,8 @@ void ActorRenderer::request_dress(std::uint32_t id, const std::shared_ptr<const 
         dresser_ = std::make_unique<ActorDressQueue<Dressing>>(ready_);
     }
     // The job holds its own references (the library, the model, the claims), never the renderer.
-    dresser_->submit(id, model, appearance, [library = library_, model, appearance, claims = claims_, cached] {
-        return dress_off_thread(*library, model, appearance, claims, cached);
+    dresser_->submit(id, model, appearance, [library = library_, model, appearance, claims = claims_, cached, stream = stream_actors_] {
+        return dress_off_thread(*library, model, appearance, claims, cached, stream);
     }, priority);
 }
 
@@ -812,6 +1033,10 @@ void ActorRenderer::evict_unused_textures(bool reclaim_first) {
         }
         for (std::uint32_t slot = 1; slot < textures_.size(); ++slot) {
             if (!textures_[slot].image || used.contains(slot)) continue;
+            if (auto at = detail_.find(slot); at != detail_.end()) {
+                drop_detail(slot, at->second);
+                detail_.erase(at);
+            }
             Texture old = std::exchange(textures_[slot], Texture{});
             // Each descriptor set is rewritten only after its frame fence. Older
             // frames keep the old image alive through this completion point, even
@@ -1128,6 +1353,16 @@ float ActorRenderer::drawn_alpha(std::uint32_t id) const {
     return std::clamp(it->second.alpha, 0.0f, 1.0f);
 }
 
+void ActorRenderer::set_debug_clip(std::uint32_t id, std::shared_ptr<const assets::AnimationClip> clip,
+                                   const assets::CharacterModel* model) {
+    if (!clip) {
+        debug_clips_.erase(id);
+        return;
+    }
+    debug_clips_kept_.push_back(clip);
+    debug_clips_[id] = DebugClip{std::move(clip), model, true};
+}
+
 const assets::CharacterModel* ActorRenderer::spawn_model(std::uint32_t id) const {
     if (const assets::CharacterModel* m = drawn_model(id)) return m;
     auto it = spawns_.find(id);
@@ -1141,7 +1376,7 @@ const assets::CharacterMesh* ActorRenderer::drawn_mesh(std::uint32_t id) const {
 
 bool ActorRenderer::standing(const ActorDraw& a) {
     if (!a.model || !a.clip) return a.model != nullptr;
-    return a.clip == a.model->clip("P01", a.holding) || a.clip == a.model->clip("O01", a.holding) ||
+    return a.clip == a.model->clip("P01", a.holding, a.pack) || a.clip == a.model->clip("O01", a.holding, a.pack) ||
            a.clip == a.model->clip("");
 }
 
@@ -1183,7 +1418,7 @@ bool ActorRenderer::drawn_clip(std::uint32_t id, const assets::AnimationClip*& c
 
 bool ActorRenderer::playing(const ActorDraw& a, std::string_view code, float& time) {
     if (!a.model) return false;
-    const assets::AnimationClip* clip = a.model->clip(code, a.holding);
+    const assets::AnimationClip* clip = a.model->clip(code, a.holding, a.pack);
     if (!clip) return false;
     // The time into the clip's current play (a looping clip's time runs on past its length).
     auto into = [&](float t, bool loop) {
@@ -1235,21 +1470,41 @@ void ActorRenderer::pose_instances(std::span<const ActorDraw> actors, std::span<
     core::parallel_for(jobs.size(), kPoseGrain, [&](std::size_t begin, std::size_t end) {
         thread_local std::vector<assets::BonePose> local, previous;
         thread_local std::vector<glm::mat4> world;
+        const ActorDraw* cached = nullptr;
+        const assets::CharacterMesh* cached_mesh = nullptr;
         for (std::size_t j = begin; j < end; ++j) {
             PoseJob& job = jobs[j];
             job.posed = false;
             const ActorDraw& a = actors[job.actor];
-            pose_bones(a, local, previous, world);
-            a.model->skin(world);
             const glm::mat4 instance = instance_matrix(a);
-            // A held item's own moving parts on the scene clock, its billboards facing the camera.
-            assets::CharacterMesh::PoseClock clock;
-            clock.time_ms = a.global_ms;
-            clock.camera_view = a.camera_view ? &*a.camera_view : nullptr;
-            clock.instance = instance;
-            if (!job.mesh->append_skin_bones(world, job.mesh->posed.empty() ? nullptr : &clock) ||
-                world.size() != job.count || std::size_t{job.first} + job.count > bones.size())
+            if (job.reuse && job.local_cache && std::size_t{job.first} + job.count <= bones.size()) {
+                for (std::size_t b = 0; b < job.count; ++b)
+                    bones[job.first + b] = instance * job.local_cache[b];
+                job.posed = true;
                 continue;
+            }
+            // The worker's immediately preceding model-space skin is reusable for synchronised
+            // copies. Never share camera-driven bones, layered actions or moving equipment.
+            const bool simple = !a.upper_clip && !a.upper_previous_clip && !a.previous_clip &&
+                                a.model->live_bones.empty() && job.mesh->posed.empty();
+            if (!(simple && cached && cached_mesh == job.mesh && cached->model == a.model &&
+                  cached->clip == a.clip && cached->time == a.time && cached->loop == a.loop &&
+                  cached->global_ms == a.global_ms)) {
+                cached = nullptr;
+                pose_bones(a, local, previous, world);
+                a.model->skin(world);
+                assets::CharacterMesh::PoseClock clock;
+                clock.time_ms = a.global_ms;
+                clock.camera_view = a.camera_view ? &*a.camera_view : nullptr;
+                clock.instance = instance;
+                if (!job.mesh->append_skin_bones(world, job.mesh->posed.empty() ? nullptr : &clock)) continue;
+                if (simple) {
+                    cached = &a;
+                    cached_mesh = job.mesh;
+                }
+            }
+            if (world.size() != job.count || std::size_t{job.first} + job.count > bones.size()) continue;
+            if (job.local_cache) std::copy(world.begin(), world.end(), job.local_cache);
             glm::mat4* out = bones.data() + job.first;
             for (std::size_t b = 0; b < world.size(); ++b) out[b] = instance * world[b];
             job.posed = true;
@@ -1447,6 +1702,7 @@ bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius
 
 void ActorRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                          const game::ViewDistance& view, std::span<const ActorDraw> actors) {
+    stream_eye_ = camera_pos;
     prepare(frame, actors);
     record(frame, view_proj, camera_pos, view);
 }
@@ -1478,6 +1734,8 @@ std::uint32_t ActorRenderer::fit_poses(std::span<PoseJob> jobs, std::uint32_t ca
 }
 
 void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> actors) {
+    // The modern model viewer prepares shadow casters before draw_prepared receives the camera.
+    if (lighting_.camera.w > 0.0f) stream_eye_ = glm::vec3(lighting_.camera);
     prepared_ids_.clear();
     UploadBatch upload(vk_);
     prepare(frame, actors, upload);
@@ -1512,6 +1770,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         }
     // One submission (and one fence wait) for all of the frame's new meshes and textures, done before any of this
     // frame's commands that draw them are submitted.
+    if (!detail_.empty()) stream_detail(actors, upload);
     auto u0 = std::chrono::steady_clock::now();
     upload.submit();
     stats_.upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count();
@@ -1520,7 +1779,6 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     // The frame's bones are built on the CPU and copied into the mapped buffer at once: it is write-only memory to the
     // CPU, and reading it back (the last frame's bones for the motion) is slow.
     staged_bones_.clear();
-    staged_bones_before_.clear();
     // The temporal upscaler's motion: a new frame makes this frame's bones the last frame's.
     const bool motion = scene_ && vk_.scene_motion();
     if (motion)
@@ -1574,11 +1832,41 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         p.fallback = job.priority != PosePriority::Shadow;
         return true;
     });
+    if (scene_ && vk_.scene_options().quality.animation_lod) {
+        const auto serial = vk_.frames_begun();
+        // A cache is valid only for a continuously visible looping action with unchanged bindings.
+        std::erase_if(distant_poses_, [&](const auto& kv) { return kv.second.frame + 1 < serial; });
+        for (auto& job : pose_jobs_) {
+            const auto& a = actors[job.actor];
+            if (!a.motion_key || !a.loop || a.attached || a.upper_clip || a.previous_clip || a.upper_previous_clip ||
+                !a.model->live_bones.empty() || !job.mesh->posed.empty()) continue;
+            const auto& p = prepared_[job.actor];
+            const auto id = job.actor < prepared_ids_.size() ? prepared_ids_[job.actor] : 0u;
+            const bool focus = id && (id == player_id_ || id == target_id_);
+            const auto interval = pose_interval_ms(glm::distance(a.position, stream_eye_), p.radius, focus);
+            if (!interval) continue;
+            auto& cache = distant_poses_[a.motion_key];
+            if (cache.frame == serial) continue; // a duplicate key never shares writable storage
+            job.reuse = cache.frame + 1 == serial && cache.model == a.model && cache.mesh == job.mesh &&
+                        cache.clip == a.clip && cache.bones.size() == job.count && a.global_ms - cache.sampled < interval;
+            cache.frame = serial;
+            if (!job.reuse) {
+                cache.model = a.model;
+                cache.mesh = job.mesh;
+                cache.clip = a.clip;
+                cache.sampled = a.global_ms;
+                cache.bones.resize(job.count);
+            }
+            job.local_cache = cache.bones.data();
+        }
+    }
     staged_bones_.resize(used);
     pose_instances(actors, pose_jobs_, staged_bones_);
-    if (motion) staged_bones_before_.resize(used);
+    if (used) ensure_bones(frame.frame_slot, used);
+    auto* bones = static_cast<glm::mat4*>(bones_mapped_[frame.frame_slot]);
     for (const PoseJob& job : pose_jobs_) {
         if (!job.posed) {
+            if (job.local_cache) distant_poses_.erase(actors[job.actor].motion_key);
             prepared_[job.actor].gpu = nullptr;
             prepared_[job.actor].fallback = job.priority != PosePriority::Shadow;
             continue;
@@ -1592,17 +1880,14 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
             const glm::mat4* now = staged_bones_.data() + job.first;
             const auto key = actors[job.actor].motion_key;
             const std::vector<glm::mat4>* before = key ? bone_history_.keep(key, now, job.count) : nullptr;
-            glm::mat4* out = staged_bones_before_.data() + job.first;
+            glm::mat4* out = bones + kMaxBones + job.first;
             if (before && before->size() == job.count) std::copy(before->begin(), before->end(), out);
             else std::copy(now, now + job.count, out);
         }
         ++stats_.instances;
     }
     if (used) {
-        ensure_bones(frame.frame_slot, used);
-        auto* bones = static_cast<glm::mat4*>(bones_mapped_[frame.frame_slot]);
         std::memcpy(bones, staged_bones_.data(), sizeof(glm::mat4) * used);
-        if (motion) std::memcpy(bones + kMaxBones, staged_bones_before_.data(), sizeof(glm::mat4) * used);
         vk_check(vmaFlushAllocation(vk_.allocator(), bones_[frame.frame_slot].allocation, 0, sizeof(glm::mat4) * used),
                  "flush actor bones");
         if (motion)
@@ -1667,7 +1952,10 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         Prepared& prepared = prepared_[i];
         if (!prepared.gpu) continue;
         const bool any_surface = std::any_of(prepared.gpu->parts.begin(), prepared.gpu->parts.end(),
-                                             [](const Part& part) { return part.native_surface; });
+                                             [this](const Part& part) {
+                                                 return part.native_surface ||
+                                                        (lighting_.detail.y > 0.5f && (part.surface.slots.z >> 11) != 0);
+                                             });
         if (!any_surface) continue;
         // A spawn whose clip changes its parts' look (an M2 creature dying, say), or the clip it blends out of did,
         // has a table of its own; the rest of a mesh's spawns share one.
@@ -1693,30 +1981,47 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
 void ActorRenderer::upload_lighting(const FrameInfo& frame) {
     if (lighting_data_.empty()) return;
     SceneLighting material_lighting = lighting_;
+    material_lighting.bounce.w = vk_.scene_options().quality.materials ? 1.0f : 0.0f;
     material_lighting.time.w = static_cast<float>(texture_time_ms_ % 100000ull) * 0.001f;
     std::memcpy(lighting_data_.data(), &material_lighting, sizeof(material_lighting));
     lighting_buffers_->write(frame.frame_slot, lighting_data_.data(), lighting_data_.size());
 }
 
 void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
+    draw_layer(frame, cascade, nullptr, 0);
+}
+
+void ActorRenderer::draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height) {
+    if (mirror_pipeline_) draw_layer(frame, 0, &vp, height);
+}
+
+void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height) {
     if (!shadow_pipeline_ || prepared_.empty()) return;
     VkCommandBuffer cmd = frame.cmd;
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipeline_);
-    PushConstants pc{};
-    pc.view_proj = lighting_.shadow_view_proj[cascade];
-    pc.fog = glm::vec4(kNoFogStart, kNoFogEnd, 0.0f, 1.0f);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mirror ? mirror_pipeline_ : shadow_pipeline_);
+    ActorView view;
+    if (mirror) {
+        view.view_proj = *mirror;
+        view.fog_color = glm::vec4(glm::vec3(lighting_.sky + lighting_.light * 0.4f), height);
+    } else {
+        view.view_proj = lighting_.shadow_view_proj[cascade];
+    }
+    view.fog = glm::vec4(kNoFogStart, kNoFogEnd, kNoFogStart, kNoFogEnd);
+    if (!bind_view(frame, view)) return;
+    ActorPush pc{};
+    pc.material.y = 1.0f; // opacity
     // Only the spawns that can reach the cascade (its clip volume, as the zone's chunks), with the sphere the lights'
     // cubes test them by.
-    const Frustum frustum = frustum_from(pc.view_proj);
+    const Frustum frustum = frustum_from(view.view_proj);
     for (const auto& p : prepared_) {
         if (!p.gpu || (shadow_reach_ > 0.0f && glm::length(p.center - shadow_from_) - p.radius > shadow_reach_)) continue;
         if (!box_in_frustum(frustum, sphere_box(p.center, p.radius))) continue;
         bool bound = false;
-        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+        // A part's index range [first, first + count), pushed with its texture and alpha test.
+        const auto draw_range = [&](std::size_t part_index, std::uint32_t first, std::uint32_t count) {
             const Part& part = p.gpu->parts[part_index];
-            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
             if (!bound) {
                 VkDeviceSize offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
@@ -1724,12 +2029,24 @@ void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
                 bound = true;
             }
             pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms);
-            pc.camera_pos.w = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
+            pc.material.z = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
             pc.bone_offset = p.bone_offset;
-            pc.fog.z = part.alpha_ref;
+            pc.material.x = part.alpha_ref;
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                                &pc);
-            vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
+            vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
+        };
+        // The cascades take the mesh's shadow_draws (its untextured parts joined). The mirror's shader reads every
+        // part's texture, and a part with an animated material can be hidden this frame (part_hidden, only with a
+        // surface table): part by part.
+        if (!mirror && !(p.surface_offset != 0 && p.gpu->hides_parts)) {
+            for (const ShadowDraw& d : p.gpu->shadow_draws) draw_range(d.part, d.first_index, d.index_count);
+            continue;
+        }
+        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+            const Part& part = p.gpu->parts[part_index];
+            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
+            draw_range(part_index, part.first_index, part.index_count);
         }
     }
 }
@@ -1761,16 +2078,19 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, point_shadow_pipeline_);
-    PushConstants pc{};
-    pc.fog_color = glm::vec4(light, radius);
-    pc.camera_pos = glm::vec4(kPointShadowFaceScale, kPointShadowNear, 0.0f, 0.0f);
+    // The light's view: its six faces share it (bind_view), the face goes with each draw.
+    ActorView view;
+    view.fog_color = glm::vec4(light, radius);
+    view.camera_pos = glm::vec4(kPointShadowFaceScale, kPointShadowNear, 0.0f, 0.0f);
+    if (!bind_view(frame, view)) return;
+    ActorPush pc{};
     pc.tint = face;
     for (const std::size_t i : point_casters_[face]) {
         const Prepared& p = prepared_[i];
         bool bound = false;
-        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+        // A part's index range [first, first + count), pushed with its texture and alpha test.
+        const auto draw_range = [&](std::size_t part_index, std::uint32_t first, std::uint32_t count) {
             const Part& part = p.gpu->parts[part_index];
-            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
             if (!bound) {
                 VkDeviceSize offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
@@ -1778,14 +2098,66 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
                 bound = true;
             }
             pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms);
-            pc.camera_pos.w = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
+            pc.material.z = p.surface_offset ? static_cast<float>(p.surface_offset + part_index) : 0.0f;
             pc.bone_offset = p.bone_offset;
-            pc.fog.z = part.alpha_ref;
+            pc.material.x = part.alpha_ref;
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                                &pc);
-            vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
+            vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
+        };
+        // The mesh's shadow_draws (its untextured parts joined), but part by part when a part with an animated
+        // material can be hidden this frame (part_hidden, only with a surface table).
+        if (!(p.surface_offset != 0 && p.gpu->hides_parts)) {
+            for (const ShadowDraw& d : p.gpu->shadow_draws) draw_range(d.part, d.first_index, d.index_count);
+            continue;
+        }
+        for (std::size_t part_index = 0; part_index < p.gpu->parts.size(); ++part_index) {
+            const Part& part = p.gpu->parts[part_index];
+            if (part.pass != Pass::Opaque || part_hidden(p, part_index)) continue;
+            draw_range(part_index, part.first_index, part.index_count);
         }
     }
+}
+
+std::vector<ActorRenderer::ShadowDraw> ActorRenderer::shadow_draws_of(std::span<const ShadowPart> parts) {
+    std::vector<ShadowDraw> out;
+    bool joinable = false; // the last draw is untextured and may take the next part
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const ShadowPart& part = parts[i];
+        if (!part.opaque) {
+            joinable = false;
+            continue;
+        }
+        // The shaders' own test (pc.material.x > 0.0): a negative or NaN alpha_ref reads no texture either.
+        const bool textured = part.alpha_ref > 0.0f;
+        if (joinable && !textured && out.back().first_index + out.back().index_count == part.first_index) {
+            out.back().index_count += part.index_count;
+            continue;
+        }
+        out.push_back({part.first_index, part.index_count, static_cast<std::uint32_t>(i)});
+        joinable = !textured;
+    }
+    return out;
+}
+
+void ActorRenderer::opaque_order(std::span<const glm::vec3> centers, std::span<const std::uint32_t> ids,
+                                 const glm::vec3& camera, std::vector<std::size_t>& order) {
+    order.resize(centers.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    const bool by_id = ids.size() == centers.size();
+    // A NaN would break the sort's ordering: such a centre counts as infinitely far.
+    const auto distance2 = [&](std::size_t i) {
+        const glm::vec3 d = centers[i] - camera;
+        const float d2 = glm::dot(d, d);
+        return std::isfinite(d2) ? d2 : std::numeric_limits<float>::infinity();
+    };
+    // A total order (distance, id, index), so std::sort needs no stable buffer and gives one answer.
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        const float da = distance2(a), db = distance2(b);
+        if (da != db) return da < db;
+        if (by_id && ids[a] != ids[b]) return ids[a] < ids[b];
+        return a < b;
+    });
 }
 
 void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
@@ -1794,10 +2166,14 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
                       static_cast<int>(Pass::Additive) == 2,
                   "actor_phase_passes counts the passes in this order");
     VkCommandBuffer cmd = frame.cmd;
-    PushConstants pc{};
-    pc.view_proj = view_proj;
-    pc.fog_color = glm::vec4(view.fog_color, view.fog_density); // a: the exp2 fog's density
-    pc.camera_pos = glm::vec4(camera_pos, 0.0f);
+    ActorView pass_view;
+    pass_view.view_proj = view_proj;
+    pass_view.fog_color = glm::vec4(view.fog_color, view.fog_density); // a: the exp2 fog's density
+    // A part drawn with fog takes the view's range, one without the no-fog range (ActorPush::material.w).
+    pass_view.fog = glm::vec4(view.fog_start, view.fog_end, kNoFogStart, kNoFogEnd);
+    pass_view.camera_pos = glm::vec4(camera_pos, 0.0f);
+    if (!bind_view(frame, pass_view)) return;
+    ActorPush pc{};
     bool bound_set = false;
     int bound_pipeline = -1;
     // Only what can show in this view (posed for a shadow is not seen), tested once for the passes.
@@ -1808,10 +2184,20 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
         for (std::size_t i = 0; i < prepared_.size(); ++i)
             seen_[i] = prepared_[i].gpu && box_in_frustum(frustum, sphere_box(prepared_[i].center, prepared_[i].radius));
     }
+    // The opaque pass front to back (opaque_order): a character behind another is not shaded where it is covered.
+    // Its pipeline writes depth without blending, so only depth ties between characters can tell the orders apart.
+    if (first_pass == 0 && end_pass > 0) {
+        opaque_centers_.resize(prepared_.size());
+        for (std::size_t i = 0; i < prepared_.size(); ++i) opaque_centers_[i] = prepared_[i].center;
+        const bool ids = prepared_ids_.size() == prepared_.size(); // prepare_spawns', not explicit instances
+        opaque_order(opaque_centers_, ids ? std::span<const std::uint32_t>(prepared_ids_) : std::span<const std::uint32_t>{},
+                     camera_pos, opaque_order_);
+    }
     // The dynamic states set only when they change (unknown on entry: another renderer set them last).
     int cull = -1, front = -1;
     for (int pass = first_pass; pass < end_pass; ++pass) {
-        for (std::size_t i = 0; i < prepared_.size(); ++i) {
+        for (std::size_t n = 0; n < prepared_.size(); ++n) {
+            const std::size_t i = pass == 0 ? opaque_order_[n] : n;
             if (!seen_[i]) continue;
             const Prepared& p = prepared_[i];
             static_assert(static_cast<int>(Pass::Opaque) == 0 && static_cast<int>(Pass::Blended) == 1);
@@ -1853,10 +2239,9 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
                 pc.tint = part.tint;
                 pc.texture2 = (part.texture2 == 0xffffffffu ? 0xffffu : part.texture2) | part.normal_map << 16;
                 const auto surface = p.surface_offset != 0 ? p.surface_offset + static_cast<std::uint32_t>(part_index) : 0u;
-                pc.camera_pos.w = actor_surface_token(surface, part.lit, part.fog);
                 pc.bone_offset = p.bone_offset;
-                pc.fog = part.fog ? glm::vec4(view.fog_start, view.fog_end, part.alpha_ref, part.opacity * p.alpha)
-                                  : glm::vec4(kNoFogStart, kNoFogEnd, part.alpha_ref, part.opacity * p.alpha);
+                pc.material = glm::vec4(part.alpha_ref, part.opacity * p.alpha,
+                                        actor_surface_token(surface, part.lit, part.fog), part.fog ? 1.0f : 0.0f);
                 vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                    sizeof(pc), &pc);
                 vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
@@ -1871,16 +2256,18 @@ void ActorRenderer::draw_silhouette(const FrameInfo& frame, const glm::mat4& vie
     // prepared_ids_ runs with prepared_ when prepare_spawns posed them (not the viewer's explicit instances).
     if (!silhouette_pipeline_ || ids.empty() || prepared_ids_.size() != prepared_.size()) return;
     VkCommandBuffer cmd = frame.cmd;
-    PushConstants pc{};
-    pc.view_proj = view_proj;
-    pc.fog_color = color;
-    pc.camera_pos = glm::vec4(camera_pos, 0.0f);
+    ActorView view; // its fog unused: zero, and a push without the view's range
+    view.view_proj = view_proj;
+    view.fog_color = color;
+    view.camera_pos = glm::vec4(camera_pos, 0.0f);
+    ActorPush pc{};
     bool bound = false;
     int front = -1;
     for (std::size_t i = 0; i < prepared_.size(); ++i) {
         const Prepared& p = prepared_[i];
         if (!p.gpu || std::find(ids.begin(), ids.end(), prepared_ids_[i]) == ids.end()) continue;
         if (!bound) {
+            if (!bind_view(frame, view)) return;
             VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, silhouette_pipeline_);
@@ -1979,6 +2366,7 @@ bool ActorRenderer::keep_hand_pose(const game::WorldState& world, const game::Sp
 void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos,
                                    const game::WorldState& world, std::uint32_t hide_id, float dt,
                                    const SpawnPreview* preview) {
+    stream_eye_ = camera_pos;
     drawn_.clear();
     last_draws_.clear();
     hand_pose_.reset();
@@ -2231,7 +2619,14 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         const bool new_style = model->eqg && rm && (rm->flags & game::kNewStyleModel);
         // A tunic-point model plays its holding variants while the spawn holds anything (CharacterModel::clip).
         const bool holding = game::holds_item(s.appearance);
-        auto find_clip = [&](std::string_view c) { return model->clip(c, holding); };
+        // An animation pack's rules choose a slot's clip by what the spawn holds and whether it is aggressive.
+        assets::PackState pack = pack_state(s);
+        if (!model->pack_sets.empty()) {
+            if (!st.pack_plays) st.pack_plays = std::make_shared<SpawnPackPlays>(rng_);
+            st.pack_plays->set_play(s.action_seq);
+            pack.chooser = st.pack_plays.get();
+        }
+        auto find_clip = [&](std::string_view c) { return model->clip(c, holding, pack); };
         auto has_clip = [&](std::string_view c) { return find_clip(c) != nullptr; };
         auto rand_int = [this] { return static_cast<int>(rng_() & 0x7fff); }; // the C rand()'s range
         const game::Spawn* mount = nullptr;
@@ -2341,6 +2736,22 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
             req.restart = choice.restart && lower.clip == motion;
         }
 
+        // /debug_anipack_play: the clip asked for on the whole body, looping, and no action over it.
+        DebugClip* debug = nullptr;
+        if (auto dc = debug_clips_.find(id); dc != debug_clips_.end() && dc->second.model == model.get() && !dead) {
+            debug = &dc->second;
+            req.base = debug->clip.get();
+            req.rate = debug->clip->pack_speed;
+            req.loop = true;
+            req.reverse = false;
+            req.stand_request = false;
+            req.restart = debug->fresh && lower.clip == req.base;
+            debug->fresh = false;
+            layers.action = nullptr;
+            layers.action_on_legs = false;
+            layers.follow_clip = nullptr;
+        }
+
         // A new OP_Animation action starts its one-shot clip (game/spawn_animation.h action_clip: a classic model's
         // replacement for a clip it lacks, a new-style model's sequence track), at the packet's speed / 10
         // (HandleWorldMessage's case 0x7177); it becomes the animation playing (+0x10c0), on the upper body alone
@@ -2348,6 +2759,8 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         if (!st.action_seq_known) {
             st.action_seq = s.action_seq; // an action from before we drew it is not replayed
             st.action_seq_known = true;
+        } else if (debug) {
+            st.action_seq = s.action_seq; // not played over the debug clip, nor afterwards
         } else if (s.action_seq != st.action_seq) {
             st.action_seq = s.action_seq;
             game::ActionGate gate{static_cast<std::uint8_t>(game::rules_class(s.class_id)), in.stand_state, game::holds_instrument(s)};
@@ -2358,14 +2771,19 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
             std::string code = game::action_clip(s.action, has_clip, new_style, track_in, rand_int, &playing,
                                                  &stand_request, &normalized, &gate);
             req.action_column = game::new_style_clip_column(code);
-            const assets::AnimationClip* c = code.empty() ? nullptr : model->clip(code, holding);
+            const assets::AnimationClip* c = code.empty() ? nullptr : model->clip(code, holding, pack);
             // 0x4b15b0 runs the action's rate through 0x4afc90 too (the packet's speed / 10 is its input), so a
             // Luclin elemental's action and a styled model's D05 play at twice the rate. New-style models do not
             // (0x58afa0 has no such call).
+            // An animation pack's clip setting (AnimationClip::pack_speed) scales the action's rate too, as it does
+            // a movement's (game::choose_spawn_animation), and a pack's clip skips the styled female's doubled
+            // attacks (game::pack_action_rate); a Hailstone extension, look-only.
+            const auto classic_rate = (c && c->from_pack) ? game::pack_action_rate : game::classic_action_rate;
             const float rate =
-                new_style ? s.action_speed / kActionSpeedTenths
-                          : game::classic_action_rate(playing, s.action_speed / kActionSpeedTenths, s.race, s.gender,
-                                                      in.tunic_point, in.luclin_elementals);
+                (new_style ? s.action_speed / kActionSpeedTenths
+                           : classic_rate(playing, s.action_speed / kActionSpeedTenths, s.race, s.gender,
+                                          in.tunic_point, in.luclin_elementals)) *
+                (c ? c->pack_speed : 1.0f);
             const bool started = c && layers.start_action(c, s.action, playing, rate, req);
             log::debug("animation: {} ({}) action {} speed {} -> {}{}", s.name, id, s.action, s.action_speed,
                        code.empty() ? "nothing" : code,
@@ -2379,11 +2797,12 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
                     game::classic_stand_request(normalized, playing_before, in.stand_state, has_clip,
                                                 {s.action, s.race, in.local_player && in.first_person});
                 if (!stand.clip.empty()) {
-                    const assets::AnimationClip* stand_clip = model->clip(stand.clip, holding);
+                    const assets::AnimationClip* stand_clip = model->clip(stand.clip, holding, pack);
                     // The sit clip keeps the packet's speed; the stand fallback is 1.0 (0x4b1a70).
                     const float speed = stand.sit ? s.action_speed / kActionSpeedTenths : 1.0f;
                     const float stand_rate = game::classic_action_rate(stand.anim, speed, s.race, s.gender,
-                                                                      in.tunic_point, in.luclin_elementals);
+                                                                      in.tunic_point, in.luclin_elementals) *
+                                             (stand_clip ? stand_clip->pack_speed : 1.0f);
                     // 0x4b1a6a: the chosen P07 goes past the stand fallback as the packet's action (one-shot,
                     // packet speed), without consuming the stand queue.
                     const bool played = stand.sit
@@ -2412,6 +2831,8 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
         a.scale = scale;
         a.clip = lower.clip;
         a.holding = holding;
+        a.pack = pack;
+        a.pack_plays = st.pack_plays;
         a.time = lower.shown_time();
         a.loop = lower.loop;
         a.previous_clip = lower.blend < 1.0f ? lower.previous : nullptr;
@@ -2511,10 +2932,11 @@ float ActorRenderer::model_z_offset(const assets::CharacterModel& model, float s
 
 void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
-    VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
+    VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ActorPush)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    VkDescriptorSetLayout set_layouts[3] = {set_layout_, vk_.shadow_set_layout(), vk_.zone_scene_layout()};
-    li.setLayoutCount = 3;
+    VkDescriptorSetLayout set_layouts[kViewSet + 1] = {set_layout_, vk_.shadow_set_layout(), vk_.zone_scene_layout(),
+                                                       view_set_layout_};
+    li.setLayoutCount = kViewSet + 1;
     li.pSetLayouts = set_layouts;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
@@ -2725,6 +3147,52 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     sds.dynamicStateCount = 2;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &point_shadow_pipeline_, "actor point shadow"),
              "vkCreateGraphicsPipelines (actor point shadows)");
+    if (vk_.scene_options().quality.reflections) {
+        PipelineShader mirror_vs(d, shader_dir / "actor_mirror.vert.spv");
+        PipelineShader mirror_fs(d, shader_dir / "actor_mirror.frag.spv");
+        shadow_stages[0].module = mirror_vs;
+        shadow_stages[1].module = mirror_fs;
+        const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        sri.depthAttachmentFormat = vk_.depth_format();
+        sri.colorAttachmentCount = 1;
+        sri.pColorAttachmentFormats = &format;
+        sdss.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        VkPipelineColorBlendAttachmentState attachment{};
+        attachment.colorWriteMask = 0xf;
+        scb.attachmentCount = 1;
+        scb.pAttachments = &attachment;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &mirror_pipeline_, "actor mirror"),
+                 "vkCreateGraphicsPipelines (actor mirror)");
+    }
+}
+
+const std::string* ActorRenderer::SpawnPackPlays::choose(std::string_view slot, const assets::PackSet& set) const {
+    if (set.single.empty()) return nullptr;
+    auto it = slots_.find(slot);
+    if (it == slots_.end()) it = slots_.emplace(std::string(slot), Slot{}).first;
+    Slot& p = it->second;
+    if (p.started && p.seq == seq_) return &p.chosen;
+    p.started = true;
+    p.seq = seq_;
+    auto draw = [this](std::size_t n) { return n ? static_cast<std::size_t>((*rng_)() % n) : 0; };
+    const bool combos = !set.combo.empty() && set.combo_every_min > 0;
+    if (combos && p.next_combo == 0)
+        p.next_combo = set.combo_every_min +
+                       static_cast<std::uint32_t>(draw(set.combo_every_max - set.combo_every_min + 1));
+    if (combos && p.singles >= p.next_combo) {
+        // The combo plays whole on this play (combo_play = run).
+        p.chosen = set.combo[set.combo_pick ? draw(set.combo.size()) : 0];
+        p.singles = 0;
+        p.next_combo = 0;
+        return &p.chosen;
+    }
+    ++p.singles;
+    switch (set.single_mode) {
+    case assets::PackSet::Mode::Pick: p.chosen = set.single[draw(set.single.size())]; break;
+    case assets::PackSet::Mode::Sequence: p.chosen = set.single[p.sequence++ % set.single.size()]; break;
+    default: p.chosen = set.single.front(); break;
+    }
+    return &p.chosen;
 }
 
 } // namespace hailstone::render

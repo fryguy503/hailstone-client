@@ -30,7 +30,8 @@ The pad is in one of three modes (`hs.gamepad.mode()`).
 **menu**: a gamepad window has the focus. The pad drives ImGui navigation (D-pad or left stick moves, A activates,
 B goes back or closes, LB / RB switch tabs); the game gets nothing.
 
-- Start (the main menu), or any gamepad window that asks for the focus, enters it; closing the last one leaves it.
+- The Main menu action (Start by default) or any gamepad window that asks for focus enters it. Closing the last
+  window leaves it.
 - A mouse click elsewhere takes ImGui's focus but not the pad: the pad's next button gives the newest window its
   focus back.
 - Windows asking in the same frame all count, the last on top; when the top one closes (a Tip over the merchant),
@@ -184,15 +185,17 @@ The Gamepad UI draws its own pre-game screens (`ui/gamepad/login.lua`, `serverse
     character, those with a tag, or those picked on Several at once; seven toggles pick the parts (Window and frame
     rate is on and greyed while Client settings and keys is on). Those playing now or with no character are left out
     (counted). Copy (or Start) asks first; Undo the last copy shows once a copy left a backup. B goes back.
-- **Server select**: A plays the focused world, Y marks it a favourite (or unmarks it), B goes back.
+- **Server select** starts on Last Played when available. A or Start plays the focused world, Y marks it a favourite
+  (or unmarks it), and B goes back.
 - **Character select**: the focused character is the one the scene shows. A or Start enters the world, X creates,
-  Y deletes (asked first), B goes back.
+  Y asks before deleting and B goes back. Delete and Return Home start on Cancel. If the selection or roster
+  changes, the question closes and the player must confirm again.
 - **Character creation**:
   - the rows are stepped in place (gender, race, class, deity, start city: D-pad left / right, or A);
   - A on the name opens the keys, and X asks the server for a random name;
   - A on Stats opens a row per stat: left / right returns or spends a point, X spends all it can, LB resets;
   - Y opens Appearance;
-  - Start creates once every point is spent and the name has 4 letters or more; B cancels;
+  - Start creates once every point is spent and the name has 4 to 15 letters. B cancels.
   - the box under the rows describes the focused race, class, deity, city or stat.
 
 Testing: `test.login = server | more | notes | addons | keys | servers` in `ui/settings/gamepad.txt` opens that page once.
@@ -207,6 +210,7 @@ ls rs up down left right touchpad`. Axis names are `lx ly rx ry lt rt` (-1..1 af
 | `hs.gamepad.connected()` | bool, plus the pad's name |
 | `hs.gamepad.type()` | `"xbox"`, `"playstation"`, `"nintendo"` or `"generic"` |
 | `hs.gamepad.down(b)` / `pressed(b)` / `released(b)` | bool: held / went down this frame / went up this frame |
+| `hs.gamepad.pressed("menu")` / `pressed("chat")` | the resolved Main menu or Chat keyboard action fired in game mode this frame, after bindings and chords |
 | `hs.gamepad.axis(a)` | number |
 | `hs.gamepad.mode()` / `set_mode(m)` | `"game"`, `"menu"` or `"cursor"` |
 | `hs.gamepad.cross_set()` | 0 none, 1 LT, 2 RT, 3 LT+RT: the set being held |
@@ -217,7 +221,8 @@ ls rs up down left right touchpad`. Axis names are `lx ly rx ry lt rt` (-1..1 af
 | `hs.gamepad.setting(name)` / `set_setting(name, value)` | the `gamepad.*` numbers above, by name (note 2) |
 | `hs.gamepad.rumble(low, high, ms)` | bool (note 3) |
 | `hs.gamepad.request_focus(window)` | puts the pad in menu mode with ImGui's focus on that Lua window (note 4) |
-| `hs.gamepad.drop_cursor()` | bool: drops the cursor item on the ground (note 5) |
+| `hs.gamepad.drop_cursor()` | True for a prompt or a sent request (note 5) |
+| `hs.UI.gamepad.RequestDropCursor()` | UI API 1.27. Returns `empty`, `refused`, `confirm` or `sent` (note 5) |
 | `hs.gamepad.takes_b()` | a UI window will close itself on B this frame (game mode) (note 6) |
 
 Notes:
@@ -231,7 +236,9 @@ Notes:
    `gamepad.rumble = 0`, or for a NaN or infinite strength.
 4. Named by its `ui.Begin` title; focus moves from the next frame once the window exists. As with `set_mode`, a
    plugin needs `commands` (docs/plugins.md "What plugin windows may do"), else its window does not take the focus.
-5. As a click on the world with it (`request_drop_cursor`, with the game's confirmation); false when nothing is held.
+5. As for a world click, an empty cursor or a refused drop (such as a Keep item) returns false from
+   `DropCursor`. A confirmation can still be cancelled. A sent request awaits the server. An outer
+   permission check can return nil before either call runs.
 6. The client's B then leaves the target alone, as Escape closes only the top window.
 
 Glyphs:
@@ -250,6 +257,10 @@ Navigation calls the gamepad windows use: `ui.IsItemFocused()`,
 `ui.SetWindowFocus(name)`, `ui.IsWindowAppearing()`, `ui.GetIO().nav_active` and `ui.GetIO().nav_visible`.
 
 ## 6. The gamepad UI pack (`ui/gamepad`)
+
+The **More** menu scrolls to reveal the focused row. Use the D-pad and A to reach a plugin entry even
+when the menu is taller than the display. Activation uses its current registration token, so a removed
+entry cannot hand the press to another plugin.
 
 `ui.ini`: `name=Gamepad`, `input=gamepad,mouse`, `game_art=icons` (only the item, spell and gem icon sheets). It is
 built for 10-foot viewing: a base font of at least 20 px at 1080p, targets of at least 48 px, every action reachable
@@ -328,7 +339,9 @@ for the roles the server confirmed.
 
 ### Main menu
 
-Start opens `mainmenu.lua`, a tiled menu. Each tile opens the gamepad window, or the C++ window in cursor mode where
+The Main menu binding opens `mainmenu.lua` (by default on releasing Start). B closes the menu. Start can also
+close it while assigned to Main menu. Back + Start opens the keyboard only while bound to Chat keyboard.
+Each tile opens the gamepad window, or the C++ window in cursor mode where
 there is none:
 
 - Inventory, Find Items (the Advanced Inventory), Spells, Buffs, Abilities, AA, Skills, Map, Group, Targets, Pet,
@@ -344,8 +357,8 @@ there is none:
 **Inventory and equipment**: a slot grid. A picks up and moves an item, Y shows its details.
 
 - Focus **Change Appearance** below the character sheet and press A to open the appearance editor.
-- Holding an item: X puts it away, RB drops it, LB destroys it with the game's confirmation (with Fast Item Destroy
-  on, the window's own Yes / No comes first, since LB pages elsewhere).
+- Holding an item, X puts it away and RB drops it. LB always asks before destroying it, even with Fast Item Destroy
+  on, since LB turns pages elsewhere. Closing Inventory cancels the question. A replacement item needs a fresh answer.
 - With nothing held, LB puts the focused item on a hot button through the slot picker, as a link that follows it.
 - Alternate currencies under the coins: A claims one onto the cursor; A holding its item, or X on a currency, reclaims
   every item of it you carry (worn, packs and bags, cursor). All are listed while something is held.
@@ -368,7 +381,8 @@ Find Items tile, the inventory's Advanced button): everything worn, carried, ban
   name), Y its details, RT its mark. Banked items move only while the bank is open.
 - The right column: with a selection, Sell, Tribute, Withdraw and Destroy (each asked first, and only if the same items
   are still there: `hs.BulkItems`); else Sell marked at an open merchant, Stack and Sort of your bags, Select all shown
-  and Keep all shown. While a job runs, its progress and Stop.
+  and Keep all shown. LB and RB page through the confirmation's list of affected items followed by skipped rows.
+  While a job runs, its progress and Stop.
 - `/finditem <text>` opens it searching for that, its filters cleared.
 
 **Spell gems and the spell book**: A on a spell takes it (sitting or mounted), then A on a gem memorizes it there.
@@ -411,11 +425,10 @@ Buff Slot Details option is on (docs/dev-ui.md).
 values switches the grid between the item's own values and those that apply to you (the stock IDW_ModButton), and an
 appearance socket shows Buy Now when the game offers one.
 
-**Merchant**: Buy, Sell, Recover and (at a parcel merchant) Parcels pages (LB / RB). On Buy, X switches Usable only
+**Merchant**: Buy, Sell and (at a parcel merchant) Parcels pages (LB / RB). On Buy, X switches Usable only
 (the game's), and a bar over the goods searches them by name (on the keys), sorts them (name, price, level, how many)
 and switches Affordable only. The search, sort and Affordable only are the pack's own, as in the modern pack: the game
-is not asked, and A still buys the game's row. Recover is the stock buy back page; the client has no buy back list
-yet, so it says there is nothing to buy back. On Sell, X sells every carried item marked Sell, one sale after another
+is not asked, and A still buys the game's row. Money parcels show Submitted until you leave the page. Check chat for the result. On Sell, X sells every carried item marked Sell, one sale after another
 (X again stops), and RT steps the focused item's mark.
 
 **Bank**: the bank, your bags and the coin (LB / RB between them). Search (the on-screen keyboard) dims the bank's items
@@ -581,7 +594,8 @@ The main menu's **Hot Bars** opens the picker holding nothing:
   Invite Expedition and End Shared Task.
 - **A task giver's offers**: A accepts, X declines.
 - **The mailbox**: inbox and trash, a Search over sender and subject, read, delete, reply, mailbox switch, and
-  composing with the on-screen keyboard (`lib/keyfield.lua`).
+  composing with the on-screen keyboard (`lib/keyfield.lua`). Empty Trash asks about all messages in the mailbox's
+  trash, including those hidden by search. Focus starts on Cancel.
 - **The tradeskill window**: recipes (Sort orders them by name or trivial, the pack's own order), the search (X: the
   keys type the name or the trivial range, A on a field picks which), favourites, components carried, how many you
   can make, Combine, Combine All / Stop and a count to combine (A on Count types it); a container's slots beside the
@@ -632,6 +646,10 @@ help.lua, journal.lua, navigation.lua, trophy.lua.
 - **The tribute trophies**: LB / RB Personal / Guild, X / Y upgrade / downgrade, Opted in for the guild's trophies.
 
 ### Display, layout
+
+The **Modern and native UI scale** setting applies after restart. Gamepad windows fit their controls and text to
+the display. Inventory reduces its slot sizes on narrow displays to keep the equipment, bags and focus ring clear
+of the item details.
 
 system.lua: Video Modes, Load Skin and Copy Layout, over the stock windows' children through `lib/model.lua` (a combo
 box's choices as a list A picks from).
@@ -714,7 +732,7 @@ Scripts window, the zone guide, the expedition's lockouts and the adventure and 
 - **The marketplace**: categories, the shelf with its search and sort, the selected item and its purchase pages; the
   landing shows the item of the week (Show me goes to it) over the new and featured items.
 - **A guildmaster's training**: X trains, Y changes the order.
-- **Tracking**: con filters, options; A tracks.
+- **Tracking** has con filters and options. Press A on a name or X to track it. Reopen Tracking and select **Stop tracking** to stop. Done or B closes the window and keeps tracking.
 
 Testing: `test.show=<screen>,...` shows those stock windows ten seconds in. `test.draw=<screen>,...` draws the pack's
 window for windows only an NPC opens (empty), one at a time with `test.draw.every=<seconds>`.

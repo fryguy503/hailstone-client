@@ -51,7 +51,9 @@ ui.window("Guild Bank", function()
   local ctx = X.frame(nav, {})
   local hints = page == 1 and { { "a", "Withdraw" }, { "y", "View" }, { "lb", "Bank" }, { "rb", "Deposits" }, { "b", "Close" } }
     or { { "a", "Select / pick up" }, { "x", "Deposit" }, { "lb", "Bank" }, { "rb", "Deposits" }, { "b", "Close" } }
-  if W.begin("Guild Bank", { w = 1640, h = 960, title = "Guild Bank", hints = M.hints(F, hints) }) then
+  local active = API.windows.Text(GW, "Hailstone_SelectedItem") or ""
+  if W.begin("Guild Bank", { w = 1640, h = 960, title = "Guild Bank", hints = M.hints(F, hints),
+      subtitle = active ~= "" and ("Selected: " .. active) or nil }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     if not M.modal(F, x0, y0, x1, y1) then
@@ -74,7 +76,8 @@ ui.window("Guild Bank", function()
         ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(10) - wy)
         M.caption(rx0, select(2, ui.GetCursorScreenPos()), "Selected")
         T.font(22)
-        T.draw(rx0, select(2, ui.GetCursorScreenPos()) + T.px(28), T.fit(sel and sel.texts[2] or "-", x1 - rx0), sel and C.text or C.faint)
+        local name = sel and sel.texts[2] or active
+        T.draw(rx0, select(2, ui.GetCursorScreenPos()) + T.px(28), T.fit(name ~= "" and name or "-", x1 - rx0), name ~= "" and C.text or C.faint)
         T.unfont()
         ui.SetCursorPos(rx0 - wx, select(2, ui.GetCursorScreenPos()) + T.px(70) - wy)
         M.buttons(GW, { { "WithdrawButton", "Withdraw", { primary = true } } }, rx0, x1, bh)

@@ -148,6 +148,14 @@ local function rangeRow(label, name, lo, hi, step, text)
 end
 local function pctText(v) return v .. " %" end
 
+-- The animation pack (display.animation_packs, one pack here): Off, then each folder of animations/, used at once.
+-- Several packs, a path or a folder that is gone (hailstone.ini's own) show so; a press moves to a choice of the list.
+local function animationPackRow()
+  local x = optionRow("Animation pack", "animation_pack", API.settings.OptionChoices("animation_pack"))
+  if x and API.settings.Option("animation_pack") == -1 then x[2] = "Set in hailstone.ini" end
+  return x
+end
+
 -- A switch shown inverted: On while the option is 0 (SyncGeneralPage's TradeskillWnd CtrlBypass box, as Modern's).
 local function invertedRow(label, name)
   local v = API.settings.Option(name)
@@ -722,9 +730,12 @@ local PAGES = {
         API.windows.ComboSelect("MapViewWnd", "MVW_MapsDirCombobox", (pack + dir) % #packs)
       end }
     end
-    local r = optionRow("UI scale", "ui_scale", { "Automatic", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %", "250 %" },
+    local r = optionRow("Modern and native UI scale", "ui_scale", { "Automatic", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %", "250 %" },
       { 0, 75, 100, 125, 150, 175, 200, 250 })
-    if r then rows[#rows + 1] = r end
+    if r then
+      rows[#rows + 1] = r
+      rows[#rows + 1] = { note = "Applies on restart. Gamepad windows size themselves to the screen." }
+    end
     local refresh = API.settings.Option("ui_refresh_fps")
     if refresh ~= nil then
       rows[#rows + 1] = { "UI Refresh Rate", refresh == 0 and "Uncapped" or (refresh .. " FPS"), function(dir)
@@ -904,6 +915,19 @@ local PAGES = {
       upscalerRow(),
       optionRow("Frame generation (Temporal, FSR 3.1)", "frame_gen", "bool"),
       optionRow("Ambient occlusion", "ao", "bool"),
+      optionRow("Local lighting and soft shadows (restart)", "world_light", { "Preset", "Off", "On" }),
+      optionRow("Mist and world interactions (restart)", "world_fx", { "Preset", "Off", "On" }),
+      optionRow("Rendering preset (restart)", "render_preset", { "Original", "Economy", "Balanced", "Cinematic" }),
+      optionRow("GPU culling (restart)", "gpu_culling", { "Preset", "CPU", "Adaptive", "GPU" }),
+      optionRow("Character streaming (restart)", "actor_stream", { "Preset", "Off", "On" }),
+      optionRow("Distant animation LOD (restart)", "animation_lod", { "Preset", "Off", "On" }),
+      optionRow("Horizon AO (restart)", "horizon_ao", { "Preset", "Off", "On" }),
+      optionRow("Indirect light (restart)", "indirect_light", { "Preset", "Off", "On" }),
+      optionRow("Ray-traced indirect lighting (restart)", "ray_light", "bool"),
+      optionRow("Water reflections (restart)", "planar_water", { "Preset", "Off", "On" }),
+      optionRow("Cloud shadows and shafts (restart)", "light_shafts", { "Preset", "Off", "On" }),
+      optionRow("Material and foliage detail (restart)", "surface_detail", { "Preset", "Off", "On" }),
+      optionRow("Half-size ambient occlusion", "ao_half", "bool"),
       optionRow("Depth pre-pass", "depth_prepass", "bool"),
       optionRow("Ground relief", "relief", "bool"),
       optionRow("Distance blur", "distance_blur", "bool"),
@@ -950,7 +974,8 @@ local PAGES = {
       pictureResetRow(),
       -- the texture pack (display.texture_folder, from the next start): Off, then each folder of textures/
       optionRow("Texture pack (next start)", "texture_pack", API.settings.OptionChoices("texture_pack")),
-      textureStudioRow()
+      textureStudioRow(),
+      animationPackRow()
     )
     -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
     for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end

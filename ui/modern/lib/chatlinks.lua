@@ -29,6 +29,7 @@ end
 -- text with each link tag as its name; the tags go to the end of `links`, in order, each with where its name is in
 -- the input (`at`: the byte it starts on, the text going in after `offset` bytes of it).
 function M.Collapse(links, text, offset)
+  links.paintedText = nil
   offset = offset or 0
   local out, n, pos = {}, 0, 1
   while true do
@@ -111,12 +112,47 @@ local function linkSpans(links, text)
   return spans
 end
 
-function M.ColorSpans(links, text, color)
-  local spans = linkSpans(links, text)
-  if spans then
-    for _, sp in ipairs(spans) do sp[3] = color end
+local itemColor, achievementColor = {}, {}
+local function setColor(color, rgb)
+  color[1], color[2], color[3], color[4] = (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, 1
+end
+
+function M.ColorSpans(links, text, fallback)
+  if #links == 0 then return end
+  local item, achievement = fallback, fallback
+  local linkColors = hs.UI.chat.LinkColors
+  if linkColors then
+    local i, a = linkColors()
+    setColor(itemColor, i)
+    setColor(achievementColor, a)
+    item, achievement = itemColor, achievementColor
   end
-  return spans
+  -- The input repaints every frame. Its ranges follow the draft, while their shared color tables update in place.
+  if links.paintedText ~= text or links.paintedCount ~= #links then
+    local spans = linkSpans(links, text)
+    if spans then
+      for _, sp in ipairs(spans) do
+        sp[3] = sp[3]:sub(2, 2) == "3" and achievement or item
+      end
+    end
+    links.paintedText, links.paintedCount, links.spans = text, #links, spans
+  end
+  return links.spans
+end
+
+-- Follow the actual edit, not just a matching name elsewhere in the draft. Replacing a label (or typing
+-- inside one) drops its tag, so retyping the name later leaves ordinary text.
+function M.Edit(links, first, removed, inserted)
+  if removed == 0 and inserted == 0 then return end
+  links.paintedText = nil
+  for i = #links, 1, -1 do
+    local link = links[i]
+    if link.at >= first + removed then
+      link.at = link.at + inserted - removed
+    elseif link.at + #link.name > first then
+      table.remove(links, i)
+    end
+  end
 end
 
 -- Text with each link's name back as its tag.

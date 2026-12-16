@@ -473,6 +473,7 @@ void push_entry(lua_State* L, const Entry& e) {
     str("description", e.description);
 }
 
+// hs.AbilityBook() returns an array of AA, discipline and skill records. Pass each entry's key to the book actions.
 int AbilityBook(lua_State* L) {
     auto& h = host(L);
     // The entries in a box the state owns, made inside cxx_guard: a push below that raises would skip a destructor in
@@ -492,6 +493,7 @@ int AbilityBook(lua_State* L) {
     return 1;
 }
 
+// hs.AbilityBookState() returns {classes={{id,name},...}, autoskill={on,allowed,held,list}}. The list is in priority order.
 int AbilityBookState(lua_State* L) {
     auto& h = host(L);
     sync(h);
@@ -546,6 +548,7 @@ int AbilityBookState(lua_State* L) {
     return 1;
 }
 
+// hs.AbilityBookUse(key) returns true if the client dispatched the active ability.
 int AbilityBookUse(lua_State* L) {
     auto& h = host(L);
     auto e = find(h, luaL_checkstring(L, 1));
@@ -553,6 +556,7 @@ int AbilityBookUse(lua_State* L) {
     return 1;
 }
 
+// hs.AbilityBookFavorite(key, on) adds or removes the favorite and returns nothing.
 int AbilityBookFavorite(lua_State* L) {
     auto& h = host(L);
     sync(h);
@@ -565,6 +569,7 @@ int AbilityBookFavorite(lua_State* L) {
     return 0;
 }
 
+// hs.AbilityBookAutoskill(key, on) removes the rule or adds an eligible ability at the end. Returns nothing.
 int AbilityBookAutoskill(lua_State* L) {
     auto& h = host(L);
     sync(h);
@@ -581,6 +586,7 @@ int AbilityBookAutoskill(lua_State* L) {
     return 0;
 }
 
+// hs.AbilityBookAutoskillMove(key, delta) moves the rule by a signed number of positions. Returns nothing.
 int AbilityBookAutoskillMove(lua_State* L) {
     auto& h = host(L);
     sync(h);
@@ -591,6 +597,8 @@ int AbilityBookAutoskillMove(lua_State* L) {
     return 0;
 }
 
+// hs.AbilityBookAutoskillRule(key [, endurance, mana, targetHp, targetHpAbove, selfHp, when, keepBuff]) updates an
+// existing rule and returns nothing. Percentages default to 0. The mode is "fighting" (default), "always" or "resting".
 int AbilityBookAutoskillRule(lua_State* L) {
     auto& h = host(L);
     sync(h);
@@ -617,6 +625,7 @@ int AbilityBookAutoskillRule(lua_State* L) {
     return 0;
 }
 
+// hs.AbilityBookAutoskillEnable(on) requests the character's autoskill setting and returns nothing.
 int AbilityBookAutoskillEnable(lua_State* L) {
     auto& h = host(L);
     sync(h);

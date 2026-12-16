@@ -46,7 +46,7 @@ inline constexpr float kZoneFogDistanceStep = 16.0f;
 
 // The fog's field: per square of the land's grid, RGBA8 (R in the low byte): R the distance past the zone's terrain
 // (in kZoneFogDistanceStep units, 0 on the zone's terrain and in a pocket it closes round), G the fog's floor
-// (floor_lo + G / 255 x floor_range), B and A 0.
+// (floor_lo + G / 255 x floor_range), B the sea fraction (up to 98% thinner fog), A 255.
 struct ZoneFogField {
     glm::vec2 lo{0.0f};
     float cell = 64.0f;

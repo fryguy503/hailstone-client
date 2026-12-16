@@ -16,6 +16,7 @@
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "render/cloud_renderer.h"
+#include "render/horizon.h"
 #include "render/vk_util.h"
 
 namespace hailstone::render {
@@ -53,7 +54,12 @@ static_assert(sizeof(PushConstants) <= 128);
 
 struct ColorBlock {
     glm::vec4 colors[assets::kSkyColors];
+    glm::vec4 activity{0.0f}; // flock bearing, storm bearing, visible storm strength
+    glm::vec4 eye{0.0f}; // relative to the skyline centre in inner radii, w: visibility
 };
+// atmosphere.frag reads the skyline immediately after the colour table and eye.
+constexpr auto kSkyBufferSize = sizeof(ColorBlock) + sizeof(HorizonSkyline::samples);
+static_assert(sizeof(ColorBlock) == 20 * 16 && kSkyBufferSize <= 16384);
 
 
 struct SkyModules {
@@ -103,7 +109,7 @@ SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::files
         assets::Image white;
         white.width = white.height = 1;
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
-        textures_.push_back(upload.texture(white));
+        textures_.push_back(upload.immutable_texture(white));
         // No volumetric clouds: nothing of their light, all of the sky behind (shaders/atmosphere.frag).
         assets::Image clear;
         clear.width = clear.height = 1;
@@ -126,7 +132,7 @@ SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::files
                                             &error);
         if (image && textures_.size() < kMaxTextures) {
             slot = static_cast<std::uint32_t>(textures_.size());
-            textures_.push_back(upload.texture(*image, TextureUse::Color));
+            textures_.push_back(upload.immutable_texture(*image, TextureUse::Color));
         } else {
             log::warn("sky texture {}: {}", name, image ? "too many textures" : error);
         }
@@ -200,7 +206,7 @@ SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::files
             if (auto data = game->read(file))
                 if (auto image = assets::decode_texture(*data); image && textures_.size() < kMaxTextures) {
                     slot = static_cast<std::uint32_t>(textures_.size());
-                    textures_.push_back(upload.texture(*image, TextureUse::Color));
+                    textures_.push_back(upload.immutable_texture(*image, TextureUse::Color));
                 }
             if (slot == 0) {
                 log::warn("sky cloud texture {} not loaded", file);
@@ -221,7 +227,7 @@ SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::files
 
     for (std::size_t i = 0; i < colors_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = sizeof(ColorBlock);
+        bi.size = kSkyBufferSize;
         bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         VmaAllocationCreateInfo ai{};
         ai.usage = VMA_MEMORY_USAGE_AUTO;
@@ -296,7 +302,7 @@ void SkyRenderer::create_descriptors() {
     bindings[1].binding = 1;
     bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    bindings[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     // The volumetric clouds (shaders/atmosphere.frag), written each frame (draw).
     bindings[2].binding = 2;
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -334,7 +340,7 @@ void SkyRenderer::create_descriptors() {
         images.push_back({sampler_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
     }
     for (std::uint32_t s = 0; s < kSets; ++s) {
-        VkDescriptorBufferInfo buffer{colors_[s].buffer, 0, sizeof(ColorBlock)};
+        VkDescriptorBufferInfo buffer{colors_[s].buffer, 0, kSkyBufferSize};
         VkDescriptorImageInfo clear{sampler_, clear_clouds_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w[3]{};
         w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -463,6 +469,15 @@ void SkyRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     }
 }
 
+VkDescriptorImageInfo SkyRenderer::cloud_shade() const {
+    if (!volumetric_ready_ || !vk_.scene_options().quality.atmosphere) return {};
+    return resources_->clouds->shade();
+}
+
+void SkyRenderer::reset_cloud_history() {
+    if (resources_->clouds) resources_->clouds->reset_history();
+}
+
 void SkyRenderer::prepare(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view,
                           const SkyFrame& sky) {
     volumetric_ready_ = false;
@@ -511,7 +526,20 @@ void SkyRenderer::draw(const FrameInfo& frame, const glm::mat4& projection, cons
     float level = assets::sky_level(sky.hour);
     ColorBlock block{};
     for (int e = 0; e < assets::kSkyColors; ++e) block.colors[e] = glm::vec4(assets::sky_color(level, e), 1.0f);
-    std::memcpy(colors_mapped_[frame.frame_slot], &block, sizeof(block));
+    auto* mapped = static_cast<std::byte*>(colors_mapped_[frame.frame_slot]);
+    if (sky.skyline && sky.atmosphere && has_atmosphere()) {
+        const auto& rings = *sky.skyline;
+        const float visibility = horizon_visibility(rings, sky.eye, sky.haze_length, sky.storm);
+        const float cycle = static_cast<float>(std::fmod(sky.real_seconds, 1024.0)) * (2.0f * std::numbers::pi_v<float> / 1024.0f);
+        const float bearing = cycle * 8.0f;
+        block.activity = {std::cos(bearing), std::sin(bearing), 0.28f * std::sin(cycle * 3.0f),
+                          sky.storm * horizon_visibility(rings, sky.eye, sky.haze_length, 0.0f)};
+        if (visibility > 0.0f) {
+            block.eye = glm::vec4((sky.eye - rings.center) / rings.radius, visibility);
+            std::memcpy(mapped + sizeof(block), rings.samples.data(), sizeof(rings.samples));
+        }
+    }
+    std::memcpy(mapped, &block, sizeof(block));
     vk_check(vmaFlushAllocation(vk_.allocator(), colors_[frame.frame_slot].allocation, 0, VK_WHOLE_SIZE), "flush sky buffer");
 
     VkCommandBuffer cmd = frame.cmd;

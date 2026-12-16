@@ -366,6 +366,18 @@ const GroupVital* GameConnection::group_vital(std::uint32_t spawn_id) const {
     return it == group_vitals_.end() ? nullptr : &*it;
 }
 
+std::optional<std::chrono::milliseconds> GameConnection::group_vital_refresh(bool poll, bool exact) const {
+    if (!group_vitals_offered_ || !in_zone_before_exit() || zone_change_pending_) return std::nullopt;
+    std::optional<std::int64_t> due;
+    if (poll && group_vitals_requested_ms_) due = *group_vitals_requested_ms_ + kGroupVitalsPollMs;
+    if (exact && group_vitals_received_ms_) {
+        const auto expiry = *group_vitals_received_ms_ + kGroupVitalsLifetimeMs;
+        if (!due || expiry < *due) due = expiry;
+    }
+    if (!due) return std::nullopt;
+    return std::chrono::milliseconds(std::max<std::int64_t>(0, *due - session_now_ms()));
+}
+
 void GameConnection::request_group_vitals() {
     if (!group_vitals_offered_ || !in_zone_before_exit() || zone_change_pending_) return;
     const auto now = session_now_ms();

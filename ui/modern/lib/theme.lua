@@ -189,8 +189,7 @@ function T.AltRightClickTaken() return mouse.altRightTaken == true end
 -- hovered it too, so with true the first click on it would go to the frame.
 -- (Hit boxes are ImGui items, placed relative to the current window.)
 function T.Hit(id, x0, y0, x1, y1, overlap)
-  local wx, wy = ui.GetWindowPos()
-  ui.SetCursorPos(x0 - wx, y0 - wy + ui.GetScrollY()) -- (the cursor position is in scrolled window coordinates)
+  ui.SetCursorScreenPos(x0, y0) -- includes both axes of a scrolling child
   if overlap ~= false then ui.SetNextItemAllowOverlap() end
   return ui.InvisibleButton(id, math.max(x1 - x0, 1), math.max(y1 - y0, 1))
 end

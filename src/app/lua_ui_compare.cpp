@@ -190,6 +190,7 @@ template <class MakeKey> int compare(lua_State* L, const MakeKey& make_key, cons
     return 1;
 }
 
+// hs.CompareItem(slot [, bag]) returns {usable, whyNot, notes, slots} or nil for worn, missing or incomparable items.
 int CompareItem(lua_State* L) {
     UiHost& h = host_up(L);
     std::int16_t slot = 0, bag = -1;
@@ -206,6 +207,7 @@ int CompareItem(lua_State* L) {
     return compare(L, [&] { return "inv:" + std::to_string(slot) + ":" + std::to_string(bag); }, item);
 }
 
+// hs.CompareSlotItem(window, child) returns the stock window slot's comparison as for hs.CompareItem, or nil.
 int CompareSlotItem(lua_State* L) {
     const char* name = luaL_checkstring(L, 1);
     const char* child = luaL_checkstring(L, 2);
@@ -214,6 +216,7 @@ int CompareSlotItem(lua_State* L) {
     return compare(L, [&] { return std::string("win:") + name + ":" + child; }, item);
 }
 
+// hs.CompareBagSlotItem(window, index) returns the bag slot's comparison as for hs.CompareItem, or nil.
 int CompareBagSlotItem(lua_State* L) {
     const char* name = luaL_checkstring(L, 1);
     const int index = held_int(luaL_checkinteger(L, 2));

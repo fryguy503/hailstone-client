@@ -612,31 +612,30 @@ bool no_ground(const Item& item) { // ItemBase_IsNoGround (the bag's contents to
 }
 } // namespace
 
-bool GameConnection::request_drop_cursor() {
-    if (!in_zone_before_exit()) return false;
+GameConnection::CursorDrop GameConnection::request_cursor_drop() {
+    if (!in_zone_before_exit()) return CursorDrop::Refused;
     const Item* item = inventory_.cursor();
-    if (!item) return false;
-    if (refuse_kept(item, "drop")) return false; // Hailstone: a kept item stays on the cursor (game/kept_items.h)
+    if (!item) return CursorDrop::Empty;
+    if (refuse_kept(item, "drop")) return CursorDrop::Refused;
     // LMouseUp's CanDrop(1, 1, 0, 1) @0x538b73 first: a no trade item (or one holding one, or a real estate item)
     // says why (colour 15) and stays on the cursor. The FV rules: the rule set 6 (0xddfd34 is not known here).
     if (auto r = game::can_drop(*item, pvp_rules_ == 6, true, true); r != game::CanDropResult::Droppable) {
         system(game::can_drop_message(r), {item->name}, 15);
-        return false;
+        return CursorDrop::Refused;
     }
     switch (game::ground_drop_decision(no_ground(*item), no_safe_drop())) {
     case game::DropDecision::Refused:
         chat(ChatEvent::Kind::System, strings_.format(game::kStrNoGround, {}));
-        return false;
+        return CursorDrop::Refused;
     case game::DropDecision::Disabled:
         chat(ChatEvent::Kind::System, strings_.format(game::kStrDropDisabled, {}));
-        return false;
+        return CursorDrop::Refused;
     case game::DropDecision::DropNow:
-        drop_cursor_on_ground(true);
-        return false;
+        return drop_cursor_on_ground(true) ? CursorDrop::Sent : CursorDrop::Refused;
     case game::DropDecision::Confirm:
-        return true;
+        return CursorDrop::Confirm;
     }
-    return false;
+    return CursorDrop::Refused;
 }
 
 std::string GameConnection::drop_confirm_text() const {

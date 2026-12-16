@@ -10,6 +10,7 @@
 
 #include "app/lua_ui.h"
 #include "mock_server/harness.h"
+#include "net/guild_bank_packets.h"
 #include "net/item_packets.h"
 #include "net/merchant_packets.h"
 #include "net/packet_io.h"
@@ -162,6 +163,31 @@ TEST_CASE("Parcels page: an inventory coin button picks money to send, lets the 
     CHECK(conn.coins().platinum == 4);
     REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::MoveCoin) > moves_before; }));
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Parcels: reject invalid amounts before narrowing and clear the page on a new session") {
+    Rig rig(MockConfig::standard());
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    open_parcel_merchant(conn);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    Lua lua(api);
+    CHECK(lua.flag("return hs.ChildShown('MerchantWnd', 'MW_ParcelPage')"));
+    lua.run("hs.SetTabPage('MerchantWnd', 'MW_MerchantSubwindows', 2)");
+    REQUIRE(api.set_child_text("MerchantWnd", "MW_Send_To_Edit", "Friend"));
+    CHECK(lua.flag("return hs.SendParcelMoney('Friend', '', 4294967297) == 'Invalid coin amount.'"));
+    CHECK(lua.flag("return hs.SendParcelMoney('Friend', '', 1, -1) == 'Invalid coin amount.'"));
+    CHECK_FALSE(conn.merchant()->parcel_sending);
+    const auto first = conn.merchant()->serial;
+    conn.close_merchant();
+    open_parcel_merchant(conn);
+    CHECK(conn.merchant()->serial != first);
+    CHECK(lua.integer("return hs.TabPage('MerchantWnd','MW_MerchantSubwindows')") == 0);
+    CHECK(lua.flag("return (hs.WindowText('MerchantWnd','MW_Send_To_Edit') or '') == ''"));
+    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::ShopSendParcel) == 0);
 }
 
 TEST_CASE("Money parcels debit the purse before the reply and use the server's refund") {
@@ -539,5 +565,36 @@ TEST_CASE("barter and guild bank questions cannot survive a new service session"
     api.begin_frame();
     CHECK_FALSE(host.text_entry);
     CHECK_FALSE(lua.flag("return hs.WindowShown('TextEntryWnd')"));
+
+    // Another member updates a slot while the quantity or member prompt is open. Reselecting the
+    // very same key must not let the old answer through, even for another copy of the same item.
+    net::GuildBankMessage update;
+    update.kind = net::GuildBankMessage::Update;
+    update.area = net::GuildBankArea::Deposit;
+    update.item = bank.deposit[0];
+    REQUIRE(lua.flag("return hs.ClickChild('GuildBankWnd', 'SplitButton', 'left')"));
+    REQUIRE(host.quantity);
+    auto stale_split = host.quantity->done;
+    update.slot = 1;
+    conn.receive_zone_packet_for_test(net::encode(update));
+    api.begin_frame();
+    REQUIRE(host.quantity);
+    update.slot = 0;
+    conn.receive_zone_packet_for_test(net::encode(update));
+    CHECK(bank.selected == -1);
+    conn.guild_bank_select(0);
+    api.begin_frame();
+    CHECK_FALSE(host.quantity);
+    stale_split(1);
+    CHECK(bank.pending == 0);
+
+    REQUIRE(lua.flag("return hs.ClickChild('GuildBankWnd', 'ChangeTargetButton', 'left')"));
+    REQUIRE(host.text_entry);
+    update.item->item_id = 1003;
+    conn.receive_zone_packet_for_test(net::encode(update));
+    api.begin_frame();
+    CHECK_FALSE(host.text_entry);
+    CHECK(bank.selected == -1);
+    CHECK(lua.integer("local _, index = hs.ComboInfo('GuildBankWnd', 'PermissionCombo') return index") == 0);
     ImGui::DestroyContext(ctx);
 }

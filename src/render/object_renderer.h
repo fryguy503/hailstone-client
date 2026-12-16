@@ -109,6 +109,8 @@ public:
     // opaque parts alone into the cover map (render/cover_map.h), so their roofs keep the rain and snow off what is
     // under them; nothing into the water map.
     void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
+    void draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height);
+    void draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height);
     // What draw_shadow draws into the cover map, as a number that changes when it does: the casters in the map's box
     // (from the last set_lighting), their models and where they stand.
     std::uint64_t cover_signature() const;
@@ -241,6 +243,7 @@ private:
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> sets_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipelines_[3]{};
+    VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;       // draw_shadow (object_shadow.*)
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE; // draw_point_shadow (object_point_shadow.*)
     ObjectRenderStats stats_;

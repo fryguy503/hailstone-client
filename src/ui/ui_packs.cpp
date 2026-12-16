@@ -1,17 +1,32 @@
 #include "ui/ui_packs.h"
 
 #include <algorithm>
+#include <charconv>
 #include <system_error>
 
 #include "core/addon_manifest.h"
 #include "core/config.h"
 #include "core/log.h"
+#include "ui/ui_api_version.h"
 
 namespace hailstone::ui {
 
 namespace fs = std::filesystem;
 
 namespace {
+
+bool compatible_ui_api(std::string_view version) {
+    const auto dot = version.find('.');
+    if (dot == std::string_view::npos) return false;
+    const auto number = [](std::string_view text, unsigned& out) {
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, out);
+        return result.ec == std::errc{} && result.ptr == end;
+    };
+    unsigned major = 0, minor = 0;
+    return number(version.substr(0, dot), major) && number(version.substr(dot + 1), minor) &&
+           major == kUiApiMajor && minor <= kUiApiMinor;
+}
 
 bool contained(const fs::path& root, const fs::path& path) {
     std::error_code ec;
@@ -86,6 +101,9 @@ std::vector<UiPack> list_ui_packs(const fs::path& root, const fs::path& managed_
             if (p.runtime != "lua") {
                 p.available = false;
                 p.unavailable_reason = "Unsupported interface runtime: " + p.runtime;
+            } else if (const auto required = c.get("ui_api"); required && !compatible_ui_api(*required)) {
+                p.available = false;
+                p.unavailable_reason = "Unsupported UI API requirement: " + std::string(*required);
             }
             candidate.own_input = c.get("input").has_value();
             candidate.own_art = c.get("game_art").has_value();

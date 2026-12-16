@@ -7,16 +7,7 @@
 // skinning; the light and its radius in fog_color, the face in tint, kPointShadowFaceScale and kPointShadowNear in
 // camera_pos.xy.
 
-layout(push_constant) uniform Push {
-    mat4 view_proj;
-    vec4 fog_color; // the light, its radius
-    vec4 fog;       // alpha_ref in z
-    vec4 camera_pos; // the face scale, the near distance
-    uint texture_index;
-    uint bone_offset;
-    uint tint; // the face
-    uint texture2;
-} pc;
+#include "actor_view.glsl"
 
 layout(std430, set = 0, binding = 0) readonly buffer Bones {
     mat4 bones[];
@@ -42,6 +33,6 @@ void main() {
     if (in_weights.z > 0.0) bone += bone_at(pc.bone_offset + in_bones.z) * in_weights.z;
     if (in_weights.w > 0.0) bone += bone_at(pc.bone_offset + in_bones.w) * in_weights.w;
     v_uv = in_uv;
-    v_from_light = (bone * vec4(in_position, 1.0)).xyz - pc.fog_color.xyz;
-    gl_Position = point_shadow_clip(v_from_light, pc.tint, pc.camera_pos.x, pc.fog_color.w);
+    v_from_light = (bone * vec4(in_position, 1.0)).xyz - actor_view.fog_color.xyz;
+    gl_Position = point_shadow_clip(v_from_light, pc.tint, actor_view.camera_pos.x, actor_view.fog_color.w);
 }

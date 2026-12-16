@@ -29,7 +29,7 @@ constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADE
 struct Push {
     glm::mat4 view_proj;
     glm::vec4 screen; // SceneLighting::screen: the depth terms, 1 / the target's size (modern)
-    glm::vec4 params; // x: 1 modern
+    glm::vec4 params; // x: 1 modern, y: preview, z: world effects
 };
 
 struct GpuVertex {
@@ -40,6 +40,7 @@ struct GpuVertex {
     glm::vec4 shade;       // rgb the light it is drawn in (linear), w how deep it fades into the scene (modern)
     glm::vec4 haze;        // rgb the haze's colour in front of it (linear), w how much of it shows through
 };
+constexpr std::uint32_t kMoteBit = 0x10000000u;
 constexpr std::uint32_t kAdditiveBit = 0x80000000u;
 // An extension's mesh layer whose texture repeats (EmitterDefinition::wrap): across, up and down. The shader wraps
 // its coordinates; every other particle's are clamped by the sampler.
@@ -220,7 +221,7 @@ ParticleRenderer::ParticleRenderer(VkContext& vk, const GameDir& game, const std
         assets::Image white;
         white.width = white.height = 1;
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
-        textures_.push_back(upload.texture(white));
+        textures_.push_back(upload.immutable_texture(white));
         upload.submit();
         vk_.check_device("ParticleRenderer upload");
     }
@@ -391,7 +392,7 @@ void ParticleRenderer::upload_textures() {
         const std::uint32_t slot = particle_upload_slot(t.image.has_value(), textures_.size(), max_textures_);
         if (slot != kMissingParticleTexture) {
             colors_[name] = t.color;
-            textures_.push_back(upload.texture(*t.image, TextureUse::Color));
+            textures_.push_back(upload.immutable_texture(*t.image, TextureUse::Color));
         } else if (!t.image) {
             log::debug("particle texture {} not found", name);
         } else {
@@ -405,8 +406,10 @@ void ParticleRenderer::upload_textures() {
 
 void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
                             const game::ParticleSystem& particles, float glow, std::span<const std::uint8_t> hidden,
-                            const SceneLighting* modern) {
-    if (particles.emitters().empty()) return;
+                            const SceneLighting* modern, bool zone_air) {
+    const bool motes = scene_ && zone_air && modern && modern->detail.y > 0.5f &&
+                       modern->haze.z < 1.5f && modern->weather.z < 0.1f;
+    if (!motes && particles.emitters().empty()) return;
     if (!scene_) modern = nullptr; // a preview has no scene-depth copy for the soft-particle shader
     const std::uint32_t slot = frame.frame_slot;
     if (set_version_[slot] != version_) {
@@ -623,6 +626,27 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
             }
         });
         count = static_cast<std::uint32_t>(order.size() * 6);
+        if (motes) {
+            // One slowly drifting mote per world cell. Fade well before the
+            // edge of the neighbourhood. Real particles always get room first.
+            const auto origin = glm::floor(camera / 6.0f);
+            const float t = modern->time.x * (6.2831853f / 1024.0f);
+            for (unsigned i = 0; i < 343 && count + 6 <= kMaxVertices; ++i) {
+                const auto cell = origin + glm::vec3(i % 7, (i / 7) % 7, i / 49) - 3.0f;
+                const auto seed = glm::fract(glm::vec3(glm::dot(cell, glm::vec3(0.13f, 0.53f, 0.39f)),
+                                                        glm::dot(cell, glm::vec3(0.44f, 0.29f, 0.17f)),
+                                                        glm::dot(cell, glm::vec3(0.72f, 0.19f, 0.63f))));
+                game::Particle mote;
+                mote.position = (cell + seed) * 6.0f + glm::sin(seed * 6.28f + t * glm::vec3(43, 57, 71));
+                float dist = glm::distance(mote.position, camera);
+                if (dist >= 16.0f || !particle_in_view(frustum, mote.position, 0.05f, 0.05f, 1.0f)) continue;
+                mote.width = mote.height = 0.025f + 0.02f * seed.x;
+                mote.color.a = 0.32f * (1.0f - glm::smoothstep(8.0f, 16.0f, dist));
+                const auto tint = glm::vec3(1.0f, 0.92f, 0.75f) * (scene_light.at(mote.position) + 0.04f);
+                if (quad(out + count, mote, kMoteBit | kAdditiveBit, glm::uvec2(1), 0, glm::vec4(tint, 0.25f),
+                         glm::vec4(1.0f), 0, 0.0f)) count += 6;
+            }
+        }
         if (count > 0) batches.push_back({0, count, -1});
     } else {
         // Each emitter's particles that show, counted on the workers; their places in the buffer given out here in
@@ -695,7 +719,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     VkDescriptorSet sets[2] = {sets_[slot], vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     Push pc{view_proj, modern ? modern->screen : glm::vec4(0.0f),
-            glm::vec4(modern ? 1.0f : 0.0f, scene_ ? 0.0f : 1.0f, 0.0f, 0.0f)};
+            glm::vec4(modern ? 1.0f : 0.0f, scene_ ? 0.0f : 1.0f, modern ? modern->detail.y : 0.0f, 0.0f)};
     vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
     int bound = -2;
     for (const auto& b : batches) {

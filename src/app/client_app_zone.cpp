@@ -202,6 +202,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         ambient_probe_ = std::move(*built_probe);
         mark("ambient probe");
         probe_blend_.reset();
+        world_detail_ = {};
         // The workers have finished reading the zone. Bin its ground and the land built by the renderer
         // together, so the first frame needn't read the rules and donors and set up the whole zone again.
         if (config_.get_bool("display.zone_flora", true)) {
@@ -463,6 +464,7 @@ void ClientApp::unload_zone(bool gpu_reload) {
     if (zone_renderer_ || world_geometry_renderer_ || world_decal_renderer_) vk_.wait_idle();
     world_geometry_renderer_.reset();
     world_decal_renderer_.reset();
+    exit_skyline_.reset();
     ui_host_.zone_exits.clear();
     ui_host_.zone_exits_zone = 0;
     zone_renderer_.reset();
@@ -1024,6 +1026,8 @@ void ClientApp::apply_particle_densities() {
 }
 
 std::optional<int> ClientApp::display_option(std::string_view name) const {
+    if (const int limit = render::quality_limit(name); limit >= 0)
+        return std::clamp(config_.get_int("display." + std::string(name), 0), 0, limit);
     // The advanced display window's shadow clip plane slider (0..100) and Radial Flora box (ShowGrass).
     if (name == "shadow_clip_plane") return shadow_clip_plane_;
     if (name == "grass") return grass_ ? 1 : 0;
@@ -1045,6 +1049,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     // 0 Classic, 1 Smooth Classic, 2 Modern (render::LightingMode, low to high).
     if (name == "lighting") return static_cast<int>(lighting_mode_);
     if (name == "ao") return config_.get_bool("display.ao", true) ? 1 : 0;
+    // The AO worked out at half size (render::SceneOptions::ao_half), on by default.
+    if (name == "ao_half") return config_.get_bool("display.ao_half", true) ? 1 : 0;
     if (name == "render_scale")
         return std::clamp(config_.get_int("display.render_scale", 100), render::kMinRenderScalePercent, 100);
     // Frame generation (render/frame_gen.h): a frame made between each two real ones, with a temporal upscaler.
@@ -1066,6 +1072,7 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
         return render::upscaler_choice(config_.get_string("display.upscaler", "off"),
                                        upscaler_providers());
     if (name == "distance_blur") return config_.get_bool("display.distance_blur", true) ? 1 : 0;
+    if (name == "ray_light") return config_.get_bool("display.ray_light", false) ? 1 : 0;
     // The zone's depth pre-pass (render/zone_renderer.h set_depth_prepass), off by default; switched at once.
     if (name == "depth_prepass") return config_.get_bool("display.depth_prepass", false) ? 1 : 0;
     // Hailstone: the far sun cascades kept between frames (render/shadows.h ShadowCascadeCache), on by default.
@@ -1126,6 +1133,17 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
 }
 
 bool ClientApp::set_display_option(std::string_view name, int value) {
+    if (name == "ray_light") {
+        // Device feature negotiation happens at startup, outside the presets.
+        config_.set_bool("display.ray_light", value != 0);
+        save_config_soon();
+        return true;
+    }
+    if (const int limit = render::quality_limit(name); limit >= 0) {
+        config_.set_int("display." + std::string(name), std::clamp(value, 0, limit));
+        save_config_soon();
+        return true;
+    }
     if (name == "detect_graphics") {
         // The first start's settings for this computer again (render/graphics_tier.h), over the ones there; the
         // sample count shows at the next start, as the Options window says.
@@ -1276,8 +1294,8 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         lighting_command(render::lighting_mode_name(static_cast<render::LightingMode>(std::clamp(value, 0, 2))));
         // (saves and applies)
         return true;
-    } else if (name == "ao" || name == "distance_blur" || name == "color_grade" || name == "depth_prepass" ||
-               name == "shadow_keep") {
+    } else if (name == "ao" || name == "ao_half" || name == "distance_blur" || name == "color_grade" ||
+               name == "depth_prepass" || name == "shadow_keep") {
         config_.set_bool("display." + std::string(name), value != 0);
     } else if (name == "render_scale") {
         config_.set_int("display.render_scale", std::clamp(value, render::kMinRenderScalePercent, 100));

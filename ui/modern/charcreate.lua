@@ -4,10 +4,11 @@
 -- who the character is (name, with a random one from the server, gender, race and class as tiles), at the right
 -- where they start (deity and start city), their stats with the points to spend, the game's description of what was
 -- picked or is pointed at (dbstr_us.txt, hs.CharacterCreateHelp), Appearance (the customization window on the model),
--- Cancel and Create. Without the scene the two cards stand side by side in the middle.
+-- Cancel and Create. Without the scene the two cards stand side by side in the middle. When there is no room
+-- for both, stack their contents in one scrolling card above the actions.
 --
 -- The rules are the client's (a race, class or deity resets the stats; a stat goes from its base up to base + 25, at
--- most 150; Create once every point is spent and the name has 4 letters or more). Escape is the client's key bind
+-- most 150; Create once every point is spent and the name has 4 to 15 letters). Escape is the client's key bind
 -- here (CreationEscape), so the cards leave it alone.
 local API = hs.UI
 local P = dofile("lib/pregame.lua")
@@ -186,14 +187,18 @@ local function detailsCard(view, s, bh)
   statsRows(view, s, bh)
 
   aboutBox(view, s)
+end
 
-  ui.Separator()
+local function actions(view, s, bh)
+  local _, lh = ui.CalcTextSize("Ag")
+  ui.BeginChild("##creationStatus", 0, lh * 2 + 8 * s, false)
   P.Status(view.status, view.busy, s)
   if view.pointsLeft > 0 and not view.busy then
     P.Faint(string.format("Spend the %d points left to create.", view.pointsLeft))
-  elseif #view.name < 4 and not view.busy then
-    P.Faint("Give the character a name to create.")
+  elseif (#view.name < 4 or #view.name > 15) and not view.busy then
+    P.Faint("Choose a name of 4 to 15 letters to create.")
   end
+  ui.EndChild()
   if ui.Button("Cancel", 0, bh) then API.pregame.CharacterCreateDo("cancel") end
   P.Tip("Back to the character select")
   if view.scene then
@@ -202,17 +207,25 @@ local function detailsCard(view, s, bh)
     P.Tip("Face, hair, eyes and the rest, on the model")
   end
   ui.SameLine()
-  local createW = P.ButtonsWidth({ "Create" }, s) + 40 * s
+  local createW = math.min(P.ButtonsWidth({ "Create" }, s) + 40 * s, (ui.GetContentRegionAvail()))
   P.AlignRight(createW)
   if P.Primary("Create", createW, bh, view.ready) then API.pregame.CharacterCreateDo("create") end
 end
 
 -- One card: P.Begin / P.End around the drawing, an error re-raised after the window is closed.
-local function card(key, x, y, w, s, draw, view, bh)
+local function card(key, x, y, w, height, s, who, details, view, bh)
   local failure
-  if P.Begin(key, x, y, w, s) then
+  if P.Begin(key, x, y, w, s, height, { height = height }) then
     ui.BeginDisabled(view.busy)
-    local ok, err = pcall(draw, view, s, bh)
+    local _, space = ui.GetContentRegionAvail()
+    local _, lh = ui.CalcTextSize("Ag")
+    local footer = details and (bh + 2 * lh + 24 * s) or 0
+    ui.BeginChild("##choices", 0, math.max(1, space - footer), false)
+    local ok, err = true, nil
+    if who then ok, err = pcall(whoCard, view, s, bh) end
+    if ok and details then ok, err = pcall(detailsCard, view, s, bh) end
+    ui.EndChild()
+    if ok and details then ok, err = pcall(actions, view, s, bh) end
     ui.EndDisabled()
     if not ok then failure = err end
   end
@@ -232,17 +245,15 @@ ui.window("Character Creation", function()
   local io = ui.GetIO()
   local _, lh = ui.CalcTextSize("Ag")
   local bh = lh + 14 * s
-  local w = 380 * s
   local gap = 16 * s
-  local _, hl = P.Size("charcreate", w, 600 * s)
-  local _, hr = P.Size("charcreate.details", w, 600 * s)
-  local xl, xr
-  if view.scene then
-    xl, xr = gap, io.width - w - gap
-  else
-    xl = (io.width - 2 * w - gap) / 2
-    xr = xl + w + gap
+  local w = math.min(380 * s, io.width - 2 * gap)
+  local height = math.min(680 * s, io.height - 2 * gap)
+  local y = (io.height - height) / 2
+  local single = io.width < 2 * w + 3 * gap
+  local xl = view.scene and gap or (io.width - (single and w or 2 * w + gap)) / 2
+  card("charcreate", xl, y, w, height, s, true, single, view, bh)
+  if not single then
+    local xr = view.scene and io.width - w - gap or xl + w + gap
+    card("charcreate.details", xr, y, w, height, s, false, true, view, bh)
   end
-  card("charcreate", xl, math.max(gap, (io.height - hl) / 2), w, s, whoCard, view, bh)
-  card("charcreate.details", xr, math.max(gap, (io.height - hr) / 2), w, s, detailsCard, view, bh)
 end)

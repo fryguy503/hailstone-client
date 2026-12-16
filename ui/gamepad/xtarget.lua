@@ -29,6 +29,7 @@ local wasOpen = false
 -- The slots, read from the stock window's children.
 local function gather()
   nRows, filled = 0, 0
+  local labels = API.settings.Option("con_labels") == 1
   for n = 0, MAX_SLOTS - 1 do
     local ids = IDS[n + 1]
     if API.windows.ChildShown(XW, ids.gauge) ~= false then
@@ -43,6 +44,11 @@ local function gather()
       if isFilled then filled = filled + 1 end
       row.n, row.filled, row.hp = n, isFilled, frac
       row.name = isFilled and (name or "") or ((name and name ~= "") and name or "(empty)")
+      local label = labels and isFilled and API.windows.ChildTooltip(XW, ids.gauge) or ""
+      if row.label ~= label or row.unitName ~= row.name then
+        row.label, row.unitName = label, row.name
+        row.caption = label ~= "" and ("(" .. label .. ") " .. (row.name or "")) or (row.name or "")
+      end
       local r, g, b = API.windows.ChildColor(XW, ids.gauge)
       if r then row.con[1], row.con[2], row.con[3], row.hasCon = r, g, b, true else row.hasCon = false end
       row.mana = API.windows.ChildShown(XW, ids.mana) == true and API.character.Gauge(62 + n) or nil
@@ -104,7 +110,7 @@ ui.window("Extended Target Slots", function()
         if r.role then right = r.role .. "  " .. right end
         T.font(22)
         local rw = ui.CalcTextSize(right)
-        T.textIn(nx, ry0 + T.px(4), rx1 - p - rw - T.px(12), ry0 + T.px(40), T.fit(r.name, rx1 - p - rw - T.px(12) - nx),
+        T.textIn(nx, ry0 + T.px(4), rx1 - p - rw - T.px(12), ry0 + T.px(40), T.fit(r.caption, rx1 - p - rw - T.px(12) - nx),
           r.filled and (r.hasCon and r.con or C.text) or C.faint, 0)
         T.textIn(nx, ry0 + T.px(4), rx1 - p, ry0 + T.px(40), right, C.dim, 1)
         T.unfont()

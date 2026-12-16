@@ -422,6 +422,11 @@ public:
         data_.selected = selected_;
         return &data_;
     }
+    RowIdentity list_identity(UiHost& host, const ListData&, std::size_t row) const override {
+        if (!host.conn || row >= host.conn->bazaar_search_state().results.size()) return {};
+        const auto& item = host.conn->bazaar_search_state().results[row];
+        return {item.trader_id, item.item_id, item.serial};
+    }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
         if (!host.conn || id != "BZR_ItemList") return false;
         shown(host);
@@ -752,6 +757,24 @@ ListData compensation_list(UiHost& host, const std::vector<net::BuyLineTrade>& i
     return d;
 }
 
+// The displayed price says "+ items" for any compensation. Include the actual offer so that an observed
+// row cannot open a sale on different terms, even before the quantity prompt has captured them.
+StockWindow::RowIdentity buy_line_identity(const net::BuyLine& line, std::uint64_t serial) {
+    std::uint64_t terms = 14695981039346656037ull;
+    const auto add = [&](std::uint32_t n) { terms = (terms ^ n) * 1099511628211ull; };
+    add(line.slot);
+    add(line.buyer_id);
+    add(line.buyer_spawn_id);
+    add(line.zone);
+    add(line.item_id);
+    add(line.cost);
+    for (const auto& item : line.trade_items) {
+        add(item.item_id);
+        add(item.quantity);
+    }
+    return {terms, serial};
+}
+
 // The dialog and its answer share one copy of the terms shown when Sell was clicked.
 void ask_barter_quantity(UiHost& host, std::optional<game::BarterOffer> offer) {
     if (!offer) return;
@@ -821,6 +844,12 @@ public:
             return &details_;
         }
         return nullptr;
+    }
+    RowIdentity list_identity(UiHost& host, const ListData& data, std::size_t row) const override {
+        if (!host.conn || &data != &lines_) return {};
+        const auto& m = host.conn->barter_merchant();
+        if (row >= m.lines.size()) return {};
+        return buy_line_identity(m.lines[row], m.serial);
     }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int) override {
         if (!host.conn) return false;
@@ -946,6 +975,13 @@ public:
             return &details_;
         }
         return nullptr;
+    }
+    RowIdentity list_identity(UiHost& host, const ListData& data, std::size_t row) const override {
+        if (!host.conn || &data != &lines_ || row >= line_order_.size()) return {};
+        const auto& s = host.conn->barter_search_state();
+        const auto at = static_cast<std::size_t>(line_order_[row]);
+        if (at >= s.lines.size()) return {};
+        return buy_line_identity(s.lines[at], s.serial);
     }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
         if (!host.conn) return false;
@@ -1310,6 +1346,12 @@ public:
         }
         return nullptr;
     }
+    RowIdentity list_identity(UiHost& host, const ListData& data, std::size_t row) const override {
+        if (!host.conn || &data != &items_) return {};
+        const auto& m = host.conn->point_merchant();
+        if (row >= m.list.items.size()) return {};
+        return {m.list.items[row].item_id, (static_cast<std::uint64_t>(m.npc) << 32) | m.list.currency};
+    }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
         if (id == "PointMerchant_ItemList") {
             selected_ = row;
@@ -1404,6 +1446,12 @@ public:
             if (static_cast<int>(k) == selected_) items_.selected = selected_;
         }
         return &items_;
+    }
+    RowIdentity list_identity(UiHost& host, const ListData&, std::size_t row) const override {
+        if (!host.conn) return {};
+        const auto& m = host.conn->adventure_merchant();
+        if (row >= m.items.size()) return {};
+        return {m.items[row].item_id, (static_cast<std::uint64_t>(m.npc) << 32) | m.type};
     }
     bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
         if (id != "NewPointMerchant_ItemList") return false;

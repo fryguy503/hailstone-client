@@ -365,6 +365,8 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
         }
     }
     if (plate.show_name) {
+        if (!extra.con_label.empty() && !plate.name.empty())
+            plate.name.append(" (").append(extra.con_label).append(")");
         if (plate.full_names && context.secondary_caption.size() > caption_limit) return std::nullopt;
         detail::clean_text(plate.secondary_caption, context.secondary_caption, caption_limit);
     }

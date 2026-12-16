@@ -1039,8 +1039,12 @@ function hud.Dialog(screen, title, opts, body)
     if opts.resizable then
       -- the contents' size from the window's
       w, h = ui.GetContentRegionAvail()
-      w = math.max(w, opts.resizable[1] * s)
-      h = math.max(h, opts.resizable[2] * s)
+      -- The resize limits describe the outer frame. Responsive dialogs lay out their controls inside its
+      -- actual content rectangle, even when the display is smaller than those limits.
+      if not opts.fitContent then
+        w = math.max(w, opts.resizable[1] * s)
+        h = math.max(h, opts.resizable[2] * s)
+      end
     end
     local ok, err = pcall(body, cx, cy, w, h, s, managed, colors)
     if not ok then failure = err end

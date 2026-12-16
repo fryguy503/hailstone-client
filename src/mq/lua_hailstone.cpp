@@ -701,6 +701,8 @@ int l_set_active(lua_State* L) {
     Script& s = Script::of(L);
     if (s.active != (lua_toboolean(L, 1) != 0)) invalidate_plugin_lifecycle(s);
     s.active = lua_toboolean(L, 1) != 0;
+    if (!s.active)
+        ui::lua::clear_nameplate_canvas(L);
     if (!s.active && s.social < 0 && s.host->env.ui)
         s.host->env.ui->remove_contributions(s.name, plugin::UiBridge::Kind::Script);
     ensure_extension(s);
@@ -1814,7 +1816,7 @@ void register_hailstone(lua_State* L) {
         if((ceiling&required)!=required)return ui::lua::NameplateCanvasLuaOwner{};
         ui::lua::NameplateCanvasLuaOwner owner;
         owner.key="script:"+sp->name;
-        owner.valid=[sp]{constexpr auto caps=plugin::kCapRead|plugin::kCapUi|plugin::kCapExtend;return sp->L&&!sp->stop_requested&&sp->status==Script::Status::Running&&(sp->caps&caps)==caps;};
+        owner.valid=[sp]{constexpr auto caps=plugin::kCapRead|plugin::kCapUi|plugin::kCapExtend;return sp->L&&sp->active&&!sp->stop_requested&&sp->status==Script::Status::Running&&(sp->caps&caps)==caps;};
         owner.ready=[sp,ceiling]{return usable(*sp)&&((sp->caps&sp->narrowed&ceiling&plugin::caller_caps()&required)==required);};
         owner.invoke=[sp,ceiling](lua_State*,int args,int results){
             const auto effective=sp->caps&sp->narrowed&ceiling&plugin::caller_caps();

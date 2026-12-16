@@ -35,7 +35,7 @@ evidence: "No guessing" in [AGENTS.md, The rules that matter most](../../AGENTS.
   independent. [Compatibility policy](../ui-api.md#compatibility-policy)
 - **Aliases share the guarded closure.** Publish catalog aliases after capability and invalidation wrappers.
   Re-registering the raw binding would bypass those guarantees or split state. New pack code uses `hs.UI`.
-  Existing integrations may call flat `hs.*` or the legacy `eq` alias. Regenerate the API reference and mock
+  Existing integrations may call flat `hs.*`. The client no longer defines `eq`. Regenerate the API reference and mock
   adapter from the catalog, then check registration and stale-list behavior. [Adding a client feature](../ui-api.md#adding-a-new-client-feature) ·
   [Contract tests](../../tests/lua_ui_contract_test.cpp)
 - **Read views can expire.** Where an API accepts an `into` list, assume the next fill may reuse its records.

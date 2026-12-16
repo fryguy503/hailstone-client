@@ -364,6 +364,31 @@ TEST_CASE("The backward NPC cycle walks the forward cycle's list the other way")
     CHECK(get_previous_cycle_target(tm, 5, 0, offered) == 0);
 }
 
+TEST_CASE("Gamepad: remapping the menu respects release, disabled bindings and Back + Start") {
+    GamepadBindings b;
+    Pad pad;
+    std::vector<PadEvent> events;
+    b.set_binding({PadButton::X, 0}, PadAction::of(Kind::Menu));
+    b.set_binding({PadButton::Start, 0}, PadAction::of(Kind::None));
+    b.update(pad.frame({PadButton::Start}), events);
+    b.update(pad.frame({}), events);
+    CHECK(events.empty());
+    b.update(pad.frame({PadButton::X}), events);
+    b.update(pad.frame({}), events);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].action.kind == Kind::Menu);
+    CHECK(events[0].down);
+    CHECK_FALSE(events[1].down);
+    events.clear();
+    b.set_binding({PadButton::Start, kChordBack}, PadAction::of(Kind::Menu));
+    b.update(pad.frame({PadButton::Back, PadButton::Start}), events);
+    b.update(pad.frame({}), events);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].action.kind == Kind::Menu);
+    CHECK(events[0].down);
+    CHECK_FALSE(events[1].down);
+}
+
 TEST_CASE("hs.gamepad: section 5's calls over the pad, its mode and its bindings") {
     Config config;
     app::Gamepad gp(config, {});
@@ -381,8 +406,16 @@ TEST_CASE("hs.gamepad: section 5's calls over the pad, its mode and its bindings
     lua_newtable(L);
     app::register_gamepad_api(L, host);
     lua_setglobal(L, "hs");
+    gp.open_menu();
+    REQUIRE(luaL_dostring(L, R"(assert(hs.gamepad.pressed("menu") and not hs.gamepad.pressed("chat")))") == LUA_OK);
+    REQUIRE(gp.set_setting("enabled", 0));
+    CHECK_FALSE(gp.menu_pressed());
+    REQUIRE(gp.set_setting("enabled", 1));
+    gp.begin_frame();
+    gp.set_mode(app::PadMode::Game);
     const char* script = R"(
         local g = hs.gamepad
+        assert(not g.pressed("menu"))
         local ok, name = g.connected()
         assert(ok and name == "Test Pad")
         assert(g.type() == "playstation")

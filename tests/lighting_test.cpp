@@ -13,6 +13,9 @@
 #include <glm/common.hpp>
 #include <glm/trigonometric.hpp>
 #include <glm/geometric.hpp>
+#include <glm/integer.hpp>
+#include <glm/packing.hpp>
+#include <glm/vec2.hpp>
 
 #include "app/light_tweaks.h"
 #include "assets/model.h"
@@ -114,18 +117,56 @@ TEST_CASE("Classic lighting releases shadow budgets and restores the player's Mo
     saved.light_shadows = 5;
     saved.shadow_size = 1024;
     saved.modern_lighting = false;
+    saved.ao_half = false; // the full-size AO: the targets below are the AO's at the scene's size
     const auto classic = render::lighting_budgets(saved);
     CHECK(classic.light_shadows == 0);
     CHECK(classic.shadow_size == 0);
-    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false});
+    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false, false});
     saved.modern_lighting = true;
     const auto modern = render::lighting_budgets(saved);
     CHECK(modern.light_shadows == 5);
     CHECK(modern.shadow_size == 1024);
-    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true});
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true, false});
     saved.ambient_occlusion = false;
     saved.bloom = 0.0f;
-    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false});
+    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false, false});
+}
+
+TEST_CASE("Half-size AO is on by default, in the modern lighting with the AO") {
+    const render::SceneOptions defaults;
+    CHECK(defaults.ao_half);
+    CHECK(render::scene_target_use(defaults).ao_half == (defaults.modern_lighting && defaults.ambient_occlusion));
+    render::SceneOptions modern;
+    modern.modern_lighting = true;
+    modern.ambient_occlusion = true;
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, modern.bloom > 0.0f, true});
+}
+
+TEST_CASE("Half-size AO counts as a change of targets only while the AO is in use") {
+    render::SceneOptions options;
+    options.ao_half = true;
+    options.ambient_occlusion = false;
+    CHECK_FALSE(render::scene_target_use(options).ao_half);
+    options.ambient_occlusion = true;
+    options.modern_lighting = false;
+    CHECK_FALSE(render::scene_target_use(options).ao_half);
+    options.modern_lighting = true;
+    CHECK(render::scene_target_use(options).ao_half);
+
+    render::SceneOptions full = options;
+    full.ao_half = false;
+    CHECK_FALSE(render::scene_target_use(full).ao_half);
+    CHECK(render::scene_target_use(full) != render::scene_target_use(options));
+}
+
+TEST_CASE("Half-size AO: both UI packs' Options windows offer the switch") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);
+        REQUIRE(in);
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        INFO(pack);
+        CHECK(text.find("\"ao_half\"") != std::string::npos);
+    }
 }
 
 TEST_CASE("actor armor surfaces: defaults keep the old path; optional maps and material highlights stay distinct") {
@@ -156,12 +197,64 @@ TEST_CASE("actor armor surfaces: defaults keep the old path; optional maps and m
 }
 
 namespace actor_uv_test {
+using glm::pow;
+using glm::clamp;
 using glm::dot;
 using glm::vec2;
 using glm::vec3;
 using render::ActorSurface;
 #include "../shaders/actor_surface.glsl"
 } // namespace actor_uv_test
+
+TEST_CASE("Actor material hints leave unlabelled surfaces alone and scatter only coloured sunlight") {
+    using namespace actor_uv_test;
+    using render::ActorMaterial;
+    using render::actor_material;
+    CHECK(actor_material("hero_PLATE02.dds") == ActorMaterial::Metal);
+    CHECK(actor_material("fur-2") == ActorMaterial::Fur);
+    CHECK(actor_material("red_leather") == ActorMaterial::Leather);
+    CHECK(actor_material("robe01.bmp") == ActorMaterial::Cloth);
+    CHECK(actor_material("face") == ActorMaterial::Skin);
+    CHECK(actor_material("BEACH0001.bmp") == ActorMaterial::Fur);
+    CHECK(actor_material("beach_sand.bmp") == ActorMaterial::Plain);
+    CHECK(actor_material("humch0301.bmp") == ActorMaterial::Metal);
+    CHECK(actor_material("huflg0101.bmp") == ActorMaterial::Leather);
+    CHECK(actor_material("orcch0301.bmp") == ActorMaterial::Plain);
+    CHECK(actor_material("chair_surface") == ActorMaterial::Plain);
+    ActorSurface s;
+    const vec3 red(1, 0, 0);
+    CHECK(actor_material_light(s, red, 1, 1) == vec3(0));
+    for (auto kind : {ActorMaterial::Cloth, ActorMaterial::Skin, ActorMaterial::Fur}) {
+        s.slots.z = static_cast<unsigned>(kind) << 11;
+        const auto scattered = actor_material_light(s, red, 0.4f, 0.7f);
+        CHECK(scattered.x > 0);
+        CHECK(scattered.y == 0);
+        CHECK(scattered.z == 0);
+        CHECK(actor_material_light(s, red, -1, 1) == vec3(0));
+    }
+    s.slots.z = static_cast<unsigned>(ActorMaterial::Leather) << 11;
+    auto leather = actor_material_light(s, red, 1, 1);
+    s.slots.z = static_cast<unsigned>(ActorMaterial::Metal) << 11;
+    CHECK(actor_material_light(s, red, 1, 1).x > leather.x);
+    CHECK(actor_material_light(s, red, 1, 0) == vec3(0));
+}
+
+TEST_CASE("Actor sky reflections leave unmarked silhouettes matte and respect material gloss") {
+    using namespace actor_uv_test;
+    ActorSurface surface;
+    for (float facing : {-0.1f, 0.0f, 0.5f, 1.0f})
+        CHECK(actor_sky_weight(surface, surface.params.y, 1.0f, facing) == 0.0f);
+    const float mapped = actor_sky_weight(surface, 0.0f, 0.5f, 0.0f);
+    CHECK(mapped > 0.0f);
+    CHECK(mapped <= 0.071f);
+    CHECK(actor_sky_weight(surface, 0.0f, 0.9f, 0.0f) < mapped);
+    surface.slots.z = render::kActorSurfaceSpecular;
+    CHECK(actor_sky_weight(surface, 0.0f, 0.5f, 0.0f) == 0.0f);
+    CHECK(actor_sky_weight(surface, 1.0f, 1.0f, 0.0f) > mapped);
+    CHECK(actor_sky_weight(surface, 1.0f, 1.0f, 1.0f) == doctest::Approx(0.04));
+    surface.slots.z |= render::kActorSurfaceReflective;
+    CHECK(actor_sky_weight(surface, 1.0f, 0.5f, 0.0f) == 0.0f);
+}
 
 TEST_CASE("actor cutouts: the shadow takes the animated colour coordinates and the waterfall's alpha track") {
     using namespace actor_uv_test;
@@ -203,6 +296,8 @@ TEST_CASE("actor armor surfaces: malformed scalars and a full frame cannot produ
 
 // The shader's own kernel, compiled as C++ with GLM's float operations (shaders/ao_kernel.glsl).
 namespace ao_kernel_test {
+using glm::cos;
+using glm::sin;
 using glm::vec3;
 using glm::dot;
 using glm::min;
@@ -210,6 +305,16 @@ using glm::max;
 using glm::clamp;
 using glm::inversesqrt;
 #include "../shaders/ao_kernel.glsl"
+}
+
+// The AO depth mips' layout, compiled as C++ with GLM's integer operations (shaders/ao_depth_mips.glsl).
+namespace ao_depth_mips_test {
+using glm::clamp;
+using glm::findMSB;
+using glm::ivec2;
+using glm::min;
+using glm::vec2;
+#include "../shaders/ao_depth_mips.glsl"
 }
 
 namespace shadow_filter_test {
@@ -458,7 +563,7 @@ TEST_CASE("additive actors attenuate their texture without adding atmospheric li
     // An entirely black additive card (one of the faerie dragon's wing layers) must add zero colour.
     CHECK(code.find("kAdditive ? vec4(0.0) : lighting.haze_color") != std::string::npos);
     CHECK(code.find("kAdditive ? vec4(0.0) : lighting.light") != std::string::npos);
-    CHECK(code.find("kAdditive ? vec3(0.0) : pc.fog_color.rgb") != std::string::npos);
+    CHECK(code.find("kAdditive ? vec3(0.0) : actor_view.fog_color.rgb") != std::string::npos);
     CHECK(code.find("color = fogged ? actor_haze(shaded) : shaded") != std::string::npos);
     CHECK(code.find("color = actor_classic_fog(color)") != std::string::npos);
     CHECK(code.find("if (!kAdditive && lighting.weather.x > 0.0)") != std::string::npos);
@@ -911,7 +1016,7 @@ TEST_CASE("particle lights: a merged centre can cross cells and still compete ne
 TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     static_assert(sizeof(render::GpuPointLight) == 32);
     static_assert(sizeof(render::SceneLighting) ==
-                  31 * 16 + 4 * 64 + (2 * render::kMaxPointShadows + 1) * 16 + render::kMaxSceneLights * 32);
+                  (31 + 2 + 147 + 16 + 226) * 16 + 4 * 64 + (2 * render::kMaxPointShadows + 1) * 16 + render::kMaxSceneLights * 32);
     game::SceneLight scene;
     scene.ambient = {0.1f, 0.2f, 0.3f};
     scene.directional = {0.5f, 0.5f, 0.5f};
@@ -1546,6 +1651,69 @@ TEST_CASE("colour grade: warm at sunset, cool and paler at night, greyer in a st
     CHECK(purple.tint.b > purple.tint.g);
 }
 
+TEST_CASE("Local light holds world samples across cell shifts and adapts inside only") {
+    render::WorldDetail detail;
+    render::SceneLighting scene;
+    render::AmbientProbe probe;
+    probe.add(glm::vec3(12), 0x00201040u);
+    probe.add(glm::vec3(60, 12, 12), 0xffc0c0c0u);
+    const auto quality = render::render_quality({3});
+    const glm::vec4 base(1.0f);
+    scene.probe = glm::vec4(0.1f, 0.1f, 0.1f, 1.0f);
+    detail.update(scene, probe, glm::vec3(12), quality, false, 0.25f);
+    CHECK(scene.local_origin.w == doctest::Approx(1.0f / 24.0f));
+    CHECK(scene.shadow_params.z == 1.0f);
+    const auto centre = scene.local_light[73];
+    CHECK(centre.r > centre.g);
+    CHECK(centre.a < scene.local_light[75].a);
+    CHECK(scene.local_light[0].w == 0.0f);
+    float adapted = detail.grade(base, glm::vec3(0.5f)).r;
+    CHECK(adapted > 1.0f);
+    CHECK(adapted < 1.25f);
+    scene.probe.w = 2.0f;
+    detail.update(scene, probe, glm::vec3(25, 12, 12), quality, true, 0.25f);
+    CHECK(centre == scene.local_light[72]);
+    CHECK(detail.grade(base, glm::vec3(0.5f)).r < adapted);
+    detail.update(scene, probe, glm::vec3(0), {}, true, 1.0f);
+    CHECK(detail.grade(base, glm::vec3(0.1f, 0.2f, 0.3f)) == base);
+    CHECK(scene.local_origin.w == 0.0f);
+    CHECK(scene.shadow_params.z == 0.0f);
+}
+
+TEST_CASE("Environmental marks alternate, ignore warps and expire with a bounded history") {
+    render::WorldDetail detail;
+    render::SceneLighting scene;
+    const auto quality = render::render_quality({3});
+    auto advance = [&](float dt) {
+        detail.update(scene, {}, glm::vec3(0), quality, true, dt);
+        detail.write_marks(scene);
+        return scene.detail.w;
+    };
+    detail.track(0, glm::vec3(0), 6);
+    detail.track(0, glm::vec3(0.1f), 6);
+    detail.track(1, glm::vec3(8), 6);
+    CHECK(advance(0) == 0);
+    detail.track(0, glm::vec3(2, 0, 0), 6);
+    detail.track(0, glm::vec3(4, 0, 0), 6);
+    detail.track(0, glm::vec3(20, 0, 0), 6);
+    detail.track(1, glm::vec3(10, 8, 13), 6);
+    CHECK(advance(0) == 2);
+    CHECK(scene.marks[0].y * scene.marks[1].y < 0);
+    detail.impact(glm::vec3(1), 100.0f, 0.5f);
+    CHECK(advance(0.25f) == 2);
+    CHECK(advance(0.25f) == 3);
+    CHECK(scene.mark_axes[2].z == 2.5f);
+    CHECK(scene.mark_axes[2].w == 1);
+    CHECK(advance(1) == 3);
+    detail.track(0, glm::vec3(22, 0, 0), 6);
+    CHECK(advance(0) == 3);
+    for (int i = 0; i < 20; ++i) detail.impact(glm::vec3(static_cast<float>(i)), 1.0f);
+    CHECK(advance(1) == 8);
+    CHECK(advance(1) == 8);
+    CHECK(advance(1) == 8);
+    CHECK(advance(1) == 0);
+}
+
 TEST_CASE("ambient probe: the baked light of the place, nearest surfaces first; eased between places") {
     render::AmbientProbe probe;
     CHECK(probe.sample(glm::vec3(0.0f)).w < 0.0f); // nothing
@@ -1672,6 +1840,164 @@ TEST_CASE("ao close fade: none within reach of a face, full from 12 units, risin
     }
 }
 
+TEST_CASE("ao depth mips: a sample's level rises by one each time its distance doubles") {
+    using namespace ao_depth_mips_test;
+    CHECK(kAoMipBias == 7);
+    CHECK(kAoDepthMipLevels == 2);
+    const int all = kAoDepthMipLevels;
+    CHECK(ao_mip_level(0.0f, kAoMipBias, all) == 0);
+    CHECK(ao_mip_level(127.9f, kAoMipBias, all) == 0);
+    CHECK(ao_mip_level(128.0f, kAoMipBias, all) == 1);
+    CHECK(ao_mip_level(205.0f, kAoMipBias, all) == 1); // the kernel's reach at 2053 lines
+    CHECK(ao_mip_level(255.9f, kAoMipBias, all) == 1);
+    CHECK(ao_mip_level(256.0f, kAoMipBias, all) == 2);
+    CHECK(ao_mip_level(432.0f, kAoMipBias, all) == kAoDepthMipLevels); // and at 4320
+    CHECK(ao_mip_level(1.0e6f, kAoMipBias, all) == kAoDepthMipLevels);
+    for (int bias = 0; bias < kAoMipBiasOff; ++bias)
+        for (int level = 1; level <= kAoDepthMipLevels; ++level) {
+            const float from = std::ldexp(1.0f, bias + level - 1); // 2^(bias + level - 1) pixels
+            CAPTURE(bias);
+            CAPTURE(level);
+            CHECK(ao_mip_level(from - 0.5f, bias, all) == level - 1);
+            CHECK(ao_mip_level(from, bias, all) == level);
+            CHECK(ao_mip_level(2.0f * from - 0.5f, bias, all) == level);
+        }
+    // A lower bias stops at the last level.
+    CHECK(ao_mip_level(1.0e6f, 0, all) == kAoDepthMipLevels);
+    // The cap (the viewer's --ao-mip-levels): never above it, 0 for none, and at most the last level.
+    for (int cap = -1; cap <= kAoDepthMipLevels + 2; ++cap)
+        for (float d : {0.0f, 1.0f, 3.0f, 8.0f, 205.0f, 1.0e6f}) {
+            CAPTURE(cap);
+            CAPTURE(d);
+            const int uncapped = ao_mip_level(d, 1, all);
+            CHECK(ao_mip_level(d, 1, cap) == std::min(uncapped, std::clamp(cap, 0, kAoDepthMipLevels)));
+        }
+    // A bias of 16 or more: no mips, however far.
+    for (int bias : {kAoMipBiasOff, kAoMipBiasOff + 1, 40})
+        for (float d : {0.0f, 8.0f, 205.0f, 1.0e6f}) CHECK(ao_mip_level(d, bias, all) == 0);
+}
+
+TEST_CASE("ao depth mips: each texel holds a pixel of the block it covers, on the rotated grid") {
+    using namespace ao_depth_mips_test;
+    // Level 1 straight from the formula: (2x + ((y & 1) ^ 1), 2y + ((x & 1) ^ 1)).
+    const ivec2 big(64, 64);
+    CHECK(ao_mip_source_pixel(ivec2(0, 0), 1, big) == ivec2(1, 1));
+    CHECK(ao_mip_source_pixel(ivec2(1, 0), 1, big) == ivec2(3, 0));
+    CHECK(ao_mip_source_pixel(ivec2(0, 1), 1, big) == ivec2(0, 3));
+    CHECK(ao_mip_source_pixel(ivec2(1, 1), 1, big) == ivec2(2, 2));
+    // Level 2 takes level 1's texel the same way: (0, 0) -> (1, 1) -> (2, 2).
+    CHECK(ao_mip_source_pixel(ivec2(0, 0), 2, big) == ivec2(2, 2));
+    // The grid holds at any level, deeper than the levels made too.
+    constexpr int kGridLevels = 6;
+    for (const ivec2 full : {ivec2(1, 1), ivec2(2, 3), ivec2(5, 4), ivec2(7, 9), ivec2(16, 16), ivec2(33, 17),
+                             ivec2(100, 61)})
+        for (int level = 0; level <= kGridLevels; ++level) {
+            CAPTURE(full.x);
+            CAPTURE(full.y);
+            CAPTURE(level);
+            const ivec2 size = ao_mip_size(level, full);
+            int wrong = 0;
+            for (int y = 0; y < size.y; ++y)
+                for (int x = 0; x < size.x; ++x) {
+                    const ivec2 t(x, y), s = ao_mip_source_pixel(t, level, full);
+                    const bool inside = s.x >= 0 && s.y >= 0 && s.x < full.x && s.y < full.y;
+                    // The block texel t covers, cut off by the image's last row or column.
+                    const ivec2 lo(x << level, y << level), hi((x + 1) << level, (y + 1) << level);
+                    const bool in_x = s.x >= lo.x && (s.x < hi.x || (hi.x > full.x && s.x == full.x - 1));
+                    const bool in_y = s.y >= lo.y && (s.y < hi.y || (hi.y > full.y && s.y == full.y - 1));
+                    if (!inside || !in_x || !in_y || ao_mip_texel(s, level) != t || (level == 0 && s != t)) ++wrong;
+                }
+            CHECK(wrong == 0);
+            // Every pixel has a texel over it.
+            CHECK(ao_mip_texel(full - 1, level).x < size.x);
+            CHECK(ao_mip_texel(full - 1, level).y < size.y);
+        }
+}
+
+TEST_CASE("ao depth mips: the levels' sizes and places in one image") {
+    using namespace ao_depth_mips_test;
+    struct Level { ivec2 size; int offset; };
+    auto check = [](ivec2 full, std::initializer_list<Level> levels, ivec2 image) {
+        CAPTURE(full.x);
+        CAPTURE(full.y);
+        CHECK(ao_mip_size(0, full) == full);
+        int level = 1;
+        for (const Level& l : levels) {
+            CAPTURE(level);
+            CHECK(ao_mip_size(level, full) == l.size);
+            CHECK(ao_mip_offset(level, full) == l.offset);
+            ++level;
+        }
+        CHECK(level == kAoDepthMipLevels + 1);
+        CHECK(ao_mip_image_size(full) == image);
+    };
+    check(ivec2(3840, 2053), {{ivec2(1920, 1027), 0}, {ivec2(960, 514), 1920}}, ivec2(2880, 1027));
+    check(ivec2(1920, 1026), {{ivec2(960, 513), 0}, {ivec2(480, 257), 960}}, ivec2(1440, 513));
+    check(ivec2(7, 5), {{ivec2(4, 3), 0}, {ivec2(2, 2), 4}}, ivec2(6, 3));
+    // The placeholder made where the AO is off.
+    check(ivec2(1, 1), {{ivec2(1, 1), 0}, {ivec2(1, 1), 1}}, ivec2(2, 1));
+    // Side by side, no level overlaps the next, and each fits in the image.
+    for (const ivec2 full : {ivec2(3840, 2053), ivec2(1281, 683), ivec2(2, 2)})
+        for (int level = 1; level <= kAoDepthMipLevels; ++level) {
+            const ivec2 size = ao_mip_size(level, full), image = ao_mip_image_size(full);
+            CHECK(ao_mip_offset(level, full) + size.x <= image.x);
+            CHECK(size.y <= image.y);
+            if (level < kAoDepthMipLevels) CHECK(ao_mip_offset(level + 1, full) == ao_mip_offset(level, full) + size.x);
+        }
+}
+
+TEST_CASE("ao depth mips: a texel stores the view depth ao.frag rebuilds, 0 for no surface") {
+    using namespace ao_depth_mips_test;
+    auto terms = [](float n, float f) { return vec2(n / (f - n), f * n / (f - n)); };
+    const vec2 usual = terms(1.0f, render::kMaxViewDistance);
+    for (float d : {1.0f, 0.5f, 0.01f, 1.0e-4f}) {
+        CAPTURE(d);
+        CHECK(ao_mip_stored_depth(d, usual) == usual.y / (d + usual.x));
+    }
+    CHECK(ao_mip_stored_depth(1.0f, usual) == doctest::Approx(1.0f)); // the near plane
+    CHECK(ao_mip_stored_depth(0.0f, usual) == 0.0f);
+}
+
+TEST_CASE("ao depth mips: half floats hold a view depth within a quarter of the kernel's bias, and never infinity") {
+    using namespace ao_depth_mips_test;
+    auto half = [](float v) { return glm::unpackHalf1x16(glm::packHalf1x16(v)); };
+    constexpr float kBias = 0.002f; // ao.frag: the kernel's bias, 0.002 x the view depth
+    // Rounded to nearest, a half float (11 bits of precision) is off by at most 2^-11 of the value; the hair covers
+    // the float arithmetic.
+    const float step = std::ldexp(1.0f, -11), hair = std::ldexp(1.0f, -20);
+    int count = 0;
+    for (float z = 1.0f; z <= render::kMaxViewDistance; z *= 1.03f, ++count) {
+        const float err = std::abs(half(z) - z);
+        CAPTURE(z);
+        CHECK(err <= z * (step + hair));
+        CHECK(err <= 0.25f * kBias * z);
+    }
+    CHECK(count > 300);
+    // Half a step above a power of two, the worst case (a tie, rounded to even: off by 2^-11 of it).
+    for (float z : {1.0f + step, 1024.0f * (1.0f + step), render::kMaxViewDistance}) {
+        CAPTURE(z);
+        CHECK(std::abs(half(z) - z) <= 0.25f * kBias * z);
+    }
+    // The largest depth stored and "no surface" survive exactly; real depths stay under the largest.
+    CHECK(half(kAoMipMaxDepth) == kAoMipMaxDepth);
+    CHECK(std::isfinite(half(kAoMipMaxDepth)));
+    CHECK(half(0.0f) == 0.0f);
+    CHECK(render::kMaxViewDistance < kAoMipMaxDepth);
+    // The stored depth: the view depth as ao.frag rebuilds it, 0 for no surface, and never past kAoMipMaxDepth, even
+    // for a far plane a half float cannot hold.
+    auto terms = [](float n, float f) { return vec2(n / (f - n), f * n / (f - n)); };
+    const vec2 usual = terms(1.0f, render::kMaxViewDistance);
+    for (float d : {1.0f, 0.5f, 0.01f, 1.0e-4f}) {
+        CAPTURE(d);
+        CHECK(ao_mip_stored_depth(d, usual) == usual.y / (d + usual.x));
+        CHECK(ao_mip_stored_depth(d, usual) <= render::kMaxViewDistance);
+    }
+    CHECK(ao_mip_stored_depth(0.0f, usual) == 0.0f);
+    const vec2 deep = terms(1.0f, 1.0e6f);
+    CHECK(ao_mip_stored_depth(1.0e-7f, deep) == kAoMipMaxDepth);
+    CHECK(std::isfinite(half(ao_mip_stored_depth(1.0e-7f, deep))));
+}
+
 TEST_CASE("ao visibility: open, shaded and closed stay within [0, 1]") {
     CHECK(ao_kernel_test::ao_visibility(0.0f, 4.0f, 12.0f) == doctest::Approx(1.0f));
     float part = ao_kernel_test::ao_visibility(1.5f, 4.0f, 12.0f);
@@ -1717,4 +2043,27 @@ TEST_CASE("a zone floating in the sky: its haze and what is under its dome are t
     const glm::vec3 below = render::open_sky_below(noon_sun);
     CHECK(below.b > below.r);
     CHECK(below.b > 0.0f);
+}
+
+TEST_CASE("GTAO integrates both sides of a horizon and clips at the normal's hemisphere") {
+    using ao_kernel_test::ao_arc;
+    CHECK(ao_arc(3.0f, 0.0f) + ao_arc(-3.0f, 0.0f) == doctest::Approx(1.0f));
+    CHECK(ao_arc(0.0f, 0.0f) + ao_arc(-3.0f, 0.0f) == doctest::Approx(0.5f));
+    CHECK(ao_arc(0.0f, 0.0f) == 0.0f);
+    CHECK(ao_arc(1.0f, 0.4f) == doctest::Approx(ao_arc(-1.0f, -0.4f)));
+}
+
+TEST_CASE("Terrain variation preserves layer sums and pure texels") {
+    using zone_surface_test::terrain_transfer;
+    CHECK(render::zone_surface::natural_ground("KAR_GRASS01.bmp"));
+    CHECK_FALSE(render::zone_surface::natural_ground("wall01.dds"));
+    for (float noise : {-1.0f, 0.0f, 1.0f}) {
+        CHECK(terrain_transfer(0, 1, noise) == 0);
+        CHECK(terrain_transfer(1, 0, noise) == 0);
+        const float shift = terrain_transfer(0.1f, 0.5f, noise);
+        CHECK(0.1f + shift >= 0);
+        CHECK(0.5f - shift >= 0);
+        CHECK((0.1f + shift) + (0.5f - shift) == doctest::Approx(0.6f));
+        if (noise != 0) CHECK(shift * noise > 0);
+    }
 }

@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/jpeg_write.h"
 #include "core/file_writer.h"
+#include "render/zone_texture_stream.h"
 #include "core/png_write.h"
 #include "core/path_utf8.h"
 #include "platform/paths.h"
@@ -34,6 +35,30 @@
 #include "assets/texture.h"
 
 namespace hailstone::render {
+
+// The AO depth mips' layout and constants: the shaders' own (shaders/ao_depth_mips.glsl), compiled here with GLM.
+namespace ao_mips {
+using glm::clamp;
+using glm::findMSB;
+using glm::ivec2;
+using glm::min;
+using glm::vec2;
+#include "../../shaders/ao_depth_mips.glsl"
+} // namespace ao_mips
+
+// The half-size AO's layout (shaders/ao_half.glsl, with the packing it includes), compiled here with GLM.
+namespace ao_half_maths {
+using glm::clamp;
+using glm::floatBitsToUint;
+using glm::ivec2;
+using glm::uintBitsToFloat;
+using glm::vec2;
+using std::abs;
+using std::exp;
+using std::floor;
+using uint = glm::uint;
+#include "../../shaders/ao_half.glsl"
+} // namespace ao_half_maths
 
 // Optional per-family timing. The driver's hit bit specifically describes reuse of the application cache.
 template <class Info, class Create>
@@ -142,8 +167,9 @@ struct UpscalePush {
 // shaders/temporal_prep.frag's push constants.
 struct PrepPush {
     glm::mat4 reproject{1.0f}; // this frame's clip space (unjittered) to the last frame's (render/temporal.h)
-    glm::vec4 depth{0.0f};     // view depth terms x, y (as PostPush::depth); z: the AO's strength; w: 1 to apply it
+    glm::vec4 depth{0.0f};     // view depth terms x, y (as PostPush::depth); z: the AO's strength; w: 0 off, 1 full, 2 half-size AO
     glm::vec4 jitter{0.0f};    // xy: this frame's jitter in NDC
+    glm::vec4 offset{0.0f}, sun{0.0f};
 };
 static_assert(sizeof(PrepPush) <= 128);
 
@@ -159,8 +185,11 @@ constexpr float kHistoryMaxWeight = 12.0f;
 // shaders/ao.frag's push constants.
 struct AoPush {
     glm::vec4 projection{0.0f}; // tan_half_x, tan_half_y, depth terms x, y (as PostPush::depth)
-    glm::vec4 params{0.0f};     // radius (world units), intensity, max radius in pixels, frame
+    glm::vec4 params{0.0f};     // radius (world units), intensity, max radius in pixels, horizon phase plus one
+    glm::vec4 options{0.0f};    // x: the depth mips' bias (kAoMipBiasOff or more: none); y: 1 for the reference;
+                                // z: the highest mip level a sample reads (0 none); w: 1 at half size (ao_half_)
 };
+static_assert(sizeof(AoPush) <= 128);
 
 // shaders/zone_fog.frag's (render/zone_fog.h ZoneFogView).
 struct ZoneFogPush {
@@ -242,7 +271,11 @@ VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelin
 constexpr std::uint32_t kPostEncodeOutput = 2; // the swapchain is UNORM: encode sRGB in the shader
 constexpr std::uint32_t kPostDither = 4;
 constexpr std::uint32_t kPostAo = 8;    // apply the AO image
+constexpr std::uint32_t kPostLightingPlus = 32;
 constexpr std::uint32_t kPostBlur = 16; // the distance blur
+constexpr std::uint32_t kPostAoTerm = 128; // the filtered AO term alone (AoTestOptions::term)
+constexpr std::uint32_t kPostAoHalf = 64; // the AO image is half size: filter it with blurred_ao_half
+static_assert((kPostAoTerm & (kPostAoHalf | kPostLightingPlus | kPostAo | kPostBlur | kPostDither | kPostEncodeOutput)) == 0);
 
 } // namespace
 
@@ -335,9 +368,9 @@ std::string joined(const std::vector<std::string>& names) {
 } // namespace
 
 VkContext::VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler,
-                     bool disable_sharing)
+                     DeviceOptions options)
     : window_(window), provider_(std::move(upscaler)) {
-    disable_sharing_ = disable_sharing;
+    disable_sharing_ = options.disable_sharing;
     // A failure part way (a driver still starting after a GPU reset, ClientApp::recover_device) lets go of what was
     // made, so a try can follow.
     try {
@@ -358,7 +391,7 @@ VkContext::VkContext(platform::Window& window, bool validation, std::unique_ptr<
         create_instance(validation);
         surface_ = window_.create_surface(instance_);
         pick_physical_device();
-        create_device();
+        create_device(options.ray_light);
         if (provider_) {
             HailstoneUpscalerDevice d{};
             d.size = sizeof d;
@@ -697,6 +730,8 @@ void VkContext::pick_physical_device() {
     VkPhysicalDeviceFeatures features;
     vkGetPhysicalDeviceFeatures(physical_, &features);
     // A forced fallback (fallbacks_) turns a capability off as a GPU without it reports it, before anything reads it.
+    if (features.multiDrawIndirect && features.drawIndirectFirstInstance)
+        caps_.indirect_count = props.limits.maxDrawIndirectCount;
     caps_.bc_textures = features.textureCompressionBC == VK_TRUE && !fallbacks_.no_bc;
     caps_.independent_blend = features.independentBlend == VK_TRUE && !fallbacks_.no_independent_blend;
     {
@@ -730,6 +765,7 @@ void VkContext::pick_physical_device() {
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = &f12;
     vkGetPhysicalDeviceFeatures2(physical_, &f2);
+    caps_.compact_indirect = f12.drawIndirectCount == VK_TRUE;
     // The texture arrays (render/descriptor_limits.h): update-after-bind where the device has it, for its limits.
     caps_.update_after_bind =
         f12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE && !fallbacks_.no_update_after_bind;
@@ -766,7 +802,7 @@ void VkContext::pick_physical_device() {
               caps_.update_after_bind ? " (update after bind)" : "");
 }
 
-void VkContext::create_device() {
+void VkContext::create_device(bool ray_light) {
     std::vector<const char*> extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
     const auto available = enumerate_vk<VkExtensionProperties>(
@@ -803,6 +839,7 @@ void VkContext::create_device() {
     f13.synchronization2 = VK_TRUE;
     f13.shaderDemoteToHelperInvocation = VK_TRUE; // required in 1.3; glslc emits it for discard
     VkPhysicalDeviceVulkan12Features& f12 = features.f12;
+    f12.drawIndirectCount = caps_.compact_indirect ? VK_TRUE : VK_FALSE;
     f12.runtimeDescriptorArray = VK_TRUE;
     f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE; // nonuniformEXT in zone.frag and particle.frag
     f12.descriptorBindingPartiallyBound = VK_TRUE;
@@ -813,6 +850,7 @@ void VkContext::create_device() {
     f12.separateDepthStencilLayouts = VK_TRUE;
     VkPhysicalDeviceFeatures2& f2 = features.f2;
     f2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE; // texture_indexing.glsl
+    f2.features.multiDrawIndirect = f2.features.drawIndirectFirstInstance = caps_.indirect_count ? VK_TRUE : VK_FALSE;
     f2.features.textureCompressionBC = caps_.bc_textures ? VK_TRUE : VK_FALSE;
     f2.features.samplerAnisotropy = caps_.max_anisotropy > 0.0f ? VK_TRUE : VK_FALSE;
     f2.features.independentBlend = caps_.independent_blend ? VK_TRUE : VK_FALSE;
@@ -850,12 +888,54 @@ void VkContext::create_device() {
             return std::strcmp(e.extensionName, ext) == 0;
         });
     };
+    // Ray lighting is opt-in. Keep any provider's feature chain intact and
+    // fall back to raster lighting if it already owns either feature.
+    const auto* setting = core::env("RAY_LIGHT");
+    const bool requested = setting ? std::string_view(setting) == "1" : ray_light;
+    bool testing = false;
+#ifdef HAILSTONE_RENDER_PROBES
+    testing = !provider_ && core::env("TEST_SHADER_DIR") && core::env("TEST_RAY_QUERY");
+#endif
+    VkPhysicalDeviceRayQueryFeaturesKHR rays{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR structures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    auto* provider_chain = f13.pNext;
+    const auto provider_address = f12.bufferDeviceAddress;
+    const auto required_extensions = static_cast<std::uint32_t>(extensions.size());
+    if (requested || testing) {
+        bool owned = false;
+        for (auto* link = static_cast<VkBaseOutStructure*>(provider_chain); link; link = link->pNext)
+            owned |= link->sType == structures.sType || link->sType == rays.sType;
+        const char* needed[]{VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                             VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+        if (!owned && std::all_of(std::begin(needed), std::end(needed), offers)) {
+            VkPhysicalDeviceVulkan12Features address{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceFeatures2 available_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            available_features.pNext = &address;
+            address.pNext = &structures;
+            structures.pNext = &rays;
+            vkGetPhysicalDeviceFeatures2(physical_, &available_features);
+            if (address.bufferDeviceAddress && structures.accelerationStructure && rays.rayQuery) {
+                for (auto* name : needed)
+                    if (std::find(provider_extensions.begin(), provider_extensions.end(), name) == provider_extensions.end())
+                        extensions.push_back(name);
+                structures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+                structures.accelerationStructure = VK_TRUE;
+                structures.pNext = &rays;
+                rays.pNext = provider_chain;
+                f13.pNext = &structures;
+                f12.bufferDeviceAddress = VK_TRUE;
+                caps_.ray_light = true;
+            }
+        }
+        if (testing && !caps_.ray_light) throw std::runtime_error("Ray query probe missing GPU features");
+        if (!caps_.ray_light) log::warn("Ray lighting unavailable, using raster lighting");
+    }
     const char* maintenance = nullptr;
     if (surface_maintenance_khr_ && offers(VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
         maintenance = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
     else if (surface_maintenance_ext_ && offers(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
         maintenance = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
-    const auto required_extensions = static_cast<std::uint32_t>(extensions.size());
     VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR present_feature{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR};
     void* feature_chain = &features.f2;
@@ -895,9 +975,12 @@ void VkContext::create_device() {
     info.ppEnabledExtensionNames = extensions.data();
     VkDevice made{};
     VkResult created = vkCreateDevice(physical_, &info, nullptr, &made);
-    if (info.enabledExtensionCount > required_extensions &&
+    if ((info.enabledExtensionCount > required_extensions || caps_.ray_light) &&
         (created == VK_ERROR_FEATURE_NOT_PRESENT || created == VK_ERROR_EXTENSION_NOT_PRESENT)) {
-        log::warn("Retrying device creation without optional presentation fences and fault reporting");
+        log::warn("Retrying device creation without optional device features");
+        f13.pNext = provider_chain;
+        f12.bufferDeviceAddress = provider_address;
+        caps_.ray_light = false;
         info.pNext = &features.f2;
         info.enabledExtensionCount = required_extensions;
         fault.deviceFault = VK_FALSE;
@@ -924,6 +1007,10 @@ void VkContext::create_device() {
     }
     VmaAllocatorCreateInfo ai{};
     ai.vulkanApiVersion = VK_API_VERSION_1_3;
+    if (caps_.ray_light) {
+        ai.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        log::info("Vulkan ray queries enabled");
+    }
     if (caps_.memory_budget) ai.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     ai.physicalDevice = physical_;
     ai.device = device_;
@@ -1250,8 +1337,23 @@ void VkContext::create_scene_targets() {
     water_depth_ = create_target(depth_format_, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                  VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     write_water_descriptors();
+    ao_half_ = use.ao_half;
+    const glm::ivec2 half_texels = ao_half_maths::ao_half_size(
+        glm::ivec2(static_cast<int>(scene_extent_.width), static_cast<int>(scene_extent_.height)));
+    ao_extent_ = !use.ao    ? placeholder
+                 : ao_half_ ? VkExtent2D{static_cast<std::uint32_t>(half_texels.x),
+                                         static_cast<std::uint32_t>(half_texels.y)}
+                            : scene_extent_;
     ao_ = create_target(kAoFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
-                        VK_IMAGE_ASPECT_COLOR_BIT, use.ao ? scene_extent_ : placeholder);
+                        VK_IMAGE_ASPECT_COLOR_BIT, ao_extent_);
+    const glm::ivec2 mips = ao_mips::ao_mip_image_size(
+        glm::ivec2(static_cast<int>(scene_extent_.width), static_cast<int>(scene_extent_.height)));
+    ao_depth_extent_ = use.ao ? VkExtent2D{static_cast<std::uint32_t>(mips.x), static_cast<std::uint32_t>(mips.y)}
+                              : placeholder;
+    ao_depth_ = create_target(kAoDepthFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                              VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, ao_depth_extent_);
+    float_stand_in_ = create_target(kReactiveFormat, VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
+                                    VK_IMAGE_ASPECT_COLOR_BIT, placeholder);
     const glm::uvec2 fog_half = zone_fog_half_size({scene_extent_.width, scene_extent_.height});
     fog_half_extent_ = use.modern ? VkExtent2D{fog_half.x, fog_half.y} : placeholder;
     fog_half_ = create_target(kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1318,6 +1420,11 @@ void VkContext::destroy_scene_targets() {
     destroy_target(depth_);
     destroy_target(depth_resolved_);
     destroy_target(ao_);
+    ao_extent_ = {1, 1};
+    ao_half_ = false;
+    destroy_target(ao_depth_);
+    ao_depth_extent_ = {1, 1};
+    destroy_target(float_stand_in_);
     destroy_target(fog_half_);
     for (Image& level : bloom_) destroy_target(level);
     destroy_target(water_color_);
@@ -1356,6 +1463,10 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
                       "this GPU lacks; the temporal upscaler (taa) is used");
         fsr3_fallback_logged_ = true;
         chosen.upscaler = Upscaler::Taa;
+    }
+    if (chosen.ao_test.term && chosen.upscaler != Upscaler::Fsr1 && !ao_term_logged_) {
+        log::warn("--ao-term works without a temporal upscaler only; the normal picture is shown");
+        ao_term_logged_ = true;
     }
     const bool upscaler_changed = chosen.upscaler != scene_options_.upscaler;
     frame_gen_requested_ = chosen.frame_gen;
@@ -1433,10 +1544,11 @@ void VkContext::create_post_pipeline(const std::filesystem::path& shader_dir) {
     si.minFilter = VK_FILTER_LINEAR;
     check_created(vkCreateSampler(device_, &si, nullptr, &post_linear_sampler_), post_linear_sampler_, "vkCreateSampler (post, linear)");
 
-    // The post set: 0 the scene, 1 the AO, 2 the depth, 3 the bloom, 4 the object motion and 5 the reactive mask
-    // (temporal_prep.frag's; the AO image where they are not made); the AO set: 0 the depth; the bloom sets (the AO's
-    // layout): 0 the level read; then FSR 1's two (the AO's layout): EASU's source, RCAS's; then the temporal
-    // upscaler's four (the post set's layout): the two resolve sets, the two post sets; then FSR 3.1's post set.
+    // The post set: 0 the scene, 1 the AO (packed, kAoFormat), 2 the depth, 3 the bloom, 4 the object motion and 5
+    // the reactive mask (temporal_prep.frag's; float_stand_in_ where they are not made); the AO set: 0 the depth; the
+    // bloom sets (the AO's layout): 0 the level read; then FSR 1's two (the AO's layout): EASU's source, RCAS's; then
+    // the temporal upscaler's four (the post set's layout): the two resolve sets, the two post sets; then FSR 3.1's
+    // post set.
     constexpr std::uint32_t kPostBindings = 6;
     VkDescriptorSetLayoutBinding b[kPostBindings];
     for (std::uint32_t i = 0; i < kPostBindings; ++i)
@@ -1447,13 +1559,18 @@ void VkContext::create_post_pipeline(const std::filesystem::path& shader_dir) {
     check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &post_set_layout_), post_set_layout_, "vkCreateDescriptorSetLayout (post)");
     li.bindingCount = 1;
     check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &ao_set_layout_), ao_set_layout_, "vkCreateDescriptorSetLayout (AO)");
+    // The AO pass's own set (ao_pass_set_): the depth and the depth mips.
+    constexpr std::uint32_t kAoPassBindings = 2;
+    li.bindingCount = kAoPassBindings;
+    check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &ao_pass_set_layout_), ao_pass_set_layout_,
+                  "vkCreateDescriptorSetLayout (AO pass)");
     constexpr std::uint32_t kSets = 2 + kBloomLevels + 1 + 2 + 4 + 1;
     VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kPostBindings + 1 + kBloomLevels + 1 + 2};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     const bool cache_hud = screenshot_format_supported(swapchain_format_); // 8-bit RGB and 8-bit alpha
     const std::uint32_t hud_sets = cache_hud ? 1u : 0u;
-    pi.maxSets = kSets + hud_sets;
-    size.descriptorCount += hud_sets;
+    pi.maxSets = kSets + hud_sets + 1;
+    size.descriptorCount += hud_sets + kAoPassBindings;
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &size;
     check_created(vkCreateDescriptorPool(device_, &pi, nullptr, &post_pool_), post_pool_, "vkCreateDescriptorPool (post)");
@@ -1475,6 +1592,9 @@ void VkContext::create_post_pipeline(const std::filesystem::path& shader_dir) {
     resolve_sets_ = {sets[kSets - 5], sets[kSets - 4]};
     post_taa_sets_ = {sets[kSets - 3], sets[kSets - 2]};
     post_fsr3_set_ = sets[kSets - 1];
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &ao_pass_set_layout_;
+    vk_check(vkAllocateDescriptorSets(device_, &ai, &ao_pass_set_), "vkAllocateDescriptorSets (AO pass)");
     if (cache_hud) {
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &ao_set_layout_;
@@ -1490,9 +1610,15 @@ void VkContext::create_post_pipeline(const std::filesystem::path& shader_dir) {
     pli.pPushConstantRanges = &pc;
     check_created(vkCreatePipelineLayout(device_, &pli, nullptr, &post_layout_), post_layout_, "vkCreatePipelineLayout (post)");
     VkPushConstantRange apc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(AoPush)};
-    pli.pSetLayouts = &ao_set_layout_;
+    pli.pSetLayouts = &ao_pass_set_layout_;
     pli.pPushConstantRanges = &apc;
     check_created(vkCreatePipelineLayout(device_, &pli, nullptr, &ao_layout_), ao_layout_, "vkCreatePipelineLayout (AO)");
+    // The depth mips: the depth (ao_set_), and the view depth terms.
+    VkPushConstantRange mpc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4)};
+    pli.pSetLayouts = &ao_set_layout_;
+    pli.pPushConstantRanges = &mpc;
+    check_created(vkCreatePipelineLayout(device_, &pli, nullptr, &ao_mips_layout_), ao_mips_layout_,
+                  "vkCreatePipelineLayout (AO depth mips)");
     VkPushConstantRange bpc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BloomPush)};
     pli.pPushConstantRanges = &bpc;
     check_created(vkCreatePipelineLayout(device_, &pli, nullptr, &bloom_layout_), bloom_layout_, "vkCreatePipelineLayout (bloom)");
@@ -1512,6 +1638,15 @@ void VkContext::create_post_pipeline(const std::filesystem::path& shader_dir) {
     const PipelineShader ao(device_, shader_dir / "ao.frag.spv");
     post_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, post_layout_, vs, fs, swapchain_format_);
     ao_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, ao_layout_, vs, ao, kAoFormat);
+    // Optional, as an install may keep older shaders: without it every AO sample reads the full-size depth.
+    const std::filesystem::path mips_shader = shader_dir / "ao_depth_mips.frag.spv";
+    std::error_code missing;
+    if (std::filesystem::exists(mips_shader, missing)) {
+        const PipelineShader mips(device_, mips_shader);
+        ao_mips_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, ao_mips_layout_, vs, mips, kAoDepthFormat);
+    } else {
+        log::warn("ambient occlusion: no {}; every sample reads the full-size depth", path_utf8(mips_shader));
+    }
     const PipelineShader down(device_, shader_dir / "bloom_down.frag.spv");
     const PipelineShader up(device_, shader_dir / "bloom_up.frag.spv");
     bloom_down_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, bloom_layout_, vs, down, kSceneFormat);
@@ -1611,6 +1746,8 @@ void VkContext::write_post_descriptors() {
         {post_set_, 2, {post_sampler_, depth.view, kRead}},
         {post_set_, 3, {post_linear_sampler_, bloom_[0].view, kRead}},
         {ao_set_, 0, {post_sampler_, depth.view, kRead}},
+        {ao_pass_set_, 0, {post_sampler_, depth.view, kRead}},
+        {ao_pass_set_, 1, {post_sampler_, ao_depth_.view, kRead}},
         {bloom_sets_[0], 0, {post_linear_sampler_, scene_resolved_.view, kRead}},
     };
     for (std::uint32_t i = 0; i < kBloomLevels; ++i)
@@ -1620,9 +1757,10 @@ void VkContext::write_post_descriptors() {
         writes.push_back({zone_fog_up_set_, 0, {post_sampler_, depth.view, kRead}});
         writes.push_back({zone_fog_up_set_, 1, {post_sampler_, fog_half_.view, kRead}});
     }
-    // Every set of the post set's layout: the object motion and the reactive mask (the AO image without them).
-    const VkImageView object_motion = object_motion_.view ? object_motion_.view : ao_.view;
-    const VkImageView reactive = reactive_.view ? reactive_.view : ao_.view;
+    // Every set of the post set's layout: the object motion and the reactive mask (a float stand-in without them:
+    // the AO image is an integer one).
+    const VkImageView object_motion = object_motion_.view ? object_motion_.view : float_stand_in_.view;
+    const VkImageView reactive = reactive_.view ? reactive_.view : float_stand_in_.view;
     for (VkDescriptorSet set :
          {post_set_, resolve_sets_[0], resolve_sets_[1], post_taa_sets_[0], post_taa_sets_[1], post_fsr3_set_}) {
         writes.push_back({set, 4, {post_sampler_, object_motion, kRead}});
@@ -1794,6 +1932,10 @@ void VkContext::destroy_post_pipeline() {
     if (post_layout_) vkDestroyPipelineLayout(device_, post_layout_, nullptr);
     if (ao_pipeline_) vkDestroyPipeline(device_, ao_pipeline_, nullptr);
     if (ao_layout_) vkDestroyPipelineLayout(device_, ao_layout_, nullptr);
+    if (ao_mips_pipeline_) vkDestroyPipeline(device_, ao_mips_pipeline_, nullptr);
+    if (ao_mips_layout_) vkDestroyPipelineLayout(device_, ao_mips_layout_, nullptr);
+    ao_mips_pipeline_ = VK_NULL_HANDLE;
+    ao_mips_layout_ = VK_NULL_HANDLE;
     if (hud_cache_pipeline_) vkDestroyPipeline(device_, hud_cache_pipeline_, nullptr);
     if (hud_cache_layout_) vkDestroyPipelineLayout(device_, hud_cache_layout_, nullptr);
     hud_cache_pipeline_ = VK_NULL_HANDLE;
@@ -1823,10 +1965,13 @@ void VkContext::destroy_post_pipeline() {
     bloom_layout_ = VK_NULL_HANDLE;
     bloom_sets_ = {};
     if (ao_set_layout_) vkDestroyDescriptorSetLayout(device_, ao_set_layout_, nullptr);
+    if (ao_pass_set_layout_) vkDestroyDescriptorSetLayout(device_, ao_pass_set_layout_, nullptr);
     ao_pipeline_ = VK_NULL_HANDLE;
     ao_layout_ = VK_NULL_HANDLE;
     ao_set_layout_ = VK_NULL_HANDLE;
     ao_set_ = VK_NULL_HANDLE;
+    ao_pass_set_layout_ = VK_NULL_HANDLE;
+    ao_pass_set_ = VK_NULL_HANDLE; // freed with the pool
     if (post_pool_) vkDestroyDescriptorPool(device_, post_pool_, nullptr);
     if (post_set_layout_) vkDestroyDescriptorSetLayout(device_, post_set_layout_, nullptr);
     if (post_sampler_) vkDestroySampler(device_, post_sampler_, nullptr);
@@ -2176,6 +2321,20 @@ std::uint32_t VkContext::texture_limit(VkFormat format, VkImageUsageFlags usage,
     return size;
 }
 
+std::uint64_t VkContext::texture_allowance(bool actors, std::uint64_t resident) {
+    detail_pools_[actors ? 1 : 0] = {frames_begun_, resident};
+    auto other = detail_pools_[actors ? 0 : 1];
+    const bool active = other.frame && frames_begun_ - other.frame <= 24;
+    std::uint64_t largest = 0, budget = 0;
+    for (const auto& heap : heap_use()) {
+        if (!heap.device_local || heap.budget <= largest) continue;
+        largest = heap.budget;
+        // All other allocations (including render targets and shadow maps) remain charged.
+        budget = zone_stream::detail_budget(heap.budget, heap.usage, resident + (active ? other.bytes : 0));
+    }
+    return zone_stream::pool_share(budget, actors, active, other.bytes);
+}
+
 std::vector<VkContext::HeapUse> VkContext::heap_use() const {
     std::vector<HeapUse> out;
     if (!allocator_) return out;
@@ -2474,8 +2633,9 @@ void VkContext::begin_scene(const FrameInfo& frame, const glm::vec4& clear_color
     if (depth_resolved_.image) prepare_depth(depth_resolved_.image, depth_sync.sampled);
 
     if (!opaque_copies_initialized_) {
-        // The snapshot copies restore this layout after writing. Set it once, while the targets are new.
-        for (VkImage copy : {water_color_.image, water_depth_.image})
+        // The snapshot copies restore this layout after writing, and the float stand-in is only ever read. Set it
+        // once, while the targets are new.
+        for (VkImage copy : {water_color_.image, water_depth_.image, float_stand_in_.image})
             image_barrier(cmd, copy, copy == water_depth_.image ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                           VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -2617,7 +2777,8 @@ bool VkContext::begin_depth_projectors(const FrameInfo& frame) {
     return copy_opaque_scene(frame, false, "world before projectors", false);
 }
 
-bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last) {
+bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
+                                  const DepthPass& pass) {
     if (!scene_open_ || !frame.cmd) return false;
     // The last rendering's multisampled targets are not stored: nothing may split the scene after it.
     if (scene_last_) {
@@ -2645,6 +2806,15 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
     };
     for (const Copy& c : copies) {
         if (!copy_color && c.aspect == VK_IMAGE_ASPECT_COLOR_BIT) continue;
+        if (pass) {
+            // Single-sample prepass depth can be read in place between dynamic renderings.
+            image_barrier(cmd, c.from, c.aspect, c.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          c.stages, c.access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            pass({water_depth_sampler_, depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            image_barrier(cmd, c.from, c.aspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, c.layout,
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, c.stages, c.access);
+            continue;
+        }
         image_barrier(cmd, c.from, c.aspect, c.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.stages, c.access,
                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         image_barrier(cmd, c.to, c.aspect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -2686,7 +2856,7 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
                       VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_sync.attachment.stages,
                       depth_sync.attachment.access, depth_sync.attachment.stages, depth_sync.attachment.access);
     begin_scene_rendering(cmd, true, glm::vec4(0.0f), last);
-    opaque_depth_snapshot_ready_ = true;
+    if (!pass) opaque_depth_snapshot_ready_ = true;
     return true;
 }
 
@@ -2757,6 +2927,19 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
         gpu_mark(frame, "zone fog (over the scene)");
     }
     zone_fog_view_.reset();
+    // The AO's depth mips (shaders/ao_depth_mips.glsl), right before the AO reads them. Without their pipeline the
+    // image is only made readable (ao_pass_set_ holds it) and the AO reads none of it.
+    const AoTestOptions& ao_test = scene_options_.ao_test;
+    const bool mips = ao && ao_mips_pipeline_ && !scene_options_.quality.horizons && !ao_test.reference;
+    if (mips) {
+        const glm::vec4 terms(depth_x, depth_y, 0.0f, 0.0f);
+        draw_into(cmd, ao_depth_, ao_depth_extent_, ao_mips_pipeline_, ao_mips_layout_, ao_set_, &terms, sizeof(terms));
+        gpu_mark(frame, "ambient occlusion depth");
+    } else if (ao) {
+        image_barrier(cmd, ao_depth_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
     image_barrier(cmd, ao_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -2767,22 +2950,30 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
         target.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         target.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo r{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        r.renderArea = {{0, 0}, scene_extent_};
+        // The AO image's own size: half the scene's with ao_half_ (a texel per 2 x 2 pixels).
+        r.renderArea = {{0, 0}, ao_extent_};
         r.layerCount = 1;
         r.colorAttachmentCount = 1;
         r.pColorAttachments = &target;
         vkCmdBeginRendering(cmd, &r);
-        VkViewport avp{0.0f, static_cast<float>(scene_extent_.height), static_cast<float>(scene_extent_.width),
-                       -static_cast<float>(scene_extent_.height), 0.0f, 1.0f};
-        VkRect2D ascissor{{0, 0}, scene_extent_};
+        VkViewport avp{0.0f, static_cast<float>(ao_extent_.height), static_cast<float>(ao_extent_.width),
+                       -static_cast<float>(ao_extent_.height), 0.0f, 1.0f};
+        VkRect2D ascissor{{0, 0}, ao_extent_};
         vkCmdSetViewport(cmd, 0, 1, &avp);
         vkCmdSetScissor(cmd, 0, 1, &ascissor);
         AoPush push;
         push.projection = glm::vec4(taken->tan_half_x, taken->tan_half_y, depth_x, depth_y);
+        // In scene pixels at either size: the pass works on the full-size depth.
         push.params = glm::vec4(taken->radius, taken->intensity, 0.1f * static_cast<float>(scene_extent_.height),
-                                static_cast<float>(post_frame_ % 64u));
+                                scene_options_.quality.horizons ? 1.0f + static_cast<float>(taa ? post_frame_ % 8 : 0) : 0.0f);
+        // Without the mips drawn every sample reads the full-size depth.
+        const int bias = ao_test.mip_bias < 0 ? ao_mips::kAoMipBias : std::min(ao_test.mip_bias, ao_mips::kAoMipBiasOff);
+        const int levels = ao_test.mip_levels < 0 ? ao_mips::kAoDepthMipLevels
+                                                  : std::min(ao_test.mip_levels, ao_mips::kAoDepthMipLevels);
+        push.options = glm::vec4(static_cast<float>(mips ? bias : ao_mips::kAoMipBiasOff), ao_test.reference ? 1.0f : 0.0f,
+                                 static_cast<float>(levels), ao_half_ ? 1.0f : 0.0f);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_pipeline_);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_layout_, 0, 1, &ao_set_, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_layout_, 0, 1, &ao_pass_set_, 0, nullptr);
         vkCmdPushConstants(cmd, ao_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRendering(cmd);
@@ -2823,7 +3014,10 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     push.flags = (swapchain_format_ == VK_FORMAT_B8G8R8A8_SRGB || swapchain_format_ == VK_FORMAT_R8G8B8A8_SRGB
                       ? 0u : kPostEncodeOutput) |
                  (scene_options_.dither ? kPostDither : 0u) | (ao && !taa ? kPostAo : 0u) |
-                 (taken && scene_options_.distance_blur ? kPostBlur : 0u);
+                 (taken && scene_options_.distance_blur ? kPostBlur : 0u) | (ao && ao_half_ ? kPostAoHalf : 0u);
+    // The viewer's --ao-term, on the plain path: no dither (nor any other effect; post.frag returns the term).
+    if (ao_test.term && !taa)
+        push.flags = (push.flags & (kPostEncodeOutput | kPostAo | kPostAoHalf)) | kPostAoTerm;
     push.frame = post_frame_++;
     push.depth = glm::vec4(depth_x, depth_y, scene_options_.ao_strength, taken ? taken->far_plane : 0.0f);
     // The bloom is mixed in at up to 8 %.
@@ -2831,11 +3025,17 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                            bloom ? std::max(std::min(scene_bloom, 1.0f) * 0.08f, weather_bloom * 0.25f) : 0.0f);
     push.zone_effects = zone_effects;
     push.offset = glm::vec4(static_cast<float>(area.offset.x), static_cast<float>(area.offset.y), 0.0f, 0.0f);
+    if (taken && scene_options_.quality.indirect) {
+        if (!taa) push.flags |= kPostLightingPlus;
+        push.offset.z = taken->tan_half_x;
+        push.offset.w = taken->tan_half_y;
+    }
     if (taken && mood && scene_options_.color_grade) push.mood = *mood;
     if (taken && shafts && shafts->strength > 0.0f) {
         push.sun = glm::vec4(shafts->uv, shafts->strength, 0.0f);
         push.sun_color = glm::vec4(shafts->color, 0.0f);
     }
+    if (taken && scene_options_.quality.world_light) push.sun.w = 1.0f;
     // The temporal upscaler: temporal_prep.frag applies the AO and writes the motion at the scene's size,
     // taa_resolve.frag accumulates that into this frame's history at the view's, and the post pass below reads the
     // history in the scene's place (post_taa_sets_), at the view's size.
@@ -2852,9 +3052,14 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
         fg_camera_steady_ = !history_valid_ || !camera_cut(prev_view_.view, view->view, kFrameGenMaxStep, kHistoryMaxTurn);
         PrepPush prep;
         if (history_valid_) prep.reproject = reprojection(prev_view_.view, prev_view_.proj, view->view, view->proj);
-        prep.depth = glm::vec4(depth_x, depth_y, scene_options_.ao_strength, ao ? 1.0f : 0.0f);
-        // z: the draws' own motion and the reactive mask were drawn (scene_motion()); else those bindings hold the AO.
-        prep.jitter = glm::vec4(jitter_ndc_, object_motion_.image ? 1.0f : 0.0f, 0.0f);
+        prep.depth = glm::vec4(depth_x, depth_y, scene_options_.ao_strength, ao ? (ao_half_ ? 2.0f : 1.0f) : 0.0f);
+        // z: the draws' own motion and the reactive mask were drawn (scene_motion()); else those bindings hold float_stand_in_.
+        if (taken && scene_options_.quality.indirect) {
+            prep.offset = glm::vec4(taken->far_plane, static_cast<float>(push.frame % 8), push.offset.z, push.offset.w);
+            prep.sun = push.sun;
+        }
+        prep.jitter = glm::vec4(jitter_ndc_, object_motion_.image ? 1.0f : 0.0f,
+                                taken && scene_options_.quality.world_light ? 1.0f : 0.0f);
         const Image* prep_targets[2] = {&lit_, &motion_};
         draw_into(cmd, prep_targets, scene_extent_, prep_pipeline_, prep_layout_, post_set_, &prep, sizeof(prep));
         if (fsr3 || external) {
@@ -2901,6 +3106,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                 kept_history = false;
                 fg_camera_steady_ = false;
                 if (ao) push.flags |= kPostAo;
+                if (taken && scene_options_.quality.indirect) push.flags |= kPostLightingPlus;
             } else {
                 post_set = post_fsr3_set_;
             }
@@ -2940,7 +3146,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     if (temporal_output && sharpen) {
         PostPush source = push;
         source.flags = (push.flags & ~kPostDither) | kPostEncodeOutput;
-        source.offset = glm::vec4(0.0f);
+        source.offset.x = source.offset.y = 0.0f;
         draw_into(cmd, upscaled_, view_extent_, post_upscale_pipeline_, post_layout_, post_set, &source, sizeof(source));
     }
     if (sharpen) {
@@ -2952,7 +3158,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     if (fsr) {
         PostPush source = push;
         source.flags = (push.flags & ~kPostDither) | kPostEncodeOutput;
-        source.offset = glm::vec4(0.0f);
+        source.offset.x = source.offset.y = 0.0f;
         draw_into(cmd, upscale_source_, scene_extent_, post_upscale_pipeline_, post_layout_, post_set_, &source,
                   sizeof(source));
         up.sizes = glm::vec4(static_cast<float>(scene_extent_.width), static_cast<float>(scene_extent_.height),
@@ -2972,7 +3178,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
         } else {
             PostPush into = push;
             into.flags |= kPostEncodeOutput;
-            into.offset = glm::vec4(0.0f);
+            into.offset.x = into.offset.y = 0.0f;
             draw_into(cmd, picture, view_extent_, post_upscale_pipeline_, post_layout_, post_set, &into, sizeof(into));
         }
         gpu_mark(frame, "upscale and post");
@@ -3302,7 +3508,7 @@ void VkContext::bind_frame_gen() {
     v.depth = (depth_resolved_.image ? depth_resolved_ : depth_).view;
     v.motion = motion_.view;
     v.reactive = reactive_.view;
-    v.placeholder = ao_.view;
+    v.placeholder = float_stand_in_.view;
     v.pictures = {pictures_[0].view, pictures_[1].view};
     v.generated = generated_.view;
     v.overlay = overlay_.view;

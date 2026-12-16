@@ -28,7 +28,7 @@ Hailstone only through:
 
 - the plugin SDK in [sdk/](sdk/) (a compiled plugin built against `hailstone_plugin.h`, using the host functions,
   callbacks, top-level objects and packets it describes), or
-- the documented Lua interfaces (the `mq` module, the `hs.*` API, also named `eq.*` as it was up to 0.7, and the UI
+- the documented Lua interfaces (the `mq` module, the `hs.*` API, also called `eq.*` on older clients, and the UI
   pack files described in [docs/plugins.md](docs/plugins.md) and [docs/dev-ui.md](docs/dev-ui.md)).
 
 An upscaler provider built against `hailstone_upscaler.h` is such an add-on, and the exception holds for it too

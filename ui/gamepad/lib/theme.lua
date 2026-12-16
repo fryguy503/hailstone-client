@@ -90,17 +90,12 @@ T.BASE = 22 -- body text, design px (>= 20 px at 1080p)
 T.S, T.U, T.W, T.H = 1, 1, 1920, 1080
 -- Call once per frame before laying out (each window does). Every window calls it, so the frame's first call does the
 -- work and the others only take the UI scale again (an option can change it within the frame, ui.GetIO).
-function T.frame()
-  local frame = ui.GetFrameCount()
-  if T.frameDone == frame then
-    T.U = ui.GetIO().uiScale or 1
-    return
-  end
-  T.frameDone = frame
+local function refreshTheme()
   if T.colourVisionGen ~= ui_colour_vision_gen then applyPalette(T.palette) end
   -- testing: test.palette.cycle=<seconds> in ui/settings/gamepad.txt shows each palette in turn (logged)
   local every = tonumber(ui.GetSetting("test.palette.cycle") or "")
-  if every and every > 0 then
+  T.cycling = every and every > 0
+  if T.cycling then
     local id = PALETTES.list[math.floor(ui.GetTime() / every) % #PALETTES.list + 1].id
     if id ~= T.palette then
       applyPalette(id)
@@ -109,8 +104,12 @@ function T.frame()
   end
   local io = ui.GetIO()
   T.W, T.H = io.width or 1920, io.height or 1080
-  T.U = io.uiScale or 1
   T.S = math.max(0.5, math.min(T.W / 1920, T.H / 1080))
+  return true
+end
+function T.frame()
+  if ui.FrameShared then ui.FrameShared(T, refreshTheme) else refreshTheme() end
+  T.U = ui.GetIO().uiScale or 1
 end
 function T.px(n) return math.floor(n * T.S + 0.5) end
 

@@ -1637,8 +1637,10 @@ public:
 
     void frame(UiHost& host) override {
         const auto serial = shown(host) ? host.conn->guild_bank().serial : 0;
-        if (serial != session_serial_) {
+        const auto revision = host.conn ? host.conn->guild_bank().selection_revision : 0;
+        if (serial != session_serial_ || revision != selection_revision_) {
             session_serial_ = serial;
+            selection_revision_ = revision;
             asking_ = asking_quantity_ = false;
         }
     }
@@ -1665,6 +1667,10 @@ public:
         bool pending = b.pending > 0;
         std::int32_t key = b.selected;
         const net::GuildBankItem* it = c.guild_bank_item(key);
+        if (id == "Hailstone_SelectedItem") {
+            if (it && c.guild_bank_can_view(key)) out.text = it->name;
+            return;
+        }
         bool deposit = it && (key & 0xffff0000) == 0, main = it && (key & 0xffff0000) == 0x10000;
         auto perm = [&](std::int32_t p) { return c.has_guild_permission(p); };
         if (id == "DepositButton")
@@ -1845,6 +1851,7 @@ private:
     void select(UiHost& host, std::int32_t key) {
         // CGuildBankWnd_SelectItem: its quantity and text entry questions close.
         host.conn->guild_bank_select(key);
+        selection_revision_ = host.conn->guild_bank().selection_revision;
         if (asking_quantity_ && host.quantity && host.quantity->serial == quantity_serial_) host.quantity.reset();
         if (asking_ && host.text_entry) host.text_entry.reset();
         asking_ = asking_quantity_ = false;
@@ -1888,9 +1895,16 @@ private:
         const auto* conn = host.conn;
         const auto serial = conn->guild_bank().serial;
         const auto selected = conn->guild_bank().selected;
-        return [&host, conn, serial, selected] {
-            return host.conn == conn && conn && conn->guild_bank().banker && conn->guild_bank().serial == serial &&
-                   conn->guild_bank().selected == selected;
+        const auto revision = conn->guild_bank().selection_revision;
+        const auto context = conn->interaction_context();
+        const auto* item = conn->guild_bank_item(selected);
+        if (!item) return [] { return false; };
+        return [&host, conn, serial, selected, revision, context, id = item->item_id, quantity = item->quantity] {
+            if (host.conn != conn || conn->interaction_context() != context) return false;
+            const auto& bank = conn->guild_bank();
+            const auto* current = conn->guild_bank_item(selected);
+            return bank.banker && bank.serial == serial && bank.selected == selected && bank.selection_revision == revision &&
+                   current && current->item_id == id && current->quantity == quantity;
         };
     }
 
@@ -1901,6 +1915,7 @@ private:
     bool asking_ = false, asking_quantity_ = false; // a member name or quantity question of ours is open
     int quantity_serial_ = 0;
     std::uint64_t session_serial_ = 0;
+    std::uint64_t selection_revision_ = 0;
 };
 
 } // namespace

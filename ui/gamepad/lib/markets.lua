@@ -736,14 +736,9 @@ end
 -- ---------------------------------------------------------------- testing
 -- The testing settings below, read once a frame for every window (GPSTATE) and split again only when one changes:
 -- every closed market window asks each frame.
-local function testSettings()
-  local t, frame = GPSTATE.marketsTest, ui.GetFrameCount()
-  if t and t.frame == frame then return t end
-  if not t then
-    t = {}
-    GPSTATE.marketsTest = t
-  end
-  t.frame = frame
+GPSTATE.marketsTest = GPSTATE.marketsTest or {}
+local function readTestSettings()
+  local t = GPSTATE.marketsTest
   local show, draw = ui.GetSetting("test.show") or "", ui.GetSetting("test.draw") or ""
   if t.showRaw ~= show then
     t.showRaw, t.show = show, {}
@@ -757,6 +752,12 @@ local function testSettings()
     end
   end
   return t
+end
+
+-- Carry the settings reads to every window, without making closed windows depend on the frame number.
+local function testSettings()
+  if ui.FrameShared then return ui.FrameShared(GPSTATE.marketsTest, readTestSettings) end
+  return readTestSettings()
 end
 
 -- test.show = <screen>,<screen> in the pack's settings file (ui/settings/gamepad.txt) shows those stock windows once,

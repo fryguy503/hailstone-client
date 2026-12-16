@@ -446,7 +446,8 @@ int HotBarContext(lua_State* L) {
     return 1;
 }
 
-// Exact slot contents for a pending swap, using the same 1-based coordinates as PageInfo.
+// hs.HotBarActionSpec(bar, page, slot) returns the exact contents for a pending swap, or no results.
+// The coordinates start at one, as in PageInfo.
 int HotBarActionSpec(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
     const int bar = held_index(luaL_checkinteger(L, 1));

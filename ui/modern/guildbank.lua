@@ -30,11 +30,16 @@ local function title(text, countId)
   local x, y = ui.GetCursorScreenPos()
   local w = ui.GetContentRegionAvail()
   local _, th = T.TextSize("Ag", T.font.normal)
-  T.Text(x, y, text, C.accent, T.font.normal)
   local free = W.Text(WINDOW, countId)
+  -- The shared selection can be in either list, including a row hidden by the current filter.
+  local selected = countId == "BankCountLabel" and W.Text(WINDOW, "Hailstone_SelectedItem") or ""
+  local label = selected ~= "" and ("Selected: " .. selected) or text
+  local shown = T.Fit(label, math.max(1, w - T.TextSize(free, T.font.small) - 12), T.font.normal)
+  T.Text(x, y, shown, C.accent, T.font.normal)
   local n = tonumber(free:match("(%d+)"))
   T.Text(x + w, y + 2, free, n == 0 and C.danger or C.muted, T.font.small, "right")
   ui.Dummy(w, th + 2)
+  if shown ~= label and ui.IsItemHovered() then ui.SetTooltip(label) end
 end
 
 local function bankSection(s, btnH)

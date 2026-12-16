@@ -415,7 +415,7 @@ LabelValue stock_label(const UiHost& host, int type) {
         bool elsewhere = aggro_locked_elsewhere(a);
         switch (type) {
         case 302: {
-            const auto* t = spawn(world, a.lock_id ? a.lock_id : a.target_id);
+            const auto* t = spawn(world, a.meter_id());
             return {t ? trim_name(t->name) : std::string(), std::nullopt};
         }
         case 303: case 304: {
@@ -893,6 +893,8 @@ GaugeVitals ui_group_gauge_vitals(const UiHost& host, int type, int pet_index, b
     const net::VitalPoints* points = nullptr;
     if (request_exact) c.request_group_vitals();
     const auto* exact = c.group_vital(entity->id);
+    if (auto delay = c.group_vital_refresh(request_exact, exact != nullptr))
+        ui::lua::paint::note_redraw_in(*delay);
     switch (resource) {
     case Resource::Hp:
         if (entity->hp_known) out.percent = entity->hp_percent;

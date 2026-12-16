@@ -31,6 +31,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | Lua 5.5.1 (`third_party/lua`; two changes, see note) | MIT | the Lua UI's scripting (`src/ui/lua`) and the MQ-style scripts (`src/mq`) |
 | SQLite 3.54.1 (sqlite.org, the amalgamation `sqlite-amalgamation-3540100.zip`) | public domain | the MQ-style scripts' databases (`require('lsqlite3')`, `src/mq/lua_mq_sqlite.cpp`) |
 | lsqlite3 0.9.6 (`third_party/lsqlite3`, from lua.sqlite.org, check-in fc2c936; changed, see note), copyright 2002-2016 Tiago Dionizio, Doug Currie | MIT | the MQ-style scripts' `require('lsqlite3')` |
+| meshoptimizer (github.com/zeux/meshoptimizer, tag v1.3) | MIT ([license](licenses/meshoptimizer.txt)) | vertex cache and fetch ordering for zone geometry |
 | Recast Navigation (github.com/recastnavigation/recastnavigation, tag v1.6.0) | zlib | navigation meshes and path queries (`src/nav`) |
 | cgltf (github.com/jkuhlmann/cgltf, v1.15) | MIT | binary glTF reading for replacement models (`src/assets/gltf_mesh.cpp`) |
 | bzip2 (sourceware.org/bzip2, 1.0.8) | bzip2 licence (BSD-style) | bzip2-compressed MPQ sectors (`src/assets/mpq/mpq.cpp`), with the M2 models extension only (`cmake/extensions/m2.cmake`) |
@@ -80,6 +81,12 @@ Both are the project's own, made for Hailstone, and ship under the repository's 
 original game.
 
 ## References
+
+- [Intel TSNC](https://github.com/intel/tsnc/tree/36d994ae983f498a7c32dc63e65a80ea7866103b) (MIT).
+  The test-only Vulkan texture probe follows the layout in `docs/programming_guide/file_format.md` and
+  the sampling conventions in `tools/tsnc_decoder/tsnc_decode.hlsl` and `tsnc_decoder.cpp`. The comparison
+  used Intel's `tsnc_block.ispc` and `tsnc_decompress.ispc` as an external CPU reference. No Intel code
+  or test data is bundled.
 
 - Fellowship transport (`src/net/fellowship_packets.*`, `game_connection_fellowship.cpp`) uses EQEmu PR #5134 "TOB: Fellowships" (github.com/EQEmu/Server, open and unmerged, GPL-3.0). Its `common/fellowship.h`, `zone/fellowship.cpp` and RoF2 profile encoder are protocol references only; no server code is copied.
   - Stock EQEmu does not send RoF2 fellowship packets.

@@ -1,6 +1,8 @@
 // plugin/native_plugins.h with the example plugin (plugins/example/MQ2Example.c, built next to the tests): loaded when
 // the server's rules allow it, its MQ callbacks on the hook bus, held to its capabilities.
 #include <doctest/doctest.h>
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <chrono>
@@ -27,6 +29,7 @@
 #include "platform/websocket.h"
 #include "plugin/native_nameplates.h"
 #include "plugin/native_plugins.h"
+#include "plugin/ui_bridge.h"
 #include "plugin/policy.h"
 #include "mq_test_world.h"
 #include "plugin_consent_helper.h"
@@ -54,6 +57,8 @@ struct Host {
     fs::path plugin_dir = world.dir / "plugins";
     plugin::Hooks hooks;
     game::NameplateCanvasRegistry canvas;
+    plugin::UiBridge bridge;
+    std::function<void*()> imgui_context;
     int fake_font = 0; // what ne.ui_font hands out for an EQ font
     plugin::Policy policy;
     mq::Registry reg;
@@ -115,6 +120,8 @@ struct Host {
         ne.world_placement_input_allowed = [this] { return placement_scene.has_value(); };
         ne.extensions = extensions.get();
         ne.nameplates = &canvas;
+        ne.ui = &bridge;
+        ne.imgui_context = [this] { return imgui_context ? imgui_context() : nullptr; };
         // The UI's icons: spell icon 7 and gem icon 3, nothing else.
         ne.ui_icon = [](plugin::UiIconKind kind, std::int32_t icon) -> std::optional<plugin::UiIconImage> {
             if (kind == plugin::UiIconKind::Spell && icon == 7) return plugin::UiIconImage{41, 0.25f, 0.5f, 0.75f, 1.0f};
@@ -265,8 +272,11 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, ws_close) == 1112 &&
                offsetof(PluginHostApi, ws_error) == 1120 &&
                offsetof(PluginHostApi, add_option_in_section) == 1128 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1136 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1144));
+               offsetof(PluginHostApi, arg_node) == 1136 &&
+               offsetof(PluginHostApi, get_spawn_page) == 1144 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1152 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1160 &&
+               sizeof(PluginHostApi) == 1168));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -347,7 +357,13 @@ TEST_CASE("native plugins: stale or expired game popup tokens never answer repla
     CHECK(h.world.conn->large_dialog().has_value());
     PluginHostApi old{};
     old.size = offsetof(PluginHostApi, get_large_dialog);
+    old.arg_node = [](void*, const HailstoneArgs*, size_t, const size_t*, size_t, HailstoneArgNode*) { return 0; };
+    old.get_spawn_page = [](void*, uint64_t, uint32_t, HailstoneSpawnPosition*, size_t, size_t, size_t*, size_t*) {
+        return uint64_t{0};
+    };
     old.get_large_dialog = [](void*, HailstoneLargeDialog*) { return 1; };
+    CHECK(HAILSTONE_HOST_HAS(&old, arg_node));
+    CHECK(HAILSTONE_HOST_HAS(&old, get_spawn_page));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, get_large_dialog));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, answer_large_dialog));
 }
@@ -585,6 +601,26 @@ TEST_CASE("native plugins: nameplate records are read by their stride") {
     CHECK(native[1].model.commands[0].color == 0x654321);
     CHECK(native[1].model.commands[1].text == "wide");
     CHECK(native[1].model.commands[1].color == 0x0000ff);
+}
+
+TEST_CASE("native plugins: canvas storage keeps capacity and discards borrowed candidate data") {
+    game::NameplateCanvasRegistry registry;
+    auto frame = sample_nameplate_frame();
+    plugin::NativeNameplateFrame::Candidates storage;
+    {
+        plugin::NativeNameplateFrame lease(registry, frame, &storage);
+        CHECK(lease.view().candidates == storage.data());
+        CHECK(lease.view().candidate_count == 2);
+    }
+    REQUIRE(storage.empty());
+    const auto capacity = storage.capacity();
+    REQUIRE(capacity >= 2);
+    frame.candidates.resize(1);
+    frame.candidates[0].spawn.id = 82;
+    plugin::NativeNameplateFrame lease(registry, frame, &storage);
+    CHECK(storage.capacity() == capacity);
+    CHECK(lease.view().candidate_count == 1);
+    CHECK(hailstone_nameplate_candidate(&lease.view(), 0)->spawn_id == 82);
 }
 
 TEST_CASE("native plugins: nameplate frame view steps candidates by its stride") {
@@ -1012,6 +1048,101 @@ TEST_CASE("native plugins: a plugin built against the 0.7.1 SDK loads and finds 
     h.run("/sdk071");
     // Whole 16-byte xtarget records (remainder 0): the call reached get_xtarget_data_bulk, not a later entry.
     CHECK(h.printed_line("[Sdk071] abi 4 table 1 name Sdk071Plugin xtarget 0")); // the host table's ABI, not its own
+}
+
+TEST_CASE("native plugins: frozen ABI 4 keeps its host prefix when the ImGui build differs") {
+    Host h(false, nullptr, HAILSTONE_SDK4_PLUGIN);
+    h.approve(plugin::kCapAll);
+    h.imgui_context = [&] { return &h.fake_font; };
+    REQUIRE(h.plugins->load("Sdk4Plugin"));
+    CHECK(h.printed_line("[Sdk4] Sdk4Plugin option 1 context 0 font 0"));
+    REQUIRE(h.bridge.options().size() == 1);
+    const auto& option = h.bridge.options().front();
+    CHECK(option.section == "Frozen SDK");
+    option.set(7);
+    CHECK(option.get() == 7);
+    h.plugins->imgui();
+    CHECK_FALSE(h.printed_line("[Sdk4] OnUpdateImGui called"));
+}
+
+TEST_CASE("native plugins: a throwing draw leaves the next window's state clean") {
+    struct Context {
+        ImGuiContext* previous = ImGui::GetCurrentContext();
+        ImGuiContext* current = ImGui::CreateContext();
+        ~Context() {
+            if (current->WithinFrameScope) ImGui::EndFrame();
+            ImGui::DestroyContext(current);
+            ImGui::SetCurrentContext(previous);
+        }
+    } imgui;
+    ImGui::SetCurrentContext(imgui.current);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {640, 480};
+    io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigErrorRecoveryEnableAssert = false;
+    io.ConfigErrorRecoveryEnableTooltip = false;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    bool called = false;
+    h.imgui_context = [&] {
+        called = true;
+        ImGui::Begin("Unbalanced plugin");
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.5f);
+        ImGui::SetNextWindowSize({123, 456});
+        ImGui::SetNextItemWidth(345);
+        return imgui.current;
+    };
+    ImGui::NewFrame();
+    const auto windows = imgui.current->CurrentWindowStack.Size;
+    const auto styles = imgui.current->StyleVarStack.Size;
+    h.plugins->imgui();
+    CHECK(called);
+    CHECK(imgui.current->CurrentWindowStack.Size == windows);
+    CHECK(imgui.current->StyleVarStack.Size == styles);
+    CHECK(imgui.current->NextWindowData.HasFlags == 0);
+    CHECK(imgui.current->NextItemData.HasFlags == 0);
+    ImGui::Begin("After plugin");
+    ImGui::TextUnformatted("independent");
+    ImGui::End();
+    ImGui::Render();
+}
+
+TEST_CASE("native plugins: caller-sized output preserves prefix size and unknown tails") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/proberecords");
+    CHECK(h.printed_line("[Probe] old 1 larger 1 short 1"));
+}
+
+TEST_CASE("native plugins: projected spawn pages pin membership but sample live positions") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    auto page = [&](const char* arg, const char* expected) {
+        h.printed.clear();
+        h.run(std::string("/probepage ") + arg);
+        CHECK(h.printed_line(std::string("[Probe] ") + expected));
+    };
+    auto& w = net::GameConnectionTestAccess::world(*h.world.conn);
+    page("start", "page 2/5 last 10 valid 1");
+    w.spawns.at(11).position.x = 999;
+    page("next", "page 2/5 last 12 valid 1");
+    page("next", "page 1/5 last 13 valid 1");
+    page("next", "page 0/5 last 13 valid 1");
+    page("start", "page 2/5 last 10 valid 1");
+    w.spawns.erase(11);
+    h.world.add(11, "replacement", true, 20, {});
+    page("next", "refused 0 0");
+    page("start", "page 2/5 last 10 valid 1");
+    page("narrow", "refused 0 0");
+    page("large", "refused 0 0");
+    h.world.add(21, "added", true, 1, {});
+    page("next", "refused 0 0");
+    page("start", "page 2/6 last 10 valid 1");
 }
 
 // A plugin built for ABI 3 draws against the Dear ImGui before 1.92 (a context of another layout), so the client does

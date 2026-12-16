@@ -249,6 +249,44 @@ static void out_int(NmscOut* out, int64_t i) {
     nmsc->out_value(nmsc->host, out, &v);
 }
 
+/* p.nodes({{}, {42, 'A\0B'}}, {kind='mixed', [9]=false}, nil). A plugin can traverse
+ * a table without relying on the order in which Lua supplied its fields. */
+static int ui_nodes(void* user, const HailstoneArgs* args, HailstoneOut* out) {
+    HailstoneArgNode node;
+    HailstoneValue old;
+    size_t path[2] = {0, 0};
+    int fields = 0;
+    (void)user;
+    if (!HAILSTONE_HOST_HAS(host, arg_node) ||
+        !host->arg(host->host, args, 0, &old) || old.kind != HAILSTONE_TABLE ||
+        !host->arg_node(host->host, args, 0, NULL, 0, &node) || node.value.kind != HAILSTONE_ARG_ARRAY ||
+        node.count != 2 || node.key ||
+        !host->arg_node(host->host, args, 0, path, 1, &node) || node.value.kind != HAILSTONE_ARG_ARRAY ||
+        node.count || node.key) return 0;
+    path[0] = 1;
+    if (!host->arg_node(host->host, args, 0, path, 2, &node) || node.value.kind != HAILSTONE_INT ||
+        node.value.i != 42 || node.key) return 0;
+    path[1] = 1;
+    if (!host->arg_node(host->host, args, 0, path, 2, &node) || node.value.kind != HAILSTONE_STRING ||
+        node.string_size != 3 || memcmp(node.value.s, "A\0B", 3) != 0) return 0;
+    if (!host->arg_node(host->host, args, 1, NULL, 0, &node) || node.value.kind != HAILSTONE_TABLE ||
+        node.count != 2) return 0;
+    for (path[0] = 0; path[0] < 2; ++path[0]) {
+        if (!host->arg_node(host->host, args, 1, path, 1, &node) || !node.key) return 0;
+        if (node.key_size == 4 && strcmp(node.key, "kind") == 0 && node.value.kind == HAILSTONE_STRING &&
+            strcmp(node.value.s, "mixed") == 0) fields |= 1;
+        if (node.key_size == 1 && node.key[0] == '9' && node.value.kind == HAILSTONE_BOOL && !node.value.i)
+            fields |= 2;
+    }
+    if (!host->arg_node(host->host, args, 2, NULL, 0, &node) || node.value.kind != HAILSTONE_NIL ||
+        host->arg_node(host->host, args, 3, NULL, 0, &node) ||
+        host->arg_node(host->host, args, 1, path, 1, &node) ||
+        host->arg_node(host->host, args, 0, NULL, 1, &node) ||
+        host->arg_node(host->host, args, 0, path, HAILSTONE_ARG_MAX_DEPTH + 1, &node)) return 0;
+    out_int(out, fields);
+    return 1;
+}
+
 static int ui_info(void* user, const NmscArgs* args, NmscOut* out) {
     NmscValue v, k;
     NmscPlayer p;
@@ -321,6 +359,7 @@ NMSC_EXPORT void InitializePlugin(void) {
     AddCommand("/extnewclass", ext_new_class, 0);
     AddCommand("/extnext", ext_next, 0);
     nmsc->add_ui_function(nmsc->host, "info", ui_info, 0);
+    host->add_ui_function(host->host, "nodes", ui_nodes, 0);
     nmsc->add_option(nmsc->host, "mode", "Mode", 0, 3, get_mode, set_mode, 0);
     if (HAILSTONE_HOST_HAS(nmsc, add_option_in_section)) {
         nmsc->add_option_in_section(nmsc->host, "Display", "scale", "Scale", 0, 5, get_mode, set_mode, 0);

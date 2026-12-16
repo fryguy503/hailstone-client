@@ -53,6 +53,7 @@ local function state(slot)
       if link[1] == CHAT_GROUP_LINK then c.groupClickFrame = ui.GetFrameCount() end
       API.chat.Link(slot, link[1], link[2])
     end
+    c.editSpans = function(first, removed, inserted) chatlinks.Edit(c.links, first, removed, inserted) end
     c.inputOpts = {
       moveToEnd = false,
       colorSpans = function(text) return chatlinks.ColorSpans(c.links, text, stml.LINK) end,
@@ -280,6 +281,7 @@ local function body(slot, c, w, x, y, width, height, s)
   ui.PushStyleColor(ui.Col.FrameBgActive, 0, 0, 0, 0)
   ui.PushStyleVar(ui.StyleVar.FramePadding, 2 * s, math.max(0, (INPUT * s - lh) / 2))
   c.inputOpts.moveToEnd = c.focus > 0
+  c.inputOpts.atomicSpans = #c.links > 0 and c.editSpans or nil
   local text, enter = ui.InputText("##input", c.input, 2048, ui.InputTextFlags.EnterReturnsTrue, c.inputOpts)
   local editing = ui.IsItemActive()
   if editing then c.grab = 0 elseif grab then c.grab = c.grab - 1 end

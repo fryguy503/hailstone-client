@@ -1,5 +1,6 @@
 // The asset-folder choice at start-up and the picker's recent folders (core/asset_folder_choice.h).
 #include <doctest/doctest.h>
+#include <imgui.h>
 
 #include <chrono>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include "core/asset_folder_choice.h"
 #include "core/config.h"
 #include "core/game_dir.h"
+#include "core/path_utf8.h"
 #include "scratch_dir.h"
 #include "ui/asset_picker.h"
 
@@ -42,6 +44,40 @@ AssetFolderValidator only(const fs::path& good) {
     };
 }
 } // namespace
+
+TEST_CASE("Asset picker: controller browsing lists directories and cancelling preserves the checked choice") {
+    test::ScratchDir scratch("pad_folders");
+    const auto folder = scratch.path() / "test";
+    fs::create_directories(folder / "nested");
+    std::ofstream(folder / "file.txt") << "ignored";
+    ui::AssetPickerView view;
+    view.gamepad_active = true;
+    ui::set_picker_folder(view, path_utf8(scratch.path()));
+    REQUIRE(view.check);
+    const auto original = view.folder;
+    auto& browser = view.browser.emplace();
+    browser.open(folder);
+    browser.listing = browser.pending.get();
+    REQUIRE(browser.listing.folders.size() == 1);
+    CHECK(browser.listing.folders[0].first == "nested");
+    CHECK(browser.listing.folders[0].second == folder / "nested");
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_RendererHasTextures;
+    for (bool cancel : {false, true}) {
+        io.AddKeyEvent(ImGuiKey_GamepadFaceRight, cancel);
+        ImGui::NewFrame();
+        CHECK(ui::asset_picker_screen(view, false) == ui::AssetPickerAction::None);
+        ImGui::Render();
+        CHECK(view.browser.has_value() == !cancel);
+    }
+    CHECK(view.folder == original);
+    REQUIRE(view.check);
+    CHECK(view.check->is_directory);
+}
 
 TEST_CASE("Asset folder: --game-dir / EQ_GAME_DIR first, then assets.path, then the picker") {
     TempDir a("a"), b("b");

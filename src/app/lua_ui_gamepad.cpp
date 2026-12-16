@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <lua.hpp>
 
@@ -70,7 +71,7 @@ int Connected(lua_State* L) {
     return 2;
 }
 
-// "xbox" | "playstation" | "nintendo" | "generic"
+// hs.gamepad.type() returns "xbox", "playstation", "nintendo" or "generic".
 int Type(lua_State* L) {
     lua_pushstring(L, platform::pad_type_name(state(L).type));
     return 1;
@@ -82,11 +83,20 @@ int Down(lua_State* L) {
     lua_pushboolean(L, b && state(L).is_down(*b) && !buttons_locked(L));
     return 1;
 }
+// hs.gamepad.pressed(button) -> boolean. True on a press this frame if the window can receive pad input.
+// "menu" and "chat" follow the mapped action after chord resolution. Physical button names read the button.
 int Pressed(lua_State* L) {
+    const std::string_view name = luaL_optstring(L, 1, "");
+    if (name == "menu" || name == "chat") {
+        const Gamepad* g = pad(L);
+        lua_pushboolean(L, g && !buttons_locked(L) && (name == "menu" ? g->menu_pressed() : g->chat_pressed()));
+        return 1;
+    }
     auto b = button_arg(L, 1);
     lua_pushboolean(L, b && state(L).was_pressed(*b) && !buttons_locked(L));
     return 1;
 }
+// hs.gamepad.released(button) -> boolean. True on a release this frame if the window can receive pad input.
 int Released(lua_State* L) {
     auto b = button_arg(L, 1);
     lua_pushboolean(L, b && state(L).was_released(*b) && !buttons_locked(L));
@@ -100,6 +110,7 @@ int Axis(lua_State* L) {
     return 1;
 }
 
+// hs.gamepad.mode() -> "game", "menu" or "cursor". Defaults to "game" without a gamepad service.
 int Mode(lua_State* L) {
     Gamepad* g = pad(L);
     lua_pushstring(L, pad_mode_name(g ? g->mode() : PadMode::Game));
@@ -114,7 +125,7 @@ int SetMode(lua_State* L) {
     return Mode(L);
 }
 
-// 0 none, 1 LT, 2 RT, 3 LT+RT (game mode only).
+// hs.gamepad.cross_set() returns 0 for none, 1 for LT, 2 for RT and 3 for LT+RT (game mode only).
 int CrossSet(lua_State* L) {
     Gamepad* g = pad(L);
     lua_pushinteger(L, g ? g->cross_set() : 0);
@@ -144,7 +155,7 @@ int SetCrossSlot(lua_State* L) {
     return 1;
 }
 
-// The connected pad's label for a button ("" for an unknown name).
+// hs.gamepad.glyph(button) returns the connected pad's label, or "" for an unknown name.
 int Glyph(lua_State* L) {
     auto b = button_arg(L, 1);
     lua_pushstring(L, b ? game::pad_glyph(state(L).type, *b) : "");
@@ -214,17 +225,34 @@ int RequestFocus(lua_State* L) {
     return 0;
 }
 
-// ok = hs.gamepad.drop_cursor(): drops the cursor item on the ground, as a click on the world with an item held does
-// (CEverQuest::LMouseUp: GameConnection::request_drop_cursor, then its confirmation, eqstr 9057, when it asks). The
-// pad has no pointer to click the world with. False when nothing is held or the drop was refused.
-int DropCursor(lua_State* L) {
+using CursorDrop = net::GameConnection::CursorDrop;
+
+CursorDrop request_drop(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
-    bool ok = false;
-    if (host && host->conn && host->in_game && host->conn->inventory().cursor()) {
-        ok = true;
-        if (host->conn->request_drop_cursor() && host->drop_confirm) *host->drop_confirm = true;
+    if (!host || !host->conn || !host->in_game) return CursorDrop::Refused;
+    const auto result = host->conn->request_cursor_drop();
+    if (result == CursorDrop::Confirm) {
+        if (!host->drop_confirm) return CursorDrop::Refused;
+        *host->drop_confirm = true;
     }
-    lua_pushboolean(L, ok);
+    return result;
+}
+
+// ok = hs.gamepad.drop_cursor() returns true for a pending confirmation or a sent request.
+int DropCursor(lua_State* L) {
+    const auto result = request_drop(L);
+    lua_pushboolean(L, result == CursorDrop::Confirm || result == CursorDrop::Sent);
+    return 1;
+}
+
+// status = hs.gamepad.request_drop_cursor() requests a drop and returns "empty", "refused", "confirm" or "sent".
+int RequestDropCursor(lua_State* L) {
+    switch (request_drop(L)) {
+    case CursorDrop::Empty: lua_pushliteral(L, "empty"); break;
+    case CursorDrop::Refused: lua_pushliteral(L, "refused"); break;
+    case CursorDrop::Confirm: lua_pushliteral(L, "confirm"); break;
+    case CursorDrop::Sent: lua_pushliteral(L, "sent"); break;
+    }
     return 1;
 }
 
@@ -242,7 +270,7 @@ void register_gamepad_api(lua_State* L, UiHost& host) {
         {"axis", Axis}, {"mode", Mode}, {"set_mode", SetMode}, {"cross_set", CrossSet}, {"cross_slot", CrossSlot},
         {"set_cross_slot", SetCrossSlot}, {"glyph", Glyph}, {"binding", Binding}, {"set_binding", SetBinding},
         {"setting", Setting}, {"set_setting", SetSetting}, {"rumble", Rumble}, {"request_focus", RequestFocus},
-        {"drop_cursor", DropCursor}, {"takes_b", TakesB},
+        {"drop_cursor", DropCursor}, {"request_drop_cursor", RequestDropCursor}, {"takes_b", TakesB},
         {nullptr, nullptr}};
     lua_newtable(L);
     lua_pushlightuserdata(L, &host);

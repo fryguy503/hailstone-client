@@ -3,6 +3,7 @@
 #include <cstdlib>
 
 #include "app/client_app_internal.h"
+#include "app/character_select.h"
 #include "app/lua_ui_windows.h"
 #include "core/env.h"
 #include "core/web_url.h"
@@ -166,9 +167,6 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
         case ui::ServerSelectAction::Play:
             if (login_ && server_view_.selected >= 0 && server_view_.selected < static_cast<int>(server_rows_.size())) {
                 const auto row = static_cast<std::size_t>(server_view_.selected);
-                // The world played last on this login server: the stock server select's quick connect.
-                config_.set(world_key("last_world"), server_view_.servers[row].name);
-                config_.save(config_path_);
                 server_view_.busy = true;
                 server_view_.status = {"Asking the server to let you in...", false};
                 login_->request_play(servers_[server_rows_[row]].id);
@@ -215,34 +213,21 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
             break;
         case ui::CharacterSelectAction::ReturnHome:
             // only for a character the list lets go home: world drops the connection otherwise
-            if (char_view_.selected >= 0 && char_view_.selected < static_cast<int>(char_view_.characters.size()) &&
+            if (char_view_.roster == conn_->characters_serial() && char_view_.confirmed.matches(char_view_) &&
                 char_view_.characters[static_cast<std::size_t>(char_view_.selected)].can_go_home) {
-                try_enter_character(selected(), true);
+                try_enter_character(char_view_.confirmed.name, true);
             }
             break;
         case ui::CharacterSelectAction::Delete:
-            conn_->delete_character(selected());
-            char_view_.busy = true;
+            delete_confirmed_character(*conn_, char_view_);
             break;
         case ui::CharacterSelectAction::Create:
             if (!conn_->has_character_slot()) break;
             create_view_ = {};
             create_choice_ = {}; // the model is dressed for creation again
             char_create_look_ = {};
-            // The combinations the account's expansions allow (0x7f2d00, as the stock page's): the race, class,
-            // deity and start zone lists all come from these.
-            if (const auto& data = conn_->char_create_data()) {
-                for (const auto& c : data->combos) {
-                    if (!net::char_create_allowed(c, conn_->world_expansions()) || !game::is_playable_race(c.race)) continue;
-                    ui::CreateOption o{c.race, c.class_, c.deity, c.zone, {}, {}};
-                    for (const auto& a : data->allocations)
-                        if (a.index == c.allocation_index) o.base = a.base, o.points = a.points;
-                    create_view_.options.push_back(o);
-                }
-            }
             create_view_.deity_name = [this](std::uint32_t d) { return conn_ ? deity_desc(*conn_, d) : std::string(); };
-            if (create_view_.options.empty())
-                create_view_.status = {"The server has not sent its character creation tables.", true};
+            load_creation_options(create_view_, conn_->char_create_data(), conn_->world_expansions());
             screen_ = Screen::Create;
             break;
         case ui::CharacterSelectAction::Back:
@@ -257,6 +242,8 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
         // The user interface's stock character creation (app/lua_ui_login.cpp) stands in for the client's own when its
         // script runs: it sends the name for approval itself (UiHost::char_create_submit) or goes back.
         if (ui_api_ && ui_api_->replaces("CharacterCreation")) break;
+        if (create_view_.waiting_for_options && conn_->char_create_data())
+            load_creation_options(create_view_, conn_->char_create_data(), conn_->world_expansions());
         // OP_RandomNameGenerator's answer goes in the name.
         if (auto random = conn_->take_random_name()) {
             create_view_.name = *random;
@@ -421,6 +408,7 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 game_view_.respawn.ready = conn_->respawn_ready();
             }
         game_view_.spawns.selected_id = world.target_id;
+        game_view_.chat.link_colors = chat_link_colors();
         auto actions = ui::in_game_overlay(game_view_, [this](std::uint32_t id) { return ui_host_.class_colors.color(id); });
         draw_items();
         draw_world_container();

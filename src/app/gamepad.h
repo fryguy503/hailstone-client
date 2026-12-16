@@ -47,6 +47,13 @@ public:
 
     PadMode mode() const { return mode_; }
     void set_mode(PadMode m) { mode_ = m; }
+    // The game-mode actions accepted this frame, after chord resolution and the interface lock.
+    // Entering Menu mode to focus another window must not open the main menu.
+    void begin_frame() { menu_pressed_ = chat_pressed_ = false; }
+    void open_menu() { mode_ = PadMode::Menu; menu_pressed_ = true; }
+    void open_chat() { chat_pressed_ = true; }
+    bool menu_pressed() const { return active() && menu_pressed_; }
+    bool chat_pressed() const { return active() && chat_pressed_; }
     // The cross hotbar set being held in game mode (0 none, 1 LT, 2 RT, 3 both).
     int cross_set() const;
 
@@ -93,6 +100,8 @@ private:
     const platform::GamepadState* state_ = &none_;
     std::vector<std::string> focus_requests_;
     bool window_takes_b_ = false;
+    bool menu_pressed_ = false;
+    bool chat_pressed_ = false;
     std::function<bool(float, float, int)> rumble_;
 };
 

@@ -6,6 +6,7 @@
 // lit by the open sky wherever they stood: brighter than the walls inside a building or a dungeon, flat beside them.
 // The probe averages the vertex colours of the zone round a point, so they take the light of the place they stand in.
 
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 
@@ -53,6 +54,39 @@ public:
 private:
     glm::vec4 current_{0.0f};
     bool valid_ = false;
+};
+
+struct SceneLighting;
+struct RenderQuality;
+
+// The local grid is refreshed only when the camera crosses a cell. All taps are
+// anchored to the world so neighbouring grids agree in their overlap.
+class WorldDetail {
+public:
+    void update(SceneLighting& lighting, const AmbientProbe& probe, const glm::vec3& eye,
+                const RenderQuality& quality, bool outdoor, float dt);
+    void track(std::uint32_t id, glm::vec3 feet, float size);
+    void impact(glm::vec3 at, float radius, float delay = 0.0f);
+    void write_marks(SceneLighting& lighting) const;
+    glm::vec4 grade(glm::vec4 mood, glm::vec3 fog) const;
+
+private:
+    glm::vec4 origin_{0.0f};
+    std::array<glm::vec4, 147> samples_{};
+    float exposure_ = 1.0f;
+    bool active_ = false;
+    struct Track {
+        glm::vec3 last{0.0f};
+        std::uint32_t id = 0;
+        float age = 1.0f;
+        bool left = false;
+    };
+    std::array<Track, 32> tracks_{};
+    struct Mark {
+        glm::vec4 point{0.0f, 0.0f, 0.0f, 10.0f}, axis{0.0f};
+    };
+    std::array<Mark, 8> marks_{};
+    unsigned next_ = 0;
 };
 
 } // namespace hailstone::render

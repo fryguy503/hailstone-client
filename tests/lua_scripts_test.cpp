@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==26)
+assert(API.version.major==1 and API.version.minor==29)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -350,10 +350,8 @@ TEST_CASE("UI palettes: every palette is complete and keeps its UI's contrast ch
     CHECK(packs >= 1);
 }
 
-// The modern UI's default layout (ui/modern/lib/layout.lua): at every screen size and UI scale here, each frame is
-// on screen, and none covers another where the screen has the room: 1000 x 600 design pixels for a new character
-// (a caster: one hot bar and eight gems; a melee one with a group and a target), 1280 x 720 with every frame up at
-// once. The frames' sizes are their scripts' (size() in player.lua, hotbuttons.lua, lib/bufftray.lua, ...).
+// Exercise the modern UI's default layout across the full size and scale matrix, including screens where the
+// hotbar alone is wider than the viewport. Frame sizes come from player.lua, hotbuttons.lua, lib/bufftray.lua, etc.
 TEST_CASE("UI layout: the modern UI's default places fit every screen") {
     fs::path file = ui_dir() / "modern" / "lib" / "layout.lua";
     if (!fs::exists(file)) return;
@@ -404,56 +402,83 @@ end
 local SIZES = { { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1366, 768 }, { 1440, 900 },
   { 1600, 900 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1080 }, { 2560, 1440 }, { 3440, 1440 }, { 3840, 1600 },
   { 3840, 2160 }, { 5120, 1440 }, { 5120, 2880 }, { 1080, 1920 } }
-local fails, solves = {}, 0
+local fails, solves, clear = {}, 0, 0
+local function check(name, scene, W, H, s, rounded)
+  local where = string.format("%s %dx%d at %.2f", name, W, H, s)
+  local function input(room)
+    local f = frames(scene, s, room)
+    if rounded then -- hud.Window hands the layout whole pixels
+      for _, r in pairs(f) do r.w, r.h = math.floor(r.w + 0.5), math.floor(r.h + 0.5) end
+    end
+    return f
+  end
+  -- The trays wrap to the room the layout gives them (lib/bufftray.lua), so solve twice.
+  local f = input(L.Solve(W, H, s, input(1e9)).trayRoom)
+  local r = L.Solve(W, H, s, f)
+  local covered, area, oversized = 0, 0, false
+  for k, v in pairs(f) do
+    local a = r[k]
+    if not a then
+      fails[#fails + 1] = where .. ": " .. k .. " has no place"
+      return
+    end
+    if a.x < 0 or a.y < 0 or a.x > math.max(0, W - a.w) or a.y > math.max(0, H - a.h) then
+      fails[#fails + 1] = where .. ": " .. k .. " is off the screen"
+    end
+    if a.w < (v.fit and 240 * s or v.w) or a.h < (v.fit and 120 * s or v.h) then
+      fails[#fails + 1] = where .. ": " .. k .. " shrank below its size"
+    end
+    if a.w > W or a.h > H then oversized = true end
+    area = area + a.w * a.h
+    for other in pairs(f) do
+      if k < other and r[other] then covered = covered + L.Overlap(a, r[other]) end
+    end
+  end
+
+  -- Keep the previous guarantees and check cramped landscape and portrait regressions explicitly.
+  -- Outside those sizes, cap pairwise overlap at 2.5% of the screen when all the frames could fit
+  -- by area. An oversize frame or more than one screen of windows cannot fit at this scale.
+  local mustFit = (name ~= "busy" and W >= 1000 * s and H >= 600 * s) or (W >= 1280 * s and H >= 720 * s)
+    or (W == 1280 and H == 800 and s == 1.25) or (W == 1600 and H == 900 and s == 1.5)
+    or (W == 1080 and H == 1920 and s == 1.75) or (W == 1024 * s and H == 576 * s)
+  -- Count every pair even when windows cannot fit. The number of pairs grows quadratically with
+  -- the number of screenfuls of HUD, so allow for that excess only when the area exceeds the screen.
+  local fill = area / (W * H)
+  local limit = (oversized and 0.05 or 0.025) + math.max(0, fill * fill - 1)
+  if covered == 0 then
+    if not rounded then clear = clear + 1 end
+  elseif mustFit or covered > limit * W * H then
+    fails[#fails + 1] = where .. ": " .. covered .. " pixels of overlap"
+  end
+  local x, y = L.Place(r, "Chat2", 300 * s, 200 * s, s)
+  if not x or y + 200 * s > r.Chat1.y + r.Chat1.h + 0.5 then
+    fails[#fails + 1] = where .. ": Chat2 is not placed"
+  end
+  if L.Place(r, "SomePluginFrame", 100, 100, s) ~= nil then
+    fails[#fails + 1] = "a frame it does not know was placed"
+  end
+end
 for name, scene in pairs(SCENES) do
   for _, size in ipairs(SIZES) do
     for _, s in ipairs({ 1, 1.25, 1.5, 1.75, 2, 2.5, 3 }) do
-      local W, H = size[1], size[2]
-      local lw, lh = W / s, H / s
-      if lw >= 600 and lh >= 500 then
-        -- the trays wrap to the room the layout gives them (lib/bufftray.lua), so solve twice
-        local r = L.Solve(W, H, s, frames(scene, s, L.Solve(W, H, s, frames(scene, s, 1e9)).trayRoom))
-        solves = solves + 1
-        local where = string.format("%s %dx%d at %.2f (%gx%g)", name, W, H, s, lw, lh)
-        local keys = {}
-        for k in pairs(scene) do
-          if not r[k] then fails[#fails + 1] = where .. ": " .. k .. " has no place" else keys[#keys + 1] = k end
-        end
-        table.sort(keys)
-        for _, k in ipairs(keys) do
-          local a = r[k]
-          if a.x < 0 or a.y < 0 or a.x + a.w > W + 0.5 or a.y + a.h > H + 0.5 then
-            fails[#fails + 1] = where .. ": " .. k .. " is off the screen"
-          end
-        end
-        if (name ~= "busy" and lw >= 1000 and lh >= 600) or (lw >= 1280 and lh >= 720) then
-          for i = 1, #keys do
-            for j = i + 1, #keys do
-              if L.Overlap(r[keys[i]], r[keys[j]]) > 0 then
-                fails[#fails + 1] = where .. ": " .. keys[i] .. " covers " .. keys[j]
-              end
-            end
-          end
-        end
-        -- a second chat window goes beside the first, the bottoms in line
-        local x, y = L.Place(r, "Chat2", 300 * s, 200 * s, s)
-        if not x or y + 200 * s > r.Chat1.y + r.Chat1.h + 0.5 then
-          fails[#fails + 1] = where .. ": Chat2 is not placed"
-        end
-        if L.Place(r, "SomePluginFrame", 100, 100, s) ~= nil then
-          fails[#fails + 1] = "a frame it does not know was placed"
-        end
-      end
+      check(name, scene, size[1], size[2], s)
+      solves = solves + 1
     end
   end
 end
+check("busy", SCENES.busy, 1280, 800, 1.25, true)
+check("busy", SCENES.busy, 1600, 900, 1.5, true)
+check("busy", SCENES.busy, 1080, 1920, 1.75, true)
+check("busy", SCENES.busy, 1280, 720, 1.25, true)
+check("busy", SCENES.busy, 2560, 1440, 2.5, true)
+if clear < 265 then fails[#fails + 1] = clear .. " layouts have no overlap, expected at least 265" end
 return fails, solves
 )lua";
     rc = luaL_loadstring(L, check);
     REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
     rc = lua_pcall(L, 0, 2, 0);
     REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
-    CHECK(lua_tointeger(L, -1) > 200);
+    CHECK(lua_tointeger(L, -1) == 357);
     REQUIRE(lua_istable(L, -2));
     const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -2));
     for (lua_Integer i = 1; i <= n; ++i) {

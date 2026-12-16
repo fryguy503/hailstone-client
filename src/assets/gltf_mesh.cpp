@@ -11,6 +11,7 @@
 
 #include <cgltf.h>
 
+#include "assets/gltf_write.h"
 #include "core/byte_io.h"
 #include "core/float_chars.h"
 
@@ -321,47 +322,9 @@ std::optional<GltfMesh> read_glb(std::span<const std::byte> bytes, std::string* 
     return out;
 }
 
-namespace {
-
-void json_string(std::string& out, std::string_view s) {
-    out += '"';
-    for (char c : s) {
-        if (c == '"' || c == '\\') {
-            out += '\\';
-            out += c;
-        } else if (static_cast<unsigned char>(c) < 0x20) {
-            char buf[8];
-            std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(c)));
-            out += buf;
-        } else {
-            out += c;
-        }
-    }
-    out += '"';
-}
-
-std::string uri_encode(std::string_view s) {
-    std::string out;
-    for (char c : s) {
-        const auto u = static_cast<unsigned char>(c);
-        if (std::isalnum(u) || c == '.' || c == '_' || c == '-') {
-            out += c;
-        } else {
-            char buf[4];
-            std::snprintf(buf, sizeof buf, "%%%02X", static_cast<unsigned>(u));
-            out += buf;
-        }
-    }
-    return out;
-}
-
-std::string num(float f) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(std::isfinite(f) ? f : 0.0f));
-    return buf;
-}
-
-} // namespace
+using gltf_write::json_string;
+using gltf_write::num;
+using gltf_write::uri_encode;
 
 std::vector<std::byte> write_glb(const Mesh& mesh, std::uint64_t source_hash) {
     ByteWriter bin;
@@ -475,21 +438,7 @@ std::vector<std::byte> write_glb(const Mesh& mesh, std::uint64_t source_hash) {
         json += ",\"materials\":[" + materials + "],\"textures\":[" + textures + "],\"images\":[" + images + "]";
     json += ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}]";
     json += ",\"bufferViews\":[" + views + "],\"accessors\":[" + accessors + "]}";
-    while (json.size() % 4) json += ' ';
-    std::vector<std::byte> body = bin.take();
-    while (body.size() % 4) body.push_back(std::byte{0});
-
-    ByteWriter out;
-    out.le(std::uint32_t{0x46546c67}); // "glTF"
-    out.le(std::uint32_t{2});
-    out.le(static_cast<std::uint32_t>(12 + 8 + json.size() + 8 + body.size()));
-    out.le(static_cast<std::uint32_t>(json.size()));
-    out.le(std::uint32_t{0x4e4f534a}); // "JSON"
-    out.bytes({reinterpret_cast<const std::byte*>(json.data()), json.size()});
-    out.le(static_cast<std::uint32_t>(body.size()));
-    out.le(std::uint32_t{0x004e4942}); // "BIN\0"
-    out.bytes(body);
-    return out.take();
+    return gltf_write::glb(std::move(json), bin.take());
 }
 
 std::uint64_t object_mesh_hash(const Mesh& mesh) {

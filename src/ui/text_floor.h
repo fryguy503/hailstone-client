@@ -7,8 +7,8 @@
 //   - the Lua bridge's ui.PushFont, ui.PushChatFont and ui.SetWindowFontScale raise a size below it, and ui.DrawText's
 //     explicit size (ui/lua/lua_imgui.cpp);
 //   - the C++ windows' own font pushes (app/chat_tab_bar.cpp) pass their size through floor_text_px.
-// Text may then be larger than a window's layout planned for. Not held: the map's labels (app/lua_ui_map.cpp), which
-// draw at an explicit size that follows the zoom (docs/todo.md "Accessibility").
+//   - the map scales fonts in original map units, then applies the floor in screen pixels to drawing and measurement.
+// Text may then be larger than a window's layout planned for.
 
 #include <algorithm>
 

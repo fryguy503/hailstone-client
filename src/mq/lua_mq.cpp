@@ -22,6 +22,8 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "core/atomic_file.h"
+#include "core/file_writer.h"
 #include "core/frame_sections.h"
 #include "core/ini_file.h"
 #include "core/log.h"
@@ -228,13 +230,16 @@ struct TloData {
     std::int64_t i = 0;
     double f = 0;
     const Type* type = nullptr;
+    TloObservation observed;
 };
 static_assert(std::is_trivially_destructible_v<TloData> && std::is_trivially_copyable_v<TloData>);
 constexpr int kUvName = 1, kUvBase = 2, kUvRoot = 3, kTloUserValues = 3;
 
 constexpr const char* kTloMeta = "hailstone.mq.tlo";
 
-TloData data_of(const Value& v, TloKind kind) { return {kind, v.kind, v.b, v.i, v.f, v.type}; }
+TloData data_of(const Context& ctx, const Value& v, TloKind kind, std::string_view member = {}) {
+    return {kind, v.kind, v.b, v.i, v.f, v.type, observe_tlo(ctx, v, member)};
+}
 
 // Pushes a new TLO value of `d`. `text`, its base value's text, is pushed first, before anything else may run (a
 // collection step), so it may be the Script's scratch string; `name` is the stack index (absolute) of its name, a Lua
@@ -266,7 +271,7 @@ const TloData& check_tlo(lua_State* L, int i) {
 
 // The value of the TLO value at stack index `i` (absolute), looked up now when it is a lookup. need() raises before any
 // C++ object exists; nothing after it raises. The texts are read in place: the TLO value holds them.
-Value resolve(lua_State* L, int i, std::string_view index) {
+Value resolve(lua_State* L, int i, std::string_view index, TloData* next = nullptr, const char* member = nullptr) {
     need(L, plugin::kCapRead, "mq.TLO");
     const TloData& d = *static_cast<const TloData*>(lua_touserdata(L, i));
     lua_getiuservalue(L, i, kUvName);
@@ -291,12 +296,17 @@ Value resolve(lua_State* L, int i, std::string_view index) {
     const Context& ctx = ctx_of(L);
     Value out;
     if (root.empty() || reg_of(L).allow_tlo(ctx, root)) {
-        switch (d.kind) {
-        case TloKind::Tlo: out = reg_of(L).tlo(ctx, name, index); break;
-        case TloKind::Member: out = reg_of(L).member(ctx, base(), name, index); break;
-        case TloKind::Value: out = base(); break;
+        if (d.kind == TloKind::Tlo) {
+            out = reg_of(L).tlo(ctx, name, index);
+        } else {
+            Value self = base();
+            if (d.observed == observe_tlo(ctx, self, name)) {
+                if (d.kind == TloKind::Member) out = reg_of(L).member(ctx, self, name, index);
+                else out = std::move(self);
+            }
         }
     }
+    if (next) *next = data_of(ctx, out, member ? TloKind::Member : TloKind::Value, member ? member : "");
     lua_pop(L, 3);
     return out;
 }
@@ -362,8 +372,7 @@ int tlo_index(lua_State* L) {
     Script& s = Script::of(L);
     TloData d;
     {
-        Value base = resolve(L, 1, {});
-        d = data_of(base, TloKind::Member);
+        Value base = resolve(L, 1, {}, &d, lua_tostring(L, 2));
         s.scratch = std::move(base.s);
     }
     push_tlo(L, d, s.scratch, 2, 1);
@@ -385,8 +394,7 @@ int tlo_call(lua_State* L) {
     Script& s = Script::of(L);
     TloData d;
     {
-        Value v = resolve(L, 1, std::string_view(index, n));
-        d = data_of(v, TloKind::Value);
+        Value v = resolve(L, 1, std::string_view(index, n), &d);
         s.scratch = std::move(v.s);
     }
     push_tlo(L, d, s.scratch, 0, 1);
@@ -677,6 +685,7 @@ void add_event(lua_State* L, Script& s, const char* name, std::string_view patte
             // Each text folded once for all the script's patterns.
             std::optional<std::string> low_line, low_stripped;
             for (const auto& ev : sp->events) {
+                if (sp->queued.size() >= kMaxQueuedEvents) break;
                 const std::string* text = &line.text;
                 const std::string* low = nullptr;
                 if (!ev.keep_links) {
@@ -692,9 +701,8 @@ void add_event(lua_State* L, Script& s, const char* name, std::string_view patte
                 if (!m) continue;
                 std::vector<std::string> args{*text};
                 for (auto& a : *m) args.push_back(std::move(a));
-                if (sp->queued.size() < kMaxQueuedEvents)
-                    sp->queued.push_back({ev.name, std::move(args), line.from_code ? line.origin_caps : plugin::kCapAll,
-                                          origin});
+                sp->queued.push_back({ev.name, std::move(args), line.from_code ? line.origin_caps : plugin::kCapAll,
+                                      origin});
             }
             return plugin::Flow::Continue;
         });
@@ -800,7 +808,7 @@ int l_next_event(lua_State* L) {
 // the player's all) and `limit` together, at its first resume and every later one (Script::Thread::caps): a bind a
 // lesser script ran does not get the script's own once it waited.
 void start_thread(Script& s, int fn_ref, const std::vector<std::string>& args, std::uint32_t limit, bool tlo_allowed) {
-    if (!s.L || s.stop_requested) return;
+    if (!s.L || s.stop_requested || s.status != Script::Status::Running) return;
     if (s.busy >= kMaxNesting) {
         s.fail(std::format("its commands ran each other more than {} deep", kMaxNesting));
         return;
@@ -839,7 +847,7 @@ void start_thread(Script& s, int fn_ref, const std::vector<std::string>& args, s
     s.narrowed = narrowed;
     if (st == LUA_YIELD) {
         lua_pop(t, nres);
-        s.threads.push_back({t, ref, caps, tlo_allowed});
+        s.threads.push_back({t, ref, caps, tlo_allowed, s.host->pulse_number});
     } else {
         if (st != LUA_OK && !(lua_touserdata(t, -1) == &kExitKey)) s.fail(lua_tostring(t, -1) ? lua_tostring(t, -1) : "error");
         else if (st != LUA_OK) s.stop_requested = true; // mq.exit
@@ -975,7 +983,7 @@ int l_get_all_spawns(lua_State* L) {
     std::sort(ids.begin(), ids.end());
     lua_Integer n = 0;
     for (auto id : ids) {
-        push_tlo(L, data_of(Value::object(spawn, id), TloKind::Value), {}, 0, 0);
+        push_tlo(L, data_of(ctx, Value::object(spawn, id), TloKind::Value), {}, 0, 0);
         lua_rawseti(L, -2, ++n);
     }
     return 1;
@@ -1038,13 +1046,17 @@ fs::path script_config_dir(const Script& s) {
 
 namespace {
 
+fs::path utf8_path(std::string_view text) {
+    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
 // A path inside the script's config directory (relative paths are relative to it); nullopt outside it.
-std::optional<fs::path> config_path(lua_State* L, const char* given) {
-    const fs::path base = script_config_dir(Script::of(L));
-    if (base.empty()) return std::nullopt;
+std::optional<fs::path> config_path(const fs::path& base, std::string_view given) {
+    if (base.empty() || given.empty() || given.find('\0') != std::string_view::npos) return std::nullopt;
     std::error_code ec;
     fs::path root = fs::weakly_canonical(base, ec);
-    fs::path p = fs::path(given);
+    if (ec) return std::nullopt;
+    fs::path p = utf8_path(given);
     if (p.is_relative()) p = root / p;
     p = fs::weakly_canonical(p, ec);
     auto rel = p.lexically_relative(root);
@@ -1090,10 +1102,6 @@ bool same_or_inside_key(const fs::path& dir, const fs::path& file) {
     const std::string fk = windows_file_key(generic_path_utf8(file));
     while (!dk.empty() && dk.back() == '/') dk.pop_back();
     return fk == dk || (fk.size() > dk.size() && fk.compare(0, dk.size(), dk) == 0 && fk[dk.size()] == '/');
-}
-
-fs::path utf8_path(std::string_view text) {
-    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
 }
 
 } // namespace
@@ -1287,70 +1295,56 @@ int l_create_texture(lua_State* L) {
     return 1;
 }
 
-// mq._write_config(path, text): mq.pickle's file write, within kMaxConfigFileBytes for the file and kMaxConfigFiles
-// / kMaxConfigBytes for the script's config directory.
+// The file thread serializes quota checks with each atomic replacement. The script waits for confirmation,
+// so its next dofile sees the last successful value and a failed write is never retried behind its back.
+enum class ConfigResult { Saved, Outside, Failed, Full };
+ConfigResult save_config(std::map<fs::path, ScriptHost::Impl::ConfigUsage>& counts, const fs::path& base,
+                         std::string_view given, std::string text) {
+    const auto path = config_path(base, given);
+    if (!path) return ConfigResult::Outside;
+    std::error_code ec;
+    const fs::path dir = fs::weakly_canonical(base, ec);
+    if (ec) return ConfigResult::Failed;
+    auto it = counts.find(dir);
+    if (it == counts.end()) it = counts.emplace(dir, count_config(dir)).first;
+    const bool replaces = fs::is_regular_file(*path, ec);
+    if (!replaces && fs::is_directory(*path, ec)) return ConfigResult::Failed;
+    const std::uintmax_t old_size = replaces ? fs::file_size(*path, ec) : 0;
+    if (replaces && ec) return ConfigResult::Failed;
+    const auto& used = it->second;
+    const std::size_t other_files = used.files - std::min<std::size_t>(used.files, replaces ? 1 : 0);
+    const std::uintmax_t other_bytes = used.bytes - std::min(used.bytes, old_size);
+    const auto n = text.size();
+    if (other_files + 1 > kMaxConfigFiles || other_bytes + n > kMaxConfigBytes) return ConfigResult::Full;
+    if (!core::file_writer().replace_now(*path, std::move(text))) return ConfigResult::Failed;
+    for (auto& [folder, count] : counts) {
+        if (!path_within(folder, *path)) continue;
+        if (!replaces) ++count.files;
+        count.bytes = count.bytes - std::min(count.bytes, old_size) + n;
+    }
+    return ConfigResult::Saved;
+}
+
 int l_write_config(lua_State* L) {
-    const char* given = luaL_checkstring(L, 1);
+    std::size_t length = 0;
+    const char* given = luaL_checklstring(L, 1, &length);
     std::size_t n = 0;
     const char* text = luaL_checklstring(L, 2, &n);
     const Script& s = Script::of(L);
     if (s.dry) return luaL_error(L, "mq.pickle does nothing in a dry run");
     if (s.closing) return luaL_error(L, "mq.pickle: the script is stopping");
-    int problem = 0; // 1 outside, 2 cannot write, 3 too big, 4 the directory is full
-    plugin::cxx_guard(L, [&] {
-        auto p = config_path(L, given);
-        if (!p) {
-            problem = 1;
-            return;
-        }
-        if (n > kMaxConfigFileBytes) {
-            problem = 3;
-            return;
-        }
-        std::error_code ec;
-        const fs::path dir = fs::weakly_canonical(script_config_dir(s), ec);
-        auto& counts = s.host->config_usage;
-        auto it = counts.find(dir);
-        if (it == counts.end()) it = counts.emplace(dir, count_config(dir)).first;
-        // The file a write replaces is left out, as before it is written: one stat, never another walk.
-        std::error_code fec;
-        const bool replaces = fs::is_regular_file(*p, fec);
-        std::uintmax_t old_size = 0;
-        if (replaces) {
-            const auto size = fs::file_size(*p, fec);
-            if (!fec) old_size = size;
-        }
-        const auto& used = it->second;
-        const std::size_t other_files = used.files - std::min<std::size_t>(used.files, replaces ? 1 : 0);
-        const std::uintmax_t other_bytes = used.bytes - std::min(used.bytes, old_size);
-        if (other_files + 1 > kMaxConfigFiles || other_bytes + n > kMaxConfigBytes) {
-            problem = 4;
-            return;
-        }
-        fs::create_directories(p->parent_path(), ec);
-        std::ofstream f(*p, std::ios::binary | std::ios::trunc);
-        if (f) f.write(text, static_cast<std::streamsize>(n));
-        if (f) f.close();
-        // Every counted directory the file is in (the shared one holds each script's own folder) gets the write; one
-        // whose count is no longer known (a write that failed part way) is counted again at its next write.
-        for (auto c = counts.begin(); c != counts.end();) {
-            if (!path_within(c->first, *p)) {
-                ++c;
-            } else if (!f) {
-                c = counts.erase(c);
-            } else {
-                if (!replaces) ++c->second.files;
-                c->second.bytes = c->second.bytes - std::min(c->second.bytes, old_size) + n;
-                ++c;
-            }
-        }
-        if (!f) problem = 2;
-    });
-    if (problem == 1) return luaL_error(L, "mq.pickle: '%s' is outside the config directory", given);
-    if (problem == 2) return luaL_error(L, "mq.pickle: cannot write '%s'", given);
-    if (problem == 3)
+    if (n > kMaxConfigFileBytes)
         return luaL_error(L, "mq.pickle: '%s' would be over %d MiB", given, static_cast<int>(kMaxConfigFileBytes >> 20));
-    if (problem == 4)
+    ConfigResult result = ConfigResult::Failed;
+    plugin::cxx_guard(L, [&] {
+        result = core::file_writer().run([&counts = s.host->config_usage, base = script_config_dir(s),
+                                          path = std::string(given, length), data = std::string(text, n)]() mutable {
+            return save_config(counts, base, path, std::move(data));
+        }).get();
+    });
+    if (result == ConfigResult::Outside) return luaL_error(L, "mq.pickle: '%s' is outside the config directory", given);
+    if (result == ConfigResult::Failed) return luaL_error(L, "mq.pickle: cannot write '%s'", given);
+    if (result == ConfigResult::Full)
         return luaL_error(L, "mq.pickle: the config directory is full (%d files or %d MiB)",
                           static_cast<int>(kMaxConfigFiles), static_cast<int>(kMaxConfigBytes >> 20));
     return 0;
@@ -1366,22 +1360,23 @@ struct ConfigFile {
 // environment; the prelude's loadfile runs it and hands out only what it returns, if that is data (kPrelude). The
 // file's text and the messages live in a box the state owns (plugin::lua_keep) across the load and the pushes.
 int l_load_config(lua_State* L) {
-    const char* given = luaL_checkstring(L, 1);
+    std::size_t length = 0;
+    const char* given = luaL_checklstring(L, 1, &length);
     ConfigFile& f = plugin::lua_keep<ConfigFile>(L);
     plugin::cxx_guard(L, [&] {
-        auto p = config_path(L, given);
+        auto p = config_path(script_config_dir(Script::of(L)), std::string_view(given, length));
         if (!p) {
             f.msg = std::string("'") + given + "' is outside the config directory";
             return;
         }
-        auto text = read_file(*p);
+        auto text = read_text_file(*p);
         if (!text) {
-            f.msg = "cannot open " + p->string();
+            f.msg = "cannot open " + path_utf8(*p);
             return;
         }
         f.found = true;
         f.text = std::move(*text);
-        f.chunk = "@" + p->string();
+        f.chunk = "@" + path_utf8(*p);
     });
     if (!f.found) {
         lua_pushnil(L);
@@ -1877,23 +1872,48 @@ function mq.getFilteredSpawns(pred)
     return out
 end
 
-local function pickle_value(v, indent)
-    local t = type(v)
-    if t == 'string' then return string.format('%q', v) end
-    if t == 'number' or t == 'boolean' or t == 'nil' then return tostring(v) end
-    if t ~= 'table' then return 'nil' end
-    local pad = string.rep('    ', indent + 1)
-    local keys = {}
-    for k in pairs(v) do keys[#keys + 1] = k end
-    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-    local parts = {}
-    for _, k in ipairs(keys) do
-        local key = type(k) == 'string' and string.format('[%q]', k) or ('[' .. tostring(k) .. ']')
-        parts[#parts + 1] = pad .. key .. ' = ' .. pickle_value(v[k], indent + 1)
+-- Build the whole file before offering it to the writer. Raw traversal keeps __pairs and __index
+-- from silently dropping fields. Track the recursion path only: shared subtrees serialize by value.
+local function literal(v)
+    local kind = type(v)
+    if kind == 'number' then
+        if v ~= v or math.abs(v) == math.huge then error('mq.pickle: non-finite number') end
+    elseif kind ~= 'string' and kind ~= 'boolean' then
+        error('mq.pickle: unsupported ' .. kind)
     end
-    return '{\n' .. table.concat(parts, ',\n') .. '\n' .. string.rep('    ', indent) .. '}'
+    return string.format('%q', v)
 end
-function mq.pickle(path, tbl) mq._write_config(path, 'return ' .. pickle_value(tbl, 0) .. '\n') end
+function mq.pickle(path, tbl)
+    if type(tbl) ~= 'table' then error('mq.pickle: expected a table', 2) end
+    local chunks, visiting, bytes = {}, {}, 0
+    local function append(text)
+        bytes = bytes + #text
+        if bytes > 8 * 1024 * 1024 then error('mq.pickle: file would be over 8 MiB') end
+        chunks[#chunks + 1] = text
+    end
+    local function write(t, depth)
+        if visiting[t] then error('mq.pickle: cyclic table') end
+        if depth > 64 then error('mq.pickle: tables nested over 64 levels') end
+        visiting[t] = true
+        local keys = {}
+        for k in next, t do keys[#keys + 1] = {literal(k), k} end
+        table.sort(keys, function(a, b) return a[1] < b[1] end)
+        local pad = string.rep('    ', depth)
+        append('{\n')
+        for _, entry in ipairs(keys) do
+            append(pad .. '[' .. entry[1] .. '] = ')
+            local v = rawget(t, entry[2])
+            if type(v) == 'table' then write(v, depth + 1) else append(literal(v)) end
+            append(',\n')
+        end
+        append(string.rep('    ', depth - 1) .. '}')
+        visiting[t] = nil
+    end
+    append('return ')
+    write(tbl, 1)
+    append('\n')
+    mq._write_config(path, table.concat(chunks))
+end
 
 function printf(fmt, ...) print(string.format(fmt, ...)) end
 
@@ -1915,11 +1935,12 @@ function ImGui.Text(fmt, ...) ui.Text(fmt_text(fmt, ...)) end
 function ImGui.TextWrapped(fmt, ...) ui.TextWrapped(fmt_text(fmt, ...)) end
 function ImGui.TextDisabled(fmt, ...) ui.TextDisabled(fmt_text(fmt, ...)) end
 function ImGui.BulletText(fmt, ...) ui.BulletText(fmt_text(fmt, ...)) end
-function ImGui.TextColored(a, b, c, d, e, ...)
+function ImGui.TextColored(a, ...)
     if type(a) == 'table' then
-        ui.TextColored(a.x or a[1], a.y or a[2], a.z or a[3], a.w or a[4], fmt_text(b, c, d, e, ...))
+        ui.TextColored(a.x or a[1], a.y or a[2], a.z or a[3], a.w or a[4], fmt_text(...))
     else
-        ui.TextColored(a, b, c, d, fmt_text(e, ...))
+        local b, c, d = ...
+        ui.TextColored(a, b, c, d, fmt_text(select(4, ...)))
     end
 end
 function ImGui.Button(label, w, h)
@@ -2496,6 +2517,7 @@ bool ScriptHost::pause(std::string_view name, std::optional<bool> paused) {
     if (impl_->refuse_control(*s)) return true;
     bool now_paused = paused ? *paused : s->status != Script::Status::Paused;
     s->status = now_paused ? Script::Status::Paused : Script::Status::Running;
+    invalidate_plugin_lifecycle(*s);
     impl_->say(std::format("[Lua] {} {}", s->name, now_paused ? "paused" : "resumed"));
     return true;
 }
@@ -2578,6 +2600,7 @@ const char* pulse_section(Script& s) {
 
 void ScriptHost::pulse() {
     Impl& m = *impl_;
+    ++m.pulse_number;
     // The actors' messages for this frame are taken in first, and each script's run at the start of its pulse.
     if (m.bus) m.bus->process();
     Impl::Walk walk(m);
@@ -2658,8 +2681,11 @@ void ScriptHost::pulse() {
 
 // The binds (and a Lua social's presses) still running.
 void ScriptHost::Impl::resume_threads(Script& s) {
-    for (std::size_t t = 0; t < s.threads.size() && !s.stop_requested;) {
-        const auto [thread, ref, caps, tlo_allowed] = s.threads[t];
+    for (std::size_t t = 0; t < s.threads.size() && !s.stop_requested && s.status == Script::Status::Running;) {
+        const auto [thread, ref, caps, tlo_allowed, started_on] = s.threads[t];
+        // A bind can be called by another script, a nested command or a resumed handler in this pulse.
+        // It already ran once. Newly started threads are appended in order.
+        if (started_on == pulse_number) break;
         s.new_slice();
         int tn = 0;
         int ts = 0;
@@ -2701,13 +2727,17 @@ void ScriptHost::imgui() {
 
 bool ScriptHost::draws_every_refresh() const {
     const Impl& m = *impl_;
-    auto draws = [](const auto& s) { return !s->stop_requested && !s->windows.empty() && (s->caps & plugin::kCapUi) != 0; };
+    auto draws = [](const auto& s) {
+        return s->status == Script::Status::Running && !s->stop_requested && !s->windows.empty() &&
+               (s->caps & plugin::kCapUi) != 0;
+    };
     return std::any_of(m.scripts.begin(), m.scripts.end(), draws) ||
            std::any_of(m.buttons.begin(), m.buttons.end(), [&](const auto& b) { return draws(b.second); });
 }
 
 void ScriptHost::Impl::draw_windows(Script& s) {
-    if (s.stop_requested || s.windows.empty() || (s.caps & plugin::kCapUi) == 0) return;
+    if (s.L) ui::lua::expire_frame_shared(s.L);
+    if (s.status != Script::Status::Running || s.stop_requested || s.windows.empty() || (s.caps & plugin::kCapUi) == 0) return;
     if (!s.imgui_section)
         s.imgui_section = core::frame_sections::named(core::frame_sections::kScriptPrefix, s.name, "imgui");
     core::frame_sections::Timed timed(s.imgui_section);
@@ -2718,7 +2748,7 @@ void ScriptHost::Impl::draw_windows(Script& s) {
     // vector each frame: its strings keep their buffers, so a frame allocates nothing.)
     s.drawing = s.windows;
     for (const auto& w : s.drawing) {
-        if (s.stop_requested) break;
+        if (s.stop_requested || s.status != Script::Status::Running) break;
         if (std::find(s.windows.begin(), s.windows.end(), w) == s.windows.end()) continue;
         ImGuiErrorRecoveryState state;
         ImGui::ErrorRecoveryStoreState(&state);
@@ -2782,6 +2812,7 @@ void ScriptHost::policy_changed(const std::vector<std::string>& autoload, bool z
             m.end(s, "stopped: it may not run here", zone_policy);
         } else if (caps != s.caps) {
             s.caps = caps;
+            if (!(caps & plugin::kCapEvents)) s.queued.clear();
             constexpr std::uint32_t needed = plugin::kCapUi | plugin::kCapExtend;
             if ((caps & needed) != needed && m.env.ui)
                 m.env.ui->remove_contributions(s.name, plugin::UiBridge::Kind::Script);

@@ -1,6 +1,7 @@
 // assets/png_read.h and assets/texture_overrides.h: replacement textures.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <string_view>
@@ -11,6 +12,7 @@
 
 #include <zlib.h>
 
+#include "assets/dds_mips.h"
 #include "assets/png_read.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
@@ -18,6 +20,7 @@
 #include "core/png_write.h"
 #include "fuzz_support.h"
 #include "render/zone_renderer.h"
+#include "render/zone_texture_stream.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -121,16 +124,17 @@ void write(const std::filesystem::path& p, const std::vector<std::byte>& data) {
 
 const Px kRed{255, 0, 0, 255}, kBlue{0, 0, 255, 255}, kGreen{0, 255, 0, 255};
 
-// A built pack's file: a 4x4 BC4 DDS (ATI1) with its 2x2 and 1x1 mips, every texel `value`.
-std::vector<std::byte> bc4_dds(std::uint8_t value) {
+// A square BC4 DDS (ATI1) with its full chain, every texel `value`.
+std::vector<std::byte> bc4_dds(std::uint8_t value, unsigned levels = 3) {
+    const auto side = 1u << (levels - 1);
     ByteWriter w;
     for (char c : std::string_view("DDS ")) w.le(static_cast<std::uint8_t>(c));
     w.le<std::uint32_t>(124);
     w.le<std::uint32_t>(0x21007);
-    w.le<std::uint32_t>(4);
-    w.le<std::uint32_t>(4);
+    w.le<std::uint32_t>(side);
+    w.le<std::uint32_t>(side);
     w.zeros(8);
-    w.le<std::uint32_t>(3);
+    w.le<std::uint32_t>(levels);
     w.zeros(44);
     w.le<std::uint32_t>(32);
     w.le<std::uint32_t>(0x4);
@@ -138,10 +142,13 @@ std::vector<std::byte> bc4_dds(std::uint8_t value) {
     w.zeros(20);
     w.le<std::uint32_t>(0x1000);
     w.zeros(16);
-    for (int level = 0; level < 3; ++level) {
-        w.le(value);
-        w.le(value);
-        w.zeros(6);
+    for (unsigned level = 0; level < levels; ++level) {
+        const unsigned blocks = ((side >> level) + 3) / 4;
+        for (unsigned i = 0; i < blocks * blocks; ++i) {
+            w.le(value);
+            w.le(value);
+            w.zeros(6);
+        }
     }
     return w.take();
 }
@@ -685,4 +692,184 @@ TEST_CASE("texture overrides: the folder changes while other threads look textur
     o.set_folder({});
     CHECK(found > 0);
     CHECK(wrong == 0);
+}
+
+TEST_CASE("zone streaming: prepare keeps only the small chain unless another draw needs the full image") {
+    test::ScratchDir dir("zone_cpu_mips");
+    auto& pack = texture_overrides();
+    struct Restore {
+        std::filesystem::path folder;
+        bool maps;
+        ~Restore() {
+            texture_overrides().set_folder(folder);
+            texture_overrides().set_material_maps(maps);
+        }
+    } restore{pack.folder(), pack.material_maps()};
+    write(dir.path() / "stone.dds", bc4_dds(10, 10));
+    write(dir.path() / "stone.r.dds", bc4_dds(20, 10));
+    pack.set_folder(dir.path());
+    pack.set_material_maps(true);
+    Zone zone;
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(3);
+    mesh.vertices[1].position = {0, 1, 0};
+    mesh.vertices[2].position = {1, 0, 0};
+    mesh.indices = {0, 1, 2};
+    mesh.parts.push_back({0, 3, 0, true});
+    mesh.materials.emplace_back().frames = {"stone.bmp"};
+    auto bytes = [&](std::uint32_t max_side, std::size_t textures = 3) {
+        const auto p = render::ZoneRenderer::prepare(zone, {}, 8, {max_side, 8u << 20});
+        REQUIRE(p);
+        CHECK(render::ZoneRenderer::prepared_counts(*p).textures == textures);
+        return render::ZoneRenderer::prepared_bytes(*p);
+    };
+    // Each 512-square BC4 top level has 128 x 128 eight-byte blocks.
+    CHECK(bytes(0) == bytes(4096) + 2 * 128 * 128 * 8);
+    CHECK(bytes(256) == bytes(0));
+    mesh.parts.push_back({0, 3, 1, true});
+    mesh.materials.emplace_back().frames = {"stone.bmp", "stone.bmp"};
+    CHECK(bytes(4096) == bytes(0));
+    // A masked variant has its own colour slot, but both draws share the roughness map.
+    mesh.materials.back().frames = {"stone.bmp"};
+    mesh.materials.back().blend = BlendMode::Masked;
+    CHECK(bytes(0, 4) == bytes(4096, 4) + 128 * 128 * 8);
+}
+
+TEST_CASE("zone streaming: the tail and the reread keep the resolved colour variant and data map") {
+    test::ScratchDir dir("zone_stream");
+    auto& pack = texture_overrides();
+    struct Restore {
+        std::filesystem::path folder;
+        bool maps;
+        ~Restore() {
+            texture_overrides().set_folder(folder);
+            texture_overrides().set_material_maps(maps);
+        }
+    } restore{pack.folder(), pack.material_maps()};
+    write(dir.path() / "stone.dds", bc4_dds(10, 10));
+    write(dir.path() / "stone.k.dds", bc4_dds(30, 10));
+    write(dir.path() / "stone.r.dds", bc4_dds(60, 10));
+    pack.set_folder(dir.path());
+    pack.set_material_maps(true);
+    PackMipSource colour, rough;
+    TextureMapSource source;
+    auto tail = decode_game_texture("stone.bmp", std::optional<std::vector<std::byte>>{},
+                                    {.wld_bmp_rows = true, .reads_alpha = true}, nullptr, {}, &source, &colour);
+    REQUIRE(tail);
+    REQUIRE(colour.file == dir.path() / "stone.k.dds");
+    CHECK(colour.drop == 1);
+    CHECK(colour.header_bytes == 128);
+    CHECK(colour.offset == 128 + 128 * 128 * 8);
+    CHECK(tail->width == 256);
+    CHECK(tail->height == 256);
+    CHECK(tail->mips.size() == 9);
+    CHECK(red_of(*tail, 0, 0) == 30);
+    auto map = decode_texture_map_from_source("stone.bmp", source, TextureMap::Roughness, true, {}, &rough);
+    REQUIRE(map);
+    PackMipSource actor;
+    auto actor_map = decode_texture_map("stone.bmp", std::nullopt, TextureMap::Roughness, true, {}, &actor);
+    REQUIRE(actor_map);
+    CHECK(actor_map->width == 256);
+    CHECK(actor.file == rough.file);
+    CHECK(actor.offset == rough.offset);
+    CHECK(actor.drop == rough.drop);
+    // A caller without a streaming source still gets the original full image.
+    auto ordinary = decode_texture_map_from_source("stone.bmp", source, TextureMap::Roughness, true);
+    REQUIRE(ordinary);
+    CHECK(ordinary->width == 512);
+    CHECK(ordinary->mips.size() == 10);
+    pack.set_folder({});
+    const auto reread = colour.reload();
+    REQUIRE(reread);
+    REQUIRE(reread->width == 512);
+    REQUIRE(reread->mips.size() == 10);
+    CHECK(std::equal(tail->mips.begin(), tail->mips.end(), reread->mips.begin() + 1, reread->mips.end()));
+    auto saved = rough.reload();
+    REQUIRE(saved);
+    REQUIRE(saved->mips.size() == 10);
+    CHECK(std::equal(map->mips.begin(), map->mips.end(), saved->mips.begin() + 1, saved->mips.end()));
+    CHECK(saved->mips == ordinary->mips);
+    auto changed = rough;
+    changed.modified += std::filesystem::file_time_type::duration{1};
+    CHECK_FALSE(changed.reload());
+    // Simulate a replacement with an unchanged timestamp and size.
+    write(rough.file, bc4_dds(61, 10));
+    rough.modified = std::filesystem::last_write_time(rough.file);
+    CHECK_FALSE(rough.reload());
+    auto updated = bc4_dds(30, 10);
+    updated[32] = std::byte{1}; // reserved header field, leaving the mip data unchanged
+    write(colour.file, updated);
+    colour.modified = std::filesystem::last_write_time(colour.file);
+    CHECK_FALSE(colour.reload());
+    std::filesystem::remove(colour.file);
+    CHECK_FALSE(colour.reload());
+}
+
+TEST_CASE("zone streaming: DX10 ranges use whole blocks and refuse ambiguous or incomplete chains") {
+    auto header = [](unsigned format, unsigned width, unsigned levels, unsigned count = 1) {
+        ByteWriter w;
+        w.bytes(std::as_bytes(std::span("DDS ", 4)));
+        w.le<std::uint32_t>(124);
+        w.zeros(4);
+        w.le<std::uint32_t>(3);
+        w.le(width);
+        w.zeros(8);
+        w.le(levels);
+        w.zeros(44);
+        w.le<std::uint32_t>(32);
+        w.le<std::uint32_t>(0x4);
+        w.bytes(std::as_bytes(std::span("DX10", 4)));
+        w.zeros(40);
+        w.le(format);
+        w.le<std::uint32_t>(3);
+        w.zeros(4);
+        w.le(count);
+        w.zeros(4);
+        return w.take();
+    };
+    for (unsigned format : {83u, 98u, 99u}) {
+        const auto bytes = header(format, 4096, 6);
+        REQUIRE(bytes.size() == 148);
+        // 4096 x 3 through 128 x 1. Each mip occupies exactly one block row.
+        constexpr auto size = 148 + (1024 + 512 + 256 + 128 + 64 + 32) * 16;
+        auto plan = dds_mip_tail(bytes, size, 4096);
+        REQUIRE(plan);
+        CHECK(plan->format == (format == 83 ? PixelFormat::BC5 : PixelFormat::BC7));
+        CHECK(plan->width == 256);
+        CHECK(plan->height == 1);
+        CHECK(plan->levels == 2);
+        CHECK(plan->drop == 4);
+        CHECK(plan->offset == size - (64 + 32) * 16);
+        CHECK_FALSE(dds_mip_tail(bytes, size, 2048));
+        CHECK_FALSE(dds_mip_tail(bytes, size - 1, 4096));
+        CHECK_FALSE(dds_mip_tail(bytes, size + 1, 4096));
+        CHECK_FALSE(dds_mip_tail(header(format, 4096, 6, 2), size, 4096));
+        CHECK_FALSE(dds_mip_tail(header(format, 4096, 5), size - 32 * 16, 4096));
+        CHECK_FALSE(dds_mip_tail(header(format, 8192, 7), size + 2048 * 16, 8192));
+        CHECK_FALSE(dds_mip_tail(header(77, 4096, 6), size, 4096)); // BC3
+        for (std::size_t n = 0; n < bytes.size(); ++n)
+            CHECK_FALSE(dds_mip_tail(std::span(bytes).first(n), size, 4096));
+    }
+}
+
+TEST_CASE("zone streaming: memory pressure, camera movement and a failed reload preserve the budget") {
+    using namespace render::zone_stream;
+    CHECK(detail_budget(800, 100, 0) == 100);
+    CHECK(detail_budget(800, 750, 80) == 50);
+    CHECK(detail_budget(800, 820, 80) == 0);
+    CHECK(detail_budget(0, 0, 0) == 0);
+    std::array<Demand, 4> demand{{{80, 120, true}, {70, 105}, {20, 105}, {10, 10, false, false, true}}};
+    std::array<std::size_t, 4> order{3, 2, 1, 0};
+    select(demand, order, 100, 110);
+    CHECK(demand[0].wanted); // within the wider exit distance
+    CHECK_FALSE(demand[1].wanted);
+    CHECK(demand[2].wanted);
+    CHECK_FALSE(demand[3].wanted);
+    demand[0].distance = 140;
+    select(demand, order, 100, 110);
+    CHECK_FALSE(demand[0].wanted);
+    CHECK(demand[1].wanted);
+    CHECK(demand[2].wanted);
+    select(demand, order, 0, 110);
+    for (const auto& d : demand) CHECK_FALSE(d.wanted);
 }

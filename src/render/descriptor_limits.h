@@ -23,8 +23,8 @@ struct DescriptorLimits {
     std::uint32_t set_sampled_images = 0;
 };
 
-// The shadow set's five combined image samplers (render/vk_context.cpp create_shadow_resources).
-inline constexpr std::uint32_t kSharedFragmentSamplers = 5;
+// Five shadow-set samplers and the sky's projected cloud shade.
+inline constexpr std::uint32_t kSharedFragmentSamplers = 6;
 // Those, the buffers beside an array (the zone's uniform buffer and three light-grid buffers, the actors' lighting)
 // and the colour attachment, with room to spare.
 inline constexpr std::uint32_t kSharedFragmentResources = 16;

@@ -117,6 +117,7 @@ std::optional<game::HotButton> discipline_button(const net::GameConnection& c, i
     return b;
 }
 
+// hs.Disciplines() returns the visible discipline records with zero-based index, spell id and reuse and remaining seconds.
 int Disciplines(lua_State* L) {
     auto& h = host(L);
     lua_newtable(L);
@@ -152,6 +153,7 @@ int Disciplines(lua_State* L) {
     return 1;
 }
 
+// hs.UsableSkills() returns an array of {id, name, combat, remaining} records. Remaining time is in seconds.
 int UsableSkills(lua_State* L) {
     auto& h = host(L);
     lua_newtable(L);
@@ -187,6 +189,7 @@ int UsableSkills(lua_State* L) {
     return 1;
 }
 
+// hs.UseSkill(id) returns true if the client dispatched the skill button.
 int UseSkill(lua_State* L) {
     auto& h = host(L);
     lua_Integer id = luaL_checkinteger(L, 1);

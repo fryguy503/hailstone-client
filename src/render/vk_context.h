@@ -18,6 +18,7 @@
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
+#include "render/render_quality.h"
 #include "render/frame_gen.h"
 #include "render/frame_gen_logic.h"
 #include "render/gpu_timer.h"
@@ -41,8 +42,18 @@ namespace hailstone::render {
 
 class GpuSharedCache;
 
+// Selected before Vulkan device creation. Keep these choices through
+// renderer recovery even if a restart-only setting has since changed.
+struct DeviceOptions {
+    bool disable_sharing = false;
+    bool ray_light = false;
+};
+
 // Optional device capabilities the renderers adapt to.
 struct DeviceCaps {
+    bool ray_light = false; // opt-in ray queries for the zone irradiance grid
+    bool compact_indirect = false;
+    std::uint32_t indirect_count = 0; // multi-draw with nonzero firstInstance
     bool bc_textures = false;  // BC1-3 sampled images (absent on some arm64 GPUs)
     // R8G8B8A8_SRGB images can be blitted with linear filtering: UploadBatch::texture builds an opaque texture's mips
     // on the GPU in linear light only then (render::gpu_builds_mips), and on the CPU otherwise.
@@ -75,6 +86,23 @@ enum class Tonemap : std::uint8_t { None, AgX, Aces, Soft };
 // The most MSAA samples the scene is drawn with: a request for more (display.msaa 8, --msaa 8) is drawn at this.
 inline constexpr std::uint32_t kMaxMsaa = 4;
 
+// The zone viewer's AO test switches (src/app/main.cpp --ao-mip-bias, --ao-mip-levels, --ao-reference, --ao-term);
+// never set by the client.
+struct AoTestOptions {
+    // The depth mips' bias (shaders/ao_depth_mips.glsl ao_mip_level); below 0 its default (kAoMipBias), 16 or more
+    // no mips.
+    int mip_bias = -1;
+    // The AO takes every turn of the 4 x 4 pattern at every pixel from the full-size depth: the converged kernel the
+    // pattern and its filter approximate. Slow; for comparisons.
+    bool reference = false;
+    // The highest depth mip level a sample may read (ao_mip_level's max_level); below 0 all of them
+    // (kAoDepthMipLevels), 0 none.
+    int mip_levels = -1;
+    // The picture is the filtered AO term alone (white where nothing occludes), stored as round(255 x term) in an
+    // 8-bit screenshot. Without a temporal upscaler only.
+    bool term = false;
+};
+
 struct SceneOptions {
     std::uint32_t msaa = 4;         // samples per pixel; cut to kMaxMsaa and to what the device supports
     Tonemap tonemap = Tonemap::None;
@@ -87,6 +115,10 @@ struct SceneOptions {
     std::uint32_t light_shadow_size = 512;
     bool ambient_occlusion = true;    // screen-space AO (shaders/ao.frag) in frames that give set_ao_view
     float ao_strength = 0.85f;        // how far the AO darkens the scene (0..1)
+    // Half-size AO (display.ao_half; the modern lighting, with ambient_occlusion on): the AO is worked out for one
+    // pixel of every 2 x 2 block and brought up to the scene's size by depth. On by default; off draws the sharper
+    // full-size AO.
+    bool ao_half = true;
     bool distance_blur = true;        // soften the far distance a little, with the AO's frames
     // Draw the opaque geometry depth-only first, then colour it with the depth test equal and no depth write
     // (render/zone_renderer.cpp draw_depth): a pixel covered by several surfaces is shaded once.
@@ -121,9 +153,12 @@ struct SceneOptions {
     bool frame_gen = false;
     // Classic and Smooth Classic still use depth, including rings and particles.
     bool modern_lighting = true;
+    RenderQuality quality{};
+    AoTestOptions ao_test;
 
     // Applied only to the session's copy, before the replacement pipelines choose a sample count.
     void limit_after_device_loss() {
+        quality = {};
         frame_gen = false;
         upscaler = Upscaler::Fsr1;
         msaa = 1;
@@ -133,14 +168,16 @@ struct SceneOptions {
     }
 };
 
+// ao_half: the AO target is half the scene's size, so switching it changes the targets; set only with the AO in use.
 struct SceneTargetUse {
-    bool modern, ao, bloom;
+    bool modern, ao, bloom, ao_half;
     bool operator==(const SceneTargetUse&) const = default;
 };
 
 inline SceneTargetUse scene_target_use(const SceneOptions& options) {
     const bool modern = options.modern_lighting;
-    return {modern, modern && options.ambient_occlusion, modern && options.bloom > 0.0f};
+    const bool ao = modern && options.ambient_occlusion;
+    return {modern, ao, modern && options.bloom > 0.0f, ao && options.ao_half};
 }
 
 // Keep the saved budgets in the caller. Only the effective device settings
@@ -255,7 +292,7 @@ public:
     // Its instance and device requirements are added here; one the GPU or the loader cannot meet, or that says no,
     // is dropped (logged), and External then falls back.
     VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler = nullptr,
-              bool disable_sharing = false);
+              DeviceOptions options = {});
     // A context with no instance or device, lost from the start: what stands in while a lost device is made again
     // (ClientApp::recover_device) and a try fails. Nothing can be drawn with it; destroying it destroys nothing.
     struct Unusable {};
@@ -289,6 +326,11 @@ public:
     // Copies opaque depth for translucent effects, plus colour when visible water needs it, then resumes rendering.
     // At most once per frame, inside the scene.
     void begin_translucent(const FrameInfo& frame, bool copy_color = true);
+    // Read single-sample scene depth in a compute pass between dynamic renderings.
+    using DepthPass = std::function<void(VkDescriptorImageInfo)>;
+    bool after_zone_depth(const FrameInfo& frame, const DepthPass& pass) {
+        return copy_opaque_scene(frame, false, "zone visibility", false, pass);
+    }
     // Snapshot opaque-world depth for projectors before actors are drawn. The
     // later translucent split can refresh both opaque color and depth.
     bool begin_depth_projectors(const FrameInfo& frame);
@@ -500,6 +542,7 @@ public:
         std::uint32_t allocations = 0;
     };
     std::vector<HeapUse> heap_use() const;
+    std::uint64_t texture_allowance(bool actors, std::uint64_t resident);
 
     // The pipeline cache every pipeline is made with: read from cache/pipelines.bin when the device is made and
     // written back when the context goes (render/pipeline_cache.h).
@@ -544,7 +587,19 @@ public:
 
 private:
     static constexpr VkFormat kSceneFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-    static constexpr VkFormat kAoFormat = VK_FORMAT_R8_UNORM;
+    // The AO term and the depth under it in one texel (shaders/ao_pack.glsl). Integer: read with post_sampler_
+    // (nearest, clamped), and never a stand-in for a float texture (float_stand_in_ is).
+    static constexpr VkFormat kAoFormat = VK_FORMAT_R32_UINT;
+    // The AO's depth mips (shaders/ao_depth_mips.glsl): view depth, 0 where there is no surface. Half floats keep 11
+    // bits of precision (10 stored and the leading one), so a depth rounded to nearest is off by at most half a step,
+    // 2^-11 of itself: a quarter of the allowance ao.frag's angular bias gives a sample (0.002 x the depth). Only the
+    // samples read the mips; the pixel and the four neighbours its normal is rebuilt from read the full-size depth, as
+    // a normal from differences of half floats one pixel apart would be mostly rounding. The mip pass clamps to
+    // kAoMipMaxDepth (shaders/ao_depth_mips.glsl), a half float's largest finite value, so it never stores infinity.
+    // Measured at 3840 x 2053 (RX 7900 GRE), the AO pass took 0.76 to 0.80 ms at the default bias with these against
+    // 0.87 to 0.91 with 32-bit mips; at bias 6 their rounding shows (block means up to 1.6 times the old error, 1.3
+    // with 32-bit), so whoever lowers the bias should measure both formats.
+    static constexpr VkFormat kAoDepthFormat = VK_FORMAT_R16_SFLOAT;
     // FSR 1's pictures: tonemapped and sRGB-encoded, in 10 bits so the steps do not band before the dither.
     static constexpr VkFormat kUpscaleFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     // The temporal upscaler's motion vectors: UV to last frame's place (shaders/temporal_prep.frag), and in blue the
@@ -594,7 +649,7 @@ private:
 
     void create_instance(bool validation);
     void pick_physical_device();
-    void create_device();
+    void create_device(bool ray_light);
     void create_pipeline_cache();
     void save_pipeline_cache_file();
     // `caps`: the surface's capabilities when the caller has just asked for them (recreate_swapchain), else asked here.
@@ -626,7 +681,8 @@ private:
     // `last`: the scene's last rendering (begin_translucent's): its multisampled colour and depth are resolved and not
     // stored, nothing reading them after it.
     void begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color, bool last = false);
-    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last);
+    bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
+                           const DepthPass& pass = {});
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
     bool scene_secondary_ = false; // set_scene_secondary
 
@@ -713,13 +769,28 @@ private:
 
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
     GpuFallbacks fallbacks_;
+    struct DetailPool { std::uint64_t frame = 0, bytes = 0; };
+    std::array<DetailPool, 2> detail_pools_{};
     SceneOptions scene_options_;
     VkSampleCountFlagBits scene_samples_ = VK_SAMPLE_COUNT_1_BIT;
     Image scene_msaa_;     // the multisampled colour target (msaa > 1 only)
     Image scene_resolved_; // the single-sampled scene the post pass reads
     Image depth_;          // scene_samples_ samples
     Image depth_resolved_; // its sample 0, for the AO and the post pass (msaa > 1 only)
-    Image ao_;             // the ambient occlusion, R8
+    Image ao_;             // the ambient occlusion and its depth, packed (kAoFormat)
+    // ao_'s size: the scene's, half of it (shaders/ao_half.glsl ao_half_size) with ao_half_, 1 x 1 where the AO is
+    // off. ao_half_: the AO target was made at half size (SceneTargetUse::ao_half), so the AO pass and its filters
+    // work at half size.
+    VkExtent2D ao_extent_{1, 1};
+    bool ao_half_ = false;
+    // The AO's depth mips, every level side by side (shaders/ao_depth_mips.glsl ao_mip_image_size), kAoDepthFormat;
+    // 1 x 1 where the AO is off.
+    Image ao_depth_;
+    VkExtent2D ao_depth_extent_{1, 1};
+    // 1 x 1, kReactiveFormat: bound where a float texture the post set's layout or frame generation declares is not
+    // made (the object motion, the reactive mask); the shaders do not read it. Made SHADER_READ_ONLY_OPTIMAL once
+    // in begin_scene (opaque_copies_initialized_).
+    Image float_stand_in_;
     Image fog_half_;       // the zone's fog at half the scene's size (shaders/zone_fog.frag), RGBA16F
     VkExtent2D fog_half_extent_{};
     std::optional<AoView> ao_view_;
@@ -822,7 +893,7 @@ private:
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
-    bool opaque_copies_initialized_ = false;
+    bool opaque_copies_initialized_ = false; // and float_stand_in_'s layout
     bool bloom_full_ = false;
     std::array<Image, kBloomLevels> bloom_{};
     std::array<VkExtent2D, kBloomLevels> bloom_extent_{};
@@ -836,10 +907,18 @@ private:
     VkSampler post_linear_sampler_ = VK_NULL_HANDLE;
     VkPipelineLayout post_layout_ = VK_NULL_HANDLE;
     VkPipeline post_pipeline_ = VK_NULL_HANDLE;
+    // One sampler (also the bloom's, FSR 1's and the HUD cache's layout); ao_set_ holds the depth, which the depth
+    // mips read (ao_mips_layout_, ao_mips_pipeline_).
     VkDescriptorSetLayout ao_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorSet ao_set_ = VK_NULL_HANDLE;
+    VkPipelineLayout ao_mips_layout_ = VK_NULL_HANDLE;
+    VkPipeline ao_mips_pipeline_ = VK_NULL_HANDLE; // none without shaders/ao_depth_mips.frag: no mips
+    // The AO pass's: 0 the depth, 1 the depth mips (ao_depth_).
+    VkDescriptorSetLayout ao_pass_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSet ao_pass_set_ = VK_NULL_HANDLE;
     VkPipelineLayout ao_layout_ = VK_NULL_HANDLE;
     VkPipeline ao_pipeline_ = VK_NULL_HANDLE;
+    bool ao_term_logged_ = false; // the warning that --ao-term needs the plain path
     // The zone's fog (set_zone_fog_field): its own pool, a set per field (0 the depth, 1 the field), retired with it.
     VkDescriptorSetLayout zone_fog_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool zone_fog_pool_ = VK_NULL_HANDLE;

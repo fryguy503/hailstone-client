@@ -1321,6 +1321,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         world_drop_deadline_ = Clock::now() + kWorldDropWait;
         world_.spawns.clear();
         ++world_.spawn_set_serial;
+        debug_model_saved_.reset(); // /debug_model ends with the zone: the next spawn is the server's
         findable_npcs_.clear(); // the old zone's ids
         reset_find_locations();
         ++findable_npcs_revision_;
@@ -1852,7 +1853,7 @@ void GameConnection::apply_spawn(const Spawn& s) {
         spells_.target_buffs_entity = 0;
         spells_.target_buffs.clear();
     }
-    if (aggro_.target_id == s.spawn_id) aggro_.received = {};
+    if (aggro_.meter_id() == s.spawn_id) aggro_.received = {};
     game::Spawn& out = world_.spawns[s.spawn_id];
     ++world_.spawn_set_serial; // a full same-id replacement also retires the previous identity
     out.id = s.spawn_id;
@@ -2252,7 +2253,7 @@ void GameConnection::remove_zone_spawn(std::uint32_t id, bool decayed) {
         spells_.target_buffs_entity = 0;
         spells_.target_buffs.clear();
     }
-    if (aggro_.target_id == id) aggro_.received = {};
+    if (aggro_.meter_id() == id) aggro_.received = {};
     if (world_.spawns.erase(id)) ++world_.spawn_set_serial;
     forget_pet_spawn(id);
     if (world_.target_id == id) {
@@ -2877,36 +2878,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::Illusion:
         if (auto ill = decode_illusion(p)) {
             auto it = world_.spawns.find(ill->spawn_id);
-            if (it != world_.spawns.end()) {
-                // do_change_form: 0xff / -1 keep a field.
-                game::Spawn& sp = it->second;
-                game::Appearance& a = sp.appearance;
-                game::MountEvents unseat;
-                if (const auto mount = game::change_form_unseat(world_, sp, unseat)) sp.form_mount_id = mount;
-                mount_events(unseat);
-                if (ill->race != 0xffff && ill->race != 0) sp.race = ill->race;
-                if (ill->gender != 0xff) sp.gender = ill->gender;
-                if (ill->size > 0.0f) sp.size = ill->size;
-                // do_change_form (0x5971e1..0x59722c): a size of 0 keeps Height, any other is stored (-1 then
-                // takes racedata's default), then SetHeights(0, 1.0); the actor is made again.
-                if (!(ill->size == 0.0f)) sp.heights.height = ill->size;
-                world_.set_heights(sp, 0.0f, 1.0f);
-                sp.actor_made = false;
-                if (game::is_pc_model_race(sp.race)) {
-                    a.texture = game::kNoTexture;
-                } else {
-                    a.texture = ill->texture;
-                }
-                if (ill->helm != 0xff) a.helm = ill->helm;
-                if (ill->face != 0xffffffffu && ill->face != 0xff) a.face = static_cast<std::uint8_t>(ill->face);
-                if (ill->hair_style != 0xff) a.hair_style = ill->hair_style;
-                if (ill->hair_color != 0xff) a.hair_color = ill->hair_color;
-                if (ill->beard != 0xff) a.beard = ill->beard;
-                if (ill->beard_color != 0xff) a.beard_color = ill->beard_color;
-                if (ill->drakkin_heritage != 0xffffffffu) a.drakkin_heritage = ill->drakkin_heritage;
-                if (ill->drakkin_tattoo != 0xffffffffu) a.drakkin_tattoo = ill->drakkin_tattoo;
-                if (ill->drakkin_details != 0xffffffffu) a.drakkin_details = ill->drakkin_details;
-            }
+            // Restore first so fields the server leaves alone come from the real model.
+            if (ill->spawn_id == world_.player_id && debug_model_saved_) debug_model("off");
+            if (it != world_.spawns.end()) change_form(it->second, *ill);
         }
         break;
     case Op::ChangeSize:
@@ -2915,6 +2889,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto c = decode_change_size(p)) {
             auto it = world_.spawns.find(c->spawn_id);
             if (it != world_.spawns.end()) {
+                if (c->spawn_id == world_.player_id && debug_model_saved_) debug_model("off");
                 it->second.size = c->size;
                 world_.change_height(it->second, c->size, c->view_offset, c->anim_scale);
             }
@@ -3375,9 +3350,11 @@ void GameConnection::handle_zone(const AppPacket& p) {
         break;
     case Op::AggroMeterTargetInfo:
         if (auto v = decode_aggro_target_info(p)) {
+            // Updates carry changed percentages only. A target switch under an unchanged lock keeps the reading.
+            const auto previous = aggro_.meter_id();
             aggro_.lock_id = v->lock_id;
-            if (aggro_.target_id != v->target_id) aggro_.received = {};
             aggro_.target_id = v->target_id;
+            if (previous != aggro_.meter_id()) aggro_.received = {};
         }
         break;
     case Op::AggroMeterUpdate:
@@ -4015,6 +3992,8 @@ void GameConnection::set_target(std::uint32_t spawn_id) {
 bool GameConnection::update_target(std::uint32_t spawn_id) {
     if (spawn_id == world_.target_id) return false;
     world_.target_id = spawn_id;
+    ++target_revision_;
+    core::ui_revision::bump(core::ui_revision::Source::Game);
     // CTargetWnd::OnProcessFrame on a new target: the selected group member is its slot (-1 when it is no member
     // or there is no group).
     if (spawn_id) {
@@ -4551,6 +4530,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 s->action = a->action;
                 s->action_speed = a->speed;
                 ++s->action_seq;
+                game::learn_held_type_from_attack(*s, a->action); // what another player holds (packs' weapon=)
             }
         break;
     case Op::SpawnAppearance:
@@ -4761,6 +4741,75 @@ bool GameConnection::hud_shows_spawn(std::uint32_t id) const {
         for (const auto& member : group_.slots)
             if (!member.name.empty() && member.name == s.name) return true;
     return false;
+}
+
+// do_change_form: 0xff / -1 keep a field.
+void GameConnection::change_form(game::Spawn& sp, const Illusion& ill) {
+    game::Appearance& a = sp.appearance;
+    game::MountEvents unseat;
+    if (const auto mount = game::change_form_unseat(world_, sp, unseat)) sp.form_mount_id = mount;
+    mount_events(unseat);
+    if (ill.race != 0xffff && ill.race != 0) sp.race = ill.race;
+    if (ill.gender != 0xff) sp.gender = ill.gender;
+    if (ill.size > 0.0f) sp.size = ill.size;
+    // do_change_form (0x5971e1..0x59722c): a size of 0 keeps Height, any other is stored (-1 then
+    // takes racedata's default), then SetHeights(0, 1.0); the actor is made again.
+    if (!(ill.size == 0.0f)) sp.heights.height = ill.size;
+    world_.set_heights(sp, 0.0f, 1.0f);
+    sp.actor_made = false;
+    if (game::is_pc_model_race(sp.race)) {
+        a.texture = game::kNoTexture;
+    } else {
+        a.texture = ill.texture;
+    }
+    if (ill.helm != 0xff) a.helm = ill.helm;
+    if (ill.face != 0xffffffffu && ill.face != 0xff) a.face = static_cast<std::uint8_t>(ill.face);
+    if (ill.hair_style != 0xff) a.hair_style = ill.hair_style;
+    if (ill.hair_color != 0xff) a.hair_color = ill.hair_color;
+    if (ill.beard != 0xff) a.beard = ill.beard;
+    if (ill.beard_color != 0xff) a.beard_color = ill.beard_color;
+    if (ill.drakkin_heritage != 0xffffffffu) a.drakkin_heritage = ill.drakkin_heritage;
+    if (ill.drakkin_tattoo != 0xffffffffu) a.drakkin_tattoo = ill.drakkin_tattoo;
+    if (ill.drakkin_details != 0xffffffffu) a.drakkin_details = ill.drakkin_details;
+}
+
+GameConnection::DebugModel GameConnection::debug_model(std::string_view args) {
+    std::string code; // the word, any case, spaces dropped
+    for (char ch : args)
+        if (!std::isspace(static_cast<unsigned char>(ch)))
+            code.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+    auto it = world_.spawns.find(world_.player_id);
+    if (it == world_.spawns.end()) return DebugModel::NoPlayer;
+    game::Spawn& sp = it->second;
+    if (code.empty() || code == "OFF") {
+        if (!debug_model_saved_) return DebugModel::NotChanged;
+        const DebugModelSaved saved = *std::exchange(debug_model_saved_, {});
+        sp.race = saved.race;
+        sp.gender = saved.gender;
+        sp.size = saved.size;
+        sp.heights.height = saved.height;
+        sp.appearance.texture = saved.texture;
+        world_.set_heights(sp, 0.0f, 1.0f);
+        sp.actor_made = false;
+        return DebugModel::Restored;
+    }
+    const game::RaceModel* rm = game::find_model_code(code);
+    if (!rm) return DebugModel::UnknownCode;
+    if (!debug_model_saved_)
+        debug_model_saved_ = DebugModelSaved{sp.race, sp.gender, sp.size, sp.heights.height, sp.appearance.texture};
+    // An illusion that changes race and gender: the look's other fields kept (0xff / -1), and a size of -1, which
+    // change_form stores as the height so SetHeights takes the new race's default (0 would keep the old race's).
+    Illusion ill;
+    ill.spawn_id = world_.player_id;
+    ill.race = rm->race;
+    ill.gender = rm->gender;
+    ill.size = -1.0f;
+    ill.helm = 0xff;
+    ill.face = 0xffffffffu;
+    ill.hair_style = ill.hair_color = ill.beard = ill.beard_color = 0xff;
+    ill.drakkin_heritage = ill.drakkin_tattoo = ill.drakkin_details = 0xffffffffu;
+    change_form(sp, ill);
+    return DebugModel::Changed;
 }
 
 } // namespace hailstone::net

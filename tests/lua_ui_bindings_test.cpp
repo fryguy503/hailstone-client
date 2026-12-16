@@ -476,6 +476,7 @@ TEST_CASE("hs lists: built once a frame, again after a call that can change them
         CHECK(hs.run("return #hs.WindowList(" + list + ")") == "2");
         // A read of something else keeps it too.
         CHECK(hs.run("return hs.ReplaceWindow('serverselect')") == "true");
+        hs.run("hs.UI.character.ClassName(1); hs.ClassNamesRevision()");
         CHECK(hs.run("return (hs.ListInfo(" + list + "))") == "2");
         // A click is a change: the list is built again in the same frame, with the click's selection.
         CHECK(hs.run("return hs.ListClick(" + list + ", 1, 'left')") == "true");

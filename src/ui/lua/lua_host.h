@@ -47,6 +47,8 @@ namespace lua {
 struct HudOtherWindow; // ui/lua/window_replay.h
 enum class PaintChange : std::uint8_t; // ui/lua/window_replay.h
 void register_ui_api(lua_State* L); // the global `ui` table (lua_imgui.cpp)
+void expire_frame_shared(lua_State* L); // even when no window reads its frame cache this time
+void clear_frame_shared(lua_State* L); // a UI source was retired
 
 // Whether a Lua window stands in for the stock window `screen` (its XML screen name: "PlayerWindow",
 // "CastSpellWnd", ...). The temporary C++ windows ask before drawing, so each Lua window turns its C++ counterpart
@@ -225,6 +227,9 @@ public:
         std::string key, tag;
         std::function<bool()> valid;
         std::function<bool(lua_State*,int,int)> invoke;
+        // The same owner, limits and drawing scope for a native hook original or an observer that explicitly
+        // publishes changes with ui.Invalidate. These calls need no blanket folder invalidation.
+        std::function<bool(lua_State*,int,int)> invoke_observing;
         // As invoke, for a callback that is drawn inside another add-on's code (a map overlay): a call that cannot
         // start, or is stopped, only because that code has used up the frame's time is kSkipped. Nothing is
         // reported as an error and a drawing layer can keep the callback registered.

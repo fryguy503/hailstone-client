@@ -41,6 +41,17 @@ namespace hailstone::plugin { class UiBridge; class WebAccess; }
 
 namespace hailstone::mq {
 
+// Public names in a script or Lua social. Private prelude helpers never appear in completion.
+inline constexpr const char* kMqNames[] = {
+    "TLO", "cmd", "cmdf", "delay", "event", "unevent", "doevents", "flushevents", "bind", "unbind", "parse", "gettime",
+    "exit", "getAllSpawns", "getFilteredSpawns", "pickle", "imgui", "configDir", "luaDir", "addon", "CreateTexture",
+    "ExtractLinks", "ParseItemLink", "StripTextLinks", "LinkTypes", "web"};
+inline constexpr const char* kMqImguiNames[] = {"init", "destroy", "exists"};
+inline constexpr const char* kMqWebNames[] = {"available", "open", "navigate", "nav", "close", "eval", "post", "text",
+                                              "messages", "state", "tabs", "view"};
+inline constexpr const char* kMqLinkNames[] = {"Item", "Player", "Spam", "Achievement", "Dialog", "Command", "Spell",
+                                               "Faction", "Invalid"};
+
 // An installed, explicitly managed Lua add-on. The installer supplies its exact entry and recorded bytes;
 // a disabled or unverified record remains present so an ordinary autorun cannot bypass activation.
 struct ManagedScript {

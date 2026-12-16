@@ -26,6 +26,18 @@ VkResult gpu_export_memory(VkDevice device, VkDeviceMemory memory, void** handle
     const VkResult result = get(device, &info, &out);
     *handle = result == VK_SUCCESS ? out : nullptr;
     return result;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (!handle) return VK_ERROR_INITIALIZATION_FAILED;
+    auto get = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
+    if (!get) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    VkMemoryGetFdInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+    info.memory = memory;
+    info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    int fd = -1;
+    const auto result = get(device, &info, &fd);
+    // Offset by one because zero is a valid fd and null denotes an empty handle.
+    *handle = result == VK_SUCCESS ? reinterpret_cast<void*>(static_cast<std::uintptr_t>(fd) + 1) : nullptr;
+    return result;
 #else
     (void)device; (void)memory; (void)handle;
     return VK_ERROR_EXTENSION_NOT_PRESENT;

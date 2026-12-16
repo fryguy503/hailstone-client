@@ -1,6 +1,12 @@
 // chrdump [--game-dir DIR] [--zone ZONE] [--luclin]    list the archives and model codes
 //                                                      (--luclin: with the Luclin player models)
 // chrdump [--game-dir DIR] [--zone ZONE] CODE          skeleton, mesh and clips of one model
+// chrdump [--game-dir DIR] [--zone ZONE] [--luclin] [--primary N] [--secondary N] --gltf FILE CODE
+//                                                      the model as a skinned, animated .glb for Blender: its
+//                                                      skeleton, default look and every clip it plays (borrowed and
+//                                                      takes too), textures as PNGs beside FILE
+//                                                      (docs/research/animation-packs.md); --primary / --secondary:
+//                                                      holding item model IT<N>, on the bone the game hangs it from
 // chrdump [--game-dir DIR] [--zone ZONE] --names TEXT  fragments whose name contains TEXT
 // chrdump [--game-dir DIR] [--zone ZONE] --sweep       build every model; report failures and
 //                                                      how many race ids have a classic model
@@ -10,17 +16,23 @@
 // The game directory defaults to $EQ_GAME_DIR.
 
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
 
 #include "assets/character.h"
+#include "assets/gltf_character.h"
 #include "core/game_dir.h"
+#include "core/path_utf8.h"
+#include "core/png_write.h"
 #include "game/appearance.h"
 #include "game/race_models.h"
 #include "render/material_state.h"
@@ -113,6 +125,85 @@ int check_textures(const CharacterLibrary& lib) {
     return failed.empty() ? 0 : 1;
 }
 
+// A material's PNG name: its name with anything but letters, digits, '_', '-' and '.' made '_'.
+std::string png_name(const std::string& material) {
+    std::string out;
+    for (char c : material) {
+        const auto u = static_cast<unsigned char>(c);
+        out += std::isalnum(u) || c == '_' || c == '-' || c == '.' ? c : '_';
+    }
+    return out + ".png";
+}
+
+// `code` as a .glb at `file` (write_character_glb) in its default look, each textured material's image beside it as
+// a PNG. The game folder is read-only: a file inside it is refused.
+int export_gltf(const CharacterLibrary& lib, const std::string& code, const std::filesystem::path& file,
+                const std::filesystem::path& game_dir, std::uint32_t primary, std::uint32_t secondary) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path out_dir = fs::weakly_canonical(fs::absolute(file, ec), ec).parent_path();
+    const fs::path game = fs::weakly_canonical(fs::absolute(game_dir, ec), ec);
+    for (fs::path p = out_dir; !p.empty(); p = p.parent_path()) {
+        if (p == game) {
+            std::fprintf(stderr, "chrdump: %s is inside the game folder, which is never written to\n",
+                         path_utf8(file).c_str());
+            return 2;
+        }
+        if (p == p.parent_path()) break;
+    }
+    auto model = lib.model(code);
+    if (!model) {
+        (void)lib.build(code); // throws with the reason
+        return 1;
+    }
+    game::Appearance look{};
+    look.material[game::kSlotPrimary] = primary;
+    look.material[game::kSlotSecondary] = secondary;
+    for (std::uint32_t n : {primary, secondary})
+        if (n != 0 && !lib.has_item(n)) std::fprintf(stderr, "chrdump: no item model IT%u\n", n);
+    auto mesh = lib.dress(*model, look);
+    if (!mesh) {
+        std::fprintf(stderr, "chrdump: %s could not be dressed\n", code.c_str());
+        return 1;
+    }
+    fs::create_directories(out_dir, ec);
+    std::vector<std::string> uris(mesh->materials.size());
+    std::size_t written = 0, failed = 0;
+    for (std::size_t i = 0; i < mesh->materials.size(); ++i) {
+        const Material& m = mesh->materials[i];
+        if (m.blend == BlendMode::Invisible || m.frames.empty()) continue;
+        std::string error;
+        auto image = lib.texture(m.frames.front(), render::material_state(m).masked_texture, &error);
+        if (!image || image->mips.empty()) {
+            std::fprintf(stderr, "  %s: no texture (%s)\n", m.name.c_str(), error.c_str());
+            ++failed;
+            continue;
+        }
+        const Image rgba = to_rgba8(*image);
+        const std::string name = png_name(m.name);
+        if (!write_png_rgba(out_dir / name, rgba.mips.front(), rgba.width, rgba.height)) {
+            std::fprintf(stderr, "  %s: could not write %s\n", m.name.c_str(), name.c_str());
+            ++failed;
+            continue;
+        }
+        uris[i] = name;
+        ++written;
+    }
+    const std::vector<std::byte> glb = write_character_glb(*model, *mesh, uris);
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(glb.data()), static_cast<std::streamsize>(glb.size()));
+    out.close();
+    if (out.fail()) {
+        std::fprintf(stderr, "chrdump: could not write %s\n", path_utf8(file).c_str());
+        return 1;
+    }
+    std::size_t clips = 0;
+    for (const auto& [clip_code, clip] : model->clips) clips += !clip_code.empty();
+    std::printf("%s: %zu bones, %zu clips, %zu textures written (%zu failed), %zu bytes to %s\n", code.c_str(),
+                model->bone_names.size(), clips, written, failed, glb.size(), path_utf8(file).c_str());
+    return failed ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -120,7 +211,8 @@ int main(int argc, char** argv) {
         std::string dir = std::getenv("EQ_GAME_DIR") ? std::getenv("EQ_GAME_DIR") : "";
         std::string zone, code;
         bool sweep = false, luclin = false, textures = false;
-        std::string names;
+        std::string names, gltf;
+        std::uint32_t primary = 0, secondary = 0;
         for (int i = 1; i < argc; ++i) {
             if (!std::strcmp(argv[i], "--game-dir") && i + 1 < argc) dir = argv[++i];
             else if (!std::strcmp(argv[i], "--zone") && i + 1 < argc) zone = argv[++i];
@@ -128,10 +220,16 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(argv[i], "--luclin")) luclin = true;
             else if (!std::strcmp(argv[i], "--textures")) textures = true;
             else if (!std::strcmp(argv[i], "--names") && i + 1 < argc) names = argv[++i];
+            else if (!std::strcmp(argv[i], "--gltf") && i + 1 < argc) gltf = argv[++i];
+            else if (!std::strcmp(argv[i], "--primary") && i + 1 < argc)
+                primary = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            else if (!std::strcmp(argv[i], "--secondary") && i + 1 < argc)
+                secondary = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
             else code = argv[i];
         }
         if (dir.empty()) {
-            std::fprintf(stderr, "usage: chrdump [--game-dir DIR] [--zone ZONE] [--luclin] [CODE | --sweep | --textures]\n");
+            std::fprintf(stderr, "usage: chrdump [--game-dir DIR] [--zone ZONE] [--luclin] [CODE | --sweep | --textures | "
+                                 "[--primary N] [--secondary N] --gltf FILE CODE]\n");
             return 2;
         }
         GameDir game(dir);
@@ -139,6 +237,13 @@ int main(int argc, char** argv) {
         auto lib = CharacterLibrary::load(game, zone, luclin);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         if (textures) return check_textures(lib);
+        if (!gltf.empty()) {
+            if (code.empty()) {
+                std::fprintf(stderr, "chrdump: --gltf needs a model code\n");
+                return 2;
+            }
+            return export_gltf(lib, code, gltf, dir, primary, secondary);
+        }
         if (!names.empty()) {
             // Fragment names containing the text, with their type and file.
             for (const auto& a : lib.archives())

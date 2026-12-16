@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "assets/model.h"
+#include "core/ascii_case.h"
 
 namespace hailstone::render::zone_surface {
 
@@ -15,6 +16,13 @@ inline constexpr std::uint32_t kReflective = 256;        // modern: the sky refl
 inline constexpr std::uint32_t kPackedNormal = 131072;   // CBGG1/CBSG1: RG normal, B glow, A gloss
 inline constexpr std::uint32_t kGlow = 262144;           // slot 1's blue channel is self-illumination
 inline constexpr std::uint32_t kAdditiveGlow = 524288;   // AddAlpha surfaces, HDR in modern lighting
+inline constexpr std::uint32_t kNaturalGround = 8388608;
+inline bool natural_ground(std::string_view name) {
+    for (const auto pattern : {"*gras*", "*dirt*", "*sand*", "*gravel*", "*rock*", "*soil*", "*path*", "*mud*"})
+        if (iglob(pattern, name)) return true;
+    return false;
+}
+
 inline constexpr std::uint32_t kMplCoverage = 4194304; // slot 4, separate from the native normal map
 
 // The surface bits of an opaque, Alpha or Chroma EQG material in the classic effect mode. `normal_map_loaded`: its

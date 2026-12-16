@@ -155,25 +155,33 @@ ui.window("More", function()
   T.frame()
   if W.begin("More", { w = 1240, h = 940, title = "More", subtitle = "The game's other windows",
         hints = { { "a", "Open" }, { "b", "Close" } } }) then
-    local x0, y0, x1, y1 = W.area()
-    local wx, wy = ui.GetWindowPos()
-    -- two columns of buttons
+    -- Give ImGui a scrolling navigation region. Add-ons can contribute more rows than fit above the hints.
+    local x, y, _, _, width, height = W.area()
+    ui.SetCursorScreenPos(x, y)
+    ui.BeginChild("##moregrid", width, height, false)
+    local x0, y0 = ui.GetCursorPos()
     local list = {}
     for _, m in ipairs(MORE) do if not m[5] or m[5]() then list[#list + 1] = m end end
     -- the loaded plugins' entries (hs.PluginMenu; docs/plugins.md "Plugin windows")
     for i, e in ipairs(API.plugins.Menu()) do
-      list[#list + 1] = { e.label, e.plugin, nil, function() API.plugins.MenuClick(i) end }
+      local token = e.token
+      local function open()
+        if token and API.plugins.MenuActivate then API.plugins.MenuActivate(token)
+        else API.plugins.MenuClick(i) end
+      end
+      list[#list + 1] = { e.label, e.plugin, nil, open, nil, token and ("entry" .. token) }
     end
     local cols, gap, bh = #list > 14 and 3 or 2, T.px(14), T.px(82)
-    local bw = (x1 - x0 - (cols - 1) * gap) / cols
+    local bw = (ui.GetContentRegionAvail() - (cols - 1) * gap) / cols
     for i, m in ipairs(list) do
       local c, r = (i - 1) % cols, (i - 1) // cols
-      ui.SetCursorPos(x0 + c * (bw + gap) - wx, y0 + r * (bh + T.px(10)) - wy)
-      if T.button("##more" .. i, m[1], bw, bh, { sub = m[2], align = 0 }, pad) then
+      ui.SetCursorPos(x0 + c * (bw + gap), y0 + r * (bh + T.px(10)))
+      if T.button("##more" .. (m[6] or i), m[1], bw, bh, { sub = m[2], align = 0 }, pad) then
         GPSTATE.moreOpen = false
         if m[4] then m[4]() else API.windows.Show(m[3], true) end
       end
     end
+    ui.EndChild()
   end
   if W.finish() then GPSTATE.moreOpen = false end
 end)

@@ -77,6 +77,12 @@ TEST_CASE("nameplate canvas context: own HP includes items and cast observations
     app::fill_nameplate_canvas_candidate(candidate, connection, connection.world().spawns.at(12), "member", 20);
     REQUIRE(candidate.context.aggro_percent);
     CHECK(*candidate.context.aggro_percent == 0);
+    aggro.lock_id = 10;
+    app::fill_nameplate_canvas_candidate(candidate, connection, connection.world().spawns.at(12), "member", 20);
+    CHECK_FALSE(candidate.context.aggro_percent);
+    app::fill_nameplate_canvas_candidate(candidate, connection, connection.world().spawns.at(10), "target", 20);
+    REQUIRE(candidate.context.aggro_percent);
+    CHECK(*candidate.context.aggro_percent == 0);
 }
 
 TEST_CASE("nameplate canvas context: typed concealment requires current observed spell effects") {

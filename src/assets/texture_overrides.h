@@ -97,6 +97,20 @@ std::vector<std::string> texture_pack_names(const std::filesystem::path& packs);
 int texture_pack_choice(std::string_view value, const std::vector<std::string>& names);
 std::optional<std::string> texture_pack_value(int choice, const std::vector<std::string>& names);
 
+// A built pack in WLD row order. Keep the resolved variant and a change detector, never the zone
+// or its archive, for a later read on the file thread.
+struct PackMipSource {
+    std::filesystem::path file;
+    // The caller supplies the device limit. A nonempty file on return means the image
+    // starts at level drop and reload() can request the complete chain.
+    std::uint32_t max_side = 4096;
+    unsigned drop = 0;
+    std::size_t file_bytes = 0, header_bytes = 0, offset = 0;
+    std::size_t header_hash = 0, tail_hash = 0;
+    std::filesystem::file_time_type modified{};
+    std::optional<Image> reload() const;
+};
+
 // The diffuse lookup already determined these. Keep them for the pack's other maps without holding the file.
 struct TextureMapSource {
     std::uint64_t hash = 0;
@@ -111,19 +125,20 @@ std::optional<Image> decode_game_texture(std::string_view name, const std::optio
                                          std::string_view zone = {});
 std::optional<Image> decode_game_texture(std::string_view name, const std::optional<std::span<const std::byte>>& original,
                                          const TextureOptions& options, std::string* error, std::string_view zone,
-                                         TextureMapSource* source);
+                                         TextureMapSource* source, PackMipSource* mips = nullptr);
 // The by-hash/ key of a game texture file: FNV-1a 64 over its bytes, written as 16 lower-case hex digits.
 std::uint64_t texture_content_hash(std::span<const std::byte> data);
 
 enum class TextureMap { Normal, Roughness, Height };
 
 std::optional<Image> decode_texture_map_from_source(std::string_view name, TextureMapSource source,
-                                                    TextureMap map, bool wld_bmp_rows, std::string_view zone = {});
+                                                    TextureMap map, bool wld_bmp_rows, std::string_view zone = {},
+                                                    PackMipSource* mips = nullptr);
 
 // A pack's normal (".n"), roughness (".r") or height (".h") map for the game texture `name`, found as its colour is; nullopt when the
 // pack has none. Oriented as decode_game_texture's colour with the same `wld_bmp_rows`.
 std::optional<Image> decode_texture_map(std::string_view name, const std::optional<std::span<const std::byte>>& original,
-                                        TextureMap map, bool wld_bmp_rows, std::string_view zone = {});
+                                        TextureMap map, bool wld_bmp_rows, std::string_view zone = {}, PackMipSource* mips = nullptr);
 inline std::optional<Image> decode_texture_map(std::string_view name, const std::optional<std::vector<std::byte>>& original,
                                                TextureMap map, bool wld_bmp_rows, std::string_view zone = {}) {
     std::optional<std::span<const std::byte>> bytes;
@@ -133,10 +148,11 @@ inline std::optional<Image> decode_texture_map(std::string_view name, const std:
 
 inline std::optional<Image> decode_game_texture(std::string_view name, const std::optional<std::vector<std::byte>>& original,
                                                 const TextureOptions& options = {}, std::string* error = nullptr,
-                                                std::string_view zone = {}, TextureMapSource* source = nullptr) {
+                                                std::string_view zone = {}, TextureMapSource* source = nullptr,
+                                                PackMipSource* mips = nullptr) {
     std::optional<std::span<const std::byte>> bytes;
     if (original) bytes = std::span<const std::byte>(*original);
-    return decode_game_texture(name, bytes, options, error, zone, source);
+    return decode_game_texture(name, bytes, options, error, zone, source, mips);
 }
 
 } // namespace hailstone::assets

@@ -4,16 +4,7 @@
 // Skinned character models: every vertex follows up to four bones. The bone matrices
 // already include the instance's position, heading and scale.
 
-layout(push_constant) uniform Push {
-    mat4 view_proj;
-    vec4 fog_color; // a: fog density
-    vec4 fog; // start, end, alpha_ref, opacity
-    vec4 camera_pos; // w: surface index and material flags (fragment shader)
-    uint texture_index;
-    uint bone_offset;
-    uint tint; // 0xAARRGGBB; high byte 0 = none
-    uint texture2; // SkinMeshLuclin's second texture (s_SamplerDiffuse1); 0xffffffff = none
-} pc;
+#include "actor_view.glsl"
 
 layout(std430, set = 0, binding = 0) readonly buffer Bones {
     mat4 bones[];
@@ -66,10 +57,11 @@ mat4 skin(uint base) {
 // with FogRangeInv = 1 / (end - start), fFogRange = 10, and
 // oFog = exp(-(f FogDensity)^2) (1: no fog); the pixel is lerp(fog, colour, oFog).
 float fog_factor(vec3 p) {
-    float dist = length(pc.camera_pos.xyz - p);
-    float range_inv = 1.0 / max(pc.fog.y - pc.fog.x, 1.0);
-    float f = clamp((dist - pc.fog.x) * range_inv * 10.0, 0.0, 10.0);
-    float x = f * pc.fog_color.a;
+    vec2 fog = actor_fog_range();
+    float dist = length(actor_view.camera_pos.xyz - p);
+    float range_inv = 1.0 / max(fog.y - fog.x, 1.0);
+    float f = clamp((dist - fog.x) * range_inv * 10.0, 0.0, 10.0);
+    float x = f * actor_view.fog_color.a;
     return exp(-(x * x));
 }
 
@@ -100,5 +92,5 @@ void main() {
     v_uv2 = in_uv2;
     v_world = world.xyz;
     v_fog = fog_factor(world.xyz);
-    gl_Position = pc.view_proj * world;
+    gl_Position = actor_view.view_proj * world;
 }

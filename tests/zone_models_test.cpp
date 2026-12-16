@@ -1,12 +1,15 @@
 // Replacement models in the zone renderer's build (render/zone_renderer.h): each mesh once, drawn instanced at its
 // placements, its levels of detail kept apart.
 
+#include <algorithm>
+#include <array>
 #include <doctest/doctest.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/zone.h"
 #include "core/byte_io.h"
+#include "render/zone_geometry.h"
 #include "render/zone_surface.h"
 #include "render/zone_renderer.h"
 
@@ -312,4 +315,73 @@ TEST_CASE("zone texture layouts: one bound for every zone, so the pipeline cache
     // A zone past the bound keeps its own count; an unknown limit still gives a usable layout.
     CHECK(zone_texture_layout_count(70000, 8388590) == 70000u);
     CHECK(zone_texture_layout_count(0, 0) == 1u);
+}
+
+TEST_CASE("zone vertex fetch order drops unused vertices and keeps shadow copies and blended order") {
+    using namespace hailstone::render;
+    std::vector<ZoneGpuVertex> vertices(5);
+    for (std::uint32_t i = 0; i < vertices.size(); ++i) vertices[i].color = i;
+    vertices[3].light_or_sway = {12345.625f, -3000.25f, 0.0f, -1.0f};
+    vertices[3].uv2 = {-8000.125f, 4111.25f};
+    vertices[0].light_or_sway.x = 513.0f;
+    vertices[2].light_or_sway = {-30.5f, 99.0f, 0.25f, 0.0f};
+    vertices[1].light_or_sway = {0.0f, 0.0f, 0.0f, 0.125f};
+    std::vector<std::uint32_t> indices{3, 0, 2, 1, 2, 0, 3, 0, 2};
+    const auto original = indices;
+    ZoneVertexOrder(vertices.size()).optimize_fetch(vertices, indices);
+    REQUIRE(vertices.size() == 4);
+    CHECK(indices == std::vector<std::uint32_t>{0, 1, 2, 3, 2, 1, 0, 1, 2});
+    for (std::size_t i = 0; i < indices.size(); ++i) CHECK(vertices.at(indices[i]).color == original[i]);
+    CHECK(vertices[0].light_or_sway == glm::vec4(12345.625f, -3000.25f, 0.0f, -1.0f));
+    CHECK(vertices[0].uv2 == glm::vec2(-8000.125f, 4111.25f));
+    CHECK(vertices[1].light_or_sway == glm::vec4(513, 0, 0, -1));
+    CHECK(vertices[1].sway() == glm::vec4(0));
+    CHECK(vertices[2].sway() == glm::vec4(-30.5f, 99.0f, 0.25f, 0.0f));
+    CHECK(vertices[3].sway() == glm::vec4(0.0f, 0.0f, 0.0f, 0.125f));
+    ZoneVertexOrder(vertices.size()).optimize_fetch(vertices, {});
+    CHECK(vertices.empty());
+}
+
+TEST_CASE("zone vertex normals retain both hemispheres and axes in four bytes") {
+    render::ZoneGpuVertex vertex{};
+    vertex.set_normal(glm::vec3(0));
+    CHECK(vertex.unpack_normal() == glm::vec3(0, 0, 1));
+    for (int x = -4; x <= 4; ++x)
+        for (int y = -4; y <= 4; ++y)
+            for (int z = -4; z <= 4; ++z) {
+                if (!x && !y && !z) continue;
+                const auto n = glm::normalize(glm::vec3(x, y, z));
+                vertex.set_normal(n);
+                CHECK(glm::distance(vertex.unpack_normal(), n) < 0.00008f);
+            }
+}
+
+TEST_CASE("opaque zone cache ordering keeps each chunk's triangles and winding with sparse vertex numbers") {
+    using namespace hailstone::render;
+    std::vector<ZoneGpuVertex> vertices(2001);
+    for (std::uint32_t i = 0; i < vertices.size(); ++i) vertices[i].color = i;
+    std::vector<std::uint32_t> indices;
+    for (const auto base : {0u, 1u})
+        for (std::uint32_t i = 0; i < 64; ++i) {
+            const auto edge = base + ((i * 17) % 64) * 30;
+            indices.insert(indices.end(), {base, edge + 10, edge + 40});
+        }
+    auto triangles = [](std::span<const std::uint32_t> chunk) {
+        std::vector<std::array<std::uint32_t, 3>> result;
+        for (std::size_t i = 0; i < chunk.size(); i += 3)
+            result.push_back({chunk[i], chunk[i + 1], chunk[i + 2]});
+        std::sort(result.begin(), result.end());
+        return result;
+    };
+    ZoneVertexOrder order(vertices.size());
+    const auto before = indices;
+    for (const auto start : {0u, 192u}) {
+        auto chunk = std::span(indices).subspan(start, 192);
+        order.optimize_opaque(chunk);
+        CHECK(triangles(chunk) == triangles(std::span(before).subspan(start, 192)));
+    }
+    CHECK(indices != before);
+    const auto reordered = indices;
+    order.optimize_fetch(vertices, indices);
+    for (std::size_t i = 0; i < indices.size(); ++i) CHECK(vertices.at(indices[i]).color == reordered[i]);
 }

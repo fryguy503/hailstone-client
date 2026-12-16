@@ -137,4 +137,15 @@ const net::ServerInfo* launcher_world(std::span<const net::ServerInfo> servers, 
     return match;
 }
 
+const net::ServerInfo* saved_character_world(std::span<const net::ServerInfo> servers, std::string_view name) {
+    if (name.empty()) return nullptr;
+    const net::ServerInfo* match = nullptr;
+    for (const auto& server : servers) {
+        if (server.name != name && saved_character_key_part(server.name) != name) continue;
+        if (match) return nullptr;
+        match = &server;
+    }
+    return match;
+}
+
 } // namespace hailstone::app

@@ -111,8 +111,8 @@ TEST_CASE("GPU IPC sessions: malformed local endpoints and tokens fail without e
     CHECK_THROWS(GpuIpcClient::connect(invalid, 50));
 }
 
-#if defined(_WIN32)
-TEST_CASE("GPU IPC Windows: authenticated peers, first-instance ownership and disconnect callbacks") {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+TEST_CASE("GPU IPC: authenticated peers, first-instance ownership and disconnect callbacks") {
     std::atomic<unsigned> disconnected = 0;
     auto session = make_gpu_ipc_session();
     auto other = make_gpu_ipc_session();
@@ -157,7 +157,7 @@ TEST_CASE("GPU IPC Windows: authenticated peers, first-instance ownership and di
     CHECK_THROWS(a->call({}));
 }
 
-TEST_CASE("GPU IPC Windows: a peer that stays idle past the server's limit is disconnected") {
+TEST_CASE("GPU IPC: a peer that stays idle past the server's limit is disconnected") {
     std::atomic<unsigned> disconnected = 0;
     auto server = GpuIpcServer::start(
         make_gpu_ipc_session(),
@@ -176,9 +176,10 @@ TEST_CASE("GPU IPC Windows: a peer that stays idle past the server's limit is di
     server->stop();
 }
 
+#if defined(_WIN32)
 // A reply's handle is the broker's, duplicated from it by the client: the client gets a handle of its own to the same
 // object, and a number that names no handle in the broker breaks the channel instead of being adopted.
-TEST_CASE("GPU IPC Windows: a reply's handle is duplicated from the broker by the client") {
+TEST_CASE("GPU IPC: a reply's handle is duplicated from the broker by the client") {
     HANDLE event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     REQUIRE(event != nullptr);
     auto owner = std::shared_ptr<const void>(event, [](const void* h) { ::CloseHandle(const_cast<void*>(h)); });
@@ -200,7 +201,9 @@ TEST_CASE("GPU IPC Windows: a reply's handle is duplicated from the broker by th
     server->stop();
 }
 
-TEST_CASE("GPU IPC Windows: concurrent calls are serialized per connection") {
+#endif
+
+TEST_CASE("GPU IPC: concurrent calls are serialized per connection") {
     auto server = GpuIpcServer::start(make_gpu_ipc_session(),
         [](const GpuIpcPeer&, std::span<const std::byte> body) { return GpuIpcReply{{body.begin(), body.end()}, nullptr, {}}; }, {}, 1);
     auto client = GpuIpcClient::connect(server->session());
@@ -221,7 +224,7 @@ TEST_CASE("GPU IPC Windows: concurrent calls are serialized per connection") {
     server->stop();
 }
 
-TEST_CASE("GPU IPC Windows: cancellation and request deadlines close uncertain channels") {
+TEST_CASE("GPU IPC: cancellation and request deadlines close uncertain channels") {
     for (bool cancel : {false, true}) {
         std::promise<void> entered, release;
         auto ready = entered.get_future();

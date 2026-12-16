@@ -178,6 +178,7 @@ int Achievements(lua_State* L) {
     integer(L, "completed", completed); integer(L, "total", total);
     return 1;
 }
+// detail = hs.Achievement() returns the current selection and its catalog token, or nil for a stale or missing selection.
 int Achievement(lua_State* L) {
     auto* c = connection(L);
     if (!c) { lua_pushnil(L); return 1; }
@@ -319,28 +320,34 @@ int AchievementTracked(lua_State* L) {
 bool arguments(lua_State* L, std::uint64_t& epoch, std::uint32_t& definition) {
     return token(L, 1, epoch) && index(L, 2, definition);
 }
+// ok, reason = hs.AchievementOpen(catalogToken, definitionIndex) opens the observed entry.
 int AchievementOpen(lua_State* L) {
     auto* c = connection(L); std::uint64_t epoch = 0; std::uint32_t definition = 0;
     const bool accepted = c && arguments(L, epoch, definition) && c->open_achievement(epoch, definition);
     return result(L, accepted, accepted ? "" : "The achievement catalog changed or this entry is unavailable.");
 }
+// ok, reason = hs.AchievementRefresh() requests updated achievement state.
 int AchievementRefresh(lua_State* L) {
     auto* c = connection(L); const bool accepted = c && c->request_achievements();
     return result(L, accepted, accepted ? "" : "Achievements cannot be refreshed in this session yet.");
 }
+// ok, reason = hs.AchievementCompare() asks to compare with the nearby targeted player.
 int AchievementCompare(lua_State* L) {
     auto* c = connection(L); const bool accepted = c && c->compare_achievements();
     return result(L, accepted, accepted ? "" : "Select a nearby player and wait for any earlier comparison reply.");
 }
+// ok, reason = hs.AchievementClearCompare() clears the comparison. The reason is nil.
 int AchievementClearCompare(lua_State* L) {
     auto* c = connection(L); if (c) c->clear_achievement_comparison();
     return result(L, c != nullptr);
 }
+// ok, reason = hs.AchievementReward(catalogToken, definitionIndex) requests the selected reward.
 int AchievementReward(lua_State* L) {
     auto* c = connection(L); std::uint64_t epoch = 0; std::uint32_t definition = 0;
     const bool accepted = c && arguments(L, epoch, definition) && c->achievement_reward(epoch, definition);
     return result(L, accepted, accepted ? "" : "The selected achievement reward is unavailable in this view.");
 }
+// ok, reason = hs.AchievementLink(catalogToken, definitionIndex) inserts the achievement link in chat.
 int AchievementLink(lua_State* L) {
     auto* c = connection(L); std::uint64_t epoch = 0; std::uint32_t definition = 0;
     if (c && arguments(L, epoch, definition)) {

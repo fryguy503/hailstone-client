@@ -6,7 +6,7 @@
 --           Appearance (Y: the customization window on the model), and the game's description of the row focused
 --   Stats   a row per stat: left / right takes a point back or spends one (A spends one), X spends as many as it
 --           can take, LB resets them all; B or Done goes back
--- Start creates once every point is spent and the name has 4 letters or more; B cancels (back to the character
+-- Start creates once every point is spent and the name has 4 to 15 letters; B cancels (back to the character
 -- select) or leaves the keys or the stats. The rules are the client's (a race, class or deity resets the stats).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
@@ -287,7 +287,9 @@ ui.window(NAME, function()
       local status = v.status
       if (not status or status.text == "") and not busy then
         if v.pointsLeft > 0 then status = { text = "Spend the points left in Stats to create.", error = false }
-        elseif #v.name < 4 then status = { text = "Choose a name of 4 letters or more to create.", error = false } end
+        elseif #v.name < 4 or #v.name > 15 then
+          status = { text = "Choose a name of 4 to 15 letters to create.", error = false }
+        end
       end
       P.status(status, busy, x0, by - px(12), x1, { bottom = true, lines = 2 })
     end

@@ -7,6 +7,7 @@
 
 #include "plugin/policy.h"
 #include "app/lua_ui_hooks.h"
+#include "ui/ui_api_version.h"
 
 namespace hailstone::app {
 namespace {
@@ -169,9 +170,9 @@ int supports(lua_State* L) {
 
 void push_version(lua_State* L) {
     lua_createtable(L, 0, 2);
-    lua_pushinteger(L, 1);
+    lua_pushinteger(L, ui::kUiApiMajor);
     lua_setfield(L, -2, "major");
-    lua_pushinteger(L, 26);
+    lua_pushinteger(L, ui::kUiApiMinor);
     lua_setfield(L, -2, "minor");
 }
 

@@ -102,6 +102,11 @@ Con con_level(const Spawn& target, int my_level, std::int32_t pvp_rules) {
     return static_cast<Con>(con_level_value(in));
 }
 
+std::string_view plate_con_label(const Spawn& spawn, int my_level, std::int32_t pvp_rules) {
+    if (!accessibility().con_labels || spawn.is_corpse || !spawn.level || my_level <= 0) return {};
+    return con_colour_name(spawn.npc_name ? standard_con(spawn.level, my_level) : con_level(spawn, my_level, pvp_rules));
+}
+
 std::uint32_t con_chat_color(Con con) {
     switch (con) {
     case Con::Green: return 2;

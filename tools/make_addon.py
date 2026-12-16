@@ -10,7 +10,9 @@ one portable folder containing ui/<pack>/ui.ini plus presentation Lua/assets and
 startup script. A hosted add-on (one a plugin runs, as HSMono runs .NET scripts) names its host and the host's slot,
 and is one folder for any platform (--dir: .NET assemblies and data), one for each platform (--platform: native
 libraries too), or both; a plugin offers a slot with --hosts, and brings libraries of its own besides its one (a
-runtime it loads itself) in a folder named with --bundles. Upload everything in --out to a GitHub release of the add-on's repository: the client finds the manifest as the newest
+runtime it loads itself) in a folder named with --bundles. An animation pack is one folder for any platform, with
+each model's clips (<CODE>.glb, or <CODE>.hsglb sealed by hailstone_sign seal-pack, whose key goes in with
+--pack-key) and manifests (<CODE>.ini) at the top. Upload everything in --out to a GitHub release of the add-on's repository: the client finds the manifest as the newest
 release's asset and the packages beside it.
 
 usage:
@@ -29,6 +31,9 @@ usage:
       --platform linux-x64=dist/linux --platform windows-x64=dist/windows --out release/
   tools/make_addon.py --name e3 --kind hosted --version 4.1.0 --host hsmono:10.2.0@owner/hsmono --slot apps \
       --dir dist/e3-any --platform windows-x64=dist/e3-windows --out release/
+  build/hailstone_sign seal-pack pack.key animations/mypack sealed/mypack       (an animation pack, sealed)
+  tools/make_addon.py --name mypack --kind animation --version 1.0.0 --pack-key pack.key \
+      --dir sealed/mypack --out release/
 
 Optional: --author, --description, --notes (the release's page), --min-client (the oldest Hailstone it needs), a
 script's or plugin's --required-tlos and --suggested-tlos (left out: a warning, and the client shows them as unknown),
@@ -54,6 +59,8 @@ MANIFEST = "hailstone-addon.txt"
 VERSION = re.compile(r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 PLATFORM = re.compile(r"^[a-z0-9_-]{1,32}$")
+PACK_KEY = re.compile(r"^[0-9A-Fa-f]{64}$")
+NOTICES = {"LICENSE", "LICENSE.md", "NOTICE", "NOTICE.md", "README.md"}
 TLO_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 MAX_TLO_LIST = 8192  # core/addon_manifest.cpp
 CAPS = {"read", "commands", "target", "actions", "move", "chat", "events", "ui", "packets", "extend", "login", "net",
@@ -194,6 +201,21 @@ def check(name, kind, files, platform, folder=None, bundles=()):
     def is_program(f):
         low = f.lower()
         return low.endswith(PROGRAMS) or bool(VERSIONED_SO.match(low.rsplit("/", 1)[-1]))
+
+    if kind == "animation":
+        clips = sealed = False
+        for f in files:
+            if f in NOTICES or f == "pack.ini":
+                continue
+            if not re.fullmatch(r"[A-Z0-9_]+\.(glb|hsglb|ini)", f):
+                sys.exit(f"{f}: expected an uppercase model code and .glb, .hsglb or .ini, pack.ini or a notice")
+            if f.endswith(".glb"):
+                clips = True
+            elif f.endswith(".hsglb"):
+                clips = sealed = True
+        if not clips:
+            sys.exit(f"{folder}: no clips (<CODE>.glb or <CODE>.hsglb)")
+        return sealed
 
     if kind == "ui":
         packs, manifests = {}, set()
@@ -383,7 +405,10 @@ def dependency_words(spec, flag, own_name, seen):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--kind", required=True, choices=["script", "plugin", "tool", "upscaler", "ui", "hosted"])
+    ap.add_argument("--kind", required=True,
+                    choices=["script", "plugin", "tool", "upscaler", "ui", "hosted", "animation"])
+    ap.add_argument("--pack-key", help="an animation pack's key for its sealed files: 64 hex digits, or the file "
+                    "hailstone_sign pack-key made")
     ap.add_argument("--version", required=True)
     ap.add_argument("--caps", default="", help="what it needs: read,ui,actions ... (docs/plugins.md); tool/upscaler/UI packages none")
     ap.add_argument("--required-tlos", help="essential TLO roots, or none (scripts and plugins; omitted: unknown)")
@@ -417,7 +442,7 @@ def main():
         if not VERSION.match(v):
             sys.exit(f"{v}: not a version (1.2.3, 1.2.3-beta.1)")
     caps = [c.strip().lower() for c in a.caps.replace(" ", ",").split(",") if c.strip() and c.strip() != "none"]
-    if a.kind in ("tool", "ui", "hosted"):
+    if a.kind in ("tool", "ui", "hosted", "animation"):
         if caps:
             sys.exit(f"--caps: a {a.kind} package asks for none")
     elif a.kind == "upscaler":
@@ -498,7 +523,7 @@ def main():
             sys.exit("--removal-reason: a reason is required")
 
     builds = []  # (platform, folder)
-    if a.kind in ("script", "ui"):
+    if a.kind in ("script", "ui", "animation"):
         if not a.dir or a.platform:
             sys.exit(f"a {a.kind} takes --dir (and no --platform)")
         builds.append(("any", a.dir))
@@ -551,11 +576,27 @@ def main():
         lines.append(f"bundles {folder} {what}")
     if a.notes:
         lines.append(f"notes {a.notes}")
+    pack_key = None
+    if a.pack_key:
+        if a.kind != "animation":
+            sys.exit("--pack-key is only for an animation pack (--kind animation)")
+        pack_key = a.pack_key.strip()
+        if not PACK_KEY.match(pack_key):
+            try:
+                with open(a.pack_key, encoding="ascii") as f:
+                    pack_key = f.read().strip()
+            except OSError:
+                sys.exit(f"--pack-key {a.pack_key}: neither 64 hex digits nor a file that holds them")
+            if not PACK_KEY.match(pack_key):
+                sys.exit(f"--pack-key {a.pack_key}: the file does not hold a pack key (64 hex digits)")
+        lines.append(f"pack_key {pack_key.lower()}")
     for plat, folder in builds:
         files = files_under(folder)
         if not files:
             sys.exit(f"{folder}: empty")
-        check(a.name, a.kind, files, plat, folder, bundles)
+        sealed = check(a.name, a.kind, files, plat, folder, bundles)
+        if a.kind == "animation" and sealed and not pack_key:
+            sys.exit(f"{folder}: holds sealed clips (.hsglb): give their key with --pack-key")
         file = f"{a.name}-{a.version}.zip" if plat == "any" else f"{a.name}-{a.version}-{plat}.zip"
         path = os.path.join(a.out, file)
         make_zip(path, folder, files, [tool_program(a.name, plat)] if a.kind == "tool" else [])

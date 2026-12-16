@@ -344,6 +344,7 @@ std::shared_ptr<GpuSharedTexture> GpuSharedCache::texture(const assets::Image& i
 GpuSharedCache::Snapshot GpuSharedCache::snapshot() const {
     std::lock_guard lock(impl_->mutex);
     Snapshot textures;
+    textures.reserve(impl_->textures.size());
     for (auto it = impl_->textures.begin(); it != impl_->textures.end();) {
         auto texture = it->second.lock();
         if (!texture) {

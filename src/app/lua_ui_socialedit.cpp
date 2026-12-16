@@ -154,7 +154,7 @@ private:
 
 UiHost* host_of(lua_State* L) { return static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1))); }
 
-// hs.OpenSocialEditor(index): the social editor on social 0..119.
+// hs.OpenSocialEditor(index) -> no results. Requests the social editor on social 0..119.
 int OpenSocialEditor(lua_State* L) {
     UiHost& h = *host_of(L);
     auto social = held_int(luaL_checkinteger(L, 1));
@@ -162,7 +162,7 @@ int OpenSocialEditor(lua_State* L) {
     return 0;
 }
 
-// hs.SocialEditorSocial(): the social the editor is open on, or nil.
+// hs.SocialEditorSocial() -> social number (0..119) open in the editor, or no results.
 int SocialEditorSocial(lua_State* L) {
     UiHost& h = *host_of(L);
     if (h.social_editing < 0 || !h.in_game) return 0;
@@ -170,8 +170,8 @@ int SocialEditorSocial(lua_State* L) {
     return 1;
 }
 
-// hs.SocialLine(text): the line's waits and cooldowns, and what the interpreter makes of the rest (InterpretCmd's
-// split, game::parse_command_line; a plugin's or script's command reads as "invalid", as they are not the game's).
+// hs.SocialLine(text) -> {pause, timers, command, kind, name}. Pause is optional. Only a built-in command gets
+// a name. A script or plugin command reads as "invalid" in the game's parser.
 int SocialLine(lua_State* L) {
     UiHost& h = *host_of(L);
     const char* text = luaL_checkstring(L, 1);
@@ -218,7 +218,7 @@ int SocialLine(lua_State* L) {
     return 1;
 }
 
-// hs.SlashCommands(prefix): the commands whose built-in name starts with prefix (case ignored), in table order.
+// hs.SlashCommands(prefix) -> array of built-in commands starting with prefix (case ignored), in table order.
 int SlashCommands(lua_State* L) {
     UiHost& h = *host_of(L);
     // (Compared in place: no std::string alive across the pushes, which may raise.)
@@ -243,6 +243,8 @@ int SlashCommands(lua_State* L) {
     return 1;
 }
 
+// hs.PressSocial(n) -> true when the press was dispatched, or no results outside the game or without a
+// valid social slot (0..119) and action handler.
 int PressSocial(lua_State* L) {
     UiHost& h = *host_of(L);
     auto social = held_int(luaL_checkinteger(L, 1));
@@ -252,6 +254,7 @@ int PressSocial(lua_State* L) {
     return 1;
 }
 
+// hs.CurrentSocial() -> number of the social running in the queue (0..119), or no results when idle.
 int CurrentSocial(lua_State* L) {
     UiHost& h = *host_of(L);
     if (!h.actions || h.actions->current_social() < 0) return 0;
@@ -259,6 +262,7 @@ int CurrentSocial(lua_State* L) {
     return 1;
 }
 
+// hs.StopSocial() -> no results. Stops the social queue when available.
 int StopSocial(lua_State* L) {
     UiHost& h = *host_of(L);
     if (h.actions) h.actions->stop_social();

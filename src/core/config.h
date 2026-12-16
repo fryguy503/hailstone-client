@@ -62,13 +62,16 @@ public:
     // window) drops it, so the player's own change takes over and is saved as usual.
     void set_run_override(std::string_view key, std::string_view value);
 
-    // The keys as get() sees them: with a character layer, hailstone.ini's shared keys and the character's others.
+    // The keys as get() sees them: with a character layer, hailstone.ini's shared keys and the character's others
+    // (not kCleared).
     std::vector<std::pair<std::string, std::string>> entries() const;
 
     // The character's settings file over this one (empty `path`: none, as detach_character()). Its keys are read; when
     // it cannot be read (the character's first entry), it starts with this config's keys that are not shared, and is
-    // written at once. Saving the character's keys is save()'s, whatever path it is given. Returns false when the
-    // file could not be read or written (the layer is attached all the same).
+    // written at once. A key that is not shared and that this config has but the file lacks (one added to
+    // hailstone.ini since, and not one the character cleared) is copied into the file, which is then written. Saving
+    // the character's keys is save()'s, whatever path it is given. Returns false when the file could not be read or
+    // written (the layer is attached all the same).
     bool attach_character(const std::filesystem::path& path);
     void detach_character() { layer_.reset(); layer_path_.clear(); }
     const std::filesystem::path& character_path() const { return layer_path_; }
@@ -86,7 +89,13 @@ public:
     // The character's file has a value of its own for `key` (false with no character attached).
     bool character_has(std::string_view key) const { return layer_ && layer_->stored(key).has_value(); }
 
+    // In a character's file: the keys the character cleared (erase()), comma-separated, so attach_character does not
+    // copy hailstone.ini's value of one back in as a key the file never had.
+    static constexpr std::string_view kCleared = "settings.cleared";
+
 private:
+    std::vector<std::string> cleared_keys() const;
+    void note_cleared(std::string_view key, bool cleared); // on the character's layer itself
     Config* layer_for(std::string_view key) const;
     std::optional<std::string> stored(std::string_view key) const; // get() without the run's overrides
     void drop_run_override(std::string_view key);

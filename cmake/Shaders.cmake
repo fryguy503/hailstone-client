@@ -13,15 +13,22 @@ set(HAILSTONE_SHADER_RUN ${PROJECT_BINARY_DIR}/hailstone/shaders)
 # Files the shaders #include (GL_GOOGLE_include_directive): a change rebuilds every shader.
 set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_grid.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lawn_shape.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/local_light.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/texture_indexing.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/classic_light.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_lava.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_surface.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_view.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/equipment_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_kernel.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_depth_mips.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/shadow_filter.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_blur.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/indirect.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_pack.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_half.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reactive.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/coverage.glsl

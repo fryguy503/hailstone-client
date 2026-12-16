@@ -6,7 +6,7 @@
 //
 //   hailstone-addon 1
 //   name autoloot
-//   kind script                      script | plugin | tool | upscaler | ui | hosted
+//   kind script                      script | plugin | tool | upscaler | ui | hosted | animation
 //   version 1.3.0
 //   min_client 0.2.0                 optional: the oldest Hailstone it works with
 //   author Someone                   optional
@@ -24,6 +24,7 @@
 //                                    own (a runtime it loads itself), and which; optional, at most 4
 //   host hsmono 10.2.0 owner/hsmono  a hosted add-on's: the plugin it runs inside (as a requires), once
 //   slot apps                        a hosted add-on's: the host's folder it goes in, plugins/<host>/<slot>/<name>/
+//   pack_key <64 hex digits>         an animation pack's: the key its sealed files (.hsglb) open with
 //   notes https://...                optional: its release notes
 //   package any 41233 <sha256> autoloot-1.3.0.zip
 //   key <Ed25519 public key, 64 hex digits>          optional
@@ -43,6 +44,7 @@
 
 #include "core/addon_dependency.h"
 #include "core/ed25519.h"
+#include "core/pack_seal.h"
 #include "core/sha256.h"
 #include "core/version.h"
 
@@ -55,7 +57,9 @@ namespace hailstone {
 // inside a plugin add-on, its host, which loads it (HSMono's .NET scripts): it goes in a folder the host's manifest
 // offers (`hosts`), plugins/<host>/<slot>/<name>/, and the client never loads anything of it itself
 // (docs/addons.md "Hosted add-ons").
-enum class AddonKind : std::uint8_t { Script, Plugin, Tool, Upscaler, Ui, Hosted };
+// An animation pack (docs/addons.md "Animation packs") is data alone: a model's clips (<CODE>.glb, or sealed
+// <CODE>.hsglb) and manifests (<CODE>.ini), in animations/<name>/, which the Animation Pack choice lists.
+enum class AddonKind : std::uint8_t { Script, Plugin, Tool, Upscaler, Ui, Hosted, Animation };
 
 // A folder a plugin takes hosted add-ons into (its manifest's `hosts` record), and what they may hold there.
 struct AddonHostSlot {
@@ -106,6 +110,7 @@ struct AddonManifest {
     std::vector<AddonBundle> bundles;          // a plugin's: the folders of its package that hold other libraries
     std::optional<AddonDependency> host;       // a hosted add-on's: the plugin it runs inside
     std::string slot;                          // a hosted add-on's: the host's folder it goes in
+    std::optional<PackKey> pack_key;           // an animation pack's: its sealed files' key (core/pack_seal.h)
 };
 
 // The manifest in `text`; nullopt with *error why not. A manifest with a key must carry a signature that matches it,
@@ -119,7 +124,7 @@ bool addon_name_ok(std::string_view name);
 std::optional<std::vector<std::string>> parse_addon_tlo_list(std::string_view text);
 void remove_required_tlos(const std::vector<std::string>& required, std::vector<std::string>& suggested);
 
-// The package for `platform` ("any" for a script or UI pack), or null.
+// The package for `platform` ("any" for a script, UI pack or animation pack), or null.
 const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string_view platform);
 // The package to install on `platform` (update_platform()'s name), or null when there is none for it: a script's or
 // UI pack's "any", a plugin's, tool's or upscaler's own, a hosted add-on's own or else its "any".
@@ -138,6 +143,8 @@ const AddonBundle* addon_bundle_of(const std::vector<AddonBundle>& bundles, std:
 // All of an add-on's files, unpacked, at most: a script's or UI pack's, and a plugin's, tool's, upscaler's or hosted
 // add-on's.
 inline constexpr std::uint64_t kAddonMaxScriptBytes = 64ull * 1024 * 1024;
+// An animation pack's: a model's clips run to tens of MB each (the 28 Luclin models' together, about 170 MB).
+inline constexpr std::uint64_t kAddonMaxAnimationBytes = 1024ull * 1024 * 1024;
 inline constexpr std::uint64_t kAddonMaxPluginBytes = 512ull * 1024 * 1024;
 std::uint64_t addon_max_unpacked(AddonKind kind);
 // The largest package file a manifest of this kind may name: what it unpacks to at most, plus room for the zip's

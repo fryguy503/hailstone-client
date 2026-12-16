@@ -11,15 +11,17 @@
 // history give way where it is high.
 
 layout(set = 0, binding = 0) uniform sampler2D scene;
-layout(set = 0, binding = 1) uniform sampler2D ao_map;
+layout(set = 0, binding = 1) uniform usampler2D ao_map; // shaders/ao.frag: the term and its depth (ao_pack.glsl)
 layout(set = 0, binding = 2) uniform sampler2D depth_map;
 layout(set = 0, binding = 4) uniform sampler2D object_motion; // kMotionUnset where no draw wrote one
 layout(set = 0, binding = 5) uniform sampler2D reactive_map;
 
 layout(push_constant) uniform Push {
     mat4 reproject; // this frame's clip space (unjittered) to the last frame's
-    vec4 depth;     // view depth = y / (d + x); z: the AO's strength; w: 1 to apply the AO
-    vec4 jitter;    // xy: this frame's jitter in NDC (render/temporal.h jitter_ndc); z: 1 when bindings 4 and 5 were drawn
+    vec4 depth;     // view depth = y / (d + x); z: the AO's strength; w: 0 off, 1 full, 2 half-size AO
+    vec4 jitter;    // xy: this frame's jitter in NDC (render/temporal.h jitter_ndc); z: motion, w: dilate reactive edges
+    vec4 offset;    // far plane (0 disables indirect), phase, tan half field of view
+    vec4 sun;
 } pc;
 
 layout(location = 0) out vec4 o_color;
@@ -27,13 +29,31 @@ layout(location = 1) out vec4 o_motion; // blue: a see-through part's depth ther
 
 #include "ao_blur.glsl"
 
+float view_depth(float d) { return ao_view_depth(d, pc.depth.xy); }
+#include "indirect.glsl"
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 c = texelFetch(scene, p, 0).rgb;
     float d = texelFetch(depth_map, p, 0).r;
-    if (pc.depth.w > 0.0 && d > 0.0) c *= mix(1.0, blurred_ao(ao_map, depth_map, p, pc.depth.xy), pc.depth.z);
+    if (pc.depth.w > 0.0 && d > 0.0) {
+        float term = pc.depth.w > 1.5 ? blurred_ao_half(ao_map, p, ao_view_depth(d, pc.depth.xy), pc.depth.xy)
+                                       : blurred_ao(ao_map, p, pc.depth.xy);
+        c *= mix(1.0, term, pc.depth.z);
+    }
+    // Rotate a shorter kernel. The resolve filters it with the same motion, rejection and clamp as AO.
+    if (pc.offset.x > 0.0 && d > 0.0) c = indirect_light(p, c, pc.offset.x, pc.offset.y * 2.39996, 5);
     bool drawn = pc.jitter.z > 0.5;
-    o_color = vec4(c, drawn ? texelFetch(reactive_map, p, 0).r : 0.0);
+    float response = drawn ? texelFetch(reactive_map, p, 0).r : 0.0;
+    if (drawn && pc.jitter.w > 0.5) {
+        // Back off history just outside moving transparent edges, including
+        // particles smaller than a pixel. Never sample beyond the viewport.
+        ivec2 hi = textureSize(reactive_map, 0) - 1;
+        const ivec2 taps[] = ivec2[](ivec2(1, 0), ivec2(0, 1), ivec2(-1, 0), ivec2(0, -1));
+        for (int i = 0; i < 4; ++i)
+            response = max(response, 0.45 * texelFetch(reactive_map, clamp(p + taps[i], ivec2(0), hi), 0).r);
+    }
+    o_color = vec4(c, response);
     vec4 own = drawn ? texelFetch(object_motion, p, 0) : vec4(30000.0, 30000.0, 0.0, 0.0);
     if (own.x < 10000.0) { // render/vk_context.h kMotionUnset (30000) is far above any real motion (a few UV)
         o_motion = vec4(own.xy, own.z, 0.0);

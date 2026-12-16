@@ -508,6 +508,13 @@ TEST_CASE("a bone named with another model's code still takes the donor's track"
         CHECK(drop(fi_l, bi_l) > 0.8f);
         CHECK(drop(fi_l, bi_l) == doctest::Approx(drop(fi_r, bi_r)).epsilon(0.5));
     }
+    // Nor are the Luclin human female's tracks for her HUFL_POINT_TRACK hers: they made her own one-frame P08, P04
+    // and A and B takes with that bone alone, and she idled in a T-pose. Her clips are all the wood elf's.
+    for (const auto& [code, clip] : m->clips) {
+        CAPTURE(code);
+        if (!code.empty()) CHECK(clip.borrowed);
+    }
+    CHECK_FALSE(m->clips.contains("P08"));
 }
 
 TEST_CASE("a spawn holding something plays the model's variant B, else what it has (0x4b1210)") {

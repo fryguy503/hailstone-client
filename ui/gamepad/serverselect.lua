@@ -112,16 +112,7 @@ ui.window(NAME, function()
     -- (the keyboard's Enter and Escape: only while this window has the focus and nothing is being typed)
     local keys = W.focused() and not ui.GetIO().typing
     if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then API.pregame.ServerSelectDo("back") end
-    local sel = v.servers[v.selected]
-    if P.press("y") and sel and not st.follow then
-      -- the list is sorted again with the world's new mark: the focus goes with the world to its new row
-      if API.pregame.ServerSelectDo("favorite", v.selected) then
-        st.follow = { name = sel.name, fav = sel.favorite, untilF = frame + 30 }
-      end
-    end
-    if not busy and (P.press("start") or (keys and ui.IsKeyPressed(ui.Key.Enter))) then
-      if v.selected > 0 then play(v, v.selected) end
-    end
+    local selected = v.selected
     local y = y0
     -- the world played last: one press away
     local last = v.servers[v.last]
@@ -130,7 +121,8 @@ ui.window(NAME, function()
       T.heading("Last played", w)
       y = P.y()
       P.at(x0, y)
-      local clicked, _, bx0, by0, bx1, by1 = P.button(F, "##last", "", w, px(96), { disabled = busy })
+      local clicked, focused, bx0, by0, bx1, by1 = P.button(F, "##last", "", w, px(96), { disabled = busy })
+      if focused and P.padDrives() and not busy then selected = v.last end
       T.rect(bx0, by0 + px(16), bx0 + px(5), by1 - px(16), C.accent, 1, px(3))
       local sx = status(last, bx1 - px(20), (by0 + by1) / 2)
       T.font(30)
@@ -193,10 +185,20 @@ ui.window(NAME, function()
         end
       end
       -- with the pad the selection follows the focus
-      if row and P.padDrives() and row ~= v.selected and not busy and not st.follow then
-        API.pregame.ServerSelectDo("select", row)
+      if row and P.padDrives() and not busy and not st.follow then selected = row end
+      st.list.selected = selected
+    end
+
+    -- Resolve focus before shortcuts, including on the frame the pad moves onto Last played.
+    if selected ~= v.selected then API.pregame.ServerSelectDo("select", selected) end
+    local sel = v.servers[selected]
+    if not busy and P.press("y") and sel and not st.follow then
+      if API.pregame.ServerSelectDo("favorite", selected) then
+        st.follow = { name = sel.name, fav = sel.favorite, untilF = frame + 30 }
       end
-      st.list.selected = v.selected
+    end
+    if not busy and (P.press("start") or (keys and ui.IsKeyPressed(ui.Key.Enter))) then
+      if selected > 0 then play(v, selected) end
     end
 
     -- the status line and the buttons at the bottom
@@ -212,7 +214,7 @@ ui.window(NAME, function()
     ui.SameLine(0, px(12))
     local canPlay = not busy and sel ~= nil and sel.canJoin
     if P.button(F, "##play", "Play", bw, px(72), { primary = canPlay, disabled = not canPlay, glyph = "start" }) then
-      play(v, v.selected)
+      play(v, selected)
     end
     F:tick()
   end

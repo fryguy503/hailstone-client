@@ -14,6 +14,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "app/character_select.h"
 #include "app/lua_ui.h"
 #include "core/server_profile.h"
 #include "plugin/policy.h"
@@ -233,8 +234,18 @@ TEST_CASE("hs.LoginSet and hs.LoginDo: the fields change, and the buttons ask th
     CHECK(v.account_choice == "second");
     CHECK(ui.host.login_action == static_cast<int>(A::ForgetAccount));
 
-    // The Characters list's row played.
+    // Modern's arrows, its mouse and the pad's tile all set quick before the player types.
+    ui("hs.LoginSet('password', 'old') hs.LoginSet('quick', 1)");
+    CHECK(v.username == "first");
+    CHECK(v.password.empty());
+    ui("hs.LoginSet('password', 'typed') hs.LoginSet('quick', 2)");
+    CHECK(v.password == "typed"); // another character on the same account
+    ui("hs.LoginSet('quick', 3)");
+    CHECK(v.username == "second");
+    CHECK(v.password.empty());
+    ui("hs.LoginSet('password', 'new')");
     CHECK(ui("return hs.LoginDo('play', 3)") == "true");
+    CHECK(v.password == "new");
     CHECK(v.quick_selected == 2);
     CHECK(ui.host.login_action == static_cast<int>(A::PlayCharacter));
     CHECK(ui("return hs.LoginDo('play', 9)") == "false");
@@ -611,7 +622,16 @@ TEST_CASE("hs.CharacterSelect: the characters with their race and classes, and i
     v.characters[1].home_question = "Home, Cid?";
     CHECK(ui("local c = hs.CharacterSelect().characters[2] return tostring(c.canGoHome) .. ' ' .. c.homeQuestion") ==
           "true Home, Cid?");
-    CHECK(ui("return hs.CharacterSelectDo('home')") == "true");
+    ui("asked = hs.CharacterSelect().revision");
+    ++v.roster; // identical names in a new character list still invalidate the question
+    CHECK(ui("return hs.CharacterSelectDo('delete', asked)") == "false");
+    CHECK(ui("return hs.CharacterSelectDo('home', asked)") == "false");
+    CHECK_FALSE(ui.host.char_select_action);
+    CHECK(ui("return hs.CharacterSelectDo('home', hs.CharacterSelect().revision)") == "true");
+    CHECK(v.confirmed.matches(v));
+    v.selected = 0;
+    CHECK_FALSE(v.confirmed.matches(v));
+    v.selected = 1;
     CHECK(ui.host.char_select_action == static_cast<int>(A::ReturnHome));
     v.busy = true; // waiting on the world: only the way back
     ui.host.char_select_action.reset();
@@ -619,6 +639,31 @@ TEST_CASE("hs.CharacterSelect: the characters with their race and classes, and i
     CHECK(ui("return hs.CharacterSelectDo('home')") == "false");
     CHECK(ui("return hs.CharacterSelectDo('logout')") == "true");
     CHECK(ui.host.char_select_action == static_cast<int>(A::Logout));
+}
+
+TEST_CASE("hs.CharacterCreate: a delayed table fills the open page and the name must be 4 to 15 letters") {
+    Ui ui;
+    ui::CharacterCreateView v;
+    ui.host.char_create_view = &v;
+    app::load_creation_options(v, std::nullopt, 0);
+    CHECK(v.waiting_for_options);
+    CHECK_FALSE(v.status.text.empty());
+    CHECK(ui("return hs.CharacterCreateDo('name', 'Beryl') and hs.CharacterCreate().ready") == "false");
+    std::optional<net::CharCreateData> data(std::in_place);
+    data->allocations.emplace_back();
+    data->combos.push_back({0, 1, 1, 201, 0, 2});
+    app::load_creation_options(v, data, 0);
+    CHECK_FALSE(v.waiting_for_options);
+    CHECK(v.status.text.empty());
+    CHECK(v.name == "Beryl");
+    CHECK(ui("return hs.CharacterCreate().ready") == "true");
+    for (const int n : {3, 4, 15, 16}) {
+        CAPTURE(n);
+        v.name.assign(static_cast<std::size_t>(n), 'a');
+        const bool ready = n == 4 || n == 15;
+        CHECK(ui("return hs.CharacterCreate().ready") == (ready ? "true" : "false"));
+        CHECK(ui("return hs.CharacterCreateDo('create')") == (ready ? "true" : "false"));
+    }
 }
 
 TEST_CASE("hs.CharacterCreate: the choices, the stats and the buttons of the client's creation screen") {

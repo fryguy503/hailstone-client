@@ -1250,6 +1250,12 @@ namespace hailstone::game {
 		// /sheathe; 0x8 aggressive, /aggressive).
 		std::uint32_t player_state = 0;
 		Appearance appearance;
+		// Hailstone: each hand's item type (primary, secondary: an EQEmu ItemType, 0xff when not known) and the held
+		// model it was learned for; it counts only while appearance.material still shows that model
+		// (game::held_types). The local player's come from the inventory; another spawn's from its attacks, since the
+		// server never sends another player's item types. An animation pack's `weapon=` rules read them.
+		std::array<std::uint8_t, 2> hand_item_type{ 0xff, 0xff };
+		std::array<std::uint32_t, 2> hand_item_model{ 0, 0 };
 
 		// The last one-shot animation played on it (OP_Animation, or one the
 		// client starts): an old-style number (game/combat.h animation_code) or

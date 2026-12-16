@@ -146,4 +146,18 @@ inline bool holds_item(const Appearance& a) {
 
 inline bool holds_instrument(const Spawn& s) { return (s.player_state & net::kPlayerStateInstrument) != 0; }
 
+// Hailstone: each hand's item type as the client knows it (Spawn::hand_item_type), for an animation pack's `weapon=`
+// rules. kHeldNothing for an empty hand or a shield in the secondary (is_shield_model), kHeldUnknown for a held model
+// whose type was not learned for that model, else the EQEmu ItemType (0 1HS, 2 1HP, 3 1HB ...).
+inline constexpr std::uint8_t kHeldNothing = 0xfe, kHeldUnknown = 0xff;
+inline constexpr std::uint8_t kHeldType1HP = 2; // ItemType 2: one-handed piercing
+struct HeldTypes {
+    std::uint8_t primary = kHeldNothing, secondary = kHeldNothing;
+};
+HeldTypes held_types(const Spawn& s, const ActorTagTable* tags);
+// Learns a spawn's primary item type from an attack the server sent (OP_Animation): a primary piercing attack (C02)
+// is a one-handed piercer. The others leave what is known: C05 is a slashing or a blunt one-hander alike, C03 and C04
+// do not tell the two-handed kinds apart by one name, and the secondary's attack (C06) is every kind's.
+void learn_held_type_from_attack(Spawn& s, std::uint8_t action);
+
 } // namespace hailstone::game

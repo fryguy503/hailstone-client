@@ -131,6 +131,60 @@ struct PackFixture {
 
 } // namespace
 
+TEST_CASE("UI packs (gamepad): More scrolls to the final plugin entry") {
+    plugin::UiBridge bridge;
+    PackFixture f;
+    auto& s = *f.s;
+    s.host.plugin_ui = &bridge;
+    std::string sent;
+    s.host.submit_chat = [&](const std::string& line) { sent = line; };
+    for (int i = 1; i <= 32; ++i)
+        REQUIRE(bridge.add_menu({"P", "Extra " + std::to_string(i), "/entry " + std::to_string(i)}));
+    auto& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    auto tap = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        s.frames(1);
+        io.AddKeyEvent(key, false);
+        s.frames(2);
+    };
+    // Start in the first cell. ImGui must move, scroll the child and activate the last cell itself.
+    f.run(R"lua(
+        local button = ui.InvisibleButton
+        ui.InvisibleButton = function(id, ...)
+            if focusMore and id == "##more1" then
+                ui.SetKeyboardFocusHere()
+                focusMore = false
+            end
+            return button(id, ...)
+        end
+    )lua");
+    const auto last = "##moreentry" + std::to_string(bridge.menu().back().token);
+    for (ImVec2 size : {ImVec2(1600, 900), ImVec2(1024, 720)}) {
+        INFO(size.x);
+        sent.clear();
+        f.run("GPSTATE.moreOpen, focusMore = true, true");
+        s.display_size = size;
+        s.frames(4);
+        REQUIRE(f.no_errors());
+        ImGuiWindow* grid = nullptr;
+        for (auto* w : GImGui->Windows)
+            if (w->Active && std::string_view(w->Name).find("##moregrid") != std::string_view::npos) grid = w;
+        REQUIRE(grid);
+        REQUIRE(grid->ScrollMax.y > 0);
+        REQUIRE(GImGui->NavId == grid->GetID("##more1"));
+        const auto final_id = grid->GetID(last.c_str());
+        for (int i = 0; i < 24 && GImGui->NavId != final_id; ++i) f.nav_down();
+        for (int i = 0; i < 2 && GImGui->NavId != final_id; ++i) tap(ImGuiKey_GamepadDpadRight);
+        REQUIRE(GImGui->NavId == final_id);
+        CHECK(grid->Scroll.y > 0);
+        CHECK(f.drew("Extra 32"));
+        tap(ImGuiKey_GamepadFaceDown);
+        CHECK(sent == "/entry 32");
+        CHECK(f.no_errors());
+    }
+}
+
 TEST_CASE("UI packs (gamepad): Options > Game has the General page's switches and the Mail page") {
     PackFixture f({{"options.section", "Game"}});
     f.options = {{"trade_with", 2}, {"raid_invite_confirm", 1}, {"auto_consent_group", 0}, {"fast_drop", 0},
@@ -205,6 +259,26 @@ TEST_CASE("UI packs (gamepad): Options > Display has the frame caps, resolution,
     CHECK(f.options["gamma"] == 10);
     // no upscaler: no sharpening row
     CHECK_FALSE(f.drew("Upscale sharpening"));
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Display steps the animation pack, from hailstone.ini's own list too") {
+    PackFixture f({{"options.section", "Display"}});
+    f.options = {{"animation_pack", -1}};
+    f.choices = {{"animation_pack", {"Off", "animation_test", "mine"}}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    f.wheel(-20); // (the last rows)
+    CHECK(f.drew("Animation pack"));
+    CHECK(f.drew("Set in hailstone.ini")); // several packs, or a path: not one of the list
+    f.click_row("setting:animation_pack");
+    CHECK(f.options["animation_pack"] == 1); // the list's first pack
+    s.frames(2);
+    CHECK(f.drew("animation_test"));
+    f.click_row("setting:animation_pack");
+    CHECK(f.options["animation_pack"] == 2);
     CHECK(f.no_errors());
 }
 

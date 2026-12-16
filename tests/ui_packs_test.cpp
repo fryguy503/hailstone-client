@@ -41,6 +41,31 @@ TEST_CASE("UI packs: folders with a ui.ini, chosen by name with modern as the fa
     fs::remove_all(dir);
 }
 
+TEST_CASE("UI packs: a declared UI API major and minimum minor apply through the base chain") {
+    test::ScratchDir scratch("pack_api");
+    auto pack = [&](const char* id, const char* ini) {
+        fs::create_directories(scratch.path() / id);
+        std::ofstream(scratch.path() / id / "ui.ini") << ini;
+    };
+    pack("modern", "name=Modern\n");
+    pack("prior", "ui_api=1.2\n");
+    pack("current", "ui_api=1.29\n");
+    pack("future", "ui_api=1.99999\n");
+    pack("wrong", "ui_api=2.0\n");
+    pack("bad", "ui_api=1.2x\n");
+    pack("child", "base=future\n");
+    const auto packs = ui::list_ui_packs(scratch.path());
+    REQUIRE(packs.size() == 7);
+    for (auto id : {"modern", "prior", "current"}) CHECK(ui::find_ui_pack(packs, id)->id == id);
+    for (auto id : {"future", "wrong", "bad", "child"}) {
+        const auto* pack_info = ui::find_ui_pack_exact(packs, id);
+        REQUIRE(pack_info);
+        CHECK_FALSE(pack_info->available);
+        CHECK(pack_info->unavailable_reason.find("UI API") != std::string::npos);
+        CHECK(ui::find_ui_pack(packs, id)->id == "modern");
+    }
+}
+
 TEST_CASE("UI packs: declared bases inherit metadata and reject invalid chains") {
     test::ScratchDir scratch("ui_pack_bases");
     const auto root = scratch.path() / "ui";

@@ -8,6 +8,7 @@
 
 #include "achievement_test_packets.h"
 #include "app/lua_ui.h"
+#include "core/ui_revision.h"
 #include "game/item_links.h"
 #include "mock_server/harness.h"
 #include "ui/dev_screens.h"
@@ -100,6 +101,78 @@ TEST_CASE("achievement chat: envelopes expose only the visible suffix and preser
     const auto character_limited = game::link_all_into_chat("prefix", {full_tag}, full_tag.size() + 5);
     CHECK(character_limited.text == "prefix");
     CHECK(character_limited.sent.empty()); // a tag that never fit does not send an empty retry loop
+}
+
+TEST_CASE("achievement chat: item and achievement link colors change independently in existing lines and drafts") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    rig.conn.receive_zone_packet_for_test(fixture::catalog("First Steps"));
+    const auto mixed = game::make_item_link(1234, "Ring", false) + " and \x12" + fixture::tag() + '\x12';
+    for (int session = 0; session < 2; ++session) {
+        Chat chat(rig);
+        chat.view.add(ui::ChatChannel::System, mixed, 0xabcdef);
+        auto check_colors = [&](const char* item, const char* achievement, std::optional<lua_Integer> held = {}) {
+            const auto lines = chat.lines(held);
+            REQUIRE(lines.returned);
+            REQUIRE(lines.text.size() == 1);
+            CHECK(lines.text[0].starts_with("<c \"#abcdef\">"));
+            CHECK(lines.text[0].find(std::string("Color=\"#") + item + "\">Ring</a>") != std::string::npos);
+            CHECK(lines.text[0].find(std::string("Color=\"#") + achievement + "\">First Steps</a>") != std::string::npos);
+            auto* L = chat.lua.get();
+            REQUIRE(luaL_dostring(L, "return string.format('%06x/%06x', hs.ChatLinkColors())") == LUA_OK);
+            CHECK(std::string(lua_tostring(L, -1)) == std::string(item) + "/" + achievement);
+            CHECK_FALSE(chat.lines(lines.version).returned);
+            return lines.version;
+        };
+        if (session == 0) {
+            auto pick = [&](const char* label, std::uint32_t rgb) {
+                const auto names = chat.api.list_texts("OptionsWindow", "ColorChooseList");
+                REQUIRE(std::count(names.begin(), names.end(), label) == 1);
+                const int row = static_cast<int>(std::find(names.begin(), names.end(), label) - names.begin());
+                REQUIRE(chat.api.click_list("OptionsWindow", "ColorChooseList", row, 0));
+                REQUIRE(chat.api.click_child("OptionsWindow", "UserColorChange"));
+                REQUIRE(chat.host.color_pick);
+                const auto revision = core::ui_revision::get(core::ui_revision::Source::Chat);
+                chat.host.color_pick->done(0xff000000u | rgb);
+                CHECK(core::ui_revision::get(core::ui_revision::Source::Chat) != revision);
+            };
+            const auto initial = check_colors("ff00ff", "ff7f00");
+            pick("Item Links", 0x012345);
+            const auto changed = check_colors("012345", "ff7f00", initial);
+            pick("Achievement Links", 0x98fedc);
+            check_colors("012345", "98fedc", changed);
+        } else {
+            const auto saved = check_colors("012345", "98fedc");
+            REQUIRE(chat.api.click_child("OptionsWindow", "UserColorDefault"));
+            REQUIRE(chat.host.confirm);
+            chat.host.confirm->done(true);
+            check_colors("ff00ff", "ff7f00", saved);
+        }
+        CHECK(requests(rig) == 0);
+    }
+}
+
+TEST_CASE("achievement chat: the fallback chat draws the two link colors independently") {
+    Context context;
+    ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.DisplaySize = ImVec2(1280, 720);
+    ui::ChatView view;
+    view.link_colors = {0x123456, 0xfedcba};
+    view.add(ui::ChatChannel::Say, game::make_item_link(1234, "Ring", true) + " and \x12" + fixture::tag("Peer", "Hero") + '\x12');
+    for (int i = 0; i < 2; ++i) {
+        ImGui::NewFrame();
+        ui::chat_window(view);
+        ImGui::Render();
+    }
+    const auto drawn = [](ImU32 color) {
+        for (const auto* list : ImGui::GetDrawData()->CmdLists)
+            for (const auto& vertex : list->VtxBuffer)
+                if (vertex.col == color) return true;
+        return false;
+    };
+    CHECK(drawn(IM_COL32(0x12, 0x34, 0x56, 255)));
+    CHECK(drawn(IM_COL32(0xfe, 0xdc, 0xba, 255)));
 }
 
 TEST_CASE("achievement chat: current catalog supplies escaped labels and exact manual link inspection") {

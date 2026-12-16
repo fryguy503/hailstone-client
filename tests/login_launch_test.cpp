@@ -235,6 +235,24 @@ TEST_CASE("launcher login: eqhost.txt counts from --game-dir or the EverQuest fo
     CHECK_FALSE(app::eqhost_names_ticket_server(AssetFolderSource::Picker));
 }
 
+TEST_CASE("Quick Play: saved names must identify a single world, even after INI key cleanup") {
+    std::vector<net::ServerInfo> servers(2);
+    servers[0].id = 42;
+    servers[0].name = "Other";
+    servers[1].id = 9;
+    servers[1].name = "42";
+    CHECK(app::saved_character_world(servers, "42") == &servers[1]);
+    CHECK(app::saved_character_world(servers, "Missing") == nullptr);
+    CHECK(app::saved_character_world(servers, "") == nullptr);
+    servers[1].name = "World=One";
+    const auto saved = saved_character_key_part(servers[1].name);
+    CHECK(app::saved_character_world(servers, saved) == &servers[1]);
+    servers[0].name = saved;
+    CHECK(app::saved_character_world(servers, saved) == nullptr);
+    servers[0].name = servers[1].name;
+    CHECK(app::saved_character_world(servers, "World=One") == nullptr);
+}
+
 TEST_CASE("launcher login: world selection is exact, unique and includes locked worlds for server admission") {
     std::vector<net::ServerInfo> servers(2);
     servers[0].id = 7;

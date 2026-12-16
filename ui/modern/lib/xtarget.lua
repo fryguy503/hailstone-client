@@ -136,6 +136,7 @@ end
 
 local function gather()
   nRows, slots = 0, 0
+  local labels = API.settings.Option("con_labels") == 1
   for n = 0, MAX_SLOTS - 1 do
     local ids = IDS[n + 1]
     local id = ids.gauge
@@ -164,6 +165,11 @@ local function gather()
       -- an empty slot: the name the slot keeps (a named player not in the zone), else "(empty)"
       if not filled then name = (name and name ~= "") and name or "(empty)" end
       row.n, row.id, row.hp, row.name, row.filled, row.raw, row.con = n, id, frac, name, filled, raw, con
+      local label = labels and filled and API.windows.ChildTooltip(WINDOW, id) or ""
+      if row.label ~= label or row.unitName ~= row.name then
+        row.label, row.unitName = label, row.name
+        row.caption = label ~= "" and ("(" .. label .. ") " .. (row.name or "")) or (row.name or "")
+      end
       row.mana, row.endurance, row.aggro, row.role = nil, nil, nil, nil
       if API.windows.ChildShown(WINDOW, ids.mana) == true then row.mana = API.character.Gauge(62 + n) end
       if API.windows.ChildShown(WINDOW, ids.stamina) == true then row.endurance = API.character.Gauge(82 + n) end
@@ -235,7 +241,7 @@ local function drawManagedRow(r, look, x, y, w, s, alpha)
   local ids = IDS[r.n + 1]
   local font = cfg.textSize == "Large" and T.font.normal or cfg.textSize == "Small" and T.font.tiny or T.font.small
   local unit = managedUnit
-  unit.name, unit.status, unit.conColor, unit.alpha = not r.nameRow and r.name or nil, r.status, r.con, alpha
+  unit.name, unit.status, unit.conColor, unit.alpha = not r.nameRow and r.caption or nil, r.status, r.con, alpha
   local nameColor = (r.filled and (UF.NameColor(cfg, unit) or cfg.textColor)) or C.faint
   local inset = 5 * s
   if r.rowHead > 0 then
@@ -251,7 +257,7 @@ local function drawManagedRow(r, look, x, y, w, s, alpha)
       local occupied = rightW > 0 and statusRoom + 4 * s or 0
       local room = math.max(1, w - 2 * inset - occupied)
       local tagW = tag and math.min(T.TextSize(tag[1], T.font.tiny) + 8 * s, room * 0.44) or 0
-      local name = T.Fit(r.name or "", math.max(1, room - tagW - (tag and 3 * s or 0)), font)
+      local name = T.Fit(r.caption, math.max(1, room - tagW - (tag and 3 * s or 0)), font)
       local nameX, nameAlign = UF.TextAnchor(cfg.nameAnchor, x + inset, math.max(1, room - tagW - (tag and 3 * s or 0)))
       local nameW = T.Text(nameX, ty, name, nameColor, font, nameAlign, alpha)
       local nameLeft = nameAlign == "right" and nameX - nameW or (nameAlign == "center" and nameX - nameW / 2 or nameX)
@@ -277,7 +283,7 @@ local function drawStockRow(r, ids, look, x, cy, wr, s, th, a)
   local pct = r.filled and (math.floor((r.hp or 0) * 100 + 0.5) .. "%") or ""
   local tag = look and look.tag
   local tagW = tag and (T.TextSize(tag[1], T.font.tiny) + 14 * s) or 0
-  local name = T.Fit(r.name or "", wr - (r.role and 120 or 50) * s - tagW, T.font.small)
+  local name = T.Fit(r.caption, wr - (r.role and 120 or 50) * s - tagW, T.font.small)
   local nameColor = r.filled and (r.con or C.text) or C.faint
   T.Text(x + pad, cy + 3 * s, name, nameColor, T.font.small, nil, a)
   local nw = T.TextSize(name, T.font.small)

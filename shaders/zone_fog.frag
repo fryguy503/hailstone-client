@@ -48,12 +48,13 @@ float noise(vec2 p) {
 
 float density(vec3 p) {
     vec2 uv = (p.xy - pc.grid.xy) * pc.grid.zw;
-    vec2 f = textureLod(field, uv, 0.0).rg;
+    vec3 f = textureLod(field, uv, 0.0).rgb;
     vec2 outside = max(-uv, 0.0) + max(uv - 1.0, 0.0);
     // Pushed out by the camera's own distance past the zone: the camera is in the zone, whatever the field says.
     float d = f.r * 255.0 * kDistanceStep + length(outside / pc.grid.zw) - pc.glow.w;
     if (d <= 0.0) return 0.0; // the zone's own ground: clear, and nothing more to work out
-    float ramp = smoothstep(0.0, kRamp, d);
+    // Transparent water can leave sky depth behind it. A full land bank would hide the entire sea.
+    float ramp = smoothstep(0.0, kRamp, d) * (1.0 - 0.98 * f.b);
     float floor_z = pc.camera.w + f.g * pc.color.w;
     floor_z = mix(floor_z, min(floor_z, pc.camera.z - 6.0), smoothstep(0.0, 64.0, pc.glow.w));
     float over = p.z - floor_z;

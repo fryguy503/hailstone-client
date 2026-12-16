@@ -73,6 +73,7 @@ std::filesystem::path upscalers_dir();                   // upscalers/, one fold
 std::filesystem::path scripts_dir();                     // scripts/: lua/ (the scripts), lua_modules/, config/
 std::filesystem::path scripts_config_dir();              // scripts/config/, the scripts' saved settings (mq.configDir)
 std::filesystem::path textures_dir();                    // textures/, one folder per texture pack
+std::filesystem::path animations_dir();                  // animations/, one folder per animation pack
 std::filesystem::path maps_dir();                        // maps/, the player's in-game maps for every server
 std::filesystem::path servers_dir();                     // servers/, one folder per saved server (core/server_profile.h)
 std::filesystem::path logs_dir();                        // logs/, the logs and the crash reports

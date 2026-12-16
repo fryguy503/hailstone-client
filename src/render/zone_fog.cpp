@@ -132,7 +132,8 @@ ZoneFogField zone_fog_field(const HorizonField& field) {
         if (field.open[i]) d = field.dist[i] * field.cell;
         const auto r = static_cast<std::uint32_t>(std::lround(std::clamp(d / kZoneFogDistanceStep, 0.0f, 255.0f)));
         const auto g = static_cast<std::uint32_t>(std::lround(std::clamp((h - lo) / out.floor_range, 0.0f, 1.0f) * 255.0f));
-        out.texels[i] = r | (g << 8) | 0xff000000u;
+        const auto b = static_cast<std::uint32_t>(std::lround(std::clamp(field.sea[i], 0.0f, 1.0f) * 255.0f));
+        out.texels[i] = r | (g << 8) | (b << 16) | 0xff000000u;
     }
     return out;
 }
@@ -151,7 +152,7 @@ float layer(float over) { return 1.0f - smooth01((over - (kZoneFogTop - kZoneFog
 float zone_fog_density(const ZoneFogField& field, glm::vec3 p) {
     if (!field.valid()) return 0.0f;
     const float ramp = smooth01(field.distance_at(glm::vec2(p)) / kZoneFogRamp);
-    return kZoneFogDensity * ramp * layer(p.z - field.floor_at(glm::vec2(p)));
+    return kZoneFogDensity * (1.0f - 0.98f * sample(field, glm::vec2(p), 16)) * ramp * layer(p.z - field.floor_at(glm::vec2(p)));
 }
 
 float zone_fog_density(const ZoneFogField& field, glm::vec3 p, glm::vec3 eye, float eye_past) {
@@ -160,7 +161,8 @@ float zone_fog_density(const ZoneFogField& field, glm::vec3 p, glm::vec3 eye, fl
     float floor = field.floor_at(glm::vec2(p));
     floor += (std::min(floor, eye.z - 6.0f) - floor) * smooth01(eye_past / 64.0f);
     const float near = smooth01((glm::distance(p, eye) - kZoneFogClear) / (kZoneFogClearFade - kZoneFogClear));
-    return kZoneFogDensity * smooth01(d / kZoneFogRamp) * near * layer(p.z - floor);
+    const float coast = 1.0f - 0.98f * sample(field, glm::vec2(p), 16);
+    return kZoneFogDensity * coast * smooth01(d / kZoneFogRamp) * near * layer(p.z - floor);
 }
 
 float zone_fog_transmittance(const ZoneFogField& field, glm::vec3 from, glm::vec3 to) {

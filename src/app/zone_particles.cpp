@@ -166,7 +166,7 @@ void ZoneParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_p
                          float glow, bool flames, const render::SceneLighting* modern) {
     if (renderer_)
         renderer_->draw(frame, view_proj, view, particles_, glow, flames ? std::span<const std::uint8_t>{} : flame_,
-                        modern);
+                        modern, true);
 }
 
 } // namespace hailstone::app

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <lua.hpp>
 
 #include "app/lua_ui.h"
 #include "core/byte_io.h"
@@ -628,6 +629,26 @@ TEST_CASE("barter: quantity replies sell only the original offer and canceled re
         REQUIRE(host.quantity);
     };
     const auto pending = [&] { return search ? c.barter_search_state().pending : c.barter_merchant().pending; };
+    deliver();
+    // Replacing compensation leaves every visible cell the same. An old row must not select the new offer.
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    auto* L = lua.get();
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    lua_pushstring(L, search ? "BarterSearchWnd" : "BarterMerchantWnd");
+    lua_setglobal(L, "window");
+    REQUIRE(luaL_dostring(L, "rev, rows = hs.ListRange(window, 'BuyLineList', 0, 1); assert(rows[1])") == LUA_OK);
+    line.trade_items[0].item_id = 301;
+    deliver();
+    CHECK(luaL_dostring(L, R"(
+        assert(not hs.ListActivate(window, 'BuyLineList', 0, rows[1].token, 'left', 5))
+        local current, page = hs.ListRange(window, 'BuyLineList', 0, 1, rev)
+        assert(current ~= rev and page[1][4] == rows[1][4])
+    )") == LUA_OK);
+    CHECK_FALSE(host.quantity);
+    line.trade_items[0].item_id = 300;
     deliver();
     prompt();
     const auto changed = [&](auto update) {

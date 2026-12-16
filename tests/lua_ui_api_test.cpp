@@ -1217,14 +1217,19 @@ TEST_CASE("Lua UI: table calls outside a table, or set up after the first row, a
                                     "    ui.TableSetupColumn('A')\n"
                                     "    ui.TableSetupColumn('B')\n"
                                     "    ui.TableSetupScrollFreeze(-5, 100000)\n"
+                                    "    beforeRow = ui.TableSetColumnIndex(1)\n"
                                     "    inside = ui.TableHeadersRowClicked()\n"
                                     "    ui.TableSetupColumn('late')\n"
                                     "    ui.TableSetupScrollFreeze(1, 1)\n"
                                     "    ui.TableNextRow()\n"
                                     "    ui.TableNextColumn() ui.Text('a')\n"
+                                    "    picked = ui.TableSetColumnIndex(1)\n"
+                                    "    ui.Text('b')\n"
+                                    "    past = ui.TableSetColumnIndex(2) or ui.TableSetColumnIndex(-1)\n"
                                     "    ui.EndTable()\n"
                                     "  end\n"
                                     "  ui.TableNextRow()\n"
+                                    "  nocolumn = ui.TableSetColumnIndex(0)\n"
                                     "  done = true\n"
                                     "  ui.End()\n"
                                     "end)\n";
@@ -1247,7 +1252,16 @@ TEST_CASE("Lua UI: table calls outside a table, or set up after the first row, a
         CHECK(lua_tointeger(L, -1) == -1);
         lua_getglobal(L, "inside");
         CHECK(lua_tointeger(L, -1) == -1);
-        lua_pop(L, 3);
+        lua_getglobal(L, "beforeRow");
+        CHECK(lua_isboolean(L, -1));
+        CHECK_FALSE(lua_toboolean(L, -1));
+        lua_getglobal(L, "picked");
+        CHECK(lua_toboolean(L, -1));
+        lua_getglobal(L, "past");
+        CHECK_FALSE(lua_toboolean(L, -1));
+        lua_getglobal(L, "nocolumn");
+        CHECK_FALSE(lua_toboolean(L, -1));
+        lua_pop(L, 7);
         CHECK_FALSE(ImGui::FindWindowByName("UI errors"));
     }
     ImGui::DestroyContext(ctx);

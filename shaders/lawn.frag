@@ -81,10 +81,15 @@ void main() {
     vec3 n = normalize(mix(face, vec3(0.0, 0.0, 1.0), 0.7));
     float ndl = max(dot(n, lighting.to_light.xyz), 0.0);
     float through = max(dot(-face, lighting.to_light.xyz), 0.0) * 0.35 * up;
-    float sun = (ndl * 0.85 + through) * blade_shadow(v_world);
+    vec3 transmission = vec3(through);
+    if (lighting.detail.y > 0.5) {
+        transmission *= vec3(1.38, 1.23, 0.78);
+        albedo *= mix(vec3(0.96, 1.02, 0.98), vec3(1.09, 1.01, 0.86), smoothstep(0.9, 1.18, v_shade));
+    }
+    vec3 sun = (ndl * 0.85 + transmission) * blade_shadow(v_world);
     vec3 light = (v_light + lighting.light.rgb * sun) * roots;
     vec3 surface = albedo * max(light, vec3(lighting.params.w));
     o_color = vec4(apply_haze(surface, v_world, lighting.camera, lighting.haze, lighting.haze_color, lighting.to_light,
-                              lighting.light),
+                              lighting.light, lighting.detail, lighting.time.x),
                    1.0);
 }

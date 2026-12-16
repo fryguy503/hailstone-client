@@ -13,8 +13,11 @@
 #include <imgui_stdlib.h>
 
 #include "core/asset_folder_choice.h"
+#include "core/file_writer.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "platform/open_folder_dialog.h"
+#include "platform/paths.h"
 #include "platform/window.h"
 #include "render/vk_context.h"
 #include "ui/imgui_layer.h"
@@ -117,11 +120,97 @@ void set_picker_folder(AssetPickerView& view, std::string folder) {
     if (view.check && view.check->ok) view.conflict = data_folder_conflict(view.folder, view.data_folder);
 }
 
+void AssetBrowser::open(std::filesystem::path path) {
+    directory = std::move(path);
+    listing = {};
+    pending = core::file_writer().read([dir = directory] {
+        namespace fs = std::filesystem;
+        Listing result;
+        std::error_code ec;
+        if (dir.empty()) {
+            if (auto home = platform::home_dir(); !home.empty()) result.folders.emplace_back("Home", home);
+            result.folders.emplace_back("Hailstone folder", platform::install_dir());
+#if defined(_WIN32)
+            for (char drive = 'A'; drive <= 'Z'; ++drive) {
+                const std::string root = std::string(1, drive) + ":/";
+                if (fs::is_directory(root, ec)) result.folders.emplace_back(root, root);
+            }
+#else
+            result.folders.emplace_back("/", "/");
+#endif
+        } else {
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code entry_error;
+                if (it->is_directory(entry_error))
+                    result.folders.emplace_back(path_utf8(it->path().filename()), it->path());
+            }
+            if (ec) result.error = "Could not list this folder.";
+            std::sort(result.folders.begin(), result.folders.end());
+        }
+        return result;
+    });
+}
+
+namespace {
+bool browse_folders(AssetPickerView& view) {
+    AssetBrowser& b = *view.browser;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(em * 36.0f, vp->Size.x * 0.95f), vp->Size.y * 0.85f));
+    ImGui::Begin("Browse folders##hailstone", nullptr, kDialogFlags & ~ImGuiWindowFlags_AlwaysAutoResize);
+    const bool roots = b.directory.empty();
+    ImGui::TextWrapped("%s", roots ? "Choose a starting folder" : path_utf8(b.directory).c_str());
+    std::optional<std::filesystem::path> next;
+    if (!roots) {
+        if (ImGui::Button("Up")) next = b.directory == b.directory.root_path()
+            ? std::filesystem::path{} : b.directory.parent_path();
+        ImGui::SameLine();
+        if (ImGui::Button("Starting folders")) next.emplace();
+    }
+    const bool loaded = b.pending.valid() && b.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    if (loaded) b.listing = b.pending.get();
+    const float reserve = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    if (ImGui::BeginChild("##directories", ImVec2(0.0f, -reserve))) {
+        if (loaded) ImGui::SetScrollY(0.0f);
+        if (b.pending.valid()) ImGui::TextDisabled("Reading folders...");
+        else if (!b.listing.error.empty()) ImGui::TextColored(kErrorColor, "%s", b.listing.error.c_str());
+        else if (b.listing.folders.empty()) ImGui::TextDisabled("No subfolders");
+        int i = 0;
+        for (const auto& [name, path] : b.listing.folders) {
+            ImGui::PushID(i++);
+            if (loaded && i == 1) ImGui::SetKeyboardFocusHere();
+            if (ImGui::Selectable(name.c_str())) next = path;
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::BeginDisabled(roots);
+    const bool choose = ImGui::Button("Use this folder");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)
+        || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    ImGui::End();
+    if (cancel) return false;
+    if (choose) {
+        set_picker_folder(view, path_utf8(b.directory));
+        return false;
+    }
+    if (next) b.open(std::move(*next));
+    return true;
+}
+} // namespace
+
 AssetPickerAction asset_picker_screen(AssetPickerView& view, bool dialog_open) {
+    if (view.browser) {
+        if (!browse_folders(view)) view.browser.reset();
+        return AssetPickerAction::None;
+    }
     AssetPickerAction action = AssetPickerAction::None;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float em = ImGui::GetFontSize();
-    const float width = em * 36.0f;
+    const float width = std::min(em * 36.0f, vp->Size.x * 0.95f);
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, vp->Size.y * 0.9f));
     ImGui::Begin("Asset folder##hailstone", nullptr, kDialogFlags);
@@ -141,6 +230,10 @@ AssetPickerAction asset_picker_screen(AssetPickerView& view, bool dialog_open) {
     ImGui::Spacing();
 
     // The folder: typed (Enter checks it) or chosen with the system's dialog.
+    if (view.gamepad_active && !dialog_open) {
+        if (ImGui::Button("Browse folders with controller")) view.browser.emplace().open({});
+        if (!view.check || !view.check->ok || !view.conflict.empty()) ImGui::SetItemDefaultFocus();
+    }
     const char* browse = "Choose folder...";
     float browse_w = ImGui::CalcTextSize(browse).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browse_w - ImGui::GetStyle().ItemSpacing.x);
@@ -221,6 +314,7 @@ AssetPickerAction asset_picker_screen(AssetPickerView& view, bool dialog_open) {
     bool ready = view.check && view.check->ok && view.conflict.empty() && !dialog_open;
     ImGui::BeginDisabled(!ready);
     if (ImGui::Button("Continue", ImVec2(em * 7.0f, 0.0f))) action = AssetPickerAction::Continue;
+    if (ready && view.gamepad_active) ImGui::SetItemDefaultFocus();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button(view.cancel ? "Cancel" : "Quit")) action = AssetPickerAction::Quit;
@@ -259,6 +353,10 @@ std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, 
                 log::warn("folder dialog: {}", r->error);
             }
         }
+        // The first launch precedes the normal gamepad service. Use the window's SDL pad directly, including
+        // hot-plugging and disconnects. The main loop resumes ownership of navigation when the picker closes.
+        view.gamepad_active = view.gamepad_enabled && window.input().pad.connected;
+        imgui.set_pad_navigation(view.gamepad_active && !dialog.is_open());
         imgui.new_frame();
         switch (asset_picker_screen(view, dialog.is_open())) {
         case AssetPickerAction::Browse: {

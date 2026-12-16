@@ -639,6 +639,7 @@ struct LuaUi::Impl {
     }
 
     void load_file(Script& s) {
+        if (callback_generations.contains(s.file)) clear_frame_shared(L);
         image_scopes.erase(s.tag);
         callback_generations[s.file]=std::make_shared<int>(0);
         maintain_callbacks();
@@ -733,6 +734,7 @@ struct LuaUi::Impl {
 
     // Drops a script and the windows it registered.
     void unload_file(const std::string& file) {
+        clear_frame_shared(L);
         callback_generations.erase(file);
         if (std::erase_if(managed_frames, [&](const auto& entry) { return entry.second.source == file; }))
             managed_frames_moved();
@@ -1285,6 +1287,8 @@ int lua_window(lua_State* L) {
         if (w.name == name && w.tag == tag) {
             luaL_unref(L, LUA_REGISTRYINDEX, w.draw_ref);
             w.draw_ref = ref;
+            // The old draw's dependency mask and output have no bearing on its replacement.
+            w.paint.recorded = w.paint.captured = false;
             w.file = ui.running_tag == tag ? ui.running_file : std::string();
             w.failed = false; // (a new draw function: it may draw again)
             w.managed_frame_settings = managed_settings;
@@ -2271,10 +2275,6 @@ void LuaUi::Impl::make_env(const std::string& tag) {
     const int cache = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, host_api_ref);
     push_wrapping(L, -1, cache, tag_at);
-    // `eq`, the name up to 0.7, is kept for good: add-on windows and player files written against it keep working.
-    // Both names are the same owner-guarded view.
-    lua_pushvalue(L, -1);
-    lua_setfield(L, layer, "eq");
     lua_setfield(L, layer, "hs");
     lua_pop(L, 1);
 
@@ -2494,8 +2494,6 @@ LuaUi::LuaUi(fs::path scripts, fs::path settings, std::vector<fs::path> approved
     lua_newtable(L);
     lua_pushvalue(L, -1);
     m.host_api_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    lua_pushvalue(L, -1);
-    lua_setglobal(L, "eq"); // the name up to 0.7, kept for good for every interface's own files (hs is the name)
     lua_setglobal(L, "hs");
     m.load_settings();
     log::info("ui: Lua started, scripts in {}", m.dir.string());
@@ -2652,7 +2650,8 @@ std::optional<LuaUi::CallbackOwner> LuaUi::callback_owner(lua_State* L) {
     // The one protected path both entry points take. `drawn` adds the frame's-end rule: a callback drawn inside
     // another add-on's code (a map overlay) may not run past the time that code kept for itself, and a stop at that
     // end is a skip, not the callback's failure, so a drawing layer keeps it registered.
-    const auto call=[vm,source,tag,file,host=&m](lua_State* state,int args,int results,bool drawn)->CallbackOwner::Call{
+    const auto call=[vm,source,tag,file,host=&m](lua_State* state,int args,int results,bool drawn,
+                                                 bool notify=true)->CallbackOwner::Call{
         using Call=CallbackOwner::Call;
         if(vm.expired()||source.expired()||state!=host->L||(!tag.empty()&&!host->folder_dir(tag)))return Call::kFailed;
         struct SourceState {
@@ -2681,7 +2680,7 @@ std::optional<LuaUi::CallbackOwner> LuaUi::callback_owner(lua_State* L) {
             status=lua_pcall(state,args,results,0);
         }
         // Its folder's state may have changed: that folder's windows draw again (window_replay.h).
-        ++host->script_revisions[tag];
+        if (notify) ++host->script_revisions[tag];
         if(status==LUA_OK)return Call::kRan;
         // The budget hook records the cutoff itself: the raised text can carry a source location, and the clock at
         // this point cannot tell a callback stopped at the frame's end from one that used up a budget of its own.
@@ -2698,6 +2697,9 @@ std::optional<LuaUi::CallbackOwner> LuaUi::callback_owner(lua_State* L) {
         return Call::kFailed;
     };
     owner.invoke=[call](lua_State* state,int args,int results){return call(state,args,results,false)==CallbackOwner::Call::kRan;};
+    owner.invoke_observing=[call](lua_State* state,int args,int results){
+        return call(state,args,results,false,false)==CallbackOwner::Call::kRan;
+    };
     owner.invoke_drawn=[call](lua_State* state,int args,int results){return call(state,args,results,true);};
     return owner;
 }
@@ -2875,6 +2877,7 @@ void LuaUi::frame(bool draw) {
     Impl& m = *impl_;
     ++m.managed_frame_stamp; // (a kept window's managed rects are stamped again as it is kept: restamp_managed_rects)
     lua_State* L = m.L;
+    if (draw) expire_frame_shared(L);
     core::frame_sections::Lap lap;
     core::lua_scratch_new_generation(); // (no Lua runs here: a scratch box still held was left by a raise)
     if (m.scripts.empty() && m.last_scan == Clock::time_point{}) {

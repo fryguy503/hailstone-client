@@ -13,12 +13,13 @@
 //                                   noDestroy and stats: { [key] = value }, the
 //                                   stats it has (not 0), keyed as hs.ItemStats names them
 //   list = hs.ItemStats()        -- { { key, label }, ... }: the stats the window filters and sorts by, in its order
-//   count, err = hs.BulkItems(mode, { place, ... } [, dry])
+//   count, err, plan = hs.BulkItems(mode, { place, ... } [, dry [, details]])
 //                                -- the Advanced Inventory's bulk actions ("sell", "destroy", "tribute", "withdraw");
 //                                   destroy also accepts banked items while the bank is open; withdraw takes banked
 //                                   items through the cursor into inventory. GameConnection::start_bulk_job:
 //                                   count is how many of them the action takes, err why it cannot run (nil: it started,
-//                                   or with dry, it could). dry only counts. A destroy from code other than a shipped
+//                                   or with dry, it could). With dry and details the third result lists the places
+//                                   the job would act on, in order. A destroy from code other than a shipped
 //                                   pack's own (which asks first itself) asks the client's confirmation (the count, and
 //                                   how many are No Trade or attuned) unless Options Destroy (FastItemDestroy) is on:
 //                                   then count, nil, true (asked), and the job starts on its Yes if the same items are
@@ -178,6 +179,16 @@ void push_full_item(lua_State* L, const net::GameConnection& c, const net::Item&
     lua_setfield(L, -2, "stats");
 }
 
+void push_place(lua_State* L, const net::ItemSlot& at) {
+    const char kind = at.type == net::kInvBank ? 'b' : at.type == net::kInvSharedBank ? 's' : 'i';
+    char place[32]; // (no heap: "i:<slot>[:<sub>]")
+    if (at.sub >= 0) std::snprintf(place, sizeof place, "%c:%d:%d", kind, at.slot, at.sub);
+    else std::snprintf(place, sizeof place, "%c:%d", kind, at.slot);
+    lua_pushstring(L, place);
+}
+
+// hs.AllItems() returns worn, carried and bank rows with item, place, where, slot, sub, optional bag and kept.
+// Bank rows from the last snapshot have stale=true. The array is empty outside a game.
 int AllItems(lua_State* L) {
     auto& h = host(L);
     lua_newtable(L);
@@ -198,11 +209,7 @@ int AllItems(lua_State* L) {
         lua_createtable(L, 0, 7);
         push_full_item(L, c, it);
         lua_setfield(L, -2, "item");
-        const char kind = at.type == net::kInvBank ? 'b' : at.type == net::kInvSharedBank ? 's' : 'i';
-        char place[32]; // (no heap: "i:<slot>[:<sub>]")
-        if (at.sub >= 0) std::snprintf(place, sizeof place, "%c:%d:%d", kind, at.slot, at.sub);
-        else std::snprintf(place, sizeof place, "%c:%d", kind, at.slot);
-        lua_pushstring(L, place);
+        push_place(L, at);
         lua_setfield(L, -2, "place");
         lua_pushstring(L, where);
         lua_setfield(L, -2, "where");
@@ -241,6 +248,7 @@ int AllItems(lua_State* L) {
     return 1;
 }
 
+// hs.ItemsRevision() returns three revisions for inventory (including the bank view), Keep marks and Sell marks.
 int ItemsRevision(lua_State* L) {
     auto& h = host(L);
     // (the bank's view counts too: the copy as last seen is listed in the bank's place until the bank is known)
@@ -265,6 +273,7 @@ int BankSeen(lua_State* L) {
     return 2;
 }
 
+// hs.ItemStats() returns an array of {key, label} pairs in display order.
 int ItemStats(lua_State* L) {
     lua_createtable(L, static_cast<int>(std::size(kStats)), 0);
     lua_Integer n = 0;
@@ -386,6 +395,9 @@ std::string ask_bulk_destroy(UiHost& h, net::GameConnection& c, const std::vecto
     return {};
 }
 
+// hs.BulkItems(mode, places [, dryRun [, details]]) takes hs.AllItems place keys for sell, destroy, tribute or
+// withdraw. Returns a count, an error or nil, and true when awaiting confirmation. A dry run starts no job.
+// With dryRun and details both true, the third result lists eligible places in job order (UI API 1.28).
 int BulkItems(lua_State* L) {
     auto& h = host(L);
     using M = net::GameConnection::ItemJobMode;
@@ -398,9 +410,10 @@ int BulkItems(lua_State* L) {
     if (!mode) return luaL_argerror(L, 1, "\"sell\", \"destroy\", \"tribute\" or \"withdraw\"");
     ui::lua::unview(L, 2);
     const bool dry = lua_toboolean(L, 3) != 0;
+    const bool details = dry && lua_toboolean(L, 4) != 0;
     // The places and the answer in a box the state owns across the pushes (plugin/lua_keep.h).
     struct Job {
-        std::vector<net::ItemSlot> slots;
+        std::vector<net::ItemSlot> slots, plan;
         std::string err;
     };
     Job& job = plugin::lua_keep<Job>(L);
@@ -417,19 +430,33 @@ int BulkItems(lua_State* L) {
     if (!h.conn || !h.in_game) {
         lua_pushinteger(L, 0);
         lua_pushstring(L, "Not in game.");
+        if (details) {
+            lua_newtable(L);
+            return 3;
+        }
         return 2;
     }
     net::GameConnection& c = *h.conn;
-    std::size_t count = 0;
     // A destroy is permanent: the shipped packs' own code has asked first; anyone else's goes through the client's
     // question (ask_bulk_destroy), unless Options Destroy (FastItemDestroy) is on.
     const bool ask = *mode == M::Destroy && !dry && !(h.trusted_ui && ui::lua::pack_code(L)) &&
                      !c.client_option(game::ClientOption::FastItemDestroy);
     plugin::cxx_guard(L, [&] {
-        count = c.bulk_items_plan(*mode, slots).size();
+        job.plan = c.bulk_items_plan(*mode, slots);
         job.err = dry ? c.bulk_items_blocked(*mode) : ask ? ask_bulk_destroy(h, c, slots) : c.start_bulk_job(*mode, slots);
     });
-    lua_pushinteger(L, static_cast<lua_Integer>(count));
+    lua_pushinteger(L, static_cast<lua_Integer>(job.plan.size()));
+    if (details) {
+        if (job.err.empty()) lua_pushnil(L);
+        else lua_pushstring(L, job.err.c_str());
+        lua_createtable(L, static_cast<int>(job.plan.size()), 0);
+        lua_Integer n = 0;
+        for (const auto& at : job.plan) {
+            push_place(L, at);
+            lua_rawseti(L, -2, ++n);
+        }
+        return 3;
+    }
     if (job.err.empty()) {
         if (!ask) return 1;
         lua_pushnil(L);
@@ -440,6 +467,7 @@ int BulkItems(lua_State* L) {
     return 2;
 }
 
+// hs.TakeItemSearch() consumes and returns the pending search text, or returns nothing if there is none.
 int TakeItemSearch(lua_State* L) {
     auto& h = host(L);
     if (!h.item_search) return 0;
@@ -448,6 +476,7 @@ int TakeItemSearch(lua_State* L) {
     return 1;
 }
 
+// hs.ItemKept(id) returns whether the item id is marked Keep.
 int ItemKept(lua_State* L) {
     auto& h = host(L);
     auto id = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
@@ -455,6 +484,7 @@ int ItemKept(lua_State* L) {
     return 1;
 }
 
+// hs.SetItemKept(id, name, on) sets or clears Keep. Setting Keep removes Sell. Returns nothing.
 int SetItemKept(lua_State* L) {
     auto& h = host(L);
     auto id = static_cast<std::uint32_t>(luaL_checkinteger(L, 1));
@@ -505,6 +535,7 @@ std::vector<std::pair<std::uint32_t, std::string>>& read_item_list(lua_State* L,
     return items;
 }
 
+// hs.SetItemsKept(items, on) sets or clears Keep for up to 4096 records with id and optional name. Returns nothing.
 int SetItemsKept(lua_State* L) {
     auto& h = host(L);
     auto& items = read_item_list(L, 1);

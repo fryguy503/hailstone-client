@@ -453,6 +453,44 @@ TEST_CASE("Classic models: moving in deep water swims P06 (0x25), not the C10 ac
     CHECK(r.start.anim == 0x25);
 }
 
+TEST_CASE("Classic models: a crouched walk stops when the spawn does") {
+    // 0x4afe60 plays the crouch (L08) at 10000 for a crouched spawn the moment it is still; the duck walk (L06)
+    // loops while it moves. Before, a ducking spawn that stopped kept walking its legs in place.
+    Model m{{"P01", "L01", "L06", "L08"}};
+    hailstone::game::SpawnAnimState st;
+    hailstone::game::SpawnAnimInput in;
+    in.race = 1;
+    in.walk_speed = 0.46f;
+    in.now_ms = 900;
+    CHECK(frame(st, in, m).clip == "P01"); // standing
+    in.now_ms = 1000;
+    in.stand_state = 111;
+    CHECK(frame(st, in, m).clip == "L08"); // ducking down
+    in.now_ms = 1100;
+    CHECK(frame(st, in, m, true).clip == "L08"); // done and still: nothing new asked
+    in.velocity = {0.1f, 0.1f, 0.0f};
+    in.speed_run = 0.1f;
+    in.now_ms = 1200;
+    auto c = frame(st, in, m, true);
+    CHECK(c.clip == "L06");
+    CHECK(c.loop);
+    in.velocity = {0.0f, 0.0f, 0.0f};
+    in.speed_run = 0.0f;
+    in.now_ms = 1300;
+    c = frame(st, in, m);
+    CHECK(c.clip == "L08"); // stopped: the crouch, at once and held
+    CHECK_FALSE(c.loop);
+    CHECK(c.rate > 1000.0f);
+    in.now_ms = 1400;
+    CHECK(frame(st, in, m, true).clip == "L08");
+    in.now_ms = 9000; // long after: still crouched, nothing new
+    CHECK(frame(st, in, m, true).clip == "L08");
+    in.turning = true; // turning in a crouch steps the duck walk, as before
+    in.speed_heading = 1.0f;
+    in.now_ms = 9100;
+    CHECK(frame(st, in, m, true).clip == "L06");
+}
+
 TEST_CASE("Classic models: sitting down and standing up") {
     Model m{{"P01", "O01", "L01", "L02", "P02", "P07", "O03"}};
     hailstone::game::SpawnAnimState st;
@@ -912,6 +950,35 @@ TEST_CASE("Classic models: an action's rate goes through 0x4b15b0's pre-processi
           doctest::Approx(kSocial));
 }
 
+TEST_CASE("Animation packs: a pack's clip plays a styled female's attacks at the action's rate") {
+    using hailstone::AnimationType;
+    using hailstone::game::pack_action_rate;
+    constexpr float kRate = 1.0f;
+    constexpr std::uint8_t kMale = 0, kFemale = 1;
+    const auto anim = [](AnimationType a) { return static_cast<std::uint8_t>(a); };
+    // The original doubles them (classic_action_rate above); a pack's clip, made at its own pace, keeps the rate.
+    CHECK(pack_action_rate(anim(AnimationType::Piercing), kRate, Race::Human, kFemale, true, true) ==
+          doctest::Approx(kUnchanged));
+    CHECK(pack_action_rate(anim(AnimationType::TwoHandBluntPiercing), kRate, Race::DarkElf, kFemale, true, true) ==
+          doctest::Approx(kUnchanged));
+    CHECK(pack_action_rate(anim(AnimationType::ThrowOrOneHandSlash), kRate, Race::Barbarian, kFemale, true, true) ==
+          doctest::Approx(kUnchanged));
+    // The same clip in C03 and C04 now swings alike.
+    CHECK(pack_action_rate(anim(AnimationType::TwoHandBluntPiercing), kRate, Race::Iksar, kFemale, true, true) ==
+          doctest::Approx(pack_action_rate(anim(AnimationType::TwoHandSlash), kRate, Race::Iksar, kFemale, true,
+                                           true)));
+    // Every other rule stands: a styled D05 still doubles, a male is as before, a styled stand still halves.
+    CHECK(pack_action_rate(anim(AnimationType::Death), kRate, Race::Human, kFemale, true, true) ==
+          doctest::Approx(kDoubled));
+    CHECK(pack_action_rate(anim(AnimationType::Piercing), kRate, Race::Human, kMale, true, true) ==
+          doctest::Approx(kUnchanged));
+    CHECK(pack_action_rate(anim(AnimationType::Stand), kRate, Race::Human, kFemale, true, false) ==
+          doctest::Approx(kHalfRate));
+    // An unstyled (classic) female model is not doubled in the first place.
+    CHECK(pack_action_rate(anim(AnimationType::Piercing), kRate, Race::Human, kFemale, false, true) ==
+          doctest::Approx(kUnchanged));
+}
+
 TEST_CASE("Classic models: a pet's idle needs a roll above 99 (+0x38c)") {
     // 0x4afe60's fidget thresholds: 75, or 99 for a spawn with an owner (+0x38c).
     constexpr int kIdleRoll = 75, kPetIdleRoll = 99;
@@ -1064,4 +1131,58 @@ TEST_CASE("OP_Animation actions: a missing clip and replacement is a stand reque
     CHECK(clip(static_cast<std::uint8_t>(AnimationType::ThrowOrOneHandSlash), rat) == "C05");
     CHECK_FALSE(stand);
     CHECK(playing == static_cast<std::uint8_t>(AnimationType::ThrowOrOneHandSlash));
+}
+
+TEST_CASE("Animation packs: a fidget the pack fills with the stand playing goes on with it") {
+    // A pack's manifest maps O01 to the stand's clip: the fidget and the stand are one pack clip.
+    hailstone::assets::AnimationClip stand;
+    stand.frame_count = 2;
+    stand.from_pack = true;
+    Model m{{"L01", "L02"}};
+    auto find = [&](std::string_view c) -> const hailstone::assets::AnimationClip* {
+        return c == "P01" || c == "O01" ? &stand : m.clip(c);
+    };
+    auto step = [&](hailstone::game::SpawnAnimState& st, const hailstone::game::SpawnAnimInput& in, bool done,
+                    int roll) { return hailstone::game::choose_spawn_animation(st, in, find, done, [roll] { return roll; }); };
+    hailstone::game::SpawnAnimState st;
+    hailstone::game::SpawnAnimInput in;
+    in.race = 1;
+    in.walk_speed = 0.46f;
+    in.now_ms = 1000;
+    in.velocity = {0.3f, 0.4f, 0.0f};
+    in.speed_run = 0.4f;
+    CHECK(step(st, in, false, 50).clip == "L01");
+    in.velocity = {0, 0, 0};
+    in.speed_run = 0;
+    in.now_ms = 2000;
+    auto c = step(st, in, false, 50);
+    CHECK(c.clip == "P01");
+    CHECK(c.restart);
+    // The fidget: the stand goes on, not restarted (it plays once from where it is).
+    in.now_ms = 7100;
+    c = step(st, in, false, 90);
+    CHECK(c.clip == "O01");
+    CHECK_FALSE(c.restart);
+    CHECK_FALSE(c.loop);
+    // Its end: the stand again, still not restarted.
+    in.now_ms = 7200;
+    c = step(st, in, true, 50);
+    CHECK(c.clip == "P01");
+    CHECK_FALSE(c.restart);
+
+    // The same with a game clip standing in (not a pack's): the fidget starts as before.
+    stand.from_pack = false;
+    hailstone::game::SpawnAnimState st2;
+    in.now_ms = 1000;
+    in.velocity = {0.3f, 0.4f, 0.0f};
+    in.speed_run = 0.4f;
+    step(st2, in, false, 50);
+    in.velocity = {0, 0, 0};
+    in.speed_run = 0;
+    in.now_ms = 2000;
+    step(st2, in, false, 50);
+    in.now_ms = 7100;
+    c = step(st2, in, false, 90);
+    CHECK(c.clip == "O01");
+    CHECK(c.restart);
 }

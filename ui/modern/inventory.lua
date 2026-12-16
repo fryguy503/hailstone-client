@@ -193,8 +193,7 @@ local function currencyPage(x, y, s)
     return
   end
   local _, _, sel = API.windows.ListInfo(WINDOW, CURRENCY_LIST)
-  local wx, wy = ui.GetWindowPos()
-  ui.SetCursorPos(x - wx, y + 30 * s - wy)
+  ui.SetCursorScreenPos(x, y + 30 * s)
   ui.BeginChild("##currencies", bodyW * s, math.max(1, h - 30 - 54) * s, false)
   local cw = ui.GetContentRegionAvail()
   local cols = 2
@@ -242,8 +241,7 @@ end
 -- The sets on the left, the selected set's weapons and the game's buttons on the right; clear of the line over the
 -- search field (ty0 - 8).
 local function bandolierPage(x, y, s)
-  local wx, wy = ui.GetWindowPos()
-  ui.SetCursorPos(x - wx, y - wy)
+  ui.SetCursorScreenPos(x, y)
   ui.BeginChild("##bandolier", bodyW * s, (bodyH - 16) * s, false)
   local cw, ch = ui.GetContentRegionAvail()
   local listW = math.floor(cw * 0.4)
@@ -323,8 +321,7 @@ local function statTable(x, y, w, rows, s)
 end
 
 local function statsPage(x, y, s)
-  local wx, wy = ui.GetWindowPos()
-  ui.SetCursorPos(x - wx, y - wy)
+  ui.SetCursorScreenPos(x, y)
   ui.BeginChild("##stats", bodyW * s, bodyH * s, false)
   local cx, cy = ui.GetCursorScreenPos()
   local cw = ui.GetContentRegionAvail()
@@ -469,15 +466,26 @@ local FRAME_W, FRAME_H = 20, 44
 local OPTS = {
   size = function() return W + FRAME_W, H + FRAME_H + footExtra() end,
   resizable = { W + FRAME_W, H + FRAME_H }, -- set each frame to the size above: never smaller than the contents
+  fitContent = true,
   place = function(sw, sh, w, h, s, x, y) return sw - w - 60 * s, sh / 2 - h / 2 end,
   keepTitle = true,
 }
 local function body(x, y, w, h, s)
-  -- the size the player gave the window (its contents' area, not hud.Dialog's w, h, which are raised to the window's
-  -- smallest size): the pages get the width and the extra height
-  local aw, ah = ui.GetContentRegionAvail()
-  bodyW = math.max(W, aw / s)
-  bodyH = math.max(BODY_H, ah / s - HEADER_H - TABS_H - FOOT_H - footExtra())
+  -- On a smaller display keep the action rows on the parent and scroll everything above them as a unit.
+  local per = w < 480 * s and 2 or BUTTONS_PER_ROW
+  local rows = math.ceil(#BUTTONS / per)
+  local showShroud = API.windows.ChildShown(WINDOW, "ShroudProgressButton") == true
+  local buttonH = ((rows + (showShroud and 1 or 0)) * 32 + 2) * s
+  local ax, aw, ay = x, w, y + h - buttonH
+  local extra = footExtra()
+  local scrolling = w < W * s or h < (H + extra) * s
+  if scrolling then
+    ui.BeginChild("##inventoryPages", w, math.max(1, h - buttonH - 4 * s), false, ui.WindowFlags.HorizontalScrollbar)
+    x, y = ui.GetCursorScreenPos()
+    w = ui.GetContentRegionAvail()
+  end
+  bodyW = math.max(W - 20, w / s)
+  bodyH = math.max(BODY_H, h / s - HEADER_H - TABS_H - FOOT_H - extra)
   w = bodyW * s
   -- header: name, level, class, deity
   local bw = 150 * s
@@ -542,7 +550,7 @@ local function body(x, y, w, h, s)
   ui.DrawLine(x, fy - 8 * s, x + w, fy - 8 * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
   local sz = SLOT * s
   -- the spacing they have at the window's own width, from the left: a wider window does not spread them
-  local gap = (W * s - 10 * sz) / 9
+  local gap = (math.min(W * s, w) - 10 * sz) / 9
   for i = 0, 9 do
     drawSlot(GENERAL_FIRST + i, x + i * (sz + gap), fy, sz, s, SLOT_NUMBERS[i])
   end
@@ -593,7 +601,12 @@ local function body(x, y, w, h, s)
     end
     btnY = btnY + 40 * s
   end
-  local per = BUTTONS_PER_ROW
+  if scrolling then
+    ui.SetCursorScreenPos(x, btnY - 1)
+    ui.Dummy(w, 1)
+    ui.EndChild()
+  end
+  x, w, btnY = ax, aw, ay
   local bw = (w - (per - 1) * 6 * s) / per
   for k, b in ipairs(BUTTONS) do
     local col, rowN = (k - 1) % per, (k - 1) // per
@@ -615,8 +628,8 @@ local function body(x, y, w, h, s)
       else API.windows.ClickChild(WINDOW, b[1], "left") end
     end
   end
-  if API.windows.ChildShown(WINDOW, "ShroudProgressButton") == true then
-    local py = btnY + 64 * s
+  if showShroud then
+    local py = btnY + rows * 32 * s
     if T.Button("##shroudProgress", x, py, x + bw, py + 26 * s, s, "Shroud Progress") then
       API.windows.ClickChild(WINDOW, "ShroudProgressButton", "left")
     end

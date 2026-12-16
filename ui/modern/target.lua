@@ -56,17 +56,17 @@ local name, nameFrame, frame = "", -1, -1
 local tot, totText, totRaw, hasTot, aggro, aggroOn, top, rows
 local custom, geometry
 
--- The health bar's trail belongs to the target it was lost on: another target starts its bar where it stands, not
--- draining from the last one's. (Told apart by name: the hs API gives the target's name, not its spawn id, so a
--- switch between two of one name keeps the trail.)
-local lastName = ""
+-- A name can be shared by several actors. Keep the health trail only for this selection.
+local lastTarget, meterMatches
 local function readName()
   local f = ui.MemoFrame()
   if f == nameFrame then return end
   nameFrame = f
   name = API.character.Label(28) or ""
-  if name ~= lastName then
-    lastName = name
+  local token
+  token, meterMatches = API.session.TargetIdentity()
+  if token ~= lastTarget then
+    lastTarget = token
     T.BarReset("target.hp")
     if UF.Reset then UF.Reset("target") end
   end
@@ -83,7 +83,7 @@ local function read()
   -- the aggro meter, while it is on this target (the server sends it for the player's target or the locked one)
   local a, _, aggroRaw = API.character.Gauge(149)
   aggro = a
-  aggroOn = name ~= "" and aggroRaw ~= nil and aggroRaw ~= -1 and (API.character.Label(302) or "") == name
+  aggroOn = name ~= "" and aggroRaw ~= nil and aggroRaw ~= -1 and meterMatches
   top = (64 + (hasTot and 20 or 0) + (aggroOn and 32 or 0))
 end
 

@@ -35,6 +35,7 @@ struct PlateObservations {
     std::optional<std::uint32_t> con_color;
     std::array<PlateBadge, 5> auras{};
     std::size_t aura_count = 0;
+    std::string_view con_label;
 };
 
 struct PlateModel {

@@ -1,14 +1,18 @@
 #include "render/horizon.h"
+#include "render/horizon_scenery.h"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "core/ascii_case.h"
 #include "core/byte_io.h"
 
 namespace hailstone::render {
@@ -283,6 +287,140 @@ std::vector<glm::vec3> horizon_lawn_ground(const HorizonField& field, const Hori
         out.push_back(mesh.positions[c]);
     }
     return out;
+}
+
+// Art direction for the generated land and sky. Unknown zones use their measured relief.
+Landscape horizon_landscape(std::string_view name) {
+    auto one_of = [&](std::initializer_list<std::string_view> names) {
+        return std::any_of(names.begin(), names.end(), [&](std::string_view n) { return iequals(name, n); });
+    };
+    if (one_of({"everfrost", "permafrost", "eastwastes", "westwastes", "iceclad", "greatdivide", "kael"}))
+        return Landscape::Snow;
+    if (one_of({"butcher", "highpass", "highpasshold", "steamfont", "steamfontmts", "rathemtn",
+                "frontiermtns", "blackburrow"}))
+        return Landscape::Alpine;
+    if (one_of({"nro", "sro", "northro", "southro", "oasis", "overthere"})) return Landscape::Desert;
+    if (one_of({"gfaydark", "lfaydark", "kithicor", "nektulos", "toxxulia", "misty", "mistythicket"}))
+        return Landscape::Forest;
+    if (one_of({"commons", "ecommons", "commonlands", "qeytoqrg", "northkarana", "southkarana", "eastkarana",
+                "qey2hh1"})) return Landscape::Plains;
+    if (one_of({"freportw", "freporte", "freportn", "freeportwest", "freeporteast", "qeynos", "qeynos2",
+                "kaladima", "felwithea", "rivervale", "akanon"})) return Landscape::City;
+    if (one_of({"lavastorm", "soldunga", "soldungb"})) return Landscape::Volcanic;
+    return Landscape::Local;
+}
+
+namespace {
+
+// An invented shared skyline, in world directions (+X north, +Y west). The same pair of summits
+// is seen from opposite sides of the middle of the region. These offsets are scenery, never map coordinates.
+glm::vec2 region_peak(std::string_view zone) {
+    if (iequals(zone, "ecommons")) return {1.0f, 0.23f};
+    if (iequals(zone, "commons")) return {1.0f, -0.23f};
+    if (iequals(zone, "commonlands")) return {1.0f, 0.0f};
+    if (iequals(zone, "qey2hh1")) return {1.0f, -0.38f};
+    if (iequals(zone, "northkarana")) return {0.84f, 0.0f};
+    if (iequals(zone, "southkarana")) return {1.18f, 0.0f};
+    if (iequals(zone, "eastkarana")) return {1.0f, 0.38f};
+    return {};
+}
+
+float sample_angle(std::size_t index, std::size_t count) {
+    return 2.0f * std::numbers::pi_v<float> * static_cast<float>(index) / static_cast<float>(count);
+}
+
+} // namespace
+
+HorizonSkyline horizon_skyline(const HorizonField& field, std::string_view zone) {
+    HorizonSkyline sky;
+    if (!field.valid() || field.ny <= 0 || field.sea.size() != field.at(0, field.ny) || horizon_open_below(zone))
+        return sky;
+    const glm::vec2 half = 0.5f * field.cell * glm::vec2(field.nx, field.ny);
+    sky.center = glm::vec3(field.lo + half, field.land.ground);
+    sky.radius = glm::length(half) + 13000.0f;
+    const Landscape style = horizon_landscape(zone);
+    const glm::vec2 peak = region_peak(zone);
+    const auto seed = shape_of(field.land).seed;
+    const float rugged = std::clamp(field.land.relief / 800.0f, 0.0f, 1.0f);
+    float scale = 0.9f + 0.4f * rugged;
+    if (style == Landscape::Snow || style == Landscape::Alpine || style == Landscape::Volcanic) scale = 1.45f;
+    if (style == Landscape::Plains || style == Landscape::City) scale = 0.78f;
+    if (style == Landscape::Forest) scale = 0.95f;
+    for (std::size_t i = 0; i < sky.samples.size(); ++i) {
+        const float a = sample_angle(i, sky.samples.size());
+        const glm::vec2 dir(std::cos(a), std::sin(a));
+        // Project onto the field boundary along this bearing. Clamping x and y independently would smear
+        // the nearest corner's shore across most of the horizon.
+        const glm::vec2 travel = half / glm::max(glm::abs(dir), glm::vec2(0.0001f));
+        float extra = 0.0f;
+        const auto cell = field.square(glm::vec2(sky.center) + dir * std::min(travel.x, travel.y), extra);
+        const float land = 1.0f - smooth(0.1f, 0.65f, field.sea[cell]);
+        auto ridge = [&](float frequency, std::uint32_t salt) {
+            const float mass = smooth(0.23f, 0.77f, fbm(dir * 2.8f, 3, seed + salt, false));
+            const float crags = fbm(dir * frequency, 5, seed + salt + 1u, true);
+            const float height = 0.022f + mass * (0.052f + 0.19f * crags * crags);
+            if (style == Landscape::Desert)
+                return 0.035f + 0.08f * smooth(0.058f, 0.105f, height) + crags * 0.01f;
+            return height * scale;
+        };
+        sky.samples[i] = {land * ridge(8.0f, 51u), land * (0.04f + ridge(13.0f, 63u)),
+                          style == Landscape::Snow ? land : 0.0f, 0.0f};
+        if (peak.x > 0.0f && dir.x > 0.5f) {
+            const float x = peak.x * dir.y / dir.x - peak.y;
+            const float summit = std::max(0.235f - 1.38f * std::abs(x), 0.19f - 1.7f * std::abs(x - 0.092f));
+            const float crags = 0.022f * fbm({x * 70.0f, 3.0f}, 3, 316u, true);
+            auto& sample = sky.samples[i];
+            sample.y = std::max(sample.y, land * (summit + crags) * dir.x / peak.x);
+            sample.z = land * smooth(0.12f, 0.19f, summit);
+        }
+    }
+    // Knock down isolated needles before the shader adds its finer outcrops. A shore may only lose height.
+    const auto raw = sky.samples;
+    const auto n = raw.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const glm::vec4 mean = (raw[(i + n - 2) % n] + 2.0f * raw[(i + n - 1) % n] + 3.0f * raw[i] +
+                                2.0f * raw[(i + 1) % n] + raw[(i + 2) % n]) / 9.0f;
+        sky.samples[i] = glm::min(raw[i], mean);
+    }
+    return sky;
+}
+
+void horizon_destination(HorizonSkyline& sky, glm::vec2 exit, std::string_view destination) {
+    const Landscape style = horizon_landscape(destination);
+    const glm::vec2 delta = exit - glm::vec2(sky.center);
+    if (style == Landscape::Local || sky.radius <= 0.0f || glm::length(delta) < 256.0f) return;
+    const float bearing = std::atan2(delta.y, delta.x);
+    if (!std::isfinite(bearing)) return;
+    for (std::size_t i = 0; i < sky.samples.size(); ++i) {
+        auto& s = sky.samples[i];
+        if (s.x <= 0.0f) continue; // keep open water clear
+        const float cosine = std::cos(sample_angle(i, sky.samples.size()) - bearing);
+        const float blend = smooth(0.89f, 0.995f, cosine);
+        if (blend <= 0.0f) continue;
+        if (style == Landscape::Alpine || style == Landscape::Snow || style == Landscape::Volcanic) {
+            s.y = glm::mix(s.y, std::min(0.36f, s.y * 1.6f), blend);
+            if (style == Landscape::Snow) s.z = std::max(s.z, blend);
+        } else if (style == Landscape::City) {
+            // A broken wall with towers on the ridge. Its feet always meet the silhouette.
+            if (cosine > 0.994f && s.x > 0.025f) {
+                const float tower = lattice(static_cast<int>(i), 0, 71u);
+                s.w = s.x + 0.014f + 0.043f * tower * tower;
+            }
+        } else if (style == Landscape::Forest) {
+            s.x *= 1.0f + blend * (0.15f + 0.12f * lattice(static_cast<int>(i), 0, 99u));
+        } else {
+            const float target = style == Landscape::Desert ? std::min(0.095f, s.x * 1.2f) : s.x * 0.55f;
+            s.x = glm::mix(s.x, target, blend);
+        }
+        if (s.w > 0.0f) s.w = std::max(s.w, s.x);
+    }
+}
+
+float horizon_visibility(const HorizonSkyline& sky, glm::vec3 eye, float haze_length, float storm) {
+    if (!(sky.radius > 0.0f)) return 0.0f;
+    const float distance = glm::length(eye - sky.center) / sky.radius;
+    return smooth(450.0f, 1750.0f, haze_length) * (1.0f - smooth(0.7f, 0.95f, distance)) *
+           (1.0f - smooth(0.15f, 0.95f, storm));
 }
 
 bool horizon_open_below(std::string_view zone) {
@@ -973,6 +1111,9 @@ std::vector<HorizonTree> horizon_trees(const HorizonField& g, const HorizonMesh&
             // The woods follow the water, thick in the valleys and runnels it wore.
             if (g.terrain) in_woods = std::clamp(0.6f * in_woods + 1.2f * g.terrain->sample(g.terrain->wet, p), 0.0f, 1.0f);
             float keep = in_woods + (1.0f - in_woods) * open_share;
+            // Smaller trees fill gaps at the edge of the woods.
+            const bool sapling = d < 520.0f && rnd(7u) < 0.55f;
+            if (sapling) keep = std::max(keep, 0.42f);
             if (d > kHorizonTreeThin) keep *= kHorizonTreeThin / d;
             if (rnd(3u) >= keep) continue;
             const Point pt = land_point(g, k, p);
@@ -985,7 +1126,7 @@ std::vector<HorizonTree> horizon_trees(const HorizonField& g, const HorizonMesh&
             HorizonTree t;
             t.foot = glm::vec3(p, *z - kHorizonTreeSink);
             t.yaw = rnd(4u) * 6.2831853f;
-            t.scale = 0.8f + 0.4f * rnd(5u);
+            t.scale = (sapling ? 0.38f : 0.8f) + 0.4f * rnd(5u);
             t.pick = rnd(6u);
             found.push_back({d, t});
         }

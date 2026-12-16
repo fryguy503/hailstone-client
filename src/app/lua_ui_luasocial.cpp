@@ -1,25 +1,5 @@
 // Lua socials for the UI packs (game/lua_social.h, mq::ScriptHost): what the Lua social editor and the hot buttons'
 // faces read and change. Socials are numbered 0..119 as hs.OpenSocialEditor numbers them.
-//
-//   hs.LuaSocialRules()                 the server's rules for Lua socials: {mode = "off" | "press" | "full", caps,
-//                                       press_commands, faces}
-//   hs.LuaSocial(n)                     {name, color, lines, lua, press, face, running, hash, rules = {mode, caps, press_commands, faces}}
-//                                       or nil for an empty social
-//   hs.SetLuaSocial(n, t)               t = {name, color, press, face [, lines]}: saved; empty press and face make it
-//                                       a plain social again (with `lines`, up to five, as its command lines), an
-//                                       empty name clears it
-//   hs.LuaSocialFace(n)                 {label, color = {r, g, b}, cooldown, overlay, enabled, tooltip, error} or nil
-//   hs.LuaSocialDryRun(n [, t [, mods]]) the commands the press would send: {ok, lines, error, mode}; t gives unsaved
-//                                       code, mods = {shift, ctrl, alt}
-//   hs.PressLuaSocial(n), hs.StopLuaSocial(n)
-//   hs.LuaSocialExport(n [, t])         the share text of social n (Lua or plain), or of t = {name, color, press,
-//                                       face, lines} (an editor's unsaved social);
-//   hs.LuaSocialImport(text)            -> {name, color, press, face, lua, lines} or nil, why
-//   hs.LuaComplete(before)              completion for the editor at the end of `before`: start (1-based, where the
-//                                       word begins), {names}: mq.TLO paths, mq.*, button.*
-//   hs.LuaSocialEditRequest()           a social the editor was asked to open (a right click, /luasocial), or nil
-//   hs.OpenLuaSocialEditor(n), hs.FreeSocial(), hs.SocialToCursor(n)
-//   hs.SocialColors()                   the 20 social colours as {r, g, b} (the social editor's colour buttons)
 
 #include <algorithm>
 #include <array>
@@ -145,12 +125,15 @@ void push_file(lua_State* L, const game::LuaSocialFile& f) {
     lua_setfield(L, -2, "lines");
 }
 
+// hs.LuaSocialRules() -> {mode, caps, press_commands, faces}. Mode is "off", "press" or "full".
 int LuaSocialRules(lua_State* L) {
     UiHost& h = host_of(L);
     push_rules(L, h.scripts ? h.scripts->button_rules({}) : plugin::ButtonRules{});
     return 1;
 }
 
+// hs.LuaSocial(n) -> {name, color, lines, lua, press, face, running, hash, rules}, or nil for an empty
+// or unavailable social. Socials are numbered 0..119. The five command lines are numbered 1..5.
 int LuaSocial(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -182,6 +165,8 @@ int LuaSocial(lua_State* L) {
     return 1;
 }
 
+// hs.SetLuaSocial(n, {name, color, press, face [, lines]}) -> true, or no results for an unavailable slot.
+// An empty name clears the slot. Empty press and face code select a plain social with up to five lines.
 int SetLuaSocial(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -219,6 +204,8 @@ int SetLuaSocial(lua_State* L) {
     return 1;
 }
 
+// hs.LuaSocialFace(n) -> {label, color, cooldown, overlay, enabled, tooltip, error}, or no results without
+// a face or error. Color (an RGB triple) and error are optional.
 int LuaSocialFace(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -246,6 +233,8 @@ int LuaSocialFace(lua_State* L) {
     return 1;
 }
 
+// hs.LuaSocialDryRun(n [, code [, mods]]) -> {ok, lines, error, mode}, or no results without a slot or scripts.
+// Pass {press, face} for unsaved code and {shift, ctrl, alt} for modifiers. The commands are collected locally.
 int LuaSocialDryRun(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -308,6 +297,8 @@ int LuaSocialDryRun(lua_State* L) {
     return 1;
 }
 
+// hs.PressLuaSocial(n) -> true on a handled press (including stopping a running social), false on refusal,
+// or no results without a Lua social or script host.
 int PressLuaSocial(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -321,6 +312,7 @@ int PressLuaSocial(lua_State* L) {
     return 1;
 }
 
+// hs.StopLuaSocial(n) -> true if a running Lua social was told to stop, false otherwise.
 int StopLuaSocial(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -328,6 +320,8 @@ int StopLuaSocial(lua_State* L) {
     return 1;
 }
 
+// hs.LuaSocialExport(n [, draft]) -> share text, or no results without a slot. A draft of
+// {name, color, press, face, lines} exports the editor's unsaved values.
 int LuaSocialExport(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -364,6 +358,7 @@ int LuaSocialExport(lua_State* L) {
     return 1;
 }
 
+// hs.LuaSocialImport(text) -> {name, color, press, face, lua, lines}, or nil and a reason. Leaves slots unchanged.
 int LuaSocialImport(lua_State* L) {
     const char* text = luaL_checkstring(L, 1);
     auto& f = plugin::lua_keep<std::optional<game::LuaSocialFile>>(L); // across push_file (plugin/lua_keep.h)
@@ -379,9 +374,6 @@ int LuaSocialImport(lua_State* L) {
 
 // ---------------------------------------------------------------- completion
 
-constexpr const char* kMqNames[] = {
-    "TLO", "cmd", "cmdf", "delay", "event", "unevent", "doevents", "flushevents", "bind", "unbind", "parse", "gettime",
-    "exit", "getAllSpawns", "getFilteredSpawns", "pickle", "imgui", "configDir", "luaDir"};
 constexpr const char* kButtonNames[] = {"social", "bar", "button", "shift", "ctrl", "alt", "presses"};
 
 bool is_ident(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
@@ -419,6 +411,8 @@ std::optional<std::string> lua_tlo_path(std::string_view before) {
     return out;
 }
 
+// hs.LuaComplete(before) -> first byte of the word (1-based), array of up to 50 suggested names.
+// Completes mq, mq.TLO paths and button at the end of the text without evaluating the expression.
 int LuaComplete(lua_State* L) {
     UiHost& h = host_of(L);
     std::size_t len = 0;
@@ -441,7 +435,13 @@ int LuaComplete(lua_State* L) {
         if (auto path = lua_tlo_path(before); path && h.registry && h.tlo_context) {
             items = h.registry->complete(h.tlo_context(), *path);
         } else if (ends_with_object("mq")) {
-            take(kMqNames);
+            take(mq::kMqNames);
+        } else if (ends_with_object("mq.imgui")) {
+            take(mq::kMqImguiNames);
+        } else if (ends_with_object("mq.web")) {
+            take(mq::kMqWebNames);
+        } else if (ends_with_object("mq.LinkTypes")) {
+            take(mq::kMqLinkNames);
         } else if (ends_with_object("button")) {
             take(kButtonNames);
         }
@@ -458,8 +458,8 @@ int LuaComplete(lua_State* L) {
 
 // ---------------------------------------------------------------- opening, new socials
 
-// The request is the player's (a right click, /luasocial) and is taken once, by the pack's editor: a plugin's code in
-// the UI gets nil and leaves it.
+// hs.LuaSocialEditRequest() -> requested social number (0..119), taken once by the pack's editor.
+// Returns no results when empty or called from a plugin. A plugin leaves the request pending.
 int LuaSocialEditRequest(lua_State* L) {
     UiHost& h = host_of(L);
     if (h.lua_social_edit < 0 || !ui::lua::LuaUi::caller_tag().empty()) return 0;
@@ -469,6 +469,7 @@ int LuaSocialEditRequest(lua_State* L) {
     return 1;
 }
 
+// hs.OpenLuaSocialEditor(n) -> no results. Requests the editor for a valid slot (0..119).
 int OpenLuaSocialEditor(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -476,7 +477,7 @@ int OpenLuaSocialEditor(lua_State* L) {
     return 0;
 }
 
-// The first empty social, or nil.
+// hs.FreeSocial() -> first empty social number (0..119), or no results when none is available.
 int FreeSocial(lua_State* L) {
     UiHost& h = host_of(L);
     if (!h.hot_buttons) return 0;
@@ -488,7 +489,8 @@ int FreeSocial(lua_State* L) {
     return 0;
 }
 
-// The social as a hot button on the cursor, to drop on a bar.
+// hs.SocialToCursor(n) -> true on putting the social on the cursor as a hot button, or no results for an empty
+// or unavailable slot.
 int SocialToCursor(lua_State* L) {
     UiHost& h = host_of(L);
     int n = social_arg(L, 1);
@@ -502,6 +504,7 @@ int SocialToCursor(lua_State* L) {
     return 1;
 }
 
+// hs.SocialColors() -> array of 20 RGB triples. Index 1 holds social color 0.
 int SocialColors(lua_State* L) {
     lua_createtable(L, 20, 0);
     for (int i = 0; i < 20; ++i) {

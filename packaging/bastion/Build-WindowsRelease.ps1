@@ -218,6 +218,10 @@ $legacyBulkHashes = @(
     'c4d85c7ea329f8fa9ef8340c9c9a609b03a59f0feeb28682702206002f355f75' # Preview 26
     '192d05628ea6879693cad11cadb3ddedc44598fcaa8de7a1662c0afc61d62ffa' # Previews 28 and 29
 )
+$legacyOptionsHashes = @(
+    '8b5c652950901e6faab9b3b4a7f77624da86cfb57a2e710613cc7feec205cff5' # Bastion 1.0.0
+    'a48c6f5848cef31006db4b78abf6c1416e0a218bb2de606cded440ccf14c5bdb' # Bastion 1.1.0
+)
 $cacheOptions = @(Get-DependencyCacheOptions)
 $buildLock = $null
 if ($BuildDirectory) {
@@ -237,6 +241,7 @@ try {
         '-DHAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256=3eaf7ce3339fcf95702984f37e7c55a67763045040eabba932711917a77ffead'
         "-DHAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256=$($legacyBulkHashes -join ';')"
         '-DHAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256=9c26936573eade7c02b90aa91f660c90851165f1c82bc4997f098c8953e57fa8'
+        "-DHAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256=$($legacyOptionsHashes -join ';')"
         '-DHAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256=c28146ea5b8e9bf137b59c893ef8cfab4882a4868912faa6776c1a92347cdafc'
         '-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=TRUE', '-DCMAKE_DISABLE_FIND_PACKAGE_glm=TRUE'
         '-DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=TRUE', '-DHAILSTONE_GLSLC=OFF', "-DHAILSTONE_GLSLANG=$Glslang"

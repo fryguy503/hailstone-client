@@ -141,6 +141,31 @@ TEST_CASE("Plugin UI: a menu entry's command runs as its owner") {
     CHECK(plugin::caller_name().empty());
 }
 
+TEST_CASE("Plugin UI: observed menu entries survive reordering and expire on replacement and reload") {
+    SandboxUi s;
+    std::vector<std::string> sent;
+    s.host.submit_chat = [&](const std::string& line) { sent.push_back(line); };
+    s.host.plugin_caps = [](std::string_view) { return plugin::kCapAll; };
+    s.bridge.add_menu({"A", "First", "/first"});
+    s.bridge.add_menu({"B", "Second", "/second"});
+    s.add_folder("plugin:A");
+    s.frame();
+    const auto token = s.run("", "return hs.UI.plugins.Menu()[2].token");
+    REQUIRE_FALSE(token.empty());
+    const auto activate = "return hs.UI.plugins.MenuActivate(" + token + ")";
+    CHECK(s.run("plugin:A", activate) == "false");
+    s.bridge.remove("A");
+    CHECK(s.run("", activate) == "true");
+    s.bridge.add_menu({"B", "Second", "/changed"});
+    CHECK(s.run("", activate) == "false");
+    const auto next = s.run("", "return hs.UI.plugins.Menu()[1].token");
+    s.bridge.remove("B");
+    s.bridge.add_menu({"B", "Second", "/changed"});
+    CHECK(s.run("", "return hs.UI.plugins.MenuActivate(" + next + ")") == "false");
+    REQUIRE(sent.size() == 1);
+    CHECK(sent.front() == "/second");
+}
+
 // A plugin's code reaches only its own exported functions, options and menu entries; the pack reaches all of them.
 TEST_CASE("Plugin UI: a plugin cannot drive another's functions, options or menu entries") {
     SandboxUi s;
@@ -163,6 +188,11 @@ TEST_CASE("Plugin UI: a plugin cannot drive another's functions, options or menu
     s.frame();
 
     // The pack: everyone's.
+    CHECK(s.run("", "return hs.UI.plugins.HasFunction('B','f')") == "true");
+    CHECK(s.run("", "return hs.UI.plugins.HasFunction('B','unknown')") == "false");
+    CHECK(s.run("plugin:A", "return hs.UI.plugins.HasFunction('B','f')") == "false");
+    CHECK(s.run("plugin:A", "return hs.UI.plugins.HasFunction('A','f')") == "true");
+    CHECK(calls.empty());
     CHECK(s.run("", "PB = hs.Plugin('B') return PB.f() .. hs.Plugin('A').f()") == "BA");
     CHECK(s.run("", "hs.SetPluginOption('B', 'o', 4) return #hs.PluginOptions()") == "2");
     CHECK(b_value == 4);
@@ -504,9 +534,8 @@ TEST_CASE("Plugin UI: modular contract aliases retain caller identity and nested
     s.add_folder("plugin:A");
     s.frame();
 
-    // `eq`, the name up to 0.7, stays for good, in the pack's own code as in an add-on's: the same table as hs.
-    CHECK(s.run("", "return hs.UI ~= nil and eq == hs") == "true");
-    CHECK(s.run("plugin:R", "return hs.UI ~= nil and eq == hs") == "true");
+    CHECK(s.run("", "return hs.UI ~= nil and eq == nil") == "true");
+    CHECK(s.run("plugin:R", "return hs.UI ~= nil and eq == nil") == "true");
 
     const std::string action = "return tostring(hs.UI.windows.ClickChild('NoWnd', 'X'))";
     CHECK(s.run("", action) == "false");
@@ -566,7 +595,7 @@ TEST_CASE("Plugin UI: retained modular aliases keep caller checks after real API
                             "tostring(hs.UI.windows.ClickChild('NoWnd','X'))") == "false:false");
 }
 
-TEST_CASE("Plugin UI: deprecated addon namespace is the same guarded view without a root alias") {
+TEST_CASE("Plugin UI: native and script folders expose guarded hs without the eq alias") {
     SandboxUi s;
     s.host.in_game = true;
     s.caps["plugin:legacy"] = plugin::kCapRead | plugin::kCapUi;
@@ -579,43 +608,45 @@ TEST_CASE("Plugin UI: deprecated addon namespace is the same guarded view withou
     }, plugin::UiBridge::Kind::Script);
     for (const char* tag : {"plugin:legacy", "script:legacy"})
         s.add_folder(tag, R"lua(
-local owner=eq.Plugin('legacy')
-legacyRead=eq.InGame() and owner.read()
-ui.window('Legacy addon##'..owner.owner,function() legacyDraw=eq.InGame() end)
+assert(eq == nil and _G.eq == nil)
+local owner=hs.Plugin('legacy')
+legacyRead=hs.InGame() and owner.read()
+ui.window('Legacy addon##'..owner.owner,function() legacyDraw=eq == nil and hs.InGame() end)
 )lua");
     s.frame();
-    CHECK(s.run("", "return hs.UI ~= nil and eq == hs and rawget(_G,'eq') == hs") == "true");
+    CHECK(s.run("", "return hs.UI ~= nil and eq == nil and rawget(_G,'eq') == nil") == "true");
     CHECK(s.run("plugin:legacy", "return legacyRead .. ':' .. tostring(legacyDraw)") == "native:true");
     CHECK(s.run("script:legacy", "return legacyRead .. ':' .. tostring(legacyDraw)") == "script:true");
     for (const char* tag : {"plugin:legacy", "script:legacy"}) {
-        CHECK(s.run(tag, "return eq == hs and eq.UI == hs.UI and eq.ClickChild == hs.ClickChild") == "true");
-        CHECK(s.run(tag, "return type(eq.SpellBook)..':'..type(eq.AbilityBook)..':'..type(eq.ItemIcon)..':'.."
-                         "type(eq.SpellIcon)..':'..type(eq.ShowSpell)") == "function:function:function:function:function");
-        CHECK(s.run(tag, "eq.InGame = function() return false end").find("cannot be changed") != std::string::npos);
-        CHECK(s.run(tag, "eq.UI.windows.ClickChild = function() return true end").find("cannot be changed") != std::string::npos);
+        CHECK(s.run(tag, "return eq == nil and rawget(_G,'eq') == nil and hs.UI.windows.ClickChild == hs.ClickChild") == "true");
+        CHECK(s.run(tag, "return pcall(function() return eq.InGame() end)") == "false");
+        CHECK(s.run(tag, "return type(hs.SpellBook)..':'..type(hs.AbilityBook)..':'..type(hs.ItemIcon)..':'.."
+                         "type(hs.SpellIcon)..':'..type(hs.ShowSpell)") == "function:function:function:function:function");
+        CHECK(s.run(tag, "hs.InGame = function() return false end").find("cannot be changed") != std::string::npos);
+        CHECK(s.run(tag, "hs.UI.windows.ClickChild = function() return true end").find("cannot be changed") != std::string::npos);
     }
-    CHECK(s.run("plugin:legacy", "return tostring(eq.ClickChild('NoWnd','X'))") == "nil");
-    CHECK(s.run("script:legacy", "return tostring(eq.ClickChild('NoWnd','X'))") == "false");
+    CHECK(s.run("plugin:legacy", "return tostring(hs.ClickChild('NoWnd','X'))") == "nil");
+    CHECK(s.run("script:legacy", "return tostring(hs.ClickChild('NoWnd','X'))") == "false");
     s.caps["plugin:legacy"] |= plugin::kCapActions;
-    CHECK(s.run("plugin:legacy", "return tostring(eq.ClickChild('NoWnd','X'))") == "false");
+    CHECK(s.run("plugin:legacy", "return tostring(hs.ClickChild('NoWnd','X'))") == "false");
     s.caps["plugin:legacy"] &= ~plugin::kCapActions;
-    CHECK(s.run("plugin:legacy", "return tostring(eq.ClickChild('NoWnd','X'))") == "nil");
+    CHECK(s.run("plugin:legacy", "return tostring(hs.ClickChild('NoWnd','X'))") == "nil");
 }
 
-TEST_CASE("Plugin UI: the eq alias in add-ons retains reload generations and removed-owner checks") {
+TEST_CASE("Plugin UI: hs in add-ons retains reload generations and removed-owner checks") {
     SandboxUi s;
     s.caps["plugin:legacy"] = plugin::kCapRead | plugin::kCapUi;
     s.add_pack_file("shared.lua", "LEGACY_SAVED={}\n");
     s.add_folder("plugin:legacy", R"lua(
-LEGACY_SAVED.click=eq.ClickChild
-LEGACY_SAVED.register=eq.UI.extensions.RegisterAction
+LEGACY_SAVED.click=hs.ClickChild
+LEGACY_SAVED.register=hs.UI.extensions.RegisterAction
 version=1
 )lua");
     s.frame();
     CHECK(s.run("", "return tostring(LEGACY_SAVED.click('NoWnd','X'))") == "nil");
     const auto file = s.folders[0].dir / "w.lua";
     const auto before = fs::last_write_time(file);
-    std::ofstream(file) << "version=2;legacy_reload=eq==hs\n";
+    std::ofstream(file) << "version=2;legacy_reload=eq==nil and hs.UI~=nil\n";
     fs::last_write_time(file, before + std::chrono::seconds(2));
     s.lua->rescan_for_test();s.frame();
     CHECK(s.run("plugin:legacy", "return version==2 and legacy_reload") == "true");
@@ -624,32 +655,45 @@ version=1
     CHECK(s.run("", "return tostring(LEGACY_SAVED.click('NoWnd','X'))") == "false");
     s.lua->set_folders({});s.frame();
     CHECK(s.run("", "local result=LEGACY_SAVED.click('NoWnd','X');return tostring(result)") == "nil");
-    CHECK(s.run("", "return hs.UI ~= nil and eq == hs") == "true");
+    CHECK(s.run("", "return hs.UI ~= nil and eq == nil") == "true");
 }
 
-TEST_CASE("Plugin UI: interface roots written against eq share the API without widening addon views") {
+TEST_CASE("Plugin UI: an old eq file fails and reloading it with hs preserves add-on ownership") {
     SandboxUi s;
     s.host.in_game = true;
     s.caps["plugin:legacy"] = plugin::kCapRead | plugin::kCapUi;
-    s.add_pack_file("legacy.lua", R"lua(
-rootLoaded=eq.InGame() and eq==hs and eq.UI==hs.UI
-rootClick=eq.ClickChild
-ui.window('Legacy root',function() rootDraw=eq.InGame() end)
-)lua");
-    s.add_folder("plugin:legacy", "addonLoaded=eq==hs and eq.InGame()\n");
+    s.add_pack_file("legacy.lua", "rootLoaded=eq.InGame()\n");
+    s.add_folder("plugin:legacy", "addonLoaded=eq==nil and hs.InGame()\n");
     s.frame();
-    CHECK(s.run("", "return rootLoaded and rootDraw and eq.UI.Supports('windows','ClickChild')") == "true");
-    CHECK(s.run("", "return eq==hs and eq.UI.windows.ClickChild==hs.ClickChild") == "true");
-    CHECK(s.run("", "return tostring(eq.ClickChild('NoWnd','X'))") == "false");
-    CHECK(s.run("plugin:legacy", "return addonLoaded and eq==hs and eq.UI==hs.UI") == "true");
-    CHECK(s.run("plugin:legacy", "return tostring(eq.ClickChild('NoWnd','X')) .. ':' .. tostring(rootClick('NoWnd','X'))") == "nil:nil");
-    CHECK(s.run("plugin:legacy", "eq.ClickChild=function()return true end").find("cannot be changed") != std::string::npos);
-    CHECK(s.run("", "return eq.ClickChild==hs.ClickChild") == "true");
+    const auto errors = s.lua->load_status().errors;
+    REQUIRE(errors.size() == 1);
+    CHECK(errors.front().find("eq") != std::string::npos);
+    CHECK(s.run("", "return rootLoaded == nil and eq == nil") == "true");
+    CHECK(s.run("plugin:legacy", "return addonLoaded") == "true");
+
+    const auto file = s.scratch.path() / "pack" / "legacy.lua";
+    const auto before = fs::last_write_time(file);
+    s.add_pack_file("legacy.lua", R"lua(
+rootLoaded=hs.InGame() and eq==nil
+rootClick=hs.ClickChild
+ui.window('Legacy root',function() rootDraw=hs.InGame() and eq==nil end)
+)lua");
+    fs::last_write_time(file, before + std::chrono::seconds(2));
+    s.lua->rescan_for_test();
+    s.frame();
+    REQUIRE(s.lua->load_status().errors.empty());
+    CHECK(s.run("", "return rootLoaded and rootDraw and hs.UI.Supports('windows','ClickChild')") == "true");
+    CHECK(s.run("", "return eq==nil and hs.UI.windows.ClickChild==hs.ClickChild") == "true");
+    CHECK(s.run("", "return tostring(hs.ClickChild('NoWnd','X'))") == "false");
+    CHECK(s.run("plugin:legacy", "return addonLoaded and eq==nil and hs.UI~=nil") == "true");
+    CHECK(s.run("plugin:legacy", "return tostring(hs.ClickChild('NoWnd','X')) .. ':' .. tostring(rootClick('NoWnd','X'))") == "nil:nil");
+    CHECK(s.run("plugin:legacy", "hs.ClickChild=function()return true end").find("cannot be changed") != std::string::npos);
+    CHECK(s.run("", "return rootClick==hs.ClickChild") == "true");
     s.lua->add_ui_api([&](lua_State* L) { s.api->register_functions(L); });
-    CHECK(s.run("", "return eq==hs and eq.UI==hs.UI and eq.UI.windows.ClickChild==hs.ClickChild") == "true");
-    CHECK(s.run("plugin:legacy", "return tostring(eq.UI.windows.ClickChild('NoWnd','X'))") == "nil");
+    CHECK(s.run("", "return eq==nil and rawget(_G,'eq')==nil and hs.UI.windows.ClickChild==hs.ClickChild") == "true");
+    CHECK(s.run("plugin:legacy", "return eq==nil and tostring(hs.UI.windows.ClickChild('NoWnd','X'))") == "nil");
     s.caps["plugin:legacy"] |= plugin::kCapActions;
-    CHECK(s.run("plugin:legacy", "return tostring(eq.ClickChild('NoWnd','X'))") == "false");
+    CHECK(s.run("plugin:legacy", "return tostring(hs.ClickChild('NoWnd','X'))") == "false");
 }
 
 // While the player is asked about a server's compiled plugins, no plugin can draw over the question (ui.Foreground),

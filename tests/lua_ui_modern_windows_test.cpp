@@ -114,6 +114,8 @@ B = { sent = {}, to = "Bob", coin = "5" }
 hs = {
   InGame = function() return true end,
   Money = function() return 100, 0, 0, 0 end,
+  WindowText = function(_, child) return child == "MW_Session" and (B.session or "1") or "" end,
+  ChildShown = function(_, child) return child == "MW_ParcelPage" end,
   Parcels = function() return {}, 0, false, false, nil, nil end,
   ItemJob = function() return nil end,
   SendParcelMoney = function(...) B.sent[#B.sent + 1] = table.concat({ ... }, ",") end,
@@ -157,6 +159,13 @@ ui.Text = function(t, ...) if t:find("^Send ") then B.asked = t end return text(
         frames(1);
         REQUIRE(luaL_dostring(L, "B.button = 'Cancel'") == LUA_OK);
         frames(3);
+        CHECK(eval("#B.sent") == "1");
+        // A new merchant must never submit a pending confirmation from the old one.
+        REQUIRE(luaL_dostring(L, "B.press = '##sendmoneybtn'") == LUA_OK);
+        frames(1);
+        CHECK(eval("B.asked") == "Send 5 platinum to Someone?");
+        REQUIRE(luaL_dostring(L, "B.session = '2'; B.button = 'Send'") == LUA_OK);
+        frames(2);
         CHECK(eval("#B.sent") == "1");
     });
 }

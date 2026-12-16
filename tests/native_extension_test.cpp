@@ -459,6 +459,7 @@ TEST_CASE("plugin windows: its ui/<pack>/ folder, hs.Plugin calls, options and m
                                          "ui.window('ExtWin', function()\n"
                                          "  local p = hs.Plugin('ExtendTest')\n"
                                          "  info = p and p.info('hello', {key = 'k'})\n"
+                                         "  nodes = p and p.nodes({{}, {42, 'A\\0B'}}, {kind='mixed', [9]=false}, nil)\n"
                                          "  via_call = p and p.call('info').level\n"
                                          "  missing = p and p.nope()\n"
                                          "end)\n";
@@ -492,6 +493,7 @@ TEST_CASE("plugin windows: its ui/<pack>/ folder, hs.Plugin calls, options and m
         frame();
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "info and info.echo") == "hello");
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "info and info.field") == "k");
+        CHECK(lua_eval_in(lua, "plugin:ExtendTest", "nodes") == "3");
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "info and info.level") == "50");
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "info and #info.rows") == "3");
         CHECK(lua_eval_in(lua, "plugin:ExtendTest", "info and info.rows[3]") == "3");

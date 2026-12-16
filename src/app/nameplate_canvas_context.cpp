@@ -75,7 +75,7 @@ void fill_nameplate_canvas_candidate(game::NameplateCanvasCandidate& candidate,
         if (leadership.raid_marks[i] == spawn.id) context.raid_mark = static_cast<std::uint32_t>(i + 1);
     }
     context.aggro_percent.reset();
-    if (connection.aggro().target_id == spawn.id && connection.aggro().received[net::kAggroPlayer])
+    if (connection.aggro().meter_id() == spawn.id && connection.aggro().received[net::kAggroPlayer])
         context.aggro_percent = percent(connection.aggro().pct[net::kAggroPlayer]);
     const auto& spells = connection.spell_state();
     const auto now = frame_ms >= 0 ? frame_ms : net::GameConnection::now_ms();

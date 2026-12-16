@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "app/actions_ui.h"
+#include "app/character_select.h"
 #include "app/fast_camp_option.h"
 #include "app/spawn_interaction.h"
 #include "assets/character.h"
@@ -642,6 +643,43 @@ TEST_CASE("mock server: world auth, character select and zone-in, with the origi
     // The only test that keeps the default SessionOptions: 150 ms multi-buffer hold, 20 ms service pass.
     Rig rig(MockConfig::standard(), ConnectionOptions{});
     check_full_zone_in(rig);
+}
+
+TEST_CASE("mock server: delete dispatch checks the confirmed character and roster again") {
+    auto config = MockConfig::standard();
+    config.characters.push_back(config.characters.front());
+    config.characters.back().name = "Beryl";
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_character_select());
+    auto& conn = rig.conn;
+    REQUIRE(conn.characters().size() == 2);
+    ui::CharacterSelectView v;
+    v.server_name = "World One";
+    v.roster = conn.characters_serial();
+    v.characters.resize(2);
+    v.characters[0].name = "Gennro";
+    v.characters[1].name = "Beryl";
+    v.selected = 0;
+    v.confirmed = v.choice();
+    v.selected = 1;
+    CHECK_FALSE(app::delete_confirmed_character(conn, v));
+    v.selected = 0;
+    std::swap(v.characters[0], v.characters[1]);
+    CHECK_FALSE(app::delete_confirmed_character(conn, v));
+    std::swap(v.characters[0], v.characters[1]);
+    v.server_name = "World Two";
+    CHECK_FALSE(app::delete_confirmed_character(conn, v));
+    v.server_name = "World One";
+    rig.server.world.send_reliable(encode(conn.characters()));
+    REQUIRE(rig.until([&] { return conn.characters_serial() != v.roster; }));
+    v.roster = conn.characters_serial();
+    CHECK_FALSE(app::delete_confirmed_character(conn, v));
+    CHECK(MockEqServer::count(rig.server.world_log, Op::DeleteCharacter) == 0);
+    v.confirmed = v.choice();
+    REQUIRE(app::delete_confirmed_character(conn, v));
+    REQUIRE(rig.until([&] { return conn.characters().size() == 1; }));
+    CHECK(conn.characters().front().name == "Beryl");
+    CHECK(MockEqServer::count(rig.server.world_log, Op::DeleteCharacter) == 1);
 }
 
 TEST_CASE("mock server: the advertised character limit gates creation until the roster shrinks") {

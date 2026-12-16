@@ -39,6 +39,24 @@ struct AccessibilityReset {
 
 } // namespace
 
+TEST_CASE("Accessibility: plate labels follow consider level independently of the palette") {
+    AccessibilityReset reset;
+    game::Spawn npc;
+    npc.is_npc = true;
+    npc.level = 65;
+    game::set_accessibility({});
+    CHECK(game::plate_con_label(npc, 65, 0).empty());
+    game::Accessibility options;
+    options.con_labels = true;
+    options.colour_vision = game::ColourVision::Tritanopia;
+    game::set_accessibility(options);
+    CHECK(game::plate_con_label(npc, 65, 0) == "White");
+    CHECK(game::plate_con_label(npc, 1, 0) == "Red");
+    CHECK(game::plate_con_label(npc, 0, 0).empty());
+    npc.is_corpse = true;
+    CHECK(game::plate_con_label(npc, 65, 0).empty());
+}
+
 TEST_CASE("Accessibility: off keeps the client's own con colours") {
     AccessibilityReset reset;
     game::set_accessibility({});

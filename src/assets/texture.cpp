@@ -1,4 +1,5 @@
 #include "assets/texture.h"
+#include "assets/dds_mips.h"
 #include "assets/png_read.h"
 
 #include <algorithm>
@@ -229,6 +230,7 @@ struct DdsHeader {
     std::uint32_t pf_flags = 0, pf_fourcc = 0, pf_bits = 0;
     std::uint32_t r_mask = 0, g_mask = 0, b_mask = 0, a_mask = 0;
     std::uint32_t caps2 = 0;
+    bool single_2d = true;
     std::uint32_t dxgi_format = 0; // with FourCC DX10
 };
 
@@ -256,7 +258,11 @@ DdsHeader read_dds_header(ByteReader& r) {
     r.skip(12);
     if ((h.pf_flags & DDPF_FOURCC) && h.pf_fourcc == fourcc("DX10")) {
         h.dxgi_format = r.le<std::uint32_t>();
-        r.skip(16); // dimension, misc flags, array size, misc flags 2
+        const auto dimension = r.le<std::uint32_t>();
+        const auto flags = r.le<std::uint32_t>();
+        const auto count = r.le<std::uint32_t>();
+        h.single_2d = dimension == 3 && !(flags & 0x4) && count == 1; // TEXTURE2D, not a cube or array
+        r.skip(4); // misc flags 2
     }
     return h;
 }
@@ -301,14 +307,11 @@ std::string describe_dds(const DdsHeader& h) {
     return s;
 }
 
-Image decode_dds(std::span<const std::byte> data) {
-    ByteReader r(data);
-    DdsHeader h = read_dds_header(r);
+std::optional<MaskFormat> dds_format(const DdsHeader& h, Image& img) {
     if (h.width == 0 || h.height == 0 || h.width > kMaxDimension || h.height > kMaxDimension ||
         std::uint64_t{h.width} * h.height > kMaxTexels)
         fail("DDS dimensions out of range");
 
-    Image img;
     img.width = h.width;
     img.height = h.height;
     std::optional<MaskFormat> mask;
@@ -360,6 +363,14 @@ Image decode_dds(std::span<const std::byte> data) {
         fail("unsupported DDS pixel format flags");
     }
 
+    return mask;
+}
+
+Image decode_dds(std::span<const std::byte> data) {
+    ByteReader r(data);
+    DdsHeader h = read_dds_header(r);
+    Image img;
+    auto mask = dds_format(h, img);
     // Uncompressed levels are tightly packed at bit_count per pixel.
     auto source_size = [&](std::uint32_t w, std::uint32_t ht) {
         return mask ? std::size_t(w) * ht * mask->bytes : mip_size(img.format, w, ht);
@@ -890,6 +901,40 @@ const TextureDecoder* registered_decoder(std::span<const std::byte> data) {
 }
 
 } // namespace
+
+std::optional<DdsMipTail> dds_mip_tail(std::span<const std::byte> header, std::size_t file_size,
+                                       std::uint32_t max_side) {
+    if (!starts_with(header, "DDS ")) return std::nullopt;
+    try {
+        ByteReader r(header);
+        const auto h = read_dds_header(r);
+        if (!h.single_2d || h.depth > 1 || (h.caps2 & (DDSCAPS2_CUBEMAP | DDSCAPS2_VOLUME)) ||
+            std::max(h.width, h.height) > std::min(max_side, 256u << kMaxPackDrop) ||
+            h.mip_count > full_chain_length(h.width, h.height) || r.position() > file_size)
+            return std::nullopt;
+        Image img;
+        if (dds_format(h, img) || (img.format != PixelFormat::BC4 && img.format != PixelFormat::BC5 &&
+                                   img.format != PixelFormat::BC7))
+            return std::nullopt;
+        std::size_t pos = r.position(), offset = pos;
+        unsigned drop = 0;
+        for (unsigned level = 0; level < h.mip_count; ++level) {
+            const auto w = level_dim(h.width, level), ht = level_dim(h.height, level);
+            const auto bytes = mip_size(img.format, w, ht);
+            if (bytes > file_size - pos) return std::nullopt;
+            pos += bytes;
+            if (std::max(w, ht) > 256) {
+                ++drop;
+                offset = pos;
+            }
+        }
+        if (!drop || h.mip_count <= drop + 1 || pos != file_size) return std::nullopt;
+        return DdsMipTail{img.format, level_dim(h.width, drop), level_dim(h.height, drop),
+                          h.mip_count - drop, drop, r.position(), offset};
+    } catch (const std::exception&) {
+        return std::nullopt; // The ordinary decoder supplies diagnostics for invalid headers.
+    }
+}
 
 bool register_texture_decoder(const TextureDecoder& decoder) {
     if (!decoder.matches || !decoder.decode || !decoder.describe) return false;

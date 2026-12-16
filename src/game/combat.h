@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <glm/glm.hpp>
 
@@ -53,6 +54,8 @@ struct ConLevelInput {
 std::uint32_t con_level_value(const ConLevelInput& in);
 // PcClient::GetConLevel for a spawn and the server's PvP rule set.
 Con con_level(const Spawn& target, int my_level, std::int32_t pvp_rules);
+// Optional nameplate label, following the same con as the target tint. Empty for unknown levels.
+std::string_view plate_con_label(const Spawn& spawn, int my_level, std::int32_t pvp_rules);
 // The chat colour BuildConsiderMessage prints in (2 green, 18 light blue, 4
 // blue, 10 white, 15 yellow, 13 red, 6 gray).
 std::uint32_t con_chat_color(Con con);

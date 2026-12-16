@@ -7,6 +7,7 @@
 #include <chrono>
 #include <utility>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +43,19 @@ private:
     std::shared_ptr<State> state_; // shared with the callback, which may come after this is gone
 };
 
+// The in-client alternative to the operating system's mouse/keyboard folder dialog. An empty path lists
+// starting points. Keep the candidate separate from the checked folder until the player chooses it.
+struct AssetBrowser {
+    struct Listing {
+        std::vector<std::pair<std::string, std::filesystem::path>> folders;
+        std::string error;
+    };
+    std::filesystem::path directory;
+    Listing listing;
+    std::future<Listing> pending;
+    void open(std::filesystem::path path);
+};
+
 struct AssetPickerView {
     std::string folder;              // the folder looked at (typed, picked or from the recent list)
     std::optional<AssetFolderCheck> check; // its check; nullopt until there is a folder
@@ -52,6 +66,9 @@ struct AssetPickerView {
     std::string conflict;            // why the folder cannot be used although it passed the check (data_folder_conflict)
     bool cancel = false;             // Cancel in place of Quit: the game goes on with its folder (the login screen's)
     bool window_closed = false;      // run_asset_picker ended because the window was closed
+    bool gamepad_enabled = true;
+    bool gamepad_active = false;
+    std::optional<AssetBrowser> browser;
     // Which recent folders are not there any more, looked at once a second rather than every frame.
     std::vector<std::pair<std::string, bool>> recent_gone;
     std::chrono::steady_clock::time_point recent_checked{};

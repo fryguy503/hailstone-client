@@ -60,6 +60,11 @@ premultiplied variants; none occur).
   texture packs.
 - A level holds `ceil(w/4)·ceil(h/4)` blocks, each 8 bytes (BC1, BC4) or 16 bytes.
 
+For [streamed zone packs](../graphics.md#adaptive-texture-streaming), `dds_mip_tail` uses the same header
+and format checks as the full decoder. It sums the block rows from byte 128 (148 for DX10), with each
+dimension clamped to at least one texel. Direct reads require a single 2D image, at least two retained
+levels and an exact file size for the declared levels. Other layouts use the regular decoder.
+
 **Mip count.** `max(1, dwMipMapCount)`, clamped to the length of the full chain (`bit_width(max(w,h))`). Levels the
 data does not completely hold are dropped. A truncated level 0 is an error.
 
@@ -145,6 +150,102 @@ returns `nullopt` with the message.
 The decoder refuses dimensions over 16384 and more than 8192 × 8192 texels in all, as the PNG reader does (a 16384²
 BC1 file would decode to 1 GiB of RGBA). It checks that the data can cover the image before it allocates, so a forged
 header cannot force a huge allocation. It has been fuzzed under ASan and UBSan.
+
+## Intel TSNC experiment
+
+Only `hailstone_tests` reads this format. The game and texture pack loaders are unchanged. The test needs
+no Intel runtime or training tools. The installed client excludes the probe shader.
+
+`src/assets/tsnc_probe.cpp` accepts a tightly packed subset of TSNC v2. It checks the magic, sequential
+offsets, network dimensions, finite weights and biases, and lengths of all mip levels. It requires four
+BC1 textures up to 4096 by 4096 and an unpadded 12 → 16 → 16 → 9 network with half-precision parameters
+and ReLU on the hidden layers. The probe skips the identity hash. Like Intel's standalone decoder at the revision in
+[THIRD_PARTY.md](../../THIRD_PARTY.md), it ignores the two stored shifts per texture.
+
+The compute shader has three modes.
+
+- An 8 by 8 grid at level zero returns the 12 sampled inputs and nine raw network outputs. Comparing FP32
+  inference with scalar double precision on the same inputs isolates the arithmetic from BC1 rounding.
+- The full decode produces three opaque RGBA8 maps at the first latent's resolution and mip count.
+  Each output pixel centre maps to the nearest texel in each latent. For output level
+  `m` of `N`, each latent with `L` levels uses `(m / N) * (L - 1)`. The shader blends adjacent levels,
+  rounds each input channel to eight bits, evaluates the network, clamps and rounds the outputs.
+- The BC7 control samples three full mip chains directly and writes the same output layout. Using three BC7
+  maps preserves all nine RGB channels. Hailstone's usual normal and roughness maps use BC5 and BC4 and
+  carry fewer channels. The control uses the pack colour encoder for each map, so the source quality
+  comparison covers only level zero.
+
+### Running the comparison
+
+Build `hailstone_tests` and run on a Vulkan device with BC support. On Linux with offscreen SDL, set
+`data` to Intel's `tests/data` directory with the actual Git LFS objects and `reference` to the directory
+with the decoder's PNG output.
+
+```sh
+cmake --build build --target hailstone_tests
+SDL_VIDEO_DRIVER=offscreen HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" \
+  HAILSTONE_TEST_TSNC="$data/test1.tsnc" HAILSTONE_TEST_TSNC_REFERENCE="$reference" \
+  HAILSTONE_TEST_TSNC_SOURCES="$data" build/hailstone_tests -tc='*TSNC*'
+```
+
+- Without `HAILSTONE_TEST_SHADER_DIR` the GPU case is skipped. With only the shader directory it checks
+  synthetic colours, a partial workgroup, mixed mip counts, fractional blends and BC7 sampling.
+- `HAILSTONE_TEST_TSNC` adds the real bundle. A full 4K run requires enough free memory for the inputs,
+  output, staging buffer and host copies.
+- `HAILSTONE_TEST_TSNC_REFERENCE` optionally checks every `tsnc_output_<map>_mip_<level>.png` against
+  Vulkan. The test allows at most eight byte values of error per RGB component and requires over 40 dB
+  for each complete chain. These tolerances guard against sampling and layout regressions.
+- `HAILSTONE_TEST_TSNC_SOURCES` optionally enables timing and a comparison with
+  `default_mat_0_ref_{diff,norm,arm}.bmp` in that order for `test1.tsnc`. The comparison uses the
+  upright images, ignores alpha and measures normal directions after remapping RGB to signed vectors.
+
+### Linux results for one 4K material
+
+Radeon RX 9060 XT (RADV). The independent CPU reference used Intel's BC1 and FP16 inference kernels
+compiled with ISPC for AVX2 in a local harness following the decoder's pixel and mip mapping.
+Across 39 images the worst RGB channel differences were 3, 1 and 1 out of 255 respectively.
+The grid's largest absolute network error was 3.43 × 10⁻⁷.
+
+RGB peak signal-to-noise ratio in dB, higher is better. The first column checks decoder agreement
+over all 13 levels. The other two compare each codec with the original 4096 by 4096 bitmap.
+
+| Map | Vulkan vs CPU TSNC | TSNC vs source | BC7 vs source |
+| --- | ---: | ---: | ---: |
+| Diffuse | 55.24 | 34.98 | 48.36 |
+| Normal | 59.14 | 39.80 | 47.72 |
+| Occlusion, roughness, metalness | 59.80 | 41.84 | 48.82 |
+
+Mean normal direction error was 1.403° for TSNC and 0.558° for BC7. GPU timestamps cover dispatches
+for the whole chain, excluding pipeline creation, encoding, upload and readback. Each run discards one
+warm-up and takes the median of nine measurements. The table reports the median of three runs.
+Run medians ranged from 3.103 to 4.289 ms for TSNC and from 1.148 to 1.153 ms for BC7. Other builds
+were running on the host. Repeat on an idle host before using these times as a performance baseline.
+Memory is the sum of Vulkan allocation sizes for the images and, for TSNC, the network weights.
+
+| Path | Compressed inputs (MiB) | GPU time to write all levels (ms) |
+| --- | ---: | ---: |
+| TSNC | 26.75 | 4.242 |
+| BC7 | 64.13 | 1.149 |
+
+Both paths write a separate 256 MiB output for comparison. BC7 can be sampled directly during play.
+With the TSNC inputs resident, decoded pixels and bookkeeping together have to stay below 37.37 MiB
+to save memory here. One 128 by 128 tile across three RGBA8 maps takes 192 KiB, giving an upper bound
+of 199 such tiles before borders, alignment and page tables. The experiment measures a complete
+conversion. Gameplay frame time, cache hit rate and the cost of filtering across tiles remain open.
+
+### Bounded tile decode
+
+The same test also dispatches up to 128 pages at once. Each page holds 128 by 128 pixels plus a
+one-texel gutter on all four sides. The shader clamps the global output coordinate before looking up
+the latent textures. Clamping only at the latent texture's boundary gave the wrong outer gutter on
+a smaller mip. With the 4K material the test requests eight neighbouring base tiles, revisits them in
+reverse order and adds one tile from mip 1. Duplicate requests share a slot in the batch. The test
+compares every byte of the nine pages, including all gutters, with the full decode.
+
+The nine pages use 1,825,536 bytes of output allocations on RADV. A full 128-page batch would need
+about 24.76 MiB for decoded texels across the three maps, plus the 26.75 MiB of compressed inputs.
+A game integration would also need a page table, feedback, replacement and sampling across mip levels.
+The current test uses synchronous readback for comparison only.
 
 ## Sources
 

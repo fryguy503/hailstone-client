@@ -31,6 +31,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Lighting {
     SCENE_LIGHTING_FIELDS
 } lighting;
 #include "light_grid.glsl"
+#include "local_light.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_world;
@@ -76,7 +77,7 @@ void main() {
         if ((pc.flags & 2u) == 0u)
             color = lighting.params.x > 0.5
                 ? apply_haze(color, v_world, lighting.camera, lighting.haze, lighting.haze_color,
-                             lighting.to_light, lighting.light)
+                             lighting.to_light, lighting.light, lighting.detail, lighting.time.x)
                 : to_linear(mix(pc.fog_color.rgb, tex.rgb, v_fog));
     } else if (lighting.params.x > 0.5) {
         // Modern (render/scene_lighting.h): lit like the zone around it, per pixel, with the nearby point lights;
@@ -90,7 +91,7 @@ void main() {
                   : normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n;
         float ndl = dot(sn, lighting.to_light.xyz);
         ndl = pc.fog.z > 0.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
-        float sun = shadow_visibility(shadow_map, lighting.shadow_view_proj, lighting.shadow_splits, lighting.shadow_texel,
+        float sun = shadow_visibility(shadow_map, water_map, lighting.shadow_view_proj, lighting.shadow_splits, lighting.shadow_texel,
                                  lighting.shadow_params, lighting.shadow_origin, lighting.shadow_forward, v_world, n);
         ndl *= sun;
         float water_sun, water_sky;
@@ -98,7 +99,8 @@ void main() {
                          water_sun, water_sky);
         // The baked light of the place it stands in, and how much of the sky reaches it there.
         float sky_share;
-        vec3 placed = probe_light(lighting.probe, lighting.sky.w, sky_share);
+        vec3 placed = probe_light(local_probe(v_world), lighting.sky.w, sky_share);
+        if (lighting.detail.x > 0.5) water_sun *= sky_share;
         vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
                      lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
         bool grid = zone_lights.dims.x != 0u;
@@ -113,6 +115,7 @@ void main() {
                                 c * scene_light_shadow(point_map, lighting.point_shadow_light, lighting.point_shadow_slot,
                                                        lighting.point_shadow_params, lighting.lights[i], v_world, n));
         }
+        light += ray_bounce(v_world, sn);
         light += carried_light_total(carried_sum, carried_top, lighting.carried);
         vec3 surface = to_linear(tex.rgb) * max(light, vec3(lighting.params.w));
         if (pc.maps != 0u && slots.x == 0u && (slots.z & 1u) == 0u)
@@ -140,7 +143,7 @@ void main() {
         if (glowing) surface += zone_surface_glow(to_linear(tex.rgb), native_surface.b, true);
         color = (pc.flags & 2u) == 0u
             ? apply_haze(surface, v_world, lighting.camera,
-                         lighting.haze, lighting.haze_color, lighting.to_light, lighting.light) : surface;
+                         lighting.haze, lighting.haze_color, lighting.to_light, lighting.light, lighting.detail, lighting.time.x) : surface;
         color += underwater_shafts(water_map, lighting.cover, lighting.cover_params, lighting.camera.xyz, v_world,
                                    lighting.to_light, lighting.light, lighting.haze_color.rgb, lighting.time.x,
                                    caustic_hash(gl_FragCoord.xy));

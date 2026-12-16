@@ -22,14 +22,14 @@ TEST_CASE("descriptor limits: the same driver's update-after-bind limits hold ev
 TEST_CASE("descriptor limits: the tightest of samplers, sampled images, resources and the whole layout") {
     CHECK(texture_array_limit({1000, 300, 1000, 1000, 1000}) == 300 - kSharedFragmentSamplers);
     CHECK(texture_array_limit({1000, 1000, 100, 1000, 1000}) == 100 - kSharedFragmentResources);
-    CHECK(texture_array_limit({1000, 1000, 1000, 80, 1000}) == 75);
-    CHECK(texture_array_limit({1000, 1000, 1000, 1000, 90}) == 85);
-    CHECK(texture_array_limit({1000, 1000, 1000, 128, 128}) == 123);
+    CHECK(texture_array_limit({1000, 1000, 1000, 80, 1000}) == 80 - kSharedFragmentSamplers);
+    CHECK(texture_array_limit({1000, 1000, 1000, 1000, 90}) == 90 - kSharedFragmentSamplers);
+    CHECK(texture_array_limit({1000, 1000, 1000, 128, 128}) == 128 - kSharedFragmentSamplers);
 }
 
 TEST_CASE("descriptor limits: signal that even the fallback texture cannot fit") {
     CHECK(texture_array_limit({}) == 0);
     CHECK(texture_array_limit({4, 4, 4, 4, 4}) == 0);
     CHECK(texture_array_limit({64, 64, 200, 5, 6}) == 0);
-    CHECK(texture_array_limit({64, 64, 200, 6, 6}) == 1);
+    CHECK(texture_array_limit({64, 64, 200, 7, 7}) == 1);
 }

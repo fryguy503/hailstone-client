@@ -191,6 +191,20 @@ int Plugin(lua_State* L) {
     return 1;
 }
 
+// hs.PluginHasFunction(plugin, name) checks a reachable export without invoking it.
+int PluginHasFunction(lua_State* L) {
+    UiHost& h = host_of(L);
+    const char* plugin_name = luaL_checkstring(L, 1);
+    const char* name = luaL_checkstring(L, 2);
+    bool found = false;
+    plugin::cxx_guard(L, [&] {
+        const auto owner = target_owner(h, plugin_name);
+        found = !owner.empty() && may_reach(owner) && h.plugin_ui->has_function(owner, name);
+    });
+    lua_pushboolean(L, found);
+    return 1;
+}
+
 // hs.PluginOptions(): {plugin, owner, name, label, section, min, max, value} each
 int PluginOptions(lua_State* L) {
     UiHost& h = host_of(L);
@@ -357,7 +371,7 @@ std::vector<std::size_t> reachable_menu(const plugin::UiBridge& ui) {
     return out;
 }
 
-// hs.PluginMenu(): {plugin, owner, label, command} each; a plugin's code sees its own entries alone, numbered as
+// hs.PluginMenu(): {plugin, owner, label, command, token} each; a plugin's code sees its own entries alone, numbered as
 // hs.PluginMenuClick takes them.
 int PluginMenu(lua_State* L) {
     UiHost& h = host_of(L);
@@ -370,7 +384,9 @@ int PluginMenu(lua_State* L) {
     for (std::size_t at : shown) {
         const plugin::UiBridge::MenuEntry& e = h.plugin_ui->menu()[at];
         plugin::cxx_guard(L, [&] { owner = e.owner(); });
-        lua_createtable(L, 0, 4);
+        lua_createtable(L, 0, 5);
+        lua_pushinteger(L, e.token);
+        lua_setfield(L, -2, "token");
         lua_pushstring(L, e.plugin.c_str());
         lua_setfield(L, -2, "plugin");
         lua_pushstring(L, owner.c_str());
@@ -381,6 +397,23 @@ int PluginMenu(lua_State* L) {
         lua_setfield(L, -2, "command");
         lua_rawseti(L, -2, ++i);
     }
+    return 1;
+}
+
+// hs.PluginMenuActivate(token) runs the observed entry as its owner. False if it changed or became unavailable.
+int PluginMenuActivate(lua_State* L) {
+    UiHost& h = host_of(L);
+    const auto token = luaL_checkinteger(L, 1);
+    bool ran = false;
+    if (token > 0 && h.plugin_ui) plugin::cxx_guard(L, [&] {
+        const auto& menu = h.plugin_ui->menu();
+        for (std::size_t i = 0; i < menu.size(); ++i)
+            if (menu[i].token == token && may_reach(menu[i].owner())) {
+                ran = run_plugin_menu(h, i);
+                break;
+            }
+    });
+    lua_pushboolean(L, ran);
     return 1;
 }
 
@@ -558,11 +591,13 @@ bool run_plugin_menu(UiHost& h, std::size_t i) {
 void register_plugins_api(lua_State* L, UiHost& host) {
     for (auto [name, fn] : std::initializer_list<std::pair<const char*, lua_CFunction>>{
              {"Plugin", Plugin},
+             {"PluginHasFunction", PluginHasFunction},
              {"PluginOptions", PluginOptions},
              {"SetPluginOption", SetPluginOption},
              {"UiContributionList", UiContributionList},
              {"UiContributionActivate", UiContributionActivate},
              {"PluginMenu", PluginMenu},
+             {"PluginMenuActivate", PluginMenuActivate},
              {"PluginMenuClick", PluginMenuClick},
              {"PluginConsent", PluginConsent},
              {"AnswerPluginConsent", AnswerPluginConsent},

@@ -29,6 +29,8 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
     if (is("--shadows")) return as("display.shadows", arg);
     if (is("--light-shadows")) return as("display.light_shadows", arg);
     if (is("--no-ao")) return as("display.ao", "0");
+    if (is("--ao-half")) return as("display.ao_half", "1");
+    if (is("--no-ao-half")) return as("display.ao_half", "0");
     if (is("--depth-prepass")) return as("display.depth_prepass", "1");
     if (is("--no-shadow-keep")) return as("display.shadow_keep", "0");
     if (is("--no-relief")) return as("display.relief", "0");

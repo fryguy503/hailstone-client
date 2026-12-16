@@ -23,8 +23,18 @@ Use dot calls. Methods are grouped by service (`session`, `character`, `inventor
 
 Both shipped packs share this catalog. Keep an existing module member's name, function or constant kind,
 arguments, return shape and units when extending it. Put incompatible behavior under a new name, document
-the migration and test the old entry with both packs. The catalog check in `tools/check_public_api.py` catches
-missing names and changes of kind. Behavioral compatibility still needs an executable test.
+the migration and test the old entry with both packs. Apply the same rule to documented stock window and
+control names, `ui` widgets and their numeric constants. Pack-local widget IDs and helper functions are private.
+The [compatibility checks](ci.md) cover registrations and selected binding details. Keep executable tests
+for units, lifetimes, indexing, errors, side effects and conditional return values.
+
+Use `hs.UI.Supports(module, member)` to discover additions. Presence alone says nothing about the current
+permission, pack presenter or game state. For example, `session.VoiceChat()` returns false and `debug.Tree()`
+reserves a name with an empty table. Existing flat aliases remain available for compatibility. Use the
+versioned modules for new calls. In a script, use only the services provided by its module and permissions.
+For editor completion, run `python3 tools/gen_ui_api_docs.py --lua-meta /path/outside/the/pack/hs.lua` and
+add that file to the editor's Lua library. It supplies names, parameters and call notes, plus types for
+the new 1.27 calls. Overloaded calls can be variadic. Never load it in the client.
 
 ## Layout profiles
 
@@ -82,6 +92,11 @@ omit the sixth argument receive the individual messages as ordinary lines.
 Pass a seventh argument of `true` to `Text` to apply the selected tab's optional player, channel, mention, and
 timestamp styling. Its version accounts for the styling, so an existing incremental cache refreshes when necessary.
 
+UI API 1.29 adds `item, achievement = hs.UI.chat.LinkColors()` (flat `hs.ChatLinkColors`). Both results are
+`0xRRGGBB` values for the current chat palette. With no game folder loaded they default to `0xff00ff` and
+`0xff7f00`. Say links use the item color. `Text` supplies these colors in the `Color="#rrggbb"` attribute of
+item and validated achievement links. A change invalidates the cached text. The link message and data stay the same.
+
 The Chat Window Manager has a separate settings model that reads any open tab without selecting or acknowledging it.
 `ManagerState(revision[, into])` returns the current revision and, when that revision differs, a snapshot with
 `windows`, `tabs`, `categories`, `channels`, `languages`, `fontSizes`, `faces`, `tells`, `fullMenus`, `melee`, `spells`,
@@ -114,16 +129,21 @@ menu preference for a logical tab without selecting it. Both open at the pointer
 it needs no full interface. The UI facade publishes `Version`, the script module `version`; both are 1. Script
 consumers need `read`, `ui` and `extend`; server policy and installed file ceilings apply.
 
-`Register(name, callback)` returns an opaque owner handle, or nil and a reason; the name is local to the caller.
+`Register([name,] callback[, options])` returns an opaque owner handle, or nil and a reason. The name is
+local to the caller and defaults to `default`. With UI API 1.27, `{limit=32, spawn=false, context=false}`
+requests at most 32 candidates, target first, and omits both detail tables. The default is the full frame.
+`limit` is an integer from 1 to 1024. Omit only the fields the renderer can do without.
 `Unregister(handle)` removes only the caller's own. A replacement, permission loss, script stop, file reload,
 interface reload or VM shutdown retires its claims and click regions; saved functions cannot recapture authority from
-an expired source file.
+an expired source file. Deactivation retires registrations, so register again when reactivated.
+Pausing a script suspends callbacks until it resumes.
 
 The callback runs in the world-plate pass. Its frame has `serial`, `now_ms`, `dt_ms` (monotonic, no shared epoch),
 `font_size`, `font`, `viewport={x,y,w,h}` and `candidates`. Each candidate has a current-frame `token`, projected head
-`x,y`, axial `depth`, `native_scale`, a read-only spawn snapshot (numeric id and incarnation) and `context` (the
+`x,y`, axial `depth`, `native_scale`, a spawn snapshot (numeric id and incarnation) and `context` (the
 assembled caption, target/self/group/raid state, distance, and only genuinely known health/resources/cast/aggro/marker
-values). Tokens are drawing claims, not target-action handles.
+values). `context.secondary_caption` is the optional stock second line. A Lua callback may retain and
+edit its own copy of the tables. Its changes stay private. Tokens expire at frame end and apply only to drawing.
 
 `context.invisible` and `context.invisible_undead` flag observed regular and undead invisibility; `context.concealed`
 also covers an untyped concealment update, Hide and invisibility versus animals. The host knows only your own and the
@@ -170,9 +190,11 @@ awareness or server action rules.
 
 ## Named window extensions
 
-API 1.5 makes `hs.UI.extensions` slots generic. A window and section are nonempty ASCII identifiers of at most 128
-bytes (letters, digits, `_`, `.`, `:`, `-`). UI authors emit slots in Lua; a registration for an un-emitted slot does
-nothing, and new slots need no client API update. Current presenters:
+`hs.UI.extensions` accepts host-declared display points. A window and section are nonempty ASCII identifiers
+of at most 128 bytes (letters, digits, `_`, `.`, `:`, `-`). In 1.27 `extensions.Points()` lists `window`,
+`section` (including the `toolbar.*` pattern), `actions`, `before`, `after` and `replace`. The optional
+`offered` flag describes the loaded built-in pack. It is absent for an unknown or custom presenter.
+The pack must actually emit the point before a callback can run. The two action presenters are
 
 | Window | Section | Context |
 | --- | --- | --- |
@@ -250,7 +272,10 @@ Only the display points the interfaces offer take actions and sections; any othe
 - `UnitFrameManager` `addon.design` (inside the Design inspector) and `addon.settings` (dedicated Add-on Settings
   view) in Modern. Both take an add-on section with `after` placement and the frame's local ID. The pack lists
   and draws only the section whose owner and ID match `context.frame`, the selected managed frame's opaque key.
-  The Design callback also gets `context.element` and `context.tab`. See [Unit Frame Manager](plugins.md#unit-frame-manager).
+  The Design callback also gets `context.element` and `context.tab`. Modern also offers `addon.preview`
+  and `addon.draft` for the same owner and frame, both `after` only. The preview callback returns width
+  and height, the draft callback a boolean and optional reason. The presenter gets these after the success
+  count. See [Unit Frame Manager](plugins.md#unit-frame-manager).
 
 `RegisterSection(window,section,'before'|'after'|'replace',id,callback[,options])` registers a drawing callback
 receiving `window,section,placement,context`. `DrawSection(window,section,placement,context)` is the presenter entry;
@@ -277,23 +302,20 @@ UI authors emit before, replacement/default and after content with `E.Component(
   untouched.
 - On older hosts or an unknown API major, `E.Component` calls its default directly.
 
-A UI author emits a caption inside its window draw callback:
+For example, a map presenter can wrap its zoom-in button at the declared toolbar point.
 
 ```lua
 local Slots = dofile('lib/extensions.lua')
-local function drawCaption()
-  ui.Text('My window')
-end
--- Inside the window's draw callback:
-Slots.Component('MyWindow', 'caption', {title='My window'}, drawCaption)
+-- Inside the presenter, with its map context and existing button function.
+Slots.Component('MapViewWnd', 'toolbar.zin', context, drawZoomIn)
 ```
 
 An add-on hides it and later restores the default:
 
 ```lua
 local E = hs.UI.extensions
-local handle = E.RegisterSection('MyWindow','caption','replace','hide-caption',function() end)
-local function restoreCaption()
+local handle = E.RegisterSection('MapViewWnd','toolbar.zin','replace','hide-zoom',function() end)
+local function restoreZoom()
   if handle then E.Remove(handle); handle=nil end
 end
 ```
@@ -486,9 +508,20 @@ For custom widget art:
 The API aliases the client's existing functions: arguments, returns, nil/false results, caching, list invalidation and
 action checks keep their meanings. Flat `hs.*` bindings stay for low-level integrations; packs use `hs.UI`.
 
-`eq`, the name up to 0.7, is a permanent alias of the same guarded `hs` view everywhere (built-in packs, add-on
-interfaces, plugin and script UI folders, the player's files). It grants no extra permissions, mutable host tables or
-callback identity; source-bound callbacks and saved functions keep their reload and owner checks. New code uses `hs`.
+**Breaking change for older UI files.** The client no longer defines the `eq` global. This reverses the
+earlier promise to keep that name. Update interface packs, plugin and script UI folders, and player
+overrides before switching clients. A file that indexes the missing global can fail to load or draw.
+
+| Former client call | Compatible replacement |
+| --- | --- |
+| `local API = eq.UI` | `local API = hs.UI` |
+| `eq.InGame()` | `hs.InGame()` or `hs.UI.session.InGame()` |
+| `eq.Plugin("example")` | `hs.Plugin("example")` or `hs.UI.plugins.Get("example")` |
+
+Check saved references such as `local client = eq` and lookups such as `_G["eq"]` too. Change only
+references to the client global. EQEmu server quest scripts still use their own `eq` API.
+The `hs` spelling works on clients that offered both names. The versioned `hs.UI` catalog, flat `hs`
+calls, permissions, callback ownership and reload rules are unchanged.
 
 Examples inside a window's draw callback:
 
@@ -518,6 +551,41 @@ Some queries have deliberate effects: `windows.Shown` keeps `hs.WindowShown`'s c
 `windows.Replace` claims the window too. Follow the [window contract](dev-ui.md) rather than treating every
 zero-capability call as a pure getter. `requiredCaps = 0` means no outer gate; functions may still check caller or
 screen state.
+
+### Checked reads and actions in UI API 1.27
+
+- `windows.PeekShown(name)` reads visibility without claiming a replacement.
+- `session.TargetIdentity()` returns an opaque token, `meterMatches`, context and actor incarnation.
+  The three identifiers are strings. A retarget, replacement actor or new context changes the token.
+  Without a current in-zone actor the sole result is nil. `meterMatches` requires visible player aggro
+  for that target, including any meter lock. Zero can be a known reading. Use the token for display only.
+- `plugins.HasFunction(plugin, name)` checks for a callable export without running it. Keep the integer
+  `token` from a `plugins.Menu()` entry for `plugins.MenuActivate(token)`. It returns true on dispatch and
+  rejects a changed, removed or inaccessible entry. `MenuClick(index)` still uses the current ordering.
+- `gamepad.RequestDropCursor()` returns `empty`, `refused`, `confirm` or `sent`. `DropCursor()` is true for
+  the latter two. These report a local request only. A prompt can be cancelled and the server may refuse
+  a request. The outer actions gate can return nil.
+
+### Window list conventions
+
+`windows.ListInfo(name, child)` returns row count, column count, selected row, labels and widths.
+A nonempty multiple selection adds a sixth result, a table keyed by zero-based row. Labels and widths
+start at one. `ListRow(name, child, row)` returns texts and three colour components. An icon adds
+texture and four UV coordinates. Texts and `texts.colors` start at one. `iconColumn`, `comboColumn`
+and click columns start at zero. Missing lists and missing rows return one nil.
+
+In 1.27, `windows.ListRange(name, child, first, count[, knownRevision[, into]])` returns an opaque
+integer revision, rows and total row count. `first` starts at zero and `count` is 0..256. A range
+past the end is empty. Each row is a one-based array of texts with `index`, `token` and `disabled`.
+Pass a plain dense output array of up to 256 rows to reuse it. Nested rows are fresh. A matching
+revision leaves the array alone and returns nil in place of rows. A missing list returns just nil.
+
+`windows.ListActivate(name, child, index, token[, button[, column[, mods]]])` checks the current row
+before calling the usual click handler. It needs actions permission and returns false for a missing,
+disabled or changed row. The range tracks position, size, total, context, visible text and disabled
+state. Tracking, Bazaar search, Auras, both point merchants and the barter sale lists include
+subject identity too. Other lists can contain identical-looking replacements. Use a service's
+identity-checked action when the underlying object matters.
 
 ## Server add-ons warning
 
@@ -859,12 +927,16 @@ the UI VM.
 - Register returns an opaque handle, or nil when the method, permissions or budget refuse; registry refusals add a
   reason, an outer permission gate may return nil alone. Remove returns a boolean.
 - List returns the caller's own records (handle, id, method, phase, priority, order, owner, enabled,
-  unavailableReason); a method query adds hookable, policy and reason.
+  passive, unavailableReason). A method query adds hookable, policy and reason.
 - `API.Describe(module, member)` exposes hookable, hookPolicy and hookReason regardless of permissions.
 
 Options: optional `id` (1..64 printable bytes) and integer `priority` (-1000..1000, default 0). Lower priorities run
 first, then registration order. The same source, method, phase and id replaces a registration. A dispatch takes a
 snapshot: new registrations start on the next call, removed ones stop at once.
+
+In 1.27 a `before` or `after` observer may set `passive=true` to skip the default redraw of sibling
+windows. Use this for observation only. If it publishes Lua state a cached window reads, call
+`ui.Invalidate()` on change. Around hooks cannot opt out.
 
 - `before(args)` gets a copied packed argument table (`args.n` keeps nil positions); returns and mutations are
   ignored.
@@ -992,6 +1064,18 @@ An expanded objective also has a boolean `done` from the server's satisfaction f
 that flag. Repeated IDs share their expanded row within one result. Changing the view sends no request and
 leaves the selected achievement alone.
 
+## Previewing a bulk action
+
+UI API 1.28 adds a fourth argument to `hs.UI.inventory.BulkItems` (also `hs.BulkItems`). With both flags true,
+`count, err, plan = API.inventory.BulkItems(mode, places, true, true)` returns the eligible place keys, in job
+order, for `sell`, `tribute`, `withdraw` or `destroy`. A selected bank bag includes its contents in one move.
+This preview starts no job. Check `err` even for a nonempty plan, since the action may require an open merchant,
+bank or tribute master. Outside the game the plan is empty with an error. The actions permission still applies.
+
+The three-argument dry run still returns only a count and possible error. The real action still uses the third
+result to report a pending confirmation. On older hosts the preview lacks a plan, so check the version or verify
+that the third result is a table before displaying the item list.
+
 ## Shared Sell marks
 
 UI API 1.23 moves the Sell marks (what the merchant's Sell marked sells, `hs.SellJunk`) into the client, as the Keep
@@ -1048,8 +1132,14 @@ Create `ui/my-interface/ui.ini` in the Hailstone folder ([layout](layout.md)), o
 name=My Interface
 description=My presentation over the shared Hailstone UI API.
 base=modern
+ui_api=1.27
 input=mouse
 ```
+
+`ui_api` is optional. Starting in 1.27 the host requires the same major and at least the requested
+minor. An incompatible base makes derived packs unavailable too. Check `interfaces.Status()` for
+the selected and effective packs and the reason for fallback. Existing packs without a requirement
+keep working. Set `min_client` on a managed add-on as well, since older clients ignore this key.
 
 An optional `base=modern` or `base=gamepad` inherits windows and helper libraries.
 

@@ -168,6 +168,8 @@ void CharacterModel::compact_animations() {
         compact_clip(clip);
     }
     if (classic_riding_pose) compact_clip(*classic_riding_pose);
+    for (auto& entry : pack_originals)
+        if (entry.second) compact_clip(*entry.second);
 }
 
 } // namespace hailstone::assets

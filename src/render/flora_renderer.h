@@ -51,6 +51,7 @@ inline constexpr float kMaxFloraReach = 1200.0f;
 
 // The share of the plants kept at distance `d`: all within kFloraReach, (kFloraReach / d)^2 past it.
 float flora_keep(float d);
+float flora_coverage(float keep, float rank);
 
 // The lawn's draws by distance: how many of a patch's blades each draws (the first ones) and the segments of a blade.
 struct LawnLod {

@@ -9,6 +9,7 @@
 #include "assets/character.h"
 #include "assets/eqg_character.h"
 #include "game/actor_look.h"
+#include "game/animation_types.h"
 #include "game/appearance.h"
 #include "game/appearance_data.h"
 #include "game/race_models.h"
@@ -1276,4 +1277,37 @@ TEST_CASE("a resolved appearance keeps the hero's forge filter it was keyed by, 
     CHECK(assets::detail::look_of(model, a, &data).new_armor_filtered);
     data.set_new_armor_filter(24);
     CHECK_FALSE(assets::detail::look_of(model, a, &data).new_armor_filtered);
+}
+
+TEST_CASE("held types: learned for a hand's model, a shield is none, a piercing attack tells a one-handed piercer") {
+    using namespace hailstone::game;
+    Spawn s;
+    s.appearance.material[kSlotPrimary] = 10028;  // a held model
+    s.appearance.material[kSlotSecondary] = 10533; // a shield (the stock list)
+    HeldTypes h = held_types(s, nullptr);
+    CHECK(h.primary == kHeldUnknown); // nothing learned: not known
+    CHECK(h.secondary == kHeldNothing);
+
+    // A slashing or blunt attack (C05) does not tell; a primary piercing one (C02) does.
+    learn_held_type_from_attack(s, static_cast<std::uint8_t>(AnimationType::ThrowOrOneHandSlash));
+    CHECK(held_types(s, nullptr).primary == kHeldUnknown);
+    learn_held_type_from_attack(s, static_cast<std::uint8_t>(AnimationType::Piercing));
+    CHECK(held_types(s, nullptr).primary == kHeldType1HP);
+
+    // Known only for that model: another weapon in the hand is not known until it shows.
+    s.appearance.material[kSlotPrimary] = 10750;
+    CHECK(held_types(s, nullptr).primary == kHeldUnknown);
+    s.appearance.material[kSlotPrimary] = 0;
+    CHECK(held_types(s, nullptr).primary == kHeldNothing);
+    learn_held_type_from_attack(s, static_cast<std::uint8_t>(AnimationType::Piercing)); // empty-handed: nothing
+    s.appearance.material[kSlotPrimary] = 10750;
+    CHECK(held_types(s, nullptr).primary == kHeldUnknown);
+
+    // The local player's, from the inventory (GameConnection::refresh_held_types): any type, either hand.
+    s.hand_item_type = {3, 0};
+    s.hand_item_model = {10750, 10028};
+    s.appearance.material[kSlotSecondary] = 10028;
+    h = held_types(s, nullptr);
+    CHECK(h.primary == 3);
+    CHECK(h.secondary == 0);
 }

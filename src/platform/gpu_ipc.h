@@ -36,11 +36,11 @@ Header decode_header(std::span<const std::byte> bytes);
 struct GpuIpcSession {
     std::string endpoint;
     std::string token; // 256 cryptographically random bits, lowercase hexadecimal; never put in arguments or logs.
-    std::uint32_t server_process_id = 0; // optional client-side pin; the OS verifies the actual pipe server.
+    std::uint32_t server_process_id = 0; // optional client-side pin; the OS verifies the actual peer.
 };
 
 bool gpu_ipc_available() noexcept;
-// Windows only for now; unsupported platforms fail explicitly so callers can use their private renderer. Part of the
+// Windows and Linux; unsupported platforms fail explicitly so callers can use their private renderer. Part of the
 // server side (gpu_ipc_server.cpp): the broker tool and the tests have it, the client does not.
 GpuIpcSession make_gpu_ipc_session();
 // HAILSTONE_GPU_IPC_ENDPOINT, HAILSTONE_GPU_IPC_TOKEN, optional HAILSTONE_GPU_IPC_SERVER_PID (core::env aliases).

@@ -6,6 +6,7 @@
 // (where it lies, how high and rugged it is) and the mesh, which ZoneRenderer::prepare adds to the zone's geometry under the zone's own ground, rock and water
 // materials, so it is shaded, lit and hazed as the zone is.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -44,6 +45,21 @@ inline constexpr float kHorizonExtentCut = 0.02f;
 // The relief taken into account (a valley zone's cliffs; a flat plain's few bumps).
 inline constexpr float kHorizonMinRelief = 40.0f;
 inline constexpr float kHorizonMaxRelief = 1200.0f;
+
+// The atmosphere's two distant ranges. Samples go counterclockwise from world +X. Heights are fractions
+// of each ring's radius above the median ground. z is snow cover, w the top of a settlement on the nearer ridge.
+struct HorizonSkyline {
+    glm::vec3 center{0.0f};
+    float radius = 0.0f; // the inner ring, the outer one is twice as far from the centre
+    std::array<glm::vec4, 768> samples{};
+};
+
+struct HorizonField;
+HorizonSkyline horizon_skyline(const HorizonField& field, std::string_view zone);
+// Shape the skyline towards a known exit without loading another zone or moving any ground.
+void horizon_destination(HorizonSkyline& sky, glm::vec2 exit, std::string_view destination);
+// The open air's visibility, from the eased haze length. Zero beyond the rings or in thick fog.
+float horizon_visibility(const HorizonSkyline& sky, glm::vec3 eye, float haze_length, float storm);
 
 // The land round the zone from its terrain (the liquid triangles do not count).
 HorizonLand horizon_land(std::span<const HorizonTriangle> triangles, float seed);

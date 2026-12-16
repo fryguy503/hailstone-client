@@ -4,7 +4,7 @@
 -- one of yours picked in your bags to sell) with its price, Buy or Sell, Inspect, and your purse.
 -- The rows, the selection and the buttons are the game's (hs.ListRow / hs.ListClick / hs.ClickChild on ItemList,
 -- MW_Buy_Button, MW_Sell_Button, ...): a row click selects in the original, a right click inspects, Buy and Sell
--- open the game's quantity dialog. The Recover and Parcels pages are the window's tab pages, with its buttons.
+-- open the game's quantity dialog. Only a parcel merchant offers Parcels.
 -- Hailstone: Sell junk sells every carried item marked as junk (lib/itemtools.lua), one after the other; the
 -- Parcels page lists the parcels waiting, with Retrieve and Claim all, and sends an item or money by parcel.
 local API = hs.UI
@@ -345,7 +345,7 @@ local function sendParcel(s, btnH)
   local _, _, _, sending, picked, money = API.inventory.Parcels()
   -- a pick with the inventory's coin buttons: that coin for sending, the Money side shown
   if money and money.serial ~= moneySerial then
-    moneySerial = money.serial
+    moneySerial, sendNote = money.serial, nil
     coins[money.coin + 1] = tostring(money.amount)
     sendMoney = true
   end
@@ -365,7 +365,7 @@ local function sendParcel(s, btnH)
       ui.SetCursorScreenPos(rx + (i - 1) * (cw + 6 * s), y + 1 * s)
       ui.SetNextItemWidth(cw)
       local t, changed = ui.InputTextWithHint("##coin" .. i, COIN_NAMES[i] .. " (" .. (p[i] or 0) .. ")", coins[i], 12)
-      if changed then coins[i] = t:gsub("%D", "") end
+      if changed then coins[i], sendNote = t:gsub("%D", ""), nil end
     end
   elseif picked then
     local tex, u0, v0, u1, v1 = API.assets.ItemIcon(picked.icon)
@@ -390,7 +390,9 @@ local function sendParcel(s, btnH)
   if sendMoney then
     local n = {}
     for i = 1, 4 do n[i] = tonumber(coins[i]) or 0 end
-    local any = n[1] + n[2] + n[3] + n[4] > 0
+    local copper = n[1] * 1000 + n[2] * 100 + n[3] * 10 + n[4]
+    local any = copper > 0 and copper <= 2147483647
+    if copper > 2147483647 then sendNote = "That is too much to send at once." end
     if T.Button("##sendmoneybtn", bx, by, bx + bw, by + btnH, s, sending and "Sending..." or "Send money",
         { primary = true, enabled = any and to ~= "" and not sending, tooltip = "Send this money to " .. (to ~= "" and to or "...") }) then
       moneyAsk = { to = to, note = note, coins = n }
@@ -423,36 +425,30 @@ local function sendParcel(s, btnH)
       { width = bw, height = btnH, primary = true,
         tooltip = picked and ("Send " .. picked.name .. " to " .. (to ~= "" and to or "...")) or "Pick an item in your bags first" })
   end
-  if sendNote then
-    T.Text(bx + bw + 10 * s, by + (btnH - select(2, T.TextSize("Ag", T.font.small))) / 2, T.Fit(sendNote, w - bw - 10 * s, T.font.small),
+  local message = sendMoney and sendNote or nil
+  if not sendMoney then message = API.windows.Text(WINDOW, "MW_SendStatus") end
+  if message and message ~= "" then
+    T.Text(bx + bw + 10 * s, by + (btnH - select(2, T.TextSize("Ag", T.font.small))) / 2, T.Fit(message, w - bw - 10 * s, T.font.small),
       C.danger or C.faint, T.font.small)
+    if ui.IsMouseHoveringRect(bx + bw, by, bx + w, by + btnH) then ui.SetTooltip(message) end
   end
   ui.SetCursorScreenPos(bx, by)
   ui.Dummy(w, btnH + 4 * s)
 end
 
-local function otherPage(s, btnH, empty, buttons)
-  local _, availH = ui.GetContentRegionAvail()
-  TC.Empty(empty, math.max(40 * s, availH - btnH - 50 * s))
-  W.ButtonRow(WINDOW, buttons, btnH)
-end
-
-local PAGES = { { "Buy & Sell", 0 }, { "Recover", 1 }, { "Parcels", 2 } }
-local RECOVER = { { "MW_Recover_Button", "Recover" } }
+local PURCHASE = { { "Buy & Sell", 0 } }
+local PAGES = { PURCHASE[1], { "Parcels", 2 } }
 local SELLING_OPTS = { tooltip = "Click to stop" }
 
 local OPTS = {
   size = function() return 440, 520 end,
   resizable = { 340, 320 },
 }
--- The frame the body was last drawn: a gap means the window was closed (another merchant, or another character
--- after a camp), and what was being sent there (the parcel's note, the money asked about and typed) is dropped.
-local bodyFrame = -1
+local session
 local function opened()
-  local frame = ui.GetFrameCount()
-  local reopened = bodyFrame ~= frame - 1
-  bodyFrame = frame
-  if not reopened then return end
+  local current = API.windows.Text(WINDOW, "MW_Session")
+  if session == current then return end
+  session, pickedParcel, moneySerial = current, nil, nil
   sendNote, moneyAsk, sendMoney = nil, nil, false
   coins = { "", "", "", "" }
   rowsReadAt = -math.huge
@@ -462,12 +458,11 @@ local function body(x, y, w, h, s)
   opened()
   local _, lh = ui.CalcTextSize("Ag")
   local btnH = lh + 10 * s
-  local page = W.Tabs(WINDOW, "MW_MerchantSubwindows", PAGES)
+  local parcelsHere = API.windows.ChildShown(WINDOW, "MW_ParcelPage")
+  local page = W.Tabs(WINDOW, "MW_MerchantSubwindows", parcelsHere and PAGES or PURCHASE)
   local footer = btnH + 12 * s
   ui.BeginChild("##merchantpage", 0, -footer, false)
-  if page == 1 then
-    otherPage(s, btnH, "Nothing to buy back.", RECOVER)
-  elseif page == 2 then
+  if page == 2 and parcelsHere then
     parcels(s, btnH)
     sendParcel(s, btnH)
   else

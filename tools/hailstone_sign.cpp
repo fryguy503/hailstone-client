@@ -12,11 +12,20 @@
 //   hailstone_sign try <public-key> <feed> <folder> <version> [<platform>]
 //                                                      a release's dry run: the client's updater, as version, takes
 //                                                      the feed's update into folder (a copy of an install)
+//   hailstone_sign pack-key <pack-key-file>            makes an animation pack's key (docs/addons.md "Animation
+//                                                      packs"); prints its manifest line, pack_key <hex>
+//   hailstone_sign seal-pack <pack-key-file> <pack> <out>
+//                                                      seals a pack's <CODE>.glb files into out/<CODE>.hsglb
+//                                                      (core/pack_seal.h) and copies its .ini files and notices
+//
+// A pack key file is 64 hex digits. It is no secret from players (the add-on's manifest carries it), but keep it
+// with the pack's sources so each release of the pack is sealed with the same one.
 //
 // The secret key file is 128 hex digits (Monocypher's 64-byte Ed25519 secret key). Keep it out of the repository
 // and every build machine but the one that signs; whoever has it can make every Hailstone install run their code.
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -25,7 +34,9 @@
 #include <fstream>
 #include <random>
 #include <sstream>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "app/addon_install.h"
 #include "app/update_install.h"
@@ -34,6 +45,9 @@
 #include "core/addon_manifest.h"
 #include "core/atomic_file.h"
 #include "core/ed25519.h"
+#include "core/game_dir.h"
+#include "core/pack_seal.h"
+#include "core/path_utf8.h"
 #include "core/server_index.h"
 #include "core/update_manifest.h"
 #include "platform/http_get.h"
@@ -49,7 +63,9 @@ int usage() {
                "       hailstone_sign public <secret-key-file>\n"
                "       hailstone_sign sign <secret-key-file> <manifest>\n"
                "       hailstone_sign verify <public-key-hex-or-file> <manifest>\n"
-               "       hailstone_sign try <public-key-hex-or-file> <feed-url> <folder> <version> [<platform>]\n",
+               "       hailstone_sign try <public-key-hex-or-file> <feed-url> <folder> <version> [<platform>]\n"
+               "       hailstone_sign pack-key <pack-key-file>\n"
+               "       hailstone_sign seal-pack <pack-key-file> <pack-folder> <out-folder>\n",
                stderr);
     return 2;
 }
@@ -74,6 +90,113 @@ Ed25519PublicKey public_of(const Ed25519SecretKey& secret) {
     Ed25519PublicKey pub{};
     std::copy(secret.begin() + 32, secret.end(), pub.begin()); // Monocypher keeps the public half in the secret
     return pub;
+}
+
+template <std::size_t N> std::array<std::uint8_t, N> random_bytes() {
+    // std::random_device is the system's random source on the platforms Hailstone is released from (getrandom on
+    // Linux, RtlGenRandom with MSVC, arc4random on macOS).
+    std::random_device rd;
+    std::array<std::uint8_t, N> out{};
+    for (std::size_t i = 0; i < N; i += 4) {
+        const std::uint32_t v = rd();
+        for (std::size_t j = 0; j < 4 && i + j < N; ++j) out[i + j] = static_cast<std::uint8_t>(v >> (8 * j));
+    }
+    return out;
+}
+
+int pack_keygen(const fs::path& path) {
+    std::error_code ec;
+    if (fs::exists(path, ec)) {
+        std::fprintf(stderr, "%s is there already: not overwritten\n", path_utf8(path).c_str());
+        return 1;
+    }
+    const PackKey key = random_bytes<32>();
+    if (!platform::write_private_file(path, pack_key_hex(key) + "\n")) {
+        std::fprintf(stderr, "cannot write %s\n", path_utf8(path).c_str());
+        return 1;
+    }
+    std::printf("pack_key %s\n", pack_key_hex(key).c_str());
+    std::fprintf(stderr, "The pack's key is in %s: seal each release of the pack with it (seal-pack). The line above "
+                         "goes in its add-on manifest (make_addon.py --pack-key).\n", path_utf8(path).c_str());
+    return 0;
+}
+
+bool write_bytes(const fs::path& path, std::span<const std::byte> bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(out);
+}
+
+int seal_pack(const fs::path& key_path, const fs::path& pack, const fs::path& out) {
+    auto text = read_text_file(key_path);
+    const auto key = text ? parse_pack_key(*text) : std::nullopt;
+    if (!key) {
+        std::fprintf(stderr, "%s is not a pack key (64 hex digits): make one with pack-key\n", path_utf8(key_path).c_str());
+        return 1;
+    }
+    std::error_code ec;
+    if (fs::equivalent(pack, out, ec)) {
+        std::fprintf(stderr, "the sealed pack goes in a folder of its own, not the pack's\n");
+        return 1;
+    }
+    fs::create_directories(out, ec);
+    std::vector<fs::path> files;
+    for (const auto& e : fs::directory_iterator(pack, ec))
+        if (e.is_regular_file()) files.push_back(e.path());
+    if (ec) {
+        std::fprintf(stderr, "cannot read %s: %s\n", path_utf8(pack).c_str(), ec.message().c_str());
+        return 1;
+    }
+    std::sort(files.begin(), files.end());
+    std::size_t sealed = 0, copied = 0;
+    std::uint64_t before = 0, after = 0;
+    for (const fs::path& f : files) {
+        const std::string name = path_utf8(f.filename());
+        std::string ext = path_utf8(f.extension());
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool notice = name == "LICENSE" || name == "LICENSE.md" || name == "NOTICE" || name == "NOTICE.md" ||
+                            name == "README.md";
+        if (ext != ".glb" && ext != ".ini" && !notice) {
+            std::fprintf(stderr, "left out: %s (a pack holds .glb, .ini and notices)\n", name.c_str());
+            continue;
+        }
+        if (!notice && !valid_animation_filename(name)) {
+            std::fprintf(stderr, "%s: expected an uppercase model code and .glb or .ini, or pack.ini\n", name.c_str());
+            return 1;
+        }
+        const auto bytes = read_file(f);
+        if (!bytes) {
+            std::fprintf(stderr, "cannot read %s\n", path_utf8(f).c_str());
+            return 1;
+        }
+        if (ext != ".glb") {
+            if (!write_bytes(out / f.filename(), *bytes)) {
+                std::fprintf(stderr, "cannot write %s\n", path_utf8(out / f.filename()).c_str());
+                return 1;
+            }
+            ++copied;
+            continue;
+        }
+        // The model's code is the file's stem, as the client reads it (DAM.glb -> DAM.hsglb).
+        const std::string code = path_utf8(f.stem());
+        const auto s = seal_pack_file(*bytes, *key, code, random_bytes<24>());
+        const fs::path to = out / (code + std::string(kSealedPackExtension));
+        if (s.empty() || !write_bytes(to, s)) {
+            std::fprintf(stderr, "cannot seal %s\n", name.c_str());
+            return 1;
+        }
+        before += bytes->size();
+        after += s.size();
+        ++sealed;
+    }
+    if (sealed == 0) {
+        std::fprintf(stderr, "%s holds no .glb to seal\n", path_utf8(pack).c_str());
+        return 1;
+    }
+    std::fprintf(stderr, "%zu clip files sealed (%.1f MB to %.1f MB), %zu files copied, into %s\n", sealed,
+                 static_cast<double>(before) / 1e6, static_cast<double>(after) / 1e6, copied, path_utf8(out).c_str());
+    std::printf("pack_key %s\n", pack_key_hex(*key).c_str());
+    return 0;
 }
 
 int keygen(const fs::path& path) {
@@ -315,5 +438,7 @@ int main(int argc, char** argv) {
     if (cmd == "verify" && argc == 4) return verify(argv[2], argv[3]);
     if (cmd == "try" && (argc == 6 || argc == 7))
         return try_update(argv[2], argv[3], argv[4], argv[5], argc == 7 ? argv[6] : std::string(update_platform()));
+    if (cmd == "pack-key" && argc == 3) return pack_keygen(argv[2]);
+    if (cmd == "seal-pack" && argc == 5) return seal_pack(argv[2], argv[3], argv[4]);
     return usage();
 }

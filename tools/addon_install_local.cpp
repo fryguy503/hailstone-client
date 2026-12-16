@@ -37,7 +37,8 @@ int main(int argc, char** argv) {
     std::string why;
     const auto manifest = parse_addon_manifest(text, &why);
     if (!manifest) return fail(why);
-    const bool portable = manifest->kind == AddonKind::Script || manifest->kind == AddonKind::Ui;
+    const bool portable = manifest->kind == AddonKind::Script || manifest->kind == AddonKind::Ui ||
+                          manifest->kind == AddonKind::Animation;
     const auto* expected = addon_package_for(*manifest, portable ? "any" : update_platform());
     if (!expected || fs::file_size(package, ec) != expected->size || ec) return fail("The package size does not match its manifest.");
     if (manifest->min_client && compare_versions(*parse_version(release_version()), *manifest->min_client) < 0)
@@ -78,6 +79,7 @@ int main(int argc, char** argv) {
     record.author = manifest->author;
     record.description = manifest->description;
     record.notes = manifest->notes;
+    record.pack_key = manifest->pack_key; // an animation pack's sealed files open with it
     record.files = std::move(*files);
     if (!app::apply_addon(root, record, &why)) return fail(why);
     std::printf("Installed %s %s through Add-ons into %s\n", record.name.c_str(), record.version.c_str(), root.string().c_str());

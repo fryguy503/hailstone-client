@@ -5,6 +5,7 @@
 // nothing else of this folder runs (no login under way, no box set window).
 
 #include "app/addon_install.h"
+#include "assets/animation_packs.h"
 #include "app/addon_manager.h"
 #include "app/addon_requirements.h"
 #include "app/addon_suggest.h"
@@ -36,6 +37,8 @@ std::vector<std::string> addon_access(AddonKind kind, std::uint32_t caps) {
     // A hosted add-on asks for nothing of its own (caps none): it runs inside its host plugin, as the plugin's code.
     if (kind == AddonKind::Hosted)
         return {"Run inside the plugin that hosts it, with what that plugin may do"};
+    if (kind == AddonKind::Animation)
+        return {"Change how characters move: animation clips, which run no code"};
     return plugin::caps_described(caps);
 }
 
@@ -337,6 +340,16 @@ void ClientApp::update_addons() {
         if (automation_) automation_->set_addon_ceilings(addon_ceilings(data));
         if (automation_) automation_->refresh_managed_addons();
         refresh_ui_packs(true);
+        // An animation pack installed, updated or removed: its key, and the models that play a pack read again.
+        std::string packs;
+        for (const auto& a : read_installed_addons(data))
+            if (a.kind == AddonKind::Animation) packs += a.name + ' ' + a.version + '\n';
+        // (At start too: a reload reaches only the models built so far, none on the login screen.)
+        if (packs != anipack_addons_) {
+            anipack_addons_ = std::move(packs);
+            assets::set_animation_pack_keys(installed_animation_pack_keys(data));
+            if (!assets::animation_packs().empty()) anipack_reload_wanted_ = true;
+        }
         addons_listed_ = {};
     }
     if (!at_login) return;
@@ -479,7 +492,7 @@ void ClientApp::update_addons() {
         // Repository requirements/blocks apply to all installed kinds. Local interfaces, tools and upscalers do
         // not run as scripts or plugins and do not borrow those capabilities or autorun rules.
         if (profile.empty() || kind == AddonKind::Tool || kind == AddonKind::Upscaler || kind == AddonKind::Ui ||
-            kind == AddonKind::Hosted)
+            kind == AddonKind::Hosted || kind == AddonKind::Animation)
             return {};
         for (const auto& s : server_addons_)
             if (s.kind == kind && s.name == name) return "This server has its own " + name + ": that one runs there.";

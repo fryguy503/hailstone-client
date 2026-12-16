@@ -34,24 +34,28 @@ std::string_view input(lua_State* L, int arg) {
 
 void push(lua_State* L, std::string_view text) { lua_pushlstring(L, text.data(), text.size()); }
 
+// NameplateManagerRevision() -> settings revision, or 0 outside the trusted pack.
 int revision(lua_State* L) {
     const auto* h = host(L);
     lua_pushinteger(L, h ? static_cast<lua_Integer>(h->nameplate_settings.revision()) : 0);
     return 1;
 }
 
+// NameplateManagerRead() -> active profile text, or nil outside the trusted pack.
 int read(lua_State* L) {
     if (const auto* h = host(L)) push(L, h->nameplate_settings.profile_text());
     else lua_pushnil(L);
     return 1;
 }
 
+// NameplateManagerApply(profileText) -> boolean indicating whether the trusted pack applied the profile.
 int apply(lua_State* L) {
     auto* h = host(L);
     lua_pushboolean(L, h && h->nameplate_settings.apply(input(L, 1)));
     return 1;
 }
 
+// NameplateManagerProfiles() -> table of saved profile text keyed by name. Empty outside the trusted pack.
 int profiles(lua_State* L) {
     const auto* h = host(L);
     lua_newtable(L);
@@ -63,18 +67,21 @@ int profiles(lua_State* L) {
     return 1;
 }
 
+// NameplateManagerSaveProfile(name, profileText) -> boolean indicating whether the profile was saved.
 int save_profile(lua_State* L) {
     auto* h = host(L);
     lua_pushboolean(L, h && h->nameplate_settings.save_profile(input(L, 1), input(L, 2)));
     return 1;
 }
 
+// NameplateManagerDeleteProfile(name) -> boolean indicating whether the profile was deleted.
 int delete_profile(lua_State* L) {
     auto* h = host(L);
     lua_pushboolean(L, h && h->nameplate_settings.delete_profile(input(L, 1)));
     return 1;
 }
 
+// NameplateManagerRenameProfile(name, replacement) -> boolean indicating whether the profile was renamed.
 int rename_profile(lua_State* L) {
     auto* h = host(L);
     lua_pushboolean(L, h && h->nameplate_settings.rename_profile(input(L, 1), input(L, 2)));
@@ -274,6 +281,8 @@ private:
     nameplates::Renderer renderer_;
 };
 
+// NameplateManagerDrawPreview(profileText, scene, type, x, y, width, height [, miniature, arranged]) -> boolean.
+// Draws into the current window. Width must be 30..4096 pixels and height 20..4096.
 int preview(lua_State* L) {
     const std::string_view profile = input(L, 1), scene = input(L, 2), type = input(L, 3);
     const auto x = static_cast<float>(lua_tonumber(L, 4));

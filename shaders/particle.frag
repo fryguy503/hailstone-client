@@ -18,7 +18,7 @@ layout(set = 1, binding = 2) uniform sampler2D scene_depth; // render/vk_context
 layout(push_constant) uniform Push {
     mat4 view_proj;
     vec4 screen; // SceneLighting::screen (modern)
-    vec4 params; // x: 1 modern, y: 1 transparent preview
+    vec4 params; // x: 1 modern, y: 1 transparent preview, z: softer smoke intersections
 } pc;
 
 layout(location = 0) in vec2 v_uv;
@@ -39,7 +39,8 @@ void main() {
     // unwrapped coordinates' gradients keep the seam from picking the smallest mip.
     bvec2 wrap = bvec2((v_texture & 0x40000000u) != 0u, (v_texture & 0x20000000u) != 0u);
     vec2 uv = mix(v_uv, fract(v_uv), vec2(wrap));
-    vec4 c = textureGrad(textures[nonuniformEXT(v_texture & 0x1fffffffu)], uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
+    vec4 c = textureGrad(textures[nonuniformEXT(v_texture & 0x0fffffffu)], uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
+    if ((v_texture & 0x10000000u) != 0u) c.a *= 1.0 - smoothstep(0.0, 0.5, length(uv - 0.5));
     vec3 light = to_linear(c.rgb) * v_shade.rgb; // the scene target is linear
     if (pc.params.x < 0.5) {
         o_color = vec4(light, c.a);
@@ -56,6 +57,8 @@ void main() {
     float own = pc.screen.y / (gl_FragCoord.z + pc.screen.x);
     float soft = smoothstep(0.0, 1.0, clamp((behind - own) / v_shade.w, 0.0, 1.0)) *
                  clamp((own - 1.0) / max(v_shade.w, 1.0), 0.0, 1.0);
+    if (pc.params.z > 0.5 && (v_texture & 0x80000000u) == 0u)
+        soft *= smoothstep(0.0, 1.0, (behind - own) / (v_shade.w * 1.6));
     float a = c.a * soft;
     if ((v_texture & 0x80000000u) != 0u)
         o_color = vec4(light * v_haze.w * a, 0.0);

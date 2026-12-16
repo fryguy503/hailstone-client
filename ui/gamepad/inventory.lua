@@ -34,7 +34,6 @@ local WORN_ROWS = {
   { 7, 9, 10, 12, 15, 16, 17, 20 },
   { 18, 19, 13, 14, 11, 22, 21 },
 }
-local destroyQ = {} -- the question before LB destroys the held item with Fast Item Destroy on (W.confirm)
 local openBag = nil -- the bag slot (23..32) whose contents are shown
 local CURRENCY_LIST = "AltCurr_PointList"
 local currencies = {} -- W.list state
@@ -410,15 +409,13 @@ ui.window("Inventory", function()
   T.frame()
   local held = API.inventory.Item(API.inventory.CursorSlot or 33)
   local holding = held ~= nil
-  if not holding then destroyQ.confirm = nil end -- (the question is about the held item)
-  local hints = destroyQ.confirm and { { "a", "Select" }, { "b", "Cancel" } }
-      or customizationFocused and { { "a", "Select" }, { "b", page == "stats" and "Back" or "Close" } }
+  local hints = customizationFocused and { { "a", "Select" }, { "b", page == "stats" and "Back" or "Close" } }
       or holding and { { "a", currencyFocused and "Reclaim" or "Place" }, { "x", "Put away" }, { "lb", "Destroy" }, { "rb", "Drop" }, { "y", "Details" }, { "b", "Close" } }
       or currencyFocused and { { "a", "Claim" }, { "x", "Reclaim all" }, { "b", "Close" } }
       or markHint and { { "a", "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "rt", markHint }, { "b", "Close" } }
       or { { "a", "Pick up" }, { "x", "Use" }, { "y", "Details" }, { "lb", "Assign to slot" }, { "b", "Close" } }
   if W.begin("Inventory", { w = 1700, h = 980, title = "Inventory", hints = hints }) then
-    if not W.confirm(destroyQ) then
+    do
       local x0, y0, x1, y1 = W.area()
       local wx, wy = ui.GetWindowPos()
       local leftW, rightW = T.px(400), T.px(380)
@@ -461,20 +458,19 @@ ui.window("Inventory", function()
       currencyFocused = currencyList(x0, sheetY + T.px(16), x0 + leftW, y1, held ~= nil)
       local focusedItem, focusedWhere, focusedSlot, focusedBag, focusedMark
       if held and W.pressed("lb") then
-        -- (LB is "previous page" in other windows: with Fast Item Destroy on, the game would not ask, so this does)
-        if (API.settings.Option("fast_item_destroy") or 0) ~= 0 then
-          destroyQ.confirm = { "Destroy " .. (held.name or "the held item") .. "?", function()
-            API.windows.ClickChild(INV, "IW_Destroy", "left")
-          end }
-        else
-          API.windows.ClickChild(INV, "IW_Destroy", "left")
-        end
+        -- LB also turns pages. Always ask through the game's cursor-bound question.
+        API.windows.ClickChild(INV, "Hailstone_ConfirmDestroy", "left")
       end
       if held and W.pressed("rb") and API.gamepad and API.gamepad.DropCursor then API.gamepad.DropCursor() end
-      local size, gap = T.px(84), T.px(10)
+      -- Leave room for the focus ring before the item details, even at the theme's minimum scale.
+      local gridW = x1 - rightW - T.px(24) - midX
+      local gap = T.px(10)
+      local size = math.min(T.px(84), math.max(1, math.floor((gridW - 7 * gap) / 8)))
       local bagName -- (a slot in the open bag is named "<bag>, slot <n>" only when it has the focus)
       local function slotAt(id, slot, bag, item, where, sz)
-        local clicked, focused, sx0, sy0, sx1, sy1 = T.slot(id, item, sz or size, { label = bag == nil and where or nil }, pad)
+        local tag = bag == nil and where or nil
+        if tag and slot >= 23 and slot <= 32 and sz < T.px(76) then tag = tostring(slot - 22) end
+        local clicked, focused, sx0, sy0, sx1, sy1 = T.slot(id, item, sz or size, { label = tag }, pad)
         M.Draw(sx0, sy0, sx1, sy1, item)
         if focused then
           focusedItem, focusedWhere = item, where or (bagName .. ", slot " .. (bag + 1))
@@ -516,7 +512,7 @@ ui.window("Inventory", function()
         ui.SetCursorPos(midX - wx, select(2, ui.GetCursorScreenPos()) + T.px(10) - wy)
         T.heading("Bags")
         ui.SetCursorPos(midX - wx, select(2, ui.GetCursorScreenPos()) - wy)
-        local bsize = T.px(76)
+        local bsize = math.min(T.px(76), math.max(1, math.floor((gridW - 9 * T.px(8)) / 10)))
         for slot = 23, 32 do
           if slot > 23 then ui.SameLine(0, T.px(8)) end
           slotAt(SLOT_IDS[slot], slot, nil, API.inventory.Item(slot), slotName(slot), bsize)
@@ -584,7 +580,7 @@ ui.window("Inventory", function()
       markHint = focusedMark
     end
   end
-  local close = W.back(W.finish(), destroyQ)
+  local close = W.finish()
   if close and page == "stats" then page, close = "items", false end -- (B leaves the Stats page first)
   if close then API.windows.Show(INV, false) end
 end)

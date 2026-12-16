@@ -1,8 +1,7 @@
 -- Tracking (gamepad pack): stands in for TrackingWnd. The con-colour filters as a row of coloured toggles (lit:
 -- that colour is listed), the names in the game's colours (focusing one selects it, A tracks it), and on the right
--- the options: the sort and the players to list (pickers), pets, mercenaries and automatic update; Track (X) and
--- Done. Every control is the stock window's child: the toggles and boxes its check buttons, the pickers its combo
--- boxes, a row its list's row (TRW_TrackingList).
+-- the options: the sort and the players to list (pickers), pets, mercenaries and automatic update. Track (X) starts
+-- tracking, Stop tracking ends it, and Done closes the window.
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
@@ -13,6 +12,12 @@ local C = T.C
 local TW = "TrackingWnd"
 local F = M.form()
 local list = {}
+local HINTS = { { "a", "Select" }, { "x", "Track" }, { "b", "Close" } }
+local TRACK_BUTTONS = {
+  { "TRW_TrackButton", "Track", { primary = true, glyph = "x" } },
+  { "TRW_StopButton", "Stop tracking" },
+}
+local DONE = { { "DoneButton", "Done" } }
 
 -- The con filters: child, colour, name (the stock check button on hides that colour).
 local CONS = {
@@ -33,7 +38,7 @@ ui.window("Tracking", function()
   M.frame()
   local n = API.windows.ListInfo(TW, "TRW_TrackingList") or 0
   if W.begin("Tracking", { w = 1400, h = 960, title = "Tracking", subtitle = n == 1 and "1 nearby" or (n .. " nearby"),
-        hints = M.hints(F, { { "a", "Track" }, { "x", "Track" }, { "b", "Close" } }) }) then
+        hints = M.hints(F, HINTS) }) then
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     if not M.modal(F, x0, y0, x1, y1) then
@@ -76,8 +81,8 @@ ui.window("Tracking", function()
       at() M.toggle(TW, "TRW_TrackMercsCheckbox", "Mercenaries", x1 - rx0, bh, { on = "Listed", off = "Not listed" })
       at() M.toggle(TW, "TRW_AutoUpdateButton", "Update automatically", x1 - rx0, bh)
       ui.SetCursorPos(rx0 - wx, y1 - 2 * bh - T.px(10) - wy)
-      M.buttons(TW, { { "TRW_TrackButton", "Track", { primary = true, glyph = "x" } } }, rx0, x1, bh)
-      M.buttons(TW, { { "DoneButton", "Done" } }, rx0, x1, bh)
+      M.buttons(TW, TRACK_BUTTONS, rx0, x1, bh)
+      M.buttons(TW, DONE, rx0, x1, bh)
     end
   end
   if M.back(F, W.finish()) then API.windows.Show(TW, false) end

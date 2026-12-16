@@ -113,6 +113,7 @@ struct ScriptHost::Impl {
     net::actors::Bus* bus = nullptr;
     std::unique_ptr<net::actors::Bus> own_bus;
     std::vector<std::unique_ptr<Script>> scripts;
+    std::uint64_t pulse_number = 0;
     // Set while ScriptHost::run starts one by name (the player, or a script or plugin's /lua run), not the rules: a
     // start that must wait for a dependency is then always told.
     bool asked_by_name = false;
@@ -299,6 +300,7 @@ struct Script {
         int ref = LUA_NOREF;
         std::uint32_t caps = 0;
         bool tlo_allowed = false;
+        std::uint64_t started_on = 0;
     };
     std::vector<Thread> threads;
     // The capabilities of the thread resumed now (Thread::caps), which need_caps holds the script's functions to as

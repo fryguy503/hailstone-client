@@ -130,8 +130,12 @@ static_assert(offsetof(PluginHostApi, ws_close) == offsetof(PluginHostApi, ws_re
 static_assert(offsetof(PluginHostApi, ws_error) == offsetof(PluginHostApi, ws_close) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, add_option_in_section) ==
               offsetof(PluginHostApi, ws_error) + sizeof(PluginHostApi::caps));
-static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+static_assert(offsetof(PluginHostApi, arg_node) ==
               offsetof(PluginHostApi, add_option_in_section) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_spawn_page) == offsetof(PluginHostApi, arg_node) + sizeof(PluginHostApi::caps));
+static_assert(sizeof(void*) != 8 || offsetof(PluginHostApi, arg_node) == 1136);
+static_assert(offsetof(PluginHostApi, get_large_dialog) ==
+              offsetof(PluginHostApi, get_spawn_page) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
               offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);
@@ -171,6 +175,56 @@ void probe_dialog_thread(void*, const char*) {
 }
 
 void nothing(void*, const char*) {}
+
+void probe_page(void*, const char* args) {
+    if (!HAILSTONE_HOST_HAS(host, get_spawn_page)) return;
+    static std::uint64_t generation = 0;
+    static std::uint32_t after = 0;
+    struct Wide {
+        HailstoneSpawnPosition actor{};
+        std::uint64_t tail = 777;
+    } rows[2];
+    const std::string_view op = args ? args : "";
+    if (op == "start") generation = after = 0;
+    std::size_t count = 99, total = 99;
+    auto page = host->get_spawn_page(host->host, generation, after, &rows[0].actor,
+                                     op == "narrow" ? 1 : sizeof(Wide),
+                                     op == "large" ? HAILSTONE_SPAWN_PAGE_MAX + 1 : 2, &count, &total);
+    if (!page) {
+        WriteChatf("[Probe] refused %zu %zu", count, total);
+        return;
+    }
+    generation = page;
+    bool valid = count <= 2;
+    for (std::size_t i = 0; valid && i < count; ++i) {
+        const auto& actor = rows[i].actor;
+        HailstoneSpawn full{};
+        full.size = sizeof(full);
+        valid = rows[i].tail == 777 && actor.id > after && host->get_spawn(host->host, actor.id, &full) &&
+                actor.incarnation == full.incarnation && actor.npc == full.is_npc && actor.corpse == full.is_corpse &&
+                actor.x == full.x && actor.y == full.y && actor.z == full.z && actor.heading == full.heading;
+        after = actor.id;
+    }
+    WriteChatf("[Probe] page %zu/%zu last %u valid %d", count, total, after, valid ? 1 : 0);
+}
+
+void probe_record_sizes(void*, const char*) {
+    HailstoneSpell prefix{};
+    prefix.size = offsetof(HailstoneSpell, spell_icon);
+    prefix.spell_icon = -1;
+    const bool old = host->get_spell(host->host, 200, &prefix) && prefix.size == offsetof(HailstoneSpell, spell_icon) &&
+                     prefix.spell_icon == -1;
+    struct Future {
+        HailstonePlayer player{};
+        std::uint64_t extra = 123;
+    } future;
+    future.player.size = sizeof(future);
+    const bool larger = host->get_player(host->host, &future.player) && future.player.size == sizeof(future) &&
+                        future.extra == 123;
+    prefix.size = 3;
+    const bool small = !host->get_spell(host->host, 200, &prefix) && prefix.size == 3;
+    WriteChatf("[Probe] old %d larger %d short %d", old ? 1 : 0, larger ? 1 : 0, small ? 1 : 0);
+}
 
 void probe_thread(void*, const char*) {
     int added = -1;
@@ -1548,6 +1602,8 @@ int probe_tlo(void*, const char*, const char* member, const char*, HailstoneValu
 } // namespace
 
 HAILSTONE_API void InitializePlugin(void) {
+    AddCommand("/probepage", probe_page, nullptr);
+    AddCommand("/proberecords", probe_record_sizes, nullptr);
     AddCommand("/probedialog", probe_dialog, nullptr);
     AddCommand("/probedialoganswer", probe_dialog_answer, nullptr);
     AddCommand("/probedialogactive", probe_dialog_active, nullptr);
@@ -1615,6 +1671,8 @@ HAILSTONE_API void InitializePlugin(void) {
 #endif
 }
 HAILSTONE_API void ShutdownPlugin(void) {
+    RemoveCommand("/probepage");
+    RemoveCommand("/proberecords");
     RemoveCommand("/probedialog");
     RemoveCommand("/probedialoganswer");
     RemoveCommand("/probedialogactive");
@@ -1666,7 +1724,11 @@ HAILSTONE_API void ShutdownPlugin(void) {
     for (const char* what : buffer_commands) RemoveCommand(own_command(what).c_str());
     RemoveTopLevelObject("Probe");
 }
-HAILSTONE_API void OnUpdateImGui(void) { throw std::runtime_error("OnUpdateImGui threw"); }
+HAILSTONE_API void OnUpdateImGui(void) {
+    // Let the test host open a window in its ImGui instance before this callback fails.
+    host->imgui_context(host->host);
+    throw std::runtime_error("OnUpdateImGui threw");
+}
 HAILSTONE_API int OnPacket(int, int, HailstonePacket* packet) {
     received_item_bytes.clear();
     if (packet && packet->data && packet->size && packet->size <= 262144) {

@@ -301,7 +301,6 @@ local function playTile(v, i)
   end
   -- (no saved password: the account goes in the fields, and the password typed now plays the character)
   API.pregame.LoginSet("quick", i)
-  API.pregame.LoginDo("account", q.account)
   openEdit({ title = "Password for " .. q.account, password = true, back = "##tile" .. i,
     byPad = P.padDrives(), done = function(text)
       API.pregame.LoginSet("password", text)
@@ -1799,6 +1798,24 @@ local function morePage(v, x0, y, x1, w)
     end
     y = y + px(76) + gap
   end
+
+  -- the animation pack (hs.Option "animation_pack", display.animation_packs; the Options page's row too): Off, then
+  -- each folder of Hailstone's animations/, used as the characters load. Several packs set in hailstone.ini show so.
+  local anim = API.settings.Option("animation_pack")
+  if anim ~= nil then
+    local choices = API.settings.OptionChoices("animation_pack")
+    P.at(x0, y)
+    if P.field(F, "##animpack", "Animation pack", choices[anim + 1] or "Set in hailstone.ini", w, px(76),
+          { chevron = true, note = "Replacement animations for the characters", disabled = busy }) then
+      local items = {}
+      for i, name in ipairs(choices) do
+        items[#items + 1] = { label = name, sub = i == 1 and "The game's own animations" or nil, current = i == anim + 1,
+          fn = function() if i ~= anim + 1 then API.settings.SetOption("animation_pack", i - 1) end end }
+      end
+      openPick("Animation pack", items, "##animpack", "Chosen")
+    end
+    y = y + px(76) + gap
+  end
   y = y + px(22) - gap
 
   -- the add-ons (docs/addons.md): a page of their own
@@ -1980,6 +1997,8 @@ function offerSection(a, x0, y, x1, w, back)
       y = lines("An upscaler runs inside Hailstone with your rights: it sees only the frames it upscales through "
         .. "Hailstone, but it is a program and can do anything on your computer. Install only upscalers you trust. "
         .. "Pick it under Options, Graphics, Upscaler; it starts the next time the game does.", x0, y, x1, true)
+    elseif o.kind == "animation" then
+      y = lines("An animation pack is clips, not code. Pick it in Options, as the animation pack.", x0, y, x1)
     end
     if (o.bundled or "") ~= "" then y = lines(o.bundled, x0, y, x1, false) end
     if o.older then

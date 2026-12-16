@@ -335,6 +335,32 @@ TEST_CASE("addon_manifest: UI packages are portable interface bundles without sc
     }
 }
 
+TEST_CASE("addon_manifest: an animation pack is portable data, with its sealed files' key") {
+    const std::string header = "hailstone-addon 1\nname moves\nkind animation\nversion 1.0.0\n";
+    const std::string package = "package any 1 " + kHash + " moves.zip\n";
+    const std::string key = "pack_key " + std::string(64, 'a') + "\n";
+    for (const auto& extra : {std::string{}, std::string{"caps none\n"}, key}) {
+        std::string why;
+        const auto parsed = parse_addon_manifest(header + extra + package, &why);
+        REQUIRE_MESSAGE(parsed, why);
+        CHECK(parsed->kind == AddonKind::Animation);
+        CHECK(parsed->caps.empty());
+        CHECK(parsed->pack_key.has_value() == (extra == key));
+        CHECK(addon_package_to_install(*parsed, "linux-x64") != nullptr);
+    }
+    CHECK(addon_max_unpacked(AddonKind::Animation) > addon_max_unpacked(AddonKind::Plugin));
+    for (const auto& suffix : {"caps read\n" + package, "package windows-x64 1 " + kHash + " moves.zip\n",
+                               "pack_key 1234\n" + package, key + key + package}) {
+        std::string why;
+        CHECK_FALSE(parse_addon_manifest(header + suffix, &why));
+        CHECK_FALSE(why.empty());
+    }
+    // Only an animation pack has one.
+    std::string why;
+    CHECK_FALSE(parse_addon_manifest("hailstone-addon 1\nname interfaces\nkind ui\nversion 1.0.0\n" + key + package,
+                                     &why));
+}
+
 TEST_CASE("addon_manifest: the signature is the manifest's own key's") {
     const Keys k;
     std::string why;

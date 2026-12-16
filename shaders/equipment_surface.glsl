@@ -45,7 +45,19 @@ vec3 equipment_shine(vec4 params, uvec4 slots, vec3 n, vec3 view, float sun, flo
         float len = length(halfway);
         vec3 h = len > 1e-6 ? halfway / len : n;
         float power = params.x;
-        shine += lighting.light.rgb * sun * max(dot(n, lighting.to_light.xyz), 0.0) *
+        if (lighting.detail.x > 0.5) {
+            // GGX, Smith visibility and Schlick Fresnel on authored glossy parts.
+            float nv = max(dot(n, view), 0.001);
+            float nl = max(dot(n, lighting.to_light.xyz), 0.0);
+            float nh = clamp(dot(n, h), 0.0, 1.0);
+            float a = clamp(sqrt(2.0 / (power + 2.0)) + (1.0 - gloss) * 0.2, 0.065, 1.0);
+            float a2 = a * a;
+            float d = 1.0 + (a2 - 1.0) * nh * nh;
+            float distribution = a2 / (3.141593 * d * d);
+            float visibility = 0.5 / max(nl * mix(nv, 1.0, a) + nv * mix(nl, 1.0, a), 0.001);
+            float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(view, h), 0.0, 1.0), 5.0);
+            shine += lighting.light.rgb * sun * nl * distribution * visibility * fresnel * gloss;
+        } else shine += lighting.light.rgb * sun * max(dot(n, lighting.to_light.xyz), 0.0) *
                  pow(max(dot(n, h), 0.0), power) * gloss * (power + 8.0) / 25.0;
     }
     if ((slots.z & 2u) != 0u && slots.y != 0u) {

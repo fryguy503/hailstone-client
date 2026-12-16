@@ -547,6 +547,17 @@ struct CharacterEntry {
     std::string home_question;
 };
 
+struct CharacterSelectView;
+
+// A row can be replaced while a question is open, or between a Lua click and the next frame's dispatch.
+struct CharacterChoice {
+    std::string world, name;
+    std::uint32_t roster = 0;
+    int row = -1;
+
+    bool matches(const CharacterSelectView& view) const;
+};
+
 struct CharacterSelectView {
     std::string server_name;
     std::vector<CharacterEntry> characters;
@@ -557,6 +568,10 @@ struct CharacterSelectView {
     // left.
     bool scene = false;
     bool can_create = true;
+    std::uint32_t roster = 0; // GameConnection::characters_serial(), unique across logins
+    CharacterChoice confirmed;
+
+    CharacterChoice choice() const;
 };
 
 enum class CharacterSelectAction { None, EnterWorld, Back, Logout, Create, Delete, ReturnHome };
@@ -590,6 +605,7 @@ struct CharacterCreateView {
     bool busy = false;
     bool scene = false; // the model player is drawn behind: the dialog stands at the left, with an Appearance button
     bool name_pending = false; // a random name was asked for (OP_RandomNameGenerator) and has not come yet
+    bool waiting_for_options = false;
 };
 
 // Appearance: the player customization window on the model (CC_Appearance_Button).
@@ -735,8 +751,14 @@ private:
     Log::iterator next_; // first pending line, valid while pending_ > 0
 };
 
+struct ChatLinkColors {
+    std::uint32_t item = 0xff00ff;
+    std::uint32_t achievement = 0xff7f00;
+};
+
 struct ChatView {
     ChatLines lines;
+    ChatLinkColors link_colors;
     // Bound both the routed history (32 tabs of 1000 lines) and the batch waiting for the next UI refresh.
     std::size_t max_lines = 32000;
     std::string input;

@@ -355,6 +355,14 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     for (std::size_t i = 0; i < plate_count_; ++i) {
         NameplateText& p = plates_[i].plate;
         if (p.canvas && p.canvas->hide) continue;
+        // Leave names exposed to add-ons and matching rules intact. Measure the decorated caption for picking.
+        if (!p.canvas && accessibility_.con_labels && plates_[i].id != world.player_id) {
+            auto it = world.spawns.find(plates_[i].id);
+            if (it != world.spawns.end()) {
+                auto label = game::plate_con_label(it->second, conn_->player_status().level, conn_->pvp_rules());
+                if (!label.empty()) p.name.append(" (").append(label).append(")");
+            }
+        }
         const glm::vec2 size = plate_layer_->size_of(p);
         // Hailstone: the plate's bottom edge at the head, so a larger name (or more lines) grows upward, off the head.
         if (!p.canvas) p.pos.y -= size.y;

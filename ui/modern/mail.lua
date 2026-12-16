@@ -31,7 +31,7 @@ local PAGES = {
       { "ButtonTrashReply", "Reply" },
       { "ButtonTrashReplyAll", "Reply All" },
       { "ButtonTrashForward", "Forward" },
-      { "ButtonTrashEmpty", "Empty", { danger = true, tooltip = "Delete every message here for good" } },
+      { "ButtonTrashEmpty", "Empty Trash", { danger = true, tooltip = "Permanently delete all trash, including messages hidden by search" } },
     } },
 }
 

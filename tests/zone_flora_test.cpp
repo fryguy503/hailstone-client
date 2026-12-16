@@ -1150,3 +1150,19 @@ TEST_CASE("zone flora: grass grows in a zone line's region (a classic zone's can
     place_zone_flora(zone, parse_zone_flora_rules("ground grass* 0 lawn\n"), {}, flora);
     CHECK(flora.instances.empty());
 }
+
+namespace lawn_shape_test {
+using glm::clamp;
+#include "../shaders/lawn_shape.glsl"
+} // namespace lawn_shape_test
+
+TEST_CASE("zone flora: meadow blades vary within the original culling bounds") {
+    using namespace lawn_shape_test;
+    for (float size : {0.0f, 0.5f, 1.0f}) {
+        CHECK(meadow_width(size) > 0);
+        CHECK(meadow_width(size) <= 1);
+        CHECK(meadow_height(size, -1) > 0);
+        CHECK(meadow_height(size, 1) <= 1);
+        CHECK(meadow_height(size, -1) < meadow_height(size, 1));
+    }
+}

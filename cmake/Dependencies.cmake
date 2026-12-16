@@ -346,6 +346,14 @@ if(NOT MSVC)
   target_compile_options(hailstone_monocypher PRIVATE -w)
 endif()
 
+# Meshoptimizer (MIT): reorder the zone's render geometry after culling splits it into chunks.
+FetchContent_Declare(meshoptimizer
+  GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+  GIT_TAG 9e1f07b159d3cb777f1c67ed31fc11fd117986f4 # v1.3
+  SYSTEM)
+set(MESHOPT_INSTALL OFF)
+FetchContent_MakeAvailable(meshoptimizer)
+
 # Recast Navigation (zlib): the navigation meshes and their path queries (src/nav). Populated only: the sources are
 # built here as one static library so that DT_POLYREF64 (64-bit polygon references, enough tiles for the largest
 # zones) reaches every user of Detour's headers.

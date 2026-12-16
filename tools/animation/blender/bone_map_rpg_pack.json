@@ -1,0 +1,59 @@
+{
+  "_about": "RPG Animations Pack (Unity FBX, humanoid rig) -> Hailstone DAM (Luclin Dark Elf male). Source bone -> DAM bone (DAM<name>_TRACK). Matched by role and by height up the body in the T-pose (source SRC_TPose action, DAM rest pose). Unlisted bones on either side stay at rest, following their parents.",
+  "source_tpose_action": "SRC_TPose",
+  "target_tpose": "rest",
+  "target_calibration_overrides": {
+    "_why": "DAM's rest pose points its feet down (about 56-61 degrees); the source's T-pose has them flat. These bones are calibrated against DAM's own flat stand instead.",
+    "pose": "P01, first frame",
+    "bones": ["DAMBOFOOTL_TRACK", "DAMTOTOEL_TRACK", "DAMBOFOOTR_TRACK", "DAMTOTOER_TRACK"]
+  },
+  "source_facing": "-Y",
+  "target_facing": "+X",
+  "height_ratio_target_over_source": 3.9,
+  "hips": ["Hips", "DAMPEBIP01_TRACK"],
+  "map": {
+    "Hips": "DAMPEBIP01_TRACK",
+    "Spine": "DAMCHCHEST_TRACK",
+    "Chest": "DAMCHCHEST1_TRACK",
+    "UpperChest": "DAMCHCHEST2_TRACK",
+    "Neck": "DAMNENECK_TRACK",
+    "Head": "DAMHEHEAD_TRACK",
+    "Jaw": "DAMFAJAW_TRACK",
+    "Left_Eye": "DAMFAEYEL_TRACK",
+    "Right_Eye": "DAMFAEYER_TRACK",
+
+    "Left_Shoulder": "DAMBICLAVL_TRACK",
+    "Left_UpperArm": "DAMBIBICEPL_TRACK",
+    "Left_LowerArm": "DAMFOFOREARML_TRACK",
+    "Left_Hand": "DAMFIHANDL_TRACK",
+    "Left_ThumbProximal": "DAMFITHUMBL1_TRACK",
+    "Left_ThumbIntermediate": "DAMFITHUMBL2_TRACK",
+    "Left_MiddleProximal": "DAMFIFINGERL1_TRACK",
+    "Left_MiddleIntermediate": "DAMFIFINGERL2_TRACK",
+
+    "Right_Shoulder": "DAMBICLAVR_TRACK",
+    "Right_UpperArm": "DAMBIBICEPR_TRACK",
+    "Right_LowerArm": "DAMFOFOREARMR_TRACK",
+    "Right_Hand": "DAMFIHANDR_TRACK",
+    "Right_ThumbProximal": "DAMFITHUMBR1_TRACK",
+    "Right_ThumbIntermediate": "DAMFITHUMBR2_TRACK",
+    "Right_MiddleProximal": "DAMFIFINGERR1_TRACK",
+    "Right_MiddleIntermediate": "DAMFIFINGERR2_TRACK",
+
+    "Left_UpperLeg": "DAMTHTHIGHL_TRACK",
+    "Left_LowerLeg": "DAMCACALFL_TRACK",
+    "Left_Foot": "DAMBOFOOTL_TRACK",
+    "Left_Toes": "DAMTOTOEL_TRACK",
+
+    "Right_UpperLeg": "DAMTHTHIGHR_TRACK",
+    "Right_LowerLeg": "DAMCACALFR_TRACK",
+    "Right_Foot": "DAMBOFOOTR_TRACK",
+    "Right_Toes": "DAMTOTOER_TRACK"
+  },
+  "unmapped_source": ["Neck_Twist_A", "the index, ring and pinky chains (DAM has one finger chain)", "the finger tips (*End)", "weapon_l", "weapon_r"],
+  "unmapped_target": ["PEPELVIS", "PEBUTT*", "the face bones but the jaw and eyes", "HEHAIR*", "HEBEARD*", "BIDELT*", "CAKNEE*", "TH?P", "FOROBEARM*", "PETUNIC and ROBEPOINT*", "every *_POINT"],
+  "notes": [
+    "DAM's thighs hang from CHCHEST and its clavicles from NENECK, not the pelvis and upper chest; retarget in model space so the hierarchy difference does not matter.",
+    "weapon_r / weapon_l could later drive R_POINT / L_POINT for the weapon's angle; left out of the first pass."
+  ]
+}

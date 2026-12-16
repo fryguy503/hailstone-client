@@ -209,6 +209,77 @@ TEST_CASE("addon_install: UI bundles install and update transactionally without 
     CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Ui, "INTERFACES").empty());
 }
 
+TEST_CASE("addon_install: an animation pack installs into animations/, its key kept in installed.txt") {
+    test::ScratchDir dir("addon_animation");
+    const std::string key_hex(64, 'b');
+    auto parsed = parse_addon_manifest("hailstone-addon 1\nname moves\nkind animation\nversion 1.0.0\npack_key " +
+                                       key_hex + "\npackage any 1 " + std::string(64, '0') + " p.zip\n");
+    REQUIRE(parsed);
+    std::string why;
+    auto files = unpack(dir.path(), *parsed,
+                        {{"DAM.hsglb", "sealed"}, {"DAM.ini", "[L01]\ndefault -> L01\n"}, {"DAF.glb", "plain"},
+                         {"pack.ini", "title Moves\n"}, {"LICENSE", "fixture licence"}},
+                        &why);
+    REQUIRE_MESSAGE(files, why);
+    auto installed = record(*parsed, *files);
+    installed.caps = 0;
+    installed.pack_key = parsed->pack_key;
+    REQUIRE_MESSAGE(apply_addon(dir.path(), installed, &why), why);
+    const fs::path folder = dir.path() / "animations/moves";
+    CHECK(fs::is_regular_file(folder / "DAM.hsglb"));
+    CHECK(fs::is_regular_file(folder / "DAF.glb"));
+    CHECK_FALSE(fs::exists(folder / "pack.key")); // the key is in the record, not beside the files
+    const auto registry = read_addon_registry(dir.path());
+    REQUIRE(registry.addons.size() == 1);
+    CHECK(registry.addons.front().kind == AddonKind::Animation);
+    REQUIRE(registry.addons.front().pack_key.has_value());
+    CHECK(pack_key_hex(*registry.addons.front().pack_key) == key_hex);
+    const auto keys = installed_animation_pack_keys(dir.path());
+    REQUIRE(keys.size() == 1);
+    CHECK(keys[0].first == folder);
+    CHECK(keys[0].second == *parsed->pack_key);
+    CHECK(addon_owns_folder(dir.path(), "animations/moves"));
+    CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Animation, "moves").empty());
+    REQUIRE_MESSAGE(remove_addon(dir.path(), "moves", &why), why);
+    CHECK(installed_animation_pack_keys(dir.path()).empty());
+
+    // A pack the player put in animations/ by hand keeps its name.
+    put_file(dir.path() / "animations/mine/DAM.glb", "plain");
+    CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Animation, "mine").empty());
+}
+
+TEST_CASE("addon_install: what an animation pack's package may not hold") {
+    const auto keyed = parse_addon_manifest("hailstone-addon 1\nname moves\nkind animation\nversion 1.0.0\npack_key " +
+                                            std::string(64, 'b') + "\npackage any 1 " + std::string(64, '0') + " p.zip\n");
+    const auto plain = parse_addon_manifest("hailstone-addon 1\nname moves\nkind animation\nversion 1.0.0\npackage any 1 " +
+                                            std::string(64, '0') + " p.zip\n");
+    REQUIRE(keyed);
+    REQUIRE(plain);
+    for (const std::map<std::string, std::string>& files : {
+             std::map<std::string, std::string>{{"DAM.ini", "[L01]"}},          // no clips
+             {{"DAM.glb", "x"}, {"run.exe", "program"}},
+             {{"DAM.glb", "x"}, {"init.lua", "return 1"}},
+             {{"DAM.glb", "x"}, {"pack.key", "a key in the package"}},
+             {{"dam.glb", "x"}},
+             {{"DAM.GLB", "x"}},
+             {{"dam.hsglb", "x"}},
+             {{"DAM.glb", "x"}, {"dam.ini", "y"}},
+             {{"sub/DAM.glb", "x"}},                                            // folders
+             {{"DAM.glb", "x"}, {"dam.GLB", "y"}},                              // twice, in another case
+         }) {
+        test::ScratchDir dir("addon_animation_refused");
+        std::string why;
+        CHECK_FALSE(unpack(dir.path(), *keyed, files, &why));
+        CHECK_FALSE(why.empty());
+    }
+    // Sealed clips need the manifest's key.
+    test::ScratchDir dir("addon_animation_nokey");
+    std::string why;
+    CHECK_FALSE(unpack(dir.path(), *plain, {{"DAM.hsglb", "sealed"}}, &why));
+    CHECK(why.find("pack_key") != std::string::npos);
+    CHECK(unpack(dir.path(), *plain, {{"DAM.glb", "plain"}}, &why));
+}
+
 TEST_CASE("addon_install: invalid UI bundles are rejected before writing files") {
     const auto parsed = parse_addon_manifest(manifest_for("interfaces", "ui", "1.0.0", "none", "any", "x", "p.zip"));
     REQUIRE(parsed);

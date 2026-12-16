@@ -27,4 +27,11 @@ float ao_close_fade(float view_depth) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// Integral of the cosine-weighted visible arc on one side of a GTAO slice.
+// The opposite side uses the opposite signed horizon angle.
+float ao_arc(float h, float n) {
+    h = clamp(h, n - 1.57079633f, n + 1.57079633f);
+    return 0.25f * (cos(n) - cos(2.0f * h - n) + 2.0f * h * sin(n));
+}
+
 #endif

@@ -1,14 +1,15 @@
 # Add-ons: scripts, plugins and tools from GitHub
 
 The add-on manager installs add-ons from a GitHub link pasted on the login screen and keeps them up to date, so the
-player never opens the Hailstone folder. Six kinds:
+player never opens the Hailstone folder. Seven kinds:
 
 - a MacroQuest Lua script;
 - a compiled plugin (docs/plugins.md);
 - a tool: a program of its own (below);
 - an upscaler: a temporal upscaler from outside the client (below);
 - an interface (UI packs, below);
-- a hosted add-on: code a plugin add-on runs, in a folder of that plugin's (below).
+- a hosted add-on: code a plugin add-on runs, in a folder of that plugin's (below);
+- an animation pack: replacement animations, data alone (below).
 
 It is a Hailstone feature with no counterpart in the original client, built on the updater's parts (docs/updater.md):
 the HTTPS download (`platform/http_get`), the zip reader (`core/zip_read`), SHA-256 and Ed25519 (`core/ed25519`).
@@ -402,7 +403,7 @@ signature <128 hex digits>
 |---|---|
 | `hailstone-addon 1` | the first line; another version needs a newer Hailstone |
 | `name` | 1 to 32 letters, digits, `-` and `_`, starting with a letter or digit: its folder, `scripts/lua/<name>/` or `plugins/<name>/`; a plugin's library is named after it |
-| `kind` | `script`, `plugin`, `tool`, `upscaler`, `ui` (UI packs, below) or `hosted` (Hosted add-ons, above) |
+| `kind` | `script`, `plugin`, `tool`, `upscaler`, `ui` (UI packs, below), `hosted` (Hosted add-ons, above) or `animation` (Animation packs, below) |
 | `version`, `min_client` | SemVer (`core/version.h`); `min_client` is optional |
 | `author`, `description` | optional, one line each of at most 200 bytes |
 | `caps` | what it needs (docs/plugins.md "Capabilities"); required, and the ceiling below; a tool's, an upscaler's and a hosted add-on's are `none` |
@@ -414,6 +415,7 @@ signature <128 hex digits>
 | `bundles <folder> <what>` | a plugin's, optional, at most 4: a folder of its package (1 to 3 names joined by `/`) that holds libraries besides its own, which it loads itself; `<what>` as for `hosts` ("A plugin's own runtime") |
 | `host <name> [<version>] [<source>]` | a hosted add-on's, once: the plugin it runs inside, read as a `requires` |
 | `slot <slot>` | a hosted add-on's, once: the host's slot it goes in |
+| `pack_key <64 hex digits>` | an animation pack's, optional, once: the key its sealed files (`.hsglb`) open with |
 | `notes` | optional: its release notes |
 | `removal_reason` | optional: a nonempty reason of at most 200 bytes asking the player to remove the installed add-on |
 | `package <platform> <size> <sha256> <file>` | a script has one, for `any`; a plugin, a tool or an upscaler one per platform it is built for (`linux-x64`, `windows-x64`, `macos-arm64` ...); a hosted add-on either or both, its platform's taken first; see the note below |
@@ -605,6 +607,84 @@ Use `base=builtin:modern` to inherit the built-in Modern interface, or an instal
 cross-addon base. A missing runtime or game source is reported separately from installation; installing metadata does
 not supply missing game resources.
 
+## Animation packs
+
+A `kind animation` add-on installs an animation pack into `animations/<name>/` in the data folder, beside the packs a
+player puts there by hand. It is then one of the choices of **Animation pack** in Options
+(docs/research/animation-packs.md). Nothing of it runs: it is a model's clips and the rules that play them.
+
+#### What an animation package holds
+
+- At its top, and nowhere else: each model's clips, `<CODE>.glb` or sealed `<CODE>.hsglb`; each model's manifest,
+  `<CODE>.ini`; the pack's `pack.ini`; and optional notices (`LICENSE`, `LICENSE.md`, `NOTICE`, `NOTICE.md`,
+  `README.md`). At least one clip file. Model codes use uppercase ASCII letters, digits and underscores.
+  Keep extensions lowercase so the names match the loader on case-sensitive filesystems.
+- `package any`; `caps` absent or `none`.
+- At most 4,096 files and 1 GiB unpacked (the 28 Luclin models' clips are about 170 MB).
+- An update replaces the pack's files and keeps any the player added. The models already built read the packs
+  again once it is in place, as a change of **Animation pack** does.
+
+#### Sealed packs
+
+A creator may seal a pack's clips so they cannot simply be copied out of the folder into other software. **It keeps
+honest people honest, and no more**: Hailstone is open source and opens the files in memory, so anyone set on the
+`.glb` files can have them. Say so to whoever the seal is for.
+
+- `<CODE>.hsglb` is the model's `.glb`, compressed with zlib and then encrypted with XChaCha20-Poly1305 under the
+  pack's key (`core/pack_seal.h`). The model's code is checked with it, so a file renamed to another model's does not
+  open.
+- The key is the manifest's `pack_key`. The install keeps it in the add-on's record in `addons/installed.txt`,
+  never in the pack's folder, so a copy of the folder does not play elsewhere. A package that holds sealed clips
+  without a `pack_key` in its manifest is refused.
+- A sealed file without its key, with the wrong key or damaged is skipped and logged, and the model plays the
+  game's clips (or the next pack's).
+- A plain `<CODE>.glb` beside a sealed `<CODE>.hsglb` wins: a creator can lay the file they are working on over an
+  installed pack and see it at once (`/debug_anipack reload`).
+- The manifests (`.ini`) stay plain text, so players can still tune a pack's speeds and rules.
+
+Making one: work with plain `.glb` files, then seal a copy for the release. `tools/make_animation_addon.py` does it
+all in one go: it makes the keys the first time (in `~/hailstone-keys`), seals, packages, signs, checks the
+signature, and with `--install <Hailstone folder>` installs the result to try (`hailstone_addon_install_local`).
+Keep `--keys`, `--pack` and `--out` in separate folders, with none inside another. The tool clears old release
+and sealed output directories. The name `author` is reserved for the signing key when sealing a pack.
+Run from the repository's `tools` folder, with the release kept in `hailstone-release` in the user's home folder. On
+Windows (PowerShell, `C:\projects\EQ\hailstone-client`, a Visual Studio build):
+
+```powershell
+python .\make_animation_addon.py --pack C:\projects\EQ\hailstone-client\build\x64\hailstone\animations\mypack `
+    --name mypack --version 1.0.0 --author "Your Name" --description "Combat and travel animations." `
+    --out $env:USERPROFILE\hailstone-release\mypack `
+    --install C:\projects\EQ\hailstone-client\build\x64\hailstone
+```
+
+On Linux:
+
+```sh
+python3 make_animation_addon.py --pack <Hailstone folder>/animations/mypack --name mypack --version 1.0.0 \
+    --author "Your Name" --description "Combat and travel animations." \
+    --out ~/hailstone-release/mypack --install <Hailstone folder>
+```
+
+`--author` and `--description` are optional (one line each, at most 200 bytes): the Add-ons screen shows them and
+the install records them in `installed.txt`. `--out` gets `release/`, the zip and the manifest: upload both to the add-on's GitHub release. The sealed files are
+made in a temporary folder and deleted once they are in the zip. Leave out
+`--install` to make the release files alone.
+
+The steps it runs, by hand:
+
+```sh
+build/hailstone_sign pack-key mypack.key                        # once a pack; keep it with the pack's sources
+build/hailstone_sign seal-pack mypack.key animations/mypack sealed/mypack
+python tools/make_addon.py --name mypack --kind animation --version 1.0.0 --pack-key mypack.key \
+    --dir sealed/mypack --out release/
+```
+
+`seal-pack` seals each `.glb` into `<CODE>.hsglb` and copies the `.ini` files and notices; it prints the
+`pack_key` line, which `make_addon.py --pack-key` writes into the manifest (sign it as any other). Each release of a
+pack is sealed with the same key; a new key works too, since each version's manifest carries its own.
+
+A pack with nothing to hide leaves out `--pack-key` and ships its `.glb` files as they are.
+
 ## GitHub only
 
 Only `github.com` links are taken. A download may end only on GitHub's own hosts, whatever redirects it took:
@@ -716,8 +796,8 @@ The signature proves each version comes from whoever holds the key, not merely w
 ```
 addons/
   installed.txt   each add-on: name, kind, source, version, the caps accepted, its key, auto-update (`autoupdate 0|1`), author,
-                  description, notes, its TLO lists, its `requires` and `wants` as the manifest gave them, and every
-                  file it put in with its size and SHA-256. `kept_removal` is the hash of a declined reason.
+                  description, notes, its TLO lists, its `requires` and `wants` as the manifest gave them, an
+                  animation pack's `pack_key`, and every file it put in with its size and SHA-256. `kept_removal` is the hash of a declined reason.
   installed.bak.txt installed.txt's copy, written with it (a lost or damaged record is read from it)
   checked.txt     when the latest completed startup or manual scan started (addons.check_hours)
   index.txt       the add-on index as last fetched (Suggested add-ons); index-checked.txt, when
@@ -735,6 +815,7 @@ tools/<name>/     an installed tool (its program, its libraries, its data)
 upscalers/<name>/ an installed upscaler (its provider, the libraries it loads, their notices)
 ui-addons/<addon>/ an installed interface add-on (its ui/<pack>/ folders, UI packs above)
 plugins/<host>/<slot>/<name>/ an installed hosted add-on (Hosted add-ons above), in its host plugin's folder
+animations/<name>/ an installed animation pack (Animation packs above), beside the player's own packs
 ```
 
 - **An update replaces only the files the add-on shipped,** and takes out those the newer version no longer ships.

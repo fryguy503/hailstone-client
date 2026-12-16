@@ -1,0 +1,69 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+// Diagnostic scene only. The input is a row of meshlet bounds and two probes
+// above and below a diffuse ceiling. Each work group integrates one probe.
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform accelerationStructureEXT ceiling;
+struct Sample {
+    vec4 sphere;
+    vec4 irradiance;
+    vec4 moments;
+    vec4 pq;
+    vec4 scrgb;
+};
+layout(std430, binding = 1) buffer Results { Sample values[]; };
+layout(push_constant) uniform Step { uint clusters; uint frame; };
+shared vec4 radiance[64];
+shared float squared[64];
+
+vec3 hdr10(vec3 rgb) {
+    // Linear sRGB to Rec.2020, then the ST 2084 transfer at 203 nit paper white.
+    mat3 gamut = mat3(0.627404, 0.069097, 0.016392, 0.329283, 0.919540, 0.088013,
+                      0.043313, 0.011363, 0.895595);
+    vec3 y = pow(clamp(gamut * rgb * 0.0203, 0.0, 1.0), vec3(2610.0 / 16384.0));
+    return pow((3424.0 + 2413.0 * 32.0 * y) / (4096.0 + 2392.0 * 32.0 * y), vec3(2523.0 / 32.0));
+}
+
+void main() {
+    uint group = gl_WorkGroupID.x;
+    uint i = gl_LocalInvocationIndex;
+    if (group >= 2) {
+        // One lane per meshlet in the clip volume x >= 0. Retain intersecting spheres.
+        uint k = (group - 2) * 64 + i;
+        if (k < clusters) {
+            vec4 s = values[k + 2].sphere;
+            values[k + 2].moments.x = s.x + s.w >= 0.0 ? 1.0 : 0.0;
+        }
+        return;
+    }
+    vec3 p = values[group].sphere.xyz;
+    float r = sqrt((float(i) + 0.5) / 64.0);
+    float angle = float(i) * 2.399963 + float(frame) * 1.75;
+    vec3 dir = vec3(r * cos(angle), r * sin(angle), sqrt(1.0 - r*r));
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, ceiling, gl_RayFlagsOpaqueEXT, 255, p, 0.001, dir, 20.0);
+    while (rayQueryProceedEXT(q)) {}
+    bool blocked = rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    float d = blocked ? rayQueryGetIntersectionTEXT(q, true) : 20.0;
+    radiance[i] = vec4(blocked ? vec3(0.25, 0.10, 0.04) : vec3(1.0), d);
+    squared[i] = d * d;
+    barrier();
+    for (uint stride = 32; stride > 0; stride >>= 1) {
+        if (i < stride) {
+            radiance[i] += radiance[i + stride];
+            squared[i] += squared[i + stride];
+        }
+        barrier();
+    }
+    if (i == 0) {
+        vec4 mean = radiance[0] / 64.0;
+        vec4 moments = vec4(mean.w, squared[0] / 64.0, 0, 0);
+        float history = frame == 0 ? 0.0 : 0.75;
+        values[group].moments = mix(moments, values[group].moments, history);
+        vec3 light = mix(mean.rgb, values[group].irradiance.rgb, history);
+        values[group].irradiance = vec4(light, 1.0);
+        values[group].pq = vec4(hdr10(light), 1.0);
+        values[group].scrgb = vec4(light * (203.0 / 80.0), 1.0);
+    }
+}

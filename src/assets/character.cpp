@@ -9,6 +9,8 @@
 // start-up loads.
 
 #include "assets/character.h"
+
+#include "assets/animation_packs.h"
 #include "platform/process.h"
 
 #include <algorithm>
@@ -249,18 +251,59 @@ void make_classic_riding_clip(CharacterModel& model) {
 // ---------------------------------------------------------------------------
 // CharacterModel
 
+namespace {
+// `name` in the model's clips, or, while the packs are switched off, the model's own clip a pack replaced (null
+// when it had none). `found`: whether the name is the model's at all.
+const AnimationClip* stored_clip(const CharacterModel& m, std::string_view name, bool& found) {
+    if (!m.pack_originals.empty() && !animation_packs_enabled())
+        if (const auto o = m.pack_originals.find(name); o != m.pack_originals.end()) {
+            found = o->second.has_value();
+            return found ? &*o->second : nullptr;
+        }
+    const auto it = m.clips.find(name);
+    found = it != m.clips.end();
+    return found ? &it->second : nullptr;
+}
+} // namespace
+
 const AnimationClip* CharacterModel::clip(std::string_view c) const {
-    auto it = clips.find(c);
-    if (it == clips.end())
-        if (auto a = clip_aliases.find(c); a != clip_aliases.end()) it = clips.find(a->second);
-    return it == clips.end() ? nullptr : &it->second;
+    bool found = false;
+    const AnimationClip* a = stored_clip(*this, c, found);
+    if (!found)
+        if (auto alias = clip_aliases.find(c); alias != clip_aliases.end()) a = stored_clip(*this, alias->second, found);
+    return a;
 }
 
 const AnimationClip* CharacterModel::clip(std::string_view c, bool holding) const {
     if (holding)
-        if (auto a = held_aliases.find(c); a != held_aliases.end())
-            if (auto it = clips.find(a->second); it != clips.end()) return &it->second;
+        if (auto a = held_aliases.find(c); a != held_aliases.end()) {
+            bool found = false;
+            if (const AnimationClip* held = stored_clip(*this, a->second, found)) return held;
+        }
     return clip(c);
+}
+
+const AnimationClip* CharacterModel::clip(std::string_view c, bool holding, const PackState& state) const {
+    // /debug_anipack off: the slots play the model's own clips, as without a pack
+    if (!pack_rules.empty() && !animation_packs_enabled()) return clip(c, holding);
+    if (const auto rules = pack_rules.find(c); rules != pack_rules.end())
+        for (const PackRule& r : rules->second) {
+            if (!(r.styles & state.style) || (r.combat_only && !state.combat)) continue;
+            if (!r.classes.empty() && std::find(r.classes.begin(), r.classes.end(), state.class_id) == r.classes.end())
+                continue;
+            if (r.weapons && (!state.weapons_known || (state.weapons & ~r.weapons) != 0)) continue;
+            if (r.clip.starts_with("game:")) return clip(std::string_view(r.clip).substr(5), holding);
+            std::string_view name = r.clip;
+            if (name.starts_with("set:")) {
+                const auto set = pack_sets.find(name.substr(4));
+                if (set == pack_sets.end() || set->second.single.empty()) break;
+                const std::string* chosen = state.chooser ? state.chooser->choose(c, set->second) : nullptr;
+                name = chosen ? std::string_view(*chosen) : std::string_view(set->second.single.front());
+            }
+            if (const auto it = clips.find(name); it != clips.end()) return &it->second;
+            break; // a rule naming an animation the pack lacks: the model's own
+        }
+    return clip(c, holding);
 }
 
 const AnimationClip& CharacterModel::first_clip(std::initializer_list<std::string_view> codes, bool holding) const {
@@ -1344,7 +1387,11 @@ std::shared_ptr<const CharacterModel> CharacterLibrary::model(std::string_view c
     std::shared_ptr<const CharacterModel> m;
     if (actors().contains(code)) {
         try {
-            m = std::make_shared<const CharacterModel>(build(code));
+            // Not made const, so /debug_anipack reload may lay the packs' files into it again in place
+            // (assets::merge_pack_reload); it is handed out as const.
+            auto built = std::make_shared<CharacterModel>(build(code));
+            note_pack_model(built, mutex_);
+            m = std::move(built);
         } catch (const std::exception& e) {
             log::warn("character model {}: {}", code, e.what());
         }
@@ -1369,6 +1416,8 @@ CharacterModel CharacterLibrary::build(std::string_view code_view) const {
     const FragmentLoc* actor = actors().find(code);
     if (!actor) throw std::runtime_error("no actor " + code + "_ACTORDEF");
     auto model = build_actor(code, *actor->first, *actor->fragment());
+    // The player's animation packs (display.animation_packs) lay their clips over the model's own and borrowed ones.
+    apply_animation_packs(model);
     model.compact_animations();
     return model;
 }
@@ -1509,6 +1558,7 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
     auto bone_suffix = [&](const std::string& bone) {
         return bone.size() > code.size() ? bone.substr(code.size()) : std::string();
     };
+    auto owner_code = [&](const std::string& bone) { return std::string_view(bone).substr(0, code.size()); };
     std::vector<std::string> donor_names(n);
     if (!m.animation_donor.empty())
         for (std::size_t i = 0; i < n; ++i)
@@ -1518,12 +1568,18 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
     // "WOLHEAD_POINT_TRACK"): live's wol_v2_chr WOL has an L01 for them, which gave a zone's classic WOL (no L01)
     // a one-frame walk and froze it. A track in another WLD whose own <code>_ACTORDEF has different bones belongs
     // to that model, not this one; a WLD defining the same skeleton (a zone copy of a global model) still lends.
-    std::map<const wld::WldFile*, bool> rivals;
-    auto rival = [&](const TrackLoc* loc) {
+    // The model whose actor is looked for is the one the bone is named by (`owner`): HLF's HUFL_POINT_TRACK is the
+    // human female's name, and with the Luclin models on, the Luclin HUF's one-frame tracks for that point (P08, P04,
+    // every A and B take) gave HLF clips of its own with that bone alone, and a vendor idled in a T-pose. Such a
+    // track outside the model's own WLD is the other model's even where no actor says so (globalhuf_chr2's takes).
+    // Only a bone named by another model's code: IKM's TAIL_TRACK names no model, and stays IKM's own.
+    std::map<std::pair<const wld::WldFile*, std::string>, bool> rivals;
+    auto rival = [&](const TrackLoc* loc, std::string_view owner) {
         if (!loc || loc->wld == &w) return false;
-        auto [it, added] = rivals.try_emplace(loc->wld, false);
+        if (owner != code && game::find_model_code(owner)) return true;
+        auto [it, added] = rivals.try_emplace({loc->wld, std::string(owner)}, false);
         if (added)
-            if (auto a = actor_wlds().find({loc->wld, code})) {
+            if (auto a = actor_wlds().find({loc->wld, std::string(owner)})) {
                 const auto* other = actor_skeleton(*loc->wld, a->fragment()->as<wld::ActorDef>());
                 std::vector<std::string> names;
                 if (other)
@@ -1569,7 +1625,7 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
     for (std::size_t i = 0; i < n; ++i) {
         if (const auto* codes = clips_by_bone().find(m.bone_names[i]))
             for (const auto& c : *codes)
-                if (!rival(track(c + m.bone_names[i]))) own_codes.insert(c);
+                if (!rival(track(c + m.bone_names[i]), owner_code(m.bone_names[i]))) own_codes.insert(c);
         if (donor_names[i].empty()) continue;
         if (const auto* codes = clips_by_bone().find(donor_names[i])) donor_codes.insert(codes->begin(), codes->end());
     }
@@ -1587,7 +1643,7 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
         for (std::size_t i = 0; i < n; ++i) {
             const std::string& name = own ? m.bone_names[i] : donor_names[i];
             const TrackLoc* loc = name.empty() ? nullptr : track(clip_code + name);
-            if (own && rival(loc)) loc = nullptr;
+            if (own && rival(loc, owner_code(m.bone_names[i]))) loc = nullptr;
             const auto* def = loc ? loc->wld->get<wld::TrackDef>(loc->ref.track) : nullptr;
             if (!def || def->frames.empty()) {
                 a.tracks[i] = rest.tracks[i];

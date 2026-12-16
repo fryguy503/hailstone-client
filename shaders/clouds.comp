@@ -18,6 +18,7 @@ layout(binding = 1) uniform sampler3D u_detail;
 layout(binding = 2) uniform sampler2D u_weather;
 layout(binding = 3) uniform sampler2D u_history;
 layout(binding = 4, rgba16f) uniform writeonly image2D u_out;
+layout(binding = 6, rgba16f) uniform writeonly image2D u_shade;
 layout(binding = 5) uniform Clouds {
     mat4 inverse_view_proj; // this frame: clip to the sky's directions (the view's rotation only)
     mat4 last_view_proj;    // last frame's: a direction to its clip space
@@ -167,6 +168,23 @@ vec3 direction(vec2 ndc) {
 
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    // A six-kilometre square centred under the sky camera. Reuse the very
+    // same weather, shape, wind and height profile as the cloud light march.
+    if (all(lessThan(px, ivec2(u.extent.z)))) {
+        vec2 xy = ((vec2(px) + 0.5) / float(u.extent.z) - 0.5) * 6.0;
+        vec3 origin = vec3(xy, kPlanet);
+        float depth = 0.0;
+        if (u.to_light.z > 0.02) {
+            float start = exit_sphere(origin, u.to_light.xyz, kPlanet + kBottom);
+            float stepLen = (exit_sphere(origin, u.to_light.xyz, kPlanet + kTop) - start) / 10.0;
+            for (int i = 0; i < 10; ++i) {
+                vec3 q = origin + u.to_light.xyz * (start + (float(i) + 0.5) * stepLen);
+                float hf = (length(q) - kPlanet - kBottom) / (kTop - kBottom);
+                depth += density(q, hf, false) * stepLen;
+            }
+        }
+        imageStore(u_shade, px, vec4(exp(-depth * kExtinction)));
+    }
     if (any(greaterThanEqual(px, u.extent.xy))) return;
     vec2 uv = (vec2(px) + 0.5) / vec2(u.extent.xy);
     vec3 dir = direction(uv * 2.0 - 1.0);

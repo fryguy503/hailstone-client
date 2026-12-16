@@ -20,6 +20,7 @@
 #include "game/hot_button_press.h"
 #include "game/hotbuttons.h"
 #include "game/lua_social.h"
+#include "mq/lua_mq.h"
 #include "net/game_connection.h"
 #include "scratch_dir.h"
 
@@ -131,12 +132,43 @@ TEST_CASE("Social editor: hs.SocialLine, hs.SocialEditorSocial and hs.SetLuaSoci
         host.in_game = host.ui_ready = true;
         host.conn = &conn;
         host.hot_buttons = &store;
+        mq::Registry registry;
+        mq::register_game_tlos(registry);
+        mq::Context context;
+        context.registry = &registry;
+        context.conn = &conn;
+        int dispatched = 0;
+        context.run_command = [&](auto) { ++dispatched; return true; };
+        context.act = [&](auto, auto) { ++dispatched; return true; };
+        context.window_act = [&](auto, auto, auto) { ++dispatched; return true; };
+        registry.add_tlo("AddonProbe", [&](const auto&, auto) { ++dispatched; return mq::Value::integer(1); },
+                         {}, mq::TloOrigin::Addon);
+        host.registry = &registry;
+        host.tlo_context = [&]() -> const mq::Context& { return context; };
         app::UiApi api(host);
         lua_State* L = luaL_newstate();
         luaL_openlibs(L);
         lua_newtable(L);
         api.register_functions(L);
         lua_setglobal(L, "hs");
+
+        CHECK(run(L, R"lua(
+local complete = hs.UI.luasocials.Complete
+for _, text in ipairs({'mq.TLO.Me.Sit().', 'mq.TLO.Window("Map").DoOpen().',
+                       'mq.TLO.Me.Buff(1).Remove().', 'mq.TLO.AddonProbe().'}) do
+    local _, names = complete(text)
+    assert(#names == 0)
+end
+local _, names = complete('mq.TLO.Me.Buff(1).Na')
+assert(names[1] == 'Name')
+for _, field in ipairs({'mq.addon', 'mq.CreateTexture', 'mq.ExtractLinks', 'mq.ParseItemLink', 'mq.StripTextLinks',
+                        'mq.web.available', 'mq.imgui.destroy', 'mq.LinkTypes.Faction'}) do
+    local start, choices = complete(field)
+    assert(choices[1] == field:sub(start), field)
+end
+return 'ok'
+)lua") == "ok");
+        CHECK(dispatched == 0);
 
         CHECK(run(L, R"lua(
 local l = hs.SocialLine('/timer 600,/pause 10, /assist')

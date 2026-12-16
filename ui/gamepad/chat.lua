@@ -114,8 +114,9 @@ local tickerRows = {}
 -- The chat keys (Enter, '/', ...): the text they start with; opens the log with the keyboard on its input.
 local typed = nil
 local input, inputLinks, inputError = "", {}, nil
+local activeInput
+local function editSpans(first, removed, inserted) chatlinks.Edit(inputLinks, first, removed, inserted) end
 local inputOpts = {
-  moveToEnd = true,
   colorSpans = function(text) return chatlinks.ColorSpans(inputLinks, text, S.LINK) end,
 }
 local slotIdx = 1
@@ -134,7 +135,7 @@ local function chatWindows()
   return windowsList
 end
 -- The input with its links' tags put back, worked out again only when the input or its links change (the ticker
--- offers it to the chat keys every frame). The links are only ever added to, or replaced by a new table.
+-- offers it to the chat keys every frame). Editing a label changes the text or drops its tag.
 local expandedText, expandedFor, expandedLinks, expandedCount = "", "", nil, 0
 local function expandedInput()
   if input ~= expandedFor or not rawequal(inputLinks, expandedLinks) or #inputLinks ~= expandedCount then
@@ -169,7 +170,7 @@ ui.window("Chat Ticker", function()
     typed = { text = start, replace = replace }
     GPSTATE.chatOpen = true
     -- the pad's Back + Start (its "chat" binding presses the chat key) opens the on-screen keyboard, not a typed line
-    GPSTATE.chatByKeyboard = not (pad.down("back") and pad.down("start"))
+    GPSTATE.chatByKeyboard = not pad.pressed("chat")
     GPSTATE.chatOpenedFrame = ui.GetFrameCount()
   end
   if GPSTATE.chatOpen then return end
@@ -501,7 +502,9 @@ ui.window("Chat Log", function()
   if not API.session.InGame() then input, inputLinks, inputError, typed = "", {}, nil, nil; return end
   -- Back + Start: the chat input (here, the keyboard)
   -- (in game mode the client's own back+start binding opens it, through the chat key: the ticker above, this frame)
-  if ((pad.down("back") and pad.pressed("start")) or (pad.down("start") and pad.pressed("back")))
+  if pad.mode() == "menu" and not pad.pressed("menu") and pad.setting("enabled") ~= 0
+      and ((pad.down("back") and pad.pressed("start")) or (pad.down("start") and pad.pressed("back")))
+      and pad.binding("back+start") == "chat"
       and GPSTATE.chatOpenedFrame ~= ui.GetFrameCount() then
     GPSTATE.chatOpen = not GPSTATE.chatOpen
     GPSTATE.chatByKeyboard = false
@@ -699,11 +702,15 @@ ui.window("Chat Log", function()
       -- the typed line (a keyboard types into it too)
       ui.SetCursorPos(rx0 - wx, listTop - wy)
       ui.SetNextItemWidth(rw)
+      -- An insertion or new focus starts at the end. Keep a physical keyboard's caret on subsequent frames.
+      inputOpts.moveToEnd = GPSTATE.chatFocusInput or activeInput ~= input
+      inputOpts.atomicSpans = #inputLinks > 0 and editSpans or nil
       if GPSTATE.chatFocusInput then
         ui.SetKeyboardFocusHere()
         GPSTATE.chatFocusInput = false
       end
       local text, entered = ui.InputText("##chatinput", input, INPUT_MAX + 1, ui.InputTextFlags.EnterReturnsTrue, inputOpts)
+      activeInput = ui.IsItemActive() and text or nil
       if text ~= input then inputError = nil end
       input = text
       if input == "" then inputLinks = {} end
@@ -735,7 +742,15 @@ ui.window("Chat Log", function()
       ui.SameLine(0, T.px(8))
       if T.button("##space", "Space", third, T.px(60), NO_OPTS, pad) then append(" ") end
       ui.SameLine(0, T.px(8))
-      if T.button("##back", "Delete", third, T.px(60), NO_OPTS, pad) then input = T.dropChar(input) end
+      if T.button("##back", "Delete", third, T.px(60), NO_OPTS, pad) then
+        local last = inputLinks[#inputLinks]
+        if last and last.at + #last.name == #input + 1 then
+          input, inputLinks[#inputLinks] = input:sub(1, last.at - 1), nil
+        else
+          input = T.dropChar(input)
+        end
+        inputError = nil
+      end
       ui.SameLine(0, T.px(8))
       if T.button("##send", "Send", third, T.px(60), { primary = true }, pad) then
         if send(input, true) then input, inputLinks = "", {} end

@@ -23,6 +23,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "ui/text_floor.h"
 #include "app/guide_path.h"
 #include "app/lua_ui.h"
 #include "core/file_writer.h"
@@ -735,6 +736,29 @@ TEST_CASE("Map filters: server marker denial wins over command filters") {
     for (const auto& draw : kMapDraws) CHECK(marked_vertices(r.L, draw, kNpc) == 0);
     filter->deny_npcs = false;
     for (const auto& draw : kMapDraws) CHECK(marked_vertices(r.L, draw, kNpc) > 0);
+}
+
+TEST_CASE("Map labels: minimum text size increases the drawn zone label at different zooms") {
+    MarkerRig r({}, true);
+    struct Restore {
+        float before = ui::text_floor_px();
+        ~Restore() { ui::set_text_floor_px(before); }
+    } restore;
+    auto width = [&](const char* draw, float floor) {
+        ui::set_text_floor_px(floor);
+        std::vector<ImVec2> points;
+        marked_vertices(r.L, draw, IM_COL32(255, 255, 0, 0), nullptr, &points);
+        REQUIRE_FALSE(points.empty());
+        const auto bounds = std::minmax_element(points.begin(), points.end(),
+            [](const auto& a, const auto& b) { return a.x < b.x; });
+        return bounds.second->x - bounds.first->x;
+    };
+    for (auto* draw : {"hs.DrawZoneMap(0,0,600,500,1)", "hs.DrawZoneMap(0,0,600,500,2)"}) {
+        const float normal = width(draw, 0.0f);
+        const float enlarged = width(draw, 24.0f);
+        CHECK(enlarged > normal);
+        CHECK(width(draw, 0.0f) == doctest::Approx(normal));
+    }
 }
 
 TEST_CASE("Map filters: NormalLabels hides only the game's map labels") {

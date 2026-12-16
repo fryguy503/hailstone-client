@@ -13,7 +13,10 @@ namespace hailstone::plugin {
 // A native provider's temporary view and owned submissions for one registry callback.
 class NativeNameplateFrame {
 public:
-    NativeNameplateFrame(game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame);
+    using Candidates = std::vector<HailstoneNameplateCandidate>;
+    NativeNameplateFrame(game::NameplateCanvasRegistry& registry, const game::NameplateCanvasFrame& frame,
+                          Candidates* storage = nullptr);
+    ~NativeNameplateFrame() { candidates_.clear(); }
     NativeNameplateFrame(const NativeNameplateFrame&) = delete;
     NativeNameplateFrame& operator=(const NativeNameplateFrame&) = delete;
 
@@ -27,7 +30,8 @@ public:
 private:
     game::NameplateCanvasRegistry& registry_;
     const game::NameplateCanvasFrame& frame_;
-    std::vector<HailstoneNameplateCandidate> candidates_;
+    Candidates local_;
+    Candidates& candidates_;
     HailstoneNameplateFrame view_{};
     std::vector<game::NameplateCanvasModel> models_;
     std::bitset<game::kCanvasMaxCandidates> claimed_;

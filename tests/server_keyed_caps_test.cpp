@@ -90,6 +90,7 @@ TEST_CASE("group vitals: snapshots require capability and polling, expire and fo
     rig.conn.request_group_vitals();
     send_reply();
     CHECK_FALSE(rig.conn.group_vital(kKnown));
+    CHECK_FALSE(rig.conn.group_vital_refresh(true, false));
 
     rig.conn.receive_zone_packet_for_test(encode(HailstoneSettings{kServerGroupVitals}));
     rig.conn.request_group_vitals();
@@ -99,6 +100,9 @@ TEST_CASE("group vitals: snapshots require capability and polling, expire and fo
     const auto* exact = rig.conn.group_vital(kKnown);
     REQUIRE(exact);
     CHECK(exact->hp.current == 100);
+    CHECK(rig.conn.group_vital_refresh(true, true) == 1000ms);
+    CHECK(rig.conn.group_vital_refresh(false, true) == 3000ms);
+    CHECK_FALSE(rig.conn.group_vital_refresh(false, false));
     CHECK_FALSE(rig.conn.group_vital(kUnknown));
 
     clock.advance(999ms);
@@ -110,6 +114,7 @@ TEST_CASE("group vitals: snapshots require capability and polling, expire and fo
     REQUIRE(rig.until([&] { return request_count() == 2; }));
     clock.advance(1999ms);
     CHECK(rig.conn.group_vital(kKnown));
+    CHECK(rig.conn.group_vital_refresh(false, true) == 1ms);
     clock.advance(1ms);
     CHECK_FALSE(rig.conn.group_vital(kKnown));
     send_reply();

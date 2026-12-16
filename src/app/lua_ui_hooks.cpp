@@ -83,13 +83,14 @@ int invoke(lua_State* L) {
     const auto needed = static_cast<std::uint32_t>(luaL_checkinteger(L, 2));
     const bool hook = lua_toboolean(L, 3) != 0;
     const char* handle = hook ? luaL_checkstring(L,4) : nullptr;
-    luaL_checktype(L, 5, LUA_TFUNCTION);
+    const bool observing = !hook || lua_toboolean(L, 5) != 0;
+    luaL_checktype(L, 6, LUA_TFUNCTION);
     bool allowed = false;
     plugin::cxx_guard(L, [&] {
         allowed = owner && (hook ? owner->ready_for_call(needed | kHookCaps) : owner->ready(needed | plugin::kCapUi));
     });
     if (!allowed) { lua_pushnil(L); return 1; }
-    lua_remove(L, 2); lua_remove(L, 2); lua_remove(L, 2);
+    lua_remove(L, 2); lua_remove(L, 2); lua_remove(L, 2); lua_remove(L, 2);
     // Leave the userdata rooted below the protected call: a collector slice must not destroy its C++ owner.
     const int arguments = lua_gettop(L) - 2;
     bool ok = false;
@@ -106,7 +107,8 @@ int invoke(lua_State* L) {
             }
             ~WidgetNamespace(){if(window && window->IDStack.Size>depth)window->IDStack.resize(depth);}
         } widget_namespace(handle); // below source.invoke's protected stack floor
-        ok = owner->source.invoke && owner->source.invoke(L, arguments, LUA_MULTRET);
+        const auto& run = observing ? owner->source.invoke_observing : owner->source.invoke;
+        ok = run && run(L, arguments, LUA_MULTRET);
     });
     const int results = lua_gettop(L) - 1;
     lua_pushboolean(L, ok);
@@ -154,8 +156,9 @@ int forward(lua_State* L) {
     lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
     return lua_gettop(L);
 }
-// handle, why = hs.UiHookRegister("module.Member", phase, callback [, {id,priority}]).
+// handle, why = hs.UiHookRegister("module.Member", phase, callback [, {id,priority,passive}]).
 // Before receives copied packed args; after receives copied packed results and args; around receives next,...args.
+// Before and after may opt into passive=true. Call ui.Invalidate() when publishing shared Lua state in that mode.
 int UiHookRegister(lua_State* L) {
     if (lua_isfunction(L,lua_upvalueindex(1))) return forward(L);
     lua_pushnil(L);lua_pushliteral(L,"UI hooks require the client UI state");return 2;

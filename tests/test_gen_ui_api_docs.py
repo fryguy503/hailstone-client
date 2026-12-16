@@ -10,6 +10,26 @@ spec.loader.exec_module(generator)
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_public_bindings_have_docs_and_editor_members(self):
+        report = {}
+        generator.render(report=report)
+        self.assertEqual(report["unresolved_methods"], [])
+        self.assertEqual(report["unresolved_constants"], [])
+        self.assertEqual(report["undocumented_methods"], [])
+        meta = generator.lua_meta()
+        self.assertTrue(meta.startswith("---@meta"))
+        self.assertIn("function hs.UI.windows.ListRange(name, child, first, count, known, into) end", meta)
+        self.assertIn("---@param known? integer\n---@param into? table[]", meta)
+        self.assertIn("---@return 'empty'|'refused'|'confirm'|'sent'|nil", meta)
+        self.assertIn("---@param token integer\n---@return boolean\nfunction hs.UI.plugins.MenuActivate", meta)
+        self.assertIn("function hs.UI.windows.ListClick(name, child, row, button, column, mods) end", meta)
+        self.assertIn("function hs.UI.nameplates.Register(...) end", meta)
+        self.assertIn("function hs.UI.inventory.SetItemsSellMarked(items, on) end", meta)
+        self.assertIn("function hs.UI.gamepad.RequestDropCursor() end", meta)
+        self.assertIn("function hs.UI.hotbars.Bindings(op, ...) end", meta)
+        self.assertIn("hs.UI.inventory.CursorSlot = 33", meta)
+        self.assertEqual(meta.count("function hs.UI."), report["methods"] + 2)
+
     def test_typed_extension_registration_resolves_addressed_functions_without_foreign_pair_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

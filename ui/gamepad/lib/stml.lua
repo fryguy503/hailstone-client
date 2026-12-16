@@ -36,7 +36,7 @@ function S.parse(line, color, explicitLinkColor)
     elseif name == "c" then if #colors > 1 then table.remove(colors) end
     elseif name == "a" then
       link = tag:sub(1, 1) ~= "/"
-      -- a chat name link's own colour (the tab's class colours: <a WndNotify="1001,name" Color="#rrggbb">)
+      -- Chat sets Color on item and achievement links, and on class-coloured player names.
       linkColor = link and #tag > 11 and hex(tag:match(' Color="#(%x%x%x%x%x%x)"') or "") or nil
     end
     pos = gt + 1

@@ -88,9 +88,8 @@ ui.window("HUD Aggro", function()
   CH.testOpen("AggroMeterWnd")
   if not W.shown("AggroMeterWnd") then return end
   local frac, _, raw = API.character.Gauge(149)
-  local _, target, traw = API.character.Gauge(6)
-  if raw == nil or raw == -1 or traw == -1 or not target or target == "" then return end
-  if (API.character.Label(302) or "") ~= target then return end -- the meter is on another spawn (a locked one)
+  local _, meterMatches = API.session.TargetIdentity()
+  if raw == nil or raw == -1 or not meterMatches then return end
   aggro.mine = tonumber((API.character.Label(305))) or math.floor((frac or 0) * 100 + 0.5)
   aggro.other = API.character.Label(303) or ""
   aggro.otherPct = tonumber((API.character.Label(307))) or 0

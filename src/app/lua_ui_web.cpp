@@ -77,12 +77,14 @@ std::uint32_t tab_arg(lua_State* L, int i) {
     return t > 0 && t <= 0xffffffff ? static_cast<std::uint32_t>(t) : 0;
 }
 
+// WebAvailable() -> boolean. Reports whether the in-game browser is available to try.
 int WebAvailable(lua_State* L) {
     Caller& c = caller(L);
     lua_pushboolean(L, c.web && c.web->available());
     return 1;
 }
 
+// WebOpen(url [, width=800, height=600]) -> tab ID, or nil and a reason.
 int WebOpen(lua_State* L) {
     const char* url_arg = luaL_checkstring(L, 1);
     const int w = static_cast<int>(luaL_optinteger(L, 2, 800)), h = static_cast<int>(luaL_optinteger(L, 3, 600));
@@ -101,6 +103,7 @@ int WebOpen(lua_State* L) {
     return 1;
 }
 
+// WebTabs() -> array of the caller's tab IDs, oldest first.
 int WebTabs(lua_State* L) {
     Caller& c = caller(L);
     if (c.web) plugin::cxx_guard(L, [&] { c.tabs = c.web->tabs(c.owner); });
@@ -113,6 +116,7 @@ int WebTabs(lua_State* L) {
     return 1;
 }
 
+// WebState(tab) -> {url, title, loading, canBack, canForward, closed, why} or nil.
 int WebState(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     Caller& c = caller(L);
@@ -140,6 +144,7 @@ int WebState(lua_State* L) {
     return 1;
 }
 
+// WebNavigate(tab, url) -> true, or false and a reason.
 int WebNavigate(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     const char* url_arg = luaL_checkstring(L, 2);
@@ -155,6 +160,7 @@ int WebNavigate(lua_State* L) {
     return 2;
 }
 
+// WebNav(tab, action) takes back, forward, reload or stop and returns no values.
 int WebNav(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     const std::string_view what = luaL_checkstring(L, 2);
@@ -165,6 +171,7 @@ int WebNav(lua_State* L) {
     return 0;
 }
 
+// WebClose(tab) requests closure of the caller's tab and returns no values.
 int WebClose(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     Caller& c = caller(L);
@@ -172,6 +179,7 @@ int WebClose(lua_State* L) {
     return 0;
 }
 
+// WebText(tab, text) sends text to the page's input cursor and returns no values.
 int WebText(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     const char* text_arg = luaL_checkstring(L, 2);
@@ -180,6 +188,7 @@ int WebText(lua_State* L) {
     return 0;
 }
 
+// WebEval(tab, script) -> boolean indicating whether the browser accepted the script.
 int WebEval(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     const char* script_arg = luaL_checkstring(L, 2);
@@ -190,6 +199,7 @@ int WebEval(lua_State* L) {
     return 1;
 }
 
+// WebPost(tab, message) -> boolean indicating whether the message was accepted for the page.
 int WebPost(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     const char* message_arg = luaL_checkstring(L, 2);
@@ -200,6 +210,7 @@ int WebPost(lua_State* L) {
     return 1;
 }
 
+// WebMessages(tab) -> array of queued messages from the page. Reading drains the queue.
 int WebMessages(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     Caller& c = caller(L);
@@ -219,6 +230,7 @@ int WebMessages(lua_State* L) {
     return 1;
 }
 
+// WebView(tab, width, height) -> boolean. Draws the page and reports whether it is hovered.
 int WebView(lua_State* L) {
     const std::uint32_t tab = tab_arg(L, 1);
     const auto w = static_cast<float>(luaL_checknumber(L, 2)), h = static_cast<float>(luaL_checknumber(L, 3));
@@ -229,6 +241,7 @@ int WebView(lua_State* L) {
     return 1;
 }
 
+// WebOpenExternal(url) -> boolean. Only the player's trusted windows can open an HTTP(S) URL externally.
 int WebOpenExternal(lua_State* L) {
     const char* url_arg = luaL_checkstring(L, 1);
     Caller& c = caller(L);

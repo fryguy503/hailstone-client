@@ -124,7 +124,7 @@ WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& sha
         assets::Image white;
         white.width = white.height = 1;
         white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
-        textures_.push_back(upload.texture(white));
+        textures_.push_back(upload.immutable_texture(white));
         upload.submit();
         vk_.check_device("WeatherRenderer upload");
     }
@@ -295,7 +295,7 @@ void WeatherRenderer::load_textures(const GameDir& game, const game::Precipitati
         if (auto image = data ? assets::decode_game_texture(file, data) : std::nullopt;
             image && textures_.size() < kMaxTextures) {
             slot = static_cast<std::uint32_t>(textures_.size());
-            textures_.push_back(upload.texture(*image, TextureUse::Color));
+            textures_.push_back(upload.immutable_texture(*image, TextureUse::Color));
         } else {
             log::warn("precipitation texture {} not found", file);
         }

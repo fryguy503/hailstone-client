@@ -1240,6 +1240,7 @@ int TasksRevision(lua_State* L) {
     return 2;
 }
 
+// hs.Tasks() returns the current task view, even when the stock window is hidden.
 // A UI-owned quest tracker must not scrape TaskWnd's selected row: that window intentionally stops rebuilding
 // while hidden. This read-only view uses the same row/text builders over every authoritative active task.
 int Tasks(lua_State* L) {
@@ -1343,6 +1344,7 @@ int Tasks(lua_State* L) {
     return 1;
 }
 
+// ok = hs.OpenTask(id) opens a task by received task ID.
 int OpenTask(lua_State* L) {
     // Check before making C++ objects: Lua's argument errors longjmp across the caller's stack.
     const lua_Integer id = luaL_checkinteger(L, 1);

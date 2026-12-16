@@ -557,27 +557,35 @@ local function sortLabel(m)
   if m == "Stat" then return STAT_LABEL[cfg.stat] or "Stat" end
   return m
 end
-local function toolbar(x, y, w, s, v)
+local function toolbar(x, y, w, s, v, compact)
   local wx, wy = ui.GetWindowPos()
+  local searchW = compact and math.min(260 * s, w - 238 * s) or 260 * s
   ui.SetCursorPos(x - wx, y - wy + 3 * s)
-  ui.SetNextItemWidth(260 * s)
+  ui.SetNextItemWidth(searchW)
   ui.PushStyleVar(ui.StyleVar.FramePadding, 10 * s, 6 * s)
   ui.PushStyleVar(ui.StyleVar.FrameRounding, 14 * s)
   search = ui.InputTextWithHint("##advsearch", "Search your items", search, 64)
   ui.PopStyleVar(2)
   if search ~= "" then
-    if T.Button("##advclear", x + 236 * s, y + 7 * s, x + 256 * s, y + 25 * s, s, "x", { tooltip = "Clear the search" }) then
+    if T.Button("##advclear", x + searchW - 24 * s, y + 7 * s, x + searchW - 4 * s, y + 25 * s, s, "x", { tooltip = "Clear the search" }) then
       search = ""
     end
   end
   local _, th = T.TextSize("Ag", T.font.small)
-  local cx = x + 270 * s
+  local cx = x + searchW + 10 * s
   local any = filtersOn() or search ~= ""
   if T.Button("##advreset", cx, y + 3 * s, cx + 104 * s, y + 31 * s, s, "Clear filters",
       { enabled = any, tooltip = any and "Show everything: the search, the filters and the stat cleared" or "No filters are on" }) then
     resetFilters()
   end
   cx = cx + 116 * s
+  local firstY = y
+  if compact then
+    if T.Button("##advfilters", cx, y + 3 * s, cx + 72 * s, y + 31 * s, s, "Filters") then
+      ui.OpenPopup("##advfiltersPopup")
+    end
+    cx, y = x, y + 36 * s
+  end
   -- the grid's sort (the list's is its column headings)
   if cfg.view == "grid" then
     T.Text(cx, y + 3 * s + (28 * s - th) / 2, "Sort", C.muted, T.font.small)
@@ -607,6 +615,7 @@ local function toolbar(x, y, w, s, v)
   local c2 = chip("##advgrid", vx + w1 + 4 * s, y + 4 * s, "Grid", cfg.view == "grid", s, "Icons only, as in a bag")
   if c2 then setSetting("view", "grid") end
   -- the marks of everything shown
+  y = firstY
   local mx1 = x + w
   if T.Button("##advmore", mx1 - 30 * s, y + 3 * s, mx1, y + 31 * s, s, "...",
       { tooltip = "Mark everything shown" }) then ui.OpenPopup("##advbulk") end
@@ -649,6 +658,7 @@ local function toolbar(x, y, w, s, v)
     ui.EndPopup()
   end
   -- what the bags hold, right of the view
+  if compact then return end
   local free, total = API.inventory.InventorySpace()
   local tx = mx1 - 40 * s
   local low = free <= 5
@@ -782,6 +792,13 @@ local MARK_W = 44
 local function columns(px, cw, s)
   local c = {}
   c.marks = px + cw - 2 * MARK_W * s - 12 * s
+  if cw < 560 * s then
+    -- Keep the item, quantity and marks. The grid's sort picker still offers all the other columns.
+    c.compact = true
+    c.qty = c.marks - 12 * s
+    c.place = c.qty - 48 * s
+    return c
+  end
   c.weight = c.marks - 12 * s
   c.value = c.weight - 54 * s
   c.qty = c.value - 84 * s
@@ -890,18 +907,20 @@ local function listRow(v, r, px, py, cw, s, th, col)
   local tg = tags(it)
   if tg ~= "" then T.Text(nx, twoLine + th + 1 * s, T.Fit(tg, nameW, T.font.tiny), C.faint, T.font.tiny) end
   local cy = py + (rh - 2 * s - th) / 2
-  local banked = r.where == "bank" or r.where == "shared"
-  T.Text(colPlace, cy, T.Fit(r._place, col.placeW, T.font.small),
-    r.stale and C.faint or (banked and C.gold or (r.where == "worn" and C.accent or C.muted)), T.font.small)
-  if r._level > 0 then T.Text(col.level, cy, tostring(r._level), C.muted, T.font.small, "right") end
-  if cfg.stat ~= "" then
-    local sv = r._stats[cfg.stat]
-    T.Text(col.stat, cy, statText(sv), sv and sv < 0 and C.danger or C.text, T.font.small, "right")
+  if not col.compact then
+    local banked = r.where == "bank" or r.where == "shared"
+    T.Text(colPlace, cy, T.Fit(r._place, col.placeW, T.font.small),
+      r.stale and C.faint or (banked and C.gold or (r.where == "worn" and C.accent or C.muted)), T.font.small)
+    if r._level > 0 then T.Text(col.level, cy, tostring(r._level), C.muted, T.font.small, "right") end
+    if cfg.stat ~= "" then
+      local sv = r._stats[cfg.stat]
+      T.Text(col.stat, cy, statText(sv), sv and sv < 0 and C.danger or C.text, T.font.small, "right")
+    end
+    local mv, coin = money(r._value)
+    if mv ~= "" then T.Text(col.value, cy, mv, C[coin] or C.gold, T.font.small, "right") end
+    T.Text(col.weight, cy, weightText(r._weight), C.faint, T.font.small, "right")
   end
   if it.stackable then T.Text(col.qty, cy, T.Thousands(it.count), C.text, T.font.small, "right") end
-  local mv, coin = money(r._value)
-  if mv ~= "" then T.Text(col.value, cy, mv, C[coin] or C.gold, T.font.small, "right") end
-  T.Text(col.weight, cy, weightText(r._weight), C.faint, T.font.small, "right")
   -- the marks
   local my = py + (rh - 2 * s - mh) / 2
   local held = r.kept and not kept -- a bag holding a kept item
@@ -1020,12 +1039,14 @@ local function columnHeader(x, y, w, s)
     if clicked then sortBy(mode) end
   end
   head(x + 8 * s, "ITEM", nil, "Name")
-  head(col.place, "WHERE", nil, "Place")
-  head(col.level, "LVL", "right", "Level")
-  if cfg.stat ~= "" then head(col.stat, T.Fit((STAT_LABEL[cfg.stat] or "Stat"):upper(), 58 * s, T.font.tiny), "right", "Stat") end
+  if not col.compact then
+    head(col.place, "WHERE", nil, "Place")
+    head(col.level, "LVL", "right", "Level")
+    if cfg.stat ~= "" then head(col.stat, T.Fit((STAT_LABEL[cfg.stat] or "Stat"):upper(), 58 * s, T.font.tiny), "right", "Stat") end
+    head(col.value, "VALUE", "right", "Value")
+    head(col.weight, "WEIGHT", "right", "Weight")
+  end
   head(col.qty, "QTY", "right", "Quantity")
-  head(col.value, "VALUE", "right", "Value")
-  head(col.weight, "WEIGHT", "right", "Weight")
   T.Text(x + w - (MARK_W + 9) * s, y, "MARKS", C.faint, T.font.tiny, "center")
 end
 
@@ -1039,7 +1060,7 @@ local BULK = {
     what = "what you carry that is worth tribute" },
   destroy = { word = "Destroy", verb = "Destroy", what = "carried or open-bank items, except full bags and No Destroy items" },
 }
-local bulk = { mode = nil, places = nil, identities = nil, names = nil } -- an immutable confirmation snapshot
+local bulk = {} -- an immutable confirmation snapshot
 
 -- The selected places, in the order shown.
 local function selPlaces(v)
@@ -1064,8 +1085,8 @@ local function bulkCurrent(fresh)
   local live = {}
   for _, r in ipairs(API.inventory.AllItems() or {}) do live[r.place] = r.item end
   local ok = true
-  for _, p in ipairs(bulk.places) do
-    if not matches(bulk.identities[p], live[p]) then ok = false break end
+  for p, original in pairs(bulk.identities) do
+    if not matches(original, live[p]) then ok = false break end
   end
   bulkCheck.inv, bulkCheck.at, bulkCheck.places, bulkCheck.ok = inv, now, bulk.places, ok
   return ok
@@ -1075,7 +1096,7 @@ local function bulkChanged()
   selClear()
   note("The selected items changed. Select them again.")
   ui.CloseCurrentPopup()
-  bulk.mode, bulk.places, bulk.identities, bulk.names = nil, nil, nil, nil
+  bulk.mode, bulk.places, bulk.identities, bulk.names, bulk.skipped = nil, nil, nil, nil, nil
 end
 
 local function bulkConfirm(s)
@@ -1083,7 +1104,7 @@ local function bulkConfirm(s)
   local open = ui.BeginPopup("##advbulkask")
   ui.PopStyleVar()
   if not open then
-    bulk.mode, bulk.places, bulk.identities, bulk.names = nil, nil, nil, nil
+    bulk.mode, bulk.places, bulk.identities, bulk.names, bulk.skipped = nil, nil, nil, nil, nil
     return
   end
   if not bulk.mode or not bulk.places or not bulk.identities or not bulk.names then
@@ -1099,15 +1120,29 @@ local function bulkConfirm(s)
   end
   local b = BULK[bulk.mode]
   local n, err = API.inventory.BulkItems(bulk.mode, bulk.places, true)
-  local names = bulk.names
-  ui.Text(string.format("%s %d item%s?", b.verb, n, n == 1 and "" or "s"))
-  ui.PushTextWrapPos(ui.GetCursorPos() + 340 * s)
-  for i = 1, math.min(#names, 8) do ui.TextDisabled("  " .. names[i]) end
-  if #names > 8 then ui.TextDisabled(string.format("  and %d more", #names - 8)) end
-  if n < #bulk.places then
-    ui.TextDisabled(string.format("Only %s: %d of the %d selected; %s.", b.what, n, #bulk.places,
-      bulk.mode == "withdraw" and "Keep marks stay" or "kept items stay"))
+  -- The dry run is over the exact, deduplicated plan. It can only lose rows.
+  if n ~= #bulk.places then
+    bulkChanged()
+    ui.EndPopup()
+    return
   end
+  local names, skipped = bulk.names, bulk.skipped
+  local io = ui.GetIO()
+  local width = math.max(1, math.min(400 * s, io.width - 48 * s))
+  ui.Text(string.format("%s %d item%s?", b.verb, n, n == 1 and "" or "s"))
+  ui.PushTextWrapPos(ui.GetCursorPos() + width)
+  if #skipped > 0 then
+    ui.TextDisabled(string.format("%d skipped%s", #skipped, bulk.mode == "withdraw" and " or moving inside a bag" or ""))
+  end
+  ui.PopTextWrapPos()
+  local height = math.min((#names + #skipped + 1) * 30 * s, io.height * 0.36)
+  ui.BeginChild("##advreview", width, height, false)
+  ui.PushTextWrapPos(0)
+  for _, name in ipairs(names) do ui.Text(name) end
+  for _, name in ipairs(skipped) do ui.TextDisabled(name) end
+  ui.PopTextWrapPos()
+  ui.EndChild()
+  ui.PushTextWrapPos(ui.GetCursorPos() + width)
   if bulk.mode == "destroy" or bulk.mode == "tribute" then
     ui.TextColored(C.danger[1], C.danger[2], C.danger[3], 1, "This cannot be undone.")
   end
@@ -1123,7 +1158,7 @@ local function bulkConfirm(s)
   if go then
     -- Read live identities immediately before handing the places to the job. The modal must not adopt a
     -- replacement or a changed stack, even when the displayed rows or the selection have refreshed meanwhile.
-    if bulkCurrent(true) then
+    if bulkCurrent(true) and API.inventory.BulkItems(bulk.mode, bulk.places, true) == #bulk.places then
       local _, why = API.inventory.BulkItems(bulk.mode, bulk.places)
       note(why)
       if not why then selClear() end
@@ -1163,17 +1198,21 @@ local function bulkDryRuns(places, busy)
 end
 
 -- The selection's bar, from x (where the summary is otherwise): how many, their worth, and the actions.
-local function selectionBar(x, y, s, v)
+local function selectionBar(x, y, s, v, w)
   local places = selPlaces(v)
   local worth = 0
   for _, r in ipairs(v.rows) do
     if selected(r) then worth = worth + r._value end
   end
   local mv = money(worth)
-  local tx = x + T.Text(x, y + 15 * s, string.format("%d selected%s", #places, mv ~= "" and (" (" .. mv .. ")") or ""),
-    C.text, T.font.small) + 14 * s
+  local tx = x
+  local labelW = w - 480 * s
+  if labelW > 64 * s then
+    local text = string.format("%d selected%s", #places, mv ~= "" and (" (" .. mv .. ")") or "")
+    tx = x + T.Text(x, y + 15 * s, T.Fit(text, labelW, T.font.small), C.text, T.font.small) + 14 * s
+  end
   local busy = API.inventory.ItemJob()
-  local bw = 96 * s
+  local bw = math.min(96 * s, (x + w - tx - 92 * s) / 4)
   local counts, errs = bulkDryRuns(places, busy ~= nil)
   for _, mode in ipairs(BULK_MODES) do
     local b = BULK[mode]
@@ -1187,16 +1226,26 @@ local function selectionBar(x, y, s, v)
     else tip = string.format("%s %d of the %d selected (%s)", b.verb, n, #places, b.what) end
     if T.Button("##advbulk" .. mode, tx, y + 10 * s, tx + bw, y + 36 * s, s, n > 0 and (b.word .. " (" .. n .. ")") or b.word,
         { enabled = ok, primary = ok and mode ~= "destroy", danger = mode == "destroy", tooltip = tip }) then
-      local snapshots, names = {}, {}
-      for _, r in ipairs(v.rows) do
-        if selected(r) then
-          local chosen = sel.places[r.place]
-          snapshots[r.place] = { id = chosen.id, serial = chosen.serial, quantity = chosen.quantity }
-          names[#names + 1] = r.item.stackable and (chosen.quantity .. " x " .. r.item.name) or r.item.name
+      local count, why, plan = API.inventory.BulkItems(mode, places, true, true)
+      if why or count == 0 or not plan then
+        note(why or "The selected items changed. Select them again.")
+      else
+        local snapshots, names, skipped, eligible = {}, {}, {}, {}
+        for _, p in ipairs(plan) do eligible[p] = true end
+        for _, r in ipairs(v.rows) do
+          if selected(r) then
+            -- Keep the original checks for every selected row, even a child travelling in its selected bag.
+            local chosen = sel.places[r.place]
+            snapshots[r.place] = { id = chosen.id, serial = chosen.serial, quantity = chosen.quantity }
+            local rows = eligible[r.place] and names or skipped
+            local name = r.item.stackable and (chosen.quantity .. " x " .. r.item.name) or r.item.name
+            local prefix = rows == names and "" or mode == "withdraw" and "Skipped or inside a bag: " or "Skipped: "
+            rows[#rows + 1] = prefix .. name .. " (" .. r._place .. ")"
+          end
         end
+        bulk.mode, bulk.places, bulk.identities, bulk.names, bulk.skipped = mode, plan, snapshots, names, skipped
+        ui.OpenPopup("##advbulkask")
       end
-      bulk.mode, bulk.places, bulk.identities, bulk.names = mode, places, snapshots, names
-      ui.OpenPopup("##advbulkask")
     end
     tx = tx + bw + 6 * s
   end
@@ -1208,16 +1257,19 @@ local function selectionBar(x, y, s, v)
 end
 
 -- ---------------------------------------------------------------- footer
-local function footer(x, y, w, s, v)
+local function footer(x, y, w, s, v, split)
   local _, th = T.TextSize("Ag", T.font.small)
-  local banner = tools.ModeBanner("##advmode", x, x + 440 * s, y + 13 * s, s)
+  local banner = tools.ModeBanner("##advmode", x, x + math.min(w, 440 * s), y + 13 * s, s)
   local note = tools.Note()
   local selecting = sel.n > 0 or bulk.mode ~= nil
   if banner == 0 and selecting then
-    selectionBar(x, y, s, v)
+    selectionBar(x, y, s, v, split and w or w - 160 * s)
   elseif banner == 0 and note then -- why the last Sort, Stack or sale did not start, for a few seconds
     T.Text(x, y + 15 * s, T.Fit(note, w * 0.5, T.font.small), C.danger, T.font.small)
+  elseif banner == 0 and w < 800 * s then
+    T.Text(x, y + 15 * s, string.format("%d items", #v.rows), C.muted, T.font.small)
   elseif banner == 0 then
+    ui.PushClipRect(x, y, x + w - 292 * s, y + FOOT_H * s, true)
     local keep, sell, sellCp = 0, 0, 0
     for _, r in ipairs(data.rows) do
       if tools.Kept(r.item) then keep = keep + 1 end
@@ -1245,8 +1297,10 @@ local function footer(x, y, w, s, v)
           .. "they held when you last saw them; visit a banker to update them and to move or use what they hold.")
       end
     end
+    ui.PopClipRect()
   end
   -- right: Sell marked at an open merchant, then Stack / Sort / ...
+  if split then y = y + 36 * s end
   local x1 = x + w
   local tw = tools.ToolbarWidth(s, true)
   local sellW = 130 * s
@@ -1271,6 +1325,7 @@ local DIALOG = {
   size = function() return W, H end,
   place = function(sw, sh, w, h) return sw / 2 - w / 2, sh / 2 - h / 2 - 20 end,
   resizable = { MIN_W, MIN_H },
+  fitContent = true,
   keepTitle = true,
 }
 
@@ -1291,11 +1346,21 @@ local function body(x, y, w, h, s)
   if io.ctrl and not io.typing and ui.IsKeyPressed(ui.Key.A) and ui.IsWindowFocused(3) then
     for _, r in ipairs(v.rows) do selSet(r, true) end
   end
-  toolbar(x, y, w, s, v)
-  local by = y + TOOL_H * s
-  local bodyH = h - TOOL_H * s - FOOT_H * s
-  sidebar(x, by, SIDE_W * s, bodyH, s, v)
-  local lx = x + SIDE_W * s + 14 * s
+  local compact = w < 800 * s
+  local split = compact and (sel.n > 0 or bulk.mode ~= nil or w < 480 * s)
+  local by = y + (TOOL_H + (compact and 36 or 0)) * s
+  local fy = y + h - (FOOT_H + (split and 36 or 0)) * s
+  local bodyH = math.max(20 * s, fy - by)
+  toolbar(x, y, w, s, v, compact)
+  local lx = x
+  if not compact then
+    sidebar(x, by, SIDE_W * s, bodyH, s, v)
+    lx = x + (SIDE_W + 14) * s
+  elseif ui.BeginPopup("##advfiltersPopup") then
+    local px, py = ui.GetCursorScreenPos()
+    sidebar(px, py, SIDE_W * s, bodyH, s, v)
+    ui.EndPopup()
+  end
   local lw = x + w - lx
   if cfg.view == "grid" then
     gridView(v, lx, by, lw, bodyH, s)
@@ -1311,9 +1376,8 @@ local function body(x, y, w, h, s)
     if view.menu then itemMenu(view.menu) end
     ui.EndPopup()
   end
-  local fy = y + h - FOOT_H * s
   ui.DrawLine(x, fy, x + w, fy, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
-  footer(x, fy, w, s, v)
+  footer(x, fy, w, s, v, split)
 end
 
 ui.window("Advanced Inventory", function()

@@ -137,7 +137,7 @@ constexpr std::string_view kPureUi[] = {
     "PushID", "PopID", "SetNextItemWidth", "GetContentRegionAvail", "GetCursorPos", "SetCursorPos",
     "SetCursorScreenPos", "GetScrollY", "SetScrollY", "GetScrollMaxY", "GetWindowPos", "GetWindowSize",
     "PushClipRect", "PopClipRect", "SetScrollHereY", "IsWindowFocused", "IsWindowAppearing", "IsItemFocused",
-    "BeginTable", "EndTable", "TableNextRow", "TableNextColumn", "TableGetHoveredColumn", "BeginDisabled",
+    "BeginTable", "EndTable", "TableNextRow", "TableNextColumn", "TableSetColumnIndex", "TableGetHoveredColumn", "BeginDisabled",
     "EndDisabled", "TableSetupColumn", "TableHeadersRow", "TableHeadersRowClicked", "TableSetupScrollFreeze",
     "TableGetSortSpecs", "BeginTabBar", "EndTabBar", "BeginTabItem", "EndTabItem", "BeginTooltip", "EndTooltip",
     "SetTooltip", "OpenPopup", "BeginPopup", "BeginPopupContextItem", "BeginPopupContextWindow", "EndPopup",
@@ -191,7 +191,9 @@ Classes classify_ui_binding(std::string_view name) {
     // unchanged SetSetting, which a window may make every frame, is no action.
     // A managed frame's rect stays fresh while the window that published it is kept, and one that moved bumps the Ui
     // revision (lua_host.cpp).
-    if (name == "GetSetting" || name == "SetSetting" || name == "managed_frame_revision" ||
+    // A settings change bumps the UI revision. Reading a setting alone never depends on HP or mana.
+    if (name == "GetSetting" || name == "SetSetting") return static_cast<Classes>(kGame | kAreaOther);
+    if (name == "managed_frame_revision" ||
         name == "managed_frame_settings" || name == "managed_frame_publish_rect" || name == "managed_frame_rect")
         return kGame;
     if (name == "GetFrameCount") return kFrame;

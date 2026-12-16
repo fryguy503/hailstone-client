@@ -8,8 +8,6 @@
 --            quantity dialog asks how much) picks it, and Send money sends what is picked, else asks the platinum
 --            on the keyboard (hs.SendParcelMoney). Each send is asked first (Yes / No, Hailstone), and an item's
 --            "sent" shows only once it has left the bags
---   Recover  the stock window's buy back page (its Recover button; the client has no buy back list yet, so the page
---            says there is nothing to buy back, as the modern pack's does)
 -- Hailstone, as the modern pack's merchant has it: on Sell, X sells every carried item marked Sell (hs.SellJunk, one
 -- after the other; X again stops it), RT steps the focused item's mark (Keep, Sell, none: lib/itemmarks.lua, shown on
 -- every slot).
@@ -29,7 +27,7 @@ local M = dofile("lib/markets.lua")
 local C = T.C
 
 local MW = "MerchantWnd"
-local page = 1 -- 1 buy, 2 sell, 3 parcels, 4 recover
+local page = 1 -- 1 buy, 2 sell, 3 parcels
 local markHint = nil -- last frame's RT hint on Sell (the focused item's next mark)
 local buyList = { offset = 0 }
 local pendingBuy, pendingSell = nil, nil -- a row / slot selected this frame, its button pressed next frame
@@ -46,8 +44,7 @@ local kb, kbFor = K.new(), nil -- the keyboard, and what it types ("to", "note",
 -- The pad's focus: on the first row or slot when a page shows (the other page's item is gone), and on the slot now in
 -- the sold item's place when it leaves the bags.
 local sellFocus, sellRefocus, lastPage
-local recoverFocus = false -- the Recover page's button takes the pad's focus when the page shows
-local RECOVER_OPTS = { disabled = true }
+local session
 
 -- The goods' search, sort and Affordable only (lib/markets.lua's view; F the search's keyboard).
 local F = M.form()
@@ -90,6 +87,11 @@ end
 local function watchSend(sending)
   local a = awaitSend
   if not a or pendingSend then return end
+  local reason = API.windows.Text(MW, "MW_SendStatus")
+  if reason and reason ~= "" then
+    parcelNote, awaitSend = reason, nil
+    return
+  end
   local now = API.inventory.Item(a.slot, a.bag)
   if not now or now.name ~= a.name or (now.count or 0) < a.count then
     parcelNote, awaitSend = a.name .. " sent to " .. a.to, nil
@@ -112,10 +114,10 @@ local function watchSend(sending)
 end
 
 -- The pages in the tabs' order (the stock window's: Purchase, Recover, Parcels), with Parcels at a parcel merchant only.
-local PAGE_NAMES = { "Buy", "Sell", "Parcels", "Recover" }
-local TABS2, TABS3 = { 1, 2, 4 }, { 1, 2, 4, 3 }
+local PAGE_NAMES = { "Buy", "Sell", "Parcels" }
+local TABS2, TABS3 = { 1, 2 }, { 1, 2, 3 }
 -- The stock tab box's page for each of these (MW_MerchantSubwindows: 0 Purchase, 1 Recover, 2 Parcels).
-local STOCK_PAGE = { 0, 0, 2, 1 }
+local STOCK_PAGE = { 0, 0, 2 }
 local function stepPage(order, step)
   for i, id in ipairs(order) do
     if id == page then return order[math.max(1, math.min(#order, i + step))] end
@@ -147,9 +149,16 @@ ui.window("Merchant", function()
     -- (a press asked for on the last frame of one merchant must not land on the next merchant's first)
     sendQ.confirm, awaitSend = nil, nil
     pendingBuy, pendingSell, pendingSend = nil, nil, nil
-    shownFrame = nil
+    shownFrame, session = nil, nil
     F.kb.open = false
     return
+  end
+  local current = API.windows.Text(MW, "MW_Session")
+  if current ~= session then
+    session, page, lastPage = current, 1, nil
+    pendingBuy, pendingSell, pendingSend, awaitSend, sendQ.confirm = nil, nil, nil, nil, nil
+    parcelNote, moneySerial, sendMode, kb.open, F.kb.open = nil, nil, false, false, false
+    for i = 1, 4 do sendCoins[i] = 0 end
   end
   local frame = ui.GetFrameCount()
   if shownFrame ~= frame - 1 then
@@ -169,9 +178,13 @@ ui.window("Merchant", function()
     if awaitSend then awaitSend.frame = ui.GetFrameCount() end
   end
   -- (read once a frame, after the clicks above: each read builds the parcel list)
-  local parcelRows, parcelClaiming, _, parcelSending, _, parcelMoney = API.inventory.Parcels()
-  watchSend(parcelSending)
-  local parcelsHere = parcelRows ~= nil
+  local parcelsHere = API.windows.ChildShown(MW, "MW_ParcelPage")
+  local parcelRows, parcelClaiming, parcelSending, parcelMoney
+  if parcelsHere then
+    local _
+    parcelRows, parcelClaiming, _, parcelSending, _, parcelMoney = API.inventory.Parcels()
+    watchSend(parcelSending)
+  end
   if page == 3 and not parcelsHere then page = 1 end
   local title = API.windows.Title(MW) or ""
   local pp, gp, sp, cp = API.character.Money()
@@ -183,8 +196,6 @@ ui.window("Merchant", function()
   if page == 2 then
     table.insert(hints, 2, { "x", jobMode == "sell" and "Stop selling" or ("Sell marked (" .. junk .. ")") })
     if markHint then table.insert(hints, 4, { "rt", markHint }) end
-  elseif page == 4 then
-    hints = { { "a", "Select" }, { "lb", "Previous page" }, { "rb", "Next page" }, { "b", "Close" } }
   end
   if kb.open or F.kb.open then
     hints = K.HINTS
@@ -205,16 +216,15 @@ ui.window("Merchant", function()
     if page ~= 1 then F.kb.open = false end
     if page ~= 3 then sendQ.confirm = nil end
     if page ~= lastPage then
-      if page == 1 then buyList.focusNext = 1 elseif page == 4 then recoverFocus = true else sellRefocus = 1 end
+      if page == 1 then buyList.focusNext = 1 else sellRefocus = 1 end
       buyList.lastFocus = nil
       lastPage = page
     end
-    -- the stock window's page: Purchase (Buy and Sell), Recover or Parcels, where the purse's coins pick money to send
-    API.windows.SetTabPage(MW, "MW_MerchantSubwindows", STOCK_PAGE[page])
     local x0, y0, x1, y1 = W.area()
     local wx, wy = ui.GetWindowPos()
     local listX1 = x1 - T.px(420)
     local top = tabs(x0, y0, parcelsHere)
+    API.windows.SetTabPage(MW, "MW_MerchantSubwindows", STOCK_PAGE[page])
     ui.SetCursorPos(x0 - wx, top - wy)
     local focusedItem, focusedWhere, focusedRow, focusedCompare
     if page == 1 and M.modal(F, x0, top, listX1, y1) then
@@ -265,18 +275,6 @@ ui.window("Merchant", function()
         API.windows.ListClick(MW, "ItemList", r.index, "left")
         pendingBuy = true
       end)
-    elseif page == 4 then
-      -- Recover: the stock page's Recover button (no buy back list yet: it stays disabled, as the modern pack's)
-      T.draw(x0, top, "Nothing to buy back.", C.dim)
-      ui.SetCursorPos(x0 - wx, top + T.px(44) - wy)
-      if recoverFocus then
-        ui.SetKeyboardFocusHere()
-        recoverFocus = false
-      end
-      RECOVER_OPTS.disabled = API.windows.ChildState(MW, "MW_Recover_Button") ~= true
-      if T.button("##recover", "Recover", T.px(260), T.px(64), RECOVER_OPTS, pad) then
-        API.windows.ClickChild(MW, "MW_Recover_Button", "left")
-      end
     elseif page == 3 and kb.open then
       local r = K.draw(kb, pad, x0, top, math.min(listX1 - x0, T.px(1100)))
       if r == "ok" then
@@ -284,12 +282,14 @@ ui.window("Merchant", function()
         if kbFor == "to" then API.windows.SetText(MW, "MW_Send_To_Edit", t)
         elseif kbFor == "note" then API.windows.SetText(MW, "MW_Note_Edit", t)
         elseif kbFor == "money" then
-          local n = tonumber(t:match("%d+") or "")
+          local n = tonumber(t:match("^%d+$") or "")
           local to = API.windows.Text(MW, "MW_Send_To_Edit") or ""
-          if n and n > 0 then
+          if not n or n <= 0 or n > 2147483 then
+            parcelNote = "Enter 1 to 2147483 platinum."
+          else
             sendQ.confirm = { "Send " .. n .. "pp to " .. to .. "?", function()
               parcelNote = API.inventory.SendParcelMoney(to, API.windows.Text(MW, "MW_Note_Edit") or "", n, 0, 0, 0)
-                or (n .. "pp sent to " .. to)
+                or "Submitted. Check chat for the result."
             end }
           end
         end
@@ -354,11 +354,15 @@ ui.window("Merchant", function()
           { sub = #picked > 0 and table.concat(picked, " ") or "Platinum", align = 0, disabled = to == "" or sending }, pad) then
         if #picked > 0 then
           local amount, c = table.concat(picked, " "), { sendCoins[1], sendCoins[2], sendCoins[3], sendCoins[4] }
-          sendQ.confirm = { "Send " .. amount .. " to " .. to .. "?", function()
-            local why = API.inventory.SendParcelMoney(to, note, c[1], c[2], c[3], c[4])
-            parcelNote = why or (amount .. " sent to " .. to)
-            if not why then sendCoins = { 0, 0, 0, 0 } end
-          end }
+          if c[1] * 1000 + c[2] * 100 + c[3] * 10 + c[4] > 2147483647 then
+            parcelNote = "That is too much to send at once."
+          else
+            sendQ.confirm = { "Send " .. amount .. " to " .. to .. "?", function()
+              local why = API.inventory.SendParcelMoney(to, note, c[1], c[2], c[3], c[4])
+              parcelNote = why or "Submitted. Check chat for the result."
+              if not why then sendCoins = { 0, 0, 0, 0 } end
+            end }
+          end
         else
           kbFor = "money"
           K.open(kb, "Platinum to send to " .. to, "", 9)

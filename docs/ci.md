@@ -36,14 +36,16 @@ into `tools/checks.sh`, not into the workflow alone.
   - `tools/gen_ui_api_docs.py --check` (`docs/ui-api-reference.md`; it links each binding's file, not a line, so
     unrelated edits do not make it stale).
   - `tools/check_public_api.py` compares the plugin SDK and UI catalog with `tools/data/public_api.json`.
-    New names and table tails are allowed. It checks declarations, including parameter names, and packing
-    directives. It cannot verify compiler-specific offsets, callback behavior or Lua return shapes. Retain the
-    compiled older-plugin tests and both pack tests. The MQ Lua test loads the actual module and checks member
-    kinds. To review a new baseline, compare `python3 tools/check_public_api.py --snapshot` with the saved file.
+    New names and table tails are allowed. It checks the main and included SDK declarations, the upscaler,
+    enum values, exports, packing, widget registrations, UI aliases, constants, outer gates and hook policies.
+    It also records documented call parameters and direct Lua stack operations as change signals. This check
+    cannot prove compiler-specific offsets, callback behavior or all return paths. Keep the compiled older
+    plugin fixtures, widget value checks and both pack tests. The MQ Lua test loads the actual module and
+    checks member kinds. Compare `python3 tools/check_public_api.py --snapshot` with the saved file.
     Review the API and any migration before accepting a changed baseline.
-  - The Python tests of those tools and of `tools/make_addon.py`'s UI and autoload packages
-    (`tests/test_migrate_ui_api.py`, `test_gen_ui_api_docs.py`, `test_make_addon_ui.py`,
-    `test_make_addon_autoload.py`).
+  - The Python tests of those tools and of `tools/make_addon.py`'s UI, animation and autoload packages
+    (`tests/test_public_api.py`, `test_migrate_ui_api.py`, `test_gen_ui_api_docs.py`, `test_make_addon_ui.py`,
+    `test_make_animation_addon.py`, `test_make_addon_autoload.py`).
   - `tests/test_make_update.py`: `tools/make_update.py` keeps out of a package exactly the paths the client's
     `is_player_path` refuses, and refuses a binary without the release key; `release_options.sh` names that key.
   - `tests/test_release_tools.py`: the release packers' versions, names and contents (`tools/make_addon.py` and

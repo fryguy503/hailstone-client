@@ -1,12 +1,16 @@
 // render/culling.h: the frustum planes and the box tests the zone renderer culls its chunks with.
 #include <doctest/doctest.h>
 
+#include <limits>
 #include <random>
+#include <vector>
 
 #include "render/actor_renderer.h"
 #include "render/camera.h"
 #include "render/cover_map.h"
 #include "render/culling.h"
+#include "render/zone_visibility.h"
+#include "render/lighting_plus.h"
 #include "render/shadows.h"
 
 #include "app/item_preview_view.h"
@@ -455,4 +459,89 @@ TEST_CASE("actor_phase_passes splits the actors' passes round the grass") {
     CHECK(actor_phase_passes(ActorPhase::Translucent).end == 3);
     CHECK(actor_phase_passes(ActorPhase::All).first == 0);
     CHECK(actor_phase_passes(ActorPhase::All).end == 3);
+}
+
+TEST_CASE("the opaque actors are drawn nearest first, ties by spawn id, then by index") {
+    const glm::vec3 camera(10.0f, 0.0f, 0.0f);
+    std::vector<std::size_t> order;
+    // Distances 20, 5, 5, 1 and 5: nearest first; the three at 5 by id (9, 4, 4), the two with id 4 by index.
+    const std::vector<glm::vec3> centers{{30.0f, 0.0f, 0.0f}, {15.0f, 0.0f, 0.0f}, {10.0f, 5.0f, 0.0f},
+                                         {10.0f, 0.0f, 1.0f}, {5.0f, 0.0f, 0.0f}};
+    const std::vector<std::uint32_t> ids{1, 9, 4, 7, 4};
+    ActorRenderer::opaque_order(centers, ids, camera, order);
+    CHECK(order == std::vector<std::size_t>{3, 2, 4, 1, 0});
+    // The same answer again (every frame, every run), into a list that had other contents.
+    order = {7, 7};
+    ActorRenderer::opaque_order(centers, ids, camera, order);
+    CHECK(order == std::vector<std::size_t>{3, 2, 4, 1, 0});
+    // Without ids (explicit instances): ties by index.
+    ActorRenderer::opaque_order(centers, {}, camera, order);
+    CHECK(order == std::vector<std::size_t>{3, 1, 2, 4, 0});
+    // A centre that is not a number goes last; nothing to draw leaves nothing.
+    const std::vector<glm::vec3> odd{{std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, {12.0f, 0.0f, 0.0f}};
+    ActorRenderer::opaque_order(odd, {}, camera, order);
+    CHECK(order == std::vector<std::size_t>{1, 0});
+    ActorRenderer::opaque_order({}, {}, camera, order);
+    CHECK(order.empty());
+}
+
+TEST_CASE("the shadow passes join a mesh's untextured parts whose index ranges follow on") {
+    using Part = ActorRenderer::ShadowPart;
+    const auto draws = [](const std::vector<Part>& parts) { return ActorRenderer::shadow_draws_of(parts); };
+    // Three untextured parts in a row are one draw, pushed with the first.
+    auto d = draws({{0, 30, true, 0.0f}, {30, 60, true, 0.0f}, {90, 9, true, 0.0f}});
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].first_index == 0);
+    CHECK(d[0].index_count == 99);
+    CHECK(d[0].part == 0);
+    // An alpha-tested part keeps its own draw and ends the run; the next untextured part starts another.
+    d = draws({{0, 30, true, 0.0f}, {30, 6, true, 0.5f}, {36, 12, true, 0.0f}, {48, 3, true, 0.0f}});
+    REQUIRE(d.size() == 3);
+    CHECK((d[0].first_index == 0 && d[0].index_count == 30 && d[0].part == 0));
+    CHECK((d[1].first_index == 30 && d[1].index_count == 6 && d[1].part == 1));
+    CHECK((d[2].first_index == 36 && d[2].index_count == 15 && d[2].part == 2));
+    // An alpha-tested part takes nothing after it either.
+    d = draws({{0, 6, true, 0.5f}, {6, 6, true, 0.0f}});
+    REQUIRE(d.size() == 2);
+    CHECK(d[1].part == 1);
+    // A gap between ranges, or a part of another pass, ends the run; the other pass's parts are not drawn.
+    d = draws({{0, 30, true, 0.0f}, {33, 3, true, 0.0f}, {36, 6, false, 0.0f}, {42, 3, true, 0.0f}});
+    REQUIRE(d.size() == 3);
+    CHECK((d[0].part == 0 && d[1].part == 1 && d[2].part == 3));
+    CHECK(d[1].index_count == 3);
+    // As the shaders test it: an alpha_ref that is not above 0 (negative, NaN) reads no texture and joins.
+    d = draws({{0, 3, true, -1.0f}, {3, 3, true, std::numeric_limits<float>::quiet_NaN()}});
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].index_count == 6);
+    CHECK(draws({}).empty());
+}
+
+TEST_CASE("GPU visibility splits a long material without crossing a gap or the device limits") {
+    const std::array ranges{glm::uvec2{0, 21645}, glm::uvec2{22000, 1024}};
+    CHECK(visibility_batches(ranges, 23024, visibility_batch_limit(65535)) == 23);
+    CHECK(visibility_batches(ranges, 23024, visibility_batch_limit(512)) == 45);
+    CHECK(visibility_batches(ranges, 23023, 1024) == 0);
+    CHECK(visibility_batches(ranges, 23024, 0) == 0);
+    CHECK(visibility_batches(std::array{glm::uvec2{0, 65536}}, 65536, 1) == 0);
+    CHECK(visibility_batches(std::array{glm::uvec2{0, 65535}}, 65535, 1) == 65535);
+    CHECK(visibility_batches(std::array{glm::uvec2{0, 2}, glm::uvec2{1, 3}}, 4, 2) == 0);
+}
+
+TEST_CASE("GPU visibility requires indirect draws, a bounded workload and all depth samples") {
+    DeviceCaps caps;
+    CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, 64));
+    caps.indirect_count = 32;
+    CHECK(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, 64));
+    CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_4_BIT, 64));
+    CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, 0));
+    CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, (1u << 20) + 1));
+}
+
+TEST_CASE("the water reflection fixes the surface and reverses height about it") {
+    const auto mirror = water_reflection(-12.0f);
+    const glm::vec4 point(1, 3, 5, 1);
+    const glm::vec4 surface(1, 3, -12, 1);
+    CHECK(mirror * surface == surface);
+    CHECK(mirror * point == glm::vec4(1, 3, -29, 1));
+    CHECK(mirror * mirror * point == point);
 }

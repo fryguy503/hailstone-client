@@ -1,12 +1,17 @@
 #include "assets/texture_overrides.h"
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <system_error>
 
+#include "assets/dds_mips.h"
+#include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 
@@ -73,7 +78,47 @@ std::optional<Image> as_stored(Image img, bool wld_bmp_rows, bool bmp) {
 // An override is one texture: a file past this is not one the decoder should be handed whole.
 constexpr std::uint64_t kMaxOverrideSize = 256u << 20;
 
-std::optional<Image> read_override(const std::filesystem::path& file, std::string& why) {
+std::size_t fingerprint(std::span<const std::byte> bytes) {
+    return std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+}
+
+// Read a bounded prefix and seek past the high-resolution blocks. Never expose a
+// partial image if the file changes during the read or if the layout is ambiguous.
+std::optional<Image> read_tail(const std::filesystem::path& file, PackMipSource& source) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file, ec)) return std::nullopt;
+    const auto modified = std::filesystem::last_write_time(file, ec);
+    if (ec) return std::nullopt;
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    const std::streamoff end = in.tellg();
+    if (end < static_cast<std::streamoff>(kMaxDdsHeader) || static_cast<std::uint64_t>(end) > kMaxOverrideSize)
+        return std::nullopt;
+    const auto size = static_cast<std::size_t>(end);
+    std::array<std::byte, kMaxDdsHeader> prefix;
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char*>(prefix.data()), prefix.size())) return std::nullopt;
+    const auto plan = dds_mip_tail(prefix, size, source.max_side);
+    if (!plan) return std::nullopt;
+    std::vector<std::byte> tail(size - plan->offset);
+    in.seekg(static_cast<std::streamoff>(plan->offset));
+    if (!in.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size())) ||
+        std::filesystem::last_write_time(file, ec) != modified || ec)
+        return std::nullopt;
+
+    Image image{plan->width, plan->height, plan->format, {}};
+    ByteReader reader(tail);
+    for (unsigned i = 0; i < plan->levels; ++i) {
+        const auto level = reader.bytes(mip_size(image.format, image.width >> i, image.height >> i));
+        image.mips.emplace_back(level.begin(), level.end());
+    }
+    source = {file, source.max_side, plan->drop, size, plan->header_bytes, plan->offset,
+              fingerprint(std::span(prefix).first(plan->header_bytes)), fingerprint(tail), modified};
+    return image;
+}
+
+std::optional<Image> read_override(const std::filesystem::path& file, std::string& why, PackMipSource* mips) {
+    if (mips)
+        if (auto image = read_tail(file, *mips)) return image;
     auto bytes = read_file(file, kMaxOverrideSize);
     if (!bytes) {
         why = "cannot be read";
@@ -83,6 +128,18 @@ std::optional<Image> read_override(const std::filesystem::path& file, std::strin
 }
 
 } // namespace
+
+std::optional<Image> PackMipSource::reload() const {
+    std::error_code ec;
+    if (file.empty() || std::filesystem::last_write_time(file, ec) != modified || ec) return std::nullopt;
+    auto bytes = read_file(file, file_bytes);
+    if (!bytes || bytes->size() != file_bytes || header_bytes > offset || offset >= file_bytes ||
+        std::filesystem::last_write_time(file, ec) != modified || ec ||
+        fingerprint(std::span(*bytes).first(header_bytes)) != header_hash ||
+        fingerprint(std::span(*bytes).subspan(offset)) != tail_hash)
+        return std::nullopt;
+    return decode_texture(*bytes);
+}
 
 void TextureOverrides::set_folder(const std::filesystem::path& folder) {
     auto index = std::make_shared<Index>();
@@ -194,7 +251,8 @@ std::optional<Image> decode_game_texture(std::string_view name, const std::optio
 
 std::optional<Image> decode_game_texture(std::string_view name, const std::optional<std::span<const std::byte>>& original,
                                          const TextureOptions& options, std::string* error, std::string_view zone,
-                                         TextureMapSource* source) {
+                                         TextureMapSource* source, PackMipSource* mips) {
+    if (mips) *mips = {{}, mips->max_side};
     TextureOverrides& overrides = texture_overrides();
     const std::uint64_t hash = hash_of(original);
     const bool bmp = bmp_rows(name, original);
@@ -205,7 +263,7 @@ std::optional<Image> decode_game_texture(std::string_view name, const std::optio
     if (!file) file = overrides.find(name, zone, hash);
     if (file) {
         std::string why;
-        std::optional<Image> img = read_override(*file, why);
+        std::optional<Image> img = read_override(*file, why, options.wld_bmp_rows ? mips : nullptr);
         if (img && img->mips.size() > 1) {
             overrides.count_applied();
             return as_stored(std::move(*img), options.wld_bmp_rows, bmp);
@@ -244,20 +302,22 @@ std::optional<Image> decode_game_texture(std::string_view name, const std::optio
 }
 
 std::optional<Image> decode_texture_map(std::string_view name, const std::optional<std::span<const std::byte>>& original,
-                                        TextureMap map, bool wld_bmp_rows, std::string_view zone) {
+                                        TextureMap map, bool wld_bmp_rows, std::string_view zone, PackMipSource* mips) {
     if (!texture_overrides().material_maps()) return std::nullopt;
-    return decode_texture_map_from_source(name, {hash_of(original), bmp_rows(name, original)}, map, wld_bmp_rows, zone);
+    return decode_texture_map_from_source(name, {hash_of(original), bmp_rows(name, original)}, map, wld_bmp_rows, zone, mips);
 }
 
 std::optional<Image> decode_texture_map_from_source(std::string_view name, TextureMapSource source,
-                                                    TextureMap map, bool wld_bmp_rows, std::string_view zone) {
+                                                    TextureMap map, bool wld_bmp_rows, std::string_view zone,
+                                                    PackMipSource* mips) {
+    if (mips) *mips = {{}, mips->max_side};
     TextureOverrides& overrides = texture_overrides();
     if (!overrides.material_maps()) return std::nullopt;
     const auto file = overrides.find(name, zone, source.hash, map == TextureMap::Normal ? ".n"
                                                              : map == TextureMap::Height ? ".h" : ".r");
     if (!file) return std::nullopt;
     std::string why;
-    std::optional<Image> img = read_override(*file, why);
+    std::optional<Image> img = read_override(*file, why, wld_bmp_rows ? mips : nullptr);
     if (!img) {
         log::warn("texture map {}: {}", file->string(), why);
         return std::nullopt;

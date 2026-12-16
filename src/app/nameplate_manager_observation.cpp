@@ -109,6 +109,8 @@ PlateObservations observe(const net::GameConnection& conn, bool target_through_w
                                         : game::con_level(spawn, player_level, conn.pvp_rules());
         if (con != game::Con::None) reading.con_color = game::con_rgb(con);
     }
+    if (!actor.context.self)
+        reading.con_label = game::plate_con_label(current->second, conn.player_status().level, conn.pvp_rules());
     observe_auras(reading, conn, settings, actor);
     return reading;
 }

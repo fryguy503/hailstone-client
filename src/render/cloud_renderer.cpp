@@ -29,8 +29,8 @@ constexpr VkFormat kNoiseFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat kTargetFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 // The set's bindings (shaders/clouds.comp): 0 the shape, 1 the detail, 2 the weather map, 3 the last frame's clouds,
-// 4 this frame's (written), 5 the uniforms.
-constexpr std::uint32_t kBindings = 6;
+// 4 this frame's (written), 5 the uniforms, 6 the ground shadow.
+constexpr std::uint32_t kBindings = 7;
 
 void memory_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src, VkAccessFlags2 src_access,
                     VkPipelineStageFlags2 dst, VkAccessFlags2 dst_access) {
@@ -97,7 +97,7 @@ CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_
     VkDescriptorSetLayoutBinding b[kBindings]{};
     for (std::uint32_t i = 0; i < kBindings; ++i) {
         b[i].binding = i;
-        b[i].descriptorType = i == 4   ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+        b[i].descriptorType = (i == 4 || i == 6) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                               : i == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                        : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[i].descriptorCount = 1;
@@ -112,7 +112,7 @@ CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_
 
     constexpr auto kSets = static_cast<std::uint32_t>(VkContext::kFramesInFlight * 2);
     VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kSets},
-                                     {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets},
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * kSets},
                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSets}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = kSets;
@@ -152,7 +152,7 @@ CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_
 CloudRenderer::~CloudRenderer() {
     VkDevice d = vk_.device();
     vk_.wait_idle();
-    for (Image* i : {&shape_, &detail_, &weather_, &targets_[0], &targets_[1]}) free_image(*i);
+    for (Image* i : {&shape_, &detail_, &weather_, &shade_, &targets_[0], &targets_[1]}) free_image(*i);
     if (pipeline_) vkDestroyPipeline(d, pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
     if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
@@ -286,18 +286,23 @@ void CloudRenderer::resize(glm::uvec2 extent) {
     if (targets_[0].image && !vk_.wait_idle()) throw DeviceLost("cloud target resize");
     for (auto& t : targets_) free_image(t);
     for (auto& t : targets_) t = make_image(VK_IMAGE_TYPE_2D, kTargetFormat, {extent.x, extent.y, 1});
+    free_image(shade_);
+    const unsigned side = vk_.scene_options().quality.atmosphere ? 128u : 1u;
+    shade_ = make_image(VK_IMAGE_TYPE_2D, kTargetFormat, {side, side, 1});
     extent_ = extent;
     targets_fresh_ = true;
 
     VkDevice d = vk_.device();
     for (std::uint32_t slot = 0; slot < VkContext::kFramesInFlight; ++slot)
         for (std::uint32_t target = 0; target < 2; ++target) {
-            VkDescriptorImageInfo images[5] = {
+            VkDescriptorImageInfo images[7] = {
                 {repeat_sampler_, shape_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {repeat_sampler_, detail_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {repeat_sampler_, weather_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {clamp_sampler_, targets_[target ^ 1u].view, VK_IMAGE_LAYOUT_GENERAL},
                 {VK_NULL_HANDLE, targets_[target].view, VK_IMAGE_LAYOUT_GENERAL},
+                {},
+                {VK_NULL_HANDLE, shade_.view, VK_IMAGE_LAYOUT_GENERAL},
             };
             VkDescriptorBufferInfo buffer{uniforms_[slot].buffer, 0, sizeof(CloudUniforms)};
             VkWriteDescriptorSet w[kBindings]{};
@@ -311,7 +316,7 @@ void CloudRenderer::resize(glm::uvec2 extent) {
                     w[i].pBufferInfo = &buffer;
                 } else {
                     w[i].descriptorType =
-                        i == 4 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                        (i == 4 || i == 6) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                     w[i].pImageInfo = &images[i];
                 }
             }
@@ -355,7 +360,8 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds) {
     u.params = glm::vec4(clouds.cover.density, clouds.cover.type,
                          static_cast<float>(std::fmod(clouds.seconds, 4096.0)), static_cast<float>(frame_ % 64));
     u.wind = glm::vec4(wind_, static_cast<float>(cloud_update_slot(frame_)), reset ? 1.0f : 0.0f);
-    u.extent = glm::ivec4(static_cast<int>(extent.x), static_cast<int>(extent.y), 0, 0);
+    const auto side = vk_.scene_options().quality.atmosphere ? 128u : 0u;
+    u.extent = glm::ivec4(static_cast<int>(extent.x), static_cast<int>(extent.y), static_cast<int>(side), 0);
     std::memcpy(uniforms_mapped_[frame.frame_slot], &u, sizeof(u));
     vk_check(vmaFlushAllocation(vk_.allocator(), uniforms_[frame.frame_slot].allocation, 0, VK_WHOLE_SIZE),
              "flush cloud uniforms");
@@ -366,6 +372,9 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds) {
             image_barrier(cmd, t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                           VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                           VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        image_barrier(cmd, shade_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                      VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
         targets_fresh_ = false;
     }
 
@@ -377,7 +386,7 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1,
                             &sets_[frame.frame_slot * 2 + target], 0, nullptr);
-    vkCmdDispatch(cmd, groups(extent.x, 8), groups(extent.y, 8), 1);
+    vkCmdDispatch(cmd, groups(std::max(extent.x, side), 8), groups(std::max(extent.y, side), 8), 1);
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);

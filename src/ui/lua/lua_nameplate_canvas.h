@@ -28,9 +28,11 @@ struct NameplateCanvasLuaEnv {
     std::function<void()> registered;
 };
 
-// Pushes {version=1,Register,Unregister,MeasureText,SpellIcon}. Register([name,]fn) -> opaque registration string;
-// callbacks receive one complete current frame and return a plain array of local-coordinate models.
+// Register([name,]fn[, {limit=N,spawn=true,context=true}]) -> opaque registration string.
+// Each call receives its own snapshot; the default is the complete current frame.
 void push_nameplate_canvas(lua_State *L, NameplateCanvasLuaEnv env);
+// Drop the registrations, keeping the binding available if the script becomes active again.
+void clear_nameplate_canvas(lua_State *L);
 // Retires every registration before a VM closes (also performed by the state's private userdata finalizer).
 void release_nameplate_canvas(lua_State *L);
 

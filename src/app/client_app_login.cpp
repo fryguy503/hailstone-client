@@ -779,22 +779,24 @@ void ClientApp::update_login() {
         // A test login plays the first world at once (HAILSTONE_SERVER_SELECT=1 keeps the server select up: testing); a
         // box login the world played last on this server (the server select's quick connect), else the first.
         if ((!opts_.auto_user.empty() || box_play_ || (token_login_active_ && !opts_.login_launch.world.empty())) &&
-            !auto_play_sent_ && !servers_.empty() &&
-            !hailstone::core::env("SERVER_SELECT")) {
-            auto_play_sent_ = true;
-            const net::ServerInfo* world = &servers_.front();
+            !auto_play_sent_ && !hailstone::core::env("SERVER_SELECT")) {
+            const net::ServerInfo* world = nullptr;
             if (!opts_.login_launch.world.empty()) {
                 world = launcher_world(servers_, opts_.login_launch.world);
-                if (!world) {
-                    server_view_.status = {"The launcher's world was not found uniquely. Choose a world.", true};
-                    break;
-                }
-            } else if (box_play_) {
-                // The account's world (the character's), else the world played last on this server.
-                std::string last = !box_world_.empty() ? box_world_
-                                                       : config_.get_string("login.last_world." + server_profile_.id);
-                for (const auto& s : servers_)
-                    if (!last.empty() && (s.name == last || saved_character_key_part(s.name) == last)) world = &s;
+            } else if (box_play_ && !box_world_.empty()) {
+                world = saved_character_world(servers_, box_world_);
+            } else {
+                if (servers_.empty()) break;
+                if (box_play_) world = saved_character_world(servers_, config_.get_string(world_key("last_world")));
+                if (!world) world = &servers_.front();
+            }
+            auto_play_sent_ = true;
+            if (!world) {
+                // The same name on another world can be a different character. Leave both choices to the player.
+                box_character_.clear();
+                opts_.auto_character.clear();
+                server_view_.status = {"The requested world is missing or ambiguous. Choose a world and character.", true};
+                break;
             }
             server_view_.busy = true;
             login_->request_play(world->id);
@@ -813,6 +815,20 @@ void ClientApp::update_login() {
         break;
     case net::LoginState::PlayAccepted: {
         auto ticket = *login_->ticket();
+        // A refused request (for example, another locale) can leave the world picker open for a different choice.
+        if (!opts_.login_launch.world.empty() || (box_play_ && !box_world_.empty())) {
+            const auto* wanted = !opts_.login_launch.world.empty() ? launcher_world(servers_, opts_.login_launch.world)
+                                                                  : saved_character_world(servers_, box_world_);
+            if (!wanted || wanted->id != ticket.server_id || wanted->name != ticket.server_name) {
+                box_character_.clear();
+                opts_.auto_character.clear();
+            }
+        }
+        // Only an accepted world belongs in Last Played. A launcher or a box child does not change the main window.
+        if (!token_login_active_ && !opts_.box_child && opts_.auto_user.empty() && !ticket.server_name.empty()) {
+            config_.set(world_key("last_world"), ticket.server_name);
+            config_.save(config_path_);
+        }
         box_play_ = false;
         login_->close();
         login_.reset();
@@ -1214,6 +1230,7 @@ void ClientApp::update_connection() {
         // The rows are built again when the list or a character's classes change, not each frame.
         if (conn_->characters_serial() != characters_listed_serial_) {
             characters_listed_serial_ = conn_->characters_serial();
+            char_view_.roster = characters_listed_serial_;
             char_view_.characters.clear();
             for (const auto& c : conn_->characters()) {
                 ui::CharacterEntry e;

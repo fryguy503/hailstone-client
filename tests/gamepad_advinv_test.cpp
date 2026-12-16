@@ -1,7 +1,7 @@
 // The gamepad pack's Advanced Inventory (ui/gamepad/inventorymanager.lua), item marks (lib/itemmarks.lua) and the
 // inventory, bank and merchant pages that use them, against the mock server: the window draws and follows /finditem;
 // RT steps an item's mark; A selects a row and the bulk Destroy asks first and destroys only the selected item; the
-// inventory's Stats page, the bank's search, Stack and Sort, and the merchant's Recover page and Sell marked.
+// inventory's Stats page, the bank's search, Stack and Sort, and merchant tabs and Sell marked.
 #include <doctest/doctest.h>
 
 #include <filesystem>
@@ -208,14 +208,32 @@ TEST_CASE("UI packs (gamepad): Advanced Inventory follows /finditem, marks with 
     CHECK(p.api.shown("InventoryManagerWnd"));
     p.run("local M = dofile('lib/itemmarks.lua') M.SetSell(hs.Item(23), false) focusId = nil");
 
-    // A selects the row; the side's Destroy asks first, and only Yes destroys it (the Rations stay)
+    // A selects the row. Add a worn item and kept Rations to the selection too.
     p.run("GP_ADVINV.search = 'Rusty'");
     p.frames(3);
     CHECK(p.run("return GP_ADVINV.shown") == "1");
     p.click("##row");
     CHECK(p.run("return GP_ADVINV.sel.n") == "1");
+    p.click("##advclear");
+    conn.set_item_kept(1002, "Rations", true);
+    p.run("GP_ADVINV.search = ''");
+    p.frames(3);
+    p.click("##advselall");
+    CHECK(p.run("return GP_ADVINV.sel.n") == "3");
+    p.run(R"lua(
+review_draw = ui.DrawText
+review = {}
+ui.DrawText = function(x, y, r, g, b, a, text)
+  review[text] = true
+  return review_draw(x, y, r, g, b, a, text)
+end
+)lua");
     p.click("##advbulkdestroy");
+    CHECK(p.run("return review['Rusty Dagger (General 2)']") == "true");
+    CHECK(p.run("return review['Skipped: 2']") == "true");
+    p.run("ui.DrawText, review_draw, review = review_draw, nil, nil");
     CHECK(id_at(conn, 24) == 2001u);
+    conn.set_item_kept(1002, "Rations", false); // becoming eligible after review must not add it to the job
     p.click("##confirmyes");
     REQUIRE(p.rig.until([&] {
         p.frames(1);
@@ -327,7 +345,7 @@ TEST_CASE("UI packs (gamepad): the bank searches, stacks and sorts its bags and 
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 
-TEST_CASE("UI packs (gamepad): the merchant's Recover page, and Sell marked sells the carried items marked Sell") {
+TEST_CASE("UI packs (gamepad): ordinary merchants skip unavailable tabs and Sell marked sells the carried items marked Sell") {
     ImGuiScope imgui;
     MockConfig config = MockConfig::standard();
     config.characters[0].inventory.push_back(make_item(2012, "Spider Silk", 24));
@@ -355,13 +373,12 @@ TEST_CASE("UI packs (gamepad): the merchant's Recover page, and Sell marked sell
     p.run("sold = {} local sell = hs.UI.inventory.SellJunk hs.UI.inventory.SellJunk = function(ids) "
           "sold[#sold + 1] = table.concat(ids, ',') return sell(ids) end");
 
-    // RB steps Buy, Sell, Recover: the stock tab box shows its Recover page, whose button stays disabled
+    // RB stops on Sell. This merchant offers neither parcels nor a buy back list.
+    CHECK(p.run("return tostring(hs.ChildShown('MerchantWnd', 'MW_ParcelPage'))") == "false");
     p.press("rb");
     p.press("rb");
-    CHECK(p.run("return hs.TabPage('MerchantWnd', 'MW_MerchantSubwindows')") == "1");
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
-    // back to Sell: X sells the items marked Sell
-    p.press("lb");
+    // Still on Sell, X sells the items marked Sell.
     CHECK(p.run("return hs.TabPage('MerchantWnd', 'MW_MerchantSubwindows')") == "0");
     p.run("local M = dofile('lib/itemmarks.lua') M.SetSell(hs.Item(24), true)");
     p.press("x");

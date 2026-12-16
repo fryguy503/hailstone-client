@@ -40,6 +40,7 @@ public:
     void record(const FrameInfo& frame, const CloudFrame& clouds);
     void reset_history();
     VkImageView view() const { return targets_[current_].view; }
+    VkDescriptorImageInfo shade() const { return {clamp_sampler_, shade_.view, VK_IMAGE_LAYOUT_GENERAL}; }
     VkSampler sampler() const { return clamp_sampler_; }
 
 private:
@@ -55,7 +56,7 @@ private:
     void resize(glm::uvec2 extent);
 
     VkContext& vk_;
-    Image shape_, detail_, weather_;
+    Image shape_, detail_, weather_, shade_;
     std::array<Image, 2> targets_{}; // this frame's and the last one's, in turn
     glm::uvec2 extent_{0u};
     bool targets_fresh_ = false; // made since the last record: still in VK_IMAGE_LAYOUT_UNDEFINED

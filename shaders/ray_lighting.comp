@@ -1,0 +1,83 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+// Each workgroup samples one position in the camera's snapped 5 x 5 x 3 grid.
+layout(local_size_x = 32) in;
+layout(binding = 0) uniform accelerationStructureEXT world;
+struct Lamp { vec4 position_radius; vec4 color; };
+layout(std430, binding = 1) buffer Grid {
+    vec4 origin, sun, color, sky;
+    Lamp lights[8];
+    vec4 samples[225];
+};
+layout(std430, binding = 2) readonly buffer Mesh { vec4 vertices[]; };
+layout(push_constant) uniform Phase { uint phase; };
+shared vec4 radiance[32];
+shared vec3 positive[32], negative[32], weightP[32], weightN[32];
+
+bool visible(vec3 p, vec3 dir, float distanceLimit) {
+    rayQueryEXT shadow;
+    rayQueryInitializeEXT(shadow, world, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+                          255, p, 0.04, dir, distanceLimit);
+    while (rayQueryProceedEXT(shadow)) {}
+    return rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+vec4 bounce(vec3 p, vec3 dir, out float distanceHit) {
+    rayQueryEXT ray;
+    distanceHit = 36.0;
+    rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT, 255, p, 0.05, dir, distanceHit);
+    while (rayQueryProceedEXT(ray)) {}
+    if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+        return vec4(0, 0, 0, 1);
+    distanceHit = rayQueryGetIntersectionTEXT(ray, true);
+    uint index = 3u * rayQueryGetIntersectionPrimitiveIndexEXT(ray, true);
+    vec4 a = vertices[index];
+    vec3 n = normalize(cross(vertices[index+1].xyz - a.xyz, vertices[index+2].xyz - a.xyz));
+    if (dot(n, dir) > 0.0) n = -n;
+    vec3 hit = p + dir * distanceHit + n * 0.05;
+    vec3 albedo = unpackUnorm4x8(uint(a.w)).rgb;
+    vec3 incoming = sky.rgb * (0.1 + 0.4 * max(n.z, 0.0));
+    float ndl = dot(n, sun.xyz);
+    if (ndl > 0.0 && visible(hit, sun.xyz, 600.0)) incoming += color.rgb * ndl;
+    for (int i = 0; i < int(sky.w); ++i) {
+        vec4 lamp = lights[i].position_radius;
+        vec3 v = lamp.xyz - hit;
+        float d = length(v);
+        if (d < 0.1 || d >= lamp.w || dot(n, v) <= 0.0) continue;
+        float falloff = 1.0 - d / lamp.w;
+        if (visible(hit, v/d, d))
+            incoming += lights[i].color.rgb * (falloff * falloff * dot(n, v/d));
+    }
+    return vec4(albedo * albedo * incoming * (1.0 - distanceHit / 36.0), 0);
+}
+
+void main() {
+    uint probe = gl_WorkGroupID.x;
+    vec3 p = origin.xyz + vec3(probe%5, (probe/5)%5, probe/25) / origin.w;
+    uint i = gl_LocalInvocationID.x;
+    float z = (float(i) + 0.5) / 16.0 - 1.0;
+    float angle = 2.399963 * float(i) + 6.283185 * fract(float(phase % 256) * 0.381966);
+    vec3 dir = vec3(vec2(cos(angle), sin(angle)) * sqrt(1.0 - z*z), z);
+    float t;
+    radiance[i] = bounce(p, dir, t);
+    weightP[i] = pow(max(dir, vec3(0)), vec3(4));
+    weightN[i] = pow(max(-dir, vec3(0)), vec3(4));
+    positive[i] = weightP[i] * t;
+    negative[i] = weightN[i] * t;
+    for (uint stride = 16; stride > 0; stride >>= 1) {
+        barrier();
+        if (i < stride) {
+            radiance[i] += radiance[i + stride];
+            positive[i] += positive[i + stride];
+            negative[i] += negative[i + stride];
+            weightP[i] += weightP[i + stride];
+            weightN[i] += weightN[i + stride];
+        }
+    }
+    if (i == 0) {
+        samples[3*probe] = radiance[0] / 32.0;
+        samples[3*probe+1] = vec4(positive[0] / max(weightP[0], vec3(0.01)), 0);
+        samples[3*probe+2] = vec4(negative[0] / max(weightN[0], vec3(0.01)), 0);
+    }
+}

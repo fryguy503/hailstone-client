@@ -59,6 +59,7 @@ local descriptors = {
   {"ChatInfo", "chat", "Info", "function", 0, false},
   {"ChatJoinTab", "chat", "JoinTab", "function", 2, false},
   {"ChatLink", "chat", "Link", "function", 2, false},
+  {"ChatLinkColors", "chat", "LinkColors", "function", 0, false},
   {"ChatManagerAction", "chat", "ManagerAction", "function", 2, false},
   {"ChatManagerFilters", "chat", "ManagerFilters", "function", 0, false},
   {"ChatManagerPreview", "chat", "ManagerPreview", "function", 0, false},
@@ -118,6 +119,7 @@ local descriptors = {
   {"ExtensionInvokeAction", "extensions", "InvokeAction", "function", 0, false},
   {"ExtensionIsRegistered", "extensions", "IsRegistered", "function", 0, false},
   {"ExtensionListActions", "extensions", "ListActions", "function", 0, false},
+  {"ExtensionPoints", "extensions", "Points", "function", 0, false},
   {"ExtensionRegisterAction", "extensions", "RegisterAction", "function", 0, false},
   {"ExtensionRegisterSection", "extensions", "RegisterSection", "function", 0, false},
   {"ExtensionRemove", "extensions", "Remove", "function", 0, false},
@@ -141,6 +143,7 @@ local descriptors = {
   {"gamepad.mode", "gamepad", "Mode", "function", 0, false},
   {"gamepad.pressed", "gamepad", "Pressed", "function", 0, false},
   {"gamepad.released", "gamepad", "Released", "function", 0, false},
+  {"gamepad.request_drop_cursor", "gamepad", "RequestDropCursor", "function", 8, false},
   {"gamepad.request_focus", "gamepad", "RequestFocus", "function", 2, false},
   {"gamepad.rumble", "gamepad", "Rumble", "function", 0, false},
   {"gamepad.set_binding", "gamepad", "SetBinding", "function", 2, false},
@@ -298,7 +301,9 @@ local descriptors = {
   {"AnswerPluginConsent", "plugins", "AnswerConsent", "function", 0, false},
   {"PluginConsent", "plugins", "Consent", "function", 0, false},
   {"Plugin", "plugins", "Get", "function", 0, false},
+  {"PluginHasFunction", "plugins", "HasFunction", "function", 0, false},
   {"PluginMenu", "plugins", "Menu", "function", 0, false},
+  {"PluginMenuActivate", "plugins", "MenuActivate", "function", 0, false},
   {"PluginMenuClick", "plugins", "MenuClick", "function", 0, false},
   {"PluginOptions", "plugins", "Options", "function", 0, false},
   {"SetPluginOption", "plugins", "SetOption", "function", 0, false},
@@ -340,6 +345,7 @@ local descriptors = {
   {"GameTime", "session", "GameTime", "function", 0, false},
   {"InGame", "session", "InGame", "function", 0, false},
   {"TargetDistance", "session", "TargetDistance", "function", 0, false},
+  {"TargetIdentity", "session", "TargetIdentity", "function", 0, false},
   {"UiReady", "session", "UiReady", "function", 0, false},
   {"VoiceChat", "session", "VoiceChat", "function", 0, false},
   {"ClassColor", "settings", "ClassColor", "function", 0, false},
@@ -414,10 +420,13 @@ local descriptors = {
   {"ComboInfo", "windows", "ComboInfo", "function", 0, false},
   {"ComboSelect", "windows", "ComboSelect", "function", 8, false},
   {"WindowList", "windows", "List", "function", 0, false},
+  {"ListActivate", "windows", "ListActivate", "function", 8, false},
   {"ListClick", "windows", "ListClick", "function", 8, false},
   {"ListHeaderClick", "windows", "ListHeaderClick", "function", 8, false},
   {"ListInfo", "windows", "ListInfo", "function", 0, false},
+  {"ListRange", "windows", "ListRange", "function", 0, false},
   {"ListRow", "windows", "ListRow", "function", 0, false},
+  {"PeekWindowShown", "windows", "PeekShown", "function", 0, false},
   {"WindowPlaced", "windows", "Placed", "function", 0, false},
   {"ReplaceWindow", "windows", "Replace", "function", 0, false},
   {"SetSlider", "windows", "SetSlider", "function", 8, false},
@@ -441,7 +450,7 @@ return function(root)
     end
     return value
   end
-  local API, modules = {version={major=1,minor=26}}, {}
+  local API, modules = {version={major=1,minor=29}}, {}
   for _, row in ipairs(descriptors) do
     local module = modules[row[2]]
     if not module then module={};modules[row[2]]=module end
@@ -482,7 +491,7 @@ return function(root)
       if member~=nil then local row=modules[module][member];return row and describeMember(row) or nil end
       return describeModule(module)
     end
-    local names,result={}, {version={major=1,minor=26},modules={}}
+    local names,result={}, {version={major=1,minor=29},modules={}}
     for name in pairs(modules) do names[#names+1]=name end
     table.sort(names)
     for _, name in ipairs(names) do result.modules[#result.modules+1]=describeModule(name) end

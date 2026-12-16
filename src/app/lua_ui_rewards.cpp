@@ -215,6 +215,7 @@ int RewardSelection(lua_State* L) {
     box.release();
     return 1;
 }
+// ok, reason = hs.RewardSelectionClaim(revision, tab, option) claims a current pending reward.
 int RewardSelectionClaim(lua_State* L) {
     std::uint64_t revision = 0, tab = 0;
     std::uint32_t option = 0;
@@ -226,6 +227,7 @@ int RewardSelectionClaim(lua_State* L) {
     plugin::cxx_guard(L, [&] { accepted = h.conn->reward_claim(revision, tab, option, &why); });
     return result(L, accepted, why);
 }
+// ok, reason = hs.RewardSelectionInspect(lane, revision, tab, option, entry, item) inspects an observed reward item.
 int RewardSelectionInspect(lua_State* L) {
     game::RewardLane value;
     std::uint64_t revision = 0, tab = 0;
@@ -239,11 +241,13 @@ int RewardSelectionInspect(lua_State* L) {
     plugin::cxx_guard(L, [&] { accepted = h.conn->reward_inspect(value, revision, tab, option, entry, item, &why); });
     return result(L, accepted, why);
 }
+// ok, reason = hs.RestorePendingRewards() requests the pending rewards from the server.
 int RestorePendingRewards(lua_State* L) {
     auto& h = host(L);
     const bool accepted = h.conn && h.in_game && h.conn->request_pending_rewards();
     return result(L, accepted, accepted ? "" : "Pending rewards could not be requested in this session.");
 }
+// ok, reason = hs.RewardSelectionClose(lane) closes the named reward page.
 int RewardSelectionClose(lua_State* L) {
     game::RewardLane value;
     auto& h = host(L);

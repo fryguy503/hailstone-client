@@ -11,7 +11,7 @@ local textselect = dofile("lib/textselect.lua")
 stml.LINK = C.link
 local WHITE = C.text
 local CHAT_GROUP_LINK = 1003 -- chat disclosure links use their own explicit colour
-local CHAT_NAME_LINK = 1001
+local COLORED_LINK = { [27] = true, [1001] = true, [1002] = true } -- item, player, achievement
 local ENTITIES = { lt = "<", gt = ">", amp = "&", quot = "\"", apos = "'", nbsp = " " }
 
 local function entities(text)
@@ -63,7 +63,7 @@ function stml.Parse(line, color)
         local href = tag:match('[Hh][Rr][Ee][Ff]%s*=%s*"([^"]*)"') or tag:match('[Hh][Rr][Ee][Ff]%s*=%s*"([^"]*)$')
         -- an href link: message -1, the target (the STML window follows it: hs.StmlLink)
         link = message and { tonumber(message), data } or (href and { -1, href }) or true
-        local rgb = type(link) == "table" and link[1] == CHAT_NAME_LINK and tag:match(' Color="#(%x%x%x%x%x%x)"$')
+        local rgb = type(link) == "table" and COLORED_LINK[link[1]] and tag:match(' Color="#(%x%x%x%x%x%x)"$')
         linkColor = rgb and hexColor(rgb) or nil
       end
     end

@@ -131,6 +131,7 @@ add_library(hailstone_engine STATIC
   src/core/build_info.cpp
   src/core/item_id_lines.cpp
   src/core/zip_write.cpp
+  src/core/pack_seal.cpp
   src/core/jpeg_write.cpp
   src/core/vp8_encode.cpp
   src/core/webm_write.cpp
@@ -197,8 +198,11 @@ add_library(hailstone_engine STATIC
   src/render/atmosphere.cpp
   src/render/clouds.cpp
   src/render/horizon.cpp
+  src/render/horizon_scenery.cpp
   src/render/tree_impostor.cpp
   src/render/ambient_probe.cpp
+  src/render/ray_scene.cpp
+  src/render/ray_lighting.cpp
   src/render/shadows.cpp
   src/render/light_grid.cpp
   src/render/cover_map.cpp
@@ -429,6 +433,7 @@ add_library(hailstone_engine STATIC
   src/app/fast_camp_option.cpp
   src/app/qol_policy.cpp
   src/app/frame_bench.cpp
+  src/app/viewer_crowd.cpp
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
   src/app/actions_ui_hotbar_bindings.cpp
@@ -476,7 +481,9 @@ add_library(hailstone_engine STATIC
   src/assets/look_jobs.cpp
   src/assets/item_stand_in.cpp
   src/assets/texture_overrides.cpp
+  src/assets/gltf_character.cpp
   src/assets/gltf_mesh.cpp
+  src/assets/animation_packs.cpp
   src/assets/ground_refine.cpp
   src/assets/mesh_tangents.cpp
   src/assets/model_overrides.cpp
@@ -523,7 +530,9 @@ add_library(hailstone_engine STATIC
   src/render/pipeline_cache.cpp
   src/render/gpu.cpp
   src/render/gpu_timer.cpp
+  src/render/zone_geometry.cpp
   src/render/zone_renderer.cpp
+  src/render/zone_visibility.cpp
   src/render/zone_fog.cpp
   src/render/sky_renderer.cpp
   src/render/cloud_renderer.cpp
@@ -901,6 +910,7 @@ if(HAILSTONE_CLANG_TIDY)
   set_target_properties(hailstone_engine PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
 endif()
 target_compile_definitions(hailstone_engine PUBLIC VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
+target_link_libraries(hailstone_engine PRIVATE meshoptimizer)
 target_link_libraries(hailstone_engine PUBLIC imgui hailstone_audio_headers hailstone_bcdec hailstone_stb hailstone_vorbis hailstone_cgltf hailstone_recast hailstone_monocypher)
 # The updater (app/updater.h, docs/updater.md): the address of the release feed's manifest, and the release key's
 # public half (64 hex digits) its signature is checked with: update-key.pub at the top of the tree, or this option.
@@ -933,12 +943,14 @@ set(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of released Windows x64 Bastion plugins with popup slots after UI refresh")
 set(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 Bastion plugins with popup slots after hosted add-on services")
+set(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 "" CACHE STRING
+    "SHA-256 digests of released Windows x64 Bastion plugins with popup slots after Options sections")
 set(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with the earlier world placement API")
 foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256
-                                 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+                                 HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
   if("${${legacy_sdk_option}}" STREQUAL "")
     continue()
   endif()
@@ -1012,6 +1024,12 @@ endif()
 
 hailstone_add_shaders(hailstone_shaders
   shaders/zone.vert
+  shaders/actor_mirror.vert
+  shaders/actor_mirror.frag
+  shaders/object_mirror.vert
+  shaders/dynamic_mirror.frag
+  shaders/zone_mirror.vert
+  shaders/zone_mirror.frag
   shaders/zone.frag
   shaders/zone_fog.frag
   shaders/zone_fog_up.frag
@@ -1063,6 +1081,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/post.frag
   shaders/item_preview.frag
   shaders/ao.frag
+  shaders/ao_depth_mips.frag
   shaders/plate_depth.vert
   shaders/plate_depth.frag
   shaders/bloom_down.frag
@@ -1073,6 +1092,8 @@ hailstone_add_shaders(hailstone_shaders
   shaders/taa_resolve.frag
   shaders/fg_scatter.comp
   shaders/fg_fill.comp
+  shaders/zone_visibility.comp
+  shaders/ray_lighting.comp
   shaders/cloud_noise.comp
   shaders/clouds.comp
   shaders/fg_synth.frag
@@ -1197,7 +1218,8 @@ elseif(UNIX)
   set_target_properties(hailstone PROPERTIES INSTALL_RPATH "$ORIGIN")
 endif()
 install(TARGETS hailstone RUNTIME DESTINATION .)
-install(DIRECTORY ${HAILSTONE_SHADER_OUT}/ DESTINATION shaders FILES_MATCHING PATTERN "*.spv")
+install(DIRECTORY ${HAILSTONE_SHADER_OUT}/ DESTINATION shaders FILES_MATCHING PATTERN "*.spv"
+        PATTERN "tsnc_probe.comp.spv" EXCLUDE PATTERN "visibility_probe.comp.spv" EXCLUDE)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ui/ DESTINATION ui)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/icons/ DESTINATION icons)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/pictures/ DESTINATION pictures)
@@ -1207,7 +1229,8 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the logi
 # The licence (GPL-2.0-only, NOTICE.md) and the third-party notices travel with the binary.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.txt)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md DESTINATION .)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/nameplate-manager.txt DESTINATION licenses)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/nameplate-manager.txt
+              ${CMAKE_CURRENT_SOURCE_DIR}/licenses/meshoptimizer.txt DESTINATION licenses)
 install(FILES "${dr_libs_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME dr_libs.txt)
 install(FILES "${ogg_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libogg.txt)
 install(FILES "${vorbis_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libvorbis.txt)
@@ -1329,6 +1352,11 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_options(hailstone_shared_cache_probe PRIVATE ${HAILSTONE_WARNINGS})
   target_link_libraries(hailstone_shared_cache_probe PRIVATE hailstone_engine)
   list(APPEND HAILSTONE_TOOLS hailstone_shared_cache_probe)
+  # Keep experimental compute pipelines out of runtime targets.
+  set_property(SOURCE tests/visibility_probe_test.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+               "$<TARGET_PROPERTY:meshoptimizer,INTERFACE_INCLUDE_DIRECTORIES>")
+  hailstone_add_shaders(hailstone_probe_shaders shaders/tsnc_probe.comp shaders/visibility_probe.comp)
+  set_property(SOURCE src/render/vk_context.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_RENDER_PROBES)
   add_executable(hailstone_tests ${HAILSTONE_WIN_MANIFEST}
     tests/gpu_share_capabilities_test.cpp
     tests/gpu_probe_scene_test.cpp
@@ -1346,6 +1374,11 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_metadata_loot_test.cpp
     tests/world_geometry_host_test.cpp
     tests/world_geometry_render_test.cpp
+    src/assets/tsnc_probe.cpp
+    src/render/tsnc_probe.cpp
+    tests/tsnc_probe_test.cpp
+    src/render/visibility_probe.cpp
+    tests/visibility_probe_test.cpp
     tests/vulkan_render_test.cpp
     tests/vulkan_swapchain_test.cpp
     tests/vulkan_failure_test.cpp
@@ -1423,6 +1456,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plugin_consent_test.cpp
     tests/plugin_ui_sandbox_test.cpp
     tests/lighting_test.cpp
+    tests/ao_pack_test.cpp
+    tests/ao_half_test.cpp
     tests/shadows_test.cpp
     tests/bone_history_test.cpp
     tests/culling_test.cpp
@@ -1595,6 +1630,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/social_editor_test.cpp
     tests/app_frame_work_test.cpp
     tests/frame_bench_test.cpp
+    tests/viewer_crowd_test.cpp
     tests/frame_pace_test.cpp
     tests/config_save_debounce_test.cpp
     tests/device_loss_test.cpp
@@ -1854,6 +1890,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zoning_vectors_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
+    tests/actor_constants_test.cpp
     tests/gpu_limits_test.cpp
     tests/player_placement_test.cpp
     tests/step_landing_test.cpp
@@ -1898,6 +1935,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/neighborhood_polls_test.cpp
     tests/texpack_test.cpp
     tests/texpack_materials_test.cpp
+    tests/gltf_character_test.cpp
+    tests/animation_packs_test.cpp
+    tests/pack_seal_test.cpp
     tests/gltf_mesh_test.cpp
     tests/actor_glows_test.cpp
     tests/extension_hooks_test.cpp
@@ -1919,6 +1959,7 @@ if(HAILSTONE_BUILD_TESTS)
   add_dependencies(hailstone_tests hailstone_shared_cache_probe)
   target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_SHARED_CACHE_PROBE="$<TARGET_FILE:hailstone_shared_cache_probe>")
   target_compile_options(hailstone_tests PRIVATE ${HAILSTONE_WARNINGS})
+  add_dependencies(hailstone_tests hailstone_probe_shaders)
   target_link_libraries(hailstone_tests PRIVATE hailstone_engine hailstone_gpu_lab hailstone_texpack doctest::doctest)
   # The server extension test plugin (tests/plugins/ExtendTest.c), the same as an ABI 1 plugin, and the same with its
   # hook table under the export name after 0.6.
@@ -1941,6 +1982,13 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_options(Sdk071Plugin PRIVATE ${HAILSTONE_WARNINGS})
   set_target_properties(Sdk071Plugin PROPERTIES PREFIX "")
   add_dependencies(hailstone_tests Sdk071Plugin)
+  # Freeze the first ABI 4 host table independently of later append-only additions.
+  add_library(Sdk4Plugin MODULE tests/plugins/Sdk4Plugin.c)
+  target_include_directories(Sdk4Plugin PRIVATE tests/plugins/sdk4)
+  target_compile_features(Sdk4Plugin PRIVATE c_std_11)
+  target_compile_options(Sdk4Plugin PRIVATE ${HAILSTONE_WARNINGS})
+  set_target_properties(Sdk4Plugin PROPERTIES PREFIX "")
+  add_dependencies(hailstone_tests Sdk4Plugin)
   foreach(p ExtendTest ExtendTestV1 ExtendTestNew HostProbe HostProbeThrow CppWrapper)
     target_include_directories(${p} PRIVATE sdk)
     set_target_properties(${p} PROPERTIES PREFIX "")
@@ -1978,6 +2026,7 @@ if(HAILSTONE_BUILD_TESTS)
     HAILSTONE_PROBE_THROW_PLUGIN="$<TARGET_FILE:HostProbeThrow>"
     HAILSTONE_CPP_PLUGIN="$<TARGET_FILE:CppWrapper>"
     HAILSTONE_SDK071_PLUGIN="$<TARGET_FILE:Sdk071Plugin>"
+    HAILSTONE_SDK4_PLUGIN="$<TARGET_FILE:Sdk4Plugin>"
     HAILSTONE_EXTEND_PLUGIN="$<TARGET_FILE:ExtendTest>" HAILSTONE_EXTEND_PLUGIN_V1="$<TARGET_FILE:ExtendTestV1>"
     HAILSTONE_EXTEND_PLUGIN_NEW="$<TARGET_FILE:ExtendTestNew>"
     HAILSTONE_TEST_UPSCALERS_DIR="${HAILSTONE_TEST_UPSCALERS_DIR}"

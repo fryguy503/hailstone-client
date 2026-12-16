@@ -46,12 +46,14 @@ for _,pack in ipairs({"modern","gamepad"})do
   local windows,sent={},{}
   local pending,edit,enter,lastShown,lastCapacity,errorText,seenTyped
   local recalled, lastSpans
+  local itemRGB, achievementRGB = 0xff00ff, 0xff7f00
   local frameNumber=0
   local gameState,charName=5,"Hero"
   GPSTATE={chatOpen=true,chatByKeyboard=true}
   local no=function()end
   local zero=function()return 0 end
   local color=setmetatable({chatBg={0,0,0,1},chatLink={0.25,0.65,0.9,1}},{__index=function()return {1,1,1,1}end})
+  color.text = {1,1,1,1}
   local T=setmetatable({C=color,color=color,font=setmetatable({small=1},{__index=function()return no end}),
     px=function(n)return n end,TextSize=function(text)return #text*8,16 end,
     Hit=function()return false end,button=function()return false end},
@@ -92,6 +94,7 @@ for _,pack in ipairs({"modern","gamepad"})do
     GameState=function()return gameState end,Name=function()return charName end,
     ChatWindows=function()return {chatWindow}end,ChatText=function()return 0,{},true,0 end,
     ChatTimestamps=function()return "off" end,
+    ChatLinkColors=function()return itemRGB,achievementRGB end,
     ChatFontFace=function()return "" end,
     ChatInfo=function()return 3,true,"Say"end,ChatPage=function()return nil end,
     ChatHistory=function()
@@ -122,6 +125,8 @@ for _,pack in ipairs({"modern","gamepad"})do
     if path=="lib/hud.lua"then return {T=T,Window=function(_,_,_,body)body(0,0,1000,700,1)end}end
     error("Unexpected helper: "..path)
   end
+  local parser = assert(loadfile(CLIENT_ROOT.."/ui/"..pack.."/lib/stml.lua"))()
+  local parse = parser.Parse or parser.parse
   assert(loadfile(CLIENT_ROOT.."/ui/"..pack.."/chat.lua"))();dofile=original
   local function frame()
     frameNumber=frameNumber+1
@@ -135,7 +140,15 @@ for _,pack in ipairs({"modern","gamepad"})do
       local span = lastSpans[i]
       check(span[1] == first and span[2] == first + #name - 1 and lastShown:sub(span[1], span[2]) == name,
         pack .. " highlighted the wrong bytes for " .. name)
-      check(span[3] == S.LINK and span[3] == color.chatLink, pack .. " did not use the chat output's link color")
+      local rgb = name == utf8Name and achievementRGB or itemRGB
+      local message = name == utf8Name and 1002 or 27
+      local line = parse(('<a WndNotify="%d,abc" Color="#%06x">link</a> after'):format(message, rgb))
+      for channel = 1, 3 do
+        local expectedChannel = ((rgb >> (8 * (3 - channel))) & 255) / 255
+        check(span[3][channel] == expectedChannel and line[1][2][channel] == expectedChannel,
+          pack .. " did not use the selected link color for " .. name)
+      end
+      check(line[2][2] == color.text, pack .. " link color leaked into the rest of the message")
     end
   end
   pending={text="/gsay Prefix ",replace=true};frame()
@@ -175,11 +188,13 @@ for _,pack in ipairs({"modern","gamepad"})do
   local achievementAt = sayAt + #sayName + 1
   checkColors({{itemAt, "Old Ring"}, {sayAt, sayName}, {achievementAt, utf8Name}})
 
-  color.chatLink[1] = 0.8
+  achievementRGB = 0x2080ff
+  frame()
+  checkColors({{itemAt, "Old Ring"}, {sayAt, sayName}, {achievementAt, utf8Name}})
+  itemRGB = 0x71e010
   edit = prefix .. "Old Ring " .. utf8Name
   frame()
   checkColors({{itemAt, "Old Ring"}, {sayAt, utf8Name}})
-  check(lastSpans[2][3][1] == 0.8, pack .. " retained the prior palette for the unsent link")
 
   pending = {text = "prefix \18" .. "3Peer^bad^1^'Oops\18", replace = true}
   frame()

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -60,6 +61,7 @@ struct HorizonLook {
 // each square lies past the zone's edge), its ground and rock materials.
 struct HorizonBuild {
     HorizonField field;
+    HorizonSkyline skyline;
     // Its ground near the zone's edge that grows the zone's grass (render::horizon_lawn_ground), drawn with `ground`.
     assets::FloraExtraGround lawn;
     HorizonLook ground, rock;
@@ -157,6 +159,12 @@ struct ZoneDrawn {
     std::size_t shadow_calls = 0;
 };
 
+// Supply the device limits when preparing a zone with private BC textures. Zero keeps complete images.
+struct ZoneStreamLimits {
+    std::uint32_t max_side = 0;
+    std::uint64_t detail_bytes = 0;
+};
+
 // Which of the zone's draws a draw() call makes. The modern lighting splits the scene around
 // VkContext::begin_translucent: Opaque before it (without the water), Translucent after (the water first, reading
 // the copies, then the blended and additive draws). All draws everything in one go, the water without the copies.
@@ -178,7 +186,8 @@ public:
     struct PreparedDeleter { void operator()(Prepared* p) const; };
     using PreparedPtr = std::unique_ptr<Prepared, PreparedDeleter>;
     // `max_images`: the device's sampled image limit (VkContext::caps().max_sampled_images).
-    static PreparedPtr prepare(const assets::Zone& zone, const ZoneRenderOptions& options, std::uint32_t max_images);
+    static PreparedPtr prepare(const assets::Zone& zone, const ZoneRenderOptions& options, std::uint32_t max_images,
+                               ZoneStreamLimits limits = {});
     // The prepared data's size in bytes (vertices, indices, textures as uploaded), for the logs.
     static std::size_t prepared_bytes(const Prepared& prepared);
     // What a prepare built: the vertices and indices in the buffers, the instances (the identity not counted), the
@@ -218,6 +227,8 @@ public:
               const game::ViewDistance& view, double time_seconds, ZonePhase phase = ZonePhase::All);
     // The opaque and alpha-tested geometry into the scene's depth buffer, before draw's opaque phase
     // (SceneOptions::depth_prepass): the colour pass then tests equal and writes no depth.
+    bool gpu_visibility();
+    void cull_opaque(const FrameInfo& frame);
     void draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                     const game::ViewDistance& view, double time_seconds);
     // The opaque and alpha-tested geometry into shadow cascade `cascade`, between VkContext::begin_shadow_cascade and
@@ -240,6 +251,10 @@ public:
     static PointReach prepared_point_reach(const Prepared& p, const glm::vec3& light, float radius, bool cached);
     void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
                            std::span<const PointShadowChunk> chunks, std::uint32_t face);
+    // After sky and actor preparation, before recording the zone's drawing commands.
+    void prepare_reflection(const FrameInfo& frame, const glm::mat4& vp, glm::vec3 eye,
+                            VkDescriptorImageInfo clouds, class ActorRenderer* actors = nullptr,
+                            class ObjectRenderer* objects = nullptr);
     // Whether the zone has water surfaces (the water map is worth drawing).
     bool has_water() const { return !water_draws_.empty(); }
     // Conservative test for the water pass's opaque-scene colour dependency. Use the same camera as draw().
@@ -283,8 +298,12 @@ public:
     void set_scene_light(const game::SceneLight& light);
     // The modern mode's switch, daylight and dynamic lights (render/scene_lighting.h); classic: params.x 0.
     void set_lighting(const SceneLighting& lighting);
+    // Record before rendering, after the frame slot's fence has passed.
+    void update_ray_light(const FrameInfo& frame, SceneLighting& lighting);
     // Call before recording any world passes, including secondary buffers.
     void share_light_grid(FrameInfo& frame);
+    // On the frame thread after its slot is free, before any shadow or scene recording (including workers).
+    void stream_textures(const FrameInfo& frame, glm::vec3 eye);
     // Between frames, after a change to the game's named environmental fires.
     void refresh_light_grid(const assets::Zone& zone);
     // The smooth classic lighting (LightingMode::SmoothClassic, Hailstone's own): the classic region light per pixel
@@ -343,6 +362,7 @@ private:
         std::uint32_t surface = 0; // the modern lighting's surface maps (kNormalMap, kSpecular, kReflective)
         std::uint32_t first_chunk = 0; // its chunks in chunks_
         std::uint32_t chunk_count = 0;
+        bool wrote_depth = false; // the material had at least one run in this frame's depth prepass
         glm::vec3 box_min{0.0f}, box_max{0.0f}; // round all of them: a draw wholly out of view tests no chunk
         // A replacement model's level of detail (render/lod_bands.h): its chunks show only within its band
         // (lod_shows).
@@ -379,7 +399,7 @@ private:
 
     void upload(Prepared& prepared);
     void create_descriptors();
-    void write_texture_set();
+    void write_texture_set(VkDescriptorSet set);
     void create_pipelines(const std::filesystem::path& shader_dir);
     void create_shadow_pipeline(const std::filesystem::path& shader_dir);
     void create_shadow_pipeline(const std::filesystem::path& shader_dir, bool point);
@@ -511,14 +531,33 @@ private:
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
-    VkDescriptorSet set_ = VK_NULL_HANDLE;
+    struct Streaming;
+    std::unique_ptr<Streaming> streaming_;
+    std::array<VkDescriptorSet, VkContext::kFramesInFlight> texture_sets_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    void create_mirror();
+    Texture mirror_depth_;
+    VkPipeline mirror_pipeline_{};
+    VkDescriptorSet mirror_set_{};
+    std::uint32_t mirror_slot_ = 0;
+    float mirror_z_ = 0.0f;
+    std::uint64_t mirror_frame_ = 0;
+    bool cloud_shadows_ = false;
+    VkDescriptorSetLayout shade_layout_{};
+    std::array<VkDescriptorSet, VkContext::kFramesInFlight> shade_sets_{};
+    void update_shade(std::uint32_t slot, VkDescriptorImageInfo clouds);
     VkPipeline pipelines_[3]{};
     // SceneOptions::depth_prepass: the depth-only pipeline, and the opaque colour pipeline that tests equal and writes
     // no depth (the pre-pass wrote it). Built with the zone whether the pre-pass is on or not, so
     // set_depth_prepass switches it from one frame to the next.
     bool depth_prepass_built_ = false;
     bool depth_prepass_on_ = false; // set_depth_prepass
+    std::unique_ptr<class RayLighting> ray_light_;
+    std::unique_ptr<class ZoneVisibility> visibility_;
+    CullTrial trial_;
+    std::chrono::steady_clock::time_point last_trial_{};
+    bool visibility_frame_reported_ = false;
+    std::uint64_t visibility_frame_ = 0;
     bool depth_drawn_ = false; // draw_depth wrote this frame's depth: the next opaque draw may test equal
     VkPipeline depth_pipeline_ = VK_NULL_HANDLE;
     VkPipeline opaque_equal_pipeline_ = VK_NULL_HANDLE;

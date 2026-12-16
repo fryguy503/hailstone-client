@@ -226,6 +226,9 @@ local COLS = #TILES > 20 and 6 or 5
 local message, messageAt = nil, 0
 -- The menu opens on the tile chosen last (ImGui's own memory of the focus depends on which window had it before).
 local lastTile, frame, drawnFrame, focusFrames = 1, 0, -10, 0
+local closeOnRelease = false
+local hints = { { "a", "Open" }, { "b", "Close" } }
+local startHint = { "start", "Close" }
 
 ui.window("Main Menu", function()
   frame = frame + 1 -- (frames, not seconds: a slow frame must not look like the menu opening again)
@@ -245,9 +248,19 @@ ui.window("Main Menu", function()
       GPSTATE.testSlot = nil
     end
   end
-  -- Start opens the menu (from the game) and closes it
-  if pad.pressed("start") and not pad.down("back") then GPSTATE.menuOpen = not GPSTATE.menuOpen end
+  -- Opening comes only from the client's resolved game action. In menu mode Start can close it
+  -- on release, provided the press also belonged to this window and did not become a chord.
+  if pad.pressed("menu") then
+    GPSTATE.menuOpen, closeOnRelease = true, false
+  elseif GPSTATE.menuOpen and pad.binding("start") == "menu" and pad.setting("enabled") ~= 0 then
+    if pad.pressed("start") then closeOnRelease = true end
+    if pad.down("back") or pad.pressed("back") then closeOnRelease = false end
+    if closeOnRelease and pad.released("start") then GPSTATE.menuOpen, closeOnRelease = false, false end
+  else
+    closeOnRelease = false
+  end
   if not GPSTATE.menuOpen then return end
+  hints[3] = pad.binding("start") == "menu" and startHint or nil
   local tileW, tileH, gap = 240, 150, 18
   local rows = math.ceil(#TILES / COLS)
   local w = COLS * tileW + (COLS - 1) * gap + 48
@@ -255,21 +268,22 @@ ui.window("Main Menu", function()
   local name = API.character.Name() or ""
   if frame - drawnFrame > 1 then focusFrames = 3 end -- (a few frames: the window takes the focus after it appears)
   drawnFrame = frame
-  if W.begin("Main Menu", { w = w, h = h, title = "Menu", subtitle = name,
-        hints = { { "a", "Open" }, { "b", "Close" }, { "start", "Close" } } }) then
+  if W.begin("Main Menu", { w = w, h = h, title = "Menu", subtitle = name, alwaysFocus = true, hints = hints }) then
+    local _, _, _, _, cw = W.area()
+    local cellW = math.min(T.px(tileW), math.floor((cw - (COLS - 1) * T.px(gap)) / COLS))
     for i, t in ipairs(TILES) do
       if (i - 1) % COLS ~= 0 then ui.SameLine(0, T.px(gap)) end
       if focusFrames > 0 and i == lastTile then
         ui.SetKeyboardFocusHere()
         pad.showCursor()
       end
-      local clicked, focused, x0, y0, x1, y1 = T.button("##tile" .. i, "", T.px(tileW), T.px(tileH), {}, pad)
+      local clicked, focused, x0, y0, x1, y1 = T.button("##tile" .. i, "", cellW, T.px(tileH), {}, pad)
       if focusFrames > 0 and i == lastTile and ui.IsItemFocused and ui.IsItemFocused() then focusFrames = 0 end -- (landed)
       local col = focused and C.accent or C.text
       P[t[2]](x0 + T.px(48), y0 + T.px(52), T.px(26), col, math.max(1.5, T.px(3)))
       T.font(26)
       local _, th = ui.CalcTextSize("Ag")
-      T.draw(x0 + T.px(18), y1 - T.px(18) - th - T.px(24), t[1], focused and C.text or C.text)
+      T.draw(x0 + T.px(18), y1 - T.px(18) - th - T.px(24), T.fit(t[1], cellW - T.px(30)), C.text)
       T.unfont()
       T.font(16)
       T.draw(x0 + T.px(18), y1 - T.px(18) - T.px(20), T.fit(t[3], x1 - x0 - T.px(30)), C.dim)

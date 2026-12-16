@@ -1560,6 +1560,76 @@ TEST_CASE("UI packs (modern): the Options window offers textures and upscalers u
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("UI packs (modern): the Options window's Animation Pack picks one pack, under Advanced rendering") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_animation_pack_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        int pack = -1; // several packs in hailstone.ini
+        std::vector<int> set;
+        s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+            if (o == "animation_pack") return pack;
+            return std::nullopt;
+        };
+        s.host.set_option = [&](std::string_view o, int v) {
+            if (o != "animation_pack") return;
+            set.push_back(v);
+            pack = v;
+        };
+        s.host.option_choices = [](std::string_view o) {
+            return o == "animation_pack" ? std::vector<std::string>{"Off", "animation_test", "mine"}
+                                         : std::vector<std::string>{};
+        };
+        lua_State* L = s.lua.state();
+        REQUIRE(s.lua.set_setting("options.section", "Graphics"));
+        // Advanced rendering open; the combo's preview recorded, and once asked, opened with "mine" clicked.
+        REQUIRE(luaL_dostring(L, R"lua(
+            previews, pick = {}, nil
+            local header, begin, finish, selectable = ui.CollapsingHeader, ui.BeginCombo, ui.EndCombo, ui.Selectable
+            local faked = false
+            ui.CollapsingHeader = function(label, ...)
+                if label == "Advanced rendering" then header(label, ...) return true end
+                return header(label, ...)
+            end
+            ui.BeginCombo = function(id, preview, ...)
+                if id == "##animation_pack" then
+                    previews[#previews + 1] = preview
+                    if pick then faked = true return true end
+                end
+                return begin(id, preview, ...)
+            end
+            ui.EndCombo = function(...)
+                if faked then faked = false return end
+                return finish(...)
+            end
+            ui.Selectable = function(label, ...)
+                local hit = selectable(label, ...)
+                if pick and label == pick then pick = nil return true end
+                return hit
+            end
+            hs.ShowWindow("OptionsWindow", true)
+        )lua") == LUA_OK);
+        s.frames(3);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'Set in hailstone.ini', tostring(previews[#previews]))") ==
+                LUA_OK);
+        CHECK(set.empty());
+        REQUIRE(luaL_dostring(L, "pick = 'mine'") == LUA_OK);
+        s.frames(3);
+        REQUIRE(set.size() == 1);
+        CHECK(set.front() == 2);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'mine', tostring(previews[#previews]))") == LUA_OK);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("UI packs: Options Colors opens the class picker and resets the palette") {
     for (const std::string pack : {"modern", "gamepad"}) {
         INFO(pack);
@@ -1675,7 +1745,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
             std::vector<std::pair<std::string, std::string>> actions;
             s.host.submit_chat = [&](const std::string& line) { actions.emplace_back(plugin::caller_name(), line); };
             std::map<std::string_view, int> settings{
-                {"find_trail_style", 0}, {"show_invis_undead", 0},
+                {"find_trail_style", 0}, {"show_invis_undead", 0}, {"ray_light", 0},
                 {"tab_target_through_walls", 0}, {"tab_target_offscreen", 0}};
             const bool modern = std::string_view(pack) == "modern";
             bool read_moved_name_setting = false;
@@ -1762,6 +1832,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     local value, changed = checkbox(label, ...)
                     if label == "##show_invis_undead" then record("Bracket Invis vs. Undead")
                     elseif label == "##tab_target_through_walls" then record("Target through walls and doors")
+                    elseif label == "##ray_light" then record("Ray lighting")
                     elseif label == "##tab_target_offscreen" then record("Target off-screen") end
                     return value, changed
                 end
@@ -1774,7 +1845,8 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                         tags[#tags + 1] = y + h / 2
                     end
                     local key = notices[label] or buttons[label]
-                    if key or label == "Interface" or label == "Find trail" or label == "Bracket Invis vs. Undead"
+                    if label == "Ray-traced indirect lighting (restart)" then key = "Ray lighting" end
+                    if key or label == "Display" or label == "Interface" or label == "Find trail" or label == "Bracket Invis vs. Undead"
                         or label == "UI Refresh Rate"
                         or label == "Target through walls and doors" or label == "Target off-screen" then
                         local x, y = ...
@@ -1943,6 +2015,16 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                 click(point("UI Refresh Rate"));
                 CHECK(settings.at("ui_refresh_fps") == 0);
             }
+            if (modern) {
+                REQUIRE(luaL_dostring(L, "optionSearch = 'ray-traced'") == LUA_OK);
+                s.frames(3);
+            } else {
+                click(point("Display"));
+            }
+            click(point("Ray lighting"));
+            CHECK(settings.at("ray_light") == 1);
+            click(point("Ray lighting"));
+            CHECK(changes["ray_light"] == std::vector<int>{1, 0});
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         }
     }
@@ -2930,6 +3012,106 @@ TEST_CASE("UI packs (gamepad): Looking for Guild ignores a test page it does not
     }
 }
 
+TEST_CASE("UI packs: Backspace and Delete remove whole chat links and preserve the remaining tags") {
+    const std::string first = "\x12" "0" + std::string(55, '1') + "Ring\x12";
+    const std::string second = "\x12" "0" + std::string(55, '2') + "Ring\x12";
+    const std::string label = "H\xc3\xa9ro's reward";
+    const std::string achievement = "\x12" "3Peer^900^1^0^0^4^4^'" + label + "\x12";
+    const std::string prefix = "/gsay Ring \xc3\xa9 ";
+    for (const auto* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("chat_link_edit");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        std::string sent;
+        Session s(dir, pack);
+        s.lua.set_entry_scripts({"chat.lua"});
+        s.host.submit_chat = [&](const std::string& text) { sent = text; };
+        s.frames(3);
+        auto press = [&](ImGuiKey key) {
+            io.AddKeyEvent(key, true);
+            s.frames(1);
+            io.AddKeyEvent(key, false);
+            s.frames(1);
+        };
+
+        // The same label as ordinary text and two adjacent items with different tags. Add an achievement
+        // while the input is focused, then remove it and only the first of the identical items.
+        app::put_chat_input(prefix + first + second);
+        s.frames(5);
+        app::request_chat_link_all({achievement});
+        s.frames(5);
+        auto* state = ImGui::GetInputTextState(ctx->ActiveId);
+        REQUIRE(state);
+        REQUIRE(std::string(state->GetText()) == prefix + "RingRing" + label);
+        press(ImGuiKey_Backspace);
+        CHECK(std::string(state->GetText()) == prefix + "RingRing");
+        const int start = static_cast<int>(prefix.size());
+        state->SetSelection(start, start);
+        io.AddInputCharactersUTF8("Ring"); // another identical plain word, shifting both links
+        s.frames(1);
+        press(ImGuiKey_Delete);
+        CHECK(std::string(state->GetText()) == prefix + "RingRing");
+        CHECK(state->GetCursorPos() == start + 4);
+        press(ImGuiKey_Enter);
+        CHECK(sent == prefix + "Ring" + second);
+
+        // An ordinary character after the item takes its own keypress. Retyping the deleted name is plain.
+        app::put_chat_input(prefix + first + "!");
+        s.frames(5);
+        press(ImGuiKey_Backspace);
+        CHECK(std::string(state->GetText()) == prefix + "Ring");
+        press(ImGuiKey_Backspace);
+        CHECK(std::string(state->GetText()) == prefix);
+        io.AddInputCharactersUTF8("Ring");
+        s.frames(1);
+        press(ImGuiKey_Enter);
+        CHECK(sent == prefix + "Ring");
+
+        // A caret inside a multibyte label still removes the whole link, leaving its neighbors intact.
+        app::put_chat_input(prefix + first + achievement + "!");
+        s.frames(5);
+        state->SetSelection(start + 7, start + 7);
+        press(ImGuiKey_Backspace);
+        press(ImGuiKey_Enter);
+        CHECK(sent == prefix + first + "!");
+
+        // Word Backspace across a space must not leave half a multiword label.
+        app::put_chat_input(prefix + achievement + " ");
+        s.frames(5);
+        io.AddKeyEvent(io.ConfigMacOSXBehaviors ? ImGuiMod_Alt : ImGuiMod_Ctrl, true);
+        press(ImGuiKey_Backspace);
+        io.AddKeyEvent(io.ConfigMacOSXBehaviors ? ImGuiMod_Alt : ImGuiMod_Ctrl, false);
+        s.frames(1);
+        CHECK(std::string(state->GetText()) == prefix);
+
+        // Word Delete at the start of a multiword link must preserve the next link's tag.
+        app::put_chat_input(prefix + achievement + " and " + second);
+        s.frames(5);
+        state->SetSelection(start, start);
+        io.AddKeyEvent(io.ConfigMacOSXBehaviors ? ImGuiMod_Alt : ImGuiMod_Ctrl, true);
+        press(ImGuiKey_Delete);
+        io.AddKeyEvent(io.ConfigMacOSXBehaviors ? ImGuiMod_Alt : ImGuiMod_Ctrl, false);
+        s.frames(1);
+        press(ImGuiKey_Enter);
+        CHECK(sent == prefix + " and " + second);
+
+        // Expand both ends of a partial selection, leaving the text and link after it intact.
+        app::put_chat_input(prefix + first + " or " + achievement + " and " + second);
+        s.frames(5);
+        state->SetSelection(start + 1, start + 9);
+        press(ImGuiKey_Backspace);
+        press(ImGuiKey_Enter);
+        CHECK(sent == prefix + " and " + second);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+}
+
 // The gamepad pack's chat keyboard stops at the input box's length (2047 bytes): a key pressed on a full line adds
 // nothing, so the line the box shows is the line that is sent.
 TEST_CASE("UI packs (gamepad): the chat's on-screen keys stop at the input's length") {
@@ -2979,6 +3161,17 @@ GPSTATE.chatText = string.rep("a", 2046)
         run("forced['##k2_1'] = true"); // (q)
         s.frames(2);
         CHECK(run("return tostring(#chatInput)") == "2047");
+        run(R"lua(
+local item = "\18" .. "0" .. string.rep("1", 55) .. "Ring\18"
+local achievement = "\18" .. "3Peer^900^1^0^0^4^4^'A reward\18"
+GPSTATE.chatText = "Ring " .. item .. achievement .. "!"
+)lua");
+        s.frames(2);
+        for (const auto* expected : {"Ring RingA reward", "Ring Ring", "Ring "}) {
+            run("forced['##back'] = true");
+            s.frames(2);
+            CHECK(run("return chatInput") == expected);
+        }
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
     ImGui::DestroyContext(ctx);
@@ -3112,6 +3305,45 @@ end
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("UI packs (gamepad): Last played is the focused world for Favorite and Start") {
+    test::ScratchDir scratch("ui_gamepad_last_played");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "gamepad", dir / "gamepad",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_HasGamepad;
+    Config config;
+    app::Gamepad gamepad(config, {});
+    platform::GamepadState pad;
+    pad.connected = true;
+    gamepad.set_state(&pad);
+    gamepad.set_mode(app::PadMode::Menu);
+    ui::ServerSelectView worlds;
+    worlds.servers = {{"Alpha", "Up", true, false}, {"Zulu", "Up", true, false}};
+    worlds.selected = 0;
+    Session s(dir, "gamepad", {}, false);
+    s.host.gamepad = &gamepad;
+    s.host.server_select = &worlds;
+    s.host.last_server = "Zulu";
+    s.lua.set_entry_scripts({"serverselect.lua"});
+    s.frames(30);
+    CHECK(worlds.selected == 1);
+    pad.pressed[static_cast<std::size_t>(platform::PadButton::Y)] = true;
+    s.frames(1);
+    CHECK(s.host.server_select_action == static_cast<int>(ui::ServerSelectAction::Favorite));
+    CHECK(worlds.favorite_row == 1);
+    pad.pressed.fill(false);
+    pad.pressed[static_cast<std::size_t>(platform::PadButton::Start)] = true;
+    s.frames(1);
+    CHECK(s.host.server_select_action == static_cast<int>(ui::ServerSelectAction::Play));
+    CHECK(worlds.selected == 1);
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
 // The gamepad pack's question before a character is deleted starts on Cancel (its rule for every question): an A
 // carried over from the Delete press must not answer it.
 TEST_CASE("UI packs (gamepad): the delete question starts on Cancel") {
@@ -3149,6 +3381,27 @@ end
         s.frames(6);
         CHECK(s.lua.run_for_test("", "return tostring(focused['##delno'] == true and focused['##delyes'] == false)") ==
               "true");
+        CHECK(ImGui::GetIO().WantCaptureKeyboard);
+        auto press_yes = [&] {
+            REQUIRE(luaL_dostring(L, "forced['##delyes'] = true") == LUA_OK);
+            s.frames(1);
+            REQUIRE(luaL_dostring(L, "forced['##delyes'] = nil") == LUA_OK);
+        };
+        chars.selected = 1;
+        press_yes();
+        CHECK_FALSE(s.host.char_select_action);
+        REQUIRE(luaL_dostring(L, "forced['##delete'] = true") == LUA_OK);
+        s.frames(5);
+        ++chars.roster;
+        press_yes();
+        CHECK_FALSE(s.host.char_select_action);
+        REQUIRE(luaL_dostring(L, "forced['##delete'] = true") == LUA_OK);
+        s.frames(5);
+        press_yes();
+        REQUIRE(s.host.char_select_action == static_cast<int>(ui::CharacterSelectAction::Delete));
+        CHECK(chars.confirmed.matches(chars));
+        chars.selected = chars.selected == 0 ? 1 : 0;
+        CHECK_FALSE(chars.confirmed.matches(chars));
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         s.host.char_select = nullptr;
     }

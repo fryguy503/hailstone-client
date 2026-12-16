@@ -90,6 +90,7 @@ const uint kPackedNormal = 131072u; // CBGG1/CBSG1: RG normal, B glow, A gloss
 const uint kGlow = 262144u;         // blue channel of slot 1
 const uint kAdditiveGlow = 524288u; // AddAlpha surfaces emit into modern HDR
 const uint kMplCoverage = 4194304u; // classic effect mode only, slot 4
+const uint kNaturalGround = 8388608u;
 const uint kLandSplat = 2097152u;   // render/zone_renderer.cpp: the land's rock (slot 1) and sand (slot 2) by v_uv2
 
 vec4 tex(uint i, vec2 uv) { return texture(textures[nonuniformEXT(i)], uv); }
@@ -156,14 +157,64 @@ void zone_point_lights(vec3 p, vec3 n, float wrap, out vec3 display, out vec3 po
 // sums them (per pixel from the light grid; per vertex, v_point, without one), the sun or moon, and the dynamic
 // point lights (the light the player carries, the spells') per pixel, shadowed. Characters and objects take the zone's lights per pixel.
 // `n` is the surface's, for the shadows; `sn` the one it is shaded with (a texture pack's normal map, else n).
+float value_noise(vec2 p);
+
+bool enhanced() { return scene.bounce.w > 0.5; }
+
+layout(set = 3, binding = 0) uniform sampler2D cloud_shade;
+
+float cloud_light_at(vec3 p) {
+    if (scene.directional.w < 1.5 || scene.to_light.z <= 0.02) return 1.0;
+    vec3 relative = p - scene.camera_pos.xyz;
+    vec2 uv = 0.5 + (relative.xy - relative.z * scene.to_light.xy / max(scene.to_light.z, 0.1)) / 6000.0;
+    float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    float weight = (1.0 - smoothstep(0.4, 0.5, edge)) * smoothstep(0.02, 0.18, scene.to_light.z);
+    return mix(1.0, textureLod(cloud_shade, uv, 0.0).r, 0.35 * weight);
+}
+
+// Integrate sunlit air along the view ray. The same cascades as direct light
+// stop scattering behind trees and walls, even when the sun is off screen.
+vec3 scattered_sun(vec3 p) {
+    vec3 ray = p - scene.camera_pos.xyz;
+    float dist = length(ray);
+    if (dist < 1.0 || scene.shadow_params.x < 0.5 || scene.to_light.z <= 0.0) return vec3(0);
+    ray /= dist;
+    float phase = pow(max(dot(ray, scene.to_light.xyz), 0.0), 5.0);
+    if (phase < 0.02) return vec3(0);
+    float span = min(dist, scene.shadow_splits.w);
+    float jitter = caustic_hash(gl_FragCoord.xy);
+    float lit_air = 0.0;
+    for (int i = 0; i < 6; ++i) {
+        vec3 q = scene.camera_pos.xyz + ray * ((float(i) + jitter) * span / 6.0);
+        // Air already integrates six samples. One hardware comparison per step suffices.
+        float z = dot(q - scene.shadow_origin.xyz, scene.shadow_forward.xyz);
+        vec4 splits = scene.shadow_splits;
+        int layer = z < splits.x ? 0 : z < splits.y ? 1 : z < splits.z ? 2 : 3;
+        vec4 s = scene.shadow_view_proj[layer] * vec4(q, 1.0);
+        vec3 ndc = s.xyz / s.w;
+        float lit = texture(shadow_map, vec4(ndc.xy * 0.5 + 0.5, float(layer), ndc.z));
+        lit_air += cloud_light_at(q) * mix(lit, 1.0, smoothstep(splits.w * 0.85, splits.w, z));
+    }
+    return scene.light.rgb * (0.025 * phase * (1.0 - exp(-span * 0.009)) * lit_air / 6.0);
+}
+
 vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
     float a = v_color.a;
     float ndl = dot(sn, scene.to_light.xyz);
     // Alpha-tested leaves and grass let light through: wrapped, never fully dark on the far side.
     ndl = foliage ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
-    g_shadow = shadow_visibility(shadow_map, scene.shadow_view_proj, scene.shadow_splits, scene.shadow_texel,
+    g_shadow = shadow_visibility(shadow_map, water_map, scene.shadow_view_proj, scene.shadow_splits, scene.shadow_texel,
                                  scene.shadow_params, scene.shadow_origin, scene.shadow_forward, v_world, n) *
                g_relief_shadow;
+    if (enhanced()) {
+
+        if (foliage) {
+            vec3 eye = scene.camera_pos.xyz - v_world;
+            float through = max(dot(-eye, scene.to_light.xyz) / max(length(eye), 0.01), 0.0);
+            ndl += 0.18 * through * through * max(-dot(sn, scene.to_light.xyz), 0.0);
+        }
+    }
+    g_shadow *= cloud_light_at(v_world);
     ndl *= g_shadow;
     // The baked colour, the special ambient and the zone's lights add as the classic shader adds them, in display
     // values: converted after the sum, dim interiors keep the brightness their builders gave them. The zone's lights
@@ -191,6 +242,10 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
     vec3 light = pools * scene.vision.w + baked_to_linear(baked + scene.special_ambient.rgb + points * scene.ground.w) +
                  a * (hemisphere(sn, scene.sky.rgb, scene.ground.rgb) * water_sky + scene.light.rgb * ndl * water_sun +
                       scene.vision.rgb);
+    if (scene.detail.x > 0.5) {
+        float interior = 1.0 - scene.detail.z * clamp(a, 0.0, 1.0);
+        light += (baked_to_linear(baked) * 0.10 + pools * scene.vision.w * 0.08) * interior;
+    }
     // The dynamic lights, stopped where something stands in their way (the carried light and the brightest spells
     // have shadow cubes of their own; render/point_shadows.h set_dynamic).
     int count = int(scene.params.z + 0.5);
@@ -203,7 +258,7 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
                             c * scene_light_shadow(point_map, scene.point_shadow_light, scene.point_shadow_slot,
                                                    scene.point_shadow_params, scene.lights[i], v_rest, n));
     }
-    return light + carried_light_total(carried_sum, carried_top, scene.carried);
+    return light + ray_bounce(v_world, sn) + carried_light_total(carried_sum, carried_top, scene.carried);
 }
 
 // ---- The modern lighting's water and lava ----
@@ -339,6 +394,12 @@ float trace_reflection(vec3 p, vec3 r, out vec3 color) {
                     if (md > 0.0 && w > view_depth(md)) hi = mid; else lo = mid;
                 }
                 uv = screen_uv(p + r * hi, w);
+                if (enhanced()) {
+                    // Reject a ray that crossed a silhouette rather than the surface.
+                    float hit = textureLod(scene_depth, uv, 0.0).r;
+                    float thickness = 0.2 + 0.006 * w;
+                    if (hit <= 0.0 || abs(w - view_depth(hit)) > thickness) return 0.0;
+                }
                 color = textureLod(scene_color, uv, 0.0).rgb;
                 vec2 edge = min(uv, 1.0 - uv);
                 return smoothstep(0.0, 0.08, min(edge.x, edge.y));
@@ -362,6 +423,19 @@ vec3 modern_water(vec3 albedo, inout float alpha, uint flags, vec3 tint) {
     float footprint = length(fwidth(v_world.xy));
     // From below, the waves are flattened: at the grazing angles there they band.
     vec3 n = normalize(vec3(-wave_slope(v_world.xy, t, footprint) * (below ? 0.25 : 1.0), 1.0));
+    if (scene.detail.w > 0.0 && dist < 80.0) {
+        vec2 wake = vec2(0.0);
+        for (int i = 0; i < int(scene.detail.w); ++i) {
+            vec4 m = scene.marks[i];
+            vec2 d = v_world.xy - m.xy;
+            if (m.w > 1.7 || abs(v_world.z - m.z) > 3.0 || dot(d, d) > 144.0) continue;
+            float r = max(length(d), 0.001);
+            float wave = r - m.w * 5.5;
+            float envelope = (1.0 - smoothstep(0.0, 1.7, m.w)) * exp(-wave * wave * 0.85);
+            wake += d / r * (sin(wave * 6.0) * envelope * 0.12);
+        }
+        n = normalize(n + vec3(wake * (1.0 - smoothstep(0.12, 0.55, footprint)), 0.0));
+    }
     vec3 nv_n = below ? -n : n;
     float nv = clamp(dot(nv_n, view), 0.0, 1.0);
     float fresnel = below ? 0.0 : 0.02 + 0.98 * pow(1.0 - nv, 5.0);
@@ -415,6 +489,14 @@ vec3 modern_water(vec3 albedo, inout float alpha, uint flags, vec3 tint) {
                 vec3 sky;
                 float ws = screen_sky(r, sky);
                 reflected = mix(reflected, sky, ws);
+            }
+            if (scene.special_ambient.w > 0.0 && abs(v_world.z - scene.direction.w) < 0.5) {
+                float clip_w;
+                vec2 uv = screen_uv(v_world, clip_w) + n.xy * 0.02;
+                vec4 mirror = textureLod(textures[nonuniformEXT(uint(scene.special_ambient.w))],
+                                         clamp(uv, 0.002, 0.998), 0.0);
+                // Premultiplied against transparent black. Leave the sky in uncovered pixels.
+                reflected = reflected * (1.0 - mirror.a) + mirror.rgb * 4.0;
             }
             vec3 hit;
             float w = trace_reflection(v_world + vec3(0.0, 0.0, 0.05), r, hit);
@@ -535,6 +617,11 @@ vec3 weathered(vec3 color, vec3 n, bool cutout) {
     vec3 horizon = scene.haze.z > 0.5 ? scene.haze_color.rgb : to_linear(scene.fog_color.rgb);
     vec3 view = normalize(scene.camera_pos.xyz - v_world);
     vec4 weather = scene.weather;
+    if (scene.detail.y > 0.5 && weather.z < 0.1) {
+        // Exposed stone dries before shelter and hollows. Keep both endpoints.
+        float dry = 0.24 * g_shadow * max(scene.to_light.z, 0.0) + 0.20 * (value_noise(v_world.xy * 0.16) - 0.5);
+        weather.xw -= dry * weather.xw * (1.0 - weather.xw) * 2.0;
+    }
     if (cutout) weather.y = 0.0;
     color = weather_surface(color, lit(vec3(0.88, 0.9, 0.94)), v_world, n, view, weather, open, horizon, scene.sky.rgb,
                             cutout ? 0.3 : 1.0);
@@ -648,6 +735,35 @@ vec3 surface_shine(vec3 n, uint flags, float gloss) {
     return shine * v_color.a;
 }
 
+vec3 terrain_detail(uint slot, vec2 uv) {
+    if (!enhanced() && scene.detail.x < 0.5) return tex(slot, uv).rgb;
+    // Ease towards broader mips before the far field shimmers. Keep cutout coverage unchanged.
+    float far_mix = smoothstep(90.0, 420.0, distance(v_world, scene.camera_pos.xyz));
+    if (scene.detail.x > 0.5) {
+        // Triangular lattice with shared random offsets at each corner. Use
+        // gradients from the original UVs so crossing a cell never blurs a mip.
+        vec2 grid = v_world.xy * 0.043;
+        vec2 cell = floor(grid), f = fract(grid);
+        float side = step(1.0, f.x + f.y);
+        vec2 corners[3] = vec2[3](cell + side, cell + vec2(1, 0), cell + vec2(0, 1));
+        vec3 w = abs(vec3(1.0 - f.x - f.y, f.x - side, f.y - side));
+        if (side > 0.5) w.yz = w.zy;
+        w *= w;
+        w /= dot(w, vec3(1.0));
+        vec2 dx = dFdx(uv) * exp2(far_mix), dy = dFdy(uv) * exp2(far_mix);
+        vec3 result = vec3(0.0);
+        for (int i = 0; i < 3; ++i) {
+            vec2 shift = fract(corners[i] * mat2(0.273, 0.413, 0.677, 0.317));
+            result += w[i] * textureGrad(textures[nonuniformEXT(slot)], uv + shift, dx, dy).rgb;
+        }
+        return result;
+    }
+    vec3 base = texture(textures[nonuniformEXT(slot)], uv, far_mix).rgb;
+    vec2 rotated = mat2(0.6, 0.8, -0.8, 0.6) * uv * 0.72;
+    float w = smoothstep(0.25, 0.75, value_noise(v_world.xy * 0.026));
+    return mix(base, texture(textures[nonuniformEXT(slot)], rotated, far_mix).rgb, w * mix(0.65, 0.32, far_mix));
+}
+
 void main() {
     // The isometric camera's cut (game/iso_occlusion.h). The depth pre-pass (zone_depth.frag) must discard every pixel
     // this shader discards, here and at the alpha test below: the colour pass over it tests depth equal and writes
@@ -680,6 +796,10 @@ void main() {
     uint normal_slot = pc.tex2.w & 0xffffu, rough_slot = pc.tex2.w >> 16;
     bool mapped = g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u;
     vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv_in, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
+    if (enhanced() && pc.params.x > 0.0 && normal_slot != 0u)
+        sn = normalize(mix(sn, n, smoothstep(35.0, 150.0, distance(scene.camera_pos.xyz, v_world)) * 0.85));
+    if (scene.detail.x > 0.5 && mapped && normal_slot != 0u && pc.params.x <= 0.0)
+        sn = normalize(mix(sn, n, smoothstep(75.0, 300.0, distance(scene.camera_pos.xyz, v_world)) * 0.55));
     if (unlit) g_light = vec3(1.0);
     else if (g_modern) g_light = modern_light(n, sn, pc.params.x > 0.0);
     else if (scene.ambient.w > 0.5) {
@@ -692,20 +812,30 @@ void main() {
     } else g_light = v_light.rgb; // the lit vertex colour (zone.vert)
     float k = scene.fog.z;
     vec3 color;
+    bool ground_fx = g_modern && !unlit && scene.detail.y > 0.5;
+    float grain_weight = 0.0;
+    if (ground_fx && (mode == 1u || mode == 4u))
+        grain_weight = 2.0 * fbm2(v_world.xy * 0.42) - 1.0;
     float alpha;
     if (mode == 1u) {
         // Terrain_*Detail: rgb = 2 v0 v1 ColorMap (detail blend), a = ColorMap.a.
         vec4 cmap = tex(pc.tex.x, v_uv);
         int n = int(pc.extra.w + 0.5);
         vec3 m = n >= 2 ? tex(pc.tex.y, v_uv).rgb : vec3(0.0);
+        if (ground_fx && n == 2) m.g += terrain_transfer(m.g, 1.0 - m.g, grain_weight);
+        if (ground_fx && n >= 3) {
+            float rg = terrain_transfer(m.r, m.g, grain_weight);
+            float gb = terrain_transfer(m.g - rg, m.b, -grain_weight);
+            m += vec3(rg, gb - rg, -gb);
+        }
         vec3 detail = vec3(1.0);
         if (n == 1) {
-            detail = tex(pc.tex.z, v_uv2 * pc.extra.x).rgb;
+            detail = terrain_detail(pc.tex.z, v_uv2 * pc.extra.x);
         } else if (n == 2) {
-            detail = tex(pc.tex.z, v_uv2 * pc.extra.x).rgb * (1.0 - m.g) + tex(pc.tex.w, v_uv2 * pc.extra.y).rgb * m.g;
+            detail = terrain_detail(pc.tex.z, v_uv2 * pc.extra.x) * (1.0 - m.g) + terrain_detail(pc.tex.w, v_uv2 * pc.extra.y) * m.g;
         } else if (n >= 3) {
-            detail = tex(pc.tex.z, v_uv2 * pc.extra.x).rgb * m.r + tex(pc.tex.w, v_uv2 * pc.extra.y).rgb * m.g +
-                     tex(pc.tex2.x, v_uv2 * pc.extra.z).rgb * m.b;
+            detail = terrain_detail(pc.tex.z, v_uv2 * pc.extra.x) * m.r + terrain_detail(pc.tex.w, v_uv2 * pc.extra.y) * m.g +
+                     terrain_detail(pc.tex2.x, v_uv2 * pc.extra.z) * m.b;
         }
         // NoDetail is a fixed-function technique (DX6, no pixel shader): ColorMap x v0.
         color = n == 0 ? lit(cmap.rgb) : lit(2.0 * v_color2.rgb * cmap.rgb * detail);
@@ -750,7 +880,8 @@ void main() {
         vec3 d1 = tex(pc.tex.x, v_uv).rgb;
         vec3 d2 = tex(pc.tex.y, v_uv).rgb;
         vec3 cov = tex(pc.tex.z, v_uv * pc.params.z).rgb;
-        color = lit((d1 * v_uv2.x + d2 * v_uv2.y) * 2.0 * cov * v_color.rgb);
+        float shift = terrain_transfer(v_uv2.x, v_uv2.y, grain_weight);
+        color = lit((d1 * (v_uv2.x + shift) + d2 * (v_uv2.y - shift)) * 2.0 * cov * v_color.rgb);
         alpha = 1.0;
     } else if (mode == 5u) {
         // RegionWater PS20 without the cube-map reflection (the scene SkyCube
@@ -809,6 +940,7 @@ void main() {
         // The land's generated terrain (render/horizon.h): rock on the steep and the high, sand by the water, the edges
         // between broken up by the textures' own light and dark so they do not follow the triangles.
         if ((flags & kLandSplat) != 0u) {
+            if (enhanced() || scene.detail.x > 0.5) t.rgb = terrain_detail(pc.tex.x, v_uv);
             // The ground's repeat broken up: the texture over itself at a fifteenth of its scale, as a light and dark.
             vec3 ground_average = max(textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb, vec3(0.02));
             t.rgb *= mix(vec3(1.0), clamp(tex(pc.tex.x, v_uv * 0.067).rgb / ground_average, 0.6, 1.5), 0.55);
@@ -821,7 +953,7 @@ void main() {
             vec3 rock = t.rgb;
             vec3 sand = t.rgb;
             const vec3 dwx = dFdx(v_world), dwy = dFdy(v_world);
-            if (v_uv2.x > 0.1) {
+            if (v_uv2.x > 0.1 || v_color2.w > 0.1) {
                 float scale = pc.params.z > 0.0 ? pc.params.z : 0.01;
                 vec3 an = abs(normalize(v_normal));
                 vec3 tw = pow(an, vec3(4.0));
@@ -852,14 +984,54 @@ void main() {
                 t.rgb = mix(t.rgb, rock, smoothstep(0.35, 0.65, clamp(v_uv2.x + grain * 0.6, 0.0, 1.0)) *
                                              smoothstep(0.1, 0.25, v_uv2.x));
             if (v_uv2.y > 0.05) t.rgb = mix(t.rgb, sand, smoothstep(0.2, 0.8, clamp(v_uv2.y + grain * 0.4, 0.0, 1.0)));
+            // The land's spare vertex colour holds runoff, spray, snow and scree. Negative rock
+            // weight marks the flat colours of the little buildings and ships instead.
+            if (v_uv2.x < 0.0) {
+                t = vec4(v_color2.rgb, 1.0);
+            } else if (v_uv2.x > 1.5) {
+                t.rgb = mix(rock, vec3(dot(rock, vec3(0.3, 0.6, 0.1))), 0.82) * vec3(0.88, 0.83, 0.78);
+            } else if (any(greaterThan(v_color2, vec4(0.0)))) {
+                float grain_land = fbm2(v_world.xy * 0.057);
+                float rubble = smoothstep(0.2, 0.85, v_color2.w + 0.35 * (grain_land - 0.5));
+                t.rgb = mix(t.rgb, rock * (0.64 + grain_land * 0.55), rubble);
+                float snow = smoothstep(0.15, 0.82, v_color2.z + 0.22 * (grain_land - 0.5));
+                t.rgb = mix(t.rgb, vec3(0.81, 0.87, 0.94) * (0.9 + 0.16 * grain_land), snow);
+                if (v_color2.r > 0.0 || v_color2.g > 0.0) {
+                    float cycle = scene.time.x * (6.28318530718 / 1024.0);
+                    float bank = v_color2.r + (grain_land - 0.5) * 0.18;
+                    float crest = sin(v_world.z * 0.48 + cycle * 870.0 + grain_land * 6.0);
+                    float fall = v_color2.g;
+                    vec3 stream = mix(vec3(0.16, 0.36, 0.42), vec3(0.78, 0.9, 0.96),
+                                      0.12 + 0.075 * crest + fall * (0.6 + 0.18 * crest));
+                    t.rgb = mix(t.rgb, stream, smoothstep(0.45, 0.54, bank));
+                    vec2 drift = vec2(cos(cycle * 37.0), sin(cycle * 37.0));
+                    float mist = fbm2(v_world.xy * 0.048 + 1.3 * drift);
+                    t.rgb = mix(t.rgb, vec3(0.88, 0.95, 1.0), fall * mist * 0.72);
+                }
+            }
+        }
+        if (ground_fx && (flags & kNaturalGround) != 0u) {
+            float cover = smoothstep(0.55, 0.9, n.z);
+            float broad = fbm2(v_world.xy * 0.027) - 0.5;
+            float grain = value_noise(v_world.xy * 0.57) - 0.5;
+            t.rgb *= 1.0 + cover * (vec3(0.20, 0.13, 0.065) * broad + 0.055 * grain);
         }
         color = lit(t.rgb);
         alpha = t.a;
         // The sun's or moon's highlight, shadowed, by the sky's share of the light (v_color.a).
-        if (mapped && pc.tex2.w != 0u)
-            color += pack_specular(sn, normalize(scene.camera_pos.xyz - v_world), scene.to_light.xyz,
-                                   scene.light.rgb * (g_shadow * v_color.a),
-                                   rough_slot != 0u ? mix(0.5, 1.0, tex(rough_slot, v_uv).r) : 0.85);
+        if (mapped && pc.tex2.w != 0u) {
+            vec3 V = normalize(scene.camera_pos.xyz - v_world);
+            float roughness = rough_slot != 0u ? mix(0.5, 1.0, tex(rough_slot, v_uv).r) : 0.85;
+            if (enhanced()) {
+                // Broaden highlights when the normals vary within a pixel.
+                vec3 dx = dFdx(sn), dy = dFdy(sn);
+                roughness = min(1.0, sqrt(roughness * roughness + 0.25 * (dot(dx,dx) + dot(dy,dy))));
+                float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(V,sn), 0.0, 1.0), 5.0);
+                vec3 environment = hemisphere(reflect(-V,sn), scene.sky.rgb, scene.ground.rgb) * v_color.a;
+                color = mix(color, environment, fresnel * (1.0 - roughness));
+            }
+            color += pack_specular(sn, V, scene.to_light.xyz, scene.light.rgb * (g_shadow * v_color.a), roughness);
+        }
         if (g_modern && (flags & kWaterSurface) != 0u) {
             // The texture's average (its last mip) is the water's colour, a little of the texture itself kept.
             vec3 average = textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb;
@@ -873,6 +1045,26 @@ void main() {
     if (g_modern && !unlit && (flags & (kWaterSurface | kLavaSurface)) == 0u && mode != 2u && mode != 3u &&
         (scene.weather.x > 0.0 || scene.weather.y > 0.0 || scene.weather.w > 0.0))
         color = weathered(color, n, pc.params.x > 0.0);
+    if (scene.detail.w > 0.0 && !unlit && pc.params.x <= 0.0 && n.z > 0.62 &&
+        (flags & (kWaterSurface | kLavaSurface | kAdditiveGlow)) == 0u && (mode == 0u || mode == 1u || mode == 4u) &&
+        distance(scene.camera_pos.xyz, v_world) < 70.0) {
+        for (int i = 0; i < int(scene.detail.w); ++i) {
+            vec4 mark = scene.marks[i], axis = scene.mark_axes[i];
+            vec3 d = v_world - mark.xyz;
+            if (abs(d.z) > 0.65 || dot(d.xy, d.xy) > 9.0) continue;
+            float fade = (1.0 - smoothstep(0.2, 0.65, abs(d.z))) * (1.0 - smoothstep(0.0, 4.0, mark.w));
+            if (axis.w > 0.5) {
+                float r = length(d.xy) / axis.z;
+                float ring = r - smoothstep(0.0, 0.5, mark.w);
+                color += vec3(0.18, 0.11, 0.05) * exp(-ring * ring * 60.0 - mark.w * 3.0) * fade;
+            } else {
+                float wet = max(scene.weather.x, scene.weather.y);
+                vec2 local = vec2(dot(d.xy, axis.xy), dot(d.xy, vec2(-axis.y, axis.x))) / axis.z;
+                float sole = length(local * vec2(0.53, 1.25));
+                color *= 1.0 - (1.0 - smoothstep(0.65, 1.0, sole)) * wet * 0.32 * fade;
+            }
+        }
+    }
     // The packed map's glow, after the weather: snow or rain on a glowing crystal does not put it out.
     if (!unlit && mode == 0u && (flags & kGlow) != 0u) {
         vec3 albedo = tex(pc.tex.x, v_uv).rgb;
@@ -880,6 +1072,11 @@ void main() {
     }
     // AddAlpha surfaces (render/zone_surface.h kAdditiveGlow; never set in a full-bright view).
     if (g_modern && (flags & kAdditiveGlow) != 0u) color *= zone_emission_gain(true);
+#ifdef HAILSTONE_SCENE_MOTION
+    float water_response = 0.35;
+    if (scene.detail.x > 0.5)
+        water_response = 0.20 + 0.40 * smoothstep(0.05, 0.65, length(fwidth(color)));
+#endif
     // Alpha test, GREATEREQUAL against the reference (0 = off), or coverage when multisampled.
     float out_alpha;
     if (!alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)) discard;
@@ -888,8 +1085,10 @@ void main() {
     // The modern water over the copies is the whole result (it blends the floor itself).
     if (g_modern && (flags & kWaterCopies) != 0u) out_alpha = 1.0;
     if (g_modern) {
+        if (scene.directional.w > 0.5 && !unlit && (flags & kNoFog) == 0u)
+            color += scattered_sun(v_world);
         if ((flags & kNoFog) == 0u)
-            color = apply_haze(color, v_world, scene.camera, scene.haze, scene.haze_color, scene.to_light, scene.light);
+            color = apply_haze(color, v_world, scene.camera, scene.haze, scene.haze_color, scene.to_light, scene.light, scene.detail, scene.time.x);
         color += underwater_shafts(water_map, scene.cover, scene.cover_params, scene.camera.xyz, v_world, scene.to_light,
                                    scene.light, scene.haze_color.rgb, scene.time.x, caustic_hash(gl_FragCoord.xy));
     } else {
@@ -904,6 +1103,6 @@ void main() {
     bool watery = mode == 5u || (flags & kWaterSurface) != 0u;
     // A terrain overlay blends by its mask. Bright colour under zero alpha contributes nothing to the scene.
     vec4 visible = mode == 1u ? vec4(color * out_alpha, out_alpha) : o_color;
-    o_reactive = reactive_of(visible) * (watery ? 0.35 : 1.0);
+    o_reactive = reactive_of(visible) * (watery ? water_response : 1.0);
 #endif
 }

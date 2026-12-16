@@ -333,9 +333,10 @@ std::string AddonManager::manifest_problem(const AddonManifest& m, std::uint32_t
     if (!addon_package_to_install(m, env_.platform))
         return m.name + " has no build for " + (env_.platform.empty() ? std::string("this system") : env_.platform);
     // Tools and upscalers request no host capabilities. UI packs use the separately disclosed full-interface
-    // trust grant, rather than a script/plugin capability ceiling. A hosted add-on runs with its host's.
+    // trust grant, rather than a script/plugin capability ceiling. A hosted add-on runs with its host's. An animation
+    // pack is data alone.
     if (m.kind == AddonKind::Tool || m.kind == AddonKind::Upscaler || m.kind == AddonKind::Ui ||
-        m.kind == AddonKind::Hosted) {
+        m.kind == AddonKind::Hosted || m.kind == AddonKind::Animation) {
         if (caps) *caps = 0;
         if (!m.key && !env_.settings.allow_unsigned)
             return m.name + " is not signed, and hailstone.ini addons.allow_unsigned is off";
@@ -797,6 +798,7 @@ std::optional<AddonManager::Staged> AddonManager::download(const AddonManifest& 
     a.suggested_tlos = m.suggested_tlos;
     a.dependencies = m.dependencies;
     a.hosts = m.hosts;
+    a.pack_key = m.pack_key;
     if (m.host) a.host = m.host->name;
     a.slot = m.slot;
     return Staged{std::move(a), file};

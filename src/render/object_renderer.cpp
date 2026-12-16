@@ -206,7 +206,7 @@ ObjectRenderer::ObjectRenderer(VkContext& vk, const std::filesystem::path& shade
     white.width = white.height = 1;
     white.mips.push_back(std::vector<std::byte>(4, std::byte{0xff}));
     textures_.reserve(1);
-    textures_.push_back(upload.texture(white));
+    textures_.push_back(upload.immutable_texture(white));
     upload.submit();
     vk_.check_device("ObjectRenderer upload");
     for (std::uint32_t slot = 0; slot < VkContext::kFramesInFlight; ++slot) rebuild_descriptors(slot); // none in flight yet
@@ -220,6 +220,7 @@ ObjectRenderer::~ObjectRenderer() {
     vk_.wait_idle(); // the shared white texture and pipelines also outlive their last draw
     for (VkPipeline p : pipelines_)
         if (p) vkDestroyPipeline(d, p, nullptr);
+    if (mirror_pipeline_) vkDestroyPipeline(d, mirror_pipeline_, nullptr);
     if (shadow_pipeline_) vkDestroyPipeline(d, shadow_pipeline_, nullptr);
     if (point_shadow_pipeline_) vkDestroyPipeline(d, point_shadow_pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
@@ -606,7 +607,7 @@ void ObjectRenderer::upload_model(PendingModel& job) {
         if (textures_.size() >= max_textures_) return false;
         const auto slot = static_cast<std::uint32_t>(textures_.size());
         if (textures_.size() == textures_.capacity()) textures_.reserve(textures_.size() * 2);
-        textures_.push_back(upload.texture(image, use));
+        textures_.push_back(upload.immutable_texture(image, use));
         texture_slots_.at(key) = slot;
         if (upload.staging_bytes() >= 16u * 1024 * 1024) submit_models();
         return true;
@@ -893,14 +894,27 @@ template <class Push> void ObjectRenderer::draw_casters(VkCommandBuffer cmd, con
 }
 
 void ObjectRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
+    draw_layer(frame, cascade, nullptr, 0);
+}
+
+void ObjectRenderer::draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height) {
+    if (mirror_pipeline_) draw_layer(frame, 0, &vp, height);
+}
+
+void ObjectRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height) {
     if (!shadow_pipeline_ || prepared_.empty() || cascade == kWaterLayer) return;
     VkCommandBuffer cmd = frame.cmd;
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_pipeline_);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mirror ? mirror_pipeline_ : shadow_pipeline_);
     const bool cover = cascade == kCoverLayer;
     PushConstants pc{};
-    pc.view_proj = cover ? cover_view_proj(lighting_.cover, lighting_.cover_params) : lighting_.shadow_view_proj[cascade];
+    if (mirror) {
+        pc.view_proj = *mirror;
+        pc.fog_color = glm::vec4(glm::vec3(lighting_.sky + lighting_.light * 0.4f), height);
+    } else {
+        pc.view_proj = cover ? cover_view_proj(lighting_.cover, lighting_.cover_params) : lighting_.shadow_view_proj[cascade];
+    }
     pc.fog = glm::vec4(kNoFogStart, kNoFogEnd, 0.0f, 1.0f);
     // Only the casters that can reach the layer, as the zone's chunks (ZoneRenderer::draw_shadow): the cascade's clip
     // volume, or the cover map's box.
@@ -1151,6 +1165,23 @@ void ObjectRenderer::create_shadow_pipelines(const std::filesystem::path& shader
     ds.dynamicStateCount = 2;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &point_shadow_pipeline_, "object point shadow"),
              "vkCreateGraphicsPipelines (object point shadows)");
+    if (vk_.scene_options().quality.reflections) {
+        PipelineShader mirror_vs(d, shader_dir / "object_mirror.vert.spv");
+        PipelineShader mirror_fs(d, shader_dir / "dynamic_mirror.frag.spv");
+        stages[0].module = mirror_vs;
+        stages[1].module = mirror_fs;
+        const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        ri.depthAttachmentFormat = vk_.depth_format();
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachmentFormats = &format;
+        dss.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        VkPipelineColorBlendAttachmentState attachment{};
+        attachment.colorWriteMask = 0xf;
+        cb.attachmentCount = 1;
+        cb.pAttachments = &attachment;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &mirror_pipeline_, "object mirror"),
+                 "vkCreateGraphicsPipelines (object mirror)");
+    }
 }
 
 } // namespace hailstone::render

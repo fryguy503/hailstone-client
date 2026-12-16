@@ -14,6 +14,21 @@ layout(std430, set = 0, binding = 1) readonly buffer Lighting {
 } lighting;
 #endif
 
+// Additional scattered sunlight, in linear space. The softer materials
+// return their own colour, even at grazing angles. No view-dependent rim.
+vec3 actor_material_light(ActorSurface surface, vec3 base, float nl, float nh) {
+    int kind = int((surface.slots.z >> 11u) & 7u);
+    float diffuse = clamp(nl, 0.0f, 1.0f);
+    float h = clamp(nh, 0.0f, 1.0f);
+    if (kind == 1) return base * (0.055f * diffuse);
+    if (kind == 2) return (base + vec3(0.15f)) * (0.17f * diffuse * pow(h, 18.0f));
+    if (kind == 3) return (base + vec3(0.25f)) * (0.52f * diffuse * pow(h, 56.0f));
+    float wrap = clamp((nl + 0.45f) / 1.45f, 0.0f, 1.0f) - diffuse;
+    if (kind == 4) return base * vec3(0.36f, 0.16f, 0.09f) * wrap;
+    if (kind == 5) return base * (0.25f * wrap + 0.08f * diffuse * h);
+    return vec3(0.0f);
+}
+
 vec2 actor_color_uv(ActorSurface surface, vec2 uv, float seconds) {
     if ((surface.slots.z & 256u) != 0u) {
         vec3 p = vec3(uv, 1.0f);
@@ -27,6 +42,17 @@ vec2 actor_color_uv(ActorSurface surface, vec2 uv, float seconds) {
 vec2 actor_alpha_uv(ActorSurface surface, vec2 uv, float seconds) {
     if ((surface.slots.z & 32u) != 0u) return uv + vec2(surface.slide.z, surface.slide.w) * seconds;
     return actor_color_uv(surface, uv, seconds);
+}
+
+// A missing material map is common on fur, hair and cloth. Only an authored
+// gloss or a pack roughness map warrants a sky reflection. Keep the broad
+// sky approximation faint at grazing angles, especially on rough surfaces.
+float actor_sky_weight(ActorSurface surface, float gloss, float pack_roughness, float facing) {
+    if ((surface.slots.z & 2u) != 0u) return 0.0f; // equipment_shine uses its own environment
+    float smoothness = (surface.slots.z & 1u) != 0u ? clamp(gloss, 0.0f, 1.0f) : 1.0f - pack_roughness;
+    float edge = 1.0f - clamp(facing, 0.0f, 1.0f);
+    float edge2 = edge * edge;
+    return smoothness * smoothness * (0.04f + 0.24f * edge2 * edge2 * edge);
 }
 
 #ifndef __cplusplus

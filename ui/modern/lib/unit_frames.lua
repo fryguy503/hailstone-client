@@ -12,7 +12,7 @@ local builtins = { Player = "unit", Target = "unit", Pet = "unit", Party = "part
   ["Extended Targets"] = "list" }
 local additions = {}
 F.presets = { "Hailstone Default", "Class Blocks", "Aura Rail", "Dark Plates", "Compact Rows", "Focus Outline",
-  "Value Ledger", "Twin Rails", "Glass", "Class Tiles", "Combat Strip", "Gilded Frames" }
+  "Value Ledger", "Twin Rails", "Glass", "Class Tiles", "Combat Strip", "Gilded Frames", "Compact Vitals" }
 F.resources = {
   Player = { "health", "mana", "endurance" },
   Target = { "health", "totHealth", "aggro" },
@@ -416,6 +416,16 @@ local presets = {
     ["mana.place"] = "Inside health bottom", ["mana.height"] = 3, ["mana.width"] = 38, ["mana.readout"] = "Hidden",
     ["endurance.show"] = "Never", ["pet.show"] = "Never", showAuras = false,
   },
+  ["Compact Vitals"] = {
+    width = 204, padding = 3, gap = 2, barGap = 1, radius = 3, barRadius = 2, textSize = "Small",
+    background = "#101a25", border = "#35495c", track = "#243241", selection = true, lowOutline = true,
+    ["health.height"] = 17, ["health.color"] = "#ae4057", ["health.readout"] = "Percent",
+    ["health.readoutPlace"] = "Inside bar", ["mana.color"] = "#336cad", ["endurance.color"] = "#98701f",
+    ["mana.place"] = "Split row", ["mana.height"] = 14, ["mana.readout"] = "Percent",
+    ["endurance.place"] = "Split row", ["endurance.height"] = 14, ["endurance.readout"] = "Percent",
+    ["pet.height"] = 14, ["pet.width"] = 100, ["pet.readout"] = "Percent",
+    showAuras = true, auraColumns = 12, auraSize = 16, auraGap = 1,
+  },
   ["Focus Outline"] = {
     nameInside = true, padding = 6, radius = 3, opacity = 78, selection = true, background = "#283742", border = "#465a69",
     ["health.color"] = "#334850", ["health.height"] = 19, ["health.readoutPlace"] = "Inside bar",
@@ -481,10 +491,10 @@ local presets = {
 }
 local partyWidths = { ["Aura Rail"] = 252, ["Dark Plates"] = 238, ["Compact Rows"] = 164, ["Focus Outline"] = 215,
   ["Value Ledger"] = 306, ["Twin Rails"] = 232, ["Glass"] = 236,
-  ["Class Tiles"] = 166, ["Combat Strip"] = 128, ["Gilded Frames"] = 258 }
+  ["Class Tiles"] = 166, ["Combat Strip"] = 128, ["Gilded Frames"] = 258, ["Compact Vitals"] = 160 }
 local targetWidths = { ["Aura Rail"] = 320, ["Compact Rows"] = 230, ["Focus Outline"] = 275,
   ["Value Ledger"] = 326, ["Twin Rails"] = 288, ["Glass"] = 288,
-  ["Class Tiles"] = 246, ["Combat Strip"] = 243, ["Gilded Frames"] = 338 }
+  ["Class Tiles"] = 246, ["Combat Strip"] = 243, ["Gilded Frames"] = 338, ["Compact Vitals"] = 212 }
 local castStyles = {
   ["Class Blocks"] = { 18, "#62a6ef", "Flat" }, ["Aura Rail"] = { 12, "#55c8d9", "Flat" },
   ["Dark Plates"] = { 18, "#ad8ddb", "Flat" }, ["Compact Rows"] = { 8, "#609cdd", "Hailstone" },
@@ -492,6 +502,7 @@ local castStyles = {
   ["Twin Rails"] = { 13, "#63b5d0", "Diagonal stripes" }, ["Glass"] = { 14, "#8faee7", "Soft gradient" },
   ["Class Tiles"] = { 13, "#c186bc", "Flat" }, ["Combat Strip"] = { 9, "#87aba6", "Segmented" },
   ["Gilded Frames"] = { 16, "#d0a768", "Soft gradient" },
+  ["Compact Vitals"] = { 5, "#68bde0", "Flat" },
 }
 
 local resolvedPresets = {}
@@ -535,7 +546,28 @@ local function presetValues(frame, name)
       values["cast.height"], values["cast.color"], values["cast.texture"] = table.unpack(castStyles[name])
       if lookups[frame].castMode then values.castMode = "Casting" end
     end
-    if name == "Value Ledger" then
+    if name == "Compact Vitals" then
+      -- Keep long readouts in their own lane. Threat can exceed 100%, even with a full bar.
+      if frame == "Player" then
+        values.width, values.showClass, values.showLevel = 244, true, true
+        values["health.readout"] = "Exact + percent"
+        values["mana.readout"], values["endurance.readout"] = "Current / Max", "Current / Max"
+      elseif frame == "Target" then
+        values.auraSize, values.auraGap = 22, 2
+        values["aggro.readout"], values["aggro.readoutPlace"] = "Threat summary", "Inside bar"
+        values["totHealth.readoutPlace"] = "Inside bar"
+      elseif frame == "Party" then
+        values.nameInside, values["pet.place"] = true, "Split row"
+      elseif frame == "Pet" then
+        values.nameInside = true
+      elseif frame == "Extended Targets" then
+        values.nameInside, values.rowHeight, values.width = true, 16, 184
+        values["aggro.place"], values["aggro.readoutPlace"] = "Right of health", "Inside bar"
+        values["aggro.height"], values.healthSideWidth = 17, 27
+      elseif frame == "Cast" then
+        values["cast.readoutPlace"] = "Name row"
+      end
+    elseif name == "Value Ledger" then
       for _, id in ipairs(F.resources[frame]) do
         local key = id .. "."
         if id == "cast" then

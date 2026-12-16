@@ -46,6 +46,7 @@ int GetNetworkStats(lua_State* L) {
     return 7;
 }
 
+// stats = hs.CharacterStats() returns the in-game character statistics table or nil.
 int CharacterStats(lua_State* L) {
     auto& h = *static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
     const game::mechanics::Character* ch = h.character;

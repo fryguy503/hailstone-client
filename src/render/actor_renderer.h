@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <future>
 #include <mutex>
 #include <optional>
+#include <map>
 #include <random>
 #include <span>
 #include <string>
@@ -28,6 +30,7 @@
 #include "core/latest_jobs.h"
 #include "game/spawn_animation.h"
 #include "game/world_state.h"
+#include "render/actor_constants.h"
 #include "render/actor_dress_queue.h"
 #include "render/actor_layers.h"
 #include "render/actor_surface.h"
@@ -60,6 +63,8 @@ struct ActorDraw {
     float time = 0.0f;
     bool loop = true;
     bool holding = false; // game::holds_item: the clips are the model's holding variants (CharacterModel::clip)
+    assets::PackState pack; // what an animation pack's rules read (style, combat): CharacterModel::clip
+    std::shared_ptr<const assets::PackChooser> pack_plays; // keeps pack.chooser alive while the draw is kept
     const assets::AnimationClip* previous_clip = nullptr;
     float previous_time = 0.0f;
     bool previous_loop = true; // the previous clip's loop flag: a played-out one-shot holds its last frame
@@ -257,6 +262,8 @@ public:
     // The prepared instances' opaque and alpha-tested parts into shadow cascade `cascade` (the cascades from the
     // last set_lighting), between VkContext::begin_shadow_cascade and end_shadow_cascade.
     void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
+    void draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height);
+    void draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height);
     // Whether a prepared instance stands within `radius` of `light`; and those that do into face `face` of the
     // light's shadow cube (render/point_shadows.h), between VkContext::begin_point_shadow and end_point_shadow, but
     // spawn `skip_spawn` (prepare_spawns' ids; 0 none) and, with `skip_around`, those whose bounds hold the light: a
@@ -345,6 +352,16 @@ public:
     // The model a spawn wears whether or not it was drawn (drawn_model's, else the one kept for a spawn hidden on
     // purpose, such as the player in first person); nullptr when it has none yet.
     const assets::CharacterModel* spawn_model(std::uint32_t id) const;
+    // The model spawn `id`'s state holds (built, perhaps not drawn yet), or null.
+    std::shared_ptr<const assets::CharacterModel> spawn_model_ptr(std::uint32_t id) const {
+        auto it = spawns_.find(id);
+        return it == spawns_.end() ? nullptr : it->second.model;
+    }
+    // /debug_anipack_play (Hailstone's debugging aid): spawn `id` plays `clip` on its whole body, looping, in place of
+    // what it would play, while it is drawn with `model` and alive; a new action does not start meanwhile. A null clip
+    // ends it. Every clip given is kept until the renderer goes: a layer may still be fading out of it.
+    void set_debug_clip(std::uint32_t id, std::shared_ptr<const assets::AnimationClip> clip,
+                        const assets::CharacterModel* model);
     // The dressed mesh it was drawn with (nullptr: none, or the model's default geometry).
     const assets::CharacterMesh* drawn_mesh(std::uint32_t id) const;
     // A bone's world matrix as last drawn. The skeleton is posed once per spawn per frame and kept (bone_cache_):
@@ -395,6 +412,28 @@ public:
         if ((faded || fading_parts) && pass == 1) first = 0;
         return {first, end};
     }
+    // A shadow pass's draws for a mesh (draw_shadow, draw_point_shadow): one per opaque part, but consecutive parts
+    // that read no texture there and whose index ranges join are one draw. The shadow shaders read the texture only
+    // for alpha_ref above 0 (actor_shadow.frag, actor_point_shadow.frag); nothing else they read differs between
+    // parts (the bone offset is the instance's, the pipeline has no culling), so a joined draw rasterises the same
+    // triangles in the same order. Made once per mesh, in its parts' order.
+    struct ShadowPart {
+        std::uint32_t first_index = 0, index_count = 0;
+        bool opaque = false; // in the opaque pass: the shadows draw no other
+        float alpha_ref = 0.0f;
+    };
+    struct ShadowDraw {
+        std::uint32_t first_index = 0, index_count = 0;
+        std::uint32_t part = 0; // its first part: the texture and alpha test it is pushed with
+    };
+    static std::vector<ShadowDraw> shadow_draws_of(std::span<const ShadowPart> parts);
+    // The order record draws the opaque pass in: the instances' indexes by their centres' distance from `camera`,
+    // nearest first, so a character in front fills the depth first and the ones behind it are not shaded where it
+    // covers them. Ties go by spawn id (`ids`, one per centre; empty: none), then by index: the same every frame and
+    // every run. A centre whose distance is not finite goes last. Only the opaque pass: the blended and additive ones
+    // keep prepared_'s order, which the picture depends on.
+    static void opaque_order(std::span<const glm::vec3> centers, std::span<const std::uint32_t> ids,
+                             const glm::vec3& camera, std::vector<std::size_t>& order);
     // Whether a part in pass_part_range's range for `pass` is drawn there: an opaque part fading on its own
     // (`part_faded`: an M2 batch's alpha under kActorSurfaceFadedAlpha) in the blended pass alone, ahead of the
     // blended parts as a faded actor's opaque parts are; any other in its range.
@@ -458,6 +497,8 @@ public:
         std::uint32_t first = 0, count = 0;
         bool posed = false;
         PosePriority priority = PosePriority::Visible;
+        glm::mat4* local_cache = nullptr;
+        bool reuse = false;
     };
     // Assign slices within capacity. A rejected job gets first == capacity and no slice.
     static std::uint32_t fit_poses(std::span<PoseJob> jobs, std::uint32_t capacity);
@@ -529,6 +570,11 @@ private:
         std::vector<EquipmentBox> equipment;
         std::vector<Part> parts;
         std::array<std::size_t, 4> pass_offsets{}; // sorted part boundaries, including the final end
+        // shadow_draws_of(parts): the shadow passes' draws, for an instance none of whose parts can be hidden.
+        std::vector<ShadowDraw> shadow_draws;
+        // A part has an animated material (an M2 batch's), whose alpha can hide it in a frame (part_hidden): the
+        // shadows then go part by part.
+        bool hides_parts = false;
         bool used = false; // drawn since the renderer was made (release_kept keeps only these)
         std::uint64_t last_frame = 0; // VkContext::frames_begun() when last drawn or put up
         std::uint32_t last_ms = 0;    // now_ms_ then
@@ -540,7 +586,33 @@ private:
         std::uint32_t slot = 0;
         assets::CharacterLookups::Names lookups;
         bool capacity_blocked = false;
+        std::shared_ptr<const assets::PackMipSource> source{};
     };
+    // A spawn's plays of the slots an animation pack gives sets (docs/research/animation-packs.md "Variety"): one
+    // play per OP_Animation the spawn receives (Spawn::action_seq), the choice the same however often it is asked
+    // during that play. Each slot keeps its own count; a Hailstone extension, look-only.
+    class SpawnPackPlays final : public assets::PackChooser {
+    public:
+        explicit SpawnPackPlays(std::minstd_rand& rng) : rng_(&rng) {}
+        void set_play(std::uint32_t seq) { seq_ = seq; }
+        const std::string* choose(std::string_view slot, const assets::PackSet& set) const override;
+    private:
+        struct Slot {
+            bool started = false;
+            std::uint32_t seq = 0, singles = 0, next_combo = 0, sequence = 0;
+            std::string chosen;
+        };
+        std::minstd_rand* rng_;
+        std::uint32_t seq_ = 0;
+        mutable std::map<std::string, Slot, std::less<>> slots_;
+    };
+    struct DebugClip {
+        std::shared_ptr<const assets::AnimationClip> clip;
+        const assets::CharacterModel* model = nullptr;
+        bool fresh = true; // not started yet: asked again, it plays from its start
+    };
+    std::unordered_map<std::uint32_t, DebugClip> debug_clips_;
+    std::vector<std::shared_ptr<const assets::AnimationClip>> debug_clips_kept_;
     struct SpawnState {
         std::shared_ptr<const assets::CharacterModel> model;
         std::uint64_t incarnation = 0;
@@ -553,6 +625,7 @@ private:
         ActorLayers layers; // the two bone groups and the action playing (OP_Animation)
         bool new_style = false; // the new-style animation object drew it last
         bool seen = false;
+        std::shared_ptr<SpawnPackPlays> pack_plays; // made when the spawn first plays a pack's set
         // Drawn alive last frame (not a corpse, not lying down): a visible living -> dead transition plays the fall,
         // even when the model changes in the same frame.
         bool drawn_alive = false;
@@ -582,6 +655,7 @@ private:
     // A texture read for the GPU: the image as it goes up as `use` (a colour texture's mips built already), or
     // nullopt with the reason; and the names reading it looked up in the library.
     struct ReadTexture {
+        std::shared_ptr<const assets::PackMipSource> source;
         std::optional<assets::Image> image;
         TextureUse use = TextureUse::Data;
         std::string error;
@@ -605,7 +679,7 @@ private:
     };
     static MeshPlan plan_mesh(const assets::CharacterMesh& mesh);
     // Reads a texture through the library's thread-safe calls (any thread).
-    static ReadTexture read_texture(const assets::CharacterLibrary& library, const TextureRef& ref);
+    static ReadTexture read_texture(const assets::CharacterLibrary& library, const TextureRef& ref, bool stream);
     // The other half, on the main thread: the mesh's buffers and new textures join `upload`.
     const GpuModel* install(const assets::CharacterMesh& mesh, MeshPlan& plan, UploadBatch& upload);
     // A texture's slot: the one it has, else one for the plan's image, else read here.
@@ -626,7 +700,7 @@ private:
     static Dressing dress_off_thread(const assets::CharacterLibrary& library,
                                      std::shared_ptr<const assets::CharacterModel> model,
                                      const game::Appearance& appearance, std::shared_ptr<TextureClaims> claims,
-                                     std::shared_ptr<const assets::CharacterMesh> cached);
+                                     std::shared_ptr<const assets::CharacterMesh> cached, bool stream);
     // A texture the plan needs that has no slot, is not in the plan and is pending with another job (TextureClaims):
     // installing now would decode it here, on the main thread.
     bool waits_for_claimed(const MeshPlan& plan) const;
@@ -674,6 +748,12 @@ private:
     void rebuild_descriptors(std::uint32_t slot);
     VkDescriptorSet frame_set(const FrameInfo& frame); // the frame's set, brought up to date first
     void create_pipelines(const std::filesystem::path& shader_dir);
+    // The view records' table, its set layout, pool and a set per frame slot (render/actor_constants.h).
+    void create_view_sets();
+    // `view` as the record the draws after it read (set 3 at its offset): a new record of this frame's table, or the
+    // last one when it holds the same view. False, logged once, when the table is full: the caller draws nothing.
+    // Draws are recorded on one thread at a time (the actors' lane), as the bone and surface tables assume.
+    bool bind_view(const FrameInfo& frame, const ActorView& view);
     // Passes [first_pass, end_pass) of Pass.
     void record(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                 const game::ViewDistance& view, int first_pass = 0, int end_pass = 3);
@@ -693,6 +773,9 @@ private:
     std::vector<Prepared> prepared_;
     PointCasterLists point_casters_;
     std::vector<std::uint8_t> seen_; // record's: which prepared_ show in its view
+    // record's opaque_order input and result, kept so a frame allocates nothing for them.
+    std::vector<glm::vec3> opaque_centers_;
+    std::vector<std::size_t> opaque_order_;
     std::optional<glm::mat4> seen_view_; // opaque and translucent draws usually share a view
     std::vector<std::uint32_t> prepared_ids_; // prepare_spawns' spawns, for draw_prepared
     using SpawnEntry = decltype(game::WorldState::spawns)::value_type;
@@ -763,6 +846,21 @@ private:
     float skipped_seconds_ = 0.0f;
     std::minstd_rand rng_{0x5eed};
 
+    struct Detail {
+        std::shared_ptr<const assets::PackMipSource> source;
+        Texture image{};
+        float distance = 0;
+        bool wanted = false, failed = false;
+    };
+    bool stream_actors_ = false;
+    glm::vec3 stream_eye_{};
+    std::unordered_map<std::uint32_t, Detail> detail_;
+    std::future<std::optional<assets::Image>> detail_read_;
+    std::shared_ptr<const assets::PackMipSource> pending_source_;
+    std::uint32_t pending_slot_ = 0;
+    std::uint64_t next_detail_plan_ = 0;
+    void stream_detail(std::span<const ActorDraw> actors, UploadBatch& upload);
+    void drop_detail(std::uint32_t slot, Detail& detail);
     std::vector<Texture> textures_; // a freed slot holds no image (drawn white) until it is used again
     std::vector<std::uint32_t> free_textures_;
     std::unordered_map<std::string, TextureSlot> texture_slots_;
@@ -785,7 +883,16 @@ private:
     // The bones drawn per motion_key, this frame's and the last frame's, and the frame's two halves of the buffer
     // built on the CPU before they are copied in (kept from frame to frame, so they are not reallocated).
     BoneHistory bone_history_;
-    std::vector<glm::mat4> staged_bones_, staged_bones_before_;
+    struct DistantPose {
+        const assets::CharacterModel* model = nullptr;
+        const assets::CharacterMesh* mesh = nullptr;
+        const assets::AnimationClip* clip = nullptr;
+        std::uint64_t frame = 0;
+        std::uint32_t sampled = 0;
+        std::vector<glm::mat4> bones;
+    };
+    std::unordered_map<std::uint64_t, DistantPose> distant_poses_;
+    std::vector<glm::mat4> staged_bones_;
     // prepare's instances to pose, each with its slice of staged_bones_ (kept for its memory).
     std::vector<PoseJob> pose_jobs_;
     std::uint32_t player_id_ = 0, target_id_ = 0;
@@ -798,7 +905,16 @@ private:
     std::array<VkDescriptorPool, VkContext::kFramesInFlight> pools_{};
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> sets_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    std::unique_ptr<FrameBuffers> view_buffers_; // kMaxActorViews records of kActorViewStride bytes per frame slot
+    VkDescriptorSetLayout view_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool view_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, VkContext::kFramesInFlight> view_sets_{};
+    std::uint64_t views_frame_ = 0; // VkContext::frames_begun() the table's records are of
+    std::uint32_t views_used_ = 0;
+    ActorView last_view_;
+    bool views_full_reported_ = false;
     VkPipeline pipelines_[3]{};
+    VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
     VkPipeline silhouette_pipeline_ = VK_NULL_HANDLE; // draw_silhouette
     glm::vec3 shadow_from_{0.0f};

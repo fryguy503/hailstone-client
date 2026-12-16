@@ -148,6 +148,7 @@ void GameConnection::guild_bank_tick() {
 void GameConnection::guild_bank_select(std::int32_t key) {
     // CGuildBankWnd_SelectItem @0x67de60: the selection; the window's quantity and text entry questions close.
     guild_bank_.selected = key;
+    ++guild_bank_.selection_revision;
 }
 
 void GameConnection::guild_bank_deposit() {
@@ -189,6 +190,7 @@ void GameConnection::handle_guild_bank(Op op, const AppPacket& p) {
         if (auto v = decode_guild_bank_list(p)) {
             b.deposit = std::move(v->deposit);
             b.main = std::move(v->main);
+            guild_bank_select(-1);
         }
         return;
     }
@@ -201,16 +203,19 @@ void GameConnection::handle_guild_bank(Op op, const AppPacket& p) {
         auto& area = v->area == GuildBankArea::Main ? b.main : b.deposit;
         std::size_t size = v->area == GuildBankArea::Main ? kGuildBankMainSlots : kGuildBankDepositSlots;
         if (area.size() < size) area.resize(size);
-        if (v->slot < area.size()) area[v->slot] = std::move(v->item);
+        if (v->slot < area.size()) {
+            if (b.selected == v->key()) guild_bank_select(-1);
+            area[v->slot] = std::move(v->item);
+        }
         return;
     }
     case GuildBankMessage::PromoteAck:
-        if (v->key() >= 0) b.selected = v->key();
+        if (v->key() >= 0) guild_bank_select(v->key());
         break;
     case GuildBankMessage::DepositAck:
         // The key is selected and the held item goes (EQEmu puts it back on a refusal with an item packet).
         if (v->key() >= 0) {
-            b.selected = v->key();
+            guild_bank_select(v->key());
             if (inventory_.cursor()) inventory_.take(ItemSlot::possessions(kSlotCursor));
         }
         break;

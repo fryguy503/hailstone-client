@@ -30,6 +30,11 @@ struct BenchStats {
 // under). All zero for no frames.
 BenchStats bench_stats(const std::vector<float>& frame_ms);
 
+struct BenchCrowd {
+    std::uint64_t spawns = 0, instances = 0, draws = 0;
+    std::string line(std::size_t frames) const;
+};
+
 struct BenchMemory {
     std::optional<std::uint64_t> resident, commit; // bytes (platform::resident_memory, private_commit_memory)
     std::optional<std::uint64_t> gpu;              // bytes the allocator holds in device-local heaps

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -17,10 +18,15 @@ namespace hailstone::ui::lua {
 namespace {
 using namespace game;
 char kBinding;
+struct Projection {
+    int limit = static_cast<int>(kCanvasMaxCandidates);
+    bool spawn = true, context = true;
+};
 struct Registration {
     int ref = LUA_NOREF;
     NameplateCanvasLuaOwner caller;
     std::string name;
+    Projection projection;
 };
 struct State {
     lua_State *L = nullptr;
@@ -38,10 +44,13 @@ struct State {
             registrations.erase(it);
         }
     }
-    void close() {
-        active = false;
+    void clear() {
         while (!registrations.empty())
             remove(registrations.begin()->first);
+    }
+    void close() {
+        active = false;
+        clear();
         L = nullptr;
     }
     ~State() { close(); }
@@ -278,7 +287,7 @@ void optional_field(lua_State *L, const char *key, const std::optional<double> &
     if (n && std::isfinite(*n) && *n >= 0 && *n <= 100)
         number_field(L, key, *n);
 }
-void push_frame(lua_State *L, const NameplateCanvasFrame &f) {
+void push_frame(lua_State *L, const NameplateCanvasFrame &f, const Projection &projection) {
     lua_createtable(L, 0, 7);
     int_field(L, "serial", f.serial);
     number_field(L, "now_ms", f.now_ms);
@@ -291,64 +300,71 @@ void push_frame(lua_State *L, const NameplateCanvasFrame &f) {
     number_field(L, "w", f.viewport.w);
     number_field(L, "h", f.viewport.h);
     lua_setfield(L, -2, "viewport");
-    lua_createtable(L, static_cast<int>(f.candidates.size()), 0);
+    const auto count = std::min(f.candidates.size(), static_cast<std::size_t>(projection.limit));
+    lua_createtable(L, static_cast<int>(count), 0);
     lua_Integer i = 0;
-    for (const auto &c : f.candidates) {
+    for (const auto &c : std::span(f.candidates).first(count)) {
         lua_createtable(L, 0, 7);
         str_field(L, "token", c.token);
         number_field(L, "x", c.x);
         number_field(L, "y", c.y);
         number_field(L, "depth", c.depth);
         number_field(L, "native_scale", c.native_scale);
-        lua_createtable(L, 0, 20);
-        const auto &s = c.spawn;
-        int_field(L, "id", s.id);
-        int_field(L, "incarnation", s.incarnation);
-        str_field(L, "name", s.name);
-        int_field(L, "level", s.level);
-        int_field(L, "class", s.class_id);
-        int_field(L, "race", s.race);
-        int_field(L, "owner", s.owner);
-        int_field(L, "guild", s.guild);
-        int_field(L, "rider", s.rider);
-        int_field(L, "body_type", s.body_type);
-        number_field(L, "x", s.x);
-        number_field(L, "y", s.y);
-        number_field(L, "z", s.z);
-        number_field(L, "heading", s.heading);
-        bool_field(L, "npc", s.npc);
-        bool_field(L, "corpse", s.corpse);
-        bool_field(L, "mercenary", s.mercenary);
-        bool_field(L, "gm", s.gm);
-        lua_setfield(L, -2, "spawn");
-        lua_createtable(L, 0, 21);
-        const auto &x = c.context;
-        str_field(L, "name", x.name);
-        bool_field(L, "target", x.target);
-        bool_field(L, "self", x.self);
-        bool_field(L, "in_group", x.in_group);
-        bool_field(L, "in_raid", x.in_raid);
-        bool_field(L, "concealed", x.concealed);
-        bool_field(L, "invisible", x.invisible);
-        bool_field(L, "invisible_undead", x.invisible_undead);
-        number_field(L, "distance", x.distance);
-        number_field(L, "now_ms", f.now_ms);
-        number_field(L, "dt_ms", f.dt_ms);
-        optional_field(L, "hp_percent", x.hp_percent);
-        optional_field(L, "mana_percent", x.mana_percent);
-        optional_field(L, "endurance_percent", x.endurance_percent);
-        optional_field(L, "aggro_percent", x.aggro_percent);
-        int_field(L, "group_mark", x.group_mark);
-        int_field(L, "raid_mark", x.raid_mark);
-        if (x.casting) {
-            lua_createtable(L, 0, 4);
-            int_field(L, "spell_id", x.casting->spell_id);
-            str_field(L, "name", x.casting->name);
-            number_field(L, "elapsed_ms", x.casting->elapsed_ms);
-            number_field(L, "duration_ms", x.casting->duration_ms);
-            lua_setfield(L, -2, "casting");
+        if (projection.spawn) {
+            lua_createtable(L, 0, 20);
+            const auto &s = c.spawn;
+            int_field(L, "id", s.id);
+            int_field(L, "incarnation", s.incarnation);
+            str_field(L, "name", s.name);
+            int_field(L, "level", s.level);
+            int_field(L, "class", s.class_id);
+            int_field(L, "race", s.race);
+            int_field(L, "owner", s.owner);
+            int_field(L, "guild", s.guild);
+            int_field(L, "rider", s.rider);
+            int_field(L, "body_type", s.body_type);
+            number_field(L, "x", s.x);
+            number_field(L, "y", s.y);
+            number_field(L, "z", s.z);
+            number_field(L, "heading", s.heading);
+            bool_field(L, "npc", s.npc);
+            bool_field(L, "corpse", s.corpse);
+            bool_field(L, "mercenary", s.mercenary);
+            bool_field(L, "gm", s.gm);
+            lua_setfield(L, -2, "spawn");
         }
-        lua_setfield(L, -2, "context");
+        if (projection.context) {
+            lua_createtable(L, 0, 19);
+            const auto &x = c.context;
+            str_field(L, "name", x.name);
+            if (!x.secondary_caption.empty())
+                str_field(L, "secondary_caption", x.secondary_caption);
+            bool_field(L, "target", x.target);
+            bool_field(L, "self", x.self);
+            bool_field(L, "in_group", x.in_group);
+            bool_field(L, "in_raid", x.in_raid);
+            bool_field(L, "concealed", x.concealed);
+            bool_field(L, "invisible", x.invisible);
+            bool_field(L, "invisible_undead", x.invisible_undead);
+            number_field(L, "distance", x.distance);
+            number_field(L, "now_ms", f.now_ms);
+            number_field(L, "dt_ms", f.dt_ms);
+            optional_field(L, "hp_percent", x.hp_percent);
+            optional_field(L, "mana_percent", x.mana_percent);
+            optional_field(L, "endurance_percent", x.endurance_percent);
+            optional_field(L, "aggro_percent", x.aggro_percent);
+            int_field(L, "group_mark", x.group_mark);
+            int_field(L, "raid_mark", x.raid_mark);
+            if (x.casting) {
+                lua_createtable(L, 0, 4);
+                int_field(L, "spell_id", x.casting->spell_id);
+                str_field(L, "name", x.casting->name);
+                number_field(L, "elapsed_ms", x.casting->elapsed_ms);
+                number_field(L, "duration_ms", x.casting->duration_ms);
+                lua_setfield(L, -2, "casting");
+            }
+            lua_setfield(L, -2, "context");
+        }
         lua_rawseti(L, -2, ++i);
     }
     lua_setfield(L, -2, "candidates");
@@ -357,13 +373,14 @@ struct Invocation {
     State *binding = nullptr;
     const NameplateCanvasFrame *frame = nullptr;
     int ref = LUA_NOREF;
+    Projection projection;
     std::vector<NameplateCanvasModel> models;
     bool answered = false, valid = false;
 };
 int Invoke(lua_State *L) {
     auto &call = *static_cast<Invocation *>(lua_touserdata(L, 1));
     lua_rawgeti(L, LUA_REGISTRYINDEX, call.ref);
-    push_frame(L, *call.frame);
+    push_frame(L, *call.frame, call.projection);
     lua_call(L, 1, 1);
     if (lua_isnil(L, -1) || !call.binding->live())
         return 0;
@@ -383,7 +400,7 @@ std::optional<std::vector<NameplateCanvasModel>> run(const std::shared_ptr<State
         return std::nullopt;
     lua_State *L = b->L;
     const int top = lua_gettop(L);
-    Invocation call{b.get(), &f, found->second.ref, {}, false, false};
+    Invocation call{b.get(), &f, found->second.ref, found->second.projection, {}, false, false};
     lua_pushcfunction(L, Invoke);
     lua_pushlightuserdata(L, &call);
     if (!caller.invoke || !caller.invoke(L, 1, 0)) {
@@ -426,6 +443,13 @@ int Register(lua_State *L) {
         return luaL_error(L, "invalid nameplate renderer name");
     const int function = named ? 2 : 1;
     luaL_checktype(L, function, LUA_TFUNCTION);
+    Projection projection;
+    const int options = function + 1;
+    if (!lua_isnoneornil(L, options) &&
+        (!plain(L, options) || !integer(L, options, "limit", projection.limit) || projection.limit < 1 ||
+         projection.limit > static_cast<int>(kCanvasMaxCandidates) || !boolean(L, options, "spawn", projection.spawn) ||
+         !boolean(L, options, "context", projection.context)))
+        return luaL_error(L, "invalid nameplate projection");
     auto &b = state(L);
     if (!b.live()) {
         lua_pushnil(L);
@@ -479,7 +503,7 @@ int Register(lua_State *L) {
         *identity = work.id;
         work.pending_owner = work.id;
         if (work.id) {
-            b.registrations.emplace(work.id, Registration{ref, work.caller, work.name});
+            b.registrations.emplace(work.id, Registration{ref, work.caller, work.name, projection});
             work.pending_owner = 0;
             work.pending_ref = LUA_NOREF;
             work.handle = "canvas:" + std::to_string(work.id);
@@ -632,6 +656,14 @@ void push_nameplate_canvas(lua_State *L, NameplateCanvasLuaEnv env) {
         lua_setfield(L, -2, name);
     }
     lua_remove(L, holder);
+}
+void clear_nameplate_canvas(lua_State *L) {
+    if (!L)
+        return;
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &kBinding);
+    if (auto *holder = static_cast<Holder *>(lua_touserdata(L, -1)); holder && *holder)
+        (*holder)->clear();
+    lua_pop(L, 1);
 }
 void release_nameplate_canvas(lua_State *L) {
     if (!L)

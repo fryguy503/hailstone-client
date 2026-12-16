@@ -244,6 +244,7 @@ std::filesystem::path upscalers_dir() { return data_dir() / "upscalers"; }
 std::filesystem::path scripts_dir() { return data_dir() / "scripts"; }
 std::filesystem::path scripts_config_dir() { return scripts_dir() / "config"; }
 std::filesystem::path textures_dir() { return data_dir() / "textures"; }
+std::filesystem::path animations_dir() { return data_dir() / "animations"; }
 std::filesystem::path maps_dir() { return data_dir() / "maps"; }
 std::filesystem::path servers_dir() { return data_dir() / "servers"; }
 std::filesystem::path logs_dir() { return data_dir() / "logs"; }
@@ -266,7 +267,7 @@ std::vector<std::filesystem::path> create_data_dirs() {
     // scripts/config/ and textures/default/ make scripts/ and textures/ too.
     const std::filesystem::path dirs[] = {ui_settings_dir(),         plugins_dir(),     scripts_config_dir(),
                                           scripts_dir() / "lua",     scripts_dir() / "lua_modules",
-                                          textures_dir() / "default", maps_dir(),        servers_dir(),
+                                          textures_dir() / "default", animations_dir(),  maps_dir(),        servers_dir(),
                                           logs_dir(),                screenshots_dir(), bug_reports_dir(),
                                           cache_dir()};
     std::vector<std::filesystem::path> failed;

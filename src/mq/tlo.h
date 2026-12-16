@@ -79,6 +79,16 @@ struct Value {
     bool is_nil() const { return kind == Kind::Nil; }
 };
 
+// A Lua value can outlive the actor or spell in a slot. The root itself is always a fresh lookup.
+struct TloObservation {
+    std::uint64_t incarnation = 0;
+    std::uint64_t revision = 0;
+    std::uint32_t id = 0;
+    std::uint32_t source = 0;
+    bool operator==(const TloObservation&) const = default;
+};
+TloObservation observe_tlo(const Context& c, const Value& v, std::string_view member = {});
+
 // A member: (context, the value it is a member of, the index text; empty = none).
 using MemberFn = std::function<Value(const Context&, const Value& self, std::string_view index)>;
 using TloFn = std::function<Value(const Context&, std::string_view index)>;
@@ -91,6 +101,8 @@ struct CaseLess {
 struct Type {
     std::string name;
     std::map<std::string, MemberFn, CaseLess> members;
+    // For static editor completion. A method that acts or has no declared result ends the chain.
+    std::map<std::string, const Type*, CaseLess> member_types;
     // What the value is when used as a plain value (MQ's ToString / a Lua call without arguments): a spawn's
     // CleanName, a spell's Name, ... ; null: the type's name.
     std::function<Value(const Context&, const Value& self)> to_value;
@@ -240,8 +252,8 @@ public:
     std::string text(const Context& ctx, const Value& v) const;
 
     // Completion for an editor: `path` is MQ's text up to the cursor ("Me.Buff[1].Du", "Tar"). The TLOs, or the
-    // members of the value before the last '.', whose names start with the last part (ignoring case), sorted. The
-    // value is read from the game; a TLO that is NULL now (no target) offers its type's members.
+    // members of the type before the last '.', whose names start with the last part (ignoring case), sorted.
+    // Completion must never execute a TLO, member or add-on callback. Undeclared result types stop the chain.
     std::vector<std::string> complete(const Context& ctx, std::string_view path) const;
 
     // The built-in types every value has members of: int, float, string, bool (MQ's pure types).

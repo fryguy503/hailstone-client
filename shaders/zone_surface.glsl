@@ -1,6 +1,13 @@
 #ifndef HAILSTONE_ZONE_SURFACE_GLSL
 #define HAILSTONE_ZONE_SURFACE_GLSL
 
+// Transfer weight only where two layers already meet. Pure texels
+// remain pure and non-normalized author weights retain their total.
+float terrain_transfer(float a, float b, float noise) {
+    if (a <= 0.0f || b <= 0.0f) return 0.0f;
+    return clamp(noise, -1.0f, 1.0f) * 0.56f * a * b / (a + b);
+}
+
 // MPL materials modulate the diffuse with a separately scaled coverage texture (SModel_Bump/Full).
 vec3 surface_coverage_color(vec3 diffuse, vec3 coverage) {
     return clamp(2.0f * diffuse * coverage, 0.0f, 1.0f);

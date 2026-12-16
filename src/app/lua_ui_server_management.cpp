@@ -26,6 +26,8 @@ void push_strings(lua_State* L, const char* key, const std::vector<std::string>&
     lua_setfield(L, -2, key);
 }
 
+// ServerManagementAddonTlos(source [, request=false]) -> {repo, version, status, required_tlos?, suggested_tlos?}.
+// Returns no values outside the trusted in-game pack, for sources over 512 bytes or when unavailable.
 int ServerManagementAddonTlosFn(lua_State* L) {
     const UiHost& host = host_of(L);
     if (!trusted(L, host) || !host.server_management_addon_tlos) return 0;
@@ -50,6 +52,7 @@ int ServerManagementAddonTlosFn(lua_State* L) {
     return 1;
 }
 
+// ServerManagementAvailable() -> boolean. Only the trusted in-game pack can access the service.
 int ServerManagementAvailable(lua_State* L) {
     const UiHost& host = host_of(L);
     bool available = false;
@@ -59,6 +62,7 @@ int ServerManagementAvailable(lua_State* L) {
     return 1;
 }
 
+// ServerManagementOpen() -> boolean indicating whether the trusted pack opened server management.
 int ServerManagementOpen(lua_State* L) {
     const UiHost& host = host_of(L);
     bool opened = false;
@@ -68,12 +72,15 @@ int ServerManagementOpen(lua_State* L) {
     return 1;
 }
 
+// ServerManagementClose() closes server management for the trusted pack and returns no values.
 int ServerManagementClose(lua_State* L) {
     const UiHost& host = host_of(L);
     if (trusted(L, host) && host.close_server_management) core::cxx_guard(L, [&] { host.close_server_management(); });
     return 0;
 }
 
+// ServerManagementCanonicalCommandName(text) -> canonical name, or no values for an unavailable or invalid name.
+// Accepts up to 8192 bytes from the trusted in-game pack.
 int ServerManagementCanonicalCommandName(lua_State* L) {
     if (!trusted(L, host_of(L))) return 0;
     std::size_t size = 0;
@@ -96,6 +103,7 @@ std::uint32_t known_serial(lua_State* L, int arg) {
     return serial > 0 && serial <= std::numeric_limits<std::uint32_t>::max() ? static_cast<std::uint32_t>(serial) : 0u;
 }
 
+// hs.ServerManagementView([serial [, catalogSerial]]) returns a view or no results when unavailable.
 // The pack can keep its draft during zoning and when only the local catalogs change.
 int ServerManagementViewFn(lua_State* L) {
     const UiHost& host = host_of(L);
@@ -187,6 +195,8 @@ std::string_view edit_text(lua_State* L, const char* key, std::size_t max) {
     return {text, size};
 }
 
+// ServerManagementSave(revision, edits) -> boolean indicating whether the request was sent.
+// Pass a revision string of at most 10 bytes and 1..64 edits with section, key and value strings.
 int ServerManagementSave(lua_State* L) {
     const UiHost& host = host_of(L);
     if (!trusted(L, host) || !host.save_server_management) {

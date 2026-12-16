@@ -4,6 +4,9 @@
 #include "core/env.h"
 #include "platform/gpu_ipc_internal.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "platform/gpu_ipc_linux.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -187,7 +190,7 @@ Header decode_header(std::span<const std::byte> bytes) {
 } // namespace gpu_ipc_wire
 
 bool gpu_ipc_available() noexcept {
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
     return true;
 #else
     return false;
@@ -222,6 +225,10 @@ TypedGpuIpcHandle TypedGpuIpcHandle::adopt(void* native) {
     if (!native) return out;
 #if defined(_WIN32)
     if (native == INVALID_HANDLE_VALUE) throw std::invalid_argument("GPU IPC handle is invalid");
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (reinterpret_cast<std::uintptr_t>(native) - 1 > INT_MAX) invalid_frame();
+#endif
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
     out.value_ = reinterpret_cast<std::uintptr_t>(native);
     return out;
 #else
@@ -232,6 +239,8 @@ void* TypedGpuIpcHandle::release() noexcept { return reinterpret_cast<void*>(std
 void TypedGpuIpcHandle::reset() noexcept {
 #if defined(_WIN32)
     if (value_) ::CloseHandle(reinterpret_cast<HANDLE>(std::exchange(value_, 0)));
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (value_) ::close(static_cast<int>(std::exchange(value_, 0) - 1));
 #else
     value_ = 0;
 #endif
@@ -240,6 +249,11 @@ void TypedGpuIpcHandle::reset() noexcept {
 #if defined(_WIN32)
 struct GpuIpcClient::Impl {
     WinHandle pipe, stop_event, peer_process;
+    std::mutex mutex;
+    std::uint64_t sequence = 0;
+};
+#elif defined(__linux__) && !defined(__ANDROID__)
+struct GpuIpcClient::Impl : Channel {
     std::mutex mutex;
     std::uint64_t sequence = 0;
 };
@@ -279,6 +293,18 @@ std::unique_ptr<GpuIpcClient> GpuIpcClient::connect(const GpuIpcSession& session
     write_bytes(impl->pipe.get(), token, impl->stop_event.get(), impl->peer_process.get(), deadline);
     const auto accepted = read_header(impl->pipe.get(), impl->stop_event.get(), impl->peer_process.get(), deadline);
     if (accepted.kind != gpu_ipc_wire::Kind::Authenticated) invalid_frame();
+    return std::unique_ptr<GpuIpcClient>(new GpuIpcClient(std::move(impl)));
+#elif defined(__linux__) && !defined(__ANDROID__)
+    auto impl = std::make_unique<Impl>();
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    const int fd = impl->socket.fd;
+    Address address(session.endpoint);
+    if (::connect(fd, address.ptr(), address.size)) transport_failure();
+    const auto pid = peer_pid(fd);
+    if (session.server_process_id && session.server_process_id != pid) transport_failure();
+    impl->send(fd, gpu_ipc_wire::encode_header({gpu_ipc_wire::Kind::Authenticate, 32, 0, false}), deadline);
+    impl->send(fd, token_bytes(session.token), deadline);
+    if (impl->header(fd, deadline).kind != gpu_ipc_wire::Kind::Authenticated) invalid_frame();
     return std::unique_ptr<GpuIpcClient>(new GpuIpcClient(std::move(impl)));
 #else
     throw std::runtime_error("GPU IPC is not available on this platform");
@@ -325,6 +351,26 @@ GpuIpcResult GpuIpcClient::call(std::span<const std::byte> body, int timeout_ms)
         impl_->pipe.reset();
         throw;
     }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    std::lock_guard lock(impl_->mutex);
+    try {
+        const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+        const int fd = impl_->socket.fd;
+        const auto sequence = ++impl_->sequence;
+        impl_->send(fd, gpu_ipc_wire::encode_header({gpu_ipc_wire::Kind::Request,
+                    static_cast<std::uint32_t>(body.size()), sequence, false}), deadline);
+        impl_->send(fd, body, deadline);
+        const auto response = impl_->header(fd, deadline);
+        if (response.kind != gpu_ipc_wire::Kind::Response || response.sequence != sequence) invalid_frame();
+        GpuIpcResult result;
+        if (response.has_handle) result.handle = impl_->rights(fd, deadline);
+        result.body.resize(response.body_size);
+        impl_->read(fd, result.body, deadline);
+        return result;
+    } catch (...) {
+        close();
+        throw;
+    }
 #else
     (void)body;
     throw std::runtime_error("GPU IPC is not available on this platform");
@@ -338,6 +384,9 @@ void GpuIpcClient::close() noexcept {
     std::lock_guard lock(impl_->mutex);
     if (impl_->pipe) ::CancelIoEx(impl_->pipe.get(), nullptr);
     impl_->pipe.reset();
+#elif defined(__linux__) && !defined(__ANDROID__)
+    impl_->stop();
+    ::shutdown(impl_->socket.fd, SHUT_RDWR);
 #endif
 }
 

@@ -96,6 +96,7 @@ public:
     struct MenuEntry {
         std::string plugin, label, command; // the command line run when it is chosen
         Kind kind = Kind::Plugin;
+        std::int64_t token = 0; // a new observation on replacement, including reloading the same owner
         std::string owner() const { return owner_tag(kind, plugin); }
     };
     struct Contribution {
@@ -113,6 +114,7 @@ public:
     // nullopt: no such plugin or function, or more than kMaxCallArgs arguments.
     std::optional<UiValue> call(std::string_view plugin, std::string_view name, const std::vector<UiValue>& args) const;
     bool has_plugin(std::string_view plugin) const;
+    bool has_function(std::string_view plugin, std::string_view name) const;
     // The tag of the owner a bare name or tag finds (a compiled plugin's before a script's); "" none.
     std::string resolve(std::string_view plugin) const;
 

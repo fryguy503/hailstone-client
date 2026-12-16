@@ -1386,7 +1386,7 @@ std::vector<QuickCharacter> quick_characters(const LoginView& view) {
         last_user = view.profiles[static_cast<std::size_t>(view.selected)].username;
     for (const auto& a : view.accounts)
         for (const auto& c : a.characters)
-            if (!c.unchecked()) // (typed in on the box set screen: listed once a character select shows it)
+            if (!c.unchecked() && !c.world.empty()) // Never auto-enter a named character on a fallback world.
                 out.push_back({a.username, c, a.save_password && can_save_passwords(view),
                                a.username == last_user && c.name == a.character && c.world == a.world});
     return out;
@@ -1944,6 +1944,17 @@ ServerSelectAction server_select_screen(ServerSelectView& view) {
 
 // ---- Character select -----------------------------------------------------
 
+CharacterChoice CharacterSelectView::choice() const {
+    if (busy || selected < 0 || selected >= static_cast<int>(characters.size())) return {};
+    return {server_name, characters[static_cast<std::size_t>(selected)].name, roster, selected};
+}
+
+bool CharacterChoice::matches(const CharacterSelectView& view) const {
+    return !view.busy && row >= 0 && row == view.selected && roster == view.roster && world == view.server_name &&
+           row < static_cast<int>(view.characters.size()) && !name.empty() &&
+           name == view.characters[static_cast<std::size_t>(row)].name;
+}
+
 CharacterSelectAction character_select_screen(CharacterSelectView& view, const ClassColorLookup& class_color) {
     CharacterSelectAction action = CharacterSelectAction::None;
     if (view.scene) left_next_window(34.0f, 28.0f);
@@ -2032,12 +2043,16 @@ CharacterSelectAction character_select_screen(CharacterSelectView& view, const C
     ImGui::SameLine();
     ImGui::EndDisabled();
     ImGui::BeginDisabled(!can_enter);
-    if (ImGui::Button("Delete")) ImGui::OpenPopup("Delete character?");
+    if (ImGui::Button("Delete")) {
+        view.confirmed = view.choice();
+        ImGui::OpenPopup("Delete character?");
+    }
     ImGui::EndDisabled();
     if (ImGui::BeginPopupModal("Delete character?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (view.selected >= 0 && view.selected < static_cast<int>(view.characters.size()))
-            ImGui::Text("Delete %s permanently?", view.characters[static_cast<std::size_t>(view.selected)].name.c_str());
-        if (ImGui::Button("Delete")) {
+        const bool valid = view.confirmed.matches(view);
+        if (!valid) ImGui::CloseCurrentPopup();
+        ImGui::Text("Delete %s permanently?", view.confirmed.name.c_str());
+        if (valid && ImGui::Button("Delete")) {
             action = CharacterSelectAction::Delete;
             ImGui::CloseCurrentPopup();
         }
@@ -2053,11 +2068,16 @@ CharacterSelectAction character_select_screen(CharacterSelectView& view, const C
             : nullptr;
     ImGui::SameLine();
     ImGui::BeginDisabled(home == nullptr);
-    if (ImGui::Button("Return Home")) ImGui::OpenPopup("Return home?");
+    if (ImGui::Button("Return Home")) {
+        view.confirmed = view.choice();
+        ImGui::OpenPopup("Return home?");
+    }
     ImGui::EndDisabled();
     if (ImGui::BeginPopupModal("Return home?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const bool valid = home && view.confirmed.matches(view);
+        if (!valid) ImGui::CloseCurrentPopup();
         if (home) ImGui::TextUnformatted(home->home_question.c_str());
-        ImGui::BeginDisabled(home == nullptr);
+        ImGui::BeginDisabled(!valid);
         if (ImGui::Button("Yes")) {
             action = CharacterSelectAction::ReturnHome;
             ImGui::CloseCurrentPopup();
@@ -2304,7 +2324,8 @@ bool create_set_city(CharacterCreateView& view, std::uint32_t zone) {
 
 bool create_ready(const CharacterCreateView& view) {
     return !view.busy && view.option >= 0 && view.option < static_cast<int>(view.options.size()) &&
-           view.stats_for == view.option && view.points_left == 0 && view.name.size() >= 4;
+           view.stats_for == view.option && view.points_left == 0 && view.name.size() >= 4 && view.name.size() <= 15 &&
+           std::ranges::all_of(view.name, [](unsigned char c) { return std::isalpha(c) != 0; });
 }
 
 bool create_stat_max(CharacterCreateView& view, int stat) {
@@ -2603,14 +2624,19 @@ void chat_line_with_links(const std::string& text, ChatView& view) {
     for (auto& seg : game::split_links(text)) {
         if (!first) ImGui::SameLine(0.0f, 0.0f);
         first = false;
+        if (seg.achievement) {
+            ImGui::TextColored(rgb_color(view.link_colors.achievement), "%s", seg.text.c_str());
+            continue;
+        }
         if (!seg.link) {
             ImGui::TextUnformatted(seg.text.c_str());
             continue;
         }
-        ImGui::TextColored(ImVec4(0.45f, 0.75f, 1.0f, 1.0f), "%s", seg.text.c_str());
+        const auto color = rgb_color(view.link_colors.item);
+        ImGui::TextColored(color, "%s", seg.text.c_str());
         if (ImGui::IsItemHovered()) {
             ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-            ImGui::GetWindowDrawList()->AddLineH(a.x, b.x, b.y, IM_COL32(115, 190, 255, 255));
+            ImGui::GetWindowDrawList()->AddLineH(a.x, b.x, b.y, ImGui::GetColorU32(color));
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
         if (ImGui::IsItemClicked()) view.clicked_link = seg.link;

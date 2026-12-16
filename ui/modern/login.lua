@@ -315,8 +315,6 @@ local function characterList(view, s)
     local clicked, double, x0, y0, x1 = P.Row("##row", view.quick == i, rowH, s)
     if clicked and view.quick ~= i then
       API.pregame.LoginSet("quick", i)
-      -- its account in the fields: the password typed under the list is for it
-      if c.account ~= view.username then API.pregame.LoginDo("account", c.account) end
       st.focusPass = not c.passwordSaved
     end
     if double and c.passwordSaved then API.pregame.LoginDo("play", i) end
@@ -869,6 +867,24 @@ local function texturePack(s)
   end)
 end
 
+-- The animation pack (hs.Option "animation_pack", display.animation_packs; the Options window's Animations row too):
+-- Off, then each folder of Hailstone's animations/. Used as the characters load; several packs set in hailstone.ini
+-- show as such and stay until another choice is made.
+local function animationPack(s)
+  local pack = API.settings.Option("animation_pack")
+  if pack == nil then return end
+  detail("Animations", s, function()
+    local choices = API.settings.OptionChoices("animation_pack")
+    if ui.BeginCombo("##animation_pack", choices[pack + 1] or "Set in hailstone.ini") then
+      for i, name in ipairs(choices) do
+        if ui.Selectable(name, i == pack + 1) and i ~= pack + 1 then API.settings.SetOption("animation_pack", i - 1) end
+      end
+      ui.EndCombo()
+    end
+    P.Tip("Replacement animations from a folder of Hailstone's animations folder. Off: the game's own.")
+  end)
+end
+
 local function settingsCard(view, s, bh)
   P.Title("Settings", "This computer's, for every server", s)
   ui.BeginDisabled(view.busy)
@@ -910,6 +926,7 @@ local function settingsCard(view, s, bh)
       end)
     end
     texturePack(s)
+    animationPack(s)
     ui.EndTable()
   end
   ui.EndDisabled()
@@ -1628,6 +1645,8 @@ function offerCard(o, s, bh)
   elseif o.kind == "plugin" or o.kind == "tool" or o.kind == "upscaler" or o.kind == "hosted" then
     ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, o.kind == "tool" and TOOL_WARNING
       or o.kind == "upscaler" and UPSCALER_WARNING or o.kind == "hosted" and HOSTED_WARNING or PLUGIN_WARNING)
+  elseif o.kind == "animation" then
+    ui.TextWrapped("An animation pack is clips, not code. Pick it in Options, as the animation pack.")
   end
   if (o.bundled or "") ~= "" then ui.TextWrapped(o.bundled) end
   if o.older then
@@ -1778,7 +1797,7 @@ local function storeItem(a, it, s, lh)
   ui.TextColored(C.text[1], C.text[2], C.text[3], 1, it.name)
   ui.PopFont()
   local kind = (it.kind == "plugin" or it.kind == "script" or it.kind == "tool" or it.kind == "upscaler"
-    or it.kind == "ui" or it.kind == "hosted") and it.kind or nil
+    or it.kind == "ui" or it.kind == "hosted" or it.kind == "animation") and it.kind or nil
   if kind or it.worlds ~= "" then
     ui.SameLine()
     local px, py = ui.GetCursorScreenPos()

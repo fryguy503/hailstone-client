@@ -42,9 +42,49 @@ if hs.InGame() then hs.ShowWindow("InventoryWindow", true) end
         self.assertIn('local g = API.gamepad', after)
         self.assertNotIn('\n', after.replace('\r\n', ''))
 
+    def test_removed_client_alias_reports_location_and_replacement(self):
+        for source, target in (
+                ("local API = eq.UI", "hs.UI"),
+                ("eq.InGame()", "hs.UI.session.InGame"),
+                ("eq.gamepad.set_mode('menu')", "hs.UI.gamepad.SetMode"),
+                ("return _G.eq.CursorSlot", "hs.UI.inventory.CursorSlot"),
+                ('return _ENV["eq"].ShowWindow', "hs.UI.windows.Show"),
+                ("return rawget(_G, 'eq')", "Replace rawget(_G, 'eq') with hs"),
+                ("local host = eq", "Replace eq with hs")):
+            with self.subTest(source=source):
+                with self.assertRaises(ValueError) as raised:
+                    migration.migrate("-- old pack\r\n" + source, MAPPING)
+                self.assertIn("The client UI alias 'eq' used on line 2 was removed.", str(raised.exception))
+                self.assertIn(target, str(raised.exception))
+
+    def test_pack_check_rejects_old_alias_with_filename_and_leaves_source_untouched(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch.object(migration, "ROOT", Path(tmp)):
+            path = Path(tmp) / "ui/modern/old.lua"
+            path.parent.mkdir(parents=True)
+            source = "-- Window\nreturn eq.InGame()\n"
+            path.write_text(source, encoding="utf-8")
+            errors = StringIO()
+            with redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+                migration.main(["--check", "--catalog", str(ROOT / "src/app/lua_ui_api.inc")])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn(str(path.relative_to(tmp)), errors.getvalue())
+            self.assertIn("Replace eq.InGame with hs.UI.session.InGame.", errors.getvalue())
+            self.assertEqual(path.read_text(encoding="utf-8"), source)
+
+    def test_removed_alias_check_leaves_text_and_unrelated_fields_alone(self):
+        source = '''-- eq.UI
+local text = "eq.InGame()"
+local block = [=[_G.eq]=]
+local field = object.eq
+object:eq()
+return object["eq"], rawget(object, "eq"), hs.UI
+'''
+        self.assertEqual(migration.migrate(source, MAPPING), source)
+
     def test_unknown_calls_and_conflicting_alias_require_review(self):
-        with self.assertRaisesRegex(ValueError, "Deprecated UI namespace"):
-            migration.migrate('local API = eq.UI\nAPI.session.InGame()', MAPPING)
         with self.assertRaisesRegex(ValueError, "Unmapped binding"):
             migration.migrate('hs.NotARealApi()', MAPPING)
         with self.assertRaisesRegex(ValueError, "Unmapped binding"):
@@ -67,8 +107,10 @@ if hs.InGame() then hs.ShowWindow("InventoryWindow", true) end
     def test_mock_discovery_versions_match_the_published_native_contract(self):
         source = (ROOT / "src/app/lua_ui_api.cpp").read_text(encoding="utf-8")
         version = source.split("void push_version(lua_State* L)", 1)[1].split("void push_member_description", 1)[0]
-        fields = dict((field, int(number)) for number, field in re.findall(
-            r'lua_pushinteger\(L,\s*(\d+)\);\s*lua_setfield\(L,\s*-2,\s*"(major|minor)"\)', version))
+        header = (ROOT / "src/ui/ui_api_version.h").read_text(encoding="utf-8")
+        numbers = dict(re.findall(r"(kUiApi\w+)\s*=\s*(\d+)", header))
+        fields = {field: int(numbers[name]) for name, field in re.findall(
+            r'lua_pushinteger\(L,\s*ui::(\w+)\);\s*lua_setfield\(L,\s*-2,\s*"(major|minor)"\)', version)}
         self.assertEqual(set(fields), {"major", "minor"})
         adapter = migration.mock_adapter(ROOT / "src/app/lua_ui_api.inc")
         published = (fields["major"], fields["minor"])

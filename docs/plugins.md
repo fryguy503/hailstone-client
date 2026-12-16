@@ -219,8 +219,14 @@ A script is `scripts/lua/<name>.lua` or `scripts/lua/<name>/init.lua`, as in Mac
 own scripts are in `servers/<profile>/scripts/`). `require` looks next to the script, then in the script folders,
 then in `scripts/lua_modules/`. Only Lua source loads: a native library (a LuaRocks C module's `.dll`, `.so`
 or `.dylib`) would run outside the sandbox, so `require` names it and refuses it. SQLite and LuaFileSystem are built
-in ("Databases and files"); other native code is a compiled plugin's. Each gets its own
-Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to the next frame.
+in ("Databases and files"). Other native code belongs in a compiled plugin. Each script gets its own
+Lua 5.5 state. Its main coroutine runs at most once per host pulse. Even `mq.delay(0)` waits for a later
+pulse, including in a bind started by another bind or the script's own `mq.cmd`. ImGui callbacks, actor
+handlers and press-only socials cannot wait.
+
+Pausing keeps registered commands, queued messages and suspended threads. Until resumed, the script
+starts no binds and runs no main, actor, suspended handler or ImGui callbacks. Chat can still queue matches.
+Stopping discards pending work. A later run starts with a fresh Lua state.
 
 #### Time and memory limits
 
@@ -271,6 +277,23 @@ Lua 5.5 state and runs as a coroutine resumed once a frame; `mq.delay` yields to
 | `ImGui.*`, `ImGuiWindowFlags`, `ImGuiCond`, `ImGuiCol`, ..., `ImVec2`, `ImVec4` | MQ's ImGui names and argument orders over the client's `ui` functions |
 | `ImGui.GetClipboardText()`, `ImGui.SetClipboardText(text)` (also `ui.*`) | the player's clipboard; see "The clipboard" below |
 
+#### Saving a TLO for later
+
+A root such as `local target = mq.TLO.Target` looks up the current target whenever you read it.
+An indexed spawn, buff or aura, or a method saved from it, refers to the object you observed. If that
+spawn ID is reused, the buff is replaced or refreshed, or the aura at that position changes, the saved
+value gives `nil`. A fresh lookup deliberately uses the current occupant.
+
+```lua
+local first = mq.TLO.Me.Buff(1)
+mq.delay(1000)
+local removed = first.Remove()  -- nil if the original buff is gone
+```
+
+A group or raid member is a lookup by name. The corpse and merchant refer to the open window.
+Saving a `DoFace` or `DoTarget` method from one of them checks that it still refers to the same spawn
+when called. To keep a particular actor, save the member's `.Spawn` result using its ID with `mq.TLO.Spawn(id)`.
+
 #### Chat events
 
 Events match as MacroQuest's Lua events (its Blech) do (`mq/event_pattern.h`):
@@ -289,10 +312,12 @@ Events match as MacroQuest's Lua events (its Blech) do (`mq/event_pattern.h`):
 - Each pattern is matched on its own, where MQ's shared pattern tree can turn down a line (a deliberate difference).
 
 Limits: at most 256 events a script, a pattern at most 1024 bytes and a name 256, a script's patterns together at most
-32 KB (an error past them). Matching runs outside the script's time slice.
+32 KB (an error past them). Matching runs outside the script's time slice. A script keeps at most 1000 pending
+matches and drops new matches while the queue is full.
 
-A line another script or plugin wrote (`print`, `/echo`, `WriteChatf`) raises events too, but the handler then runs as
-its own thread (as a bind) held to both scripts' capabilities; `doevents` does not wait for it.
+A line another script or plugin wrote (`print`, `/echo`, `WriteChatf`) raises events too. If the sender narrows
+the handler's capabilities or TLO access, the handler starts its own thread and `mq.doevents` continues without
+waiting for it. Otherwise `mq.doevents` runs the handler inline and waits through any delays.
 
 A script whose `events` permission the server takes away gets no more lines: those it had queued are dropped, and
 `mq.doevents` runs nothing (no error) until the permission comes back.
@@ -324,6 +349,11 @@ As MacroQuest's emulator build reads RoF2's links (eqlib's `ExtractLink` and `Pa
 
 `mq.pickle` and `dofile` / `loadfile` work on files under `mq.configDir` (`scripts/config/<script>/`, above).
 
+- `mq.pickle` is an explicit save. It waits for the file writer to confirm atomic replacement or raises an error.
+  An immediate read sees the saved value. A failed save leaves the previous file in place. Avoid saving every frame.
+- Keys may be strings, booleans or finite numbers. Values may also be nested tables up to 64 levels including
+  the outer table. Cycles, functions, threads, userdata and unsupported keys fail before writing. Shared tables
+  reload as separate copies. Only stored fields are saved, without metatables.
 - They are read back as data: the file runs with an empty environment.
 - `loadfile` hands back only what it returned, and refuses a file whose values are or hold a function (`nil` and why;
   `dofile` raises it).
@@ -711,6 +741,7 @@ compiled plugin does. Each part needs the same capability as in a compiled plugi
 |---|---|
 | `hailstone.hooks{ name = function(...) ... end }` | answers the core's questions, named as the compiled plugins' `HailstoneHooks` (below): `is_spellcaster()`, `spell_level_needed(spell_id, class)`, `song_blocked(bard_level)`, `skill_gate(skill, mask, profile_skill)`, `who_lines(who)`, `label(id, text)`, `item_right_click(slot)`, `list_level(item)`, ... nil keeps the stock answer (`extend`). A hooks table with a metatable is read through it in a protected call: an error in its `__index` ends the script |
 | `hailstone.hooks{ nameplate = function(spawn, text) ... end }` | a Lua-only hook (`extend`); see "The nameplate hook" below |
+| `nameplates.Register([name,] fn [, options])` | Draw a world caption using `read`, `ui` and `extend`. The same frames, models, `Unregister` and `MeasureText` as `hs.UI.nameplates` in docs/ui-api.md. Scripts also have `SpellIcon`. |
 | `set_active(on)`, `set_flag(name, on)` | the switches: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure`, `block_fast_camp` (`extend`) |
 | `set_player_classes(mask)`, `set_character_classes(name, mask)`, `set_pet_list{{spawn =, class =}}`, `set_vitals{max_hp =, ...}` | what the server knows (`extend`) |
 | `set_class_name(class_id, name [, short_name])` | the server's name and short name for a player class (1-16); see "Class names from Lua" below (`extend`) |
@@ -942,6 +973,19 @@ Keep the published prefix of `PluginHostApi` and `HailstoneHooks` in order. Appe
 check the supplied table size before using them. Preserve each record's field types, offsets, packing and
 meaning. Introduce a separate record and access function for an incompatible layout. Preserve the numeric
 constants and callback signatures a compiled plugin uses. Check older binaries with the host before release.
+
+The loader tests build C plugins against frozen headers in `tests/plugins/sdk071` (ABI 3) and
+`tests/plugins/sdk4` (ABI 4 through `add_option_in_section`). Keep these fixtures unchanged when extending
+the SDK. The C++ probe checks the offsets of later calls.
+
+The Lua hooks table takes Lua values and returns answers directly. For example, `is_spellcaster()` returns a
+boolean or nil, while the compiled hook writes a result and returns whether it answered. The Lua `nameplate`
+text hook is script-only. The following hook slots belong to compiled plugins only, even when a script can use
+a related service elsewhere.
+
+- `command_line`, `follow_profile`, `mount_profile` and `merchant_right_click`
+- `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation`
+- `world_frame`, `world_frame_result`, `zone_display_name` and `spell_id_limit`
 
 The baseline in `tools/data/public_api.json` covers the current ABI 4 declarations. An intentional break
 before 1.0 needs explicit review, a migration and a baseline update together. Keep existing `mq` names and
@@ -1183,6 +1227,17 @@ A plugin that draws with Dear ImGui must be built with the client's Dear ImGui v
 the draw callbacks), so the client does not call `OnUpdateImGui` of a plugin built for an older ABI (it logs that when the
 plugin loads), and `imgui_context` and `web_view` give such a plugin nothing. Rebuild it against this SDK.
 
+Compile with `IMGUI_DISABLE_OBSOLETE_FUNCTIONS` and the same ImGui options as the client. In one C++ source
+file include `imgui.h` and put `HAILSTONE_PLUGIN_IMGUI` alongside `HAILSTONE_PLUGIN`. Its optional export
+`hailstone_plugin_imgui_compatible` compares the version number and the sizes of the IO, style, vertex, index
+and character types before the client supplies the host table. A mismatch disables `OnUpdateImGui`,
+`imgui_context`, `ui_font`, `ui_icon` and `web_view`. Other services, including Lua windows and options, remain
+available. ABI 4 plugins without the export still use the documented build by agreement. Older clients ignore
+the export. Matching sizes cannot detect every configuration mismatch.
+
+Balance every window and stack in the callback. On return, including a caught exception, the client asks ImGui
+to recover open windows and stacks and clears pending next-window and next-item settings before another draw.
+
 `OnUpdateImGui` and Lua draw callbacks (`mq.imgui`) follow the UI refresh rate (Options "UI Refresh Rate",
 `ui.refresh_fps`, 30 by default): in game, the client paints the HUD only on a repaint and shows that image over
 the scene frames between, so these callbacks run only on a repaint. Input, a window change or an item on the cursor
@@ -1376,6 +1431,7 @@ a stock server nothing registers and nothing changes. Needs `extend`; added late
 | Call | Gives |
 |---|---|
 | `get_player`, `get_spawn`, `next_spawn` | the player; a spawn; every spawn in the zone |
+| `get_spawn_page` | a bounded page of actor identities and live positions in spawn ID order |
 | `get_spell`, `get_item`, `get_buff`, `get_xtarget` | a spell; an inventory slot; a buff; an extended target |
 | `combat_ability` | the character's combat abilities |
 | `skill` | a skill's value as the profile holds it |
@@ -1465,20 +1521,44 @@ Several plugins may extend the client at once: they are asked in load order and 
 - A plugin built for an older ABI loads in a newer client, not the reverse. This SDK reports ABI 4 (which moved the
   client to Dear ImGui 1.93.0: no `OnUpdateImGui`, `imgui_context` or `web_view` for a plugin of ABI 3 or before). ABI 3
   added the web pages, `web_*`, "Web pages" below.
-- Appended calls such as `open_bank` retain their existing ABI. Test `HAILSTONE_HOST_HAS(host, open_bank)`, since an older client
-  has a shorter table. `use_ability`, `ability_state`, `get_ability_data_bulk` and the other calls under "added later
-  in ABI 3" in `sdk/hailstone_plugin.h` are such calls.
-- The structs a plugin passes to be filled (`HailstonePlayer`, `HailstoneSpawn`, ..., `HailstoneWebState`) carry
-  their size too. `HailstoneWebState`'s `size` is a `size_t` (as ABI 3 shipped it), the others' a `uint32_t`.
+- Calls can be added within an ABI. Test `HAILSTONE_HOST_HAS(host, open_bank)` for that entry and check each
+  other optional slot by its own name. An older client may have a shorter table.
 
-The current SDK appends `get_large_dialog` and `answer_large_dialog` after `request_ui_refresh`. Windows x64
-builds can provide frozen host tables to exact preview binaries by setting their SHA-256 digests. Use
-`HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256` for the layout before nameplate services,
-`HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256` for the layout after UI contributions,
-`HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256` for the ABI 3 layout after bulk buffer services, or
-`HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256` for the ABI 4 layout after the spell ID services.
-`HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256` supports the earlier ABI 4 placement layout and capability bit.
+The Bastion host appends `get_large_dialog` and `answer_large_dialog` after `get_spawn_page`.
+On Windows x64 these slots are 1152 and 1160. Builds can supply a frozen host table to an exact
+published binary by setting its SHA-256 digest in the matching CMake option.
+
+| CMake option | Host layout |
+|---|---|
+| `HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256` | ABI 3, popup calls before nameplate services |
+| `HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256` | ABI 3, popup calls after UI contributions |
+| `HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256` | ABI 3, popup calls after bulk buffer services, including Bastion Preview 29 |
+| `HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256` | ABI 4, popup calls after the spell ID services |
+| `HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256` | ABI 4, popup calls after `request_ui_refresh` |
+| `HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256` | ABI 4, popup calls after hosted add-on services |
+| `HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256` | ABI 4, popup calls after `add_option_in_section` at 1136 and 1144, including Bastion 1.0.0 and 1.1.0 |
+| `HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256` | Earlier ABI 4 placement layout and capability bit |
+
 Separate multiple digests for the same layout with semicolons.
+
+#### Record sizes
+
+Initialize output records and set `size` to the storage available before each call. On success use the rule
+for the specific record. `HailstoneWebState.size` is a `size_t`. Other size prefixes here use `uint32_t`.
+
+| Interface | Meaning of `size` |
+|---|---|
+| `get_player`, `get_spawn`, `next_spawn`, `get_item`, `decode_item_packet` (item only), `get_spell`, `get_buff`, `get_xtarget`, `get_map_policy`, `get_follow_status`, `measure_binary`, `server_info`, `web_state` | The caller's capacity, unchanged. The client copies only the common prefix, even if the caller supplied more bytes. Initialize optional fields to their fallback values, for example `spell_icon = -1`. Use the documented presence flag or sentinel to recognize unavailable data. |
+| `world_anchor`, `world_surface_patch` (result) | Actual bytes copied. Check that the entire field fits before reading it. |
+| `ui_icon`, `world_placement_get`, `nameplate_measure_text`, `nameplate_spell_icon`, `get_large_dialog` | Require the complete current record and return the size written. |
+| `HailstoneWho`, `HailstoneMerchantSellContext`, `HailstoneWorldFrame`, `HailstoneWorldReceipt`, `HailstoneNameplateFrame` and other host-supplied callback inputs | The host's layout. Check the size before reading appended fields. Walk `who` entries and nameplate candidates by the supplied stride. |
+| `HailstoneFollowProfile` and `HailstoneMountProfile` | The host supplies the capacity. A successful hook must provide the entire current profile. |
+| `HailstoneMapSpawn` and `HailstoneMapPolicy` hooks | The host supplies the capacity. `flags` on a spawn needs 80 bytes. A policy needs 72 bytes, `revision` 80 `npc_find_mode` 96 and Bastion `actor_guides` 104. |
+| `HailstoneWorldSurfacePatch` query, `HailstoneWorldSubmission`, world decals and `HailstoneNameplateModel` | Require the current complete input. Larger records keep the existing prefix. `HailstoneUiContribution` must extend through `command`. |
+
+Use `HAILSTONE_STAND_*` for `HailstonePlayer.stand_state`. Standing is 100, casting 102, binding a wound
+105, sitting 110, ducking 111, feigning 115 and dead 120. Preserve unfamiliar values. A corpse may also
+have appearance 115. Check the corpse flag before interpreting a spawn's posture.
 
 A C++ allocation or provider exception at an SDK entry point returns the ordinary zero/void failure result. Side
 effects completed before it are not retried or undone.
@@ -1700,6 +1780,21 @@ already in the new zone (never an NPC). So an empty name is common.
 One record of `HAILSTONE_PET_BUFF_RECORD_SIZE` (12) bytes per buff in the pet window, in the server's order (0 bytes
 with no pet), as many as fit: i32 spell id, i32 tics left (as above), i32 the spell's type (as above). An entry with
 spell id 0 is all zeros. The pet window's slot number is not included.
+
+##### `get_spawn_page`
+
+For positions without names and other strings, check `HAILSTONE_HOST_HAS(host, get_spawn_page)`. This ABI 4
+addition needs `read`. Pass `host->host`, generation 0, after-ID 0, a caller-owned array of
+`HailstoneSpawnPosition`, the byte stride, capacity (1 to `HAILSTONE_SPAWN_PAGE_MAX`, currently 1024) and
+pointers to two `size_t` values for the count written and total available. The stride must cover the entire
+record. Larger strides preserve the unused tail.
+
+Keep the nonzero generation returned and supply it with the last ID for each following page. A short page
+ends the walk. Zero means unavailable or stale. Discard the walk and retry later. A different connection,
+a change of interaction context, a spawn added, removed, renamed or replaced can invalidate the generation.
+The token belongs to that loaded plugin. It pins membership and identity across successful pages. Positions,
+heading and NPC and corpse flags describe the actor when that page was read. The units match `get_spawn`.
+The existing `next_spawn` and `get_spawns_data_bulk` remain independent live reads.
 
 ##### `get_spawns_data_bulk`
 
@@ -2346,6 +2441,29 @@ argument's field) and builds the result: a value, or arrays and tables opened wi
 `out_begin_table`, filled (in a table, `out_key` before each value) and closed with `out_end`. A key written as a whole
 number (`"12"`) is the Lua integer 12.
 
+To inspect nested arguments check `HAILSTONE_HOST_HAS(host, arg_node)`. The original `arg` and `arg_field`
+report both arrays and objects as `HAILSTONE_TABLE`. `arg_node` distinguishes `HAILSTONE_ARG_ARRAY` (a dense
+sequence with Lua keys 1 through n, including the empty table) from `HAILSTONE_TABLE` (sparse or mixed).
+The root and every child use zero-based indices in C. For example, the following reads the second element
+of the first argument.
+
+```c
+HailstoneArgNode node;
+size_t path[] = {1};
+if (HAILSTONE_HOST_HAS(host, arg_node) &&
+    host->arg_node(host->host, args, 0, NULL, 0, &node) &&
+    node.value.kind == HAILSTONE_ARG_ARRAY && node.count > 1 &&
+    host->arg_node(host->host, args, 0, path, 1, &node)) {
+    /* Use node.value here. */
+}
+```
+
+Append a child index to the path for each level, up to `HAILSTONE_ARG_MAX_DEPTH`. A present nil succeeds,
+a missing node returns 0. `count` is zero on scalars. An object's child carries a key and byte length.
+Number keys become text, other keys besides strings and numbers are skipped, and order is stable only
+within this call. Roots and array elements have a null key. Strings include `string_size` to preserve
+embedded zero bytes. All strings and keys are borrowed for this callback only.
+
 Values cross both ways as plain data:
 
 - tables nested deeper than 16 levels are cut there (nil);
@@ -2798,19 +2916,27 @@ Plugins with `read`, `ui` and `extend` can replace whole world captions through 
 `sdk/hailstone_nameplates.h`.
 
 - **Registering.** One callback, `nameplate_register(host, fn, userdata)`. Unregister before registering a
-  replacement.
+  replacement. Both native `set_active(0)` and Lua `set_active(false)` retire existing registrations.
+  Register again after reactivation. Pausing a script suspends its callbacks until it resumes.
+- **Lua snapshots.** Each callback gets private frame tables it may retain. Changes stay local to that
+  callback and a token expires with its frame. Use `Register(name, fn, {limit=32, spawn=false})` to request
+  only the first 32 candidates and omit spawn details. `limit` accepts integers from 1 to 1024. `spawn`
+  and `context` default to true. Omitting the options keeps the full frame. `context.secondary_caption`
+  holds the stock second line when present. See docs/ui-api.md for the drawing contract.
 - **What a callback sees.** Actors eligible for a normal world caption, target first, the rest in depth order.
   - Presence flags tell an unknown reading from a known zero.
   - The frame, candidates and counted UTF-8 strings are borrowed until the callback returns.
   - `HAILSTONE_NAMEPLATE_CONCEALED`, `_INVISIBLE` and `_INVISIBLE_UNDEAD` are the Lua context's `concealed`,
     `invisible` and `invisible_undead` (docs/ui-api.md): only what the player could see (the spawn's HideMode, the
     player's buffs, the target's buff list). A clear flag means "not known", not "visible".
-- **Record sizes.** Both arrays carry their element size, so either record can grow at its end within ABI 3.
+- **Record sizes.** Candidates carry a host stride. Submitted models and commands keep their fixed minimums.
   - Step through `candidates` by the frame's `candidate_size` (the host's `sizeof(HailstoneNameplateCandidate)`) with
     `hailstone_nameplate_candidate(frame, i)`, never by the plugin's own `sizeof`.
   - Test `HAILSTONE_NAMEPLATE_CANDIDATE_HAS(frame, field)` before reading a field newer than the client may be.
   - A model's `command_size` is the stride of its `commands`, normally `sizeof(HailstoneNameplateCommand)`. The host
-    refuses one smaller than its own record and reads only known fields from a larger one.
+    refuses smaller strides for nonempty lists and reads only known fields from a larger record. Keep the
+    current command and model layouts (120 and 64 bytes on 64-bit builds). Use a separate API for a change
+    that would raise either minimum.
   - `reserved` fields are 0.
 - **Caption text.** `caption` is the stock first line, with the player name parts selected by `/shownames` (`/show`).
   - Check `HAILSTONE_NAMEPLATE_CANDIDATE_HAS(frame, secondary_caption)` before reading the stock second line.
@@ -3274,12 +3400,10 @@ Any EQEmu server can send its files with the Lua quest script in `server/` (no C
 These host functions and hooks were appended later in ABI 3, after every earlier entry (the bulk reads through
 `get_raid_data_bulk` and the ability calls); a plugin built against an earlier header keeps its positions.
 
-- Check `HAILSTONE_HOST_HAS` before calling a host function, and the struct's returned size before reading an appended
-  field (the client checks the hook table's `size`).
+- Check `HAILSTONE_HOST_HAS` before calling a host function. Follow "Record sizes" above for appended fields.
 - Against a stock server none of these does anything until a plugin uses it.
 
-**Record sizes**, pinned in the client (fields are only added at the end). Each begins with its `size` (the vertex
-excepted), which the caller sets and the client respects.
+**Record sizes** below are the current layouts. The vertex has no size prefix.
 
 | Record | Bytes |
 |---|---|
@@ -3289,7 +3413,7 @@ excepted), which the caller sets and the client respects.
 | `HailstoneBinaryMeasurement` | 56 |
 | `HailstoneMerchantSellContext` | 32 |
 | `HailstoneMapPolicy` | 104 |
-| `HailstoneWorldFrame` | 136 |
+| `HailstoneWorldFrame` (64-bit) | 144, including `submit_decal` after the original 136-byte prefix |
 | `HailstoneWorldAnchor` | 32 |
 | `HailstoneWorldVertex` | 28 |
 | `HailstoneWorldSurfacePatch` | 64 |

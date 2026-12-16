@@ -26,7 +26,11 @@
 
 namespace hailstone::platform::gpu_ipc_detail {
 
+#if defined(__linux__) && !defined(__ANDROID__)
+inline constexpr std::string_view kPipePrefix = "@hailstone-gpu-";
+#else
 inline constexpr std::string_view kPipePrefix = R"(\\.\pipe\hailstone-gpu-)";
+#endif
 
 [[noreturn]] void invalid_frame();
 [[noreturn]] void transport_failure();

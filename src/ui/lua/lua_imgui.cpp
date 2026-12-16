@@ -466,12 +466,17 @@ int SliderInt(lua_State *L) {
 // (nil leaves it); moveToEnd = true puts the text cursor at the end (instead of selecting everything when focused
 // from code); colorSpans = function(text) -> {{firstByte, lastByte, {r, g, b, a}}, ...} for a hidden-label field.
 // Color ranges refer to the edited text, are sorted and disjoint, and use inclusive, 1-based UTF-8 byte positions.
+// atomicSpans = function(firstByte, removedBytes, insertedBytes) opts into whole-span Backspace / Delete and
+// lets the owner update those ranges on each edit, before painting. History and Tab supply their own ranges.
 struct InputTextOptions {
 	lua_State *L;
 	int history; // stack index of the history function, 0 for none
 	int tab;     // stack index of the tab function, 0 for none
 	bool moveToEnd;
 	int colorSpans;
+	int atomicSpans = 0;
+	std::string_view before{};
+	int selectionStart = 0;
 };
 // The tab function (1) with the text being edited (2: the callback's data) and Shift, inside the callback's
 // protected call: pushing the text can raise (the state's memory limit), and nothing may raise across ImGui's frames.
@@ -504,6 +509,23 @@ int InputTextCallback(ImGuiInputTextCallbackData *d) {
 		}
 		lua_pop(o->L, 1); // the result or the error
 	}
+	else if (d->EventFlag == ImGuiInputTextFlags_CallbackEdit && o->atomicSpans) {
+		// Match the unchanged suffix up to the caret first. A plain word and two distinct links may all have
+		// the same label, so comparing just the strings can pick the wrong occurrence. Keep replacements of
+		// selected text anchored to the original selection even if the replacement starts with the same bytes.
+		int oldEnd = static_cast<int>(o->before.size()), newEnd = d->BufTextLen;
+		while (oldEnd > 0 && newEnd > d->CursorPos && o->before[oldEnd - 1] == d->Buf[newEnd - 1]) {
+			--oldEnd;
+			--newEnd;
+		}
+		int start = 0;
+		while (start < o->selectionStart && start < oldEnd && start < newEnd && o->before[start] == d->Buf[start]) ++start;
+		lua_pushvalue(o->L, o->atomicSpans);
+		lua_pushinteger(o->L, start + 1);
+		lua_pushinteger(o->L, oldEnd - start);
+		lua_pushinteger(o->L, newEnd - start);
+		if (lua_pcall(o->L, 3, 0, 0) != LUA_OK) lua_pop(o->L, 1);
+	}
 	else if (d->EventFlag == ImGuiInputTextFlags_CallbackAlways && o->moveToEnd) {
 		d->CursorPos = d->SelectionStart = d->SelectionEnd = d->BufTextLen;
 	}
@@ -519,7 +541,7 @@ struct InputTextPaint {
 	std::vector<InputTextSpan> spans;
 };
 
-// Push the post-edit text inside the protected call, for the same reason as TabCall.
+// Push the text inside the protected call, for the same reason as TabCall.
 int InputTextColorCall(lua_State *L) {
 	auto& paint = *static_cast<InputTextPaint *>(lua_touserdata(L, 2));
 	lua_settop(L, 1);
@@ -559,15 +581,53 @@ int InputTextColorCall(lua_State *L) {
 	return 0;
 }
 
-void DrawInputTextColors(const InputTextOptions& options, std::string_view text, float scroll) {
-	if (text.empty()) return;
-	const ImRect frame(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-	InputTextPaint paint{text, {}};
+void ReadInputTextColors(const InputTextOptions& options, InputTextPaint& paint) {
 	lua_State *L = options.L;
 	lua_pushcfunction(L, InputTextColorCall);
 	lua_pushvalue(L, options.colorSpans);
 	lua_pushlightuserdata(L, &paint);
 	if (lua_pcall(L, 2, 0, 0) != LUA_OK) lua_pop(L, 1);
+}
+
+// Expand the native selection before InputText handles the key. ImGui then deletes it as one edit, including
+// when the caret is inside a link or the selection ends partway through one.
+void SelectInputTextSpans(const InputTextOptions& options, ImGuiInputTextState& state) {
+	const bool forward = ImGui::IsKeyPressed(ImGuiKey_Delete);
+	if (!forward && !ImGui::IsKeyPressed(ImGuiKey_Backspace)) return;
+	int first = state.GetCursorPos(), last = first;
+	if (state.HasSelection()) {
+		first = std::min(state.GetSelectionStart(), state.GetSelectionEnd());
+		last = std::max(state.GetSelectionStart(), state.GetSelectionEnd());
+	}
+	else if (forward && last < state.TextLen) ++last;
+	else if (!forward && first > 0) {
+		// Word Backspace also takes the blanks after a word. Include a link immediately before them.
+		const auto& io = ImGui::GetIO();
+		if (io.ConfigMacOSXBehaviors ? io.KeyAlt : io.KeyCtrl) {
+			while (first > 0 && (options.before[first - 1] == ' ' || options.before[first - 1] == '\t')) --first;
+		}
+		if (first > 0) --first;
+	}
+	else return;
+
+	InputTextPaint paint{options.before, {}};
+	ReadInputTextColors(options, paint);
+	bool touched = false;
+	for (const auto& span : paint.spans) {
+		const int begin = static_cast<int>(span.begin), end = static_cast<int>(span.end);
+		if (first >= end || last <= begin) continue;
+		first = std::min(first, begin);
+		last = std::max(last, end);
+		touched = true;
+	}
+	if (touched) state.SetSelection(first, last);
+}
+
+void DrawInputTextColors(const InputTextOptions& options, std::string_view text, float scroll) {
+	if (text.empty()) return;
+	const ImRect frame(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+	InputTextPaint paint{text, {}};
+	ReadInputTextColors(options, paint);
 
 	// Same origin and clipping as single-line InputTextEx. Snap once so splitting the text into runs keeps the
 	// native glyph positions, including with fractional font advances and horizontal scrolling.
@@ -674,6 +734,15 @@ int InputText(lua_State *L) {
 			static_cast<ImGuiInputTextFlags>(ImGuiInputTextFlags_Multiline);
 		if (lua_isfunction(L, -1) && label[0] == '#' && label[1] == '#' && !(flags & unsupported)) {
 			o.colorSpans = lua_gettop(L);
+			lua_pushliteral(L, "atomicSpans");
+			lua_rawget(L, 5);
+			if (lua_isfunction(L, -1) && !(flags & ImGuiInputTextFlags_ReadOnly)) {
+				o.atomicSpans = lua_gettop(L);
+				o.before = std::string_view(cur, std::min(len, static_cast<size_t>(cap)));
+				o.selectionStart = cap;
+				flags |= ImGuiInputTextFlags_CallbackEdit;
+			}
+			else lua_pop(L, 1);
 		}
 		else {
 			lua_pop(L, 1);
@@ -682,12 +751,16 @@ int InputText(lua_State *L) {
 	std::string buf = TextBuffer(cur, len, cap);
 	const ImGuiID id = o.colorSpans ? ImGui::GetID(label) : 0;
 	const bool wasActive = id && ImGui::GetActiveID() == id;
-	if (wasActive && o.moveToEnd && !(flags & ImGuiInputTextFlags_ReadOnly)) {
+	if (wasActive && (o.moveToEnd || o.atomicSpans) && !(flags & ImGuiInputTextFlags_ReadOnly)) {
 		// A link can arrive while chat already has focus. ImGui normally keeps editing its private copy.
 		auto *state = ImGui::GetInputTextState(id);
-		if (state && state->TextA.Size > 0 && std::string_view(state->TextA.Data) != buf.c_str()) {
+		if (state && o.moveToEnd && state->TextA.Size > 0 && std::string_view(state->TextA.Data) != buf.c_str()) {
 			state->ReloadUserBufAndMoveToEnd();
 			state->CursorFollow = true;
+		}
+		else if (state && o.atomicSpans && state->GetText() == o.before) {
+			SelectInputTextSpans(o, *state);
+			if (state->HasSelection()) o.selectionStart = std::min(state->GetSelectionStart(), state->GetSelectionEnd());
 		}
 	}
 	if (o.colorSpans) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
@@ -943,13 +1016,41 @@ int MemoFrame(lua_State *L) {
 	lua_pushinteger(L, static_cast<lua_Integer>(imgui_frame()));
 	return 1;
 }
+char kShared, kSharedFrame;
+
+// Drop last frame's results immediately. Keep the empty entries for one frame so stable keys allocate no tables
+// on the hot path. Weak keys would retain numbers and strings, and a value can itself refer to its key.
+void expire_shared(lua_State* L, int shared, lua_Integer frame) {
+	const bool current = lua_rawgetp(L, LUA_REGISTRYINDEX, &kSharedFrame) == LUA_TNUMBER &&
+		lua_tointeger(L, -1) == frame;
+	lua_pop(L, 1);
+	if (current) return;
+	lua_pushnil(L);
+	while (lua_next(L, shared)) {
+		lua_rawgeti(L, -1, 1);
+		const bool recent = lua_tointeger(L, -1) == frame - 1;
+		lua_pop(L, 1);
+		if (recent) {
+			lua_pushnil(L);
+			lua_rawseti(L, -2, 4);
+			lua_pop(L, 1);
+		} else {
+			lua_pop(L, 1);
+			lua_pushvalue(L, -1);
+			lua_pushnil(L);
+			lua_rawset(L, shared);
+		}
+	}
+	lua_pushinteger(L, frame);
+	lua_rawsetp(L, LUA_REGISTRYINDEX, &kSharedFrame);
+}
+
 // value = ui.FrameShared(key, build): build() once a frame for every window that asks for `key`, its value shared.
 // The reads build made (their classes, and the earliest ui.RedrawIn) are kept with the value and noted again for each
 // window given it, so a cached HUD keeps a window that got the value from another's build only while what build read
 // is unchanged (window_replay.h). A cache filled by hand from ui.MemoFrame records the reads for the first window
 // alone, and the others look as if they read nothing.
 int FrameShared(lua_State *L) {
-	static const char kShared = 0;
 	luaL_checkany(L, 1);
 	luaL_checktype(L, 2, LUA_TFUNCTION);
 	if (lua_isnil(L, 1)) return luaL_argerror(L, 1, "a key");
@@ -962,6 +1063,7 @@ int FrameShared(lua_State *L) {
 		lua_rawsetp(L, LUA_REGISTRYINDEX, &kShared);
 	}
 	const int shared = lua_gettop(L);
+	expire_shared(L, shared, frame); // also used in the separate MQ script states
 	lua_pushvalue(L, 1);
 	if (lua_rawget(L, shared) == LUA_TTABLE) { // {frame, classes, redraw at (steady ticks; nil: none), value}
 		const int entry = lua_gettop(L);
@@ -1073,6 +1175,14 @@ int TableNextRow(lua_State *) {
 	return 0;
 }
 int TableNextColumn(lua_State *L) { return Ret(L, GImGui->CurrentTable && ImGui::TableNextColumn()); }
+// visible = TableSetColumnIndex(column)   -- 0-based, as MQ's ImGui.TableSetColumnIndex: moves to that cell of the
+// current row. The draw channels are not ready until the first row starts.
+int TableSetColumnIndex(lua_State *L) {
+	const lua_Integer column = luaL_checkinteger(L, 1);
+	ImGuiTable *table = GImGui->CurrentTable;
+	return Ret(L, table && table->IsInsideRow && column >= 0 && column < table->ColumnsCount &&
+	              ImGui::TableSetColumnIndex(static_cast<int>(column)));
+}
 // BeginDisabled(disabled) / EndDisabled(): greys out and blocks the items between; ends without a begin this frame
 // are ignored (ImGui asserts on them).
 int g_disabledFrame = -1, g_disabledDepth = 0;
@@ -1715,6 +1825,20 @@ void SetInts(lua_State *L, const char *table, std::initializer_list<std::pair<co
 
 } // namespace
 
+void expire_frame_shared(lua_State* L) {
+	if (lua_rawgetp(L, LUA_REGISTRYINDEX, &kShared) == LUA_TTABLE)
+		expire_shared(L, lua_gettop(L), static_cast<lua_Integer>(imgui_frame()));
+	lua_pop(L, 1);
+}
+
+void clear_frame_shared(lua_State* L) {
+	if (lua_rawgetp(L, LUA_REGISTRYINDEX, &kShared) == LUA_TTABLE) {
+		lua_pushnil(L);
+		lua_rawsetp(L, LUA_REGISTRYINDEX, &kShared);
+	}
+	lua_pop(L, 1);
+}
+
 ImGuiID layout_profile_marker() { return profile_window_marker(); }
 
 WindowDrawScope::WindowDrawScope() : before_(g_foregroundFrame) { g_foregroundFrame = -1; }
@@ -1905,7 +2029,7 @@ void register_ui_api(lua_State *L) {
 		{"IsWindowAppearing", IsWindowAppearing}, {"GetWindowId", GetWindowId}, {"WindowUp", WindowUp},
 		{"Invalidate", Invalidate}, {"StateRevision", StateRevision}, {"MemoFrame", MemoFrame}, {"FrameShared", FrameShared}, {"SetWindowFocus", SetWindowFocus}, {"IsItemFocused", IsItemFocused},
 		{"BeginTable", BeginTable}, {"EndTable", EndTable}, {"TableNextRow", TableNextRow},
-		{"TableNextColumn", TableNextColumn}, {"TableGetHoveredColumn", TableGetHoveredColumn}, {"BeginDisabled", BeginDisabled}, {"EndDisabled", EndDisabled}, {"TableSetupColumn", TableSetupColumn}, {"TableHeadersRow", TableHeadersRow}, {"TableHeadersRowClicked", TableHeadersRowClicked},
+		{"TableNextColumn", TableNextColumn}, {"TableSetColumnIndex", TableSetColumnIndex}, {"TableGetHoveredColumn", TableGetHoveredColumn}, {"BeginDisabled", BeginDisabled}, {"EndDisabled", EndDisabled}, {"TableSetupColumn", TableSetupColumn}, {"TableHeadersRow", TableHeadersRow}, {"TableHeadersRowClicked", TableHeadersRowClicked},
 		{"TableSetupScrollFreeze", TableSetupScrollFreeze}, {"TableGetSortSpecs", TableGetSortSpecs},
 		{"TableSortSpecs", TableSortSpecs}, {"TableSetSortSpecsDirty", TableSetSortSpecsDirty},
 		{"BeginTabBar", BeginTabBar}, {"EndTabBar", EndTabBar}, {"BeginTabItem", BeginTabItem}, {"EndTabItem", EndTabItem},

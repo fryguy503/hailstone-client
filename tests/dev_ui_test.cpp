@@ -674,8 +674,10 @@ TEST_CASE("Login accounts: kept per server, passwords only in the keyring, the b
     CHECK(out.accounts[1].characters[1].classes == "SHD/CLR");
     CHECK(out.accounts[1].characters[2].world == "World B");
     // The Characters list: account by account, the last account's last character picked first.
+    out.accounts[1].characters.push_back({"Altchar", "", 60, "WAR"}); // no world to bind to this row
     auto quick = ui::quick_characters(out);
     REQUIRE(quick.size() == 4);
+    out.accounts[1].characters.pop_back();
     CHECK(quick[0].character.name == "Mainchar");
     CHECK(quick[0].password_saved);
     CHECK(quick[1].username == "alt");

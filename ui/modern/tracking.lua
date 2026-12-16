@@ -1,7 +1,6 @@
 -- Tracking: replaces the game's TrackingWnd. The con-colour filters as a row of coloured toggles, a search over the
 -- names, the list in the game's colours, Track (or a double click), and the game's options (sort, players, pets,
--- mercenaries, automatic update) folded under the list. Every control is the original's child: the toggles and
--- boxes are its check buttons, the drop-downs its combo boxes, a row click selects in its list (TRW_TrackingList).
+-- mercenaries, automatic update) folded under the list. Stop ends the active track even with no row selected.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
@@ -41,6 +40,12 @@ local function conToggle(x, y, size, s, con)
   end
   if clicked and enabled then API.windows.ClickChild(WINDOW, con[1], "left") end
 end
+
+local BUTTONS = {
+  { "TRW_TrackButton", "Track", { primary = true, tooltip = "Track the selected one" } },
+  { "TRW_StopButton", "Stop", { tooltip = "Stop tracking" } },
+  { "DoneButton", "Close" },
+}
 
 local OPTS = {
   size = function() return 300, 520 end,
@@ -95,10 +100,7 @@ local function body(x, y, w, h, s)
     W.Check(WINDOW, "TRW_AutoUpdateButton", "Update automatically", { tooltip = "Refresh the list every few seconds" })
   end
   ui.SetCursorScreenPos(x, y + h - btnH)
-  W.ButtonRow(WINDOW, {
-    { "TRW_TrackButton", "Track", { primary = true, tooltip = "Track the selected one" } },
-    { "DoneButton", "Close" },
-  }, btnH)
+  W.ButtonRow(WINDOW, BUTTONS, btnH)
 end
 
 local function testOpen() API.windows.Show(WINDOW, true) end

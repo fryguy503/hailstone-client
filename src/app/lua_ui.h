@@ -351,6 +351,8 @@ struct UiHost {
         std::string text;
         int timeout_ms = 0;
         std::function<void(bool yes)> done;
+        std::string action_label; // named permanent action, with Cancel first
+        bool focus_cancel = true;
     };
     std::optional<Confirm> confirm;
     // A permanent action's question (a character's delete, a bulk destroy) asked by code other than a shipped pack's

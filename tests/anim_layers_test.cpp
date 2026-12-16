@@ -1066,7 +1066,7 @@ TEST_CASE("Actor posing on the workers writes each instance's bones into its own
         jobs.clear();
         std::uint32_t used = 0;
         for (std::size_t i = 0; i < actors.size(); ++i) {
-            const assets::CharacterMesh* mesh = i == 8 ? &broken : i % 3 == 1 ? &skinned : &plain;
+            const assets::CharacterMesh* mesh = i == 8 ? &broken : (i == 1 || i == 2 || i == 7) ? &skinned : &plain;
             auto count = static_cast<std::uint32_t>(3 + mesh->skin_bindings.size());
             if (i == 4) ++count; // planned for more bones than it makes: not posed
             jobs.push_back({i, mesh, used, count, true});
@@ -1106,6 +1106,19 @@ TEST_CASE("Actor posing on the workers writes each instance's bones into its own
             for (std::uint32_t b = 0; b < job.count; ++b) CHECK(near_mat(bones[job.first + b], want[b]));
         }
     }
+    // A lower animation rate still follows the spawn's movement on every frame.
+    std::vector<render::ActorRenderer::PoseJob> single{{0, &plain, 0, 3, false}};
+    std::vector<glm::mat4> local(3), moved(3);
+    single.front().local_cache = local.data();
+    render::ActorRenderer::pose_instances(actors, single, moved);
+    REQUIRE(single.front().posed);
+    actors[0].position.x += 10.0f;
+    auto want = expected(single.front());
+    single.front().reuse = true;
+    render::ActorRenderer::pose_instances(actors, single, moved);
+    REQUIRE(single.front().posed);
+    for (std::size_t b = 0; b < moved.size(); ++b) CHECK(near_mat(moved[b], want[b]));
+
     // A slice past the end of the frame's bones is not written.
     std::vector<render::ActorRenderer::PoseJob> past{{0, &plain, 2, 3, true}};
     std::vector<glm::mat4> small(4, untouched);

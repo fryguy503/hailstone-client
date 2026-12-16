@@ -238,6 +238,28 @@ TEST_CASE("UI extensions: map sections execute only at their declared active dra
     ImGui::End(); ImGui::Render();
 }
 
+TEST_CASE("UI extensions: discovery follows the loaded presenter across a pack switch") {
+    ExtensionUi ui;
+    ui::InterfaceStatus status;
+    status.selected.id = "modern";
+    status.loaded.id = "gamepad";
+    ui.host.interface_status = [&] { return status; };
+    CHECK(ui.run(R"(
+      local list = hs.UI.extensions.Points()
+      assert(#list == 8 and list[1].actions and list[1].offered)
+      assert(list[3].replace and list[4].section == 'toolbar.*')
+      for i=5,8 do
+        assert(list[i].offered == false and list[i].after and not list[i].before and not list[i].replace)
+      end
+      list[1].window = 'other'
+      return hs.UI.extensions.Points()[1].window
+    )") == "RaidWindow");
+    status.loaded.id = "modern";
+    CHECK(ui.run("return hs.UI.extensions.Points()[8].offered") == "true");
+    status.loaded.id = "custom";
+    CHECK(ui.run("return hs.UI.extensions.Points()[8].offered == nil") == "true");
+}
+
 TEST_CASE("UI extensions: only declared slots, valid identifiers, and nothing injected into unemitted components") {
     ExtensionUi ui;
     CHECK(ui.run(R"(

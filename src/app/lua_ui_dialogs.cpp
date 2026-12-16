@@ -287,7 +287,9 @@ public:
             for (const OptionRow& r : kColorRows) {
                 if (r.hidden != 0) continue;
                 ListRow row;
-                row.texts = {host.conn->strings().format(r.eqstr, {}), host.conn->strings().format(6134, {})};
+                // Players look for links in Options. The stock labels call them Item Tags and Achievement Tags.
+                row.texts = {r.eqstr == 6270 ? "Item Links" : r.eqstr == 7506 ? "Achievement Links" :
+                             host.conn->strings().format(r.eqstr, {}), host.conn->strings().format(6134, {})};
                 row.cell_colors = {std::nullopt, argb_to_rgb(0xff000000u | sample_rgb(r.data))};
                 color_data_.push_back(r.data);
                 color_list_.rows.push_back(std::move(row));

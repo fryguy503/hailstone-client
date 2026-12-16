@@ -568,7 +568,7 @@ TEST_CASE("Settings files: a command-line flag's value holds for the run and is 
 TEST_CASE("Settings files: the keys a character's settings leave in hailstone.ini") {
     for (const char* key : {"assets.path", "addons.index", "update.skip", "login.profile", "login.last_world.x",
                             "window.x", "display.window_mode", "display.resolution", "display.msaa",
-                            "display.upscaler", "ui.name",
+                            "display.upscaler", "display.ray_light", "ui.name",
                             "ui.scale", "audio.pregame_music", "plugins.autoload", "scripts.autoload", "news.last_read"})
         CHECK_MESSAGE(Config::is_shared_key(key), key);
     for (const char* key : {"display.render_scale", "display.shadows", "display.max_fps", "display.clip_plane",
@@ -576,6 +576,31 @@ TEST_CASE("Settings files: the keys a character's settings leave in hailstone.in
                             "audio.master", "mouse.sensitivity", "KEYMAPPING_JUMP_1", "gamepad.deadzone",
                             "combat.auto_target_xtarget", "ui.font_face", "game.fast_camp"})
         CHECK_MESSAGE(!Config::is_shared_key(key), key);
+}
+
+TEST_CASE("Settings files: ray lighting is opt-in and shared across character switches and restarts") {
+    test::ScratchDir tmp("ray_light_settings");
+    const auto shared = tmp.path() / "hailstone.ini";
+    Config config;
+    config.set_int("display.render_preset", 3);
+    REQUIRE(config.save_now(shared));
+    Config startup;
+    REQUIRE(startup.load(shared));
+    CHECK_FALSE(startup.get_bool("display.ray_light", false));
+    REQUIRE(startup.attach_character(tmp.path() / "One" / "hailstone.ini"));
+    startup.set_bool("display.ray_light", true);
+    REQUIRE(startup.save_now(shared));
+    REQUIRE(startup.attach_character(tmp.path() / "Two" / "hailstone.ini"));
+    CHECK(startup.get_bool("display.ray_light", false));
+    Config next;
+    REQUIRE(next.load(shared));
+    CHECK(next.get_bool("display.ray_light", false));
+    next.set_bool("display.ray_light", false);
+    REQUIRE(next.save_now(shared));
+    Config off;
+    REQUIRE(off.load(shared));
+    CHECK_FALSE(off.get_bool("display.ray_light", true));
+    CHECK(off.get_int("display.render_preset", 0) == 3);
 }
 
 TEST_CASE("Settings files: Find trail choice is restored independently for each character") {
@@ -694,4 +719,48 @@ TEST_CASE("Settings files: a shared key a character's file still holds moves to 
     set_globally.set("display.upscaler", "taa");
     REQUIRE(set_globally.attach_character(one));
     CHECK(set_globally.get_string("display.upscaler") == "taa");
+}
+
+TEST_CASE("Settings files: a key hailstone.ini gained since a character's first entry is copied into its file") {
+    test::ScratchDir tmp("new_key_copied");
+    const fs::path shared_file = tmp.path() / "hailstone.ini";
+    const fs::path one = tmp.path() / "One" / "hailstone.ini";
+    Config c;
+    c.set("display.render_scale", "100");
+    c.set("gamepad.bind.a", "jump");
+    REQUIRE(c.save(shared_file));
+    REQUIRE(c.attach_character(one)); // the first entry: a copy of hailstone.ini's keys as they are now
+    c.erase("gamepad.bind.a");        // cleared by the character: back to its default
+    REQUIRE(c.save(shared_file));
+    c.detach_character();
+
+    // Set in hailstone.ini after the character's file was made (the animation packs, say), and a key the file has.
+    c.set("display.animation_packs", "animation_test");
+    c.set("display.render_scale", "75");
+    REQUIRE(c.save(shared_file));
+
+    REQUIRE(c.attach_character(one));
+    CHECK(c.get_string("display.animation_packs") == "animation_test"); // new to the character: hailstone.ini's
+    CHECK(c.get_string("display.render_scale") == "100");               // its own value stays
+    CHECK_FALSE(c.get("gamepad.bind.a"));                               // cleared stays cleared
+    for (const auto& e : c.entries()) CHECK(e.first != Config::kCleared);
+    Config disk;
+    REQUIRE(disk.load(one));
+    CHECK(disk.get_string("display.animation_packs") == "animation_test"); // written into the file: its own now
+    CHECK_FALSE(disk.get("gamepad.bind.a"));
+
+    // Copied once: a later change in hailstone.ini does not reach it.
+    c.detach_character();
+    c.set("display.animation_packs", "");
+    REQUIRE(c.save(shared_file));
+    REQUIRE(c.attach_character(one));
+    CHECK(c.get_string("display.animation_packs") == "animation_test");
+
+    // Setting a cleared key again takes it off the list; cleared again, it stays cleared.
+    c.set("gamepad.bind.a", "duck");
+    c.erase("gamepad.bind.a");
+    REQUIRE(c.save(shared_file));
+    c.detach_character();
+    REQUIRE(c.attach_character(one));
+    CHECK_FALSE(c.get("gamepad.bind.a"));
 }

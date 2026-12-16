@@ -80,6 +80,7 @@
 #include "plugin/lua_keep.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
+#include "ui/text_floor.h"
 #include "ui/ui_ini.h"
 #include "ui/lua/paint_tracking.h"
 
@@ -113,16 +114,17 @@ struct MapFont {
     float height = 12.0f; // in original pixels
 };
 
-MapFont map_font(int index) {
-    int n = std::clamp(index, 1, 6);
+// File offsets stay in original pixels. Only the drawn font and its measured box follow the text floor.
+MapFont map_font(int index, float scale = 0.0f) {
+    const int n = std::clamp(index, 1, 6);
     MapFont f;
     f.font = ui::ui_font(n);
-    if (f.font) {
-        f.scale = f.font->LegacySize / kFontPixels[static_cast<std::size_t>(n)];
-        f.height = f.font->LegacySize / f.scale;
-    } else {
-        f.height = kFontPixels[static_cast<std::size_t>(n)];
+    f.height = kFontPixels[static_cast<std::size_t>(n)];
+    if (scale > 0.0f) {
+        const float pixels = f.font ? f.height * scale : ImGui::GetFontSize();
+        f.height = ui::floor_text_px(pixels, ui::text_floor_px()) / scale;
     }
+    if (f.font) f.scale = f.font->LegacySize / f.height;
     return f;
 }
 
@@ -1798,8 +1800,8 @@ int DrawMap(lua_State* L) {
         line(gx - 2, gy, gx + 3, gy, col);
         line(gx, gy - 2, gx, gy + 3, col);
         if (!show_label || mk.mark.label.empty()) return;
-        MapFont f = map_font(1);
-        float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
+        MapFont f = map_font(1, k);
+        const float fs = f.height * k;
         ImVec2 tp = S(gx + 4, gy - std::trunc(f.height / 2));
         dl->AddText(f.font, fs, ImVec2(std::trunc(tp.x), std::trunc(tp.y)), col, mk.mark.label.c_str(), nullptr, 300.0f * k);
     };
@@ -1977,16 +1979,16 @@ int DrawMap(lua_State* L) {
         ImU32 col = lit ? color(kHighlight) : faded(color(l.color), v.z_fade(l.pos.z, feet));
         line(p.x - 1, p.y, p.x + 2, p.y, col);
         line(p.x, p.y - 1, p.x, p.y + 2, col);
-        float lh = static_cast<float>(l.height);
+        const MapFont f = map_font(l.size - 1, k);
         float offx = static_cast<float>(l.offset_x), offy = static_cast<float>(l.offset_y);
         if (v.labels_active) {
             float ex, ey;
             if (std::abs(l.offset_x) < 5) {
                 ex = p.x + 4;
-                ey = p.y + offy + static_cast<float>(l.height / 2);
+                ey = p.y + offy + std::trunc(f.height / 2);
             } else if (l.width < std::abs(l.offset_x)) {
                 ex = p.x - 4;
-                ey = p.y + offy + static_cast<float>(l.height / 2);
+                ey = p.y + offy + std::trunc(f.height / 2);
             } else {
                 ex = p.x;
                 ey = l.offset_y < 1 ? p.y - 5 : p.y + 5;
@@ -1996,11 +1998,10 @@ int DrawMap(lua_State* L) {
         if (!(v.labels_active || lit) || l.text.empty()) continue;
         float tx = p.x + offx, ty = p.y + offy;
         if (lit && ((l.offset_x == 0 && l.offset_y == 0) || !v.labels_active)) {
-            tx = p.x - static_cast<float>(l.width / 2);
-            ty = p.y - lh - 2;
+            tx = p.x - std::trunc(text_width(f, l.text) / 2);
+            ty = p.y - f.height - 2;
         }
-        MapFont f = map_font(l.size - 1);
-        float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
+        const float fs = f.height * k;
         ImVec2 at = S(tx, ty);
         dl->AddText(f.font, fs, ImVec2(std::trunc(at.x), std::trunc(at.y)), col, l.text.c_str(), nullptr, 300.0f * k);
     }
@@ -2019,8 +2020,8 @@ int DrawMap(lua_State* L) {
         line(gx - 2, gy, gx + 3, gy, col);
         line(gx, gy - 2, gx, gy + 3, col);
         if (!(v.labels_active || lit) || mk.mark.label.empty()) continue;
-        MapFont f = map_font(1);
-        float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
+        MapFont f = map_font(1, k);
+        const float fs = f.height * k;
         ImVec2 tp = S(gx + 4, gy - std::trunc(f.height / 2));
         dl->AddText(f.font, fs, ImVec2(std::trunc(tp.x), std::trunc(tp.y)), col, mk.mark.label.c_str(), nullptr,
                     300.0f * k);
@@ -2037,10 +2038,10 @@ int DrawMap(lua_State* L) {
             const float d[4][4] = {{3, -3, -4, 4}, {-3, -3, 4, 4}, {4, -3, -3, 4}, {-2, -3, 5, 4}};
             for (const auto& o : d) line(gx + o[0], gy + o[1], gx + o[2], gy + o[3], col);
             if (lit) {
-                MapFont f = map_font(1);
+                MapFont f = map_font(1, k);
                 std::string name = game::display_name(sp.name);
                 float extent = text_width(f, sp.name);
-                float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
+                const float fs = f.height * k;
                 dl->AddText(f.font, fs, S(gx - std::trunc(extent / 2), gy - f.height - 2), col, name.c_str(), nullptr, 500.0f * k);
             }
         }
@@ -2081,9 +2082,9 @@ int DrawMap(lua_State* L) {
     // "Range = n" in black at the bottom right.
     std::string range = s.str(h, kEqStrRange, {std::to_string(v.range)});
     if (!range.empty()) {
-        MapFont f = map_font(1);
+        MapFont f = map_font(1, k);
         float extent = std::trunc(text_width(f, range));
-        float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
+        const float fs = f.height * k;
         dl->AddText(f.font, fs, S(std::trunc(cw) - extent, std::trunc(ch) - std::round(f.height)), IM_COL32(0, 0, 0, 255),
                     range.c_str());
     }
@@ -2261,7 +2262,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     std::optional<ImVec2> selected_at;
     if (zv.labels && normal_labels) {
         ImFont* f = ImGui::GetFont();
-        float fs = ImGui::GetFontSize();
+        const float fs = ui::floor_text_px(ImGui::GetFontSize(), ui::text_floor_px());
         float best_distance = FLT_MAX;
         for (auto& l : v.labels) {
             if (!v.label_shown(l, feet) || l.text.empty()) continue;
@@ -2340,7 +2341,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         dl->AddLine(ImVec2(q.x, q.y - 2.0f * w), ImVec2(q.x, q.y + 3.0f * w), col, w);
         if (!zv.labels || mk.mark.label.empty()) return;
         ImFont* f = ImGui::GetFont();
-        float fs = ImGui::GetFontSize();
+        const float fs = ui::floor_text_px(ImGui::GetFontSize(), ui::text_floor_px());
         ImVec2 tp(q.x + 4.0f * w, q.y - fs / 2);
         dl->AddText(f, fs, ImVec2(tp.x + 1, tp.y + 1), faded(IM_COL32(0, 0, 0, 200), fade), mk.mark.label.c_str());
         dl->AddText(f, fs, tp, col, mk.mark.label.c_str());
@@ -2378,7 +2379,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
                 continue;
             }
             ImFont* f = ImGui::GetFont();
-            float fs = ImGui::GetFontSize();
+            const float fs = ui::floor_text_px(ImGui::GetFontSize(), ui::text_floor_px());
             ImVec2 tp(q.x + 4.0f * w, q.y - fs / 2);
             dl->AddText(f, fs, ImVec2(tp.x + 1, tp.y + 1), faded(IM_COL32(0, 0, 0, 200), fade), mk.mark.label.c_str());
             dl->AddText(f, fs, tp, faded(color(mk.mark.rgb, 255), fade), mk.mark.label.c_str());
@@ -2598,11 +2599,11 @@ int DrawAtlas(lua_State* L) {
         if (l.image) picture(*l.image);
     // The labels: the text's extent in its font on a 0x64000000 box, white.
     for (const auto& l : page.labels) {
-        MapFont f = map_font(l.font);
+        MapFont f = map_font(l.font, k);
         float tw = text_width(f, l.text), th = f.height;
         ImVec2 a = P(static_cast<float>(l.x), static_cast<float>(l.y));
         dl->AddRectFilled(a, ImVec2(a.x + tw * k, a.y + th * k), IM_COL32(0, 0, 0, 0x64));
-        float fs = f.font ? f.font->LegacySize / f.scale * k : ImGui::GetFontSize();
+        const float fs = f.height * k;
         dl->AddText(f.font, fs, a, IM_COL32(255, 255, 255, 255), l.text.c_str());
     }
     ImGui::Dummy(ImVec2(std::max(pw, 1.0f), std::max(ph, 1.0f)));
@@ -2663,6 +2664,7 @@ int MapVanilla(lua_State* L) {
     lua_pushboolean(L, h.map_filters && h.map_filters->vanilla_mode());
     return 1;
 }
+// hs.EndFind() ends the current Find path.
 int EndFind(lua_State* L) {
     UiHost& h = *host_of(L);
     if (h.conn && h.conn->player_path().active()) h.conn->stop_find_path();
@@ -3425,6 +3427,7 @@ int ShowZoneMap(lua_State* L) {
     else s.load_zone(h, game::zone_short_name(id), false);
     return 0;
 }
+// title, shortName, own = hs.MapZoneShown() identifies the displayed zone and whether it is the current zone.
 int MapZoneShown(lua_State* L) {
     MapState& s = *state_of(L);
     UiHost& h = *host_of(L);

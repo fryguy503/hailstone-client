@@ -20,6 +20,7 @@
 #include "assets/legacy_particles.h"
 #include "assets/model_points.h"
 #include "assets/pfs.h"
+#include "assets/dds_mips.h"
 #include "assets/texture.h"
 #include "assets/wld.h"
 #include "assets/wld_detail.h"
@@ -89,6 +90,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         // WAV, MP3 and Ogg Vorbis, by the data (audio/pcm.h).
         (void)hailstone::audio::decode_sound(in);
 #elif defined(HAILSTONE_FUZZ_TEXTURE)
+        (void)hailstone::assets::dds_mip_tail(in, in.size(), 4096);
         (void)hailstone::assets::decode_texture(in);
         (void)hailstone::assets::decode_cube_as_octahedral(in, 16);
         (void)hailstone::assets::decode_jpeg(in);

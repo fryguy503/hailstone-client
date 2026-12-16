@@ -72,23 +72,27 @@ end
 
 -- (the focus starts on Cancel, the pack's rule for a question (dialogs.lua): an A carried over must not answer it)
 local function askDelete(v)
-  st.confirm, st.home = v.selected, false
+  st.confirm, st.home = v.revision, false
+  ui.CaptureKeyboard()
   F:want("##delno")
 end
 
 local function askHome(v)
-  st.confirm, st.home = v.selected, true
+  st.confirm, st.home = v.revision, true
+  ui.CaptureKeyboard()
   F:want("##delno")
 end
 
 -- The question before a delete (or a Return Home), over the window: Cancel has the focus; Delete (Return Home)
 -- answers it, B or Cancel keeps the character as it is.
 local function drawConfirm(v, wx0, wy0, wx1, wy1)
-  local c = v.characters[st.confirm]
-  if not c or v.busy or (st.home and not c.canGoHome) then
+  local c = v.characters[v.selected]
+  if st.confirm ~= v.revision or not c or v.busy or (st.home and not c.canGoHome) then
     st.confirm = nil
+    F:want(nil)
     return
   end
+  ui.CaptureKeyboard()
   local title = st.home and ("Return " .. c.name .. " home?") or ("Delete " .. c.name .. "?")
   local note = st.home and c.homeQuestion or "This cannot be undone."
   ui.DrawRectFilled(wx0, wy0, wx1, wy1, 0, 0, 0, 0.55, px(18))
@@ -104,17 +108,17 @@ local function drawConfirm(v, wx0, wy0, wx1, wy1)
   T.unfont()
   local bw = (w - px(48) - px(16)) / 2
   P.at(x0 + px(24), y0 + h - px(24) - px(72))
-  if P.button(F, "##delyes", st.home and "Return Home" or "Delete", bw, px(72), { primary = true, glyph = "a" }) then
+  if P.button(F, "##delyes", st.home and "Return Home" or "Delete", bw, px(72), { glyph = "a" }) then
     st.confirm = nil
     if st.home then
-      API.pregame.CharacterSelectDo("home")
+      API.pregame.CharacterSelectDo("home", v.revision)
     else
-      API.pregame.CharacterSelectDo("delete")
+      API.pregame.CharacterSelectDo("delete", v.revision)
       F:want("##create")
     end
   end
   ui.SameLine(0, px(16))
-  if P.button(F, "##delno", "Cancel", bw, px(72), { glyph = "b" }) or P.press("b") then
+  if P.button(F, "##delno", "Cancel", bw, px(72), { primary = true, glyph = "b" }) or P.press("b") then
     st.confirm = nil
     F:want(nil)
     st.list.focusNext = math.max(1, st.sel - st.list.offset)

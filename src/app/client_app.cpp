@@ -116,6 +116,7 @@ int ClientApp::run() {
     std::optional<double> bench_left_at; // when the bench asked to leave
     UiBenchSample bench_ui_frame;
     UiBenchTotals bench_ui;
+    BenchCrowd crowd;
     std::uint64_t bench_gpu_serial = 0;
     std::vector<render::GpuSection> bench_gpu_frame;
     std::vector<BenchGpuPass> bench_gpu_passes;
@@ -198,9 +199,15 @@ int ClientApp::run() {
         const auto bench_count = bench.times().size();
         if (bench_count < before_bench) {
             bench_ui = {};
+            crowd = {};
             bench_gpu_passes.clear();
         }
         if (bench_count > before_bench) {
+            if (conn_) crowd.spawns += conn_->world().spawns.size();
+            if (actor_renderer_) {
+                crowd.instances += actor_renderer_->stats().instances;
+                crowd.draws += actor_renderer_->stats().draws;
+            }
             bench_ui.add(bench_ui_frame);
             add_bench_gpu_passes(bench_gpu_passes, bench_gpu_frame);
         }
@@ -210,6 +217,7 @@ int ClientApp::run() {
             const std::string zone = conn_ ? conn_->world().zone_short_name : std::string();
             log::info("{}", bench_line(zone, bench_stats(bench.times()), bench_memory(vk_)));
             const double count = static_cast<double>(bench_count);
+            log::info("{}", crowd.line(bench_count));
             log::info("bench-ui: fps_cap={} repaint_frames={} reused_frames={} lua_mean_ms={:.5f} "
                       "record_mean_ms={:.5f} lua_mean_bytes={:.2f} gpu_ui_mean_ms={:.5f} gpu_samples={}",
                       ui_refresh_fps_, bench_ui.paints, bench_ui.reuses, bench_ui.lua_ms / count,
@@ -435,6 +443,7 @@ int ClientApp::run() {
             // CreatePlayerActor once a spawn's actor can be made (the zone is in): whether its model is the
             // Human fallback, and whether it has a tunic point (InitAnimationTracks' +0x34) for the height fix-up.
             game::WorldState::ActorModelFn actor_model;
+            poll_debug_anipack();
             if (actor_renderer_ && screen_ == Screen::InGame) {
                 actor_renderer_->poll_models(conn_->world().height_tables);
                 const float clip = game::actor_clip_distance(actor_clip_plane_, view_.far_plane);
@@ -833,6 +842,7 @@ int ClientApp::run() {
                     scene_light.special_ambient *= static_cast<float>(ambient_light_) / 100.0f;
                 if (zone_renderer_) {
                     zone_renderer_->set_scene_light(scene_light);
+                    zone_renderer_->stream_textures(*f, camera_.position);
                     zone_renderer_->set_classic_smooth(lighting_mode_ == render::LightingMode::SmoothClassic);
                 }
                 // The zone objects that play their own animation, drawn where the zone's animation clock has them now.
@@ -961,6 +971,18 @@ int ClientApp::run() {
                     render::set_screen(lighting, camera_.ao_view(width, height, lit.far_plane).near_plane, lit.far_plane,
                                        f->extent.width, f->extent.height, t);
                     render::set_weather(lighting, weather_look_);
+                    const auto& quality = vk_.scene_options().quality;
+                    world_detail_.update(lighting, ambient_probe_, camera_.position, quality, outdoor, dt);
+                    if (quality.world_fx && in_game) {
+                        world_detail_.track(0, feet_, 6.0f);
+                        for (const auto& [id, s] : conn_->world().spawns) {
+                            const auto p = s.display_valid ? s.display_position : s.position;
+                            if (id == conn_->world().player_id || s.is_corpse || id == conn_->standing_on() ||
+                                glm::distance(p, camera_.position) > 65.0f) continue;
+                            world_detail_.track(id, p - glm::vec3(0, 0, s.heights.avatar_height), s.size);
+                        }
+                        world_detail_.write_marks(lighting);
+                    }
                     // A zone floating in the sky keeps its painted sky below the horizon (render::horizon_open_below).
                     if (!(zone_ && render::horizon_open_below(zone_->name)))
                         horizon_haze = glm::vec4(glm::vec3(lighting.haze_color), 1.0f);
@@ -1000,6 +1022,7 @@ int ClientApp::run() {
                 lap.mark("plan point shadows");
                 settle_frame_.shadow_builds = point_builds.size();
                 if (zone_renderer_) {
+                    zone_renderer_->update_ray_light(*f, lighting);
                     zone_renderer_->set_lighting(lighting);
                     zone_renderer_->share_light_grid(*f);
                     zone_renderer_->set_depth_prepass(vk_.scene_options().depth_prepass);
@@ -1013,8 +1036,13 @@ int ClientApp::run() {
                     for (const auto& p : conn_->zone_points()) points.push_back({p.number, p.zone_id, p.x, p.y, p.z});
                     const auto zid = static_cast<std::uint32_t>(conn_->zone_id());
                     ui_host_.zone_exits.clear();
+                    if (zone_renderer_ && zone_renderer_->horizon_build())
+                        exit_skyline_ = std::make_unique<render::HorizonSkyline>(zone_renderer_->horizon_build()->skyline);
                     for (const auto& g :
                          game::collect_zone_exits(zone_->regions, zone_->bounds_min, zone_->bounds_max, points, zid)) {
+                        if (exit_skyline_)
+                            render::horizon_destination(*exit_skyline_, glm::vec2((g.lo + g.hi) * 0.5f),
+                                                        game::zone_short_name(g.zone_id));
                         UiHost::ZoneExit e;
                         e.zone_id = g.zone_id;
                         for (int i = 0; i < 3; ++i) {
@@ -1137,6 +1165,11 @@ int ClientApp::run() {
             // Not over a zone floating in the sky: its painted dome has its clouds below (render::horizon_open_below).
             sky_frame.atmosphere = !(zone_ && render::horizon_open_below(zone_->name));
             sky_frame.mirror_below = !sky_frame.atmosphere;
+            if (in_game && outdoor && horizon_hills_ && !under_water && zone_renderer_ && zone_renderer_->horizon_build()) {
+                sky_frame.skyline = exit_skyline_ ? exit_skyline_.get() : &zone_renderer_->horizon_build()->skyline;
+                sky_frame.eye = camera_.position;
+                sky_frame.haze_length = haze.length;
+            }
             sky_frame.to_sun = sky_day.to_sun;
             sky_frame.to_moon = sky_day.to_moon;
             sky_frame.blood_moon = sky_day.blood_moon;
@@ -1159,6 +1192,10 @@ int ClientApp::run() {
         render::SceneRecorder& rec = *scene_recorder_;
         // While it records in parallel, the laps below (frame_sections) time only the queuing ("... queued"); the
         // recording itself is in "scene record (opaque)" and "scene record".
+        if (scene && modern && zone_renderer_)
+            zone_renderer_->prepare_reflection(*f, render::jittered(plain_proj, vk_.projection_jitter()) * camera_.view(),
+                                               camera_.position, sky_drawn ? sky_renderer_->cloud_shade() : VkDescriptorImageInfo{},
+                                               actor_renderer_.get(), world_objects_ ? world_objects_->renderer() : nullptr);
         rec.begin_frame(*f, scene && parallel_record_);
         // The loading screen's backdrop is black (ui::loading_overlay's too, while the zone settles behind it).
         vk_.begin_scene(*f, screen_ == Screen::Loading ? glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)
@@ -1182,7 +1219,8 @@ int ClientApp::run() {
             // The colour grade: the time of day, the weather and the zone's fog hue (render/atmosphere.h).
             render::Daylight day = render::daylight(sky_hour, outdoor, moon_phase_, blood_moon_);
             const auto g = render::color_grade(day, outdoor, render::linear_color(view_.fog_color), weather_look_.storm);
-            vk_.set_color_grade(glm::vec4(g.tint, g.saturation));
+            vk_.set_color_grade(world_detail_.grade(glm::vec4(g.tint, g.saturation),
+                                                     render::linear_color(view_.fog_color)));
         }
         // God rays from the sun, in the open under a sky (not under water or a storm's cover).
         if (scene && modern && outdoor && (!fog_frame || fog_frame->sky)) {
@@ -1247,6 +1285,10 @@ int ClientApp::run() {
                         zone_renderer_->draw_depth(fr, vp, camera_.position, lit, t);
                     });
                 scene_mark(*f, "zone depth prepass");
+                if (modern && vk_.scene_options().depth_prepass && zone_renderer_->gpu_visibility()) {
+                    rec.flush(*f);
+                    zone_renderer_->cull_opaque(*f);
+                }
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw(fr, vp, camera_.position, lit, t, first);
                 });
@@ -1536,6 +1578,73 @@ int ClientApp::run() {
     return 0;
 }
 
+void ClientApp::poll_debug_anipack() {
+    if (const auto reloaded = assets::finish_animation_pack_reload()) {
+        if (anipack_reload_quiet_)
+            log::info("animation pack: {} models read again, {} clips", reloaded->models, reloaded->clips);
+        else if (conn_)
+            conn_->ui_message(std::format("[debug_anipack] Animation packs read again: {} models, {} clips; each "
+                                          "animation changes as it next starts.", reloaded->models, reloaded->clips));
+        anipack_reload_quiet_ = false;
+    }
+    // The Options window's animation pack: read again once no reload is running (a running one read the old list).
+    if (anipack_reload_wanted_ && assets::start_animation_pack_reload()) {
+        anipack_reload_wanted_ = false;
+        anipack_reload_quiet_ = true;
+    }
+    if (debug_anipack_list_ &&
+        debug_anipack_list_->reading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        DebugAnipackListing listing = std::move(*debug_anipack_list_);
+        debug_anipack_list_.reset();
+        const auto files = listing.reading.get();
+        if (!conn_) return;
+        const std::string what = listing.filter.empty() ? "" : std::format(" containing \"{}\"", listing.filter);
+        if (files.empty())
+            conn_->ui_message(std::format("[debug_anipack_list] No pack has a file for {} (or its donor).", listing.code));
+        for (const auto& f : files) {
+            conn_->ui_message(std::format("[debug_anipack_list] {}: {} animations{}", path_utf8(f.file), f.names.size(),
+                                          what));
+            // Several to a line: a file holds a couple of hundred.
+            std::string line;
+            for (const auto& n : f.names) {
+                if (!line.empty() && line.size() + n.size() > 120) {
+                    conn_->ui_message("  " + line);
+                    line.clear();
+                }
+                line += (line.empty() ? "" : ", ") + n;
+            }
+            if (!line.empty()) conn_->ui_message("  " + line);
+        }
+    }
+    if (!debug_anipack_read_ || debug_anipack_read_->reading.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    DebugAnipackRead read = std::move(*debug_anipack_read_);
+    debug_anipack_read_.reset();
+    auto lookup = read.reading.get();
+    if (!conn_) return;
+    const bool same_model = actor_renderer_ && actor_renderer_->spawn_model(read.id) == read.model;
+    auto& found = lookup.found;
+    if (!found) {
+        if (lookup.files == 0)
+            return conn_->ui_message(std::format("[debug_anipack_play] No pack has a file for {} (or its donor).",
+                                                 read.model->code));
+        if (lookup.near.empty())
+            return conn_->ui_message(std::format("[debug_anipack_play] No animation named {} in {}'s pack files.",
+                                                 read.name, read.model->code));
+        std::string names;
+        for (const auto& n : lookup.near) names += (names.empty() ? "" : ", ") + n;
+        return conn_->ui_message(std::format("[debug_anipack_play] No animation named {}; did you mean: {}", read.name,
+                                             names));
+    }
+    if (!same_model) return conn_->ui_message("[debug_anipack_play] Your model changed while it was read; ask again.");
+    const float seconds = found->clip.duration_seconds();
+    actor_renderer_->set_debug_clip(read.id, std::make_shared<const assets::AnimationClip>(std::move(found->clip)),
+                                    read.model);
+    conn_->ui_message(std::format("[debug_anipack_play] {} plays {} from {} ({:.2f} s), looping; /debug_anipack_play "
+                                  "off ends it.", read.model->code, found->name, path_utf8(found->file.filename()),
+                                  seconds));
+}
+
 void ClientApp::retire_world_geometry() {
     if (automation_) automation_->world_placement_cancel();
     world_anchors_.clear();
@@ -1810,6 +1919,19 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         const double bolt_now = bolt_clock();
         if (spell_bolts_ && lighting_mode_ == render::LightingMode::Modern)
             spell_bolts_->take_cues(*conn_, cues, bolt_now);
+        if (vk_.scene_options().quality.world_fx && lighting_mode_ == render::LightingMode::Modern) {
+            const auto& world = conn_->world();
+            for (const auto& cue : cues) {
+                if (cue.stage != 2 || !cue.target) continue;
+                const auto it = world.spawns.find(cue.target);
+                if (it == world.spawns.end()) continue;
+                const auto& actor = it->second;
+                auto point = actor.display_valid ? actor.display_position : actor.position;
+                point.z -= actor.heights.avatar_height;
+                if (glm::distance(point, camera_.position) < 65.0f)
+                    world_detail_.impact(point, actor.size * 0.25f, static_cast<float>(cue.delay));
+            }
+        }
         update_guide();
         spell_particles_->set_guide_line(guide_.line(), guide_.direction_only());
         spell_particles_->set_paths_visible(ui_.visible());

@@ -9,6 +9,7 @@
 // the roots, into the haze. Classic: the scene's one light.
 
 #include "lighting.glsl"
+#include "coverage.glsl"
 
 // render/scene_lighting.h SceneLighting.
 layout(std430, set = 0, binding = 0) readonly buffer Lighting {
@@ -67,7 +68,12 @@ void main() {
                        lighting.reveal_roof))
         discard;
     vec4 c = texture(textures[nonuniformEXT(v_texture)], v_uv);
-    if (c.a < 0.5) discard;
+    // Thin silhouettes get fractional coverage rather than flickering between
+    // fully opaque and absent as the wind moves a blade across a pixel.
+    gl_SampleMask[0] = -1;
+    if (frame.params.y > 1.0) {
+        gl_SampleMask[0] = coverage_sample_mask(alpha_coverage(c.a, 0.5), gl_FragCoord.xy, int(frame.params.y));
+    } else if (c.a < 0.5) discard;
     vec3 albedo = to_linear(c.rgb) * v_tint;
     if (frame.classic.w < 0.5) {
         o_color = vec4(albedo * v_light, 1.0);
@@ -79,6 +85,6 @@ void main() {
     vec3 light = (v_light + lighting.light.rgb * ndl) * roots;
     vec3 surface = albedo * max(light, vec3(lighting.params.w));
     o_color = vec4(apply_haze(surface, v_world, lighting.camera, lighting.haze, lighting.haze_color, lighting.to_light,
-                              lighting.light),
+                              lighting.light, lighting.detail, lighting.time.x),
                    1.0);
 }

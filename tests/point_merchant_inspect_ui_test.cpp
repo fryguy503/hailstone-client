@@ -131,6 +131,16 @@ TEST_CASE("Adventure merchant (LDoN): a right click on a good inspects it") {
     app::UiApi api(host);
     Lua lua(api);
     check_inspect(rig, lua, "NewPointMerchantWnd", "NewPointMerchant_ItemList", 5678, "Ring of Takish");
+    REQUIRE(lua.flag(R"(
+        win, list = 'NewPointMerchantWnd', 'NewPointMerchant_ItemList'
+        rev, rows = hs.ListRange(win, list, 1, 1)
+        return rows[1][1] == 'Ring of Takish'
+    )"));
+    conn.receive_zone_packet_for_test(text_packet(net::Op::AdventureMerchantResponse, std::string(1, '\x02'),
+                                                  "^Cloak of Guk|1234|150|1|0|1|65535|65535^Ring of Takish|5679|40|5|0|1|65535|65535"));
+    REQUIRE(conn.adventure_merchant().items.at(1).item_id == 5679);
+    CHECK_FALSE(lua.flag("return hs.ListActivate(win, list, 1, rows[1].token, 'right')"));
+    CHECK(lua.flag("local n, page = hs.ListRange(win, list, 1, 1, rev); return n ~= rev and page[1][1] == rows[1][1]"));
     ImGui::DestroyContext(ctx);
 }
 
@@ -151,6 +161,16 @@ TEST_CASE("Alternate currency merchant: a right click on a good inspects it") {
     app::UiApi api(host);
     Lua lua(api);
     check_inspect(rig, lua, "PointMerchantWnd", "PointMerchant_ItemList", 1002, "Old Boot");
+    REQUIRE(lua.flag(R"(
+        win, list = 'PointMerchantWnd', 'PointMerchant_ItemList'
+        rev, rows = hs.ListRange(win, list, 1, 1)
+        return rows[1][1] == 'Old Boot'
+    )"));
+    conn.receive_zone_packet_for_test(text_packet(net::Op::AltCurrencyMerchantReply, "",
+                                                  "31|1|31|2^Shiny Ring|1001|25|0|1|65535|65535^Old Boot|1003|3|0|1|1|2"));
+    REQUIRE(conn.point_merchant().list.items.at(1).item_id == 1003);
+    CHECK_FALSE(lua.flag("return hs.ListActivate(win, list, 1, rows[1].token, 'right')"));
+    CHECK(lua.flag("local n, page = hs.ListRange(win, list, 1, 1, rev); return n ~= rev and page[1][1] == rows[1][1]"));
     ImGui::DestroyContext(ctx);
 }
 

@@ -216,8 +216,7 @@ public:
             if (trash_sel_) c.mail_undelete({trash_sel_});
             trash_sel_ = 0;
         } else if (id == "ButtonTrashEmpty") {
-            c.mail_empty_trash();
-            trash_sel_ = 0;
+            ask_empty_trash(host);
         } else if (id == "AddressBookButton") {
             address_book_ui().open = !address_book_ui().open;
         } else {
@@ -228,6 +227,42 @@ public:
     }
 
 private:
+    static std::vector<std::uint32_t> trash_ids(const game::MailState& m) {
+        std::vector<std::uint32_t> ids;
+        for (const auto& [id, h] : m.headers)
+            if (h.status == game::MailStatus::Trash) ids.push_back(id);
+        return ids;
+    }
+
+    static void ask_empty_trash(UiHost& host, bool changed = false) {
+        auto* conn = host.conn;
+        const auto& m = conn->mail();
+        if (confirm_open(host) || !m.window_open || m.current < 0 ||
+            static_cast<std::size_t>(m.current) >= m.mailboxes.size()) return;
+        auto ids = trash_ids(m);
+        if (ids.empty()) return;
+        const auto box = static_cast<std::size_t>(m.current);
+        UiHost::Confirm q;
+        q.action_label = "Empty Trash";
+        if (changed) q.text = "The messages in Trash changed. Please check again.\n\n";
+        q.text += std::format("Permanently delete all {} message{} in {}'s Trash, including any hidden by search? "
+                              "This cannot be undone.", ids.size(), ids.size() == 1 ? "" : "s",
+                              game::mail_short_name(m.mailboxes[box]));
+        q.done = [&host, conn, context = conn->interaction_context(), box, name = m.mailboxes[box],
+                  ids = std::move(ids)](bool yes) {
+            if (!yes || host.conn != conn || !host.in_game || conn->interaction_context() != context) return;
+            const auto& now = conn->mail();
+            if (!now.window_open || static_cast<std::size_t>(now.current) != box || box >= now.mailboxes.size() ||
+                now.mailboxes[box] != name) return;
+            if (trash_ids(now) != ids) {
+                ask_empty_trash(host, true);
+                return;
+            }
+            conn->mail_empty_trash();
+        };
+        ask_client_confirm(host, std::move(q));
+    }
+
     // CMailWnd_BuildMessageSTML @0x6c36e0.
     std::string view(UiHost& host, const game::MailHeader& h) {
         auto label = [&](std::uint32_t s, const std::string& v) {

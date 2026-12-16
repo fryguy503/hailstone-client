@@ -122,6 +122,7 @@ int ItemExpTransfer(lua_State* L) {
     return 1;
 }
 
+// ok = hs.ItemExpTransferSelect(side, token) selects "source" or "destination". An empty string clears the slot.
 int ItemExpTransferSelect(lua_State* L) {
     auto& h = transfer_host(L);
     std::uint64_t id = 0;
@@ -135,6 +136,7 @@ int ItemExpTransferSelect(lua_State* L) {
     return 1;
 }
 
+// ok = hs.ItemExpTransferConfirm(source, destination, revision) requests the observed transfer if still current.
 int ItemExpTransferConfirm(lua_State* L) {
     auto& h = transfer_host(L);
     std::uint64_t source = 0, destination = 0, revision = 0;
@@ -168,6 +170,7 @@ const net::Item* displayed_transfer_item(UiHost& h, std::string_view screen) {
     return nullptr;
 }
 
+// ok = hs.ItemDisplayCanTransfer(screen) checks whether the displayed item can start an evolving transfer.
 int ItemDisplayCanTransfer(lua_State* L) {
     std::size_t length = 0;
     const char* name = luaL_checklstring(L, 1, &length);
@@ -175,6 +178,7 @@ int ItemDisplayCanTransfer(lua_State* L) {
     return 1;
 }
 
+// ok = hs.ItemDisplayTransfer(screen) selects the displayed item as the transfer source.
 int ItemDisplayTransfer(lua_State* L) {
     auto& h = transfer_host(L);
     std::size_t length = 0;

@@ -37,13 +37,11 @@ layout(push_constant) uniform Push {
 } pc;
 
 layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec3 in_normal;
+layout(location = 1) in vec2 in_normal;
 layout(location = 2) in vec2 in_uv;
 layout(location = 3) in vec4 in_color;
 layout(location = 4) in vec2 in_uv2;
 layout(location = 5) in vec4 in_color2;
-layout(location = 6) in vec3 in_point_light;
-layout(location = 7) in vec4 in_sway; // the wind's hold on a plant's vertex (lighting.glsl wind_offset)
 // Per instance (lighting.glsl instance_point): an instanced model's placement, the identity for the zone's own.
 layout(location = 8) in vec4 in_row0;
 layout(location = 9) in vec4 in_row1;
@@ -95,10 +93,32 @@ float fog_factor(vec3 p) {
 const uint kFlagMultiPass = 4u; // add the lights.wld point lights (MPL path)
 const uint kModeWldDetail = 6u;  // a classic region's detail pass (zone.frag)
 
+// Undo assets::octahedral_uv after signed normalized vertex fetch. instance_normal normalizes the result.
+vec3 zone_normal(vec2 p) {
+    vec3 n = vec3(p, 1.0 - abs(p.x) - abs(p.y));
+    n.xy += mix(vec2(-1.0), vec2(1.0), lessThan(p, vec2(0.0))) * max(-n.z, 0.0);
+    return n;
+}
+
+// HorizonFace motion. The depth pass uses this same vertex path with different material flags.
+// Whole cycles in SceneLighting's 1024 seconds avoid a jump in the motion vectors at the wrap.
+vec3 scenery_position(vec3 p, float seconds) {
+    float phase = seconds * (6.28318530718 / 1024.0);
+    if (in_light_or_sway.w == -2.0) {
+        p.xy += in_light_or_sway.xy * sin(phase * 6.0 + in_light_or_sway.z);
+        p.z += 0.65 * sin(phase * 220.0 + in_light_or_sway.z);
+    } else if (in_light_or_sway.w == -3.0) {
+        vec2 hub = in_light_or_sway.xz;
+        float a = phase * 80.0;
+        p.xz = hub + mat2(cos(a), sin(a), -sin(a), cos(a)) * (p.xz - hub);
+    }
+    return p;
+}
+
 void main() {
-    const int motion = vertex_motion(in_normal_row1.w, in_point_light.x);
+    const int motion = vertex_motion(in_normal_row1.w);
     vec3 position = instance_point(motion_point(in_position, motion, 0), in_row0, in_row1, in_row2);
-    vec3 n = instance_normal(motion_normal(in_normal, motion), in_normal_row0, in_normal_row1, in_normal_row2);
+    vec3 n = instance_normal(motion_normal(zone_normal(in_normal), motion), in_normal_row0, in_normal_row1, in_normal_row2);
     vec4 color = in_color * in_tint;
     v_uv = in_uv;
     v_uv2 = in_uv2;
@@ -112,18 +132,18 @@ void main() {
                                     scene.directional.rgb, scene.direction.xyz);
     // The multi-pass path adds one pass per point light; the per-vertex sum of
     // the saturated light terms is precomputed (lights are static).
-    v_point = (pc.tex2.z & kFlagMultiPass) != 0u ? in_point_light : vec3(0.0);
+    v_point = (pc.tex2.z & kFlagMultiPass) != 0u ? in_light_or_sway.xyz : vec3(0.0);
     rgb += v_point;
     v_light = vec4(rgb, 1.0);
-    vec4 sway = instance_sway(in_sway, in_row0, in_row1, in_normal_row0.w);
-    vec3 p = position + wind_offset(position, sway, scene.wind, scene.time.x);
+    vec4 sway = instance_sway(zone_sway(), in_row0, in_row1, in_normal_row0.w);
+    vec3 p = scenery_position(position, scene.time.x) + wind_offset(position, sway, scene.wind, scene.time.x);
     if (pc.tex2.y == kModeWldDetail) {
         // The batch's TEXTUREFACTOR alpha (the region draw, 0x10018e2e): d = how far the camera is outside the
         // batch's box along x plus along y (box: in_uv2 min x, min y; in_point_light max x, max y); drawn while
         // d < min(600, FogEnd x 1.414), alpha min(160, round((1 - d / 600) x 255)); the pass's alpha is it x the
         // vertex alpha.
         vec2 c = scene.camera_pos.xy;
-        vec2 lo = in_uv2, hi = in_point_light.xy;
+        vec2 lo = in_uv2, hi = in_light_or_sway.xy;
         float d = max(lo.x - c.x, 0.0) + max(c.x - hi.x, 0.0) + max(lo.y - c.y, 0.0) + max(c.y - hi.y, 0.0);
         float factor = d < min(600.0, scene.fog.y * 1.414) ? min(160.0, roundEven((1.0 - d * 0.0016666667) * 255.0))
                                                            : 0.0;
@@ -138,7 +158,8 @@ void main() {
     if (temporal.info.x > 0.0) {
         // An animated part was where its motion had it a frame ago (render/zone_renderer.cpp animate_instances).
         vec3 before = motion > 0 ? instance_point(motion_point(in_position, motion, 1), in_row0, in_row1, in_row2) : position;
-        motion_clips(p, before + wind_offset(before, sway, scene.wind, scene.time.y), v_now, v_then);
+        motion_clips(p, scenery_position(before, scene.time.y) + wind_offset(before, sway, scene.wind, scene.time.y),
+                     v_now, v_then);
     } else {
         v_now = v_then = vec4(0.0, 0.0, 0.0, 1.0);
     }

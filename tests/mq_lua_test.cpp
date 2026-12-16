@@ -155,6 +155,11 @@ struct Host {
             scripts->pulse();
         }
     }
+    // File work can use up a host time slice. Wait for the script's return before checking its final output.
+    void finish(std::string_view name) {
+        for (int i = 0; i < 64 && scripts->running(name); ++i) pulses(1);
+        REQUIRE_FALSE(scripts->running(name));
+    }
 };
 
 } // namespace
@@ -180,6 +185,93 @@ print("contract checked")
     REQUIRE(h.scripts->run("contract", {}));
     h.pulses(1);
     CHECK(h.printed_line("contract checked"));
+}
+
+TEST_CASE("MQ Lua: completion lists match all public entries of the mq module") {
+    Host h;
+    std::string script = R"lua(
+local mq = require('mq')
+local function check(module, names)
+    local listed = {}
+    for name in names:gmatch("%S+") do
+        assert(module[name] ~= nil and not listed[name], name)
+        listed[name] = true
+    end
+    for name in pairs(module) do
+        assert(name:sub(1,1) == '_' or listed[name], name)
+    end
+end
+)lua";
+    auto check_names = [&](const std::string& module, const auto& names) {
+        script += "check(" + module + ", [[";
+        for (const char* name : names) script += std::string(name) + " ";
+        script += "]])\n";
+    };
+    check_names("mq", mq::kMqNames);
+    check_names("mq.imgui", mq::kMqImguiNames);
+    check_names("mq.web", mq::kMqWebNames);
+    check_names("mq.LinkTypes", mq::kMqLinkNames);
+    h.write("names.lua", script + "print('names checked')");
+    REQUIRE(h.scripts->run("names", {}));
+    h.pulses(2);
+    CHECK(h.printed_line("names checked"));
+}
+
+TEST_CASE("MQ Lua: saved actions and indexed TLO values cannot refer to a replacement actor, buff or aura") {
+    Host h;
+    using Access = net::GameConnectionTestAccess;
+    auto& conn = *h.world.conn;
+    auto& auras = Access::auras(conn);
+    auras.resize(2);
+    auras[0].spawn_id = 42;
+    auras[1].spawn_id = 43;
+    int calls = 0;
+    h.ctx.run_command = [&](auto) { ++calls; return true; };
+    h.ctx.act = [&](auto, auto) { ++calls; return true; };
+    h.write("retained.lua", R"lua(
+local mq = require('mq')
+local target = mq.TLO.Target
+local spawn = mq.TLO.Spawn(11)
+local buff = mq.TLO.Me.Buff(1)
+local aura = mq.TLO.Me.Aura(1)
+local same = mq.TLO.Me.Song(1)
+local remove, face = buff.Remove, spawn.DoFace
+local member = mq.TLO.Group.Member(1).DoTarget
+local listed
+for _, actor in ipairs(mq.getAllSpawns()) do
+    if actor.ID() == 11 then listed = actor end
+end
+assert(spawn.ID() == 11 and buff.Spell.ID() == 11 and aura.SpawnID() == 42)
+assert(target.ID() == 10 and listed and same.Spell.ID() == 717)
+print('observed')
+mq.delay(0)
+assert(spawn.ID() == nil and buff.ID() == nil and aura.SpawnID() == nil)
+assert(spawn.DoTarget() == nil and face() == nil and listed.DoTarget() == nil)
+assert(member() == nil and remove() == nil and buff.Remove() == nil and aura.Remove() == nil)
+assert(target.ID() == 11 and same.Spell.ID() == 717)
+print('stale refused')
+mq.delay(0)
+assert(mq.TLO.Spawn(11).DoTarget() and mq.TLO.Me.Buff(1).Remove() and mq.TLO.Me.Aura(1).Remove())
+print('fresh allowed')
+)lua");
+    REQUIRE(h.scripts->run("retained", {}));
+    h.pulses(1);
+    INFO((h.printed.empty() ? "no script output" : h.printed.back()));
+    REQUIRE(h.printed_line("observed"));
+    auto& world = Access::world(conn);
+    world.target_id = 11;
+    world.spawns.at(11).incarnation = core::next_process_identity();
+    world.spawns.at(12).incarnation = core::next_process_identity();
+    auto& buffs = Access::spells(conn).buffs;
+    buffs[0].spell = 200;
+    --buffs[3].tics;
+    std::swap(auras[0], auras[1]);
+    h.pulses(1);
+    CHECK(h.printed_line("stale refused"));
+    CHECK(calls == 0);
+    h.pulses(1);
+    CHECK(h.printed_line("fresh allowed"));
+    CHECK(calls == 3);
 }
 
 TEST_CASE("MQ Lua: TLO policy also gates retained named references when rules change") {
@@ -560,6 +652,104 @@ end
     CHECK_FALSE(h.hooks.has_command("/bump")); // the script's bind went with it
 }
 
+TEST_CASE("MQ Lua: a delay in a nested bind lasts at least one pulse, including across pause and stop") {
+    Host h;
+    h.write("nested.lua", R"(
+local mq = require('mq')
+mq.bind('/innerdelay', function()
+    print('inside')
+    mq.delay(0)
+    print('inside resumed')
+end)
+mq.bind('/outerdelay', function()
+    mq.cmd('/innerdelay')
+    mq.delay(0)
+    print('outside resumed')
+end)
+mq.cmd('/outerdelay')
+mq.delay(0)
+print('main resumed')
+mq.delay(10000)
+)");
+    REQUIRE(h.scripts->run("nested", {}));
+    h.pulses(1);
+    REQUIRE(h.printed_line("inside"));
+    CHECK_FALSE(h.printed_line("main resumed"));
+    CHECK_FALSE(h.printed_line("inside resumed"));
+    CHECK_FALSE(h.printed_line("outside resumed"));
+    REQUIRE(h.scripts->pause("nested", true));
+    h.printed.clear();
+    h.run("/innerdelay");
+    h.pulses(2);
+    CHECK(h.printed.empty());
+    REQUIRE(h.scripts->pause("nested", false));
+    h.pulses(1);
+    CHECK(h.printed_line("main resumed"));
+    CHECK(h.printed_line("inside resumed"));
+    CHECK(h.printed_line("outside resumed"));
+    h.printed.clear();
+    h.run("/innerdelay");
+    REQUIRE(h.printed_line("inside"));
+    REQUIRE(h.scripts->stop("nested"));
+    h.write("nested.lua", "print('restarted')");
+    REQUIRE(h.scripts->run("nested", {}));
+    h.pulses(2);
+    CHECK(h.printed_line("restarted"));
+    CHECK_FALSE(h.printed_line("inside resumed"));
+}
+
+TEST_CASE("MQ Lua: a paused script queues chat, and its handler can yield through doevents") {
+    Host h;
+    h.write("wait.lua", R"(
+local mq = require('mq')
+mq.event('wait', 'wait', function()
+    print('waiting')
+    mq.delay(0)
+    print('waited')
+end)
+while true do
+    mq.doevents()
+    mq.delay(0)
+end
+)");
+    REQUIRE(h.scripts->run("wait", {}));
+    h.pulses(1);
+    REQUIRE(h.scripts->pause("wait", true));
+    plugin::ChatLine line{"wait", 0, 0};
+    h.hooks.chat(line);
+    h.pulses(2);
+    CHECK_FALSE(h.printed_line("waiting"));
+    REQUIRE(h.scripts->pause("wait", false));
+    h.pulses(1);
+    CHECK(h.printed_line("waiting"));
+    CHECK_FALSE(h.printed_line("waited"));
+    h.pulses(1);
+    CHECK(h.printed_line("waited"));
+}
+
+TEST_CASE("MQ Lua: wildcards cross line breaks and a full event queue keeps the earliest matches") {
+    Host h;
+    h.write("queue.lua", R"lua(
+local mq = require('mq')
+local count = 0
+mq.event('say', '#*# says #1#', function(line, words)
+    count = count + 1
+    assert(words == 'B says C\n' .. count)
+end)
+mq.delay(0)
+mq.doevents()
+print('matched', count)
+)lua");
+    REQUIRE(h.scripts->run("queue", {}));
+    h.pulses(1);
+    for (int i = 1; i <= 1001; ++i) {
+        plugin::ChatLine line{"A says B says C\n" + std::to_string(i), 0, 0};
+        h.hooks.chat(line);
+    }
+    h.finish("queue");
+    CHECK(h.printed_line("matched 1000"));
+}
+
 TEST_CASE("MQ Lua: a script that loses 'events' gets no more chat lines, queued or new") {
     Host h(plugin::kCapAll);
     h.write("ev.lua", R"(
@@ -595,6 +785,14 @@ end
     h.pulses(2, 100);
     CHECK(h.printed_line("killed a wolf"));
     CHECK_FALSE(h.printed_line("killed a snake"));
+    // Losing and regaining the capability between two calls to doevents still discards the old queue.
+    h.hooks.chat(queued);
+    h.allow_unlisted(plugin::kCapAll & ~plugin::kCapEvents);
+    h.scripts->policy_changed();
+    h.allow_unlisted(plugin::kCapAll);
+    h.scripts->policy_changed();
+    h.pulses(2, 100);
+    CHECK_FALSE(h.printed_line("killed a bat"));
 }
 
 TEST_CASE("MQ Lua: nothing before the zone-in, anything without a hailstone.cfg, only the server's under one") {
@@ -1112,11 +1310,44 @@ print(pcall(mq.pickle, '../outside.lua', {}))
 print(load, io, os.remove, os.exit, os.getenv)
 )");
     REQUIRE(h.scripts->run("cfg", {}));
-    h.pulses(1);
+    h.finish("cfg");
     CHECK(fs::exists(h.config_dir / "cfg" / "settings" / "test.lua"));
     CHECK(h.printed_line("1 y bob"));
     CHECK_FALSE(fs::exists(h.world.dir / "outside.lua"));
     CHECK(h.printed_line("nil nil nil nil nil")); // (os.execute opens only a link: its own test)
+}
+
+TEST_CASE("MQ Lua: pickle confirms a replacement, rejects unsupported data and preserves the last good file") {
+    Host h;
+    fs::create_directories(h.config_dir / "save" / "busy.lua");
+    h.write("save.lua", R"(
+local mq = require('mq')
+mq.pickle('ok.lua', {v = 1})
+assert(dofile('ok.lua').v == 1)
+local shared = {x = 'line\n"\\'}
+mq.pickle('ok.lua', {v = 2, [true] = 0.125, [-2] = 'x', one = shared, two = shared})
+local saved = assert(loadfile('ok.lua'))()
+assert(saved.v == 2 and saved[true] == 0.125 and saved[-2] == 'x')
+assert(saved.one.x == shared.x and saved.two.x == shared.x and saved.one ~= saved.two)
+local cycle = {}
+cycle[1] = cycle
+local deep = {}
+for i = 1, 64 do deep = {deep} end
+for _, bad in ipairs({cycle, deep, {a = {fn = print}}, {[{}] = 1}, {[mq.TLO.Me] = 2},
+                      {math.huge}, {0/0}, {coroutine.create(print)}}) do
+    assert(not pcall(mq.pickle, 'ok.lua', bad))
+end
+assert(not pcall(mq.pickle, 'busy.lua', {}))
+assert(not pcall(mq.pickle, 'ok.lua\0suffix', {}))
+assert(loadfile('ok.lua\0suffix') == nil)
+assert(dofile('ok.lua').v == 2)
+print('saved')
+)");
+    REQUIRE(h.scripts->run("save", {}));
+    h.finish("save");
+    CHECK(h.printed_line("saved"));
+    CHECK(fs::is_directory(h.config_dir / "save" / "busy.lua"));
+    CHECK(fs::is_regular_file(h.config_dir / "save" / "ok.lua"));
 }
 
 TEST_CASE("MQ Lua: loadfile and dofile give back only data, never a function a file made") {
@@ -1148,9 +1379,7 @@ mq._write_config('written.lua', 'return function(m) return m end')
 print('written', loadfile('written.lua'))
 )");
     REQUIRE(h.scripts->run("cfg_data", {}));
-    // File work can use the host's time slice; observe completion before checking the final refusal messages.
-    for (int pulse = 0; pulse < 64 && h.scripts->running("cfg_data"); ++pulse) h.pulses(1);
-    REQUIRE_FALSE(h.scripts->running("cfg_data"));
+    h.finish("cfg_data");
     CHECK(h.printed_line("data 1 y true second"));
     CHECK(h.printed_line("again 1 1"));
     for (const char* name : {"closure.lua", "bare.lua", "method.lua", "key.lua"}) {
@@ -1183,7 +1412,7 @@ print('replace', pcall(mq.pickle, 'f1.lua', {v = 3}))
 print('read', dofile('f1.lua').v)
 )");
     REQUIRE(h.scripts->run("limits", {}));
-    h.pulses(1);
+    h.finish("limits");
     bool big = false, full = false;
     for (const auto& l : h.printed) {
         big |= l.rfind("big false", 0) == 0 && l.find("over 8 MiB") != std::string::npos;
@@ -1215,7 +1444,7 @@ print('small', pcall(mq.pickle, 'a.lua', {v = 1}))
 print('c2', pcall(mq.pickle, 'c.lua', {s = three}))
 )");
     REQUIRE(h.scripts->run("bytes", {}));
-    h.pulses(20); // (several 3 MiB pickles may take more than one slice)
+    h.finish("bytes");
     CHECK(h.printed_line("a true"));
     for (int i = 1; i <= 6; ++i) CHECK(h.printed_line("again" + std::to_string(i) + " true")); // 59 MiB, not 77
     CHECK(h.printed_line("b true"));                                                     // 62 MiB
@@ -1819,8 +2048,19 @@ TEST_CASE("Lua socials: a dry run lists the commands and waits without sending a
     CHECK(d.error.find("boom") != std::string::npos);
 }
 
-TEST_CASE("TLO completion: TLO names, members through the live value and its type's parents, a NULL TLO's type") {
+TEST_CASE("TLO completion: names and inherited members without evaluating commands, add-ons or game state") {
     Host h;
+    int calls = 0;
+    h.ctx.run_command = [&](auto) { ++calls; return true; };
+    h.ctx.act = [&](auto, auto) { ++calls; return true; };
+    h.ctx.window_act = [&](auto, auto, auto) { ++calls; return true; };
+    h.reg.add_tlo("AddonProbe", [&](const auto&, auto) { ++calls; return mq::Value::integer(1); }, {}, mq::TloOrigin::Addon);
+    for (std::string_view path : {"Me.Sit.", "Window[Map].DoOpen.", "Me.Buff[1].Remove.", "AddonProbe.Value."}) {
+        for (std::size_t len = 1; len <= path.size(); ++len) (void)h.reg.complete(h.ctx, path.substr(0, len));
+        CHECK(h.reg.complete(h.ctx, path).empty());
+    }
+    CHECK(calls == 0);
+    h.ctx.conn = nullptr;
     auto has = [](const std::vector<std::string>& v, const char* s) { return std::find(v.begin(), v.end(), s) != v.end(); };
     auto tlos = h.reg.complete(h.ctx, "Ta");
     CHECK(has(tlos, "Target"));
@@ -1833,6 +2073,19 @@ TEST_CASE("TLO completion: TLO names, members through the live value and its typ
     CHECK(has(spawn, "Name"));
     auto deeper = h.reg.complete(h.ctx, "Me.Buff[1].Na"); // buff -> spell
     CHECK(has(deeper, "Name"));
+    CHECK(has(h.reg.complete(h.ctx, "me.buff[999].duration.tot"), "TotalSeconds"));
+    CHECK(has(h.reg.complete(h.ctx, "Me.Gem[1].Na"), "Name"));
+    CHECK(has(h.reg.complete(h.ctx, "Me.Gem[Some spell].He"), "Hex"));
+    CHECK(has(h.reg.complete(h.ctx, "Me.PetBuff[Holy Armor].He"), "Hex"));
+    CHECK(has(h.reg.complete(h.ctx, "Me.PetBuff[1].Na"), "Name"));
+    CHECK(has(h.reg.complete(h.ctx, "Me.Name.Left[3].Upper.Length.He"), "Hex"));
+    CHECK(has(h.reg.complete(h.ctx, "Target.Distance.Int.Float.Pr"), "Precision"));
+    CHECK(has(h.reg.complete(h.ctx, "Me.PctHPs.Hex.Le"), "Left"));
+    for (auto type : {h.reg.int_type(), h.reg.float_type(), h.reg.bool_type(), h.reg.string_type()}) {
+        CHECK(type->members.size() == type->member_types.size());
+        for (const auto& entry : type->members) CHECK(type->member_types.contains(entry.first));
+    }
+    CHECK(has(h.reg.complete(h.ctx, "Target.Buff[1].Spell.Na"), "Name"));
     auto str = h.reg.complete(h.ctx, "Me.Name.Len");
     CHECK(has(str, "Length"));
     CHECK(h.reg.complete(h.ctx, "Nope.X").empty());
@@ -2121,7 +2374,7 @@ print('rel', pcall(mq.pickle, 'Rel.lua', {v = 2}))
 )") + "print('shared', pcall(mq.pickle, '" + shared + "', {owner = 'addon'}))\n" +
                               "print('read', pcall(dofile, '" + shared + "'))\n");
     REQUIRE(h.scripts->run("capped", {}));
-    h.pulses(1);
+    h.finish("capped");
     CHECK(h.printed_line("dir " + (h.config_dir / "capped").string()));
     CHECK(h.printed_line("mine 1"));
     CHECK(h.printed_line("rel true"));
@@ -2147,7 +2400,7 @@ mq.pickle('capped/Mine.lua', {v = 3})
 print('theirs', pcall(mq.pickle, '../capped/Theirs.lua', {v = 4}))
 )");
     REQUIRE(f.scripts->run("full", {}));
-    f.pulses(1);
+    f.finish("full");
     CHECK(f.printed_line("dir " + (f.config_dir / "full").string()));
     CHECK(f.printed_line("made directory"));
     CHECK(fs::exists(f.config_dir / "full" / "capped" / "Mine.lua"));
@@ -2299,6 +2552,47 @@ struct ImGuiFrame {
 };
 
 } // namespace
+
+TEST_CASE("MQ Lua: TextColored keeps literal percentages in both overloads, and paused windows stop drawing") {
+    Host h;
+    h.write("color.lua", R"(
+local mq = require('mq')
+local color = {1, 0, 1, 0.5}
+ui.TextColored = function(r, g, b, a, text)
+    assert(r == 1 and g == 0 and b == 1 and a == 0.5)
+    print(text)
+end
+mq.imgui.init('Color', function()
+    ImGui.TextColored(color, '99%')
+    ImGui.TextColored(1, 0, 1, 0.5, '100%')
+    ImGui.TextColored(color, '%d%% %s', 50, 'full')
+    ImGui.TextColored(1, 0, 1, 0.5, '%s %d', 'value', 42)
+    ImGui.TextColored(color, 'vector %s', nil)
+    ImGui.TextColored(1, 0, 1, 0.5, 'numeric %s', nil)
+    assert(not pcall(mq.delay, 0))
+end)
+mq.delay(10000)
+)");
+    REQUIRE(h.scripts->run("color", {}));
+    h.pulses(1);
+    REQUIRE(h.scripts->draws_every_refresh());
+    REQUIRE(h.scripts->pause("color", true));
+    CHECK_FALSE(h.scripts->draws_every_refresh());
+    ImGuiFrame frame;
+    h.scripts->imgui();
+    CHECK_FALSE(h.printed_line("99%"));
+    REQUIRE(h.scripts->pause("color", false));
+    h.scripts->imgui();
+    CHECK(h.printed_line("99%"));
+    CHECK(h.printed_line("100%"));
+    CHECK(h.printed_line("50% full"));
+    CHECK(h.printed_line("value 42"));
+    CHECK(h.printed_line("vector nil"));
+    CHECK(h.printed_line("numeric nil"));
+    CHECK(h.scripts->running("color"));
+    REQUIRE(h.scripts->stop("color"));
+    CHECK_FALSE(h.scripts->draws_every_refresh());
+}
 
 TEST_CASE("MQ Lua: os.execute opens only a link, only on the player's click in the script's window") {
     Host h;
@@ -3388,7 +3682,7 @@ print('bad name', pcall(lfs.attributes, 'sub', 'nope'))
 print('rmdir', lfs.rmdir('sub2') == nil, lfs.mkdir('sub2'), lfs.rmdir('sub2'), lfs.attributes('sub2') == nil)
 )");
     REQUIRE(h.scripts->run("files", {}));
-    h.pulses(1);
+    h.finish("files");
     CHECK(h.printed_line("pm true LuaFileSystem 1.8.0 (Hailstone)"));
     CHECK(h.printed_line("mkdir true"));
     CHECK(h.printed_line("exists true"));

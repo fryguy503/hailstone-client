@@ -12,6 +12,7 @@
 // light that casts no shadow here per vertex, as flora.vert; the sun in lawn.frag.
 
 #include "lighting.glsl"
+#include "lawn_shape.glsl"
 
 layout(push_constant) uniform Push {
     mat4 view_proj;
@@ -101,6 +102,14 @@ vec3 blade_at(float sec, vec3 root, float height, float lean_turn, float lean, f
         press = max(press, b);
     }
     // Curving over: the tip's offset grows with the square of the way up. Bent, it dips so the blade keeps its length.
+    if (lighting.detail.w > 0.0 && distance(root, lighting.camera.xyz) < 70.0) {
+        for (int i = 0; i < int(lighting.detail.w); ++i) {
+            vec4 m = lighting.marks[i];
+            float weight = (1.0 - smoothstep(0.0, 1.8, m.w)) * (1.0 - smoothstep(0.3, 2.1, distance(root, m.xyz)));
+            bend += lighting.mark_axes[i].xy * (height * weight * 0.45);
+            press = max(press, weight);
+        }
+    }
     float reach = length(bend);
     float limit = height * 0.9;
     if (reach > limit) {
@@ -147,6 +156,14 @@ void main() {
     uint s = hash(patch_seed ^ uint(blade) * 83492791u);
     vec2 shift = vec2(float(patch_seed & 0xffffu), float(patch_seed >> 16)) / 65535.0;
     vec2 at = (fract(shift + float(blade) * vec2(0.7548776662, 0.5698402910)) - 0.5) * i_size.x;
+    bool meadow = lighting.params.x > 0.5 && lighting.detail.y > 0.5;
+    if (meadow) {
+        // Keep the roots on the sampled slope, within the patch. Use a
+        // separate seed so motion and LOD transitions keep the same blade.
+        uint jitter = hash(s ^ 0xac9be31du);
+        vec2 offset = vec2(jitter & 65535u, jitter >> 16) / 65535.0 - 0.5;
+        at += offset * min(vec2(0.18 * i_size.x), i_size.x - 2.0 * abs(at));
+    }
     vec3 root = centre + vec3(at, dot(at, i_size.zw));
     // How much of it stands: the blades past lawn_blades(distance) shrink away over three places in the order.
     float shown = lawn_blades(distance(root, lighting.camera.xyz));
@@ -166,6 +183,19 @@ void main() {
     float width = pc.lod.w * sqrt(pc.counts.x / max(shown, 1.0)) * (i_size.x / pc.lod.z) * (0.8 + 0.4 * next(s));
     if (grown <= 0.0) width = 0.0;
     v_shade = 0.94 + 0.12 * next(s);
+    if (meadow) {
+        vec2 p = root.xy;
+        float tuft = sin(dot(p, vec2(0.71, -0.38)) + sin(p.y)) * sin(dot(p, vec2(0.24, 0.59)));
+        float blade_size = next(s);
+        // Thin the frayed border irregularly, leaving interiors full.
+        float edge_cover = float(i_flags & 0xffu) / 255.0;
+        float fringe = mix(0.51 + 0.43 * blade_size + 0.22 * tuft, 1.0, edge_cover);
+        height *= meadow_height(blade_size, tuft) * min(fringe, 1.0);
+        lean *= 0.35 + 0.66 * next(s);
+        lean_turn += 1.15 * tuft + 3.5 * (next(s) - 0.5);
+        width *= meadow_width(next(s));
+        v_shade *= 0.86 + 0.25 * blade_size + 0.10 * tuft;
+    }
     float phase = next(s) * 6.2831853;
 
     vec2 bend;

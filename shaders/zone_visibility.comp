@@ -1,0 +1,128 @@
+#version 450
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0) uniform sampler2D depth_map;
+struct Chunk { vec4 lo; vec4 hi; vec4 origin; uvec4 draw; };
+layout(std430,binding=1) readonly buffer Chunks { Chunk chunks[]; };
+layout(std430,binding=2) buffer Tiles { float tiles[]; };
+struct Command { uint indices; uint instances; uint first; int base; uint instance; };
+layout(std430,binding=3) writeonly buffer Commands { Command commands[]; };
+layout(std430,binding=4) buffer Counters { uint triangles; uint hidden; uint visible; };
+layout(push_constant) uniform Push { mat4 vp; vec4 eye; uvec4 grid; uvec4 control; } pc;
+shared float values[64];
+
+void reduce_depth() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    uvec2 g = gl_WorkGroupID.xy;
+    uint i = gl_LocalInvocationIndex;
+    bool fine = pc.control.x == 0;
+    uvec2 extent = fine ? pc.grid.xy : pc.grid.zw;
+    float d = 1.0;
+    if (all(lessThan(p,extent)))
+        d = fine ? texelFetch(depth_map, ivec2(p), 0).r : tiles[p.y * extent.x + p.x];
+    // Reverse Z: the farthest covered depth proves occlusion for the whole tile.
+    values[i] = d;
+    for (uint n = 32; n > 0; n >>= 1) {
+        barrier();
+        if (i < n) values[i] = min(values[i], values[i+n]);
+    }
+    if (i == 0) {
+        uint base = fine ? 0 : pc.grid.z * pc.grid.w;
+        tiles[base + g.y * gl_NumWorkGroups.x + g.x] = values[0];
+    }
+}
+
+bool shows(Chunk c) {
+    if ((uint(c.origin.w) & pc.control.z) != 0) return false;
+    if (c.hi.w > 0.0) {
+        float dist = distance(c.origin.xyz, pc.eye.xyz);
+        if ((c.lo.w > 0.0 && dist <= c.lo.w * pc.eye.w) || dist >= c.hi.w * pc.eye.w) return false;
+    }
+    // Test the positive corner before dividing by w. A box wholly behind the
+    // camera must not take the near-plane intersection fallback.
+    mat4 rows = transpose(pc.vp);
+    vec4 planes[6] = vec4[](rows[3]+rows[0],rows[3]-rows[0],rows[3]+rows[1],
+                            rows[3]-rows[1],rows[2],rows[3]-rows[2]);
+    for (int i=0; i<6; ++i) {
+        vec3 corner = mix(c.lo.xyz,c.hi.xyz,greaterThanEqual(planes[i].xyz,vec3(0)));
+        if (dot(planes[i],vec4(corner,1)) < -0.0001) return false;
+    }
+    vec3 lo = vec3(1e30), hi = -lo;
+    for (int i=0; i<8; ++i) {
+        vec3 p = mix(c.lo.xyz,c.hi.xyz,notEqual(ivec3(i)&ivec3(1,2,4),ivec3(0)));
+        vec4 h = pc.vp * vec4(p,1);
+        if (h.w <= 0.0) return true;
+        vec3 ndc = h.xyz / h.w;
+        lo = min(lo,ndc);
+        hi = max(hi,ndc);
+    }
+    if (any(lessThan(hi,vec3(-1,-1,0))) || any(greaterThan(lo,vec3(1)))) return false;
+    if (hi.z >= 1.0) return true;
+    vec2 a = vec2(lo.x,-hi.y), b = vec2(hi.x,-lo.y);
+    vec2 size = vec2(pc.grid.xy);
+    uvec2 first = uvec2(clamp((a * 0.5 + 0.5)*size - 1.0,vec2(0),size-1.0))/8;
+    uvec2 last = uvec2(clamp((b * 0.5 + 0.5)*size + 1.0,vec2(0),size-1.0))/8;
+    uint base = 0, stride = pc.grid.z;
+    if (any(greaterThan(last-first,uvec2(3)))) {
+        first /= 8; last /= 8;
+        base = stride * pc.grid.w;
+        stride = (stride+7)/8;
+    }
+    if (any(greaterThan(last-first,uvec2(7)))) return true;
+    for (uint y=first.y; y<=last.y; ++y)
+        for (uint x=first.x; x<=last.x; ++x)
+            if (tiles[base+y*stride+x] <= hi.z + 0.00001) return true;
+    atomicAdd(hidden,1);
+    return false;
+}
+
+shared uint masks[2];
+shared uint written;
+
+// Stable order matters when two polygons in the depth-equal pass meet at a tie.
+// Count preceding live lanes without relying on the device's subgroup width.
+void compact() {
+    uint lane = gl_LocalInvocationIndex;
+    uint group = gl_WorkGroupID.x;
+    uvec2 range = chunks[pc.control.y + group].draw.xy;
+    if (lane == 0) written = 0;
+    for (uint base = 0; base < range.y; base += 64) {
+        if (lane < 2) masks[lane] = 0;
+        barrier();
+        Chunk c;
+        bool keep = false;
+        if (base + lane < range.y) {
+            c = chunks[range.x + base + lane];
+            keep = shows(c);
+        }
+        uint bit = 1u << (lane & 31u);
+        if (keep) atomicOr(masks[lane / 32], bit);
+        barrier();
+        if (keep) {
+            uint before = bitCount(masks[lane / 32] & (bit - 1u));
+            if (lane >= 32) before += bitCount(masks[0]);
+            commands[range.x + written + before] = Command(c.draw.x, c.draw.y, c.draw.z, 0, c.draw.w);
+            atomicAdd(triangles, (c.draw.x / 3) * c.draw.y);
+        }
+        barrier();
+        if (lane == 0) written += bitCount(masks[0]) + bitCount(masks[1]);
+        barrier();
+    }
+    if (lane == 0) {
+        commands[pc.control.y + group].indices = written;
+        atomicAdd(visible, written);
+    }
+}
+
+void main() {
+    if (pc.control.x < 2) { reduce_depth(); return; }
+    if (pc.control.w != 0) { compact(); return; }
+    uint id = gl_WorkGroupID.x * 64 + gl_LocalInvocationIndex;
+    if (id >= pc.control.y) return;
+    Chunk c = chunks[id];
+    bool keep = c.draw.x > 0 && shows(c);
+    commands[id] = Command(c.draw.x, keep ? c.draw.y : 0, c.draw.z, 0, c.draw.w);
+    if (keep) {
+        atomicAdd(triangles,(c.draw.x/3)*c.draw.y);
+        atomicAdd(visible,1);
+    }
+}

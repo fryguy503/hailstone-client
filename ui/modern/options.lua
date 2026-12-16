@@ -638,7 +638,7 @@ local function displayTab()
         .. "blue-yellow Paul Tol's.")
     end
     check("con_labels", "Con Labels",
-      "Hailstone: your target's con colour is also written out (Red, Light Blue, ...) next to its name.")
+      "Hailstone: show con colours in words on targets, nameplates and extended targets.")
     combo("min_text_size", "Minimum Text Size", MIN_TEXT_NAMES,
       "Hailstone: no text in the windows is drawn smaller than this. Windows made for smaller text may crowd.",
       MIN_TEXT_SIZES)
@@ -818,6 +818,7 @@ end
 
 local msaaAtStart -- anti-aliasing changes at the next start: the setting the client started with
 local upscalerAtStart -- so does the upscaler
+local rayLightAtStart -- ray query support is enabled when creating the device
 local packAtStart -- so does the texture pack
 local undoPreset
 local presetHelp = "Sets shadows, anti-aliasing, ambient occlusion, distance blur and view distance together."
@@ -825,6 +826,7 @@ local presetHelp = "Sets shadows, anti-aliasing, ambient occlusion, distance blu
 local function rememberGraphicsStart()
   msaaAtStart = msaaAtStart or API.settings.Option("msaa")
   upscalerAtStart = upscalerAtStart or API.settings.Option("upscaler")
+  rayLightAtStart = rayLightAtStart or API.settings.Option("ray_light")
 end
 
 local function choosePreset(preset)
@@ -970,7 +972,22 @@ local function graphicsTab()
     slider("grass_density", "Grass Density", 25, 300, pct,
       "How thick Hailstone's grass on the classic zones grows. Lower is sparser and faster; higher is thicker and slower.")
     check("ao", "Ambient Occlusion", "Soft contact shadows where surfaces meet (modern lighting).")
+    check("ao_half", "Half-Size Ambient Occlusion",
+      "Works out the contact shadows at half size: faster at high resolutions, and a little softer (modern lighting).")
     check("distance_blur", "Distance Blur", "Softens the far distance a little (modern lighting).")
+    combo("render_preset", "Rendering preset", { "Original", "Economy", "Balanced", "Cinematic" }, "Requires restart. Individual choices override the preset.")
+    combo("gpu_culling", "GPU culling", { "Preset", "CPU", "Adaptive", "GPU" }, "Requires restart. GPU culling needs modern lighting, the depth pre-pass and single-sample depth.")
+    combo("actor_stream", "Character streaming", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    combo("animation_lod", "Distant animation LOD", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    combo("horizon_ao", "Horizon AO", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    combo("indirect_light", "Indirect light", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    check("ray_light", "Ray-traced indirect lighting (restart)",
+      "Experimental. Requires modern lighting and Vulkan ray queries. Off by default for every preset. Restart the client to apply.")
+    combo("planar_water", "Water reflections", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    combo("light_shafts", "Cloud shadows and shafts", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
+    combo("world_light", "Local lighting and soft shadows", { "Preset", "Off", "On" }, "Requires restart. Includes local character light, materials, exposure and terrain.")
+    combo("world_fx", "Mist and world interactions", { "Preset", "Off", "On" }, "Requires restart. Includes footprints, ripples and weather detail.")
+    combo("surface_detail", "Material and foliage detail", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
     check("depth_prepass", "Depth Pre-pass",
       "Draws the zone's shapes once without lighting first, then lights only what is in front, so surfaces hidden behind others are not lit (modern lighting). Applies at once, so you can compare.")
     check("relief", "Ground Relief",
@@ -1057,12 +1074,32 @@ local function graphicsTab()
       end
     end)
   end
+  -- Animation packs (display.animation_packs, one pack here): a folder of the Hailstone folder's animations/, used at
+  -- once (the models already built read it again; each animation changes as it next starts). Several packs, a path
+  -- or a folder that is gone show as hailstone.ini's own and stay until another choice is made.
+  local anim = API.settings.Option("animation_pack")
+  if anim ~= nil then
+    section("Animations", function()
+      row("Animation Pack", "Replacement animations from a folder of Hailstone's animations folder. Off: the game's own.",
+        function()
+          local choices = API.settings.OptionChoices("animation_pack")
+          if ui.BeginCombo("##animation_pack", choices[anim + 1] or "Set in hailstone.ini") then
+            for i, name in ipairs(choices) do
+              if ui.Selectable(name, i == anim + 1) then setOption("animation_pack", i - 1) end
+            end
+            ui.EndCombo()
+          end
+        end, "animation_pack")
+    end)
+  end
   if search == "" and ui.Button("Restore Default Graphics", 0, 0) then
     -- (anti-aliasing and the lighting mode stay as they are)
     setOption("view_distance", 6)
     setOption("exposure", 10)
     setOption("ao", 1)
+    if API.settings.Option("ao_half") ~= nil then setOption("ao_half", 1) end
     setOption("distance_blur", 1)
+    if API.settings.Option("ray_light") ~= nil then setOption("ray_light", 0) end
     if API.settings.Option("color_grade") ~= nil then setOption("color_grade", 1) end
     setOption("shadows", 2)
     if API.settings.Option("light_shadows") ~= nil then setOption("light_shadows", 8) end
@@ -1902,6 +1939,7 @@ local function pages()
   local upscaler = upscalerAtStart ~= nil and API.settings.Option("upscaler")
   local pack = packAtStart ~= nil and API.settings.Option("texture_pack")
   local restart = (msaa and msaa ~= msaaAtStart) or (pack and pack ~= packAtStart)
+    or (rayLightAtStart ~= nil and API.settings.Option("ray_light") ~= rayLightAtStart)
     or (upscaler and upscaler ~= upscalerAtStart and (upscaler >= 2 or upscalerAtStart >= 2))
   ui.TextDisabled(restart and "Restart to apply graphics changes" or "Changes save automatically")
   local doneWidth = 72 * U

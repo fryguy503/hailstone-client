@@ -5,7 +5,7 @@
 //
 //   colour_vision   con colours (game::con_rgb: the target, name plates, map, chat, extended targets) from a
 //                   colour-blind-safe set; the Lua packs swap their meaning colours (bars, good / bad) to match
-//   con_labels      the target's con colour also named in words ("Red"), where the target window shows it
+//   con_labels      the con colour in words on targets, nameplates and extended target rows
 //   min_text_size   no UI text smaller than this many points at 100 % display scale (ui/text_floor.h); 0 off
 //   screen_effects  how strongly the full-screen effects show, percent: the lightning's flash, OP_CameraEffect's
 //                   shake and drunkenness' field-of-view warp (100 as the game has them, 0 none)

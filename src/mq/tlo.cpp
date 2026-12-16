@@ -296,6 +296,16 @@ Registry::Registry() {
     t_string.members["StripLinks"] = [](const Context&, const Value& v, std::string_view) {
         return Value::string(game::strip_links(v.s));
     };
+    // Result types for completion, including chains such as Me.Name.Left[3].Upper.Length.Hex.
+    t_int.member_types = {{"Float", float_}, {"Double", float_}, {"Hex", string_}, {"Reverse", int_},
+                          {"LowPart", int_}, {"HighPart", int_}, {"Prettify", string_}};
+    t_float.member_types = {{"Int", int_}, {"Deci", string_}, {"Centi", string_}, {"Milli", string_},
+                            {"Precision", string_}, {"Raw", int_}, {"Prettify", string_}};
+    t_string.member_types = {{"Length", int_}, {"Upper", string_}, {"Lower", string_}, {"Left", string_},
+                             {"Right", string_}, {"Mid", string_}, {"Find", int_}, {"Compare", int_},
+                             {"CompareCS", int_}, {"Equal", bool_}, {"EqualCS", bool_}, {"NotEqual", bool_},
+                             {"NotEqualCS", bool_}, {"Arg", string_}, {"Count", int_}, {"Token", string_},
+                             {"Replace", string_}, {"StripLinks", string_}};
 }
 
 Registry::~Registry() = default;
@@ -378,28 +388,40 @@ std::vector<std::string> Registry::complete(const Context& ctx, std::string_view
             if (starts(entry.first) && tlo_allowed(ctx, entry.first)) out.push_back(entry.first);
         return out;
     }
-    // A blocked root does not get the fallback member completion of a temporarily absent object.
-    if (!tlo_allowed(ctx, parts[0].name)) return out;
-    Value v = tlo(ctx, parts[0].name, parts[0].index);
-    const Type* t = nullptr;
-    if (v.is_nil() && parts.size() == 2) {
-        // The type a NULL TLO has when it is there.
-        static constexpr std::pair<std::string_view, std::string_view> kTypes[] = {
-            {"Me", "character"}, {"Target", "spawn"}, {"Spawn", "spawn"}, {"NearestSpawn", "spawn"}, {"Pet", "spawn"},
-            {"Group", "group"}, {"Zone", "zone"}, {"Spell", "spell"}, {"Cursor", "item"}, {"FindItem", "item"}};
-        for (auto [tlo_name, type_name] : kTypes)
-            if (CaseLess{}(tlo_name, parts[0].name) == CaseLess{}(parts[0].name, tlo_name)) t = find_type(type_name);
-    }
-    for (std::size_t i = 1; i + 1 < parts.size() && !v.is_nil(); ++i) v = member(ctx, v, parts[i].name, parts[i].index);
-    if (!t) {
-        switch (v.kind) {
-        case Value::Kind::Nil: return out;
-        case Value::Kind::Bool: t = bool_; break;
-        case Value::Kind::Int: t = int_; break;
-        case Value::Kind::Float: t = float_; break;
-        case Value::Kind::String: t = string_; break;
-        case Value::Kind::Object: t = v.type; break;
+    // Reading a method can run a command, and an add-on's root can run arbitrary callbacks.
+    // Only follow declared types, even with a live character and even on an empty slot.
+    const auto root = tlos_.find(parts.front().name);
+    if (root == tlos_.end() || root->second.origin != TloOrigin::BuiltIn || !tlo_allowed(ctx, root->first)) return out;
+    // Most roots have the same name as their type. The type registry is case insensitive.
+    static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
+        {"Me", "character"}, {"NearestSpawn", "spawn"}, {"SpawnCount", "int"}, {"Nav", "navigation"},
+        {"Cursor", "item"}, {"FindItem", "item"}, {"FindItemBank", "item"}, {"FindItemCount", "int"},
+        {"FindItemBankCount", "int"}, {"DoorTarget", "switch"}, {"LineOfSight", "bool"},
+        {"Select", "int"}, {"If", "string"}};
+    std::string_view type_name = root->first;
+    for (auto [name, result] : aliases)
+        if (name == type_name) { type_name = result; break; }
+    const Type* t = find_type(type_name);
+    for (std::size_t i = 1; i + 1 < parts.size() && t; ++i) {
+        // Resolve the declaration on the actual parent that owns the member. Overrides such as
+        // character.Pet and buff.Duration have different types from their inherited namesakes.
+        const auto& part = parts[i];
+        for (int d = 0; t && d < 8 && !t->members.contains(part.name); ++d) t = t->parent;
+        if (!t || !t->members.contains(part.name)) return out;
+        const auto& member_name = t->members.find(part.name)->first;
+        if (t->name == "character" && (member_name == "Gem" || member_name == "Book" ||
+                                        member_name == "CombatAbility" || member_name == "PetBuff")) {
+            std::int64_t n = 0;
+            t = parse_int(part.index, n) ? find_type("spell") : int_;
+            continue;
         }
+        if (t->name == "character" && member_name == "XTarget" && part.index.empty()) {
+            t = int_;
+            continue;
+        }
+        const auto result = t->member_types.find(member_name);
+        if (result == t->member_types.end()) return out;
+        t = result->second;
     }
     for (int d = 0; t && d < 8; ++d, t = t->parent)
         for (const auto& [name, fn] : t->members)

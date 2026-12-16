@@ -1323,7 +1323,15 @@ std::optional<bool> game_window_open(const Context& c, std::string_view name) {
     if (!c.conn) return std::nullopt;
     const GameConnection& k = *c.conn;
     auto is = [&](std::string_view w) { return iequals(name, w); };
-    if (is("CastingWindow")) return k.spell_state().casting.casting();
+    if (is("CastingWindow")) {
+        // Shown while the casting gauge has a value (GetCastingGaugeValue, app/lua_ui_values.cpp case 7): until the
+        // cast's ETA. A bard's song stays the spell being cast while it pulses, but the bar is gone by then; scripts
+        // (E3's Bard twist) wait on this window to start the next song.
+        const auto& cast = k.spell_state().casting;
+        if (!cast.casting() || cast.eta_ms == 0 || cast.eta_ms < GameConnection::now_ms()) return false;
+        const game::SpellData* s = k.spell_table().get(cast.spell);
+        return s && (s->cast_time > 0 || cast.cast_time > 0);
+    }
     if (is("SpellBookWnd")) return k.spell_book_open();
     if (is("LootWnd")) return k.loot_session() && k.loot_session()->open;
     if (is("MerchantWnd")) return k.merchant() && k.merchant()->open;
@@ -2509,6 +2517,18 @@ void register_e3_members2() {
     me_member("CareerFavor", [](const Context&, const GameConnection& c, std::string_view) { return V::integer(c.tribute().career); });
     me_member("TributeActive", [](const Context&, const GameConnection& c, std::string_view) {
         return V::boolean(c.tribute().settings.active);
+    });
+    // MQ's TributeTimer: the active time left in whole ticks of 6 s (TributeTimer / 60 / 100), so its timestamp
+    // members read the ticks' time, as MQ's do. While tribute is off it is the full period the server last sent.
+    me_member("TributeTimer", [](const Context&, const GameConnection& c, std::string_view) {
+        const std::int64_t ticks = c.tribute().time_left(GameConnection::now_ms()) / 6000;
+        return V::object(g.ticks, ticks * 6000);
+    });
+    // MQ's ActiveFavorCost: the chosen benefits' cost (GetActiveFavorCost, the benefit window's Active Cost). A
+    // deliberate difference: MQ gives NULL while tribute is off; Hailstone gives the cost then too, as the benefit
+    // window shows it, so a script can show what turning tribute on would cost.
+    me_member("ActiveFavorCost", [](const Context&, const GameConnection& c, std::string_view) {
+        return V::integer(c.tribute().active_cost());
     });
     me_member("SpellShieldBonus", [](const Context&, const GameConnection& c, std::string_view) { return V::integer(c.spell_shield_bonus()); });
     me_member("SpellDamageBonus", [](const Context&, const GameConnection& c, std::string_view) { return V::integer(c.spell_damage_bonus()); });
@@ -4504,7 +4524,7 @@ void register_bandolier() {
 // Me.Aura and its auratype (MQ2CharacterType's Aura, MQ2AuraType): the player's auras as OP_UpdateAura listed
 // them, in the order they came. A number is 1-based; a name matches the start of an aura's name, ignoring case
 // (MQ's _strnicmp over the index's length); no index is the first aura. NULL while the player has none.
-// MQ's Remove method is not here: a TLO read cannot act on the connection. /removeaura <name> does it.
+// Remove is in register_action_methods.
 const net::AuraUpdate* aura_at(const Context& c, std::int64_t n) {
     if (!c.conn || n < 0 || n >= static_cast<std::int64_t>(c.conn->auras().size())) return nullptr;
     return &c.conn->auras()[static_cast<std::size_t>(n)];
@@ -4778,6 +4798,96 @@ static void register_math(Registry& r) {
               "Test whether a number falls within a range.");
 }
 
+TloObservation observe_tlo(const Context& c, const Value& v, std::string_view member) {
+    if (!v.type || !c.conn) return {};
+    if (v.type == g.spawn || v.type->parent == g.spawn) {
+        // Roster members refer to a name, and a merchant or corpse to the open window. Looking up their
+        // spawn can scan the entire zone. Keep those lookups live, but pin a saved action on that spawn.
+        auto id = v.i;
+        if (v.type->convert) {
+            if (!iequals(member, "DoTarget") && !iequals(member, "DoFace")) return {};
+            id = v.type->convert(c, v).i;
+        }
+        if (const auto* s = spawn_of(c, id)) return {s->incarnation, 0, s->id, 0};
+    } else if (v.type == g.buff) {
+        const auto* b = buff_of(c, v);
+        if (!b) return {};
+        const auto* owner = v.f == 0 ? me(c) : v.f == kPetBuffs ? my_pet(c) : spawn_of(c, static_cast<std::int64_t>(v.f));
+        return {owner ? owner->incarnation : 0, static_cast<std::uint64_t>(b->received_ms), b->spell, b->caster_id};
+    } else if (v.type == g.aura) {
+        const auto* a = aura_at(c, v.i);
+        if (!a) return {};
+        const auto* owner = me(c);
+        const auto* actor = spawn_of(c, a->spawn_id);
+        return {owner ? owner->incarnation : 0, actor ? actor->incarnation : 0, a->spawn_id, a->icon};
+    }
+    return {};
+}
+
+// Intermediate values for editor completion, independent of whether the item, buff or actor exists.
+// List only results that can be followed without inspecting game state or calling the member.
+static void register_completion_types(Registry& r) {
+    const auto declare = [&](const Type* owner, const Type* result, std::initializer_list<const char*> names) {
+        for (const char* name : names)
+            if (owner->members.contains(name)) r.type(owner->name).member_types[name] = result;
+    };
+    for (auto owner : {g.spawn, g.character, g.target, g.pet}) {
+        declare(owner, g.buff, {"Buff", "MyBuff", "FindBuff", "Mezzed", "Charmed", "Feared", "Rooted", "Snared",
+                                "Slowed", "Silenced", "Poisoned", "Diseased", "Cursed", "Corrupted", "Invulnerable",
+                                "Crippled", "Maloed", "Tashed", "Hasted", "Beneficial", "DSed", "RevDSed", "Aego",
+                                "Skin", "Focus", "Regen", "Symbol", "Clarity", "Pred", "Strength", "Brells", "SV",
+                                "SE", "HybridHP", "Growth", "Shining", "Dotted", "Song"});
+        declare(owner, g.timestamp, {"BuffDuration", "MyBuffDuration", "CastTimeLeft", "GemTimer", "AbilityTimer",
+                                     "CombatAbilityTimer", "AltAbilityTimer", "AbilityTimerTotal"});
+        declare(owner, g.spell, {"Casting", "ActiveDisc", "BlockedBuff", "BlockedPetBuff"});
+        declare(owner, g.spawn, {"Master", "Owner", "Mount", "Target", "TargetOfTarget", "Spawn", "GroupAssistTarget",
+                                 "RaidAssistTarget", "GroupMarkNPC", "RaidMarkNPC", "AggroLock", "SecondaryAggroPlayer",
+                                 "AggroHolder"});
+    }
+    declare(g.spawn, g.spawn, {"Pet"});
+    for (auto owner : {g.spawn, g.character})
+        declare(owner, r.int_type(), {"PctHPs", "CurrentHPs", "MaxHPs", "PctMana", "PctEndurance", "Level"});
+    declare(g.spawn, r.float_type(), {"X", "Y", "Z", "Distance", "Distance3D"});
+    declare(g.character, r.int_type(), {"CurrentMana", "MaxMana", "CurrentEndurance", "MaxEndurance"});
+    declare(g.timestamp, r.int_type(), {"TotalSeconds"});
+    declare(g.spawn, g.heading, {"Heading", "HeadingTo"});
+    declare(g.spawn, g.race, {"Race"});
+    declare(g.spawn, g.body, {"Body"});
+    declare(g.spawn, g.deity, {"Deity"});
+    declare(g.character, g.pet, {"Pet"});
+    declare(g.character, g.altability, {"AltAbility"});
+    declare(g.character, g.xtarget, {"XTarget"});
+    declare(g.character, g.item, {"Inventory", "Bank", "SharedBank"});
+    declare(g.character, g.aura, {"Aura"});
+    declare(g.character, g.bandolier, {"Bandolier"});
+    declare(g.character, g.zone, {"ZoneBound"});
+    declare(g.buff, g.timestamp, {"Duration", "Dur"});
+    declare(g.spell, g.timestamp, {"CastTime", "RecastTime", "RecoveryTime", "MyCastTime"});
+    declare(g.spell, g.ticks, {"Duration", "EQSpellDuration"});
+    declare(g.spell, g.spell, {"RankName", "Trigger"});
+    declare(g.item, g.itemspell, {"Clicky", "Proc", "Worn", "Focus", "Scroll", "Focus2"});
+    declare(g.item, g.timestamp, {"CastTime"});
+    declare(g.item, g.ticks, {"Timer"});
+    declare(g.item, g.aug, {"AugSlot"});
+    declare(g.group, g.member, {"Member", "Leader", "MainTank", "MainAssist", "Puller", "MarkNpc", "MouseOver"});
+    declare(g.group, g.spawn, {"Cleric"});
+    declare(g.raid, g.raidmember, {"Member", "Leader", "Target", "MainAssist"});
+    declare(g.window, g.window, {"Child"});
+    declare(g.lua, g.luainfo, {"Script"});
+    declare(g.bandolier, g.bandolier_item, {"Item"});
+    for (auto owner : {g.spawn, g.character, g.member, g.raidmember, g.item, g.itemspell, g.buff, g.spell, g.aug,
+                       g.cls, g.race, g.zone, g.heading, g.altability, g.target, g.pet, g.xtarget, g.aura, g.window,
+                       g.lua, g.luainfo, g.invslot, g.merchant, g.corpse, g.cursor_attachment, g.skill, g.plugin,
+                       g.deity, g.body, g.bandolier, g.bandolier_item, g.door}) {
+        declare(owner, r.string_type(), {"Name", "CleanName", "DisplayName", "ShortName", "Surname", "Title", "Suffix"});
+        declare(owner, r.int_type(), {"ID"});
+    }
+    for (auto owner : {g.buff, g.item, g.itemspell, g.altability, g.cursor_attachment}) declare(owner, g.spell, {"Spell"});
+    for (auto owner : {g.item, g.invslot, g.merchant, g.corpse, g.cursor_attachment}) declare(owner, g.item, {"Item"});
+    for (auto owner : {g.spawn, g.character, g.member, g.raidmember}) declare(owner, g.cls, {"Class"});
+    for (auto owner : {g.member, g.raidmember}) declare(owner, g.spawn, {"Spawn"});
+}
+
 void register_game_tlos(Registry& r) {
     g.spawn = &r.type("spawn");
     g.character = &r.type("character");
@@ -4859,6 +4969,7 @@ void register_game_tlos(Registry& r) {
     register_item_gaps();
     register_spell_gaps();
     register_character_gaps();
+    register_completion_types(r);
 
     // MQ's LineOfSight[y,x,z:y,x,z]: two points in the server's coordinates (MQ's Loc order).
     r.add_tlo("LineOfSight", [](const Context& c, std::string_view index) -> V {

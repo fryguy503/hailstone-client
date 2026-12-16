@@ -7,15 +7,286 @@ This client keeps the game's assets and world data (zones, models, the day clock
 hints) and draws them with a modern renderer. The procedural sky's colour maps, the EQG material classes and the
 multi-pass light details are not planned unless a feature needs them. The classic path stays as the `classic` look.
 
-## Shared GPU textures (experimental, Windows)
+## Experimental rendering options
 
-Clients on one machine can share the GPU memory of their immutable zone and actor textures instead of each uploading a
-copy. Only texture payloads are shared: each client keeps its own Vulkan device, renderer, UI and window. Off unless a
+Both UI packs offer a rendering preset and individual overrides in Display. Restart to apply changes.
+The original preset keeps the experiments off. Presets leave the existing lighting mode, MSAA, depth prepass,
+ambient occlusion, clouds and upscaler choices alone.
+
+| Preset | Culling | Character detail | Modern lighting additions |
+| --- | --- | --- | --- |
+| Original | CPU | Full | None |
+| Economy | Adaptive | Stream textures, reduce distant animation rate | None |
+| Balanced | Adaptive | As Economy | Horizon AO and surface detail |
+| Cinematic | CPU | Stream textures, full animation rate | All except ray lighting |
+
+In the configuration, `display.render_preset` accepts 0 through 3 in that order. `display.gpu_culling` takes
+0 for preset, 1 for CPU, 2 for adaptive and 3 for GPU. The other `display.` keys take 0 for preset, 1 for off
+and 2 for on. They are `actor_stream`, `animation_lod`, `horizon_ao`, `indirect_light`, `planar_water`,
+`light_shafts` (including cloud shadows), `surface_detail` (including plants and characters), `world_light`
+and `world_fx`. Only Cinematic enables the last two by default.
+The broker requires a separate process and session credentials. No preset starts it.
+
+Environment settings override those choices. The standalone viewer uses just the environment settings.
+For a comparison on Linux with a local game folder, use the same camera and time for each run.
+
+```sh
+HAILSTONE_GPU_CULL=1 HAILSTONE_LIGHTING_PLUS=1 HAILSTONE_ACTOR_STREAM=1 \
+  build/hailstone/hailstone --zone qeytoqrg --pos 0 0 300 --stand --look 35 -8 \
+  --time 12 --lighting modern --msaa 1 --depth-prepass --verbose
+```
+
+### GPU visibility
+
+`HAILSTONE_GPU_CULL=1` moves opaque zone colour draw selection to compute. It needs modern lighting, the depth
+prepass, single-sample depth, multi-draw indirect and indirect first instances. Other configurations keep CPU draws.
+The prepass, transparent surfaces, water and shadows still use the CPU path.
+
+The prepass supplies this frame's depth, including cutouts. The two reductions store the minimum reverse depth in
+8 by 8 and 64 by 64 pixel tiles. A clear pixel prevents that tile from hiding geometry. Each chunk tests the view
+planes, its placement's distance band including the fade, and the tiles under its projected bounds. Near-plane
+intersections and very large rectangles skip occlusion. With indirect draw counts, the renderer splits each material into
+consecutive runs of at most 1,024 chunks or the device's indirect draw limit, whichever is smaller. One workgroup
+packs each run in order. Submitting the runs in that order preserves depth ties. Without indirect counts or with
+more than 65,535 runs, rejected draws have zero instances and calls split at the device's limit. The CPU skips materials that drew nothing in the prepass.
+
+With `HAILSTONE_GPU_CULL=auto`, four alternating 60-frame CPU and GPU windows skip the first 12 frames each.
+GPU selection must beat CPU selection by over 3% in mean frame time with at least 80 valid samples per path.
+The renderer holds the result for 1,800 frames before sampling again. VSync and frame caps can mask a speedup.
+The triangle counter comes from the previous use of the same frame slot, so it lags a moving camera.
+
+### Character detail
+
+`HAILSTONE_ACTOR_STREAM=1` streams eligible HD character colours and matching normal and roughness maps on BC-capable devices using private textures.
+The small mip chain remains available while one full chain at a time is read on the file thread. Every 12 frames
+the nearest wearer determines priority. A texture can enter at 120 units and stay through 150, within 64 MiB
+and the available heap budget. The zone and character renderers plan against the same local heap allowance,
+reserving up to a quarter for characters while both are active. Render targets and other allocations count
+against headroom. A result for a recycled slot is ignored. Masked and layered colours and previews keep
+their usual paths. The model viewer can exercise this with `--model HUM --luclin`.
+Without an eligible pack image there is nothing to stream.
+
+`HAILSTONE_ANIMATION_LOD=1` lets small, distant characters reuse a local pose for 33 ms from 90 units and
+66 ms from 220. Their positions and orientations still update every frame. Focus characters, non-looping actions,
+transitions and newly visible models get a fresh pose.
+
+The animation workers reuse the preceding model-space pose for synchronized copies of the same mesh and clip.
+Layered actions, live bones and posed attachments retain independent poses. Each instance keeps its transform
+and motion history. Previous matrices go directly into the current frame slot's mapped motion buffer.
+
+### Enhanced modern lighting
+
+`HAILSTONE_LIGHTING_PLUS=1` enables the following effects together in modern lighting.
+
+- Ambient occlusion integrates the visible horizons in three slices with four depth samples on each side.
+  The existing AO switch, close fade and bilateral filter still apply. With temporal upscaling, horizon sampling
+  and indirect light rotate through eight phases at scene resolution. The resolve filters the lit colour using
+  motion and history rejection. Without a temporal resolve the patterns stay fixed.
+- One screen-space diffuse bounce gathers nearby scene colour. Short contact shadows trace towards the projected
+  sun when sun shafts are active. Both have limited range and lack geometry outside the image.
+- Water rejects screen-space hits across depth discontinuities. One visible, nearly horizontal water height
+  also gets a 512 by 512 mirrored view of static opaque classic-material scenery, including scenery outside the
+  main view. Prepared characters and moving objects contribute opaque and cutout parts above the water.
+  The capture uses simplified lighting and resident textures. Other heights use screen and sky reflections.
+- Six samples of shadowed air along the view ray add light shafts behind gaps in scenery. The cloud pass projects
+  its density and wind along the sun into a 128 by 128 shadow map for nearby scenery. It omits fine cloud detail.
+- Terrain blends rotated detail at a second scale and softens distant mips. Distant plants shrink before removal.
+  Only a native specular material or a pack roughness map adds sky reflections to characters.
+  The reflection fades with roughness. An authored environment map takes precedence.
+  Cutout vegetation gets backlighting and a more stable distant
+  normal, and grass uses fractional sample coverage with MSAA. Mapped surfaces broaden highlights when normals
+  vary within a pixel and reflect the sky and ground according to viewing angle and roughness.
+
+### Local lighting and soft shadows
+
+Set `HAILSTONE_WORLD_LIGHT=1` or choose **Local lighting and soft shadows**. This works independently
+of `HAILSTONE_LIGHTING_PLUS`. The following effects require modern lighting.
+
+- Nearby characters and doors sample a 7 by 7 by 3 grid built from the zone's baked colours and sky
+  visibility. Each cell spans 24 world units. Moving one cell sideways replaces 21 samples. At the edges
+  and in gaps the shaders fall back to the player's eased ambient probe. Floors and walls can leak light
+  between nearby rooms. Glossy equipment uses the authored specular mask with a GGX highlight. Rough
+  surfaces pick up the local colour where no environment map is available.
+- The first two sunlight cascades estimate how far the casting surface is from the receiver with four
+  depth samples. The filter radius ranges from 0.72 to 2.3 texels. The far cascades keep their old filter.
+- Repeating terrain detail uses three offset samples with continuous weights and the original texture
+  gradients. Mapped scenery reduces normal contrast in the distance. Cutout coverage stays unchanged.
+- With colour grading enabled, the grade picks up more of the zone's fog tint. Dark interiors can gain
+  up to 25% before tone mapping. The exposure follows the local probe, so a spell flash cannot drive it.
+- Water glints and transparent edges adjust the temporal history weight. When indirect light is enabled,
+  a midpoint depth check reduces colour bleeding through foreground objects.
+
+### Mist and world interactions
+
+Set `HAILSTONE_WORLD_FX=1` or choose **Mist and world interactions**. The client adds drifting
+mist to outdoor haze, dust motes to the zone particle pass and a softer depth fade to smoke. Sunlit
+patches dry sooner after rain. The client keeps up to 32 nearby tracks and eight recent marks for up
+to four seconds. Alternating steps press down grass, make ripples and leave temporary impressions on
+snow or wet ground. Spell impact cues can produce a brief ring near the target's feet. These effects
+use movement and proximity to a surface, so they can miss a contact or appear on an adjacent surface.
+They have no collision or gameplay effect. The standalone zone viewer has no live character tracks.
+
+In modern lighting this switch also changes grass, ground and character shading.
+
+- Grass blades vary in height, width, lean and colour. Their roots stay inside the same ground patch.
+  The current and previous animation frames use the same placement. Light through the tips is warmer
+  in the sun and fades in shadow. The number of blades still follows Grass Density.
+- World-space noise changes the proportions of adjacent terrain layers only where both are present.
+  Single-texture natural ground gets a subtle colour variation on upward-facing surfaces.
+- Named cloth, leather, metal, skin and fur materials scatter sunlight differently. Classic bear and
+  human textures have a few additional visual presets. Explicit highlights and texture pack maps
+  take precedence. Unrecognized materials retain their usual shading.
+
+### Fixed camera comparison
+
+Linux, Radeon RX 9060 XT, RADV, HD pack, 2560 by 1440, offscreen. The viewer used `--pos 0 0 300
+--stand --look 35 -8 --time 16 --lighting modern --msaa 1 --depth-prepass --no-vsync --bench 600
+--bench-settle 1`. Both runs used CPU culling and `HAILSTONE_LIGHTING_PLUS=1`. Each number averages
+two runs in alternating order, in milliseconds per frame. Reported GPU memory was unchanged at 0.1 MiB
+precision. The fixed views include nearby walls and exclude crowds, movement and the player's upscaler.
+
+| Zone | Both off | Both on | GPU MiB |
+| --- | ---: | ---: | ---: |
+| Qeynos Hills | 3.635 | 3.863 | 411.2 |
+| Plane of Knowledge | 4.905 | 5.115 | 483.6 |
+| Greater Faydark | 4.800 | 4.996 | 457.9 |
+| East Freeport | 3.327 | 3.468 | 455.1 |
+| Lavastorm | 3.030 | 3.173 | 347.3 |
+| Unrest | 3.663 | 3.850 | 380.7 |
+
+In a separate Qeynos Hills run with the FSR 4 provider at native 1440p, 4096 shadows and rain at
+intensity 6, the same comparison went from 8.65 to 8.80 ms. Reported GPU memory stayed at 840.7 MiB.
+All six original fixed views matched the baseline pixel for pixel when both new switches were disabled.
+
+### Experimental ray lighting
+
+**Ray-traced indirect lighting** starts off in every preset, including Cinematic. To try it, open
+**Options → Graphics & Display → Advanced rendering** in Modern or **Options → Display** in Gamepad. Enable the switch
+and restart the client. To turn it off, clear the switch and restart. Changing presets leaves the
+switch alone. The choice is shared across characters in `hailstone.ini` as `display.ray_light`
+(0 off, 1 on). Modern's **Restore Default Graphics** clears it.
+
+Ray lighting requires modern lighting and Vulkan support for ray queries, acceleration structures
+and buffer device addresses. On unsupported devices the client keeps raster lighting.
+`HAILSTONE_RAY_LIGHT=1` or `HAILSTONE_RAY_LIGHT=0` overrides the saved setting for one launch.
+The standalone zone viewer uses only the environment setting.
+
+At zone load the renderer builds acceleration structures for up to 1.2 million static opaque triangles.
+Moving models, foliage that sways, cutouts and distance-dependent models do not participate. The
+renderer skips ray lighting if the zone exceeds the limit or the build fails. Colour comes from
+the smallest texture mip when a single texel is available, otherwise neutral grey.
+
+Each frame 75 probes sample a 5 by 5 by 3 grid around the camera, spaced 12 world units apart.
+Each traces 32 directions and checks sun and local light visibility from the first hit. Diffuse
+light changes with the sky, the sun or moon and up to eight nearby lights. Characters and moving
+objects receive indirect light but do not block these rays. Direct shadows still use the shadow maps.
+
+The next use of each frame slot reads its completed grid after the usual fence. Samples accumulate
+while the grid stays in place. The shaders interpolate nearby probes, reduce light through walls
+using directional hit distances and fade to the usual lighting at the grid boundary. Thin walls,
+overlapping floors and rapid movement can still cause leaks or changes in brightness. Ray lighting
+adds zone load time, GPU memory and per-frame work.
+
+#### Ray lighting measurements
+
+Fixed outdoor views on Linux with a Radeon RX 9060 XT, RADV, HD textures, native 2560 by 1440
+FSR 4.1.1 and 4096 shadows. The viewer used CPU culling, modern lighting, both world switches and
+enhanced lighting. The camera used `--pos 0 0 300 --stand --look 35 -14 --time 8` with a single
+sample, depth prepass and no frame cap. Each entry gives the median of three 600-frame runs after
+a one-second settle. Run order rotated each round.
+
+| Zone | Shaders | Mean ms | 95th percentile ms | GPU MiB |
+| --- | --- | ---: | ---: | ---: |
+| Western Karana | Previous | 7.646 | 8.241 | 856.3 |
+| Western Karana | New surfaces | 7.663 | 8.239 | 856.3 |
+| Western Karana | New surfaces and ray lighting | 7.768 | 8.414 | 874.7 |
+| Qeynos Hills | Previous | 8.842 | 9.403 | 837.5 |
+| Qeynos Hills | New surfaces | 8.848 | 9.489 | 837.5 |
+| Qeynos Hills | New surfaces and ray lighting | 8.912 | 9.513 | 851.3 |
+
+All runs used the same executable. The previous shaders were rebuilt for the new lighting buffer
+layout and reproduced the four saved reference views exactly. With world effects disabled and ray
+lighting off, the new shaders matched the previous shaders in Western Karana, Qeynos Hills, Greater
+Faydark and Unrest. These measurements exclude loading, camera motion and live crowds.
+
+### GPU experiments
+
+The renderer tests include an optional compute experiment. Use a Vulkan device supporting buffer
+device addresses, ray queries and acceleration structures. From the repository root on Linux run
+
+```sh
+SDL_VIDEO_DRIVER=offscreen HAILSTONE_TEST_SHADER_DIR=build/shaders HAILSTONE_TEST_RAY_QUERY=1 \
+  build/hailstone_tests -tc='*ray query lighting*'
+```
+
+Two probes fire 64 rays apiece for two updates, recording diffuse light and two distance moments above
+and below a synthetic ceiling. The same dispatch checks HDR10 and linear scRGB encodings for a 203 nit
+reference white, plus sphere culling on meshoptimizer clusters. The test grid has 8192 triangles in 87
+clusters. The GPU retained 53 against the test plane and agreed with the CPU for every cluster.
+The test also traces a red floor with the zone lighting pipeline, checks light on either side and
+switches off the sun to check that the bounce fades. The client still draws indexed geometry and presents SDR. The X11 surface tested
+here advertised neither HDR10 nor linear scRGB. Wayland had no display available to the probe. Larger probe volumes,
+dynamic geometry, GPU draw submission from meshlets and an HDR display path need separate evaluation.
+For the test-only tiled neural texture decoder see [Texture formats](formats/textures.md#intel-tsnc-experiment).
+
+### Viewer measurements before splitting long material runs
+
+Linux, Radeon RX 9060 XT (RADV), HD pack, 1920 by 1080, modern lighting, single-sample depth prepass,
+offscreen, VSync off. The same camera as above in each zone, with `--bench 900 --bench-settle 1`.
+Each entry is the median of three runs' mean frame times in milliseconds, rotating the order of the three
+configurations. Lower is faster. These are fixed views, including near walls in the last three zones.
+
+The GPU columns force compute culling. Enhanced lighting uses the single-frame path with temporal upscaling off.
+The benchmark repeats any run that overlaps compilation or the test suite.
+
+| Zone | CPU (ms) | GPU (ms) | GPU and enhanced lighting (ms) | GPU culling buffers (MiB added) | Lighting (MiB added) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qeynos Hills | 1.941 | 2.049 | 2.262 | 2.6 | 2.2 |
+| Plane of Knowledge | 2.854 | 2.888 | 3.083 | 2.1 | 2.1 |
+| Greater Faydark | 2.972 | 3.080 | 3.276 | 6.5 | 0.1 |
+| East Freeport | 1.742 | 1.848 | 2.011 | 1.2 | 2.1 |
+
+GPU culling reduced draw calls and took longer in all four views. Adaptive selection can return to CPU,
+though it retains the GPU buffers for the next trial. Memory figures are differences in median reported GPU usage.
+
+### Profiling long material runs
+
+In Greater Faydark one material had 21,645 chunks. A single 64-lane workgroup needed 339 iterations.
+The 1,024-chunk limit brings the longest loop down to 16 iterations and raises the workgroup count from
+169 to 225. With `--gpu-timing --frames 750`, visibility selection fell from 0.240 to 0.033 ms. Depth
+reduction stayed at 0.022 ms. Limits of 128, 256 and 512 added draw calls without improving frame time.
+
+Repeating the viewer benchmark above with three runs per path gave 2.963 ms for CPU and 2.892 ms for
+the split GPU path. The 2.4% gain falls below the adaptive threshold. With enhanced lighting on, CPU
+and split GPU screenshots matched byte for byte in all four views at frame 120 with a fixed time step.
+
+### Live Plane of Knowledge
+
+One run per configuration on a test server with the same GPU, HD pack, resolution and depth settings,
+`--bench 3000 --bench-settle 10 --no-vsync`. Each averaged 401 zone spawns, 22 actor instances supplied
+to the renderer and 346 actor draw calls. There were no hitches. This view covered a fraction of the zone
+population and did not exercise a dense group of players.
+
+| Selection | Mean (ms) | p95 (ms) | p99 (ms) | GPU allocations (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| CPU | 3.298 | 3.721 | 5.310 | 751.0 |
+| GPU, one group per material | 3.398 | 3.766 | 5.529 | 753.1 |
+| GPU, split runs | 3.375 | 3.746 | 5.560 | 753.1 |
+| GPU, split runs with animation LOD and character streaming | 3.383 | 3.762 | 5.615 | 757.3 |
+
+Splitting the work cut the selection pass from 0.080 to 0.033 ms. CPU culling still gave the lowest
+mean frame time and GPU allocation here, so it remains the default.
+
+## Shared GPU textures (experimental, Windows and Linux)
+
+Clients on one machine can share immutable textures for zones, characters, objects, flora, sky, weather and
+particles. Each client keeps its own Vulkan device, renderer, UI and window. Sharing stays off unless a
 separately started broker is configured; not in the release package. Design and limits:
 [Shared GPU memory](research/shared-gpu-memory.md).
 
 - **The broker** (`hailstone_gpu_cache_broker`, `tools/gpu_lab/`) owns one copy of each texture and hands clients an
-  opaque Win32 handle over a local named pipe (`platform/gpu_ipc.h`: current user and local peers only). A random
+  Win32 handle over a local named pipe or an opaque file descriptor over a Linux abstract Unix socket.
+  Both transports require local peers with the same user account. A random
   endpoint and 256-bit token go in `HAILSTONE_GPU_IPC_ENDPOINT` and `HAILSTONE_GPU_IPC_TOKEN`, never in arguments or
   logs.
 - **Same GPU:** clients and broker must use the same GPU model, driver and memory layout (checked in the handshake).
@@ -144,7 +415,9 @@ Physical collision and camera sweeps still use the full set.
    `display.msaa` > 1. Depth has the same sample count: D32_SFLOAT, else D32_SFLOAT_S8_UINT or D24_UNORM_S8_UINT
    (`separateDepthStencilLayouts` is required; "Forcing the GPU fallbacks" below). `begin_frame` is the two together, for callers without shadows.
 2. `begin_overlay` resolves the scene (colour, and depth's sample 0), then draws:
-   - the ambient occlusion (`shaders/ao.frag`, R8) when the frame gave `set_ao_view`;
+   - the ambient occlusion (`shaders/ao.frag`, R32_UINT: the term and its depth, `shaders/ao_pack.glsl`) when the
+     frame gave `set_ao_view`, after its depth mips (`shaders/ao_depth_mips.frag`, R16F); at half the scene's size
+     with `display.ao_half` ("Modern lighting: ambient occlusion", Half size);
    - the bloom (`draw_bloom`): six half-size RGBA16F levels, 13-tap `shaders/bloom_down.frag` down (Karis-weighted on
      the first), `shaders/bloom_up.frag`'s 3 x 3 tent back up;
    - `shaders/post.frag` over the swapchain image: AO, bloom (at `display.bloom` x 8 %), exposure, tonemap, sRGB
@@ -230,6 +503,35 @@ not trigger a new allocation each frame. Point shadows reserve a static copy onl
 Set `HAILSTONE_PIPELINE_TIMING=1` to log creation time by pipeline family. Driver timings and application
 cache hits are reported only with valid Vulkan creation feedback. These are pipeline creation costs, separate
 from the GPU pass timestamps recorded by `--gpu-timing`.
+
+### Zone viewer: a crowd
+
+`--crowd N` (with `--lighting modern`; at most 1000) stands N NPCs in front of the zone viewer's camera, to measure
+what a busy zone costs, for example 125 in the Bazaar:
+
+```sh
+build/hailstone/hailstone --zone bazaar --pos X Y Z --stand --look YAW 0 --lighting modern --shadows 4096 --msaa 4 \
+  --view-distance 4 --no-vsync --frame-dt 0.0166667 --frames 600 --gpu-timing --crowd 125
+```
+
+- **What it draws** (`app/viewer_crowd.h`): rows 4 units apart, the first 12 units ahead, widening across the view, each
+  NPC on the ground under its place. The races come from a fixed list (the player races, male and female, then some
+  NPC races), each in turn; a race whose model does not load is left out. Most stand, a third walk in place (moving,
+  but not stepped), a few sit. The same N gives the same scene on every run.
+- **How:** through the client's own spawn path, so its CPU and GPU cost is the client's. A `game::WorldState` is built
+  as character select builds one (racedata.txt and moddat.ini heights, `make_actors`), and an `render::ActorRenderer`
+  draws it with the client's calls in its order: `animate_spawns`, the pose once the point shadows' reach is known,
+  the lighting with the ambient probe, the sun cascades and the light cubes, the opaque parts after the zone, the
+  blended ones after the flora.
+- **Waiting:** `--frames` and `--bench` count from when the crowd is dressed (every model and look in), at most 60
+  seconds.
+- **Exact comparisons:** give `--no-dither` too. The dither pattern moves with a frame counter the dressing wait also
+  advances, so without it two runs differ by the pattern alone.
+- **Log lines:** `crowd: N NPCs placed of M (...), K of L races skipped (no model)` at the start, `crowd: dressed after
+  F frames`, and at the end `crowd cpu: X ms mean (animate A, pose P)` (the lighting upload is in X) with the last
+  frame's instances and draws. `--gpu-timing` adds the rows `actors` (the opaque parts) and `depth copy, actors
+  translucent`; then `depth copy, translucent` holds the zone's translucent parts alone. The actors' shadows are in
+  `sun shadows` and `light shadows`.
 
 ### Object pipelines across zones
 
@@ -655,6 +957,20 @@ In the modern lighting the scene is split for the water:
    - `ZonePhase::Translucent`: water, then blended and additive draws.
 
 Being after the copies, a character's blended parts are missing from what the water shows through it.
+
+The characters' opaque and alpha-tested parts are drawn nearest character first (`ActorRenderer::opaque_order`: by
+the distance from the camera to each instance's place, the model origin its view culling tests, ties by spawn id), in
+every lighting and in the viewers, so a character behind another is not shaded where it is covered. A character's own
+parts, the blended and additive passes, the poses and the shadows keep their order. The picture is the same: the
+opaque pass writes depth without blending, and only two characters' surfaces at exactly the same depth in one sample
+could tell the orders apart.
+
+A character draw pushes 32 bytes (`render::ActorPush`: texture slots, bone offset, tint, alpha reference, opacity,
+surface token, whether the part takes the fog), which AMD keeps in registers. What a whole view shares (its
+view-projection, fog colour and range, camera; a light's place and radius; the mirror's daylight) is a record
+(`render::ActorView`) in a per-frame table, set 3, bound at the record's offset once per view (`bind_view`); the same
+view twice in a row (opaque then translucent, a light's six faces) reuses its record. The shaders read both through
+`shaders/actor_view.glsl`. The values are the ones pushed before, so the picture is the same.
 
 #### Depth pre-pass
 
@@ -1313,7 +1629,19 @@ bounding box.
   reflections of the model across an axis and uneven scaling keep their existing paths. Collision and picking
   still read the original zone.
 
-Sharing adds draws per material. To keep small props in the merged batches, a model needs at least four copies
+The renderer builds a single packed vertex array for the scene and shadow passes
+(`render/zone_geometry.cpp`). Each vertex takes 60 bytes. Normals use two signed 16-bit octahedral coordinates.
+Plants keep the foot, bend and flutter in the same four floats that other vertices use for point lighting, a
+detail batch's bounds or an animation node. Negative w marks the latter uses. Positions, both UVs and these
+shared values stay full precision.
+
+Meshoptimizer reorders triangles for vertex cache reuse within each opaque chunk of at least 32 triangles, or
+once per opaque instanced draw. It leaves blended and additive triangles in order. After the merged shadow
+indices are appended, one remap puts vertices in first-use order and drops unused vertices. The zone's source
+meshes, collision and picking are unchanged.
+
+Sharing adds draws per material. The batching estimate keeps the original 80-byte vertex weight so the smaller
+GPU layout does not expand previously shared meshes. To keep small props in the merged batches, a model needs at least four copies
 and an estimated saving of at least 128 KiB overall and 8 KiB per placement and part. This estimate counts the
 vertices, triangle indices and placement transforms before any savings in the shadow indices. The zone log names
 the number of placements and models shared. `ZoneRenderOptions::instance_static_props` disables it for comparisons.
@@ -1393,6 +1721,11 @@ Other casters are culled by their bounding spheres (as boxes) with the same test
   alone might reach the view, ahead of shadow-only work. The scene and shadow passes refine the radius
   with each held part's box transformed by its posed bones. The body radius is the floor, and a missing
   palette keeps the full animation bound. The point light inside test still uses the body alone.
+- **Spawn draws:** in the cascades and the lights' cubes a character's opaque parts that read no texture there
+  (no alpha test) and follow on in its index buffer are one draw (`ActorRenderer::shadow_draws_of`, made once per
+  mesh): about one draw a character instead of one a part. Alpha-tested parts keep their own, and so does every
+  part of a mesh with an animated material (an M2 creature's), whose surface table can hide a part in a frame. Same
+  triangles in the same order: the maps are the same.
 - **Doors and ground objects** (`ObjectRenderer::draw_shadow`): each cascade's clip volume, the cover map's box.
 - **Spawns in the scene pass** are drawn only when the sphere can reach the frustum. One is posed at all only when it
   can show: in the view, or within the shadow reach while the sun's or a light's shadows can take it
@@ -1667,7 +2000,7 @@ A placed object whose skeleton plays its own animation (docs/formats/wld.md, "Pl
 the animation has it. `ZoneRenderer::build` draws its still triangles per placement like any object's, and keeps its
 moving triangles as one instanced model per definition (the instancing of "Model overrides"):
 
-- Each vertex names its node in `GpuVertex::point_light.x` (its index among the definition's moving nodes + 1; 0
+- Each vertex names its node in `ZoneGpuVertex::light_or_sway.x` (its index among the definition's moving nodes + 1; 0
   still), unused otherwise on a placed object.
 - Each placement's instance names the definition's first motion in `GpuInstance::normal_row[1].w`.
 
@@ -2192,6 +2525,92 @@ resolved depth.
 - Intensity 12 over the 12 samples.
 - The post pass averages the 4 x 4 block weighted by depth and darkens the scene by it (strength 0.85) before the
   exposure. As it darkens every lighting term, it is kept to contact shadows.
+- Each AO texel is one 32-bit word (`shaders/ao_pack.glsl`): the term in the low 8 bits, as an R8 target would hold
+  it, and the depth under it in the upper 24 (the float's exponent and 16 mantissa bits, rounded; 0 no surface). The
+  4 x 4 average (`shaders/ao_blur.glsl`) reads the block with four `textureGather` calls from that one image, aimed
+  at the corners the 2 x 2 texels share; clamp-to-edge addressing repeats the border texels. The depth keeps its
+  value to 0.0008 %, far inside the weight's 2 % falloff. The image is an integer one, so a 1 x 1 float target stands
+  in where the post set or frame generation binds a float texture that is not made.
+
+Horizon AO uses the same packed output and half-size filter as spiral AO. Its horizon search samples full-resolution depth directly, so it skips the depth mip pass. Temporal upscaling applies AO before indirect light and keeps reactive edge dilation independent of AO resolution.
+
+**Depth mips** (`shaders/ao_depth_mips.glsl`, after McGuire, Mara and Luebke, "Scalable Ambient Obscurance", HPG
+2012): at high resolutions the samples of neighbouring pixels land far apart in the full-size depth and nearly every
+fetch misses the texture cache, so a far sample reads a smaller copy of the depth instead.
+
+- Two levels below the full size (1/2 and 1/4; at the default bias the kernel's reach, a tenth of the height, needs
+  level 2 from 2560 lines and no more up to 4320), side by side in one R16F image as wide as the levels together and
+  as tall as level 1. One pass (`shaders/ao_depth_mips.frag`, `VkContext::begin_overlay`) writes every level straight
+  from the resolved depth, one fetch per texel, in frames that draw the AO, right before it.
+- A texel holds the view depth (the distance along the view axis, as `ao.frag`'s `view_pos` works it out) of one
+  full-size pixel, never an average: McGuire's rotated grid, texel (x, y) of level L taking texel (2x + ((y & 1) ^ 1),
+  2y + ((x & 1) ^ 1)) of level L - 1, down to the full size, kept inside the image. No surface (the sky) is stored as
+  0.
+- The mips hold half floats: off by at most 2^-11 of the depth, a quarter of what the kernel's bias (0.002 x the
+  depth) allows. Only samples read them; a normal from half floats one pixel apart would be mostly rounding, so the
+  pixel and its neighbours stay on the full-size depth. At bias 7 the AO pass takes 0.76 to 0.80 ms with them and 0.87
+  to 0.91 with 32-bit mips, looking the same; at bias 6 their rounding shows (block means up to 1.6 times the old
+  error, 1.3 with 32-bit), so a lower bias needs both formats measured. A depth past 65504 (a half float's largest) is
+  stored as 65504, never as infinity; the modern view reaches no further than 12000 units (`render::kMaxViewDistance`)
+  unless the zone's own far plane is further.
+- The pixel and its four neighbours for the normal read the full-size depth. A sample `r` pixels out (`r_px x a` on
+  the spiral) reads level 0 below 2^bias pixels and one level up each time `r` doubles, up to the last level (bias 7:
+  level 1 from 128 pixels, level 2 from 256). From a mip it takes the texel over the pixel the spiral asked for and is
+  placed at the pixel that texel holds, at its stored depth: a real point of the surface a few pixels aside, never a
+  made-up one. A sample off the screen (the pixel asked for) or on the sky is skipped, as before.
+- **Why bias 7** (3840 x 2053, Radeon RX 7900 GRE, zone viewer, indoors with walls near, 16-bit mips): the AO pass
+  took 1.13 to 1.18 ms without mips, 0.76 to 0.80 at bias 7, 0.57 at 6, 0.62 at 5, 0.68 at 4 and 0.75 at 3; the mip
+  pass adds 0.03 to 0.04. Below 6 the mip path's own work per sample outweighs what the cache gains. Against the
+  converged kernel (`--ao-reference`) bias 7 keeps the error as it was (RMSE within 0.2 %, 8 to 32 pixel block means
+  within 8 %); at 6 the block means are up to 60 % worse (30 % with 32-bit mips), at 5 nearly three times, and at 3
+  flat surfaces near a crease show dark blotches a mip texel wide: neighbouring pixels share their far samples, which
+  the 4 x 4 filter cannot average away. With the mips off the picture is the old one but for a few dozen pixels of 7.9
+  million, one 8-bit step apart (the compiler orders the float maths differently).
+- The performance window (and `--gpu-timing`) shows the pass as "ambient occlusion depth", before "ambient occlusion".
+- An install without `ao_depth_mips.frag.spv` logs one warning and reads every sample from the full-size depth.
+- Where the AO is off or the lighting is classic the image is a 1 x 1 placeholder.
+
+**Half size** (`display.ao_half`, on by default; `shaders/ao_half.glsl`, tested in `tests/ao_half_test.cpp`): the
+AO image is `(w + 1) / 2` by `(h + 1) / 2`, a texel per 2 x 2 block of scene pixels. Switched off (Options >
+Graphics > Half-Size Ambient Occlusion, the gamepad pack's Options > Display, or `--no-ao-half`), the AO is the
+sharper full-size one. A `display.ao_half = 0` already in hailstone.ini keeps it off.
+
+- Texel `t` stands for scene pixel `2t`, the top-left pixel of its block, which is always inside the scene.
+  `ao.frag` works out that pixel's AO as at full size: the full-size depth, its normal, the mips, the pixel cap in
+  scene pixels. Its packed depth is that pixel's.
+- The spiral is turned by the texel's cell of the 4 x 4 pattern, `(t.x & 3) + (t.y & 3) * 4`, so every 4 x 4 block
+  of texels holds all 16 turns once. The reference (`--ao-reference`) works at half size too.
+- The filter (`blurred_ao_half` in `shaders/ao_blur.glsl`, for `post.frag` and `temporal_prep.frag`) reads for
+  scene pixel `p` the 4 x 4 texels from `((p + 1) >> 1) - 2` on each axis: the texels around it, at -4, -2, 0, +2
+  pixels from an even coordinate and -3, -1, +1, +3 from an odd one. It reads them with four gathers, clamp-to-edge,
+  as the full-size filter does.
+- Each texel counts by how alike its depth is to the pixel's own view depth, from the full-size depth (the same
+  falloff as the full-size filter), and by nothing else: a box. The 16 turns cancel only when they count alike, so
+  there are no bilinear weights.
+- "No occlusion" (a term of 1) takes part with a small fixed weight, 1e-4. A pixel none of the 16 texels is near,
+  such as a thin near thing in front of a far wall whose own pixels were not among the texels, then takes no
+  occlusion rather than the wall's. Next to a texel at the pixel's depth the weight is too small to see: at most
+  0.026 of an 8-bit step with one such texel, under 0.002 with sixteen. Without any surface texel the term is 1,
+  never a division by zero.
+- What gets softer: the average spans 8 x 8 scene pixels instead of 4 x 4, so contact shadows lose some of their
+  finest detail and spread a little further at edges.
+- With the option off, the AO pass and its filter are the full-size ones, pixel for pixel. Switching it makes the
+  scene targets again.
+
+**The zone viewer's AO test switches** (`render::AoTestOptions`; not display settings, the client never sets them):
+
+- `--ao-mip-bias N`: the bias above (default 7). 16 or more: no mips, every sample at full size, the AO as it was
+  before them.
+- `--ao-mip-levels N`: the highest level a sample may read (default all, 2; 0 none, as no mips), so a lower bias
+  can be measured with the first level alone.
+- `--ao-reference`: every pixel takes all 16 turns of the 4 x 4 pattern (16 x 12 samples) from the full-size depth
+  and averages their visibility: the converged kernel the pattern and its filter approximate. Slow; for comparisons.
+  The post pass's 4 x 4 filter still runs over it.
+- `--ao-term`: the picture is the filtered AO term alone (`blurred_ao`, or `blurred_ao_half` at half size, before
+  the strength), white where nothing
+  occludes and over the sky, with no exposure, tonemap, grade, dither, bloom, distance blur or shafts; written so
+  that an 8-bit screenshot holds round(255 x term) on a UNORM or an SRGB swapchain. Without a temporal upscaler
+  only: under one it logs a warning and shows the normal picture.
 
 Hidden zero-height lawn blades stay collapsed at their root with finite motion positions (`shaders/lawn.vert`), so no
 NaN reaches the AO's depth reads. AO, distance blur and shafts use the final depth.
@@ -2263,9 +2682,10 @@ In the modern lighting, outdoors, land stands round the zone out to about the vi
 end in a blank haze; not round a zone floating in the sky (Sky zones, below). Hailstone's own: the classic client drew
 nothing past a zone's geometry.
 
-It is real geometry (`render::horizon_mesh`, `render/horizon.h`), built with the zone and drawn with its materials,
-light, sun and haze through `zone.frag`. Scenery only: nothing collides with it. It is made from the current zone
-alone: the zones past its lines are neither drawn nor shape it (drawing them showed seams no general rule fixed).
+The hills are real geometry (`render::horizon_mesh`, `render/horizon.h`), built from the current zone and drawn
+with its materials, light, sun and haze through `zone.frag`. The sky draws two more ranges behind them. All of it
+is scenery. Nothing collides with it. Adjacent zones supply only a direction and a destination for the skyline
+where known. Drawing their geometry showed seams no general rule fixed.
 
 #### Horizon hills: what the zone says
 
@@ -2321,7 +2741,9 @@ pushed by a noise 700 units across).
 
 The surface is drawn at the water level with the zone's water material over every land square the sea reaches at a
 corner, so the coast follows the land, not the squares. Not over the zone's own terrain or water, nor a square whose
-corners' seas stand at different levels.
+corners' seas stand at different levels. Where straight water edges stop part way through the last wet
+square, `render::join_horizon_water` moves vertices on the generated sea to meet the original water. This only
+runs beside open sea, within half a grid cell and within one unit of the sea level. It leaves the bed alone.
 
 #### Horizon hills: wear
 
@@ -2375,6 +2797,50 @@ Outdoors (time types 1, 2, 5), under an open sky (1, 2, 4) or none (gfaydark, ev
 Luclin's painted skies. A thick fog, lava, a thick-fog region, a storm and the night hide it by the same haze that
 hides the zone.
 
+#### Horizon hills: distant ranges
+
+Under the modern atmosphere (sky 1, 2 or 4), `render::horizon_skyline` samples two independent ridges at 768
+bearings around the terrain grid. Their centre is at the median ground height. The first radius is the grid's
+half diagonal plus 13,000 units, the second twice that. Both taper away over shores. The zone seed fixes their
+shapes. Selected zones have landscape profiles, including lower ridges on the plains, flat-topped mesas in the
+desert and snow on high peaks in cold regions. Other zones use the measured relief.
+
+Once the map has grouped zone exits, `render::horizon_destination` uses the bearing from the grid centre to
+each group's midpoint. It changes the silhouette near known destinations, for example raising mountains toward
+Butcherblock or adding a wall and towers toward Freeport. Smoke drifts above a few rooftops and windows
+flicker at night. The shapes are Hailstone scenery. They do not locate buildings in another zone. Unknown
+destinations and exits within 256 units of the centre leave the local skyline alone. The offline viewer has
+no server zone points and shows the local profiles.
+
+`shaders/atmosphere.frag` intersects the view ray with each cylinder so the nearer range shifts faster as the
+player moves. The silhouettes fade into the haze at their feet, with the existing drifting fog bank in front.
+The further range has less contrast. Visibility fades out with storms, thick haze and a camera approaching the
+inner ring. The sky's per-frame uniform buffer carries 12 KiB of samples when visible. No extra draws, change
+to the far plane or neighbouring zone loads. Horizon Hills controls both ranges. Zone Edge Fog still controls
+the fog bank independently.
+
+#### Scenery beyond the zone
+
+Two regions share landmarks across zone transitions. The Commonlands and Karanas each have a pair of northern
+peaks. The direction and apparent height change with the zone. These viewpoints are artistic choices. The
+ranges also take moving patches of shade. A small flock crosses the daylight sky. Storms bring a distant
+cloud bank and rain shafts, with a bolt timed to the existing weather flash. The atmosphere shader draws
+these effects with the ranges, using the same 1024-second clock as the clouds.
+
+At zone load, `render::horizon_scenery` works on the generated mesh after erosion. It follows the steepest
+downhill triangle edges and counts how many vertices drain through each one. Up to 24 separated valleys
+keep their longest channel. The terrain shader blends the streams into the ground and animates white water
+and drifting spray on steep drops. These cascades follow the slope. They have no separate water surface.
+Deserts and volcanic zones stay dry. Snow gathers above the local snowline on gentler slopes. Loose rock
+colours steep banks near the edge. All four weights share a spare vertex colour.
+
+Clusters of up to 360 rocks in total break up the edge. Selected plains, forests and cities get up to six
+clearings on level ground. Towers alternate with windmills on the plains, where cottages can stand nearby.
+Up to three ships sail offshore. Placement samples the depth along each course, including the ends where
+the hull turns back. The sails on the mills rotate and the ships move in the zone vertex shader, with the
+same animation in the depth pass, previous positions for motion vectors and expanded bounds for culling.
+These small meshes share the land's rendering switch. They have no collision, picking or effect on zoning.
+
 #### Horizon hills: cost
 
 - About 100,000 triangles for a large zone, in 256-unit chunks culled with the zone's.
@@ -2398,6 +2864,7 @@ the land's light; drawn instanced, tinted by the zone's median light on that tre
 - from 256 units past the zone's edge out to 7000;
 - as far apart as the zone's own trees stand over its level ground: a third of that in the land's woods (the darker
   patches its shade paints), one and a half times it elsewhere;
+- smaller trees fill gaps within 520 units of the edge. Streams and the 185 units around each tower or mill stay clear
 - fewer past 2500 (as 2500 over the distance);
 - on the land's surface as its mesh draws it, 2 units sunk;
 - not on the sea, the mountains' rock, slopes steeper than 0.85 or in the zone's pockets;
@@ -2446,7 +2913,8 @@ Hailstone's own: the original drew nothing past a zone's geometry and hid that i
 
 Not the edge's highest terrain, which would lift the bank over walls and cliffs into the sky; walls and cliff tops
 stand out of it. None on the zone's own squares or in a pocket its terrain closes round. Packed into an RGBA8 texture
-(distance in steps of 16 units, floor over the zone's range of floors); past the grid the distance goes on growing.
+with distance in steps of 16 units, floor over the zone's range of floors and sea fraction in blue.
+Past the grid the distance goes on growing.
 
 #### Zone edge fog: thickness
 
@@ -2455,7 +2923,9 @@ Density 0.0025 a unit (1000 units leave 8 % of the light), times:
 - a smooth ramp from 0 at the zone's terrain to 1 at 1400 units past it;
 - a top 250 units over its floor, thinning out over 100 either side of it.
 
-Across a zone line it thickens until nothing shows; the sky stays clear (30 degrees up, under 10 % hidden).
+Across a land boundary it thickens until nothing shows. The sky stays clear (30 degrees up, under 10 % hidden).
+The bank thins with the sea fraction, down to 2% of its usual density over open water. Transparent water
+can leave the sky in the depth buffer, so a full land bank would hide the sea all the way to the horizon.
 
 #### Zone edge fog: never round the player
 
@@ -2614,6 +3084,39 @@ Any size works (the UVs are fractions of the texture).
 
 An upscale costs video memory by its area: 4x on each side is 16 times the texels, uncompressed. The zone renderer
 logs how many textures it replaced.
+
+### Adaptive texture streaming
+
+On a device with BC textures and no shared GPU texture broker, the zone renderer streams built packs for
+opaque scenery. The regular upload path stays in use for the game's own files, animated and cut-out
+textures, water, special effects, single-level overrides and characters. A slot used by both a cut-out
+and an opaque material stays full size.
+
+- **At zone load** the renderer checks which materials share each texture variant before decoding.
+  For eligible DDS files it reads a 148-byte prefix, checks the mip sizes against the length of the file
+  and seeks to the first level at most 256 texels across. Only that level and the smaller ones are
+  loaded for the initial upload. This applies to
+  BC7 colour, BC5 normal and BC4 roughness or height maps over 256 and up to 4096 texels on the longest
+  side. Generated terrain tiles keep their full images for comparison when sharing slots.
+  The small chain stays on the GPU. A missing or changed pack file leaves it usable.
+- **Every 12 frames** the nearest chunk using each image sets its priority. At 1080p the renderer requests
+  full detail within 240 world units and keeps it out to 300. The request distance scales with scene
+  height, clamped to 160–480 units. The horizon alone does not request full detail.
+- **Budget** for extra full chains is at most one eighth of the largest device-local heap's reported budget,
+  leaving 10% free for other work. VMA estimates usage when driver budgets are unavailable. Nearer images
+  win when space runs low. The estimate counts compressed payloads, excluding allocation padding and
+  images awaiting GPU retirement. Nearby textures cost the full chain plus their permanent small chain.
+- **Transitions** use one outstanding file-thread read per zone and at most one new upload per frame.
+  When detail is needed the reader loads the complete chain from the original path. It checks the
+  file size, modification time and fingerprints of the header and small levels. An edit confined to
+  skipped blocks that preserves the timestamp and file size can go undetected. A sampler changes the
+  finest available mip by a quarter level per frame. Each frame slot has its own descriptors, updated before
+  recording the shadows and scene. Old views retire through `VkContext`.
+- **Comparison** set `HAILSTONE_TEXTURE_STREAM_MIB=0` before launching to load everything at full size.
+  A positive whole number caps the extra detail in MiB. Unset uses the automatic budget. The viewer
+  logs the initial and full payload sizes and the number of bytes skipped by seeking. Filesystem
+  buffering and read-ahead can affect physical I/O. With `--verbose` it also logs promotions, evictions and
+  remaining detail bytes when the zone is released.
 
 ### Built packs (tools/texpack)
 
@@ -3056,8 +3559,8 @@ options by name are in `app/client_app_options.cpp`, the graphics ones in `displ
 - **Viewer flags** (`--zone`, `--model`): `--msaa`, `--tonemap`, `--exposure`, `--render-scale`, `--sharpness`,
   `--upscaler`, `--frame-gen`, `--screenshot-generated`.
 - **Client flags:** `--lighting` (`classic`, `smooth`, `modern`; `none` is the viewer's alone), `--msaa`, `--tonemap`,
-  `--exposure`, `--shadows`, `--light-shadows`, `--no-ao`, `--depth-prepass`, `--bloom`, `--render-scale`,
-  `--sharpness`, `--upscaler`, `--frame-gen`, `--view-distance`. Each sets its `display.*` key (`app/display_flags.h`)
+  `--exposure`, `--shadows`, `--light-shadows`, `--no-ao`, `--ao-half`, `--no-ao-half`, `--depth-prepass`, `--bloom`,
+  `--render-scale`, `--sharpness`, `--upscaler`, `--frame-gen`, `--view-distance`. Each sets its `display.*` key (`app/display_flags.h`)
   for that run only, over hailstone.ini's and the character's values, never saved (`Config::set_run_override`). A
   change in the Options window takes over and is saved as usual.
 
@@ -3083,6 +3586,7 @@ labels.
 | `display.spell_effects` | 0, 1 | 1 | spell particles (`/showspelleffects`) |
 | `display.dynamic_lights` | 0, 1 | 1 | spawns' own lights (`/dynamiclights`); zone load |
 | `display.ao` | 0, 1 | 1 | screen-space ambient occlusion; modern only; viewer `--no-ao` |
+| `display.ao_half` | 0, 1 | 1 | that AO worked out for one pixel of every 2 x 2 block and brought up to the scene's size by depth (Half-Size Ambient Occlusion): faster at high resolutions, a little softer; 0 the sharper full-size AO; with `display.ao` on; modern only; viewer `--no-ao-half` (`--ao-half` sets it on) |
 | `display.depth_prepass` | 0, 1 | 0 | zone's opaque geometry depth-only first, then coloured with depth test equal (Depth Pre-pass); from the next frame; modern only; viewer `--depth-prepass` |
 | `display.shadow_keep` | 0, 1 | 1 | the far sun cascades kept between frames, drawn every second and fourth frame ("Culling: kept sun cascades"; Keep Far Shadows); from the next frame; viewer `--no-shadow-keep` |
 | `display.distance_blur` | 0, 1 | 1 | far distance's slight blur; modern only |

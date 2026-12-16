@@ -815,6 +815,8 @@ A drop on a worn slot then checks the class only (6611). An Attuneable item with
 Hailstone checks the cursor again when the player answers Destroy or Attune. The item must still be the same
 placement, with the same stack, augments and contents. Attune also checks the destination and Destroy checks the
 amounts of coin. A server-supplied No Destroy flag blocks the button, Fast Item Destroy and `/destroycursor`.
+Gamepad's LB always requests this confirmation because the same button turns pages in other windows.
+Closing Inventory cancels a pending cursor destroy question.
 A stack split from inventory needs the original stack and a free cursor.
 
 `can_use_item`: class, then deity 6857, level 136, race 6856 (skipped for type 20), prestige; refusals print for a
@@ -1410,6 +1412,8 @@ never enters the inventory, so nothing can act on it, and it may be out of date 
 
 Also Hailstone's own: selected rows can be sold, donated as tribute, destroyed or withdrawn from the bank
 (`GameConnection::start_bulk_job`, `hs.BulkItems`), one item at a time, sending what a player's clicks would.
+Both packs list the eligible items from the native plan first, with skipped selections shown separately.
+Only reviewed places can enter the job. An item that becomes eligible later needs another selection.
 
 - Sell and tribute take only carried items; destroy also banked items while the bank is open. These three exclude
   kept items. Withdraw is not blocked by Keep. Nothing worn is taken.
@@ -1422,7 +1426,7 @@ Also Hailstone's own: selected rows can be sold, donated as tribute, destroyed o
   (`stow_cursor_in_packs`, never equipped). A bag and its children move once. Closing the bank stops the job.
 - Destroy: each item is destroyed from the cursor (OP_MoveItem to nowhere), with one confirmation for the batch. A
   non-empty bag and No Destroy items are left out, rechecked just before each pickup. The client owns the confirmation:
-  the Modern pack's own window asks it; any other caller of `hs.BulkItems("destroy", ...)` gets the client's question
+  Modern and Gamepad ask in their own windows. Any other caller of `hs.BulkItems("destroy", ...)` gets the client's question
   with the count and how many are No Trade or attuned, and the job starts on Yes only if the same items (slot, ID,
   serial, quantity) are still there. The client draws that question in a window of its own under any pack, which no Lua
   code sees or can answer, so it appears even when an interface draws no ConfirmationDialogBox and no script can press
@@ -2335,6 +2339,10 @@ pages go to HB_<fileNum>.ini [Hotbuttons] Page<p>.Slot<b>.
 - Load clears every button, then parses the file.
 
 #### Tracking
+
+Tracking a spawn closes the window. Reopen it to stop tracking without selecting a row. The Stop button and
+`/stoptrack` use the same handler (`Cmd_stoptracking` @0x4e5770). While tracking, it sends two OP_TrackTarget
+packets with a zero u32 target, clears the tracked spawn and closes the window. Closing the window alone keeps tracking.
 
 The Tracking window, list and auto update work during the camp countdown. Standing to cancel the camp keeps the
 same list and pending reply. Sending OP_Logout closes the window and retires any pending list.

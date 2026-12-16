@@ -22,7 +22,7 @@ void ClientApp::recover_device() {
     const bool all_art = ui_textures_ ? ui_textures_->all_art() : true;
     const auto saved_vsync = vk_.vsync();
     const auto rebuild = [&](DeviceLossAction action) {
-        disable_gpu_sharing_ |= vk_.sharing_disabled();
+        device_options_.disable_sharing |= vk_.sharing_disabled();
         rebuild_device(zone_name, all_art, saved_vsync, action);
         return quit_ || !vk_.device_lost();
     };
@@ -121,7 +121,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
         try {
             // No upscaler provider: its create is called once per load (sdk/hailstone_upscaler.h); display.upscaler
             // External falls back to the client's own (VkContext::set_scene_options).
-            new (&vk_) render::VkContext(window_, opts_.validation, nullptr, disable_gpu_sharing_);
+            new (&vk_) render::VkContext(window_, opts_.validation, nullptr, device_options_);
             made = true;
         } catch (const std::exception& e) {
             new (&vk_) render::VkContext(window_, render::VkContext::Unusable{});

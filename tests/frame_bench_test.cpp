@@ -9,6 +9,12 @@
 
 using namespace hailstone;
 
+TEST_CASE("Frame bench: zone population, actor instances and draw calls stay separate") {
+    app::BenchCrowd crowd{802, 45, 692};
+    CHECK(crowd.line(2) == "bench-crowd: mean_spawns=401.0 mean_instances=22.5 mean_actor_draws=346.0");
+    CHECK(app::BenchCrowd{}.line(0) == "bench-crowd: mean_spawns=0.0 mean_instances=0.0 mean_actor_draws=0.0");
+}
+
 TEST_CASE("Frame bench: percentiles by nearest rank, mean and max") {
     std::vector<float> ms;
     for (int i = 100; i >= 1; --i) ms.push_back(static_cast<float>(i)); // 1..100, out of order
