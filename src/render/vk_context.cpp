@@ -3289,7 +3289,8 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                     fp.frame_seconds = std::chrono::duration<float>(now - fsr3_last_).count();
                 fsr3_last_ = now;
                 fp.reset = !keep;
-                fp.sharpness = sharpness;
+                // FSR's own RCAS stays off: the client's sharpens after the post pass (temporal_sharpening).
+                fp.sharpness = 0.0f;
                 fsr3_->dispatch(cmd, in, fp);
             } else {
                 run_provider(cmd, frame, depth, keep, phases, near_plane, far_plane, fov_y, push.exposure, sharpness, now);
@@ -3324,16 +3325,18 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     }
     // Below a render scale of 1 without it, FSR 1: the post pass's picture at the scene's size (encoded, as EASU wants
     // it; the dither waits for the last pass, or EASU would enlarge it), EASU's upscale of it to the view's size, then
-    // RCAS sharpens that into the swapchain below. Under the temporal upscaler RCAS alone sharpens the post pass's
-    // picture at the view's size, when sharpness is above 0; under FSR 3.1 its own RCAS has done it.
+    // RCAS sharpens that into the swapchain below. Under a temporal upscaler (FSR 3.1's included) RCAS alone sharpens
+    // the post pass's picture at the view's size, when sharpness is above 0 (temporal_sharpening).
     // The non-temporal path post-processes at scene resolution before scaling. Direct texelFetch at
     // view resolution would read past the scene when a provider fails below native scale.
     const bool temporal_output = taa && !(external && provider_failed_);
     const bool fsr = !temporal_output && upscaling() && post_pipeline_;
-    // A provider that sharpens itself (HAILSTONE_UPSCALER_SHARPENS) is as FSR 3.1; one that does not gets RCAS.
-    const bool own_sharpening = fsr3 || (external && provider_ && provider_->sharpens());
-    const bool sharpen = fsr || (temporal_output && !own_sharpening &&
-                                 scene_options_.sharpness > 0.0f && upscaled_.image);
+    // A provider that sharpens itself (HAILSTONE_UPSCALER_SHARPENS) has done it; any other temporal upscaler gets RCAS.
+    const bool provider_sharpens = external && provider_ && provider_->sharpens();
+    const Sharpening sharpening =
+        temporal_sharpening(scene_options_.upscaler, provider_sharpens, scene_options_.sharpness);
+    const bool client_rcas = sharpening == Sharpening::ClientRcas;
+    const bool sharpen = fsr || (temporal_output && client_rcas && upscaled_.image);
     UpscalePush up;
     if (temporal_output && sharpen) {
         PostPush source = push;

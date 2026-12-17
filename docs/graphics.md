@@ -806,7 +806,8 @@ held items and other attachments drawn as characters without a motion key.
 
 `display.upscaler = fsr3` (the viewer's `--upscaler fsr3`) runs AMD FidelityFX FSR 3.1's upscaler in the resolve's
 place, on the same groundwork: one sample, the jitter, `temporal_prep.frag`'s colour (with AO) and motion, the same
-history drops. The post pass reads its output at view size. `display.sharpness` drives FSR's own RCAS (0 skips it).
+history drops. The post pass reads its output at view size. FSR's own sharpening stays off: with `display.sharpness`
+above 0 the client's RCAS sharpens after the post pass, as under `taa` (`render::temporal_sharpening`).
 
 - **Vendored:** only the upscaler's GLSL (`third_party/fidelityfx`, FidelityFX SDK tag v1.1.4, upscaler 3.1.4, MIT;
   its README lists the source paths and two local changes). SDK 2.x ships the Vulkan upscaler only as signed prebuilt
@@ -817,7 +818,11 @@ history drops. The post pass reads its output at view size. `display.sharpness` 
 - **Shaders:** `cmake/Shaders.cmake` (`hailstone_add_fsr3_shaders`) compiles each pass as compute with glslc or
   glslangValidator: HDR colour, reverse depth, motion vectors at render size without jitter, 32-bit maths, FSR's
   Lanczos table (the reference Lanczos computes a sin() per tap, doubling the accumulate pass on an Intel Iris Xe).
-  Accumulate is built with and without sharpening (`fsr3_*.spv`).
+  Accumulate is built with and without sharpening (`fsr3_*.spv`); the client dispatches it without.
+- **Sharpening:** FSR's RCAS works on two RGBA16F images at view size (about 0.20 ms at 4K on an RX 7900 GRE at any
+  render scale); the client's RCAS on its 10-bit images does the same job for about 0.08 ms. So `VkContext` passes
+  FSR a sharpness of 0 and sharpens the tonemapped picture instead: about 0.07 ms less at 4K. `Fsr3Upscaler` keeps
+  its own path (`Params::sharpness`) for any caller that wants it.
 - **Inputs:** our jitter is FSR's `jitterOffset` as is; its cycle length is FSR's count rounded up. Motion goes in with
   a scale of 1; near, far and field of view come from the plain projection; exposure is FSR's automatic one.
 - **Device:** storage images in R8, R16F, RG16F (`shaderStorageImageExtendedFormats`) and quad subgroup operations in
@@ -3740,7 +3745,7 @@ labels.
 | `display.render_scale` | 33 .. 100 | 100 | % of the 3D view's size the scene is drawn at (note 1) |
 | `display.upscaler` | off, fsr1, taa, fsr3 | off | note 2; start-up |
 | `display.frame_gen` | true, false | false | a frame made between each two real ones (Frame generation); only with `display.upscaler` taa or fsr3; forces vertical sync, holds the game to half the refresh; applied at once |
-| `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's below a render scale of 100, the temporal upscaler's or FSR 3.1's own at every scale; 0 none |
+| `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's below a render scale of 100, after the temporal upscaler or FSR 3.1 at every scale; 0 none |
 | `display.tonemap` | auto, none, agx, aces, soft | auto | auto: AgX (a little extra saturation) for modern, soft for smooth classic (Smooth classic lighting), none for classic |
 | `display.exposure` | EV | 0 | scene scaled by 2^EV before the tonemap |
 | `display.shadows` | 0, 256 .. 8192 | 2048 | texels per side of each shadow cascade; 0 off; modern only |
