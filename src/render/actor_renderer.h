@@ -480,6 +480,9 @@ public:
     // /debug_animinfo: describe_pose of the spawn as last drawn (render/actor_layers.h), empty when it was not drawn.
     // Main thread only.
     std::vector<std::string> describe_animation(std::uint32_t id) const;
+    // /debug_animtrace: one line of the spawn as last drawn (describe_clips, its position and heading), empty when it
+    // was not drawn.
+    std::string trace_animation(std::uint32_t id) const;
     // drawn_bone's pose of one spawn: model-space bones and the instance matrix, posed as bone_world poses them
     // when not valid, then read until marked stale. local/previous: pose_bones' scratch.
     struct BonePoseCache {

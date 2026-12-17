@@ -206,6 +206,76 @@ TEST_CASE("classic: the interrupt test uses the requested number, the queue and 
     CHECK(l.action_anim == anim(AnimationType::CastHeals));
 }
 
+TEST_CASE("Actor layers: an action asked again goes on where the game would keep it") {
+    using hailstone::AnimationType;
+    auto stand = clip(kStandFrames), nuke = clip(kActionFrames), swing = clip(kActionFrames);
+    ActorLayers l;
+    LayerRequest req;
+    req.base = &stand;
+    req.base_anim = anim(AnimationType::Stand);
+    req.stand_request = true;
+    l.step(req, kStep);
+    CHECK_FALSE(l.keeps_action(anim(AnimationType::CastNuke), anim(AnimationType::CastNuke), 0, false)); // none yet
+    REQUIRE(l.start_action(&nuke, anim(AnimationType::CastNuke), anim(AnimationType::CastNuke), 1.0f, req));
+    l.step(req, kStep);
+    // CastNuke may interrupt itself (0x4b0900), and BlendToAnimation keeps the clip playing: it goes on.
+    CHECK(l.keeps_action(anim(AnimationType::CastNuke), anim(AnimationType::CastNuke), 0, false));
+    CHECK_FALSE(l.keeps_action(anim(AnimationType::CastHeals), anim(AnimationType::CastHeals), 0, false));
+    CHECK_FALSE(l.keeps_action(anim(AnimationType::CastNuke), anim(AnimationType::CastNuke), 1, false));
+    // Played again as such, it keeps its place.
+    const float at = l.group[kUpperBones].time;
+    REQUIRE(l.start_action(l.action, anim(AnimationType::CastNuke), anim(AnimationType::CastNuke), 1.0f, req));
+    CHECK(l.group[kUpperBones].time == doctest::Approx(at));
+    // Played through, a new one starts.
+    for (int i = 0; i < 10; ++i) l.step(req, kStep);
+    CHECK_FALSE(l.keeps_action(anim(AnimationType::CastNuke), anim(AnimationType::CastNuke), 0, false));
+
+    // A swing asked again while it plays may not interrupt itself: it waits (the follow-up) and is not kept.
+    REQUIRE(l.start_action(&swing, anim(AnimationType::ThrowOrOneHandSlash), anim(AnimationType::ThrowOrOneHandSlash),
+                           1.0f, req));
+    l.step(req, kStep);
+    CHECK_FALSE(l.keeps_action(anim(AnimationType::ThrowOrOneHandSlash), anim(AnimationType::ThrowOrOneHandSlash), 0,
+                               false));
+    // A new-style object's same sequence goes on (0x58ac90's mode 3).
+    CHECK(l.keeps_action(anim(AnimationType::ThrowOrOneHandSlash), anim(AnimationType::ThrowOrOneHandSlash), 0, true));
+}
+
+TEST_CASE("Actor layers: a kept action the legs join after a walk keeps its place") {
+    using hailstone::AnimationType;
+    const std::uint8_t nuke_anim = anim(AnimationType::CastNuke);
+    auto run = clip(kStandFrames), nuke = clip(kActionFrames);
+    auto start_moving = [&](ActorLayers& l, LayerRequest& req) {
+        req.base = &run;
+        req.base_anim = 0x12;
+        req.humanoid = true;
+        req.speed_run = kRunSpeed;
+        l.step(req, kStep);
+        // CastNuke while running: the upper body alone (table 0xdced38), the legs keep running.
+        REQUIRE(l.start_action(&nuke, nuke_anim, nuke_anim, 1.0f, req));
+        REQUIRE_FALSE(l.action_on_legs);
+        for (int i = 0; i < 3; ++i) l.step(req, kStep);
+        req.speed_run = 0.0f; // stopped
+    };
+    ActorLayers l;
+    LayerRequest req;
+    start_moving(l, req);
+    const float at = l.group[kUpperBones].time;
+    REQUIRE(at > 0.0f);
+    REQUIRE(l.keeps_action(nuke_anim, nuke_anim, 0, false));
+    REQUIRE(l.start_action(l.action, nuke_anim, nuke_anim, 1.0f, req, true));
+    CHECK(l.action_on_legs);
+    CHECK(l.group[kLowerBones].clip == &nuke);
+    CHECK(l.group[kUpperBones].time == doctest::Approx(at)); // not back to its first frame
+    CHECK(l.group[kLowerBones].time == doctest::Approx(at));
+
+    // Not kept (the game's own path): the legs start it and the upper body takes their place, as before.
+    ActorLayers g;
+    LayerRequest greq;
+    start_moving(g, greq);
+    REQUIRE(g.start_action(g.action, nuke_anim, nuke_anim, 1.0f, greq));
+    CHECK(g.group[kUpperBones].time == doctest::Approx(0.0f));
+}
+
 TEST_CASE("classic: the stand path's clip reaches the layer, forward and keeping its phase") {
     using hailstone::AnimationType;
     const auto anim = [](AnimationType a) { return static_cast<std::uint8_t>(a); };
@@ -722,6 +792,11 @@ TEST_CASE("describe_pose names the clips and the bones a clip leaves at rest") {
     REQUIRE(lines.size() == 4);
     CHECK(lines[1].starts_with("lower body: P01 (lent)"));
     CHECK(lines[2].starts_with("upper body: ? at"));
+    // /debug_animtrace's lines: the clips alone, as describe_pose gives them.
+    const auto clips = render::describe_clips(model, in);
+    REQUIRE(clips.size() == 2);
+    CHECK(clips[0] == lines[1]);
+    CHECK(clips[1] == lines[2]);
 }
 
 TEST_CASE("bone_world blends a played-out one-shot's last frame") {

@@ -5,11 +5,11 @@ Run from this folder (tools/):
 
   python make_animation_addon.py --pack <pack folder> --name mypack --version 1.0.0 \
       --author "Your Name" --description "Combat and travel animations for the Luclin models." \
-      --out ~/hailstone-release/mypack [--install <Hailstone folder>]
+      [--out <folder>] [--install <Hailstone folder>]
 
---author and --description are optional; the Add-ons screen shows them, and the install records them.
-
-On Windows (PowerShell): --out $env:USERPROFILE\hailstone-release\mypack.
+--author and --description are optional; the Add-ons screen shows them, and the install records them. --out is
+where the release is made, by default hailstone-release/<name> in the home folder (~/hailstone-release/mypack,
+on Windows %USERPROFILE%\hailstone-release\mypack); the script prints it at the end.
 
 The steps, each a tool of its own (run them by hand for anything this does not cover):
   1. hailstone_sign pack-key <keys>/<name>.key          once a pack: the key its sealed files open with
@@ -20,10 +20,12 @@ The steps, each a tool of its own (run them by hand for anything this does not c
   4. hailstone_sign sign, then verify                    with author.key's public key
   5. hailstone_addon_install_local --root <root> ...     with --install: as the Add-ons screen installs it
 
-Keys are made the first time and reused after: keep the folder (by default ~/hailstone-keys) out of every repository
-and back it up. author.key is a secret: whoever has it can publish updates players' clients accept as yours. A new
-author.key means players must remove the add-on and install it again. The pack key is no secret from players (the
-manifest carries it); reusing it is tidy, not required.
+Keys are kept in --keys (by default ~/hailstone-keys): keep the folder out of every repository and back it up.
+author.key is a secret: whoever has it can publish updates players' clients accept as yours, and they accept only the
+key an add-on was first signed with, so it is never made by surprise: --new-key makes it the first time (for a pack
+never released signed); without it a missing author.key stops the script. Copy it between machines rather than make
+another. The pack key is made when missing: it is no secret from players (the manifest carries it); reusing it is
+tidy, not required.
 
 --plain makes a pack that is not sealed (its .glb files as they are). --unsigned leaves the manifest unsigned
 (players' clients then need addons.allow_unsigned). Tools are looked for in --bin, else the build folders
@@ -33,41 +35,11 @@ manifest carries it); reusing it is tidy, not required.
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
+from addon_release_util import ROOT, UNSIGNED_NOTE, check_signing_key, find_tool, run, summary, within
 from make_addon import NAME
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = ".exe" if os.name == "nt" else ""
-BUILD_DIRS = ["build/x64/Release", "build/x64/RelWithDebInfo", "build/x64/Debug", "build"]
-
-
-def find_tool(name, bin_dir):
-    if bin_dir:
-        path = os.path.join(bin_dir, name + EXE)
-        if not os.path.isfile(path):
-            sys.exit(f"{path}: not there (build the {name} target)")
-        return path
-    found = [os.path.join(ROOT, d, name + EXE) for d in BUILD_DIRS]
-    found = [p for p in found if os.path.isfile(p)]
-    if not found:
-        sys.exit(f"{name}{EXE} is in none of {', '.join(BUILD_DIRS)}: build its target, or give --bin")
-    return max(found, key=os.path.getmtime)
-
-
-def run(args, capture=False):
-    print(">", " ".join(f'"{a}"' if " " in a else a for a in args), flush=True)
-    r = subprocess.run(args, stdout=subprocess.PIPE if capture else None, text=True)
-    if r.returncode != 0:
-        sys.exit(f"stopped: {os.path.basename(args[0])} failed ({r.returncode})")
-    return r.stdout.strip() if capture else None
-
-
-def within(path, folder):
-    path, folder = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def main():
@@ -75,9 +47,12 @@ def main():
     ap.add_argument("--pack", required=True, help="the pack's folder: <CODE>.glb and <CODE>.ini files")
     ap.add_argument("--name", required=True, help="the add-on's name: its folder under animations/")
     ap.add_argument("--version", required=True)
-    ap.add_argument("--out", required=True, help="made here: release/ (emptied first), the zip and the manifest")
+    ap.add_argument("--out", help="made here: release/ (emptied first), the zip and the manifest "
+                    "(default: hailstone-release/<name> in the home folder)")
     ap.add_argument("--keys", default=os.path.join(os.path.expanduser("~"), "hailstone-keys"),
-                    help="where author.key and <name>.key are kept (made when missing)")
+                    help="where author.key and <name>.key are kept (<name>.key made when missing)")
+    ap.add_argument("--new-key", action="store_true", help="make author.key when it is missing (only for a pack never "
+                    "released signed: players' clients refuse a release under another key)")
     ap.add_argument("--install", metavar="ROOT", help="then install it into this Hailstone folder (the one holding "
                     "animations/ and addons/), with the game closed")
     ap.add_argument("--source", help="with --install: the repository it is recorded as from (default local/<name>)")
@@ -95,7 +70,7 @@ def main():
     pack = os.path.abspath(a.pack)
     if not os.path.isdir(pack):
         sys.exit(f"--pack {pack}: not a folder")
-    out = os.path.abspath(a.out)
+    out = os.path.abspath(a.out or os.path.join(os.path.expanduser("~"), "hailstone-release", a.name))
     if within(out, pack) or within(pack, out):
         sys.exit("--out and --pack must be apart (neither inside the other)")
     author_key = os.path.join(a.keys, "author.key")
@@ -107,6 +82,8 @@ def main():
             sys.exit("--keys must be separate from --out and --pack")
     if os.path.islink(author_key) or os.path.islink(pack_key):
         sys.exit("--keys must not contain symbolic links for the signing or pack key")
+    if not a.unsigned:
+        check_signing_key(author_key, a.new_key)
     sign = find_tool("hailstone_sign", a.bin)
     os.makedirs(a.keys, exist_ok=True)
 
@@ -140,7 +117,7 @@ def main():
         for flag, value in (("--author", a.author), ("--description", a.description), ("--notes", a.notes)):
             if value:
                 cmd += [flag, value]
-        run(cmd)
+        run(cmd, hide=None if a.unsigned else UNSIGNED_NOTE)
     finally:
         if temp:
             shutil.rmtree(temp, ignore_errors=True)
@@ -163,12 +140,7 @@ def main():
              "--source", a.source or f"local/{a.name}"])
         print(f"Installed: pick {a.name} as the animation pack in Options.")
 
-    print(f"\nRelease files: {release}")
-    print(f"  {os.path.basename(package)} and hailstone-addon.txt: upload both to the add-on's GitHub release.")
-    if not a.plain:
-        print(f"Pack key: {pack_key}")
-    if not a.unsigned:
-        print(f"Signing key: {author_key} (secret)")
+    summary(release, [package], None if a.unsigned else author_key, None if a.plain else pack_key)
 
 
 if __name__ == "__main__":

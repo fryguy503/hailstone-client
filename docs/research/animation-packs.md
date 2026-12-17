@@ -267,6 +267,15 @@ as they are ("Reading a clip from a .glb"), so a simple pack needs none.
   | `blend_ms` | the cross-fade into it, in milliseconds |
   | `stride` | walks and runs: EQ units per loop, so the rate follows the speed (`game::own_stride_rate`) |
 
+  - **A clip named by a code** (an animation in the file called `L01`, replacing the model's outright) takes its
+    `[clip L01]` section, and so does the held take it covers (`L01B` on a Luclin model).
+  - **The game's own clip** takes a `[clip game:<code>]` section (`game:` and the code in any case) where a rule
+    names it `-> game:<code>` or a set picks it (`single = pick ..., game:<code>`); a slot with no rule, or none
+    matching, plays the game's clip as without a pack. `speed`
+    multiplies the game's own rate (the doubled attacks included), and the held take (`L01B`) takes the same
+    settings. The clip is the model's own, not copied into the pack: Hailstone keeps a copy of it with the settings
+    (`AnimationClip::pack_game`, its frames shared). A code the model has no clip of is logged and skipped.
+
 - **Variety: picks, sequences and combos.** A rule may name a set instead of one animation, `-> set:<name>`, and
   a `[set <name>]` section says how successive plays of the slot vary. Each play is one time the game starts the
   slot: an attack the server sends, a walk begun, a stand returned to. The original's EQG models already pick a
@@ -293,6 +302,16 @@ as they are ("Reading a clip from a .glb"), so a simple pack needs none.
     differs. What interrupts any attack in the original still interrupts a combo: death (D05), a nuke cast (T06),
     sitting, a rider's own animations. A walk or run takes the legs, as under any attack, and the combo goes on over
     the upper body.
+  - **An action asked again while it plays goes on** where the game would keep its own clip playing: the nuke cast
+    (T06, CastNuke) may interrupt anything, itself too, and the original then carries on the animation it plays.
+    A set would draw another animation for each such play and start over from its first frame (a melee proc's
+    nuke on every hit, or a defensive proc's on every hit taken), so a slot asked again for the same action while
+    its animation still plays keeps that animation where it is, and the play draws nothing and counts for nothing
+    (`ActorLayers::keeps_action`). One that played on the upper body alone while the legs walked keeps its place
+    when they stop and join it: they take the upper body's time, where the game's own path starts the legs and
+    puts the upper body at their first frame. Another action, or
+    the same one once it has played through, plays as before; an attack asked again waits for the one playing, as
+    in the original, and draws its own.
   - **A `run` combo may be one baked animation** that the author made to flow from swing to swing (the library's
     `1Hand_Base_Attack_A_Combo_3`, three swings in 3.9 s), or a list played back to back. `combo = pick ...` draws
     one of several each time a combo starts, so its length varies: the library's One Hand Up set has baked runs of
@@ -443,7 +462,8 @@ them. The header is the author's reference; the client reads only the sections a
 ##  when <conditions> -> <animation>    tried top to bottom, the first whose conditions all hold wins
 ##  default -> <animation>              when no rule matched; without it the game's own clip plays
 ##  game:<code>       the model's own clip from the game files (not copied into this pack)
-##  [clip <name>]     settings for one animation of DAM.glb: loop, hold_last, range, speed, blend_ms, stride
+##  [clip <name>]     settings for one animation of DAM.glb: loop, hold_last, range, speed, blend_ms, stride;
+##                    [clip game:<code>] for the game's own clip where a rule names it game:<code>
 ##  set:<name>        a [set <name>] section: single (one, pick or sequence), combo, combo_play (run or step),
 ##                    combo_every, reset_ms
 ##
@@ -557,6 +577,10 @@ stride = 6.8
 [clip RPG_Attack_A_1]
 range = 0.00-1.30
 blend_ms = 80
+
+## The game's run, where L02 plays it (empty hands), a little quicker.
+[clip game:L02]
+speed = 1.1
 ```
 
 ### Applying it
@@ -707,7 +731,8 @@ authoring help, kept with the pack's sources: the client does not depend on it.
   rule; two packs' precedence; the generation drop); the exporter's file read back through the reader, giving the
   model's own clips unchanged.
 - Tests for the manifest: rules in order and the first match winning; every condition of a rule holding; `default`
-  and a slot without one; `game:` references; each clip setting (`range` trimming, `stride` setting the rate,
+  and a slot without one; `game:` references, and a `[clip game:<code>]` section's settings reaching them (and their
+  held take) but not the slot without a rule; a clip named by a code taking its section's settings; each clip setting (`range` trimming, `stride` setting the rate,
   `hold_last`); a missing animation, an unknown condition or setting logged and skipped; precedence per slot across
   two packs; a donor's file reaching a borrowing model and the model's own file winning.
 - Tests for sets: `pick` draws among its animations; `sequence` goes in order and wraps; a combo starts after

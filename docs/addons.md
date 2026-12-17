@@ -460,6 +460,22 @@ build/hailstone_sign keygen <secret-key-file>                  # once; keep it o
 build/hailstone_sign sign <secret-key-file> release/hailstone-addon.txt
 ```
 
+`tools/make_addon_simple.py` does those steps in one go, as `make_animation_addon.py` does for animation packs
+("Sealed packs" below). It takes every option `make_addon.py` takes and passes them on. It makes the release in
+`hailstone-release/<name>` in the home folder unless `--out` names another, signs the manifest with
+`~/hailstone-keys/author.key` (`--keys` for another folder, `--unsigned` for none) and checks the signature.
+It never makes that key unasked: a missing `author.key` stops it, and `--new-key` makes one, only for an add-on never
+released signed. With `--install <Hailstone folder>` it installs the result to try, and it prints where the release
+and the signing key are. Run from `tools/`:
+
+```sh
+python3 make_addon_simple.py --name autoloot --kind script --version 1.3.0 --caps read,events,actions,ui \
+    --required-tlos Me,Target --suggested-tlos Spawn --dir path/to/autoloot
+```
+
+Clients accept only the key an add-on was first signed with: for an add-on already released, give `--keys` the
+folder holding its key, and copy `author.key` to each machine that makes releases rather than make another there. `make_addon.py` itself does not sign, for release scripts that sign on their own.
+
 - The script checks the client's rules for what a package may hold before it makes anything:
   - the names its zip reader takes (no `\`, `:` or control character, no part ending in `.` or a space, no Windows
     device name such as `aux.lua`);
@@ -643,30 +659,35 @@ honest people honest, and no more**: Hailstone is open source and opens the file
 - The manifests (`.ini`) stay plain text, so players can still tune a pack's speeds and rules.
 
 Making one: work with plain `.glb` files, then seal a copy for the release. `tools/make_animation_addon.py` does it
-all in one go: it makes the keys the first time (in `~/hailstone-keys`), seals, packages, signs, checks the
+all in one go: it makes the pack's key the first time (in `~/hailstone-keys`; the signing key `author.key` only with
+`--new-key`, as `make_addon_simple.py`), seals, packages, signs, checks the
 signature, and with `--install <Hailstone folder>` installs the result to try (`hailstone_addon_install_local`).
 Keep `--keys`, `--pack` and `--out` in separate folders, with none inside another. The tool clears old release
 and sealed output directories. The name `author` is reserved for the signing key when sealing a pack.
-Run from the repository's `tools` folder, with the release kept in `hailstone-release` in the user's home folder. On
+Run from the repository's `tools` folder. The release is made in `hailstone-release/<name>` in the user's home folder
+unless `--out` names another folder, and the script prints where it went. On
 Windows (PowerShell, `C:\projects\EQ\hailstone-client`, a Visual Studio build):
 
 ```powershell
 python .\make_animation_addon.py --pack C:\projects\EQ\hailstone-client\build\x64\hailstone\animations\mypack `
     --name mypack --version 1.0.0 --author "Your Name" --description "Combat and travel animations." `
-    --out $env:USERPROFILE\hailstone-release\mypack `
     --install C:\projects\EQ\hailstone-client\build\x64\hailstone
 ```
 
-On Linux:
+On Linux (`~/projects/EQ/hailstone-client`, a Ninja build in `build/`, whose dev tree is `build/hailstone`):
 
 ```sh
-python3 make_animation_addon.py --pack <Hailstone folder>/animations/mypack --name mypack --version 1.0.0 \
-    --author "Your Name" --description "Combat and travel animations." \
-    --out ~/hailstone-release/mypack --install <Hailstone folder>
+python3 make_animation_addon.py --pack ~/projects/EQ/hailstone-client/build/hailstone/animations/mypack \
+    --name mypack --version 1.0.0 --author "Your Name" --description "Combat and travel animations." \
+    --install ~/projects/EQ/hailstone-client/build/hailstone
 ```
 
+The script takes `hailstone_sign` and `hailstone_addon_install_local` from the checkout it is run from (`build/`, or
+`build/x64/Release` and the like on Windows). If the build is in another folder, point `--bin` at it, for example
+`--bin ~/other-checkout/build`.
+
 `--author` and `--description` are optional (one line each, at most 200 bytes): the Add-ons screen shows them and
-the install records them in `installed.txt`. `--out` gets `release/`, the zip and the manifest: upload both to the add-on's GitHub release. The sealed files are
+the install records them in `installed.txt`. The output folder gets `release/`, the zip and the manifest: upload both to the add-on's GitHub release. The sealed files are
 made in a temporary folder and deleted once they are in the zip. Leave out
 `--install` to make the release files alone.
 

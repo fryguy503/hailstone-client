@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,11 +17,12 @@ class AnimationPackageTests(unittest.TestCase):
         self.pack.mkdir()
         self.out = self.root / "output"
 
-    def rejected(self, keys, reason, name="moves"):
-        result = subprocess.run([sys.executable, str(TOOLS / "make_animation_addon.py"),
-                                 "--pack", self.pack, "--keys", keys, "--out", self.out,
-                                 "--name", name, "--version", "1.0.0", "--bin", self.root],
-                                capture_output=True, text=True)
+    def rejected(self, keys, reason, name="moves", out=True, env=None):
+        cmd = [sys.executable, str(TOOLS / "make_animation_addon.py"), "--pack", self.pack, "--keys", keys,
+               "--name", name, "--version", "1.0.0", "--bin", self.root]
+        if out:
+            cmd += ["--out", self.out]
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(reason, result.stderr)
 
@@ -44,6 +46,20 @@ class AnimationPackageTests(unittest.TestCase):
             self.skipTest("directory symlinks unavailable")
         self.rejected(alias / "release", "--keys must be separate")
         self.assertFalse((self.out / "release").exists())
+
+    def test_default_output(self):
+        # Without --out the release goes to hailstone-release/<name> in the home folder: keys inside it are refused.
+        home = self.root / "home"
+        keys = home / "hailstone-release" / "moves" / "keys"
+        keys.mkdir(parents=True)
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        self.rejected(keys, "--keys must be separate", out=False, env=env)
+        self.assertFalse((keys / "moves.key").exists())
+
+    def test_signing_key_never_made_unasked(self):
+        keys = self.root / "keys"
+        self.rejected(keys, "--new-key")
+        self.assertFalse(keys.exists())
 
     def test_invalid_key_names(self):
         for name in ("../moves", "author", "Author"):

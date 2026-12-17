@@ -352,6 +352,24 @@ TEST_CASE("Classic models: walk, run, backward, still") {
     c = frame(st, in, m, false, 90);
     CHECK(c.clip == "O01");
     CHECK_FALSE(c.loop);
+    // The stand asked on the next frames does not cut it (0x4b0900: a stand request over a blend animation) ...
+    in.now_ms = 7110;
+    c = frame(st, in, m);
+    CHECK(c.clip == "O01");
+    CHECK_FALSE(c.restart);
+    in.now_ms = 9000;
+    CHECK(frame(st, in, m).clip == "O01");
+    // ... and starts once it has played through.
+    in.now_ms = 9100;
+    c = frame(st, in, m, true);
+    CHECK(c.clip == "P01");
+    CHECK(c.loop);
+    // A walk cuts a fidget still playing.
+    in.now_ms = 15000;
+    REQUIRE(frame(st, in, m, false, 90).clip == "O01");
+    in.velocity = {0.3f, 0.4f, 0.0f};
+    in.speed_run = 0.4f;
+    CHECK(frame(st, in, m).clip == "L01");
 }
 
 TEST_CASE("An M2 creature's walk plays at the spawn's speed over its own stride") {

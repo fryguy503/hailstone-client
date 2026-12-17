@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.7-bastion.3
+
+- Coarse Lamp Light can shade a 2 × 1 or 2 × 2 block at once on supported GPUs to reduce the cost of lamp, torch, and spell lighting.
+- SMAA adds an anti-aliasing option for single-sample rendering without a temporal upscaler. FSR 3.1 uses the client's sharpening pass.
+- Crowds, lamp shadows, and nearby lighting use less GPU time. Modern water keeps shoreline foam behind foreground characters and objects.
+- Target rings stay on the ground. Hovering Drixies remain clickable and their nameplates stay above their animated bodies.
+- Nameplate Manager opens Shared defaults → Indicators correctly and accepts fractional indicator scales from 0.5 to 2.5.
+- Classic-zone grass grows in tufts and blends into distant cover. Three West Karana willows now reach the ground.
+- Idle fidgets finish before characters settle back into their standing pose. Repeated spell effects continue the active animation, and animation packs honor game-clip and clip-code settings.
+- Modern merchant Buy and Inspect stay tied to visible goods. Add-ons back up replaced player files, and server file sync retries failed deletions.
+
 ## 0.7.7-bastion.2
 
 - Install animation packs through Add-ons and switch packs in graphics settings or at login. Several combat, idle and crouch animations were fixed.
@@ -37,6 +48,12 @@
 - AMD FSR 3.1 takes slightly less GPU time: the client's own sharpening replaces FSR's. Sharpening now follows tone mapping, so the picture differs a little.
 - Fixed a UI error when opening **Shared defaults → Indicators** in Modern’s Nameplate Manager. Indicator scale now accepts fractional values from 0.5 to 2.5.
 - Hovering Drixies such as Illusionist Acored in the Plane of Knowledge can be clicked where they appear. Their names sit above them.
+- `/debug_weather_show rain`, `storm`, `snow`, `blizzard` or `none` shows that weather in the current zone on your own screen, to check the weather effects; `/debug_weather_show off` gives the server's weather back.
+- Characters standing still no longer jerk every few seconds: their idle fidget (looking around, shifting weight) now plays out, as in the original, where the stand cut it off on its first frame and snapped back to the start of the standing loop.
+- For add-on authors: `tools/make_addon_simple.py` makes, signs and checks any add-on's release in one go, in `~/hailstone-release/<name>` unless `--out` says otherwise, and `make_animation_addon.py` no longer needs `--out` either. Both print where the release and the keys are, and neither makes a signing key unless `--new-key` asks for one, so a release is never signed by mistake with a key players' clients refuse.
+- `/debug_animtrace` logs a character's animation every frame for a few seconds, for finding where a character's movement jerks.
+- Animation packs: a nuke animation that a pack picks at random no longer starts over on every proc (a weapon proc, or a defensive proc such as Pestilent Pustules' on every hit taken), including after a step or two. A spell animation asked again while it still plays goes on, as the game's own does.
+- Animation packs: a manifest's `[clip game:<code>]` section sets the speed and looping of the game's own animation where a rule plays it (`-> game:L02`), and a pack's animation named by a clip code (`L01`) now takes its own `[clip L01]` settings, which were ignored.
 - Three floating willows in West Karana now reach the ground with both the original and generated trees.
 - Coarse Lamp Light (Options, off by default): in modern lighting with the depth pre-pass on, the light of the zone's lamps, torches and spells is worked out once per 2 x 1 or 2 x 2 pixels, while sunlight, shadows of the sun and textures stay sharp. In lit cities such as the Bazaar this saves GPU time and power, with a difference that is hard to see. It works with every upscaler, including TAA and FSR 3.1, and needs anti-aliasing off and a GPU with variable-rate shading; elsewhere the zone is lit as before.
 - Grass in classic zones grows in small tufts even at low density. Nearby blades twist and catch the light, then blend smoothly into fuller cover at a distance.

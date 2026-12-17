@@ -10,6 +10,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -448,6 +449,146 @@ TEST_CASE("Animation packs: switched off at run time, a model plays its own clip
     CHECK(debug_anipack_switch(" ON ", false) == true);
     CHECK(debug_anipack_switch("", true) == false);          // no word: the other way
     CHECK_FALSE(debug_anipack_switch("maybe", true).has_value());
+}
+
+TEST_CASE("Animation packs: clip settings reach the game's own clips and clips named by a code") {
+    test::ScratchDir dir("animation_packs_game_settings");
+    const std::filesystem::path pack = dir.path() / "test";
+    std::filesystem::create_directories(pack);
+    // The pack's file replaces L01 outright (its clip named by the code); its manifest plays the game's L03 and C01,
+    // and the game's own L01 in L02.
+    CharacterModel file = model(0.0f);
+    AnimationClip walk;
+    walk.frame_ms = 50;
+    walk.frame_count = 2;
+    walk.tracks = {AnimationTrack{pose({0, 0, 1}, 90, {0, 0, 1})},
+                   AnimationTrack{pose({1, 0, 0}, 10, {0, 1, 0}), pose({1, 0, 0}, 50, {0, 1, 0})},
+                   AnimationTrack{pose({0, 0, 2}, 0, {0, 0, 1})}};
+    file.clips["L01"] = walk;
+    {
+        const auto glb = write_character_glb(file, mesh(), {});
+        std::ofstream out(pack / (file.code + ".glb"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(glb.data()), static_cast<std::streamsize>(glb.size()));
+        std::ofstream ini(pack / (file.code + ".ini"));
+        ini << "[L03]\ndefault -> game:L03\n"
+               "[L02]\ndefault -> game:L01\n"
+               "[clip game:L01]\nspeed = 0.75\n"
+               "[C01]\ndefault -> game:c01\n"
+               "[D01]\ndefault -> set:Jumps\n"
+               "[set Jumps]\nsingle = Game:l03\n"
+               "[clip Game:l03]\nspeed = 1.5\nloop = no\n"
+               "[clip game:C01]\nspeed = 0.5\n"
+               "[clip game:L09]\nspeed = 2\n"
+               "[clip L01]\nspeed = 1.25\n";
+    }
+    CharacterModel mo = model(0.0f);
+    AnimationClip own_jump, held_jump, own_walk, held_walk, own_swing;
+    own_jump.frame_count = 7;
+    held_jump.frame_count = 8;
+    own_walk.frame_count = 9;
+    held_walk.frame_count = 10;
+    own_swing.frame_count = 11;
+    mo.clips["L03"] = own_jump;
+    mo.clips["L03B"] = held_jump;
+    mo.held_aliases["L03"] = "L03B";
+    mo.clips["L01"] = own_walk;
+    mo.clips["L01B"] = held_walk;
+    mo.held_aliases["L01"] = "L01B";
+    mo.clips["C01"] = own_swing;
+    set_animation_packs({pack});
+    apply_animation_packs(mo);
+    const PackState none{kPackStyleNone, false, 0, nullptr};
+
+    // The game's L03 where the rule names it: its own frames at the pack's settings, the held take's too.
+    const AnimationClip* jump = mo.clip("L03", false, none);
+    REQUIRE(jump);
+    CHECK(jump->frame_count == 7);
+    CHECK(jump->pack_speed == doctest::Approx(1.5f));
+    CHECK(jump->pack_loop == std::optional<bool>(false));
+    CHECK(jump->pack_game);
+    const AnimationClip* held = mo.clip("L03", true, none);
+    REQUIRE(held);
+    CHECK(held->frame_count == 8);
+    CHECK(held->pack_speed == doctest::Approx(1.5f));
+    // The code as the rule writes it, in any case; a model with no held take of it plays the one copy.
+    REQUIRE(mo.clip("C01", true, none));
+    CHECK(mo.clip("C01", true, none)->frame_count == 11);
+    CHECK(mo.clip("C01", true, none)->pack_speed == doctest::Approx(0.5f));
+    // A set's pick of it (`game:` and the code in any case): the same copy, its held take's when holding.
+    REQUIRE(mo.clip("D01", true, none));
+    CHECK(mo.clip("D01", true, none)->frame_count == 8);
+    CHECK(mo.clip("D01", true, none)->pack_speed == doctest::Approx(1.5f));
+    CHECK(mo.clip("D01", false, none)->frame_count == 7);
+    // The model's own clip where no rule names it keeps the game's rate; a code the model lacks gets no copy.
+    CHECK(mo.clip("L03")->pack_speed == doctest::Approx(1.0f));
+    CHECK_FALSE(mo.clip("L03")->pack_game);
+    CHECK_FALSE(mo.clips.contains("game:L09"));
+
+    // A clip named by its code takes its [clip] settings, and so does the held take it covers.
+    CHECK(mo.clip("L01")->frame_count == 2);
+    CHECK(mo.clip("L01")->pack_speed == doctest::Approx(1.25f));
+    CHECK(mo.clip("L01", true)->frame_count == 2);
+    CHECK(mo.clip("L01", true)->pack_speed == doctest::Approx(1.25f));
+
+    // `game:L01` where the pack also gives an L01: the model's own walk and its held take, at the game settings.
+    const AnimationClip* own = mo.clip("L02", false, none);
+    REQUIRE(own);
+    CHECK(own->frame_count == 9);
+    CHECK(own->pack_speed == doctest::Approx(0.75f));
+    CHECK(own->pack_game);
+    REQUIRE(mo.clip("L02", true, none));
+    CHECK(mo.clip("L02", true, none)->frame_count == 10);
+
+    // Switched off, the rules are passed over: the game's clip at the game's rate.
+    set_animation_packs_enabled(false);
+    CHECK(mo.clip("L03", false, none)->pack_speed == doctest::Approx(1.0f));
+    set_animation_packs_enabled(true);
+
+    // Read again with no pack: the copies go with the rest of what the packs gave.
+    set_animation_packs({});
+    reapply_animation_packs(mo);
+    CHECK_FALSE(mo.clips.contains("game:L03"));
+    CHECK_FALSE(mo.clips.contains("game:L03B"));
+    CHECK(mo.clip("L01")->frame_count == 9);
+    CHECK(mo.clip("L03", false, none)->pack_speed == doctest::Approx(1.0f));
+}
+
+TEST_CASE("Animation packs: game:<code> plays the model's own clip where the pack gives that code too") {
+    test::ScratchDir dir("animation_packs_game_own");
+    const std::filesystem::path pack = dir.path() / "test";
+    std::filesystem::create_directories(pack);
+    // The pack replaces L01, and a rule with no [clip game:L01] settings plays the game's own L01 in L02.
+    CharacterModel file = model(0.0f);
+    AnimationClip walk;
+    walk.frame_ms = 50;
+    walk.frame_count = 2;
+    walk.tracks = {AnimationTrack{pose({0, 0, 1}, 90, {0, 0, 1})},
+                   AnimationTrack{pose({1, 0, 0}, 10, {0, 1, 0}), pose({1, 0, 0}, 50, {0, 1, 0})},
+                   AnimationTrack{pose({0, 0, 2}, 0, {0, 0, 1})}};
+    file.clips["L01"] = walk;
+    {
+        const auto glb = write_character_glb(file, mesh(), {});
+        std::ofstream out(pack / (file.code + ".glb"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(glb.data()), static_cast<std::streamsize>(glb.size()));
+        std::ofstream ini(pack / (file.code + ".ini"));
+        ini << "[L02]\ndefault -> game:L01\n";
+    }
+    CharacterModel mo = model(0.0f);
+    AnimationClip own_walk, held_walk;
+    own_walk.frame_count = 9;
+    held_walk.frame_count = 10;
+    mo.clips["L01"] = own_walk;
+    mo.clips["L01B"] = held_walk;
+    mo.held_aliases["L01"] = "L01B";
+    set_animation_packs({pack});
+    apply_animation_packs(mo);
+    const PackState none{kPackStyleNone, false, 0, nullptr};
+    CHECK(mo.clip("L01")->frame_count == 2); // the pack's
+    REQUIRE(mo.clip("L02", false, none));
+    CHECK(mo.clip("L02", false, none)->frame_count == 9);
+    CHECK_FALSE(mo.clip("L02", false, none)->from_pack);
+    CHECK(mo.clip("L02", true, none)->frame_count == 10);
+    set_animation_packs({});
 }
 
 TEST_CASE("Animation packs: weapon rules match only weapons known to be of their kinds") {

@@ -772,6 +772,29 @@ public:
         perf_ui_.set_log_hitches(config_.get_bool("ui.perf_log_hitches", false));
         automation_->hooks().add_command(plugin::Hooks::kClient, "/perf", [this](std::string_view) { perf_ui_.toggle(); });
         automation_->hooks().add_command(plugin::Hooks::kClient, "/screenshot", [this](std::string_view) { take_screenshot(); });
+        // /debug_weather_show <kind> [1-10] | off: a weather forced on this client alone, through the same path as
+        // OP_Weather (game::Weather::force); `off` or `clear` plays the server's last weather again. A zone change
+        // ends it.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_weather_show", [this](std::string_view args) {
+            if (!conn_) return;
+            const auto w = game::parse_debug_weather(args);
+            if (!w)
+                return conn_->ui_message(
+                    "Usage: /debug_weather_show rain | storm | snow | blizzard [1-10] | none | off");
+            if (w->server) {
+                if (!weather_.forced())
+                    return conn_->ui_message("[debug_weather_show] The server's weather is already shown.");
+                weather_.release();
+                return conn_->ui_message("[debug_weather_show] Back to the server's weather.");
+            }
+            weather_.force(w->kind, w->intensity);
+            const bool outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
+            const std::string where = outdoor ? "" : " (an indoor zone: no fades, sounds or lightning)";
+            if (w->kind == 0xff)
+                return conn_->ui_message("[debug_weather_show] No weather until /debug_weather_show off" + where + ".");
+            conn_->ui_message(std::format("[debug_weather_show] {} at intensity {} until /debug_weather_show off{}.",
+                                          w->kind == 1 ? "Snow" : "Rain", w->intensity, where));
+        });
         // /debug_animinfo: the target's (or your own) model, the clips its bone groups play and the bones left at rest
         // (render::describe_pose; a debugging aid of Hailstone's).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_animinfo", [this](std::string_view) {
@@ -784,6 +807,40 @@ public:
             if (lines.empty()) return conn_->ui_message("[debug_animinfo] " + who + " is not drawn as a character model");
             conn_->ui_message("[debug_animinfo] " + who + ":");
             for (const auto& line : lines) conn_->ui_message("  " + line);
+        });
+        // /debug_animtrace [seconds]: the target's (or your own) animation logged every frame, for a jerk a snapshot
+        // (/debug_animinfo) cannot catch; 5 seconds unless given (1 to 30), `off` stops it, and so does leaving the
+        // zone (poll_debug_animtrace).
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_animtrace", [this](std::string_view args) {
+            if (!conn_ || !actor_renderer_) return;
+            if (screen_ != Screen::InGame) return conn_->ui_message("[debug_animtrace] Only in a zone.");
+            // One word: "1 0" is not 10.
+            const auto first = args.find_first_not_of(" \t");
+            if (first != std::string_view::npos) args.remove_prefix(first);
+            const std::string_view word = args.substr(0, args.find_first_of(" \t"));
+            if (args.substr(word.size()).find_first_not_of(" \t") != std::string_view::npos)
+                return conn_->ui_message("Usage: /debug_animtrace [seconds | off]");
+            if (word == "off" || word == "stop") {
+                debug_animtrace_.reset();
+                return conn_->ui_message("[debug_animtrace] Stopped.");
+            }
+            int seconds = 5;
+            if (!word.empty()) {
+                seconds = 0;
+                for (char ch : word) {
+                    if (ch < '0' || ch > '9' || seconds > 30) return conn_->ui_message("Usage: /debug_animtrace [seconds | off]");
+                    seconds = seconds * 10 + (ch - '0');
+                }
+                if (seconds < 1 || seconds > 30) return conn_->ui_message("Usage: /debug_animtrace [seconds | off] (1 to 30)");
+            }
+            const auto& w = conn_->world();
+            const std::uint32_t id = w.target_id ? w.target_id : w.player_id;
+            auto it = w.spawns.find(id);
+            const auto now = std::chrono::steady_clock::now();
+            debug_animtrace_ = DebugAnimTrace{id, it != w.spawns.end() ? it->second.name : std::to_string(id),
+                                              now + std::chrono::seconds(seconds), now, 0};
+            conn_->ui_message(std::format("[debug_animtrace] Logging {}'s animation every frame for {} s.",
+                                          debug_animtrace_->who, seconds));
         });
         // /debug_anipack [enable|disable]: the animation packs' clips switched off and on again at run time
         // (assets::set_animation_packs_enabled), to compare a pack's clip with the game's own; no word flips them.
@@ -841,10 +898,12 @@ public:
                 debug_anipack_read_.reset();
                 actor_renderer_->set_debug_clip(w.player_id, std::make_shared<const assets::AnimationClip>(clip),
                                                 model.get());
+                const char* whose = clip.pack_game   ? "its own, at a pack's settings"
+                                    : clip.from_pack ? "a pack's"
+                                                     : "its own";
                 return conn_->ui_message(std::format("[debug_anipack_play] {} plays {} ({}, {:.2f} s), looping; "
                                                      "/debug_anipack_play off ends it.",
-                                                     model->code, n, clip.from_pack ? "a pack's" : "its own",
-                                                     clip.duration_seconds()));
+                                                     model->code, n, whose, clip.duration_seconds()));
             }
             debug_anipack_read_ = DebugAnipackRead{
                 w.player_id, model.get(),
@@ -2457,6 +2516,16 @@ private:
     // The installed animation add-ons as last seen (name and version a line): a change reads the packs again.
     std::string anipack_addons_;
     void poll_debug_anipack();
+    // /debug_animtrace: the spawn whose animation goes to the log every frame until `until`
+    // (render::ActorRenderer::trace_animation), with the time since the line before.
+    struct DebugAnimTrace {
+        std::uint32_t id = 0;
+        std::string who;
+        std::chrono::steady_clock::time_point until, last;
+        std::size_t lines = 0;
+    };
+    std::optional<DebugAnimTrace> debug_animtrace_;
+    void poll_debug_animtrace();
     std::unique_ptr<render::WorldGeometryRenderer> world_geometry_renderer_;
     std::unique_ptr<render::WorldDecalRenderer> world_decal_renderer_;
     std::vector<std::size_t> world_decals_recorded_;

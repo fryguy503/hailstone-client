@@ -39,6 +39,7 @@ ui_api() {
   run python3 -m unittest discover -s tests -p 'test_gen_ui_api_docs.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_ui.py'
   run python3 -m unittest discover -s tests -p 'test_make_animation_addon.py'
+  run python3 -m unittest discover -s tests -p 'test_make_addon_simple.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_autoload.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_dependencies.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_hosted.py'

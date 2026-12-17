@@ -45,7 +45,7 @@ into `tools/checks.sh`, not into the workflow alone.
     Review the API and any migration before accepting a changed baseline.
   - The Python tests of those tools and of `tools/make_addon.py`'s UI, animation and autoload packages
     (`tests/test_public_api.py`, `test_migrate_ui_api.py`, `test_gen_ui_api_docs.py`, `test_make_addon_ui.py`,
-    `test_make_animation_addon.py`, `test_make_addon_autoload.py`).
+    `test_make_animation_addon.py`, `test_make_addon_simple.py`, `test_make_addon_autoload.py`).
   - `tests/test_make_update.py`: `tools/make_update.py` keeps out of a package exactly the paths the client's
     `is_player_path` refuses, and refuses a binary without the release key; `release_options.sh` names that key.
   - `tests/test_release_tools.py`: the release packers' versions, names and contents (`tools/make_addon.py` and

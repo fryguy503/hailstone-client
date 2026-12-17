@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include <cgltf.h>
@@ -27,6 +28,36 @@
 
 namespace hailstone::assets {
 namespace {
+
+std::string lower_ascii(std::string_view v) {
+    std::string out(v);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string upper_ascii(std::string_view v) {
+    std::string out(v);
+    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+// Whether `v` starts with `prefix` (lower case) in any case.
+bool starts_with_any_case(std::string_view v, std::string_view prefix) {
+    return v.size() >= prefix.size() && lower_ascii(v.substr(0, prefix.size())) == prefix;
+}
+
+// A rule's or set's animation as kept: a `game:` name (any case) as `game:` and its code in upper case, as clip codes
+// are; any other name as written, since an animation's name is exact.
+std::string pack_animation_name(std::string_view n) {
+    if (!starts_with_any_case(n, kPackGamePrefix)) return std::string(n);
+    std::string_view code = n.substr(kPackGamePrefix.size());
+    while (!code.empty() && std::isspace(static_cast<unsigned char>(code.front()))) code.remove_prefix(1);
+    return std::string(kPackGamePrefix) + upper_ascii(code);
+}
+
+// A manifest's section names that are not clip codes: [clip <name>] and [set <name>].
+constexpr std::string_view kClipSection = "clip ";
+constexpr std::string_view kSetSection = "set ";
 
 // EQ is Z up, glTF Y up: glTF (x, y, z) is EQ (x, -z, y) (assets/gltf_character.cpp's kToGltf, inverted).
 const glm::mat3 kFromGltf = glm::transpose(
@@ -480,16 +511,16 @@ PackManifest parse_pack_manifest(std::string_view text) {
         if (line.front() == '[') {
             const std::size_t close = line.find(']');
             section = close == std::string_view::npos ? std::string() : std::string(trim(line.substr(1, close - 1)));
-            clip_section = lower(std::string_view(section).substr(0, 5)) == "clip "
-                               ? std::string(trim(std::string_view(section).substr(5)))
+            clip_section = starts_with_any_case(section, kClipSection)
+                               ? std::string(trim(std::string_view(section).substr(kClipSection.size())))
                                : std::string();
-            set_section = lower(std::string_view(section).substr(0, 4)) == "set "
-                              ? std::string(trim(std::string_view(section).substr(4)))
+            set_section = starts_with_any_case(section, kSetSection)
+                              ? std::string(trim(std::string_view(section).substr(kSetSection.size())))
                               : std::string();
             for (char& c : section) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             continue;
         }
-        if (lower(std::string_view(section).substr(0, 5)) == "clip ") {
+        if (starts_with_any_case(section, kClipSection)) {
             // [clip <name>]: the settings of one animation (the section name keeps its case: names are exact).
             const std::size_t eq = line.find('=');
             if (eq == std::string_view::npos) continue;
@@ -517,7 +548,8 @@ PackManifest parse_pack_manifest(std::string_view text) {
                 std::vector<std::string> names;
                 while (!v.empty()) {
                     const std::size_t comma = v.find(',');
-                    if (const std::string_view n = trim(v.substr(0, comma)); !n.empty()) names.emplace_back(n);
+                    if (const std::string_view n = trim(v.substr(0, comma)); !n.empty())
+                        names.push_back(pack_animation_name(n));
                     v = comma == std::string_view::npos ? std::string_view{} : v.substr(comma + 1);
                 }
                 return names;
@@ -619,15 +651,10 @@ PackManifest parse_pack_manifest(std::string_view text) {
         } else if (first != "default") {
             continue;
         }
-        const std::string low = lower(target.substr(0, 5));
-        if (low.starts_with("set:")) {
-            rule.clip = "set:" + std::string(trim(target.substr(4)));
-        } else if (low.starts_with("game:")) {
-            std::string code(trim(target.substr(5)));
-            for (char& c : code) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            rule.clip = "game:" + code;
+        if (starts_with_any_case(target, kPackSetPrefix)) {
+            rule.clip = std::string(kPackSetPrefix) + std::string(trim(target.substr(kPackSetPrefix.size())));
         } else {
-            rule.clip = std::string(target);
+            rule.clip = pack_animation_name(target);
         }
         out.slots[section].push_back(std::move(rule));
     }
@@ -750,6 +777,8 @@ std::size_t apply_animation_packs(CharacterModel& model) {
     const std::vector<std::filesystem::path> packs = animation_packs();
     if (packs.empty()) return 0;
     std::set<std::string, std::less<>> done; // clip codes a pack has already given
+    // [clip game:<code>]: settings for the model's own clip where a rule names it `game:<code>`, the first pack's.
+    std::map<std::string, PackClipSettings, std::less<>> game_settings;
     std::vector<std::string> files{model.code};
     if (!model.animation_donor.empty() && model.animation_donor != model.code) files.push_back(model.animation_donor);
     for (const auto& pack : packs) {
@@ -764,7 +793,7 @@ std::size_t apply_animation_packs(CharacterModel& model) {
             std::set<std::string, std::less<>> named;
             for (const auto& [slot, rules] : manifest.slots)
                 for (const PackRule& r : rules)
-                    if (!r.clip.starts_with("game:") && !r.clip.starts_with("set:")) named.insert(r.clip);
+                    if (!r.clip.starts_with(kPackGamePrefix) && !r.clip.starts_with(kPackSetPrefix)) named.insert(r.clip);
             for (const auto& [set_name, set] : manifest.sets) {
                 for (const auto& n : set.single) named.insert(n);
                 for (const auto& n : set.combo) named.insert(n);
@@ -782,6 +811,12 @@ std::size_t apply_animation_packs(CharacterModel& model) {
             for (const auto& line : read.log) log::info("animation pack {} for {}: {}", path_utf8(glb), model.code, line);
             if (read.refused) continue;
             std::size_t given = 0;
+            // [clip game:<code>] (`game:` in any case): kept by the code in upper case, as rules name it.
+            for (const auto& [name, set] : manifest.clip_settings) {
+                const std::string_view n = name;
+                if (n.size() <= kPackGamePrefix.size() || !starts_with_any_case(n, kPackGamePrefix)) continue;
+                game_settings.try_emplace(upper_ascii(n.substr(kPackGamePrefix.size())), set);
+            }
             // The manifest's slots: their rules, chosen as the slot plays (CharacterModel::clip with a PackState),
             // and the animations they name, kept under their names.
             for (const auto& [set_name, set] : manifest.sets) model.pack_sets.try_emplace(set_name, set);
@@ -804,8 +839,9 @@ std::size_t apply_animation_packs(CharacterModel& model) {
             // Animations named by a clip code replace the model's clip of that code, and its held take (P01 for
             // P01B: a Luclin model holding anything plays its B tracks, CharacterModel::held_aliases) unless the
             // pack gives that take itself.
-            std::vector<std::pair<std::string, const AnimationClip*>> takes;
-            auto give = [&](const std::string& code, const AnimationClip& clip) {
+            // A clip code's own [clip <code>] settings go with it, and with the held take it covers.
+            std::vector<std::tuple<std::string, const AnimationClip*, std::string>> takes;
+            auto give = [&](const std::string& code, const AnimationClip& clip, const std::string& settings_name) {
                 if (done.contains(code)) return;
                 // the model's own, for when the packs are switched off (/debug_anipack); none when it had none
                 if (!model.pack_originals.contains(code)) {
@@ -813,19 +849,46 @@ std::size_t apply_animation_packs(CharacterModel& model) {
                     model.pack_originals.emplace(
                         code, own != model.clips.end() ? std::optional<AnimationClip>(own->second) : std::nullopt);
                 }
-                model.clips[code] = clip;
-                model.clips[code].from_pack = true;
+                AnimationClip& given_clip = model.clips[code];
+                given_clip = clip;
+                given_clip.from_pack = true;
+                if (const auto set = manifest.clip_settings.find(settings_name); set != manifest.clip_settings.end()) {
+                    given_clip.pack_loop = set->second.loop;
+                    given_clip.pack_speed = set->second.speed;
+                }
                 done.insert(code);
                 ++given;
                 if (const auto held = model.held_aliases.find(code); held != model.held_aliases.end())
-                    takes.emplace_back(held->second, &clip);
+                    takes.emplace_back(held->second, &clip, settings_name);
             };
             for (const auto& [name, clip] : read.clips)
-                if (pack_clip_code_name(name) && name.find('_') == std::string::npos) give(name, clip);
-            for (const auto& [take, clip] : takes)
-                if (!read.clips.contains(take) && !manifest.slots.contains(take)) give(take, *clip);
+                if (pack_clip_code_name(name) && name.find('_') == std::string::npos) give(name, clip, name);
+            for (const auto& [take, clip, settings_name] : takes)
+                if (!read.clips.contains(take) && !manifest.slots.contains(take)) give(take, *clip, settings_name);
             log::info("animation pack {}: {} clips for {}", path_utf8(glb), given, model.code);
         }
+    }
+    // A game clip a pack gives settings: a copy of what `game:<code>` plays (its tracks shared, not copied), under
+    // "game:<code>", and of its held take under "game:<take>", so the model's own clip, played where no rule names
+    // it, keeps the game's rate (CharacterModel::clip with a PackState). The model's own clip, not one a pack gave
+    // the same code (CharacterModel::own_clip).
+    for (const auto& [code, set] : game_settings) {
+        const AnimationClip* own = model.own_clip(code, false);
+        if (!own) {
+            log::info("animation packs: [clip game:{}] for {}, which has no {}", code, model.code, code);
+            continue;
+        }
+        auto copy = [&](const std::string& name, const AnimationClip& from) {
+            AnimationClip c = from;
+            c.from_pack = true;
+            c.pack_game = true;
+            c.pack_loop = set.loop;
+            c.pack_speed = set.speed;
+            model.clips.insert_or_assign(std::string(kPackGamePrefix) + name, std::move(c));
+        };
+        if (const auto held = model.held_aliases.find(code); held != model.held_aliases.end())
+            if (const AnimationClip* take = model.own_clip(code, true); take && take != own) copy(held->second, *take);
+        copy(code, *own);
     }
     return done.size();
 }

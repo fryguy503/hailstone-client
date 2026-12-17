@@ -2007,6 +2007,9 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
 Each strike plays thunder1 or thunder2 (sounds 0x8f, 0x90) at random with the flash, a second strike the other one.
 The fades count game updates and continue when the window skips drawing.
 
+`/debug_weather_show` (docs/commands.md) feeds a weather of its own through the same path (`game::Weather::force`),
+holding the server's messages back until `off` plays the latest one again.
+
 The fog band (classic lighting; `game::SceneFog::set_weather_fog`), as `ApplyWeatherState` @0x5a9700 moves it:
 
 - Its first fade-in step takes a 64th of the way from CDisplay's stored fog start and end (+0x134, +0x138) to 100

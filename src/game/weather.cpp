@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 
+#include "core/ascii_case.h"
 #include "game/scene_fog.h"
 
 namespace hailstone::game {
@@ -48,15 +50,62 @@ std::uint32_t frame_ms(double now) { return static_cast<std::uint32_t>(now * 100
 
 } // namespace
 
+std::optional<DebugWeather> parse_debug_weather(std::string_view args) {
+    auto word = [&args]() {
+        const auto start = args.find_first_not_of(" \t");
+        if (start == std::string_view::npos) return std::string_view{};
+        args.remove_prefix(start);
+        const auto end = std::min(args.find_first_of(" \t"), args.size());
+        const auto w = args.substr(0, end);
+        args.remove_prefix(end);
+        return w;
+    };
+    const auto name = word();
+    DebugWeather out;
+    if (iequals(name, "off") || iequals(name, "clear")) out.server = true;
+    else if (iequals(name, "none")) out = {false, 0xff, 0};
+    else if (iequals(name, "rain")) out = {false, 0, 5};
+    else if (iequals(name, "storm")) out = {false, 0, 10};
+    else if (iequals(name, "snow")) out = {false, 1, 5};
+    else if (iequals(name, "blizzard")) out = {false, 1, 10};
+    else return std::nullopt;
+    const auto level = word();
+    if (!level.empty()) {
+        if (out.server || out.kind == 0xff) return std::nullopt;
+        std::int32_t value = 0;
+        const auto parsed = std::from_chars(level.data(), level.data() + level.size(), value);
+        if (parsed.ec != std::errc{} || parsed.ptr != level.data() + level.size() || value < 1 || value > 10)
+            return std::nullopt;
+        out.intensity = value;
+    }
+    if (!word().empty()) return std::nullopt;
+    return out;
+}
+
 void Weather::handle_message(std::int32_t kind, std::int32_t intensity) {
+    server_kind_ = kind;
+    server_intensity_ = intensity;
+    if (!forced_) weather_handle_message(state_, kind, intensity);
+}
+
+void Weather::force(std::int32_t kind, std::int32_t intensity) {
+    forced_ = true;
     weather_handle_message(state_, kind, intensity);
+}
+
+void Weather::release() {
+    if (!forced_) return;
+    forced_ = false;
+    weather_handle_message(state_, server_kind_, server_intensity_);
 }
 
 void Weather::reset() {
     state_ = {};
     display_ = {};
     precipitation_.reset();
-    raining_ = windy_ = false;
+    raining_ = windy_ = forced_ = false;
+    server_kind_ = 0xff;
+    server_intensity_ = 0;
     thunder_ = 0;
     message_ = 0;
 }

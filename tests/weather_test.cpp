@@ -281,3 +281,70 @@ TEST_CASE("weather: the weather plays out without CDisplay's fog fields") {
     CHECK(w.raining());
     CHECK(w.rain_screen());
 }
+
+TEST_CASE("weather: /debug_weather_show reads a kind, an optional intensity and off") {
+    CHECK(parse_debug_weather("rain") == DebugWeather{false, 0, 5});
+    CHECK(parse_debug_weather(" Storm ") == DebugWeather{false, 0, 10});
+    CHECK(parse_debug_weather("snow 3") == DebugWeather{false, 1, 3});
+    CHECK(parse_debug_weather("blizzard") == DebugWeather{false, 1, 10});
+    CHECK(parse_debug_weather("rain 10") == DebugWeather{false, 0, 10});
+    CHECK(parse_debug_weather("none") == DebugWeather{false, 0xff, 0});
+    CHECK(parse_debug_weather("off")->server);
+    CHECK(parse_debug_weather("CLEAR")->server);
+    CHECK_FALSE(parse_debug_weather(""));
+    CHECK_FALSE(parse_debug_weather("hail"));
+    CHECK_FALSE(parse_debug_weather("rain 0"));
+    CHECK_FALSE(parse_debug_weather("rain 11"));
+    CHECK_FALSE(parse_debug_weather("rain 5x"));
+    CHECK_FALSE(parse_debug_weather("rain 5 6"));
+    CHECK_FALSE(parse_debug_weather("off 5"));
+    CHECK_FALSE(parse_debug_weather("none 5"));
+}
+
+TEST_CASE("weather: a forced weather plays as the server's would and holds the server's back until released") {
+    Weather w;
+    w.handle_message(0, 5); // the server's rain
+    w.update(0.0, true, fifty);
+    w.update(1.0, true, fifty);
+    CHECK(w.kind() == WeatherKind::Rain);
+    CHECK(w.precipitation() == doctest::Approx(0.05f));
+
+    w.force(1, 10); // /debug_weather_show blizzard
+    CHECK(w.forced());
+    w.update(1.0, true, fifty);
+    CHECK(w.kind() == WeatherKind::Snow);
+    w.update(2.0, true, fifty);
+    CHECK(w.precipitation() == doctest::Approx(0.10f));
+
+    w.handle_message(0, 3); // the server changes its weather meanwhile: remembered, not played
+    w.update(3.0, true, fifty);
+    CHECK(w.kind() == WeatherKind::Snow);
+    CHECK(w.precipitation() == doctest::Approx(0.10f));
+
+    w.release(); // /debug_weather_show off: the server's last weather
+    CHECK_FALSE(w.forced());
+    w.update(3.0, true, fifty);
+    CHECK(w.kind() == WeatherKind::Rain);
+    w.update(4.0, true, fifty);
+    CHECK(w.precipitation() == doctest::Approx(0.03f));
+}
+
+TEST_CASE("weather: releasing a forced weather with no server weather fades it out, and leaving the zone ends it") {
+    Weather w;
+    w.force(0, 10); // /debug_weather_show storm
+    w.update(0.0, true, fifty);
+    w.update(1.0, true, fifty);
+    CHECK(w.precipitation() == doctest::Approx(0.10f));
+    w.release();
+    w.update(1.0, true, fifty);
+    w.update(2.0, true, fifty);
+    CHECK(w.precipitation() == 0.0f);
+    CHECK_FALSE(w.storm());
+
+    w.force(1, 5);
+    w.reset(); // a zone change
+    CHECK_FALSE(w.forced());
+    w.handle_message(0, 5); // the new zone's weather plays
+    w.update(0.0, true, fifty);
+    CHECK(w.kind() == WeatherKind::Rain);
+}

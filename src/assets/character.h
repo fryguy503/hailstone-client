@@ -228,10 +228,13 @@ struct AnimationClip {
     // frame_ms. An explicit 0 is a real (single-key) period, not "no duration".
     std::optional<std::uint32_t> duration_ms;
     // An animation pack's clip settings (its manifest's [clip <name>]): loop or play once whatever the slot does,
-    // and a rate multiplier. Unset for the game's own clips.
+    // and a rate multiplier. Unset for the game's own clips but their pack_game copies.
     std::optional<bool> pack_loop;
     float pack_speed = 1.0f;
     bool from_pack = false; // read from an animation pack (assets/animation_packs.h)
+    // A copy of the model's own clip a pack's [clip game:<code>] gives settings, kept as "game:<code>": it plays at
+    // the game's rates (the styled female's doubled attacks too), times its pack_speed.
+    bool pack_game = false;
     // The time of each frame in ms, when the frames are not evenly spaced: an EQG clip's last frame sits at the
     // .ani's last key time, not on the resampled grid. Empty: frame i is at i x frame_ms.
     std::vector<std::uint32_t> frame_times_ms;
@@ -498,6 +501,12 @@ struct PackState {
 // Sets `state`'s weapons from each hand's item type (an ItemType, kPackHandNothing or kPackHandUnknown).
 void set_pack_weapons(PackState& state, std::uint8_t primary, std::uint8_t secondary);
 
+// A manifest's name for the model's own clip of a code (`-> game:L01`, `[clip game:L01]`), and the name its copy with
+// a pack's settings is kept under in CharacterModel::clips (AnimationClip::pack_game).
+inline constexpr std::string_view kPackGamePrefix = "game:";
+// A manifest's name for one of its [set <name>] sections (`-> set:OneHandSwings`).
+inline constexpr std::string_view kPackSetPrefix = "set:";
+
 // One `when ... -> clip` line of a pack's manifest (default: every style, either combat state, any class).
 struct PackRule {
     std::uint8_t styles = kPackStyleAll; // PackStyle bits it matches
@@ -604,8 +613,12 @@ struct CharacterModel {
     // The clip a spawn plays for `code`, `holding` when PlayerClient_UpdateHoldingAnimation gives it a column other
     // than 0: its variant B when the model has one (held_aliases), else clip(code), as 0x4b1210 falls back.
     const AnimationClip* clip(std::string_view code, bool holding) const;
+    // The same, the model's own clip as it was before any pack replaced it (pack_originals), whether or not the packs
+    // are switched on: what a manifest's `game:<code>` plays. Null when the model has none of the code.
+    const AnimationClip* own_clip(std::string_view code, bool holding) const;
     // The same for a spawn in `state`: a slot a pack's manifest gives rules plays the first rule's clip that
-    // matches (its `game:` target: the model's own clip of that code); else clip(code, holding). With the packs
+    // matches (its `game:` target: the model's own clip of that code, or its "game:<code>" copy where the pack gives
+    // that clip settings); else clip(code, holding). With the packs
     // switched off (assets::animation_packs_enabled) the rules are passed over and clip() gives pack_originals.
     const AnimationClip* clip(std::string_view code, bool holding, const PackState& state) const;
     // First of the codes that exists, else the rest pose.

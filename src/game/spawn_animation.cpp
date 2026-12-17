@@ -196,7 +196,7 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
         // loop standing in for a fidget it lacks), or the stand after it, goes on with that clip instead of starting
         // it again from its first frame, which showed as a twitch. A game clip never resolves so (look-only).
         if (!same && st.started && reverse == st.reverse && (idle_fidget(clip) || idle_fidget(st.clip)))
-            if (const assets::AnimationClip* a = find_clip(clip); a && a->from_pack && a == find_clip(st.clip))
+            if (const assets::AnimationClip* a = find_clip(clip); a && a->from_pack && !a->pack_game && a == find_clip(st.clip))
                 same = true;
         // An animation pack's clip settings (assets::AnimationClip::pack_loop, pack_speed): a turn the manifest
         // loops keeps stepping while the spawn turns; a Hailstone extension, look-only.
@@ -436,6 +436,13 @@ SpawnAnimChoice choose_spawn_animation(SpawnAnimState& st, const SpawnAnimInput&
         r.start.speed = 1.0f;
         r.start.play_once = false;
     }
+    // 0x4b0900 (classic_may_interrupt) holds for the movement's requests too: a stand (P01, P08, the seated loop)
+    // does not cut a blend animation that has not played through, the idle fidgets O01, O02 and O03 (0x1a, 0x48,
+    // 0x49), so the fidget plays out and the stand asked on every frame after it starts then. Started at once, the
+    // stand cut each fidget on the frame after it began and its first frame snapped in.
+    const bool fidget = st.anim == num(AnimationType::Idle) || st.anim == num(AnimationType::IdleAfter) ||
+                        st.anim == num(AnimationType::SitIdle);
+    if (st.started && fidget && !st.loop && !clip_done && !classic_may_interrupt(num(anim), st.anim)) return keep;
     const std::string clip(mech::old_anim_clip(num(anim)));
     // The movement's rate takes the same route as an action's: 0x4b15b0's pre-processing, then 0x4afc90.
     double rate = classic_action_rate(num(anim), r.start.speed, in.race, in.gender, in.tunic_point,

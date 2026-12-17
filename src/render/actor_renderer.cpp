@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <limits>
 #include <numeric>
@@ -1215,6 +1216,16 @@ std::vector<std::string> ActorRenderer::describe_animation(std::uint32_t id) con
     auto it = last_draws_.find(id);
     if (it == last_draws_.end() || !it->second.model) return {};
     return describe_pose(*it->second.model, pose_input(it->second));
+}
+
+std::string ActorRenderer::trace_animation(std::uint32_t id) const {
+    auto it = last_draws_.find(id);
+    if (it == last_draws_.end() || !it->second.model) return {};
+    const ActorDraw& a = it->second;
+    std::string line;
+    for (const auto& part : describe_clips(*a.model, pose_input(a))) line += part + "; ";
+    return line + std::format("at ({:.2f}, {:.2f}, {:.2f}) heading {:.3f}", a.position.x, a.position.y, a.position.z,
+                              a.yaw);
 }
 
 PoseInput ActorRenderer::pose_input(const ActorDraw& a) {
@@ -2794,20 +2805,27 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
             std::string code = game::action_clip(s.action, has_clip, new_style, track_in, rand_int, &playing,
                                                  &stand_request, &normalized, &gate);
             req.action_column = game::new_style_clip_column(code);
-            const assets::AnimationClip* c = code.empty() ? nullptr : model->clip(code, holding, pack);
+            // A pack's slot asked again while its clip plays and the game would let it go on: the same clip, with
+            // no draw from the slot's set (ActorLayers::keeps_action; a Hailstone extension, look-only).
+            const bool kept = !code.empty() && model->pack_rules.contains(code) &&
+                              layers.keeps_action(s.action, playing, req.action_column, new_style);
+            const assets::AnimationClip* c =
+                kept ? layers.action : code.empty() ? nullptr : model->clip(code, holding, pack);
             // 0x4b15b0 runs the action's rate through 0x4afc90 too (the packet's speed / 10 is its input), so a
             // Luclin elemental's action and a styled model's D05 play at twice the rate. New-style models do not
             // (0x58afa0 has no such call).
             // An animation pack's clip setting (AnimationClip::pack_speed) scales the action's rate too, as it does
             // a movement's (game::choose_spawn_animation), and a pack's clip skips the styled female's doubled
-            // attacks (game::pack_action_rate); a Hailstone extension, look-only.
-            const auto classic_rate = (c && c->from_pack) ? game::pack_action_rate : game::classic_action_rate;
+            // attacks (game::pack_action_rate) unless it is the game's own at a pack's settings (pack_game); a
+            // Hailstone extension, look-only.
+            const auto classic_rate =
+                (c && c->from_pack && !c->pack_game) ? game::pack_action_rate : game::classic_action_rate;
             const float rate =
                 (new_style ? s.action_speed / kActionSpeedTenths
                            : classic_rate(playing, s.action_speed / kActionSpeedTenths, s.race, s.gender,
                                           in.tunic_point, in.luclin_elementals)) *
                 (c ? c->pack_speed : 1.0f);
-            const bool started = c && layers.start_action(c, s.action, playing, rate, req);
+            const bool started = c && layers.start_action(c, s.action, playing, rate, req, kept);
             log::debug("animation: {} ({}) action {} speed {} -> {}{}", s.name, id, s.action, s.action_speed,
                        code.empty() ? "nothing" : code,
                        started ? (layers.action_on_legs ? "" : " (upper body)") : (c ? " (not played)" : ""));

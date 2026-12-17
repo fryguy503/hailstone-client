@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string_view>
 
 #include "game/weather_state.h"
 
@@ -17,10 +19,28 @@ class SceneFog;
 
 enum class WeatherKind : std::int32_t { Rain = 0, Snow = 1, None = 0xff };
 
+// /debug_weather_show <kind> [1-10] (a debugging aid of Hailstone's): a weather forced on this client alone, played
+// as an OP_Weather message would be. The words name what the client draws: `rain` and `snow` (intensity 5), `storm`
+// and `blizzard` (the same at 10, the full storm sky), `none` (no weather, kind 0xff); a number after the word sets
+// the intensity in the server's 1..10. `off` and `clear` give the server's weather back (`server`).
+struct DebugWeather {
+    bool server = false;
+    std::int32_t kind = 0xff, intensity = 0;
+    bool operator==(const DebugWeather&) const = default;
+};
+// Empty for an unknown word, a missing kind or an intensity outside 1..10.
+std::optional<DebugWeather> parse_debug_weather(std::string_view args);
+
 class Weather {
 public:
     // Weather_HandleWeatherMessage: kept until the next update. Kind 0xff means the current kind at intensity 0.
+    // While a weather is forced (force()) the message is only remembered, for release().
     void handle_message(std::int32_t kind, std::int32_t intensity);
+    // /debug_weather_show: `kind` and `intensity` played as a message from the server would be, and the server's
+    // messages held back until release(), which plays the last one it sent (none: kind 0xff, a fade out).
+    void force(std::int32_t kind, std::int32_t intensity);
+    void release();
+    bool forced() const { return forced_; }
 
     // One frame at `now` (seconds, the display's frame time +0x154 in ms). ApplyWeatherState steps once a frame (its
     // next step time is the frame time - 1), so the fades count frames, as in the original. `outdoor`: zone time
@@ -76,6 +96,8 @@ private:
     WeatherDisplay display_;
     Precipitation precipitation_;
     bool raining_ = false, windy_ = false;
+    bool forced_ = false;                                   // /debug_weather_show
+    std::int32_t server_kind_ = 0xff, server_intensity_ = 0; // the server's last message
     std::int32_t thunder_ = 0;
     std::uint32_t message_ = 0;
 };
