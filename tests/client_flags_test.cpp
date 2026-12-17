@@ -60,6 +60,8 @@ TEST_CASE("display flags: the client takes them as its display settings") {
     CHECK(display_flag_setting("--lighting", "modern") == Setting{"display.lighting", "modern"});
     CHECK_FALSE(display_flag_setting("--lighting", "none")); // full-bright: the viewer's alone
     CHECK(display_flag_setting("--msaa", "2") == Setting{"display.msaa", "2"});
+    CHECK(display_flag_setting("--smaa", "ultra") == Setting{"display.smaa", "ultra"});
+    CHECK(display_flag_setting("--smaa") == Setting{"display.smaa", "on"}); // no preset: the default
     CHECK(display_flag_setting("--tonemap", "aces") == Setting{"display.tonemap", "aces"});
     CHECK(display_flag_setting("--exposure", "-0.5") == Setting{"display.exposure", "-0.5"});
     CHECK(display_flag_setting("--shadows", "0") == Setting{"display.shadows", "0"});

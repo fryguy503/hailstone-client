@@ -29,6 +29,7 @@
 #include "render/point_shadows.h"
 #include "render/retire_queue.h"
 #include "render/shadows.h"
+#include "render/smaa.h"
 #include "render/swapchain_lifecycle.h"
 #include "render/swapchain_size.h"
 #include "render/temporal.h"
@@ -152,6 +153,10 @@ struct SceneOptions {
     // FSR 3.1's upscaler in place of the resolve, its own RCAS at `sharpness`; Taa where DeviceCaps::fsr3 is false.
     // External runs the upscaler provider VkContext was made with in FSR 3.1's place (Fsr3, then Taa, without one).
     Upscaler upscaler = Upscaler::Fsr1;
+    // SMAA 1x on the finished picture (render/smaa.h, display.smaa): after the tonemap and the grade, before the UI,
+    // and below a render scale of 100 before FSR 1's upscale. Only with one sample and no temporal upscaler
+    // (smaa_running); a change applies at the next frame, no restart.
+    SmaaPreset smaa = SmaaPreset::Off;
     // Frame generation (render/frame_gen.h, display.frame_gen): a frame made between each two real ones from the
     // temporal upscaler's motion and depth, presented before the real one, the UI drawn sharp over both. Only with a
     // temporal upscaler; the swapchain then keeps vertical sync (FIFO paces the two frames) and one more image.
@@ -662,6 +667,12 @@ private:
     // no depth: frame generation takes it as the nearer surface there.
     static constexpr VkFormat kMotionFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
     static constexpr VkFormat kReactiveFormat = VK_FORMAT_R8_UNORM;
+    // SMAA's picture (smaa_color_): 8 bits as the swapchain's, with an sRGB view beside the UNORM one
+    // (kSmaaColorSrgbFormat); its edges (two channels) and blending weights (four).
+    static constexpr VkFormat kSmaaColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    static constexpr VkFormat kSmaaColorSrgbFormat = VK_FORMAT_R8G8B8A8_SRGB;
+    static constexpr VkFormat kSmaaEdgesFormat = VK_FORMAT_R8G8_UNORM;
+    static constexpr VkFormat kSmaaWeightsFormat = VK_FORMAT_R8G8B8A8_UNORM;
     std::array<VkFormat, 3> scene_color_formats_{kSceneFormat, kMotionFormat, kReactiveFormat};
     // The temporal block the scene shaders read (shadow_set() binding 5, shaders/motion.glsl), written into the
     // frame's commands by begin_scene.
@@ -725,6 +736,16 @@ private:
     void destroy_post_pipeline();
     void draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y);
     void draw_bloom(VkCommandBuffer cmd);
+    // SMAA (SceneOptions::smaa, smaa_preset_): its textures, sets and pipelines for `preset` (made when it first runs,
+    // the edge and weight pipelines again when the preset changes), its targets with the scene's, and its passes.
+    void create_smaa(SmaaPreset preset, const std::filesystem::path& shader_dir);
+    void create_smaa_pipelines(SmaaPreset preset, const std::filesystem::path& shader_dir);
+    void destroy_smaa();
+    void create_smaa_targets();
+    void destroy_smaa_targets();
+    void write_smaa_descriptors();
+    // The edges and the weights of smaa_color_ (written by the post pass), at the scene's size.
+    void draw_smaa_weights(VkCommandBuffer cmd);
     void create_shadow_resources();
     bool shadow_request_applied_ = false;
     bool replace_shadow_map(std::uint32_t requested, bool point, std::uint32_t slots);
@@ -807,8 +828,10 @@ private:
         VmaAllocation alloc = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
     };
+    // `view_formats`: views of other formats may be made of it (VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT), these.
     Image create_target(VkFormat format, VkImageUsageFlags usage, VkSampleCountFlagBits samples,
-                        VkImageAspectFlags aspect, VkExtent2D extent = {});
+                        VkImageAspectFlags aspect, VkExtent2D extent = {},
+                        const VkImageFormatListCreateInfo* view_formats = nullptr);
     void destroy_target(Image& image);
     // The capture tools' names (render/debug_labels.h) for a target, and for every scene target made.
     void name_target(const Image& image, const char* name) const;
@@ -824,6 +847,10 @@ private:
     static constexpr std::size_t kMaxDrawTargets = 4;
     void draw_into(VkCommandBuffer cmd, std::span<const Image* const> targets, VkExtent2D extent, VkPipeline pipeline,
                    VkPipelineLayout layout, VkDescriptorSet set, const void* push, std::uint32_t push_size);
+    // SMAA's blend (shaders/smaa_blend.frag): into `target` (FSR 1's source, at the scene's size), or without one into
+    // the rendering open on `cmd` (the swapchain's, the 3D view at `origin`). `flags`: kPostEncodeOutput where the
+    // target is UNORM.
+    void draw_smaa_blend(VkCommandBuffer cmd, const Image* target, glm::vec2 origin, std::uint32_t flags);
 
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
     GpuFallbacks fallbacks_;
@@ -1025,6 +1052,32 @@ private:
     std::array<VkDescriptorSet, 2> resolve_sets_{};
     std::array<VkDescriptorSet, 2> post_taa_sets_{};
     VkDescriptorSet post_fsr3_set_ = VK_NULL_HANDLE; // post.frag with fsr3_output_ in the scene's place
+    // SMAA 1x (SceneOptions::smaa; docs/graphics.md "SMAA"): smaa_preset_ is the preset running (smaa_running), Off
+    // when none; its targets are made with the scene's only then. post.frag draws the picture into smaa_color_ at the
+    // scene's size (kSmaaColorFormat, display-encoded as for a UNORM swapchain; dithered unless FSR 1 follows);
+    // smaa_edges.frag reads it through its UNORM view (gamma) into smaa_edges_ (cleared: it discards pixels without
+    // an edge), smaa_weights.frag those with the area and search textures into smaa_weights_, and smaa_blend.frag
+    // reads the picture through its sRGB view (linear) and the weights into the swapchain or FSR 1's source. One set
+    // layout of three samplers: smaa_sets_ 0 the edges', 1 the weights', 2 the blend's.
+    static constexpr std::uint32_t kSmaaBindings = 3;
+    static constexpr std::size_t kSmaaSets = 3;
+    SmaaPreset smaa_preset_ = SmaaPreset::Off;
+    SmaaPreset smaa_pipelines_preset_ = SmaaPreset::Off; // the preset the edge and weight pipelines were made for
+    Image smaa_color_;
+    VkImageView smaa_color_srgb_ = VK_NULL_HANDLE;
+    Image smaa_edges_;
+    Image smaa_weights_;
+    Texture smaa_area_;
+    Texture smaa_search_;
+    VkDescriptorSetLayout smaa_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool smaa_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kSmaaSets> smaa_sets_{};
+    VkPipelineLayout smaa_layout_ = VK_NULL_HANDLE;
+    VkPipeline post_smaa_pipeline_ = VK_NULL_HANDLE; // post.frag into smaa_color_
+    VkPipeline smaa_edges_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline smaa_weights_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline smaa_blend_pipeline_ = VK_NULL_HANDLE;        // into the swapchain
+    VkPipeline smaa_blend_source_pipeline_ = VK_NULL_HANDLE; // into FSR 1's source (kUpscaleFormat)
 
     VkFormat shadow_format_ = VK_FORMAT_UNDEFINED;
     std::uint32_t shadow_size_ = 0;

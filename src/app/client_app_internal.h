@@ -154,6 +154,7 @@
 #include "render/point_shadow_pass.h"
 #include "render/actor_renderer.h"
 #include "render/sky_renderer.h"
+#include "render/smaa.h"
 #include "render/spawn_renderer.h"
 #include "render/vk_context.h"
 #include "render/weather_renderer.h"
@@ -1905,7 +1906,13 @@ private:
         return camera_type_ != game::kCameraFirstPerson || ui_host_.customization_zoom >= 0 ? 0u
             : conn_->world().view_spawn_id();
     }
-    // display.msaa (samples, read at start-up), display.tonemap (auto | none | agx | aces; auto is AgX with the modern
+    // display.smaa as hailstone.ini (or --smaa) has it; anything unknown is off.
+    render::SmaaPreset saved_smaa_preset() const {
+        return render::parse_smaa_preset(config_.get_string("display.smaa", "off")).value_or(render::SmaaPreset::Off);
+    }
+    // display.msaa (samples, read at start-up), display.smaa (off | low | medium | high | ultra: SMAA 1x of the final
+    // picture, render/smaa.h; read every call, so a change applies at once; the renderer skips it on more than one
+    // sample or under a temporal upscaler), display.tonemap (auto | none | agx | aces; auto is AgX with the modern
     // lighting and none with the classic), display.exposure (EV), display.shadows (the shadow map's size per cascade,
     // 0 off; the modern lighting only), display.ao (screen-space ambient occlusion, the modern lighting only),
     // display.ao_half (that AO worked out at half size; on by default), display.distance_blur,
@@ -1924,6 +1931,7 @@ private:
         if (msaa_at_start_ == 0)
             msaa_at_start_ = static_cast<std::uint32_t>(std::clamp(config_.get_int("display.msaa", 4), 1, static_cast<int>(render::kMaxMsaa)));
         scene.msaa = msaa_at_start_;
+        scene.smaa = saved_smaa_preset();
         if (!quality_at_start_) {
             std::array<int, render::quality_keys.size()> values{};
             for (std::size_t i = 0; i < values.size(); ++i) {

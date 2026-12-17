@@ -568,7 +568,7 @@ TEST_CASE("Settings files: a command-line flag's value holds for the run and is 
 TEST_CASE("Settings files: the keys a character's settings leave in hailstone.ini") {
     for (const char* key : {"assets.path", "addons.index", "update.skip", "login.profile", "login.last_world.x",
                             "window.x", "display.window_mode", "display.resolution", "display.msaa",
-                            "display.upscaler", "display.ray_light", "ui.name",
+                            "display.smaa", "display.upscaler", "display.ray_light", "ui.name",
                             "ui.scale", "audio.pregame_music", "plugins.autoload", "scripts.autoload", "news.last_read"})
         CHECK_MESSAGE(Config::is_shared_key(key), key);
     for (const char* key : {"display.render_scale", "display.shadows", "display.max_fps", "display.clip_plane",

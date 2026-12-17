@@ -908,7 +908,7 @@ local PAGES = {
       optionRow("Keep far shadows", "shadow_keep", "bool"),
       rangeRow("Shadow clip plane", "shadow_clip_plane", 0, 100, 5,
         function(v) return string.format("%d (%d units)", v, v * 5 + 10) end),
-      optionRow("Anti-aliasing", "msaa", { "Off", "2x", "4x" }),
+      optionRow("Anti-aliasing", "msaa", { "Off", "2x", "4x", "SMAA" }),
       upscaleQualityRow(),
       optionRow("Render scale", "render_scale", { 33, 100, 1, " %" }),
       sharpeningRow(),

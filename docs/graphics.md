@@ -421,7 +421,8 @@ Physical collision and camera sweeps still use the full set.
    - the bloom (`draw_bloom`): six half-size RGBA16F levels, 13-tap `shaders/bloom_down.frag` down (Karis-weighted on
      the first), `shaders/bloom_up.frag`'s 3 x 3 tent back up;
    - `shaders/post.frag` over the swapchain image: AO, bloom (at `display.bloom` x 8 %), exposure, tonemap, sRGB
-     encode, grade, dither.
+     encode, grade, dither; with SMAA into a picture of its own first, which SMAA's passes then smooth into the
+     swapchain (SMAA, below).
 
    Rendering stays open on the swapchain image for the UI (`ui::ImGuiLayer::render`).
 3. `end_frame` presents (and calls `begin_overlay` if nothing did).
@@ -481,6 +482,46 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
+
+#### SMAA
+
+`display.smaa` (the Options window's Anti-aliasing choice SMAA; `--smaa [preset]`) smooths edges in the finished
+picture with SMAA 1x (`third_party/smaa`, the reference of Jimenez et al., MIT; `render/smaa.h`). It works on any
+shading rate, as it needs nothing but the picture. It runs only with one sample and no temporal upscaler
+(`render::smaa_running`): MSAA, TAA, FSR 3.1 and upscaler providers anti-alias themselves, and a request beside them
+draws as if SMAA were off. Switching it applies at the next frame, without a restart (the sample count still needs
+one). In `begin_overlay`:
+
+1. `post.frag` draws into an 8-bit picture at the scene's size (`smaa_color_`, RGBA8 with a UNORM and an sRGB view),
+   display-encoded as for a UNORM swapchain, with the dither unless FSR 1 follows.
+2. `shaders/smaa_edges.frag`: luma edges, read through the UNORM view (gamma space, as the reference asks), into an
+   RG8 target cleared each frame (the pass discards pixels without an edge).
+3. `shaders/smaa_weights.frag`: the blending weights from the edges and the reference's area (160 x 560) and search
+   (64 x 16) textures, uploaded once as RGBA8.
+4. `shaders/smaa_blend.frag`: each pixel mixed with the neighbour its weights name, reading the sRGB view (so the mix
+   is in linear light) into the swapchain under the UI; below a render scale of 100 into FSR 1's source instead, so
+   SMAA runs at the render size before EASU and RCAS dithers at the end.
+
+The three passes share `shaders/smaa_common.glsl`, which works out the reference's vertex-shader offsets per pixel
+from `gl_FragCoord` (the swapchain pass's viewport is flipped). The targets exist only while SMAA runs. The edge and
+weight shaders are compiled once per preset (`smaa_<pass>_<preset>.frag.spv`): `low`, `medium`, `high` (the default,
+also `on`) and `ultra` are the reference's SMAA_PRESET_* (edge threshold 0.15, 0.1, 0.1, 0.05; line searches of 4,
+8, 16, 32 steps; diagonals and corners from `high` on). The GPU timing row and capture label are `smaa`.
+
+Measured at 3840 x 2053 on an RX 7900 GRE (viewer, modern lighting, depth pre-pass; the Bazaar with 120 characters, 40
+carrying lights, and Misty Thicket at noon): `high` costs 0.19 to 0.22 ms, `low` 0.16 to 0.17, `ultra` 0.24 to 0.31,
+against 1.7 to 1.9 ms more for 4x MSAA and about 0.8 ms for TAA at 100 %. Board power at a 144 fps cap rose by 6,
+26 and 9 W with `high` (report camera, stall lane, forest; from 218, 179 and 113 W), by 1, 12 and 4 W with `low`,
+against 52 to 92 W with 4x MSAA and 36 to 51 W with TAA; near a clock step of the GPU's governor a little work can
+cost many watts, as in the lane. `high` is the default: `low` and `medium` save 0.02 to
+0.06 ms and leave diagonals stair-stepped, while `ultra`'s lower threshold changes nearly twice as many pixels
+(texture detail inside surfaces, not only edges) for little visible gain. As the presets differ so little in time the
+Options window offers SMAA alone; `display.smaa` and `--smaa` take the preset (`low` where every watt counts).
+
+What it cannot do: it sees only the final picture, so a line thinner than a pixel that breaks into dashes stays
+broken (only MSAA or a temporal upscaler fills it in), it does not steady edges that crawl in motion, and alpha-tested
+leaves, whose edges are already soft where their texture is magnified, change little. Its 8-bit picture is the
+swapchain's depth; a 10-bit swapchain would lose its extra precision while SMAA runs.
 
 ### Vulkan resources and presentation
 

@@ -1,6 +1,7 @@
 // ClientApp: Zone load and unload, scene fog, listener and music, entering the zone.
 
 #include "app/client_app_internal.h"
+#include "app/anti_aliasing_option.h"
 #include "app/terrain_cache.h"
 
 #include <array>
@@ -953,7 +954,6 @@ const SliderRange* slider_range(std::string_view name) {
 }
 
 constexpr std::uint32_t kShadowSizes[] = {0, 1024, 2048, 4096}; // Off, Low, Medium, High
-constexpr int kMsaaSamples[] = {1, 2, 4}; // at most render::kMaxMsaa
 constexpr const char* kTonemaps[] = {"auto", "none", "agx", "aces"};
 // The per-source spell particle options, in game::SpellFxSource's order (config display.<name>).
 constexpr std::array<std::string_view, game::kSpellFxSourceCount> kSpellFxSourceOptions = {
@@ -1120,13 +1120,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
                 best = i;
         return best;
     }
-    if (name == "msaa") {
-        int samples = config_.get_int("display.msaa", 4);
-        int best = 0;
-        for (int i = 0; i < static_cast<int>(std::size(kMsaaSamples)); ++i)
-            if (kMsaaSamples[i] <= samples) best = i;
-        return best;
-    }
+    if (name == "msaa") // Off, 2x MSAA, 4x MSAA or SMAA (app/anti_aliasing_option.h)
+        return anti_aliasing_choice(config_.get_int("display.msaa", 4), saved_smaa_preset());
     if (name == "tonemap") {
         std::string t = config_.get_string("display.tonemap", "auto");
         for (int i = 0; i < 4; ++i)
@@ -1327,9 +1322,11 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
     } else if (name == "shadows") {
         config_.set("display.shadows", std::to_string(kShadowSizes[std::clamp(value, 0, 3)]));
     } else if (name == "msaa") {
-        // Taken at start-up: the renderers' pipelines are built for the sample count.
-        config_.set("display.msaa",
-                    std::to_string(kMsaaSamples[std::clamp(value, 0, static_cast<int>(std::size(kMsaaSamples)) - 1)]));
+        // The sample count is taken at start-up: the renderers' pipelines are built for it. SMAA's preset applies at
+        // once, through apply_scene_options below.
+        const AntiAliasingSetting setting = anti_aliasing_setting(value, saved_smaa_preset());
+        config_.set("display.msaa", std::to_string(setting.msaa_samples));
+        config_.set("display.smaa", std::string(render::smaa_preset_name(setting.smaa)));
     } else if (name == "tonemap") {
         config_.set("display.tonemap", kTonemaps[std::clamp(value, 0, 3)]);
     } else {

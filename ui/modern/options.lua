@@ -817,12 +817,22 @@ local function currentPreset()
   end
 end
 
-local msaaAtStart -- anti-aliasing changes at the next start: the setting the client started with
+local msaaAtStart -- the MSAA sample count changes at the next start: the setting the client started with
 local upscalerAtStart -- so does the upscaler
 local rayLightAtStart -- ray query support is enabled when creating the device
 local packAtStart -- so does the texture pack
 local undoPreset
 local presetHelp = "Sets shadows, anti-aliasing, ambient occlusion, distance blur and view distance together."
+
+-- The Anti-aliasing choices: 0 Off, 1 2x MSAA, 2 4x MSAA, 3 SMAA (app/anti_aliasing_option.h). Off and SMAA both
+-- draw with one sample, so only a change of the sample count waits for a restart; SMAA itself applies at once.
+local SMAA_CHOICE = 3
+local function aaSamplesChoice(choice)
+  return choice == SMAA_CHOICE and 0 or choice
+end
+local function aaNeedsRestart(choice)
+  return choice ~= nil and msaaAtStart ~= nil and aaSamplesChoice(choice) ~= aaSamplesChoice(msaaAtStart)
+end
 
 local function rememberGraphicsStart()
   msaaAtStart = msaaAtStart or API.settings.Option("msaa")
@@ -917,15 +927,18 @@ local function graphicsTab()
     slider("shadow_clip_plane", "Shadow Clip Plane", 0, 100,
       function(v) return string.format("%d (%d units)", v, v * 5 + 10) end,
       "How far from the camera characters cast shadows (the original's advanced display setting; /shadows on <n>).")
-    combo("msaa", "Anti-aliasing", { "Off", "2x MSAA", "4x MSAA" },
-      "Multisample anti-aliasing (MSAA) smooths edges. Takes effect the next time the game starts.")
-    local msaa = API.settings.Option("msaa")
-    if msaa ~= nil and msaaAtStart ~= nil and msaa ~= msaaAtStart then
+    combo("msaa", "Anti-aliasing", { "Off", "2x MSAA", "4x MSAA", "SMAA" },
+      "MSAA smooths edges by drawing extra samples of every pixel; it takes effect the next time the game starts. "
+        .. "SMAA smooths the edges it finds in the finished picture: much cheaper, but it can miss very thin lines "
+        .. "and texture detail. Switching between Off and SMAA applies at once.")
+    if aaNeedsRestart(API.settings.Option("msaa")) then
       note("Restart the game to change anti-aliasing.")
     end
     -- 0 Off, 1 FSR 1, 2 Temporal, 3 FSR 3.1, then 4 on the upscaler add-ons installed (render/temporal.h
     -- upscaler_choice); every one from 2 on is temporal.
-    if (upscalerAtStart or 0) >= 2 then note("The temporal upscalers smooth edges themselves: MSAA is off while one is on.") end
+    if (upscalerAtStart or 0) >= 2 then
+      note("The temporal upscalers smooth edges themselves: MSAA and SMAA are off while one is on.")
+    end
     local upscalers = { "Off", "AMD FSR 1", "Temporal (TAA)", "AMD FSR 3.1" }
     for _, name in ipairs(API.settings.OptionChoices("upscaler_providers") or {}) do upscalers[#upscalers + 1] = name end
     combo("upscaler", "Upscaler", upscalers,
@@ -1941,10 +1954,9 @@ local function pages()
   end
   ui.EndChild()
   ui.Separator()
-  local msaa = msaaAtStart ~= nil and API.settings.Option("msaa")
   local upscaler = upscalerAtStart ~= nil and API.settings.Option("upscaler")
   local pack = packAtStart ~= nil and API.settings.Option("texture_pack")
-  local restart = (msaa and msaa ~= msaaAtStart) or (pack and pack ~= packAtStart)
+  local restart = aaNeedsRestart(API.settings.Option("msaa")) or (pack and pack ~= packAtStart)
     or (rayLightAtStart ~= nil and API.settings.Option("ray_light") ~= rayLightAtStart)
     or (upscaler and upscaler ~= upscalerAtStart and (upscaler >= 2 or upscalerAtStart >= 2))
   ui.TextDisabled(restart and "Restart to apply graphics changes" or "Changes save automatically")

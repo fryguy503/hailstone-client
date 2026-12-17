@@ -306,14 +306,15 @@ void usage() {
         "                     sky, 0 without)\n"
         "  --lighting MODE    classic (the original's vertex lighting, default), smooth (the classic, per pixel),\n"
         "                     modern (docs/graphics.md) or none (full-bright; the viewer only)\n"
-        "                     The client takes --lighting, --msaa, --tonemap, --exposure, --shadows, --light-shadows,\n"
-        "                     --no-ao, --ao-half, --no-ao-half, --depth-prepass, --zone-light, --no-shadow-keep,\n"
-        "                     --no-relief, --bloom,\n"
-        "                     --render-scale,\n"
+        "                     The client takes --lighting, --msaa, --smaa, --tonemap, --exposure, --shadows,\n"
+        "                     --light-shadows, --no-ao, --ao-half, --no-ao-half, --depth-prepass, --zone-light,\n"
+        "                     --no-shadow-keep, --no-relief, --bloom, --render-scale,\n"
         "                     --sharpness, --upscaler,\n"
         "                     --frame-gen and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
         "                     in the Options window takes over and is saved); their defaults are the viewer's\n"
         "  --msaa N           samples per pixel (1, 2, 4, 8; default 4)\n"
+        "  --smaa [PRESET]    SMAA 1x on the final picture: low, medium, high (the default) or ultra, or off;\n"
+        "                     only with --msaa 1 and no temporal upscaler (render/smaa.h)\n"
         "  --tonemap NAME     none, agx, aces or soft (default: agx with --lighting modern, soft with smooth,\n"
         "                     else none)\n"
         "  --exposure EV      scene exposure in stops (default 0)\n"
@@ -553,6 +554,14 @@ Options parse_args(int argc, char** argv) {
         } else if (arg("--msaa")) {
             need(1);
             o.scene.msaa = static_cast<std::uint32_t>(std::clamp(std::atoi(argv[++i]), 1, static_cast<int>(hailstone::render::kMaxMsaa)));
+        } else if (arg("--smaa")) {
+            // A preset may follow (render/smaa.h parse_smaa_preset); without one the default.
+            o.scene.smaa = hailstone::render::kDefaultSmaaPreset;
+            if (i + 1 < argc)
+                if (const auto preset = hailstone::render::parse_smaa_preset(argv[i + 1])) {
+                    o.scene.smaa = *preset;
+                    ++i;
+                }
         } else if (arg("--tonemap")) {
             need(1);
             o.scene.tonemap = hailstone::render::parse_tonemap(argv[++i]);

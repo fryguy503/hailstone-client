@@ -24,6 +24,7 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
         return std::nullopt;
     }
     if (is("--msaa")) return as("display.msaa", arg);
+    if (is("--smaa")) return as("display.smaa", arg.empty() ? std::string_view("on") : arg); // a preset may follow
     if (is("--tonemap")) return as("display.tonemap", arg);
     if (is("--exposure")) return as("display.exposure", arg);
     if (is("--shadows")) return as("display.shadows", arg);
