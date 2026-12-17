@@ -929,6 +929,7 @@ local PAGES = {
       optionRow("Material and foliage detail (restart)", "surface_detail", { "Preset", "Off", "On" }),
       optionRow("Half-size ambient occlusion", "ao_half", "bool"),
       optionRow("Depth pre-pass", "depth_prepass", "bool"),
+      optionRow("Coarse lamp light", "zone_light", { "Off", "2 x 1", "2 x 2" }),
       optionRow("Ground relief", "relief", "bool"),
       optionRow("Distance blur", "distance_blur", "bool"),
       optionRow("Horizon hills", "horizon_hills", "bool"),

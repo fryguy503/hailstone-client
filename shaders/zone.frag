@@ -74,6 +74,15 @@ layout(location = 2) out float o_reactive; // the blended and additive passes' (
 #include "motion.glsl"
 #endif
 
+// The zone's light in a pass of its own (render/zone_light_pass.h, ZoneRenderer::draw_light). kLightOnly: this
+// pipeline writes the pixel's modern light without the sun's direct term (modern_light) and nothing else, over the
+// depth pre-pass at a coarser shading rate, built from zone_light.frag (this file without the sample mask write,
+// HAILSTONE_ZONE_LIGHT). It has no discard and writes no sample mask (the pre-pass made those cuts, and a sample mask
+// would hold some drivers' rate at 1 x 1). kLightFetched: this one reads that light at its pixel
+// (zone_light) and adds the sun's direct term and its shadow at full rate (fetched_light).
+layout(constant_id = 2) const bool kLightOnly = false;
+layout(constant_id = 3) const bool kLightFetched = false;
+
 const uint kUnlit = 1u;
 const uint kNoFog = 2u;
 const uint kWaterSurface = 8u; // render/zone_renderer.h Liquid
@@ -156,6 +165,9 @@ float value_noise(vec2 p);
 bool enhanced() { return scene.bounce.w > 0.5; }
 
 layout(set = 3, binding = 0) uniform sampler2D cloud_shade;
+// The light pass's target (kLightFetched; render/zone_renderer.h light_shade_sets_); for the other pipelines a
+// stand-in.
+layout(set = 3, binding = 1) uniform sampler2D zone_light;
 
 float cloud_light_at(vec3 p) {
     if (scene.directional.w < 1.5 || scene.to_light.z <= 0.02) return 1.0;
@@ -192,8 +204,8 @@ vec3 scattered_sun(vec3 p) {
     return scene.light.rgb * (0.025 * phase * (1.0 - exp(-span * 0.009)) * lit_air / 6.0);
 }
 
-vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
-    float a = v_color.a;
+// The sun's (or moon's) facing term under its shadow, which it leaves in g_shadow: modern_light's.
+float sun_facing(vec3 n, vec3 sn, bool foliage) {
     float ndl = dot(sn, scene.to_light.xyz);
     // Alpha-tested leaves and grass let light through: wrapped, never fully dark on the far side.
     ndl = foliage ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
@@ -209,7 +221,14 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
         }
     }
     g_shadow *= cloud_light_at(v_world);
-    ndl *= g_shadow;
+    return ndl * g_shadow;
+}
+
+// The light pass (kLightOnly) leaves the sun's direct term out: ndl 0 adds an exact 0 below, so the rest is summed as
+// in one pass; fetched_light adds the term at full rate.
+vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
+    float a = v_color.a;
+    float ndl = kLightOnly ? 0.0 : sun_facing(n, sn, foliage);
     // The baked colour, the special ambient and the zone's lights add as the classic shader adds them, in display
     // values: converted after the sum, dim interiors keep the brightness their builders gave them. The zone's lights
     // are taken per pixel when the grid has them (else the MPL vertex term).
@@ -251,6 +270,17 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
                                  scene.point_shadow_light, scene.point_shadow_slot, scene.point_shadow_params, v_rest,
                                  n);
     return light + ray_bounce(v_world, sn) + carried_light_total(carried_sum, carried_top, scene.carried);
+}
+
+// The colour pass over the light pass (kLightFetched): the light that pass left at this pixel, and the sun's (or
+// moon's) direct term with its shadow added here, as modern_light weighs it. Summed in another order than one pass
+// sums it: the picture differs from one pass's in the last bits of the float.
+vec3 fetched_light(vec3 n, vec3 sn, bool foliage) {
+    float water_sun, water_sky;
+    underwater_light(water_map, scene.cover, scene.cover_params, v_world, scene.to_light, scene.time.x, water_sun,
+                     water_sky);
+    vec3 rest = texelFetch(zone_light, ivec2(gl_FragCoord.xy), 0).rgb;
+    return rest + v_color.a * (scene.light.rgb * sun_facing(n, sn, foliage) * water_sun);
 }
 
 // ---- The modern lighting's water and lava ----
@@ -766,13 +796,14 @@ void main() {
     // The isometric camera's cut (game/iso_occlusion.h). The depth pre-pass (zone_depth.frag) must discard every pixel
     // this shader discards, here and at the alpha test below: the colour pass over it tests depth equal and writes
     // none (tests/depth_prepass_test.cpp checks the two call the same discard helpers).
-    if (reveal_discard(v_world, gl_FragCoord.xy, scene.reveal_origin, scene.reveal_axis, scene.reveal_shape,
-                       scene.reveal_roof))
+    // (kLightOnly: none; its equal depth test keeps the pre-pass's cuts.)
+    if (!kLightOnly && reveal_discard(v_world, gl_FragCoord.xy, scene.reveal_origin, scene.reveal_axis,
+                                      scene.reveal_shape, scene.reveal_roof))
         discard;
     // A level of detail in its fade into the next (render/lod_bands.h): each sample shows one of the two. Its mask
     // is combined with the alpha test below, as in zone_depth.frag.
     int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_lod_distance, pc.extra3, gl_FragCoord.xy);
-    if (lod_samples == 0) discard;
+    if (!kLightOnly && lod_samples == 0) discard;
     uint mode = pc.tex2.y;
     uint flags = pc.tex2.z;
     bool unlit = (flags & kUnlit) != 0u;
@@ -799,6 +830,7 @@ void main() {
     if (scene.detail.x > 0.5 && mapped && normal_slot != 0u && pc.params.x <= 0.0)
         sn = normalize(mix(sn, n, smoothstep(75.0, 300.0, distance(scene.camera_pos.xyz, v_world)) * 0.55));
     if (unlit) g_light = vec3(1.0);
+    else if (g_modern && kLightFetched) g_light = fetched_light(n, sn, pc.params.x > 0.0);
     else if (g_modern) g_light = modern_light(n, sn, pc.params.x > 0.0);
     else if (scene.ambient.w > 0.5) {
         // The smooth classic lighting: the region light per pixel, so the sun shades a large triangle evenly and its
@@ -808,6 +840,10 @@ void main() {
                                        scene.special_ambient.rgb, scene.bounce.rgb, scene.directional.rgb,
                                        scene.direction.xyz) + v_point;
     } else g_light = v_light.rgb; // the lit vertex colour (zone.vert)
+    if (kLightOnly) {
+        o_color = vec4(g_light, 1.0);
+        return;
+    }
     float k = scene.fog.z;
     vec3 color;
     bool ground_fx = g_modern && !unlit && scene.detail.y > 0.5;
@@ -1078,8 +1114,12 @@ void main() {
     // Alpha test, GREATEREQUAL against the reference (0 = off), or coverage when multisampled.
     float out_alpha;
     if (!alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)) discard;
-    // Write every surviving path's coverage explicitly, including the alpha-tested edges under MSAA.
+    // Write every surviving path's coverage explicitly, including the alpha-tested edges under MSAA. Not in the light
+    // pass's own build (zone_light.frag, kLightOnly returns before this): a sample mask the shader writes at all, even
+    // where it is never reached, holds RADV's shading rate at 1 x 1.
+#ifndef HAILSTONE_ZONE_LIGHT
     gl_SampleMask[0] = lod_samples & alpha_coverage_samples(out_alpha, gl_FragCoord.xy);
+#endif
     // The modern water over the copies is the whole result (it blends the floor itself).
     if (g_modern && (flags & kWaterCopies) != 0u) out_alpha = 1.0;
     if (g_modern) {

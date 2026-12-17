@@ -69,6 +69,7 @@ TEST_CASE("display flags: the client takes them as its display settings") {
     CHECK(display_flag_setting("--ao-half") == Setting{"display.ao_half", "1"});
     CHECK(display_flag_setting("--no-ao-half") == Setting{"display.ao_half", "0"});
     CHECK(display_flag_setting("--depth-prepass") == Setting{"display.depth_prepass", "1"});
+    CHECK(display_flag_setting("--zone-light", "2x2") == Setting{"display.zone_light", "2x2"});
     CHECK(display_flag_setting("--no-shadow-keep") == Setting{"display.shadow_keep", "0"});
     CHECK(display_flag_setting("--no-relief") == Setting{"display.relief", "0"});
     CHECK(display_flag_setting("--bloom", "0.2") == Setting{"display.bloom", "0.2"});

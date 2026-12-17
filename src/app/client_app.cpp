@@ -1316,6 +1316,12 @@ int ClientApp::run() {
             const bool zone_late = prepass && zone_renderer_ && zone_renderer_->colour_after_opaque() &&
                                    !world_decals && !silhouette;
             const auto draw_zone_colour = [&] {
+                // The zone's light first where it has a pass of its own (display.zone_light): it splits the scene's
+                // rendering, so what is queued is recorded first, and the pre-pass has run.
+                if (zone_renderer_ && zone_renderer_->light_pass_ready(vp)) {
+                    rec.flush(*f);
+                    zone_renderer_->draw_light(*f, vp, camera_.position, lit, t);
+                }
                 scene_pass(*f, "zone");
                 if (zone_renderer_)
                     rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {

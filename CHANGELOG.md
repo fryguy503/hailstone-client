@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Three floating willows in West Karana now reach the ground with both the original and generated trees.
+- Coarse Lamp Light (Options, off by default): in modern lighting with the depth pre-pass on, the light of the zone's lamps, torches and spells is worked out once per 2 x 1 or 2 x 2 pixels, while sunlight, shadows of the sun and textures stay sharp. In lit cities such as the Bazaar this saves GPU time and power, with a difference that is hard to see. It works with every upscaler, including TAA and FSR 3.1, and needs anti-aliasing off and a GPU with variable-rate shading; elsewhere the zone is lit as before.
 - Grass in classic zones grows in small tufts even at low density. Nearby blades twist and catch the light, then blend smoothly into fuller cover at a distance.
 - Crowds of characters take less GPU time on AMD: their solid parts are drawn grouped by one-sided and two-sided surfaces instead of switching between them part by part. Exactly overlapping surfaces can break depth ties differently.
 - Lamp shadows take less GPU time with characters near lamps: each frame only the part of a lamp's shadow that characters changed is restored. The shadows are the same.

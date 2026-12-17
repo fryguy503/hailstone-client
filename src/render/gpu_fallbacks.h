@@ -28,10 +28,11 @@ struct GpuFallbacks {
     bool no_mip_blit = false;             // DeviceCaps::srgb_mip_blit off: mips built on the CPU
     bool no_update_after_bind = false;    // DeviceCaps::update_after_bind off: the texture arrays' plain limits
     bool no_independent_blend = false;    // DeviceCaps::independent_blend off: no scene motion or reactive mask
+    bool no_shading_rate = false;         // DeviceCaps::shading_rate off: the zone's light in its colour pass
 
     bool any() const {
         return depth_stencil || depth_d24 || non_coherent || shadow_d16 || no_bc || no_mip_blit ||
-               no_update_after_bind || no_independent_blend;
+               no_update_after_bind || no_independent_blend || no_shading_rate;
     }
 };
 
@@ -41,8 +42,8 @@ struct GpuFallbackParse {
 };
 
 // The setting's words, separated by commas or spaces: depth-stencil, depth-d24, non-coherent, shadow-d16, no-bc,
-// no-mip-blit, no-update-after-bind, no-independent-blend, or all (every one but depth-d24, which most desktop GPUs
-// lack).
+// no-mip-blit, no-update-after-bind, no-independent-blend, no-shading-rate, or all (every one but depth-d24, which
+// most desktop GPUs lack).
 GpuFallbackParse parse_gpu_fallbacks(std::string_view text);
 
 // The setting's names for what `forced` holds, comma-separated ("" for none): the log's words.

@@ -236,7 +236,7 @@ if [ "$gpu_fallbacks" = 1 ] && [ -n "${EQ_GAME_DIR:-}" ]; then
     mkdir -p "$logs/fallbacks"
     drawn=0 warnings=0 bad=() unforced=()
     for word in none depth-stencil depth-d24 non-coherent shadow-d16 no-bc no-mip-blit no-update-after-bind \
-                no-independent-blend; do
+                no-independent-blend no-shading-rate; do
       log=$logs/fallbacks/$word.log
       forced=()
       [ "$word" != none ] && forced=(HAILSTONE_GPU_FALLBACKS="$word")

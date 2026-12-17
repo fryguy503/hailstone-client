@@ -1910,6 +1910,7 @@ private:
     // 0 off; the modern lighting only), display.ao (screen-space ambient occlusion, the modern lighting only),
     // display.ao_half (that AO worked out at half size; on by default), display.distance_blur,
     // display.depth_prepass (the zone's depth pre-pass, the modern lighting only; switched from the next frame),
+    // display.zone_light (off | 1x1 | 2x1 | 2x2: the zone's light in a pass of its own, render/zone_light_pass.h),
     // display.shadow_keep (the far sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
     // display.bloom (0 off .. 1), display.brightness / contrast / gamma (the grade after the
     // tonemap), display.render_scale (percent, 33..100: below 100 the upscaler upscales), display.sharpness (0..1) and
@@ -1952,6 +1953,8 @@ private:
         scene.ao_half = config_.get_bool("display.ao_half", true);
         scene.distance_blur = config_.get_bool("display.distance_blur", true);
         scene.depth_prepass = config_.get_bool("display.depth_prepass", false);
+        scene.zone_light = render::parse_zone_light_rate(config_.get_string("display.zone_light", "off"))
+                               .value_or(render::ZoneLightRate::Off);
         scene.shadow_keep = config_.get_bool("display.shadow_keep", true);
         scene.color_grade = config_.get_bool("display.color_grade", true);
         scene.bloom = std::clamp(config_float("display.bloom", 0.5f), 0.0f, 1.0f);

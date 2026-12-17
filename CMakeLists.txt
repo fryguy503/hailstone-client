@@ -1052,6 +1052,9 @@ hailstone_add_shaders(hailstone_shaders
 add_dependencies(hailstone_engine hailstone_shaders)
 hailstone_add_shader_variant(hailstone_actor_preview_shader actor_preview.frag shaders/actor.frag -DHAILSTONE_PREVIEW=1)
 add_dependencies(hailstone_engine hailstone_actor_preview_shader)
+# The zone's light pass (render/zone_light_pass.h): zone.frag without its sample mask write.
+hailstone_add_shader_variant(hailstone_zone_light_shader zone_light.frag shaders/zone.frag -DHAILSTONE_ZONE_LIGHT=1)
+add_dependencies(hailstone_engine hailstone_zone_light_shader)
 hailstone_add_fsr3_shaders(hailstone_fsr3_shaders)
 add_dependencies(hailstone_engine hailstone_fsr3_shaders)
 
@@ -1372,6 +1375,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/login_launch_test.cpp
     tests/login_token_session_test.cpp
     tests/gpu_fallbacks_test.cpp
+    tests/zone_light_pass_test.cpp
     tests/debug_labels_test.cpp
     tests/gpu_requirements_test.cpp
     tests/graphics_tier_test.cpp

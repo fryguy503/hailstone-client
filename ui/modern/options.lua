@@ -991,6 +991,11 @@ local function graphicsTab()
     combo("surface_detail", "Material and foliage detail", { "Preset", "Off", "On" }, "Requires restart. Individual choices override the preset.")
     check("depth_prepass", "Depth Pre-pass",
       "Draws the zone's shapes once without lighting first, then lights only what is in front, so surfaces hidden behind others are not lit (modern lighting). Applies at once, so you can compare.")
+    combo("zone_light", "Coarse Lamp Light", { "Off", "2 x 1", "2 x 2" },
+      "Works out the light of lamps, torches and spells on the zone once per 2 or 4 pixels; sunlight and " ..
+      "textures stay sharp. Saves GPU time and power in lit cities, with a difference that is hard to see. " ..
+      "Needs modern lighting, the depth pre-pass, anti-aliasing off and a GPU with variable-rate shading; " ..
+      "works with every upscaler. Applies at once.")
     check("relief", "Ground Relief",
       "Texture packs built with photo ground and maps give the ground depth up close: stones and grass clumps hide one another and cast small shadows (modern lighting). Applies at once.")
     check("horizon_hills", "Horizon Hills",

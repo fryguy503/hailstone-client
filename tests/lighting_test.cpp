@@ -121,15 +121,15 @@ TEST_CASE("Classic lighting releases shadow budgets and restores the player's Mo
     const auto classic = render::lighting_budgets(saved);
     CHECK(classic.light_shadows == 0);
     CHECK(classic.shadow_size == 0);
-    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false, false});
+    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false, false, false});
     saved.modern_lighting = true;
     const auto modern = render::lighting_budgets(saved);
     CHECK(modern.light_shadows == 5);
     CHECK(modern.shadow_size == 1024);
-    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true, false});
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true, false, false});
     saved.ambient_occlusion = false;
     saved.bloom = 0.0f;
-    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false, false});
+    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false, false, false});
 }
 
 TEST_CASE("Half-size AO is on by default, in the modern lighting with the AO") {
@@ -139,7 +139,7 @@ TEST_CASE("Half-size AO is on by default, in the modern lighting with the AO") {
     render::SceneOptions modern;
     modern.modern_lighting = true;
     modern.ambient_occlusion = true;
-    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, modern.bloom > 0.0f, true});
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, modern.bloom > 0.0f, true, false});
 }
 
 TEST_CASE("Half-size AO counts as a change of targets only while the AO is in use") {
@@ -157,6 +157,37 @@ TEST_CASE("Half-size AO counts as a change of targets only while the AO is in us
     full.ao_half = false;
     CHECK_FALSE(render::scene_target_use(full).ao_half);
     CHECK(render::scene_target_use(full) != render::scene_target_use(options));
+}
+
+TEST_CASE("The zone light pass's target counts as a change of targets only where the pass can run") {
+    render::SceneOptions options;
+    options.modern_lighting = true;
+    options.depth_prepass = true;
+    options.upscaler = render::Upscaler::Fsr1;
+    CHECK_FALSE(render::scene_target_use(options).zone_light); // off by default
+    options.zone_light = render::ZoneLightRate::Quad;
+    CHECK(render::scene_target_use(options).zone_light);
+    render::SceneOptions off = options;
+    off.zone_light = render::ZoneLightRate::Off;
+    CHECK(render::scene_target_use(off) != render::scene_target_use(options));
+    // A rate for another rate keeps the target.
+    render::SceneOptions wide = options;
+    wide.zone_light = render::ZoneLightRate::Wide;
+    CHECK(render::scene_target_use(wide) == render::scene_target_use(options));
+    render::SceneOptions no_prepass = options;
+    no_prepass.depth_prepass = false;
+    CHECK_FALSE(render::scene_target_use(no_prepass).zone_light);
+    render::SceneOptions classic = options;
+    classic.modern_lighting = false;
+    CHECK_FALSE(render::scene_target_use(classic).zone_light);
+    // Every upscaler keeps the target: the pass runs at the render size under the temporal ones too.
+    for (render::Upscaler upscaler : {render::Upscaler::Taa, render::Upscaler::Fsr3, render::Upscaler::External}) {
+        render::SceneOptions temporal = options;
+        temporal.upscaler = upscaler;
+        INFO(std::string(render::upscaler_name(upscaler)));
+        CHECK(render::scene_target_use(temporal).zone_light);
+        CHECK(render::scene_target_use(temporal) == render::scene_target_use(options));
+    }
 }
 
 TEST_CASE("Half-size AO: both UI packs' Options windows offer the switch") {

@@ -124,6 +124,53 @@ TEST_CASE("depth pre-pass: zone.frag and zone_depth.frag write the same sample m
     }
 }
 
+// The zone's light pass (render/zone_light_pass.h) draws zone.frag over the pre-pass with depth test equal, at a
+// coarse shading rate: it must write the light at every pixel the colour pass over it reads, so it discards nothing
+// (the pre-pass already made the cuts), and it must not write a sample mask at all, which holds RADV's rate at 1 x 1.
+TEST_CASE("depth pre-pass: the light pass's zone.frag discards nothing before it writes the light") {
+    const std::string code = strip_comments(read_shader("zone.frag"));
+    const auto main_at = code.find("void main()");
+    const auto light_out = code.find("if (kLightOnly) {", main_at);
+    REQUIRE(main_at != std::string::npos);
+    REQUIRE(light_out != std::string::npos);
+    const std::string before = code.substr(main_at, light_out - main_at);
+    const std::regex guarded(R"(if\s*\(([^;]*?)\)\s*discard;)");
+    std::size_t discards = 0;
+    for (auto at = before.find("discard;"); at != std::string::npos; at = before.find("discard;", at + 1)) ++discards;
+    std::size_t checked = 0;
+    for (auto it = std::sregex_iterator(before.begin(), before.end(), guarded); it != std::sregex_iterator(); ++it) {
+        INFO((*it)[0].str());
+        CHECK(std::regex_search((*it)[1].str(), std::regex(R"(^\s*!kLightOnly\s*&&)")));
+        ++checked;
+    }
+    CHECK(discards == checked);
+    CHECK(discards > 0);
+}
+
+TEST_CASE("depth pre-pass: the light pass's build of zone.frag writes no sample mask") {
+    // zone.frag as the light pass's build sees it: each `#ifndef HAILSTONE_ZONE_LIGHT` block left out (a block of
+    // its own, with no #if, #else or #elif inside); no sample mask may be left anywhere.
+    std::string light = strip_comments(read_shader("zone.frag"));
+    REQUIRE(light.find("gl_SampleMask") != std::string::npos);
+    const std::string guard = "#ifndef HAILSTONE_ZONE_LIGHT";
+    std::size_t blocks = 0;
+    for (auto at = light.find(guard); at != std::string::npos; at = light.find(guard, at)) {
+        const auto end = light.find("#endif", at);
+        REQUIRE(end != std::string::npos);
+        const std::string inside = light.substr(at + guard.size(), end - at - guard.size());
+        CHECK(inside.find("#if") == std::string::npos);
+        CHECK(inside.find("#el") == std::string::npos);
+        light.erase(at, end - at);
+        ++blocks;
+    }
+    CHECK(blocks > 0);
+    CHECK(light.find("gl_SampleMask") == std::string::npos);
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/CMakeLists.txt", std::ios::binary);
+    REQUIRE(in);
+    const std::string cmake{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    CHECK(cmake.find("zone_light.frag shaders/zone.frag -DHAILSTONE_ZONE_LIGHT=1") != std::string::npos);
+}
+
 // Fixed-function alpha-to-coverage with discard lost zone geometry on Radeon RX 9070 XT, so no scene pipeline turns it
 // on: the opaque shaders write their alpha test's coverage as gl_SampleMask themselves, in every variant.
 TEST_CASE("sample coverage: no pipeline uses fixed-function alpha-to-coverage") {

@@ -36,6 +36,7 @@
 #include "render/gpu.h"
 #include "render/gpu_fallbacks.h"
 #include "render/zone_fog.h"
+#include "render/zone_light_pass.h"
 
 namespace hailstone::platform { class Window; }
 
@@ -76,6 +77,9 @@ struct DeviceCaps {
     // AMD FSR 3.1's upscaler can run (render/fsr3_upscaler.h supported): FSR's storage formats and quad subgroup
     // operations in compute. Without it display.upscaler fsr3 falls back to taa.
     bool fsr3 = false;
+    // A pipeline may set its own fragment shading rate (VK_KHR_fragment_shading_rate's pipelineFragmentShadingRate,
+    // enabled with the device): the zone's light can be worked out in blocks of pixels.
+    bool shading_rate = false;
 };
 
 // How the scene is drawn and shown. The scene renders in linear colour into a floating-point target (multisampled
@@ -154,6 +158,10 @@ struct SceneOptions {
     bool frame_gen = false;
     // Classic and Smooth Classic still use depth, including rings and particles.
     bool modern_lighting = true;
+    // The zone's light in a pass of its own at this rate (render/zone_light_pass.h, display.zone_light), where it can
+    // run: the device's shading rate (DeviceCaps::shading_rate), one sample, the depth pre-pass and the modern
+    // lighting, with any upscaler; else, and Off, the zone's colour pass works it out as before.
+    ZoneLightRate zone_light = ZoneLightRate::Off;
     RenderQuality quality{};
     AoTestOptions ao_test;
 
@@ -162,6 +170,7 @@ struct SceneOptions {
         quality = {};
         frame_gen = false;
         upscaler = Upscaler::Fsr1;
+        zone_light = ZoneLightRate::Off;
         msaa = 1;
         shadow_size = std::min(shadow_size, 2048u);
         light_shadows = std::min(light_shadows, 4u);
@@ -172,13 +181,15 @@ struct SceneOptions {
 // ao_half: the AO target is half the scene's size, so switching it changes the targets; set only with the AO in use.
 struct SceneTargetUse {
     bool modern, ao, bloom, ao_half;
+    bool zone_light; // SceneOptions::zone_light can run with these options (the device decides the rest)
     bool operator==(const SceneTargetUse&) const = default;
 };
 
 inline SceneTargetUse scene_target_use(const SceneOptions& options) {
     const bool modern = options.modern_lighting;
     const bool ao = modern && options.ambient_occlusion;
-    return {modern, ao, modern && options.bloom > 0.0f, ao && options.ao_half};
+    const bool zone_light = modern && options.depth_prepass && options.zone_light != ZoneLightRate::Off;
+    return {modern, ao, modern && options.bloom > 0.0f, ao && options.ao_half, zone_light};
 }
 
 // Keep the saved budgets in the caller. Only the effective device settings
@@ -336,6 +347,27 @@ public:
     // later translucent split can refresh both opaque color and depth.
     bool begin_depth_projectors(const FrameInfo& frame);
     bool opaque_depth_snapshot_ready() const { return scene_open_ && opaque_depth_snapshot_ready_; }
+    // The zone's light pass (render/zone_light_pass.h): splits the scene's rendering as begin_translucent does, renders
+    // `draws` into the zone light target over the scene's depth (loaded and only read; the target not cleared: the
+    // pass writes every pixel its reader reads), timed and labelled kZoneLightSection, and resumes the scene's
+    // rendering. The draws are recorded into frame.cmd itself, never from secondary buffers; the target is then
+    // readable (zone_light_image) for the rest of the frame. False, and nothing done, without the target (see
+    // zone_light_image), outside the scene or after its last rendering.
+    bool zone_light_pass(const FrameInfo& frame, const std::function<void(VkCommandBuffer)>& draws);
+    static constexpr const char* kZoneLightSection = "zone light";
+    // The zone light target as its reader samples it (texelFetch, nearest; SHADER_READ_ONLY_OPTIMAL after
+    // zone_light_pass), or a null view where it is not made: SceneOptions::zone_light Off, or where the pass cannot run
+    // (no DeviceCaps::shading_rate, more than one sample, no depth pre-pass, not the modern lighting, a temporal
+    // upscaler). Made again with the scene targets.
+    VkDescriptorImageInfo zone_light_image() const;
+    // The zone light pipeline's attachments: the target's format alone (kZoneLightFormat), the scene's depth, one
+    // sample.
+    VkPipelineRenderingCreateInfo zone_light_rendering() const;
+    // Counts the times the scene targets were made (from 1): a descriptor holding one of them must be written again
+    // when it changes.
+    std::uint64_t scene_targets_made() const { return scene_targets_made_; }
+    // The light's colour (rgb; a unused) in linear HDR, as zone.frag's light.
+    static constexpr VkFormat kZoneLightFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
     // Depth-only rendering into one layer of the shadow map (shadow_format(), one sample, no colour attachment,
     // a slope-scaled depth bias set): a cascade, or kCoverLayer. Every cascade is drawn in a frame that uses shadows;
@@ -923,6 +955,12 @@ private:
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
+    Image zone_light_;  // zone_light_pass's target, where it can run (zone_light_image)
+    std::uint64_t scene_targets_made_ = 0;
+    bool zone_light_wanted() const;
+    // Between two of the scene's renderings: the object motion and the reactive mask (under scene_motion()), stored
+    // by the one that ended, loaded and written again by the next.
+    void keep_scene_motion(VkCommandBuffer cmd) const;
     bool opaque_copies_initialized_ = false; // and float_stand_in_'s layout
     bool bloom_full_ = false;
     std::array<Image, kBloomLevels> bloom_{};
