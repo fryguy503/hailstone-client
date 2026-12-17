@@ -80,7 +80,7 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
     std::optional<glm::vec3> seat;
     if (actor_renderer_) {
         if (auto model = actor_renderer_->ready_model(spawn); model && model->bounds_max.z > model->bounds_min.z)
-            body_top = model->bounds_max.z * spawn.heights.model_scale +
+            body_top = model->standing_top() * spawn.heights.model_scale +
                        render::ActorRenderer::model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
         if (glm::vec3 seated; actor_renderer_->drawn_rider_top(spawn.id, seated)) seat = seated;
     }

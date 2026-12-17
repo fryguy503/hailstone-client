@@ -1256,14 +1256,20 @@ glm::mat4 ActorRenderer::instance_matrix(const ActorDraw& a) {
     return glm::scale(instance, glm::vec3(a.scale));
 }
 
+static float rest_radius(const assets::CharacterModel& model) {
+    return std::max(model.bounding_radius,
+                    glm::length(glm::max(glm::abs(model.bounds_min), glm::abs(model.bounds_max))));
+}
+
 float ActorRenderer::bound_radius(const assets::CharacterModel& model, const assets::CharacterMesh* mesh) {
-    const float r = std::max(model.bounding_radius,
-                             glm::length(glm::max(glm::abs(model.bounds_min), glm::abs(model.bounds_max))));
+    float r = rest_radius(model);
+    if (model.hover) r = std::max(r, model.hover->reach);
     return mesh ? std::max(r, mesh->held_reach) : r;
 }
 
 float ActorRenderer::inside_radius(const ActorDraw& a) {
-    return a.model ? bound_radius(*a.model, nullptr) * a.scale : 0.0f;
+    // A light in the empty space below a hovering actor is outside its body.
+    return a.model ? rest_radius(*a.model) * a.scale : 0.0f;
 }
 
 bool ActorRenderer::casts_point_shadow(const glm::vec3& light, float light_radius, const glm::vec3& center,
@@ -1796,7 +1802,8 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         prepared_[i].center = a.position;
         prepared_[i].radius = draw_radius(a);
         prepared_[i].inside_radius = inside_radius(a);
-        prepared_[i].body_radius = a.attached ? bound_radius(m, nullptr) * draw_scale(a) : prepared_[i].inside_radius;
+        prepared_[i].body_radius = a.attached || m.hover ? bound_radius(m, nullptr) * draw_scale(a)
+                                                       : prepared_[i].inside_radius;
         // Posing (sampling, blending, composing every bone) was most of a busy zone's actor time; one that shows
         // nowhere is not posed, nor drawn.
         bool visible;

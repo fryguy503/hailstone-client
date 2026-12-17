@@ -495,6 +495,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] **Remote swimmers between updates.** A swimming player is stepped with the water's acceleration and friction (it ran on about 8.5 times too fast with the ground's), an NPC with the ground's, as GetEnvCoefficients does for another spawn (docs/mechanics.md "Stopping").
 - [ ] **Floating spawns (fly mode 4).** Trace what the physics manager's floor query (+0x14) answers in GetEnvCoefficients' mode-4 path, and draw another floating spawn at that height (docs/unknowns.md).
 - [ ] **Other players' carried lights after an equipment change.** Stock EQEmu sends nothing for them (docs/unknowns.md); trace how the original updates a remote player's light.
+- [x] **Hovering Drixies.** Mouse picking and culling reach the animated body, and the name sits above its standing pose.
 - [x] **Name plates: occlusion, draw order and fading.**
   - Same-frame per-pixel occlusion against the scene's depth: a hidden name is dropped, no ghost.
   - Nearer over farther with overlap fading: 10 %-20 % coverage to 10 % alpha, tau 0.3 s; the Fade Overlapping Names option.

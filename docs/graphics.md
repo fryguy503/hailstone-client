@@ -3611,10 +3611,17 @@ rendering rule.
 
 #### Name plates: position
 
-Every name stays at its projected head position: the plate's bottom edge 1.5 units above its model's top, so a
-larger name or more lines grow upward. A rider's head is its model's top in its mount's seat bone frame
+The plate's bottom edge sits 1.5 units above the model's top. A larger name or more lines grow upward.
+The top normally comes from the rest pose. For classic models whose entire body stands above that pose,
+such as Drixies, the client uses the top of the first standing frame (`P01`, falling back to `O01`).
+The name stays steady as the wings move. A rider's head is its model's rest top in its mount's seat bone frame
 (`ActorRenderer::rider_top`). There is no stacking, distance fade, height timer or runtime tuning command in this
 version.
+
+`CharacterModel::measure_wld_bounds` measures this once when loading the model. For these hovering bodies it
+also bounds the vertices across the skeleton's native clips, using the same bone limits as held items. The view,
+shadow and mouse tests use this reach before posing the actor. Neither the spawn position nor the target
+ring moves.
 
 #### Name plates: text style
 

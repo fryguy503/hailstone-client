@@ -2,12 +2,17 @@
 // (race 127's IVM) among them.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "app/nameplate_input.h"
 #include "app/spawn_pick.h"
 #include "game/clicks.h"
 #include "game/swept_sphere.h"
+#include "render/actor_renderer.h"
+#include "render/camera.h"
+#include "render/culling.h"
+#include "game_files.h"
 
 using namespace hailstone;
 
@@ -87,6 +92,125 @@ game::PickActor clickable() {
 }
 
 } // namespace
+
+TEST_CASE("spawn pick: a hovering body is visible and clickable above its origin, with a stable nameplate") {
+    using namespace assets;
+    using render::ActorRenderer;
+    CharacterModel model;
+    model.parents = {-1};
+    model.order = {0};
+    model.vertices.resize(3);
+    model.vertices[0].position = {0, -1, -1};
+    model.vertices[1].position = {0, 1, -1};
+    model.vertices[2].position = {0, 0, 1};
+    model.indices = {0, 1, 2};
+    model.clips[""].tracks = {AnimationTrack{BonePose{}}};
+    BonePose low, high;
+    low.translation.z = 16;
+    high.translation.z = 18;
+    auto& stand = model.clips["P01"];
+    stand.frame_count = 2;
+    stand.tracks = {AnimationTrack{low, high}};
+    model.measure_wld_bounds();
+
+    render::ActorDraw draw;
+    draw.model = &model;
+    draw.clip = &stand;
+    draw.scale = 0.5f;
+    draw.position = {kSpawnAhead, 0, -9};
+    draw.time = 0.1f; // second key, body centred on kSegment
+    const float radius = ActorRenderer::draw_radius(draw);
+    CHECK(model.bounds_max.z == 1);
+    CHECK(model.standing_top() == 17);
+    const auto head = app::nameplate_head(draw.position, model.standing_top() * draw.scale, 0, {});
+    CHECK(head.z == doctest::Approx(1.0f));
+    CHECK(radius >= 9.5f);
+    CHECK(ActorRenderer::inside_radius(draw) < 1.0f); // light in the gap
+    render::FlyCamera camera;
+    const auto view = render::frustum_from(camera.projection(1280, 720, 2000) * camera.view());
+    CHECK(render::actor_needs_pose(&view, draw.position, radius, false, {}, 0));
+
+    app::SpawnPickSource s;
+    s.bounds = [&](glm::vec3& origin, float& r) {
+        origin = draw.position;
+        r = radius;
+        return true;
+    };
+    s.posed = [&](game::PickActor& actor, const glm::vec3& origin) {
+        glm::mat4 bone;
+        if (!ActorRenderer::bone_world(draw, 0, bone)) return false;
+        actor.position = origin;
+        actor.bound_center = glm::vec3(bone[3]);
+        actor.bound_radius = 1;
+        actor.triangles = [&, bone](const game::PickTriangleSink& sink) {
+            const auto vertex = [&](std::size_t i) { return glm::vec3(bone * glm::vec4(model.vertices[i].position, 1)); };
+            sink({vertex(0), vertex(1), vertex(2), {-1, 0, 0}, 0});
+        };
+        return true;
+    };
+    std::vector<game::PickActor> actors;
+    int exclude = -1;
+    REQUIRE(app::add_world_click_spawn(actors, exclude, clickable(), s, kSegment, false));
+    CHECK(clicked(actors) == 0);
+    game::PickScene scene;
+    scene.actors = actors;
+    const game::PickSegment below{{0, 0, draw.position.z}, kSegment.dir};
+    CHECK(game::pick_actor(below, scene, game::kClickRequired, game::kClickSkip).actor == -1);
+    scene.world = [](const auto&, const auto& sink) { sink({{5, -2, -2}, {5, 2, -2}, {5, 0, 2}, {-1, 0, 0}, 0}); };
+    CHECK(game::pick_actor(kSegment, scene, game::kClickRequired, game::kClickSkip).actor == -1);
+
+    actors.clear();
+    REQUIRE(app::add_nameplate_depth_spawn(actors, s, kSegment));
+    scene = {};
+    scene.actors = actors;
+    const auto depth = app::nameplate_scene_depth(kSegment, scene, {1, 0, 0});
+    REQUIRE(depth);
+    CHECK(*depth == doctest::Approx(kSpawnAhead));
+
+    // A normal stance overlaps the rest box. A later jump must not move the plate or inflate every pick.
+    stand.tracks[0] = AnimationTrack{BonePose{}, high};
+    model.measure_wld_bounds();
+    CHECK(model.standing_top() == model.bounds_max.z);
+    CHECK(ActorRenderer::draw_radius(draw) == ActorRenderer::inside_radius(draw));
+
+    // Without a stand clip the idle supplies the stance.
+    model.clips.erase("P01");
+    model.clips["O01"].tracks = {AnimationTrack{high}};
+    model.measure_wld_bounds();
+    CHECK(model.standing_top() == 19);
+}
+
+TEST_CASE("spawn pick: Plane of Knowledge Drixie idle frames fit inside the pick radius and below the plate" *
+          doctest::skip(!test::game_dir())) {
+    if (!test::game_file("poknowledge_chr.s3d")) return;
+    const auto archives = assets::CharacterLibrary::open_archives(*test::game_dir(), {"poknowledge_chr.s3d"});
+    assets::CharacterLibrary library(archives);
+    const auto model = library.model("DRI");
+    REQUIRE(model);
+    render::ActorDraw draw;
+    draw.model = model.get();
+    draw.scale = 0.2f; // classic size 1
+    const float radius = render::ActorRenderer::draw_radius(draw);
+    const auto head = app::nameplate_head(draw.position, model->standing_top() * draw.scale, 0, {});
+    for (const auto* code : {"P01", "O01"}) {
+        const auto* clip = model->clip(code);
+        REQUIRE(clip);
+        for (std::uint32_t frame = 0; frame < clip->frame_count; ++frame) {
+            CAPTURE(code);
+            CAPTURE(frame);
+            std::vector<glm::mat4> bones;
+            model->sample(*clip, static_cast<float>(frame * clip->frame_ms) / 1000.0f, true, bones);
+            float farthest = 0.0f, top = 0.0f;
+            for (const auto& v : model->vertices) {
+                const glm::vec3 p = glm::vec3(bones[v.bones[0]] * glm::vec4(v.position, 1)) * draw.scale;
+                farthest = std::max(farthest, glm::length(p));
+                top = std::max(top, p.z);
+            }
+            CHECK(radius >= farthest);
+            CHECK(head.z > top);
+        }
+    }
+}
 
 TEST_CASE("spawn pick: a bare IVM keeps the old click sphere, drawn or past the actor clip") {
     for (bool drawn : {true, false}) {
