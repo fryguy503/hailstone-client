@@ -575,6 +575,8 @@ shown or hidden while it inherits the shared style. **Arrange** previews offsets
 sample world anchors. Name rules are evaluated in order and match literal names.
 Under **Shared defaults → Visibility**, enable **Show plates through walls** and apply the draft to show custom
 plates through walls and closed doors.
+Under **Shared defaults → Indicators**, use **Indicator scale** to size badges from 0.5 to 2.5 times their normal
+size. **Apply draft** saves the scale, including fractional values such as 1.25.
 
 **Standard Names** contains the regular nameplate visibility, highlighting, font and sizing controls. These settings
 apply immediately and use the character's existing preferences. Gamepad presents its nameplate controls in Options → Interface.

@@ -112,15 +112,16 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
     // Follow the real widgets. Both editors use the same window, and the standard controls save immediately.
     run(R"lua(
         widgets, ranges = {}, {}
-        local button, checkbox, combo, selectable, slider, wrapped =
-            ui.Button, ui.Checkbox, ui.BeginCombo, ui.Selectable, ui.SliderInt, ui.TextWrapped
+        local button, checkbox, combo, selectable, slider, sliderFloat, wrapped =
+            ui.Button, ui.Checkbox, ui.BeginCombo, ui.Selectable, ui.SliderInt, ui.SliderFloat, ui.TextWrapped
         local function record(name)
             local x0, y0, x1, y1 = ui.GetItemRect()
             widgets[name] = {(x0 + x1) / 2, (y0 + y1) / 2}
         end
         ui.Button = function(label, ...)
             local clicked = button(label, ...)
-            if label == "Standard Names" or label == "Open caption settings" then record(label) end
+            if label == "Standard Names" or label == "Open caption settings" or label == "Design"
+                or label == "Indicators" or label == "Apply draft" then record(label) end
             return clicked
         end
         ui.Checkbox = function(label, ...)
@@ -146,13 +147,21 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
             end
             return next, changed
         end
+        ui.SliderFloat = function(label, value, minimum, maximum, ...)
+            local next, changed = sliderFloat(label, value, minimum, maximum, ...)
+            if label == "##np-badge_scale" then
+                ranges[label] = {minimum, maximum, value}
+                record(label)
+            end
+            return next, changed
+        end
         ui.TextWrapped = function(label, ...)
             wrapped(label, ...)
             if label == "captions: Caption controls are available." then record("section notice") end
         end
         function restoreWidgets()
-            ui.Button, ui.Checkbox, ui.BeginCombo, ui.Selectable, ui.SliderInt, ui.TextWrapped =
-                button, checkbox, combo, selectable, slider, wrapped
+            ui.Button, ui.Checkbox, ui.BeginCombo, ui.Selectable, ui.SliderInt, ui.SliderFloat, ui.TextWrapped =
+                button, checkbox, combo, selectable, slider, sliderFloat, wrapped
         end
     )lua");
     const auto point = [&](const char* name) {
@@ -222,7 +231,30 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
     CHECK(host.nameplate_settings.revision() == draft_revision);
     CHECK_FALSE(host.nameplate_settings.settings().boolean("enabled"));
 
+    // Indicator scale needs fractional bounds even when the starting value is a whole number.
+    click("Design");
+    click("Indicators");
+    for (const auto& error : lua.load_status().errors) { MESSAGE(error); }
+    REQUIRE(lua.load_status().errors.empty());
+    run(R"lua(
+        local scale = assert(ranges["##np-badge_scale"])
+        assert(scale[1] == 0.5 and scale[2] == 2.5 and scale[3] == 1)
+        assert(widgets["np-stock_marks"])
+    )lua");
+    click("##np-badge_scale");
+    CHECK(host.nameplate_settings.settings().number("badge_scale") == 1);
+    click("Apply draft");
+    CHECK(host.nameplate_settings.settings().number("badge_scale") == doctest::Approx(1.5).epsilon(0.01));
+
     run("restoreWidgets()");
+    io.AddMousePosEvent(0, 0);
+    for (int i = 0; i < 3; ++i) frame();
+    sample("indicators", 4096);
+    frame(true);
+    CHECK(lua.volatile_windows().empty());
+    CHECK(lua.paint_stats().kept == 1);
+
+    click("Standard Names");
     io.AddMousePosEvent(0, 0);
     for (int i = 0; i < 3; ++i) frame();
     sample("standard names", 4096);

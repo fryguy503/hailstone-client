@@ -208,11 +208,14 @@ local function selectColor(label, value)
   return value
 end
 
-local fieldLabels, fieldIds = {}, {}
+local fieldLabels, fieldIds, integerSliders = {}, {}, {}
 for _, entry in ipairs(Config.schema) do
   local key = entry[2]
   fieldIds[key] = "##np-" .. key
   fieldLabels[key] = entry[3] .. fieldIds[key]
+  if entry[4] == "number" and math.tointeger(entry[6]) and math.tointeger(entry[7]) then
+    integerSliders[key] = true
+  end
 end
 
 local function field(key, projected)
@@ -241,7 +244,7 @@ local function field(key, projected)
     if kind == "enum" then
       nextValue = combo(fieldIds[key], value, spec[6]); changed = nextValue ~= value
     elseif kind == "string" then nextValue, changed = ui.InputText(fieldIds[key], value, spec[6] + 1)
-    elseif spec[7] > 2 then nextValue, changed = ui.SliderInt(fieldIds[key], math.floor(value + 0.5), spec[6], spec[7])
+    elseif integerSliders[key] then nextValue, changed = ui.SliderInt(fieldIds[key], math.floor(value + 0.5), spec[6], spec[7])
     else nextValue, changed = ui.SliderFloat(fieldIds[key], value, spec[6], spec[7], "%.2f") end
   end
   if changed then
