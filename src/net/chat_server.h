@@ -37,6 +37,11 @@ namespace hailstone::net {
 // UniversalChatProxy's separate transport profile, independent of world/zone settings.
 SessionOptions ucs_session_options(bool short_keepalive = false);
 
+// Hailstone's opt-in add-on messages use ordinary UCS text. All limits are in bytes.
+bool ucs_topic_ok(std::string_view topic);
+bool ucs_channel_ok(std::string_view channel);
+bool ucs_payload_ok(std::string_view payload);
+
 namespace ucs {
 inline constexpr std::uint16_t kMailLogin = 0x01, kMail = 0x02, kChannelMessage = 0x03, kAnnounceJoin = 0x04,
                                kAnnounceLeave = 0x05, kBuddy = 0x06, kMailHeaderCount = 0x0d, kMailHeader = 0x0e,

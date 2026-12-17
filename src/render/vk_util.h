@@ -7,6 +7,8 @@
 
 #include <volk.h>
 
+#include "core/path_utf8.h"
+#include "render/debug_labels.h"
 #include "render/spirv_file.h"
 
 namespace hailstone::render {
@@ -71,6 +73,7 @@ inline VkShaderModule create_shader_module(VkDevice device, const std::filesyste
     info.pCode = code.data();
     VkShaderModule module;
     vk_check(vkCreateShaderModule(device, &info, nullptr, &module), "vkCreateShaderModule");
+    name_shader_module(device, module, path_utf8(path.filename()).c_str()); // for the capture tools
     return module;
 }
 

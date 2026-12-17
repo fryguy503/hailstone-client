@@ -1,6 +1,6 @@
 #pragma once
 
-// A sealed animation pack file (<CODE>.hsglb, docs/research/animation-packs.md "Sealed packs"): a model's .glb
+// A sealed animation pack file (<CODE>.hsglb, docs/addons.md "Sealed packs"): a model's .glb
 // compressed with zlib, then encrypted with XChaCha20-Poly1305 (Monocypher's crypto_aead_lock) under the pack's key,
 // which the add-on's manifest carries (`pack_key`) and the installer stores in addons/installed.txt.
 //
@@ -28,7 +28,6 @@
 namespace hailstone {
 
 inline constexpr std::string_view kSealedPackExtension = ".hsglb";
-inline constexpr std::string_view kPackKeyFile = "pack.key";
 inline constexpr std::size_t kSealedPackHeader = 8 + 8 + 24 + 16;
 
 using PackKey = std::array<std::uint8_t, 32>;

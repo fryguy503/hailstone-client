@@ -58,6 +58,7 @@
 #include "game/zone_names.h"
 #include "mq/parse.h"
 #include "mq/tlo.h"
+#include "net/chat_server.h"
 #include "net/game_connection.h"
 #include "net/social_packets.h"
 #include "plugin/native_nameplates.h"
@@ -109,8 +110,9 @@ static_assert(sizeof(void*) != 8 || (sizeof(HailstoneUiContribution) == 56 && of
 #if defined(HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256) || \
     defined(HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256) || \
     defined(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256) || \
-    defined(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256)
-// Published preview binaries appended different extensions to canonical SDK prefixes.
+    defined(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256) || \
+    defined(HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256)
+// Bastion builds appended extensions to the canonical SDK prefix available at the time.
 // Matched binaries read the frozen view using their own C ABI table type.
 template <typename Legacy>
 void populate_legacy_prefix(Legacy& legacy, const PluginHostApi& table, std::uint32_t abi) {
@@ -140,6 +142,7 @@ using LegacyPopupAfterSpellIds = LegacyPopupHostApi<offsetof(PluginHostApi, comm
 using LegacyPopupAfterRefresh = LegacyPopupHostApi<offsetof(PluginHostApi, register_class)>;
 using LegacyPopupAfterHosted = LegacyPopupHostApi<offsetof(PluginHostApi, ws_open)>;
 using LegacyPopupAfterOptions = LegacyPopupHostApi<offsetof(PluginHostApi, arg_node)>;
+using LegacyPopupAfterSpawnPage = LegacyPopupHostApi<offsetof(PluginHostApi, ucs_status)>;
 
 struct LegacyPlacementAfterSpellIds {
     alignas(PluginHostApi) std::array<std::byte, offsetof(PluginHostApi, command_exists)> prefix;
@@ -182,6 +185,9 @@ static_assert(offsetof(LegacyPopupAfterHosted, get_large_dialog) == 1080 &&
 static_assert(offsetof(LegacyPopupAfterOptions, get_large_dialog) == 1136 &&
               offsetof(LegacyPopupAfterOptions, answer_large_dialog) == 1144 &&
               sizeof(LegacyPopupAfterOptions) == 1152);
+static_assert(offsetof(LegacyPopupAfterSpawnPage, get_large_dialog) == 1152 &&
+              offsetof(LegacyPopupAfterSpawnPage, answer_large_dialog) == 1160 &&
+              sizeof(LegacyPopupAfterSpawnPage) == 1168);
 static_assert(offsetof(LegacyPlacementAfterSpellIds, world_placement_start) == 960 &&
               offsetof(LegacyPlacementAfterSpellIds, world_placement_get) == 968 &&
               offsetof(LegacyPlacementAfterSpellIds, world_placement_cancel) == 976 &&
@@ -396,10 +402,11 @@ struct Loaded {
 #if defined(HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256) || \
     defined(HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256) || \
     defined(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256) || \
-    defined(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256)
+    defined(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256) || defined(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256) || \
+    defined(HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256)
     std::variant<std::monostate, LegacyPopupBeforeNameplates, LegacyPopupAfterUi, LegacyPopupAfterBulk,
                  LegacyPopupAfterSpellIds, LegacyPopupAfterRefresh, LegacyPopupAfterHosted,
-                 LegacyPopupAfterOptions, LegacyPlacementAfterSpellIds> legacy_table;
+                 LegacyPopupAfterOptions, LegacyPopupAfterSpawnPage, LegacyPlacementAfterSpellIds> legacy_table;
 #endif
     Hooks::Owner owner = 0;
     const char* imgui_section = nullptr; // "Plugin <name> imgui" (core/frame_sections.h), with its imgui hooks' time
@@ -424,6 +431,13 @@ struct Loaded {
     // while it runs, so a line it writes there is not handed back to it.
     int (*plugin_script_chat)(const char*, std::uint32_t) = nullptr;
     bool in_plugin_script_chat = false;
+    struct UcsSubscription {
+        HailstoneUcsFn fn;
+        void* user;
+    };
+    std::map<std::string, UcsSubscription, std::less<>> ucs;
+    std::string ucs_channel;
+    bool ucs_joined_only = false;
     void (*update_imgui)() = nullptr;
     std::uint32_t built_abi = 0; // the ABI the plugin reported
     bool imgui_layout_matches = true; // ABI 4 plugins without the optional export use the documented build
@@ -1126,13 +1140,16 @@ int h_request_ui_refresh(void* h, std::uint32_t delay_ms) {
     return 1;
 }
 
-// A hosted add-on's slot or name from a plugin: 1 to 32 bytes (addon_name_ok), else empty.
-std::string_view hosted_word(const char* s) {
+// Refuse an overlong plugin argument instead of silently using a truncated name or message.
+std::string_view bounded_arg(const char* s, std::size_t limit) {
     if (!s) return {};
     std::size_t len = 0;
-    while (len <= 32 && s[len] != '\0') ++len;
-    return len == 0 || len > 32 ? std::string_view{} : std::string_view(s, len);
+    while (len <= limit && s[len] != '\0') ++len;
+    return len > limit ? std::string_view{} : std::string_view(s, len);
 }
+
+// A hosted add-on's slot or name from a plugin: 1 to 32 bytes (addon_name_ok), else empty.
+std::string_view hosted_word(const char* s) { return bounded_arg(s, 32); }
 
 int h_hosted_addon_status(void* h, const char* slot, const char* name, char* why, std::size_t why_size) {
     const Loaded& l = Loaded::of(h);
@@ -1306,6 +1323,67 @@ bool may_extend(Loaded& l, const char* what) {
 
 net::GameConnection* connection_of(const Loaded& l) {
     return l.host->env.connection ? l.host->env.connection() : nullptr;
+}
+
+int h_ucs_status(void* h, char* out, std::size_t out_size) {
+    const Loaded& l = Loaded::of(h);
+    const auto* c = connection_of(l);
+    return copy_out(c ? std::string(c->ucs_status(l.ucs_channel, l.ucs_joined_only)) : "offline", out, out_size);
+}
+
+int h_ucs_send(void* h, const char* topic, const char* payload, char* why, std::size_t why_size) {
+    Loaded& l = Loaded::of(h);
+    std::string_view reason;
+    if (l.unload_pending || !l.can(kCapChat) || !(caller_caps() & kCapChat)) reason = "denied";
+    else if (auto* c = connection_of(l))
+        reason = c->ucs_send(bounded_arg(topic, 32), bounded_arg(payload, 180), l.ucs_channel, l.ucs_joined_only);
+    else reason = "offline";
+    if (why && why_size) copy_out(std::string(reason), why, why_size);
+    return reason.empty() ? 1 : 0;
+}
+
+void register_ucs(Loaded& l) {
+    l.host->env.hooks->on_ucs(l.owner, [&l](std::string_view sender, std::string_view key, std::string_view payload) {
+        if (l.unload_pending || !l.can(kCapEvents)) return;
+        const auto it = l.ucs.find(key);
+        if (it == l.ucs.end()) return;
+        // A callback can replace or remove its own subscription. Borrow nothing from the map across it.
+        const auto sub = it->second;
+        const std::string from(sender), body(payload), topic(key);
+        guarded(l, "a UCS callback", [&] { sub.fn(sub.user, from.c_str(), body.c_str(), topic.c_str()); });
+    }, l.ucs_channel, l.ucs_joined_only);
+}
+
+int h_ucs_channel(void* h, const char* name, int joined_only) {
+    Loaded& l = Loaded::of(h);
+    if (!name || l.unload_pending || !l.can(kCapEvents) || !(caller_caps() & kCapEvents)) return 0;
+    const auto channel = bounded_arg(name, 24);
+    const bool manual = joined_only != 0;
+    // Only an explicit empty string requests the default. A rejected name must not redirect a send.
+    if (*name ? !net::ucs_channel_ok(channel) : manual) return 0;
+    if (iequal(l.ucs_channel, channel) && l.ucs_joined_only == manual) return 1;
+    l.ucs_channel = channel;
+    l.ucs_joined_only = manual;
+    if (!l.ucs.empty()) {
+        l.host->env.hooks->remove_ucs(l.owner);
+        register_ucs(l);
+    }
+    return 1;
+}
+
+int h_ucs_subscribe(void* h, const char* name, HailstoneUcsFn fn, void* user) {
+    Loaded& l = Loaded::of(h);
+    const auto topic = bounded_arg(name, 32);
+    if (!l.can(kCapEvents) || !(caller_caps() & kCapEvents) || !net::ucs_topic_ok(topic)) return 0;
+    Hooks& hooks = *l.host->env.hooks;
+    if (!fn) {
+        if (l.ucs.erase(std::string(topic)) && l.ucs.empty()) hooks.remove_ucs(l.owner);
+        return 1;
+    }
+    if (l.unload_pending || (l.ucs.size() >= 16 && !l.ucs.contains(topic))) return 0;
+    if (l.ucs.empty()) register_ucs(l);
+    l.ucs.insert_or_assign(std::string(topic), Loaded::UcsSubscription{fn, user});
+    return 1;
 }
 
 constexpr std::uint32_t kNameplateCaps = kCapRead | kCapUi | kCapExtend;
@@ -4381,6 +4459,10 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.table.add_option_in_section = main_only<h_add_option_in_section>;
     p.table.arg_node = main_only<h_arg_node>;
     p.table.get_spawn_page = main_only<h_get_spawn_page>;
+    p.table.ucs_status = main_only<h_ucs_status>;
+    p.table.ucs_subscribe = main_only<h_ucs_subscribe>;
+    p.table.ucs_send = main_only<h_ucs_send>;
+    p.table.ucs_channel = main_only<h_ucs_channel>;
     p.table.get_large_dialog = main_only<h_get_large_dialog>;
     p.table.answer_large_dialog = main_only<h_answer_large_dialog>;
     Hooks& hooks = *m.env.hooks;
@@ -4497,6 +4579,11 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
 #ifdef HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256
     if (got == 4 && contains_legacy_digest(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256, hash)) {
         host_table = p.legacy_table.emplace<LegacyPopupAfterOptions>().populate(p.table, got);
+    }
+#endif
+#ifdef HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256
+    if (got == 4 && contains_legacy_digest(HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256, hash)) {
+        host_table = p.legacy_table.emplace<LegacyPopupAfterSpawnPage>().populate(p.table, got);
     }
 #endif
 #ifdef HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256
@@ -4627,6 +4714,10 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
                 l->tlo_caller->revoke();
                 l->tlo_caller.reset();
             }
+        }
+        if (!l->can(kCapEvents) && !l->ucs.empty()) {
+            m.env.hooks->remove_ucs(l->owner);
+            l->ucs.clear();
         }
         if (!l->can(kNameplateCaps)) remove_nameplates(*l);
         if (!l->can(kCapUi | kCapExtend)) {

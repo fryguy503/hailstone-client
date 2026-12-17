@@ -1,17 +1,35 @@
 #include "render/zone_geometry.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
 #include <utility>
 
 #include <meshoptimizer.h>
 
 #include "assets/texture.h"
+#include "core/ascii_case.h"
 
 namespace hailstone::render {
 namespace {
 constexpr auto kUnused = std::numeric_limits<unsigned int>::max();
 } // namespace
+
+bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin) {
+    if (actor != "TREE72_ACTORDEF" || !iequals(zone, "qey2hh1")) return false;
+    // The two by the road and a third elsewhere in the zone share the same placement height.
+    const glm::vec2 xy(origin);
+    return std::abs(origin.z + 3.936f) < 0.01f &&
+           (xy == glm::vec2(26, -2369) || xy == glm::vec2(54, -2460) || xy == glm::vec2(-1735, -5223));
+}
+
+void extend_willow_base(std::span<ZoneGpuVertex> vertices, float origin_z) {
+    // Only the bottom ring lies below the pivot on TREE72 (also the bottom of the generated far cards).
+    // The lowest ground is about 9.3 units below that pivot. Leave the lean, crown and sway weights intact.
+    for (auto& v : vertices)
+        if (v.position.z < origin_z) v.position.z = std::min(v.position.z, origin_z - 11.0f);
+}
 
 void ZoneGpuVertex::set_normal(glm::vec3 n) {
     if (!(glm::dot(n, n) > 0.0f)) {

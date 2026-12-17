@@ -60,6 +60,51 @@ assets::Zone zone_with(int placements, int levels) {
 
 } // namespace
 
+TEST_CASE("West Karana: only the floating willows share an extended generated model") {
+    auto zone = zone_with(4, 3);
+    zone.name = "qey2hh1";
+    const std::string actor = "TREE72_ACTORDEF";
+    zone.objects[actor] = quad_model(1);
+    auto& tree = zone.draw_objects[actor];
+    tree = quad_model(3);
+    tree.sway_heights = true;
+    for (auto& v : tree.vertices) v.position.z -= 2.0f;
+    const glm::vec3 origins[] = {{26, -2369, -3.93589f}, {54, -2460, -3.93589f},
+                                 {-1735, -5223, -3.93595f}, {0, 0, -3.93589f}};
+    for (std::size_t i = 0; i < zone.placements.size(); ++i) {
+        zone.placements[i].actor = actor;
+        zone.placements[i].transform[3] = glm::vec4(origins[i], 1);
+        CHECK(render::floating_willow(zone.name, actor, origins[i]) == (i < 3));
+    }
+    CHECK_FALSE(render::floating_willow("northkarana", actor, origins[0]));
+    CHECK_FALSE(render::floating_willow(zone.name, "TREE71_ACTORDEF", origins[0]));
+    bool split = true;
+    SUBCASE("generated trees") {}
+    SUBCASE("handmade override") { tree.sway_heights = false; split = false; }
+    SUBCASE("EQG zone") { zone.from_eqg = true; split = false; }
+    const auto prepared = render::ZoneRenderer::prepare(zone, {}, 16);
+    REQUIRE(prepared);
+    const auto counts = render::ZoneRenderer::prepared_counts(*prepared);
+    CHECK(counts.vertices == (split ? 24 : 12));
+    CHECK(counts.instances == 4);
+    CHECK(tree.vertices.front().position.z == -2.0f);
+}
+
+TEST_CASE("West Karana: the willow base reaches below the road in local and world space") {
+    for (float z : {0.0f, -3.93589f}) {
+        std::array<render::ZoneGpuVertex, 4> vertices{};
+        vertices[0].position = {1, 2, z - 1.6f};
+        vertices[1].position = {2, 3, z - 3.35f};
+        vertices[2].position = {3, 4, z + 10};
+        vertices[3].position = {4, 5, z - 12};
+        render::extend_willow_base(vertices, z);
+        CHECK(vertices[0].position == glm::vec3(1, 2, z - 11));
+        CHECK(vertices[1].position == glm::vec3(2, 3, z - 11));
+        CHECK(vertices[2].position == glm::vec3(3, 4, z + 10));
+        CHECK(vertices[3].position == glm::vec3(4, 5, z - 12));
+    }
+}
+
 TEST_CASE("zone models: a replacement mesh is stored once and drawn at each placement") {
     const auto prepared = render::ZoneRenderer::prepare(zone_with(5, 3), {}, 16);
     REQUIRE(prepared);

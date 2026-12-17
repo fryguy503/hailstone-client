@@ -236,7 +236,10 @@ The client writes its files on one thread of their own (`core/file_writer.h`), n
 snapshot, kept items, notes, address books, map layers and zone links), the box status files and the logs (`/log`,
 the barter log, the chat history). A file is saved whole through a new file renamed over the old one, and not at
 all when it already holds that text; a save that fails is tried again a few times. Appended lines go out in a batch
-at most once a second. The listings of the Lua UI's folders, the Scripts window's and the dev plugin list's, each
+at most once a second. The writer combines queued saves of a file until an append, a close or a posted job
+comes between them.
+
+The listings of the Lua UI's folders, the Scripts window's and the dev plugin list's, each
 plugin's UI folder and the box status reads run every second or so on a second, reader thread, so a slow disk or
 network folder under a scan never holds up a save or the frame's wait for one; the frame loads only the files that
 changed. A read of a file with a save on its way takes the queued text, or waits for the save when the text is not
@@ -685,6 +688,7 @@ A file of `assets/` that the asset folder already has, the same size and SHA-256
 
 1. The files come into `.download/` in pieces (32 KB, 32 asked ahead), each checked against its hash.
 2. Only when all have come are they moved into place, and files the server no longer lists are deleted.
+   If deleting a file fails, the sync reports the path and keeps the download record so the next login retries it.
 3. When something in `assets/` changed, the client rereads its files before the zone loads (`GameDir::rescan`).
 
 A broken-off download keeps the complete files for the next try and leaves the folder as it was.
@@ -793,7 +797,9 @@ While a set plays, the window that started it and each window it started talk th
 - `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes, and
   only then (`core/box_status.h`). The starting window writes its own too while it plays a character of the set, so
   another window's Box Set counts that character as online.
-- `<account>.cmd`: `focus` or `quit` from the starting window, read and removed once.
+- `<account>.cmd` holds the latest `focus` or `quit` from the starting window. The child renames it to
+  `<account>.cmd.reading` before reading it, so a new command can arrive while it handles the first.
+  A failed read is retried. A fresh launch clears both files.
 
 The windows write these files on the file thread and read them on its reader thread (`core/file_writer.h`), not on the frame.
 

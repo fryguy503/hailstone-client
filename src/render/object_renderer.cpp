@@ -963,7 +963,7 @@ bool ObjectRenderer::any_in_reach(const glm::vec3& light, float radius) const {
 }
 
 void ObjectRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
-                                       std::uint32_t face) {
+                                       std::uint32_t face, PointShadowTouched* touched) {
     if (!point_shadow_pipeline_ || prepared_.empty()) return;
     if (face == 0) {
         point_casters_.clear();
@@ -981,7 +981,12 @@ void ObjectRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& 
     PushConstants pc{};
     pc.fog_color = glm::vec4(light, radius);
     pc.camera_pos = glm::vec4(kPointShadowFaceScale, kPointShadowNear, static_cast<float>(face), 0.0f);
-    for (const std::size_t i : point_casters_[face]) draw_casters(cmd, prepared_[i], pc);
+    for (const std::size_t i : point_casters_[face]) {
+        const Prepared& p = prepared_[i];
+        const float reach = p.bounds.radius + kPointShadowOccluderPad;
+        if (touched) touched->add(face, p.bounds.center - light - reach, p.bounds.center - light + reach);
+        draw_casters(cmd, p, pc);
+    }
 }
 
 void ObjectRenderer::create_pipelines(const std::filesystem::path& shader_dir) {

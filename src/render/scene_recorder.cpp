@@ -1,6 +1,7 @@
 #include "render/scene_recorder.h"
 
 #include "core/worker_pool.h"
+#include "render/debug_labels.h"
 #include "render/vk_util.h"
 
 namespace hailstone::render {
@@ -51,6 +52,11 @@ void SceneRecorder::add(const FrameInfo& frame, const void* lane, Job job) {
     jobs_.push_back({std::move(job), VK_NULL_HANDLE});
 }
 
+void SceneRecorder::label(const char* name) {
+    for (std::size_t j = labelled_; j < jobs_.size(); ++j) jobs_[j].label = name;
+    labelled_ = jobs_.size();
+}
+
 VkCommandBuffer SceneRecorder::take(Pool& pool) {
     if (pool.used == pool.buffers.size()) {
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -97,7 +103,10 @@ void SceneRecorder::record(const FrameInfo& frame) {
             own.cmd = q.cmd;
             do {
                 targets_[target].state(q.cmd);
+                const char* name = jobs_[j].label;
+                if (name) begin_debug_label(q.cmd, name);
                 jobs_[j].job(own);
+                if (name) end_debug_label(q.cmd);
             } while (lanes_.continues(++j));
             vk_check(vkEndCommandBuffer(q.cmd), "vkEndCommandBuffer (scene)");
         });
@@ -128,6 +137,7 @@ void SceneRecorder::flush(const FrameInfo& frame) {
 
 void SceneRecorder::reset() {
     jobs_.clear();
+    labelled_ = 0;
     lanes_.clear();
 }
 

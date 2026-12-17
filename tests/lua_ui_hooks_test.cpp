@@ -45,6 +45,8 @@ struct HookUi {
     std::string large_result = std::string(65537,'x');
 
     HookUi() {
+        // CreateContext restores any previously active context.
+        ImGui::SetCurrentContext(context);
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
         fs::create_directories(scratch.path()/"pack");
@@ -269,6 +271,19 @@ TEST_CASE("UI hooks: retained continuations release completed call data") {
     )")=="true");
     CHECK(ui.run("collectgarbage('collect') return weak[1]==nil and not pcall(retained,1)")=="true");
     CHECK(ui.calls==1);
+}
+
+TEST_CASE("UI hooks: a nested fixture leaves the outer ImGui context alone") {
+    HookUi outer;
+    const auto flags = ImGui::GetIO().BackendFlags;
+    {
+        HookUi inner;
+        CHECK(ImGui::GetCurrentContext() == inner.context);
+        CHECK((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures) != 0);
+    }
+    CHECK(ImGui::GetCurrentContext() == outer.context);
+    CHECK(ImGui::GetIO().BackendFlags == flags);
+    outer.frame();
 }
 
 TEST_CASE("UI hooks: callback widgets have a per-registration namespace") {

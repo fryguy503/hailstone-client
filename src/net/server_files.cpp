@@ -887,13 +887,20 @@ void ServerFileSync::commit() {
     std::unordered_map<std::string, fs::path> present = present_files();
     // Only the asset layer is read again (ClientApp::reload_server_files); scripts and plugins are read when run.
     auto asset = [](std::string_view key) { return key.starts_with("assets/"); };
+    // Only forget a download once its file is gone. A failed sync keeps the on-disk record for retry.
+    auto remove_file = [&](const fs::path& path) {
+        fs::remove(path, ec);
+        if (!ec) return true;
+        fail("could not remove " + path_utf8(path) + ": " + ec.message());
+        return false;
+    };
     for (std::uint32_t i : ready_) {
         const ServerFileEntry& e = list_[i];
         std::string key = lower(dest_[i]);
         fs::path dst = dir_ / dest_[i];
         fs::create_directories(dst.parent_path(), ec);
         // The same name in another case would be a second file to GameDir's case-insensitive index.
-        if (auto p = present.find(key); p != present.end() && p->second != dst) fs::remove(p->second, ec);
+        if (auto p = present.find(key); p != present.end() && p->second != dst && !remove_file(p->second)) return;
         ec.clear();
         fs::rename(staging_dir() / dest_[i], dst, ec);
         if (ec) return fail("could not move " + e.path + " into " + dst.string() + ": " + ec.message());
@@ -903,7 +910,7 @@ void ServerFileSync::commit() {
     }
     for (const auto& key : remove_) {
         if (auto p = present.find(key); p != present.end()) {
-            fs::remove(p->second, ec);
+            if (!remove_file(p->second)) return;
             if (asset(key)) changed_ = true;
         }
         record_.erase(key);
@@ -912,7 +919,7 @@ void ServerFileSync::commit() {
     // hand), which GameDir would read instead.
     for (const auto& [key, l] : new_links_) {
         if (auto p = present.find(key); p != present.end()) {
-            fs::remove(p->second, ec);
+            if (!remove_file(p->second)) return;
             changed_ = true;
         }
         record_.erase(key);

@@ -1,4 +1,5 @@
 #include "render/zone_renderer.h"
+#include "core/path_utf8.h"
 #include "render/horizon_scenery.h"
 #include "render/zone_geometry.h"
 #include "render/ray_lighting.h"
@@ -398,6 +399,13 @@ bool has_mpl_triple(const assets::Mesh& mesh, const assets::Material& m) {
     return true;                                      // classic WLD opaque region
 }
 
+// The capture tools' names for the light grid's buffers (render/debug_labels.h).
+void name_light_grid(VkDevice device, const ZoneLightBuffers& buffers) {
+    name_buffer(device, buffers.grid[0].buffer, "zone lights");
+    name_buffer(device, buffers.grid[1].buffer, "zone light grid cells");
+    name_buffer(device, buffers.grid[2].buffer, "zone light grid indices");
+}
+
 } // namespace
 
 struct ZoneRenderer::Prepared {
@@ -422,6 +430,7 @@ struct ZoneRenderer::Prepared {
     std::size_t pack_map_lookups = 0;
     std::size_t absent = 0, undecodable = 0, out_of_slots = 0;
     std::vector<std::byte> lights; // the light grid's header and GPU lights
+    std::vector<float> lamp_keys;  // each light's shadow key, as in its GPU light (point_shadow_keys; 0 none)
     ParticleLampGrid particle_lamps;
     HorizonLand horizon;                                      // the land round the zone
     std::shared_ptr<const HorizonBuild> horizon_build;        // ZoneRenderer::horizon_build_
@@ -552,17 +561,24 @@ void ZoneRenderer::upload(Prepared& p) {
         log::info("GPU immutable zone textures: total={} shared={} private={}", textures_.size(), shared,
                   textures_.size() - static_cast<std::size_t>(shared));
     }
-    light_grid_buffers_[0] = upload.buffer(p.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    light_buffers_.grid[0] = upload.buffer(p.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     particle_lamps_ = std::move(p.particle_lamps);
     const auto& grid = particle_lamps_.grid;
-    light_grid_buffers_[1] = upload.buffer(std::as_bytes(std::span(grid.cells)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    light_grid_buffers_[2] = upload.buffer(std::as_bytes(std::span(grid.indices)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    light_buffers_.grid[1] = upload.buffer(std::as_bytes(std::span(grid.cells)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    light_buffers_.grid[2] = upload.buffer(std::as_bytes(std::span(grid.indices)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    name_light_grid(vk_.device(), light_buffers_);
+    lamp_shadows_ = LampShadowEntries(p.lamp_keys);
+    lamp_count_ = static_cast<std::uint32_t>(p.lamp_keys.size());
+    create_lamp_shadows(light_buffers_, lamp_count_);
+    create_lamp_constants(light_buffers_, lamp_count_);
     vertex_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                           kStagingBudget);
     vk_.check_device("ZoneRenderer vertex upload");
     index_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                          kStagingBudget);
     vk_.check_device("ZoneRenderer index upload");
+    name_buffer(vk_.device(), vertex_buffer_.buffer, "zone vertices");
+    name_buffer(vk_.device(), index_buffer_.buffer, "zone indices");
     if (p.instances.empty()) p.instances.emplace_back();
     motions_ = std::move(p.motions);
     animations_ = std::move(p.animations);
@@ -571,6 +587,7 @@ void ZoneRenderer::upload(Prepared& p) {
     motion_rows_.clear();
     animated_frame_ = 0;
     instance_buffer_ = upload.buffer(std::as_bytes(std::span(p.instances)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    name_buffer(vk_.device(), instance_buffer_.buffer, "zone instances");
     {
         // The motions' rows now and a frame ago (6 per motion; motion 0 the identity), one buffer per frame in flight:
         // the identity until animate_instances writes them.
@@ -707,6 +724,7 @@ ZoneRenderer::ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::files
     create_pipelines(shader_dir);
     create_shadow_pipeline(shader_dir);
     create_underwater_pipeline(shader_dir);
+    create_lamp_pipeline(shader_dir);
     stats_.pipelines_ms = lap();
     if (vk_.scene_options().quality.culling != CullMode::Cpu && depth_prepass_built_ &&
         zone_visibility_supported(vk_.caps(), vk_.scene_samples(), stats_.chunks)) {
@@ -745,15 +763,16 @@ ZoneRenderer::~ZoneRenderer() {
     // it, and its uploads, are done (VkContext::retire).
     struct Objects {
         std::vector<VkPipeline> pipelines;
-        VkPipelineLayout layout;
+        std::vector<VkPipelineLayout> layouts;
         VkDescriptorPool pool;
         std::vector<VkDescriptorSetLayout> set_layouts;
         std::vector<Buffer> buffers;
         VkSampler sampler;
         std::vector<VkSampler> mip_samplers;
         std::vector<Texture> textures;
-    } o{{shadow_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_},
-        layout_,
+    } o{{shadow_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_,
+         light_pipeline_, opaque_light_pipeline_},
+        {layout_},
         pool_,
         {set_layout_, shade_layout_},
         {},
@@ -771,7 +790,11 @@ ZoneRenderer::~ZoneRenderer() {
     if (mirror_pipeline_) o.pipelines.push_back(mirror_pipeline_);
     for (VkPipeline p : pipelines_) o.pipelines.push_back(p);
     for (const auto& b : scene_buffers_) o.buffers.push_back(b);
-    for (const auto& b : light_grid_buffers_) o.buffers.push_back(b);
+    for (const auto& b : light_buffers_.grid) o.buffers.push_back(b);
+    for (const auto& b : light_buffers_.shadows) o.buffers.push_back(b);
+    for (const auto& b : light_buffers_.constants) o.buffers.push_back(b);
+    if (lamp_pipeline_) o.pipelines.push_back(lamp_pipeline_);
+    o.layouts.push_back(lamp_layout_);
     o.buffers.push_back(vertex_buffer_);
     o.buffers.push_back(instance_buffer_);
     for (const auto& b : motion_slots_) o.buffers.push_back(b);
@@ -779,7 +802,8 @@ ZoneRenderer::~ZoneRenderer() {
     vk_.retire([d = vk_.device(), allocator = vk_.allocator(), o]() mutable {
         for (VkPipeline p : o.pipelines)
             if (p) vkDestroyPipeline(d, p, nullptr);
-        if (o.layout) vkDestroyPipelineLayout(d, o.layout, nullptr);
+        for (VkPipelineLayout l : o.layouts)
+            if (l) vkDestroyPipelineLayout(d, l, nullptr);
         if (o.pool) vkDestroyDescriptorPool(d, o.pool, nullptr);
         for (VkDescriptorSetLayout l : o.set_layouts)
             if (l) vkDestroyDescriptorSetLayout(d, l, nullptr);
@@ -1209,12 +1233,14 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
         }
     }
     std::size_t missing_objects = 0, replaced_objects = 0;
+    std::uint32_t willow_model = 0; // the three extended trunks share a separate instance batch
     for (std::size_t pi = 0; pi < zone.placements.size(); ++pi) {
         if (pi % 256 == 0 && cancelled()) return nullptr;
         const auto& p = zone.placements[pi];
         if (duplicates.contains(&p) || shared_props.contains(p.actor)) continue;
         auto it = zone.objects.find(p.actor);
         if (it == zone.objects.end()) { ++missing_objects; continue; }
+        const bool willow = !zone.from_eqg && floating_willow(zone.name, p.actor, glm::vec3(p.transform[3]));
         // A replacement model (assets/model_overrides.h): the placement's baked light is one colour per vertex of the
         // game's mesh, so the replacement takes their average (its shade, not its gradient), times its own vertex
         // colours (a generated tree's shade inside its crown).
@@ -1227,15 +1253,18 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
                 for (int k = 0; k < 4; ++k)
                     tint[k] = static_cast<float>(sum[k]) / static_cast<float>(p.vertex_colors.size()) / 255.0f;
             }
-            auto [number, fresh] = model_numbers.try_emplace(&r->second, 0u);
-            if (fresh) {
+            const bool extend = willow && r->second.sway_heights;
+            auto& number = extend ? willow_model : model_numbers[&r->second];
+            if (number == 0) {
                 models.emplace_back();
-                number->second = static_cast<std::uint32_t>(models.size());
+                number = static_cast<std::uint32_t>(models.size());
                 const bool plant = is_plant(p.actor, r->second);
                 models.back().replacement_cover = !plant && !r->second.sway_heights;
-                append(r->second, glm::mat4(1.0f), kNoColors, false, plant, nullptr, number->second);
+                const auto base = model_vertices.size();
+                append(r->second, glm::mat4(1.0f), kNoColors, false, plant, nullptr, number);
+                if (extend) extend_willow_base(std::span(model_vertices).subspan(base), 0.0f);
             }
-            InstancedModel& model = models[number->second - 1];
+            InstancedModel& model = models[number - 1];
             model.instances.push_back(make_instance(p.transform, tint));
             model.transforms.push_back(p.transform);
             ++replaced_objects;
@@ -1357,7 +1386,9 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
             ++animated_placements;
             continue;
         }
+        const auto base = vertices.size();
         append(it->second, p.transform, p.vertex_colors, false, is_plant(p.actor, it->second));
+        if (willow) extend_willow_base(std::span(vertices).subspan(base), p.transform[3].z);
     }
     if (plants) log::info("zone renderer: {} plants sway in the wind", plants);
     if (missing_objects) log::warn("{} placements name objects the zone does not define", missing_objects);
@@ -2410,8 +2441,8 @@ void ZoneRenderer::prepare_light_grid(Prepared& prep, const assets::Zone& zone, 
     auto& grid = prep.particle_lamps.grid;
     grid = build_light_grid(zone.lights);
     prep.particle_lamps.lights = zone.lights;
-    const std::vector<float> keys =
-        shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
+    prep.lamp_keys = shadow_keys ? point_shadow_keys(zone.lights) : std::vector<float>(zone.lights.size(), 0.0f);
+    const std::vector<float>& keys = prep.lamp_keys;
     struct Header { glm::vec4 grid; glm::uvec4 dims; };
     std::vector<std::byte>& lights = prep.lights;
     lights.resize(sizeof(Header));
@@ -2433,26 +2464,31 @@ void ZoneRenderer::prepare_light_grid(Prepared& prep, const assets::Zone& zone, 
 void ZoneRenderer::refresh_light_grid(const assets::Zone& zone) {
     Prepared data;
     prepare_light_grid(data, zone, true);
-    std::array<Buffer, 3> next{};
-    try {
-        UploadBatch upload(vk_);
-        next[0] = upload.buffer(data.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        const auto& grid = data.particle_lamps.grid;
-        next[1] = upload.buffer(std::as_bytes(std::span(grid.cells)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        next[2] = upload.buffer(std::as_bytes(std::span(grid.indices)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        upload.submit();
-    } catch (...) {
-        for (auto& buffer : next) buffer.destroy(vk_.allocator());
-        throw;
-    }
-    // The old bindings remain valid until every outstanding draw using them completes.
-    vk_.retire([old = light_grid_buffers_, allocator = vk_.allocator()]() mutable {
-        for (auto& buffer : old) buffer.destroy(allocator);
-    });
-    light_grid_buffers_ = next;
+    LampShadowEntries entries(data.lamp_keys);
+    const auto count = static_cast<std::uint32_t>(data.lamp_keys.size());
+    const auto allocator = vk_.allocator();
+    light_buffers_.replace(
+        [&](ZoneLightBuffers& next) {
+            create_lamp_shadows(next, count);
+            create_lamp_constants(next, count);
+            UploadBatch upload(vk_);
+            const auto& grid = data.particle_lamps.grid;
+            next.grid[0] = upload.buffer(data.lights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            next.grid[1] = upload.buffer(std::as_bytes(std::span(grid.cells)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            next.grid[2] = upload.buffer(std::as_bytes(std::span(grid.indices)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            name_light_grid(vk_.device(), next);
+            upload.submit();
+            vk_.check_device("refresh fire lights");
+        },
+        [allocator](ZoneLightBuffers& partial) { partial.destroy(allocator); },
+        [&](ZoneLightBuffers old) {
+            vk_.retire([old, allocator]() mutable { old.destroy(allocator); });
+        });
     particle_lamps_ = std::move(data.particle_lamps);
+    lamp_shadows_ = std::move(entries);
+    lamp_count_ = count;
+    for (auto& written : lamp_shadow_written_) written.clear();
     light_grid_dirty_.fill(true);
-    vk_.check_device("refresh fire lights");
 }
 
 bool multipass_lighting_setting(std::string_view v) {
@@ -2621,14 +2657,30 @@ void ZoneRenderer::create_mirror() {
     }
 }
 
-void ZoneRenderer::update_shade(std::uint32_t slot, VkDescriptorImageInfo clouds) {
-    if (!clouds.imageView) clouds = {sampler_, textures_.front().view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+void ZoneRenderer::write_shade_image(VkDescriptorSet set, std::uint32_t binding, VkDescriptorImageInfo image) {
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = shade_sets_[slot];
+    w.dstSet = set;
+    w.dstBinding = binding;
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = &clouds;
+    w.pImageInfo = &image;
     vkUpdateDescriptorSets(vk_.device(), 1, &w, 0, nullptr);
+}
+
+void ZoneRenderer::update_shade(std::uint32_t slot, VkDescriptorImageInfo clouds) {
+    if (!clouds.imageView) clouds = {sampler_, textures_.front().view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    write_shade_image(shade_sets_[slot], kShadeCloudBinding, clouds);
+    write_shade_image(light_shade_sets_[slot], kShadeCloudBinding, clouds);
+}
+
+bool ZoneRenderer::update_light_shade(std::uint32_t slot) {
+    const VkDescriptorImageInfo light = vk_.zone_light_image();
+    if (!light.imageView) return false;
+    if (light_shade_made_[slot] != vk_.scene_targets_made()) {
+        write_shade_image(light_shade_sets_[slot], kShadeLightBinding, light);
+        light_shade_made_[slot] = vk_.scene_targets_made();
+    }
+    return true;
 }
 
 void ZoneRenderer::create_descriptors() {
@@ -2672,11 +2724,12 @@ void ZoneRenderer::create_descriptors() {
     li.pBindings = &binding;
     check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), set_layout_, "vkCreateDescriptorSetLayout");
 
-    VkDescriptorSetLayoutBinding shade_binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    const VkDescriptorSetLayoutBinding shade_bindings[kShadeBindings]{
+        {kShadeCloudBinding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {kShadeLightBinding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo shade{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    shade.bindingCount = 1;
-    shade.pBindings = &shade_binding;
+    shade.bindingCount = kShadeBindings;
+    shade.pBindings = shade_bindings;
     check_created(vkCreateDescriptorSetLayout(d, &shade, nullptr, &shade_layout_), shade_layout_, "cloud shade layout");
     const auto scene_layout = vk_.zone_scene_layout();
     for (std::size_t i = 0; i < scene_buffers_.size(); ++i) {
@@ -2696,13 +2749,16 @@ void ZoneRenderer::create_descriptors() {
 
     const std::uint32_t copies = streaming_ ? VkContext::kFramesInFlight : 1;
     const auto sets = copies + (mirror_slot_ ? 1u : 0u);
-    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count * sets + VkContext::kFramesInFlight},
-                                     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VkContext::kFramesInFlight},
-                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * VkContext::kFramesInFlight}};
+    // The shade sets, two a frame in flight (shade_sets_, light_shade_sets_).
+    constexpr std::uint32_t kShadeSets = 2 * VkContext::kFramesInFlight;
+    VkDescriptorPoolSize sizes[3] = {
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count * sets + kShadeSets * kShadeBindings},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VkContext::kFramesInFlight},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * VkContext::kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     // The texture set's flags; the scene sets (set 1) come from it too, as a plain layout may.
     pi.flags = vk_.texture_array_pool_flags();
-    pi.maxSets = sets + 2 * VkContext::kFramesInFlight;
+    pi.maxSets = sets + VkContext::kFramesInFlight + kShadeSets;
     pi.poolSizeCount = 3;
     pi.pPoolSizes = sizes;
     check_created(vkCreateDescriptorPool(d, &pi, nullptr, &pool_), pool_, "vkCreateDescriptorPool");
@@ -2725,8 +2781,13 @@ void ZoneRenderer::create_descriptors() {
     sai_shade.descriptorPool = pool_;
     sai_shade.descriptorSetCount = 1;
     sai_shade.pSetLayouts = &shade_layout_;
+    // Until a light pass runs, both hold the stand-in at kShadeLightBinding (sampled by no pipeline that runs).
+    const VkDescriptorImageInfo stand_in{sampler_, textures_.front().view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     for (unsigned i = 0; i < shade_sets_.size(); ++i) {
         vk_check(vkAllocateDescriptorSets(d, &sai_shade, &shade_sets_[i]), "cloud shade descriptors");
+        vk_check(vkAllocateDescriptorSets(d, &sai_shade, &light_shade_sets_[i]), "zone light descriptors");
+        for (VkDescriptorSet set : {shade_sets_[i], light_shade_sets_[i]})
+            write_shade_image(set, kShadeLightBinding, stand_in);
         update_shade(i, {});
     }
     if (mirror_slot_) {
@@ -2749,11 +2810,13 @@ void ZoneRenderer::create_descriptors() {
         sai.descriptorSetCount = 1;
         sai.pSetLayouts = &scene_layout;
         vk_check(vkAllocateDescriptorSets(d, &sai, &scene_sets_[i]), "vkAllocateDescriptorSets (scene)");
-        VkDescriptorBufferInfo bi[5] = {{scene_buffers_[i].buffer, 0, sizeof(SceneUniforms)}};
-        for (std::uint32_t b = 0; b < 3; ++b) bi[b + 1] = {light_grid_buffers_[b].buffer, 0, VK_WHOLE_SIZE};
+        VkDescriptorBufferInfo bi[kSceneBindings] = {{scene_buffers_[i].buffer, 0, sizeof(SceneUniforms)}};
+        for (std::uint32_t b = 0; b < 3; ++b) bi[b + 1] = {light_buffers_.grid[b].buffer, 0, VK_WHOLE_SIZE};
         bi[4] = {motion_slots_[i].buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet sw[5]{};
-        for (std::uint32_t b = 0; b < 5; ++b) {
+        bi[kLampShadowBinding] = {light_buffers_.shadows[i].buffer, 0, VK_WHOLE_SIZE};
+        bi[kLampConstantsBinding] = {light_buffers_.constants[i].buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet sw[kSceneBindings]{};
+        for (std::uint32_t b = 0; b < kSceneBindings; ++b) {
             sw[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             sw[b].dstSet = scene_sets_[i];
             sw[b].dstBinding = b;
@@ -2761,7 +2824,7 @@ void ZoneRenderer::create_descriptors() {
             sw[b].descriptorType = b == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             sw[b].pBufferInfo = &bi[b];
         }
-        vkUpdateDescriptorSets(d, 5, sw, 0, nullptr);
+        vkUpdateDescriptorSets(d, kSceneBindings, sw, 0, nullptr);
     }
 }
 
@@ -2861,14 +2924,20 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     // alpha-to-coverage plus SampleMask and discard can hide all zone geometry on Radeon RX 9070 XT.
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
     // constant_id 1: the scene's samples, which a level of detail's fade shares out (lighting.glsl lod_fade_samples).
+    // constant_id 2 and 3: zone.frag's kLightOnly and kLightFetched (the light pass, create_light_pipelines).
     struct Spec {
         VkBool32 coverage = VK_FALSE;
         std::int32_t samples = 1;
+        VkBool32 light_only = VK_FALSE;
+        VkBool32 light_fetched = VK_FALSE;
     } spec_value;
     spec_value.samples = static_cast<std::int32_t>(vk_.scene_samples());
     const VkSpecializationMapEntry spec_entries[] = {{0, offsetof(Spec, coverage), sizeof(VkBool32)},
-                                                     {1, offsetof(Spec, samples), sizeof(std::int32_t)}};
-    VkSpecializationInfo spec{2, spec_entries, sizeof(Spec), &spec_value};
+                                                     {1, offsetof(Spec, samples), sizeof(std::int32_t)},
+                                                     {2, offsetof(Spec, light_only), sizeof(VkBool32)},
+                                                     {3, offsetof(Spec, light_fetched), sizeof(VkBool32)}};
+    VkSpecializationInfo spec{static_cast<std::uint32_t>(std::size(spec_entries)), spec_entries, sizeof(Spec),
+                              &spec_value};
     stages[1].pSpecializationInfo = &spec;
 
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
@@ -2959,6 +3028,8 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         dss.depthCompareOp = VK_COMPARE_OP_EQUAL;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_equal_pipeline_, "zone opaque"),
                  "vkCreateGraphicsPipelines (equal)");
+        if (light_pass_built())
+            create_light_pipelines(shader_dir, info, spec_value.light_only, spec_value.light_fetched);
     }
     if (mirror_slot_) {
         PipelineShader mirror_vs(d, shader_dir / "zone_mirror.vert.spv");
@@ -2986,6 +3057,52 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pColorBlendState = &blend;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &mirror_pipeline_, "water mirror"), "water mirror");
     }
+}
+
+bool ZoneRenderer::light_pass_built() const {
+    // With or without the scene's motion (scene_motion): the light read colour pipeline is the equal one's, motion
+    // targets and all, and the light pass's own fragment shader leaves the motion vertex outputs unread.
+    return depth_prepass_built_ && vk_.caps().shading_rate && vk_.scene_samples() == VK_SAMPLE_COUNT_1_BIT;
+}
+
+void ZoneRenderer::create_light_pipelines(const std::filesystem::path& shader_dir, VkGraphicsPipelineCreateInfo info,
+                                          VkBool32& light_only, VkBool32& light_fetched) {
+    VkDevice d = vk_.device();
+    // The light pass's own build of zone.frag (no sample mask write): an install without it draws one pass.
+    const std::filesystem::path light_shader = shader_dir / "zone_light.frag.spv";
+    std::error_code missing;
+    if (!std::filesystem::exists(light_shader, missing)) {
+        log::warn("zone light pass unavailable: no {}", path_utf8(light_shader));
+        return;
+    }
+    // The colour pass over the light pass: the equal pipeline `info` holds, reading the light.
+    light_fetched = VK_TRUE;
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_light_pipeline_, "zone opaque (light read)"),
+             "vkCreateGraphicsPipelines (light read)");
+    light_fetched = VK_FALSE;
+    // The light pass: the same depth test into the light target alone, unblended, at the rate draw_light sets.
+    const VkPipelineRenderingCreateInfo ri = vk_.zone_light_rendering();
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = kAllChannels;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
+                                  VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR};
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = static_cast<std::uint32_t>(std::size(dyn));
+    ds.pDynamicStates = dyn;
+    PipelineShader fs(d, light_shader);
+    VkPipelineShaderStageCreateInfo stages[2] = {info.pStages[0], info.pStages[1]};
+    stages[1].module = fs;
+    info.pStages = stages;
+    info.pNext = &ri;
+    info.pColorBlendState = &cb;
+    info.pDynamicState = &ds;
+    light_only = VK_TRUE;
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &light_pipeline_, "zone light"),
+             "vkCreateGraphicsPipelines (light)");
+    light_only = VK_FALSE;
 }
 
 template <class Keep, class First>
@@ -3215,7 +3332,12 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // viewer, would otherwise test equal against an empty buffer and lose the world).
     // draw_depth decided for this frame: the pre-pass switched off since does not change the frame it drew.
     const bool prepassed = depth_prepass_built_ && modern && depth_drawn_;
-    if (phase != ZonePhase::Translucent) depth_drawn_ = false;
+    // draw_light's light, read by the colour pass over it (its own set: light_shade_sets_).
+    const bool light_read = prepassed && light_drawn_ && phase == ZonePhase::Opaque;
+    if (phase != ZonePhase::Translucent) depth_drawn_ = light_drawn_ = false;
+    if (light_read)
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, kShadeSet, 1,
+                                &light_shade_sets_[frame.frame_slot], 0, nullptr);
     auto modern_water = [&](const Draw& d) { return modern && d.liquid == Liquid::Water; };
     auto late = [&](const Draw& d) {
         return (d.pass != Pass::Opaque && !blended_ground(d)) || modern_water(d);
@@ -3238,19 +3360,13 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     VkPipeline bound = VK_NULL_HANDLE;
     const auto bind = [&](const Draw& d) {
         const int pass = modern_water(d) ? static_cast<int>(Pass::Blended) : static_cast<int>(d.pass);
-        const VkPipeline pipeline = prepassed && in_depth_prepass(d) ? opaque_equal_pipeline_ : pipelines_[pass];
+        const VkPipeline equal = light_read && in_light_pass(d) ? opaque_light_pipeline_ : opaque_equal_pipeline_;
+        const VkPipeline pipeline = prepassed && in_depth_prepass(d) ? equal : pipelines_[pass];
         if (pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
         }
-        const std::uint32_t flags = (lighting_ == VertexLighting::None || !d.lit ? kUnlit : 0u) |
-                                    (d.fog ? 0u : kNoFog) |
-                                    (d.multipass && lighting_ != VertexLighting::None ? kMultiPass : 0u) |
-                                    (d.liquid == Liquid::Water ? kWaterSurface | copies : 0u) |
-                                    (d.liquid == Liquid::Lava ? kLavaSurface : 0u) |
-                                    (d.land_splat ? kLandSplat : 0u) |
-                                    zone_surface::view_surface_flags(d.surface, lighting_ == VertexLighting::None);
-        bind_draw(cmd, d, flags, time_ms);
+        bind_draw(cmd, d, draw_flags(d, copies), time_ms);
     };
     const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
     const auto ordinary_draw = [&](const Draw& d) {
@@ -3308,6 +3424,85 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     for (; it != order.end(); ++it) ordinary_draw(**it);
 }
 
+std::uint32_t ZoneRenderer::draw_flags(const Draw& d, std::uint32_t copies) const {
+    return (lighting_ == VertexLighting::None || !d.lit ? kUnlit : 0u) | (d.fog ? 0u : kNoFog) |
+           (d.multipass && lighting_ != VertexLighting::None ? kMultiPass : 0u) |
+           (d.liquid == Liquid::Water ? kWaterSurface | copies : 0u) | (d.liquid == Liquid::Lava ? kLavaSurface : 0u) |
+           (d.land_splat ? kLandSplat : 0u) |
+           zone_surface::view_surface_flags(d.surface, lighting_ == VertexLighting::None);
+}
+
+bool ZoneRenderer::in_light_pass(const Draw& d) const {
+    // As draw_depth and draw's opaque phase choose them, lit.
+    return in_depth_prepass(d) && d.wrote_depth && !(d.flame && hide_flames_) &&
+           !((d.distant || d.land_trees) && !show_distant_) && lighting_ != VertexLighting::None && d.lit;
+}
+
+bool ZoneRenderer::light_in_view(const glm::mat4& view_proj) const {
+    const Frustum frustum = frustum_from(view_proj);
+    const auto reaches = [&](const glm::vec3& at, float radius) {
+        return radius > 0.0f && box_in_frustum(frustum, sphere_box(at, radius));
+    };
+    for (const assets::PointLight& lamp : particle_lamps_.lights)
+        if (reaches(lamp.position, lamp.radius)) return true;
+    // The dynamic lights the shaders loop over (SceneLighting::params.z).
+    const auto dynamic = std::min(static_cast<std::size_t>(std::max(scene_.lighting.params.z, 0.0f) + 0.5f),
+                                  scene_.lighting.lights.size());
+    for (std::size_t i = 0; i < dynamic; ++i) {
+        const glm::vec4& light = scene_.lighting.lights[i].position_radius;
+        if (reaches(glm::vec3(light), light.w)) return true;
+    }
+    return false;
+}
+
+bool ZoneRenderer::light_pass_ready(const glm::mat4& view_proj) const {
+    if (!light_pipeline_ || draws_.empty() || !vk_.zone_light_image().imageView) return false;
+    const SceneOptions& options = vk_.scene_options();
+    ZoneLightConditions frame;
+    frame.rate = options.zone_light;
+    frame.shading_rate = vk_.caps().shading_rate;
+    frame.samples = static_cast<std::uint32_t>(vk_.scene_samples());
+    frame.depth_prepass = prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting());
+    frame.modern_lighting = modern_lighting();
+    // The lights last: the frustum test is the one that costs.
+    frame.light_in_view = true;
+    if (!zone_light_pass_runs(frame)) return false;
+    frame.light_in_view = light_in_view(view_proj);
+    return zone_light_pass_runs(frame);
+}
+
+bool ZoneRenderer::draw_light(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                              const game::ViewDistance& view, double time_seconds) {
+    light_drawn_ = false;
+    if (!light_pass_ready(view_proj) || !depth_drawn_ || !update_light_shade(frame.frame_slot)) return false;
+    const FragmentSize size = zone_light_fragment_size(vk_.scene_options().zone_light);
+    light_drawn_ = vk_.zone_light_pass(frame, [&](VkCommandBuffer cmd) {
+        FrameInfo pass = frame;
+        pass.cmd = cmd;
+        const std::uint64_t time_ms = begin_draw(pass, view_proj, camera_pos, view, time_seconds);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, light_pipeline_);
+        const VkExtent2D fragment{size.width, size.height};
+        const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                                                            VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+        vkCmdSetFragmentShadingRateKHR(cmd, &fragment, keep);
+        const Frustum frustum = frustum_from(view_proj);
+        const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
+        // The chunks draw's opaque phase draws: the GPU's visible ones where it chose them this frame.
+        const bool gpu_visible = visibility_ && visibility_frame_ == vk_.frames_begun();
+        for (const Draw& d : draws_) {
+            if (!in_light_pass(d)) continue;
+            const auto bind = [&] { bind_draw(cmd, d, draw_flags(d, 0u), time_ms); };
+            if (gpu_visible) {
+                bind();
+                visibility_->draw(pass, d.first_chunk, d.chunk_count);
+            } else {
+                draw_chunks(cmd, d, Counted::None, seen, bind, kSceneLod);
+            }
+        }
+    });
+    return light_drawn_;
+}
+
 bool ZoneRenderer::gpu_visibility() {
     if (!visibility_ || !depth_prepass_on_) return false;
     if (vk_.scene_options().quality.culling == CullMode::Gpu) return true;
@@ -3360,6 +3555,11 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
 
 void ZoneRenderer::share_light_grid(FrameInfo& frame) {
     update_light_grid(frame.frame_slot);
+    write_lamp_shadows(frame.frame_slot);
+    // The lamp constants read this frame's scene block (its lights and vision.w, as the characters' and objects'
+    // lighting has them) even when the zone has nothing to draw, so no begin_draw writes it.
+    write_scene_block(frame.frame_slot);
+    compute_lamp_constants(frame);
     frame.lamp_grid = scene_sets_[frame.frame_slot];
     particle_lamps_.set_strength(scene_.lighting.vision.w);
     frame.particle_lamps = particle_lamps_.grid.width ? &particle_lamps_ : nullptr;
@@ -3368,28 +3568,120 @@ void ZoneRenderer::share_light_grid(FrameInfo& frame) {
 void ZoneRenderer::update_light_grid(std::uint32_t frame_slot) {
     // This slot's fence has completed. Update once before its first draw, never a set still in use.
     if (light_grid_dirty_[frame_slot]) {
-        std::array<VkDescriptorBufferInfo, 3> buffers{};
-        std::array<VkWriteDescriptorSet, 3> writes{};
+        // Bindings 1 to 3 the grid, 5 and 6 this frame's lamp shadow entries and lamp constants.
+        constexpr std::array<std::uint32_t, 5> kBindings{1, 2, 3, kLampShadowBinding, kLampConstantsBinding};
+        const std::array<const Buffer*, kBindings.size()> sources{
+            &light_buffers_.grid[0], &light_buffers_.grid[1], &light_buffers_.grid[2],
+            &light_buffers_.shadows[frame_slot], &light_buffers_.constants[frame_slot]};
+        std::array<VkDescriptorBufferInfo, kBindings.size()> buffers{};
+        std::array<VkWriteDescriptorSet, kBindings.size()> writes{};
         for (std::uint32_t i = 0; i < writes.size(); ++i) {
-            buffers[i] = {light_grid_buffers_[i].buffer, 0, VK_WHOLE_SIZE};
+            buffers[i] = {sources[i]->buffer, 0, VK_WHOLE_SIZE};
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = scene_sets_[frame_slot];
-            writes[i].dstBinding = 1 + i;
+            writes[i].dstBinding = kBindings[i];
             writes[i].descriptorCount = 1;
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &buffers[i];
         }
-        vkUpdateDescriptorSets(vk_.device(), 3, writes.data(), 0, nullptr);
+        vkUpdateDescriptorSets(vk_.device(), static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
         light_grid_dirty_[frame_slot] = false;
     }
 }
 
+void ZoneRenderer::create_lamp_shadows(ZoneLightBuffers& buffers, std::size_t lights) {
+    // One entry per light (at least one, for a zone without lights), each frame in flight its own, all none.
+    const std::size_t count = std::max<std::size_t>(lights, 1);
+    for (std::size_t i = 0; i < buffers.shadows.size(); ++i) {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = count * sizeof(std::int32_t);
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo info{};
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &buffers.shadows[i].buffer,
+                                      &buffers.shadows[i].allocation, &info),
+                      buffers.shadows[i].buffer, "create the zone's lamp shadow entries");
+        buffers.shadows[i].size = bi.size;
+        buffers.mapped[i] = std::span(static_cast<std::int32_t*>(info.pMappedData), count);
+        std::fill(buffers.mapped[i].begin(), buffers.mapped[i].end(), kNoLampShadow);
+        vk_check(vmaFlushAllocation(vk_.allocator(), buffers.shadows[i].allocation, 0, VK_WHOLE_SIZE),
+                 "flush zone lamp shadows");
+    }
+}
+
+void ZoneRenderer::create_lamp_constants(ZoneLightBuffers& buffers, std::size_t count) {
+    // One vec4 per scene light, then kLampConstantsPerLamp per zone light (at least one light, for a zone without
+    // lights), each frame in flight its own; the GPU fills it.
+    for (auto& buffer : buffers.constants) {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = (kMaxSceneLights + std::max<std::size_t>(count, 1) * kLampConstantsPerLamp) * sizeof(glm::vec4);
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &buffer.buffer, &buffer.allocation, nullptr),
+                      buffer.buffer, "create the zone's lamp constants");
+        buffer.size = bi.size;
+    }
+}
+
+void ZoneRenderer::create_lamp_pipeline(const std::filesystem::path& shader_dir) {
+    VkDevice d = vk_.device();
+    const VkDescriptorSetLayout scene_layout = vk_.zone_scene_layout();
+    VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    li.setLayoutCount = 1;
+    li.pSetLayouts = &scene_layout;
+    check_created(vkCreatePipelineLayout(d, &li, nullptr, &lamp_layout_), lamp_layout_, "lamp constants layout");
+    PipelineShader shader(d, shader_dir / "zone_lamps.comp.spv");
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT,
+                shader, "main", nullptr};
+    ci.layout = lamp_layout_;
+    check_created(make_pipeline(d, vk_.pipeline_cache(), ci, &lamp_pipeline_, "zone lamp constants"),
+                  lamp_pipeline_, "lamp constants pipeline");
+}
+
+void ZoneRenderer::compute_lamp_constants(const FrameInfo& frame) {
+    if (!lamp_pipeline_) return;
+    // Outside any pass, before this frame's zone passes (share_light_grid); the scene block is read as it stands
+    // when the frame runs, as the zone's pixels read it. Every scene light, even in a zone without lights of its own.
+    vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lamp_pipeline_);
+    vkCmdBindDescriptorSets(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lamp_layout_, 0, 1,
+                            &scene_sets_[frame.frame_slot], 0, nullptr);
+    const auto lights = std::max(lamp_count_, static_cast<std::uint32_t>(kMaxSceneLights));
+    vkCmdDispatch(frame.cmd, (lights + kLampConstantsGroup - 1) / kLampConstantsGroup, 1, 1);
+    VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = light_buffers_.constants[frame.frame_slot].buffer;
+    barrier.size = VK_WHOLE_SIZE;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.bufferMemoryBarrierCount = 1;
+    dep.pBufferMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(frame.cmd, &dep);
+}
+
+void ZoneRenderer::write_lamp_shadows(std::uint32_t frame_slot) {
+    lamp_shadows_.fill(scene_.lighting, light_buffers_.mapped[frame_slot], lamp_shadow_written_[frame_slot]);
+    vk_check(vmaFlushAllocation(vk_.allocator(), light_buffers_.shadows[frame_slot].allocation, 0, VK_WHOLE_SIZE),
+             "flush zone lamp shadows");
+}
+
 void ZoneRenderer::upload_scene(std::uint32_t frame_slot) {
     update_light_grid(frame_slot);
+    write_lamp_shadows(frame_slot);
+    write_scene_block(frame_slot);
+    animate_instances(frame_slot);
+}
+
+void ZoneRenderer::write_scene_block(std::uint32_t frame_slot) {
     std::memcpy(scene_mapped_[frame_slot], &scene_, sizeof(scene_));
     vk_check(vmaFlushAllocation(vk_.allocator(), scene_buffers_[frame_slot].allocation, 0, sizeof(scene_)),
              "flush zone uniforms");
-    animate_instances(frame_slot);
 }
 
 void ZoneRenderer::animate_instances(std::uint32_t frame_slot) {
@@ -3609,7 +3901,8 @@ void ZoneRenderer::collect_point_reach(const Draw& solid, std::span<const Draw> 
 }
 
 void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
-                                      std::span<const PointShadowChunk> chunks, std::uint32_t face) {
+                                      std::span<const PointShadowChunk> chunks, std::uint32_t face,
+                                      PointShadowTouched* touched) {
     if (chunks.empty() || !point_shadow_pipeline_) return;
     // A cube can be the first shadow drawn, including indoors with the sun off. The pose is uploaded
     // once per frame, shared with the other faces, sun and color passes.
@@ -3648,6 +3941,7 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& li
     for (const auto& entry : chunks) {
         if ((entry.faces & (1u << face)) == 0) continue;
         const Chunk& c = chunks_[entry.chunk];
+        if (touched) touched->add(face, c.box_min - light, c.box_max - light);
         if (run_count > 0 && c.draw == run_draw && extends_run(c, run_first, run_count, run_instance, run_instances))
             continue;
         flush();

@@ -1153,6 +1153,8 @@ TEST_CASE("zone flora: grass grows in a zone line's region (a classic zone's can
 
 namespace lawn_shape_test {
 using glm::clamp;
+using glm::mix;
+using glm::smoothstep;
 #include "../shaders/lawn_shape.glsl"
 } // namespace lawn_shape_test
 
@@ -1164,5 +1166,64 @@ TEST_CASE("zone flora: meadow blades vary within the original culling bounds") {
         CHECK(meadow_height(size, -1) > 0);
         CHECK(meadow_height(size, 1) <= 1);
         CHECK(meadow_height(size, -1) < meadow_height(size, 1));
+    }
+}
+
+TEST_CASE("zone flora: each lawn draw starts with all surviving blades at full height") {
+    using namespace lawn_shape_test;
+    for (float density : {0.25f, 1.0f, 3.0f}) {
+        for (float d : {render::kLawnFull, render::kLawnNear, render::kLawnMid}) {
+            const float count = static_cast<float>(render::lawn_lod_blades(render::lawn_lod(d), density));
+            const float shown = render::lawn_blades(d, density);
+            CHECK(lawn_growth(shown, count - 1) == 1.0f);
+            CHECK(lawn_growth(shown, count) == 0.0f);
+            CHECK(lawn_growth(shown - 0.5f, count - 1) == doctest::Approx(0.5f));
+        }
+    }
+}
+
+TEST_CASE("zone flora: the last curved strip fits the distant triangle without losing area") {
+    using namespace lawn_shape_test;
+    float near_area = 0;
+    const int segments = 2; // the centre blade of the tuft
+    for (int i = 0; i <= segments; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(segments);
+        CHECK(lawn_curve(t, 1) == doctest::Approx(t));
+        CHECK(lawn_profile(t, 1) == doctest::Approx((1 - t) * lawn_profile(0, 1)));
+        near_area += lawn_profile(t, 0) * (i == 0 || i == segments ? 0.5f : 1.0f);
+    }
+    CHECK(0.5f * lawn_profile(0, 1) >= near_area / static_cast<float>(segments));
+    CHECK(lawn_curve(0.5f, 0) < lawn_curve(0.5f, 1));
+    CHECK(lawn_profile(1, 0) == 0);
+}
+
+TEST_CASE("zone flora: every density fits three shoots in the near draw and one in the far draw") {
+    using namespace lawn_shape_test;
+    for (std::size_t k = 0; k < render::kLawnLods.size(); ++k) {
+        const bool close = k < 2;
+        const auto lod = render::kLawnLods[k];
+        const int vertices = static_cast<int>(lod.vertices() / lod.blades);
+        REQUIRE(vertices == (close ? 15 : 3));
+        int tips[3]{};
+        for (int v = 0; v < vertices; ++v) {
+            const int shoot = lawn_shoot(v);
+            REQUIRE(shoot >= -1);
+            REQUIRE(shoot <= 1);
+            CHECK(shoot == lawn_shoot(v - v % 3));
+            if (lawn_level(v, close) == 1) {
+                CHECK(lawn_side(v, close) == 0);
+                ++tips[shoot + 1];
+            } else {
+                CHECK(std::abs(lawn_side(v, close)) == 1);
+            }
+        }
+        CHECK(tips[1] == 1);
+        CHECK(tips[0] == (close ? 1 : 0));
+        CHECK(tips[2] == (close ? 1 : 0));
+    }
+    for (float size : {0.0f, 0.5f, 1.0f}) {
+        CHECK(lawn_shoot_scale(size, 0) < 1);
+        CHECK(lawn_shoot_scale(size, 0) > lawn_shoot_scale(size, 0.5f));
+        CHECK(lawn_shoot_scale(size, 1) == 0);
     }
 }

@@ -27,6 +27,7 @@ layout(location = 2) in vec3 v_normal;
 layout(location = 3) flat in vec3 v_ground;
 layout(location = 4) in float v_up;
 layout(location = 5) flat in float v_shade;
+layout(location = 8) in vec3 v_blade;
 #ifdef HAILSTONE_SCENE_MOTION
 layout(location = 6) in vec4 v_now;
 layout(location = 7) in vec4 v_then;
@@ -57,20 +58,27 @@ void main() {
 #ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);
 #endif
+    // The last segment ends in a single vertex with side zero.
+    // Recover the transverse coordinate before taking derivatives.
+    float side = v_blade.x / max(v_blade.y, 0.01);
+    float resolved = 1.0 - smoothstep(0.12, 0.65, fwidth(side));
     // The isometric camera's cut (game/iso_occlusion.h).
     if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))
         discard;
     float up = clamp(v_up, 0.0, 1.0);
-    // The ground's hue, its brightness held within a band (and its colour a little stronger), so a pale or a dark
-    // texel does not make a pale or a dark patch: the carpet stays even across the ground's variations.
+    // Keep the ground hue but soften saturation and contrast as
+    // individual blades become too small to resolve.
+    float distant = v_blade.z;
     vec3 ground = to_linear(v_ground);
     float lum = max(dot(ground, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+    ground = max(mix(vec3(lum), ground, mix(0.98, 0.74, distant)), vec3(0.0));
     ground *= clamp(lum, 0.045, 0.1) / lum;
-    ground = max(mix(vec3(dot(ground, vec3(0.2126, 0.7152, 0.0722))), ground, 1.1), vec3(0.0));
     // Towards the tip: brighter, and warmer (less blue).
     vec3 albedo = ground * mix(0.85, 1.35, up) * mix(vec3(1.0), vec3(1.06, 1.04, 0.8), up * up) * v_shade;
-    float roots = mix(0.55, 1.0, smoothstep(0.0, 0.6, up));
+    float roots = mix(0.42, 1.0, smoothstep(0.0, 0.72, up));
+    roots = mix(roots, 0.88, distant);
+    albedo = mix(albedo, ground, 0.55 * distant);
     if (frame.classic.w < 0.5) {
         o_color = vec4(albedo * roots * v_light, 1.0);
         return;
@@ -78,6 +86,9 @@ void main() {
     // A blade's light is soft: its face's normal turned most of the way up (the lawn is lit as the ground under it,
     // not blade by blade), and some of the light that falls on its back comes through.
     vec3 face = normalize(v_normal);
+    // Keep the fold's left and right consistent when viewed from behind.
+    float across = dot(vec2(-face.y, face.x), lighting.to_light.xy);
+    if (dot(face, lighting.camera.xyz - v_world) < 0.0) face = -face;
     vec3 n = normalize(mix(face, vec3(0.0, 0.0, 1.0), 0.7));
     float ndl = max(dot(n, lighting.to_light.xyz), 0.0);
     float through = max(dot(-face, lighting.to_light.xyz), 0.0) * 0.35 * up;
@@ -86,6 +97,14 @@ void main() {
         transmission *= vec3(1.38, 1.23, 0.78);
         albedo *= mix(vec3(0.96, 1.02, 0.98), vec3(1.09, 1.01, 0.86), smoothstep(0.9, 1.18, v_shade));
     }
+    // Two faces meet at a pale central rib. Filter it away as the
+    // blade narrows to a pixel, including at its pointed end.
+    float fold = (1.0 - distant) * resolved;
+    float rib = 1.0 - smoothstep(0.0, 0.14, abs(side));
+    albedo *= 1.0 + fold * (0.25 * rib - 0.12 * side * side);
+    ndl *= 1.0 + fold * 0.36 * across * (smoothstep(-0.15, 0.15, side) - 0.5);
+    ndl = mix(ndl, max(lighting.to_light.z, 0.0), distant * 0.8);
+    transmission *= 1.0 - 0.7 * distant;
     vec3 sun = (ndl * 0.85 + transmission) * blade_shadow(v_world);
     vec3 light = (v_light + lighting.light.rgb * sun) * roots;
     vec3 surface = albedo * max(light, vec3(lighting.params.w));

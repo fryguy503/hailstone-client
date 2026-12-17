@@ -21,9 +21,20 @@ namespace hailstone::render {
 // upscalers/<name>/ that display.upscaler names) on the same frames, in FSR 3.1's place; Fsr3, then Taa, without it.
 enum class Upscaler : std::uint8_t { Fsr1, Taa, Fsr3, External };
 
+// Who sharpens a temporal upscaler's picture (Taa, Fsr3, External) at `sharpness` (display.sharpness, 0..1):
+// nobody at 0; a provider that sharpens itself (HAILSTONE_UPSCALER_SHARPENS) does; else the client's RCAS
+// (shaders/fsr_rcas.frag) after the post pass. FSR 3.1 too: its own RCAS on two RGBA16F images costs more than the
+// client's on 10-bit ones for the same job (docs/graphics.md "AMD FSR 3.1").
+enum class Sharpening : std::uint8_t { None, Provider, ClientRcas };
+inline Sharpening temporal_sharpening(Upscaler mode, bool provider_sharpens, float sharpness) {
+    if (sharpness <= 0.0f) return Sharpening::None;
+    if (mode == Upscaler::External && provider_sharpens) return Sharpening::Provider;
+    return Sharpening::ClientRcas;
+}
+
 // The target must be ready even when the live sharpness slider starts at zero.
 inline bool needs_sharpen_target(Upscaler mode, bool scaled, bool provider_sharpens) {
-    return scaled || mode == Upscaler::Taa ||
+    return scaled || mode == Upscaler::Taa || mode == Upscaler::Fsr3 ||
            (mode == Upscaler::External && !provider_sharpens);
 }
 

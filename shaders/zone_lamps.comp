@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Each zone light's constants for zone.frag's lamp loop, once a frame (ZoneRenderer::share_light_grid): its colour
+// in linear (baked_to_linear) and its flicker (lamp_flicker), and for the characters' and objects' (light_grid.glsl
+// local_lamps) its linear colour at vision.w (modern_light_linear) and its radius squared; and each scene light's
+// linear colour for the dynamic light loops (modern_light_linear). With the very expressions the pixels used, so the
+// picture is the same to the bit.
+
+#include "lighting.glsl"
+
+layout(local_size_x = 64) in;
+
+// zone.frag's set 1 (VkContext::zone_scene_layout): the scene block, the lights (as light_grid.glsl declares them),
+// and what this writes.
+layout(set = 0, binding = 0) uniform Scene {
+    mat4 view_proj;
+    vec4 fog_color;
+    vec4 fog;
+    vec4 camera_pos;
+    SCENE_LIGHTING_FIELDS
+} scene;
+layout(std430, set = 0, binding = 1) readonly buffer ZoneLights {
+    vec4 grid;
+    uvec4 dims; // z: the light count
+    PointLightGpu lights[];
+} zone_lights;
+// light_grid.glsl's LampConstantsGpu.
+struct LampConstantsGpu {
+    vec4 zone;
+    vec4 lit;
+};
+layout(std430, set = 0, binding = 6) writeonly buffer LampConstants {
+    vec4 scene_lights[kMaxSceneLights];
+    LampConstantsGpu lamps[];
+} lamp_constants;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index < uint(kMaxSceneLights))
+        lamp_constants.scene_lights[index] = vec4(modern_light_linear(scene.lights[index].color.rgb), 0.0);
+    if (index >= zone_lights.dims.z) return;
+    vec3 color = zone_lights.lights[index].color.rgb;
+    float r = zone_lights.lights[index].position_radius.w;
+    lamp_constants.lamps[index].zone = vec4(baked_to_linear(color), lamp_flicker(index, color, scene.time.x));
+    // As local_lamps scaled it (vision.w is the same in the characters' and objects' lighting), and
+    // point_light_modern's reach (none without a radius).
+    lamp_constants.lamps[index].lit = vec4(modern_light_linear(color * scene.vision.w), r > 0.0 ? r * r : 0.0);
+}

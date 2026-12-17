@@ -75,8 +75,8 @@ Each function below names the capability it needs. docs/plugins.md "Capabilities
 | 0x004 | `target` | `/target`, `/assist`, `/xtarget`, ... |
 | 0x008 | `actions` | `/cast`, `/disc`, `/doability`, `/useitem`, `/attack`, the client actions in the `hailstone` module and host table |
 | 0x010 | `move` | `/face`, movement `/keypress`, `/follow`, `/sit`, `/stand`, `/nav`, ... |
-| 0x020 | `chat` | plain text, `/say`, `/tell`, channels, emotes |
-| 0x040 | `events` | `mq.event`, `OnIncomingChat`, `OnFilterChat` |
+| 0x020 | `chat` | plain text, `/say`, `/tell`, channels, emotes, `ucs_send` |
+| 0x040 | `events` | `mq.event`, `OnIncomingChat`, `OnFilterChat`, `ucs_channel`, `ucs_subscribe` |
 | 0x080 | `ui` | `mq.imgui`, `OnUpdateImGui`, plugin windows, options, menu entries |
 | 0x100 | `packets` | `on_packet`, `send_packet`, `OnPacket` |
 | 0x200 | `extend` | hooks, `set_flag`, `set_*` server knowledge |
@@ -937,6 +937,10 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `send_packet(stream, opcode, data)` | `packets` | sends a packet to the server |
 | `server_message(addon, payload)` | `net` | sends `payload` (at most 8192 bytes, any bytes) to the zone's server add-on named `addon` (OP_HailstoneAddonMessage, docs/protocol/rof2-packets.md "Hailstone add-on messages"); true when it went out. A stock EQEmu zone drops it |
 | `on_server_message(addon, fn)` | `net` | `fn(payload, addon)` for each message the zone's add-on `addon` sends this client; it counts as a packet hook and lasts until the script ends |
+| `ucs_channel(name [, joined_only])` | `events` | Select one ordinary UCS channel for the script. Use `''` for the client's `HSAddons` default. Subscribing requests a join unless `joined_only` is true. Accepts no password. Returns true on selection or false and a reason |
+| `ucs_status()` | — | `disabled` (a command ban), `idle`, `offline`, `not joined`, `joining`, `full`, `unavailable` or `ready` for the [selected UCS channel](plugins.md#ucs-messages-between-players) |
+| `ucs_subscribe(topic, fn)` | `events` | `fn(sender, payload, topic)` runs on a script pulse for the given topic. Up to 16 topics per script. Pass nil to unsubscribe. Returns true or false and a reason |
+| `ucs_send(topic, payload)` | `chat` | send 1–180 printable ASCII bytes on the selected channel. Returns true on submission or false and a reason. Scripts only, as for `ucs_channel` and `ucs_subscribe` |
 | `ui_function(name, fn)` | `ui` | a function the script's windows call as `hs.Plugin("<script>").<name>(...)`. Not from a Lua social, nor `option` or `menu` |
 | `option{name, label, section, min, max, get, set}` | `ui` | an option in **Options > Addons**. Optional `section` groups options within the add-on. Omit it or use an empty string for General. A 0–1 range makes a switch. |
 | `menu(label, command)` | `ui` | an entry in the EQ menu's Plugins submenu that runs `command` |

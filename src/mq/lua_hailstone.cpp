@@ -3,6 +3,7 @@
 //   extend:  hailstone.hooks{...} (the core's questions, as HailstoneHooks), set_active, set_flag, set_player_classes,
 //            set_character_classes, set_class_name, register_class, set_pet_list, set_vitals
 //   packets: hailstone.on_packet(stream, direction, opcode, fn), hailstone.send_packet(stream, opcode, data)
+//   chat, events: hailstone.ucs_send(topic, payload), hailstone.ucs_channel(name, joined_only), ucs_subscribe(topic, fn)
 //   ui:      hailstone.ui_function(name, fn), hailstone.option{...}, hailstone.menu(label, command), and the
 //            script folder's ui/<pack>/ windows
 //   ui, extend: hailstone.ui_contribution{...}, hailstone.remove_ui_contribution(id)
@@ -39,6 +40,7 @@
 #include "game/zone_names.h"
 #include "mq/lua_script.h"
 #include "net/addon_message_packets.h"
+#include "net/chat_server.h"
 #include "net/game_connection.h"
 #include "net/social_packets.h"
 #include "plugin/lua_keep.h"
@@ -978,6 +980,100 @@ int l_on_server_message(lua_State* L) {
     return 0;
 }
 
+// ---------------------------------------------------------------- UCS add-on messages
+
+constexpr std::size_t kMaxUcsTopics = 16;
+constexpr std::size_t kMaxUcsInbox = 32;
+constexpr std::size_t kMaxUcsPerPulse = 8;
+
+int ucs_failure(lua_State* L, std::string_view reason) {
+    lua_pushboolean(L, false);
+    lua_pushlstring(L, reason.data(), reason.size());
+    return 2;
+}
+
+// Neither a number coerced to a string nor a topic truncated at a NUL names a subscription.
+std::string_view ucs_string(lua_State* L, int index) {
+    if (lua_type(L, index) != LUA_TSTRING) return {};
+    std::size_t size = 0;
+    const char* text = lua_tolstring(L, index, &size);
+    return {text, size};
+}
+
+int l_ucs_channel(lua_State* L) {
+    need_cap(L, plugin::kCapEvents, "hailstone.ucs_channel");
+    Script& s = Script::of(L);
+    if (s.social >= 0) return ucs_failure(L, "script only");
+    if (!(plugin::caller_caps() & plugin::kCapEvents)) return ucs_failure(L, "events denied");
+    if (lua_gettop(L) > 2 || (!lua_isnoneornil(L, 2) && !lua_isboolean(L, 2))) return ucs_failure(L, "invalid mode");
+    const bool joined_only = lua_toboolean(L, 2) != 0;
+    const auto channel = ucs_string(L, 1);
+    if (lua_type(L, 1) != LUA_TSTRING || (channel.empty() ? joined_only : !net::ucs_channel_ok(channel)))
+        return ucs_failure(L, "invalid channel");
+    // Store the request even when unavailable. Falling back could send data to the wrong audience.
+    if (!iequals(s.ucs_channel, channel) || s.ucs_joined_only != joined_only) {
+        s.ucs_channel = channel;
+        s.ucs_joined_only = joined_only;
+        refresh_ucs_hook(s, true);
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+int l_ucs_status(lua_State* L) {
+    Script& s = Script::of(L);
+    const auto* c = writable(s);
+    const std::string_view status = c ? c->ucs_status(s.ucs_channel, s.ucs_joined_only) : "offline";
+    lua_pushlstring(L, status.data(), status.size());
+    return 1;
+}
+
+int l_ucs_send(lua_State* L) {
+    need_cap(L, plugin::kCapChat, "hailstone.ucs_send");
+    Script& s = Script::of(L);
+    if (s.social >= 0) return ucs_failure(L, "script only");
+    if (!(plugin::caller_caps() & plugin::kCapChat)) return ucs_failure(L, "chat denied");
+    const auto topic = ucs_string(L, 1), payload = ucs_string(L, 2);
+    if (!net::ucs_topic_ok(topic)) return ucs_failure(L, "invalid topic");
+    if (!net::ucs_payload_ok(payload)) return ucs_failure(L, "invalid payload");
+    auto* c = writable(s);
+    if (!c) return ucs_failure(L, "offline");
+    const auto error = c->ucs_send(topic, payload, s.ucs_channel, s.ucs_joined_only);
+    if (!error.empty()) return ucs_failure(L, error);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+int l_ucs_subscribe(lua_State* L) {
+    need_cap(L, plugin::kCapEvents, "hailstone.ucs_subscribe");
+    Script& s = Script::of(L);
+    if (s.social >= 0) return ucs_failure(L, "script only");
+    const auto caps = s.caps & s.narrowed & plugin::caller_caps();
+    if (!(caps & plugin::kCapEvents)) return ucs_failure(L, "events denied");
+    const auto topic = ucs_string(L, 1);
+    if (!net::ucs_topic_ok(topic)) return ucs_failure(L, "invalid topic");
+    int ref = LUA_NOREF;
+    if (!lua_isnil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        if (!s.host->env.hooks) return ucs_failure(L, "unavailable");
+        if (s.ucs_topics.size() >= kMaxUcsTopics && !s.ucs_topics.contains(topic))
+            return ucs_failure(L, "too many topics");
+        lua_pushvalue(L, 2);
+        ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    if (auto it = s.ucs_topics.find(topic); it != s.ucs_topics.end()) {
+        luaL_unref(L, LUA_REGISTRYINDEX, it->second.ref);
+        s.ucs_topics.erase(it);
+        // A replacement must not inherit messages addressed to the old handler.
+        std::erase_if(s.ucs_inbox, [&](const auto& message) { return message.topic == topic; });
+    }
+    if (ref != LUA_NOREF)
+        s.ucs_topics.emplace(topic, Script::UcsSubscription{ref, caps, plugin::may_inherit_tlo_proof(s.tlo_caller)});
+    refresh_ucs_hook(s);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 // ---------------------------------------------------------------- ui
 
 // A Lua social cannot add to the client's UI: what it adds would call into its state by a name it does not own (its
@@ -1802,6 +1898,45 @@ int l_set_max_camera_distance(lua_State* L) {
 
 } // namespace
 
+void refresh_ucs_hook(Script& s, bool channel_changed) {
+    auto* hooks = s.host->env.hooks;
+    if (!hooks) return;
+    const bool listen = !s.ucs_topics.empty() && (s.caps & plugin::kCapEvents) && s.status == Script::Status::Running;
+    if (listen == s.ucs_hooked && !channel_changed) return;
+    if (s.ucs_hooked) hooks->remove_ucs(s.owner);
+    s.ucs_inbox.clear();
+    s.ucs_hooked = listen;
+    if (!listen) return;
+    // Never call Lua from the connection update. Take only matching topics and bound the backlog.
+    hooks->on_ucs(s.owner, [&s](std::string_view sender, std::string_view topic, std::string_view payload) {
+        if (s.stop_requested || s.ucs_inbox.size() >= kMaxUcsInbox || !s.ucs_topics.contains(topic)) return;
+        s.ucs_inbox.push_back({std::string(sender), std::string(topic), std::string(payload)});
+    }, s.ucs_channel, s.ucs_joined_only);
+}
+
+void deliver_ucs_messages(Script& s) {
+    const auto start = Clock::now();
+    for (std::size_t i = 0; i < kMaxUcsPerPulse && !s.ucs_inbox.empty() && usable(s); ++i) {
+        auto message = std::move(s.ucs_inbox.front());
+        s.ucs_inbox.pop_front();
+        const auto it = s.ucs_topics.find(message.topic);
+        if (it == s.ucs_topics.end()) continue;
+        const auto sub = it->second; // the callback can replace or unsubscribe itself
+        const auto caps = s.caps & s.narrowed & sub.caps & plugin::caller_caps();
+        if (!(caps & plugin::kCapEvents) || !lua_checkstack(s.L, 4)) continue;
+        lua_rawgeti(s.L, LUA_REGISTRYINDEX, sub.ref);
+        lua_pushlstring(s.L, message.sender.data(), message.sender.size());
+        lua_pushlstring(s.L, message.payload.data(), message.payload.size());
+        lua_pushlstring(s.L, message.topic.data(), message.topic.size());
+        plugin::CallerScope scope(caps, s.name,
+                                  sub.tlo_allowed ? plugin::WeakTloCaller(s.tlo_caller) : plugin::WeakTloCaller{});
+        const auto before = std::exchange(s.narrowed, caps);
+        call_script(s, 3, 0);
+        s.narrowed = before;
+        if (Clock::now() - start >= std::chrono::milliseconds(kSliceMs)) break;
+    }
+}
+
 void register_hailstone(lua_State* L) {
     lua_newtable(L);
     Script& script=Script::of(L);
@@ -1850,6 +1985,10 @@ void register_hailstone(lua_State* L) {
              {"send_packet", l_send_packet},
              {"server_message", l_server_message},
              {"on_server_message", l_on_server_message},
+             {"ucs_channel", l_ucs_channel},
+             {"ucs_status", l_ucs_status},
+             {"ucs_send", l_ucs_send},
+             {"ucs_subscribe", l_ucs_subscribe},
              {"ui_function", l_ui_function},
              {"option", l_option},
              {"menu", l_menu},

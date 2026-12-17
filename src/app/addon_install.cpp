@@ -199,14 +199,6 @@ void undo_journal(const fs::path& data_dir) {
     }
 }
 
-bool holds_a_file(const fs::path& folder) {
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator();
-         it.increment(ec))
-        if (!it->is_directory(ec)) return true;
-    return false;
-}
-
 bool journal_done(const fs::path& data_dir) {
     auto text = read_text_file(addons_dir(data_dir) / "journal.txt");
     return text && (text->ends_with("done\n") || text->ends_with("done\r\n"));
@@ -226,6 +218,21 @@ void remove_empty_dirs(const fs::path& root, bool self) {
     for (const auto& d : dirs)
         if (fs::is_empty(d, ec)) fs::remove(d, ec);
     if (self && fs::is_empty(root, ec)) fs::remove(root, ec);
+}
+
+// Older installs could leave the player's only copy here even after marking the journal done.
+// Treat an unreadable directory as occupied, and never reuse it if moving it aside failed.
+bool preserve_previous(const fs::path& dir) {
+    const fs::path previous = dir / "previous";
+    std::error_code ec;
+    remove_empty_dirs(previous, true);
+    if (!fs::exists(previous, ec)) return !ec;
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    const fs::path kept = dir / ("kept-" + std::to_string(stamp));
+    fs::rename(previous, kept, ec);
+    if (ec) log::warn("Add-ons: cannot move addons/previous/ aside: {}", ec.message());
+    else log::warn("Add-ons: files left in addons/previous/ are kept in {}", path_utf8(kept));
+    return !ec;
 }
 
 // Removes `dir` while it is empty, then its parent the same way, up to `stop` (which stays).
@@ -1412,32 +1419,6 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
     return write_unpacked(data_dir, m.name, zip, files, runnable, error);
 }
 
-namespace {
-// Moves the player's files an install replaced out of previous/<name>/ into kept-<time>/<name>/, never removed by the
-// client. One that cannot be moved leaves all of previous/<name>/ renamed aside instead, so nothing of theirs is lost.
-bool keep_players_files(const fs::path& dir, const fs::path& prev, const std::string& name,
-                        const std::vector<std::string>& paths) {
-    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-    const fs::path kept = dir / ("kept-" + std::to_string(stamp)) / rel(name);
-    std::error_code ec;
-    for (const auto& p : paths) {
-        fs::create_directories((kept / rel(p)).parent_path(), ec);
-        if (!ec) fs::rename(prev / rel(p), kept / rel(p), ec);
-        if (ec) {
-            const fs::path all = dir / ("kept-" + std::to_string(stamp) + "-previous");
-            std::error_code ec2;
-            fs::rename(prev, all, ec2);
-            log::warn("Add-ons: {}: cannot keep {} aside ({}); previous/{} is kept as {}{}", name, p, ec.message(),
-                      name, path_utf8(all), ec2 ? " (failed: " + ec2.message() + ")" : std::string());
-            return !ec2;
-        }
-    }
-    log::warn("Add-ons: {} replaced {} file(s) it had not put there; they are kept in {}", name, paths.size(),
-              path_utf8(kept));
-    return true;
-}
-} // namespace
-
 bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::string* error) {
     const fs::path dir = addons_dir(data_dir);
     const fs::path src = dir / "new" / rel(addon.name);
@@ -1484,8 +1465,11 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
             if (error) *error = "the unpacked package is gone: download it again";
             return false;
         }
-    remove_quietly(prev);
     fs::create_directories(dir, ec);
+    if (!preserve_previous(dir)) {
+        if (error) *error = "cannot preserve a previous add-on backup";
+        return false;
+    }
     Journal journal(data_dir);
     if (!journal.ok()) {
         if (error) *error = "cannot write the add-ons' journal";
@@ -1495,7 +1479,7 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
         journal.close();
         undo_journal(data_dir);
         remove_quietly(dir / "journal.txt");
-        remove_quietly(prev);
+        preserve_previous(dir);
         log::warn("Add-ons: {} not installed: {}", addon.name, why);
         if (error) *error = why;
         return false;
@@ -1513,20 +1497,20 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     // the old files out, then the new ones in, whose places the first batch empties.
     std::vector<std::string> moved_out;
     std::vector<std::pair<fs::path, fs::path>> batch;
+    // Journal the player's files straight to their permanent backup. Undo can still restore them,
+    // and no interruption after the commit can strand them in the disposable previous/ folder.
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    const fs::path kept = dir / ("kept-" + std::to_string(stamp)) / rel(addon.name);
+    std::size_t theirs = 0;
     for (const auto& p : out) {
         if (!fs::exists(target / rel(p), ec) || fs::is_directory(target / rel(p), ec)) continue;
-        batch.emplace_back(target / rel(p), prev / rel(p));
+        const bool shipped = old && std::any_of(old->files.begin(), old->files.end(),
+                                                [&](const AddonFile& f) { return f.path == p; });
+        if (!shipped) ++theirs;
+        batch.emplace_back(target / rel(p), (shipped ? prev : kept) / rel(p));
         moved_out.push_back(p);
     }
     if (!journal.moves(batch, &why)) return undo(why);
-    // A file moved out that the earlier version did not ship (a first install's, or a name only this version ships)
-    // is the player's own: a hand install's settings, say. It is kept aside once installed, not removed with prev.
-    std::vector<std::string> theirs;
-    for (const auto& p : moved_out) {
-        const bool shipped = old && std::any_of(old->files.begin(), old->files.end(),
-                                                [&](const AddonFile& f) { return f.path == p; });
-        if (!shipped) theirs.push_back(p);
-    }
     // Only the folders in a new file's way: any other empty folder (one a script made for its saves, or the
     // player's) is not this install's to take.
     for (const auto& f : addon.files)
@@ -1558,8 +1542,10 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     journal.close();
     remove_quietly(dir / "journal.txt");
     remove_quietly(dir / "installed.prev.txt");
-    // previous/ is left as it is when the player's files could not be moved out of it nor it renamed (the log says).
-    if (theirs.empty() || keep_players_files(dir, prev, addon.name, theirs)) remove_quietly(prev);
+    if (theirs != 0)
+        log::warn("Add-ons: {} replaced {} file(s) it had not put there; they are kept in {}", addon.name, theirs,
+                  path_utf8(kept));
+    remove_quietly(prev);
     remove_quietly(src);
     // The earlier version's folders its files left empty, and only those.
     for (const auto& p : moved_out) remove_empty_parents((target / rel(p)).parent_path(), target);
@@ -1593,7 +1579,10 @@ bool remove_addon(const fs::path& data_dir, std::string_view name, std::string* 
         }
     const fs::path prev = dir / "previous" / rel(addon.name);
     const fs::path target = addon_folder(data_dir, addon);
-    remove_quietly(prev);
+    if (!preserve_previous(dir)) {
+        if (error) *error = "cannot preserve a previous add-on backup";
+        return false;
+    }
     Journal journal(data_dir);
     if (!journal.ok()) {
         if (error) *error = "cannot write the add-ons' journal";
@@ -1615,7 +1604,7 @@ bool remove_addon(const fs::path& data_dir, std::string_view name, std::string* 
         journal.close();
         undo_journal(data_dir);
         remove_quietly(dir / "journal.txt");
-        remove_quietly(prev);
+        preserve_previous(dir);
         if (error) *error = why;
         return false;
     }
@@ -1734,32 +1723,15 @@ void addons_at_start(const fs::path& data_dir) {
                   "install left is looked at another start");
         return;
     }
-    bool keep_previous = false;
     if (fs::exists(dir / "journal.txt", ec)) {
         if (!journal_done(data_dir)) {
             log::warn("Add-ons: an install was cut off; it is undone");
             undo_journal(data_dir);
-            // Each file the undo knew of went back: one still in previous/ is a copy the journal does not name (a
-            // damaged journal, a move back that failed), maybe the only one of a replaced file. It is kept aside.
-            keep_previous = holds_a_file(dir / "previous");
         }
         remove_quietly(dir / "journal.txt");
     }
     remove_quietly(dir / "installed.prev.txt");
-    if (keep_previous) {
-        const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-        const fs::path kept = dir / ("kept-" + std::to_string(stamp));
-        fs::rename(dir / "previous", kept, ec);
-        if (ec)
-            log::warn("Add-ons: addons/previous/ still holds files the journal does not name, and cannot be moved "
-                      "aside: {}; it stays",
-                      ec.message());
-        else
-            log::warn("Add-ons: addons/previous/ still held files the journal does not name; they are kept in {}",
-                      kept.string());
-    } else {
-        remove_quietly(dir / "previous");
-    }
+    preserve_previous(dir);
     remove_quietly(dir / "new");
     const AddonRegistry reg = read_addon_registry(data_dir);
     if (reg.problem.empty()) {

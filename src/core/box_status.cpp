@@ -146,13 +146,24 @@ void send_box_command_later(const std::filesystem::path& dir, std::string_view u
     core::file_writer().replace(file_for(dir, username, ".cmd"), one_line(command) + "\n");
 }
 
+void clear_box_commands(const std::filesystem::path& dir, std::string_view username) {
+    std::error_code ec;
+    std::filesystem::remove(file_for(dir, username, ".cmd.reading"), ec);
+    std::filesystem::remove(file_for(dir, username, ".cmd"), ec);
+}
+
 std::optional<std::string> take_box_command(const std::filesystem::path& dir, std::string_view username) {
     const auto path = file_for(dir, username, ".cmd");
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return std::nullopt;
-    auto text = read_text_file(path);
-    std::filesystem::remove(path, ec);
-    if (!text) return std::nullopt;
+    // One consumer per account. Retry a failed read before claiming the next command.
+    const auto claimed = file_for(dir, username, ".cmd.reading");
+    if (!std::filesystem::exists(claimed, ec)) {
+        if (ec || !std::filesystem::is_regular_file(path, ec)) return std::nullopt;
+        std::filesystem::rename(path, claimed, ec);
+        if (ec) return std::nullopt;
+    }
+    auto text = read_text_file(claimed);
+    if (!text || text->empty() || !std::filesystem::remove(claimed, ec)) return std::nullopt;
     while (!text->empty() && (text->back() == '\n' || text->back() == '\r' || text->back() == ' ')) text->pop_back();
     return text;
 }

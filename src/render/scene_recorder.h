@@ -58,6 +58,10 @@ public:
     // Queues `job` in `lane`, to be recorded with a FrameInfo whose cmd is a secondary command buffer inside the
     // current target's rendering; inactive, runs it now on `frame`.
     void add(const FrameInfo& frame, const void* lane, Job job);
+    // Names the jobs queued since the last call (nullptr leaves them unnamed): each is recorded inside a capture
+    // tool's label of that name (render/debug_labels.h), in its own buffer, as a label may not span buffers.
+    // `name` has static storage. Inactive, nothing is queued and this does nothing.
+    void label(const char* name);
     // Records the queued jobs and executes them into frame.cmd, in the order they came. Call before the scene's
     // rendering ends (VkContext::begin_translucent, begin_overlay) and before anything the jobs read changes.
     void flush(const FrameInfo& frame);
@@ -78,6 +82,7 @@ private:
     struct Queued {
         Job job;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
+        const char* label = nullptr; // label's
     };
     VkCommandBuffer take(Pool& pool);
 
@@ -89,6 +94,7 @@ private:
     std::vector<Target> targets_;
     std::size_t target_ = 0; // add's
     std::vector<Queued> jobs_;
+    std::size_t labelled_ = 0; // the jobs label has named (or left unnamed)
     SceneLanes lanes_; // each job's lane and target
     // record's inheritance for each target, asked once a frame; the jobs point at these while they record.
     std::vector<VkCommandBufferInheritanceRenderingInfo> renderings_;

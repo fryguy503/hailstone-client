@@ -857,8 +857,11 @@ animations/<name>/ an installed animation pack (Animation packs above), beside t
   skips it.
 - Each move is on the disk before the next, and
   each unpacked file is flushed before it moves: a power cut leaves no empty file and no moved file without its line.
-- A file left in `previous/` after an undo (a lost or damaged journal, a failed move back) may be the only copy of the
-  player's old file, so `previous/` is renamed `kept-<time>/` with a warning in the log, not removed.
+- The first batch moves the player's own files straight to `kept-<time>/<name>/`. An unfinished install puts
+  them back from there. A completed install leaves them in that backup.
+- Older installs could leave the only copy in `previous/` even with a finished or missing journal. Startup and
+  rollback move any remaining files aside under `kept-<time>/`. If that fails, the files stay in place and the
+  next install or removal must preserve them before it can proceed.
 
 ## Settings (`hailstone.ini`)
 

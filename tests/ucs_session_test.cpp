@@ -16,6 +16,7 @@
 #include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "net/chat_server.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -571,6 +572,278 @@ TEST_CASE("UCS late replies from an abandoned endpoint cannot authenticate its r
     auto events = rig.events();
     REQUIRE(events.size() == 1);
     CHECK(events.front().fields == std::vector<std::string>{"SOE.EQ.test.Hero"});
+}
+
+TEST_CASE("UCS add-ons: two stock UCS sessions exchange a request and reply across zones without hailstone.cfg") {
+    // Each rig has its own UDP session. The mock UCS forwards the actual message bytes from one
+    // session to the other and supplies the sending character, just as it does for ordinary chat.
+    struct Player {
+        plugin::Hooks hooks;
+        std::unique_ptr<Rig> rig;
+        std::string name;
+        std::vector<std::string> inbox;
+
+        void connect(const std::string& character, std::uint16_t zone) {
+            name = character;
+            auto options = quick_options();
+            options.hooks = &hooks;
+            auto config = MockConfig::standard();
+            config.send_chat_server = true;
+            config.characters.front().name = character;
+            config.characters.front().zone_id = zone;
+            rig = std::make_unique<Rig>(std::move(config), options);
+            hooks.on_ucs(hooks.new_owner("peer"), [this](auto from, auto topic, auto payload) {
+                inbox.push_back(std::string(from) + "/" + std::string(topic) + "/" + std::string(payload));
+            }, "Raid42");
+            REQUIRE(rig->to_zone(name));
+            const auto& rules = rig->conn.server_rules();
+            CHECK_FALSE((rules && rules->configured));
+            REQUIRE(rig->until([&] { return !rig->server.ucs_log.empty(); }));
+            rig->server.ucs.send_reliable(mailbox_reply("SOE.EQ.mock." + name, 1));
+            REQUIRE(rig->until([&] { return rig->server.ucs_log.size() >= 3; }));
+            CHECK(rig->server.ucs_log[2].data == strings(0x02, {"", "join Raid42"}).data);
+            rig->server.ucs.send_reliable(strings(0x02, {"Raid42"}));
+            REQUIRE(rig->until([&] { return rig->conn.ucs_status("Raid42") == "ready"; }));
+            rig->chat();
+        }
+
+        void send_to(Player& other, std::string_view payload) {
+            auto& sent = rig->server.ucs_log;
+            const auto index = sent.size();
+            REQUIRE(rig->conn.ucs_send("demo", payload, "Raid42").empty());
+            REQUIRE(rig->until([&] { return sent.size() > index; }));
+            REQUIRE(sent[index].opcode == 0x02);
+            ByteReader command(sent[index].data);
+            REQUIRE(command.le<std::uint8_t>() == 0);
+            const auto text = command.cstring();
+            const std::string target = "#Raid42 ";
+            REQUIRE(text.starts_with(target));
+            other.rig->server.ucs.send_reliable(strings(0x03,
+                {"Raid42", "mock." + name, text.substr(target.size()), "SPAM:0:"}));
+            REQUIRE(other.rig->until([&] { return !other.inbox.empty(); }));
+        }
+    };
+    Player first, second;
+    first.connect("Aldren", 2);
+    second.connect("Mira", 1);
+    first.send_to(second, "ready?");
+    CHECK(second.inbox.front() == "Aldren/demo/ready?");
+    second.send_to(first, "ready");
+    CHECK(first.inbox.front() == "Mira/demo/ready");
+    CHECK(first.rig->chat().empty());
+    CHECK(second.rig->chat().empty());
+}
+
+TEST_CASE("UCS add-ons: shared channel delivery, chat isolation and teardown") {
+    ManualClock clock;
+    clock.hold();
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    options.hooks = &hooks;
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config), options);
+    bool autojoin = false;
+    SUBCASE("ordinary delivery") {}
+    SUBCASE("a player's autojoin takes priority and survives unloading") {
+        autojoin = true;
+        rig.conn.set_ui_ini([](std::string_view section, std::string_view key) -> std::optional<std::string> {
+            if (section == "ChatManager" && key == "ChannelAutoJoin") return "General,HSAddons";
+            return std::nullopt;
+        }, {});
+    }
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app) << "6723 Channel %1 %2: %3\n";
+    rig.conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return !rig.server.ucs_log.empty(); }));
+    const auto owner = hooks.new_owner("healers");
+    std::vector<std::string> messages;
+    const auto listen = [&] {
+        hooks.on_ucs(owner, [&](std::string_view sender, std::string_view topic, std::string_view body) {
+            messages.push_back(std::string(sender) + "/" + std::string(topic) + "/" + std::string(body));
+        });
+    };
+    listen();
+    CHECK(rig.conn.ucs_status() == "offline");
+    CHECK(rig.conn.ucs_status("A,B") == "invalid channel");
+    CHECK(rig.conn.ucs_send("test", "hello", "A:pass") == "invalid channel");
+    auto& peer = rig.server.ucs;
+    peer.send_reliable(mailbox_reply("SOE.EQ.mock.Gennro", 1));
+    auto& sent = rig.server.ucs_log;
+    // Login, the normal mailbox forwarding preference, then the channel join.
+    REQUIRE(rig.until([&] { return sent.size() >= 3; }));
+    if (autojoin) {
+        CHECK(sent[2].data == strings(0x02, {"", "join General,HSAddons"}).data);
+        peer.send_reliable(strings(0x02, {"General,HSAddons"}));
+        REQUIRE(rig.until([&] { return rig.conn.ucs_status() == "ready"; }));
+        hooks.remove_ucs(owner);
+        rig.step();
+        rig.conn.send_command("/list");
+        REQUIRE(rig.until([&] { return sent.size() >= 4; }));
+        CHECK(sent[3].data == strings(0x02, {";list", ""}).data);
+        return;
+    }
+    CHECK(sent.back().data == strings(0x02, {"", "join HSAddons"}).data);
+    CHECK(rig.conn.ucs_send("test", "hello") == "joining");
+    clock.advance(std::chrono::seconds(10));
+    CHECK(rig.conn.ucs_status() == "unavailable");
+    const auto channels = [&](const std::string& list) {
+        peer.send_reliable(strings(0x02, {list}));
+    };
+    channels("One,Two,Three,Four,Five,Six,Seven,Eight,Nine,Ten");
+    REQUIRE(rig.until([&] { return rig.conn.ucs_status() == "full"; }));
+    CHECK(sent.size() == 3);
+    channels("General,HSADDONS");
+    REQUIRE(rig.until([&] { return rig.conn.ucs_status() == "ready"; }));
+    rig.server.zone.send_reliable(strings(net::kOpChatBlockOn, {"Gennro"}));
+    REQUIRE(rig.until([&] { return rig.conn.chat_blocked(); }));
+    CHECK(rig.conn.ucs_send("test", "muted") == "chat blocked");
+    rig.server.zone.send_reliable(strings(net::kOpChatBlockOff, {"Gennro"}));
+    REQUIRE(rig.until([&] { return !rig.conn.chat_blocked(); }));
+    CHECK(rig.conn.ucs_send("BAD", "a") == "invalid topic");
+    CHECK(rig.conn.ucs_send("a", "x\ny") == "invalid payload");
+    CHECK_FALSE(net::ucs_topic_ok(std::string(33, 'a')));
+    CHECK_FALSE(net::ucs_topic_ok("x] y"));
+    CHECK_FALSE(net::ucs_payload_ok(std::string(181, 'x')));
+    CHECK_FALSE(net::ucs_payload_ok(std::string("a\0b", 3)));
+    CHECK(rig.conn.ucs_send("heals.v1", "50% %T").empty());
+    REQUIRE(rig.until([&] { return sent.size() == 4; }));
+    CHECK(sent.back().data == strings(0x02, {"", "#HSAddons [HS1:heals.v1] 50% %T"}).data);
+    CHECK(rig.conn.ucs_send("a", "one").empty());
+    CHECK(rig.conn.ucs_send("b", "two").empty());
+    CHECK(rig.conn.ucs_send("c", "three") == "rate limited");
+    clock.advance(std::chrono::seconds(1));
+    CHECK(rig.conn.ucs_send("c", std::string(180, 'x')).empty());
+    std::vector<std::string> visible;
+    hooks.on_chat(owner, [&](plugin::ChatLine& line) {
+        visible.push_back(line.text);
+        return plugin::Flow::Continue;
+    });
+    rig.chat();
+    const auto message = [&](std::string channel, std::string from, std::string body) {
+        peer.send_reliable(strings(0x03, {channel, from, body, "SPAM:0:"}));
+    };
+    message("HSAddons", "mock.Gennro", "[HS1:heals.v1] own echo");
+    message("HSAddons", "other.Healer", "[HS1:heals.v1] wrong world");
+    message("HSAddons", "mock.Healer", "[HS1:BAD] broken");
+    message("HSAddons", "mock.Healer", "[HS1:heals.v1] invalid\nbody");
+    message("hsaddons", "mock.Healer", "[HS1:heals.v1] 50% %T");
+    message("HSAddons", "mock.Healer", "ordinary speech");
+    message("General", "mock.Healer", "[HS1:heals.v1] other channel");
+    REQUIRE(rig.until([&] { return visible.size() >= 2; }));
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0] == "Healer/heals.v1/50% %T");
+    CHECK(visible[0].find("ordinary speech") != std::string::npos);
+    CHECK(visible[1].find("other channel") != std::string::npos);
+    CHECK(rig.chat().size() == 2);
+    hooks.remove_ucs(owner);
+    REQUIRE(rig.until([&] { return sent.size() == 8; }));
+    CHECK(sent.back().data == strings(0x02, {"", "leave HSAddons"}).data);
+    CHECK(rig.conn.ucs_status() == "idle");
+    channels("General");
+    REQUIRE(rig.until([&] { return rig.conn.chat_channels().size() == 1; }));
+    channels("HSAddons,General");
+    REQUIRE(rig.until([&] { return rig.conn.chat_channels().size() == 2; }));
+    listen();
+    CHECK(rig.conn.ucs_status() == "ready");
+    rig.step();
+    hooks.remove_ucs(owner);
+    rig.step();
+    CHECK(sent.size() == 8);
+    // The player owns this membership now. No subscription means no chat filtering.
+    message("HSAddons", "mock.Healer", "[HS1:heals.v1] unselected");
+    REQUIRE(rig.until([&] { return visible.size() >= 3; }));
+    CHECK(visible.back().find("unselected") != std::string::npos);
+    CHECK(messages.size() == 1);
+}
+
+TEST_CASE("UCS add-ons: quiet membership is shared by name and independent across channels") {
+    ManualClock clock;
+    clock.hold();
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    options.hooks = &hooks;
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config), options);
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return !rig.server.ucs_log.empty(); }));
+    auto& peer = rig.server.ucs;
+    const auto audio = hooks.new_owner("notifications"), raid = hooks.new_owner("chain");
+    const auto other = hooks.new_owner("another"), manual = hooks.new_owner("manual");
+    std::vector<std::string> inbox;
+    const auto listen = [&](plugin::Hooks::Owner id, const char* channel, bool joined_only = false) {
+        hooks.on_ucs(id, [&, id](auto, auto, auto payload) {
+            inbox.emplace_back(hooks.owner_name(id) + "/" + std::string(payload));
+        }, channel, joined_only);
+    };
+    listen(raid, "Raid42");
+    listen(audio, "RAID42");
+    listen(other, "Guild7");
+    listen(manual, "Friends", true);
+    const auto command = [&](std::size_t index, const char* expected) {
+        REQUIRE(rig.until([&] { return rig.server.ucs_log.size() > index; }));
+        CHECK(rig.server.ucs_log[index].data == strings(0x02, {"", expected}).data);
+    };
+    const auto list = [&](std::string names, std::string summary) {
+        peer.send_reliable(strings(0x02, {names}));
+        peer.send_reliable(strings(0x03, {"", "", summary}));
+    };
+    const auto send = [&](std::string channel, std::string body) {
+        peer.send_reliable(strings(0x03, {channel, "mock.Healer", body}));
+    };
+    peer.send_reliable(mailbox_reply("SOE.EQ.mock.Gennro", 1));
+    command(2, "join Raid42");
+    rig.chat();
+    CHECK(rig.conn.ucs_status() == "idle");
+    CHECK(rig.conn.ucs_status("Friends", true) == "not joined");
+    CHECK(rig.conn.ucs_send("demo", "no", "Friends", true) == "not joined");
+    list("Raid42", "Channels: 1=Raid42(1)");
+    REQUIRE(rig.until([&] { return rig.conn.ucs_status("raid42") == "ready"; }));
+    clock.advance(std::chrono::seconds(1));
+    command(3, "join Guild7");
+    list("Raid42,Guild7", "Channels: 1=Raid42(1),2=Guild7(1)");
+    peer.send_reliable(strings(0x04, {"Raid42", "mock.Mira"}));
+    peer.send_reliable(strings(0x05, {"Raid42", "mock.Mira"}));
+    send("Raid42", "[HS1:demo] first");
+    send("Guild7", "[HS1:demo] second");
+    REQUIRE(rig.until([&] { return inbox.size() == 3; }));
+    CHECK(inbox[0] == "chain/first");
+    CHECK(inbox[1] == "notifications/first");
+    CHECK(inbox[2] == "another/second");
+    CHECK(rig.chat().empty());
+    hooks.remove(raid);
+    rig.step();
+    REQUIRE(rig.conn.ucs_send("demo", "still here", "RAID42").empty());
+    command(4, "#RAID42 [HS1:demo] still here");
+    hooks.remove(audio);
+    command(5, "leave Raid42");
+    send("Raid42", "[HS1:demo] delayed echo");
+    list("Guild7", "Channels: 1=Guild7(1)");
+    send("Guild7", "[HS1:demo] still listening");
+    REQUIRE(rig.until([&] { return inbox.size() == 4; }));
+    CHECK(inbox.back() == "another/still listening");
+    CHECK(rig.chat().empty());
+    hooks.remove(other);
+    command(6, "leave Guild7");
+    list("", "You are not on any channels.");
+    // A player-managed membership and an explicit list response remain visible.
+    list("Friends", "Channels: 1=Friends(2)");
+    send("Friends", "[HS1:demo] hello");
+    REQUIRE(rig.until([&] { return inbox.size() == 5; }));
+    CHECK(inbox.back() == "manual/hello");
+    CHECK(rig.conn.ucs_status("Friends", true) == "ready");
+    const auto chat = rig.chat();
+    REQUIRE(chat.size() == 1);
+    CHECK(chat[0].text == "Channels: 1=Friends(2)");
+    hooks.remove(manual);
+    clock.advance(std::chrono::seconds(2));
+    rig.step();
+    rig.conn.send_command("/list");
+    REQUIRE(rig.until([&] { return rig.server.ucs_log.size() >= 8; }));
+    CHECK(rig.server.ucs_log[7].data == strings(0x02, {";list", ""}).data);
 }
 
 TEST_CASE("UCS chat displays literal percents and escapes them in replies") {

@@ -188,7 +188,10 @@ void GameConnection::autojoin_channels() {
     auto channels = ui_ini_get_ ? ui_ini_get_("ChatManager", "ChannelAutoJoin") : std::nullopt;
     if (!channels || channels->empty()) return;
     show_chat("Autojoining channels...", 0x122);
-    chat_server_->send_command("join " + *channels);
+    if (chat_server_->send_command("join " + *channels)) {
+        // Wait for the player's channel list before claiming a slot or ownership of a membership.
+        addon_ucs_.autojoin_deadline = session_now_ms() + 10000;
+    }
 }
 
 void GameConnection::show_with_line_breaks(const std::string& text) {

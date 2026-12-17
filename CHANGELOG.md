@@ -33,6 +33,27 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- **Anti-aliasing** in Options has a new choice, **SMAA**: it smooths edges in the finished picture for about a fifth of a millisecond at 4K, far less than 4x MSAA, and switches on and off without a restart. It can miss very thin lines and edges that crawl in motion. It runs only without MSAA and without a temporal upscaler; `display.smaa` and `--smaa` also take a preset (low, medium, high, ultra).
+- AMD FSR 3.1 takes slightly less GPU time: the client's own sharpening replaces FSR's. Sharpening now follows tone mapping, so the picture differs a little.
+- Fixed a UI error when opening **Shared defaults → Indicators** in Modern’s Nameplate Manager. Indicator scale now accepts fractional values from 0.5 to 2.5.
+- Hovering Drixies such as Illusionist Acored in the Plane of Knowledge can be clicked where they appear. Their names sit above them.
+- Three floating willows in West Karana now reach the ground with both the original and generated trees.
+- Coarse Lamp Light (Options, off by default): in modern lighting with the depth pre-pass on, the light of the zone's lamps, torches and spells is worked out once per 2 x 1 or 2 x 2 pixels, while sunlight, shadows of the sun and textures stay sharp. In lit cities such as the Bazaar this saves GPU time and power, with a difference that is hard to see. It works with every upscaler, including TAA and FSR 3.1, and needs anti-aliasing off and a GPU with variable-rate shading; elsewhere the zone is lit as before.
+- Grass in classic zones grows in small tufts even at low density. Nearby blades twist and catch the light, then blend smoothly into fuller cover at a distance.
+- Crowds of characters take less GPU time on AMD: their solid parts are drawn grouped by one-sided and two-sided surfaces instead of switching between them part by part. Exactly overlapping surfaces can break depth ties differently.
+- Lamp shadows take less GPU time with characters near lamps: each frame only the part of a lamp's shadow that characters changed is restored. The shadows are the same.
+- Target rings stay on the ground under players, NPCs and pets, even when viewed from above.
+- Modern water no longer draws white shoreline foam along the outlines of characters and objects in front of shallow water.
+- Modern merchants ignore clicks on goods that changed during a refresh. Filtering out a selected item also hides its Buy and Inspect buttons.
+- Add-ons can choose ordinary UCS channels, quietly join and leave them, and exchange short messages across zones without filling the chat window. No additional server setup is needed.
+- Add-on installs now back up player files before replacing them. Startup keeps leftover backups even if an older install finished or lost its journal.
+- Server file sync reports failed deletions and retries them at the next login.
+- Saving chat history at logout no longer duplicates lines when earlier writes are still queued.
+- A box window reading a focus or quit request no longer deletes a newer request that arrives during the read.
+- Lamp shadows take less GPU time: a character that a lamp's already-drawn shadow cube hides is left out of that lamp's shadow. The shadows are the same.
+- With the depth pre-pass on, the zone is coloured after the opaque objects and characters, so parts of the zone they hide are not shaded. The picture is the same, except that a surface at exactly the zone's depth now shows the zone.
+- Carried and spell lights take less GPU time in modern lighting, most of all on crowds: a light out of reach of a pixel, or on a surface turned away from it, is skipped before its colour and shadow are worked out, and each light's colour is prepared once a frame for the zone, and with the zone's lamps for characters and objects too. The picture is the same.
+- Zone lamps take less GPU time in modern lighting: each lamp's shadow entry, colour and flicker are prepared once a frame instead of being worked out again at every pixel. The picture is the same.
 - Animation packs can be installed from Add-ons (`kind animation`) and then picked as the **Animation pack** in Options. A creator may seal a pack's clips (`hailstone_sign seal-pack`) so they cannot simply be copied out of its folder; the manifests stay editable.
 - Lua scripts can call `ImGui.TableSetColumnIndex` (`ui.TableSetColumnIndex`); lazbis's BIS Check window stopped with "attempt to call a nil value (field 'TableSetColumnIndex')".
 - Crowds of characters take less GPU time: the nearest are drawn first, so those behind them are not shaded where they are hidden. Exactly overlapping surfaces can break depth ties differently.

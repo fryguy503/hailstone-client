@@ -1247,6 +1247,24 @@ address. A repeated reply leaves a connection with matching credentials alone.
 
 Tried live: `/join`, `/1 <text>` to the other client, `/friends <name>` and the list.
 
+#### Add-on data over UCS (Hailstone extension)
+
+[Add-on channels](../plugins.md#add-on-channels) use the existing UCS session
+and the normal `Mail` commands `join <channel>`, `#<channel> [HS1:<topic>] <payload>` and `leave <channel>`.
+There is no new opcode. The name addresses the channel even if another channel has just left and the slot
+numbers have changed. A send requires confirmed membership and passes the literal payload without slash
+command processing, percent expansion or chat macros.
+
+Only channels with active subscriptions or pending automatic departures reserve the `[HS1:` prefix.
+Before chat formatting the client checks
+the topic (`[a-z][a-z0-9_.-]{0,31}`), payload (1–180 bytes, ASCII 32–126), joined channel, UCS world and sender.
+It drops malformed frames, other worlds, ignored speakers and the local echo. The sender is the character
+from the UCS envelope. Channel selection and topic both have to match. EQEmu replies to an automatic join or
+leave with the updated `Mail` list and a `ChannelMessage` summary. A matching membership change suppresses only
+that following server summary. A player-requested list remains visible. There is no delivery receipt or
+confidentiality guarantee. Loopback tests in `tests/ucs_session_test.cpp` cover delivery across two
+independent sessions with no `hailstone.cfg`. The live chat check above covers ordinary UCS only.
+
 ### Zone chat copying
 
 | Opcode | Dir | Layout |

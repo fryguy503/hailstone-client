@@ -485,6 +485,15 @@ TEST_CASE("the opaque actors are drawn nearest first, ties by spawn id, then by 
     CHECK(order.empty());
 }
 
+TEST_CASE("the opaque actor pass is swept by rasteriser state: one-sided EQ, one-sided EQG, then two-sided") {
+    CHECK(ActorRenderer::opaque_state_group(false, false) == 0);
+    CHECK(ActorRenderer::opaque_state_group(false, true) == 1);
+    // Two-sided parts share one group whatever their winding: without culling the front face is not read.
+    CHECK(ActorRenderer::opaque_state_group(true, false) == 2);
+    CHECK(ActorRenderer::opaque_state_group(true, true) == 2);
+    CHECK(ActorRenderer::kOpaqueStateGroups == 3);
+}
+
 TEST_CASE("the shadow passes join a mesh's untextured parts whose index ranges follow on") {
     using Part = ActorRenderer::ShadowPart;
     const auto draws = [](const std::vector<Part>& parts) { return ActorRenderer::shadow_draws_of(parts); };

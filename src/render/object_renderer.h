@@ -117,7 +117,9 @@ public:
     // Whether a prepared instance reaches within `radius` of `light`; and those that do into face `face` of the
     // light's shadow cube (render/point_shadows.h), between VkContext::begin_point_shadow and end_point_shadow.
     bool any_in_reach(const glm::vec3& light, float radius) const;
-    void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius, std::uint32_t face);
+    // With `touched`, each instance drawn adds its bounds there.
+    void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius, std::uint32_t face,
+                           PointShadowTouched* touched = nullptr);
 
     bool drawable(int handle) const {
         const auto index = static_cast<std::size_t>(handle);

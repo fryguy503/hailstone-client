@@ -83,6 +83,8 @@ class LuaExtension;
 // script gave the client (its server extension, its UI) taken back.
 void register_hailstone(lua_State* L);
 void release_plugin(Script& s);
+void refresh_ucs_hook(Script& s, bool channel_changed = false);
+void deliver_ucs_messages(Script& s);
 // A live capability/activation or whole-hook-source change invalidates source-owned interactions.
 void invalidate_plugin_lifecycle(Script& s);
 // The script's mq.configDir: its own config/<name>/ in env.config_dir.
@@ -282,6 +284,20 @@ struct Script {
     std::vector<Event> events;
     bool chat_hooked = false;
     std::size_t packet_hooks = 0; // hailstone.on_packet registrations (they stay until the script ends)
+    // One hook per script. A subscription made by a narrowed caller keeps that ceiling until replaced.
+    struct UcsSubscription {
+        int ref;
+        std::uint32_t caps;
+        bool tlo_allowed;
+    };
+    struct UcsMessage {
+        std::string sender, topic, payload;
+    };
+    std::map<std::string, UcsSubscription, std::less<>> ucs_topics;
+    std::deque<UcsMessage> ucs_inbox;
+    std::string ucs_channel; // empty uses the client's shared channel
+    bool ucs_joined_only = false;
+    bool ucs_hooked = false;
     struct Queued {
         std::string name;
         std::vector<std::string> args; // {line, args...}

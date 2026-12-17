@@ -1211,6 +1211,122 @@ GPSTATE.whoOpen = true
     CHECK(r.no_errors());
 }
 
+TEST_CASE("UI packs (modern): merchant clicks and Buy stay with visible goods") {
+    PackRig r("modern");
+    r.run(kStockWindows);
+    r.run(R"lua(
+fake.shown.MerchantWnd = true
+fake.off.MW_Sell_Button = true
+fake.off.MW_ParcelPage = true
+stock = { sel = -1, rows = {
+  { "", "Class XXI Distiller", "", "3", "0", "0", "0", "" },
+  { "", "Perfected Distiller", "", "5", "0", "0", "0", "" },
+} }
+fake.lists.MerchantWnd = { ItemList = stock }
+local text, input, selectable = hs.WindowText, ui.InputTextWithHint, ui.Selectable
+local clicked, checkbox, button = ui.IsItemClicked, ui.Checkbox, ui.Button
+ui.Button = function(id, ...)
+  local hit = button(id, ...)
+  if id == "Buy##MW_Buy_Button" then
+    local x, y, x2, y2 = ui.GetItemRect()
+    rects.buy = { x, y, x2 - x, y2 - y }
+    holding = ui.IsItemActive()
+  end
+  return hit
+end
+hs.Money = function() return 4, 0, 0, 0 end
+ui.Checkbox = function(id, ...)
+  if id == "Affordable only##aff" and filter then filter = false return true, true end
+  return checkbox(id, ...)
+end
+ui.IsItemClicked = function(button)
+  if button == ui.Mouse.Right and inspectRow then inspectRow = false return true end
+  return clicked(button)
+end
+hs.WindowText = function(win, id, ...)
+  if win == "MerchantWnd" and id == "MW_SelectedItemLabel" then
+    return stock.rows[stock.sel + 1] and stock.rows[stock.sel + 1][2] or ""
+  end
+  return text(win, id, ...)
+end
+needle = "perf"
+ui.InputTextWithHint = function(id, ...)
+  if id == "##merchantsearch" then return needle end
+  return input(id, ...)
+end
+ui.Selectable = function(id, ...)
+  local hit = selectable(id, ...)
+  if id == "##row" and pick then pick = false return true end
+  return hit
+end
+)lua");
+    r.s->frames(3);
+    REQUIRE(r.saw("Perfected Distiller"));
+    auto buy = [&] {
+        r.run("forced['Buy##MW_Buy_Button'] = true");
+        r.s->frames(1);
+        CHECK(r.called("click MW_Buy_Button"));
+    };
+    SUBCASE("stock changes under the cached row without a change in count") {
+        r.run("stock.rows[1], stock.rows[2] = stock.rows[2], stock.rows[1]; pick = true");
+        r.s->frames(1);
+        CHECK_FALSE(r.called("listclick ItemList"));
+        r.run("pick = true");
+        r.s->frames(1);
+        CHECK(r.called("listclick ItemList 0"));
+        buy();
+    }
+    SUBCASE("right-click does not inspect a replacement at the same price") {
+        r.run("stock.rows[2][2] = 'Other Distiller'; inspectRow = true");
+        r.s->frames(1);
+        CHECK_FALSE(r.called("listclick ItemList"));
+        r.run("needle = 'other'; inspectRow = true");
+        r.s->frames(1);
+        CHECK(r.called("listclick ItemList 1"));
+    }
+    SUBCASE("an unaffordable selection cannot be bought but inventory sales still work") {
+        r.run("pick = true");
+        r.s->frames(1);
+        REQUIRE(r.called("listclick ItemList 1"));
+        r.run("filter = true; forced['Buy##MW_Buy_Button'] = true");
+        r.s->frames(1);
+        CHECK_FALSE(r.called("click MW_Buy_Button"));
+        r.run("fake.off.MW_Sell_Button = false; forced['Sell##MW_Sell_Button'] = true");
+        r.s->frames(1);
+        CHECK(r.called("click MW_Sell_Button"));
+    }
+    SUBCASE("releasing Buy after a refresh does not buy the replacement") {
+        r.run("pick = true");
+        r.s->frames(2);
+        r.mouse_to(r.centre("buy"));
+        r.button(ImGuiMouseButton_Left, true);
+        REQUIRE(r.truth("holding"));
+        r.run("stock.rows[2][2] = 'Perfected Replacement'");
+        r.s->frames(18); // past the quarter-second cache at 60 fps
+        REQUIRE(r.saw("Perfected Replacement"));
+        r.button(ImGuiMouseButton_Left, false);
+        CHECK_FALSE(r.called("click MW_Buy_Button"));
+        r.mouse_to(r.centre("buy"));
+        r.button(ImGuiMouseButton_Left, true);
+        r.button(ImGuiMouseButton_Left, false);
+        CHECK(r.called("click MW_Buy_Button"));
+    }
+    SUBCASE("a search hides the previous selection") {
+        r.run("pick = true");
+        r.s->frames(1);
+        REQUIRE(r.called("listclick ItemList 1"));
+        r.run("needle = 'class'; forced['Buy##MW_Buy_Button'] = true; forced['Inspect##MW_Inspect_Button'] = true");
+        r.s->frames(1);
+        CHECK_FALSE(r.called("click MW_Buy_Button"));
+        CHECK_FALSE(r.called("click MW_Inspect_Button"));
+        r.run("forced = {}; pick = true");
+        r.s->frames(1);
+        CHECK(r.called("listclick ItemList 0"));
+        buy();
+    }
+    CHECK(r.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): a merchant's Buy asked on its last frame does not press the next merchant's") {
     PackRig r("gamepad");
     r.run(kStockWindows);

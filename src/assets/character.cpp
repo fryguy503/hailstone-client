@@ -1707,18 +1707,49 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
     m.clips.emplace("", std::move(rest));
     make_classic_riding_clip(m);
 
-    // Rest-pose bounds.
-    std::vector<glm::mat4> world;
-    m.sample(m.clips.at(""), 0.0f, false, world);
-    glm::vec3 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
-    for (const auto& v : m.vertices) {
-        glm::vec3 p = glm::vec3(world[v.bones[0]] * glm::vec4(v.position, 1.0f));
-        lo = glm::min(lo, p);
-        hi = glm::max(hi, p);
-    }
-    m.bounds_min = m.vertices.empty() ? glm::vec3(0.0f) : lo;
-    m.bounds_max = m.vertices.empty() ? glm::vec3(0.0f) : hi;
+    m.measure_wld_bounds();
     return m;
+}
+
+void CharacterModel::measure_wld_bounds() {
+    hover.reset();
+    bounds_min = bounds_max = glm::vec3(0.0f);
+    if (vertices.empty()) return;
+
+    // WLD vertices are rigidly bound to one bone. Preserve the rest box for previews and tools.
+    std::vector<glm::mat4> world;
+    const auto point = [&](const SkinnedVertex& v) {
+        return glm::vec3(world[v.bones[0]] * glm::vec4(v.position, 1.0f));
+    };
+    const auto& rest = clips.at("");
+    sample(rest, 0.0f, false, world);
+    bounds_min = bounds_max = point(vertices.front());
+    for (const auto& v : vertices) {
+        const glm::vec3 p = point(v);
+        bounds_min = glm::min(bounds_min, p);
+        bounds_max = glm::max(bounds_max, p);
+    }
+
+    // Drixies hover entirely above their rest box. Keep ordinary stances on the rest top, and
+    // give a hovering body a fixed top from its standing pose so the plate never bobs with the wings.
+    const auto& stand = first_clip({"P01", "O01"});
+    if (&stand == &rest) return;
+    sample(stand, 0.0f, false, world);
+    float top = bounds_max.z;
+    for (const auto& v : vertices) {
+        const float z = point(v).z;
+        if (!(z > bounds_max.z)) return;
+        top = std::max(top, z);
+    }
+
+    // Both picking and culling need a conservative sphere before the current pose is available.
+    const auto limits = bone_reach(*this);
+    float reach = 0.0f;
+    for (const auto& v : vertices) {
+        const auto& limit = limits[v.bones[0]];
+        reach = std::max(reach, limit.x + limit.y * glm::length(v.position));
+    }
+    hover = HoverBounds{top, reach};
 }
 
 // An actor drawn by a plain DMSprite (no skeleton): the ships and boats of the character archives (BOAT, SHIP,

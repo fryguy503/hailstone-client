@@ -530,6 +530,7 @@ add_library(hailstone_engine STATIC
   src/render/pipeline_cache.cpp
   src/render/gpu.cpp
   src/render/gpu_timer.cpp
+  src/render/debug_labels.cpp
   src/render/zone_geometry.cpp
   src/render/zone_renderer.cpp
   src/render/zone_visibility.cpp
@@ -537,6 +538,7 @@ add_library(hailstone_engine STATIC
   src/render/sky_renderer.cpp
   src/render/cloud_renderer.cpp
   src/render/temporal.cpp
+  src/render/smaa.cpp
   src/render/upscaler_provider.cpp
   src/render/frame_gen.cpp
   src/render/fsr3_upscaler.cpp
@@ -945,12 +947,15 @@ set(HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 Bastion plugins with popup slots after hosted add-on services")
 set(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of released Windows x64 Bastion plugins with popup slots after Options sections")
+set(HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256 "" CACHE STRING
+    "SHA-256 digests of Windows x64 Bastion plugins with popup slots after paged spawn reads")
 set(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with the earlier world placement API")
 foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256
-                                 HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+                                 HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256
+                                 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
   if("${${legacy_sdk_option}}" STREQUAL "")
     continue()
   endif()
@@ -1093,6 +1098,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/fg_scatter.comp
   shaders/fg_fill.comp
   shaders/zone_visibility.comp
+  shaders/zone_lamps.comp
   shaders/ray_lighting.comp
   shaders/cloud_noise.comp
   shaders/clouds.comp
@@ -1103,8 +1109,13 @@ hailstone_add_shaders(hailstone_shaders
 add_dependencies(hailstone_engine hailstone_shaders)
 hailstone_add_shader_variant(hailstone_actor_preview_shader actor_preview.frag shaders/actor.frag -DHAILSTONE_PREVIEW=1)
 add_dependencies(hailstone_engine hailstone_actor_preview_shader)
+# The zone's light pass (render/zone_light_pass.h): zone.frag without its sample mask write.
+hailstone_add_shader_variant(hailstone_zone_light_shader zone_light.frag shaders/zone.frag -DHAILSTONE_ZONE_LIGHT=1)
+add_dependencies(hailstone_engine hailstone_zone_light_shader)
 hailstone_add_fsr3_shaders(hailstone_fsr3_shaders)
 add_dependencies(hailstone_engine hailstone_fsr3_shaders)
+hailstone_add_smaa_shaders(hailstone_smaa_shaders)
+add_dependencies(hailstone_engine hailstone_smaa_shaders)
 
 # The client's folder (docs/layout.md): the build makes it in build/hailstone/, as an install does. The binary,
 # shaders/, ui/ and the runtime DLLs; the data Hailstone writes (hailstone.ini, servers/, logs/ ...) lands beside them,
@@ -1231,6 +1242,7 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE DESTINATION . RENAME LICENSE.t
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md DESTINATION .)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/nameplate-manager.txt
               ${CMAKE_CURRENT_SOURCE_DIR}/licenses/meshoptimizer.txt DESTINATION licenses)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/LICENSE.txt DESTINATION licenses RENAME smaa.txt)
 install(FILES "${dr_libs_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME dr_libs.txt)
 install(FILES "${ogg_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libogg.txt)
 install(FILES "${vorbis_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libvorbis.txt)
@@ -1426,6 +1438,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/login_launch_test.cpp
     tests/login_token_session_test.cpp
     tests/gpu_fallbacks_test.cpp
+    tests/zone_light_pass_test.cpp
+    tests/debug_labels_test.cpp
     tests/gpu_requirements_test.cpp
     tests/graphics_tier_test.cpp
     tests/gpu_ipc_test.cpp
@@ -1845,6 +1859,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/camera_shake_test.cpp
     tests/iso_camera_test.cpp
     tests/temporal_test.cpp
+    tests/smaa_test.cpp
+    tests/anti_aliasing_option_test.cpp
     tests/upscaler_provider_test.cpp
     tests/frame_gen_test.cpp
     tests/click_intent_test.cpp
@@ -1938,6 +1954,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/gltf_character_test.cpp
     tests/animation_packs_test.cpp
     tests/pack_seal_test.cpp
+    tests/animation_pack_install_test.cpp
     tests/gltf_mesh_test.cpp
     tests/actor_glows_test.cpp
     tests/extension_hooks_test.cpp

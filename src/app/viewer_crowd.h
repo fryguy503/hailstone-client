@@ -12,6 +12,7 @@
 
 #include <glm/vec2.hpp>
 
+#include "game/light_list.h"
 #include "game/world_state.h"
 
 namespace hailstone::app {
@@ -25,6 +26,8 @@ inline constexpr float kCrowdFirstRow = 12.0f;
 inline constexpr float kCrowdHalfAngleDegrees = 30.0f;
 // The first NPC's spawn id; the rest follow in order. The world has no player (player_id 0).
 inline constexpr std::uint32_t kCrowdFirstId = 1;
+// --crowd-lights: the carried light types (game::carried_light) the lit NPCs hold in turn, 1 (a candle) to this one.
+inline constexpr std::uint8_t kCrowdLastLightType = 15;
 
 // One step of the rotation the NPCs take their race and gender from. `player`: a player race, dressed in armour.
 struct CrowdRace {
@@ -47,6 +50,7 @@ struct CrowdMember {
     CrowdPose pose = CrowdPose::Stand;
     std::uint8_t armor = 0; // a player race's armour material on slots 1-6 (0 cloth .. 3 plate)
     std::uint8_t face = 0;  // a player race's face
+    std::uint8_t light = 0; // the light type it carries (game::carried_light), 0 none
 };
 
 // `count` places in rows across the view of a camera at `camera` looking along `yaw` (radians, counterclockwise from
@@ -55,8 +59,10 @@ struct CrowdMember {
 // outward, so the last row, holding what is left, stays about centred and a bigger count starts with the same places.
 std::vector<glm::vec2> crowd_places(int count, glm::vec2 camera, float yaw);
 // The crowd on crowd_places: member i takes races[i % races.size()], faces the camera turned a little either way,
-// and walks or sits by its index. Empty without races.
-std::vector<CrowdMember> plan_crowd(int count, glm::vec2 camera, float yaw, std::span<const CrowdRace> races);
+// and walks or sits by its index. The first `lights` (the nearest rows) carry a light, types 1 ..
+// kCrowdLastLightType in turn. Empty without races.
+std::vector<CrowdMember> plan_crowd(int count, glm::vec2 camera, float yaw, std::span<const CrowdRace> races,
+                                    int lights = 0);
 // The NPC spawn for `m`, its z `floor` (the caller adds heights.avatar_height once WorldState::set_heights and
 // make_actors have run), drawn where it stands (display_valid).
 game::Spawn crowd_spawn(const CrowdMember& m, float floor);
@@ -65,5 +71,14 @@ game::Spawn crowd_spawn(const CrowdMember& m, float floor);
 // appearance, and no model lookup is pending (render::ActorRenderStats' instances, undressed and
 // model_lookups.pending).
 bool crowd_dressed(std::size_t instances, std::size_t undressed, std::size_t pending_lookups);
+
+// The crowd's carried lights, as the client makes another carrier's (game::spawn_carried_light at the client's
+// default Carried Light and Carried Light Reach), in spawn id order.
+std::vector<game::LightSource> crowd_carried_lights(const game::WorldState& world);
+// The client's order of the scene lights (ClientApp::scene_lighting): the carried lights within `range` of `center`
+// (game::select_carried_lights, no player light) ahead of `lights`, game::select_lights' list whose first `effects`
+// are dynamic, all cut at `budget`. Returns how many carried lights lead.
+std::size_t put_carried_first(std::vector<game::LightSource>& lights, std::span<const game::LightSource> carried,
+                              std::size_t effects, const glm::vec3& center, float range, std::size_t budget);
 
 } // namespace hailstone::app

@@ -554,6 +554,14 @@ struct CharacterModel {
     // Rest-pose bounds in model space (Z up, the front faces +X).
     glm::vec3 bounds_min{0.0f};
     glm::vec3 bounds_max{0.0f};
+    // Some WLD rigs lift the entire body above the rest pose to hover. Keep a stable name height and
+    // a reach across animations for these rigs, separate from the rest box and the file's radius.
+    struct HoverBounds {
+        float top, reach;
+    };
+    std::optional<HoverBounds> hover;
+    float standing_top() const { return hover ? hover->top : bounds_max.z; }
+    void measure_wld_bounds();
     // The skeleton's bounding radius (WLD 0x10 flag 2), unscaled; 0 when the
     // file gives none. The actor's GetBoundingRadius is this x its scale.
     float bounding_radius = 0.0f;

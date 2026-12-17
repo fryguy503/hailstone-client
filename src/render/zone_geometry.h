@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -24,6 +25,10 @@ struct ZoneGpuVertex {
     glm::vec4 sway() const { return light_or_sway.w < 0.0f ? glm::vec4(0.0f) : light_or_sway; }
 };
 static_assert(sizeof(ZoneGpuVertex) == 60);
+
+// Three classic West Karana willows stand above the terrain. Only their drawn roots change.
+bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin);
+void extend_willow_base(std::span<ZoneGpuVertex> vertices, float origin_z);
 
 // Reuse the local numbering across chunks. A chunk may reference a handful of vertices spread across the zone.
 class ZoneVertexOrder {

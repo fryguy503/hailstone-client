@@ -46,6 +46,7 @@ struct Host {
     plugin::Policy policy;
     mq::Registry reg;
     mq::Context ctx;
+    net::GameConnection* connection = nullptr;
     mq::MapFilters filters;
     std::vector<std::string> printed, sent;
     std::vector<std::pair<plugin::Stream, net::AppPacket>> packets; // hailstone.send_packet and friends
@@ -92,6 +93,7 @@ struct Host {
         se.policy = &policy;
         se.registry = &reg;
         se.context = ce.context;
+        se.connection = [this] { return connection; };
         se.print = ce.echo;
         se.run = ce.run;
         se.dirs = {lua_dir};
@@ -2797,6 +2799,253 @@ print('on', pcall(hailstone.on_server_message, 'smoke_core', function() end))
     CHECK(printed_part(n, "send false"));
     CHECK(printed_part(n, "on false"));
     CHECK(n.packets.empty());
+}
+
+TEST_CASE("MQ Lua: UCS checks the exact topic and payload before sending, with no chat fallback") {
+    Host h(plugin::kCapRead | plugin::kCapChat | plugin::kCapEvents);
+    h.write("send.lua", R"(
+local client = require('hailstone')
+print('status', client.ucs_status())
+print('valid', client.ucs_send('a.1-x_y', string.rep('~', 180)))
+print('badtopic', client.ucs_send('test\0suffix', 'hello'))
+print('badtype', client.ucs_send('test', 42))
+print('empty', client.ucs_send('test', ''))
+print('long', client.ucs_send('test', string.rep('a', 181)))
+print('control', client.ucs_send('test', 'one\ntwo'))
+print('case', client.ucs_subscribe('Test', function() end))
+print('length', client.ucs_subscribe(string.rep('a', 33), function() end))
+)");
+    REQUIRE(h.scripts->run("send", {}));
+    h.finish("send");
+    CHECK(h.printed_line("status offline"));
+    CHECK(h.printed_line("valid false offline"));
+    CHECK(h.printed_line("badtopic false invalid topic"));
+    for (const auto* tag : {"badtype", "empty", "long", "control"})
+        CHECK(h.printed_line(std::string(tag) + " false invalid payload"));
+    CHECK(h.printed_line("case false invalid topic"));
+    CHECK(h.printed_line("length false invalid topic"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    h.connection = h.world.conn.get();
+    REQUIRE(h.scripts->run("send", {}));
+    h.finish("send");
+    CHECK(h.printed_line("status idle"));
+    CHECK(h.printed_line("valid false idle"));
+    CHECK(h.sent.empty());
+    CHECK(h.packets.empty());
+}
+
+TEST_CASE("MQ Lua: a chat command ban disables both named and default UCS channels") {
+    Host h;
+    h.connection = h.world.conn.get();
+    net::GameConnectionTestAccess::set_server_rules(
+        *h.connection, plugin::parse_server_cfg("[commands]\nblock=/chat\n"));
+    h.write("blocked.lua", R"(
+local hs = require('hailstone')
+assert(hs.ucs_channel('Team1'))
+print('status', hs.ucs_status())
+print('send', hs.ucs_send('ready', 'one'))
+assert(hs.ucs_channel('Team1', true))
+print('manual', hs.ucs_status())
+assert(hs.ucs_channel(''))
+print('default', hs.ucs_status())
+)");
+    REQUIRE(h.scripts->run("blocked", {}));
+    h.finish("blocked");
+    CHECK(h.printed_line("status disabled"));
+    CHECK(h.printed_line("send false disabled"));
+    CHECK(h.printed_line("manual disabled"));
+    CHECK(h.printed_line("default disabled"));
+    CHECK(h.sent.empty());
+    CHECK(h.packets.empty());
+}
+
+TEST_CASE("MQ Lua: UCS channel choices are local to a script and move its existing subscriptions") {
+    Host h;
+    h.write("team.lua", R"(
+local hs = require('hailstone')
+local mq = require('mq')
+assert(hs.ucs_channel('Team1', false))
+local function received(sender, data, topic) print('team', data, topic) end
+assert(hs.ucs_subscribe('ready', received))
+assert(hs.ucs_subscribe('plan', received))
+mq.bind('/ucsfixture', function(name, mode)
+    assert(hs.ucs_channel(name == 'default' and '' or name, mode == 'manual'))
+end)
+)");
+    h.write("world.lua", R"(
+assert(hailstone.ucs_subscribe('ready', function(sender, data) print('world', data) end))
+)");
+    REQUIRE(h.scripts->run("team", {}));
+    REQUIRE(h.scripts->run("world", {}));
+    h.pulses(2);
+    h.hooks.ucs("Tara", "ready", "alpha", "TEAM1");
+    h.hooks.ucs("Tara", "ready", "beta", "hsaddons");
+    h.run("/ucsfixture team1 auto"); // same choice preserves pending messages
+    h.pulses(2);
+    CHECK(h.printed_line("team alpha ready"));
+    CHECK(h.printed_line("world beta"));
+    CHECK_FALSE(printed_part(h, "team beta"));
+    CHECK_FALSE(printed_part(h, "world alpha"));
+
+    h.hooks.ucs("Tara", "plan", "stale1", "Team1");
+    h.run("/ucsfixture Team2 manual");
+    h.hooks.ucs("Tara", "ready", "stale2", "Team1");
+    h.hooks.ucs("Tara", "plan", "gamma", "Team2");
+    h.hooks.ucs("Tara", "ready", "delta", "Team2");
+    h.pulses(3);
+    CHECK(h.printed_line("team gamma plan"));
+    CHECK(h.printed_line("team delta ready"));
+    h.hooks.ucs("Tara", "ready", "stale3", "Team2");
+    h.run("/ucsfixture Team2 auto"); // changing membership mode also clears the old queue
+    h.pulses(1);
+    h.run("/ucsfixture default auto");
+    h.hooks.ucs("Tara", "ready", "stale4", "Team2");
+    h.hooks.ucs("Tara", "ready", "again", "HSAddons");
+    h.pulses(2);
+    CHECK_FALSE(printed_part(h, "stale"));
+    CHECK(h.printed_line("team again ready"));
+    CHECK(h.printed_line("world again"));
+    CHECK(h.sent.empty());
+}
+
+TEST_CASE("MQ Lua: UCS rejects invalid channels and modes without changing the selected channel") {
+    Host h(plugin::kCapEvents);
+    h.write("choose.lua", R"(
+local hs = require('hailstone')
+assert(hs.ucs_channel(string.rep('x', 24), false))
+assert(hs.ucs_channel('Team1', true))
+for _, name in ipairs({42, false, '1Team', 'Two Names', 'Team1:extra', 'a\0b', string.rep('x', 25)}) do
+    local ok, why = hs.ucs_channel(name, false)
+    assert(not ok and why == 'invalid channel')
+end
+assert(not hs.ucs_channel('', true))
+assert(not hs.ucs_channel(nil, false))
+assert(not hs.ucs_channel('Other', 'false'))
+assert(not hs.ucs_channel('Other', true, 'extra'))
+assert(hs.ucs_subscribe('ready', function(sender, data) print('selected', data) end))
+)");
+    REQUIRE(h.scripts->run("choose", {}));
+    h.pulses(2);
+    REQUIRE(h.hooks.ucs_routes().size() == 1);
+    CHECK(h.hooks.ucs_routes().front().channel == "Team1");
+    CHECK(h.hooks.ucs_routes().front().joined_only);
+    h.hooks.ucs("Tara", "ready", "custom", "Team1");
+    h.hooks.ucs("Tara", "ready", "default");
+    h.pulses(2);
+    CHECK(h.printed_line("selected custom"));
+    CHECK_FALSE(h.printed_line("selected default"));
+}
+
+TEST_CASE("MQ Lua: UCS callbacks run on pulse, support replacement and can unsubscribe themselves") {
+    Host h(plugin::kCapRead | plugin::kCapEvents);
+    h.write("listen.lua", R"(
+local client = require('hailstone')
+local function receive(sender, payload, topic)
+    print('received', sender, payload, topic)
+    print('callback send', pcall(client.ucs_send, topic, 'reply'))
+    assert(client.ucs_subscribe(topic, nil))
+end
+assert(client.ucs_subscribe('party', function() error('replaced') end))
+assert(client.ucs_subscribe('party', receive))
+assert(client.ucs_subscribe('cures', receive))
+print('send', pcall(client.ucs_send, 'party', 'x'))
+)");
+    REQUIRE(h.scripts->run("listen", {}));
+    h.pulses(1);
+    CHECK(printed_part(h, "send false"));
+    REQUIRE(h.hooks.has_ucs_hooks());
+    h.allow_unlisted(plugin::kCapAll); // existing callbacks keep the registration's capability ceiling
+    h.scripts->policy_changed();
+    h.hooks.ucs("Alyx", "party.alt", "unrelated");
+    h.hooks.ucs("Alyx", "party", "next");
+    h.hooks.ucs("Alyx", "party", "stale");
+    CHECK_FALSE(printed_part(h, "received "));
+    h.pulses(3);
+    CHECK(h.printed_line("received Alyx next party"));
+    CHECK(printed_part(h, "callback send false"));
+    CHECK_FALSE(printed_part(h, "stale"));
+    CHECK_FALSE(printed_part(h, "unrelated"));
+    CHECK(h.hooks.has_ucs_hooks());
+    h.hooks.ucs("Rynn", "cures", "ready");
+    h.pulses(1);
+    CHECK(h.printed_line("received Rynn ready cures"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+}
+
+TEST_CASE("MQ Lua: UCS listeners and queued messages respect pause, policy and script lifetime") {
+    Host h(plugin::kCapRead | plugin::kCapChat);
+    h.write("denied.lua", R"(
+print('listen', pcall(hailstone.ucs_subscribe, 'raid', function() end))
+print('channel', pcall(hailstone.ucs_channel, 'Team1', false))
+)");
+    REQUIRE(h.scripts->run("denied", {}));
+    h.finish("denied");
+    CHECK(printed_part(h, "listen false"));
+    CHECK(printed_part(h, "channel false"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    h.allow_unlisted(plugin::kCapAll);
+    h.write("policy.lua", R"(
+assert(hailstone.ucs_subscribe('raid', function(sender, data) print('message', sender, data) end))
+require('mq').delay(100000)
+)");
+    REQUIRE(h.scripts->run("policy", {}));
+    h.pulses(1);
+    REQUIRE(h.hooks.has_ucs_hooks());
+    h.hooks.ucs("Tara", "raid", "stale1");
+    REQUIRE(h.scripts->pause("policy", true));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    REQUIRE(h.scripts->pause("policy", false));
+    h.hooks.ucs("Tara", "raid", "stale2");
+    h.allow_unlisted(plugin::kCapRead);
+    h.scripts->policy_changed();
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    h.hooks.ucs("Tara", "raid", "stale3");
+    h.allow_unlisted(plugin::kCapAll);
+    h.scripts->policy_changed();
+    h.hooks.ucs("Tara", "raid", "stale4");
+    h.scripts->policy_changed(); // channel policy can change with the same capabilities
+    h.hooks.ucs("Tara", "raid", "current");
+    h.pulses(4);
+    CHECK_FALSE(printed_part(h, "message Tara stale"));
+    CHECK(h.printed_line("message Tara current"));
+    CHECK(h.scripts->stop("policy"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+}
+
+TEST_CASE("MQ Lua: UCS bounds subscriptions, pending deliveries and work per pulse") {
+    Host h;
+    h.write("limit.lua", R"(
+local function report(_, data) print('item', data) end
+for i = 1, 16 do assert(hailstone.ucs_subscribe('test' .. i, report)) end
+print('limit', hailstone.ucs_subscribe('more', report))
+assert(hailstone.ucs_subscribe('test1', report))
+)");
+    REQUIRE(h.scripts->run("limit", {}));
+    h.pulses(2);
+    REQUIRE(h.printed_line("limit false too many topics"));
+    for (int i = 1; i <= 40; ++i) h.hooks.ucs("Alyx", "test1", std::to_string(i));
+    h.pulses(1);
+    CHECK(h.printed_line("item 1"));
+    CHECK_FALSE(h.printed_line("item 9"));
+    h.pulses(32);
+    CHECK(h.printed_line("item 32"));
+    CHECK_FALSE(h.printed_line("item 33"));
+    CHECK(h.scripts->stop("limit"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+}
+
+TEST_CASE("MQ Lua: a social cannot subscribe or send through the add-on UCS service") {
+    Host h(0);
+    allow_buttons(h, plugin::ButtonMode::Full, plugin::kCapAll);
+    REQUIRE(h.scripts->press_button(press(R"(
+print('channel', hailstone.ucs_channel('Team1', false))
+print('listen', hailstone.ucs_subscribe('demo', function() end))
+print('send', hailstone.ucs_send('demo', 'hello'))
+)")));
+    CHECK(h.printed_line("channel false script only"));
+    CHECK(h.printed_line("listen false script only"));
+    CHECK(h.printed_line("send false script only"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
 }
 
 TEST_CASE("MQ Lua: mq.delay takes math.huge and huge text as a long wait, and NaN as a bad time") {

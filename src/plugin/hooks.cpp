@@ -6,6 +6,7 @@
 #include <map>
 #include <variant>
 
+#include "core/ascii_case.h"
 #include "core/frame_sections.h"
 #include "core/log.h"
 #include "core/ui_revision.h"
@@ -22,7 +23,12 @@ std::string lower(std::string_view s) {
 }
 
 // The hook kinds, one list each.
-enum Kind : std::size_t { kPacket, kChat, kLine, kCommand, kPulse, kState, kZone, kSpawn, kImgui, kKinds };
+enum Kind : std::size_t { kPacket, kChat, kUcs, kLine, kCommand, kPulse, kState, kZone, kSpawn, kImgui, kKinds };
+
+struct UcsListener {
+    Hooks::UcsRoute route;
+    Hooks::UcsFn fn;
+};
 
 struct Entry {
     Hooks::Owner owner = 0;
@@ -35,7 +41,7 @@ struct Entry {
     const char* section = nullptr; // pulse and imgui: the performance window's row its time goes to (hook_section)
     std::variant<std::monostate, Hooks::PacketFn, std::function<Flow(ChatLine&)>, std::function<Flow(std::string&)>,
                  std::function<void(std::string_view)>, std::function<void()>, std::function<void(int)>,
-                 std::function<void(ZonePhase)>, std::function<void(std::uint32_t, bool)>>
+                 std::function<void(ZonePhase)>, std::function<void(std::uint32_t, bool)>, UcsListener>
         fn;
 };
 
@@ -62,6 +68,8 @@ const char* hook_section(std::string_view owner, std::string_view what) {
 
 struct Hooks::Impl {
     std::vector<EntryPtr> lists[kKinds];
+    std::vector<UcsRoute> routes;
+    bool routes_dirty = false;
     std::map<Owner, std::string> owners{{kClient, "client"}};
     std::vector<Owner> guests; // plugins' and scripts' owners (new_guest)
     Owner next_owner = 1;
@@ -132,6 +140,7 @@ void Hooks::remove(Owner owner) {
     if (std::any_of(commands.begin(), commands.end(), [owner](const auto& entry) {
         return entry->alive && entry->owner == owner;
     })) impl_->command_catalog_changed();
+    impl_->routes_dirty = true;
     for (auto& list : impl_->lists)
         for (auto& e : list)
             if (e->owner == owner) e->alive = false;
@@ -181,6 +190,17 @@ template <typename Fn> EntryPtr entry(Hooks::Owner owner, Fn fn) {
 } // namespace
 
 void Hooks::on_chat(Owner owner, std::function<Flow(ChatLine&)> fn) { impl_->add(kChat, entry(owner, std::move(fn))); }
+void Hooks::on_ucs(Owner owner, UcsFn fn, std::string_view channel, bool joined_only) {
+    impl_->add(kUcs, entry(owner, UcsListener{{std::string(channel), joined_only}, std::move(fn)}));
+    impl_->routes_dirty = true;
+}
+void Hooks::remove_ucs(Owner owner) {
+    impl_->routes_dirty = true;
+    for (auto& e : impl_->lists[kUcs])
+        if (e->owner == owner) e->alive = false;
+    impl_->dirty = true;
+    impl_->sweep();
+}
 void Hooks::on_command_line(Owner owner, std::function<Flow(std::string&)> fn) {
     impl_->add(kLine, entry(owner, std::move(fn)));
 }
@@ -253,6 +273,30 @@ Flow Hooks::chat(ChatLine& line) {
         return std::get<std::function<Flow(ChatLine&)>>(e.fn)(line) == Flow::Drop;
     });
     return dropped ? Flow::Drop : Flow::Continue;
+}
+
+bool Hooks::has_ucs_hooks() const { return !ucs_routes().empty(); }
+
+const std::vector<Hooks::UcsRoute>& Hooks::ucs_routes() const {
+    // Only registration and removal change the list. Connection updates can reuse it every frame.
+    if (impl_->routes_dirty) {
+        impl_->routes.clear();
+        for (const auto& e : impl_->lists[kUcs])
+            if (e->alive) impl_->routes.push_back(std::get<UcsListener>(e->fn).route);
+        impl_->routes_dirty = false;
+    }
+    return impl_->routes;
+}
+
+void Hooks::ucs(std::string_view sender, std::string_view topic, std::string_view payload,
+                std::string_view channel) {
+    channel = ucs_channel_name(channel);
+    impl_->each(kUcs, [&](Entry& e) {
+        const auto& listener = std::get<UcsListener>(e.fn);
+        if (iequals(ucs_channel_name(listener.route.channel), channel))
+            listener.fn(sender, topic, payload);
+        return false;
+    });
 }
 
 bool Hooks::command(std::string& line, const std::function<bool(std::string_view)>& allow) {

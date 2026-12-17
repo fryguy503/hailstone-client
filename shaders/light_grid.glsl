@@ -14,6 +14,34 @@ layout(std430, set = LAMP_GRID_SET, binding = 1) readonly buffer ZoneLights {
 } zone_lights;
 layout(std430, set = LAMP_GRID_SET, binding = 2) readonly buffer LightCells { uvec2 cells[]; } light_cells; // first, count
 layout(std430, set = LAMP_GRID_SET, binding = 3) readonly buffer LightIndices { uint indices[]; } light_indices;
+// Each zone light's shadowed entry this frame, -1 none (render::LampShadowEntries): the first entry whose slot.z holds
+// the light's shadow key (color.w), found on the CPU so no pixel searches the entries.
+layout(std430, set = LAMP_GRID_SET, binding = 5) readonly buffer LampShadows { int entries[]; } lamp_shadows;
+// This frame's constants of each light, worked out once per light on the GPU with the same expressions as the pixels
+// used (zone_lamps.comp), so no pixel repeats them: each scene light's linear colour (modern_light_linear), and each
+// zone light's (LampConstantsGpu).
+struct LampConstantsGpu {
+    vec4 zone; // the zone's lamp loop: rgb the linear colour (baked_to_linear), a the flicker (lamp_flicker)
+    vec4 lit;  // local_lamps: rgb modern_light_linear of the colour x vision.w, a the radius squared (0 none)
+};
+layout(std430, set = LAMP_GRID_SET, binding = 6) readonly buffer LampConstants {
+    vec4 scene_lights[kMaxSceneLights]; // rgb
+    LampConstantsGpu lamps[];
+} lamp_constants;
+
+// Scene light `l` (number `i`) into the sums as add_modern_scene_light adds it, with this frame's linear colour
+// (zone_lamps.comp). Only where the zone's light grid is bound: ZoneRenderer::share_light_grid filled it this frame,
+// from the scene block the characters' and objects' lighting is a copy of.
+void add_prepared_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3 carried_top, vec4 carried, int i,
+                              PointLightGpu l, float reach, vec3 p, vec3 sn, float wrap, sampler2DArrayShadow map,
+                              vec4 shadow_lights[8], vec4 slots[8], vec4 params, vec3 shadow_p, vec3 shadow_n) {
+    float dist2;
+    float lambert = scene_light_facing(l, reach, p, sn, wrap, dist2);
+    if (lambert <= 0.0) return;
+    vec3 c = modern_light_pooled(lamp_constants.scene_lights[i].rgb, dist2, l.position_radius.w, lambert);
+    add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, c, map, shadow_lights, slots, params,
+                             shadow_p, shadow_n);
+}
 
 uvec2 lamp_cell(vec3 p) {
     uvec4 dims = zone_lights.dims;
@@ -38,14 +66,21 @@ vec3 local_lamps(vec3 p, vec3 normal, vec3 surface, float wrap) {
     if (lighting.vision.w <= 0.0) return light;
     uvec2 cell = lamp_cell(p);
     for (uint i = 0u; i < cell.y; ++i) {
-        PointLightGpu lamp = zone_lights.lights[light_indices.indices[cell.x + i]];
+        uint index = light_indices.indices[cell.x + i];
+        PointLightGpu lamp = zone_lights.lights[index];
         vec3 delta = lamp.position_radius.xyz - LAMP_GRID_CAMERA;
         float reach = lighting.carried.z + lamp.position_radius.w;
         if (dot(delta, delta) > reach * reach) continue;
-        lamp.color.rgb *= lighting.vision.w;
-        vec3 rgb = point_light_modern(lamp, p, surface, wrap);
-        if (rgb == vec3(0.0)) continue;
-        int slot = point_shadow_keyed(lighting.point_shadow_slot, lighting.point_shadow_params, lamp.color.w);
+        // point_light_modern of the lamp at vision.w of its colour, with this frame's linear colour and squared
+        // radius (zone_lamps.comp). Facing away it adds nothing; a colour that came out 0 all the same adds 0.
+        vec4 lit = lamp_constants.lamps[index].lit;
+        vec3 d = lamp.position_radius.xyz - p;
+        float dist2 = dot(d, d);
+        if (dist2 >= lit.a) continue;
+        float lambert = modern_light_facing(d, dist2, surface, wrap);
+        if (lambert <= 0.0) continue;
+        vec3 rgb = modern_light_pooled(lit.rgb, dist2, lamp.position_radius.w, lambert);
+        int slot = lamp_shadows.entries[index];
         light += rgb * point_shadow_at(point_map, lighting.point_shadow_light, lighting.point_shadow_slot,
                                        lighting.point_shadow_params, slot, lamp.position_radius, p, normal);
     }

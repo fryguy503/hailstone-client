@@ -24,6 +24,7 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
         return std::nullopt;
     }
     if (is("--msaa")) return as("display.msaa", arg);
+    if (is("--smaa")) return as("display.smaa", arg.empty() ? std::string_view("on") : arg); // a preset may follow
     if (is("--tonemap")) return as("display.tonemap", arg);
     if (is("--exposure")) return as("display.exposure", arg);
     if (is("--shadows")) return as("display.shadows", arg);
@@ -32,6 +33,7 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
     if (is("--ao-half")) return as("display.ao_half", "1");
     if (is("--no-ao-half")) return as("display.ao_half", "0");
     if (is("--depth-prepass")) return as("display.depth_prepass", "1");
+    if (is("--zone-light")) return as("display.zone_light", arg);
     if (is("--no-shadow-keep")) return as("display.shadow_keep", "0");
     if (is("--no-relief")) return as("display.relief", "0");
     if (is("--bloom")) return as("display.bloom", arg);

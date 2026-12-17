@@ -17,7 +17,7 @@ For the portable signing kit, run `./Sign-Stable.ps1` in PowerShell 7 from the e
 Launcher 2.9.27 and later using this Production feed check for each new signed version from the same GitHub branch. Routine Hailstone updates require only a client release and feed promotion.
 
 Published Windows Bastion add-on binaries with the earlier dialog layout receive a compatibility table selected by their
-verified SHA-256. The default table uses the upstream ABI 4 layout, including command nodes and paged spawn reads,
+verified SHA-256. The default table uses the upstream ABI 4 layout, including command nodes, paged spawn reads and UCS,
 followed by the Bastion dialog services. Official builds recognize the released Bastion 1.0.0 and 1.1.0 DLLs. For
 a custom add-on built with earlier dialog offsets, rebuild with the current SDK or configure its verified digest
 in a local Windows x64 build. Choose the setting for its layout:
@@ -25,6 +25,7 @@ in a local Windows x64 build. Choose the setting for its layout:
 - `HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256` for dialog slots after UI refresh.
 - `HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256` for dialog slots after hosted add-on services.
 - `HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256` for dialog slots after Options sections.
+- `HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256` for dialog slots after paged spawn reads, as in 0.7.7-bastion.2.
 
 ## Configure the fork
 

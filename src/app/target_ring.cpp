@@ -113,7 +113,6 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
     view.near_plane = camera_.near_plane;
     view.far_plane = far_plane;
     view.haze = modern ? frame_lighting_.haze : glm::vec4(0.0f);
-    view.seconds = seconds;
     target_ring_renderer_->draw(frame, view, batch);
 }
 

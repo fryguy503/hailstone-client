@@ -192,6 +192,9 @@ SceneLighting make_scene_lighting(const game::SceneLight& scene, std::span<const
         out.lights[i].position_radius = glm::vec4(lights[i].position, lights[i].radius);
         // The zone's lamps (after the dynamic lights) as strong as display.baked_lamp_light makes them.
         out.lights[i].color = glm::vec4(lights[i].color * (i < dynamic ? 1.0f : daylight.lamp_light), 0.0f);
+        const float r = lights[i].radius;
+        out.light_reach[i / kLightReachPerVec4][static_cast<glm::length_t>(i % kLightReachPerVec4)] =
+            r > 0.0f ? r * r : 0.0f;
     }
     out.params = glm::vec4(modern ? 1.0f : 0.0f, static_cast<float>(n), static_cast<float>(std::min(dynamic, n)), 0.0f);
     out.carried = glm::vec4(static_cast<float>(std::min({carried, dynamic, n})), std::clamp(carried_stacking, 0.0f, 1.0f),

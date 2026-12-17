@@ -7,6 +7,7 @@
 
 #include <glm/trigonometric.hpp>
 
+#include "app/light_tweaks.h"
 #include "game/coords.h"
 #include "game/spawn_animation.h"
 
@@ -74,7 +75,8 @@ std::vector<glm::vec2> crowd_places(int count, glm::vec2 camera, float yaw) {
     return out;
 }
 
-std::vector<CrowdMember> plan_crowd(int count, glm::vec2 camera, float yaw, std::span<const CrowdRace> races) {
+std::vector<CrowdMember> plan_crowd(int count, glm::vec2 camera, float yaw, std::span<const CrowdRace> races,
+                                    int lights) {
     std::vector<CrowdMember> out;
     if (races.empty()) return out;
     const std::vector<glm::vec2> places = crowd_places(count, camera, yaw);
@@ -95,6 +97,7 @@ std::vector<CrowdMember> plan_crowd(int count, glm::vec2 camera, float yaw, std:
         const std::size_t round = i / races.size();
         m.armor = static_cast<std::uint8_t>((i + round) % kCrowdArmorTiers);
         m.face = static_cast<std::uint8_t>(round % kCrowdFaces);
+        if (static_cast<int>(i) < lights) m.light = static_cast<std::uint8_t>(1 + i % kCrowdLastLightType);
         out.push_back(m);
     }
     return out;
@@ -127,6 +130,7 @@ game::Spawn crowd_spawn(const CrowdMember& m, float floor) {
     } else {
         s.appearance.texture = 0; // the race's own body texture, as an NPC record sends it
     }
+    s.light_type = m.light;
     s.display_position = s.position;
     s.display_heading = s.heading;
     s.display_valid = true;
@@ -135,6 +139,37 @@ game::Spawn crowd_spawn(const CrowdMember& m, float floor) {
 
 bool crowd_dressed(std::size_t instances, std::size_t undressed, std::size_t pending_lookups) {
     return instances > 0 && undressed == 0 && pending_lookups == 0;
+}
+
+std::vector<game::LightSource> crowd_carried_lights(const game::WorldState& world) {
+    std::vector<const game::Spawn*> carriers;
+    for (const auto& entry : world.spawns)
+        if (entry.second.light_type != 0) carriers.push_back(&entry.second);
+    std::sort(carriers.begin(), carriers.end(),
+              [](const game::Spawn* a, const game::Spawn* b) { return a->id < b->id; });
+    constexpr LightTweaks kDefaults{};
+    constexpr float kPercent = 100.0f;
+    std::vector<game::LightSource> out;
+    out.reserve(carriers.size());
+    for (const game::Spawn* s : carriers) {
+        auto l = game::spawn_carried_light(*s);
+        if (l) l = game::scaled_carried_light(*l, static_cast<float>(kDefaults.carried_light) / kPercent,
+                                              static_cast<float>(kDefaults.carried_light_reach) / kPercent);
+        if (l) out.push_back(*l);
+    }
+    return out;
+}
+
+std::size_t put_carried_first(std::vector<game::LightSource>& lights, std::span<const game::LightSource> carried,
+                              std::size_t effects, const glm::vec3& center, float range, std::size_t budget) {
+    effects = std::min(effects, lights.size());
+    std::vector<game::LightSource> out = game::select_carried_lights(carried, std::nullopt, center, range, budget,
+                                                                     effects, lights.size() - effects);
+    const std::size_t count = out.size();
+    out.insert(out.end(), lights.begin(),
+               lights.begin() + static_cast<std::ptrdiff_t>(std::min(lights.size(), budget - count)));
+    lights = std::move(out);
+    return count;
 }
 
 } // namespace hailstone::app

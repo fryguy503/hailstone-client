@@ -194,9 +194,10 @@ void FileWriter::replace(const std::filesystem::path& path, std::string text) {
         // Lines appended to the file before go in first (the new text replaces them with the file).
         if (std::any_of(staged_.begin(), staged_.end(), [&](const Staged& s) { return s.path == path; }))
             promote_staged_locked();
-        auto it = std::find_if(queue_.begin(), queue_.end(),
-                               [&](const Job& j) { return j.kind == Kind::Replace && j.path == path; });
-        if (it != queue_.end()) {
+        // A posted job may read the preceding save. An append must stay between the two snapshots.
+        auto it = std::find_if(queue_.rbegin(), queue_.rend(),
+                               [&](const Job& j) { return j.kind == Kind::Run || j.path == path; });
+        if (it != queue_.rend() && it->kind == Kind::Replace) {
             it->text = std::move(text);
             it->attempt = 0;
             ++stats_.coalesced;
@@ -477,8 +478,10 @@ bool FileWriter::do_replace(const std::filesystem::path& path, const std::string
 }
 
 void FileWriter::finish_replace(Job& job, bool ok) {
-    if (ok) return;
     std::lock_guard lock(mutex_);
+    // Two snapshots can now share a batch. Never retry the earlier one over the later one.
+    std::erase_if(failed_, [&](const Failed& f) { return f.path == job.path; });
+    if (ok) return;
     ++stats_.failed;
     if (queued_replace_locked(job.path)) return; // a newer text is on its way
     Failed f{std::move(job.path), std::move(job.text), job.attempt + 1, {}, false};

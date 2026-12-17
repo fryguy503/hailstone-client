@@ -121,6 +121,39 @@ TEST_CASE("file writer: texts handed over before the thread gets to them are sav
     CHECK(writer.stats().coalesced == 2);
 }
 
+TEST_CASE("file writer: a later snapshot stays after intervening appends and jobs") {
+    test::ScratchDir dir("writer_order");
+    const auto path = dir.path() / "history";
+    core::FileWriter writer;
+    std::promise<void> started, release;
+    auto ready = started.get_future();
+    writer.post([&] {
+        started.set_value();
+        release.get_future().wait();
+    });
+    ready.wait();
+    writer.replace(path, "first");
+    writer.append(path, "+middle");
+    writer.close(path);
+    writer.replace(path, "snapshot");
+    auto observed = writer.run([&] { return read_file(path); });
+    writer.replace(path, "final");
+
+    // A failed snapshot must not be retried over a later successful one from the same batch.
+    const auto blocked = dir.path() / "blocked";
+    std::filesystem::create_directory(blocked);
+    writer.replace(blocked, "obsolete");
+    writer.post(blocked, [blocked] { std::filesystem::remove(blocked); });
+    writer.replace(blocked, "current");
+    release.set_value();
+    CHECK(observed.get() == "snapshot");
+    CHECK(writer.flush(path));
+    CHECK(read_file(path) == "final");
+    CHECK(writer.flush(blocked));
+    writer.stop(); // forces any pending retries
+    CHECK(read_file(blocked) == "current");
+}
+
 TEST_CASE("file writer: jobs run in order with the writes, and their results come back") {
     test::ScratchDir dir("hailstone_file_writer_jobs");
     const std::filesystem::path path = dir.path() / "a.txt";

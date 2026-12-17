@@ -121,6 +121,10 @@ inline constexpr float kLampLightDistance = 600.0f;
 inline constexpr float kMinLampLightDistance = 100.0f;
 inline constexpr float kMaxLampLightDistance = 1500.0f;
 
+// SceneLighting::light_reach holds four lights' a vec4.
+inline constexpr std::size_t kLightReachPerVec4 = 4;
+static_assert(kMaxSceneLights % kLightReachPerVec4 == 0);
+
 struct GpuPointLight {
     glm::vec4 position_radius{0.0f}; // xyz world position, w radius
     glm::vec4 color{0.0f};
@@ -196,6 +200,10 @@ struct SceneLighting {
     std::array<glm::vec4, 8> marks{}; // xyz foot or impact, w age
     std::array<glm::vec4, 8> mark_axes{}; // xy direction, z width, w kind
     std::array<GpuPointLight, kMaxSceneLights> lights{}; // color.w: its shadow entry + 1 (tag_shadowed_lights)
+    // Each light's radius squared, 0 none (or no radius), four a vec4 (light i at [i / 4][i % 4]): the shaders'
+    // in-reach test (shaders/lighting.glsl add_modern_scene_light) compares with it, with no multiply or sign test per
+    // pixel. A float product is rounded the same on the CPU and the GPU, so the test is the shader's own r * r.
+    std::array<glm::vec4, kMaxSceneLights / kLightReachPerVec4> light_reach{};
 };
 
 // What the modern water needs of the view: view depth = y / (d + x) of the reverse-Z depth d (FlyCamera's near and far

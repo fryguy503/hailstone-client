@@ -14,12 +14,28 @@ TEST_CASE("Provider sharpening at native resolution and stable fallback after fa
         CHECK(needs_sharpen_target(Upscaler::External, scaled, false));
         CHECK(needs_sharpen_target(Upscaler::External, scaled, true) == scaled);
         CHECK(needs_sharpen_target(Upscaler::Taa, scaled, false));
-        CHECK(needs_sharpen_target(Upscaler::Fsr3, scaled, false) == scaled);
+        CHECK(needs_sharpen_target(Upscaler::Fsr3, scaled, false));
         CHECK(needs_sharpen_target(Upscaler::Fsr1, scaled, false) == scaled);
     }
     CHECK(provider_fallback(false, true) == Upscaler::Fsr3);
     CHECK(provider_fallback(false, false) == Upscaler::Taa);
     CHECK(provider_fallback(true, true) == Upscaler::Taa);
+}
+
+TEST_CASE("Who sharpens a temporal upscaler's picture") {
+    constexpr float kDefaultSharpness = 0.5f;
+    constexpr float kNoSharpness = 0.0f;
+    constexpr float kFullSharpness = 1.0f;
+    for (Upscaler mode : {Upscaler::Taa, Upscaler::Fsr3, Upscaler::External})
+        for (bool provider_sharpens : {false, true})
+            CHECK(temporal_sharpening(mode, provider_sharpens, kNoSharpness) == Sharpening::None);
+    // FSR 3.1's own RCAS stays off: the client's sharpens after the post pass, as under TAA.
+    CHECK(temporal_sharpening(Upscaler::Fsr3, false, kDefaultSharpness) == Sharpening::ClientRcas);
+    CHECK(temporal_sharpening(Upscaler::Taa, false, kDefaultSharpness) == Sharpening::ClientRcas);
+    CHECK(temporal_sharpening(Upscaler::External, false, kDefaultSharpness) == Sharpening::ClientRcas);
+    CHECK(temporal_sharpening(Upscaler::External, true, kDefaultSharpness) == Sharpening::Provider);
+    CHECK(temporal_sharpening(Upscaler::External, true, kFullSharpness) == Sharpening::Provider);
+    CHECK(temporal_sharpening(Upscaler::Fsr3, false, kFullSharpness) == Sharpening::ClientRcas);
 }
 
 namespace {

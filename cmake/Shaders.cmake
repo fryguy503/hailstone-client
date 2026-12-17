@@ -38,7 +38,9 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/preview_alpha.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_motion.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
-                          ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h)
+                          ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/smaa_common.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl)
 # AMD's FSR 1 headers (fsr_easu.frag, fsr_rcas.frag).
 set(HAILSTONE_SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1)
 
@@ -97,6 +99,25 @@ endfunction()
 function(hailstone_add_shader_variant target name src)
   hailstone_compile_shader(${name} ${src} ${ARGN})
   add_custom_target(${target} DEPENDS ${HAILSTONE_SHADER_OUT}/${name}.spv)
+endfunction()
+
+# SMAA's passes (shaders/smaa_*.frag, which include third_party/smaa/SMAA.hlsl): the edges and the weights once per
+# preset of the reference's (render/smaa.h SmaaPreset), as smaa_<pass>_<preset>.frag.spv; the blend, which no preset
+# changes, once.
+set(HAILSTONE_SMAA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa)
+function(hailstone_add_smaa_shaders target)
+  set(outputs)
+  foreach(preset low medium high ultra)
+    string(TOUPPER ${preset} define)
+    foreach(pass edges weights)
+      set(name smaa_${pass}_${preset}.frag)
+      hailstone_compile_shader(${name} shaders/smaa_${pass}.frag -I${HAILSTONE_SMAA_DIR} -DSMAA_PRESET_${define}=1)
+      list(APPEND outputs ${HAILSTONE_SHADER_OUT}/${name}.spv)
+    endforeach()
+  endforeach()
+  hailstone_compile_shader(smaa_blend.frag shaders/smaa_blend.frag -I${HAILSTONE_SMAA_DIR})
+  list(APPEND outputs ${HAILSTONE_SHADER_OUT}/smaa_blend.frag.spv)
+  add_custom_target(${target} DEPENDS ${outputs})
 endfunction()
 
 # AMD FSR 3.1's upscaler passes (third_party/fidelityfx, compute): each pass compiled once in the permutation

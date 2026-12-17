@@ -1,6 +1,6 @@
 #include "render/target_ring_renderer.h"
 
-#include <cmath>
+#include <algorithm>
 #include <cstddef>
 
 #include "render/vk_util.h"
@@ -15,10 +15,10 @@ constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADE
 // target_ring.vert / target_ring.frag's push block.
 struct Push {
     glm::mat4 view_proj;
-    glm::vec4 camera_time; // xyz the camera, w seconds
+    glm::vec4 camera_msaa; // xyz the camera, w 1 with MSAA
     glm::vec4 screen;      // x, y the depth terms (render::set_screen), zw the texel size
     glm::vec4 haze;
-    glm::vec4 forward;     // xyz the camera's forward
+    glm::vec4 forward;     // xyz the camera's forward, w 1 for the hidden pass
 };
 static_assert(sizeof(Push) <= 128);
 
@@ -59,9 +59,11 @@ TargetRingRenderer::~TargetRingRenderer() {
 
 void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view, const TargetRingBatch& batch) {
     const auto rings = batch.view();
-    if (!pipeline_ || rings.empty()) return;
+    if (!pipeline_ || rings.empty() || !vk_.opaque_depth_snapshot_ready()) return;
     auto* instances = static_cast<GpuRing*>(mapped_[frame.frame_slot]);
+    bool xray = false;
     for (const auto& ring : rings) {
+        xray |= ring.xray > 0.0f;
         // A slope under a large target needs more height. A cliff's foot or a lower floor uses the level ring.
         const float band = 1.0f + 0.6f * ring.radius;
         *instances++ = GpuRing{glm::vec4(ring.feet, ring.radius), ring.color,
@@ -72,7 +74,7 @@ void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view
              "flush target rings");
     const float range = std::max(view.far_plane - view.near_plane, 1e-3f);
     Push pc{view.view_proj,
-            glm::vec4(view.camera, static_cast<float>(std::fmod(view.seconds, 4096.0))),
+            glm::vec4(view.camera, vk_.scene_samples() == VK_SAMPLE_COUNT_1_BIT ? 0.0f : 1.0f),
             glm::vec4(view.near_plane / range, view.far_plane * view.near_plane / range,
                       1.0f / static_cast<float>(std::max(frame.extent.width, 1u)),
                       1.0f / static_cast<float>(std::max(frame.extent.height, 1u))),
@@ -83,8 +85,15 @@ void TargetRingRenderer::draw(const FrameInfo& frame, const TargetRingView& view
     VkDescriptorSet set = vk_.shadow_set();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
     vkCmdBindVertexBuffers(cmd, 0, 1, &instances_[frame.frame_slot].buffer, &offset);
-    vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
-    vkCmdDraw(cmd, 36, static_cast<std::uint32_t>(rings.size()), 0, 0); // a box round each ring (target_ring.vert)
+    const auto draw_pass = [&](VkCompareOp compare, float hidden) {
+        pc.forward.w = hidden;
+        vkCmdSetDepthCompareOp(cmd, compare);
+        vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
+        vkCmdDraw(cmd, 36, static_cast<std::uint32_t>(rings.size()), 0, 0);
+    };
+    // Reverse Z. Only the optional faint pass covers samples hidden by the live scene.
+    draw_pass(VK_COMPARE_OP_GREATER_OR_EQUAL, 0.0f);
+    if (xray) draw_pass(VK_COMPARE_OP_LESS, 1.0f);
 }
 
 void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
@@ -128,8 +137,8 @@ void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = 1;
     vp.scissorCount = 1;
-    // No culling and no depth test: the fragment shader keeps the box's far faces (each pixel once, also with the
-    // camera inside the box) and decides what hides the ring from the depth copy.
+    // No culling: the fragment shader keeps the box's far faces (each pixel once, also with the
+    // camera inside the box) and supplies the projected depth for the live depth test.
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = VK_CULL_MODE_NONE;
@@ -137,7 +146,7 @@ void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = vk_.scene_samples();
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    dss.depthTestEnable = VK_FALSE;
+    dss.depthTestEnable = VK_TRUE;
     dss.depthWriteEnable = VK_FALSE;
     // Premultiplied alpha: the ring tints what it lies on, its core a little past 1 so the bloom finds it.
     VkPipelineColorBlendAttachmentState ba{};
@@ -151,9 +160,9 @@ void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
     const SceneBlends blends = vk_.scene_blends(ba, SceneOutput::Reactive);
     const VkPipelineColorBlendStateCreateInfo cb = blends.info();
-    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    ds.dynamicStateCount = 2;
+    ds.dynamicStateCount = 3;
     ds.pDynamicStates = dyn;
     VkPipelineRenderingCreateInfo ri = vk_.scene_rendering();
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};

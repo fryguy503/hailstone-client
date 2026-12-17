@@ -2653,6 +2653,163 @@ void GameConnection::ignore_command(const std::string& args) {
     if (!chat_server_->send_command("ignoreplayer " + who)) system(4529);
 }
 
+// Hailstone extension. Preserve the real UCS slot numbers, including when another channel
+// leaves. Sending by name (#name) keeps an in-flight renumbering from changing the audience.
+bool GameConnection::addon_ucs_joined(std::string_view channel) const {
+    const auto& channels = chat_server_->channels();
+    return std::any_of(channels.begin(), channels.end(), [&](const auto& name) { return iequals(name, channel); });
+}
+
+bool GameConnection::addon_ucs_selected(std::string_view channel, bool automatic) const {
+    if (!options_.hooks || !server_command_allowed("/join") || !server_command_allowed("/chat")) return false;
+    for (const auto& route : options_.hooks->ucs_routes()) {
+        if (automatic && route.joined_only) continue;
+        if (iequals(channel, plugin::Hooks::ucs_channel_name(route.channel))) return true;
+    }
+    return false;
+}
+
+std::string_view GameConnection::ucs_status(std::string_view channel, bool joined_only) const {
+    if (!server_command_allowed("/join") || !server_command_allowed("/chat")) return "disabled";
+    channel = plugin::Hooks::ucs_channel_name(channel);
+    if (!ucs_channel_ok(channel)) return "invalid channel";
+    if (!addon_ucs_selected(channel)) return "idle";
+    if (!in_zone_before_exit() || !chat_server_connected()) return "offline";
+    using State = AddonUcs::Room::State;
+    const auto& rooms = addon_ucs_.rooms;
+    const auto it = std::find_if(rooms.begin(), rooms.end(), [&](const auto& r) { return iequals(r.name, channel); });
+    if (it != rooms.end() && it->state == State::Leaving) return joined_only ? "not joined" : "joining";
+    if (addon_ucs_joined(channel)) return "ready";
+    if (joined_only) return "not joined";
+    if (chat_server_->channels().size() >= 10) return "full";
+    if (it != rooms.end() && (it->state == State::Unavailable ||
+        (it->state == State::Joining && session_now_ms() >= it->deadline))) return "unavailable";
+    return "joining";
+}
+
+void GameConnection::addon_ucs_list(std::string_view list) {
+    // EQEmu sends the ordered channel list immediately before the server's human-readable summary.
+    // Check this event's list, not the last one drained by ChatServer in the same update.
+    auto& u = addon_ucs_;
+    u.autojoin_deadline = 0;
+    using State = AddonUcs::Room::State;
+    std::erase_if(u.rooms, [&](auto& room) {
+        bool present = false;
+        auto rest = list;
+        while (!rest.empty()) {
+            const auto comma = rest.find(',');
+            if (iequals(rest.substr(0, comma), room.name)) {
+                present = true;
+                break;
+            }
+            if (comma == std::string_view::npos) break;
+            rest.remove_prefix(comma + 1);
+        }
+        if (room.state == State::Joining && present) {
+            room.state = State::Managed;
+            u.quiet_summary = true;
+        } else if (room.state == State::Leaving && !present) {
+            u.quiet_summary = true;
+            return true;
+        } else if (room.state == State::Managed && !present) {
+            // A manual /leave or a channel kick must not cause an endless rejoin.
+            room.state = State::Unavailable;
+        }
+        return false;
+    });
+}
+
+void GameConnection::update_addon_ucs() {
+    if (!chat_server_connected() || !in_zone_before_exit()) return;
+    auto& u = addon_ucs_;
+    if (u.rooms.empty() && (!options_.hooks || !options_.hooks->has_ucs_hooks())) return;
+    const auto now = session_now_ms();
+    using State = AddonUcs::Room::State;
+    std::erase_if(u.rooms, [&](auto& room) {
+        if (room.state == State::Leaving) return now >= room.deadline;
+        if (addon_ucs_selected(room.name, true)) return false;
+        if (room.state == State::Unavailable || !server_command_allowed("/leave")) return true;
+        // A pending join and its cancellation travel in order over the same reliable session.
+        if (!chat_server_->send_command("leave " + room.name)) return true;
+        room.state = State::Leaving;
+        room.deadline = now + 10000;
+        return false;
+    });
+    if (!options_.hooks || now < u.autojoin_deadline || now < u.next_join || chat_server_->channels().size() >= 10 ||
+        !server_command_allowed("/join") || !server_command_allowed("/chat")) return;
+    // A shared selection owns one membership until its last automatic listener goes away.
+    // Never request a channel the player already holds or evict another one to make space.
+    for (const auto& route : options_.hooks->ucs_routes()) {
+        if (route.joined_only) continue;
+        const auto name = plugin::Hooks::ucs_channel_name(route.channel);
+        if (!ucs_channel_ok(name) || addon_ucs_joined(name) ||
+            std::any_of(u.rooms.begin(), u.rooms.end(), [&](const auto& r) { return iequals(name, r.name); })) continue;
+        if (chat_server_->send_command(std::format("join {}", name))) {
+            u.rooms.push_back({std::string(name), State::Joining, now + 10000});
+        }
+        u.next_join = now + 1000;
+        break;
+    }
+}
+
+std::string_view GameConnection::ucs_send(std::string_view topic, std::string_view payload,
+                                          std::string_view channel, bool joined_only) {
+    if (!ucs_topic_ok(topic)) return "invalid topic";
+    if (!ucs_payload_ok(payload)) return "invalid payload";
+    const auto status = ucs_status(channel, joined_only);
+    if (status != "ready") return status;
+    if (chat_blocked_) return "chat blocked";
+    // Shared across scripts and plugins. No delayed sending after a zone change, policy change or unload.
+    const auto now = session_now_ms();
+    if (addon_ucs_.send_after > now + 2000) return "rate limited";
+    channel = plugin::Hooks::ucs_channel_name(channel);
+    const auto command = std::format("#{} [HS1:{}] {}", channel, topic, payload);
+    if (!chat_server_->send_command(command)) return "unavailable";
+    addon_ucs_.send_after = std::max(now, addon_ucs_.send_after) + 1000;
+    return {};
+}
+
+bool GameConnection::receive_addon_ucs(const ChatServerEvent& e) {
+    // Consume only the reserved envelope on a selected channel, before chat formatting,
+    // logging, general chat hooks and display. Ordinary speech and other channels stay intact.
+    constexpr std::string_view prefix = "[HS1:";
+    if (e.channel.empty() || !e.text.starts_with(prefix)) return false;
+    if (!addon_ucs_selected(e.channel)) {
+        // A late echo may arrive between switching channels and UCS confirming the leave.
+        return std::any_of(addon_ucs_.rooms.begin(), addon_ucs_.rooms.end(),
+                           [&](const auto& room) { return iequals(room.name, e.channel); });
+    }
+    if (ucs_status(e.channel) != "ready" ||
+        e.text.size() > prefix.size() + 32 + 2 + 180) return true;
+    const std::string_view text = e.text;
+    const auto end = text.find("] ", prefix.size());
+    if (end == std::string_view::npos) return true;
+    const auto topic = text.substr(prefix.size(), end - prefix.size());
+    const auto payload = text.substr(end + 2);
+    if (!ucs_topic_ok(topic) || !ucs_payload_ok(payload)) return true;
+
+    // EQEmu attributes the sender to <world>.<character>. Never take a name from the payload.
+    std::string_view from = e.sender;
+    if (from.starts_with("SOE.EQ.")) from.remove_prefix(7);
+    const auto dot = from.find('.');
+    if (dot == std::string_view::npos || !iequals(from.substr(0, dot), chat_server_->server_short_name())) return true;
+    const auto name = from.substr(dot + 1);
+    constexpr std::string_view letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    if (name.empty() || name.size() > 63 || name.find_first_not_of(letters) != std::string_view::npos ||
+        iequals(name, character_) || is_ignored(std::string(name))) return true;
+    // A single busy channel must not drive unlimited callbacks. The transport already bounds queued bytes.
+    const auto now = session_now_ms();
+    if (now >= addon_ucs_.receive_window) {
+        addon_ucs_.receive_window = now + 1000;
+        addon_ucs_.received = 0;
+    }
+    if (addon_ucs_.received < 64) {
+        ++addon_ucs_.received;
+        options_.hooks->ucs(name, topic, payload, e.channel);
+    }
+    return true;
+}
+
 void GameConnection::update_chat_server() {
     if (chat_server_info_ && in_zone_before_exit()) {
         ChatServerInfo info = std::move(*chat_server_info_);
@@ -2684,11 +2841,13 @@ void GameConnection::update_chat_server() {
         chat_server_refresh_requested_ = send_zone(make_empty(Op::QueryUCSServerStatus));
     }
     autojoin_channels();
+    update_addon_ucs();
 }
 
 void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
     // HandleUniversalChatMessage @0x5215a0.
     using K = ChatServerEvent::Kind;
+    const bool quiet_summary = std::exchange(addon_ucs_.quiet_summary, false);
     switch (e.kind) {
     case K::Disconnected:
         // CEverQuest::ChatServerGiveTime @0x5382d0 deletes a proxy whose link is down (GetStatus @0x7ef820 == 0), and
@@ -2696,6 +2855,7 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
         // the proxy's too, so with no proxy nothing is ignored. Friends, ignores and mail all go with the session.
         social_.friends.clear();
         social_.ignored.clear();
+        addon_ucs_ = {};
         autojoined_ = false;
         core::ui_revision::bump(core::ui_revision::Source::Chat); // the manager's joined channel choices may go away
         handle_mail_event(e);
@@ -2708,6 +2868,9 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
         handle_mail_event(e);
         break;
     case K::Message: {
+        if (quiet_summary && e.channel.empty() && e.sender.empty() &&
+            (e.text.starts_with("Channels: ") || e.text == "You are not on any channels.")) break;
+        if (receive_addon_ucs(e)) break;
         // UniversalChatProxy::vf1's channel message (channel, sender, text, then "SPAM:<n>:"), sorted into the
         // channel number HandleUniversalChatMessage takes: -1 the server's own text (no channel), -4 a tell to us
         // and -3 a tell we sent ("$<name>"), n the joined channel n, -2 a channel not joined. The text then goes to
@@ -2792,6 +2955,7 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
         break;
     }
     case K::Channels:
+        addon_ucs_list(e.text);
         core::ui_revision::bump(core::ui_revision::Source::Chat); // joined channel names and filter availability
         break;
     case K::Buddy: {
@@ -2810,6 +2974,7 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
     }
     case K::AnnounceJoin:
     case K::AnnounceLeave:
+        if (addon_ucs_selected(e.channel, true)) break;
         chat(ChatEvent::Kind::Other, std::format("{} has {} channel {}.", after_last_dot(e.sender),
                                                  e.kind == K::AnnounceJoin ? "entered" : "left", e.channel));
         break;

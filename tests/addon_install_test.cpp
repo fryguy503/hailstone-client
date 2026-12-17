@@ -699,11 +699,30 @@ TEST_CASE("addon_install: files in previous/ an unfinished journal does not name
     REQUIRE(kept.size() == 1);
     CHECK(read_file(kept[0] / "autoloot" / "init.lua") == "-- the only copy\n");
 
-    // A finished journal's previous/ is the old version's, removed as before.
+    // Older versions marked the journal done and removed it before keeping the player's files.
     put_file(addons / "previous" / "autoloot" / "init.lua", "-- v0\n");
     put_file(addons / "journal.txt", "done\n");
     addons_at_start(dir.path());
     CHECK_FALSE(fs::exists(addons / "previous"));
+    CHECK(kept_copies(dir.path(), "autoloot", "init.lua").size() == 2);
+    put_file(addons / "previous" / "autoloot" / "settings.lua", "mine");
+    addons_at_start(dir.path());
+    auto saved = kept_copies(dir.path(), "autoloot", "settings.lua");
+    REQUIRE(saved.size() == 1);
+    CHECK(read_file(saved.front()) == "mine");
+}
+
+TEST_CASE("addon_install: rollback restores a player's file from its permanent backup") {
+    test::ScratchDir dir("addon_kept_undo");
+    const auto addons = addons_dir(dir.path());
+    const auto folder = addon_folder(dir.path(), AddonKind::Script, "autoloot");
+    put_file(addons / "kept-123" / "autoloot" / "settings.lua", "mine");
+    put_file(folder / "settings.lua", "default");
+    put_file(addons / "journal.txt",
+             "move\tscripts/lua/autoloot/settings.lua\taddons/kept-123/autoloot/settings.lua\n"
+             "move\taddons/new/autoloot/settings.lua\tscripts/lua/autoloot/settings.lua\n");
+    addons_at_start(dir.path());
+    CHECK(read_file(folder / "settings.lua") == "mine");
 }
 
 TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken from its backup or refused") {

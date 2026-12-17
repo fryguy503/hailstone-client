@@ -178,11 +178,13 @@ VisibilityCounts ZoneVisibility::dispatch(const FrameInfo& frame, VkDescriptorIm
         vkCmdDispatch(cmd, gx, gy, 1);
     };
     vk_.gpu_mark(frame, "visibility setup");
+    vk_.gpu_pass(frame, "visibility reduction");
     run(0, x, y);
     dependency(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     run(1, cx, cy);
     dependency(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     vk_.gpu_mark(frame, "visibility reduction");
+    vk_.gpu_pass(frame, "visibility selection");
     run(2, groups_ ? groups_ : (count_ + 63) / 64, 1);
     dependency(cmd, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
                VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_HOST_READ_BIT);

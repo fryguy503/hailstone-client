@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include <glm/geometric.hpp>
@@ -129,4 +130,63 @@ TEST_CASE("Viewer crowd: dressed once instances are drawn and nothing waits") {
     CHECK_FALSE(app::crowd_dressed(0, 0, 0)); // nothing prepared yet
     CHECK_FALSE(app::crowd_dressed(125, 3, 0));
     CHECK_FALSE(app::crowd_dressed(125, 0, 1));
+}
+
+TEST_CASE("Viewer crowd: the first N carry a light, each type in turn") {
+    const int lit = static_cast<int>(app::kCrowdLastLightType) + 5;
+    const auto crowd = app::plan_crowd(60, glm::vec2(0.0f), 0.0f, app::crowd_races(), lit);
+    REQUIRE(crowd.size() == 60);
+    for (std::size_t i = 0; i < crowd.size(); ++i) {
+        const std::uint8_t want =
+            static_cast<int>(i) < lit ? static_cast<std::uint8_t>(1 + i % app::kCrowdLastLightType) : 0;
+        CHECK(crowd[i].light == want);
+        CHECK(app::crowd_spawn(crowd[i], 0.0f).light_type == want);
+        if (want != 0) CHECK(game::carried_light(want, glm::vec3(0.0f)).has_value());
+    }
+    // Without the flag nobody carries one.
+    for (const auto& m : app::plan_crowd(20, glm::vec2(0.0f), 0.0f, app::crowd_races())) CHECK(m.light == 0);
+}
+
+TEST_CASE("Viewer crowd: the carried lights in spawn id order, at the carrier's chest") {
+    game::WorldState world;
+    const auto crowd = app::plan_crowd(6, glm::vec2(0.0f), 0.0f, app::crowd_races(), 4);
+    for (auto it = crowd.rbegin(); it != crowd.rend(); ++it) world.spawns.emplace(it->id, app::crowd_spawn(*it, 2.0f));
+    const auto lights = app::crowd_carried_lights(world);
+    REQUIRE(lights.size() == 4);
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        const auto want = game::spawn_carried_light(app::crowd_spawn(crowd[i], 2.0f));
+        REQUIRE(want.has_value());
+        CHECK(lights[i].position == want->position);
+        CHECK(lights[i].color == want->color);
+        CHECK(lights[i].radius == want->radius);
+    }
+}
+
+TEST_CASE("Viewer crowd: carried lights lead the scene lights, as the client orders them") {
+    const glm::vec3 center(0.0f);
+    constexpr float kRange = 600.0f;
+    auto light_at = [](float x, float radius) {
+        return game::LightSource{glm::vec3(x, 0.0f, 0.0f), glm::vec3(1.0f), radius};
+    };
+    // Two effects, then three lamps (select_lights' order); carriers near, far and out of reach.
+    const std::vector<game::LightSource> rest{light_at(5.0f, 50.0f), light_at(6.0f, 50.0f), light_at(10.0f, 50.0f),
+                                              light_at(20.0f, 50.0f), light_at(30.0f, 50.0f)};
+    const std::vector<game::LightSource> carried{light_at(300.0f, 60.0f), light_at(100.0f, 60.0f),
+                                                 light_at(5000.0f, 60.0f)};
+    auto lights = rest;
+    const std::size_t n = app::put_carried_first(lights, carried, 2, center, kRange, 128);
+    REQUIRE(n == 2);
+    REQUIRE(lights.size() == 7);
+    CHECK(lights[0].position.x == 100.0f); // nearest first
+    CHECK(lights[1].position.x == 300.0f);
+    for (std::size_t i = 0; i < rest.size(); ++i) CHECK(lights[n + i].position == rest[i].position);
+    // A small budget keeps the effects' and lamps' share and cuts the list.
+    auto few = rest;
+    const std::size_t m = app::put_carried_first(few, carried, 2, center, kRange, 6);
+    CHECK(m == 1);
+    CHECK(few.size() == 6);
+    // No carriers: the list as it was.
+    auto none = rest;
+    CHECK(app::put_carried_first(none, {}, 2, center, kRange, 128) == 0);
+    CHECK(none.size() == rest.size());
 }

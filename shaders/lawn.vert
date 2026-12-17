@@ -5,11 +5,9 @@
 // texture. A patch's blades come in a fixed order, placed by a low-discrepancy sequence (R2) shifted per patch, so
 // any first few of them cover the square evenly: the draw (the push block's lod) takes the first lod.x, and with
 // distance the last of them shrink away one by one while the rest widen (lawn_blades), so no draw's switch shows.
-// Each blade is a strip of `segments` pieces, the last a point, narrow at the root, widest a third of the way up,
-// standing on the ground (the patch's slope), curving over as it rises (combed the way its neighbours lean), leaning
-// with the wind as gusts roll across the zone and bent away from whoever walks through it. Its height wanders a
-// little round the patch's (the patch's own wanders slowly over the zone, assets::lawn_height_noise). Modern: the
-// light that casts no shadow here per vertex, as flora.vert; the sun in lawn.frag.
+// Each nearby tuft has a curved central blade and two shorter shoots. They follow the patch's slope, sway
+// with the wind and bend away from whoever walks through them. Their height varies around the patch's own
+// (assets::lawn_height_noise). Modern lighting uses the same vertex light as flora.vert and the sun in lawn.frag.
 
 #include "lighting.glsl"
 #include "lawn_shape.glsl"
@@ -41,10 +39,11 @@ layout(location = 3) in uint i_flags;         // bits 0..7 the share of the blad
 
 layout(location = 0) out vec3 v_light; // modern: the shadowless light; classic: the light
 layout(location = 1) out vec3 v_world;
-layout(location = 2) out vec3 v_normal; // the blade's face, towards the camera
+layout(location = 2) out vec3 v_normal; // the blade's face before turning towards the camera
 layout(location = 3) flat out vec3 v_ground; // the ground's colour (display values)
 layout(location = 4) out float v_up;    // 0 at the root, 1 at the tip
 layout(location = 5) flat out float v_shade; // the blade's own shade, about 1
+layout(location = 8) out vec3 v_blade; // signed side, unsigned side, distance blend
 #ifdef HAILSTONE_SCENE_MOTION
 layout(location = 6) out vec4 v_now;    // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 7) out vec4 v_then;   // and the last frame's
@@ -78,7 +77,7 @@ float lawn_blades(float d) {
 // Where a point of a blade is at `sec` seconds (the wind moves it): also its bend, rise and the way across it, for
 // its face. Run again at the last frame's time for its motion (shaders/motion.glsl).
 vec3 blade_at(float sec, vec3 root, float height, float lean_turn, float lean, float phase, float facing, float t,
-              float edge, float width, out vec2 bend, out float rise, out vec3 across) {
+              float edge, float width, float far_shape, out vec2 bend, out float rise, out vec3 across) {
     // Where the tip goes: its own lean, the wind (a steady push, gusts rolling across the zone in the wind's direction
     // and a flutter of its own), and away from a pusher's feet.
     bend = vec2(cos(lean_turn), sin(lean_turn)) * lean;
@@ -101,7 +100,6 @@ vec3 blade_at(float sec, vec3 root, float height, float lean_turn, float lean, f
         bend += away * (b * height * 0.8);
         press = max(press, b);
     }
-    // Curving over: the tip's offset grows with the square of the way up. Bent, it dips so the blade keeps its length.
     if (lighting.detail.w > 0.0 && distance(root, lighting.camera.xyz) < 70.0) {
         for (int i = 0; i < int(lighting.detail.w); ++i) {
             vec4 m = lighting.marks[i];
@@ -121,53 +119,49 @@ vec3 blade_at(float sec, vec3 root, float height, float lean_turn, float lean, f
     if (height > 0.0) bend_fraction = reach / height;
     rise = height * (1.0 - 0.5 * bend_fraction * bend_fraction) * (1.0 - 0.25 * press);
     across = vec3(cos(facing), sin(facing), 0.0);
-    // Narrow at the root, widest a third of the way up, to a point.
-    float profile = (1.0 - t) * (0.55 + 1.35 * t);
-    return root + vec3(bend * t * t, rise * t) + across * (edge * width * 0.5 * profile);
+    // Nearby blades bow out from the root and taper to a point.
+    float profile = lawn_profile(t, far_shape);
+    return root + vec3(bend * lawn_curve(t, far_shape), rise * t) + across * (edge * width * 0.5 * profile);
 
 }
 
 void main() {
-    const int segments = max(int(pc.lod.y + 0.5), 1);
-    const int per_blade = (segments - 1) * 6 + 3;
+    const int pieces = max(int(pc.lod.y + 0.5), 1);
+    const int per_blade = (pieces - 1) * 6 + 3;
     const int blade = gl_VertexIndex / per_blade;
-    const int v = gl_VertexIndex - blade * per_blade;
-
-    // Which level up the blade and which edge: the pieces' two triangles, then the point.
-    int level;
-    float edge;
-    if (v < (segments - 1) * 6) {
-        int piece = v / 6, k = v - piece * 6;
-        const int up[6] = int[6](0, 0, 1, 0, 1, 1);
-        const float sides[6] = float[6](-1.0, 1.0, 1.0, -1.0, 1.0, -1.0);
-        level = piece + up[k];
-        edge = sides[k];
-    } else {
-        int k = v - (segments - 1) * 6;
-        level = k == 2 ? segments : segments - 1;
-        edge = k == 0 ? -1.0 : k == 1 ? 1.0 : 0.0;
-    }
-    float t = float(level) / float(segments);
+    const int vertex = gl_VertexIndex - blade * per_blade;
 
     // The blade's own draws, from where the patch stands (the same blade every frame, in every draw) and its number.
     vec3 centre = i_position_turn.xyz;
     uvec2 cell = uvec2(ivec2(floor(centre.xy * 4.0)));
     uint patch_seed = hash(cell.x * 73856093u ^ cell.y * 19349663u);
     uint s = hash(patch_seed ^ uint(blade) * 83492791u);
+    bool near_tuft = pieces == 3;
+    int shoot = lawn_shoot(vertex);
+    float t = lawn_level(vertex, near_tuft);
+    float edge = lawn_side(vertex, near_tuft);
+
     vec2 shift = vec2(float(patch_seed & 0xffffu), float(patch_seed >> 16)) / 65535.0;
     vec2 at = (fract(shift + float(blade) * vec2(0.7548776662, 0.5698402910)) - 0.5) * i_size.x;
     bool meadow = lighting.params.x > 0.5 && lighting.detail.y > 0.5;
-    if (meadow) {
-        // Keep the roots on the sampled slope, within the patch. Use a
-        // separate seed so motion and LOD transitions keep the same blade.
-        uint jitter = hash(s ^ 0xac9be31du);
-        vec2 offset = vec2(jitter & 65535u, jitter >> 16) / 65535.0 - 0.5;
-        at += offset * min(vec2(0.18 * i_size.x), i_size.x - 2.0 * abs(at));
+    // Keep the roots on the sampled slope, within the patch. Use a
+    // separate seed so motion and LOD transitions keep the same blade.
+    uint jitter = hash(s ^ 0xac9be31du);
+    vec2 offset = vec2(jitter & 65535u, jitter >> 16) / 65535.0 - 0.5;
+    at += offset * min(vec2(0.18 * i_size.x), i_size.x - 2.0 * abs(at));
+    // Keep each offshoot on the same ground plane, just off centre.
+    if (shoot != 0) {
+        uint scatter = hash(s ^ (shoot < 0 ? 0xafa1u : 0x2facu));
+        vec2 spread = vec2(scatter & 65535u, scatter >> 16) / 65535.0 - 0.5;
+        at += spread * min(vec2(0.24), i_size.x - 2.0 * abs(at));
     }
     vec3 root = centre + vec3(at, dot(at, i_size.zw));
-    // How much of it stands: the blades past lawn_blades(distance) shrink away over three places in the order.
-    float shown = lawn_blades(distance(root, lighting.camera.xyz));
-    float grown = clamp((shown - float(blade)) / 3.0, 0.0, 1.0);
+    // Match the CPU's patch distance. Using individual roots here can
+    // leave a blade standing when the next draw drops it.
+    float d = distance(centre, lighting.camera.xyz);
+    float shown = lawn_blades(d);
+    float grown = lawn_growth(shown, float(blade));
+    float far_shape = smoothstep(pc.curve.y, pc.curve.z, d);
     // At the lawn's edge only a share of them, by a draw of their own (the same blades in every draw).
     if (float(hash(s ^ 0x5bd1e995u) & 0xffffu) / 65535.0 >= float(i_flags & 0xffu) / 255.0) grown = 0.0;
     float height = i_size.y * (0.85 + 0.25 * next(s)) * grown;
@@ -195,20 +189,47 @@ void main() {
         lean_turn += 1.15 * tuft + 3.5 * (next(s) - 0.5);
         width *= meadow_width(next(s));
         v_shade *= 0.86 + 0.25 * blade_size + 0.10 * tuft;
+    } else {
+        // Break up parallel rows without losing the prevailing direction.
+        lean_turn += (next(s) - 0.5) * 1.8;
+        lean *= 0.55 + 0.65 * next(s);
+
+        float stature = 0.72 + 0.28 * next(s);
+        height *= stature;
+        lean *= stature;
+        v_shade *= 0.8 + 0.24 * stature;
     }
     float phase = next(s) * 6.2831853;
 
+    // The shoots share the centre's wind and edge thinning.
+    // Fold them away before the far draw has just one triangle left.
+    if (shoot != 0) {
+        uint seed = hash(s ^ (shoot < 0 ? 0x3137u : 0x91c5u));
+        float scale = lawn_shoot_scale(next(seed), far_shape);
+        height *= scale;
+        lean = height * (0.28 + 0.39 * next(seed));
+        lean_turn += float(shoot) * (0.85 + 1.3 * next(seed));
+        facing += float(shoot) * (0.65 + 1.5 * next(seed));
+        width *= (0.72 + 0.35 * next(seed)) * (1.0 - far_shape);
+        v_shade *= 0.83 + 0.21 * next(seed);
+    } else {
+        width *= mix(0.78, 1.0, far_shape);
+    }
+
+    // A gentle twist at the shoulder, gone before the single triangle.
+    facing += (phase - 3.14159265) * 0.22 * t * (1.0 - far_shape);
     vec2 bend;
     float rise;
     vec3 across;
-    vec3 p = blade_at(pc.time.x, root, height, lean_turn, lean, phase, facing, t, edge, width, bend, rise, across);
+    vec3 p = blade_at(pc.time.x, root, height, lean_turn, lean, phase, facing, t, edge, width, far_shape,
+                      bend, rise, across);
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0) {
         vec2 then_bend;
         float then_rise;
         vec3 then_across;
-        vec3 then_p = blade_at(pc.time.y, root, height, lean_turn, lean, phase, facing, t, edge, width, then_bend,
-                               then_rise, then_across);
+        vec3 then_p = blade_at(pc.time.y, root, height, lean_turn, lean, phase, facing, t, edge, width, far_shape,
+                               then_bend, then_rise, then_across);
         motion_clips(p, then_p, v_now, v_then);
     } else {
         v_now = v_then = vec4(0.0, 0.0, 0.0, 1.0);
@@ -216,13 +237,13 @@ void main() {
 #endif
 
     // The face: across the blade and along it (the curve's slope there).
-    vec3 along = normalize(vec3(bend * 2.0 * t, max(rise, 0.01)));
+    vec3 along = normalize(vec3(bend * mix(2.0 * t, 1.0, far_shape), max(rise, 0.01)));
     vec3 normal = normalize(cross(across, along));
-    if (dot(normal, lighting.camera.xyz - root) < 0.0) normal = -normal;
 
     v_world = p;
     v_normal = normal;
     v_up = t;
+    v_blade = vec3(edge, abs(edge), smoothstep(pc.curve.x, pc.curve.z, d));
     v_ground = unpackUnorm4x8(i_color).rgb;
     if (frame.classic.w > 0.5) {
         const vec3 up = vec3(0.0, 0.0, 1.0);

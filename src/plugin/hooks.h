@@ -73,6 +73,10 @@ public:
     // `opcode` 0 = every opcode.
     void on_packet(Owner owner, Stream stream, Direction dir, std::uint16_t opcode, PacketFn fn);
     void on_chat(Owner owner, std::function<Flow(ChatLine&)> fn);
+    // Validated UCS add-on data, separate from displayed or scripted chat. Views last for the call.
+    using UcsFn = std::function<void(std::string_view sender, std::string_view topic, std::string_view payload)>;
+    void on_ucs(Owner owner, UcsFn fn, std::string_view channel = {}, bool joined_only = false);
+    void remove_ucs(Owner owner);
     // A typed or scripted line before the command interpreter: may rewrite it (MacroQuest's ${} parsing) or take it.
     void on_command_line(Owner owner, std::function<Flow(std::string& line)> fn);
     // A slash command ("/name", case-insensitive). The latest registration of a name wins, over the client's own
@@ -95,6 +99,18 @@ public:
     bool has_packet_hooks(Stream stream, Direction dir) const;
     Flow packet(Stream stream, Direction dir, net::AppPacket& p);
     Flow chat(ChatLine& line);
+    bool has_ucs_hooks() const;
+    // Scripts that only subscribe to a topic share one conventional UCS channel.
+    static constexpr std::string_view ucs_channel_name(std::string_view channel) {
+        return channel.empty() ? std::string_view("HSAddons") : channel;
+    }
+    struct UcsRoute {
+        std::string channel;
+        bool joined_only;
+    };
+    const std::vector<UcsRoute>& ucs_routes() const;
+    void ucs(std::string_view sender, std::string_view topic, std::string_view payload,
+             std::string_view channel = {});
     // Runs the line filters, then checks policy for the matched registration before invoking it. True when the
     // line was taken, including a denial, so a denied registration cannot fall through to an RoF2 abbreviation.
     // `line` holds the rewritten text when it was not taken.

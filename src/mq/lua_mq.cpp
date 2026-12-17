@@ -2517,6 +2517,7 @@ bool ScriptHost::pause(std::string_view name, std::optional<bool> paused) {
     if (impl_->refuse_control(*s)) return true;
     bool now_paused = paused ? *paused : s->status != Script::Status::Paused;
     s->status = now_paused ? Script::Status::Paused : Script::Status::Running;
+    refresh_ucs_hook(*s);
     invalidate_plugin_lifecycle(*s);
     impl_->say(std::format("[Lua] {} {}", s->name, now_paused ? "paused" : "resumed"));
     return true;
@@ -2611,6 +2612,10 @@ void ScriptHost::pulse() {
         Script& s = *m.scripts[i];
         if (s.stop_requested || s.status != Script::Status::Running || !s.co) continue;
         core::frame_sections::Timed timed(pulse_section(s));
+        if (!s.ucs_inbox.empty()) {
+            deliver_ucs_messages(s);
+            if (s.stop_requested || s.status != Script::Status::Running) continue;
+        }
         if (s.main_done) { // a plugin whose main chunk returned: only its actors and its binds' threads
             ++s.busy;
             plugin::CallerScope scope(s.caps, s.name, s.tlo_caller);
@@ -2646,7 +2651,7 @@ void ScriptHost::pulse() {
         }
         if (st == LUA_YIELD) {
             lua_pop(s.co, nres);
-        } else if (st == LUA_OK && s.registered) {
+        } else if (st == LUA_OK && (s.registered || !s.ucs_topics.empty())) {
             s.main_done = true; // a plugin: it stays for what it gave the client (hooks, packets, windows)
         } else if (st == LUA_OK) {
             s.stop_requested = true; // the script's main chunk returned
@@ -2784,6 +2789,8 @@ void ScriptHost::policy_changed(const std::vector<std::string>& autoload, bool z
     for (auto& sp : m.scripts) {
         Script& s = *sp;
         if (s.stop_requested) continue;
+        // A command ban can cut off UCS without changing this script's capabilities.
+        s.ucs_inbox.clear();
         std::uint32_t caps = m.env.policy
                                  ? m.env.policy->caps(plugin::FileKind::Script, s.hash, script_identity(m, s.entry, s.name))
                                  : 0;
@@ -2813,6 +2820,7 @@ void ScriptHost::policy_changed(const std::vector<std::string>& autoload, bool z
         } else if (caps != s.caps) {
             s.caps = caps;
             if (!(caps & plugin::kCapEvents)) s.queued.clear();
+            refresh_ucs_hook(s);
             constexpr std::uint32_t needed = plugin::kCapUi | plugin::kCapExtend;
             if ((caps & needed) != needed && m.env.ui)
                 m.env.ui->remove_contributions(s.name, plugin::UiBridge::Kind::Script);

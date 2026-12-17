@@ -19,6 +19,7 @@
 #include <vk_mem_alloc.h>
 
 #include "render/render_quality.h"
+#include "render/debug_labels.h"
 #include "render/frame_gen.h"
 #include "render/frame_gen_logic.h"
 #include "render/gpu_timer.h"
@@ -28,6 +29,7 @@
 #include "render/point_shadows.h"
 #include "render/retire_queue.h"
 #include "render/shadows.h"
+#include "render/smaa.h"
 #include "render/swapchain_lifecycle.h"
 #include "render/swapchain_size.h"
 #include "render/temporal.h"
@@ -35,6 +37,7 @@
 #include "render/gpu.h"
 #include "render/gpu_fallbacks.h"
 #include "render/zone_fog.h"
+#include "render/zone_light_pass.h"
 
 namespace hailstone::platform { class Window; }
 
@@ -75,6 +78,9 @@ struct DeviceCaps {
     // AMD FSR 3.1's upscaler can run (render/fsr3_upscaler.h supported): FSR's storage formats and quad subgroup
     // operations in compute. Without it display.upscaler fsr3 falls back to taa.
     bool fsr3 = false;
+    // A pipeline may set its own fragment shading rate (VK_KHR_fragment_shading_rate's pipelineFragmentShadingRate,
+    // enabled with the device): the zone's light can be worked out in blocks of pixels.
+    bool shading_rate = false;
 };
 
 // How the scene is drawn and shown. The scene renders in linear colour into a floating-point target (multisampled
@@ -144,15 +150,23 @@ struct SceneOptions {
     // How the view is brought up to its size (render/temporal.h, display.upscaler). Taa draws with one sample
     // whatever msaa says, jitters the scene's projection each frame (projection_jitter) and resolves it into a
     // history at the view's size; `sharpness` then sharpens that with RCAS (0 none). Fsr3 does the same with AMD
-    // FSR 3.1's upscaler in place of the resolve, its own RCAS at `sharpness`; Taa where DeviceCaps::fsr3 is false.
+    // FSR 3.1's upscaler in place of the resolve, sharpened by the same RCAS; Taa where DeviceCaps::fsr3 is false.
     // External runs the upscaler provider VkContext was made with in FSR 3.1's place (Fsr3, then Taa, without one).
     Upscaler upscaler = Upscaler::Fsr1;
+    // SMAA 1x on the finished picture (render/smaa.h, display.smaa): after the tonemap and the grade, before the UI,
+    // and below a render scale of 100 before FSR 1's upscale. Only with one sample and no temporal upscaler
+    // (smaa_running); a change applies at the next frame, no restart.
+    SmaaPreset smaa = SmaaPreset::Off;
     // Frame generation (render/frame_gen.h, display.frame_gen): a frame made between each two real ones from the
     // temporal upscaler's motion and depth, presented before the real one, the UI drawn sharp over both. Only with a
     // temporal upscaler; the swapchain then keeps vertical sync (FIFO paces the two frames) and one more image.
     bool frame_gen = false;
     // Classic and Smooth Classic still use depth, including rings and particles.
     bool modern_lighting = true;
+    // The zone's light in a pass of its own at this rate (render/zone_light_pass.h, display.zone_light), where it can
+    // run: the device's shading rate (DeviceCaps::shading_rate), one sample, the depth pre-pass and the modern
+    // lighting, with any upscaler; else, and Off, the zone's colour pass works it out as before.
+    ZoneLightRate zone_light = ZoneLightRate::Off;
     RenderQuality quality{};
     AoTestOptions ao_test;
 
@@ -161,6 +175,7 @@ struct SceneOptions {
         quality = {};
         frame_gen = false;
         upscaler = Upscaler::Fsr1;
+        zone_light = ZoneLightRate::Off;
         msaa = 1;
         shadow_size = std::min(shadow_size, 2048u);
         light_shadows = std::min(light_shadows, 4u);
@@ -171,13 +186,15 @@ struct SceneOptions {
 // ao_half: the AO target is half the scene's size, so switching it changes the targets; set only with the AO in use.
 struct SceneTargetUse {
     bool modern, ao, bloom, ao_half;
+    bool zone_light; // SceneOptions::zone_light can run with these options (the device decides the rest)
     bool operator==(const SceneTargetUse&) const = default;
 };
 
 inline SceneTargetUse scene_target_use(const SceneOptions& options) {
     const bool modern = options.modern_lighting;
     const bool ao = modern && options.ambient_occlusion;
-    return {modern, ao, modern && options.bloom > 0.0f, ao && options.ao_half};
+    const bool zone_light = modern && options.depth_prepass && options.zone_light != ZoneLightRate::Off;
+    return {modern, ao, modern && options.bloom > 0.0f, ao && options.ao_half, zone_light};
 }
 
 // Keep the saved budgets in the caller. Only the effective device settings
@@ -335,6 +352,27 @@ public:
     // later translucent split can refresh both opaque color and depth.
     bool begin_depth_projectors(const FrameInfo& frame);
     bool opaque_depth_snapshot_ready() const { return scene_open_ && opaque_depth_snapshot_ready_; }
+    // The zone's light pass (render/zone_light_pass.h): splits the scene's rendering as begin_translucent does, renders
+    // `draws` into the zone light target over the scene's depth (loaded and only read; the target not cleared: the
+    // pass writes every pixel its reader reads), timed and labelled kZoneLightSection, and resumes the scene's
+    // rendering. The draws are recorded into frame.cmd itself, never from secondary buffers; the target is then
+    // readable (zone_light_image) for the rest of the frame. False, and nothing done, without the target (see
+    // zone_light_image), outside the scene or after its last rendering.
+    bool zone_light_pass(const FrameInfo& frame, const std::function<void(VkCommandBuffer)>& draws);
+    static constexpr const char* kZoneLightSection = "zone light";
+    // The zone light target as its reader samples it (texelFetch, nearest; SHADER_READ_ONLY_OPTIMAL after
+    // zone_light_pass), or a null view where it is not made: SceneOptions::zone_light Off, or where the pass cannot run
+    // (no DeviceCaps::shading_rate, more than one sample, no depth pre-pass, not the modern lighting, a temporal
+    // upscaler). Made again with the scene targets.
+    VkDescriptorImageInfo zone_light_image() const;
+    // The zone light pipeline's attachments: the target's format alone (kZoneLightFormat), the scene's depth, one
+    // sample.
+    VkPipelineRenderingCreateInfo zone_light_rendering() const;
+    // Counts the times the scene targets were made (from 1): a descriptor holding one of them must be written again
+    // when it changes.
+    std::uint64_t scene_targets_made() const { return scene_targets_made_; }
+    // The light's colour (rgb; a unused) in linear HDR, as zone.frag's light.
+    static constexpr VkFormat kZoneLightFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
     // Depth-only rendering into one layer of the shadow map (shadow_format(), one sample, no colour attachment,
     // a slope-scaled depth bias set): a cascade, or kCoverLayer. Every cascade is drawn in a frame that uses shadows;
@@ -391,6 +429,11 @@ public:
     void set_gpu_timing(bool on) { gpu_timing_ = on && timestamp_capable(); }
     bool timestamp_capable() const { return timestamp_period_ns_ > 0.0f && !gpu_queries_failed_; }
     void gpu_mark(const FrameInfo& frame, const char* name);
+    // Opens the capture tools' label of the pass whose gpu_mark has the same `name` (render/debug_labels.h), on the
+    // frame's command buffer; that mark, the next gpu_pass or the frame's end closes it. Done whether or not the
+    // passes are timed. Not inside a rendering whose contents are secondary buffers: their jobs carry the label
+    // (SceneRecorder::label).
+    void gpu_pass(const FrameInfo& frame, const char* name);
     // A mark inside worker-recorded secondary buffers (render/scene_recorder.h): reserve_gpu_mark takes the frame's
     // next timestamp for `name` on the frame's thread, in the order the commands will run, and returns its query (-1
     // when gpu_mark would write nothing); write_gpu_mark writes it into a secondary buffer, from any thread.
@@ -430,8 +473,25 @@ public:
     // shaders write the distance); cleared to 1 or, with `clear` false, drawn over what it holds.
     void begin_point_shadow(const FrameInfo& frame, std::uint32_t cube, std::uint32_t face, bool clear);
     void end_point_shadow(const FrameInfo& frame);
-    // Copies cube `from`'s six faces into cube `to` (a slot's cache into its live cube), outside rendering.
-    void copy_point_shadow(const FrameInfo& frame, std::uint32_t from, std::uint32_t to);
+    // Copies cube `from`'s six faces into cube `to` (a slot's cache into its live cube), outside rendering: only the
+    // rectangles `only` names, unless it is whole; nothing when they are all empty.
+    void copy_point_shadow(const FrameInfo& frame, std::uint32_t from, std::uint32_t to,
+                           const PointShadowTouched& only = {});
+    // Counts the frames whose recorded commands were dropped unsubmitted (consume_acquires): what they drew into the
+    // point map never happened.
+    std::uint64_t abandoned_frames() const { return abandoned_frames_; }
+    // Copies cube `cube`'s six faces to the host, outside rendering (a cache's occluder, render/point_shadows.h);
+    // `tag` comes back with them. One at a time: false while one is in flight, or when no buffer could be had (then
+    // until the map is made again).
+    bool read_point_shadow(const FrameInfo& frame, std::uint32_t cube, std::uint64_t tag);
+    // The faces read_point_shadow copied, the six in order, rows of point_shadow_size() texels of shadow_format();
+    // valid until the next read_point_shadow.
+    struct PointShadowTexels {
+        std::uint64_t tag = 0;
+        std::span<const std::byte> texels;
+    };
+    // Once the frame that copied them is done on the GPU, the read's texels, and the next read may start; else none.
+    std::optional<PointShadowTexels> take_point_shadow_read();
     // The shadow map as the scene shaders sample it: binding 0, a sampler2DArrayShadow (fragment stage); binding 1
     // the scene's colour and binding 2 its depth as begin_translucent copied them (sampler2D, read in this frame
     // only after begin_translucent); binding 3 the shadow map's depths themselves (sampler2DArray, nearest: the water
@@ -607,6 +667,12 @@ private:
     // no depth: frame generation takes it as the nearer surface there.
     static constexpr VkFormat kMotionFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
     static constexpr VkFormat kReactiveFormat = VK_FORMAT_R8_UNORM;
+    // SMAA's picture (smaa_color_): 8 bits as the swapchain's, with an sRGB view beside the UNORM one
+    // (kSmaaColorSrgbFormat); its edges (two channels) and blending weights (four).
+    static constexpr VkFormat kSmaaColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    static constexpr VkFormat kSmaaColorSrgbFormat = VK_FORMAT_R8G8B8A8_SRGB;
+    static constexpr VkFormat kSmaaEdgesFormat = VK_FORMAT_R8G8_UNORM;
+    static constexpr VkFormat kSmaaWeightsFormat = VK_FORMAT_R8G8B8A8_UNORM;
     std::array<VkFormat, 3> scene_color_formats_{kSceneFormat, kMotionFormat, kReactiveFormat};
     // The temporal block the scene shaders read (shadow_set() binding 5, shaders/motion.glsl), written into the
     // frame's commands by begin_scene.
@@ -670,6 +736,16 @@ private:
     void destroy_post_pipeline();
     void draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y);
     void draw_bloom(VkCommandBuffer cmd);
+    // SMAA (SceneOptions::smaa, smaa_preset_): its textures, sets and pipelines for `preset` (made when it first runs,
+    // the edge and weight pipelines again when the preset changes), its targets with the scene's, and its passes.
+    void create_smaa(SmaaPreset preset, const std::filesystem::path& shader_dir);
+    void create_smaa_pipelines(SmaaPreset preset, const std::filesystem::path& shader_dir);
+    void destroy_smaa();
+    void create_smaa_targets();
+    void destroy_smaa_targets();
+    void write_smaa_descriptors();
+    // The edges and the weights of smaa_color_ (written by the post pass), at the scene's size.
+    void draw_smaa_weights(VkCommandBuffer cmd);
     void create_shadow_resources();
     bool shadow_request_applied_ = false;
     bool replace_shadow_map(std::uint32_t requested, bool point, std::uint32_t slots);
@@ -752,9 +828,14 @@ private:
         VmaAllocation alloc = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
     };
+    // `view_formats`: views of other formats may be made of it (VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT), these.
     Image create_target(VkFormat format, VkImageUsageFlags usage, VkSampleCountFlagBits samples,
-                        VkImageAspectFlags aspect, VkExtent2D extent = {});
+                        VkImageAspectFlags aspect, VkExtent2D extent = {},
+                        const VkImageFormatListCreateInfo* view_formats = nullptr);
     void destroy_target(Image& image);
+    // The capture tools' names (render/debug_labels.h) for a target, and for every scene target made.
+    void name_target(const Image& image, const char* name) const;
+    void name_scene_targets() const;
     void begin_overlay_rendering(VkCommandBuffer cmd, VkImageView view, VkAttachmentLoadOp load, float clear_alpha);
     void create_hud_cache();
     void destroy_hud_cache();
@@ -766,6 +847,10 @@ private:
     static constexpr std::size_t kMaxDrawTargets = 4;
     void draw_into(VkCommandBuffer cmd, std::span<const Image* const> targets, VkExtent2D extent, VkPipeline pipeline,
                    VkPipelineLayout layout, VkDescriptorSet set, const void* push, std::uint32_t push_size);
+    // SMAA's blend (shaders/smaa_blend.frag): into `target` (FSR 1's source, at the scene's size), or without one into
+    // the rendering open on `cmd` (the swapchain's, the 3D view at `origin`). `flags`: kPostEncodeOutput where the
+    // target is UNORM.
+    void draw_smaa_blend(VkCommandBuffer cmd, const Image* target, glm::vec2 origin, std::uint32_t flags);
 
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
     GpuFallbacks fallbacks_;
@@ -868,6 +953,10 @@ private:
     std::vector<GpuSection> gpu_sections_;
     std::uint64_t gpu_sections_serial_ = 0;
     void read_gpu_marks(std::uint32_t frame_slot);
+    PassLabel pass_label_; // gpu_pass's open label
+    // Ends gpu_pass's label at the mark `name` (nullptr: the frame's end); a label that does not match its mark is
+    // logged once, to keep the capture's groups the timer's rows.
+    void end_gpu_pass(const FrameInfo& frame, const char* name);
     VkPipeline fg_synth_pipeline_ = VK_NULL_HANDLE;
     VkPipeline fg_composite_pipeline_ = VK_NULL_HANDLE;
     VkPipeline rcas_picture_pipeline_ = VK_NULL_HANDLE; // RCAS into a picture (kUpscaleFormat), not the swapchain
@@ -893,6 +982,12 @@ private:
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
+    Image zone_light_;  // zone_light_pass's target, where it can run (zone_light_image)
+    std::uint64_t scene_targets_made_ = 0;
+    bool zone_light_wanted() const;
+    // Between two of the scene's renderings: the object motion and the reactive mask (under scene_motion()), stored
+    // by the one that ended, loaded and written again by the next.
+    void keep_scene_motion(VkCommandBuffer cmd) const;
     bool opaque_copies_initialized_ = false; // and float_stand_in_'s layout
     bool bloom_full_ = false;
     std::array<Image, kBloomLevels> bloom_{};
@@ -957,6 +1052,32 @@ private:
     std::array<VkDescriptorSet, 2> resolve_sets_{};
     std::array<VkDescriptorSet, 2> post_taa_sets_{};
     VkDescriptorSet post_fsr3_set_ = VK_NULL_HANDLE; // post.frag with fsr3_output_ in the scene's place
+    // SMAA 1x (SceneOptions::smaa; docs/graphics.md "SMAA"): smaa_preset_ is the preset running (smaa_running), Off
+    // when none; its targets are made with the scene's only then. post.frag draws the picture into smaa_color_ at the
+    // scene's size (kSmaaColorFormat, display-encoded as for a UNORM swapchain; dithered unless FSR 1 follows);
+    // smaa_edges.frag reads it through its UNORM view (gamma) into smaa_edges_ (cleared: it discards pixels without
+    // an edge), smaa_weights.frag those with the area and search textures into smaa_weights_, and smaa_blend.frag
+    // reads the picture through its sRGB view (linear) and the weights into the swapchain or FSR 1's source. One set
+    // layout of three samplers: smaa_sets_ 0 the edges', 1 the weights', 2 the blend's.
+    static constexpr std::uint32_t kSmaaBindings = 3;
+    static constexpr std::size_t kSmaaSets = 3;
+    SmaaPreset smaa_preset_ = SmaaPreset::Off;
+    SmaaPreset smaa_pipelines_preset_ = SmaaPreset::Off; // the preset the edge and weight pipelines were made for
+    Image smaa_color_;
+    VkImageView smaa_color_srgb_ = VK_NULL_HANDLE;
+    Image smaa_edges_;
+    Image smaa_weights_;
+    Texture smaa_area_;
+    Texture smaa_search_;
+    VkDescriptorSetLayout smaa_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool smaa_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kSmaaSets> smaa_sets_{};
+    VkPipelineLayout smaa_layout_ = VK_NULL_HANDLE;
+    VkPipeline post_smaa_pipeline_ = VK_NULL_HANDLE; // post.frag into smaa_color_
+    VkPipeline smaa_edges_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline smaa_weights_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline smaa_blend_pipeline_ = VK_NULL_HANDLE;        // into the swapchain
+    VkPipeline smaa_blend_source_pipeline_ = VK_NULL_HANDLE; // into FSR 1's source (kUpscaleFormat)
 
     VkFormat shadow_format_ = VK_FORMAT_UNDEFINED;
     std::uint32_t shadow_size_ = 0;
@@ -973,7 +1094,16 @@ private:
     std::uint32_t point_size_ = 0;
     std::uint32_t point_slots_ = 0;
     std::uint32_t point_open_ = 0; // the layer begin_point_shadow began
+    std::uint64_t abandoned_frames_ = 0;
     std::uint32_t point_generation_ = 0;
+    // read_point_shadow's host copy of one cube, made when first needed and freed with the map.
+    VkBuffer point_read_buffer_ = VK_NULL_HANDLE;
+    VmaAllocation point_read_alloc_ = VK_NULL_HANDLE;
+    const std::byte* point_read_data_ = nullptr;
+    VkDeviceSize point_read_bytes_ = 0;
+    std::uint64_t point_read_frame_ = 0; // the frame (frames_begun_) that copied the read in flight; 0 none
+    std::uint64_t point_read_tag_ = 0;
+    bool point_read_failed_ = false;     // no buffer could be had: no reads until the next map
     VkSampler shadow_sampler_ = VK_NULL_HANDLE;
     VkSampler water_sampler_ = VK_NULL_HANDLE;       // linear, clamped: the colour copy
     VkSampler water_depth_sampler_ = VK_NULL_HANDLE; // nearest, clamped: the depth copy

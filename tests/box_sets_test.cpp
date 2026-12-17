@@ -210,6 +210,21 @@ TEST_CASE("Box status: a window's status and the launcher's commands go through 
     CHECK(take_box_command(folder, "Tank1") == "focus");
     CHECK_FALSE(take_box_command(folder, "tank1")); // taken once
 
+    // The launcher posts quit while the child is reading the previous command.
+    const auto claimed = folder / "tank1.cmd.reading";
+    REQUIRE(write_file_atomic(claimed, ""));
+    REQUIRE(write_box_command(folder, "Tank1", "quit"));
+    CHECK_FALSE(take_box_command(folder, "tank1"));
+    CHECK(std::filesystem::exists(claimed));
+    REQUIRE(write_file_atomic(claimed, "focus\n"));
+    CHECK(take_box_command(folder, "tank1") == "focus");
+    CHECK(take_box_command(folder, "tank1") == "quit");
+    CHECK_FALSE(take_box_command(folder, "tank1"));
+    REQUIRE(write_file_atomic(claimed, "quit\n"));
+    REQUIRE(write_box_command(folder, "Tank1", "focus"));
+    clear_box_commands(folder, "Tank1");
+    CHECK_FALSE(take_box_command(folder, "tank1"));
+
     for (int i = 0; i <= static_cast<int>(BoxWindowState::Crashed); ++i) {
         const auto st = static_cast<BoxWindowState>(i);
         CHECK(parse_box_state(box_state_name(st)) == st);

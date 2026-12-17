@@ -75,6 +75,8 @@ bool write_box_command(const std::filesystem::path& dir, std::string_view userna
 void save_box_status_later(const std::filesystem::path& dir, std::string_view username, const BoxStatus& status);
 void remove_box_status_later(const std::filesystem::path& dir, std::string_view username);
 void send_box_command_later(const std::filesystem::path& dir, std::string_view username, std::string_view command);
+// Before launching a new window, discard both pending and already claimed commands from the old one.
+void clear_box_commands(const std::filesystem::path& dir, std::string_view username);
 // The command waiting for this account, deleted once read; nullopt when there is none.
 std::optional<std::string> take_box_command(const std::filesystem::path& dir, std::string_view username);
 

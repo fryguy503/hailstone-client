@@ -274,9 +274,13 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, add_option_in_section) == 1128 &&
                offsetof(PluginHostApi, arg_node) == 1136 &&
                offsetof(PluginHostApi, get_spawn_page) == 1144 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1152 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1160 &&
-               sizeof(PluginHostApi) == 1168));
+               offsetof(PluginHostApi, ucs_status) == 1152 &&
+               offsetof(PluginHostApi, ucs_subscribe) == 1160 &&
+               offsetof(PluginHostApi, ucs_send) == 1168 &&
+               offsetof(PluginHostApi, ucs_channel) == 1176 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1184 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1192 &&
+               sizeof(PluginHostApi) == 1200));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -361,9 +365,13 @@ TEST_CASE("native plugins: stale or expired game popup tokens never answer repla
     old.get_spawn_page = [](void*, uint64_t, uint32_t, HailstoneSpawnPosition*, size_t, size_t, size_t*, size_t*) {
         return uint64_t{0};
     };
+    old.ucs_status = [](void*, char*, size_t) { return 0; };
+    old.ucs_channel = [](void*, const char*, int) { return 0; };
     old.get_large_dialog = [](void*, HailstoneLargeDialog*) { return 1; };
     CHECK(HAILSTONE_HOST_HAS(&old, arg_node));
     CHECK(HAILSTONE_HOST_HAS(&old, get_spawn_page));
+    CHECK(HAILSTONE_HOST_HAS(&old, ucs_status));
+    CHECK(HAILSTONE_HOST_HAS(&old, ucs_channel));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, get_large_dialog));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, answer_large_dialog));
 }
@@ -2088,6 +2096,103 @@ TEST_CASE("native plugins: lend_thread lets the plugin's own thread call the hos
     bool other = true;
     std::thread([&] { other = plugin::on_main_thread(); }).join();
     CHECK_FALSE(other);
+}
+
+TEST_CASE("native plugins: UCS subscription routes only its topics, releases on callback, policy change and unload") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probeucs status");
+    CHECK(h.printed_line("[Probe] ucs state idle"));
+    h.run("/probeucs send");
+    CHECK(h.printed_line("[Probe] ucs send 0 idle"));
+    CHECK(h.sent.empty());
+    h.run("/probeucs Bad");
+    CHECK(h.printed_line("[Probe] ucs subscribe Bad 0"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+
+    h.run("/probeucs test.v1");
+    REQUIRE(h.hooks.has_ucs_hooks());
+    h.run("/probeucs test.v1");
+    h.printed.clear();
+    h.hooks.ucs("Dana", "test.v2", "other");
+    h.hooks.ucs("Dana", "test.v1", "one two");
+    REQUIRE(h.printed.size() == 1);
+    CHECK(h.printed.back() == "[Probe] ucs 1 Dana one two test.v1");
+    CHECK(h.printed_by.back() == "HostProbe");
+    h.hooks.ucs("Dana", "test.v1", "done");
+    CHECK(h.printed_line("[Probe] ucs 1 Dana done test.v1"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+
+    for (int i = 0; i <= 16; ++i) h.run("/probeucs key" + std::to_string(i));
+    CHECK(h.printed_line("[Probe] ucs subscribe key15 1"));
+    CHECK(h.printed_line("[Probe] ucs subscribe key16 0"));
+    h.approve(plugin::kCapAll & ~plugin::kCapEvents & ~plugin::kCapChat);
+    h.plugins->policy_changed({"*"});
+    REQUIRE(h.plugins->loaded("HostProbe"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    h.run("/probeucs blocked");
+    CHECK(h.printed_line("[Probe] ucs subscribe blocked 0"));
+    h.run("/probeucs send");
+    CHECK(h.printed_line("[Probe] ucs send 0 denied"));
+
+    h.approve(plugin::kCapAll);
+    h.plugins->policy_changed({"*"});
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    h.run("/probeucs allowed");
+    REQUIRE(h.hooks.has_ucs_hooks());
+    REQUIRE(h.plugins->unload("HostProbe"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+}
+
+TEST_CASE("native plugins: UCS channel choice follows the plugin, including a switch inside its callback") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    auto select_channel = [&](const std::string& args, int result) {
+        h.printed.clear();
+        h.run("/probeucs " + args);
+        CHECK(h.printed_line("[Probe] ucs channel " + std::to_string(result)));
+    };
+    select_channel("joined=Team7", 1);
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    net::GameConnectionTestAccess::set_server_rules(
+        *h.world.conn, plugin::parse_server_cfg("[commands]\nblock = /join\n"));
+    h.run("/probeucs status");
+    h.run("/probeucs send");
+    CHECK(h.printed_line("[Probe] ucs state disabled"));
+    CHECK(h.printed_line("[Probe] ucs send 0 disabled"));
+    net::GameConnectionTestAccess::set_server_rules(*h.world.conn, std::nullopt);
+    h.run("/probeucs cue");
+    REQUIRE(h.hooks.has_ucs_hooks());
+    select_channel("joined=", 0);
+    select_channel("channel=1Team", 0);
+    select_channel("channel=Team:invalid", 0);
+    select_channel("channel=" + std::string(25, 'a'), 0);
+    h.printed.clear();
+    h.hooks.ucs("Dana", "cue", "wrong", "HSAddons");
+    h.hooks.ucs("Dana", "cue", "switch", "team7");
+    h.hooks.ucs("Dana", "cue", "stale", "Team7");
+    h.hooks.ucs("Dana", "cue", "new", "OTHER");
+    REQUIRE(h.printed.size() == 2);
+    CHECK(h.printed[0] == "[Probe] ucs 1 Dana switch cue");
+    CHECK(h.printed[1] == "[Probe] ucs 1 Dana new cue");
+
+    h.approve(plugin::kCapAll & ~plugin::kCapEvents);
+    h.plugins->policy_changed({"*"});
+    select_channel("channel=", 0);
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+    h.approve(plugin::kCapAll);
+    h.plugins->policy_changed({"*"});
+    h.run("/probeucs cue");
+    h.hooks.ucs("Dana", "cue", "retained", "Other");
+    CHECK(h.printed_line("[Probe] ucs 1 Dana retained cue"));
+
+    select_channel("channel=", 1);
+    h.hooks.ucs("Dana", "cue", "old", "Other");
+    h.hooks.ucs("Dana", "cue", "default", "hsaddons");
+    CHECK_FALSE(h.printed_line("[Probe] ucs 1 Dana old cue"));
+    CHECK(h.printed_line("[Probe] ucs 1 Dana default cue"));
 }
 
 TEST_CASE("native plugins: a connection opened with 'net' closes when the policy takes 'net' away") {

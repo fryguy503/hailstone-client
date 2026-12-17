@@ -4,6 +4,7 @@
 // renderers take the frame's lighting, draw after the characters are posed and before the scene.
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -25,10 +26,14 @@ struct SceneLighting;
 // whose moving lights a resize would drop. plan_point_shadows does it too.
 void sync_point_shadows(PointShadows& shadows, const VkContext& vk);
 
-// After PointShadows::update and posing, mark live those slots with characters or placed objects in reach.
+// After PointShadows::update and posing, mark live those slots with characters or placed objects in reach. With the
+// zone's shadow clock (`texture_ms`, ZoneRenderer::shadow_texture_ms) the characters a slot's cache hides from its
+// light (PointShadows::occluder) do not count: a slot left with none reads its cache, which is what its live cube
+// would hold.
 void apply_point_shadows(PointShadows& shadows, const VkContext& vk, std::span<const assets::PointLight> lights,
                          const glm::vec3& camera, const ActorRenderer* actors, SceneLighting& lighting,
-                         const ObjectRenderer* objects = nullptr);
+                         const ObjectRenderer* objects = nullptr,
+                         std::optional<std::uint64_t> texture_ms = std::nullopt);
 
 // Pick slots and apply in one step for the viewer. Returns the slots to build.
 std::vector<std::uint32_t> plan_point_shadows(PointShadows& shadows, const VkContext& vk,
@@ -39,6 +44,8 @@ std::vector<std::uint32_t> plan_point_shadows(PointShadows& shadows, const VkCon
 // Draws the zone into the cache of each slot in `builds`, then into each live slot's cube its cache, the characters
 // (`actors` posed this frame) and the placed objects (`objects` prepared this frame), and into each moving light's
 // cube (PointShadows::set_dynamic, before plan_point_shadows) the zone, the objects and the characters round it.
+// Characters the cache hides from its light are left out. Each frame one built cache without an occluder is read
+// back (VkContext::read_point_shadow) and the read of an earlier frame, once done, becomes its occluder.
 // Outside the scene's rendering.
 void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& shadows,
                         std::span<const assets::PointLight> lights, std::span<const std::uint32_t> builds,

@@ -30,7 +30,7 @@ bool nameplate_depth_visible(float plate_depth, const std::optional<float>& scen
 
 // A nameplate sits this far above the head (or the eye, for a spawn without a body top).
 inline constexpr float kNameplateHeadOffset = 1.5f;
-// Where a spawn's nameplate is anchored: kNameplateHeadOffset above its head. `body_top`: the drawn model's rest-pose
+// Where a spawn's nameplate is anchored: kNameplateHeadOffset above its head. `body_top`: the drawn model's standing
 // top above `base` (the model origin), nullopt for a spawn without one (no model, or a meshless skeleton such as a
 // bare IVM, whose bounds are empty): its eye, `eye` above `base`, stands in. `seat`: a rider's top on its mount
 // (ActorRenderer::drawn_rider_top: the seat bone raised by the body's top, the seat itself without a body), where the

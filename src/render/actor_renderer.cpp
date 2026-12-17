@@ -1256,14 +1256,20 @@ glm::mat4 ActorRenderer::instance_matrix(const ActorDraw& a) {
     return glm::scale(instance, glm::vec3(a.scale));
 }
 
+static float rest_radius(const assets::CharacterModel& model) {
+    return std::max(model.bounding_radius,
+                    glm::length(glm::max(glm::abs(model.bounds_min), glm::abs(model.bounds_max))));
+}
+
 float ActorRenderer::bound_radius(const assets::CharacterModel& model, const assets::CharacterMesh* mesh) {
-    const float r = std::max(model.bounding_radius,
-                             glm::length(glm::max(glm::abs(model.bounds_min), glm::abs(model.bounds_max))));
+    float r = rest_radius(model);
+    if (model.hover) r = std::max(r, model.hover->reach);
     return mesh ? std::max(r, mesh->held_reach) : r;
 }
 
 float ActorRenderer::inside_radius(const ActorDraw& a) {
-    return a.model ? bound_radius(*a.model, nullptr) * a.scale : 0.0f;
+    // A light in the empty space below a hovering actor is outside its body.
+    return a.model ? rest_radius(*a.model) * a.scale : 0.0f;
 }
 
 bool ActorRenderer::casts_point_shadow(const glm::vec3& light, float light_radius, const glm::vec3& center,
@@ -1796,7 +1802,8 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         prepared_[i].center = a.position;
         prepared_[i].radius = draw_radius(a);
         prepared_[i].inside_radius = inside_radius(a);
-        prepared_[i].body_radius = a.attached ? bound_radius(m, nullptr) * draw_scale(a) : prepared_[i].inside_radius;
+        prepared_[i].body_radius = a.attached || m.hover ? bound_radius(m, nullptr) * draw_scale(a)
+                                                       : prepared_[i].inside_radius;
         // Posing (sampling, blending, composing every bone) was most of a busy zone's actor time; one that shows
         // nowhere is not posed, nor drawn.
         bool visible;
@@ -2051,15 +2058,17 @@ void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, co
     }
 }
 
-bool ActorRenderer::any_in_reach(const glm::vec3& light, float radius) const {
+bool ActorRenderer::any_in_reach(const glm::vec3& light, float radius, std::span<const float> occluder) const {
     return std::any_of(prepared_.begin(), prepared_.end(), [&](const Prepared& p) {
         return p.gpu && glm::length(p.center - light) < radius + p.radius &&
-               (shadow_reach_ <= 0.0f || glm::length(p.center - shadow_from_) - p.radius <= shadow_reach_);
+               (shadow_reach_ <= 0.0f || glm::length(p.center - shadow_from_) - p.radius <= shadow_reach_) &&
+               !point_shadow_hidden(occluder, light, radius, p.center, p.radius);
     });
 }
 
 void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius,
-                                      std::uint32_t face, std::uint32_t skip_spawn, bool skip_around) {
+                                      std::uint32_t face, std::uint32_t skip_spawn, bool skip_around,
+                                      std::span<const float> occluder, PointShadowTouched* touched) {
     if (!point_shadow_pipeline_ || prepared_.empty()) return;
     if (face == 0) {
         point_casters_.clear();
@@ -2070,6 +2079,7 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
             if (!p.gpu || (skip_spawn != 0 && ids && prepared_ids_[i] == skip_spawn)) continue;
             if (!casts_point_shadow(light, radius, p.center, p.radius, p.inside_radius, skip_around)) continue;
             if (shadow_reach_ > 0.0f && glm::length(p.center - shadow_from_) - p.radius > shadow_reach_) continue;
+            if (point_shadow_hidden(occluder, light, radius, p.center, p.radius)) continue;
             point_casters_.add(i, point_shadow_faces(light, p.center, p.radius));
         }
     }
@@ -2087,6 +2097,9 @@ void ActorRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& l
     pc.tint = face;
     for (const std::size_t i : point_casters_[face]) {
         const Prepared& p = prepared_[i];
+        // Its bounds, grown as point_shadow_hidden grows them for the shaders' rounding.
+        if (touched) touched->add(face, p.center - light - (p.radius + kPointShadowOccluderPad),
+                                  p.center - light + (p.radius + kPointShadowOccluderPad));
         bool bound = false;
         // A part's index range [first, first + count), pushed with its texture and alpha test.
         const auto draw_range = [&](std::size_t part_index, std::uint32_t first, std::uint32_t count) {
@@ -2193,59 +2206,69 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
         opaque_order(opaque_centers_, ids ? std::span<const std::uint32_t>(prepared_ids_) : std::span<const std::uint32_t>{},
                      camera_pos, opaque_order_);
     }
-    // The dynamic states set only when they change (unknown on entry: another renderer set them last).
+    // The dynamic states set only when they change (unknown on entry: another renderer set them last). A two-sided
+    // part leaves the front face as it is (nothing reads it without culling), once it has been set in this record.
     int cull = -1, front = -1;
+    const auto draw_part = [&](int pass, const Prepared& p, std::size_t part_index) {
+        const auto& part = p.gpu->parts[part_index];
+        if (!bound_set) {
+            VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
+            bound_set = true;
+        }
+        if (bound_pipeline != pass) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[pass]);
+            bound_pipeline = pass;
+        }
+        const VkCullModeFlags want_cull = part.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+        if (cull != static_cast<int>(want_cull)) {
+            vkCmdSetCullMode(cmd, want_cull);
+            cull = static_cast<int>(want_cull);
+        }
+        const VkFrontFace want_front = p.eqg ? opposite(kEqFrontFace) : kEqFrontFace;
+        if (front == -1 || (!part.two_sided && front != static_cast<int>(want_front))) {
+            vkCmdSetFrontFace(cmd, want_front);
+            front = static_cast<int>(want_front);
+        }
+        pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms) |
+                     part.rough_map << 16;
+        pc.tint = part.tint;
+        pc.texture2 = (part.texture2 == 0xffffffffu ? 0xffffu : part.texture2) | part.normal_map << 16;
+        const auto surface = p.surface_offset != 0 ? p.surface_offset + static_cast<std::uint32_t>(part_index) : 0u;
+        pc.bone_offset = p.bone_offset;
+        pc.material = glm::vec4(part.alpha_ref, part.opacity * p.alpha,
+                                actor_surface_token(surface, part.lit, part.fog), part.fog ? 1.0f : 0.0f);
+        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
+                           &pc);
+        vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
+        ++stats_.draws;
+    };
     for (int pass = first_pass; pass < end_pass; ++pass) {
-        for (std::size_t n = 0; n < prepared_.size(); ++n) {
-            const std::size_t i = pass == 0 ? opaque_order_[n] : n;
-            if (!seen_[i]) continue;
-            const Prepared& p = prepared_[i];
-            static_assert(static_cast<int>(Pass::Opaque) == 0 && static_cast<int>(Pass::Blended) == 1);
-            const bool faded = p.alpha < 1.0f;
-            const auto [first_part, end_part] =
-                pass_part_range(p.gpu->pass_offsets, pass, faded, p.surface_offset != 0);
-            bool any = false;
-            for (std::size_t part_index = first_part; part_index < end_part; ++part_index) {
-                const auto& part = p.gpu->parts[part_index];
-                if (part_hidden(p, part_index)) continue;
-                if (!part_in_pass(pass, part.pass == Pass::Opaque, faded, part_faded(p, part_index))) continue;
-                if (!bound_set) {
-                    VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
-                    bound_set = true;
+        // The opaque pass once per state group (opaque_state_group), the others once, as before.
+        const int groups = pass == 0 ? kOpaqueStateGroups : 1;
+        for (int group = 0; group < groups; ++group) {
+            for (std::size_t n = 0; n < prepared_.size(); ++n) {
+                const std::size_t i = pass == 0 ? opaque_order_[n] : n;
+                if (!seen_[i]) continue;
+                const Prepared& p = prepared_[i];
+                static_assert(static_cast<int>(Pass::Opaque) == 0 && static_cast<int>(Pass::Blended) == 1);
+                const bool faded = p.alpha < 1.0f;
+                const auto [first_part, end_part] =
+                    pass_part_range(p.gpu->pass_offsets, pass, faded, p.surface_offset != 0);
+                bool any = false;
+                for (std::size_t part_index = first_part; part_index < end_part; ++part_index) {
+                    const auto& part = p.gpu->parts[part_index];
+                    if (part_hidden(p, part_index)) continue;
+                    if (!part_in_pass(pass, part.pass == Pass::Opaque, faded, part_faded(p, part_index))) continue;
+                    if (pass == 0 && opaque_state_group(part.two_sided, p.eqg) != group) continue;
+                    if (!any) {
+                        VkDeviceSize offset = 0;
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
+                        vkCmdBindIndexBuffer(cmd, p.gpu->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                        any = true;
+                    }
+                    draw_part(pass, p, part_index);
                 }
-                if (bound_pipeline != pass) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[pass]);
-                    bound_pipeline = pass;
-                }
-                if (!any) {
-                    VkDeviceSize offset = 0;
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &p.gpu->vertices.buffer, &offset);
-                    vkCmdBindIndexBuffer(cmd, p.gpu->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                    any = true;
-                }
-                const VkCullModeFlags want_cull = part.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
-                if (cull != static_cast<int>(want_cull)) {
-                    vkCmdSetCullMode(cmd, want_cull);
-                    cull = static_cast<int>(want_cull);
-                }
-                const VkFrontFace want_front = p.eqg ? opposite(kEqFrontFace) : kEqFrontFace;
-                if (front != static_cast<int>(want_front)) {
-                    vkCmdSetFrontFace(cmd, want_front);
-                    front = static_cast<int>(want_front);
-                }
-                pc.texture = animated_texture_slot(part.frames, part.texture, texture_time_ms_, part.frame_delay_ms) |
-                             part.rough_map << 16;
-                pc.tint = part.tint;
-                pc.texture2 = (part.texture2 == 0xffffffffu ? 0xffffu : part.texture2) | part.normal_map << 16;
-                const auto surface = p.surface_offset != 0 ? p.surface_offset + static_cast<std::uint32_t>(part_index) : 0u;
-                pc.bone_offset = p.bone_offset;
-                pc.material = glm::vec4(part.alpha_ref, part.opacity * p.alpha,
-                                        actor_surface_token(surface, part.lit, part.fog), part.fog ? 1.0f : 0.0f);
-                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                                   sizeof(pc), &pc);
-                vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
-                ++stats_.draws;
             }
         }
     }

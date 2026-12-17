@@ -162,6 +162,23 @@ void serve_files(test::Rig& rig, FakeServer& files) {
 }
 } // namespace
 
+TEST_CASE("UCS add-ons: ordinary chat command restrictions also apply to add-on channels") {
+    test::ScratchDir profile("ucs_commands");
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    FakeServer files;
+    SUBCASE("chat is blocked") { files.files["hailstone.cfg"] = "[commands]\nblock=/chat\n"; }
+    SUBCASE("joining is blocked") { files.files["hailstone.cfg"] = "[commands]\nblock=/join\n"; }
+    serve_files(rig, files);
+    REQUIRE(rig.to_zone());
+    hooks.on_ucs(hooks.new_owner("healers"), [](auto, auto, auto) {}, "Raid42");
+    CHECK(rig.conn.ucs_status("Raid42") == "disabled");
+    CHECK(rig.conn.ucs_send("test", "hello", "Raid42") == "disabled");
+}
+
 TEST_CASE("server files: command policy denies actual dispatch after aliases, rewrites and wrappers") {
     test::ScratchDir profile("server_command_policy");
     plugin::Hooks hooks;
@@ -786,6 +803,44 @@ TEST_CASE("server files: download, keep, replace, delete") {
     CHECK(run(dir.path, server, &changed) == ServerFileSync::State::Done);
     CHECK_FALSE(fs::exists(assets / "spells_us.txt"));
     CHECK(fs::exists(assets / "mine.txt"));
+}
+
+TEST_CASE("server files: a failed deletion keeps the record for the next login") {
+    test::ScratchDir dir("server_delete_retry");
+    FakeServer server;
+    server.files["old.txt"] = "old";
+    REQUIRE(run(dir.path(), server) == ServerFileSync::State::Done);
+    const auto file = dir.path() / "assets" / "old.txt";
+    const auto record = dir.path() / "server_files.txt";
+    const auto before = read(record);
+    REQUIRE(before.find("old.txt") != std::string::npos);
+    server.files.clear();
+    std::string error;
+#ifdef _WIN32
+    // Wine allows removing a read-only file. An open stream denies delete sharing on Windows and Wine.
+    std::ifstream held(file, std::ios::binary);
+    REQUIRE(held.is_open());
+    const auto result = run(dir.path(), server, nullptr, {}, &error);
+    held.close();
+#else
+    const auto blocked = file.parent_path();
+    const auto original = fs::status(blocked).permissions();
+    fs::permissions(blocked, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                    fs::perm_options::remove);
+    const auto result = run(dir.path(), server, nullptr, {}, &error);
+    fs::permissions(blocked, original);
+    if (!fs::exists(file)) {
+        MESSAGE("filesystem permits deletion despite read-only permissions");
+        return;
+    }
+#endif
+    CHECK(fs::exists(file));
+    CHECK(result == ServerFileSync::State::Failed);
+    CHECK(error.find("old.txt") != std::string::npos);
+    CHECK(read(record) == before);
+    REQUIRE(run(dir.path(), server) == ServerFileSync::State::Done);
+    CHECK_FALSE(fs::exists(file));
+    CHECK(read(record).find("old.txt") == std::string::npos);
 }
 
 TEST_CASE("server files: a file over the size limit is refused; a list over the total limit writes nothing") {

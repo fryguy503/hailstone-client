@@ -77,7 +77,7 @@ void ClientApp::start_box_set() {
     // an earlier run's status files and commands are not this launch's
     for (const auto& w : box_launcher_.windows()) {
         remove_box_status(box_dir_, w.entry.username);
-        (void)take_box_command(box_dir_, w.entry.username);
+        clear_box_commands(box_dir_, w.entry.username);
     }
     login_view_.box_launching = true;
     b.status = {};
@@ -116,7 +116,7 @@ void ClientApp::start_box_window(std::size_t i, Clock::time_point now) {
     if (!opts_.game_dir.empty()) args.insert(args.end(), {"--game-dir", opts_.game_dir});
     if (!opts_.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", opts_.classic_dir});
     remove_box_status(box_dir_, e.username); // (a launch, not a frame's routine: done here and now)
-    (void)take_box_command(box_dir_, e.username);
+    clear_box_commands(box_dir_, e.username);
     box_launch_watch_.clear();
     std::string error;
     int process = -1;

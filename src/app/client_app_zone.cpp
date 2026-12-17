@@ -1,6 +1,7 @@
 // ClientApp: Zone load and unload, scene fog, listener and music, entering the zone.
 
 #include "app/client_app_internal.h"
+#include "app/anti_aliasing_option.h"
 #include "app/terrain_cache.h"
 
 #include <array>
@@ -953,7 +954,6 @@ const SliderRange* slider_range(std::string_view name) {
 }
 
 constexpr std::uint32_t kShadowSizes[] = {0, 1024, 2048, 4096}; // Off, Low, Medium, High
-constexpr int kMsaaSamples[] = {1, 2, 4}; // at most render::kMaxMsaa
 constexpr const char* kTonemaps[] = {"auto", "none", "agx", "aces"};
 // The per-source spell particle options, in game::SpellFxSource's order (config display.<name>).
 constexpr std::array<std::string_view, game::kSpellFxSourceCount> kSpellFxSourceOptions = {
@@ -1075,6 +1075,10 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "ray_light") return config_.get_bool("display.ray_light", false) ? 1 : 0;
     // The zone's depth pre-pass (render/zone_renderer.h set_depth_prepass), off by default; switched at once.
     if (name == "depth_prepass") return config_.get_bool("display.depth_prepass", false) ? 1 : 0;
+    // Hailstone: the zone's light in a pass of its own (render/zone_light_pass.h), off by default; applied at once.
+    if (name == "zone_light")
+        return render::zone_light_choice(render::parse_zone_light_rate(config_.get_string("display.zone_light", "off"))
+                                             .value_or(render::ZoneLightRate::Off));
     // Hailstone: the far sun cascades kept between frames (render/shadows.h ShadowCascadeCache), on by default.
     if (name == "shadow_keep") return config_.get_bool("display.shadow_keep", true) ? 1 : 0;
     if (name == "color_grade") return config_.get_bool("display.color_grade", true) ? 1 : 0;
@@ -1116,13 +1120,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
                 best = i;
         return best;
     }
-    if (name == "msaa") {
-        int samples = config_.get_int("display.msaa", 4);
-        int best = 0;
-        for (int i = 0; i < static_cast<int>(std::size(kMsaaSamples)); ++i)
-            if (kMsaaSamples[i] <= samples) best = i;
-        return best;
-    }
+    if (name == "msaa") // Off, 2x MSAA, 4x MSAA or SMAA (app/anti_aliasing_option.h)
+        return anti_aliasing_choice(config_.get_int("display.msaa", 4), saved_smaa_preset());
     if (name == "tonemap") {
         std::string t = config_.get_string("display.tonemap", "auto");
         for (int i = 0; i < 4; ++i)
@@ -1315,14 +1314,19 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         // frame generation apply at once (apply_scene_options).
         config_.set("display.upscaler",
                     render::upscaler_choice_name(value, upscaler_providers()));
+    } else if (name == "zone_light") {
+        const render::ZoneLightRate rate = render::zone_light_from_choice(value);
+        config_.set("display.zone_light", std::string(render::zone_light_rate_name(rate)));
     } else if (name == "light_shadows") {
         config_.set_int("display.light_shadows", std::clamp(value, 0, static_cast<int>(render::kMaxPointShadows)));
     } else if (name == "shadows") {
         config_.set("display.shadows", std::to_string(kShadowSizes[std::clamp(value, 0, 3)]));
     } else if (name == "msaa") {
-        // Taken at start-up: the renderers' pipelines are built for the sample count.
-        config_.set("display.msaa",
-                    std::to_string(kMsaaSamples[std::clamp(value, 0, static_cast<int>(std::size(kMsaaSamples)) - 1)]));
+        // The sample count is taken at start-up: the renderers' pipelines are built for it. SMAA's preset applies at
+        // once, through apply_scene_options below.
+        const AntiAliasingSetting setting = anti_aliasing_setting(value, saved_smaa_preset());
+        config_.set("display.msaa", std::to_string(setting.msaa_samples));
+        config_.set("display.smaa", std::string(render::smaa_preset_name(setting.smaa)));
     } else if (name == "tonemap") {
         config_.set("display.tonemap", kTonemaps[std::clamp(value, 0, 3)]);
     } else {

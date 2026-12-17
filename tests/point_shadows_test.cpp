@@ -1,8 +1,11 @@
-// render/point_shadows.h: the cube faces and the choice of lights.
+// render/point_shadows.h: the cube faces, the choice of lights and the caches as occluders.
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <span>
 #include <vector>
 
 #include "assets/model.h"
@@ -487,4 +490,244 @@ TEST_CASE("point shadows: a zone light's entry holds its key; the scene's lights
     lighting.lights[3].color.w = 5.0f;
     tag_shadowed_lights(lighting);
     CHECK(lighting.lights[3].color.w == 5.0f);
+}
+
+TEST_CASE("lamp shadow entries: each light's first entry holding its key, none for the rest") {
+    // Lights 0 and 2 share key 1 (one spot), light 1 has key 2, light 3 none, light 4 key 5.
+    const std::vector<float> keys{1.0f, 2.0f, 1.0f, 0.0f, 5.0f};
+    const LampShadowEntries entries(keys);
+    SceneLighting lighting;
+    // Entry 0 a moving light (key 0), 1 key 2, 2 key 1, 3 key 1 again (only the first counts), 4 past the count.
+    lighting.point_shadow_slot[1].z = 2.0f;
+    lighting.point_shadow_slot[2].z = 1.0f;
+    lighting.point_shadow_slot[3].z = 1.0f;
+    lighting.point_shadow_slot[4].z = 5.0f;
+    lighting.point_shadow_params.x = 4.0f;
+    std::vector<std::int32_t> out(keys.size(), kNoLampShadow);
+    std::vector<std::uint32_t> written;
+    entries.fill(lighting, out, written);
+    CHECK(out == std::vector<std::int32_t>{2, 1, 2, kNoLampShadow, kNoLampShadow});
+    CHECK(written.size() == 3);
+
+    // The next fill clears what the last one wrote.
+    lighting.point_shadow_slot[0].z = 5.0f;
+    lighting.point_shadow_params.x = 1.0f;
+    entries.fill(lighting, out, written);
+    CHECK(out == std::vector<std::int32_t>{kNoLampShadow, kNoLampShadow, kNoLampShadow, kNoLampShadow, 0});
+    REQUIRE(written.size() == 1);
+    CHECK(written[0] == 4);
+
+    lighting.point_shadow_params.x = 0.0f;
+    entries.fill(lighting, out, written);
+    CHECK(std::all_of(out.begin(), out.end(), [](std::int32_t e) { return e == kNoLampShadow; }));
+    CHECK(written.empty());
+}
+
+namespace {
+
+// An occluder of one depth everywhere (point_shadow_occluder's layout), and the index of a face's cell.
+std::vector<float> flat_occluder(float depth) {
+    return std::vector<float>(kPointShadowOccluderSize, depth);
+}
+std::size_t occluder_cell(std::uint32_t face, std::uint32_t x, std::uint32_t y) {
+    return (std::size_t{face} * kPointShadowOccluderCells + y) * kPointShadowOccluderCells + x;
+}
+// The cell a direction from the light falls in, as the shaders sample it (uv = ndc * 0.5 + 0.5).
+std::size_t cell_of(const glm::vec3& d) {
+    const PointShadowTexel t = point_shadow_face(d);
+    const glm::vec2 uv = t.ndc * 0.5f + 0.5f;
+    const auto cells = static_cast<float>(kPointShadowOccluderCells);
+    return occluder_cell(t.face, static_cast<std::uint32_t>(uv.x * cells), static_cast<std::uint32_t>(uv.y * cells));
+}
+
+} // namespace
+
+TEST_CASE("point shadow occluder: each cell keeps the farthest depth of its texels, faces and rows in order") {
+    constexpr std::uint32_t kSize = kPointShadowOccluderCells * 2; // two texels a cell each way
+    constexpr std::size_t kFace = std::size_t{kSize} * kSize;
+    std::vector<float> depths(kFace * kPointShadowFaces, 0.25f);
+    depths[3 * kFace + 5 * kSize + 7] = 0.75f; // face 3, row 5, column 7: cell (3, 2)
+    depths[kFace - 1] = std::nanf("");         // face 0's last texel
+    std::vector<std::byte> bytes(depths.size() * sizeof(float));
+    std::memcpy(bytes.data(), depths.data(), bytes.size());
+    const auto occluder = point_shadow_occluder(bytes, kSize, false);
+    REQUIRE(occluder.size() == kPointShadowOccluderSize);
+    CHECK(occluder[occluder_cell(3, 3, 2)] == 0.75f);
+    CHECK(occluder[occluder_cell(3, 2, 3)] == 0.25f);
+    CHECK(occluder[occluder_cell(0, 0, 0)] == 0.25f);
+    CHECK(std::isinf(occluder[occluder_cell(0, kPointShadowOccluderCells - 1, kPointShadowOccluderCells - 1)]));
+
+    std::vector<std::uint16_t> unorm(kFace * kPointShadowFaces, 0);
+    unorm[kFace + 1] = 65535; // face 1, row 0, column 1: cell (0, 0)
+    std::vector<std::byte> packed(unorm.size() * sizeof(std::uint16_t));
+    std::memcpy(packed.data(), unorm.data(), packed.size());
+    const auto d16 = point_shadow_occluder(packed, kSize, true);
+    REQUIRE(d16.size() == kPointShadowOccluderSize);
+    CHECK(d16[occluder_cell(1, 0, 0)] == 1.0f);
+    CHECK(d16[occluder_cell(1, 1, 0)] == 0.0f);
+
+    // A size the cells do not divide, or too few texels: no occluder.
+    CHECK(point_shadow_occluder(bytes, kSize + 1, false).empty());
+    CHECK(point_shadow_occluder(std::span(bytes).first(bytes.size() - 1), kSize, false).empty());
+}
+
+TEST_CASE("point shadow occluder: a caster is hidden only behind every cell it can touch") {
+    const glm::vec3 light(10, 20, 30);
+    constexpr float kRadius = 100.0f;
+    auto wall = flat_occluder(0.5f); // a wall all round, 50 units out
+    // Behind the wall, before it, and with the light inside it.
+    CHECK(point_shadow_hidden(wall, light, kRadius, light + glm::vec3(80, 0, 0), 4.0f));
+    CHECK_FALSE(point_shadow_hidden(wall, light, kRadius, light + glm::vec3(30, 0, 0), 4.0f));
+    CHECK_FALSE(point_shadow_hidden(wall, light, kRadius, light + glm::vec3(3, 0, 0), 4.0f));
+    // Just past the wall: the pad and the margin keep it.
+    CHECK_FALSE(point_shadow_hidden(wall, light, kRadius, light + glm::vec3(54.2f, 0, 0), 4.0f));
+    CHECK_FALSE(point_shadow_hidden({}, light, kRadius, light + glm::vec3(80, 0, 0), 4.0f));
+
+    // A gap in the wall where the caster projects, in its cell or the next, opens it; one across the face does not.
+    // The test's cells follow the shaders' face mapping (point_shadow_face), rows from z on the x faces.
+    const glm::vec3 d(80, 0, 40);
+    auto gap = wall;
+    gap[cell_of(d)] = 1.0f;
+    CHECK_FALSE(point_shadow_hidden(gap, light, kRadius, light + d, 4.0f));
+    gap = wall;
+    gap[cell_of(d) + kPointShadowOccluderCells] = 1.0f; // the row below
+    CHECK_FALSE(point_shadow_hidden(gap, light, kRadius, light + d, 4.0f));
+    gap = wall;
+    gap[cell_of(glm::vec3(80, 0, -40))] = 1.0f; // mirrored in z: far from it
+    CHECK(point_shadow_hidden(gap, light, kRadius, light + d, 4.0f));
+    gap = wall;
+    gap[cell_of(glm::vec3(-80, 0, 40))] = 1.0f; // the opposite face
+    CHECK(point_shadow_hidden(gap, light, kRadius, light + d, 4.0f));
+
+    // Across a seam both faces count.
+    const glm::vec3 seam(70, 70, 0);
+    gap = wall;
+    gap[cell_of(seam + glm::vec3(-1, 1, 0))] = 1.0f; // on the +y face
+    CHECK(point_shadow_faces(light, light + seam, 4.0f) == ((1u << 0) | (1u << 2)));
+    CHECK_FALSE(point_shadow_hidden(gap, light, kRadius, light + seam, 4.0f));
+    CHECK(point_shadow_hidden(wall, light, kRadius, light + seam, 4.0f));
+}
+
+TEST_CASE("point shadows: a cache's occluder belongs to the drawing it was read from") {
+    const std::vector<assets::PointLight> lights = {light_at({5, 0, 10}, 60)};
+    const ShadowCutout gears[] = {{200, 4}};
+    PointShadows shadows(1);
+    CHECK_FALSE(shadows.unread_slot());
+    auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto slot = builds.front();
+    shadows.mark_built(slot, 0, gears);
+    CHECK(shadows.unread_slot() == slot);
+    const auto first = shadows.slots()[slot].build;
+    CHECK(first != 0);
+    CHECK(shadows.occluder(slot, 0).empty());
+    shadows.set_occluder(first, flat_occluder(0.5f));
+    CHECK_FALSE(shadows.unread_slot());
+    CHECK(shadows.occluder(slot, 199).size() == kPointShadowOccluderSize);
+    CHECK(shadows.occluder(slot, 200).empty()); // a cutout changed: the cache may be redrawn this frame
+    // Redrawn: the old read is stale, its late arrival dropped.
+    shadows.mark_built(slot, 200, gears);
+    CHECK(shadows.slots()[slot].build != first);
+    CHECK(shadows.unread_slot() == slot);
+    shadows.set_occluder(first, flat_occluder(0.5f));
+    CHECK(shadows.occluder(slot, 200).empty());
+    shadows.set_occluder(shadows.slots()[slot].build, flat_occluder(0.5f));
+    CHECK(shadows.occluder(slot, 200).size() == kPointShadowOccluderSize);
+    shadows.reset();
+    CHECK(shadows.occluder(slot, 200).empty());
+    CHECK_FALSE(shadows.unread_slot());
+}
+
+namespace {
+
+// Where a point (from the light) lands in face `face`, `size` texels a side, as point_shadow_clip and the viewport put
+// it; false when it lies behind the face's near plane.
+bool face_texel(std::uint32_t face, const glm::vec3& d, std::uint32_t size, glm::vec2& texel) {
+    const std::uint32_t axis = face / 2;
+    const float along = face % 2 == 0 ? d[axis] : -d[axis];
+    if (!(along > 0.25f)) return false;
+    const glm::vec2 xy = axis == 0 ? glm::vec2(d.y, d.z) : axis == 1 ? glm::vec2(d.x, d.z) : glm::vec2(d.x, d.y);
+    texel = (xy * kPointShadowFaceScale / along * 0.5f + 0.5f) * static_cast<float>(size);
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("Point shadows: a caster's box holds what it can draw into a face") {
+    constexpr std::uint32_t kSize = 512;
+    const glm::vec3 lo(6.0f, -3.0f, -9.0f), hi(14.0f, 2.0f, -4.0f);
+    for (std::uint32_t face = 0; face < kPointShadowFaces; ++face) {
+        CAPTURE(face);
+        const PointShadowRect r = point_shadow_face_rect(face, lo, hi, kSize);
+        CHECK(r.x1 <= kSize);
+        CHECK(r.y1 <= kSize);
+        // Every corner and a grid through the box lands inside, half a texel or more in from the rectangle's edges
+        // (the pad) where the edge is not the face's.
+        constexpr int kSteps = 8;
+        for (int i = 0; i <= kSteps; ++i)
+            for (int j = 0; j <= kSteps; ++j)
+                for (int k = 0; k <= kSteps; ++k) {
+                    const glm::vec3 t = glm::vec3(i, j, k) / static_cast<float>(kSteps);
+                    glm::vec2 texel;
+                    if (!face_texel(face, lo + (hi - lo) * t, kSize, texel)) continue;
+                    const float side = static_cast<float>(kSize);
+                    if (texel.x < 0.0f || texel.y < 0.0f || texel.x >= side || texel.y >= side) continue;
+                    constexpr float kSlack = 0.5f;
+                    CHECK((r.x0 == 0 || texel.x >= static_cast<float>(r.x0) + kSlack));
+                    CHECK((r.x1 == kSize || texel.x <= static_cast<float>(r.x1) - kSlack));
+                    CHECK((r.y0 == 0 || texel.y >= static_cast<float>(r.y0) + kSlack));
+                    CHECK((r.y1 == kSize || texel.y <= static_cast<float>(r.y1) - kSlack));
+                }
+    }
+    // In front of +x, a small box takes a small part of the face.
+    const PointShadowRect front = point_shadow_face_rect(0, glm::vec3(10, -1, -1), glm::vec3(12, 1, 1), kSize);
+    CHECK(front.x1 - front.x0 < kSize / 8);
+    CHECK(front.y1 - front.y0 < kSize / 8);
+    // A box reaching the face's near plane, or with no number in it, takes the whole face.
+    const PointShadowRect across = point_shadow_face_rect(0, glm::vec3(-1, -1, -1), glm::vec3(5, 1, 1), kSize);
+    CHECK(across.x0 == 0);
+    CHECK(across.y0 == 0);
+    CHECK(across.x1 == kSize);
+    CHECK(across.y1 == kSize);
+    const float nan = std::nanf("");
+    const PointShadowRect unknown = point_shadow_face_rect(0, glm::vec3(nan), glm::vec3(1.0f), kSize);
+    CHECK(unknown.x1 == kSize);
+    CHECK(unknown.y1 == kSize);
+}
+
+TEST_CASE("Point shadows: what a live cube's drawing touched") {
+    PointShadowRect r;
+    CHECK(r.empty());
+    r.merge({4, 5, 10, 12});
+    CHECK(r.x0 == 4);
+    CHECK(r.y1 == 12);
+    r.merge({1, 8, 6, 20});
+    CHECK(r.x0 == 1);
+    CHECK(r.y0 == 5);
+    CHECK(r.x1 == 10);
+    CHECK(r.y1 == 20);
+    r.merge({});
+    CHECK(r.x1 == 10);
+
+    CHECK(PointShadowTouched{}.whole);
+    PointShadowTouched touched = PointShadowTouched::none(256);
+    CHECK_FALSE(touched.whole);
+    for (const auto& face : touched.faces) CHECK(face.empty());
+    touched.add(0, glm::vec3(10, -1, -1), glm::vec3(12, 1, 1));
+    CHECK_FALSE(touched.faces[0].empty());
+    CHECK(touched.faces[1].empty());
+    touched.add(kPointShadowFaces, glm::vec3(10, -1, -1), glm::vec3(12, 1, 1));
+    CHECK(touched.whole);
+
+    // A slot's live cube is copied whole after its cache is drawn, or when a frame was dropped.
+    PointShadows shadows(8);
+    REQUIRE(shadows.slot_count() > 0);
+    CHECK(shadows.slots()[0].touched.whole);
+    shadows.set_touched(0, PointShadowTouched::none(256));
+    CHECK_FALSE(shadows.slots()[0].touched.whole);
+    shadows.mark_built(0);
+    CHECK(shadows.slots()[0].touched.whole);
+    shadows.set_touched(0, PointShadowTouched::none(256));
+    shadows.forget_touched();
+    CHECK(shadows.slots()[0].touched.whole);
 }

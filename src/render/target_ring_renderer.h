@@ -4,7 +4,7 @@
 // as a decal over what the scene's depth shows there (shaders/target_ring.frag): it lies on the ground under the
 // target, follows slopes and steps, and whatever stands in front of it (the target's own legs, other characters,
 // walls) hides it. Where no ground lies near the feet (a target swimming or in the air), it is a level ring at the
-// feet, hidden the same way. Needs VkContext::begin_translucent's depth copy, so it is drawn after that.
+// feet, hidden the same way. Only the world depth captured before characters supplies decal surfaces.
 
 #include <array>
 #include <cstddef>
@@ -38,10 +38,9 @@ struct TargetRingView {
     glm::vec3 forward{0.0f, 1.0f, 0.0f};
     float near_plane = 1.0f, far_plane = 1000.0f;
     glm::vec4 haze{0.0f}; // SceneLighting::haze (z 0: none)
-    double seconds = 0.0;
 };
 
-// One upload and one instanced draw, in blend order. The isometric indicators are independent of ShowTargetRing.
+// One upload, with an extra draw only for x-ray rings. The isometric indicators are independent of ShowTargetRing.
 struct TargetRingBatch {
     static constexpr std::size_t kCapacity = 1 + 3 + 2; // personal, raid assists, movement and hover
     std::array<TargetRing, kCapacity> rings{};
@@ -60,7 +59,7 @@ public:
     TargetRingRenderer(const TargetRingRenderer&) = delete;
     TargetRingRenderer& operator=(const TargetRingRenderer&) = delete;
 
-    // After VkContext::begin_translucent.
+    // After begin_depth_projectors and opaque actors, before begin_translucent replaces the snapshot.
     void draw(const FrameInfo& frame, const TargetRingView& view, const TargetRingBatch& batch);
 
 private:

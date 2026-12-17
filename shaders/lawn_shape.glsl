@@ -6,3 +6,44 @@ float meadow_height(float size, float tuft) {
 float meadow_width(float size) {
     return 0.66f + 0.34f * size;
 }
+
+// Only the fractional blade shrinks. At a draw boundary every survivor
+// must be full height, including the last blade at minimum density.
+float lawn_growth(float shown, float blade) {
+    return smoothstep(0.0f, 1.0f, shown - blade);
+}
+
+// By the last draw the strip must lie on the same triangle as its root
+// and tip. Broaden the base to carry the area lost with the shoulders
+// and give sparse, distant patches a little extra cover.
+float lawn_profile(float t, float far_shape) {
+    float shoulder = 0.55f + 1.35f * t;
+    return (1.0f - t) * mix(shoulder, 1.12f, far_shape);
+}
+
+float lawn_curve(float t, float far_shape) {
+    return mix(t * t, t, far_shape);
+}
+
+// The five triangles of a nearby tuft give three to its curving
+// centre and one to each side. The far draw keeps just the centre.
+int lawn_shoot(int vertex) {
+    return vertex < 9 ? 0 : (vertex < 12 ? -1 : 1);
+}
+
+float lawn_level(int vertex, bool near_tuft) {
+    if (near_tuft && vertex < 6)
+        return vertex == 2 || vertex >= 4 ? 0.5f : 0.0f;
+    if (vertex % 3 == 2) return 1.0f;
+    return near_tuft && vertex < 9 ? 0.5f : 0.0f;
+}
+
+float lawn_side(int vertex, bool near_tuft) {
+    if (near_tuft && vertex < 6)
+        return vertex == 0 || vertex == 3 || vertex == 5 ? -1.0f : 1.0f;
+    return vertex % 3 == 0 ? -1.0f : (vertex % 3 == 1 ? 1.0f : 0.0f);
+}
+
+float lawn_shoot_scale(float size, float far_shape) {
+    return (0.48f + 0.43f * size) * (1.0f - far_shape);
+}

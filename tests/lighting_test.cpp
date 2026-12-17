@@ -121,15 +121,15 @@ TEST_CASE("Classic lighting releases shadow budgets and restores the player's Mo
     const auto classic = render::lighting_budgets(saved);
     CHECK(classic.light_shadows == 0);
     CHECK(classic.shadow_size == 0);
-    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false, false});
+    CHECK(render::scene_target_use(classic) == render::SceneTargetUse{false, false, false, false, false});
     saved.modern_lighting = true;
     const auto modern = render::lighting_budgets(saved);
     CHECK(modern.light_shadows == 5);
     CHECK(modern.shadow_size == 1024);
-    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true, false});
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, true, false, false});
     saved.ambient_occlusion = false;
     saved.bloom = 0.0f;
-    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false, false});
+    CHECK(render::scene_target_use(saved) == render::SceneTargetUse{true, false, false, false, false});
 }
 
 TEST_CASE("Half-size AO is on by default, in the modern lighting with the AO") {
@@ -139,7 +139,7 @@ TEST_CASE("Half-size AO is on by default, in the modern lighting with the AO") {
     render::SceneOptions modern;
     modern.modern_lighting = true;
     modern.ambient_occlusion = true;
-    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, modern.bloom > 0.0f, true});
+    CHECK(render::scene_target_use(modern) == render::SceneTargetUse{true, true, modern.bloom > 0.0f, true, false});
 }
 
 TEST_CASE("Half-size AO counts as a change of targets only while the AO is in use") {
@@ -157,6 +157,37 @@ TEST_CASE("Half-size AO counts as a change of targets only while the AO is in us
     full.ao_half = false;
     CHECK_FALSE(render::scene_target_use(full).ao_half);
     CHECK(render::scene_target_use(full) != render::scene_target_use(options));
+}
+
+TEST_CASE("The zone light pass's target counts as a change of targets only where the pass can run") {
+    render::SceneOptions options;
+    options.modern_lighting = true;
+    options.depth_prepass = true;
+    options.upscaler = render::Upscaler::Fsr1;
+    CHECK_FALSE(render::scene_target_use(options).zone_light); // off by default
+    options.zone_light = render::ZoneLightRate::Quad;
+    CHECK(render::scene_target_use(options).zone_light);
+    render::SceneOptions off = options;
+    off.zone_light = render::ZoneLightRate::Off;
+    CHECK(render::scene_target_use(off) != render::scene_target_use(options));
+    // A rate for another rate keeps the target.
+    render::SceneOptions wide = options;
+    wide.zone_light = render::ZoneLightRate::Wide;
+    CHECK(render::scene_target_use(wide) == render::scene_target_use(options));
+    render::SceneOptions no_prepass = options;
+    no_prepass.depth_prepass = false;
+    CHECK_FALSE(render::scene_target_use(no_prepass).zone_light);
+    render::SceneOptions classic = options;
+    classic.modern_lighting = false;
+    CHECK_FALSE(render::scene_target_use(classic).zone_light);
+    // Every upscaler keeps the target: the pass runs at the render size under the temporal ones too.
+    for (render::Upscaler upscaler : {render::Upscaler::Taa, render::Upscaler::Fsr3, render::Upscaler::External}) {
+        render::SceneOptions temporal = options;
+        temporal.upscaler = upscaler;
+        INFO(std::string(render::upscaler_name(upscaler)));
+        CHECK(render::scene_target_use(temporal).zone_light);
+        CHECK(render::scene_target_use(temporal) == render::scene_target_use(options));
+    }
 }
 
 TEST_CASE("Half-size AO: both UI packs' Options windows offer the switch") {
@@ -538,6 +569,19 @@ TEST_CASE("EQG surface flags: a packed map that did not load gives no packed nor
     CHECK((zs::eqg_surface_flags(plain, true) & zs::kReflective) == 0u); // no strength, no reflection
     plain.env_strength = 1.0f;
     CHECK((zs::eqg_surface_flags(plain, true) & zs::kReflective) != 0u);
+}
+
+TEST_CASE("water foam: a foreground silhouette cannot supply the slope of a bank") {
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/shaders/zone.frag", std::ios::binary);
+    REQUIRE(in);
+    const std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    // The clamped depth alone cannot distinguish the shoreline from an actor above it.
+    // Each axis must compare the same pair of pixels for depth and foreground coverage.
+    CHECK(code.find("floor_sample = vec2(thick * abs(view.z), float(floor0 < surface))") != std::string::npos);
+    CHECK(code.find("dx = dFdxFine(floor_sample)") != std::string::npos);
+    CHECK(code.find("dy = dFdyFine(floor_sample)") != std::string::npos);
+    CHECK(code.find("slope = vec2(dx.y == 0.0 ? dx.x : 0.0, dy.y == 0.0 ? dy.x : 0.0)") != std::string::npos);
+    CHECK(code.find("rise = length(slope) /") != std::string::npos);
 }
 
 // Weather covers what is lit, not what glows (shaders/zone.frag): the packed glow and the AddAlpha gain come after
@@ -1016,7 +1060,8 @@ TEST_CASE("particle lights: a merged centre can cross cells and still compete ne
 TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     static_assert(sizeof(render::GpuPointLight) == 32);
     static_assert(sizeof(render::SceneLighting) ==
-                  (31 + 2 + 147 + 16 + 226) * 16 + 4 * 64 + (2 * render::kMaxPointShadows + 1) * 16 + render::kMaxSceneLights * 32);
+                  (31 + 2 + 147 + 16 + 226) * 16 + 4 * 64 + (2 * render::kMaxPointShadows + 1) * 16 +
+                      render::kMaxSceneLights * 32 + render::kMaxSceneLights / render::kLightReachPerVec4 * 16);
     game::SceneLight scene;
     scene.ambient = {0.1f, 0.2f, 0.3f};
     scene.directional = {0.5f, 0.5f, 0.5f};
@@ -1045,8 +1090,13 @@ TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     CHECK(modern.params.z == 1.0f);
     CHECK(modern.lights[31].position_radius == glm::vec4(1, 2, 3, 30));
     CHECK(modern.lights[31].color == glm::vec4(0.5f, 0.25f, 1, 0));
+    // Each light's radius squared for the shaders' in-reach test, four a vec4.
+    CHECK(modern.light_reach[0] == glm::vec4(900.0f));
+    CHECK(modern.light_reach[31].w == 900.0f);
+    CHECK(classic.light_reach[0] == glm::vec4(0.0f));
     auto few = render::make_scene_lighting(scene, std::span(lights).first(2), 5, render::LightingMode::Modern);
     CHECK(few.params.y == 2.0f);
+    CHECK(few.light_reach[0] == glm::vec4(900.0f, 900.0f, 0.0f, 0.0f)); // none past the last light
     CHECK(few.params.z == 2.0f); // no more dynamic lights than lights
     // The zone's lamps as strong as display.baked_lamp_light makes them; the dynamic lights (here the first) as they
     // are; the zone shader's pools by vision.w.
@@ -1055,6 +1105,12 @@ TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     CHECK(bright.lights[0].color == glm::vec4(0.5f, 0.25f, 1, 0));
     CHECK(bright.lights[1].color == glm::vec4(1.25f, 0.625f, 2.5f, 0));
     CHECK(bright.vision.w == 2.5f);
+    // No radius, or a negative one, is no light: out of reach everywhere.
+    std::vector<game::LightSource> unlit{game::LightSource{{0, 0, 0}, {1, 1, 1}, 0},
+                                         game::LightSource{{0, 0, 0}, {1, 1, 1}, -5},
+                                         game::LightSource{{0, 0, 0}, {1, 1, 1}, 2.5f}};
+    CHECK(render::make_scene_lighting(scene, unlit, 3, render::LightingMode::Modern).light_reach[0] ==
+          glm::vec4(0.0f, 0.0f, 6.25f, 0.0f));
     // The carried lights: none by default, and they add as every light does.
     CHECK(modern.carried == glm::vec4(0, 1, render::kLampLightDistance, 0));
     // The first `carried` of the dynamic lights, never more than the dynamic ones or the lights; the stacking 0..1.

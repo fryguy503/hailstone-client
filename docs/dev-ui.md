@@ -575,6 +575,8 @@ shown or hidden while it inherits the shared style. **Arrange** previews offsets
 sample world anchors. Name rules are evaluated in order and match literal names.
 Under **Shared defaults → Visibility**, enable **Show plates through walls** and apply the draft to show custom
 plates through walls and closed doors.
+Under **Shared defaults → Indicators**, use **Indicator scale** to size badges from 0.5 to 2.5 times their normal
+size. **Apply draft** saves the scale, including fractional values such as 1.25.
 
 **Standard Names** contains the regular nameplate visibility, highlighting, font and sizing controls. These settings
 apply immediately and use the character's existing preferences. Gamepad presents its nameplate controls in Options → Interface.
@@ -858,7 +860,7 @@ The groups below are redone too, each window a resizable dialog (or frame) over 
 
 Helper: `lib/trade_common.lua`.
 
-- **MerchantWnd**: sortable goods table with search, "Usable only" (MW_UsableButton) and "Affordable only"; coin prices dimmed when unaffordable; Buy or Sell and Inspect. Both packs show Parcels only where offered and omit the unsupported Recover tab. Right-click an incoming parcel to inspect its item before retrieving it. On MerchantWnd, ChildShown for MW_ParcelPage reports parcel availability. MW_Session text identifies the current opening and MW_SendStatus text gives the local item refusal, including after a quantity choice. A money submission does not confirm delivery. The server reports the result in chat.
+- **MerchantWnd**: sortable goods table with search, "Usable only" (MW_UsableButton) and "Affordable only"; coin prices dimmed when unaffordable; Buy or Sell and Inspect. Modern checks a clicked row against current stock and refreshes changed goods before accepting another click. Buy and Inspect for a merchant item are available only while its selection is visible through the filters. Inventory items can still be sold. Both packs show Parcels only where offered and omit the unsupported Recover tab. Right-click an incoming parcel to inspect its item before retrieving it. On MerchantWnd, ChildShown for MW_ParcelPage reports parcel availability. MW_Session text identifies the current opening and MW_SendStatus text gives the local item refusal, including after a quantity choice. A money submission does not confirm delivery. The server reports the result in chat.
 - **TradeWnd**: both offers side by side (stacked when narrow); accepted sides framed, status from `hs.TradeState()`.
   Your offer shows exact coin counts with space between each denomination and its count. The coin buttons wrap
   into two columns or one when the offer is too narrow for all four across.

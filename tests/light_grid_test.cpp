@@ -5,9 +5,11 @@
 #include <cmath>
 #include <limits>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "render/light_grid.h"
+#include "render/zone_renderer.h"
 
 using namespace hailstone;
 
@@ -117,4 +119,48 @@ TEST_CASE("light grid: lights spread across nearly the float range get coarse ce
     CHECK(std::isfinite(g.cell));
     CHECK(std::size_t(g.width) * g.height <= render::kMaxGridCells);
     CHECK(g.cells.size() == std::size_t(g.width) * g.height);
+}
+
+TEST_CASE("light grid: a failed refresh releases only the partial replacement, then a retry retires the old set once") {
+    using render::ZoneLightBuffers;
+    ZoneLightBuffers live;
+    std::int32_t original = 1, replacement = 2;
+    live.grid[0].size = 10;
+    live.constants[0].size = 20;
+    live.mapped[0] = {&original, 1};
+    int released = 0, retired = 0;
+    auto release = [&](ZoneLightBuffers& partial) {
+        ++released;
+        CHECK(partial.shadows[0].size == 30);
+        CHECK(partial.constants[0].size == 0);
+        CHECK(partial.mapped[0].data() == &replacement);
+    };
+    auto retire = [&](ZoneLightBuffers old) {
+        ++retired;
+        CHECK(old.grid[0].size == 10);
+        CHECK(old.constants[0].size == 20);
+        CHECK(old.mapped[0].data() == &original);
+    };
+    auto allocate = [&](ZoneLightBuffers& next) {
+        next.shadows[0].size = 30;
+        next.mapped[0] = {&replacement, 1};
+    };
+    auto fail = [&](ZoneLightBuffers& next) {
+        allocate(next);
+        throw std::runtime_error("lamp constants allocation failed");
+    };
+    CHECK_THROWS_AS(live.replace(fail, release, retire), std::runtime_error);
+    CHECK(released == 1);
+    CHECK(retired == 0);
+    CHECK(live.mapped[0].data() == &original);
+    live.replace([&](ZoneLightBuffers& next) {
+        allocate(next);
+        next.constants[0].size = 40;
+        next.grid[0].size = 50;
+    }, release, retire);
+    CHECK(released == 1);
+    CHECK(retired == 1);
+    CHECK(live.constants[0].size == 40);
+    CHECK(live.grid[0].size == 50);
+    CHECK(live.mapped[0].data() == &replacement);
 }
