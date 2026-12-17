@@ -162,6 +162,23 @@ void serve_files(test::Rig& rig, FakeServer& files) {
 }
 } // namespace
 
+TEST_CASE("UCS add-ons: ordinary chat command restrictions also apply to add-on channels") {
+    test::ScratchDir profile("ucs_commands");
+    plugin::Hooks hooks;
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    options.hooks = &hooks;
+    test::Rig rig(test::MockConfig::standard(), options);
+    FakeServer files;
+    SUBCASE("chat is blocked") { files.files["hailstone.cfg"] = "[commands]\nblock=/chat\n"; }
+    SUBCASE("joining is blocked") { files.files["hailstone.cfg"] = "[commands]\nblock=/join\n"; }
+    serve_files(rig, files);
+    REQUIRE(rig.to_zone());
+    hooks.on_ucs(hooks.new_owner("healers"), [](auto, auto, auto) {}, "Raid42");
+    CHECK(rig.conn.ucs_status("Raid42") == "disabled");
+    CHECK(rig.conn.ucs_send("test", "hello", "Raid42") == "disabled");
+}
+
 TEST_CASE("server files: command policy denies actual dispatch after aliases, rewrites and wrappers") {
     test::ScratchDir profile("server_command_policy");
     plugin::Hooks hooks;

@@ -132,6 +132,10 @@ static_assert(offsetof(PluginHostApi, add_option_in_section) ==
 static_assert(offsetof(PluginHostApi, arg_node) ==
               offsetof(PluginHostApi, add_option_in_section) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, get_spawn_page) == offsetof(PluginHostApi, arg_node) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ucs_status) == offsetof(PluginHostApi, get_spawn_page) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ucs_subscribe) == offsetof(PluginHostApi, ucs_status) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ucs_send) == offsetof(PluginHostApi, ucs_subscribe) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, ucs_channel) == offsetof(PluginHostApi, ucs_send) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(void*) != 8 || offsetof(PluginHostApi, arg_node) == 1136);
 
 namespace {
@@ -300,6 +304,34 @@ void probe_message(void*, const char* args) {
     const std::size_t n = std::strtoul(args, nullptr, 10);
     const int r = host->web_message(host->host, 1, n ? buf : nullptr, n < sizeof buf ? n : sizeof buf);
     WriteChatf("[Probe] message %d, %s", r, n && r >= 0 ? buf : "-");
+}
+
+void probe_receive_ucs(void* user, const char* sender, const char* payload, const char* topic) {
+    if (std::strcmp(payload, "done") == 0) host->ucs_subscribe(host->host, topic, nullptr, nullptr);
+    if (std::strcmp(payload, "switch") == 0 && HAILSTONE_HOST_HAS(host, ucs_channel))
+        host->ucs_channel(host->host, "Other", 0);
+    WriteChatf("[Probe] ucs %d %s %s %s", user == host->host ? 1 : 0, sender, payload, topic);
+}
+
+void probe_ucs(void*, const char* args) {
+    if (!HAILSTONE_HOST_HAS(host, ucs_status) || !HAILSTONE_HOST_HAS(host, ucs_subscribe) ||
+        !HAILSTONE_HOST_HAS(host, ucs_send)) return;
+    char result[64]{};
+    if (std::strncmp(args, "channel=", 8) == 0 || std::strncmp(args, "joined=", 7) == 0) {
+        if (!HAILSTONE_HOST_HAS(host, ucs_channel)) return;
+        const int manual = *args == 'j' ? 1 : 0;
+        const int ok = host->ucs_channel(host->host, args + (manual ? 7 : 8), manual);
+        WriteChatf("[Probe] ucs channel %d", ok);
+    } else if (std::strcmp(args, "status") == 0) {
+        host->ucs_status(host->host, result, sizeof result);
+        WriteChatf("[Probe] ucs state %s", result);
+    } else if (std::strcmp(args, "send") == 0) {
+        const int sent = host->ucs_send(host->host, "probe", "hello", result, sizeof result);
+        WriteChatf("[Probe] ucs send %d %s", sent, result);
+    } else {
+        const int ok = host->ucs_subscribe(host->host, args, probe_receive_ucs, host->host);
+        WriteChatf("[Probe] ucs subscribe %s %d", args, ok);
+    }
 }
 
 void probe_tcp(void*, const char* args) {
@@ -1570,6 +1602,7 @@ HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/proberefresh", probe_refresh, nullptr);
     AddCommand("/probestate", probe_state, nullptr);
     AddCommand("/probemessage", probe_message, nullptr);
+    AddCommand("/probeucs", probe_ucs, nullptr);
     AddCommand("/probetcp", probe_tcp, nullptr);
     AddCommand("/probetcpsend", probe_tcp_send, nullptr);
     AddCommand("/probews", probe_ws, nullptr);
@@ -1633,6 +1666,7 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probeuifont");
     RemoveCommand("/probestate");
     RemoveCommand("/probemessage");
+    RemoveCommand("/probeucs");
     RemoveCommand("/probetcp");
     RemoveCommand("/probetcpsend");
     RemoveCommand("/probews");

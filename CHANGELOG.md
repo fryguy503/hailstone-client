@@ -8,6 +8,7 @@
 - Target rings stay on the ground under players, NPCs and pets, even when viewed from above.
 - Modern water no longer draws white shoreline foam along the outlines of characters and objects in front of shallow water.
 - Modern merchants ignore clicks on goods that changed during a refresh. Filtering out a selected item also hides its Buy and Inspect buttons.
+- Add-ons can choose ordinary UCS channels, quietly join and leave them, and exchange short messages across zones without filling the chat window. No additional server setup is needed.
 - Add-on installs now back up player files before replacing them. Startup keeps leftover backups even if an older install finished or lost its journal.
 - Server file sync reports failed deletions and retries them at the next login.
 - Saving chat history at logout no longer duplicates lines when earlier writes are still queued.

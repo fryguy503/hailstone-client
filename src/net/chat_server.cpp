@@ -11,6 +11,24 @@
 
 namespace hailstone::net {
 
+bool ucs_channel_ok(std::string_view channel) {
+    const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+    return !channel.empty() && channel.size() <= 24 && letter(channel.front()) &&
+        std::all_of(channel.begin(), channel.end(), [&](char c) { return letter(c) || (c >= '0' && c <= '9'); });
+}
+
+bool ucs_topic_ok(std::string_view topic) {
+    if (topic.empty() || topic.size() > 32 || topic.front() < 'a' || topic.front() > 'z') return false;
+    return std::all_of(topic.begin(), topic.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+    });
+}
+
+bool ucs_payload_ok(std::string_view payload) {
+    return !payload.empty() && payload.size() <= 180 &&
+        std::all_of(payload.begin(), payload.end(), [](char c) { return c >= ' ' && c <= '~'; });
+}
+
 namespace {
 
 std::size_t event_bytes(const ChatServerEvent& e) {

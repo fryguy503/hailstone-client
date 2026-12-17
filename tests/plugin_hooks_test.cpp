@@ -40,6 +40,36 @@ TEST_CASE("hooks: packet hooks filter by stream, direction and opcode, change an
     CHECK(w.data.empty());
 }
 
+TEST_CASE("hooks: UCS messages are separate from chat and subscriptions may change during delivery") {
+    Hooks h;
+    auto a = h.new_guest("lua:heals"), b = h.new_guest("plugin:buffs");
+    int first = 0, second = 0, chats = 0;
+    h.on_chat(a, [&](plugin::ChatLine&) { ++chats; return Flow::Continue; });
+    CHECK_FALSE(h.has_ucs_hooks());
+    h.on_ucs(a, [&](std::string_view sender, std::string_view topic, std::string_view payload) {
+        ++first;
+        CHECK(sender == "Alyx");
+        CHECK(topic == "test");
+        CHECK(payload == "hello");
+        h.remove_ucs(a);
+        CHECK_FALSE(h.has_ucs_hooks());
+        h.on_ucs(b, [&](std::string_view, std::string_view, std::string_view) { ++second; });
+    });
+    CHECK(h.has_ucs_hooks());
+    h.ucs("Alyx", "test", "hello");
+    CHECK(first == 1);
+    CHECK(second == 0);
+    h.ucs("Alyx", "test", "again");
+    CHECK(first == 1);
+    CHECK(second == 1);
+    CHECK(chats == 0);
+    h.remove(b);
+    CHECK_FALSE(h.has_ucs_hooks());
+    plugin::ChatLine line;
+    h.chat(line);
+    CHECK(chats == 1);
+}
+
 TEST_CASE("hooks: commands are case-insensitive, the latest wins, removal brings back the one before") {
     Hooks h;
     auto a = h.new_owner("a"), b = h.new_owner("b");
