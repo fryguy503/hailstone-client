@@ -113,6 +113,7 @@ int ClientApp::run() {
     // --bench (app/frame_bench.h): frames timed in the settled zone, one log line, then the client leaves as a
     // closed window does (/camp desktop), so the server holds no link-dead character for the next run's login.
     FrameBench bench(opts_.bench_frames, opts_.bench_settle);
+    PresentInterval bench_present;
     SoakMeter soak;
     std::optional<double> bench_left_at; // when the bench asked to leave
     UiBenchSample bench_ui_frame;
@@ -177,7 +178,7 @@ int ClientApp::run() {
         }
         if (quit_) break;
         auto now = Clock::now();
-        const float frame_ms = std::chrono::duration<float, std::milli>(now - last).count(); // --bench: uncapped
+        const float frame_ms = std::chrono::duration<float, std::milli>(now - last).count(); // --soak: loop to loop
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.1f);
         last = now;
         if (config_save_.take_due(now)) config_.save(config_path_); // the Options window's changes, once they stop
@@ -195,8 +196,10 @@ int ClientApp::run() {
             }
         }
         const auto before_bench = bench.times().size();
+        const auto presented = vk_.last_present();
+        const auto present_ms = bench_present.update(presented.count, presented.at); // the last frame, to the display
         const bool finished_bench = !bench_left_at &&
-            bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, frame_ms);
+            bench.add(screen_ == Screen::InGame && player_ready_ && !zone_settling(), t, present_ms);
         const auto bench_count = bench.times().size();
         if (bench_count < before_bench) {
             bench_ui = {};
@@ -923,6 +926,7 @@ int ClientApp::run() {
                 if (shadows) {
                     // The isometric camera's cascades start a little short of the player, not at the lens.
                     render::ShadowCamera shadow_view = camera_.shadow_camera(width, height);
+                    shadow_view.jitter_ndc = vk_.projection_jitter();
                     float shadow_distance = render::kShadowDistance;
                     if (iso()) {
                         shadow_view.near_plane = game::iso_shadow_near(iso_focus_distance_, shadow_view.near_plane);
@@ -937,6 +941,7 @@ int ClientApp::run() {
                         cascades, glm::vec3(lighting.to_light), vk_.shadow_size(),
                         render::cover_contents(zone_renderer_->id(), vk_.shadow_generation(), 0));
                     render::set_shadows(lighting, cascades, vk_.shadow_size(), camera_.position, camera_.forward());
+                    vk_.set_shadow_scissors(cascades.scissor);
                 } else {
                     shadow_cache_.invalidate();
                     shadow_cascades_drawn_ = 0;
@@ -1301,12 +1306,16 @@ int ClientApp::run() {
                 lap.mark(rec.active() ? "sky queued" : "sky");
                 scene_mark(*f, "sky");
             };
-            // Classic draws all zone parts together; WLD details can blend over uncovered samples.
-            const bool background_first = !modern || (zone_renderer_ && zone_renderer_->opaque_blends_background());
-            if (background_first) draw_background();
             // The modern water reads the opaque world: the zone's other draws wait for VkContext::begin_translucent.
             const render::ZonePhase first = modern ? render::ZonePhase::Opaque : render::ZonePhase::All;
             const bool prepass = modern && vk_.scene_options().depth_prepass;
+            // Classic draws all zone parts together; WLD details can blend over uncovered samples. Under such details
+            // the background follows the pre-pass where it ran (ZoneRenderer::background_after_prepass), else first.
+            const bool blends_background = zone_renderer_ && zone_renderer_->opaque_blends_background();
+            const bool background_after_prepass =
+                prepass && zone_renderer_ && zone_renderer_->background_after_prepass();
+            const bool background_first = !modern || (blends_background && !background_after_prepass);
+            if (background_first) draw_background();
             const bool world_decals = world_decal_renderer_ && automation_ && !automation_->world_decals().empty();
             const bool silhouette = actor_renderer_ && in_game && iso() && iso_silhouette_;
             // Over the depth pre-pass the zone is coloured after the opaque objects, characters and spawn boxes:
@@ -1342,10 +1351,11 @@ int ClientApp::run() {
                     zone_renderer_->cull_opaque(*f);
                 }
             }
+            if (background_after_prepass) draw_background();
             if (!zone_late) draw_zone_colour();
             // Keep the sky in the opaque water copy. The objects' glass and glows
             // wait for the opaque actors and grass, like translucent actor parts.
-            if (!background_first) draw_background();
+            if (!background_first && !background_after_prepass) draw_background();
             scene_pass(*f, "objects");
             if (world_objects_ && world_objects_->has_instances()) {
                 world_objects_->set_brightness(brightness);

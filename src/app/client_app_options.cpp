@@ -177,9 +177,8 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
 void ClientApp::apply_frame_options() {
     vk_.set_vsync(static_cast<render::VkContext::Vsync>(
         index_of(kVsyncModes, 3, config_.get_string("display.vsync", "on"), 1)));
-    // --max-fps first; -1 (kMaxFpsAuto) is auto.
-    const int max_fps = max_fps_arg_ ? *max_fps_arg_ : config_.get_int("display.max_fps", 0);
-    opts_.max_fps = max_fps == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, max_fps); // as read before auto came
+    // --max-fps first (0 included); -1 (kMaxFpsAuto) is auto.
+    opts_.max_fps = max_fps_in_use(max_fps_arg_, config_.get_int("display.max_fps", 0));
     background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
     ui_refresh_fps_ = normalize_ui_refresh_fps(config_.get_int("ui.refresh_fps", kDefaultUiRefreshFps));
     hud_skip_unchanged_ = config_.get_int("ui.skip_unchanged_refreshes", kDefaultSkipUnchangedRefreshes ? 1 : 0) != 0;

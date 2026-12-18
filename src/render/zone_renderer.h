@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -262,8 +263,11 @@ public:
     // before draw's opaque phase, on the frame's thread with no scene draws queued (it splits the scene's rendering:
     // VkContext::zone_light_pass), the lit draws over the pre-pass write their light without the sun's direct term,
     // at the option's rate; draw's opaque phase then reads it. light_pass_ready: whether this frame may run it (true
-    // does not promise that draw_light will: it also needs this frame's pre-pass).
-    bool light_pass_ready(const glm::mat4& view_proj) const;
+    // does not promise that draw_light will: it also needs this frame's pre-pass). It runs only where the lamp light in
+    // view pays for it (zone_light_pays), weighed once a frame.
+    bool light_pass_ready(const glm::mat4& view_proj);
+    // The lamp light the last weighing found (light_pass_ready; zone_light_work), 0 before the first.
+    float light_work_weighed() const { return light_work_; }
     bool draw_light(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                     const game::ViewDistance& view, double time_seconds);
     // The opaque and alpha-tested geometry into shadow cascade `cascade`, between VkContext::begin_shadow_cascade and
@@ -359,6 +363,16 @@ public:
         return !draws_.empty() &&
                colour_after_opaque(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
                                    opaque_blends_background_);
+    }
+    // Whether the background (sky, haze, water backdrop) goes right after the pre-pass, before the zone's colour.
+    // Where WLD details blend over the background it must lie under them, so it cannot wait for the opaque zone;
+    // the pre-pass's depth already holds the opaque zone (the details write none), so the background's equal test at
+    // the clear depth shades only the samples the zone leaves open. Without the pre-pass it is drawn first.
+    static bool background_after_prepass(bool prepass, bool blends_background) { return prepass && blends_background; }
+    bool background_after_prepass() const {
+        return !draws_.empty() &&
+               background_after_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
+                                        opaque_blends_background_);
     }
     // How far the replacement models' levels of detail reach (render/lod_bands.h), times their own distances: the
     // tree detail setting (display.tree_detail). 0.25 to 4.
@@ -657,8 +671,14 @@ private:
     bool light_pass_built() const;
     void create_light_pipelines(const std::filesystem::path& shader_dir, VkGraphicsPipelineCreateInfo info,
                                 VkBool32& light_only, VkBool32& light_fetched);
-    // Whether a zone lamp or a dynamic light reaches into `view_proj`'s frustum (render/zone_light_pass.h).
-    bool light_in_view(const glm::mat4& view_proj) const;
+    // The lamp light the light pass would move this frame (render/zone_light_pass.h zone_light_work): the zone lamps
+    // and dynamic lights that reach into `view_proj`'s frustum, each by the share of the screen it can cover.
+    float light_work(const glm::mat4& view_proj) const;
+    // light_pass_ready's choice by the light in view (zone_light_pays), made once a frame: the frame it was made in.
+    bool light_pays_ = false;
+    float light_work_ = 0.0f;
+    std::chrono::steady_clock::time_point light_switched_{}; // when light_pays_ last changed by the weighing
+    std::uint64_t light_pays_frame_ = std::numeric_limits<std::uint64_t>::max();
     // The draws the light pass draws, and whose colour pass reads it: lit, in this frame's pre-pass.
     bool in_light_pass(const Draw& d) const;
     // The flags draw's push constants give `d` (`copies`: kWaterCopies where the water reads the copies).

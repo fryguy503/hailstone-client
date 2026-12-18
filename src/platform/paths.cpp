@@ -248,7 +248,6 @@ std::filesystem::path animations_dir() { return data_dir() / "animations"; }
 std::filesystem::path maps_dir() { return data_dir() / "maps"; }
 std::filesystem::path servers_dir() { return data_dir() / "servers"; }
 std::filesystem::path logs_dir() { return data_dir() / "logs"; }
-std::filesystem::path log_file() { return logs_dir() / "hailstone.log"; }
 std::filesystem::path screenshots_dir() { return data_dir() / "screenshots"; }
 std::filesystem::path bug_reports_dir() { return data_dir() / "bug-reports"; }
 std::filesystem::path cache_dir() { return data_dir() / "cache"; }

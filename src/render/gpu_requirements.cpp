@@ -118,4 +118,9 @@ InstanceExtensions choose_instance_extensions(const std::vector<std::string>& wa
     return out;
 }
 
+bool headless_surface(const std::vector<std::string>& window_extensions) {
+    static const std::string kHeadless = "VK_EXT_headless_surface";
+    return std::find(window_extensions.begin(), window_extensions.end(), kHeadless) != window_extensions.end();
+}
+
 } // namespace hailstone::render

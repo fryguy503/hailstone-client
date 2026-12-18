@@ -226,7 +226,8 @@ Each distinct channel uses one regular UCS slot. The first automatic listener re
 waits for UCS to confirm membership before sending. Several add-ons can share that membership. When the last
 automatic listener unsubscribes, the client leaves any channel it joined if leaving is allowed. It preserves
 player-owned memberships and the player's autojoin list. A full list keeps all existing channels. Reconnecting
-restarts automatic joins. An unanswered join times out after ten seconds. Unsubscribe and subscribe again to retry.
+restarts automatic joins. An unanswered join times out after ten seconds. A late confirmation or a manual join while
+the request is pending leaves ownership with the player. Unsubscribe and subscribe again to retry.
 
 With `joined_only`, the add-on waits for existing membership and never requests a join or leave. The player
 uses the usual UCS controls for an invite- or password-controlled channel. Keep passwords out of shared settings
@@ -234,7 +235,10 @@ and add-on messages.
 
 Choosing a channel and subscribing require `events`. Sending requires `chat`. Blocking `/chat` or `/join`
 disables delivery and sending, and blocking `/leave` prevents automatic departure. A chat block prevents
-sending. All add-ons on one client share a burst of three messages, replenished at one per second.
+sending. All add-ons share a limit of three sends in any rolling 60 seconds. Named and numbered channel
+messages from the player count toward this limit, but the client never delays player messages. This leaves
+room for player chat under EQEmu’s default minimum allowance of four attempts per minute. A rejected
+add-on send returns `rate limited` and is never queued.
 The client accepts up to 64 incoming messages per second. Server moderation, limits or connection loss can
 prevent delivery.
 
@@ -1075,7 +1079,7 @@ a related service elsewhere.
 
 - `command_line`, `follow_profile`, `mount_profile` and `merchant_right_click`
 - `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation`
-- `world_frame`, `world_frame_result`, `zone_display_name` and `spell_id_limit`
+- `world_frame`, `world_frame_result`, `zone_display_name`, `spell_id_limit` and `aa_string`
 
 The baseline in `tools/data/public_api.json` covers the current ABI 4 declarations. An intentional break
 before 1.0 needs explicit review, a migration and a baseline update together. Keep existing `mq` names and
@@ -3599,7 +3603,7 @@ The flags:
 Reading it back:
 
 - `get_map_policy(host,out)` requires `read`, the main thread and an initialized output size; it copies only the
-  caller's prefix.
+  caller's prefix, including older records with four-byte alignment.
 - Calling it from the same plugin's policy hook fails without writing output.
 - Both declarations are optional ABI3 tails: use `HAILSTONE_HOST_HAS` and hook-table sizes.
 
@@ -3687,6 +3691,11 @@ The roster is read with `get_raid_data_bulk` ("Buff, spawn, extended target, abi
 - `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation` let an active
   extension supply plain text metadata and an extra loot question. They do not suppress the stock no-drop
   confirmation.
+- `aa_string(id, type)` lets a compiled server extension supply AA titles (dbstr type 1) and descriptions
+  (type 4). The host passes the rank's title or description string ID. Return a NUL-terminated string
+  that stays valid until the host copies it on return. An empty string answers the lookup. NULL lets the
+  next active provider answer, with the game folder's database as the fallback. This hook was appended
+  to ABI 4. Older hosts ignore it.
 - `zone_display_name(zone_id, instance_id)` changes only a display label (the HUD's and map's zone name), never
   protocol identity: the `Zone` TLO and `Zone.Name` keep the zone's long name.
 

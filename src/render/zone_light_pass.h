@@ -7,11 +7,14 @@
 // and the textures at full rate. Kept apart from Vulkan so the setting's words and the rules for when the pass runs
 // are tested.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
+
+#include <glm/glm.hpp>
 
 namespace hailstone::render {
 
@@ -72,21 +75,76 @@ inline ZoneLightRate zone_light_from_choice(int choice) {
 // (the old single pass): the rate Off; no pipeline shading rate (DeviceCaps::shading_rate); more than one sample (the
 // light would be shaded once for all of a pixel's samples, and the pass reads one); no depth pre-pass this frame (the
 // pass tests equal against it); the classic or the smooth classic lighting (their light is per vertex or the region's,
-// cheap); and no zone lamp or dynamic light that can reach the view (the light left is cheap, and the split would cost
-// more than it saves). The upscaler does not count: under a temporal one (TAA, FSR 3.1, an add-on's) the pass runs at
-// the render size with the frame's jitter, and the motion and reactive targets stay the colour pass's alone.
+// cheap); and too little lamp light in view (`light_pays`, zone_light_pays below: the light left is cheap, and the
+// split would cost more than it saves). The upscaler does not count: under a temporal one (TAA,
+// FSR 3.1, an add-on's) the pass runs at the render size with the frame's jitter, and the motion and reactive targets
+// stay the colour pass's alone.
 struct ZoneLightConditions {
     ZoneLightRate rate = ZoneLightRate::Off;
     bool shading_rate = false;
     std::uint32_t samples = 1;
     bool depth_prepass = false;
     bool modern_lighting = false;
-    bool light_in_view = false;
+    bool light_pays = false;
 };
 
 inline bool zone_light_pass_runs(const ZoneLightConditions& c) {
     return c.rate != ZoneLightRate::Off && c.shading_rate && c.samples == 1 && c.depth_prepass && c.modern_lighting &&
-           c.light_in_view;
+           c.light_pays;
+}
+
+// The share of the screen (0 to 1) a light's sphere can cover under `view_proj`: the rectangle its sphere's points
+// can project to, clipped to the screen. Conservative: clip x, y and w are bounded on their own over the sphere, so
+// the rectangle holds the sphere's true outline. A sphere that reaches the camera's plane can cover the whole screen
+// (1); one wholly behind it covers nothing. Perspective and orthographic projections alike.
+inline float sphere_screen_share(const glm::mat4& view_proj, const glm::vec3& center, float radius) {
+    if (radius <= 0.0f) return 0.0f;
+    const glm::vec4 clip = view_proj * glm::vec4(center, 1.0f);
+    // How far clip x, y and w move per world unit (the matrix's rows without their translation).
+    const auto row = [&](int i) { return glm::length(glm::vec3(view_proj[0][i], view_proj[1][i], view_proj[2][i])); };
+    const float reach_w = radius * row(3);
+    if (clip.w + reach_w <= 0.0f) return 0.0f;
+    constexpr float kNearest = 1e-4f; // a sphere this close to the camera's plane is taken as reaching it
+    const float w_near = clip.w - reach_w, w_far = clip.w + reach_w;
+    if (w_near <= kNearest) return 1.0f;
+    // The covered span of one screen axis in [-1, 1]: the lowest and highest x / w over the sphere.
+    const auto span = [&](float centre, float reach) {
+        const float low = centre - reach, high = centre + reach;
+        const float lo = std::max(low / (low < 0.0f ? w_near : w_far), -1.0f);
+        const float hi = std::min(high / (high > 0.0f ? w_near : w_far), 1.0f);
+        return std::max(hi - lo, 0.0f);
+    };
+    constexpr float kScreenArea = 4.0f; // [-1, 1] x [-1, 1]
+    return span(clip.x, radius * row(0)) * span(clip.y, radius * row(1)) / kScreenArea;
+}
+
+// The light the pass would move off the colour pass, in zone lamps an average pixel loops over: `lamp_share` the zone
+// lamps' sphere_screen_share summed, `dynamic_share` the dynamic lights' (carried, spells). A dynamic light weighs
+// kZoneLightDynamicWeight of a lamp: in the single pass a zone lamp costs the zone row about 0.05 to 0.08 ms for each
+// screen it covers (the light grid's loop with its shadow look-ups), a dynamic light 0.005 to 0.01 ms (4K, RX 7900 GRE:
+// 4 carried lights round the camera add 0.04 ms, 40 in the Bazaar's crowd 0.21 ms).
+inline constexpr float kZoneLightDynamicWeight = 0.15f;
+
+inline float zone_light_work(float lamp_share, float dynamic_share) {
+    return lamp_share + kZoneLightDynamicWeight * dynamic_share;
+}
+
+// Whether the pass pays for itself this frame, by zone_light_work. The pass costs 0.1 to 0.55 ms by the zone's
+// triangles and saves three quarters of the lamp loop at 2 x 2. Measured (docs/graphics.md "The zone's light pass"):
+// Umbral Plains' forest weighs 0.56 (1.16 with 4 carried lights) and the pass loses 0.51 to 0.55 ms there; the Bazaar
+// without its crowd weighs 3.5 and gains 0.2 ms; West Commonlands weighs 5.6 and loses 0.03 ms; East Freeport at night
+// weighs 10 and gains 0.37 ms. Between the two thresholds the last frame's choice holds, so a view on the edge does not
+// switch every frame. And a choice holds for at least kZoneLightHoldSeconds: the sum can jump by a whole lamp in one
+// frame (a sphere that reaches the camera's plane counts as the whole screen), more than the gap between the
+// thresholds, so a camera rocking across such an edge could otherwise switch the pass as often as it rocks.
+inline constexpr float kZoneLightWorkOn = 2.0f;
+inline constexpr float kZoneLightWorkOff = 1.5f;
+inline constexpr float kZoneLightHoldSeconds = 1.0f;
+
+// `since_switch`: the seconds since the choice last changed.
+inline bool zone_light_pays(float light_work, bool running, float since_switch = kZoneLightHoldSeconds) {
+    if (since_switch < kZoneLightHoldSeconds) return running;
+    return light_work >= (running ? kZoneLightWorkOff : kZoneLightWorkOn);
 }
 
 } // namespace hailstone::render

@@ -8,7 +8,10 @@
 // (including the last stretch of a zone-in) an unlimited max_fps counts as kLightScreenCap, so they do not spin.
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <string_view>
+#include <optional>
 
 namespace hailstone::app {
 
@@ -74,6 +77,23 @@ inline int auto_frame_cap(float refresh_hz) {
 // display.max_fps as it is kept: 0 (none), kMaxFpsAuto, or 10 .. 1000.
 inline int max_fps_setting(int value) {
     return value == kMaxFpsAuto ? kMaxFpsAuto : value <= 0 ? 0 : std::clamp(value, 10, 1000);
+}
+
+// Only an explicit zero should lift a saved cap. Keep the older numeric spelling of auto.
+inline std::optional<int> parse_max_fps(std::string_view text) {
+    if (text == "auto" || text == "-1") return kMaxFpsAuto;
+    if (text.empty() || text.front() == '-') return std::nullopt;
+    int value = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc() || result.ptr != text.data() + text.size()) return std::nullopt;
+    return value;
+}
+
+// The cap a run keeps: --max-fps when it was given (0 too: no cap for this run, whatever display.max_fps says), else
+// display.max_fps; below 0 other than kMaxFpsAuto is 0.
+inline int max_fps_in_use(std::optional<int> flag, int setting) {
+    const int value = flag ? *flag : setting;
+    return value == kMaxFpsAuto ? kMaxFpsAuto : std::max(0, value);
 }
 
 // The cap this frame: display.max_fps, or under kMaxFpsAuto the cap for the window's display as it is now.

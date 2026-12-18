@@ -6,7 +6,11 @@ local API = hs.UI
 local Settings = {}
 local EMPTY = {}
 local revision = API.hotbars and API.hotbars.SettingsRevision or ui.MemoFrame
-local THEME = dofile("lib/palettes.lua")
+local THEME = rawget(_G, "modern_palettes") -- (lib/theme.lua's one copy of the palettes, else loaded here)
+if not THEME then
+  THEME = dofile("lib/palettes.lua")
+  modern_palettes = THEME
+end
 local themes = { [""] = true }
 for _, palette in ipairs(THEME.list) do themes[palette.id] = true end
 

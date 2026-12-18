@@ -34,6 +34,11 @@ private:
 
 // Only sets the folder, without the handlers (tests).
 void set_crash_report_dir(const std::filesystem::path& dir);
+// Reads log::file_path() again for the report's "log:" line, after the log moved to another file (log::switch_file).
+// A crash while it runs reports the earlier file or the new one, never a mix of the two.
+void update_crash_log_path();
+// The file the report's "log:" line names now (tests).
+const char* crash_log_path();
 // Writes a report now, as the handlers do, saying `what`; false when no folder is set or the file cannot be made.
 bool write_crash_report(const char* what);
 

@@ -37,10 +37,9 @@ int main(int argc, char** argv) {
     std::string why;
     const auto manifest = parse_addon_manifest(text, &why);
     if (!manifest) return fail(why);
-    const bool portable = manifest->kind == AddonKind::Script || manifest->kind == AddonKind::Ui ||
-                          manifest->kind == AddonKind::Animation;
-    const auto* expected = addon_package_for(*manifest, portable ? "any" : update_platform());
-    if (!expected || fs::file_size(package, ec) != expected->size || ec) return fail("The package size does not match its manifest.");
+    const auto* expected = addon_package_to_install(*manifest, update_platform());
+    if (!expected) return fail("The manifest has no package for this platform.");
+    if (fs::file_size(package, ec) != expected->size || ec) return fail("The package size does not match its manifest.");
     if (manifest->min_client && compare_versions(*parse_version(release_version()), *manifest->min_client) < 0)
         return fail("The add-on needs a newer client.");
     Sha256 hash;
@@ -79,6 +78,12 @@ int main(int argc, char** argv) {
     record.author = manifest->author;
     record.description = manifest->description;
     record.notes = manifest->notes;
+    record.required_tlos = manifest->required_tlos;
+    record.suggested_tlos = manifest->suggested_tlos;
+    record.dependencies = manifest->dependencies;
+    record.hosts = manifest->hosts;
+    if (manifest->host) record.host = manifest->host->name;
+    record.slot = manifest->slot;
     record.pack_key = manifest->pack_key; // an animation pack's sealed files open with it
     record.files = std::move(*files);
     if (!app::apply_addon(root, record, &why)) return fail(why);

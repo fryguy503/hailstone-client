@@ -6,7 +6,7 @@
 3 src/app/automation.cpp
 16 src/app/bug_report.cpp
 2 src/app/client_app_addons.cpp
-8 src/app/client_app_bugreport.cpp
+4 src/app/client_app_bugreport.cpp
 1 src/app/client_app_info.cpp
 3 src/app/client_app_login.cpp
 10 src/app/client_app_options.cpp
@@ -17,7 +17,7 @@
 1 src/app/lua_ui_chat.cpp
 1 src/app/lua_ui_pregame.cpp
 1 src/app/lua_ui_scripts.cpp
-8 src/app/main.cpp
+5 src/app/main.cpp
 2 src/app/model_viewer.cpp
 14 src/app/update_install.cpp
 1 src/app/updater.cpp
@@ -31,7 +31,6 @@
 5 src/core/asset_folder_choice.cpp
 6 src/core/character_files.cpp
 1 src/core/game_dir.cpp
-4 src/core/log.cpp
 7 src/core/old_ui_settings.cpp
 2 src/core/server_profile.cpp
 5 src/core/shared_file_cache.cpp

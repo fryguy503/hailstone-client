@@ -47,7 +47,10 @@ wchar_t g_dir[1024] = {};
 #else
 char g_dir[1024] = {};
 #endif
-char g_log_path[1024] = {};
+// The report's "log:" line: two copies, so update_crash_log_path writes the one a crash does not read
+// (g_log_path_now picks it).
+char g_log_paths[2][1024] = {};
+std::atomic<int> g_log_path_now{0};
 char g_recent[4096] = {};
 char g_report[8192] = {};
 char g_build_id[2 * 64 + 1] = {}; // a build ID is 20 bytes (SHA-1, the linkers' default) or fewer; 64 at most here
@@ -330,21 +333,30 @@ void set_crash_report_dir(const std::filesystem::path& dir) {
     if (!g_build_id[0]) dl_iterate_phdr(read_build_id, nullptr);
 #endif
     copy_dir(dir);
+    update_crash_log_path();
+}
+
+void update_crash_log_path() {
     std::string log;
     try {
         log = log::file_path().string();
     } catch (...) {
     }
-    std::size_t n = log.size() < sizeof g_log_path - 1 ? log.size() : sizeof g_log_path - 1;
-    log.copy(g_log_path, n);
-    g_log_path[n] = '\0';
+    const int next = 1 - g_log_path_now.load();
+    char* path = g_log_paths[next];
+    std::size_t n = log.size() < sizeof g_log_paths[0] - 1 ? log.size() : sizeof g_log_paths[0] - 1;
+    log.copy(path, n);
+    path[n] = '\0';
+    g_log_path_now.store(next);
 }
+
+const char* crash_log_path() { return g_log_paths[g_log_path_now.load()]; }
 
 bool write_crash_report(const char* what) {
     if (!g_dir[0]) return false;
     const std::int64_t now = now_seconds();
     log::copy_recent_lines(g_recent, sizeof g_recent);
-    const std::size_t length = format_crash_report(g_report, sizeof g_report, now, what, g_log_path, g_recent,
+    const std::size_t length = format_crash_report(g_report, sizeof g_report, now, what, crash_log_path(), g_recent,
                                                      build_version(), g_build_id);
     char name[64];
     format_crash_name(name, sizeof name, now);

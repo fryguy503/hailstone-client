@@ -21,6 +21,12 @@ struct Fake final : game::ServerExtension {
     std::string tag;
     bool take_commands = false, retry = false, blocks_song = false;
     std::optional<bool> caster;
+    std::optional<std::string> title;
+    std::optional<std::string> aa_string(const net::GameConnection&, std::uint32_t id,
+                                         std::uint32_t type) const override {
+        if (id == 42 && type == 1) return title;
+        return std::nullopt;
+    }
     std::uint8_t hide_class = 0; // 0: the stock answer
     std::optional<std::int32_t> max_hp, cur_mana;
     std::vector<std::string>* log = nullptr;
@@ -102,6 +108,13 @@ TEST_CASE("extension chain: order, the active check and how answers combine") {
     CHECK(chain.retry_zone_entry(c));
     CHECK(log == std::vector<std::string>{"a:retry", "b:retry"});
 
+    CHECK_FALSE(chain.aa_string(c, 42, 1));
+    b->title = "Second";
+    CHECK(chain.aa_string(c, 42, 1) == "Second");
+    a->title = "";
+    CHECK(chain.aa_string(c, 42, 1) == "");
+    CHECK_FALSE(chain.aa_string(c, 42, 4));
+
     // Answers: the first member with one; switches: any.
     b->caster = true;
     CHECK(chain.is_spellcaster(c) == true);
@@ -125,6 +138,7 @@ TEST_CASE("extension chain: order, the active check and how answers combine") {
 
     // An inactive member is not asked.
     a_active = false;
+    CHECK(chain.aa_string(c, 42, 1) == "Second");
     CHECK(chain.is_spellcaster(c) == true);
     log.clear();
     chain.after_combat_ability(c, spell, true);

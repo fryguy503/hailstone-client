@@ -137,6 +137,27 @@ TEST_CASE("Frame pace: the auto cap sits just under the display's refresh rate")
     CHECK(app::effective_max_fps(0, 144.0f) == 0);
 }
 
+TEST_CASE("Frame pace: only a valid --max-fps argument can override the saved cap") {
+    CHECK(app::parse_max_fps("auto") == app::kMaxFpsAuto);
+    CHECK(app::parse_max_fps("-1") == app::kMaxFpsAuto);
+    CHECK(app::parse_max_fps("144") == 144);
+    CHECK(app::max_fps_in_use(app::parse_max_fps("0"), 60) == 0);
+    for (const char* invalid : {"", "typo", "-2", "-0", "0fps", "60.5", "60 ", "99999999999999999999"}) {
+        CAPTURE(invalid);
+        CHECK_FALSE(app::parse_max_fps(invalid).has_value());
+    }
+}
+
+TEST_CASE("Frame pace: --max-fps given wins over display.max_fps, 0 too") {
+    CHECK(app::max_fps_in_use(std::nullopt, 144) == 144);      // no flag: the saved cap
+    CHECK(app::max_fps_in_use(0, 144) == 0);                   // --max-fps 0: no cap for the run
+    CHECK(app::max_fps_in_use(60, 144) == 60);
+    CHECK(app::max_fps_in_use(app::kMaxFpsAuto, 144) == app::kMaxFpsAuto);
+    CHECK(app::max_fps_in_use(std::nullopt, app::kMaxFpsAuto) == app::kMaxFpsAuto);
+    CHECK(app::max_fps_in_use(-7, 144) == 0);
+    CHECK(app::max_fps_in_use(std::nullopt, -7) == 0);
+}
+
 TEST_CASE("Frame pace: the cap's schedule runs from the last deadline, and from now after a long frame") {
     using std::chrono::microseconds;
     using T = std::chrono::steady_clock::time_point;

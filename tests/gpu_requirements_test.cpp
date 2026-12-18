@@ -45,6 +45,14 @@ TEST_CASE("scene queue: graphics, compute and presentation must be available tog
     CHECK_FALSE(choose_scene_queue({}).has_value());
 }
 
+TEST_CASE("surface: headless only where the window asks for VK_EXT_headless_surface") {
+    CHECK(headless_surface({"VK_KHR_surface", "VK_EXT_headless_surface"})); // SDL's offscreen driver
+    CHECK_FALSE(headless_surface({"VK_KHR_surface", "VK_KHR_wayland_surface"}));
+    CHECK_FALSE(headless_surface({"VK_KHR_surface", "VK_KHR_xlib_surface"}));
+    CHECK_FALSE(headless_surface({"VK_KHR_surface"})); // offscreen without the extension: no surface at all
+    CHECK_FALSE(headless_surface({}));
+}
+
 TEST_CASE("GPU selection: nonuniform indexing alone cannot run dynamically indexed texture arrays") {
     std::vector<GpuSupport> gpus{usable_gpu("Discrete", GpuKind::Discrete), usable_gpu("Integrated")};
     gpus[0].dynamic_sampled_image_indexing = false;

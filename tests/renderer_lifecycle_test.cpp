@@ -128,7 +128,9 @@ TEST_CASE("Actor resources leave room for other pools and grow previews only on 
     constexpr std::uint32_t budget = 500000;
     const auto world = actor_texture_capacity(65535, budget, 2, true);
     const auto preview = actor_texture_capacity(65535, budget, 2, false);
-    CHECK(2 * (world + 2 + 3 * (preview + 2)) <= budget / 4);
+    CHECK(kActorSetBuffers == 3);
+    CHECK(2 * (world + kActorSetBuffers + 3 * (preview + kActorSetBuffers)) <= budget / 4);
+    CHECK(actor_texture_capacity(65535, 48, 2, true) == 1);
     CHECK(actor_texture_capacity(59, budget, 2, true) == 59);
     CHECK(actor_texture_capacity(65536, 0, 2, true) == 65535);
     CHECK(preview_capacity(1, preview, 64) == 64);

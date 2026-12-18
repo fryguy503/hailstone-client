@@ -8,7 +8,7 @@
 
 #include "actor_view.glsl"
 
-layout(set = 0, binding = 2) uniform sampler2D textures[];
+layout(set = 0, binding = 3) uniform sampler2D textures[];
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in float v_height;
 layout(location = 0) out vec4 result;

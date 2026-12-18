@@ -893,7 +893,7 @@ Clip changes cross-fade as above. Corpses play D05 once and hold it.
 
 ### Memory diagnostics
 
-Log lines for tracking memory (`logs/hailstone.log`; MiB):
+Log lines for tracking memory (the run's log in `logs/`; MiB):
 
 | Line | Level | What |
 |---|---|---|

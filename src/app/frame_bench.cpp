@@ -92,7 +92,18 @@ std::optional<SoakMinute> SoakMeter::add(bool ready, double now, float ms, bool 
     return sample;
 }
 
-bool FrameBench::add(bool ready, double now_seconds, float frame_ms) {
+std::optional<float> PresentInterval::update(std::uint64_t count, std::chrono::steady_clock::time_point at) {
+    if (count_ && count == *count_) return std::nullopt;
+    // Count 0 is "nothing presented yet": the first present has no present before it.
+    const bool next = count_ && *count_ > 0 && count == *count_ + 1;
+    const auto since = at - at_;
+    count_ = count;
+    at_ = at;
+    if (!next) return std::nullopt;
+    return std::chrono::duration<float, std::milli>(since).count();
+}
+
+bool FrameBench::add(bool ready, double now_seconds, std::optional<float> frame_ms) {
     if (wanted_ <= 0) return false;
     if (done()) return true;
     if (!ready) {
@@ -105,7 +116,7 @@ bool FrameBench::add(bool ready, double now_seconds, float frame_ms) {
         return false;
     }
     if (now_seconds - *ready_since_ < settle_) return false;
-    times_.push_back(frame_ms);
+    if (frame_ms) times_.push_back(*frame_ms);
     return done();
 }
 

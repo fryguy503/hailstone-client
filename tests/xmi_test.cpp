@@ -189,6 +189,14 @@ TEST_CASE("XMI sequencer: nested counted loops that take no time end within the 
     CHECK(notes == 9);
 }
 
+TEST_CASE("XMI: SoundFont rejects empty and truncated headers") {
+    CHECK_FALSE(audio::SoundFont::load({}));
+    std::vector<std::byte> header;
+    append(header, "RIFF");
+    append(header, "xx");
+    CHECK_FALSE(audio::SoundFont::load(header));
+}
+
 TEST_CASE("XMI files of the installed game") {
     const GameDir* game = test::game_dir();
     if (!game) return;

@@ -566,12 +566,19 @@ TEST_CASE("Animation packs: game:<code> plays the model's own clip where the pac
                    AnimationTrack{pose({1, 0, 0}, 10, {0, 1, 0}), pose({1, 0, 0}, 50, {0, 1, 0})},
                    AnimationTrack{pose({0, 0, 2}, 0, {0, 0, 1})}};
     file.clips["L01"] = walk;
+    file.clips["T06"] = walk;
+    file.clips["game:T07"] = walk;
     {
         const auto glb = write_character_glb(file, mesh(), {});
         std::ofstream out(pack / (file.code + ".glb"), std::ios::binary);
         out.write(reinterpret_cast<const char*>(glb.data()), static_cast<std::streamsize>(glb.size()));
         std::ofstream ini(pack / (file.code + ".ini"));
-        ini << "[L02]\ndefault -> game:L01\n";
+        ini << "[L02]\ndefault -> game:L01\n"
+               "[T01]\ndefault -> T06\n"
+               "[T02]\ndefault -> game:T06\n"
+               "[clip game:T06]\nspeed = 2\n"
+               "[T03]\ndefault -> set:missing\n"
+               "[set missing]\nsingle = pick game:T07\n";
     }
     CharacterModel mo = model(0.0f);
     AnimationClip own_walk, held_walk;
@@ -588,6 +595,16 @@ TEST_CASE("Animation packs: game:<code> plays the model's own clip where the pac
     CHECK(mo.clip("L02", false, none)->frame_count == 9);
     CHECK_FALSE(mo.clip("L02", false, none)->from_pack);
     CHECK(mo.clip("L02", true, none)->frame_count == 10);
+    // Neither a named replacement nor a GLB animation literally named game:T07 is a native clip.
+    CHECK(mo.clip("T01", false, none) == mo.clip("T06"));
+    CHECK(mo.clip("T06") != nullptr);
+    CHECK_FALSE(mo.clip("T02", false, none));
+    CHECK_FALSE(mo.clip("T03", false, none));
+    CHECK_FALSE(mo.clips.contains("game:T06"));
+    CHECK_FALSE(mo.clips.contains("game:T07"));
+    set_animation_packs_enabled(false);
+    CHECK_FALSE(mo.clip("T06"));
+    set_animation_packs_enabled(true);
     set_animation_packs({});
 }
 

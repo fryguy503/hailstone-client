@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
 
 #include <tsf.h>
 
+#include "core/byte_io.h"
 #include "core/log.h"
 
 namespace hailstone::audio {
@@ -20,7 +23,24 @@ static_assert(XmiSequencer::kMaxTickOutput == kMaxEventsPerTick + 32 * 4 + 1);
 } // namespace
 
 std::shared_ptr<SoundFont> SoundFont::load(std::span<const std::byte> sf2) {
-    tsf* f = tsf_load_memory(sf2.data(), static_cast<int>(sf2.size()));
+    // TinySoundFont's memory helper casts its callbacks to incompatible function types.
+    // Use the stream API directly so both callbacks match its void* signature.
+    ByteReader reader(sf2);
+    tsf_stream stream{};
+    stream.data = &reader;
+    stream.read = [](void* data, void* out, unsigned int size) -> int {
+        auto& input = *static_cast<ByteReader*>(data);
+        if (size > input.remaining() || size > static_cast<unsigned int>(std::numeric_limits<int>::max())) return 0;
+        if (size) std::memcpy(out, input.bytes(size).data(), size);
+        return static_cast<int>(size);
+    };
+    stream.skip = [](void* data, unsigned int count) -> int {
+        auto& input = *static_cast<ByteReader*>(data);
+        if (count > input.remaining()) return 0;
+        input.skip(count);
+        return 1;
+    };
+    tsf* f = tsf_load(&stream);
     if (!f) return nullptr;
     return std::shared_ptr<SoundFont>(new SoundFont(f));
 }

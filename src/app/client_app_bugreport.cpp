@@ -20,18 +20,19 @@ namespace hailstone::app::client_internal {
 namespace {
 namespace fs = std::filesystem;
 
-// The log the crashed run wrote, from the crash report's "log:" line: this start's log moved that file to
-// <name>.1<ext> when it reopened the same name (core/log.h).
-fs::path crashed_run_log(const fs::path& crash) {
+// The logs the crashed run wrote, from the crash report's "log:" line: that file and the others of its run (its
+// start-up file, other characters'; core/log.h files_of_run). A log named another way (an earlier version's
+// hailstone.log) is that file alone.
+std::vector<fs::path> crashed_run_logs(const fs::path& crash) {
     auto text = read_text_file(crash);
     if (!text) return {};
     const std::size_t at = text->find("\nlog: ");
     if (at == std::string::npos) return {};
     const fs::path log = text->substr(at + 6, text->find('\n', at + 6) - at - 6);
+    std::vector<fs::path> files = log::files_of_run(log);
     std::error_code ec;
-    const fs::path rotated = log.parent_path() / (log.stem().string() + ".1" + log.extension().string());
-    if (fs::equivalent(log, log::file_path(), ec) && fs::exists(rotated, ec)) return rotated;
-    return fs::exists(log, ec) ? log : fs::path();
+    if (files.empty() && fs::exists(log, ec)) files.push_back(log);
+    return files;
 }
 
 std::string first_line_after(const std::string& text, std::string_view key) {
@@ -147,10 +148,12 @@ void ClientApp::fill_bug_report(BugReport& r) {
     // The window's own (the place it took) after the client's.
     facts.insert(facts.end(), r.facts.begin(), r.facts.end());
     r.facts = std::move(facts);
-    const fs::path log = log::file_path();
-    if (!log.empty()) {
-        r.logs.push_back(log);
-        r.logs.push_back(log.parent_path() / (log.stem().string() + ".1" + log.extension().string())); // the last run
+    // This run's logs (the character's file, with the start copied in, then the start-up file and any other
+    // character's this run played), then the character's last run's.
+    const std::vector<fs::path> run_logs = log::run_files();
+    if (!run_logs.empty()) {
+        r.logs.insert(r.logs.end(), run_logs.begin(), run_logs.end());
+        if (fs::path last = log::previous_run_file(run_logs.front()); !last.empty()) r.logs.push_back(last);
     }
     r.settings = {config_path_, platform::ui_settings_file(ui_name_)};
     if (!ui_character_dir_.empty()) r.settings.push_back(CharacterFiles{ui_character_dir_}.ui_settings(ui_name_));
@@ -181,7 +184,7 @@ void ClientApp::report_last_crash() {
         {"GPU", vk_.gpu_description()},
         {"UI", ui_name_},
     };
-    if (fs::path log = crashed_run_log(crash); !log.empty()) r.logs.push_back(log);
+    for (fs::path& log : crashed_run_logs(crash)) r.logs.push_back(std::move(log));
     r.settings = {config_path_};
     fs::path stem = crash;
     stem.replace_extension();

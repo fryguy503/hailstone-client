@@ -1006,8 +1006,12 @@ local function graphicsTab()
     combo("zone_light", "Coarse Lamp Light", { "Off", "2 x 1", "2 x 2" },
       "Works out the light of lamps, torches and spells on the zone once per 2 or 4 pixels; sunlight and " ..
       "textures stay sharp. Saves GPU time and power in lit cities, with a difference that is hard to see. " ..
-      "Needs modern lighting, the depth pre-pass, anti-aliasing off and a GPU with variable-rate shading; " ..
-      "works with every upscaler. Applies at once.")
+      "Needs modern lighting, the depth pre-pass, MSAA off and a GPU with variable-rate shading; " ..
+      "works with SMAA and every upscaler. Applies at once.")
+    combo("actor_lamps", "Character Lamp Light", { "Exact", "Fast" },
+      "Exact: every zone lamp lit at every pixel of a character. Fast: lamps far from a character and without " ..
+      "a shadow are worked out once per character; slightly faster, a small change to the picture " ..
+      "(modern lighting). Applies at once.")
     check("relief", "Ground Relief",
       "Texture packs built with photo ground and maps give the ground depth up close: stones and grass clumps hide one another and cast small shadows (modern lighting). Applies at once.")
     check("horizon_hills", "Horizon Hills",

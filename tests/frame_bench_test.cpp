@@ -2,6 +2,8 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,6 +62,37 @@ TEST_CASE("Frame bench: frames are timed only after the scene has been ready for
     app::FrameBench off(0, 0.0);
     CHECK_FALSE(off.add(true, 0.0, 1.0f));
     CHECK_FALSE(off.done());
+}
+
+TEST_CASE("Frame bench: a loop with no new present times nothing") {
+    app::FrameBench b(2, 0.0);
+    CHECK_FALSE(b.add(true, 0.0, 5.0f)); // ready from here
+    CHECK_FALSE(b.add(true, 1.0, std::nullopt));
+    CHECK(b.times().empty());
+    CHECK_FALSE(b.add(true, 1.1, 6.0f));
+    CHECK(b.add(true, 1.2, 7.0f));
+    CHECK(b.times() == std::vector<float>{6.0f, 7.0f});
+}
+
+TEST_CASE("Frame bench: frames are timed from one present to the next") {
+    using std::chrono::milliseconds;
+    const auto t0 = std::chrono::steady_clock::time_point{} + std::chrono::seconds(100);
+    app::PresentInterval p;
+    CHECK_FALSE(p.update(0, {}));             // nothing presented yet
+    CHECK_FALSE(p.update(1, t0));             // the first present: nothing before it
+    CHECK_FALSE(p.update(1, t0));             // no new present this loop
+    const auto two = p.update(2, t0 + milliseconds(7));
+    REQUIRE(two);
+    CHECK(*two == doctest::Approx(7.0f));
+    const auto late = p.update(3, t0 + milliseconds(23)); // a late frame under a cap shows whole
+    REQUIRE(late);
+    CHECK(*late == doctest::Approx(16.0f));
+    CHECK_FALSE(p.update(5, t0 + milliseconds(30))); // two presents since the last look: starts over
+    const auto after = p.update(6, t0 + milliseconds(37));
+    REQUIRE(after);
+    CHECK(*after == doctest::Approx(7.0f));
+    CHECK_FALSE(p.update(1, t0 + milliseconds(50))); // a new device counts from 1 again
+    CHECK(p.update(2, t0 + milliseconds(57)));
 }
 
 TEST_CASE("Frame bench: the log line is key=value pairs, memory only where known") {

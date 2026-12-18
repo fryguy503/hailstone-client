@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.7-bastion.4
+
+- Character Lamp Light offers Fast and Exact in both interfaces. Fast reduces per-pixel work for distant unshadowed lamps. Coarse Lamp Light now activates only when enough lamps are in view to save GPU time.
+- Modern lighting does less work for hidden sky, sun and moon shadows, and ambient occlusion. Dense grass can show slightly different shading at close range.
+- Modern UI uses less memory and has shorter pauses in busy windows. Proportional table columns size correctly on opening.
+- Each client run writes its own logs. Character logs include the character and server, and bug and crash reports gather all logs from that run.
+- Hosted add-on installs preserve slots and dependencies and can use portable packages. Server add-ons can supply AA names and descriptions missing from local files.
+- Animation packs honor requests for the game's original clips and stop supplying pack-only clips when switched off.
+- Stock chat limits and player-owned channels are preserved when add-ons use UCS. A command-line frame cap of zero now overrides a saved cap, and benchmark timing measures from one presentation to the next.
+
 ## 0.7.7-bastion.3
 
 - Coarse Lamp Light can shade a 2 × 1 or 2 × 2 block at once on supported GPUs to reduce the cost of lamp, torch, and spell lighting.
@@ -44,6 +54,19 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- Logs are named by when the client started, its process id and, once a character enters the world, the character and server: `logs/20261217-140322-12345-hailstone.log` for the start, then `logs/20261217-140322-12345_Bob_myserver.log` with the start, login and character select copied in. Each window of a box set has its own files, side by side, and finding a character's log no longer means opening each one. The 100 MiB limit per file still applies when switching back to a character. The newest 5 of each name are kept, and any from the last day. Bug and crash reports bundle every log of the run. The old `hailstone.log`, `hailstone.1.log` and the like are no longer written and can be deleted.
+- With the depth pre-pass on, the sky takes far less GPU time in outdoor zones with blended ground details, such as Umbral Plains: it is now shaded only where it shows. The picture is the same.
+- Sun and moon shadows take less GPU time in the modern lighting: each shadow cascade is drawn only where the view can read it, about half of its map. The shadows are the same.
+- Coarse Lamp Light now works only where the view has enough lamp light to gain from it, as in a lit town, and steps aside in woods and open land where it cost GPU time and saved nothing. There the light is exactly as with the option off.
+- Modern lighting uses less GPU time for ambient occlusion by sampling lower-resolution depth farther from each pixel. Fine shading can change slightly, especially in close views of dense grass.
+- `--max-fps 0` now runs without a frame cap even when the Options window has one set; before, the saved cap stayed. Invalid values now give an error instead of silently changing the cap.
+- `--bench` times each frame from one present to the next, so a capped run shows its late frames instead of the cap, and headless runs ask for more swapchain images so their p99 and slowest frame no longer show a driver-made wait.
+- Shorter UI hitches: the Modern UI's Lua memory is about half what it was (its colour palettes are loaded once instead of in every window), and the Pet and Extended Target windows add-ons build on, the Quest Tracker and the add-on hook service no longer leave garbage each frame that only the rare full collection frees. That collection's pause is about half as long, and the small ones a few times a minute much shorter.
+- Server add-ons can supply names and descriptions for alternate advancement abilities missing from the local game files.
+- Local add-on installs keep host slots and dependencies and accept portable hosted packages when no platform-specific package is available.
+- Add-on release helpers protect source and local installation folders from output cleanup, including abbreviated input options.
+- Animation packs can no longer supply a missing game animation when packs are switched off or a rule requests the game's own clip.
+- Fixed invalid widths when a Lua window first opens a table with proportionally sized columns.
 - **Anti-aliasing** in Options has a new choice, **SMAA**: it smooths edges in the finished picture for about a fifth of a millisecond at 4K, far less than 4x MSAA, and switches on and off without a restart. It can miss very thin lines and edges that crawl in motion. It runs only without MSAA and without a temporal upscaler; `display.smaa` and `--smaa` also take a preset (low, medium, high, ultra).
 - AMD FSR 3.1 takes slightly less GPU time: the client's own sharpening replaces FSR's. Sharpening now follows tone mapping, so the picture differs a little.
 - Fixed a UI error when opening **Shared defaults → Indicators** in Modern’s Nameplate Manager. Indicator scale now accepts fractional values from 0.5 to 2.5.
@@ -55,14 +78,15 @@
 - Animation packs: a nuke animation that a pack picks at random no longer starts over on every proc (a weapon proc, or a defensive proc such as Pestilent Pustules' on every hit taken), including after a step or two. A spell animation asked again while it still plays goes on, as the game's own does.
 - Animation packs: a manifest's `[clip game:<code>]` section sets the speed and looping of the game's own animation where a rule plays it (`-> game:L02`), and a pack's animation named by a clip code (`L01`) now takes its own `[clip L01]` settings, which were ignored.
 - Three floating willows in West Karana now reach the ground with both the original and generated trees.
-- Coarse Lamp Light (Options, off by default): in modern lighting with the depth pre-pass on, the light of the zone's lamps, torches and spells is worked out once per 2 x 1 or 2 x 2 pixels, while sunlight, shadows of the sun and textures stay sharp. In lit cities such as the Bazaar this saves GPU time and power, with a difference that is hard to see. It works with every upscaler, including TAA and FSR 3.1, and needs anti-aliasing off and a GPU with variable-rate shading; elsewhere the zone is lit as before.
+- Coarse Lamp Light (Options, off by default): in modern lighting with the depth pre-pass on, the light of the zone's lamps, torches and spells is worked out once per 2 x 1 or 2 x 2 pixels, while sunlight, shadows of the sun and textures stay sharp. In lit cities such as the Bazaar this saves GPU time and power, with a difference that is hard to see. It works with SMAA and every upscaler, including TAA and FSR 3.1. It requires MSAA off and a GPU with variable-rate shading.
+- Character Lamp Light (Options, Fast by default): in modern lighting, **Fast** works out the zone's lamps that are far from a character and cast no shadow once per character instead of at every pixel, while near lamps, lamp shadows, carried torches and spell lights stay per pixel. Lamps fade between the two, so nothing pops; the picture changes slightly. Exact keeps the picture as before.
 - Grass in classic zones grows in small tufts even at low density. Nearby blades twist and catch the light, then blend smoothly into fuller cover at a distance.
 - Crowds of characters take less GPU time on AMD: their solid parts are drawn grouped by one-sided and two-sided surfaces instead of switching between them part by part. Exactly overlapping surfaces can break depth ties differently.
 - Lamp shadows take less GPU time with characters near lamps: each frame only the part of a lamp's shadow that characters changed is restored. The shadows are the same.
 - Target rings stay on the ground under players, NPCs and pets, even when viewed from above.
 - Modern water no longer draws white shoreline foam along the outlines of characters and objects in front of shallow water.
 - Modern merchants ignore clicks on goods that changed during a refresh. Filtering out a selected item also hides its Buy and Inspect buttons.
-- Add-ons can choose ordinary UCS channels, quietly join and leave them, and exchange short messages across zones without filling the chat window. No additional server setup is needed.
+- Add-ons can choose ordinary UCS channels, quietly join and leave them, and exchange short messages across zones without filling the chat window. Add-ons share a three-message limit per minute that also counts player channel messages. No additional server setup is needed.
 - Add-on installs now back up player files before replacing them. Startup keeps leftover backups even if an older install finished or lost its journal.
 - Server file sync reports failed deletions and retries them at the next login.
 - Saving chat history at logout no longer duplicates lines when earlier writes are still queued.

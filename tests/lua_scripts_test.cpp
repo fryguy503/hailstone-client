@@ -1375,6 +1375,24 @@ return fails
     for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
 }
 
+// lib/palettes.lua is pure data: every import of lib/theme.lua shares one copy instead of running it again (hundreds
+// of copies were half the pack's live Lua heap).
+TEST_CASE("UI modern theme: every import shares one copy of the palettes") {
+    if (!fs::exists(ui_dir() / "modern" / "lib" / "palettes.lua")) return;
+    const char* check = R"lua(
+local fails = {}
+local function expect(ok, what) if not ok then fails[#fails + 1] = what end end
+local a = dofile("lib/theme.lua")
+local b = dofile("lib/theme.lua")
+expect(not rawequal(a, b), "the theme is no longer a copy of its own for each import")
+expect(type(a.palettes) == "table" and #a.palettes.list > 0, "the theme has no palettes")
+expect(rawequal(a.palettes, b.palettes), "a second import of the theme loaded the palettes again")
+expect(rawequal(a.palettes, modern_palettes), "the shared palettes are not the global modern_palettes")
+return fails
+)lua";
+    for (const std::string& f : run_modern(check)) CHECK_MESSAGE(false, f);
+}
+
 // style.Push pushes the palette's look from a list worked out once, and again when the palette changes; ui.SetSetting
 // is seen at once by T.Setting, which otherwise reads a key once a frame.
 TEST_CASE("UI modern style: the pushed look follows a palette change; settings are read once a frame") {

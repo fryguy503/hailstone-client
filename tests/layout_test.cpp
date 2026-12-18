@@ -71,7 +71,6 @@ TEST_CASE("Layout: the data folder and the named parts under it") {
     CHECK(platform::animations_dir() == tmp.path / "animations");
     CHECK(platform::servers_dir() == tmp.path / "servers");
     CHECK(platform::logs_dir() == tmp.path / "logs");
-    CHECK(platform::log_file() == tmp.path / "logs" / "hailstone.log");
     CHECK(platform::screenshots_dir() == tmp.path / "screenshots");
     CHECK(platform::cache_dir() == tmp.path / "cache");
     CHECK(platform::plugin_cache_dir() == tmp.path / "cache" / "plugins");

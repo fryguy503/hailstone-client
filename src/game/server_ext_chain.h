@@ -97,6 +97,7 @@ public:
     const SkillRules* skill_rules(const net::GameConnection& c) const override;
     LevelNeededLine level_needed_line(const net::GameConnection& c) const override;
     std::optional<std::string> merchant_level(const net::GameConnection& c, const net::Item& item) const override;
+    std::optional<std::string> aa_string(const net::GameConnection&, std::uint32_t, std::uint32_t) const override;
     std::optional<std::string> zone_display_name(const net::GameConnection&, std::uint32_t, std::uint32_t) const override;
     std::optional<std::string> item_flags(const net::GameConnection&, const net::Item&, std::string_view) const override;
     std::optional<std::string> item_description_append(const net::GameConnection&, const net::Item&) const override;

@@ -606,6 +606,7 @@ void VkContext::create_instance(bool validation) {
     // the loader has it, a missing one named).
     std::vector<std::string> wanted;
     for (const char* name : window_.required_instance_extensions()) wanted.emplace_back(name);
+    headless_surface_ = render::headless_surface(wanted); // the free function, not the accessor of that name
     const auto offered_props = enumerate_vk<VkExtensionProperties>(
         [](auto* count, VkExtensionProperties* entries) {
             return vkEnumerateInstanceExtensionProperties(nullptr, count, entries);
@@ -1212,9 +1213,10 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
         create_scene_targets();
         return;
     }
-    // One more image under frame generation, which holds two per real frame (render/frame_gen_logic.h).
-    const std::uint32_t image_count =
-        swapchain_image_count(caps.minImageCount, caps.maxImageCount, scene_options_.frame_gen);
+    // One more image under frame generation, which holds two per real frame, and kHeadlessSwapchainImages on a
+    // headless surface (render/frame_gen_logic.h).
+    const std::uint32_t image_count = swapchain_image_count(caps.minImageCount, caps.maxImageCount,
+                                                            scene_options_.frame_gen, headless_surface_);
 
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = surface_;
@@ -1273,6 +1275,7 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
             return vkGetSwapchainImagesKHR(device_, swapchain_, count, entries);
         }, "swapchain images");
     const auto count = static_cast<std::uint32_t>(images_.size());
+    if (headless_surface_) log::info("swapchain: headless surface, {} images", count);
     presentation_.begin_chain(count);
     views_.resize(count);
     render_finished_.resize(count);
@@ -1338,7 +1341,8 @@ void VkContext::name_scene_targets() const {
         {&object_motion_, "object motion"}, {&reactive_, "reactive mask"}, {&lit_, "temporal colour"},
         {&motion_, "motion"}, {&fsr3_output_, "FSR 3 output"}, {&generated_, "generated frame"},
         {&overlay_, "UI (frame generation)"}, {&zone_light_, "zone light"},
-        {&smaa_color_, "SMAA picture"}, {&smaa_edges_, "SMAA edges"}, {&smaa_weights_, "SMAA weights"},
+        {&smaa_color_, "SMAA picture"}, {&smaa_edges_, "SMAA edges"},
+        {&smaa_weights_, "SMAA weights"},
     };
     for (const auto& [image, name] : targets) name_target(*image, name);
     for (const Image& h : history_) name_target(h, "temporal history");
@@ -2967,14 +2971,14 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
 }
 
 bool VkContext::zone_light_wanted() const {
-    // The target where some frame can run the pass: a light in view is the frame's to decide.
+    // The target where some frame can run the pass: whether the light in view pays is the frame's to decide.
     ZoneLightConditions can;
     can.rate = scene_options_.zone_light;
     can.shading_rate = caps_.shading_rate;
     can.samples = static_cast<std::uint32_t>(scene_samples_);
     can.depth_prepass = scene_options_.depth_prepass;
     can.modern_lighting = scene_options_.modern_lighting;
-    can.light_in_view = true;
+    can.light_pays = true;
     return zone_light_pass_runs(can);
 }
 
@@ -4351,6 +4355,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
     suboptimal_.frame_finished();
 
     outcome.presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+    if (outcome.presented) last_present_ = {last_present_.count + 1, std::chrono::steady_clock::now()};
     if (frame_gen && outcome.presented) ++fg_stats_.real;
     if (gpu_benchmark_ && outcome.presented) {
         const auto at = std::chrono::steady_clock::now();
@@ -4733,7 +4738,14 @@ VkCommandBufferInheritanceRenderingInfo VkContext::shadow_inheritance() const {
 
 void VkContext::set_shadow_state(VkCommandBuffer cmd, std::uint32_t cascade) const {
     VkViewport vp{0.0f, 0.0f, static_cast<float>(shadow_size_), static_cast<float>(shadow_size_), 0.0f, 1.0f};
+    // A cascade's casters only where the view can read it (set_shadow_scissors), inside the layer.
     VkRect2D scissor{{0, 0}, {shadow_size_, shadow_size_}};
+    if (cascade < kShadowCascades) {
+        const ShadowRect& r = shadow_scissor_[cascade];
+        const std::uint32_t x = std::min(r.x, shadow_size_), y = std::min(r.y, shadow_size_);
+        scissor = {{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)},
+                   {std::min(r.width, shadow_size_ - x), std::min(r.height, shadow_size_ - y)}};
+    }
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     // Seen from straight above, steep surfaces (tree cones, leaf cards) would be pushed under the ground by a

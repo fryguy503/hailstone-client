@@ -115,13 +115,22 @@ local function selection(method)
   if #cached==0 then methods[method]=nil end
   return cached
 end
+-- Runs every frame: the lists are rebuilt only when a registration stopped. Fresh tables stored here each frame
+-- (file-level locals) were made old at once by Lua's generational collector, garbage only a major collection frees.
 local function maintain()
-  local kept,activeMethods={},{}
-  for _,r in ipairs(registrations) do
-    if r.active and native.alive(r.owner) then kept[#kept+1]=r;activeMethods[r.method]=true
-    else r.active=false;r.fn=nil end
+  local kept,activeMethods
+  for i,r in ipairs(registrations) do
+    if r.active and native.alive(r.owner) then
+      if kept then kept[#kept+1]=r;activeMethods[r.method]=true end
+    else
+      if not kept then
+        kept,activeMethods={},{}
+        for j=1,i-1 do local k=registrations[j];kept[j]=k;activeMethods[k.method]=true end
+      end
+      r.active=false;r.fn=nil
+    end
   end
-  registrations=kept;methods=activeMethods
+  if kept then registrations=kept;methods=activeMethods end
 end
 local function invoke(r,...)
   if not ready(r,true) then return nil end

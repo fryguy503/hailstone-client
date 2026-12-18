@@ -14,7 +14,13 @@ local T = {}
 -- One table for every script (each dofile of this file makes a new copy of the rest): a palette is put into it in
 -- place, every colour table keeping its identity, so windows that hold T.color.text and the like see the change at
 -- once, without a restart.
-local PALETTES = dofile("lib/palettes.lua")
+-- The palettes themselves (pure data, which nothing changes) are loaded once for each folder's globals, like the
+-- settings cache below: run again at every import they were half the pack's live heap (hundreds of copies).
+local PALETTES = rawget(_G, "modern_palettes")
+if not PALETTES then
+  PALETTES = dofile("lib/palettes.lua")
+  modern_palettes = PALETTES
+end
 modern_colors = modern_colors or {}
 T.color = modern_colors
 local C = T.color

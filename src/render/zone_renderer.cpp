@@ -3438,25 +3438,32 @@ bool ZoneRenderer::in_light_pass(const Draw& d) const {
            !((d.distant || d.land_trees) && !show_distant_) && lighting_ != VertexLighting::None && d.lit;
 }
 
-bool ZoneRenderer::light_in_view(const glm::mat4& view_proj) const {
+float ZoneRenderer::light_work(const glm::mat4& view_proj) const {
     const Frustum frustum = frustum_from(view_proj);
-    const auto reaches = [&](const glm::vec3& at, float radius) {
-        return radius > 0.0f && box_in_frustum(frustum, sphere_box(at, radius));
+    const auto share = [&](const glm::vec3& at, float radius) {
+        const bool reaches = radius > 0.0f && box_in_frustum(frustum, sphere_box(at, radius));
+        return reaches ? sphere_screen_share(view_proj, at, radius) : 0.0f;
     };
-    for (const assets::PointLight& lamp : particle_lamps_.lights)
-        if (reaches(lamp.position, lamp.radius)) return true;
+    float lamps = 0.0f;
+    for (const assets::PointLight& lamp : particle_lamps_.lights) lamps += share(lamp.position, lamp.radius);
     // The dynamic lights the shaders loop over (SceneLighting::params.z).
     const auto dynamic = std::min(static_cast<std::size_t>(std::max(scene_.lighting.params.z, 0.0f) + 0.5f),
                                   scene_.lighting.lights.size());
+    float dynamic_share = 0.0f;
     for (std::size_t i = 0; i < dynamic; ++i) {
         const glm::vec4& light = scene_.lighting.lights[i].position_radius;
-        if (reaches(glm::vec3(light), light.w)) return true;
+        dynamic_share += share(glm::vec3(light), light.w);
     }
-    return false;
+    return zone_light_work(lamps, dynamic_share);
 }
 
-bool ZoneRenderer::light_pass_ready(const glm::mat4& view_proj) const {
-    if (!light_pipeline_ || draws_.empty() || !vk_.zone_light_image().imageView) return false;
+bool ZoneRenderer::light_pass_ready(const glm::mat4& view_proj) {
+    // Where the pass cannot run, the next frame it can starts from off: it must reach the upper threshold.
+    const auto cannot = [&] {
+        light_pays_ = false;
+        return false;
+    };
+    if (!light_pipeline_ || draws_.empty() || !vk_.zone_light_image().imageView) return cannot();
     const SceneOptions& options = vk_.scene_options();
     ZoneLightConditions frame;
     frame.rate = options.zone_light;
@@ -3464,10 +3471,23 @@ bool ZoneRenderer::light_pass_ready(const glm::mat4& view_proj) const {
     frame.samples = static_cast<std::uint32_t>(vk_.scene_samples());
     frame.depth_prepass = prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting());
     frame.modern_lighting = modern_lighting();
-    // The lights last: the frustum test is the one that costs.
-    frame.light_in_view = true;
-    if (!zone_light_pass_runs(frame)) return false;
-    frame.light_in_view = light_in_view(view_proj);
+    // The light last: weighing it is what costs. Once a frame (the client asks before draw_light asks again), so the
+    // last frame's choice is what the thresholds hold to.
+    frame.light_pays = true;
+    if (!zone_light_pass_runs(frame)) return cannot();
+    if (light_pays_frame_ != vk_.frames_begun()) {
+        light_pays_frame_ = vk_.frames_begun();
+        light_work_ = light_work(view_proj);
+        const auto now = std::chrono::steady_clock::now();
+        const float since = std::chrono::duration<float>(now - light_switched_).count();
+        const bool pays = zone_light_pays(light_work_, light_pays_, since);
+        if (pays != light_pays_) {
+            log::info("zone light pass {}: {:.2f} lamps a pixel in view", pays ? "on" : "off", light_work_);
+            light_switched_ = now;
+        }
+        light_pays_ = pays;
+    }
+    frame.light_pays = light_pays_;
     return zone_light_pass_runs(frame);
 }
 
@@ -3563,6 +3583,7 @@ void ZoneRenderer::share_light_grid(FrameInfo& frame) {
     frame.lamp_grid = scene_sets_[frame.frame_slot];
     particle_lamps_.set_strength(scene_.lighting.vision.w);
     frame.particle_lamps = particle_lamps_.grid.width ? &particle_lamps_ : nullptr;
+    frame.shadowed_lamps = lamp_shadow_written_[frame.frame_slot];
 }
 
 void ZoneRenderer::update_light_grid(std::uint32_t frame_slot) {

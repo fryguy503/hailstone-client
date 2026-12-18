@@ -46,3 +46,12 @@ TEST_CASE("frame generation: one more swapchain image, and the second may be wai
     CHECK_FALSE(frame_gen_fits(swapchain_image_count(2, 3, true), 2)); // capped: the second only when free
     CHECK_FALSE(frame_gen_fits(swapchain_image_count(2, 0, false), 2));
 }
+
+TEST_CASE("swapchain images: a headless surface gets kHeadlessSwapchainImages, a window keeps its count") {
+    CHECK(swapchain_image_count(4, 0, false, false) == 5); // a window: one over the minimum, as before
+    CHECK(swapchain_image_count(4, 0, false, true) == kHeadlessSwapchainImages);
+    CHECK(swapchain_image_count(4, 0, true, true) == kHeadlessSwapchainImages);
+    CHECK(swapchain_image_count(4, 8, false, true) == 8);  // the surface's limit
+    CHECK(swapchain_image_count(14, 0, false, true) == 15); // a minimum above it is kept
+    CHECK(frame_gen_fits(swapchain_image_count(4, 0, true, true), 4));
+}

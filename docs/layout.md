@@ -122,18 +122,33 @@ hailstone/
   notes.txt                  the notes window's text (/note)
   web/                       the in-game browser's data: web/<profile>/ one server's cookies and cache, cef.log
                              CEF's log (docs/browser.md)
-  logs/hailstone.log         the log of this run, also on stdout; the earlier runs' are hailstone.1.log to .3.log;
-                             the viewers write viewer.log, a second client hailstone.<pid>.log (removed at a later
-                             start, but for the newest 5 and those written in the last day). A run's file stops at
-                             100 MiB with a last line saying so; stdout and stderr still get every line. Each line
+  logs/<start>-<pid>-hailstone.log
+                             a run's log until its character first enters the world (login, character select), and
+                             the whole of one that never enters it; also on stdout. <start> is when the run started,
+                             YYYYMMDD-HHMMSS in the player's time zone, and <pid> its process id, so a run's files
+                             sit together (this one first: '-' sorts before '_') and the runs come in the order they
+                             started. Two runs of one process id in the same second are not told apart. The viewers
+                             write <start>-<pid>-viewer.log
+  logs/<start>-<pid>_<character>_<server>.log
+                             the run's log from its character's first zone-in on: the character's name and the
+                             server's short name as the chat log's (eqlog_<character>_<server>.txt), made safe for a
+                             file name (sanitize_file_name), so each window of a box set is easy to find. The lines
+                             of the start-up file are copied in, so it holds the whole run; the start-up file gets
+                             a last line naming it. A second character or server in the same run gets a file of its
+                             own (nothing copied: each file names the other); back to the first, its file is
+                             written on. Of each name (hailstone, viewer, each character's) a start keeps the newest
+                             5 and any written in the last day, and removes the rest. Cleanup and reports only
+                             match the run prefix with -hailstone, -viewer or _<character>_<server> before .log.
+                             Each file stops at 100 MiB with a last line saying so. Switching back preserves that
+                             limit, including the lines naming the other files. The console still gets every line. Each line
                              starts with its time in the player's time zone, to the millisecond, then the level:
                              "[2026-12-09 14:03:22.123] [info] ...". It holds technical lines only (loading,
                              connection, zoning, assets, GPU, settings, plugins, problems). Chat and the player's
                              own actions in play (an item used, a spell cast, a door clicked, a trade, nav's walking)
                              are not in it: the player's chat log (/log, eqlog_*.txt) keeps what the game said, and
-                             --verbose adds the actions as debug lines
-  logs/hailstone.lock        held while a client writes hailstone.log, so a second one writes its own (left behind
-                             on Linux and macOS, where it is only locked; Windows deletes it at exit)
+                             --verbose adds the actions as debug lines. Earlier versions' hailstone.log,
+                             hailstone.1.log to .3.log, hailstone.<pid>.log, viewer.log and hailstone.lock are no
+                             longer written or removed; they can be deleted
   logs/crash-<time>.txt      a crash's report (crash-<time>.reported.txt once bundled into bug-reports/)
   bug-reports/               the bug and crash reports to post (hailstone-bug-<time>.zip, hailstone-crash-<time>.zip;
                              the newest 30 kept)
@@ -1031,8 +1046,9 @@ The bug report window (`/bugreport`) hides for the frame it opens on, so its scr
 Send gives the server its copy (`OP_Bug`, as the original) and saves `hailstone-bug-<YYYYMMDD>-<HHMMSS>.zip` (local
 time) in the background, then offers Open Folder and Copy Summary.
 
-The start after a crash bundles the crash report and the crashed run's log (`<name>.1.log`) into
-`hailstone-crash-<...>.zip`, and shows the crash report window for a note.
+The start after a crash bundles the crash report and the crashed run's logs (the file its `log:` line names and the
+others of that run, by their `<start>-<pid>` prefix) into `hailstone-crash-<...>.zip`, and shows the crash report
+window for a note.
 
 A zip holds:
 
@@ -1040,7 +1056,8 @@ A zip holds:
   place and target;
 - `summary.md`: a forum post under Discord's 2000 characters (Copy Summary);
 - the crash report;
-- the logs (this run's and the last);
+- the logs: this run's (the character's file, with the start copied in, the start-up file and any other
+  character's file this run wrote), then the character's last run's;
 - `hailstone.ini` and the UI's settings, with keys naming a password, token, secret or session blanked;
 - the window's screenshot (at most 1920 wide) and the player's own from the 15 minutes before.
 

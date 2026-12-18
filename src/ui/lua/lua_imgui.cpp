@@ -1159,7 +1159,16 @@ int BeginTable(lua_State *L) {
 	if (columns < 1 || columns > 64) {
 		return Ret(L, false);
 	}
-	return Ret(L, ImGui::BeginTable(S(L, 1), columns, I(L, 3), ImVec2(F(L, 4), F(L, 5))));
+	if (!ImGui::BeginTable(S(L, 1), columns, I(L, 3), ImVec2(F(L, 4), F(L, 5)))) return Ret(L, false);
+	// ImGui 1.93 preserves even a new column's zero auto width. Proportional
+	// weights then divide by a zero total. Let layout measure those columns
+	// at its minimum width and preserve existing measurements on a resize.
+	ImGuiTable* table = GImGui->CurrentTable;
+	if (table->IsInitializing && (table->Flags & ImGuiTableFlags_SizingMask_) == ImGuiTableFlags_SizingStretchProp) {
+		for (auto& column : table->Columns)
+			if (column.WidthAuto == 0.0f) column.IsPreserveWidthAuto = false;
+	}
+	return Ret(L, true);
 }
 int EndTable(lua_State *) {
 	if (GImGui->CurrentTable && GImGui->TablesTempDataStacked > (g_floors.empty() ? 0 : g_floors.back().tables)) ImGui::EndTable();

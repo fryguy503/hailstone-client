@@ -167,6 +167,11 @@ TEST_CASE("The zone light pass's target counts as a change of targets only where
     CHECK_FALSE(render::scene_target_use(options).zone_light); // off by default
     options.zone_light = render::ZoneLightRate::Quad;
     CHECK(render::scene_target_use(options).zone_light);
+    render::SceneOptions combined = options;
+    combined.msaa = 1;
+    combined.smaa = render::kDefaultSmaaPreset;
+    CHECK(render::smaa_running(combined.smaa, combined.msaa, combined.upscaler) == combined.smaa);
+    CHECK(render::scene_target_use(combined).zone_light);
     render::SceneOptions off = options;
     off.zone_light = render::ZoneLightRate::Off;
     CHECK(render::scene_target_use(off) != render::scene_target_use(options));
@@ -398,6 +403,23 @@ TEST_CASE("shadow filter: four lookups give the 3 x 3 grid's average") {
                 ++checked;
             }
     CHECK(checked == 41 * 41 * 3);
+}
+
+// render/shadows.h kShadowReadMargin: the four lookups lie within one filter step (`inv` times the soft edge's
+// scale) of the point, whatever its place between texel centres.
+TEST_CASE("shadow filter: the four lookups lie within one filter step of the point") {
+    using namespace shadow_filter_test;
+    constexpr int kSize = 64;
+    constexpr int kSteps = 50;
+    for (float scale : {0.72f, 1.0f, 2.3f}) {
+        const float step = scale / static_cast<float>(kSize);
+        for (int i = 0; i <= kSteps; ++i) {
+            const float u = 0.3f + step * static_cast<float>(i) / static_cast<float>(kSteps);
+            const ShadowTaps t = shadow_taps(glm::vec2(u, 0.5f), step);
+            CHECK(std::abs(t.near_uv.x - u) <= step * 1.0001f);
+            CHECK(std::abs(t.far_uv.x - u) <= step * 1.0001f);
+        }
+    }
 }
 
 // The classic lighting's maths, the shaders' own (shaders/classic_light.glsl), compiled as C++.
@@ -1898,15 +1920,15 @@ TEST_CASE("ao close fade: none within reach of a face, full from 12 units, risin
 
 TEST_CASE("ao depth mips: a sample's level rises by one each time its distance doubles") {
     using namespace ao_depth_mips_test;
-    CHECK(kAoMipBias == 7);
+    CHECK(kAoMipBias == 5);
     CHECK(kAoDepthMipLevels == 2);
     const int all = kAoDepthMipLevels;
     CHECK(ao_mip_level(0.0f, kAoMipBias, all) == 0);
-    CHECK(ao_mip_level(127.9f, kAoMipBias, all) == 0);
-    CHECK(ao_mip_level(128.0f, kAoMipBias, all) == 1);
-    CHECK(ao_mip_level(205.0f, kAoMipBias, all) == 1); // the kernel's reach at 2053 lines
-    CHECK(ao_mip_level(255.9f, kAoMipBias, all) == 1);
-    CHECK(ao_mip_level(256.0f, kAoMipBias, all) == 2);
+    CHECK(ao_mip_level(31.9f, kAoMipBias, all) == 0);
+    CHECK(ao_mip_level(32.0f, kAoMipBias, all) == 1);
+    CHECK(ao_mip_level(63.9f, kAoMipBias, all) == 1);
+    CHECK(ao_mip_level(64.0f, kAoMipBias, all) == 2);
+    CHECK(ao_mip_level(205.0f, kAoMipBias, all) == kAoDepthMipLevels); // the kernel's reach at 2053 lines
     CHECK(ao_mip_level(432.0f, kAoMipBias, all) == kAoDepthMipLevels); // and at 4320
     CHECK(ao_mip_level(1.0e6f, kAoMipBias, all) == kAoDepthMipLevels);
     for (int bias = 0; bias < kAoMipBiasOff; ++bias)

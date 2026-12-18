@@ -934,6 +934,9 @@ typedef struct HailstoneHooks {
     /* EXTEND. Requests an inclusive spell ID limit above the stock RoF2 range; 0 abstains. The host validates
      * the spell file before selecting a limit for the next zone stream. Added later in ABI 4. */
     uint32_t (*spell_id_limit)(void);
+    /* EXTEND. AA database text by string ID and type (1 title, 4 description). NULL defers to the
+     * next provider. An empty string is an answer. The host copies the result immediately. ABI 4 addition. */
+    const char* (*aa_string)(uint32_t id, uint32_t type);
 } HailstoneHooks;
 
 

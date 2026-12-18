@@ -56,8 +56,11 @@ for i, id in ipairs(OTHER_IDS) do
   pet.entries = { pet }
   otherPets[i] = pet
 end
-local UF, cfg, opts
+local UF, cfg
 local NO_OPTS = {}
+-- The draw's options, in a field: a fresh table stored in a file-level local is made old at once (Lua's generational
+-- collector) and only a major collection frees it, with all it holds (a plugin's state and closures each frame).
+local drawn = { opts = NO_OPTS }
 local mainRead = false
 local othersHeight = 0
 
@@ -198,6 +201,7 @@ end
 local showCommands, open, commandColumns, commandsHeight
 local function draw_commands(x, by, w, pad, s)
   if not showCommands then return by end
+  local opts = drawn.opts
   if opts.fold then
     T.Text(x + pad, by + 2 * s, open and FOLD_OPEN or FOLD_CLOSED, C.muted, T.font.tiny)
     if T.Hit("##petfold", x + pad, by, x + w - pad, by + (FOLD_H - 4) * s) then
@@ -295,6 +299,7 @@ local function custom_size()
   if side then height = math.max(height, auraHeight)
   elseif dock == "Above" then height = height + g.statsY end
   g.extraY = height
+  local opts = drawn.opts
   if opts.extra then height = height + opts.extra.height(1) end
   g.commandSpace = (open and commandsHeight > 0 or showCommands and opts.fold) and height > 0 and gap or 0
   height = height + g.commandSpace + (open and commandsHeight or 0) + (showCommands and opts.fold and FOLD_H or 0)
@@ -307,6 +312,7 @@ end
 -- (hud.Window asks for the size only while the window is drawn: the contents are read then)
 local function size()
   gather()
+  local opts = drawn.opts
   showCommands = not cfg or cfg.showPetCommands
   open = showCommands and (not opts.fold or ui.GetSetting(opts.fold, "0") == "1")
   commandColumns = cfg and cfg.petCommandColumns or PER_ROW
@@ -322,7 +328,7 @@ local function size()
 end
 
 local function stock_body(x, y, w, s)
-  local extra = opts.extra
+  local extra = drawn.opts.extra
   local pad = 9 * s
   local _, th = T.TextSize("Ag", T.font.small)
   local percent = not main.hpText.text and main.hpText.right
@@ -433,7 +439,8 @@ local function custom_body(x, y, w, h, s)
   end
 
   local extraY = oy + g.extraY * s
-  local commandY = opts.extra and opts.extra.draw(x, extraY, w, s) or extraY
+  local extra = drawn.opts.extra
+  local commandY = extra and extra.draw(x, extraY, w, s) or extraY
   local footerEnd = draw_commands(x, commandY + g.commandSpace * s, w, pad, s)
   local auraY = cfg.auraPlace == "Below" and footerEnd + g.auraSpace * s or oy
   draw_buffs(ox + g.auraX * s, auraY, g.auraSize, cfg.auraGap, g.columns, s)
@@ -473,7 +480,7 @@ end
 
 function M.window(o)
   if not API.session.InGame() then return end
-  opts, mainRead = o or NO_OPTS, false
+  drawn.opts, mainRead = o or NO_OPTS, false
   hud.Window(WINDOW, "Pet", HUD_OPTS, body)
 end
 

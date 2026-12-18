@@ -466,7 +466,10 @@ build/hailstone_sign sign <secret-key-file> release/hailstone-addon.txt
 `~/hailstone-keys/author.key` (`--keys` for another folder, `--unsigned` for none) and checks the signature.
 It never makes that key unasked: a missing `author.key` stops it, and `--new-key` makes one, only for an add-on never
 released signed. With `--install <Hailstone folder>` it installs the result to try, and it prints where the release
-and the signing key are. Run from `tools/`:
+and the signing key are. Keep input folders separate from the output and keys. Both helpers check the paths
+before clearing `release/` and refuse an install root inside a folder they clear. For a hosted add-on, install
+the host with its slot first. Local installation prefers the package for this platform and falls back to
+`any` when available, just as the Add-ons screen does. Run from `tools/`:
 
 ```sh
 python3 make_addon_simple.py --name autoloot --kind script --version 1.3.0 --caps read,events,actions,ui \

@@ -8,15 +8,17 @@
 #define HAILSTONE_AO_DEPTH_MIPS_GLSL
 
 // The levels below the full size. The kernel reaches at most 10 % of the height (ao.frag): 432 pixels at 4320
-// lines, which the default bias puts on level 2 (1/4). A lower bias (the viewer's --ao-mip-bias) stops here too.
+// lines. Every sample from 64 pixels out reads level 2 (1/4) at the default bias; a lower bias (the viewer's
+// --ao-mip-bias) stops here too.
 const int kAoDepthMipLevels = 2;
-// A sample below 2^bias pixels from its pixel reads the full-size depth: level 1 from 128 pixels, level 2 from 256.
-// Measured at 3840 x 2053 indoors (RX 7900 GRE) with the 16-bit mips, the AO pass took 1.13 to 1.18 ms without
-// mips, 0.76 to 0.80 at bias 7 and 0.57 at 6, and no less below that. Against the converged kernel, bias 7 kept the
-// error as it was (RMSE within 0.2 %, 8 to 32 pixel block means within 8 %); at 6 the block means were up to 60 %
-// worse (30 % with 32-bit mips), at 5 nearly three times, and at 3 flat surfaces near a crease showed blotches a mip
-// texel wide (neighbouring pixels share their far samples, which the 4 x 4 filter cannot average away).
-const int kAoMipBias = 7;
+// A sample below 2^bias pixels from its pixel reads the full-size depth: level 1 from 32 pixels, level 2 from 64.
+// Measured at 3840 x 2053 (RX 7900 GRE, 16-bit mips, docs/graphics.md "Why bias 5"): the AO pass at half size took
+// 0.32 ms at bias 7 and 0.20 at 5 in open forest, 0.31 and 0.12 in the Bazaar; at full size 0.65 and 0.58, 0.65 and
+// 0.43. The finished picture changed in at most 0.01 % of the pixels by more than 2/255, also while turning. Against
+// the converged kernel the AO term's RMSE grew by 1 to 22 % and its 8 to 32 pixel block means by up to 5 times, still
+// under half an 8-bit step; at 3 flat surfaces near a crease showed blotches a mip texel wide (neighbouring pixels
+// share their far samples, which the 4 x 4 filter cannot average away).
+const int kAoMipBias = 5;
 // A bias of this or more: every sample reads the full-size depth (the AO before the mips).
 const int kAoMipBiasOff = 16;
 // The deepest view depth a mip stores: a half float's largest finite value, held exactly. Anything larger would be

@@ -645,7 +645,11 @@ TEST_CASE("UCS add-ons: shared channel delivery, chat isolation and teardown") {
     config.send_chat_server = true;
     Rig rig(std::move(config), options);
     bool autojoin = false;
+    bool expired = false, manual = false, player_chat = false;
     SUBCASE("ordinary delivery") {}
+    SUBCASE("a late list cannot grant ownership") { expired = true; }
+    SUBCASE("a manual join wins while an automatic join is pending") { manual = true; }
+    SUBCASE("player chat counts against add-on sends") { player_chat = true; }
     SUBCASE("a player's autojoin takes priority and survives unloading") {
         autojoin = true;
         rig.conn.set_ui_ini([](std::string_view section, std::string_view key) -> std::optional<std::string> {
@@ -686,16 +690,46 @@ TEST_CASE("UCS add-ons: shared channel delivery, chat isolation and teardown") {
     }
     CHECK(sent.back().data == strings(0x02, {"", "join HSAddons"}).data);
     CHECK(rig.conn.ucs_send("test", "hello") == "joining");
-    clock.advance(std::chrono::seconds(10));
-    CHECK(rig.conn.ucs_status() == "unavailable");
+    if (expired) {
+        clock.advance(std::chrono::seconds(10));
+        CHECK(rig.conn.ucs_status() == "unavailable");
+    }
+    if (manual) rig.conn.send_command("/join General,hsaddons:example");
     const auto channels = [&](const std::string& list) {
         peer.send_reliable(strings(0x02, {list}));
     };
+    if (expired || manual) {
+        channels("General,HSAddons");
+        REQUIRE(rig.until([&] { return rig.conn.ucs_status() == "ready"; }));
+        rig.chat();
+        peer.send_reliable(strings(0x04, {"HSAddons", "mock.Mira"}));
+        peer.send_reliable(strings(0x05, {"HSAddons", "mock.Mira"}));
+        std::vector<net::ChatEvent> notices;
+        REQUIRE(rig.until([&] {
+            for (auto& line : rig.chat()) notices.push_back(std::move(line));
+            return notices.size() >= 2;
+        }));
+        CHECK(has_line(notices, "Mira has entered channel HSAddons."));
+        CHECK(has_line(notices, "Mira has left channel HSAddons."));
+        hooks.remove_ucs(owner);
+        rig.step();
+        rig.conn.send_command("/list");
+        REQUIRE(rig.until([&] { return sent.size() >= 4; }));
+        CHECK(sent[3].data == strings(0x02, {";list", ""}).data);
+        return;
+    }
     channels("One,Two,Three,Four,Five,Six,Seven,Eight,Nine,Ten");
     REQUIRE(rig.until([&] { return rig.conn.ucs_status() == "full"; }));
     CHECK(sent.size() == 3);
     channels("General,HSADDONS");
     REQUIRE(rig.until([&] { return rig.conn.ucs_status() == "ready"; }));
+    if (player_chat) {
+        rig.conn.send_command("/1 first");
+        rig.conn.send_command("/chat #General second");
+        CHECK(rig.conn.ucs_send("a", "third").empty());
+        CHECK(rig.conn.ucs_send("a", "reserved") == "rate limited");
+        return;
+    }
     rig.server.zone.send_reliable(strings(net::kOpChatBlockOn, {"Gennro"}));
     REQUIRE(rig.until([&] { return rig.conn.chat_blocked(); }));
     CHECK(rig.conn.ucs_send("test", "muted") == "chat blocked");
@@ -713,6 +747,15 @@ TEST_CASE("UCS add-ons: shared channel delivery, chat isolation and teardown") {
     CHECK(rig.conn.ucs_send("a", "one").empty());
     CHECK(rig.conn.ucs_send("b", "two").empty());
     CHECK(rig.conn.ucs_send("c", "three") == "rate limited");
+    for (int second = 1; second < 60; ++second) {
+        clock.advance(std::chrono::seconds(1));
+        CHECK(rig.conn.ucs_send("c", "still blocked") == "rate limited");
+        if (second == 30) {
+            // Keep the mock link alive past the UCS idle timeout.
+            channels("General,HSAddons,Trade");
+            REQUIRE(rig.until([&] { return rig.conn.chat_channels().size() == 3; }));
+        }
+    }
     clock.advance(std::chrono::seconds(1));
     CHECK(rig.conn.ucs_send("c", std::string(180, 'x')).empty());
     std::vector<std::string> visible;

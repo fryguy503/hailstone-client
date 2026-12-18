@@ -382,6 +382,13 @@ void ExtensionChain::nameplate_text(const net::GameConnection& c, const Spawn& s
     each(c, [&](const ServerExtension& e) { return e.nameplate_text(c, spawn, text), false; });
 }
 
+std::optional<std::string> ExtensionChain::aa_string(const net::GameConnection& c, std::uint32_t id,
+                                                      std::uint32_t type) const {
+    std::optional<std::string> out;
+    each(c, [&](const ServerExtension& e) { return (out = e.aa_string(c, id, type)).has_value(); });
+    return out;
+}
+
 std::optional<std::string> ExtensionChain::zone_display_name(const net::GameConnection& c, std::uint32_t zone, std::uint32_t instance) const {
     std::optional<std::string> out;
     each(c,[&](const ServerExtension& e) { return (out=e.zone_display_name(c,zone,instance)).has_value(); });

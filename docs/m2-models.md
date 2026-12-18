@@ -751,11 +751,11 @@ textures/<pack>/m2/race-images/
   any size fills the picture. Each is saved as a JPEG (`core/jpeg_write.h`, quality 90) of `--batch-size` pixels
   each way (512), on a grey backdrop. Pictures already there are kept, so a second run draws only what is new;
   `--batch-redo` draws them all again, and deleting one draws it again. A look that cannot be drawn is logged and
-  passed over. The run's log is `logs/viewer.log`.
+  passed over. The run's log is `logs/<start>-<pid>-viewer.log`.
 - **Several at once.** A run draws one model at a time, on one CPU core. `--batch-part K/N` makes it draw the K-th of N
   shares of the list (every N-th look, from the K-th, by its place in the whole list: `app::batch_part_takes`), so N
-  runs started together with `1/N` to `N/N` draw it all between them, none twice, each in its own window. A copy that
-  finds `logs/viewer.log` taken logs to `logs/viewer.<pid>.log`. Each copy holds its own models and archives in
+  runs started together with `1/N` to `N/N` draw it all between them, none twice, each in its own window. Each copy logs
+  to a `logs/<start>-<pid>-viewer.log` of its own. Each copy holds its own models and archives in
   memory. `tools/m2_create_race_images.py <pack>/m2 --instances N` starts them (below).
 - **What is in each file.** Its comment (a JPEG COM segment, shown by exiftool, IrfanView, GIMP and most viewers'
   information panels, not by Windows Explorer) gives its rows, model, scales, skins and geosets:

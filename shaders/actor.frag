@@ -14,12 +14,15 @@
 // pc.material.z: the 12-bit native armor surface index, bit 12 unlit, bit 13 no fog.
 #include "actor_view.glsl"
 
-layout(set = 0, binding = 2) uniform sampler2D textures[];
+layout(set = 0, binding = 3) uniform sampler2D textures[];
 
 // The additive pass (render/actor_renderer.cpp): its motion is kept only where it adds something to see
 // (SceneOutput::MotionReactiveWhereSeen blends it by o_motion's alpha).
 layout(constant_id = 2) const bool kAdditive = false;
 layout(constant_id = 3) const bool kPreview = false;
+// Character Lamp Light, Fast (render/actor_lamps.h, the scene's Fast pipelines): the zone's lamps from the draw's
+// record (actor_lamps.glsl) instead of every lamp at every pixel (local_lamps).
+layout(constant_id = 4) const bool kLampSum = false;
 
 layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
 layout(set = 1, binding = 3) uniform sampler2DArray water_map;        // its depths: the water map's
@@ -29,6 +32,7 @@ layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zon
 #define LAMP_GRID_CAMERA actor_view.camera_pos.xyz
 #include "light_grid.glsl"
 #include "local_light.glsl"
+#include "actor_lamps.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_world;
@@ -188,7 +192,7 @@ void main() {
         vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
                      lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
         bool grid = zone_lights.dims.x != 0u;
-        if (grid) light += local_lamps(v_world, n, sn, 0.4);
+        if (grid) light += kLampSum ? actor_lamps_summed(v_world, n, sn, 0.4) : local_lamps(v_world, n, sn, 0.4);
         int count = int((grid ? lighting.params.z : lighting.params.y) + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
         // With the zone's grid bound, this frame's linear colours are there too (add_prepared_scene_light).

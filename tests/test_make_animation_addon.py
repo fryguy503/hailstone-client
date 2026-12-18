@@ -37,6 +37,18 @@ class AnimationPackageTests(unittest.TestCase):
                 self.assertEqual(marker.read_text(), "sentinel")
                 self.assertFalse((keys / "moves.key").exists())
 
+    def test_preserve_install_root(self):
+        for area in ("release", "sealed"):
+            root = self.out / area / "client"
+            root.mkdir(parents=True)
+            marker = root / "settings.ini"
+            marker.write_text("keep")
+            result = subprocess.run([sys.executable, str(TOOLS / "make_animation_addon.py"), "--pack", self.pack,
+                                     "--name", "moves", "--version", "1.0.0", "--out", self.out,
+                                     "--install", root, "--plain", "--unsigned"], capture_output=True, text=True)
+            self.assertIn("--install must be outside", result.stderr)
+            self.assertEqual(marker.read_text(), "keep")
+
     def test_directory_alias(self):
         alias = self.root / "alias"
         self.out.mkdir()

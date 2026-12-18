@@ -37,6 +37,7 @@
 #include "render/gpu.h"
 #include "render/gpu_fallbacks.h"
 #include "render/zone_fog.h"
+#include "render/actor_lamps.h"
 #include "render/zone_light_pass.h"
 
 namespace hailstone::platform { class Window; }
@@ -167,6 +168,10 @@ struct SceneOptions {
     // run: the device's shading rate (DeviceCaps::shading_rate), one sample, the depth pre-pass and the modern
     // lighting, with any upscaler; else, and Off, the zone's colour pass works it out as before.
     ZoneLightRate zone_light = ZoneLightRate::Off;
+    // Character Lamp Light (render/actor_lamps.h, display.actor_lamps): Fast works the far zone lamps without a shadow
+    // out once per character (the modern lighting only); Exact every lamp at every pixel. The game's setting defaults
+    // to Fast; a scene with no setting (the viewer without --actor-lamps) draws Exact.
+    ActorLampLight actor_lamps = ActorLampLight::Exact;
     RenderQuality quality{};
     AoTestOptions ao_test;
 
@@ -286,6 +291,8 @@ struct FrameInfo {
     VkDescriptorSet lamp_grid = VK_NULL_HANDLE;
     // Borrowed for command recording only. The zone outlives all workers recording this frame.
     const ParticleLampGrid* particle_lamps = nullptr;
+    // The zone lights with a shadow cube this frame (render::LampShadowEntries), from share_light_grid.
+    std::span<const std::uint32_t> shadowed_lamps;
 };
 
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
@@ -385,6 +392,9 @@ public:
     VkCommandBufferInheritanceRenderingInfo shadow_inheritance() const;
     void set_shadow_state(VkCommandBuffer cmd, std::uint32_t cascade) const;
     void end_shadow_cascade(const FrameInfo& frame);
+    // The sun cascades' scissors from now on (ShadowCascades::scissor: the texels the view can read); a cascade's
+    // casters are drawn only there. Until set, and for the cover and water maps, the whole layer.
+    void set_shadow_scissors(const std::array<ShadowRect, kShadowCascades>& rects) { shadow_scissor_ = rects; }
     bool shadows_enabled() const { return scene_options_.shadow_size > 0 && shadow_size_ > 1; }
     // Turns on the AO and the distance blur for this frame (the modern lighting's 3D view); call before begin_overlay.
     void set_ao_view(const AoView& view) { ao_view_ = view; }
@@ -441,6 +451,16 @@ public:
     void write_gpu_mark(VkCommandBuffer cmd, int query) const;
     std::span<const GpuSection> gpu_sections() const { return gpu_sections_; }
     std::uint64_t gpu_sections_serial() const { return gpu_sections_serial_; }
+    // The real frames presented so far and when the last one's vkQueuePresentKHR returned (frame generation's
+    // in-between frames not counted): --bench times frames from one present to the next (app/frame_bench.h).
+    struct PresentStamp {
+        std::uint64_t count = 0;
+        std::chrono::steady_clock::time_point at{};
+    };
+    PresentStamp last_present() const { return last_present_; }
+    // The window's surface is a headless one (render/gpu_requirements.h headless_surface): its swapchain gets
+    // kHeadlessSwapchainImages (render/frame_gen_logic.h).
+    bool headless_surface() const { return headless_surface_; }
     // Scene pipelines are made for the scene's colour attachments: the colour alone, or under a temporal upscaler
     // (scene_motion()) the colour, the object motion (kMotionFormat) and the reactive mask (kReactiveFormat), as
     // begin_scene renders into. A renderer drawing into targets of its own (the item previews) passes `scene` false
@@ -656,9 +676,9 @@ private:
     // samples read the mips; the pixel and the four neighbours its normal is rebuilt from read the full-size depth, as
     // a normal from differences of half floats one pixel apart would be mostly rounding. The mip pass clamps to
     // kAoMipMaxDepth (shaders/ao_depth_mips.glsl), a half float's largest finite value, so it never stores infinity.
-    // Measured at 3840 x 2053 (RX 7900 GRE), the AO pass took 0.76 to 0.80 ms at the default bias with these against
-    // 0.87 to 0.91 with 32-bit mips; at bias 6 their rounding shows (block means up to 1.6 times the old error, 1.3
-    // with 32-bit), so whoever lowers the bias should measure both formats.
+    // Measured at 3840 x 2053 (RX 7900 GRE), the AO pass took 0.76 to 0.80 ms at bias 7 with these against 0.87 to
+    // 0.91 with 32-bit mips; at bias 6 their rounding showed (block means up to 1.6 times the old error, 1.3 with
+    // 32-bit). The default bias 5 was judged on the finished picture with these 16-bit mips only.
     static constexpr VkFormat kAoDepthFormat = VK_FORMAT_R16_SFLOAT;
     // FSR 1's pictures: tonemapped and sRGB-encoded, in 10 bits so the steps do not band before the dither.
     static constexpr VkFormat kUpscaleFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
@@ -798,6 +818,8 @@ private:
     bool upscaling() const { return scene_extent_.width != view_extent_.width || scene_extent_.height != view_extent_.height; }
     VkRect2D scene_area() const;
     std::uint32_t min_image_count_ = 2;
+    bool headless_surface_ = false; // create_instance: the window asked for VK_EXT_headless_surface
+    PresentStamp last_present_;
     std::vector<VkImage> images_;
     std::vector<VkImageView> views_;
     // One per swapchain image: presentation may still use a semaphore after
@@ -1087,6 +1109,7 @@ private:
     VkImageView shadow_array_view_ = VK_NULL_HANDLE; // every cascade, for sampling
     std::array<VkImageView, kShadowLayers> shadow_layer_views_{}; // one per layer, for rendering
     std::uint32_t shadow_open_ = 0; // the cascade begin_shadow_cascade began
+    std::array<ShadowRect, kShadowCascades> shadow_scissor_{}; // set_shadow_scissors
     VkImage point_image_ = VK_NULL_HANDLE;
     VmaAllocation point_alloc_ = VK_NULL_HANDLE;
     VkImageView point_array_view_ = VK_NULL_HANDLE;    // every face, for sampling

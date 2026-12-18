@@ -77,7 +77,6 @@ std::filesystem::path animations_dir();                  // animations/, one fol
 std::filesystem::path maps_dir();                        // maps/, the player's in-game maps for every server
 std::filesystem::path servers_dir();                     // servers/, one folder per saved server (core/server_profile.h)
 std::filesystem::path logs_dir();                        // logs/, the logs and the crash reports
-std::filesystem::path log_file();                        // logs/hailstone.log
 std::filesystem::path screenshots_dir();                 // screenshots/
 std::filesystem::path bug_reports_dir();                 // bug-reports/, the bug and crash reports (app/bug_report.h)
 std::filesystem::path cache_dir();                       // cache/, safe to delete

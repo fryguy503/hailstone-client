@@ -2382,6 +2382,48 @@ end)
     ImGui::DestroyContext(ctx);
 }
 
+// The modern pet window as a library (ui/modern/lib/pet.lua): a window of the same name that calls it with new options
+// each frame, as a plugin's does, gets its part measured and drawn every frame, and the window draws cleanly.
+TEST_CASE("UI packs (modern): lib/pet.lua takes a plugin's part with new options each frame") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_pet_lib_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    fs::create_directories(dir / "plug");
+    std::ofstream(dir / "plug" / "pet_cover.lua") << R"lua(
+local pet = dofile("lib/pet.lua")
+measured, drawn = 0, 0
+ui.window("Pet", function()
+  pet.window({ width = 300, fold = "test.pet.commandsOpen", extra = {
+    height = function() measured = measured + 1 return 20 end,
+    draw = function(x, y, w, s) drawn = drawn + 1 return y + 20 * s end,
+  } })
+end)
+)lua";
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        s.lua.set_folders({{"plug", dir / "plug"}});
+        lua_State* L = s.lua.state();
+        REQUIRE(luaL_dostring(L, "hs.ShowWindow('PetInfoWindow', true)") == LUA_OK);
+        constexpr int kFrames = 3;
+        s.frames(kFrames);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        // (the plugin's globals are its own: run in them)
+        REQUIRE(luaL_loadstring(L, "return measured, drawn") == LUA_OK);
+        s.lua.push_folder_env_for_test("plug");
+        lua_setupvalue(L, -2, 1);
+        REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+        CHECK(lua_tointeger(L, -2) >= kFrames - 1);
+        CHECK(lua_tointeger(L, -1) >= kFrames - 1);
+        lua_settop(L, 0);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 // The modern extended target window: a row for every slot the server gives, an empty one too (its right click is how
 // an empty slot gets a type, Current Target among them), sized to its rows until the player sizes the frame; a frame
 // shorter than its rows scrolls them.

@@ -248,7 +248,8 @@ as they are ("Reading a clip from a .glb"), so a simple pack needs none.
 
 - **`game:<code>`** names the model's own (or borrowed) clip, so a rule can choose the game's animation in one
   situation and the pack's in another, without copying the game's animation data into the pack. A pack is the
-  player's own; copying the game's clips in would also make it unshareable.
+  player's own; copying the game's clips in would also make it unshareable. If the model lacks that clip,
+  a pack replacement cannot supply it for a `game:` reference or while packs are disabled.
 - **A fidget may name the stand's animation** (`[O01]` and `[O02]` the stand's, `[O03]` the seated loop's) when the
   pack has no fidgets of its own. When the fidget comes, the animation already playing goes on from where it is,
   and so does the stand after it; started again from its first frame, it twitched.

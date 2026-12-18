@@ -2,11 +2,14 @@
 
 #include "render/zone_light_pass.h"
 
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <utility>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 using namespace hailstone::render;
 
@@ -60,7 +63,7 @@ ZoneLightConditions runnable() {
     c.samples = 1;
     c.depth_prepass = true;
     c.modern_lighting = true;
-    c.light_in_view = true;
+    c.light_pays = true;
     return c;
 }
 } // namespace
@@ -83,7 +86,78 @@ TEST_CASE("zone light pass: runs only where every condition holds") {
     CHECK_FALSE(without([](ZoneLightConditions& c) { c.samples = 2; }));
     CHECK_FALSE(without([](ZoneLightConditions& c) { c.depth_prepass = false; }));
     CHECK_FALSE(without([](ZoneLightConditions& c) { c.modern_lighting = false; }));
-    CHECK_FALSE(without([](ZoneLightConditions& c) { c.light_in_view = false; }));
+    CHECK_FALSE(without([](ZoneLightConditions& c) { c.light_pays = false; }));
+}
+
+namespace {
+// A camera at the origin looking down -y, a quarter turn of field of view, square: one unit of x / w is half the
+// screen's width.
+glm::mat4 camera_view_proj() {
+    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, 0.5f, 1000.0f);
+    return proj * glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+}
+} // namespace
+
+TEST_CASE("zone light pass: a sphere's share of the screen") {
+    const glm::mat4 vp = camera_view_proj();
+    // Round the camera, or reaching its plane: all of it.
+    CHECK(sphere_screen_share(vp, glm::vec3(0.0f, -10.0f, 0.0f), 135.0f) == doctest::Approx(1.0f));
+    CHECK(sphere_screen_share(vp, glm::vec3(3.0f, 2.0f, 0.0f), 4.0f) == doctest::Approx(1.0f));
+    // Behind the camera, beside the screen, or no radius: none.
+    CHECK(sphere_screen_share(vp, glm::vec3(0.0f, 20.0f, 0.0f), 5.0f) == 0.0f);
+    CHECK(sphere_screen_share(vp, glm::vec3(100.0f, -10.0f, 0.0f), 5.0f) == 0.0f);
+    CHECK(sphere_screen_share(vp, glm::vec3(0.0f, -10.0f, 0.0f), 0.0f) == 0.0f);
+    // Ahead, small: at least its true outline (a radius of tan(asin(1 / 10)) of half the screen), at most the
+    // rectangle the nearest point bounds (1 / 9).
+    const float small = sphere_screen_share(vp, glm::vec3(0.0f, -10.0f, 0.0f), 1.0f);
+    const float outline = std::tan(std::asin(0.1f));
+    CHECK(small >= outline * outline);
+    CHECK(small <= (1.0f / 9.0f) * (1.0f / 9.0f) + 1e-6f);
+    // Nearer, more; off to one side, the part on the screen.
+    CHECK(sphere_screen_share(vp, glm::vec3(0.0f, -5.0f, 0.0f), 1.0f) > small);
+    const float edge = sphere_screen_share(vp, glm::vec3(10.0f, -10.0f, 0.0f), 1.0f);
+    CHECK(edge > 0.0f);
+    CHECK(edge < small);
+}
+
+TEST_CASE("zone light pass: a sphere's share under an orthographic projection") {
+    const glm::mat4 vp = glm::ortho(-10.0f, 10.0f, -10.0f, 10.0f, 0.0f, 100.0f);
+    // Radius 5 spans half the width and half the height: a quarter of the screen.
+    CHECK(sphere_screen_share(vp, glm::vec3(0.0f, 0.0f, -20.0f), 5.0f) == doctest::Approx(0.25f));
+    CHECK(sphere_screen_share(vp, glm::vec3(0.0f, 0.0f, -20.0f), 50.0f) == doctest::Approx(1.0f));
+}
+
+TEST_CASE("zone light pass: a choice holds for a while after it changed") {
+    const float soon = kZoneLightHoldSeconds * 0.5f;
+    CHECK_FALSE(zone_light_pays(kZoneLightWorkOn * 4.0f, false, soon));
+    CHECK(zone_light_pays(0.0f, true, soon));
+    CHECK(zone_light_pays(kZoneLightWorkOn * 4.0f, false, kZoneLightHoldSeconds));
+    CHECK_FALSE(zone_light_pays(0.0f, true, kZoneLightHoldSeconds));
+}
+
+TEST_CASE("zone light pass: a dynamic light weighs less than a zone lamp") {
+    CHECK(zone_light_work(0.0f, 0.0f) == 0.0f);
+    CHECK(zone_light_work(3.5f, 0.0f) == doctest::Approx(3.5f));
+    CHECK(zone_light_work(0.0f, 1.0f) == doctest::Approx(kZoneLightDynamicWeight));
+    CHECK(zone_light_work(1.0f, 1.0f) < zone_light_work(2.0f, 0.0f));
+    // Umbral Plains' forest with its carried lights stays off; the Bazaar's lamps alone turn it on.
+    CHECK_FALSE(zone_light_pays(zone_light_work(0.56f, 5.0f), false));
+    CHECK_FALSE(zone_light_pays(zone_light_work(0.56f, 5.0f), true));
+    CHECK(zone_light_pays(zone_light_work(3.5f, 0.0f), false));
+}
+
+TEST_CASE("zone light pass: pays above a threshold, and holds between the two") {
+    static_assert(kZoneLightWorkOff < kZoneLightWorkOn);
+    const float between = (kZoneLightWorkOn + kZoneLightWorkOff) * 0.5f;
+    CHECK_FALSE(zone_light_pays(0.0f, false));
+    CHECK_FALSE(zone_light_pays(between, false));
+    CHECK(zone_light_pays(kZoneLightWorkOn, false));
+    CHECK(zone_light_pays(kZoneLightWorkOn * 4.0f, false));
+    // Once running, it stops only below the lower threshold.
+    CHECK(zone_light_pays(between, true));
+    CHECK(zone_light_pays(kZoneLightWorkOff, true));
+    CHECK_FALSE(zone_light_pays(kZoneLightWorkOff * 0.5f, true));
+    CHECK_FALSE(zone_light_pays(0.0f, true));
 }
 
 TEST_CASE("zone light pass: both UI packs' Options windows offer the choice") {

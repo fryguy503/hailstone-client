@@ -628,7 +628,7 @@ local function body(x, y, w, h, s)
   if raid.count == 0 then
     E.Reset()
     -- not in a raid: what to do, and the buttons that start one
-    pending = {}
+    if #pending > 0 then pending = {} end -- (not a new table each draw: see the window's end)
     local aw, ah = ui.GetContentRegionAvail()
     S.Empty(aw, math.max(40 * s, ah - btnH - 10 * s), "You are not in a raid.",
       "Invite a target, your expedition or your shared task.")
@@ -649,7 +649,10 @@ end
 
 ui.window("Raid", function()
   if not API.session.InGame() then
-    drag, pending = nil, {}
+    -- (a new table only when there is something to drop: stored in a file-level local each draw it would be made old at
+    -- once by Lua's generational collector, garbage only a major collection frees)
+    drag = nil
+    if #pending > 0 then pending = {} end
     E.Reset()
     return
   end

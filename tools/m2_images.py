@@ -172,10 +172,10 @@ class Run:
 
 
 def batch_summary(hailstone, since):
-    """The looks (or items) the batch could not draw, from the viewers' logs written by this run (viewer.log, and
-    viewer.<pid>.log for each copy that found it taken)."""
+    """The looks (or items) the batch could not draw, from the viewers' logs written by this run (each copy's
+    <start>-<pid>-viewer.log)."""
     batch = []
-    for log in sorted((hailstone.parent / "logs").glob("viewer*.log")):
+    for log in sorted((hailstone.parent / "logs").glob("*-viewer.log")):
         if log.stat().st_mtime < since:
             continue
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()

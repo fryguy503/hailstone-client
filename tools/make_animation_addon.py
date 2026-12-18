@@ -73,6 +73,8 @@ def main():
     out = os.path.abspath(a.out or os.path.join(os.path.expanduser("~"), "hailstone-release", a.name))
     if within(out, pack) or within(pack, out):
         sys.exit("--out and --pack must be apart (neither inside the other)")
+    if a.install and any(within(a.install, os.path.join(out, d)) for d in ("release", "sealed")):
+        sys.exit("--install must be outside the release and sealed folders")
     author_key = os.path.join(a.keys, "author.key")
     pack_key = os.path.join(a.keys, f"{a.name}.key")
 

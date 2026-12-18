@@ -525,6 +525,7 @@ std::string GameConnection::skill_name(std::uint32_t skill) const {
 // ---------------------------------------------------------------- alternate advancement
 
 std::string GameConnection::aa_name(const game::AltAbility& a) const {
+    if (auto text = server_ext().aa_string(*this, static_cast<std::uint32_t>(a.title_sid), 1)) return *text;
     return strings_.db_string(static_cast<std::uint32_t>(a.title_sid), 1);
 }
 
@@ -537,6 +538,7 @@ std::string GameConnection::aa_display_name(const game::AltAbility& a) const {
 }
 
 std::string GameConnection::aa_description(const game::AltAbility& a) const {
+    if (auto text = server_ext().aa_string(*this, static_cast<std::uint32_t>(a.desc_sid), 4)) return *text;
     return strings_.db_string(static_cast<std::uint32_t>(a.desc_sid), 4);
 }
 

@@ -32,6 +32,7 @@
 #include "game/world_state.h"
 #include "render/actor_constants.h"
 #include "render/actor_dress_queue.h"
+#include "render/actor_lamps.h"
 #include "render/actor_layers.h"
 #include "render/actor_surface.h"
 #include "render/bone_history.h"
@@ -144,6 +145,10 @@ struct ActorRenderStats {
     std::size_t textures = 0;
     std::size_t missing_textures = 0; // textures that failed to load (drawn untextured)
     double cpu_ms = 0.0;      // last frame's CPU time in draw()
+    // Character Lamp Light, Fast (render/actor_lamps.h): this frame's records' counts and their CPU time (in
+    // upload_lighting); zero with it off.
+    ActorLampCounts lamps;
+    double lamp_ms = 0.0;
 };
 
 // Which of the actors' passes (opaque and alpha-tested, blended, additive) a draw_prepared call records. The scene
@@ -555,6 +560,11 @@ private:
     ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library, bool scene);
     void ensure_bones(std::size_t slot, std::uint32_t count);
     void ensure_descriptors(std::size_t slot);
+    // The scene renderer's Character Lamp Light records, one buffer per frame slot (render/actor_lamps.h).
+    void create_lamp_buffers();
+    // This frame's records (upload_lighting) where Fast can run: the modern lighting, the zone's grid shared, the
+    // lamps lit. False, nothing written, elsewhere: the draws take the exact pipelines.
+    bool write_lamp_records(const FrameInfo& frame);
     void write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer);
     enum class Pass : std::uint8_t { Opaque, Blended, Additive };
     struct Part {
@@ -927,6 +937,13 @@ private:
     ActorView last_view_;
     bool views_full_reported_ = false;
     VkPipeline pipelines_[3]{};
+    // The same with actor.frag's kLampSum (the scene's renderer only), drawn in a frame whose records were written.
+    VkPipeline lamp_pipelines_[3]{};
+    std::array<Buffer, VkContext::kFramesInFlight> lamp_buffers_{};
+    std::array<std::byte*, VkContext::kFramesInFlight> lamp_mapped_{};
+    std::optional<std::uint64_t> lamp_records_frame_; // VkContext::frames_begun() of the last records written
+    ActorLampSum lamp_sum_;
+    ActorLampRecord lamp_record_{}; // built here, then copied into the mapped buffer (write-only memory)
     VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
     VkPipeline silhouette_pipeline_ = VK_NULL_HANDLE; // draw_silhouette

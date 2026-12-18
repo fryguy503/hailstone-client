@@ -864,6 +864,12 @@ public:
     std::optional<std::string> merchant_level(const net::GameConnection&, const net::Item& item) const override;
     std::optional<std::string> item_flags(const net::GameConnection&, const net::Item&,
                                          std::string_view) const override;
+    std::optional<std::string> aa_string(const net::GameConnection&, std::uint32_t id,
+                                         std::uint32_t type) const override {
+        if (!l_ || !h().aa_string) return std::nullopt;
+        const char* result = run(h().aa_string, id, type);
+        return result ? std::optional<std::string>(result) : std::nullopt;
+    }
     std::optional<std::string> item_description_append(const net::GameConnection&, const net::Item&) const override;
     std::uint64_t item_presentation_revision(const net::GameConnection&) const override {
         return l_ && h().item_presentation_revision ? run(h().item_presentation_revision) : 0;
@@ -1199,10 +1205,13 @@ template <typename T> int give(T* out, const T& full) {
     using Size = decltype(T::size);
     if (!out) return 0;
     Size size{};
-    std::memcpy(&size, out, sizeof(size)); // an older prefix may have a smaller alignment than the current record
+    // An older prefix can be less aligned than T. Passing T* directly to memcpy
+    // lets the compiler assume the current record's alignment even on a byte copy.
+    void* storage = out;
+    std::memcpy(&size, storage, sizeof(size));
     if (size < sizeof(Size)) return 0;
-    std::memcpy(out, &full, std::min<std::size_t>(size, sizeof(T)));
-    std::memcpy(out, &size, sizeof(size));
+    std::memcpy(storage, &full, std::min<std::size_t>(size, sizeof(T)));
+    std::memcpy(storage, &size, sizeof(size));
     return 1;
 }
 
@@ -2244,7 +2253,8 @@ int h_measure_binary(void* h, std::uint32_t kind, HailstoneBinaryMeasurement* ou
 int h_get_map_policy(void* h, HailstoneMapPolicy* out) {
     const auto& l = Loaded::of(h);
     std::uint32_t size = 0;
-    if (out) std::memcpy(&size, out, sizeof(size));
+    const void* storage = out; // same prefix alignment rule as give()
+    if (storage) std::memcpy(&size, storage, sizeof(size));
     if (!l.can(kCapRead) || l.map_policy_running || size < sizeof(size)) return 0;
     const auto* connection = connection_of(l);
     const auto policy = connection ? connection->server_ext().map_policy(*connection) : game::MapPolicy{};

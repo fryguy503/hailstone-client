@@ -25,6 +25,7 @@
 #include "game/particles.h"
 #include "game/revamped_zone.h"
 #include "nav/zone_nav.h"
+#include "platform/crash_log.h"
 #include "platform/process.h"
 #include "render/device_build.h"
 #include <unordered_set>
@@ -755,6 +756,20 @@ void ClientApp::enter_zone() {
     std::string profile = files_profile();
     const auto character = game::display_name(me->name);
     CharacterFiles files = character_files(profile, char_view_.server_name, character);
+    // The log goes on in the character's own file, logs/<YYYYMMDD-HHMMSS>-<pid>_<character>_<server>.log, named as
+    // the chat log is (GameConnection::open_chat_log: the server's short name, sanitize_file_name), so each client of
+    // a box set is plain to see. The start's lines are copied in; at the same character's next zone-in nothing
+    // happens.
+    if (const std::string server = conn_->mail_server(); !conn_->character_name().empty() && !server.empty()) {
+        const std::string log_name = sanitize_file_name(conn_->character_name() + "_" + server);
+        const std::filesystem::path log_was = log::file_path();
+        if (!log::switch_run_log(log_name))
+            log::warn("could not create the log file for {}: the log stays in {}", log_name, path_utf8(log_was));
+        else if (log::file_path() != log_was) {
+            platform::update_crash_log_path();
+            log::info("log: {} from now on (was {})", path_utf8(log::file_path()), path_utf8(log_was));
+        }
+    }
     use_character_settings(files.dir); // (taken over at the entry into the world: the same, unless the name differs)
     actions_ui_->enter_zone(files.hot_buttons());
     // The character's autorun scripts (the Scripts window; the same file at each zone-in starts nothing again).
@@ -1079,6 +1094,11 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "zone_light")
         return render::zone_light_choice(render::parse_zone_light_rate(config_.get_string("display.zone_light", "off"))
                                              .value_or(render::ZoneLightRate::Off));
+    // Hailstone: Character Lamp Light (render/actor_lamps.h), Fast by default; applied at once.
+    if (name == "actor_lamps")
+        return render::actor_lamp_choice(
+            render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))
+                .value_or(render::ActorLampLight::Fast));
     // Hailstone: the far sun cascades kept between frames (render/shadows.h ShadowCascadeCache), on by default.
     if (name == "shadow_keep") return config_.get_bool("display.shadow_keep", true) ? 1 : 0;
     if (name == "color_grade") return config_.get_bool("display.color_grade", true) ? 1 : 0;
@@ -1317,6 +1337,9 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
     } else if (name == "zone_light") {
         const render::ZoneLightRate rate = render::zone_light_from_choice(value);
         config_.set("display.zone_light", std::string(render::zone_light_rate_name(rate)));
+    } else if (name == "actor_lamps") {
+        const render::ActorLampLight mode = render::actor_lamp_from_choice(value);
+        config_.set("display.actor_lamps", std::string(render::actor_lamp_light_name(mode)));
     } else if (name == "light_shadows") {
         config_.set_int("display.light_shadows", std::clamp(value, 0, static_cast<int>(render::kMaxPointShadows)));
     } else if (name == "shadows") {

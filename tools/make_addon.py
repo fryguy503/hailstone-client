@@ -402,7 +402,7 @@ def dependency_words(spec, flag, own_name, seen):
     return " ".join(w for w in (name, version, source) if w)
 
 
-def main():
+def argument_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True)
     ap.add_argument("--kind", required=True,
@@ -433,7 +433,11 @@ def main():
     ap.add_argument("--min-client", default="", help="the oldest Hailstone it works with")
     ap.add_argument("--autoload", action="store_true", help="managed Lua add-on: activate after installation, controlled in Add-ons")
     ap.add_argument("--out", required=True)
-    a = ap.parse_args()
+    return ap
+
+
+def main():
+    a = argument_parser().parse_args()
     if a.autoload and a.kind != "script":
         sys.exit("--autoload is only for a managed Lua add-on (--kind script)")
     if not NAME.match(a.name):

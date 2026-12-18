@@ -34,6 +34,7 @@ inline std::optional<std::pair<std::string, std::string>> display_flag_setting(s
     if (is("--no-ao-half")) return as("display.ao_half", "0");
     if (is("--depth-prepass")) return as("display.depth_prepass", "1");
     if (is("--zone-light")) return as("display.zone_light", arg);
+    if (is("--actor-lamps")) return as("display.actor_lamps", arg);
     if (is("--no-shadow-keep")) return as("display.shadow_keep", "0");
     if (is("--no-relief")) return as("display.relief", "0");
     if (is("--bloom")) return as("display.bloom", arg);

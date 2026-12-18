@@ -1094,10 +1094,27 @@ Lamp Light (either UI pack) switches it at once (the scene targets are made agai
   device can run the pass; an install without `zone_light.frag.spv` draws one pass, with a log warning.
 - It runs only where it can (`render/zone_light_pass.h`): the device has `VK_KHR_fragment_shading_rate` with
   `pipelineFragmentShadingRate` (`DeviceCaps::shading_rate`; as a rule AMD RX 6000 and later, NVIDIA GTX 16 and RTX,
-  Intel Xe), one sample (MSAA off), the depth pre-pass on, the modern lighting, and a zone lamp or dynamic light can
-  reach the view. Otherwise the colour pass works the light out as before, in one pass.
+  Intel Xe), one sample (MSAA off), the depth pre-pass on, the modern lighting, and enough lamp light in view to pay
+  for the pass. Otherwise the colour pass works the light out as before, in one pass.
   `HAILSTONE_GPU_FALLBACKS=no-shading-rate` forces it off. The target is made with the scene targets only when the
   pass can run.
+- Enough lamp light (`zone_light_pays`, weighed once a frame in `ZoneRenderer::light_pass_ready`): each zone lamp and
+  dynamic light whose sphere reaches the view counts with the share of the screen its sphere can cover
+  (`sphere_screen_share`, the rectangle its points can project to), a dynamic light at 0.15 of a lamp
+  (`zone_light_work`): in the single pass a lamp costs the zone row 0.05 to 0.08 ms for each screen it covers (the
+  light grid's loop and its shadow look-ups), a carried or spell light 0.005 to 0.01 ms. The sum is about the lamps an
+  average pixel loops over. The pass starts at 2 and stops below 1.5; between them it keeps the last frame's choice, so
+  a view on the edge does not switch back and forth, and a choice holds for at least a second (the sum can jump by a
+  whole lamp when a lamp's sphere reaches the camera's plane). Where it is skipped the light is exactly the single
+  pass's; the frame it switches, the picture steps by what the coarse rate changes (below). The log says when it
+  switches, with the sum, and the viewer's `--frames` run ends with how many timed frames ran it. Coarse Lamp Light is
+  the switch for the whole of it: there is no setting of its own.
+- The thresholds come from these viewer scenes (4K, `2x2`, the zone light and zone rows with the pass against without
+  it, RX 7900 GRE): Umbral Plains' forest weighs 0.56 (1.16 with 4 carried lights) and the pass costs 0.51 to 0.55 ms
+  more than it saves; West Commonlands 5.6, 0.03 ms more; the Bazaar without its crowd 3.5, 0.20 ms less, with 40
+  carried lights 9.5, 0.43 ms less; East Freeport at night 10, 0.37 ms less (with a crowd of 60, 0.19 ms); the Plane
+  of Knowledge at night 17.6, 0.05 ms less; Greater Faydark at night 25.9, 0.21 ms less. The sum does not say how much
+  the pass costs, which grows with the zone's triangles (0.09 ms in the Bazaar, 0.55 ms in the forest).
 - The upscaler does not matter. Under FSR 1, TAA, FSR 3.1 or an add-on upscaler the pass runs at the render size
   (the target is made again with the scene targets when the render scale or the window changes), with the frame's
   jittered projection, so the colour pass reads light shaded under its own jitter. The motion vectors and the reactive
@@ -1120,6 +1137,49 @@ Lamp Light (either UI pack) switches it at once (the scene targets are made agai
   steady as without the pass; turning, 0.01 to 0.1 % of the pixels flicker by more than 2/255 against the 1 x 1
   picture, at most 0.002 % by more than 8/255. FSR 3.1's own pass takes 0.02 to 0.06 ms longer with `2x2`, for a
   reason not known.
+
+#### Character lamp light
+
+`display.actor_lamps` is `fast` by default: a lamp far from a character, which lights it almost evenly, is worked
+out once per character and frame on the CPU (`render/actor_lamps.h`). With `exact` every zone lamp a character's
+pixel can reach is worked out at that pixel (`light_grid.glsl` `local_lamps`), as before. The viewer keeps `exact`
+unless `--actor-lamps fast` is given. The Options window's
+Character Lamp Light (either UI pack) switches it at once; the viewer and client have `--actor-lamps exact|fast`.
+Modern lighting only.
+
+- Per character and frame (`ActorRenderer::write_lamp_records`, `ActorLampSum::build`) the CPU takes the zone's lamps
+  that reach the character and are within `local_lamps`' reach of the camera. Distances are measured in the
+  character's radius (its posed draw radius: every pixel of it, wings and weapons included, lies within it of the
+  root). A lamp without a shadow cube at least 4 radii from the root goes into a sum: order-2 spherical harmonics, nine
+  values a colour, of the light it gives each direction at the root with `local_lamps`' colour, falloff and wrapped
+  facing. The pixel reads the sum by its normal (never below 0). For one lamp the harmonics are within 3 % of its
+  light on average and 8.5 % at worst of what the pixel would work out; a six-direction ambient cube was off by 10 %
+  on average and 27 % at the 99th percentile, and changed 1.3 % of the character pixels by more than 2/255.
+- A lamp nearer than 3 radii stays on a short per-pixel list (at most 16, the nearest first; one past that goes into
+  the sum whole). Between 3 and 4 radii its share moves linearly from the list to the sum, so nothing pops as a
+  character walks. A lamp with a shadow cube this frame always stays on the list, ahead of the rest. The carried and
+  other dynamic lights (the scene's light list) never enter the sum: they stay per pixel.
+- Texture capacity reserves three storage descriptors per actor set for bones, lighting and lamp records.
+  The world and up to three previews share a quarter of the global update-after-bind descriptor budget.
+- The records go in a per-frame buffer (actor set binding 2, `shaders/actor_lamps.glsl`): a table by bone offset,
+  then the records; the actors' textures moved to binding 3. The scene's actor renderer draws with pipelines
+  specialised with `actor.frag`'s `kLampSum` (`actor_lamps_summed`), built next to the usual ones, so the switch needs
+  no reload. A record names the bone offset it was made for; a draw whose offset has none this frame takes
+  `local_lamps`. The listed lamps go through `actor_listed_lamp`, a copy rather than a function shared with
+  `local_lamps`, which cost the Exact pipelines 14 instructions.
+- No records are written, and the frame draws with the Exact pipelines, with `exact`, in the classic lighting, in a
+  zone without a lamp grid, or when the lamps are off (`vision.w` 0). A character gets no record, and every lamp per
+  pixel, when its shadowed lamps do not fit the list, its radius is not a positive finite number, or past 2048
+  characters in a frame. `exact` is the old path, the same picture to the bit.
+- The viewer logs the records' CPU time (`crowd cpu: ... lamp records X`) and, with `fast`, the lamps per character
+  (`crowd lamps:` summed, fading, near, shadowed, and the characters left to every lamp per pixel).
+- Measured (viewer, 3840 x 2053, MSAA 1, depth pre-pass, RX 7900 GRE): in the Bazaar with 120 NPCs, 40 of them
+  carrying a light, each character summed 10.2 lamps and kept 0.4 near and 5.0 shadowed ones per pixel; the actors
+  row went from 1.60 to 1.16 ms and the GPU's frame from 4.34 to 3.91 ms (with Coarse Lamp Light at 2 x 2 3.48 to
+  3.07 ms); at the 144 fps cap 195 to 168 W, with 2 x 2 135 to 114 W. East Freeport at night: actors 1.16 to 0.87 ms;
+  a lane with only shadowed lamps 1.91 to 1.83 ms. The records cost 0.05 ms of CPU for 120 characters. Picture: 0.10 %
+  of the Bazaar's character pixels changed by more than 2/255, none by more than 8 (East Freeport 0.001 %); a crowd
+  moved past the lamps in ten steps showed no jump.
 
 The scene target holds linear colour. The classic lighting computes in display (sRGB) values as the classic renderer
 does, converting at the end of each shader; the modern lighting computes in linear HDR.
@@ -1827,11 +1887,12 @@ not drawn every frame (`render::ShadowCascadeCache`, render/shadows.h):
 - Cascades 0 and 1 are drawn every frame, cascade 2 every second frame and cascade 3 every fourth, never both in one
   frame. In between, a far cascade keeps its map and the view it was drawn with, and the shaders read it with that
   view.
-- A kept cascade is drawn early when a corner of the slice the camera now sees falls outside its map (less a margin of
-  4 texels for the filter), the light has turned more than about a quarter of a degree, or the zone, the shadow map or
-  its size changed. A frame without shadows draws them all next time.
-- The far cascades' views are 8 % wider than their slices (`kShadowCascadePadding`), so walking or turning slowly does
-  not draw them early. Their texels are that much larger.
+- A kept cascade is drawn early when what the camera now reads of it falls outside the scissor its map was drawn in
+  (less the read margin, "Modern lighting: shadows"), the light has turned more than about a quarter of a degree, or
+  the zone, the shadow map or its size changed. A frame without shadows draws them all next time.
+- The far cascades' views are 8 % wider than their slices (`kShadowCascadePadding`), and their scissors as much wider
+  than what the view reads, so walking or turning slowly does not draw them early (a full turn a second draws them
+  sooner than the whole map would need). Their texels are that much larger.
 - Moving casters (characters, swinging doors) in the far cascades move in steps: at 144 frames a second, the farthest
   cascade's shadows change 36 times a second.
 
@@ -1891,6 +1952,9 @@ Where the stack is drawn:
   blended parts), so later opaque draws do not yet save sky shading.
 - **Classic lighting** and **zones with WLD detail layers:** background first (the zone draws opaque and blended parts
   together; detail layers blend in the opaque group).
+- **Zones with WLD detail layers over the depth pre-pass** (`ZoneRenderer::background_after_prepass`), client and
+  viewer: right after the pre-pass, before the zone's colour. The pre-pass depth holds the opaque zone but not the
+  detail layers, so the sky is shaded only where the zone leaves samples open and still lies under the details.
 - Painted skies keep their internal layer order. The model viewer has no sky.
 
 #### Sky: atmosphere
@@ -2680,6 +2744,17 @@ Sampled with a 1.5-texel normal offset and a 3 x 3 filtered comparison (taken as
 `shaders/shadow_filter.glsl`, after Castaño 2013), fading over the last 15 %, it multiplies the sun term. The light
 cubes use the same filter.
 
+Each cascade's casters are drawn only inside a scissor (`ShadowCascades::scissor`, `VkContext::set_shadow_scissors`):
+the rectangle of the cascade's map that the view can read. It is the rectangle round the slice's eight corners (the
+view's edges widened by the temporal upscaler's jitter; the first cascade also from the camera on, for the air's
+light in `zone.frag` and the isometric camera's view short of the player), grown by the read margin
+`kShadowReadMargin`: the 1.5-texel normal offset, the filter's lookups up to one soft-edge step (at most 2.3 texels)
+away, and the 1.5 texels a bilinear lookup reaches. The map round the slice's bounding sphere is square and the slice
+is not, so the scissor holds about half of the texels (in a forest the casters' shader runs fall to 48 %); the rest
+keep the clear value, and no shader reads them: only the zone, characters, objects, plants and lawn look the sun's
+shadow up, each at a point of the view (the water's mirror reads no shadow). The fit, the texel snapping and the
+views are unchanged, so the texels read hold the same depths. The cover and water maps take their whole layers.
+
 #### Modern lighting: ambient occlusion
 
 `shaders/ao.frag`, `shaders/ao_kernel.glsl`, `render/vk_context.h` AoView: after McGuire et al.'s scalable AO, on the
@@ -2709,27 +2784,43 @@ Horizon AO uses the same packed output and half-size filter as spiral AO. Its ho
 2012): at high resolutions the samples of neighbouring pixels land far apart in the full-size depth and nearly every
 fetch misses the texture cache, so a far sample reads a smaller copy of the depth instead.
 
-- Two levels below the full size (1/2 and 1/4; at the default bias the kernel's reach, a tenth of the height, needs
-  level 2 from 2560 lines and no more up to 4320), side by side in one R16F image as wide as the levels together and
-  as tall as level 1. One pass (`shaders/ao_depth_mips.frag`, `VkContext::begin_overlay`) writes every level straight
-  from the resolved depth, one fetch per texel, in frames that draw the AO, right before it.
+- Two levels below the full size (1/2 and 1/4; at the default bias every sample from 64 pixels out reads level 2, and
+  the kernel's reach, a tenth of the height, passes that from 640 lines), side by side in one R16F image as wide as
+  the levels together and as tall as level 1. One pass (`shaders/ao_depth_mips.frag`, `VkContext::begin_overlay`)
+  writes every level straight from the resolved depth, one fetch per texel, in frames that draw the AO, right before
+  it.
 - A texel holds the view depth (the distance along the view axis, as `ao.frag`'s `view_pos` works it out) of one
   full-size pixel, never an average: McGuire's rotated grid, texel (x, y) of level L taking texel (2x + ((y & 1) ^ 1),
   2y + ((x & 1) ^ 1)) of level L - 1, down to the full size, kept inside the image. No surface (the sky) is stored as
   0.
 - The mips hold half floats: off by at most 2^-11 of the depth, a quarter of what the kernel's bias (0.002 x the
   depth) allows. Only samples read them; a normal from half floats one pixel apart would be mostly rounding, so the
-  pixel and its neighbours stay on the full-size depth. At bias 7 the AO pass takes 0.76 to 0.80 ms with them and 0.87
-  to 0.91 with 32-bit mips, looking the same; at bias 6 their rounding shows (block means up to 1.6 times the old
-  error, 1.3 with 32-bit), so a lower bias needs both formats measured. A depth past 65504 (a half float's largest) is
-  stored as 65504, never as infinity; the modern view reaches no further than 12000 units (`render::kMaxViewDistance`)
-  unless the zone's own far plane is further.
+  pixel and its neighbours stay on the full-size depth. At bias 7 the AO pass took 0.76 to 0.80 ms with them and 0.87
+  to 0.91 with 32-bit mips, looking the same; at bias 6 their rounding showed (block means up to 1.6 times the old
+  error, 1.3 with 32-bit). The default bias 5 was judged on the finished picture with the 16-bit mips only. A depth
+  past 65504 (a half float's largest) is stored as 65504, never as infinity; the modern view reaches no further than
+  12000 units (`render::kMaxViewDistance`) unless the zone's own far plane is further.
 - The pixel and its four neighbours for the normal read the full-size depth. A sample `r` pixels out (`r_px x a` on
-  the spiral) reads level 0 below 2^bias pixels and one level up each time `r` doubles, up to the last level (bias 7:
-  level 1 from 128 pixels, level 2 from 256). From a mip it takes the texel over the pixel the spiral asked for and is
+  the spiral) reads level 0 below 2^bias pixels and one level up each time `r` doubles, up to the last level (bias 5:
+  level 1 from 32 pixels, level 2 from 64). From a mip it takes the texel over the pixel the spiral asked for and is
   placed at the pixel that texel holds, at its stored depth: a real point of the surface a few pixels aside, never a
   made-up one. A sample off the screen (the pixel asked for) or on the sky is skipped, as before.
-- **Why bias 7** (3840 x 2053, Radeon RX 7900 GRE, zone viewer, indoors with walls near, 16-bit mips): the AO pass
+- **Why bias 5** (3840 x 2053, Radeon RX 7900 GRE, zone viewer, 16-bit mips, Dec 2026). The AO pass in ms at bias 7 /
+  6 / 5, half size: open forest (Umbral Plains) 0.32 / 0.29 / 0.20, the Bazaar 0.31 / - / 0.12, indoors (Befallen)
+  0.38 / 0.22 / 0.16; full size: forest 0.65 / 0.63 / 0.58, Bazaar 0.65 / - / 0.43, indoors 0.77 / 0.61 / 0.63. The
+  finished picture (`--no-dither`) changed in at most 0.01 % of the pixels by more than 2/255 and in at most 0.004 %
+  by more than 8/255 in still views (single pixels and short streaks on leaf and stone edges, probably where SMAA's
+  edge test tips), and in 0.005 % per frame while turning (`--pan 30`), where the AO term's change from frame to frame
+  grew by 0.5 %: no added shimmer. Against the converged kernel the AO term's RMSE grew by 1 to 9 % at half size and
+  by up to 22 % at full size, its 8 to 32 pixel block means up to 5 times at full size, all under half an 8-bit step.
+  Bias 4 saved another 0.03 to 0.04 ms for four times the changed pixels.
+- **Dense grass up close** changes more than the views above. In Dawnshroud (`--pos 10 20 500 --stand --look 30 -3
+  --time 14 --lighting modern --depth-prepass --msaa 1 --no-dither --frame-dt 0.0166667 --frames 240`, half-size AO),
+  2.62 % of pixels at 1920 x 1080 and 5.11 % at 3840 x 2160 changed by more than 2/255 in at least one RGB channel
+  between biases 7 and 5. Against `--ao-reference`, the finished picture's RGB RMSE in 8-bit steps rose from 1.82
+  to 1.84 at 1080p and from 1.59 to 1.62 at 4K. The 4K AO pass fell from 0.59 to 0.31 ms on a Radeon RX 9060 XT.
+  Match the final plant counts before comparing frames because the grass loads asynchronously.
+- **The earlier choice, bias 7** (same card, indoors with walls near, full-size AO): the AO pass
   took 1.13 to 1.18 ms without mips, 0.76 to 0.80 at bias 7, 0.57 at 6, 0.62 at 5, 0.68 at 4 and 0.75 at 3; the mip
   pass adds 0.03 to 0.04. Below 6 the mip path's own work per sample outweighs what the cache gains. Against the
   converged kernel (`--ao-reference`) bias 7 keeps the error as it was (RMSE within 0.2 %, 8 to 32 pixel block means
@@ -2770,7 +2861,7 @@ sharper full-size one. A `display.ao_half = 0` already in hailstone.ini keeps it
 
 **The zone viewer's AO test switches** (`render::AoTestOptions`; not display settings, the client never sets them):
 
-- `--ao-mip-bias N`: the bias above (default 7). 16 or more: no mips, every sample at full size, the AO as it was
+- `--ao-mip-bias N`: the bias above (default 5). 16 or more: no mips, every sample at full size, the AO as it was
   before them.
 - `--ao-mip-levels N`: the highest level a sample may read (default all, 2; 0 none, as no mips), so a lower bias
   can be measured with the first level alone.
@@ -3742,9 +3833,10 @@ options by name are in `app/client_app_options.cpp`, the graphics ones in `displ
   `--upscaler`, `--frame-gen`, `--screenshot-generated`.
 - **Client flags:** `--lighting` (`classic`, `smooth`, `modern`; `none` is the viewer's alone), `--msaa`, `--tonemap`,
   `--exposure`, `--shadows`, `--light-shadows`, `--no-ao`, `--ao-half`, `--no-ao-half`, `--depth-prepass`,
-  `--zone-light`, `--bloom`, `--render-scale`, `--sharpness`, `--upscaler`, `--frame-gen`, `--view-distance`. Each
-  sets its `display.*` key (`app/display_flags.h`) for that run only, over hailstone.ini's and the character's values,
-  never saved (`Config::set_run_override`). A change in the Options window takes over and is saved as usual.
+  `--zone-light`, `--actor-lamps`, `--bloom`, `--render-scale`, `--sharpness`, `--upscaler`, `--frame-gen`,
+  `--view-distance`. Each sets its `display.*` key (`app/display_flags.h`) for that run only, over hailstone.ini's and
+  the character's values, never saved (`Config::set_run_override`). A change in the Options window takes over and is
+  saved as usual.
 
 "Start-up": read at start-up; "zone load": read as each zone loads. Bracketed names are doc sections or Options
 labels.
@@ -3771,6 +3863,7 @@ labels.
 | `display.ao_half` | 0, 1 | 1 | that AO worked out for one pixel of every 2 x 2 block and brought up to the scene's size by depth (Half-Size Ambient Occlusion): faster at high resolutions, a little softer; 0 the sharper full-size AO; with `display.ao` on; modern only; viewer `--no-ao-half` (`--ao-half` sets it on) |
 | `display.depth_prepass` | 0, 1 | 0 | zone's opaque geometry depth-only first, then coloured with depth test equal (Depth Pre-pass); from the next frame; modern only; viewer `--depth-prepass` |
 | `display.zone_light` | off, 1x1, 2x1, 2x2 | off | zone's own light in a pass of its own at this shading rate, the sun and textures at full rate (Coarse Lamp Light; 1x1 for comparing, not offered); applied at once; needs the depth pre-pass, MSAA off and a GPU with fragment shading rate; any upscaler; modern only; viewer `--zone-light` |
+| `display.actor_lamps` | exact, fast | fast | zone lamps on characters: every lamp at every pixel, or the far lamps without a shadow summed once per character and frame, the near and shadowed ones per pixel (Character Lamp Light); applied at once; modern only; viewer `--actor-lamps` |
 | `display.shadow_keep` | 0, 1 | 1 | the far sun cascades kept between frames, drawn every second and fourth frame ("Culling: kept sun cascades"; Keep Far Shadows); from the next frame; viewer `--no-shadow-keep` |
 | `display.distance_blur` | 0, 1 | 1 | far distance's slight blur; modern only |
 | `display.horizon_hills` | 0, 1 | 1 | land round an outdoor zone past its edges (Horizon hills); modern only; viewer `--no-horizon` |
@@ -3833,7 +3926,7 @@ labels.
 3. `display.max_fps`:
    - On the login, server select, character select/creation and loading screens (the end of a zone-in too), an
      unlimited cap, or Auto with no refresh rate, counts as 240. A set cap is followed exactly.
-   - `--max-fps` takes precedence (`--max-fps auto` for -1).
+   - `--max-fps` takes precedence (`--max-fps auto` for -1, `--max-fps 0` for no cap).
    - -1 (Hailstone's own, the Options window's Auto) caps just under the refresh rate of the window's current display
      (read each frame): refresh - refresh² / 3600, rounded down (`app::auto_frame_cap`: 59 at 60 Hz, 116 at 120, 138
      at 144, 224 at 240). This keeps a variable-refresh display's frames inside its range, so vsync's queue never

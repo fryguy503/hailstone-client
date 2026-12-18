@@ -265,6 +265,15 @@ TEST_CASE("depth pre-pass: the zone is coloured after the opaque objects only ov
     CHECK_FALSE(ZoneRenderer::colour_after_opaque(false, true));
 }
 
+// Where WLD details blend over the background, it goes under them: after the pre-pass where one ran, else first.
+TEST_CASE("depth pre-pass: the background follows the pre-pass only where details blend over it") {
+    using render::ZoneRenderer;
+    CHECK(ZoneRenderer::background_after_prepass(true, true));
+    CHECK_FALSE(ZoneRenderer::background_after_prepass(false, true));  // no pre-pass: drawn first
+    CHECK_FALSE(ZoneRenderer::background_after_prepass(true, false));  // after the opaque zone, as before
+    CHECK_FALSE(ZoneRenderer::background_after_prepass(false, false));
+}
+
 TEST_CASE("depth pre-pass: both UI packs' Options windows offer the switch") {
     for (const char* pack : {"modern", "gamepad"}) {
         std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);

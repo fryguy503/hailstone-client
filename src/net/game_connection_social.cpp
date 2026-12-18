@@ -2573,8 +2573,24 @@ void GameConnection::send_chat_server_message(const std::string& text, bool via_
             m.message.resize(body);
             m.message += game::encode_chat_percents(std::string_view(text).substr(body), kChannelMessageMaxText - body);
         }
-        if (send_zone(encode(m)) && chat_server_connected() &&
-            iequals(std::string_view(text).substr(0, separator), "[getheaders"))
+        if (!send_zone(encode(m))) return;
+        if (chat_body && separator != std::string::npos) addon_ucs_.note_send(session_now_ms());
+        // A player joining by name (possibly with a password) takes precedence over
+        // an outstanding automatic request. UCS lists do not identify the requester.
+        if (!addon_ucs_.rooms.empty() && iequals(std::string_view(text).substr(0, 6), "[join ")) {
+            auto names = std::string_view(text).substr(6);
+            while (!names.empty()) {
+                const auto end = names.find_first_of(", ");
+                const auto entry = names.substr(0, end);
+                const auto name = entry.substr(0, entry.find(':'));
+                for (auto& room : addon_ucs_.rooms)
+                    if (room.state == AddonUcs::Room::State::Joining && iequals(room.name, name))
+                        room.state = AddonUcs::Room::State::Unavailable;
+                if (end == std::string_view::npos) break;
+                names.remove_prefix(end + 1);
+            }
+        }
+        if (chat_server_connected() && iequals(std::string_view(text).substr(0, separator), "[getheaders"))
             expect_mail_count_notice();
         return;
     }
@@ -2692,6 +2708,7 @@ void GameConnection::addon_ucs_list(std::string_view list) {
     // Check this event's list, not the last one drained by ChatServer in the same update.
     auto& u = addon_ucs_;
     u.autojoin_deadline = 0;
+    const auto now = session_now_ms();
     using State = AddonUcs::Room::State;
     std::erase_if(u.rooms, [&](auto& room) {
         bool present = false;
@@ -2705,6 +2722,8 @@ void GameConnection::addon_ucs_list(std::string_view list) {
             if (comma == std::string_view::npos) break;
             rest.remove_prefix(comma + 1);
         }
+        // A late list cannot distinguish a slow reply from the player's own join.
+        if (room.state == State::Joining && now >= room.deadline) room.state = State::Unavailable;
         if (room.state == State::Joining && present) {
             room.state = State::Managed;
             u.quiet_summary = true;
@@ -2727,6 +2746,7 @@ void GameConnection::update_addon_ucs() {
     using State = AddonUcs::Room::State;
     std::erase_if(u.rooms, [&](auto& room) {
         if (room.state == State::Leaving) return now >= room.deadline;
+        if (room.state == State::Joining && now >= room.deadline) room.state = State::Unavailable;
         if (addon_ucs_selected(room.name, true)) return false;
         if (room.state == State::Unavailable || !server_command_allowed("/leave")) return true;
         // A pending join and its cancellation travel in order over the same reliable session.
@@ -2761,11 +2781,12 @@ std::string_view GameConnection::ucs_send(std::string_view topic, std::string_vi
     if (chat_blocked_) return "chat blocked";
     // Shared across scripts and plugins. No delayed sending after a zone change, policy change or unload.
     const auto now = session_now_ms();
-    if (addon_ucs_.send_after > now + 2000) return "rate limited";
+    if (std::all_of(addon_ucs_.send_slots.begin(), addon_ucs_.send_slots.end(),
+                    [now](auto expiry) { return expiry > now; })) return "rate limited";
     channel = plugin::Hooks::ucs_channel_name(channel);
     const auto command = std::format("#{} [HS1:{}] {}", channel, topic, payload);
     if (!chat_server_->send_command(command)) return "unavailable";
-    addon_ucs_.send_after = std::max(now, addon_ucs_.send_after) + 1000;
+    addon_ucs_.note_send(now);
     return {};
 }
 
@@ -2974,7 +2995,9 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
     }
     case K::AnnounceJoin:
     case K::AnnounceLeave:
-        if (addon_ucs_selected(e.channel, true)) break;
+        if (std::any_of(addon_ucs_.rooms.begin(), addon_ucs_.rooms.end(), [&](const auto& room) {
+                return room.state == AddonUcs::Room::State::Managed && iequals(room.name, e.channel);
+            })) break;
         chat(ChatEvent::Kind::Other, std::format("{} has {} channel {}.", after_last_dot(e.sender),
                                                  e.kind == K::AnnounceJoin ? "entered" : "left", e.channel));
         break;

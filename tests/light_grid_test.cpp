@@ -164,3 +164,52 @@ TEST_CASE("light grid: a failed refresh releases only the partial replacement, t
     CHECK(live.grid[0].size == 50);
     CHECK(live.mapped[0].data() == &replacement);
 }
+
+TEST_CASE("light grid: a box's lists hold every light at() gives a point in it, crowded cells' slices too") {
+    // A crowded cell (more than the list's length, so it is sliced) beside plain ones.
+    std::vector<assets::PointLight> lights;
+    constexpr int kCrowd = 30;
+    for (int i = 0; i < kCrowd; ++i)
+        lights.push_back({{float(i % 6) * 3.0f, float(i / 6) * 3.0f, float(i % 3) * 20.0f}, {1, 1, 1}, 12.0f});
+    lights.push_back({{150.0f, 10.0f, 0.0f}, {1, 1, 1}, 30.0f});
+    const auto g = render::build_light_grid(lights);
+    REQUIRE(std::any_of(g.cells.begin(), g.cells.begin() + std::ptrdiff_t(g.width) * g.height,
+                        [](glm::uvec2 c) { return c.y == render::kLightSubgrid; }));
+    const auto in_box = [&](glm::vec3 lo, glm::vec3 hi) {
+        std::vector<std::uint32_t> found;
+        g.lists_in(lo, hi, [&](std::span<const std::uint32_t> list) {
+            found.insert(found.end(), list.begin(), list.end());
+        });
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        return found;
+    };
+    const auto at_points = [&](glm::vec3 lo, glm::vec3 hi) {
+        std::vector<std::uint32_t> found;
+        constexpr int kSteps = 24;
+        for (int z = 0; z <= kSteps; ++z)
+            for (int y = 0; y <= kSteps; ++y)
+                for (int x = 0; x <= kSteps; ++x) {
+                    const glm::vec3 p = lo + (hi - lo) * glm::vec3(x, y, z) / float(kSteps);
+                    for (auto i : g.at(p)) found.push_back(i);
+                }
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        return found;
+    };
+    for (const auto& [lo, hi] : {std::pair(glm::vec3(-5, -5, -5), glm::vec3(5, 5, 5)),
+                                 std::pair(glm::vec3(10, 10, 15), glm::vec3(30, 20, 45)),
+                                 std::pair(glm::vec3(100, -10, -10), glm::vec3(160, 30, 10)),
+                                 std::pair(glm::vec3(-200, -200, -50), glm::vec3(400, 400, 100))}) {
+        const auto box = in_box(lo, hi);
+        const auto points = at_points(lo, hi);
+        // Every light a point takes is in the box's lists (they may hold a few more: a slice touched at its edge).
+        CHECK(std::includes(box.begin(), box.end(), points.begin(), points.end()));
+        CHECK(!box.empty());
+    }
+    // Outside the grid, or not finite: nothing.
+    CHECK(in_box(glm::vec3(5000), glm::vec3(6000)).empty());
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(in_box(glm::vec3(0, 0, nan), glm::vec3(5)).empty());
+    CHECK(in_box(glm::vec3(nan, 0, 0), glm::vec3(5)).empty());
+}

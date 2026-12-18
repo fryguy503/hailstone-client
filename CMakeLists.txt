@@ -205,6 +205,7 @@ add_library(hailstone_engine STATIC
   src/render/ray_lighting.cpp
   src/render/shadows.cpp
   src/render/light_grid.cpp
+  src/render/actor_lamps.cpp
   src/render/cover_map.cpp
   src/render/culling.cpp
   src/render/shadow_chunks.cpp
@@ -1502,6 +1503,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/character_memory_test.cpp
     tests/character_share_test.cpp
     tests/light_grid_test.cpp
+    tests/actor_lamps_test.cpp
     tests/retire_queue_test.cpp
     tests/weather_test.cpp
     tests/texture_overrides_test.cpp

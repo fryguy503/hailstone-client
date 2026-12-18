@@ -48,6 +48,11 @@ namespace hailstone::render {
 
 namespace {
 
+// The actors' set (shaders/actor.frag): 0 the bones, 1 the lighting, 2 Character Lamp Light's records, 3 the textures.
+constexpr std::uint32_t kLampRecordsBinding = 2;
+constexpr std::uint32_t kTexturesBinding = 3;
+constexpr std::uint32_t kActorSetBindings = kActorSetBuffers + 1;
+
 // What an animation pack's `style=` and `combat` conditions read for a spawn (docs/research/animation-packs.md
 // "Weapon styles"): a shield in the secondary is SH, something in both hands DW, an instrument or empty hands none.
 // A primary alone is taken as two-handed, the proposal's guess before an attack tells; the attack that would correct
@@ -135,9 +140,9 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
     }
     check_created(vkCreateSampler(d, &si, nullptr, &sampler_), sampler_, "vkCreateSampler");
 
-    // Binding 1 is the lighting (render/scene_lighting.h), 2 the textures: a variable-count array must have the
-    // highest binding number.
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    // Binding 1 is the lighting (render/scene_lighting.h), 2 Character Lamp Light's records (the scene's renderer
+    // only: partly bound), 3 the textures: a variable-count array must have the highest binding number.
+    VkDescriptorSetLayoutBinding bindings[kActorSetBindings]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -146,27 +151,32 @@ ActorRenderer::ActorRenderer(VkContext& vk, std::shared_ptr<const assets::Charac
     bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    bindings[2].binding = 2;
-    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[2].descriptorCount = max_textures_;
+    bindings[2].binding = kLampRecordsBinding;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    VkDescriptorBindingFlags flags[3] = {0, 0,
-                                         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-                                             VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT |
-                                             vk_.texture_array_binding_flags()};
+    bindings[3].binding = kTexturesBinding;
+    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[3].descriptorCount = max_textures_;
+    bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorBindingFlags flags[kActorSetBindings] = {0, 0, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
+                                                        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+                                                            VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT |
+                                                            vk_.texture_array_binding_flags()};
     VkDescriptorSetLayoutBindingFlagsCreateInfo bf{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-    bf.bindingCount = 3;
+    bf.bindingCount = kActorSetBindings;
     bf.pBindingFlags = flags;
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.pNext = &bf;
     li.flags = vk_.texture_array_layout_flags();
-    li.bindingCount = 3;
+    li.bindingCount = kActorSetBindings;
     li.pBindings = bindings;
     check_created(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout_), set_layout_, "vkCreateDescriptorSetLayout");
 
     lighting_buffers_ = std::make_unique<FrameBuffers>(vk_, sizeof(SceneLighting) + sizeof(ActorSurface) * kMaxActorSurfaces,
                                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     create_view_sets();
+    if (scene_) create_lamp_buffers();
     if (kept) adopt(*kept);
     // Texture slot 0 is plain white, for anything that fails to load.
     if (textures_.empty()) {
@@ -187,6 +197,8 @@ ActorRenderer::~ActorRenderer() {
     VkDevice d = vk_.device();
     vk_.wait_idle();
     for (VkPipeline p : pipelines_)
+        if (p) vkDestroyPipeline(d, p, nullptr);
+    for (VkPipeline p : lamp_pipelines_)
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (mirror_pipeline_) vkDestroyPipeline(d, mirror_pipeline_, nullptr);
     if (shadow_pipeline_) vkDestroyPipeline(d, shadow_pipeline_, nullptr);
@@ -209,6 +221,7 @@ ActorRenderer::~ActorRenderer() {
     for (auto& t : textures_) t.destroy(d, vk_.allocator());
     for (auto& [m, g] : models_) free_model(g);
     for (auto& b : bones_) b.destroy(vk_.allocator());
+    for (auto& b : lamp_buffers_) b.destroy(vk_.allocator());
 }
 
 void ActorRenderer::free_model(GpuModel& g) {
@@ -484,7 +497,7 @@ void ActorRenderer::ensure_descriptors(std::size_t slot) {
         preview_capacity(static_cast<std::uint32_t>(textures_.size()), max_textures_, 64);
     if (capacity <= descriptor_capacity_[slot]) return;
     const VkDescriptorPoolSize sizes[] = {
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kActorSetBuffers},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity},
     };
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -516,6 +529,58 @@ void ActorRenderer::ensure_descriptors(std::size_t slot) {
     descriptor_textures_[slot] = 0;
     write_buffer(slot, 0, bones_[slot].buffer);
     write_buffer(slot, 1, lighting_buffers_->buffer(slot));
+    if (lamp_buffers_[slot].buffer) write_buffer(slot, kLampRecordsBinding, lamp_buffers_[slot].buffer);
+}
+
+void ActorRenderer::create_lamp_buffers() {
+    for (std::size_t slot = 0; slot < lamp_buffers_.size(); ++slot) {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = kActorLampBufferBytes;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo out{};
+        Buffer& buffer = lamp_buffers_[slot];
+        check_created(vmaCreateBuffer(vk_.allocator(), &bi, &ai, &buffer.buffer, &buffer.allocation, &out),
+                      buffer.buffer, "create actor lamp records");
+        buffer.size = bi.size;
+        lamp_mapped_[slot] = static_cast<std::byte*>(out.pMappedData);
+    }
+}
+
+bool ActorRenderer::write_lamp_records(const FrameInfo& frame) {
+    static_assert(kActorLampSlots == kMaxBones, "the table holds a record for every bone offset");
+    stats_.lamps = {};
+    stats_.lamp_ms = 0.0;
+    std::byte* mapped = lamp_mapped_[frame.frame_slot];
+    if (!mapped || vk_.scene_options().actor_lamps != ActorLampLight::Fast || !frame.particle_lamps ||
+        lighting_.params.x < 0.5f || !(lighting_.vision.w > 0.0f))
+        return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    const ParticleLampGrid& zone = *frame.particle_lamps;
+    const ActorLampScene scene = actor_lamp_scene(zone.grid, zone.lights,
+                                                  lamp_sum_.linear_colors(zone.lights, lighting_.vision.w),
+                                                  frame.shadowed_lamps, lighting_);
+    // The table is read only at the bone offsets drawn this frame, each written here: a record, or none.
+    auto* table = reinterpret_cast<std::uint32_t*>(mapped);
+    auto* records = reinterpret_cast<ActorLampRecord*>(mapped + kActorLampTableBytes);
+    std::uint32_t used = 0;
+    for (const Prepared& p : prepared_) {
+        if (!p.gpu || p.bone_offset >= kActorLampSlots) continue;
+        std::uint32_t record = kNoActorLampRecord;
+        if (used < kMaxActorLampRecords &&
+            lamp_sum_.build(scene, p.center, p.radius, p.bone_offset, lamp_record_, stats_.lamps)) {
+            std::memcpy(&records[used], &lamp_record_, sizeof(ActorLampRecord));
+            record = used++;
+        }
+        table[p.bone_offset] = record;
+    }
+    vk_check(vmaFlushAllocation(vk_.allocator(), lamp_buffers_[frame.frame_slot].allocation, 0,
+                                kActorLampTableBytes + sizeof(ActorLampRecord) * used),
+             "flush actor lamp records");
+    stats_.lamp_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return true;
 }
 
 void ActorRenderer::drop_detail(std::uint32_t slot, Detail& detail) {
@@ -617,7 +682,7 @@ void ActorRenderer::rebuild_descriptors(std::uint32_t slot) {
     }
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = sets_[slot];
-    w.dstBinding = 2;
+    w.dstBinding = kTexturesBinding;
     w.dstArrayElement = written;
     w.descriptorCount = static_cast<std::uint32_t>(infos.size());
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -2003,6 +2068,7 @@ void ActorRenderer::upload_lighting(const FrameInfo& frame) {
     material_lighting.time.w = static_cast<float>(texture_time_ms_ % 100000ull) * 0.001f;
     std::memcpy(lighting_data_.data(), &material_lighting, sizeof(material_lighting));
     lighting_buffers_->write(frame.frame_slot, lighting_data_.data(), lighting_data_.size());
+    lamp_records_frame_ = write_lamp_records(frame) ? std::optional(vk_.frames_begun()) : std::nullopt;
 }
 
 void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
@@ -2200,6 +2266,8 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
     ActorPush pc{};
     bool bound_set = false;
     int bound_pipeline = -1;
+    // Character Lamp Light, Fast: its pipelines in a frame whose records upload_lighting wrote.
+    const bool lamp_sum = lamp_records_frame_ == vk_.frames_begun() && lamp_pipelines_[0] != VK_NULL_HANDLE;
     // Only what can show in this view (posed for a shadow is not seen), tested once for the passes.
     if (!seen_view_ || *seen_view_ != view_proj) {
         seen_view_ = view_proj;
@@ -2228,7 +2296,8 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
             bound_set = true;
         }
         if (bound_pipeline != pass) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[pass]);
+            VkPipeline pipeline = lamp_sum ? lamp_pipelines_[pass] : pipelines_[pass];
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound_pipeline = pass;
         }
         const VkCullModeFlags want_cull = part.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
@@ -3027,16 +3096,23 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     // its alpha the coverage and writes it as gl_SampleMask (shaders/actor.frag). Not fixed-function
     // alpha-to-coverage, which with discard lost zone geometry on Radeon RX 9070 XT (zone_renderer.cpp).
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
-    // constant_id 2: the additive pass (actor.frag kAdditive).
-    const VkSpecializationMapEntry spec_entries[4] = {{0, 0, sizeof(VkBool32)}, {2, sizeof(VkBool32), sizeof(VkBool32)},
-                                                     {3, 2 * sizeof(VkBool32), sizeof(VkBool32)},
-                                                     {1, 3 * sizeof(VkBool32), sizeof(VkBool32)}};
-    VkBool32 spec_values[4] = {VK_FALSE, VK_FALSE, scene_ ? VK_FALSE : VK_TRUE,
-                              static_cast<VkBool32>(vk_.scene_samples())};
-    VkSpecializationInfo spec{4, spec_entries, sizeof(spec_values), spec_values};
+    // constant_id 2: the additive pass (actor.frag kAdditive); 4: Character Lamp Light, Fast (kLampSum).
+    constexpr std::uint32_t kSpecCount = 5;
+    const VkSpecializationMapEntry spec_entries[kSpecCount] = {
+        {0, 0, sizeof(VkBool32)}, {2, sizeof(VkBool32), sizeof(VkBool32)},
+        {3, 2 * sizeof(VkBool32), sizeof(VkBool32)}, {1, 3 * sizeof(VkBool32), sizeof(VkBool32)},
+        {4, 4 * sizeof(VkBool32), sizeof(VkBool32)}};
+    VkBool32 spec_values[kSpecCount] = {VK_FALSE, VK_FALSE, scene_ ? VK_FALSE : VK_TRUE,
+                                        static_cast<VkBool32>(vk_.scene_samples()), VK_FALSE};
+    VkSpecializationInfo spec{kSpecCount, spec_entries, sizeof(spec_values), spec_values};
     stages[1].pSpecializationInfo = &spec;
 
-    for (int pass = 0; pass < 3; ++pass) {
+    // The scene's renderer makes each pass twice: as before, and with Character Lamp Light's records (kLampSum).
+    const int variants = scene_ ? 2 : 1;
+    for (int built = 0; built < 3 * variants; ++built) {
+        const int pass = built % 3;
+        const bool lamp_sum = built >= 3;
+        spec_values[4] = lamp_sum ? VK_TRUE : VK_FALSE;
         spec_values[0] = pass == 0 ? (scene_ ? coverage : VK_TRUE) : VK_FALSE;
         spec_values[1] = pass == 2 ? VK_TRUE : VK_FALSE;
         ms.alphaToCoverageEnable = VK_FALSE;
@@ -3086,7 +3162,8 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pColorBlendState = &cb;
         info.pDynamicState = &ds;
         info.layout = layout_;
-        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "actor"),
+        VkPipeline* pipeline = lamp_sum ? &lamp_pipelines_[pass] : &pipelines_[pass];
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, pipeline, lamp_sum ? "actor lamp sum" : "actor"),
                  "vkCreateGraphicsPipelines (actors)");
     }
 

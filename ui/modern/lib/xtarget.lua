@@ -47,10 +47,13 @@ end
 -- This frame's window, worked out in size() (hud.Window asks for it only while the window is drawn): the rows (the
 -- first nRows of rows; each slot's row table is kept from frame to frame), the slots the game shows, how many hold
 -- a spawn, the target's name, and the window's height for its first DEFAULT_ROWS rows and down to its last filled row.
-local opts, extra, UF, cfg
+local UF, cfg
 local rows, nRows, slots, filledCount, target, base, full = {}, 0, 0, 0, "", 0, 0
 local rowOf, conOf = {}, {} -- slot -> its row table, its con colour table
 local NO_OPTS = {}
+-- The draw's options and their row part, in fields: a fresh table stored in a file-level local is made old at once
+-- (Lua's generational collector) and only a major collection frees it, with all it holds.
+local drawn = { opts = NO_OPTS, extra = nil }
 local ROW, HEAD, PAD = 30, 24, 6
 -- Under the rows: room for hud.Window's corner grip (14 pixels a side, at least 12 on screen), with 2 to spare, so the
 -- scrolling area (a child window, which takes the mouse wherever it lies) leaves the bottom edge and the grip free.
@@ -59,6 +62,7 @@ local FOOT = 16
 local function rowH(r) return cfg and r.height or ROW + ((r.mana or r.endurance) and 5 or 0) end
 
 local function addonWidth(r, w)
+  local extra = drawn.extra
   if not extra or not extra.draw or not r.filled then return 0 end
   return math.max(0, math.min(w - 32, extra.width or 0))
 end
@@ -180,6 +184,7 @@ local function gather()
       if role ~= "" and role ~= "Auto Hater" then row.role = role end
       if not cfg or cfg.keepEmpty or row.filled then
         if cfg then
+          local extra = drawn.extra
           row.look = extra and extra.style and row.filled and extra.style(row) or nil
           updateManagedEntries(row)
           managedRow(row, cfg.width - 2 * cfg.padding)
@@ -212,7 +217,7 @@ local function size(s)
     if cfg.autoExpand then base = math.max(base, full) end
     return cfg.width, math.min(base, ui.GetIO().height / s)
   end
-  return opts.width or 210, base
+  return drawn.opts.width or 210, base
 end
 
 -- Auto expand: tall enough for the rows down to the last filled one, within the screen (its corner grip stays on it).
@@ -345,6 +350,7 @@ local function body(x0, y, w0, h, s)
   local x, cy = ui.GetCursorScreenPos() -- (the area's top left, scrolled)
   local w = ui.GetContentRegionAvail() -- (less the scroll bar while it shows)
   local _, th = T.TextSize("Ag", T.font.small)
+  local extra = drawn.extra
   local actualWidth = cfg and math.abs(w / s - (cfg.width - 2 * cfg.padding)) > 0.75 and w / s
   for i = 1, nRows do
     local r = rows[i]
@@ -396,8 +402,8 @@ local STOCK_SIZE = { 160, 70 }
 local HUD_OPTS = { managed = MANAGED, size = size, grow = grow, menu = menu, panelOpts = { opaque = true } }
 
 function M.window(o)
-  opts = o or NO_OPTS
-  extra = opts.row
+  drawn.opts = o or NO_OPTS
+  drawn.extra = drawn.opts.row
   if not API.session.InGame() then return end
   UF = UF or dofile("lib/unit_frames.lua")
   cfg = UF.Get(MANAGED)

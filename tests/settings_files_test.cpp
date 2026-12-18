@@ -3,6 +3,8 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <ctime>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -10,6 +12,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "app/ui_refresh_option.h"
 #include "core/atomic_file.h"
@@ -17,6 +20,10 @@
 #include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
+#include "platform/crash_log.h"
+#include "platform/local_time.h"
+#include "platform/process.h"
 #include "scratch_dir.h"
 
 namespace fs = std::filesystem;
@@ -622,22 +629,6 @@ TEST_CASE("Settings files: Find trail choice is restored independently for each 
     CHECK(config.get_int("display.find_trail_style", 0) == 0);
 }
 
-TEST_CASE("Settings files: the log keeps the earlier runs' files") {
-    TempDir tmp("log");
-    const fs::path file = tmp.path / "logs" / "test.log";
-    for (int run = 1; run <= 5; ++run) {
-        REQUIRE(log::open_file(file));
-        CHECK(log::file_path() == file); // this process holds the lock: the file itself, every time
-        log::info("run {}", run);
-        log::close_file();
-    }
-    CHECK(read(file).find("run 5") != std::string::npos);
-    CHECK(read(tmp.path / "logs" / "test.1.log").find("run 4") != std::string::npos);
-    CHECK(read(tmp.path / "logs" / "test.2.log").find("run 3") != std::string::npos);
-    CHECK(read(tmp.path / "logs" / "test.3.log").find("run 2") != std::string::npos);
-    CHECK_FALSE(fs::exists(tmp.path / "logs" / "test.4.log"));
-}
-
 TEST_CASE("Settings files: each line of the log file starts with its time") {
     TempDir tmp("log_time");
     const fs::path file = tmp.path / "logs" / "test.log";
@@ -648,34 +639,6 @@ TEST_CASE("Settings files: each line of the log file starts with its time") {
     CAPTURE(text);
     CHECK(std::regex_search(text, std::regex(R"((^|\n)\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\] )"
                                              R"(\[info\] timed line\n)")));
-}
-
-TEST_CASE("Settings files: a second client's old logs go, the newest and the recent ones stay") {
-    TempDir tmp("log_pids");
-    const fs::path logs = tmp.path / "logs";
-    fs::create_directories(logs);
-    const auto now = fs::file_time_type::clock::now();
-    // Eight old ones (days ago, the newest first) and one written an hour ago; the earlier runs' files and others
-    // of other names are not second clients' logs.
-    for (int i = 0; i < 8; ++i) {
-        const fs::path f = logs / ("test." + std::to_string(1000 + i) + ".log");
-        std::ofstream(f) << "old";
-        fs::last_write_time(f, now - std::chrono::hours(24 * (2 + i)));
-    }
-    std::ofstream(logs / "test.2000.log") << "recent";
-    fs::last_write_time(logs / "test.2000.log", now - std::chrono::hours(1));
-    for (const char* other : {"test.1.log", "test.2.log", "test.3.log", "viewer.1234.log", "test.x1.log"}) {
-        std::ofstream(logs / other) << "other";
-        fs::last_write_time(logs / other, now - std::chrono::hours(24 * 30));
-    }
-    REQUIRE(log::open_file(logs / "test.log"));
-    log::close_file();
-    // The newest five: the recent one and the four newest old ones.
-    CHECK(fs::exists(logs / "test.2000.log"));
-    for (int i = 0; i < 8; ++i)
-        CHECK_MESSAGE(fs::exists(logs / ("test." + std::to_string(1000 + i) + ".log")) == (i < 4), i);
-    for (const char* other : {"test.2.log", "test.3.log", "viewer.1234.log", "test.x1.log"})
-        CHECK_MESSAGE(fs::exists(logs / other), other);
 }
 
 TEST_CASE("Settings files: the log file stops at its limit with a line saying so") {
@@ -696,6 +659,199 @@ TEST_CASE("Settings files: the log file stops at its limit with a line saying so
     for (int i = 0; i < 100; ++i) log::info("line {} again", i);
     log::close_file();
     CHECK(read(file).find("line 99 again") != std::string::npos);
+}
+
+namespace {
+bool has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+std::size_t count_of(const std::string& text, std::string_view part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) ++n;
+    return n;
+}
+} // namespace
+
+TEST_CASE("Settings files: a run's log is named by its start time and process id") {
+    TempDir tmp("log_run_name");
+    const fs::path logs = tmp.path / "logs";
+    const std::time_t start = 1765980022; // 2025-12-17 14:00:22 UTC
+    const auto tm = platform::local_time(start);
+    REQUIRE(tm);
+    const std::string prefix = std::format("{:04}{:02}{:02}-{:02}{:02}{:02}-{}", tm->tm_year + 1900, tm->tm_mon + 1,
+                                           tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, platform::process_id());
+    REQUIRE(log::open_run_log(logs, "test", start));
+    CHECK(log::file_path() == logs / (prefix + "-test.log"));
+    log::info("first");
+    log::close_file();
+    CHECK(has(read(logs / (prefix + "-test.log")), "first"));
+}
+
+TEST_CASE("Settings files: the log moves to the character's file with the start copied in") {
+    TempDir tmp("log_switch");
+    const fs::path logs = tmp.path / "logs";
+    REQUIRE(log::open_run_log(logs, "hailstone"));
+    const fs::path start = log::file_path();
+    const std::string prefix = path_utf8(start.filename()).substr(0, path_utf8(start.filename()).size() - 14);
+    CHECK(path_utf8(start.filename()).ends_with("-hailstone.log"));
+    const fs::path mine = logs / (prefix + "_Bob_srv.log");
+    log::info("before the world");
+    REQUIRE(log::switch_run_log("Bob_srv"));
+    CHECK(log::file_path() == mine);
+    platform::update_crash_log_path(); // the crash report's "log:" line follows
+    CHECK(fs::path(platform::crash_log_path()) == mine);
+    log::info("in the world");
+    REQUIRE(log::switch_run_log("Bob_srv")); // the same character's next zone-in: nothing happens
+    log::info("next zone");
+    CHECK(log::run_files() == std::vector<fs::path>{mine, start});
+    log::close_file();
+    const std::string text = read(mine);
+    CAPTURE(text);
+    CHECK(text.find("before the world") < text.find("the lines above were copied from " + path_utf8(start.filename())));
+    CHECK(text.find("the lines above were copied from") < text.find("in the world"));
+    CHECK(count_of(text, "copied from") == 1);
+    CHECK(has(text, "next zone"));
+    const std::string first = read(start);
+    CHECK(has(first, "before the world"));
+    CHECK(has(first, "this run's log goes on in " + path_utf8(mine.filename())));
+    CHECK_FALSE(has(first, "in the world"));
+    // A plain file is not a run: there is nothing to move to.
+    REQUIRE(log::open_file(logs / "plain.log"));
+    CHECK_FALSE(log::switch_run_log("Bob_srv"));
+    CHECK(log::file_path() == logs / "plain.log");
+    log::close_file();
+}
+
+TEST_CASE("Settings files: a second character in one run gets its own log, each naming the other") {
+    TempDir tmp("log_switch_two");
+    const fs::path logs = tmp.path / "logs";
+    REQUIRE(log::open_run_log(logs, "hailstone"));
+    const fs::path start = log::file_path();
+    log::info("start");
+    REQUIRE(log::switch_run_log("Ann_srv"));
+    const fs::path ann = log::file_path();
+    log::info("ann first");
+    REQUIRE(log::switch_run_log("Bob_srv"));
+    const fs::path bob = log::file_path();
+    log::info("bob");
+    REQUIRE(log::switch_run_log("Ann_srv")); // back to the first: written on, not started again
+    CHECK(log::file_path() == ann);
+    log::info("ann again");
+    CHECK(log::run_files() == std::vector<fs::path>{ann, start, bob});
+    log::close_file();
+    const std::string a = read(ann), b = read(bob);
+    const std::string ann_name = path_utf8(ann.filename()), bob_name = path_utf8(bob.filename());
+    CAPTURE(a);
+    CAPTURE(b);
+    CHECK(has(a, "start"));
+    CHECK(a.find("ann first") < a.find("this run's log goes on in " + bob_name));
+    CHECK(a.find("this run logged to " + bob_name + " until now") < a.find("ann again"));
+    CHECK_FALSE(has(b, "start"));
+    CHECK(b.find("this run logged to " + ann_name + " until now") < b.find("bob"));
+    CHECK(has(b, "this run's log goes on in " + ann_name));
+}
+
+TEST_CASE("Settings files: switching characters preserves the log limit, including handoff lines") {
+    test::ScratchDir tmp("log_switch_limit");
+    struct ResetLog {
+        ~ResetLog() {
+            log::close_file();
+            log::set_file_limit(0);
+        }
+    } reset;
+    log::set_file_limit(512);
+    REQUIRE(log::open_run_log(tmp.path(), "hailstone"));
+    REQUIRE(log::switch_run_log("Ann_srv"));
+    const auto ann = log::file_path();
+    SUBCASE("a full file gets no more messages or handoffs") {
+        for (int i = 0; i < 10; ++i) log::info("{}", std::string(100, 'x'));
+    }
+    SUBCASE("many short visits count toward one limit") {
+        for (int i = 0; i < 6; ++i) {
+            REQUIRE(log::switch_run_log("Bob_srv"));
+            REQUIRE(log::switch_run_log("Ann_srv"));
+        }
+    }
+    const std::string full = read(ann);
+    CHECK(count_of(full, "reached its limit") == 1);
+    CHECK(full.size() < 800);
+    REQUIRE(log::switch_run_log("Bob_srv"));
+    REQUIRE(log::switch_run_log("Ann_srv"));
+    log::info("after returning");
+    CHECK(read(ann) == full);
+}
+
+TEST_CASE("Settings files: a run's other logs and a character's last run are found by their names") {
+    TempDir tmp("log_run_files");
+    const fs::path logs = tmp.path / "logs";
+    fs::create_directories(logs);
+    const auto now = fs::file_time_type::clock::now();
+    auto make = [&](const char* name, int hours_ago) {
+        std::ofstream(logs / name) << name;
+        fs::last_write_time(logs / name, now - std::chrono::hours(hours_ago));
+        return logs / name;
+    };
+    const fs::path ann_old = make("20261201-100000-111_Ann_srv.log", 30);
+    make("20261201-100000-111-hailstone.log", 31);
+    make("20261130-080000-2222_Ann_srv.log", 50);
+    const fs::path start = make("20261202-090000-222-hailstone.log", 3);
+    const fs::path ann = make("20261202-090000-222_Ann_srv.log", 1);
+    const fs::path bob = make("20261202-090000-222_Bob_srv.log", 2);
+    make("20261202-090001-222_Ann_srv.log", 40); // another run: a second later
+    for (const char* other : {"hailstone.log", "hailstone.1.log", "20261202-090000-x_Ann.log", "2026120-090000-1_a.log",
+                              "20261202-0900-1_a.log", "20261202-090000-1_.log", "20261202-090000-1.log",
+                              "20261202-090000-1_a.txt"})
+        make(other, 100);
+    make("20261202-090000-222-backup.log", 100);
+    make("20261202-090000-222_Ann.log", 100);
+    CHECK(log::files_of_run(bob) == std::vector<fs::path>{bob, ann, start});
+    CHECK(log::previous_run_file(ann) == ann_old);
+    CHECK(log::previous_run_file(bob).empty());
+    for (const char* other : {"hailstone.log", "20261202-090000-x_Ann.log", "2026120-090000-1_a.log",
+                              "20261202-0900-1_a.log", "20261202-090000-1_.log", "20261202-090000-1.log",
+                              "20261202-090000-1_a.txt"}) {
+        CHECK_MESSAGE(log::files_of_run(logs / other).empty(), other);
+        CHECK_MESSAGE(log::previous_run_file(logs / other).empty(), other);
+    }
+}
+
+TEST_CASE("Settings files: of each log name the newest runs stay, and the recent ones") {
+    TempDir tmp("log_cleanup");
+    const fs::path logs = tmp.path / "logs";
+    fs::create_directories(logs);
+    const auto now = fs::file_time_type::clock::now();
+    auto make = [&](const std::string& name, int hours_ago) {
+        std::ofstream(logs / name) << "old";
+        fs::last_write_time(logs / name, now - std::chrono::hours(hours_ago));
+    };
+    // Eight of Ann's, days old, the newest first, and one an hour old; seven start-up files, days old. Files named
+    // otherwise (an earlier version's) are left alone.
+    for (int i = 0; i < 8; ++i) make("20261201-100000-" + std::to_string(100 + i) + "_Ann_srv.log", 24 * (2 + i));
+    make("20261210-100000-200_Ann_srv.log", 1);
+    for (int i = 0; i < 7; ++i) {
+        const auto prefix = "20261201-100000-" + std::to_string(400 + i);
+        for (const char* suffix : {"-backup.log", "_Ann.log", "_Ann_.log", "-viewer.log"})
+            make(prefix + suffix, 24 * (2 + i));
+    }
+    for (int i = 0; i < 7; ++i) make("20261201-100000-" + std::to_string(300 + i) + "-hailstone.log", 24 * (2 + i));
+    for (const char* other : {"hailstone.log", "hailstone.1.log", "hailstone.1234.log", "viewer.log"})
+        make(other, 24 * 30);
+    REQUIRE(log::open_run_log(logs, "hailstone"));
+    const fs::path mine = log::file_path();
+    log::close_file();
+    CHECK(fs::exists(mine));
+    CHECK(fs::exists(logs / "20261210-100000-200_Ann_srv.log"));
+    for (int i = 0; i < 7; ++i) {
+        const auto prefix = "20261201-100000-" + std::to_string(400 + i);
+        for (const char* suffix : {"-backup.log", "_Ann.log", "_Ann_.log"})
+            CHECK(fs::exists(logs / (prefix + suffix)));
+        CHECK(fs::exists(logs / (prefix + "-viewer.log")) == (i < 5));
+    }
+    for (int i = 0; i < 8; ++i)
+        CHECK_MESSAGE(fs::exists(logs / ("20261201-100000-" + std::to_string(100 + i) + "_Ann_srv.log")) == (i < 4), i);
+    for (int i = 0; i < 7; ++i)
+        CHECK_MESSAGE(fs::exists(logs / ("20261201-100000-" + std::to_string(300 + i) + "-hailstone.log")) == (i < 5),
+                      i);
+    for (const char* other : {"hailstone.log", "hailstone.1.log", "hailstone.1234.log", "viewer.log"})
+        CHECK_MESSAGE(fs::exists(logs / other), other);
 }
 
 TEST_CASE("Settings files: a shared key a character's file still holds moves to hailstone.ini when it has none") {

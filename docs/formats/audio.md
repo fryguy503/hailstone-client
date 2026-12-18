@@ -358,6 +358,7 @@ The sequencer follows the Miles timer callback: 120 ticks a second.
 - Controllers 116/117 are loops (four slots; count 0 = forever; a 117 below 64 closes the loop).
 - Music loops forever (the entry's loop count is 0).
 
+Hailstone passes the SoundFont to TinySoundFont through bounded read and skip callbacks that match its stream API.
 The synthesiser is TinySoundFont with `synthusr.sf2`, so it will not sound identical to Miles' DLS synth.
 
 ## Settings

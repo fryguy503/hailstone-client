@@ -246,6 +246,119 @@ TEST_CASE("shadow cascade cache: drawn early when the kept map no longer covers 
     CHECK(plan(cam, to_light, 2) == 0xFu);
 }
 
+namespace {
+
+// A point inside cascade `c`'s slice of `cam`'s view: `fx`, `fy` across it (-1..1), `fd` along it (0..1).
+glm::vec3 slice_point(const ShadowCamera& cam, const ShadowCascades& s, std::size_t c, float fx, float fy, float fd) {
+    const float near = c == 0 ? cam.near_plane : s.splits[static_cast<int>(c) - 1];
+    const float d = near + (s.splits[static_cast<int>(c)] - near) * fd;
+    const glm::vec2 j = cam.jitter_ndc;
+    return cam.position + cam.forward * d + cam.right * ((fx - j.x) * d * cam.tan_half_x) +
+           cam.up * ((fy - j.y) * d * cam.tan_half_y);
+}
+
+// Whether texel (x, y) of a cascade lies inside its scissor.
+bool in_rect(const ShadowRect& r, float x, float y) {
+    return x >= static_cast<float>(r.x) && y >= static_cast<float>(r.y) &&
+           x < static_cast<float>(r.x + r.width) && y < static_cast<float>(r.y + r.height);
+}
+
+} // namespace
+
+TEST_CASE("shadow cascades: each scissor holds every texel the view can read, and leaves the rest out") {
+    const glm::vec3 to_light = glm::normalize(glm::vec3(0.3f, -0.4f, 0.8f));
+    auto cam = camera_at({100, 200, 30});
+    cam.jitter_ndc = {0.004f, -0.003f};
+    constexpr std::uint32_t kSize = 2048;
+    const auto s = fit_shadow_cascades(cam, to_light, 1200.0f, 1500.0f, kSize);
+    constexpr int kSteps = 6;
+    for (std::size_t c = 0; c < kShadowCascades; ++c) {
+        const ShadowRect& r = s.scissor[c];
+        INFO("cascade " << c);
+        CHECK(r.x + r.width <= kSize);
+        CHECK(r.y + r.height <= kSize);
+        // The view does not reach the whole map: the slice inside its bounding sphere's square.
+        CHECK(std::uint64_t{r.width} * r.height < std::uint64_t{kSize} * kSize);
+        CHECK(shadow_rect_holds(r, s.view_proj[c], s.reach[c], kShadowReadMargin, kSize));
+        for (int k = 0; k < (kSteps + 1) * (kSteps + 1) * (kSteps + 1); ++k) {
+            const float t = 1.0f / static_cast<float>(kSteps);
+            const float fx = -1.0f + 2.0f * t * static_cast<float>(k % (kSteps + 1));
+            const float fy = -1.0f + 2.0f * t * static_cast<float>((k / (kSteps + 1)) % (kSteps + 1));
+            const float fd = t * static_cast<float>(k / ((kSteps + 1) * (kSteps + 1)) % (kSteps + 1));
+            const glm::vec3 q = clip(s.view_proj[c], slice_point(cam, s, c, fx, fy, fd));
+            const float x = (q.x * 0.5f + 0.5f) * static_cast<float>(kSize);
+            const float y = (q.y * 0.5f + 0.5f) * static_cast<float>(kSize);
+            // The point and the farthest texel the shaders read round it (kShadowReadMargin).
+            CHECK(in_rect(r, x - kShadowReadMargin, y - kShadowReadMargin));
+            CHECK(in_rect(r, x + kShadowReadMargin, y + kShadowReadMargin));
+        }
+    }
+    // The first cascade holds the air from the camera on (zone.frag scattered_sun).
+    const glm::vec3 eye = clip(s.view_proj[0], cam.position + cam.forward * 0.25f);
+    CHECK(in_rect(s.scissor[0], (eye.x * 0.5f + 0.5f) * kSize, (eye.y * 0.5f + 0.5f) * kSize));
+}
+
+TEST_CASE("shadow cascades: a kept cascade's scissor has its padding's room to move") {
+    const glm::vec3 to_light = glm::normalize(glm::vec3(0.3f, -0.4f, 0.8f));
+    const auto cam = camera_at({100, 200, 30});
+    constexpr std::uint32_t kSize = 2048;
+    const std::array<float, kShadowCascades> padding{0.0f, 0.0f, 0.1f, 0.1f};
+    const auto plain = fit_shadow_cascades(cam, to_light, 1200.0f, 1500.0f, kSize);
+    const auto padded = fit_shadow_cascades(cam, to_light, 1200.0f, 1500.0f, kSize, padding);
+    CHECK(padded.scissor[0] == plain.scissor[0]);
+    // The room: the padding's share of the view, from the slice's rectangle on each side.
+    const float room = static_cast<float>(kSize) * 0.1f / (2.0f * 1.1f);
+    for (std::size_t c = 2; c < kShadowCascades; ++c) {
+        const ShadowRect& r = padded.scissor[c];
+        const ShadowRect inner = shadow_rect(padded.view_proj[c], padded.reach[c], kShadowReadMargin, kSize);
+        CHECK(static_cast<float>(inner.x - r.x) >= room - 1.0f);
+        CHECK(static_cast<float>(r.x + r.width - inner.x - inner.width) >= room - 1.0f);
+        CHECK(static_cast<float>(r.width) < static_cast<float>(kSize));
+    }
+}
+
+TEST_CASE("shadow cascade cache: a kept cascade keeps its scissor; a view past it draws it again") {
+    const glm::vec3 to_light = glm::normalize(glm::vec3(0.3f, -0.4f, 0.8f));
+    ShadowCascadeCache cache;
+    const auto cam = camera_at({100, 200, 30});
+    auto fit = [&](const ShadowCamera& c) {
+        return fit_shadow_cascades(c, to_light, 1200.0f, 1500.0f, 2048, cache.padding());
+    };
+    auto first = fit(cam);
+    REQUIRE(cache.plan(first, to_light, 2048, 1) == 0xFu);
+    // A frame neither far cascade is due: both keep the scissors their maps were drawn in.
+    bool kept = false;
+    for (int i = 0; i < 8 && !kept; ++i) {
+        auto s = fit(cam);
+        if (cache.plan(s, to_light, 2048, 1) != 3u) continue;
+        kept = true;
+        CHECK(s.scissor[2] == first.scissor[2]);
+        CHECK(s.scissor[3] == first.scissor[3]);
+    }
+    REQUIRE(kept);
+    // Turned further than the scissors' room: what the view reads of the far cascades has left them.
+    auto turned = cam;
+    constexpr float kTurn = 0.2f; // radians
+    turned.forward = glm::vec3(std::cos(kTurn), std::sin(kTurn), 0.0f);
+    turned.right = glm::vec3(std::sin(kTurn), -std::cos(kTurn), 0.0f);
+    auto s = fit(turned);
+    CHECK(!shadow_rect_holds(first.scissor[3], first.view_proj[3], s.reach[3], kShadowReadMargin, 2048));
+    CHECK((cache.plan(s, to_light, 2048, 1) & 0xCu) == 0xCu);
+}
+
+// The read margin's numbers are the shaders' (shaders/lighting.glsl shadow_visibility): the normal offset and the soft
+// edge's widest filter step.
+TEST_CASE("shadow cascades: the scissor's read margin follows the shaders") {
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/shaders/lighting.glsl", std::ios::binary);
+    REQUIRE(in);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    CHECK(kShadowNormalOffsetTexels == 1.5f);
+    CHECK(text.find("n * (texel[c] * 1.5)") != std::string::npos);
+    CHECK(kShadowSoftEdgeMax == 2.3f);
+    CHECK(text.find("0.72, 2.3)") != std::string::npos);
+    CHECK(kShadowReadMargin == doctest::Approx(kShadowNormalOffsetTexels + kShadowSoftEdgeMax + kShadowBilinearReach));
+}
+
 // display.shadow_keep is switched in the game (the Options window): ClientApp reads it from the scene options each
 // frame (ShadowCascadeCache::set_enabled), so it applies at once.
 TEST_CASE("shadow cascades: both UI packs' Options windows offer keeping the far cascades") {

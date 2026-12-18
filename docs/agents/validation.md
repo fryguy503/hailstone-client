@@ -142,8 +142,8 @@ $env:HAILSTONE_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::N
 .\build-msvc\hailstone\hailstone.exe --ui-demo chars --frames 20 --screenshot chars.png --validation
 ```
 
-Inspect `screenshots/chars.png` and `logs/viewer.log` under the scratch data
-folder. Normal client runs log to `logs/hailstone.log`.
+Inspect `screenshots/chars.png` and `logs/<start>-<pid>-viewer.log` under the scratch data
+folder. Normal client runs log to `logs/<start>-<pid>-hailstone.log`, then `<start>-<pid>_<character>_<server>.log`.
 
 | Task | Runtime check |
 |---|---|

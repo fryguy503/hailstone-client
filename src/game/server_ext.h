@@ -219,6 +219,8 @@ public:
     virtual std::optional<std::string> merchant_level(const net::GameConnection&, const net::Item&) const {
         return std::nullopt;
     }
+    virtual std::optional<std::string> aa_string(const net::GameConnection&, std::uint32_t,
+                                                 std::uint32_t) const { return std::nullopt; }
     virtual std::optional<std::string> zone_display_name(const net::GameConnection&, std::uint32_t,
                                                          std::uint32_t) const { return std::nullopt; }
     virtual std::optional<std::string> item_flags(const net::GameConnection&, const net::Item&,

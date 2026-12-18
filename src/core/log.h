@@ -2,10 +2,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hailstone::log {
 
@@ -22,18 +24,37 @@ void write(Level level, std::string_view message);
 // and the recent lines a crash report copies, are written either way. hailstone_tests turns it off, so a run's
 // thousands of expected warnings do not bury its report (tests/test_main.cpp).
 void set_console(bool on);
-// Also writes every line to `path` from now on (the client's logs/hailstone.log), as well as to stdout and stderr.
-// The earlier runs' files are kept as <name>.1<ext> to <name>.3<ext> (hailstone.1.log is the last run's). A program
-// that runs while another holds `path` (a second client; <name>.lock beside it is the lock) leaves it alone and
-// writes <name>.<process id><ext> instead; such files are removed at a later open, but for the newest 5 and those
-// written in the last day. A run's file stops at a size limit (100 MiB), with a last line saying so; the lines after
-// it go to stdout and stderr only. False when the file cannot be created: the log then goes to stdout and stderr
-// only.
+// Also writes every line to `path` itself from now on (started empty), as well as to stdout and stderr; for tests
+// and tools. A file stops at a size limit (100 MiB), with a last line saying so; the lines after it go to stdout and
+// stderr only. False when the file cannot be created: the log then goes to stdout and stderr only.
 bool open_file(const std::filesystem::path& path);
+// The run's log in `dir` (the client's logs/): <YYYYMMDD-HHMMSS>-<process id>-<name>.log, the time being `start`'s
+// in the player's time zone, so a run's files sit together (this one first) and the runs come in the order they
+// started. Old run logs go first: of each name the newest 5 stay, and any written in the last day. False as
+// open_file.
+bool open_run_log(const std::filesystem::path& dir, std::string_view name, std::time_t start);
+bool open_run_log(const std::filesystem::path& dir, std::string_view name); // started now
+// Moves the log to the run's file <prefix>_<name>.log (`name` <character>_<server>, at a character's zone-in); nothing
+// happens when it already writes that file. From the run's first file, the lines written so far are copied into the
+// new one, so it holds the whole run, and the first file gets a last line naming it. From another switch's file (a
+// second character or server in one run), nothing is copied: each file gets a line naming the other. A file this run
+// already wrote (back to the first character) is written on. False, and the log stays where it was, when the file
+// cannot be created or no run log is open (open_file).
+bool switch_run_log(std::string_view name);
 // The size at which the file stops (0: the default, 100 MiB); for tests.
 void set_file_limit(std::uint64_t bytes);
 // The file the log writes to (empty when none).
 std::filesystem::path file_path();
+// The files this run's log is in, the one written now first, then the others it wrote (the start-up file, earlier
+// characters'); empty when none.
+std::vector<std::filesystem::path> run_files();
+// The run logs of the run that wrote `file` (the files beside it with its <YYYYMMDD-HHMMSS>-<pid> prefix), `file`
+// first and then the last written first; empty when `file` is not named as a run log.
+std::vector<std::filesystem::path> files_of_run(const std::filesystem::path& file);
+// The last written run log beside `file` of the same name from another run (the character's last run); empty when
+// there is none.
+std::filesystem::path previous_run_file(const std::filesystem::path& file);
+// Closes the file.
 void close_file();
 // The last lines written (at most 16, each cut to 199 characters), oldest first, one per line, into `out` (always
 // NUL-terminated); the length written. It takes no lock and allocates nothing, so a crash handler may call it

@@ -66,12 +66,21 @@ struct FrameGenStats {
     const char* present_mode = "";
 };
 
+// The images asked for on a headless surface (VK_EXT_headless_surface: SDL's offscreen driver, every headless run and
+// bench). Mesa's headless swapchain skips an image once after its present, so with N images it hands back the image
+// presented one frame earlier once every 2^N - 1 frames, and that frame waits for the one before it on the GPU: with 5
+// images 3.2 % of frames take a whole extra GPU frame. 12 images make it once in 4095 frames, past any --bench run.
+inline constexpr std::uint32_t kHeadlessSwapchainImages = 12;
+
 // The swapchain's image count for a surface's limits (`max_count` 0: none): one more than the minimum, as before, and
 // one more again with frame generation, which holds two images per real frame (the generated one and the real one).
 // With min + 2 images an application may wait without a timeout for its second (the Vulkan rule: at most
-// count - minImageCount images held at once).
-constexpr std::uint32_t swapchain_image_count(std::uint32_t min_count, std::uint32_t max_count, bool frame_gen) {
+// count - minImageCount images held at once). A headless surface gets at least kHeadlessSwapchainImages; a window's
+// surface keeps the count above.
+constexpr std::uint32_t swapchain_image_count(std::uint32_t min_count, std::uint32_t max_count, bool frame_gen,
+                                              bool headless = false) {
     std::uint32_t n = min_count + 1 + (frame_gen ? 1u : 0u);
+    if (headless && n < kHeadlessSwapchainImages) n = kHeadlessSwapchainImages;
     if (max_count != 0 && n > max_count) n = max_count;
     return n;
 }

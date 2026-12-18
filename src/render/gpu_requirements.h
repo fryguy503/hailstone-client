@@ -72,4 +72,9 @@ struct InstanceExtensions {
 InstanceExtensions choose_instance_extensions(const std::vector<std::string>& wanted,
                                               const std::vector<std::string>& offered);
 
+// Whether the window's surface is a headless one, from the instance extensions the window asks for: SDL's offscreen
+// video driver makes its surface with vkCreateHeadlessSurfaceEXT and is the only driver that asks for
+// VK_EXT_headless_surface (a window on a display asks for its window system's surface extension instead).
+bool headless_surface(const std::vector<std::string>& window_extensions);
+
 } // namespace hailstone::render

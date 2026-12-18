@@ -8,7 +8,10 @@ local C = T.color
 local KEY = "Quest Tracker"
 local HEAD, FOOT, PAD = 28, 25, 9
 local EMPTY = {}
-local watched, achievements = EMPTY, EMPTY
+-- What the tracker shows, in fields: Q.getTracked makes a new list each draw, and a fresh table stored in a file-level
+-- local is made old at once (Lua's generational collector), garbage only a major collection frees.
+local shown = { watched = EMPTY }
+local achievements = EMPTY
 
 local function openJournal(task)
   if not task then API.windows.Show("TaskWnd", true); return end
@@ -185,7 +188,7 @@ end
 
 local OPTS = {
   shown = function()
-    return Q.trackerVisible() and (#watched + #achievements > 0 or ui.GetSetting("tasks.tracker.visible") == "1")
+    return Q.trackerVisible() and (#shown.watched + #achievements > 0 or ui.GetSetting("tasks.tracker.visible") == "1")
   end,
   size = function() return 300, 350 end,
   place = function(W, H, w, h, s)
@@ -203,6 +206,7 @@ local OPTS = {
 }
 
 local function draw(x, y, w, h, s)
+  local watched = shown.watched
   local count = #watched + #achievements
   local label = T.Fit("Objectives (" .. count .. ")", w - 104 * s, T.font.small)
   T.Text(x + PAD * s, y + 6 * s, label, C.heading, T.font.small)
@@ -271,7 +275,7 @@ end
 ui.window("Quest Tracker", function()
   if not API.session.InGame() then A.reset(); return end
   -- A hidden tracker reads no quest or achievement progress.
-  watched = Q.trackerVisible() and Q.getTracked(Q.tasks()) or EMPTY
+  shown.watched = Q.trackerVisible() and Q.getTracked(Q.tasks()) or EMPTY
   achievements = A.rows()
   hud.Window(nil, KEY, OPTS, draw)
 end)

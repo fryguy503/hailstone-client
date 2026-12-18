@@ -1134,11 +1134,12 @@ The lists below name only what is still missing (checked against the registered 
 
 ## Code health
 
-- [ ] **Name each client's log by character and server** (`hailstone_<character>_<server>.log`, docs/layout.md
-  "logs/"). Several clients at once write `hailstone.log` and `hailstone.<pid>.log`, so finding the one for a given
-  character is hard. To settle: the name before a character is in the world (login, character select), the
-  rename or new file when the character or server changes, the `.1` to `.3` rotation and the old-file cleanup per
-  name, characters in file names (`platform`'s path rules), and what bug reports bundle.
+- [x] **Name each client's log by character and server** (docs/layout.md "logs/"). Named
+  `<YYYYMMDD-HHMMSS>-<pid>-hailstone.log` until the character first enters the world, then
+  `<YYYYMMDD-HHMMSS>-<pid>_<character>_<server>.log` with the start copied in (`log::switch_run_log`), so a run's
+  files sit together; a second character or server in one run gets its own file, each naming the other; no locks
+  or rotation, the newest 5 of each name kept (and the last day's); names as the chat log's (`sanitize_file_name`);
+  bug and crash reports bundle every file of the run.
 - [x] **Shared asset cache** (`assets.shared_memory`, docs/layout.md "Shared archive memory"). Server-overlay archives and inflated character WLDs mapped from a content-addressed cache shared by clients; animation keys read from the mapping.
 - [ ] **Shared asset cache, open** (docs/unknowns.md "Shared archive memory").
   - Live Windows and macOS sessions.

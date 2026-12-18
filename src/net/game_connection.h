@@ -11,6 +11,7 @@
 //
 // Not thread-safe; call update() every frame.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -4604,7 +4605,12 @@ private:
         std::int64_t autojoin_deadline = 0;
         std::int64_t next_join = 0;
         bool quiet_summary = false;
-        std::int64_t send_after = 0;
+        // Stock UCS counts named and numbered sends together. Keep one of its four base
+        // attempts per minute for the player, who is never throttled by this client rule.
+        std::array<std::int64_t, 3> send_slots{};
+        void note_send(std::int64_t now) {
+            *std::min_element(send_slots.begin(), send_slots.end()) = now + 60000;
+        }
         std::int64_t receive_window = 0;
         int received = 0;
     } addon_ucs_;

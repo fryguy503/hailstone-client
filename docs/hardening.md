@@ -276,5 +276,5 @@ clients. Tracing adds overhead, so compare normal memory from the client logs to
    allocation stack.
 4. Inspect VirtualAlloc Commit LifeTimes for large committed regions outside those heap allocations.
 
-Keep the route's `hailstone.log`. Native heap allocations, allocator-retained commit and graphics-driver regions are
+Keep the route's log (`logs/<start>-<pid>_<character>_<server>.log`). Native heap allocations, allocator-retained commit and graphics-driver regions are
 distinct categories: do not count the same bytes twice. The trace alone does not say which one explains a gap.

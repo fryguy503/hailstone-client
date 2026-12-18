@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1315,7 +1316,8 @@ TEST_CASE("Lua UI: images draw only live textures the client handed out") {
             for (const ImDrawList* list : data->CmdLists)
                 for (const ImDrawCmd& cmd : list->CmdBuffer) {
                     if (cmd.ElemCount == 0) continue;
-                    const ImTextureID id = cmd.GetTexID();
+                    // This headless test has no renderer to upload the font atlas.
+                    const ImTextureID id = cmd.TexRef.GetTexID();
                     if (id == reinterpret_cast<ImTextureID>(&live)) ++live_draws;
                     else if (id != font) ++other_draws;
                 }
@@ -1364,9 +1366,10 @@ TEST_CASE("Lua UI: ui.Image takes a tint") {
             plain_cols.clear();
             for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
                 for (const ImDrawCmd& cmd : list->CmdBuffer) {
-                    auto* out = cmd.GetTexID() == reinterpret_cast<ImTextureID>(&tinted) ? &tinted_cols
-                                : cmd.GetTexID() == reinterpret_cast<ImTextureID>(&plain) ? &plain_cols
-                                                                                          : nullptr;
+                    // Read the reference before upload, as in the texture lifetime test above.
+                    const ImTextureID id = cmd.TexRef.GetTexID();
+                    auto* out = id == reinterpret_cast<ImTextureID>(&tinted) ? &tinted_cols
+                                : id == reinterpret_cast<ImTextureID>(&plain) ? &plain_cols : nullptr;
                     for (unsigned e = 0; out && e < cmd.ElemCount; ++e)
                         out->push_back(list->VtxBuffer[static_cast<int>(cmd.VtxOffset + list->IdxBuffer[static_cast<int>(cmd.IdxOffset + e)])].col);
                 }
@@ -1415,6 +1418,34 @@ bool run_pack_frames(const std::string& name, const std::string& script, int fra
 }
 } // namespace
 
+TEST_CASE("Lua UI: proportional table columns have finite widths on the first frame") {
+    CHECK(run_pack_frames("lua_ui_proportional_columns", R"lua(
+ui.window('Widths', function()
+    ui.SetNextWindowSize(420, 300)
+    ui.Begin('Widths')
+    if ui.BeginTable('columns', 2, ui.TableFlags.SizingStretchProp | ui.TableFlags.Borders) then
+        ui.TableSetupColumn('A')
+        ui.TableSetupColumn('B')
+        ui.TableHeadersRow()
+        ui.TableNextRow()
+        ui.TableNextColumn()
+        ui.Text('first')
+        ui.TableNextColumn()
+        ui.Text('second')
+        ui.EndTable()
+        done = true
+    end
+    ui.End()
+end)
+)lua", 2, [](int frame) {
+        if (frame == 0) return;
+        const auto* window = ImGui::FindWindowByName("Widths");
+        REQUIRE(window);
+        CHECK(std::isfinite(window->DC.CursorMaxPos.x));
+        CHECK(std::isfinite(window->DC.IdealMaxPos.x));
+    }));
+}
+
 TEST_CASE("Lua UI: ImGui's internal window flags are not a script's, and unbalanced ends are refused") {
     CHECK(run_pack_frames("lua_ui_api_flags_test", "ui.window('F', function()\n"
                                                    "  ui.Begin('F', nil, 1 << 26 | 1 << 27 | 1 << 28)\n"
@@ -1447,7 +1478,11 @@ TEST_CASE("Lua UI: a script ends only its own windows, and what it leaves open s
                           "  done = true\n"
                           "end)\n",
                           3, [&](int i) {
-                              if (i == 0) return;
+                              if (i == 0) {
+                                  // Match ImGuiLayer: this script deliberately omits End to exercise recovery.
+                                  ImGui::GetIO().ConfigErrorRecoveryEnableAssert = false;
+                                  return;
+                              }
                               ImGuiWindow* b = ImGui::FindWindowByName("B");
                               if (!b) return;
                               seen = true;

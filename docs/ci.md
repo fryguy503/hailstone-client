@@ -121,6 +121,9 @@ the code building with Clang and Apple Clang (AGENTS.md's portability rules).
   a log file a test opens get every line either way.
 - With `HAILSTONE_TEST_TRACE` set, each case's name goes to stderr as it starts (`tests/test_main.cpp`), so the last
   `[test]` line names a case that crashed the process before doctest's report.
+- To run the local hosted installation regression, build `hailstone_addon_install_local` and `MQ2Example` and set
+  `HAILSTONE_TEST_ADDON_BIN` to the absolute build directory for `tools/checks.sh ui-api`. The test installs a
+  host and a portable add-on into a temporary folder, then updates it with a platform-specific package.
 - The browser test against the real CEF helper runs when the build has it (`HAILSTONE_BROWSER`). On Linux without
   a display it uses Chromium's headless platform.
 - The server plugins live in repositories of their own (projecthailstone/hailstone-nms and the private
@@ -305,7 +308,9 @@ slower), then three times at 1920x1080 with `--no-vsync`, 600 frames each in the
 keeps each measure's median. The
 window is SDL's offscreen video driver (Vulkan's `VK_EXT_headless_surface`): the timer's service has no display, and
 a compositor's pacing would differ from night to night. Its settings are the build tree's own `hailstone.ini`
-(docs/layout.md), not the player's.
+(docs/layout.md), not the player's. On that surface the swapchain has 12 images and frames are timed present to
+present (docs/dev-ui.md "The performance window"); p99 and max from nights before that change carry a driver-made
+wait on one frame in 31 and are not comparable with later nights.
 
 Each scene's mean and p99 frame time, resident memory and GPU allocations are compared with the median of its last
 seven nights (none before three). The client scene's frame times are only recorded: on one build they ran from 3 to 7

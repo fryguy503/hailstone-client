@@ -2,10 +2,77 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace hailstone::render {
+
+namespace {
+
+// A point's place in a `map_size` map under `view_proj`, in texels, and its depth.
+glm::vec3 map_texel(const glm::mat4& view_proj, const glm::vec3& p, std::uint32_t map_size) {
+    const glm::vec4 q = view_proj * glm::vec4(p, 1.0f);
+    const float size = static_cast<float>(map_size);
+    return {(q.x / q.w * 0.5f + 0.5f) * size, (q.y / q.w * 0.5f + 0.5f) * size, q.z / q.w};
+}
+
+// The points that bound what the view reads of a slice from `near` to `far` along the view (kShadowReachPoints).
+std::array<glm::vec3, kShadowReachPoints> reach_points(const ShadowCamera& camera, float near, float far,
+                                                       bool from_camera) {
+    std::array<glm::vec3, kShadowReachPoints> out{};
+    const float tan_x = camera.tan_half_x * (1.0f + std::abs(camera.jitter_ndc.x));
+    const float tan_y = camera.tan_half_y * (1.0f + std::abs(camera.jitter_ndc.y));
+    std::size_t k = 0;
+    for (float d : {near, far})
+        for (float sx : {-1.0f, 1.0f})
+            for (float sy : {-1.0f, 1.0f})
+                out[k++] = camera.position + camera.forward * d + camera.right * (sx * d * tan_x) +
+                           camera.up * (sy * d * tan_y);
+    out[k] = from_camera ? camera.position : out[0];
+    return out;
+}
+
+// How many texels a kept cascade's scissor grows by for its padding: the room its view has for the camera to move.
+float padding_room(float padding, std::uint32_t map_size) {
+    const float p = std::max(padding, 0.0f);
+    return static_cast<float>(map_size) * p / (2.0f * (1.0f + p));
+}
+
+} // namespace
+
+ShadowRect shadow_rect(const glm::mat4& view_proj, std::span<const glm::vec3> points, float margin,
+                       std::uint32_t map_size) {
+    glm::vec2 lo(std::numeric_limits<float>::max());
+    glm::vec2 hi(std::numeric_limits<float>::lowest());
+    for (const glm::vec3& p : points) {
+        const glm::vec2 t(map_texel(view_proj, p, map_size));
+        lo = glm::min(lo, t);
+        hi = glm::max(hi, t);
+    }
+    const float size = static_cast<float>(map_size);
+    lo = glm::clamp(glm::floor(lo - margin), 0.0f, size);
+    hi = glm::clamp(glm::ceil(hi + margin), lo, glm::vec2(size));
+    ShadowRect r;
+    r.x = static_cast<std::uint32_t>(lo.x);
+    r.y = static_cast<std::uint32_t>(lo.y);
+    r.width = static_cast<std::uint32_t>(hi.x - lo.x);
+    r.height = static_cast<std::uint32_t>(hi.y - lo.y);
+    return r;
+}
+
+bool shadow_rect_holds(const ShadowRect& rect, const glm::mat4& view_proj, std::span<const glm::vec3> points,
+                       float margin, std::uint32_t map_size) {
+    const glm::vec2 lo(static_cast<float>(rect.x), static_cast<float>(rect.y));
+    const glm::vec2 hi = lo + glm::vec2(static_cast<float>(rect.width), static_cast<float>(rect.height));
+    for (const glm::vec3& p : points) {
+        const glm::vec3 t = map_texel(view_proj, p, map_size);
+        if (t.x - margin < lo.x || t.y - margin < lo.y || t.x + margin > hi.x || t.y + margin > hi.y || t.z < 0.0f ||
+            t.z > 1.0f)
+            return false;
+    }
+    return true;
+}
 
 ShadowCascades fit_shadow_cascades(const ShadowCamera& camera, const glm::vec3& to_light, float distance,
                                    float caster_reach, std::uint32_t map_size,
@@ -53,6 +120,9 @@ ShadowCascades fit_shadow_cascades(const ShadowCamera& camera, const glm::vec3& 
         out.view_proj[c] = snap * vp;
         out.splits[static_cast<int>(c)] = depth[c + 1];
         out.texel_world[static_cast<int>(c)] = 2.0f * radius / static_cast<float>(map_size);
+        out.reach[c] = reach_points(camera, depth[c], depth[c + 1], c == 0);
+        out.scissor[c] = shadow_rect(out.view_proj[c], out.reach[c],
+                                     kShadowReadMargin + padding_room(padding[c], map_size), map_size);
     }
     return out;
 }
@@ -80,18 +150,10 @@ std::uint32_t ShadowCascadeCache::plan(ShadowCascades& fitted, const glm::vec3& 
             bool redraw = interval <= 1 || (frame + c) % interval == 0 || frame - drawn_[c] >= interval;
             // The light moved more than about a quarter of a degree since the map was drawn.
             if (!redraw && glm::dot(to_light, to_light_[c]) < 0.99999f) redraw = true;
-            // Every corner of the slice the camera sees now, inside the kept map, short of its edge by the filter's
-            // reach (a few texels).
-            if (!redraw) {
-                const float margin = 4.0f * 2.0f / static_cast<float>(map_size);
-                for (const glm::vec3& p : fitted.corners[c]) {
-                    const glm::vec4 q = view_proj_[c] * glm::vec4(p, 1.0f);
-                    if (std::abs(q.x) > 1.0f - margin || std::abs(q.y) > 1.0f - margin || q.z < 0.0f || q.z > 1.0f) {
-                        redraw = true;
-                        break;
-                    }
-                }
-            }
+            // All the camera now reads of it inside the scissor the kept map was drawn in, short of its edge by what
+            // the shaders read round a point.
+            if (!redraw && !shadow_rect_holds(scissor_[c], view_proj_[c], fitted.reach[c], kShadowReadMargin, map_size))
+                redraw = true;
             if (redraw) draw |= 1u << c;
         }
     }
@@ -100,10 +162,12 @@ std::uint32_t ShadowCascadeCache::plan(ShadowCascades& fitted, const glm::vec3& 
             view_proj_[c] = fitted.view_proj[c];
             to_light_[c] = to_light;
             texel_[c] = fitted.texel_world[static_cast<int>(c)];
+            scissor_[c] = fitted.scissor[c];
             drawn_[c] = frame;
         } else {
             fitted.view_proj[c] = view_proj_[c];
             fitted.texel_world[static_cast<int>(c)] = texel_[c];
+            fitted.scissor[c] = scissor_[c];
         }
     }
     valid_ = true;

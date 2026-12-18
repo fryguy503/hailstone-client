@@ -58,6 +58,7 @@ struct ClientOptions {
     std::string move_test;          // testing (app/movement_test.h): speed, jump, fall:H, swim
     bool show_stats = false;        // open the developer character / stats window
     int max_fps = 0;                // > 0: at most this many frames a second (the physics is per frame)
+    bool max_fps_given = false;     // --max-fps was given: max_fps holds for this run over display.max_fps, 0 too
     int load_stall_ms = 0;          // > 0: sleep this long after loading a zone (testing slow loads)
     float watch_turn = 0.0f;        // testing: with --watch door..., view from this many degrees around
     int auto_door = 0;              // testing: walk to and click the nearest door after zoning in (2: hinged doors only)

@@ -9,7 +9,8 @@ Open an issue, or use `/bugreport` in the client (it saves a zip in `bug-reports
 - what you did, what you expected and what happened
 - your OS, GPU and driver version
 - the server type (standard EQEmu or other)
-- `logs/hailstone.log` from the Hailstone folder (remove anything private)
+- the log from the Hailstone folder's `logs/`: `<start>-<pid>_<character>_<server>.log`, or
+  `<start>-<pid>-hailstone.log` for a problem before entering the world (remove anything private)
 
 Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
 
