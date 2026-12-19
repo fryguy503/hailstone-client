@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.7-bastion.5
+
+- Apply advanced graphics settings in Options with a zone reload. The client restores the previous settings if the new configuration fails.
+- Set separate particle levels for solo play, groups and raids. Character Effect Lights controls how many weapon and character effects light the scene.
+- Carried lights and weapon glows are steadier. Bard epic notes stand upright, equipment particles appear in the model viewer, and Iksar skeletons in The Grey have transparent gaps between their teeth.
+- Refreshing levitation keeps you aloft. Movement recovers at the Dragon Necropolis ledge. Light falls can play a flinch and environmental damage can show the amount in chat.
+- Joined chat channels keep their numbers through zoning. Each saved server has its own limit for add-on chat traffic.
+- Supported server add-ons can show nameplate indicators for invisibility detection, pacification and mesmerization, and temporarily replace a conflicting optional plugin.
+
 ## 0.7.7-bastion.4
 
 - Character Lamp Light offers Fast and Exact in both interfaces. Fast reduces per-pixel work for distant unshadowed lamps. Coarse Lamp Light now activates only when enough lamps are in view to save GPU time.
@@ -54,10 +63,21 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- Server plugins can now replace a conflicting optional plugin for the current server. Both can stay installed.
+- Choose **Add-on UCS** in each saved server's login settings. The default is 3 messages per minute unless a server add-on requests another allowance. Check **Do not allow add-ons to override** to keep 3, choose a fixed limit of 1–1,000, or turn add-on UCS Off. All add-ons share the limit. The server still enforces its own chat rules.
+- The bard epic 1.0's musical notes now appear upright. This also fixes upside-down sprites on other classic weapons and environmental effects such as torch flames. The model viewer shows equipped items' particles again.
+- In a crowd, such as a busy Bazaar, the glow a weapon effect casts on the ground no longer flickers when you stand farther away, and far more of them light the ground: up to 32 instead of 4. The glows that light the scene are now kept from frame to frame, and one that comes or goes fades in or out. **Character Effect Lights** in Options sets how many (0 to 32); fewer is faster in a crowd.
+- Movement: fixed getting stuck halfway under the ledge past the water in Dragon Necropolis.
+- Graphics settings that used to need a restart (anti-aliasing's MSAA, the upscaler, the Advanced rendering choices such as the rendering preset, water reflections and ray-traced lighting) can now be applied in the game: change as many as you like, then press **Apply** in Options. The zone loads again with all of them. Apply checks the server’s add-on rules before switching upscalers. Driver recovery keeps the last applied provider. If the new device cannot be created or fails soon after Apply, the previous settings are restored.
+- Animation packs: the animations a pack's file holds but its manifest does not use no longer fill the log. `--verbose` lists them, one line per file.
+- Particle sets: Options can give spell, environment and actor particles different settings for solo play, a group and a raid, and the client switches as you join or leave a group or raid. Settings left at "Same as solo" keep your normal choice, so you can turn particles down in raids and keep them up in groups.
+- You stay in channels you joined with `/join` when you zone, with the same channel numbers. Your `/autojoin` list still controls which channels you join at login.
+- Refreshing levitation with a clicky before the buff expires no longer drops you to the ground.
 - Logs are named by when the client started, its process id and, once a character enters the world, the character and server: `logs/20261217-140322-12345-hailstone.log` for the start, then `logs/20261217-140322-12345_Bob_myserver.log` with the start, login and character select copied in. Each window of a box set has its own files, side by side, and finding a character's log no longer means opening each one. The 100 MiB limit per file still applies when switching back to a character. The newest 5 of each name are kept, and any from the last day. Bug and crash reports bundle every log of the run. The old `hailstone.log`, `hailstone.1.log` and the like are no longer written and can be deleted.
 - With the depth pre-pass on, the sky takes far less GPU time in outdoor zones with blended ground details, such as Umbral Plains: it is now shaded only where it shows. The picture is the same.
 - Sun and moon shadows take less GPU time in the modern lighting: each shadow cascade is drawn only where the view can read it, about half of its map. The shadows are the same.
 - Coarse Lamp Light now works only where the view has enough lamp light to gain from it, as in a lit town, and steps aside in woods and open land where it cost GPU time and saved nothing. There the light is exactly as with the option off.
+- On servers with a supporting add-on, custom NPC nameplates can show an eye for **Sees your invis**, a dove for **Pacified** and a Z for **Mezzed**. In Modern, open **Nameplate Manager → Design → Shared defaults → Indicators** to change them.
 - Modern lighting uses less GPU time for ambient occlusion by sampling lower-resolution depth farther from each pixel. Fine shading can change slightly, especially in close views of dense grass.
 - `--max-fps 0` now runs without a frame cap even when the Options window has one set; before, the saved cap stayed. Invalid values now give an error instead of silently changing the cap.
 - `--bench` times each frame from one present to the next, so a capped run shows its late frames instead of the cap, and headless runs ask for more swapchain images so their p99 and slowest frame no longer show a driver-made wait.
@@ -74,6 +94,8 @@
 - `/debug_weather_show rain`, `storm`, `snow`, `blizzard` or `none` shows that weather in the current zone on your own screen, to check the weather effects; `/debug_weather_show off` gives the server's weather back.
 - Characters standing still no longer jerk every few seconds: their idle fidget (looking around, shifting weight) now plays out, as in the original, where the stand cut it off on its first frame and snapped back to the start of the standing loop.
 - For add-on authors: `tools/make_addon_simple.py` makes, signs and checks any add-on's release in one go, in `~/hailstone-release/<name>` unless `--out` says otherwise, and `make_animation_addon.py` no longer needs `--out` either. Both print where the release and the keys are, and neither makes a signing key unless `--new-key` asks for one, so a release is never signed by mistake with a key players' clients refuse.
+- In modern lighting, the light you carry no longer makes your hair (or the back of your head) flicker while you run in the dark: it now shines from just above your head instead of from inside your body, with a little fill so your face stays out of shadow. The same goes for every character carrying a light. `/debug_light_carriedlight` compares it with the old placement.
+- A light fall (under 1% of your maximum HP, such as landing a jump while heavily loaded) now plays a small flinch instead of the heavy hit (Options > General "Light Falls Flinch", on by default). "Show Environment Damage" (off by default) adds the damage to the falling, drowning, lava and other environmental lines.
 - `/debug_animtrace` logs a character's animation every frame for a few seconds, for finding where a character's movement jerks.
 - Animation packs: a nuke animation that a pack picks at random no longer starts over on every proc (a weapon proc, or a defensive proc such as Pestilent Pustules' on every hit taken), including after a step or two. A spell animation asked again while it still plays goes on, as the game's own does.
 - Animation packs: a manifest's `[clip game:<code>]` section sets the speed and looping of the game's own animation where a rule plays it (`-> game:L02`), and a pack's animation named by a clip code (`L01`) now takes its own `[clip L01]` settings, which were ignored.
@@ -107,6 +129,7 @@
 - Cinematic grass now grows in uneven tufts, with warmer light through the tips. Ground textures blend more naturally and labelled clothing, skin, fur and metal respond differently to sunlight. These effects follow **Mist and world interactions** in modern lighting.
 - Both UI packs now offer **Ray-traced indirect lighting** on supported Vulkan GPUs. It defaults to off even on Cinematic. Restart the client after changing the switch.
 - Fixed pale rims on hair, fur and clothing under enhanced and Cinematic lighting. Glossy equipment keeps its reflections.
+- Iksar skeletons in The Grey no longer show bright pink between their teeth.
 - Cinematic now adds local character lighting, softer sun shadows, less repetitive terrain and adaptive interior colour. Both Display menus have separate switches for this lighting and for mist, ripples, tracks and other environmental effects. Restart to apply.
 - Optional GPU culling now splits large groups of scenery that share a material, reducing the time spent selecting draws in Greater Faydark.
 - Both UI packs now offer optional graphics presets and individual controls for adaptive GPU culling, distant character animation, texture streaming and enhanced lighting. Restart to apply them.

@@ -21,6 +21,8 @@ struct Fake final : game::ServerExtension {
     std::string tag;
     bool take_commands = false, retry = false, blocks_song = false;
     std::optional<bool> caster;
+    std::uint32_t ucs_limit = 0;
+    std::uint32_t addon_ucs_per_minute(const net::GameConnection&) const override { return ucs_limit; }
     std::optional<std::string> title;
     std::optional<std::string> aa_string(const net::GameConnection&, std::uint32_t id,
                                          std::uint32_t type) const override {
@@ -116,6 +118,13 @@ TEST_CASE("extension chain: order, the active check and how answers combine") {
     CHECK_FALSE(chain.aa_string(c, 42, 4));
 
     // Answers: the first member with one; switches: any.
+    CHECK(chain.addon_ucs_per_minute(c) == 0);
+    a->ucs_limit = 1001;
+    CHECK(chain.addon_ucs_per_minute(c) == 0);
+    b->ucs_limit = 1000;
+    CHECK(chain.addon_ucs_per_minute(c) == 1000);
+    a->ucs_limit = 90;
+    CHECK(chain.addon_ucs_per_minute(c) == 90);
     b->caster = true;
     CHECK(chain.is_spellcaster(c) == true);
     a->caster = false;
@@ -138,6 +147,7 @@ TEST_CASE("extension chain: order, the active check and how answers combine") {
 
     // An inactive member is not asked.
     a_active = false;
+    CHECK(chain.addon_ucs_per_minute(c) == 1000);
     CHECK(chain.aa_string(c, 42, 1) == "Second");
     CHECK(chain.is_spellcaster(c) == true);
     log.clear();

@@ -32,7 +32,10 @@ namespace hailstone::assets {
 struct PackClips {
     // Animation name (the part after Blender's last '|') -> clip, its tracks in `model`'s bone order.
     std::map<std::string, AnimationClip, std::less<>> clips;
-    std::vector<std::string> log; // what was skipped and why (an unknown joint, an animation no rule names, ...)
+    std::vector<std::string> log; // what was skipped and why (an unknown joint, an unreadable animation, ...)
+    // Detail for --verbose (log::debug): the animations no rule names, in one line. A pack's file often keeps
+    // alternatives its manifest does not pick, so they stay out of the normal log.
+    std::vector<std::string> debug_log;
     bool refused = false;         // the whole file: it does not parse, is for another skeleton, or is not finite
     // Refused because a bone of the model has no joint in the file: it was made for another skeleton (the Luclin wood
     // elf's ELM.glb met by a classic model that borrows ELM's clips). Normal while Luclin models are switched off

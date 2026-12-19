@@ -849,6 +849,32 @@ TEST_CASE("ReportSuccessfulHit's shared tail: a landed hit") {
     CHECK_FALSE(hit_landed(h));
 }
 
+TEST_CASE("Hailstone: a fall under 1% of the maximum HP flinches (D01) instead of D03") {
+    using hailstone::game::hit_animation;
+    using hailstone::game::HitAnimInput;
+    HitAnimInput h;
+    h.type = 0xfc;
+    h.damage = 5;
+    h.target_max_hp = 50000;
+    // Off, or the maximum not known (another spawn): D03 as in RoF2.
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xe));
+    h.fall_by_damage = true;
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xc)); // 5 of 50000: D01
+    h.damage = 499;
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xc)); // just under 1%
+    h.damage = 500;
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xe)); // 1%: D03
+    h.damage = 5;
+    h.target_max_hp = 0;
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xe));
+    // Only a fall: a crushing trap (0xfd) still plays D03, drowning D04.
+    h.target_max_hp = 50000;
+    h.type = 0xfd;
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xe));
+    h.type = 0xfb;
+    CHECK(hit_animation(h) == std::optional<std::uint8_t>(0xf));
+}
+
 TEST_CASE("ReportSuccessfulHit's environmental hits: animation, line and sound") {
     using hailstone::game::EnvHitInput;
     using hailstone::game::environment_hit;
@@ -930,6 +956,14 @@ TEST_CASE("ReportSuccessfulHit's environmental hits: animation, line and sound")
     e = environment_hit(s, in);
     CHECK(e.text.empty());
     CHECK(e.fall_hit_sound);
+    // Hailstone (option environment_damage_amounts): the damage after the line, and still no line without damage.
+    in.show_damage = true;
+    CHECK(environment_hit(s, in).text.empty());
+    in.damage = 5;
+    CHECK(environment_hit(s, in).text == "YOU were injured by falling. (5 points of damage)");
+    in.type = 0xfb;
+    in.zone_id = 0;
+    CHECK(environment_hit(s, in).text == "YOU are drowning! (5 points of damage)");
 }
 
 TEST_CASE("npc_name_colour: an NPC's name takes its consider colour, and only with the option on") {

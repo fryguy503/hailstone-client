@@ -4,14 +4,18 @@
 
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <optional>
 #include <vector>
 
 #include "app/player_movement.h"
+#include "app/zone_move_world.h"
+#include "assets/zone.h"
 #include "core/game_dir.h"
 #include "game/collision.h"
 #include "game/mechanics/collision_movement.h"
 #include "net/game_connection.h"
+#include "game_files.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -43,7 +47,8 @@ game::CollisionMesh step_scene() {
 
 class MeshWorld final : public app::MoveWorld {
 public:
-    explicit MeshWorld(const game::CollisionMesh& mesh) : mesh_(mesh) {}
+    explicit MeshWorld(const game::CollisionMesh& mesh, std::optional<float> bottom = {})
+        : mesh_(mesh), bottom_(bottom) {}
     bool collision_loaded() const override { return true; }
     std::optional<std::pair<glm::vec3, glm::vec3>> world_box() const override { return mesh_.bounds(); }
     Sweep sweep(const glm::vec3& from, const glm::vec3& to, float radius) const override {
@@ -52,7 +57,7 @@ public:
     Sweep world_sweep(const glm::vec3& from, const glm::vec3& to, float radius) const override {
         return run(from, to, radius, true);
     }
-    bool in_world(const glm::vec3&) const override { return true; }
+    bool in_world(const glm::vec3& p) const override { return !bottom_ || p.z >= *bottom_; }
     std::optional<float> floor_below(const glm::vec3& p, float step_up) const override {
         return mesh_.floor_below(p, step_up);
     }
@@ -77,6 +82,7 @@ private:
         return out;
     }
     const game::CollisionMesh& mesh_;
+    std::optional<float> bottom_;
 };
 
 } // namespace
@@ -114,6 +120,77 @@ TEST_CASE("Player movement: a step the sphere rides over is landed on, not hung 
         REQUIRE(m.floor_height());
         CHECK(*m.floor_height() == doctest::Approx(4.0f).epsilon(0.01));
     }
+}
+
+TEST_CASE("Player movement: recover a dry ledge when the floor probe starts inside solid terrain") {
+    test::ScratchDir scratch("embedded_ledge");
+    GameDir game(scratch.path());
+    net::GameConnection conn(game, {});
+    constexpr float height = 3.125f;
+    const float radius = game::mechanics::sweep_radius({height, 7});
+    app::PlayerMovement m;
+    m.set_collision_radius(radius);
+    m.set_race(7);
+    app::MovementKeys keys;
+    keys.forward = true;
+
+    SUBCASE("the walking sphere straddles the surface") {
+        const auto mesh = step_scene();
+        const MeshWorld world(mesh, 4.0f);
+        m.reset({20, 0, 0.1f}, 0);
+        app::PlayerMovement::Frame frame;
+        for (std::uint32_t i = 0; i < 90; ++i)
+            frame = m.update(keys, 0, 0, 12, 10000 + i * 12, conn, nullptr, height, &world);
+        CHECK(frame.feet.z == doctest::Approx(4.0f).epsilon(0.01));
+        CHECK(frame.feet.x > 25.0f);
+    }
+
+    SUBCASE("a surface above the sphere centre stays out of reach") {
+        const auto mesh = step_scene();
+        const MeshWorld world(mesh, 4.0f);
+        m.reset({20, 0, -2}, 0);
+        const auto frame = m.update(keys, 0, 0, 12, 10000, conn, nullptr, height, &world);
+        CHECK(frame.feet.z < 0.0f);
+        CHECK(m.floor_height() == game::mechanics::kNoFloorHeight);
+    }
+
+    SUBCASE("an underside cannot support the player") {
+        std::vector<game::CollisionTriangle> triangles;
+        quad(triangles, {0, -10, 4}, {40, -10, 4}, {40, 10, 4}, {0, 10, 4}, {0, 0, -1});
+        const auto mesh = game::CollisionMesh::from_triangles(std::move(triangles));
+        const MeshWorld world(mesh, 4.0f);
+        m.reset({20, 0, 0.1f}, 0);
+        const auto frame = m.update(keys, 0, 0, 12, 10000, conn, nullptr, height, &world);
+        CHECK(frame.feet.z < 1.0f);
+        CHECK(m.floor_height() == game::mechanics::kNoFloorHeight);
+    }
+}
+
+TEST_CASE("Player movement: walk on from the Dragon Necropolis pool ledge") {
+    const GameDir* assets_dir = test::game_dir();
+    if (!assets_dir || !assets_dir->exists("necropolis.s3d")) return;
+    const auto zone = assets::load_zone(*assets_dir, "necropolis");
+    const auto mesh = game::CollisionMesh::build(zone);
+    const app::ZoneMoveWorld world(&mesh, nullptr, &zone.regions);
+    test::ScratchDir scratch("necropolis_ledge");
+    GameDir game(scratch.path());
+    net::GameConnection conn(game, {});
+    // Feet and next corner from the two stalled walks, in world coordinates.
+    const glm::vec3 start(-388.5f, -1275.6f, -263.8f);
+    const glm::vec3 corner(-404.8f, -1317.5f, -259.8f);
+    const float yaw = std::atan2(corner.y - start.y, corner.x - start.x);
+    constexpr float height = 3.125f;
+    app::PlayerMovement m;
+    m.set_collision_radius(game::mechanics::sweep_radius({height, 7}));
+    m.set_race(7);
+    m.reset(start, yaw);
+    app::MovementKeys keys;
+    keys.forward = true;
+    app::PlayerMovement::Frame frame;
+    for (std::uint32_t i = 0; i < 90; ++i)
+        frame = m.update(keys, yaw, 0, 12, 10000 + i * 12, conn, &zone.regions, height, &world);
+    CHECK(frame.feet.z == doctest::Approx(-259.91f).epsilon(0.0001));
+    CHECK(glm::distance(frame.feet, corner) < 40.0f);
 }
 
 TEST_CASE("Remote movement: a real ladder sweep supplies the climbing contact state") {

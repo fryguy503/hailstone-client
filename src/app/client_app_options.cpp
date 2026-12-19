@@ -514,6 +514,12 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "emu_stacking") return config_.get_bool("game.emu_stacking", true) ? 1 : 0;
     // Hailstone: a proc's cast animation for a spell without one (game::spell_cast_animation), on by default.
     if (o == "cast_animation_fallback") return config_.get_bool("game.cast_animation_fallback", true) ? 1 : 0;
+    // Hailstone: a fall under 1% of the maximum HP flinches (D01) rather than D03 (GameConnection::
+    // set_fall_reaction_by_damage), on by default.
+    if (o == "fall_reaction_by_damage") return config_.get_bool("game.fall_reaction_by_damage", true) ? 1 : 0;
+    // Hailstone: an environmental hit's line ends with its damage (GameConnection::set_environment_damage_amounts),
+    // off by default.
+    if (o == "environment_damage_amounts") return config_.get_bool("game.environment_damage_amounts", false) ? 1 : 0;
     // Hailstone: auto-inventory tops up pack stacks before an empty worn slot (GameConnection::set_pack_stacks_first),
     // on by default; off is RoF2's order.
     if (o == "pack_stacks_first") return config_.get_bool("game.pack_stacks_first", true) ? 1 : 0;
@@ -861,6 +867,18 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         if (conn_) conn_->set_cast_animation_fallback(v != 0);
         return;
     }
+    if (o == "fall_reaction_by_damage") {
+        config_.set_bool("game.fall_reaction_by_damage", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_fall_reaction_by_damage(v != 0);
+        return;
+    }
+    if (o == "environment_damage_amounts") {
+        config_.set_bool("game.environment_damage_amounts", v != 0);
+        save_config_soon();
+        if (conn_) conn_->set_environment_damage_amounts(v != 0);
+        return;
+    }
     if (o == "pack_stacks_first") {
         config_.set_bool("game.pack_stacks_first", v != 0);
         save_config_soon();
@@ -1064,6 +1082,9 @@ void ClientApp::apply_settings() {
                                       static_cast<int>(game::kMaxCarriedReach * 100.0f));
     carried_light_stacking_ = std::clamp(config_.get_int("display.carried_light_stacking",
                                                          LightTweaks{}.carried_light_stacking), 0, 100);
+    character_effect_lights_ = std::clamp(config_.get_int("display.character_effect_lights",
+                                                          game::kDefaultCharacterEffectLights),
+                                          0, game::kMaxCharacterEffectLights);
     lamp_light_distance_ = std::clamp(config_.get_int("display.lamp_light_distance",
                                                       static_cast<int>(render::kLampLightDistance)),
                                       static_cast<int>(render::kMinLampLightDistance),
@@ -1122,6 +1143,8 @@ void ClientApp::apply_connection_settings() {
     conn_->set_illusion_mounts(config_.get_bool("game.illusion_mounts", true));
     conn_->set_emu_stacking(config_.get_bool("game.emu_stacking", true));
     conn_->set_cast_animation_fallback(config_.get_bool("game.cast_animation_fallback", true));
+    conn_->set_fall_reaction_by_damage(config_.get_bool("game.fall_reaction_by_damage", true));
+    conn_->set_environment_damage_amounts(config_.get_bool("game.environment_damage_amounts", false));
     conn_->set_pack_stacks_first(config_.get_bool("game.pack_stacks_first", true));
     conn_->set_cast_put_down(config_.get_bool("game.cast_put_down", true));
     conn_->set_buttons_while_casting(config_.get_bool("game.buttons_while_casting", true));

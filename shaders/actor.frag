@@ -5,6 +5,7 @@
 #include "texture_indexing.glsl"
 
 #include "lighting.glsl"
+#include "carried_even.glsl"
 #include "coverage.glsl"
 #include "weather.glsl"
 #include "preview_alpha.glsl"
@@ -197,16 +198,21 @@ void main() {
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
         // With the zone's grid bound, this frame's linear colours are there too (add_prepared_scene_light).
         for (int i = 0; i < count; ++i) {
+            // A carried light (the first lighting.carried.x) right at the character lights it evenly, lighting.carried.w
+            // of the way (carried_even.glsl).
+            float even = float(i) + 0.5 < lighting.carried.x
+                ? lighting.carried.w * carried_light_evenness(distance(lighting.lights[i].position_radius.xyz, v_world))
+                : 0.0;
             if (grid)
                 add_prepared_scene_light(light, carried_sum, carried_top, lighting.carried, i, lighting.lights[i],
                                          scene_light_reach(lighting, i), v_world, sn, 0.4, point_map,
                                          lighting.point_shadow_light, lighting.point_shadow_slot,
-                                         lighting.point_shadow_params, v_world, n);
+                                         lighting.point_shadow_params, v_world, n, even);
             else
                 add_modern_scene_light(light, carried_sum, carried_top, lighting.carried, i, lighting.lights[i],
                                        scene_light_reach(lighting, i), v_world, sn, 0.4, point_map,
                                        lighting.point_shadow_light, lighting.point_shadow_slot,
-                                       lighting.point_shadow_params, v_world, n);
+                                       lighting.point_shadow_params, v_world, n, even);
         }
         light += ray_bounce(v_world, sn);
         light += carried_light_total(carried_sum, carried_top, lighting.carried);

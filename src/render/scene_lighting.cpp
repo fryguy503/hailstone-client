@@ -198,7 +198,7 @@ SceneLighting make_scene_lighting(const game::SceneLight& scene, std::span<const
     }
     out.params = glm::vec4(modern ? 1.0f : 0.0f, static_cast<float>(n), static_cast<float>(std::min(dynamic, n)), 0.0f);
     out.carried = glm::vec4(static_cast<float>(std::min({carried, dynamic, n})), std::clamp(carried_stacking, 0.0f, 1.0f),
-                            kLampLightDistance, 0.0f);
+                            kLampLightDistance, kCarriedLightEven);
     out.to_light = glm::vec4(daylight.to_light, 0.0f);
     out.light = glm::vec4(daylight.light, 0.0f);
     out.sky = glm::vec4(daylight.sky, daylight.baked);

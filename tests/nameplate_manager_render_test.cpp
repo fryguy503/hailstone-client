@@ -8,6 +8,7 @@
 #include "app/nameplate_manager_observation.h"
 #include "app/nameplate_manager_render.h"
 #include "app/nameplate_manager_settings.h"
+#include "game/server_ext.h"
 #include "mq_test_world.h"
 
 namespace {
@@ -404,6 +405,111 @@ TEST_CASE("nameplate native frames reuse measurements without changing owned pre
     }));
     CHECK(text_in(preview->front(), "Crypt Channeler"));
     CHECK_FALSE(text_in(preview->front(), "Lookout"));
+}
+
+TEST_CASE("managed nameplates query server status only for current NPCs and pets") {
+    struct Status final : game::ServerExtension {
+        mutable int queries = 0;
+        mutable std::uint32_t id = 0;
+        mutable std::uint64_t incarnation = 0;
+        std::uint32_t nameplate_status(const net::GameConnection&, std::uint32_t spawn_id,
+                                       std::uint64_t identity) const override {
+            if (spawn_id) {
+                ++queries;
+                id = spawn_id;
+                incarnation = identity;
+            }
+            return game::kNameplateMezzed;
+        }
+    };
+    auto status = std::make_shared<Status>();
+    net::ConnectionOptions options;
+    options.plugins = status;
+    mq_test::World fixture("managed_nameplate_status", options);
+    auto& conn = *fixture.conn;
+    auto& world = net::GameConnectionTestAccess::world(conn);
+    app::nameplates::Settings settings;
+    const auto candidate = [&](std::uint32_t id) {
+        game::NameplateCanvasCandidate actor;
+        app::fill_nameplate_canvas_candidate(actor, conn, world.spawns.at(id), "caption", 20);
+        return actor;
+    };
+    const auto observed = [&](const auto& actor) {
+        return app::nameplates::observe(conn, false, settings, actor).server_status;
+    };
+    const auto npc = candidate(10);
+    CHECK(observed(npc) == game::kNameplateMezzed);
+    CHECK(status->id == 10);
+    CHECK(status->incarnation == npc.spawn.incarnation);
+    world.spawns.at(11).pet_owner_id = world.player_id;
+    CHECK(observed(candidate(11)) == game::kNameplateMezzed);
+    CHECK(status->id == 11);
+    CHECK(status->queries == 2);
+
+    CHECK(observed(candidate(world.player_id)) == 0);
+    CHECK(observed(candidate(12)) == 0); // group mate
+    CHECK(observed(candidate(13)) == 0); // corpse
+    world.spawns.at(11).mercenary = true;
+    CHECK(observed(candidate(11)) == 0);
+    ++world.spawns.at(10).incarnation;
+    CHECK(observed(npc) == 0);
+    REQUIRE(settings.set("server_indicators_awareness", false));
+    REQUIRE(settings.set("server_indicators_status", false));
+    CHECK(observed(candidate(10)) == 0);
+    CHECK(status->queries == 2);
+}
+
+TEST_CASE("managed nameplates show independent detection and crowd control badges on the current frame") {
+    Nameplates fixture;
+    fixture.add(1, "Lookout", true);
+    auto& actor = fixture.frame.candidates.front();
+    actor.token = "status";
+    actor.context.hp_percent = 70;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set_text("badge_position", "right"));
+    REQUIRE(fixture.settings.set_text("badge_scale", "1.25"));
+    REQUIRE(fixture.settings.set_text("concealment_display", "Off"));
+    app::nameplates::PlateObservations sample;
+    const auto check = [&](bool eye, bool dove, bool zzz) {
+        const auto models = fixture.renderer.draw_frame(fixture.registry, fixture.frame, fixture.settings, true, 1,
+            [&](const auto&) { return sample; });
+        REQUIRE(models);
+        REQUIRE(models->size() == 1);
+        const auto& model = models->front();
+        REQUIRE(game::valid_canvas_model(model));
+        const auto commands = model.drawing_commands();
+        const auto badge = [&](std::string_view label, game::CanvasCommandKind shape, std::uint32_t color, bool shown) {
+            CAPTURE(label);
+            CHECK(std::ranges::any_of(commands, [&](const auto& c) {
+                return c.kind == game::CanvasCommandKind::Text && c.text == label;
+            }) == shown);
+            CHECK(std::ranges::any_of(commands, [&](const auto& c) {
+                const auto x = shape == game::CanvasCommandKind::CircleFilled ? c.x : c.x0;
+                return c.kind == shape && c.color == color && x > 0;
+            }) == shown);
+        };
+        badge("Sees your invis", game::CanvasCommandKind::CircleFilled, 0xffc857, eye);
+        badge("Pacified", game::CanvasCommandKind::TriangleFilled, 0x74deff, dove);
+        badge("Mezzed", game::CanvasCommandKind::Line, 0xd89bff, zzz);
+    };
+    check(false, false, false);
+    sample.server_status = game::kNameplateDetectsInvis | game::kNameplatePacified | game::kNameplateMezzed;
+    check(true, true, true);
+    REQUIRE(fixture.settings.set_text("plate_layout", "classic_health"));
+    check(true, true, true);
+    REQUIRE(fixture.settings.set("server_indicators_awareness", false));
+    check(false, true, true);
+    REQUIRE(fixture.settings.set("server_indicators_status", false));
+    check(false, false, false);
+    REQUIRE(fixture.settings.set("server_indicators_awareness", true));
+    check(true, false, false);
+    REQUIRE(fixture.settings.set("server_indicators_status", true));
+    sample.server_status = game::kNameplateMezzed;
+    check(false, false, true);
+    sample.server_status = game::kNameplatePacified;
+    check(false, true, false);
+    sample.server_status = 0;
+    check(false, false, false);
 }
 
 TEST_CASE("managed nameplate observations use current self and target buffs from the stock client") {

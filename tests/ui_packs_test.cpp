@@ -49,7 +49,7 @@ TEST_CASE("UI packs: a declared UI API major and minimum minor apply through the
     };
     pack("modern", "name=Modern\n");
     pack("prior", "ui_api=1.2\n");
-    pack("current", "ui_api=1.29\n");
+    pack("current", "ui_api=1.30\n");
     pack("future", "ui_api=1.99999\n");
     pack("wrong", "ui_api=2.0\n");
     pack("bad", "ui_api=1.2x\n");

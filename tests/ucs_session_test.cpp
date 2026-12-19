@@ -574,10 +574,95 @@ TEST_CASE("UCS late replies from an abandoned endpoint cannot authenticate its r
     CHECK(events.front().fields == std::vector<std::string>{"SOE.EQ.test.Hero"});
 }
 
+TEST_CASE("UCS can refresh a key only after login and for the same endpoint and identity") {
+    UcsRig rig;
+    REQUIRE(rig.start());
+    auto info = identity(rig.peer.port());
+    CHECK(rig.chat.keep_connection(info)); // duplicate while waiting for the login reply
+    info.mail_key = "87654321";
+    CHECK_FALSE(rig.chat.keep_connection(info));
+    REQUIRE(rig.authenticate());
+    SUBCASE("different host") { info.host = "localhost"; }
+    SUBCASE("different port") { info.port = info.port == 1 ? 2 : 1; }
+    SUBCASE("different world") { info.server_short_name = "other"; }
+    SUBCASE("different character") { info.character = "Alt"; }
+    SUBCASE("different connection type") { info.connection_type = 'C'; }
+    CHECK_FALSE(rig.chat.keep_connection(info));
+}
+
+TEST_CASE("UCS zoning keeps manual and saved channels when world rotates the chat key") {
+    ManualClock clock;
+    clock.hold();
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    options.hooks = &hooks;
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    Rig rig(std::move(config), options);
+    rig.conn.set_ui_ini([](std::string_view section, std::string_view key) -> std::optional<std::string> {
+        if (section == "ChatManager" && key == "ChannelAutoJoin") return "General";
+        return std::nullopt;
+    }, {});
+    auto& peer = rig.server.ucs;
+    auto& sent = rig.server.ucs_log;
+    const auto login = [&](std::string_view key) {
+        REQUIRE(rig.until([&] { return !sent.empty(); }));
+        REQUIRE(sent.front().opcode == 0x01);
+        CHECK(sent.front().data == strings(0x01, {"", "SOE.EQ.mock.Gennro", key}).data);
+        peer.send_reliable(mailbox_reply("SOE.EQ.mock.Gennro", 1));
+        REQUIRE(rig.until([&] { return sent.size() >= 3; })); // login, mail forwarding, autojoin
+        CHECK(sent[2].data == strings(0x02, {"", "join General"}).data);
+        peer.send_reliable(strings(0x02, {"General"}));
+        REQUIRE(rig.until([&] { return rig.conn.chat_channels() == std::vector<std::string>{"General"}; }));
+    };
+    const auto check_no_more_joins = [&] {
+        rig.conn.send_command("/list"); // reliable marker after any extra join
+        REQUIRE(rig.until([&] { return sent.size() >= 4; }));
+        CHECK(sent[3].data == strings(0x02, {";list", ""}).data);
+    };
+    REQUIRE(rig.to_zone());
+    login("U12345678");
+    rig.conn.send_command("/join Trade");
+    REQUIRE(rig.until([&] {
+        return std::any_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const AppPacket& p) {
+            if (p.opcode != to_wire(Op::ChannelMessage)) return false;
+            const auto message = decode_channel_message(p);
+            return message && message->channel == 20 && message->message == "[join Trade";
+        });
+    }));
+    peer.send_reliable(strings(0x02, {"General,Trade"}));
+    const std::vector<std::string> joined{"General", "Trade"};
+    REQUIRE(rig.until([&] { return rig.conn.chat_channels() == joined; }));
+
+    // The mock normally repeats the original key on every world entry.
+    hooks.on_packet(plugin::Hooks::kClient, plugin::Stream::World, plugin::Direction::In, to_wire(Op::SetChatServer2),
+                    [&](AppPacket& p) {
+                        p = strings(p.opcode, {"127.0.0.1," + std::to_string(peer.port()) + ",mock.Gennro,U87654321"});
+                        return plugin::Flow::Continue;
+                    });
+    rig.server.request_zone_change(1, 20.0f, 10.0f, 3.0f);
+    REQUIRE(rig.until([&] { return rig.server.zone_entries == 2 && rig.conn.state() == ConnectionState::InZone; }));
+    REQUIRE(rig.conn.chat_server_connected());
+    CHECK(rig.conn.chat_channels() == joined);
+    check_no_more_joins();
+    CHECK(peer.sessions() == 1);
+
+    // A real link loss still needs the latest key and only the saved autojoin.
+    peer.send_disconnect();
+    REQUIRE(rig.until([&] { return !rig.conn.chat_server_connected() && rig.conn.chat_channels().empty(); }));
+    sent.clear();
+    clock.advance(5s);
+    login("U87654321");
+    check_no_more_joins();
+    CHECK(peer.sessions() == 2);
+}
+
 TEST_CASE("UCS add-ons: two stock UCS sessions exchange a request and reply across zones without hailstone.cfg") {
     // Each rig has its own UDP session. The mock UCS forwards the actual message bytes from one
     // session to the other and supplies the sending character, just as it does for ordinary chat.
     struct Player {
+        ManualClock clock;
         plugin::Hooks hooks;
         std::unique_ptr<Rig> rig;
         std::string name;
@@ -586,6 +671,8 @@ TEST_CASE("UCS add-ons: two stock UCS sessions exchange a request and reply acro
         void connect(const std::string& character, std::uint16_t zone) {
             name = character;
             auto options = quick_options();
+            clock.hold();
+            options.session.clock = clock.source();
             options.hooks = &hooks;
             auto config = MockConfig::standard();
             config.send_chat_server = true;
@@ -618,20 +705,172 @@ TEST_CASE("UCS add-ons: two stock UCS sessions exchange a request and reply acro
             const auto text = command.cstring();
             const std::string target = "#Raid42 ";
             REQUIRE(text.starts_with(target));
+            const auto before = other.inbox.size();
             other.rig->server.ucs.send_reliable(strings(0x03,
                 {"Raid42", "mock." + name, text.substr(target.size()), "SPAM:0:"}));
-            REQUIRE(other.rig->until([&] { return !other.inbox.empty(); }));
+            REQUIRE(other.rig->until([&] { return other.inbox.size() == before + 1; }));
+            CHECK(other.inbox.back() == name + "/demo/" + std::string(payload));
         }
     };
     Player first, second;
     first.connect("Aldren", 2);
     second.connect("Mira", 1);
-    first.send_to(second, "ready?");
-    CHECK(second.inbox.front() == "Aldren/demo/ready?");
-    second.send_to(first, "ready");
-    CHECK(first.inbox.front() == "Mira/demo/ready");
+    SUBCASE("ordinary request and reply") {
+        first.send_to(second, "ready?");
+        second.send_to(first, "ready");
+    }
+    SUBCASE("a four-part share fits a player limit of four") {
+        first.rig->conn.set_addon_ucs_settings({4});
+        for (int i = 1; i <= 4; ++i) first.send_to(second, "part " + std::to_string(i));
+        CHECK(first.rig->conn.ucs_send("other", "over", "Raid42") == "rate limited");
+    }
+    SUBCASE("a coordinator checks in every five seconds for 75 seconds on a higher allowance") {
+        first.rig->conn.set_addon_ucs_settings({120});
+        first.send_to(second, "plan");
+        first.send_to(second, "permissions");
+        for (int i = 1; i <= 15; ++i) {
+            first.clock.advance(5s);
+            second.clock.advance(5s);
+            first.send_to(second, "check in " + std::to_string(i));
+        }
+    }
     CHECK(first.rig->chat().empty());
     CHECK(second.rig->chat().empty());
+}
+
+TEST_CASE("UCS add-ons: the player's setting controls automatic membership, delivery and the shared send limit") {
+    ManualClock clock;
+    clock.hold();
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.session.clock = clock.source();
+    options.hooks = &hooks;
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    struct Provider final : game::ServerExtension {
+        std::uint32_t requested = 1000;
+        std::uint32_t addon_ucs_per_minute(const GameConnection&) const override { return requested; }
+    };
+    const auto provider = std::make_shared<Provider>();
+    options.plugins = provider;
+    Rig rig(std::move(config), options);
+    auto& conn = rig.conn;
+    auto& peer = rig.server.ucs;
+    auto& sent = rig.server.ucs_log;
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app) << "6723 Channel %1 %2: %3\n";
+    conn.reload_game_files();
+    int received = 0;
+    const auto listen = [&](auto, auto, auto) { ++received; };
+    hooks.on_ucs(hooks.new_owner("auto"), listen, "Raid42");
+    hooks.on_ucs(hooks.new_owner("manual"), listen, "General", true);
+    conn.set_addon_ucs_settings({0});
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return !sent.empty(); }));
+    const auto login = [&] {
+        peer.send_reliable(mailbox_reply("SOE.EQ.mock.Gennro", 1));
+        peer.send_reliable(strings(0x02, {"General"}));
+        REQUIRE(rig.until([&] { return conn.chat_server_connected() && conn.chat_channels().size() == 1; }));
+    };
+    login();
+    CHECK(conn.ucs_status("Raid42") == "disabled");
+    CHECK(conn.ucs_send("demo", "hello", "General", true) == "disabled");
+    conn.send_command("/list");
+    REQUIRE(rig.until([&] { return sent.size() >= 3; }));
+    CHECK(sent[2].data == strings(0x02, {";list", ""}).data); // no automatic join before the list
+    rig.chat();
+    peer.send_reliable(strings(0x03, {"General", "mock.Mira", "[HS1:demo] hidden", "SPAM:0:"}));
+    peer.send_reliable(strings(0x03, {"General", "mock.Mira", "ordinary", "SPAM:0:"}));
+    std::vector<ChatEvent> lines;
+    REQUIRE(rig.until([&] {
+        for (auto& line : rig.chat()) lines.push_back(std::move(line));
+        return has_line(lines, "Channel Mira General:1: ordinary");
+    }));
+    CHECK(lines.size() == 1);
+    CHECK(received == 0);
+    conn.set_addon_ucs_settings({1});
+    REQUIRE(rig.until([&] { return sent.size() >= 4; }));
+    CHECK(sent[3].data == strings(0x02, {"", "join Raid42"}).data);
+    peer.send_reliable(strings(0x02, {"General,Raid42"}));
+    REQUIRE(rig.until([&] { return conn.ucs_status("Raid42") == "ready"; }));
+    REQUIRE(conn.ucs_send("demo", "first", "Raid42").empty());
+    REQUIRE(rig.until([&] { return sent.size() == 5; }));
+    CHECK(conn.ucs_send("other", "second", "General", true) == "rate limited");
+    SUBCASE("disabling releases only client-owned rooms, and player chat always gets through") {
+        conn.set_addon_ucs_settings({0});
+        REQUIRE(rig.until([&] { return sent.size() >= 6; }));
+        CHECK(sent[5].data == strings(0x02, {"", "leave Raid42"}).data);
+        peer.send_reliable(strings(0x02, {"General"}));
+        REQUIRE(rig.until([&] { return conn.chat_channels().size() == 1; }));
+        conn.send_command("/1 still here");
+        REQUIRE(rig.until([&] {
+            return std::any_of(rig.server.zone_log.begin(), rig.server.zone_log.end(), [](const AppPacket& p) {
+                if (from_wire(p.opcode) != Op::ChannelMessage) return false;
+                const auto chat = decode_channel_message(p);
+                return chat && chat->channel == 20 && chat->message == ";1 still here";
+            });
+        }));
+        CHECK(sent.size() == 6);
+        conn.set_addon_ucs_settings({2});
+        CHECK(conn.ucs_send("demo", "again", "General", true) == "rate limited");
+    }
+    SUBCASE("a UCS reconnect cannot refill an exhausted limit") {
+        peer.send_disconnect();
+        REQUIRE(rig.until([&] { return !conn.chat_server_connected() && conn.chat_channels().empty(); }));
+        clock.advance(5s);
+        REQUIRE(rig.until([&] { return sent.size() >= 6; }));
+        login();
+        CHECK(conn.ucs_send("demo", "retry", "General", true) == "rate limited");
+    }
+    SUBCASE("only an unlocked default can follow the active server's request") {
+        conn.set_addon_ucs_settings({std::nullopt, true});
+        REQUIRE(conn.ucs_send("demo", "second", "Raid42").empty());
+        REQUIRE(conn.ucs_send("demo", "third", "Raid42").empty());
+        CHECK(conn.ucs_send("demo", "locked", "Raid42") == "rate limited");
+        conn.set_addon_ucs_settings({3});
+        CHECK(conn.ucs_send("demo", "explicit", "Raid42") == "rate limited");
+        conn.set_addon_ucs_settings({});
+        REQUIRE(conn.ucs_send("demo", "fourth", "Raid42").empty());
+        provider->requested = 0;
+        CHECK(conn.ucs_send("demo", "withdrawn", "Raid42") == "rate limited");
+        provider->requested = 1001;
+        CHECK(conn.ucs_send("demo", "invalid", "Raid42") == "rate limited");
+        provider->requested = 1;
+        conn.set_addon_ucs_settings({5});
+        REQUIRE(conn.ucs_send("demo", "fifth", "Raid42").empty());
+        provider->requested = 1000;
+        CHECK(conn.ucs_send("demo", "fixed", "Raid42") == "rate limited");
+    }
+    SUBCASE("malformed values pin the stock allowance and an automatic limit wraps at 1000") {
+        conn.set_addon_ucs_settings({-1});
+        CHECK(conn.ucs_send("demo", "second", "Raid42").empty());
+        CHECK(conn.ucs_send("demo", "third", "Raid42").empty());
+        CHECK(conn.ucs_send("demo", "fourth", "Raid42") == "rate limited");
+        conn.set_addon_ucs_settings({1001});
+        CHECK(conn.ucs_send("demo", "fourth", "Raid42") == "rate limited");
+        conn.set_addon_ucs_settings({});
+        rig.server.zone.send_reliable(strings(net::kOpChatBlockOn, {"Gennro"}));
+        REQUIRE(rig.until([&] { return conn.chat_blocked(); }));
+        CHECK(conn.ucs_send("demo", "muted", "Raid42") == "chat blocked");
+        rig.server.zone.send_reliable(strings(net::kOpChatBlockOff, {"Gennro"}));
+        REQUIRE(rig.until([&] { return !conn.chat_blocked(); }));
+        clock.advance(1s);
+        // Keep the transport alive while crossing the first three messages' expiry.
+        peer.send_reliable(strings(0x02, {"General,Raid42,Trade"}));
+        REQUIRE(rig.until([&] { return conn.chat_channels().size() == 3; }));
+        for (int i = 3; i < 1000; ++i) {
+            REQUIRE(conn.ucs_send("demo", "more", "Raid42").empty());
+            if ((i + 1) % 50 == 0)
+                REQUIRE(rig.until([&] { return sent.size() >= static_cast<std::size_t>(i + 5); }));
+        }
+        CHECK(conn.ucs_send("other", "over", "Raid42") == "rate limited");
+        clock.advance(58999ms);
+        CHECK(conn.ucs_send("other", "early", "Raid42") == "rate limited");
+        clock.advance(1ms);
+        for (int i = 0; i < 3; ++i) REQUIRE(conn.ucs_send("demo", "expired", "Raid42").empty());
+        CHECK(conn.ucs_send("demo", "fourth", "Raid42") == "rate limited");
+        conn.set_addon_ucs_settings({1});
+        CHECK(conn.ucs_send("demo", "lower", "Raid42") == "rate limited");
+    }
 }
 
 TEST_CASE("UCS add-ons: shared channel delivery, chat isolation and teardown") {

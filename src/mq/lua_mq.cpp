@@ -2824,7 +2824,10 @@ void ScriptHost::policy_changed(const std::vector<std::string>& autoload, bool z
             constexpr std::uint32_t needed = plugin::kCapUi | plugin::kCapExtend;
             if ((caps & needed) != needed && m.env.ui)
                 m.env.ui->remove_contributions(s.name, plugin::UiBridge::Kind::Script);
-            if (!(caps & plugin::kCapExtend)) game::clear_class_name_overrides(s.class_names_owner);
+            if (!(caps & plugin::kCapExtend)) {
+                game::clear_class_name_overrides(s.class_names_owner);
+                s.addon_ucs_per_minute = 0;
+            }
             invalidate_plugin_lifecycle(s);
             m.say(std::format("[Lua] {} now may: {}", s.name, plugin::caps_text(caps)));
         }

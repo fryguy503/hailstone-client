@@ -446,6 +446,7 @@ void GameConnection::start(const WorldTicket& ticket) {
     }
     chat_server_.reset();
     addon_ucs_ = {};
+    addon_ucs_sends_ = {};
     chat_server_info_.reset();
     chat_server_refresh_requested_ = false;
     parcel_status_ = ParcelStatus::None;
@@ -3550,6 +3551,7 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
             in.spell = d.spell_id;
             in.zone_id = static_cast<std::int32_t>(zone_id());
             in.filter_mode = chat_filters_.mode(0x11);
+            in.show_damage = environment_damage_amounts_;
             game::EnvHit e = game::environment_hit(strings_, in);
             if (e.fall_hit_sound) {
                 SoundCue c;
@@ -3599,6 +3601,9 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
         h.target_alive = !t->is_corpse;
         h.target_stand_state = t->stand_state;
         h.local_stand_state = static_cast<std::uint8_t>(pstatus_.stand_state);
+        // Only the local player's maximum HP is known; another's fall plays D03 as in RoF2.
+        h.fall_by_damage = fall_reaction_by_damage_;
+        if (d.target == me) h.target_max_hp = own_hp().max;
         if (d.type == 231)
             if (const auto* sp = spell_table_->get(d.spell_id)) {
                 h.spell_target_anim = sp->target_anim;

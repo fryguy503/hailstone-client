@@ -1226,14 +1226,19 @@ Tried live: `/raidinvite` and accept, `/rsay` (template 5112 with an empty langu
 
 ### Chat server (UCS; `net/chat_server.{h,cpp}`)
 
-World sends `OP_SetChatServer2` "host,port,short.Name,<type><key>" (`world_packets.h decode_chat_server`). After zone-in, the client opens a second UDP session to it (one-byte opcodes, EQEmu `utils/patches/mail_opcodes.conf`).
+World sends `OP_SetChatServer2` "host,port,short.Name,<type><key>" (`world_packets.h decode_chat_server`). After the first zone-in, the client opens a second UDP session to it (one-byte opcodes, EQEmu `utils/patches/mail_opcodes.conf`).
+
+EQEmu issues a fresh key on zone changes (`world/client.cpp`, `Client::HandleEnterWorldPacket`).
+When only the key changes, the client keeps the authenticated UCS connection and its numbered
+channels (`CEverQuest::ChatServerConnect` @0x5135b0). It uses the latest key for the next login
+if the link drops. That login rejoins the player's `/autojoin` list. Manual joins last for the session.
 
 DNS runs off the frame thread; commands typed meanwhile wait for the login. Every payload the client sends starts with one byte EQEmu skips.
 
 After chat transport retries end or a login is rejected, the client sends one empty
 `OP_QueryUCSServerStatus` (0x398f) to the zone. The zone can answer with
-`OP_SetChatServer2` for the current character. A new key can reconnect at the same
-address. A repeated reply leaves a connection with matching credentials alone.
+`OP_SetChatServer2` for the current character. A new key can restart a failed login at the
+same address. An identical reply leaves a pending login or retry alone.
 
 | Packet | Dir | Opcode | Layout |
 |---|---|---|---|

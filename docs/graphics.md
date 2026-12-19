@@ -162,7 +162,7 @@ All six original fixed views matched the baseline pixel for pixel when both new 
 
 **Ray-traced indirect lighting** starts off in every preset, including Cinematic. To try it, open
 **Options → Graphics & Display → Advanced rendering** in Modern or **Options → Display** in Gamepad. Enable the switch
-and restart the client. To turn it off, clear the switch and restart. Changing presets leaves the
+and press **Apply** (or restart the client). To turn it off, clear the switch and Apply or restart. Changing presets leaves the
 switch alone. The choice is shared across characters in `hailstone.ini` as `display.ray_light`
 (0 off, 1 on). Modern's **Restore Default Graphics** clears it.
 
@@ -490,7 +490,7 @@ picture with SMAA 1x (`third_party/smaa`, the reference of Jimenez et al., MIT; 
 shading rate, as it needs nothing but the picture. It runs only with one sample and no temporal upscaler
 (`render::smaa_running`): MSAA, TAA, FSR 3.1 and upscaler providers anti-alias themselves, and a request beside them
 draws as if SMAA were off. Switching it applies at the next frame, without a restart (the sample count still needs
-one). In `begin_overlay`:
+one, or Apply). In `begin_overlay`:
 
 1. `post.frag` draws into an 8-bit picture at the scene's size (`smaa_color_`, RGBA8 with a UNORM and an sRGB view),
    display-encoded as for a UNORM swapchain, with the dither unless FSR 1 follows.
@@ -641,7 +641,23 @@ again and the zone is loaded again behind the loading screen. The connection, th
 on. A reset during zone loading retries the requested zone. A second loss within 30 seconds or during the rebuild
 switches to one sample per pixel and FSR 1, disables frame generation and limits shadow sizes and light counts
 for this session. A third ends the client with the error box. `/debug_gpulost` simulates a loss. Details, and what new GPU code
-must do to take part: [Device loss recovery](research/device-loss.md). On devices supporting `VK_EXT_device_fault`,
+must do to take part: [Device loss recovery](research/device-loss.md).
+
+### Applying restart-only settings
+
+The settings the renderer takes only when it is made (the MSAA sample count, the upscaler, the Advanced rendering
+quality set and ray-traced indirect lighting) are saved at once when changed. They show at the next start, or at
+once with **Apply** (Modern's Options footer, Gamepad's **Apply graphics changes** row), which makes the renderer
+again as after a lost device, behind the loading screen, with every such change made since the start or the last
+Apply (`app/graphics_apply.h`). An Apply on a healthy device is not a loss: it counts toward neither give-up limit.
+A loss during its rebuild, or within 20 seconds after, puts the settings back as they were before it (in
+`hailstone.ini` too, so the next start does not lose the device the same way) and is then counted as usual.
+An upscaler add-on is unloaded with the old device and loaded again for the new one, from its first call, so Apply
+can switch to, from or between add-ons. Apply checks the proposed upscaler against the current server rules first.
+If creating the device exhausts its retries, the client retries with the previous settings. A driver reset on its
+own uses the last applied provider, even if the player has selected another one for later. The safe settings after
+a second lost device still wait for a restart. The texture pack, UI scale and shared memory are not the renderer's and
+always need a restart. On devices supporting `VK_EXT_device_fault`,
 look for `GPU fault at frame` in the client log after a real device loss.
 
 ### Worker threads
@@ -1159,6 +1175,14 @@ Modern lighting only.
   the sum whole). Between 3 and 4 radii its share moves linearly from the list to the sum, so nothing pops as a
   character walks. A lamp with a shadow cube this frame always stays on the list, ahead of the rest. The carried and
   other dynamic lights (the scene's light list) never enter the sum: they stay per pixel.
+- A carried light sits just over its carrier's head (`game::carried_light_lift`: the eye's height above the spawn's
+  place, plus 3 units) and lights it by facing, with `render::kCarriedLightEven` (15 %) of the way to even for the
+  carrier's pixels near it (`shaders/carried_even.glsl`, characters only): whole within 8 units of the light, gone
+  by 14. The facing lights the hair from above; the share keeps the face out of shadow. It used to sit 4 units over
+  the place, inside the body, where a pixel's facing flipped with every sway of the head over it: white hair
+  flickered on the trailing side as the character ran. The falloff, colour and shadow are unchanged.
+  `/debug_light_carriedlight` compares: `above [0-100]` with another share, `even` inside the body and wholly even,
+  `old` inside the body by facing (`SceneLighting::carried.w` is the share).
 - Texture capacity reserves three storage descriptors per actor set for bones, lighting and lamp records.
   The world and up to three previews share a quarter of the global update-after-bind descriptor budget.
 - The records go in a per-frame buffer (actor set binding 2, `shaders/actor_lamps.glsl`): a table by bone offset,
@@ -1440,6 +1464,30 @@ unset).
 
 Yours are those you cast or that land on you; others go by the caster's kind (pets and mercenaries included), or the
 struck spawn's when the caster is unknown.
+
+#### Particles: particle sets
+
+Hailstone's own (the original has one value for each setting): the six particle settings (spell, environment and actor
+density, and the three spell densities by caster) can differ by the player's grouping, so a raid can run with fewer
+particles than a group (`game/particle_sets.h`).
+
+- **The sets.** Solo is the normal settings (`display.spell_particle_density` and the rest). The Group and Raid sets
+  hold an entry per setting, `display.group.<setting>` and `display.raid.<setting>`, a choice 0..3 (Off, Low, Medium,
+  High). A setting with no entry ("Same as solo") follows the solo value, so a player who sets no entries sees no
+  change.
+- **Which set is in use.** In a raid, the Raid set; else in a group (a mercenary counts), the Group set; else Solo. The
+  client checks each frame in the world and applies a set only when it changes (logged as `particles: the raid set`);
+  out of the world it is Solo. Densities scale what is emitted from then on, so a group that disbands just before
+  joining a raid passes through Solo harmlessly.
+- **Editing.** Modern's Options window (Graphics, Advanced rendering, Particles) shows a Solo, Group and Raid choice
+  per setting, with the set in use marked. The Gamepad pack's Display page has a "Particle set to edit" row, opening on
+  the set in use, above the six rows it governs. A change to the set in use applies at once.
+- **`/particledensity`** changes the environment density of the set in use, so in a raid it leaves the solo value.
+- **For UI packs** (`hs.Option` / `hs.SetOption`): the plain names (`spell_particle_density`, ...) are the solo
+  choices 0..3; `group.<setting>` and `raid.<setting>` are 0 for "Same as solo" (the key removed) and 1..4 for Off ..
+  High; `particle_set` (read only) is the set in use, 0 Solo, 1 Group, 2 Raid.
+- Like the other `display.*` keys, the sets are the character's own once it enters the world
+  ([layout.md](layout.md#a-characters-settings)).
 
 ## Radial flora
 
@@ -2730,8 +2778,14 @@ and baked strengths are zero. This leaves the zone's baked colour calculation an
   as its position. WLD animations use the current bitmap of each particle. EDD flipbooks share one atlas colour.
   A black or fully transparent bitmap gives off no light.
 - **Strength and reach:** follows how much of the effect is alive; 40 to 100 units as the particles spread.
-- **Actor effects** use the same calculation, with up to four EDD lights and four WLD cloud lights before the shared
-  scene budget is selected. They follow the posed model or item and obey `/dynamiclights`.
+- **Actor effects** use the same calculation, with up to **Character Effect Lights** (`display.character_effect_lights`,
+  0 to 32, 32) EDD lights and as many WLD cloud lights before the shared scene budget is selected. They follow the
+  posed model or item and obey `/dynamiclights`. A crowd's weapons can give more, so `game::EffectLightPicker` keeps
+  the set steady from frame to frame: a light picked last frame keeps its place over a newcomer up to 1.5 times as
+  strong, and a light that joins or leaves fades over a quarter second (up to eight that leave are drawn while they
+  fade, beside the picked ones). Without that a weapon's glow at the edge of the set flickered in and out as the
+  scores jittered. The cap was four until a busy Bazaar showed a red weapon's glow lit only from a step away; 32 with
+  the fading lights, the spells', bolts' and moving fires' stays inside the 128 scene lights.
 
 #### Modern lighting: shadows
 
@@ -3876,6 +3930,7 @@ labels.
 | `display.carried_light` | 0 .. 300 | 100 | how bright carried lights are, the player's and every carrier's, percent (Carried Light); 0 none; modern only |
 | `display.carried_light_reach` | 25 .. 200 | 100 | how far carried lights reach, percent of their radius (Carried Light Reach); modern only |
 | `display.carried_light_stacking` | 0 .. 100 | 0 | where carried lights overlap, how much the others add to the brightest, percent (Carried Light Stacking); 0 the brightest alone, 100 they all add; modern only |
+| `display.character_effect_lights` | 0 .. 32 | 32 | how many lights the effects on characters and their held items give, each of the EDD's and the WLD clouds', the strongest near the camera (Character Effect Lights); 0 none; modern only |
 | `display.lamp_light_distance` | 100 .. 1500 | 600 | Lamp Light Distance in units from the camera to a light's sphere for characters, objects and plants. Modern terrain uses the grid at any distance. |
 | `display.baked_lamp_light` | 0 .. 300 | 100 | how strong the zone's lamps are, percent (Baked Lamp Light): the baked colour's lamps' part indoors and by night, and their real light on characters and in their pools; modern only |
 | `display.worker_threads` | -1, 0 .. 16 | -1 | frame's worker threads (Worker threads); -1 one fewer than hardware threads, at most 6; 0 none; start-up |

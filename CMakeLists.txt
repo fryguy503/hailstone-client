@@ -950,13 +950,15 @@ set(HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of released Windows x64 Bastion plugins with popup slots after Options sections")
 set(HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 Bastion plugins with popup slots after paged spawn reads")
+set(HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256 "" CACHE STRING
+    "SHA-256 digests of Windows x64 Bastion plugins with popup slots after UCS channel selection")
 set(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with the earlier world placement API")
 foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256
-                                 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+                                 HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
   if("${${legacy_sdk_option}}" STREQUAL "")
     continue()
   endif()
@@ -1863,6 +1865,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/temporal_test.cpp
     tests/smaa_test.cpp
     tests/anti_aliasing_option_test.cpp
+    tests/graphics_apply_test.cpp
     tests/upscaler_provider_test.cpp
     tests/frame_gen_test.cpp
     tests/click_intent_test.cpp

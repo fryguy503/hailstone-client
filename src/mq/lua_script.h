@@ -345,6 +345,7 @@ struct Script {
     int hooks_ref = LUA_NOREF;
     bool active = true;
     std::uint32_t flags = 0; // HAILSTONE_FLAG_* (sdk/hailstone_plugin.h)
+    std::uint32_t addon_ucs_per_minute = 0;
     // Owns the class names it set (hailstone.set_class_name; game/eq_names.h), taken back with its `extend` or its end.
     std::uint64_t class_names_owner = core::next_process_identity();
     std::optional<game::CharacterVitals> vitals;

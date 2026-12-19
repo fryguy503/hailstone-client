@@ -3716,6 +3716,15 @@ void UiApi::begin_frame(bool has_ui_frame) {
     if (has_ui_frame) ++m.ui_frame;
     m.host.hot_range_check = false;
     m.host.nameplate_settings.poll();
+    // An add-on can activate, unload or lose permission without a packet. Only an open editor
+    // needs the capability query, shared by its controls and all its sample plates.
+    std::uint32_t indicators = 0;
+    if (m.host.trusted_ui && m.host.in_game && m.host.conn) {
+        if (auto* manager = m.window("NameplateManagerWindow"); manager && manager->shown(m.host))
+            indicators = m.host.conn->server_ext().nameplate_status(*m.host.conn, 0, 0);
+    }
+    if (std::exchange(m.host.nameplate_indicators, indicators) != indicators)
+        core::ui_revision::bump(core::ui_revision::Source::Game);
     // Its parts timed on their own (the performance window's Frame sections), within "hs api begin_frame".
     core::frame_sections::Lap lap;
     if (m.reload_layout) { // a copied layout (__CopyLayout's unk_ApplyWindowPositions)
@@ -4196,6 +4205,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     if (binding == "ChatBubbleSettings" || binding == "UiContributionList")
         return static_cast<Classes>(kGame | kAreaOther);
     if (binding == "NameplateManagerRevision" || binding == "NameplateManagerRead" ||
+        binding == "NameplateManagerServerIndicators" ||
         binding == "NameplateManagerProfiles" || binding == "NameplateManagerDrawPreview")
         return static_cast<Classes>(kGame | kAreaOther);
     if (binding == "NameplateManagerApply" || binding == "NameplateManagerSaveProfile" ||

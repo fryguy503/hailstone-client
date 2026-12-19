@@ -266,6 +266,27 @@ using Step = AddonAdmission::Step;
 
 } // namespace
 
+TEST_CASE("addon admission: a renderer rebuild rechecks the actual provider without another zone-in") {
+    Gate g;
+    const auto rules = required_rules();
+    g.frame(&rules, 1, true);
+    REQUIRE(g.frame(&rules, 1, true).step == Step::Play);
+    REQUIRE(g.admission.admitted());
+    g.zone_problem = "The required provider did not load.";
+    g.admission.renderer_rebuilt();
+    const auto result = g.frame(&rules, 1, true);
+    CHECK(result.step == Step::Play);
+    CHECK(result.warning == g.zone_problem);
+    CHECK(g.frame(&rules, 1, true).warning.empty());
+    CHECK(g.zone_checks == 2);
+    g.zone_problem.clear();
+    g.admission.renderer_rebuilt();
+    g.frame(&rules, 1, true);
+    g.frame(&rules, 1, true);
+    CHECK(g.admission.failure().empty());
+    CHECK(g.zone_checks == 3);
+}
+
 TEST_CASE("addon admission: decided at the zone-in by its rules, never before or by the cached ones") {
     Gate g;
     auto rules = required_rules();

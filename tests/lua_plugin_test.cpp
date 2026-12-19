@@ -838,6 +838,61 @@ TEST_CASE("Lua plugin: map policy requires UI and malformed plain fields abstain
     CHECK(h.chain.empty());CHECK(h.printed_part("ui"));
 }
 
+TEST_CASE("Lua plugin: UCS defaults follow active extensions, with no extra allowance for multiple requests") {
+    Host h;
+    const auto current = [&] { return h.chain.addon_ucs_per_minute(*h.world.conn); };
+    h.write("first.lua", R"lua(
+local request = hailstone.set_addon_ucs_per_minute
+assert(request(1000))
+assert(not request(1001) and not request(-1) and not request(1.5) and not request(math.maxinteger))
+assert(not request('100') and not request() and not request(10, 20))
+mq.bind('/ucsoff', function() hailstone.set_active(false) end)
+mq.bind('/ucson', function() hailstone.set_active(true) end)
+mq.bind('/ucswithdraw', function() assert(request(0)) end)
+)lua");
+    h.write("second.lua", "assert(hailstone.set_addon_ucs_per_minute(50))");
+    REQUIRE(h.scripts->run("first", {}));
+    h.scripts->pulse();
+    REQUIRE(current() == 1000);
+    REQUIRE(h.scripts->run("second", {}));
+    h.scripts->pulse();
+    CHECK(current() == 1000);
+    REQUIRE(h.scripts->pause("first", true));
+    CHECK(current() == 50);
+    REQUIRE(h.scripts->pause("first", false));
+    CHECK(current() == 1000);
+    h.run("/ucsoff");
+    h.scripts->pulse();
+    CHECK(current() == 50);
+    h.run("/ucson");
+    h.scripts->pulse();
+    CHECK(current() == 1000);
+    h.run("/ucswithdraw");
+    h.scripts->pulse();
+    CHECK(current() == 50);
+    REQUIRE(h.scripts->stop("second"));
+    CHECK(current() == 0);
+}
+
+TEST_CASE("Lua plugin: UCS defaults require extend even when chat and events are allowed") {
+    Host h;
+    h.write("default.lua", "assert(hailstone.set_addon_ucs_per_minute(1000))");
+    REQUIRE(h.scripts->run("default", {}));
+    h.scripts->pulse();
+    REQUIRE(h.chain.addon_ucs_per_minute(*h.world.conn) == 1000);
+    h.allow(plugin::kCapAll & ~plugin::kCapExtend);
+    h.scripts->policy_changed();
+    CHECK(h.chain.addon_ucs_per_minute(*h.world.conn) == 0);
+    h.write("chat.lua", "hailstone.set_addon_ucs_per_minute(1000)");
+    REQUIRE(h.scripts->run("chat", {}));
+    h.scripts->pulse();
+    CHECK(h.printed_part("needs the server's 'extend' permission"));
+    CHECK(h.chain.addon_ucs_per_minute(*h.world.conn) == 0);
+    h.allow(plugin::kCapAll);
+    h.scripts->policy_changed();
+    CHECK(h.chain.addon_ucs_per_minute(*h.world.conn) == 0); // regranting permission needs a new request
+}
+
 TEST_CASE("Lua plugin: block_fast_camp turns the client's Fast Camp off while the script is active") {
     Host h;
     net::GameConnection& c = *h.world.conn;

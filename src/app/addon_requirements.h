@@ -90,6 +90,8 @@ public:
                   const std::function<std::string()>& zone_problem,
                   const std::function<std::optional<std::string>()>& ready);
     void reset(); // a new world session
+    // A rebuilt device can change the loaded provider without a new zone or rules serial.
+    void renderer_rebuilt() { serial_.reset(); }
     bool admitted() const { return admitted_; }
     // Once admitted: the failure in force now ("" none), whether the running add-ons reported it (a required plugin
     // or script that failed: Retry may help) rather than the zone's rules, and a serial that changes with it. The

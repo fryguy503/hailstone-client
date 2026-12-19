@@ -1229,6 +1229,76 @@ end
                 appear("settings");
                 CHECK(shown("###modern.pregame.login.settings"));
             }
+            // A UCS-only edit enables Save, with no change to the stored server until the client handles it.
+            // Modern has a slider, Gamepad a numeric editor. Both must distinguish automatic from an explicit 3.
+            appear(modern ? "servers" : "server");
+            CHECK_FALSE(login.addon_ucs.per_minute.has_value());
+            CHECK_FALSE(login.addon_ucs.locked);
+            REQUIRE(luaL_dostring(L, R"lua(
+local slider, input, checkbox = ui.SliderInt, ui.InputText, ui.Checkbox
+ui.SliderInt = function(id, value, low, high, ...)
+  local n, edited = slider(id, value, low, high, ...)
+  if id == "##addonUcsPerMinute" and UCS_EDIT then
+    assert(low == 0 and high == 1000)
+    return UCS_EDIT, true
+  end
+  return n, edited
+end
+ui.InputText = function(id, ...)
+  local text, enter = input(id, ...)
+  if id == "##loginedit" and UCS_EDIT then return tostring(UCS_EDIT), true end
+  return text, enter
+end
+ui.Checkbox = function(label, value)
+  local checked, changed = checkbox(label, value)
+  if label == CLICK then CLICK = nil; return not value, true end
+  return checked, changed
+end
+RESTORE_UCS_FIELDS = function() ui.SliderInt, ui.InputText, ui.Checkbox = slider, input, checkbox end
+)lua") == LUA_OK);
+            const auto save_ucs = [&] {
+                CHECK_FALSE(login.profiles.front().addon_ucs.per_minute.has_value());
+                CHECK_FALSE(login.profiles.front().addon_ucs.locked);
+                CHECK_FALSE(s.host.login_action);
+                click(modern ? "Save changes" : "##save");
+                CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::Save));
+                s.host.login_action.reset();
+            };
+            const char* use_default = modern ? "Use default" : "##addonUcsDefault";
+            const char* lock = modern ? "Do not allow add-ons to override" : "##addonUcsLocked";
+            click(lock);
+            CHECK(login.addon_ucs.locked);
+            CHECK_FALSE(login.addon_ucs.per_minute.has_value());
+            save_ucs(); // only the lock changed
+            click(lock);
+            CHECK_FALSE(login.addon_ucs.locked);
+            click(use_default);
+            CHECK(login.addon_ucs.per_minute == 3);
+            save_ucs(); // only the mode changed
+            click(use_default);
+            CHECK_FALSE(login.addon_ucs.per_minute.has_value());
+            if (!modern) {
+                // A typo must keep the numeric editor open instead of truncating 10000 to 1000.
+                REQUIRE(luaL_dostring(L, "UCS_EDIT = 10000") == LUA_OK);
+                click("##addonUcsPerMinute");
+                CHECK_FALSE(login.addon_ucs.per_minute.has_value());
+            }
+            for (int rate : {1000, 30, 0, 3}) {
+                lua_pushinteger(L, rate);
+                lua_setglobal(L, "UCS_EDIT");
+                if (modern || rate == 1000) s.frames(2);
+                else click("##addonUcsPerMinute");
+                REQUIRE(luaL_dostring(L, "UCS_EDIT = nil") == LUA_OK);
+                CHECK(login.addon_ucs.per_minute == rate);
+                save_ucs();
+            }
+            click(lock);
+            click(use_default);
+            CHECK_FALSE(login.addon_ucs.per_minute.has_value());
+            CHECK(login.addon_ucs.locked);
+            click(lock);
+            REQUIRE(luaL_dostring(L, "RESTORE_UCS_FIELDS()") == LUA_OK);
+            CHECK(no_errors());
             // The box set: the old ticks made the first set; its account (its password saved, a keyring there) is
             // ready to play. Each tab draws, and so does a launch's.
             appear("none");

@@ -31,6 +31,7 @@ struct PlateBadge {
 // Optional values from the local game model, never inferred for other actors.
 struct PlateObservations {
     bool combat = false, has_target = false, target_through_walls = false;
+    std::uint32_t server_status = 0;
     std::optional<double> current_hp, max_hp;
     std::optional<std::uint32_t> con_color;
     std::array<PlateBadge, 5> auras{};

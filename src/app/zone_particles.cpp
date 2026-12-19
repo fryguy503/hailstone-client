@@ -91,7 +91,6 @@ ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const s
     if (empty()) return;
     renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
     renderer_->set_texture_reader([&zone](const std::string& name) { return zone.read_file(name); });
-    renderer_->set_rows_bottom_up(true);
 }
 
 void ZoneParticles::restore(const Replacements& changes) {

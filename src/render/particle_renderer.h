@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -121,10 +122,6 @@ public:
     // up a frame. Otherwise it runs when textures are requested, on the calling thread.
     using TextureReader = std::function<std::optional<std::vector<std::byte>>(const std::string&)>;
     void set_texture_reader(TextureReader reader, bool any_thread = false);
-    // The texture's last row at the quad's top: the DLL's quad builder swaps top and bottom when its fourth argument
-    // is set (0x10075614), which FUN_100759a0 passes only for the WLD clouds' list (a flame texture's tail then
-    // points up). The EDD emitters (spells, actors, environment) keep the first row at the top.
-    void set_rows_bottom_up(bool on) { rows_bottom_up_ = on; }
     // Asks for the textures the live emitters need, and puts up those the loader thread has finished (a frame or
     // more later: until then their particles are not drawn); call outside a frame.
     void prepare(const game::ParticleSystem& particles);
@@ -155,8 +152,8 @@ private:
     const GameDir& game_;
     TextureReader reader_;
     bool reader_any_thread_ = false;
-    bool rows_bottom_up_ = false;
     std::vector<Texture> textures_;               // slot 0: white (no particle draws it now)
+    std::bitset<kMaxTextures> bmp_slots_;
     std::unordered_map<std::string, std::uint32_t> slots_; // lower-case name -> slot (kMissingParticleTexture: none)
     std::unordered_map<std::string, glm::vec3> colors_;    // lower-case name -> texture_color
     mutable std::string lower_scratch_;                    // lowered's buffer (main thread only)
@@ -182,7 +179,7 @@ private:
     // limit, so its particles are not drawn rather than drawn white; particle_texture_slot), and whether its particles
     // are lit (-1 not known yet).
     struct OrderItem { float dist2; std::uint32_t emitter, particle; };
-    struct FrameLook { std::uint32_t tex = 0; bool skip = false; };
+    struct FrameLook { std::uint32_t tex = 0; bool skip = false, rows_bottom_up = false; };
     struct DefinitionLook {
         std::vector<FrameLook> frames;
         glm::uvec2 grid{1};

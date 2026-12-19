@@ -3,6 +3,15 @@
 
 namespace hailstone::app::client_internal {
 
+std::string ClientApp::proposed_upscaler_problem(std::string_view provider) const {
+    if (!conn_) return {};
+    const auto& rules = conn_->server_rules();
+    if (!rules || rules->provisional || !rules->addons.enabled) return {};
+    const auto folder = provider.empty() ? std::filesystem::path{}
+                                         : render::upscaler_provider_library(platform::upscalers_dir(), provider).parent_path();
+    return addon_upscaler_problem(rules->addons, read_addon_registry(platform::data_dir()), provider, folder);
+}
+
 std::string ClientApp::upscaler_addon_problem(const plugin::Rules& rules) const {
     if (!rules.addons.enabled) return {};
     const auto* provider = vk_.upscaler_provider();

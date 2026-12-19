@@ -1,7 +1,7 @@
 // The hailstone module: a Lua script as a plugin (docs/plugins.md "Lua plugins"). What a compiled plugin does
 // through sdk/hailstone_plugin.h, a script does through this table, held to the same capabilities:
 //   extend:  hailstone.hooks{...} (the core's questions, as HailstoneHooks), set_active, set_flag, set_player_classes,
-//            set_character_classes, set_class_name, register_class, set_pet_list, set_vitals
+//            set_character_classes, set_class_name, register_class, set_pet_list, set_vitals, set_addon_ucs_per_minute
 //   packets: hailstone.on_packet(stream, direction, opcode, fn), hailstone.send_packet(stream, opcode, data)
 //   chat, events: hailstone.ucs_send(topic, payload), hailstone.ucs_channel(name, joined_only), ucs_subscribe(topic, fn)
 //   ui:      hailstone.ui_function(name, fn), hailstone.option{...}, hailstone.menu(label, command), and the
@@ -32,6 +32,7 @@
 #include <imgui_internal.h>
 
 #include "game/chat_text.h"
+#include "core/addon_ucs.h"
 #include "core/process_serial.h"
 #include "game/eq_names.h"
 #include "game/item_links.h"
@@ -298,6 +299,9 @@ public:
     void invalidate_policy() { policy_generation_ = core::next_process_identity(); }
     void invalidate_lifecycle() { lifecycle_generation_ = core::next_process_identity(); invalidate_policy(); }
     std::uint64_t lifecycle_revision(const net::GameConnection&) const override { return lifecycle_generation_; }
+    std::uint32_t addon_ucs_per_minute(const net::GameConnection&) const override {
+        return active() && s_->status == Script::Status::Running ? s_->addon_ucs_per_minute : 0;
+    }
 
     game::MapPolicy map_policy(const net::GameConnection&) const override {
         const auto neutral = [&] { return game::MapPolicy{0, {}, policy_generation_}; };
@@ -998,6 +1002,19 @@ std::string_view ucs_string(lua_State* L, int index) {
     std::size_t size = 0;
     const char* text = lua_tolstring(L, index, &size);
     return {text, size};
+}
+
+int l_set_addon_ucs_per_minute(lua_State* L) {
+    need_cap(L, plugin::kCapExtend, "hailstone.set_addon_ucs_per_minute");
+    Script& s = Script::of(L);
+    if (s.social >= 0) return ucs_failure(L, "script only");
+    if (!(plugin::caller_caps() & plugin::kCapExtend)) return ucs_failure(L, "extend denied");
+    const auto value = lua_gettop(L) == 1 && lua_isinteger(L, 1) ? lua_tointeger(L, 1) : -1;
+    if (value < 0 || value > kMaxAddonUcsPerMinute) return ucs_failure(L, "invalid limit");
+    s.addon_ucs_per_minute = static_cast<std::uint32_t>(value);
+    ensure_extension(s);
+    lua_pushboolean(L, true);
+    return 1;
 }
 
 int l_ucs_channel(lua_State* L) {
@@ -1975,6 +1992,7 @@ void register_hailstone(lua_State* L) {
              {"map_visible", l_map_visible},
              {"set_active", l_set_active},
              {"set_flag", l_set_flag},
+             {"set_addon_ucs_per_minute", l_set_addon_ucs_per_minute},
              {"set_player_classes", l_set_player_classes},
              {"set_class_name", l_set_class_name},
              {"register_class", l_register_class},

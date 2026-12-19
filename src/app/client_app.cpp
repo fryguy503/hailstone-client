@@ -1921,6 +1921,7 @@ void ClientApp::report_world_geometry() {
 }
 
 void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, const glm::vec3& eye) {
+    update_particle_set(in_game); // Hailstone: the particle set that follows the player's grouping
     if (actor_emitters_ && actor_renderer_ && ((in_game && conn_) || pre_game)) {
         actor_emitter_list_.clear();
         const auto& world = pre_game ? *pre_game_world_ : conn_->world();

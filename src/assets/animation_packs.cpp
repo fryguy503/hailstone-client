@@ -319,13 +319,16 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
     }
 
     std::set<std::string> unknown_joints;
+    // A clip the manifest does not name (an alternative left out of its picks, say): skipped, and listed in one
+    // debug line (--verbose), not a line each in the normal log.
+    std::vector<std::string> unnamed;
     bool logged_scale = false;
     for (cgltf_size a = 0; a < data->animations_count; ++a) {
         const cgltf_animation& anim = data->animations[a];
         std::string name = anim.name ? anim.name : "";
         if (const auto bar = name.rfind('|'); bar != std::string::npos) name = name.substr(bar + 1);
         if (!pack_clip_code_name(name) && !(wanted && wanted(name))) {
-            out.log.push_back("animation \"" + name + "\" skipped: neither a clip code nor named by the manifest");
+            unnamed.push_back(std::move(name));
             continue;
         }
         // Each node's rotation and translation channels.
@@ -421,6 +424,13 @@ PackClips read_pack_clips(std::span<const std::byte> glb, const CharacterModel& 
         clip.tracks.reserve(bones);
         for (auto& k : keys) clip.tracks.emplace_back(BoneFrames(std::move(k)));
         out.clips[name] = std::move(clip);
+    }
+    if (!unnamed.empty()) {
+        std::string line = std::to_string(unnamed.size()) +
+                           (unnamed.size() == 1 ? " animation" : " animations") +
+                           " skipped, neither a clip code nor named by the manifest:";
+        for (std::size_t i = 0; i < unnamed.size(); ++i) line += (i == 0 ? " \"" : ", \"") + unnamed[i] + "\"";
+        out.debug_log.push_back(std::move(line));
     }
     for (const auto& j : unknown_joints) out.log.push_back("joint \"" + j + "\" is not one of the model's bones: ignored");
     return out;
@@ -811,6 +821,8 @@ std::size_t apply_animation_packs(CharacterModel& model) {
             if (read.other_skeleton) continue; // a classic model meeting a Luclin file: not this model's, said nowhere
             for (const auto& line : manifest.log) log::info("animation pack {}: {}", path_utf8(pack / (file + ".ini")), line);
             for (const auto& line : read.log) log::info("animation pack {} for {}: {}", path_utf8(glb), model.code, line);
+            for (const auto& line : read.debug_log)
+                log::debug("animation pack {} for {}: {}", path_utf8(glb), model.code, line);
             if (read.refused) continue;
             std::size_t given = 0;
             // [clip game:<code>] (`game:` in any case): kept by the code in upper case, as rules name it.

@@ -235,10 +235,30 @@ and add-on messages.
 
 Choosing a channel and subscribing require `events`. Sending requires `chat`. Blocking `/chat` or `/join`
 disables delivery and sending, and blocking `/leave` prevents automatic departure. A chat block prevents
-sending. All add-ons share a limit of three sends in any rolling 60 seconds. Named and numbered channel
-messages from the player count toward this limit, but the client never delays player messages. This leaves
-room for player chat under EQEmu’s default minimum allowance of four attempts per minute. A rejected
-add-on send returns `rate limited` and is never queued.
+sending.
+
+On the login screen, choose **Manage servers → My servers** in Modern or **Server settings** in Gamepad.
+Set **Add-on UCS** and save the server. The choice applies when connecting with that profile.
+
+- **Off (0)** disables add-on sends, incoming add-on delivery and automatic add-on joins. Ordinary chat
+  and player-owned channel memberships remain available.
+- **Use default** starts at **3 per minute**, leaving room for one player message under EQEmu's minimum
+  allowance of four. An active server extension with `extend` permission can request a different default.
+  The first valid request in extension order applies. Requests never add together or change your saved settings.
+- **Do not allow add-ons to override** keeps the default at **3**. This choice is saved per server.
+- **1–1000 per minute** fixes your limit. Even an explicit 3 takes priority over an add-on request.
+  Select **Use default** again to remove a fixed limit. The override checkbox keeps its current state.
+
+All scripts, plugins and channels on this client share one rolling 60-second count. Changing the limit
+or deactivating an extension preserves that count. Only raise the limit on servers that allow more.
+The server can drop messages or disconnect a client for exceeding its own
+[chat rules](https://github.com/EQEmu/EQEmu/blob/master/common/ruletypes.h#L890-L904).
+
+Each named or numbered channel message from the player also counts for the next 60 seconds. The client
+never holds back player chat. Reconnecting UCS does not clear the count. A rejected add-on send returns
+`rate limited` and is never queued. For example, a five-second check-in needs 12 sends per minute before
+any other traffic. Allow for setup messages, multi-part shares and player chat as well. A missed check-in
+alone cannot distinguish an absent player from a throttled sender.
 The client accepts up to 64 incoming messages per second. Server moderation, limits or connection loss can
 prevent delivery.
 
@@ -786,6 +806,7 @@ compiled plugin does. Each part needs the same capability as in a compiled plugi
 | `on_packet(stream, direction, opcode, fn)` | `fn(opcode, data)` for each such packet (`'world'` / `'zone'`, `'in'` / `'out'`, opcode 0 all): `true` drops it, a string replaces its data. At most 256 a script (each call adds one until the script ends; an error past them). Use `string.pack` / `string.unpack` for layouts (`packets`) |
 | `send_packet(stream, opcode, data)` | a packet to the server (`packets`) |
 | `ucs_channel(name [, joined_only])` | select a channel for this script's topics, status and sends (`events`). An empty name selects `HSAddons` |
+| `set_addon_ucs_per_minute(value)` | request the [shared add-on UCS default](#add-on-channels) for this server (`extend`). Pass an integer 1–1000 or 0 to withdraw. Returns true if recorded or false and a reason. Scripts only. |
 | `ucs_status()` | current state of this script's selection. See [UCS messages between players](#ucs-messages-between-players) |
 | `ucs_subscribe(topic, fn)` | receive `fn(sender, payload, topic)` on a script pulse. Pass nil to unsubscribe (`events`) |
 | `ucs_send(topic, payload)` | send a printable string on the selected channel (`chat`). Returns true on submission or false and a reason |
@@ -838,7 +859,8 @@ local function mark_ready()
 end
 ```
 
-`ucs_status()` needs no capability. It returns `disabled` when the server blocks `/join` or `/chat`,
+`ucs_status()` needs no capability. It returns `disabled` when the player turns off add-on UCS or the server
+blocks `/join` or `/chat`,
 `idle` without listeners on this channel, `offline` without a usable connection,
 `not joined` while waiting for player membership, `joining` during setup, `full` with no channel slot,
 `unavailable` if joining times out, or `ready`. Subscribing can succeed while the service is offline or disabled.
@@ -1079,7 +1101,7 @@ a related service elsewhere.
 
 - `command_line`, `follow_profile`, `mount_profile` and `merchant_right_click`
 - `item_flags`, `item_description_append`, `item_presentation_revision` and `loot_confirmation`
-- `world_frame`, `world_frame_result`, `zone_display_name`, `spell_id_limit` and `aa_string`
+- `world_frame`, `world_frame_result`, `zone_display_name`, `spell_id_limit`, `aa_string` and `nameplate_status`
 
 The baseline in `tools/data/public_api.json` covers the current ABI 4 declarations. An intentional break
 before 1.0 needs explicit review, a migration and a baseline update together. Keep existing `mq` names and
@@ -1286,6 +1308,11 @@ before calling it. As with other host functions, pass `host->host` first.
 - `ucs_send(host, topic, payload, why, why_size)` requires `chat`. Send 1 to 180 bytes of printable ASCII
   when ready. A return value of 1 means the client submitted the message to UCS. Delivery is unconfirmed.
   On failure the call returns 0 and can provide a reason such as `rate limited` in an optional buffer.
+- `set_addon_ucs_per_minute(host, value)` requires `extend`. Pass 1–1000 to request the shared default or
+  0 to withdraw. Returns 1 if recorded. Invalid requests return 0 and leave the last request in place.
+  Request a value only after identifying the server and withdraw it on departure. A request applies only
+  while the extension is active and permitted. A successful request grants no chat permissions and leaves
+  the player's choice and the server's own rules in force.
 
 #### The host table
 
@@ -1640,6 +1667,13 @@ returned `size` is. A missing or clear flag leaves the map as it was.
 A plugin is active from its load. `set_active(0)` keeps its hooks, switches and vitals out until it has seen its
 server (its own packets, for example); `set_active(1)` brings them back.
 
+An extension with `read` and `extend` can return the name of one optional compiled plugin from
+`HailstoneHooks.replaces_plugin` for the current server, or return null for no replacement. The host asks
+after startup succeeds, including during server detection. If there is no answer yet it asks again when
+the plugin becomes active. The host copies the name, unloads the other plugin if present and blocks manual
+and automatic loads until the replacement unloads or loses permission. Server-owned and required plugins
+take precedence. The field was appended to ABI 4. Older hosts ignore it.
+
 Several plugins may extend the client at once: they are asked in load order and the first answer wins
 (`src/game/server_ext_chain.h` lists how each kind of answer combines). Example: `tests/plugins/ExtendTest.c`.
 
@@ -1651,8 +1685,8 @@ Several plugins may extend the client at once: they are asked in load order and 
 - Calls can be added within an ABI. Test `HAILSTONE_HOST_HAS(host, open_bank)` for that entry and check each
   other optional slot by its own name. An older client may have a shorter table.
 
-The Bastion host appends `get_large_dialog` and `answer_large_dialog` after `ucs_channel`.
-On Windows x64 these slots are 1184 and 1192. Builds can supply a frozen host table to an exact
+The Bastion host appends `get_large_dialog` and `answer_large_dialog` after `set_addon_ucs_per_minute`.
+On Windows x64 these slots are 1192 and 1200. Builds can supply a frozen host table to an exact
 binary by setting its verified SHA-256 digest in the matching CMake option.
 
 | CMake option | Host layout |
@@ -1665,6 +1699,7 @@ binary by setting its verified SHA-256 digest in the matching CMake option.
 | `HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256` | ABI 4, popup calls after hosted add-on services |
 | `HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256` | ABI 4, popup calls after `add_option_in_section` at 1136 and 1144, including Bastion 1.0.0 and 1.1.0 |
 | `HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256` | ABI 4, popup calls after `get_spawn_page` at 1152 and 1160, as in 0.7.7-bastion.2 |
+| `HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256` | ABI 4, popup calls after `ucs_channel` at 1184 and 1192, as in 0.7.7-bastion.3 and .4 |
 | `HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256` | Earlier ABI 4 placement layout and capability bit |
 
 Separate multiple digests for the same layout with semicolons.
@@ -2999,6 +3034,11 @@ feature structs; a core feature goes in through its core field. An extension fea
 the chain, valid until `create`; the provider checks its support itself. If the device cannot be made with what the
 provider adds (a feature or extension the driver refuses), the client starts again without the provider and logs why.
 
+**Loaded again.** When the client makes its renderer again in a session (after a lost GPU device, or Options >
+Graphics' Apply), the provider is destroyed and its library unloaded with the old device, then loaded again for the
+new one and taken through the whole order from `hailstone_upscaler`. A provider keeps no state between loads; a
+runtime it loaded itself must stand being loaded and unloaded more than once in one process.
+
 A 0 or NULL from a required call, or an exception there, drops the provider; the client falls back to FSR 3.1
 (or its own temporal upscaler where the GPU cannot run FSR 3.1) and logs why. A failed `evaluate` drops it from
 the next frame.
@@ -3036,6 +3076,25 @@ fills `action_label` and
 RGBA16F, then linearly blits the colour to the output (no accumulation). The build puts it in
 `build/hailstone/upscalers/example/`; run it with `--upscaler example` in the zone viewer or
 `display.upscaler = example`. Tests: `tests/upscaler_provider_test.cpp`.
+
+## Server indicators on built-in nameplates
+
+A compiled server plugin with `read`, `ui` and `extend` can append badges to custom nameplates through
+`HailstoneHooks::nameplate_status(uint32_t spawn_id, uint64_t incarnation)`. This optional ABI 4 hook leaves
+caption layout, visibility and clicks with the built-in Nameplate Manager. Older hosts ignore the appended hook.
+
+| Flag | What the server reports |
+| --- | --- |
+| `HAILSTONE_NAMEPLATE_DETECTS_INVIS` | The actor detects the player's current concealment. |
+| `HAILSTONE_NAMEPLATE_PACIFIED` | The actor is pacified. |
+| `HAILSTONE_NAMEPLATE_MEZZED` | The actor is mesmerized. |
+
+Return the bitwise OR of supported flags for `(0, 0)` once the plugin recognizes its server. Return zero on
+other servers. For a nonzero pair return the current flags for that exact `HailstoneSpawn.id` and
+`HailstoneSpawn.incarnation`, or zero for missing or stale data. The host combines active providers'
+answers, keeping only known flags each provider advertised. Use cached observations because these calls
+run during drawing. Expire observations when updates stop and clear them on removal, zoning or disconnect.
+The plugin owns the server protocol. Stock RoF2 needs no additional packets.
 
 ## Native world nameplate canvases
 
@@ -3425,7 +3484,7 @@ players out of the world. Use the versioned form only once your players run a cl
   - A required compiled plugin still needs the player's approval of its bytes ("The server's compiled plugins ask
     first").
   - A required upscaler must be selected in Options and loaded. Find Upscaler in Modern under **Graphics & Display →
-    Advanced rendering**. It loads at the next start.
+    Advanced rendering**. Choose **Apply** or restart the client to load it.
   - A required tool is met by its intact installation; the client neither starts it nor can tell whether it runs.
 - **The server's own files** (its `scripts/` and `plugins/`, listed by hash at the zone-in) are not add-ons; the
   policy never refuses them. The server decides by sending them or not.
@@ -3467,10 +3526,13 @@ check). Its close box hides it until the next failure. Only the client's own int
 
 #### When blocking upscalers
 
-An upscaler loads at start, before any server is known, and cannot change while the client runs.
+An upscaler loads at start, before any server is known. In a session with server rules, Graphics **Apply** checks
+the proposed provider and its installed files before rebuilding. A blocked selection or removal of a required
+provider leaves the current renderer running. After a rebuild the client rechecks the loaded copy, even if the
+server rules did not change. A failure after admission warns the player without disconnecting them.
 
 An active upscaler the policy refuses, or whose loaded files no longer match its installed add-on, refuses entry with
-instructions to pick another and restart. Under `default = deny`, list permitted ones in `allow` (built-ins need no
+instructions to pick another and use Apply or restart. Under `default = deny`, list permitted ones in `allow` (built-ins need no
 entry). Requiring one excludes players whose hardware cannot run it.
 
 #### What a policy does not reach

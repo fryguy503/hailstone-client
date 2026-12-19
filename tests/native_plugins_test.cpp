@@ -278,9 +278,10 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, ucs_subscribe) == 1160 &&
                offsetof(PluginHostApi, ucs_send) == 1168 &&
                offsetof(PluginHostApi, ucs_channel) == 1176 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1184 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1192 &&
-               sizeof(PluginHostApi) == 1200));
+               offsetof(PluginHostApi, set_addon_ucs_per_minute) == 1184 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1192 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1200 &&
+               sizeof(PluginHostApi) == 1208));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -367,11 +368,13 @@ TEST_CASE("native plugins: stale or expired game popup tokens never answer repla
     };
     old.ucs_status = [](void*, char*, size_t) { return 0; };
     old.ucs_channel = [](void*, const char*, int) { return 0; };
+    old.set_addon_ucs_per_minute = [](void*, uint32_t) { return 1; };
     old.get_large_dialog = [](void*, HailstoneLargeDialog*) { return 1; };
     CHECK(HAILSTONE_HOST_HAS(&old, arg_node));
     CHECK(HAILSTONE_HOST_HAS(&old, get_spawn_page));
     CHECK(HAILSTONE_HOST_HAS(&old, ucs_status));
     CHECK(HAILSTONE_HOST_HAS(&old, ucs_channel));
+    CHECK(HAILSTONE_HOST_HAS(&old, set_addon_ucs_per_minute));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, get_large_dialog));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, answer_large_dialog));
 }
@@ -401,6 +404,46 @@ TEST_CASE("native plugins: capability loss inside a popup send cannot authorize 
     REQUIRE(rig.until_state(net::ConnectionState::Disconnected));
     CHECK_FALSE(rig.conn.camped_out());
     CHECK(rig.conn.link_death().has_value());
+}
+
+TEST_CASE("native plugins: a replacement applies only to optional plugins and only with permission") {
+    Host h;
+    const fs::path probe(HAILSTONE_PROBE_PLUGIN);
+    fs::copy_file(probe, h.plugin_dir / ("ReplacementProbe" + probe.extension().string()));
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("MQ2Example"));
+    SUBCASE("replacement wins in both orders and unloading releases the name") {
+        REQUIRE(h.plugins->load("ReplacementProbe"));
+        CHECK_FALSE(h.plugins->loaded("MQ2Example"));
+        std::string reason;
+        CHECK_FALSE(h.plugins->load("mq2example", &reason));
+        CHECK(reason.find("ReplacementProbe") != std::string::npos);
+        h.plugins->policy_changed({"*"});
+        CHECK_FALSE(h.plugins->loaded("MQ2Example"));
+        REQUIRE(h.plugins->unload("ReplacementProbe"));
+        CHECK(h.plugins->load("MQ2Example"));
+    }
+    SUBCASE("without extend the existing plugin stays") {
+        h.approve(plugin::kCapAll & ~plugin::kCapExtend);
+        REQUIRE(h.plugins->load("ReplacementProbe"));
+        CHECK(h.plugins->loaded("MQ2Example"));
+    }
+    SUBCASE("revoking extend releases the name") {
+        REQUIRE(h.plugins->load("ReplacementProbe"));
+        REQUIRE_FALSE(h.plugins->loaded("MQ2Example"));
+        h.approve(plugin::kCapAll & ~plugin::kCapExtend);
+        h.plugins->policy_changed({"*"});
+        CHECK(h.plugins->loaded("MQ2Example"));
+    }
+    SUBCASE("a server-owned plugin stays") {
+        plugin::Rules rules;
+        rules.configured = true;
+        rules.player_plugin_caps = plugin::kCapAll;
+        rules.server_files.push_back({plugin::FileKind::Plugin, "plugins/MQ2Example", h.hash()});
+        h.policy.set(rules);
+        REQUIRE(h.plugins->load("ReplacementProbe"));
+        CHECK(h.plugins->loaded("MQ2Example"));
+    }
 }
 
 TEST_CASE("native plugins: placement is advertised without a render frame and remains owner scoped") {
@@ -525,6 +568,56 @@ TEST_CASE("native plugins: placement stays on the actual client thread during a 
     h.run("/probeworldplacement status");
     CHECK(h.printed_line("[Probe] placement: " +
         std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER) + " 1 4 85 2"));
+}
+
+TEST_CASE("native plugins: nameplate status belongs to the active provider and spawn incarnation") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    const auto status = [&](std::uint32_t id, std::uint64_t incarnation) {
+        return h.world.conn->server_ext().nameplate_status(*h.world.conn, id, incarnation);
+    };
+    constexpr auto supported = game::kNameplateDetectsInvis | game::kNameplateMezzed;
+    constexpr std::uint64_t incarnation = 4294967297ull;
+    CHECK(status(0, 0) == 0);
+    REQUIRE(h.plugins->load("HostProbe"));
+    CHECK(status(0, 0) == supported);
+    CHECK(status(41, incarnation) == supported);
+    CHECK(status(41, 1) == 0);
+    CHECK(status(41, 0) == 0);
+    CHECK(status(0, incarnation) == 0);
+    CHECK(status(40, incarnation) == 0);
+    CHECK(h.canvas.empty());
+
+    struct Pacify final : game::ServerExtension {
+        std::uint32_t nameplate_status(const net::GameConnection&, std::uint32_t id, std::uint64_t) const override {
+            return id == 0 || id == 40 ? game::kNameplatePacified : 0;
+        }
+    };
+    const int other = h.extensions->add(std::make_shared<Pacify>());
+    CHECK(status(0, 0) == (supported | game::kNameplatePacified));
+    CHECK(status(40, incarnation) == game::kNameplatePacified);
+    CHECK(status(41, incarnation) == supported); // HostProbe cannot borrow the other provider's permission
+    h.extensions->remove(other);
+
+    CHECK(status(42, incarnation) == 0); // deactivates inside the hook
+    CHECK(status(0, 0) == 0);
+    h.run("/probemapcycle");
+    REQUIRE(status(0, 0) == supported);
+    for (const auto cap : {plugin::kCapRead, plugin::kCapUi, plugin::kCapExtend}) {
+        h.approve(plugin::kCapAll & ~cap);
+        h.plugins->policy_changed({});
+        CHECK(status(0, 0) == 0);
+        CHECK(status(41, incarnation) == 0);
+        h.approve(plugin::kCapAll);
+        h.plugins->policy_changed({});
+        // Losing EXTEND removes the extension until the next load.
+        if (cap != plugin::kCapExtend) CHECK(status(41, incarnation) == supported);
+    }
+    REQUIRE(h.plugins->unload("HostProbe"));
+    REQUIRE(h.plugins->load("HostProbe"));
+    REQUIRE(status(0, 0) == supported);
+    CHECK(status(43, incarnation) == 0); // requests unload inside the hook
+    CHECK(status(0, 0) == 0);
 }
 
 TEST_CASE("native plugins: nameplate frame lease and canvas ownership") {
@@ -2096,6 +2189,44 @@ TEST_CASE("native plugins: lend_thread lets the plugin's own thread call the hos
     bool other = true;
     std::thread([&] { other = plugin::on_main_thread(); }).join();
     CHECK_FALSE(other);
+}
+
+TEST_CASE("native plugins: UCS default requires an active extension and its caller's permission") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("HostProbe"));
+    const auto& c = *h.world.conn;
+    const auto request = [&](int value, int expected) {
+        h.printed.clear();
+        h.run("/probeucs limit=" + std::to_string(value));
+        CHECK(h.printed_line("[Probe] ucs limit " + std::to_string(expected)));
+    };
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 0);
+    request(1000, 1);
+    request(1001, 0);
+    {
+        plugin::CallerScope caller(plugin::kCapAll & ~plugin::kCapExtend, "script");
+        request(10, 0);
+    }
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 1000);
+    h.run("/probeucs active=0");
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 0);
+    h.run("/probeucs active=1");
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 1000);
+    request(0, 1);
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 0);
+    request(1, 1);
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 1);
+    SUBCASE("unload removes the request") {
+        REQUIRE(h.plugins->unload("HostProbe"));
+    }
+    SUBCASE("the server takes extend away") {
+        h.approve(plugin::kCapAll & ~plugin::kCapExtend);
+        h.plugins->policy_changed({});
+        REQUIRE(h.plugins->loaded("HostProbe"));
+        request(50, 0);
+    }
+    CHECK(c.server_ext().addon_ucs_per_minute(c) == 0);
 }
 
 TEST_CASE("native plugins: UCS subscription routes only its topics, releases on callback, policy change and unload") {

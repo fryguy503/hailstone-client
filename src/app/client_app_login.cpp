@@ -981,6 +981,7 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     if (stats_ui_) stats_ui_->forget(); // its player reads the last connection's spell table
     ui_host_.character = nullptr; // (the player it pointed at went with it)
     conn_ = std::make_unique<net::GameConnection>(game_, copts);
+    conn_->set_addon_ucs_settings(server_profile_.addon_ucs);
     ui_host_.conn = conn_.get(); // the last connection is gone
     conn_->set_trader_stall_probe([this] {
         if (screen_ != Screen::InGame || !player_ready_ || !collision_ || !world_objects_ ||

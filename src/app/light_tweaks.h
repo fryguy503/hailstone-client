@@ -5,10 +5,40 @@
 // is a row of kLightTweakPresets, so a new one is one line here. The sliders that match no preset show as Custom.
 
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <string_view>
 
 namespace hailstone::app {
+
+enum class DebugCarriedLight { Above, Even, Old };
+
+inline bool parse_carried_light(std::string_view args, DebugCarriedLight& mode, int& share_percent) {
+    auto next_mode = mode;
+    auto next = [&args]() {
+        const auto first = args.find_first_not_of(" \t");
+        if (first == std::string_view::npos) return std::string_view{};
+        args.remove_prefix(first);
+        const std::string_view w = args.substr(0, args.find_first_of(" \t"));
+        args.remove_prefix(w.size());
+        return w;
+    };
+    const std::string_view word = next(), share = next();
+    if (!next().empty() || (!share.empty() && word != "above")) return false;
+    if (word == "even") next_mode = DebugCarriedLight::Even;
+    else if (word == "above") next_mode = DebugCarriedLight::Above;
+    else if (word == "old") next_mode = DebugCarriedLight::Old;
+    else if (!word.empty()) return false;
+    if (!share.empty()) {
+        int value = -1;
+        const auto r = std::from_chars(share.data(), share.data() + share.size(), value);
+        if (r.ec != std::errc{} || r.ptr != share.data() + share.size() || value < 0 || value > 100)
+            return false;
+        share_percent = value;
+    }
+    mode = next_mode;
+    return true;
+}
 
 // The sliders a preset sets, as the display.* keys save them (percent, or units for the distance).
 struct LightTweaks {

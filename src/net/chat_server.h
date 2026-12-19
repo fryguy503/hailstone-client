@@ -6,17 +6,15 @@
 // The world server names the chat server in OP_SetChatServer2
 // ("host,port,shortname.character,<type><key>"); Handle_OP_SetChatServer2
 // @0x4b82b0 splits it and CEverQuest::ChatServerConnect @0x5135b0 opens
-// its own SOE session. The
-// packets follow EQEmu's UCS (ucs/clientlist.cpp, utils/patches/
+// its own SOE session. It keeps that session across zone changes.
+// The packets follow EQEmu's UCS (ucs/clientlist.cpp, utils/patches/
 // mail_opcodes.conf): one-byte opcodes; OP_MailLogin logs in with the
 // mailbox "SOE.EQ.<short>.<name>" and the key; commands go as OP_Mail
 // text ("join a, b", "leave a", "list", "buddy x", "ignoreplayer x",
 // "<n> text" for channel n).
 //
-// The original sends slash-command text through the zone (OP_ChannelMessage
-// channel 20, EQEmu's UCS relay); this client sends the same commands on the
-// chat session itself (the original's viaWorld=0 path), which EQEmu's UCS
-// handles identically. See docs/unknowns.md.
+// /join goes through the zone (OP_ChannelMessage channel 20, EQEmu's UCS
+// relay). The saved /autojoin list goes straight to UCS after login.
 
 #include <cstddef>
 #include <cstdint>
@@ -122,7 +120,8 @@ public:
     bool connected() const;
     bool failed() const;
     bool needs_connection_info() const { return !active_; }
-    bool matches(const ChatServerInfo& info) const { return info_ == info; }
+    // Apply a repeated OP_SetChatServer2. False means the caller must connect with the new info.
+    bool keep_connection(const ChatServerInfo& info);
     std::string_view server_short_name() const { return info_.server_short_name; }
     bool send_command(const std::string& text);
     // A mail command ("[getheaders" ...), see encode_mail_bracket_command.

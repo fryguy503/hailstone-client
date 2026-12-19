@@ -1068,6 +1068,21 @@ LoginAction login_screen(LoginView& view) {
             ImGui::SetTooltip("The look and layout of the game's windows on this server. Kept with the server.%s%s",
                 ui_pack && !ui_pack->available ? "\nUnavailable: " : "",
                 ui_pack && !ui_pack->available ? ui_pack->unavailable_reason.c_str() : "");
+        label("Add-on UCS");
+        bool automatic = !view.addon_ucs.per_minute;
+        if (ImGui::Checkbox("Use default", &automatic)) view.addon_ucs.use_default(automatic);
+        ImGui::SameLine();
+        ImGui::Checkbox("Do not allow add-ons to override", &view.addon_ucs.locked);
+        label("Limit");
+        int limit = view.addon_ucs.limit();
+        const char* format = view.addon_ucs.accepts_override() ? "%d/min unless set by server add-on"
+                             : limit ? "%d sends per minute" : "Off";
+        if (ImGui::SliderInt("##addonUcsPerMinute", &limit, 0, kMaxAddonUcsPerMinute, format,
+                             ImGuiSliderFlags_AlwaysClamp))
+            view.addon_ucs.per_minute = limit;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Shared by all add-ons. 0 disables add-on UCS. Any number you choose takes priority.\n"
+                              "Only raise it on servers that allow more. Excess chat can disconnect you.");
     }
     label("Username");
     // The server's saved accounts in a list beside the field: picking one fills its saved password.
@@ -1355,6 +1370,7 @@ void select_profile(LoginView& view, int index) {
     view.name = p.name;
     view.host = p.host;
     view.port = std::clamp(p.port, 1, 65535);
+    view.addon_ucs = p.addon_ucs;
     view.remember = p.remember;
     view.accounts = p.accounts;
     view.ui = p.ui.empty() ? view.default_ui : p.ui;
@@ -1597,6 +1613,7 @@ void new_profile(LoginView& view) {
     view.name.clear();
     view.host = fresh.host;
     view.port = fresh.port;
+    view.addon_ucs = fresh.addon_ucs;
     view.remember = fresh.remember;
     view.accounts.clear();
     view.worlds.clear();
@@ -1630,6 +1647,7 @@ void begin_launcher_login_view(LoginView& view, const ServerProfile& profile) {
     view.name = profile.name;
     view.host = profile.host;
     view.port = profile.port;
+    view.addon_ucs = profile.addon_ucs;
     view.ui = profile.ui;
     view.username.clear();
     core::wipe(view.password);
@@ -1645,6 +1663,7 @@ void end_launcher_login_view(LoginView& view, std::string_view profile_id, const
         view.name = endpoint->name;
         view.host = endpoint->host;
         view.port = std::clamp(endpoint->port, 1, 65535);
+        view.addon_ucs = endpoint->addon_ucs;
         if (!endpoint->ui.empty()) view.ui = endpoint->ui;
         return;
     }
@@ -1664,6 +1683,7 @@ ServerProfile profile_from_view(const LoginView& view) {
     p.host = trim(view.host);
     if (p.name.empty()) p.name = p.host;
     p.port = std::clamp(view.port, 1, 65535);
+    p.addon_ucs = view.addon_ucs;
     p.username = view.username;
     p.remember = view.remember;
     p.accounts = view.accounts;

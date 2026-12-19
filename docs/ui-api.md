@@ -125,6 +125,13 @@ menu preference for a logical tab without selecting it. Both open at the pointer
 
 ## Optional world nameplate presentations
 
+In UI API 1.30, `detects, pacified, mezzed = hs.UI.nameplates.ServerIndicators()` (flat
+`hs.NameplateManagerServerIndicators`) returns three booleans. Each reports whether an active add-on offers
+that indicator for the current server. All three are false without a provider, outside the trusted pack or
+while its Nameplate Manager is closed. The values describe support, independent of any NPC's current state.
+The open manager refreshes when support changes. Use `API.Supports("nameplates", "ServerIndicators")`
+to check whether the host has this method.
+
 `hs.UI.nameplates` is a generic drawing service, also `require('hailstone').nameplates` for ordinary add-on scripts;
 it needs no full interface. The UI facade publishes `Version`, the script module `version`; both are 1. Script
 consumers need `read`, `ui` and `extend`; server policy and installed file ceilings apply.

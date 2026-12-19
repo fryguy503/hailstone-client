@@ -218,13 +218,13 @@ for _, entry in ipairs(Config.schema) do
   end
 end
 
-local function field(key, projected)
+local function field(key, projected, label)
   local spec = Config.fields[key]
   local value = projected
   if value == nil then value = S.draft[key] end
   local nextValue, changed, kind = value, false, spec[4]
   if kind == "bool" then
-    nextValue, changed = ui.Checkbox(fieldLabels[key], value)
+    nextValue, changed = ui.Checkbox(label or fieldLabels[key], value)
   elseif kind == "color" then
     if spec[6] == -1 then
       local independent = ui.Checkbox("Use independent health color", value >= 0)
@@ -352,6 +352,17 @@ local function inspector(s)
     fields(arrangement)
     if ui.CollapsingHeader("Personal resource window") then fields(personal) end
   elseif not byUnit then
+    if S.page == "Indicators" and Plates.ServerIndicators then
+      local detects, pacified, mezzed = Plates.ServerIndicators()
+      if detects or pacified or mezzed then
+        ui.TextDisabled("Server indicators")
+        if detects then field("server_indicators_awareness") end
+        if pacified and mezzed then field("server_indicators_status")
+        elseif pacified then field("server_indicators_status", nil, "Pacified##np-server_indicators_status")
+        elseif mezzed then field("server_indicators_status", nil, "Mezzed##np-server_indicators_status") end
+        ui.Separator()
+      end
+    end
     fields(globalPageFields[S.page])
     if S.page == "Appearance" and ui.CollapsingHeader("Additional colors") then fields(colors) end
   end

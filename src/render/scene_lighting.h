@@ -183,6 +183,8 @@ struct SceneLighting {
     // The carried lights (Hailstone's Carried Light Stacking; shaders/lighting.glsl add_scene_light): x how many of the
     // first lights are carried, y how much of the rest each pixel adds to the brightest one (display.
     // carried_light_stacking, 0..1; 1 they add as every light does). z is the lamp sphere range for actor/object grids.
+    // w: how far a carried light lights the character carrying it evenly (shaders/carried_even.glsl), 0..1: 1 evenly,
+    // 0 by its facing, kCarriedLightEven by default (/debug_light_carriedlight changes it).
     glm::vec4 carried{0.0f, 1.0f, 0.0f, 0.0f};
     // The zone lights' shadows (render/point_shadows.h PointShadows::apply), modern only.
     std::array<glm::vec4, kMaxPointShadows> point_shadow_light{}; // xyz the light, w its radius
@@ -266,6 +268,11 @@ void set_shadows(SceneLighting& lighting, const ShadowCascades& cascades, std::u
 // `lights`: dynamic lights first (the first `dynamic` of them), then the zone's; more than kMaxSceneLights are cut.
 // The zone's are scaled by `daylight.lamp_light`, which also goes to vision.w for the zone shader's pools. The first
 // `carried` of the dynamic ones are carried lights, combined with `carried_stacking` of the rest (SceneLighting::carried).
+// How far of the way to even a carried light lights its carrier near it (SceneLighting::carried.w): with the light
+// just over the head (game::carried_light_lift), its facing lights the hair from above, and this much keeps the face
+// out of shadow (the share chosen in game, /debug_light_carriedlight above 15).
+inline constexpr float kCarriedLightEven = 0.15f;
+
 SceneLighting make_scene_lighting(const game::SceneLight& scene, std::span<const game::LightSource> lights,
                                   std::size_t dynamic, LightingMode mode, const Daylight& daylight = {},
                                   std::size_t carried = 0, float carried_stacking = 1.0f);

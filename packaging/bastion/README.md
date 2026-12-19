@@ -26,6 +26,7 @@ in a local Windows x64 build. Choose the setting for its layout:
 - `HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256` for dialog slots after hosted add-on services.
 - `HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256` for dialog slots after Options sections.
 - `HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256` for dialog slots after paged spawn reads, as in 0.7.7-bastion.2.
+- `HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256` for dialog slots after UCS channel selection, as in 0.7.7-bastion.3 and .4.
 
 ## Configure the fork
 

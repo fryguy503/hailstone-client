@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/addon_ucs.h"
 #include "core/character_files.h"
 #include "core/process_serial.h"
 #include "core/server_profile.h"
@@ -585,6 +586,12 @@ public:
     // Hailstone (option cast_animation_fallback): the added proc cast stage's animation for a spell without a
     // casting animation (game::spell_cast_animation).
     void set_cast_animation_fallback(bool on) { cast_animation_fallback_ = on; }
+    // Hailstone (option fall_reaction_by_damage, on by default): the local player's fall that takes less than 1% of
+    // the maximum HP plays D01, not D03 (game::HitAnimInput::fall_by_damage). Off: D03 for every fall, as in RoF2.
+    void set_fall_reaction_by_damage(bool on) { fall_reaction_by_damage_ = on; }
+    // Hailstone (option environment_damage_amounts, off by default): an environmental hit's line ends with its damage
+    // (game::EnvHitInput::show_damage). Off: the original's line, with no number.
+    void set_environment_damage_amounts(bool on) { environment_damage_amounts_ = on; }
     // Hailstone (option pack_stacks_first): auto_inventory tops up the part stacks in the packs before an empty worn
     // slot, a deliberate difference from RoF2 (see top_up_pack_stacks). Off: RoF2's order.
     void set_pack_stacks_first(bool on) { pack_stacks_first_ = on; }
@@ -3124,7 +3131,8 @@ public:
     // is set the chat commands and socials send nothing.
     bool chat_blocked() const { return chat_blocked_; }
     bool chat_server_connected() const;
-    // Hailstone extension, active only on a server that opts in and while an add-on listens.
+    // A trusted login setting. Changing the cap never grants a fresh minute of sends.
+    void set_addon_ucs_settings(AddonUcsSettings settings) { addon_ucs_settings_ = settings; }
     std::string_view ucs_status(std::string_view channel = {}, bool joined_only = false) const;
     std::string_view ucs_send(std::string_view topic, std::string_view payload,
                               std::string_view channel = {}, bool joined_only = false); // empty on success
@@ -4203,6 +4211,8 @@ private:
     bool camp_disconnect_expected_ = false, answering_large_dialog_ = false, camp_request_sending_ = false;
     bool emu_stacking_ = true;
     bool cast_animation_fallback_ = true; // set_cast_animation_fallback
+    bool fall_reaction_by_damage_ = true;  // set_fall_reaction_by_damage
+    bool environment_damage_amounts_ = false; // set_environment_damage_amounts
     bool pack_stacks_first_ = true; // set_pack_stacks_first
     bool cast_put_down_ = true; // set_cast_put_down
     bool buttons_while_casting_ = true; // set_buttons_while_casting
@@ -4605,15 +4615,24 @@ private:
         std::int64_t autojoin_deadline = 0;
         std::int64_t next_join = 0;
         bool quiet_summary = false;
-        // Stock UCS counts named and numbered sends together. Keep one of its four base
-        // attempts per minute for the player, who is never throttled by this client rule.
-        std::array<std::int64_t, 3> send_slots{};
-        void note_send(std::int64_t now) {
-            *std::min_element(send_slots.begin(), send_slots.end()) = now + 60000;
-        }
         std::int64_t receive_window = 0;
         int received = 0;
     } addon_ucs_;
+    AddonUcsSettings addon_ucs_settings_;
+    // Keep named and numbered sends together across UCS reconnects. Only add-ons
+    // are throttled. At limit N, the Nth newest send must be at least a minute old.
+    struct AddonUcsSends {
+        std::array<std::int64_t, kMaxAddonUcsPerMinute> expiries{};
+        std::size_t next = 0;
+        bool limited(std::int64_t now, int limit) const {
+            const auto slot = (next + expiries.size() - static_cast<std::size_t>(limit)) % expiries.size();
+            return expiries[slot] > now;
+        }
+        void note_send(std::int64_t now) {
+            expiries[next] = now + 60000;
+            next = (next + 1) % expiries.size();
+        }
+    } addon_ucs_sends_;
     std::string chat_copy_requested_;
     std::string chat_copy_recipient_;
     std::string afk_message_;

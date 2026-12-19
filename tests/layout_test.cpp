@@ -222,6 +222,45 @@ TEST_CASE("Layout: the window title names the server") {
     CHECK(client_window_title("NMS Test", "Nmscanimc [Clr]") == "NMS Test - Nmscanimc [Clr]");
 }
 
+TEST_CASE("Layout: absent or malformed add-on UCS limits keep the stock allowance") {
+    test::ScratchDir tmp("addon_ucs_limit");
+    auto server = ServerProfile{};
+    server.id = "mock";
+    REQUIRE(save_profile(server, tmp.path()));
+    const auto path = profile_ini(server.id, tmp.path());
+    IniFile ini;
+    REQUIRE(ini.load(path));
+    CHECK_FALSE(ini.get("Server", "addon_ucs_per_minute").has_value());
+    auto read_settings = [&] {
+        const auto profile = load_profile(server.id, tmp.path());
+        REQUIRE(profile);
+        return profile->addon_ucs;
+    };
+    CHECK(read_settings().limit() == 3);
+    CHECK(read_settings().accepts_override());
+    for (const auto* value : {"", "off", "-1", "1001", "120/min", "9999999999999999999999"}) {
+        INFO(value);
+        ini.set("Server", "addon_ucs_per_minute", value);
+        REQUIRE(ini.save(path));
+        CHECK(read_settings().per_minute == 3);
+        CHECK_FALSE(read_settings().accepts_override());
+    }
+    for (const int limit : {0, 1, 3, 27, 120, 1000}) {
+        server.addon_ucs.per_minute = limit;
+        REQUIRE(save_profile(server, tmp.path()));
+        CHECK(read_settings().per_minute == limit);
+        CHECK_FALSE(read_settings().accepts_override());
+    }
+    server.addon_ucs.use_default(true);
+    server.addon_ucs.locked = true;
+    REQUIRE(save_profile(server, tmp.path()));
+    CHECK_FALSE(read_settings().per_minute.has_value());
+    CHECK_FALSE(read_settings().accepts_override());
+    server.addon_ucs.locked = false;
+    REQUIRE(save_profile(server, tmp.path()));
+    CHECK(read_settings().accepts_override());
+}
+
 TEST_CASE("Layout: server profiles saved, listed and found") {
     TempDir tmp("profiles");
     fs::path servers = tmp.path / "servers";

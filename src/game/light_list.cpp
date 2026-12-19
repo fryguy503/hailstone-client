@@ -134,15 +134,21 @@ std::uint8_t carrier_light_value(const Spawn& spawn, std::uint32_t player_id, co
     return spawn.id == player_id ? carried_light_value(inventory) : spawn.light_type;
 }
 
-std::optional<LightSource> player_carried_light(const Spawn& player, const Inventory& inventory,
-                                                const glm::vec3& controlled_position, bool driving_eye) {
-    const auto& body = driving_eye ? player.position : controlled_position;
-    return carried_light(carried_light_value(inventory), body + glm::vec3(0.0f, 0.0f, 4.0f));
+float carried_light_lift(const Spawn& spawn) {
+    return std::max(kCarriedLightInside, spawn.heights.view_height - spawn.heights.avatar_height + 3.0f);
 }
 
-std::optional<LightSource> spawn_carried_light(const Spawn& spawn) {
+std::optional<LightSource> player_carried_light(const Spawn& player, const Inventory& inventory,
+                                                const glm::vec3& controlled_position, bool driving_eye,
+                                                std::optional<float> lift) {
+    const auto& body = driving_eye ? player.position : controlled_position;
+    return carried_light(carried_light_value(inventory),
+                         body + glm::vec3(0.0f, 0.0f, lift.value_or(carried_light_lift(player))));
+}
+
+std::optional<LightSource> spawn_carried_light(const Spawn& spawn, std::optional<float> lift) {
     const auto position = spawn.display_valid ? spawn.display_position : spawn.position;
-    return carried_light(spawn.light_type, position + glm::vec3(0.0f, 0.0f, 4.0f));
+    return carried_light(spawn.light_type, position + glm::vec3(0.0f, 0.0f, lift.value_or(carried_light_lift(spawn))));
 }
 
 LightSource char_select_key_light(const glm::vec3& feet, float height, const glm::vec3& camera) {
@@ -312,6 +318,61 @@ std::vector<LightSource> particle_lights(const ParticleSystem& particles,
         out.insert(out.begin() + (pos - scores.begin()), l);
         scores.insert(pos, score);
     }
+    return out;
+}
+
+std::vector<LightSource> EffectLightPicker::pick(std::span<const LightSource> lights, std::size_t max,
+                                                 const glm::vec3& camera, double now) {
+    const float step =
+        last_ ? static_cast<float>(std::clamp(now - *last_, 0.0, 1.0)) / kEffectLightFadeSeconds : 0.0f;
+    last_ = now;
+    for (Track& t : tracks_) t.seen = false;
+    // Each candidate to the nearest unclaimed track of last frame, strongest first (particle_lights' order).
+    std::vector<std::size_t> track(lights.size());
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        std::size_t best = tracks_.size();
+        float nearest = kEffectLightMatch * kEffectLightMatch;
+        for (std::size_t j = 0; j < tracks_.size(); ++j) {
+            if (tracks_[j].seen) continue;
+            const glm::vec3 d = tracks_[j].light.position - lights[i].position;
+            if (const float d2 = glm::dot(d, d); d2 <= nearest) {
+                nearest = d2;
+                best = j;
+            }
+        }
+        if (best == tracks_.size()) tracks_.push_back({});
+        tracks_[best].light = lights[i];
+        tracks_[best].seen = true;
+        track[i] = best;
+    }
+    // The `max` strongest, those picked last frame counted kEffectLightKeep times.
+    std::vector<std::pair<float, std::size_t>> scores;
+    scores.reserve(lights.size());
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        const float score = effect_light_score(lights[i], camera) * (tracks_[track[i]].picked ? kEffectLightKeep : 1.0f);
+        if (std::isfinite(score)) scores.emplace_back(score, track[i]);
+    }
+    const std::size_t n = std::min(max, scores.size());
+    std::partial_sort(scores.begin(), scores.begin() + static_cast<std::ptrdiff_t>(n), scores.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (Track& t : tracks_) t.picked = false;
+    for (std::size_t i = 0; i < n; ++i) tracks_[scores[i].second].picked = true;
+    for (Track& t : tracks_) t.fade = std::clamp(t.fade + (t.picked ? step : -step), 0.0f, 1.0f);
+    // A light gone or left out fades where it was last; one faded out is forgotten.
+    std::erase_if(tracks_, [](const Track& t) { return !t.picked && t.fade <= 0.0f; });
+
+    std::vector<LightSource> out;
+    std::vector<const Track*> leaving;
+    for (const Track& t : tracks_) {
+        if (t.fade <= 0.0f) continue;
+        if (t.picked) out.push_back({t.light.position, t.light.color * t.fade, t.light.radius});
+        else leaving.push_back(&t);
+    }
+    const std::size_t kept = std::min({max, kEffectLightLeavingMax, leaving.size()});
+    std::partial_sort(leaving.begin(), leaving.begin() + static_cast<std::ptrdiff_t>(kept), leaving.end(),
+                      [](const Track* a, const Track* b) { return a->fade > b->fade; });
+    for (std::size_t i = 0; i < kept; ++i)
+        out.push_back({leaving[i]->light.position, leaving[i]->light.color * leaving[i]->fade, leaving[i]->light.radius});
     return out;
 }
 

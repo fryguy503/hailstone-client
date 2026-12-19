@@ -8,10 +8,13 @@
 #include <utility>
 
 #include "assets/pfs.h"
+#include "assets/spell_effects.h"
 #include "assets/texture.h"
 #include "core/byte_io.h"
 #include "game_files.h"
 #include "render/gpu.h"
+#include "render/particle_textures.h"
+#include "scratch_dir.h"
 #include "ui/ui_textures.h"
 
 using namespace hailstone::assets;
@@ -331,6 +334,38 @@ TEST_CASE("BC1 punch-through block: colour0 <= colour1 makes selector 3 transpar
     CHECK(pixel(rgba, 0, 7, 3) == Px{0, 0, 0, 0});
 }
 
+TEST_CASE("Masked BC1 restores the magenta key on opaque single-level DXT1 textures") {
+    constexpr TextureOptions masked{.palette_index0_transparent = true};
+    auto w = dds_header({.fourcc = "DXT1"});
+    bc1_block(w, 0xF81F, 0x07E0, 0x44444444); // alternating magenta and green
+    const auto data = w.take();
+    CHECK(pixel(to_rgba8(decode_ok(data)), 0, 0, 0) == Px{255, 0, 255, 255});
+    auto keyed = decode_ok(data, masked);
+    auto prepared = prepare_texture_image(keyed, TextureUse::Color);
+    REQUIRE(prepared);
+    CHECK(pixel(*prepared, 0, 0, 0) == Px{0, 255, 0, 0});
+    CHECK(pixel(*prepared, 0, 1, 0) == Px{0, 255, 0, 255});
+    CHECK(pixel(*prepared, 1, 0, 0)[0] == 0); // no pink in the filtered edge
+
+    auto alpha = dds_header({.width = 8, .fourcc = "DXT1"});
+    bc1_block(alpha, 0xF81F, 0x07E0, 0);
+    bc1_block(alpha, 0x0000, 0xFFFF, kColumnSelectors);
+    auto authored = to_rgba8(decode_ok(alpha.take(), masked));
+    CHECK(pixel(authored, 0, 0, 0) == Px{255, 0, 255, 255});
+    CHECK(pixel(authored, 0, 7, 0)[3] == 0);
+
+    auto close = dds_header({.fourcc = "DXT1"});
+    bc1_block(close, 0xF83F, 0xF81F, 0); // near magenta, exact endpoint unused
+    CHECK(decode_ok(close.take(), masked).format == PixelFormat::BC1);
+    auto chain = dds_header({.mips = 2, .fourcc = "DXT1"});
+    bc1_block(chain, 0xF81F, 0x07E0, 0);
+    bc1_block(chain, 0xF81F, 0x07E0, 0);
+    CHECK(decode_ok(chain.take(), masked).format == PixelFormat::BC1);
+    auto dx10 = dx10_header(4, 4, 1, 71);
+    bc1_block(dx10, 0xF81F, 0x07E0, 0);
+    CHECK(decode_ok(dx10.take(), masked).format == PixelFormat::BC1);
+}
+
 TEST_CASE("BC2 explicit alpha and four-colour mode") {
     auto w = dds_header({.fourcc = "DXT3"});
     // Alpha nibble = column * 5 for every row (0, 5, 10, 15).
@@ -491,6 +526,42 @@ TEST_CASE("WLD BMP rows: flipped to the meshes' bottom-origin UVs; DDS untouched
     REQUIRE(img);
     CHECK(pixel(*img, 0, 0, 0) == Px{255, 0, 0, 255}); // the file's bottom row first
     CHECK(pixel(*img, 0, 0, 1) == Px{0, 0, 255, 255});
+}
+
+TEST_CASE("Particle rows: WLD notes and DDS flames face up, EDD sprites keep the first row on top") {
+    using namespace hailstone;
+    test::ScratchDir dir("particle_rows");
+    GameDir game(dir.path());
+    // The same four corners stored bottom first. WLD uses either format under a .bmp name.
+    const auto bitmap = bmp(2, 2, 8, {0xff0000, 0x00ff00, 0x0000ff, 0xffffff}, {0, 1, 0, 0, 2, 3, 0, 0});
+    auto dds = dds_header({.width = 2, .height = 2, .r = 0xff0000, .g = 0xff00, .b = 0xff});
+    for (auto color : {0xff0000u, 0x00ff00u, 0x0000ffu, 0xffffffu}) dds.le(color);
+    const auto note = render::load_particle_texture("note.bmp", bitmap, game);
+    const auto flame = render::load_particle_texture("flame.bmp", dds.take(), game);
+    REQUIRE(note.image);
+    REQUIRE(flame.image);
+
+    EmitterDefinition cloud;
+    cloud.texture_frames = {"note.bmp"};
+    auto check_corners = [&](const render::LoadedParticleTexture& texture) {
+        const auto top = render::particle_rows_bottom_up(cloud, texture.bmp) ? 1u : 0u;
+        CHECK(pixel(*texture.image, 0, 0, top) == Px{0, 0, 255, 255});
+        CHECK(pixel(*texture.image, 0, 1, top) == Px{255, 255, 255, 255});
+        CHECK(pixel(*texture.image, 0, 0, 1 - top) == Px{255, 0, 0, 255});
+        CHECK(pixel(*texture.image, 0, 1, 1 - top) == Px{0, 255, 0, 255});
+    };
+    check_corners(note); // a single bitmap, as on the bard epic
+    cloud.texture_frames.push_back("flame.bmp");
+    check_corners(flame);
+    check_corners(note);
+
+    EmitterDefinition environment;
+    environment.texture = "flame.bmp";
+    environment.frames = 1;
+    CHECK_FALSE(render::particle_rows_bottom_up(environment, flame.bmp));
+    environment.frames = 16;
+    CHECK_FALSE(render::particle_rows_bottom_up(environment, flame.bmp));
+    CHECK_FALSE(render::particle_rows_bottom_up(environment, note.bmp));
 }
 
 TEST_CASE("RLE8 BMP") {

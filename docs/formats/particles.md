@@ -383,8 +383,14 @@ above. So an environment emitter's EDD record with duration 0 holds a lifetime o
 potranquility's `arc_brazier`, 6 per tick at 10/s for 5 s, holds (trunc(5 x 10) + 1) x 6 = 306.
 
 **Drawing clouds.** Additive (SRCALPHA, ONE), no depth writes, alpha test 1, no culling, no fog. Textures come from the
-zone's archives first. The quad corners carry v = 1 at the top, so the texture's last row is at the top
-(`ParticleRenderer::set_rows_bottom_up`): GENG00's teardrop has its tail up, like a flame.
+zone's archives first. The original swaps the top and bottom texture coordinates only for the WLD list
+(EQGraphicsDX9 `0x1006ff60`, `0x100759a0`, `0x10075614`). EDD emitters, including a zone's environment effects, use the first
+row at the top of each atlas cell.
+
+`render::particle_rows_bottom_up` applies the WLD rule per frame. The particle loader already turns BMP rows
+upright, so the first decoded row goes at the top for a BMP such as the bard epic's notes. A WLD DDS uses the
+last row at the top, keeping GENG00's flame tail up. The original file's contents decide this even when a DDS
+has a `.bmp` name or a texture pack replaces the image.
 
 WLD sprites keep every bitmap reference, repeats included, and show a whole texture per frame; EDD sprites keep their
 atlas cells. A broken later bitmap reference rejects the sprite.
@@ -393,6 +399,8 @@ atlas cells. A broken later bitmap reference rejects the sprite.
 onto the holding bone with their local rest transform. `ActorEmitters` runs them as a separate WLD simulation, with
 textures from the character library's archives, per instance (an equipment or model change replaces the effects). The
 same route serves character selection, the model viewer, item previews, missiles and equipment-backed server objects.
+The model viewer runs the scene's texture preparation and simulation steps. To check the bard epic's orientation,
+use `--model HUM/pri=148 --pos 5.5 -1.1 2.5 --look 180 0`. The noteheads should hang below the beam.
 Preview particles draw into the preview's targets, without the world's soft-depth texture or two-unit cutoff.
 
 - Actor clouds use descriptor `+0x170` as opacity and density 1 (manager `+0xa8`), independent of EDD

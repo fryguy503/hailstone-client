@@ -354,6 +354,7 @@ UI_METHOD("NameplateRegister", "nameplates", "Register", plugin::kCapRead | plug
 UI_METHOD("NameplateManagerRenameProfile", "nameplates", "RenameProfile", kCapUi | kCapCommands)
 UI_METHOD("NameplateManagerRevision", "nameplates", "Revision", kCapUi)
 UI_METHOD("NameplateManagerSaveProfile", "nameplates", "SaveProfile", kCapUi | kCapCommands)
+UI_METHOD("NameplateManagerServerIndicators", "nameplates", "ServerIndicators", kCapUi)
 UI_METHOD("NameplateUnregister", "nameplates", "Unregister", plugin::kCapRead | plugin::kCapUi | plugin::kCapExtend)
 UI_CONSTANT("NameplateCanvasVersion", "nameplates", "Version")
 

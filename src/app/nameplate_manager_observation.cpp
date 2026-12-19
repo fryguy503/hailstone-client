@@ -7,6 +7,7 @@
 #include "app/nameplate_manager_settings.h"
 #include "core/ascii_case.h"
 #include "game/combat.h"
+#include "game/server_ext.h"
 #include "net/game_connection.h"
 
 namespace hailstone::app::nameplates {
@@ -93,6 +94,7 @@ PlateObservations observe(const net::GameConnection& conn, bool target_through_w
     if (actor.spawn.corpse) return reading;
     const auto current = world.spawns.find(actor.spawn.id);
     if (current == world.spawns.end() || current->second.incarnation != actor.spawn.incarnation) return reading;
+    const auto& spawn = current->second;
 
     if (actor.context.self && actor.spawn.id == world.player_id) {
         const auto hp = conn.own_hp();
@@ -103,15 +105,19 @@ PlateObservations observe(const net::GameConnection& conn, bool target_through_w
     } else if ((settings.boolean("con_name_color") ||
                 (actor.spawn.npc && settings.text("color_mode") == "consider")) &&
                actor.spawn.level > 0 && conn.player_status().level > 0) {
-        const auto& spawn = current->second;
         const auto player_level = conn.player_status().level;
         const auto con = spawn.npc_name ? game::standard_con(spawn.level, player_level)
                                         : game::con_level(spawn, player_level, conn.pvp_rules());
         if (con != game::Con::None) reading.con_color = game::con_rgb(con);
     }
     if (!actor.context.self)
-        reading.con_label = game::plate_con_label(current->second, conn.player_status().level, conn.pvp_rules());
+        reading.con_label = game::plate_con_label(spawn, conn.player_status().level, conn.pvp_rules());
     observe_auras(reading, conn, settings, actor);
+    // Detection is about the viewer. Neither the NPC's own invisibility nor its target buffs establish it.
+    if (spawn.is_npc && !spawn.is_corpse && !spawn.mercenary && spawn.id != world.player_id &&
+        spawn.id && spawn.incarnation &&
+        (settings.boolean("server_indicators_awareness") || settings.boolean("server_indicators_status")))
+        reading.server_status = conn.server_ext().nameplate_status(conn, spawn.id, spawn.incarnation);
     return reading;
 }
 

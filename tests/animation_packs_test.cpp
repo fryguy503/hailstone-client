@@ -164,6 +164,40 @@ TEST_CASE("Animation packs: names the manifest asks for, and refusals") {
     CHECK(read_pack_clips(bytes(glb), other).other_skeleton);
 }
 
+TEST_CASE("Animation packs: clips the manifest does not name are skipped in one debug line") {
+    CharacterModel m = model(0.0f);
+    AnimationClip still;
+    still.tracks = {AnimationTrack{pose({0, 0, 1}, 0, {0, 0, 1})}};
+    m.clips["P01"] = still;
+    m.clips["C05_RPG_1H_Base_C7"] = still;
+    m.clips["L01_RPG_1H_Base_Swing20"] = still;
+    m.clips["C05_RPG_1H_Base_F1"] = still;
+    const std::vector<std::byte> glb = write_character_glb(m, mesh(), {});
+    const CharacterModel target = model(0.0f);
+
+    // The manifest names one of the three long names; the clip code needs no naming.
+    const PackClips read =
+        read_pack_clips(bytes(glb), target, [](std::string_view n) { return n == "C05_RPG_1H_Base_F1"; });
+    CHECK(read.clips.count("P01") == 1);
+    CHECK(read.clips.count("C05_RPG_1H_Base_F1") == 1);
+    CHECK(read.clips.count("C05_RPG_1H_Base_C7") == 0);
+    CHECK(read.clips.count("L01_RPG_1H_Base_Swing20") == 0);
+    for (const auto& line : read.log) CHECK(line.find("skipped") == std::string::npos); // (debug only)
+    std::size_t skipped_lines = 0;
+    for (const auto& line : read.debug_log)
+        if (line.find("skipped") != std::string::npos) {
+            ++skipped_lines;
+            CHECK(line.starts_with("2 animations skipped"));
+            CHECK(line.find("\"C05_RPG_1H_Base_C7\"") != std::string::npos);
+            CHECK(line.find("\"L01_RPG_1H_Base_Swing20\"") != std::string::npos);
+        }
+    CHECK(skipped_lines == 1);
+
+    // All named: no line.
+    const PackClips all = read_pack_clips(bytes(glb), target, [](std::string_view) { return true; });
+    CHECK(all.debug_log.empty());
+}
+
 TEST_CASE("Animation packs: a file is refused, unlogged, for a skeleton it does not name whole") {
     // The donor's file (ELM.glb, the Luclin wood elf) met by a classic model that borrows ELM's clips: its joint
     // names, renamed to the model's code, match only some of its bones. It played a broken body; it is not this

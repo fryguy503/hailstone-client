@@ -9,7 +9,7 @@
 
 namespace hailstone::app {
 
-// External providers load before the server is known and cannot be exchanged under Vulkan. An opted-in server
+// Check the installed folder before Apply and the loaded folder at admission or after recovery. An opted-in server
 // refuses entry if the active provider is disallowed, changed, or different from a required provider. The loaded
 // folder may be a copy: checking only the current installation would accept an update that is not running yet.
 std::string addon_upscaler_problem(const plugin::AddonRules& rules, const AddonRegistry& registry,

@@ -430,6 +430,21 @@ void add_modern_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3
                              map, shadow_lights, slots, params, shadow_p, shadow_n);
 }
 
+// The same for a character's pixel, `even` of the light's facing lifted to 1 (shaders/carried_even.glsl: a carried light
+// at the character lights it evenly). `even` 0 is add_modern_scene_light itself.
+void add_modern_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3 carried_top, vec4 carried, int i,
+                            PointLightGpu l, float reach, vec3 p, vec3 sn, float wrap, sampler2DArrayShadow map,
+                            vec4 shadow_lights[8], vec4 slots[8], vec4 params, vec3 shadow_p, vec3 shadow_n,
+                            float even) {
+    float dist2;
+    float lambert = scene_light_facing(l, reach, p, sn, wrap, dist2);
+    if (dist2 >= reach) return;
+    lambert = mix(lambert, 1.0, even);
+    if (lambert <= 0.0) return;
+    add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, modern_light_color(l, dist2, lambert),
+                             map, shadow_lights, slots, params, shadow_p, shadow_n);
+}
+
 // How far above a point the cover map's top surface still shelters it (render/cover_map.h kShelterReach). Higher up,
 // it is a tower's top or an ornament floating over a square (freeportwest's academy), not a roof over the point.
 const float kShelterReach = 250.0;

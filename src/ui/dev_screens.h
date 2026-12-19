@@ -311,6 +311,7 @@ struct LoginView {
     std::string name;
     std::string host;                    // empty for a new server: the player types its address
     int port = 5997;
+    AddonUcsSettings addon_ucs;
     std::string username;
     std::string password;  // never in a file: kept only in the system keyring, with save_password
     bool remember = true;  // remember the username and keep it in the server's accounts

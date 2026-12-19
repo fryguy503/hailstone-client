@@ -21,6 +21,7 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_lava.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_lamps.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_surface.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/carried_even.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_view.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/equipment_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_kernel.glsl

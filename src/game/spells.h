@@ -396,6 +396,8 @@ struct SpellState {
     }
     std::uint32_t scribe_last_tick = 0;          // 0xf749ac: the last scribe tick (0 after a scribe is sent)
     std::array<BuffSlot, kBuffSlots> buffs{};
+    // A fade and recast can leave the same spell in the same slot between movement steps.
+    std::uint32_t buff_effect_revision = 0;
     std::int64_t last_buff_tick_ms = 0;          // the character's 6 s tick timer (spawn +0x24c)
     std::int64_t last_upkeep_tick_ms = 0;        // its 1 s timer (spawn +0x2d8; 0: set at the next frame)
     std::uint32_t target_buffs_entity = 0;       // whose buffs target_buffs are (OP_TargetBuffs)

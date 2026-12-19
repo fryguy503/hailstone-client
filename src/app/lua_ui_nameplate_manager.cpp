@@ -13,6 +13,7 @@
 #include "app/nameplate_canvas_painter.h"
 #include "app/nameplate_manager_render.h"
 #include "game/combat.h"
+#include "game/server_ext.h"
 #include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
 
@@ -39,6 +40,17 @@ int revision(lua_State* L) {
     const auto* h = host(L);
     lua_pushinteger(L, h ? static_cast<lua_Integer>(h->nameplate_settings.revision()) : 0);
     return 1;
+}
+
+// NameplateManagerServerIndicators() -> three booleans for detection, pacify and mez support.
+// All false outside the trusted pack's open manager or without an active provider.
+int server_indicators(lua_State* L) {
+    const auto* h = host(L);
+    const auto flags = h ? h->nameplate_indicators : 0u;
+    lua_pushboolean(L, (flags & game::kNameplateDetectsInvis) != 0);
+    lua_pushboolean(L, (flags & game::kNameplatePacified) != 0);
+    lua_pushboolean(L, (flags & game::kNameplateMezzed) != 0);
+    return 3;
 }
 
 // NameplateManagerRead() -> active profile text, or nil outside the trusted pack.
@@ -96,12 +108,13 @@ struct Sample {
     std::uint32_t mark = 0;
     bool target = false;
     std::string_view caption = {};
+    std::uint32_t indicator = 0;
 };
 
 constexpr Sample samples[] = {
-    {"Crypt Guardian", "npc", 68, -1, 18, 62, 1, "Stone Shards", 1, true},
-    {"Hollow Runner", "npc", 100, -1, 33, 59, 1},
-    {"Crypt Lookout", "npc", 90, -1, 46, 60, 1},
+    {"Crypt Guardian", "npc", 68, -1, 18, 62, 1, "Stone Shards", 1, true, {}, game::kNameplateDetectsInvis},
+    {"Hollow Runner", "npc", 100, -1, 33, 59, 1, {}, 0, false, {}, game::kNameplatePacified},
+    {"Crypt Lookout", "npc", 90, -1, 46, 60, 1, {}, 0, false, {}, game::kNameplateMezzed},
     {"Mira", "group", 32, 47, 7, 65, 2},
     {"Kellan", "group", 100, -1, 12, 65, 1},
     {"Sera", "group", 57, 76, 15, 65, 12},
@@ -113,7 +126,7 @@ constexpr Sample samples[] = {
     {"Ash Channeler", "npc", 84, -1, 25, 60, 12, "Cinder Wave"},
     {"Mira’s corpse", "corpse", -1, -1, 39, 0, 0},
     {"Training Dummy", "npc", 100, -1, 52, 1, 1},
-    {"Hollow Adept", "npc", 72, -1, 29, 61, 14, {}, 2},
+    {"Hollow Adept", "npc", 72, -1, 29, 61, 14, {}, 2, false, {}, game::kNameplateMezzed},
     {"Ironbound Guard", "npc", 24, -1, 18, 68, 1, {}, 0, true},
     {"Obsidian Keeper", "npc", 68, -1, 18, 69, 12, "Cinder Wave", 0, true},
     {"Glass Sentinel", "npc", 44, -1, 24, 64, 11, "Stone Shards"},
@@ -173,6 +186,7 @@ game::NameplateCanvasCandidate candidate(std::size_t index, bool limited) {
 
 struct PreviewEntry {
     std::string profile, scene, type;
+    std::uint32_t indicators = 0;
     ImFont* font = nullptr;
     std::uint32_t font_revision = 0;
     float font_size = 0, w = 0, h = 0;
@@ -187,12 +201,12 @@ class PreviewCache {
 public:
     const PreviewEntry* get(std::string_view profile, std::string_view scene, std::string_view type,
                             ImFont* font, std::uint32_t font_revision, float size, float w, float h,
-                            bool miniature, bool arranged, bool full_names) {
+                            bool miniature, bool arranged, bool full_names, std::uint32_t indicators) {
         for (const auto& entry : entries_)
             if (entry.font_revision == font_revision && entry.font == font &&
                 entry.font_size == size && entry.w == w && entry.h == h &&
                 entry.miniature == miniature && entry.arranged == arranged &&
-                entry.full_names == full_names && entry.scene == scene &&
+                entry.full_names == full_names && entry.scene == scene && entry.indicators == indicators &&
                 entry.type == type && entry.profile == profile)
                 return &entry;
 
@@ -250,9 +264,13 @@ public:
         entry.miniature = miniature;
         entry.arranged = arranged;
         entry.full_names = full_names;
+        entry.indicators = indicators;
         renderer_.reset();
         auto result = renderer_.draw(registry_, frame, *parsed, combat, [&](const auto& actor) {
             nameplates::PlateObservations observation;
+            // Sample one state per NPC. Never query the world with a preview spawn ID.
+            if (scene == "crowd" || scene == "control")
+                observation.server_status = indicators & samples[actor.spawn.id - 1].indicator;
             if (scene == "vanguard") observation.con_color = game::con_rgb(game::standard_con(
                 static_cast<int>(actor.spawn.level), 65));
             if (scene != "limited" && actor.context.target) {
@@ -301,7 +319,7 @@ int preview(lua_State* L) {
     auto* font = ImGui::GetFont();
     const bool full_names = ui_host->find_option && ui_host->find_option("plate_full_names").value_or(0) != 0;
     const auto* entry = cache.get(profile, scene, type, font, ui::ui_font_revision(),
-                                  ImGui::GetFontSize(), w, h, miniature, arranged, full_names);
+                                  ImGui::GetFontSize(), w, h, miniature, arranged, full_names, ui_host->nameplate_indicators);
     if (!entry || entry->plates.empty()) {
         lua_pushboolean(L, false);
         return 1;
@@ -338,6 +356,7 @@ void register_nameplate_manager_api(lua_State* L, UiHost& h) {
         {"NameplateManagerRevision", revision}, {"NameplateManagerRead", read}, {"NameplateManagerApply", apply},
         {"NameplateManagerProfiles", profiles}, {"NameplateManagerSaveProfile", save_profile},
         {"NameplateManagerDeleteProfile", delete_profile}, {"NameplateManagerRenameProfile", rename_profile},
+        {"NameplateManagerServerIndicators", server_indicators},
         {nullptr, nullptr}
     };
     lua_pushlightuserdata(L, &h);

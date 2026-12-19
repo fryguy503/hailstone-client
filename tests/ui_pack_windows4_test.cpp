@@ -1489,6 +1489,9 @@ TEST_CASE("UI packs (modern): the Options window offers textures and upscalers u
             if (o == "texture_pack") return 2;
             if (o == "texture_studio") return 1;
             if (o == "upscaler") return 4; // the first upscaler add-on (render/temporal.h kFirstProviderChoice)
+            // The client's (app/graphics_apply.h): with the safe settings after lost devices, another sample count
+            // waits for a restart rather than Apply.
+            if (o == "apply_graphics") return settings.at("msaa") != high.at("msaa") ? 2 : 0;
             return std::nullopt;
         };
         s.host.set_option = [&](std::string_view name, int value) {
@@ -1625,6 +1628,85 @@ TEST_CASE("UI packs (modern): the Options window's Animation Pack picks one pack
         REQUIRE(set.size() == 1);
         CHECK(set.front() == 2);
         REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'mine', tostring(previews[#previews]))") == LUA_OK);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, Group and Raid choice each") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_particle_sets_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        // In a raid: spell density High solo, the group set's "Same as solo" (0), the raid set's Low (choice 1 + 1).
+        std::map<std::string, int, std::less<>> options = {{"particle_set", 2},
+                                                           {"spell_particle_density", 3},
+                                                           {"group.spell_particle_density", 0},
+                                                           {"raid.spell_particle_density", 2}};
+        std::vector<std::pair<std::string, int>> set;
+        s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+            auto it = options.find(o);
+            if (it == options.end()) return std::nullopt;
+            return it->second;
+        };
+        s.host.set_option = [&](std::string_view o, int v) {
+            set.emplace_back(std::string(o), v);
+            if (auto it = options.find(o); it != options.end()) it->second = v;
+        };
+        lua_State* L = s.lua.state();
+        REQUIRE(s.lua.set_setting("options.section", "Graphics"));
+        // Advanced rendering open; each combo's preview and the in-use set's label recorded; once asked, the raid
+        // combo opened with "Same as solo" clicked.
+        REQUIRE(luaL_dostring(L, R"lua(
+            previews, coloured, pick = {}, {}, nil
+            local header, begin, finish, selectable, colored = ui.CollapsingHeader, ui.BeginCombo, ui.EndCombo,
+                ui.Selectable, ui.TextColored
+            local faked = false
+            ui.CollapsingHeader = function(label, ...)
+                if label == "Advanced rendering" then header(label, ...) return true end
+                return header(label, ...)
+            end
+            ui.BeginCombo = function(id, preview, ...)
+                previews[id] = preview
+                if pick and id == "##raid.spell_particle_density" then faked = true return true end
+                return begin(id, preview, ...)
+            end
+            ui.EndCombo = function(...)
+                if faked then faked = false return end
+                return finish(...)
+            end
+            ui.Selectable = function(label, ...)
+                local hit = selectable(label, ...)
+                if faked and label == pick then pick = nil return true end
+                return hit
+            end
+            ui.TextColored = function(r, g, b, a, text, ...)
+                coloured[text] = true
+                return colored(r, g, b, a, text, ...)
+            end
+            hs.ShowWindow("OptionsWindow", true)
+        )lua") == LUA_OK);
+        s.frames(3);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        REQUIRE(luaL_dostring(L, R"lua(
+            assert(previews["##spell_particle_density"] == "High", tostring(previews["##spell_particle_density"]))
+            assert(previews["##group.spell_particle_density"] == "Same as solo")
+            assert(previews["##raid.spell_particle_density"] == "Low")
+            assert(coloured["Raid (now)"])
+        )lua") == LUA_OK);
+        CHECK(set.empty());
+        REQUIRE(luaL_dostring(L, "pick = 'Same as solo##1'") == LUA_OK);
+        s.frames(3);
+        REQUIRE(set.size() == 1);
+        CHECK(set.front().first == "raid.spell_particle_density");
+        CHECK(set.front().second == 0);
+        CHECK(options["spell_particle_density"] == 3);
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
     ImGui::DestroyContext(ctx);
@@ -1845,7 +1927,7 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                         tags[#tags + 1] = y + h / 2
                     end
                     local key = notices[label] or buttons[label]
-                    if label == "Ray-traced indirect lighting (restart)" then key = "Ray lighting" end
+                    if label == "Ray-traced indirect lighting (Apply)" then key = "Ray lighting" end
                     if key or label == "Display" or label == "Interface" or label == "Find trail" or label == "Bracket Invis vs. Undead"
                         or label == "UI Refresh Rate"
                         or label == "Target through walls and doors" or label == "Target off-screen" then

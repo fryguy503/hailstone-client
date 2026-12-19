@@ -292,6 +292,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 
 ### Movement
 - [x] **Server flymodes.** The local player takes the spawn record's flymode and `SpawnAppearance` 19 (all six modes) and keeps them until the effect cache is rebuilt, when `UpdateLevitationState`'s rules apply again (docs/mechanics.md "fly mode"). Seen live 2026-11-18.
+- [x] **Levitation refresh.** Keep levitating when a recast replaces the same buff between movement steps. Covered by the mock connection in `tests/fly_mode_test.cpp`.
 - [x] **The game rules on a 60 Hz game clock** (`game.fixed_step`, docs/mechanics.md "Frame rate"): movement, other spawns, missiles, weather and fog steps, the frame-gated timers; the camera drawn between steps.
 - [ ] **Collision radius too wide for doorways.**
   - The static reading gives the model's bounding radius (6.2 for a human); the stand-in stays until settled.
@@ -407,6 +408,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] Guild Bank keeps the selected item visible across filters and invalidates questions on slot replacement.
 - [x] **UCS authentication gates chat/mail commands and login-time events:** bounded queues, denial (an explicit refusal or the stock UCS closing the link before replying), timeout and backed-off reconnect.
 - [x] **UCS: a silent chat link ends and is retried.** It ends after 60 s with nothing received; a socket closed under it ends it at once.
+- [x] Keep manually joined channels and their numbers when world rotates the UCS key during zoning. Use the new key if the link drops (mock server).
 - [ ] UCS: check reconnection after a lost chat link, and a wrong chat key, against a live stock EQEmu server (the 60 s silence limit not yet seen live).
 - [x] Mail's From seen live after a mail login: "SOE.EQ.nmsdev.Nmscmistwo" (2026-10-29).
 - [x] **Bazaar: the PC and NPC target keys skip hidden traders and buyers.** The NMS bazaar's porch stalls (type 153) lie outside the zone geometry, so only the FRUGS302 rugs work as stalls (server data).
@@ -669,6 +671,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
 - [x] **Box sets started from the world** (both packs): BoxLaunchWnd lists the server's sets, ticks for this run only, characters already online greyed out, and Start adds the ticked ones to this window's launch (`hs.BoxSets`, `BoxLauncher::add`). The window that started a set writes its own status file while it plays in it. Unit, Lua bridge and UI pack tests. Open: not built or run yet; not tried live (a solo login starting a set, a box window starting the rest, the grid in game).
+- [ ] **Headless boxes with one display** (docs/research/headless-boxes.md): box processes with no window, GPU or render assets stream their packets to one display client, which keeps a read-only copy of each box's state, attaches to any of them and sends the box commands. Design only; nothing built.
 - [ ] A lock between Hailstone windows the client did not start (two copies opened by hand): each still has its own updater and add-on manager on the same `download/` and `addons/` files.
 - [ ] A release job in CI (packages, manifest, signature, upload).
 - [x] **Crash reports of release builds name functions:** release and nightly builds keep their debug information aside (`HAILSTONE_SEPARATE_SYMBOLS`, `release-symbols/<version>/<platform>/`), Linux reports carry the build ID, and `tools/symbolize_crash.py` names their frames (docs/hardening.md "Crash reports from release builds").
@@ -684,6 +687,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **A feed that went back:** a signed manifest older than the newest one the feed showed before (`update/feed-seen.txt`) is reported, not called up to date (tests/updater_test.cpp). A feed frozen on one manifest is not detected, by choice: no re-signing schedule (docs/updater.md "A feed that went back").
 
 ### Add-ons (docs/addons.md)
+- [x] Per-server add-on UCS controls in Modern and Gamepad. A server extension can suggest a shared default of up to 1,000 sends per rolling minute. Off, fixed limits and the player's override lock take priority.
 - [x] UCS messaging between players for Lua scripts and compiled add-ons, with per-add-on channel choices, quiet automatic membership, topic filtering and bounded sends. Covered by the in-process UCS peer without a server configuration file.
 - [x] The manifest and GitHub link parsers, the library header reader; `tools/make_addon.py`, and `hailstone_sign` for add-on manifests.
 - [x] **Install and uninstall from a GitHub link on the login screen**, scripts and plugins: content rules, the Lua and library checks, `addons/installed.txt`, a journaled install undone when cut off. The server's own listed and not removable. The Modern pack's card, the Gamepad pack's page and the client's own window.

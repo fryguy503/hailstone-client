@@ -239,6 +239,19 @@ ChatServer::Clock::time_point ChatServer::now() const {
     return options_.session.clock ? options_.session.clock() : Clock::now();
 }
 
+bool ChatServer::keep_connection(const ChatServerInfo& info) {
+    if (!active_) return false;
+    if (info_ == info) return true; // A duplicate must not restart a pending login or retry.
+
+    // EQEmu world issues a new mail key on zone changes. CEverQuest::ChatServerConnect @0x5135b0
+    // keeps the live link. Logging in again would drop its channels, so save the key for the next retry.
+    if (!connected() || info.host != info_.host || info.port != info_.port ||
+        info.server_short_name != info_.server_short_name || info.character != info_.character ||
+        info.connection_type != info_.connection_type) return false;
+    info_.mail_key = info.mail_key;
+    return true;
+}
+
 void ChatServer::connect(const ChatServerInfo& info) {
     disconnect();
     info_ = info;

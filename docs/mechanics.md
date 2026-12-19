@@ -209,13 +209,16 @@ a frame:
 4. The effect cache rebuild gives 2 or 5 from the levitate buffs, else 0. It keeps mode 1, a rider takes its mount's
    mode, and a no-levitation zone forces 0. Checked: `ReCacheSpellEffects` @0x438910, `UpdateLevitationState` @0x433480.
 
-The rebuild runs only when the cache is cleared, so a server-set mode lasts until the buffs next change: after GM
-`#set flymode 3` or `#set flymode 0`, the next buff landing or fading resets it; `#set flymode 1` survives buff
-changes except a levitate buff landing or fading, and a no-levitation zone grounds it at the next rebuild.
+The next rebuild resets a server-set mode such as GM `#set flymode 3` or `#set flymode 0`. Mode 1 survives a
+rebuild unless the zone forbids levitation. A levitate spell landing or fading can still replace it as above.
 
-Hailstone sees the buff slots, not the packets that clear the cache: a slot whose spell changes is a rebuild, one that
-loses a levitate spell a fade, one that gains one a landing (docs/unknowns.md). Zoning applies the spawn record, then
-rebuilds.
+When a player refreshes levitation, EQEmu can fade the old buff, send the player mode 0 and put the same spell
+back in the same slot before the next movement step. The new levitation mode goes only to other players
+(`Mob::BuffFadeBySlot` and `Mob::SpellEffect`). Hailstone tracks the player's OP_Buff updates, spells added
+or replaced by OP_BuffCreate and buffs placed by `HitBySpell`. The next step rebuilds from the final buffs
+even when the slot looks unchanged. An unchanged icon list alone leaves the server's mode in place.
+Slot changes still identify levitation gains and losses (docs/unknowns.md). Zoning applies the spawn record,
+then rebuilds.
 
 Tests: `tests/movement_test.cpp`, `tests/fly_mode_test.cpp`, `tests/movement_inputs_test.cpp`.
 
@@ -321,6 +324,10 @@ radius (`model_sweep_radius`, 6.68 for a human) cannot pass South Qeynos' doorwa
   (`PlayerMovement::floor_test`) starts at the sphere's bottom when that is higher (a deliberate difference,
   `floor_probe_lift`). Without it a step slightly taller than AvatarHeight (the Bazaar arena's tiers) leaves the player
   hanging inside it.
+- A dry, grounded player can still have the bottom of the sphere inside solid ground, as on the ledge past the
+  water in Dragon Necropolis. If the BSP rejects the floor probe but accepts the sphere centre, Hailstone sweeps
+  down from the centre to the rejected point. Only a surface within that interval can supply the missing floor.
+  This recovery uses the zone mesh alone and leaves the normal landing check to place the feet.
 
 Two things in eqgame point away from the type 1 reading: the centre's 1.9 fallback fits the player value, and
 ChangeHeight keeps the volume's sphere radius (vf48) in step with size although only a type 2 volume reads it. The
@@ -2983,6 +2990,17 @@ clients (the sender too, but for a fall). When the damage is not 0, ReportSucces
 - plays fall_hit (0x73) for a fall and a crushing trap;
 - plays the victim's Hit1..4 sound (no FlshHit);
 - plays D01 (0xf3..0xf9), D04 (0xfa, 0xfb) or D03 (0xfc, 0xfd).
+
+Two deliberate differences (Options > General in the Modern interface, Game in the Gamepad one):
+
+- Option `fall_reaction_by_damage` (hailstone.ini `game.fall_reaction_by_damage`, "Light Falls Flinch", on by
+  default): the local player's fall that takes less than 1% of the maximum HP plays D01, the light flinch, not D03
+  (`game::HitAnimInput::fall_by_damage`). A loaded character's jump landing costs a few points (the carried weight's
+  share in ApplyFallDamage), and D03 looked like a heavy blow. Another spawn's maximum HP is not known: its falls
+  play D03. Off: D03 for every fall, as in RoF2.
+- Option `environment_damage_amounts` (hailstone.ini `game.environment_damage_amounts`, "Show Environment Damage",
+  off by default): the line ends with the damage, "YOU were injured by falling. (5 points of damage)"
+  (`game::EnvHitInput::show_damage`). The original's lines carry no number. Off: the original's line.
 
 #### The shared hit tail
 

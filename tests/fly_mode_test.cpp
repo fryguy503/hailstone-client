@@ -122,6 +122,84 @@ TEST_CASE("Fly mode: #set flymode 0 while levitating lasts until the buffs chang
     CHECK(r.frame() == FlyMode::LevitateRun);
 }
 
+TEST_CASE("Fly mode: refreshing levitation in the same slot keeps the player airborne") {
+    FlyRig r;
+    auto& conn = r.rig.conn;
+    r.frame();
+    buff(conn, 0, 600);
+    REQUIRE(r.frame() == FlyMode::Levitate);
+
+    // EQEmu fades the old buff and sends mode 0 to the player. The replacement's positive
+    // appearance goes only to other players. Both buff lists can arrive before the next step.
+    for (int cast = 2; cast <= 3; ++cast) {
+        CAPTURE(cast);
+        buff(conn, 0, 600, true);
+        conn.receive_zone_packet_for_test(fly_appearance(r.me(), 0));
+        BuffIcons icons;
+        icons.entity_id = r.me();
+        icons.all_buffs = 1;
+        conn.receive_zone_packet_for_test(encode(icons, false));
+        icons.entries.push_back({0, 600, 200, 0, "Caster"});
+        conn.receive_zone_packet_for_test(encode(icons, false));
+        CHECK(conn.spell_state().buffs[0].tics == 200);
+        CHECK(r.frame() == FlyMode::Levitate);
+        CHECK(r.frame() == FlyMode::Levitate);
+    }
+    buff(conn, 0, 600, true);
+    CHECK(r.frame() == FlyMode::Ground);
+}
+
+TEST_CASE("Fly mode: refreshing a player's buff rebuilds levitation once") {
+    FlyRig r;
+    auto& conn = r.rig.conn;
+    r.frame();
+    buff(conn, 0, 601);
+    REQUIRE(r.frame() == FlyMode::LevitateRun);
+    conn.receive_zone_packet_for_test(fly_appearance(r.me(), 0));
+    REQUIRE(r.frame() == FlyMode::Ground);
+
+    SUBCASE("OP_Buff refresh in place") {
+        BuffPacket refresh;
+        refresh.entity_id = r.me() + 1;
+        refresh.fade = 2;
+        refresh.buff.spell_id = 601;
+        refresh.buff.duration = 200;
+        conn.receive_zone_packet_for_test(encode(refresh));
+        CHECK(r.frame() == FlyMode::Ground);
+        refresh.entity_id = r.me();
+        conn.receive_zone_packet_for_test(encode(refresh));
+    }
+    SUBCASE("own buff lists remove and restore the slot between steps") {
+        BuffIcons icons;
+        icons.entity_id = r.me();
+        icons.all_buffs = 1;
+        icons.entries.push_back({0, 601, 100, 0, "Caster"});
+        conn.receive_zone_packet_for_test(encode(icons, false));
+        CHECK(r.frame() == FlyMode::Ground); // unchanged icons
+        BuffIcons empty = icons;
+        empty.entries.clear();
+        conn.receive_zone_packet_for_test(encode(empty, false));
+        conn.receive_zone_packet_for_test(encode(icons, false));
+    }
+    SUBCASE("a successful Action places the same buff") {
+        Action action;
+        action.source = action.target = static_cast<std::uint16_t>(r.me());
+        action.type = 231;
+        action.spell_id = 601;
+        action.spell_level = 60;
+        conn.receive_zone_packet_for_test(encode(action));
+        CHECK(r.frame() == FlyMode::Ground); // opening Action
+        action.effect_flag = 4;
+        conn.receive_zone_packet_for_test(encode(action));
+        REQUIRE(conn.spell_state().buffs[0].spell == 601);
+    }
+    CHECK(r.frame() == FlyMode::LevitateRun);
+
+    conn.receive_zone_packet_for_test(fly_appearance(r.me(), 0));
+    CHECK(r.frame() == FlyMode::Ground);
+    CHECK(r.frame() == FlyMode::Ground);
+}
+
 TEST_CASE("Fly mode: a server-set flying mode survives buff changes until a levitate buff lands or fades") {
     FlyRig r;
     auto& conn = r.rig.conn;

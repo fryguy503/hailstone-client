@@ -938,7 +938,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 | `server_message(addon, payload)` | `net` | sends `payload` (at most 8192 bytes, any bytes) to the zone's server add-on named `addon` (OP_HailstoneAddonMessage, docs/protocol/rof2-packets.md "Hailstone add-on messages"); true when it went out. A stock EQEmu zone drops it |
 | `on_server_message(addon, fn)` | `net` | `fn(payload, addon)` for each message the zone's add-on `addon` sends this client; it counts as a packet hook and lasts until the script ends |
 | `ucs_channel(name [, joined_only])` | `events` | Select one ordinary UCS channel for the script. Use `''` for the client's `HSAddons` default. Subscribing requests a join unless `joined_only` is true. Accepts no password. Returns true on selection or false and a reason |
-| `ucs_status()` | — | `disabled` (a command ban), `idle`, `offline`, `not joined`, `joining`, `full`, `unavailable` or `ready` for the [selected UCS channel](plugins.md#ucs-messages-between-players) |
+| `ucs_status()` | — | `disabled` (Off or a command ban), `idle`, `offline`, `not joined`, `joining`, `full`, `unavailable` or `ready` for the [selected UCS channel](plugins.md#ucs-messages-between-players) |
 | `ucs_subscribe(topic, fn)` | `events` | `fn(sender, payload, topic)` runs on a script pulse for the given topic. Up to 16 topics per script. Pass nil to unsubscribe. Returns true or false and a reason |
 | `ucs_send(topic, payload)` | `chat` | send 1–180 printable ASCII bytes on the selected channel. Returns true on submission or false and a reason. Scripts only, as for `ucs_channel` and `ucs_subscribe` |
 | `ui_function(name, fn)` | `ui` | a function the script's windows call as `hs.Plugin("<script>").<name>(...)`. Not from a Lua social, nor `option` or `menu` |
@@ -957,6 +957,7 @@ code. A script that registers any of these stays loaded after its main chunk ret
 |---|---|
 | `hooks{name = fn, ...}` | answers the core's questions (below) |
 | `set_active(on)` | the hooks, switches and vitals apply only while active (the default). Deactivation removes UI contributions and nameplate registrations. Register them again on reactivation. The script can keep running to detect its server |
+| `set_addon_ucs_per_minute(value)` | Request the [shared add-on UCS default](plugins.md#add-on-channels) while active. Pass an integer 1–1000, or 0 to withdraw. Returns true if recorded, otherwise false and a reason. A fixed player limit, Off or the override lock takes priority. |
 | `set_flag(name [, on])` | a rule switch: `wide_item_links`, `items_any_class`, `hide_any_class`, `aa_any_level`, `aa_train_all`, `augment_classes`, `research_classes`, `focus_classes`, `backstab_either_hand`, `solo_adventure`, `block_fast_camp` (as [`HAILSTONE_FLAG_*`](#constants); `block_fast_camp` is `BLOCK_CLIENT_FAST_CAMP`) |
 | `set_player_classes(mask)` | the player's classes, bit c-1 for class c (multiclass) |
 | `set_character_classes(name, mask)` | a character's classes at character select; 0 removes them |
@@ -1928,6 +1929,7 @@ or -1 and say so in the chat window. Only call these on the client's thread, fro
 | `server_config_dir`, `character_config_dir` | | `servers/<profile>/plugin-config/<name>/` and the character's; 0 before there is one |
 | `imgui_context()` | `ui` | for `ImGui::SetCurrentContext` (build with the client's Dear ImGui version) |
 | `set_active`, `set_flag`, `set_player_classes`, `set_character_classes`, `set_pet_list`, `set_vitals` | `extend` | as in the `hailstone` module |
+| `set_addon_ucs_per_minute(value)` | `extend` | As in the `hailstone` module. Returns 1 if recorded or 0 if refused. Added in ABI 4. Test `HAILSTONE_HOST_HAS(host, set_addon_ucs_per_minute)` first. |
 | `set_class_name(class_id, name, short_name)` | `extend` | as in the `hailstone` module; NULL or `""` the stock name; refused input changes nothing and logs a line (once). Added later in ABI 3: test `HAILSTONE_HOST_HAS(host, set_class_name)` |
 | `register_class(class_id, name, short_name, like_class)` | `extend` | as in the `hailstone` module; returns 1, or 0 when refused (nothing changes; a line in the log, once). Added later in ABI 4: test `HAILSTONE_HOST_HAS(host, register_class)` |
 | `get_player`, `get_spawn(id)`, `next_spawn(after_id)`, `get_spell(id)`, `get_item(slot)`, `get_buff(i)`, `get_xtarget(i)` | `read` | fill the [structs](#structs); `next_spawn` from 0 walks every spawn by id. Indexes are 0-based |

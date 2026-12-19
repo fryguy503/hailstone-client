@@ -35,6 +35,11 @@ namespace hailstone::game {
 struct SpellData;
 struct Spawn;
 
+// Server-reported nameplate indicators, independent of the actor's own concealment.
+inline constexpr std::uint32_t kNameplateDetectsInvis = 0x01;
+inline constexpr std::uint32_t kNameplatePacified = 0x02;
+inline constexpr std::uint32_t kNameplateMezzed = 0x04;
+
 // How a spawn shows on the game's maps when an extension shows it (ServerExtension::map_spawn).
 struct MapSpawnMark {
     std::uint32_t rgb = 0xffffff;
@@ -107,6 +112,10 @@ public:
     virtual const char* name() const { return "stock"; }
     // Requests an inclusive spell ID limit for zone entry; 0 abstains. The host validates the loaded file.
     virtual std::uint32_t spell_id_limit(const net::GameConnection&) const { return 0; }
+    // (0, 0) asks which indicators this server supports. Other pairs identify the current spawn incarnation.
+    virtual std::uint32_t nameplate_status(const net::GameConnection&, std::uint32_t, std::uint64_t) const { return 0; }
+    // A suggested default for this server's shared add-on UCS budget. Zero abstains.
+    virtual std::uint32_t addon_ucs_per_minute(const net::GameConnection&) const { return 0; }
 
     // ---- the connection (net/game_connection*.cpp) ----
     // Each frame in the zone: true runs the zone-in's last step again.

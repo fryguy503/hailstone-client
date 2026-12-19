@@ -511,6 +511,11 @@ void emit_login(Out& o, const ui::LoginView& v) {
     o.str("version", v.version); // this build (LoginView::version), "" none
     o.boolean("ready", login_ready(v));
     o.boolean("sessionTicketAvailable", v.session_ticket_available);
+    auto emit_ucs = [&](const AddonUcsSettings& settings) {
+        o.integer("addonUcsPerMinute", settings.limit());
+        o.boolean("addonUcsDefault", !settings.per_minute);
+        o.boolean("addonUcsLocked", settings.locked);
+    };
     o.table();
     for (std::size_t i = 0; i < v.profiles.size(); ++i) {
         const ServerProfile& p = v.profiles[i];
@@ -519,6 +524,7 @@ void emit_login(Out& o, const ui::LoginView& v) {
         o.str("name", p.name);
         o.str("host", p.host);
         o.integer("port", p.port);
+        emit_ucs(p.addon_ucs);
         o.str("ui", p.ui.empty() ? v.default_ui : p.ui);
         o.close(i);
     }
@@ -527,6 +533,7 @@ void emit_login(Out& o, const ui::LoginView& v) {
     o.str("name", v.name);
     o.str("host", v.host);
     o.integer("port", v.port);
+    emit_ucs(v.addon_ucs);
     o.str("username", v.username);
     o.str("password", v.password);
     o.boolean("remember", v.remember);
@@ -604,7 +611,9 @@ void emit_login(Out& o, const ui::LoginView& v) {
 // view: revision, busy, status {text, error, kind (an error's: "connect", "account" or ""; net::login_error_kind)},
 //   transient (a test login: no saved servers), ready (Login can go),
 //   sessionTicketAvailable (the app holds a returned ticket for this endpoint; no ticket value is exposed),
-//   servers {name, host, port, id, ui}, selected (0: a new server), name, host, port, username, password, remember,
+//   servers {name, host, port, id, ui, addonUcsPerMinute, addonUcsDefault, addonUcsLocked}, selected (0: a new server),
+//   name, host, port, addonUcsPerMinute (0 disables add-on UCS, 1..1000 shared sends per rolling minute),
+//   addonUcsDefault (using the default), addonUcsLocked (block server overrides), username, password, remember,
 //   savePassword, canSavePasswords, music, ui, defaultUi, uiPacks {id, name, description, input, available, reason},
 //   accounts {username, passwordSaved, box, canBox, world, character, characters {name, world, level, classes,
 //   checked (false: typed in on the box set screen, not seen at character select yet)}},
@@ -665,7 +674,9 @@ void split_host_port(std::string& host, int& port) {
 
 // hs.LoginSet(field, value): a field as the player edits it. "name", "host" (a "host:port" also sets the port),
 // "username", "password", "ui" (a pack's id: the client switches to it at once, and a saved server keeps it at once),
-// strings; "port", 1..65535; "remember", "savePassword", "music" (the pre-game music, kept in hailstone.ini at once),
+// strings; "port", 1..65535; "addonUcsPerMinute", 0..1000 fixes the limit (0 disables add-on UCS);
+// "addonUcsDefault" (true restores the default of 3), "addonUcsLocked" (true blocks server add-on overrides),
+// "remember", "savePassword", "music" (the pre-game music, kept in hailstone.ini at once),
 // booleans; "quick", the Characters list's row (0: none); "addonLink", the add-on link field; "addonsOpen", the
 // add-ons panel shown.
 int LoginSet(lua_State* L) {
@@ -681,6 +692,11 @@ int LoginSet(lua_State* L) {
         split_host_port(s, v.port);
         v.host = std::move(s);
     } else if (field == "port") v.port = static_cast<int>(std::clamp<lua_Integer>(luaL_checkinteger(L, 2), 1, 65535));
+    else if (field == "addonUcsPerMinute") {
+        const auto limit = luaL_checkinteger(L, 2);
+        if (limit >= 0 && limit <= kMaxAddonUcsPerMinute) v.addon_ucs.per_minute = static_cast<int>(limit);
+    } else if (field == "addonUcsDefault") v.addon_ucs.use_default(lua_toboolean(L, 2) != 0);
+    else if (field == "addonUcsLocked") v.addon_ucs.locked = lua_toboolean(L, 2) != 0;
     else if (field == "username") v.username = text();
     else if (field == "password") v.password = text();
     else if (field == "remember") v.remember = lua_toboolean(L, 2) != 0;

@@ -366,7 +366,19 @@ std::optional<MaskFormat> dds_format(const DdsHeader& h, Image& img) {
     return mask;
 }
 
-Image decode_dds(std::span<const std::byte> data) {
+// Only an RGB565 endpoint can produce exact magenta. Most masked DXT1 textures need no expansion here.
+bool has_magenta_endpoint(std::span<const std::byte> level) {
+    ByteReader blocks(level);
+    while (!blocks.empty()) {
+        const auto c0 = blocks.le<std::uint16_t>();
+        const auto c1 = blocks.le<std::uint16_t>();
+        if (c0 == 0xf81f || c1 == 0xf81f) return true;
+        blocks.skip(4); // selectors
+    }
+    return false;
+}
+
+Image decode_dds(std::span<const std::byte> data, bool masked = false) {
     ByteReader r(data);
     DdsHeader h = read_dds_header(r);
     Image img;
@@ -399,6 +411,22 @@ Image decode_dds(std::span<const std::byte> data) {
         // next bytes are slice 1, not a smaller level, compressed or not. A cube map stores each face's whole chain
         // before the next face's, so its first face's levels are read as they are.
         if (h.caps2 & DDSCAPS2_VOLUME) break;
+    }
+    // Some DXT1 conversions lost the mask. The Grey's IKSHE0004.DDS has opaque magenta exactly where
+    // global4_chr's BMP has index 0. The same holds for WURHE0004 in veeshan_chr and burningwood_chr.
+    if (masked && img.format == PixelFormat::BC1 && h.pf_fourcc == fourcc("DXT1") && img.mips.size() == 1 &&
+        has_magenta_endpoint(img.mips.front())) {
+        auto rgba = to_rgba8(img);
+        if (!is_opaque(rgba)) return img; // authored punch-through alpha takes precedence
+        auto& pixels = rgba.mips.front();
+        bool keyed = false;
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+            if (pixels[i] == std::byte{255} && pixels[i + 1] == std::byte{0} && pixels[i + 2] == std::byte{255}) {
+                pixels[i + 3] = std::byte{0};
+                keyed = true;
+            }
+        }
+        if (keyed) return rgba;
     }
     return img;
 }
@@ -948,7 +976,7 @@ void truncate_texture_decoders_for_tests(std::size_t count) { texture_decoders()
 std::optional<Image> decode_texture(std::span<const std::byte> data, const TextureOptions& options,
                                     std::string* error) {
     try {
-        if (starts_with(data, "DDS ")) return decode_dds(data);
+        if (starts_with(data, "DDS ")) return decode_dds(data, options.palette_index0_transparent);
         if (is_png(data)) return decode_png(data, error); // replacement textures only (assets/texture_overrides.h)
         if (starts_with(data, "BM")) {
             Image img = decode_bmp(data, options);

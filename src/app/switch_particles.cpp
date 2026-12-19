@@ -199,7 +199,6 @@ void SwitchParticles::update(float dt, const glm::vec3& viewer) {
         // of its own (a mapped file's guard is per thread).
         renderer_->set_texture_reader([archive = archive_](const std::string& name) { return archive->read(name); },
                                       true);
-        renderer_->set_rows_bottom_up(true); // the legacy WLD cloud collection
     }
     if (renderer_) renderer_->prepare(particles_);
 }

@@ -128,7 +128,7 @@ The reader (`src/assets/animation_packs.{h,cpp}`, beside `gltf_mesh.cpp`):
   `L01`, `C01B`) is a clip, optionally followed by a weapon style (`L01_2H`, "Weapon styles" below). With a
   manifest beside the file, an animation of any name its rules name is read too ("The manifest"). Blender may
   write an action as `Armature|L01`; the part after the last `|` is the name. An animation neither names is
-  skipped and logged.
+  skipped, all of a file's listed in one debug line (`--verbose`).
 - **Bones:** a channel's target node is a joint, matched to the model's bone by the node's name: the exact track
   name (`DAMPEBIP01_TRACK`), else the name with `_TRACK` left off. Blender's importer and exporter keep node names,
   so the exporter's names come back exact; the shorter form is accepted for files named by hand or by other tools.

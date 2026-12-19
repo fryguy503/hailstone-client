@@ -512,7 +512,8 @@ the mercenary and Offline Mode questions, target click help, Hailstone's server 
 pets and mercs) and its Mail page; on Display, the resolution (left / right steps it, A opens Video Modes), the frame
 rate caps, the field of view (A puts back the original's), the font, the graphics rows (shadow clip plane,
 sharpening, distance blur, horizon hills, zone edge fog, volumetric clouds, bloom, view distance, far clip plane, tone
-map, exposure, colour grade), the particle densities, brightness, contrast and gamma with Reset picture, and Texture
+map, exposure, colour grade), the particle densities (with a "Particle set to edit" row for the Solo, Group and Raid
+sets, graphics.md "Particles: particle sets"), brightness, contrast and gamma with Reset picture, and Texture
 Studio (A starts it where installed); on Interface, the target ring's colour per con (A opens the colour picker) and
 its default colours; on Audio, reverb and its amount; on Advanced, the asset folder (read only) and the switch that
 shows the folder picker on the login screen. Interface also has the window fade rows (see "Window transparency and

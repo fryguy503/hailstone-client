@@ -16,6 +16,12 @@ ParticleTextureFrame particle_texture_frame(const assets::EmitterDefinition& def
     return {definition.texture_frames[frame % definition.texture_frames.size()], glm::uvec2(1), 0};
 }
 
+bool particle_rows_bottom_up(const assets::EmitterDefinition& definition, bool bmp) {
+    // Only the WLD list swaps V (EQGraphicsDX9 0x100759a0, 0x10075614). Its separate bitmaps include even a
+    // single frame. Decoding a BMP already turns its bottom-origin rows upright, unlike a DDS named .bmp.
+    return !definition.texture_frames.empty() && !bmp;
+}
+
 LoadedParticleTexture load_particle_texture(const std::string& name, std::optional<std::vector<std::byte>> zone_bytes,
                                             const GameDir& game) {
     LoadedParticleTexture out;
@@ -25,7 +31,9 @@ LoadedParticleTexture load_particle_texture(const std::string& name, std::option
         data = game.read(std::string(dir) + name);
     }
     if (!data) return out;
-    out.image = assets::decode_game_texture(name, data);
+    assets::TextureMapSource source;
+    out.image = assets::decode_game_texture(name, data, {}, nullptr, {}, &source);
+    out.bmp = source.bmp;
     if (!out.image) return out;
     // Its colour: the mean of rgb x alpha, scaled so the brightest channel is 1.
     assets::Image rgba = assets::to_rgba8(*out.image);

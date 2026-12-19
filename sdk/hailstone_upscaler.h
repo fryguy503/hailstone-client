@@ -4,7 +4,8 @@
  *
  * A provider is a .dll / .so / .dylib in upscalers/<name>/ of the Hailstone folder, named after its folder
  * (<name>.dll, <name>.so, <name>.dylib), with whatever runtime it needs beside it. It is not a game plugin: it loads
- * once, at the start, when display.upscaler names it, before the client makes its Vulkan instance. Its rendering
+ * at the start, when display.upscaler names it, before the client makes its Vulkan instance, and again, after an
+ * unload, each time the client makes its renderer again (a lost GPU device, or Options > Graphics' Apply). Its rendering
  * host table is independent of the game plugin capabilities. It runs where the client's own temporal
  * resolve would, on the same inputs: the scene drawn jittered at the render size, its depth, its motion and its
  * reactive mask, and writes the picture at the view's size. The client tonemaps, grades and draws the UI after it,

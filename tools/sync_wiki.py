@@ -106,6 +106,7 @@ PAGES = [
         ("docs/research/animation-packs.md", "Research-Animation-Packs"),
         ("docs/research/external-resources.md", "Research-External-Resources"),
         ("docs/research/device-loss.md", "Research-Device-Loss"),
+        ("docs/research/headless-boxes.md", "Research-Headless-Boxes"),
         ("docs/research/hosted-addons.md", "Research-Hosted-Addons"),
         ("docs/research/m2-characters.md", "Research-M2-Characters"),
         ("docs/research/shared-asset-memory.md", "Research-Shared-Asset-Memory"),

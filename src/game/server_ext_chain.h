@@ -15,6 +15,7 @@
 //   with one. Where the hook returns the stock value rather than an optional (hide_check_class,
 //   combat_ability_timer, max_vitals_classes), the first member whose answer differs from the stock one.
 // - character_vitals: field by field, the first member with a value.
+// - nameplate_status: the union of each member's supported indicators.
 // - label_text: each member in turn may change the text.
 // - skill_rules: the chain's own rules (a pointer that stays valid), which ask the first active member that has
 //   rules when skill_rules() was last called.
@@ -49,6 +50,9 @@ public:
 
     const char* name() const override { return "chain"; }
     std::uint32_t spell_id_limit(const net::GameConnection& c) const override;
+    std::uint32_t nameplate_status(const net::GameConnection& c, std::uint32_t spawn_id,
+                                   std::uint64_t incarnation) const override;
+    std::uint32_t addon_ucs_per_minute(const net::GameConnection& c) const override;
 
     std::optional<FollowProfile> follow_profile(const net::GameConnection& c) const override;
     std::optional<MountProfile> mount_profile(const net::GameConnection& c) const override;

@@ -31,9 +31,13 @@ struct ParticleTextureFrame {
 // EDD frames occupy cells of one texture; WLD sprites supply a separate whole bitmap per frame.
 ParticleTextureFrame particle_texture_frame(const assets::EmitterDefinition& definition, std::uint32_t frame);
 
+// Whether the last decoded row goes on the quad's top edge. A zone can draw both WLD clouds and EDD effects.
+bool particle_rows_bottom_up(const assets::EmitterDefinition& definition, bool bmp);
+
 struct LoadedParticleTexture {
     std::optional<assets::Image> image; // as decoded; nullopt when no folder has it or it does not decode
     glm::vec3 color{1.0f};              // ParticleRenderer::texture_color
+    bool bmp = false;                  // original bytes, even when a pack replaces the image
 };
 
 // The texture `name` (lower case): `zone_bytes` (the zone's archives' copy) when given, else the first of the game

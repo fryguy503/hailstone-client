@@ -195,6 +195,37 @@ TEST_CASE("The zone light pass's target counts as a change of targets only where
     }
 }
 
+namespace carried_even_test {
+using glm::smoothstep;
+#include "../shaders/carried_even.glsl"
+} // namespace carried_even_test
+
+TEST_CASE("A carried light lights the character carrying it evenly, then by its facing further out") {
+    using namespace carried_even_test;
+    // Inside the carrier (the light 4 units over its place, the head within a few units): the facing counts for nothing.
+    CHECK(carried_light_evenness(0.0f) == 1.0f);
+    CHECK(carried_light_evenness(kCarriedEvenNear) == 1.0f);
+    // Out past kCarriedEvenFar (another character a few steps away): the light's facing as for any other light.
+    CHECK(carried_light_evenness(kCarriedEvenFar) == 0.0f);
+    CHECK(carried_light_evenness(40.0f) == 0.0f);
+    // Between, it eases without a step.
+    const float mid = carried_light_evenness((kCarriedEvenNear + kCarriedEvenFar) * 0.5f);
+    CHECK(mid == doctest::Approx(0.5f));
+    CHECK(carried_light_evenness(9.0f) > carried_light_evenness(10.0f));
+    // The character shader uses it on the carried lights alone.
+    std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/shaders/actor.frag"), std::ios::binary);
+    REQUIRE(in);
+    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    CHECK(text.find("#include \"carried_even.glsl\"") != std::string::npos);
+    CHECK(text.find("float even = float(i) + 0.5 < lighting.carried.x") != std::string::npos);
+    CHECK(text.find("? lighting.carried.w * carried_light_evenness(") != std::string::npos);
+    // 15 % of the way to even by default, for every view the scene lighting is made for (/debug_light_carriedlight
+    // changes it).
+    const render::SceneLighting lit = render::make_scene_lighting({}, {}, 0, render::LightingMode::Modern, {});
+    CHECK(lit.carried.w == render::kCarriedLightEven);
+    CHECK(render::kCarriedLightEven == 0.15f);
+}
+
 TEST_CASE("Half-size AO: both UI packs' Options windows offer the switch") {
     for (const char* pack : {"modern", "gamepad"}) {
         std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/ui/") + pack + "/options.lua", std::ios::binary);
@@ -828,8 +859,21 @@ TEST_CASE("carried light: the local body keeps its light while driving an Eye") 
     auto remote = game::player_carried_light(player, inv, controlled, true);
     REQUIRE(riding);
     REQUIRE(remote);
+    // Heights not set yet: never lower than kCarriedLightInside over the place.
     CHECK(riding->position == glm::vec3(100, 300, 44));
     CHECK(remote->position == glm::vec3(3, 4, 9));
+    CHECK(game::carried_light_lift(player) == game::kCarriedLightInside);
+    // Just over the head: the eye's height above the spawn's place, plus 3.
+    player.heights.avatar_height = 3.0f;
+    player.heights.view_height = 6.0f;
+    CHECK(game::carried_light_lift(player) == 6.0f);
+    riding = game::player_carried_light(player, inv, controlled, false);
+    REQUIRE(riding);
+    CHECK(riding->position == glm::vec3(100, 300, 46));
+    // /debug_light_carriedlight even and old: inside the body again.
+    riding = game::player_carried_light(player, inv, controlled, false, game::kCarriedLightInside);
+    REQUIRE(riding);
+    CHECK(riding->position == glm::vec3(100, 300, 44));
 }
 
 TEST_CASE("carried light: the selected inventory item and its look") {
@@ -944,6 +988,68 @@ TEST_CASE("particle lights: the glowing emitters, merged when close, by their ti
     CHECK(lights[0].color.r > lights[0].color.g); // the flame's orange in it
     CHECK(lights[0].color.b > 0.0f);              // and the sparkle's white
     CHECK(game::particle_lights(ps, tint, 0).empty());
+}
+
+TEST_CASE("effect light picker: a picked light keeps its place and lights fade in and out") {
+    const glm::vec3 camera(0.0f);
+    const game::LightSource a{{100, 0, 0}, {1, 0, 0}, 40.0f};
+    auto stronger = [&](float times, glm::vec3 at) { return game::LightSource{at, glm::vec3(0, 0, times), 40.0f}; };
+    auto red = [](const std::vector<game::LightSource>& ls) {
+        float r = 0.0f;
+        for (const auto& l : ls) r += l.color.r;
+        return r;
+    };
+    game::EffectLightPicker picker;
+    const std::vector<game::LightSource> alone{a};
+    // Fades in over kEffectLightFadeSeconds from its first frame; the same time again fades nothing further.
+    CHECK(picker.pick(alone, 1, camera, 0.0).empty());
+    CHECK(red(picker.pick(alone, 1, camera, 0.125)) == doctest::Approx(0.5f));
+    CHECK(red(picker.pick(alone, 1, camera, 0.125)) == doctest::Approx(0.5f));
+    CHECK(red(picker.pick(alone, 1, camera, 0.25)) == doctest::Approx(1.0f));
+    // A newcomer 1.4 times as strong (blue, by luma) does not take the one slot; moved 5 units, `a` is still itself.
+    const float luma_ratio = 0.2126f / 0.0722f;
+    const game::LightSource moved{a.position + glm::vec3(0, 5, 0), a.color, a.radius};
+    auto both = std::vector<game::LightSource>{stronger(1.4f * luma_ratio, {0, 100, 0}), moved};
+    auto out = picker.pick(both, 1, camera, 0.3);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].position == moved.position);
+    CHECK(out[0].color.r == doctest::Approx(1.0f));
+    // Twice as strong it does: it fades in while `a` fades out where it was, both drawn meanwhile.
+    both[0] = stronger(2.0f * luma_ratio, {0, 100, 0});
+    out = picker.pick(both, 1, camera, 0.4);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].color.b == doctest::Approx(0.4f * 2.0f * luma_ratio));
+    CHECK(out[1].color.r == doctest::Approx(0.6f));
+    out = picker.pick(both, 1, camera, 0.65);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].color.r == 0.0f);
+    // A light that is gone fades out where it was last.
+    out = picker.pick({}, 1, camera, 0.75);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].position == glm::vec3(0, 100, 0));
+    CHECK(picker.pick({}, 1, camera, 2.0).empty());
+}
+
+TEST_CASE("effect light picker: at most kEffectLightLeavingMax fading lights beside the picked ones") {
+    const glm::vec3 camera(0.0f);
+    constexpr std::size_t kMax = game::kEffectLightLeavingMax + 4;
+    auto row = [&](float y, float strength) {
+        std::vector<game::LightSource> out;
+        for (std::size_t i = 0; i < kMax; ++i)
+            out.push_back({{100.0f + 30.0f * static_cast<float>(i), y, 0.0f}, glm::vec3(strength), 40.0f});
+        return out;
+    };
+    game::EffectLightPicker picker;
+    const auto first = row(0.0f, 1.0f);
+    picker.pick(first, kMax, camera, 0.0);
+    CHECK(picker.pick(first, kMax, camera, 1.0).size() == kMax);
+    // A brighter row elsewhere takes every place; the first row fades out, only kEffectLightLeavingMax of it drawn.
+    const auto second = row(500.0f, 50.0f);
+    std::vector<game::LightSource> both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    CHECK(picker.pick(both, kMax, camera, 1.1).size() == kMax + game::kEffectLightLeavingMax);
+    // With no places at all, nothing is drawn, fading or not.
+    CHECK(picker.pick(both, 0, camera, 1.2).empty());
 }
 
 TEST_CASE("particle lights: hidden and collapsed sprites contribute no tint, centre, spread or light slot") {
@@ -1134,10 +1240,10 @@ TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     CHECK(render::make_scene_lighting(scene, unlit, 3, render::LightingMode::Modern).light_reach[0] ==
           glm::vec4(0.0f, 0.0f, 6.25f, 0.0f));
     // The carried lights: none by default, and they add as every light does.
-    CHECK(modern.carried == glm::vec4(0, 1, render::kLampLightDistance, 0));
+    CHECK(modern.carried == glm::vec4(0, 1, render::kLampLightDistance, render::kCarriedLightEven));
     // The first `carried` of the dynamic lights, never more than the dynamic ones or the lights; the stacking 0..1.
     auto crowd = render::make_scene_lighting(scene, lights, 6, render::LightingMode::Modern, sky, 4, 0.25f);
-    CHECK(crowd.carried == glm::vec4(4, 0.25f, render::kLampLightDistance, 0));
+    CHECK(crowd.carried == glm::vec4(4, 0.25f, render::kLampLightDistance, render::kCarriedLightEven));
     CHECK(render::make_scene_lighting(scene, lights, 2, render::LightingMode::Modern, sky, 4, 0.25f).carried.x == 2.0f);
     CHECK(render::make_scene_lighting(scene, std::span(lights).first(1), 6, render::LightingMode::Modern, sky, 4)
               .carried.x == 1.0f);
@@ -2144,4 +2250,19 @@ TEST_CASE("Terrain variation preserves layer sums and pure texels") {
         CHECK((0.1f + shift) + (0.5f - shift) == doctest::Approx(0.6f));
         if (noise != 0) CHECK(shift * noise > 0);
     }
+}
+
+TEST_CASE("carried light: invalid arguments preserve the previous mode and percentage") {
+    auto mode = app::DebugCarriedLight::Old;
+    int share = 25;
+    for (auto args : {"above bogus", "above 101", "above -1", "above 20x", "even 40", "above 30 extra"}) {
+        CHECK_FALSE(app::parse_carried_light(args, mode, share));
+        CHECK(mode == app::DebugCarriedLight::Old);
+        CHECK(share == 25);
+    }
+    CHECK(app::parse_carried_light("above 0", mode, share));
+    CHECK(mode == app::DebugCarriedLight::Above);
+    CHECK(share == 0);
+    CHECK(app::parse_carried_light("above 100", mode, share));
+    CHECK(share == 100);
 }

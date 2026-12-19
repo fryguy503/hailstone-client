@@ -14,6 +14,7 @@
 #include "game/chat_input.h"
 #include "game/keymap.h"
 #include "game/option_commands.h"
+#include "game/particle_sets.h"
 #include "game/task_window.h"
 #include "platform/binary_stdio.h"
 #include "platform/local_time.h"
@@ -221,6 +222,55 @@ TEST_CASE("option commands: /particledensity, /mixahead") {
     CHECK(particle_density_choice(-1.0f) == 0);
     CHECK(particle_density_choice(0.3f) == 2);
     CHECK(particle_density_choice(0.8f) == 3);
+}
+
+TEST_CASE("particle sets: the set in force, entries and fallback to solo") {
+    // A raid over a group over solo.
+    CHECK(particle_set_for(false, false) == ParticleSet::Solo);
+    CHECK(particle_set_for(true, false) == ParticleSet::Group);
+    CHECK(particle_set_for(false, true) == ParticleSet::Raid);
+    CHECK(particle_set_for(true, true) == ParticleSet::Raid);
+    CHECK(particle_set_name(ParticleSet::Raid) == "raid");
+
+    // The Options entries: group.<option> and raid.<option>; solo's are the plain names.
+    auto e = parse_particle_set_option("raid.spell_particles_players");
+    REQUIRE(e);
+    CHECK(e->first == ParticleSet::Raid);
+    CHECK(e->second == 2);
+    e = parse_particle_set_option("group.actor_particle_density");
+    REQUIRE(e);
+    CHECK(e->first == ParticleSet::Group);
+    CHECK(e->second == 5);
+    CHECK_FALSE(parse_particle_set_option("spell_particle_density"));
+    CHECK_FALSE(parse_particle_set_option("solo.spell_particle_density"));
+    CHECK_FALSE(parse_particle_set_option("raid."));
+    CHECK_FALSE(parse_particle_set_option("raid.view_distance"));
+    CHECK_FALSE(parse_particle_set_option("raidxspell_particle_density"));
+    CHECK(particle_set_option_index("environment_particle_density") == 4);
+    CHECK_FALSE(particle_set_option_index("bloom"));
+    CHECK(particle_set_key(ParticleSet::Group, 0) == "display.group.spell_particle_density");
+
+    // A saved entry outside 0..3, or none, is no entry.
+    CHECK(particle_set_choice(std::nullopt) == kParticleSetSameAsSolo);
+    CHECK(particle_set_choice(4) == kParticleSetSameAsSolo);
+    CHECK(particle_set_choice(-2) == kParticleSetSameAsSolo);
+    CHECK(particle_set_choice(0) == 0);
+    CHECK(particle_set_choice(3) == 3);
+
+    // Each entry over the solo value; the rest follow solo (an eqclient.ini density such as 0.7 kept as it is).
+    const ParticleSetValues solo{0.7f, 1.0f, 1.0f, 0.5f, 1.0f, 0.25f};
+    ParticleSetChoices set;
+    set.fill(kParticleSetSameAsSolo);
+    CHECK(resolve_particle_set(solo, set) == solo);
+    set[0] = 1; // spell density Low
+    set[2] = 0; // other players' spells Off
+    const ParticleSetValues raid = resolve_particle_set(solo, set);
+    CHECK(raid[0] == 0.25f);
+    CHECK(raid[1] == 1.0f);
+    CHECK(raid[2] == 0.0f);
+    CHECK(raid[3] == 0.5f);
+    CHECK(raid[4] == 1.0f);
+    CHECK(raid[5] == 0.25f);
 }
 
 TEST_CASE("option commands: the shadow clip plane's distance") {

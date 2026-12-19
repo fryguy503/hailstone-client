@@ -220,6 +220,33 @@ TEST_CASE("UI packs (gamepad): Options > Game has the General page's switches an
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Options > Display edits the particle sets, opening on the set in use") {
+    PackFixture f({{"options.section", "Display"}});
+    // In a raid: the particle rows edit the Raid set; its Other Players' entry is "Same as solo" (0).
+    f.options = {{"particle_set", 2}, {"spell_particles_players", 3}, {"group.spell_particles_players", 0},
+                 {"raid.spell_particles_players", 0}, {"spell_particles_npcs", 3}, {"raid.spell_particles_npcs", 0}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    f.wheel(-20); // (the last rows)
+    CHECK(f.drew("Raid (in use)"));
+    CHECK(f.drew("NPC spell particles (Raid)")); // (drew's text cannot hold an apostrophe)
+    CHECK(f.drew("Same as solo"));
+    f.click_row("setting:raid.spell_particles_players");
+    CHECK(f.options["raid.spell_particles_players"] == 1); // Off
+    CHECK(f.options["spell_particles_players"] == 3);      // solo's untouched
+    // The set row steps on to Solo (past Raid): the rows edit the solo values, the raid set still in use.
+    f.click_row("setting:particle_set");
+    CHECK(f.options["particle_set"] == 2);
+    CHECK(f.drew("Solo"));
+    CHECK(f.drew("NPC spell particles"));
+    f.click_row("setting:spell_particles_players");
+    CHECK(f.options["spell_particles_players"] == 0); // (High wraps to Off)
+    CHECK(f.options["raid.spell_particles_players"] == 1);
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Options > Display has the frame caps, resolution, field of view, picture and graphics") {
     PackFixture f({{"options.section", "Display"}});
     f.options = {{"window_mode", 0}, {"resolution", 0}, {"max_fps", 0}, {"background_fps", 0}, {"fov", 63},

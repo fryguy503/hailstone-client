@@ -66,7 +66,10 @@ TEST_CASE("server add-on upscalers: blocks win and required providers need a res
     CHECK(addon_upscaler_problem(rules, registry, "XESS", dir.path()).empty());
     rules.required.clear();
     rules.block = {"owner/hailstone-xess"};
-    CHECK(addon_upscaler_problem(rules, registry, "xess", dir.path()).find("does not allow") != std::string::npos);
+    const auto denied = addon_upscaler_problem(rules, registry, "xess", dir.path());
+    CHECK(denied.find("does not allow") != std::string::npos);
+    CHECK(denied.find("Apply") != std::string::npos);
+    CHECK(denied.find("active upscaler") == std::string::npos);
     rules.error = "conflicting add-on rules";
     CHECK(addon_upscaler_problem(rules, registry, "xess", dir.path()) == rules.error);
 }

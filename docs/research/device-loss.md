@@ -152,9 +152,10 @@ instance and surface included, which also covers an instance a driver restart le
 - The pipeline cache file is not written from a lost device (its data may be anything), and is read again by the new
   one, so pipelines build quickly.
 
-The external upscaler (sdk/hailstone_upscaler.h) is not started again: its `create` is documented as called once. The
-new context has no provider, so `display.upscaler` External falls back to the client's own upscaler, as when a provider
-fails.
+The external upscaler (sdk/hailstone_upscaler.h) went with the old context: destroyed and unloaded. The new context
+reloads the last applied provider and goes through its whole order of calls from `hailstone_upscaler`, as
+at the start; one that says no or whose additions the driver refuses is left out, and the context is made without
+it (`make_with_provider_fallback`). After a second loss (safe graphics) none is loaded.
 
 ### 3. Settings and renderers
 
@@ -198,8 +199,18 @@ a longer delay. The 10-second retry window for making the device remains separat
 - the third, or a device not made within the retry window, ends the client as before: the log line, the error box,
   exit 1, the Options change saved.
 
+Options > Graphics' Apply (`app/graphics_apply.h`, docs/graphics.md "Applying restart-only settings") goes through
+the same rebuild by `VkContext::request_renderer_restart`, but `recover_device` makes the renderer once outside both
+policies: a healthy device drained on purpose is no loss. If that rebuild loses the device, or a loss follows within
+`GraphicsApplyGuard::kWindow` (20 seconds), the restart-only settings in `hailstone.ini` go back to the ones before
+the Apply and the loss is counted as any other. The rollback snapshot is armed before teardown. If creation
+exhausts its retries during Apply, the unusable context enters recovery with the previous settings. Other rebuild
+exceptions restore the saved settings before propagating.
+
 ## Testing
 
+- `tests/graphics_apply_test.cpp` covers what Apply can make in the game and the settings a loss after it goes back
+  to.
 - Unit tests (`tests/device_loss_test.cpp`) cover the give-up policy, a loss during a slow rebuild, a simulated
   failed upload, blocked follow-up allocations and distinguishing a descriptor loss from other failures.
 - `/debug_gpulost` (the player's; scripts and plugins are refused): at the next frame the device is waited for, really,

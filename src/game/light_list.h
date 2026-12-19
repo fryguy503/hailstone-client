@@ -56,13 +56,21 @@ std::optional<LightSource> carried_light(std::uint8_t light_value, const glm::ve
 // bots and mercenaries, so the record would not follow the player's equipment. Every other spawn uses its record's
 // light, changed by SpawnAppearance 5.
 std::uint8_t carrier_light_value(const Spawn& spawn, std::uint32_t player_id, const Inventory& inventory);
+// Where a carried light sits over its carrier's place (its z, AvatarHeight above the feet): just over the head
+// (ViewHeight, the eye above the feet, plus 3 units), and never lower than kCarriedLightInside. Inside the body, where
+// it sat before, every sway of the head over it flipped which side faced it, and the hair flickered as the character
+// ran. /debug_light_carriedlight even and old put it back inside, to compare.
+inline constexpr float kCarriedLightInside = 4.0f;
+float carried_light_lift(const Spawn& spawn);
 // The controlled position includes the standing or mounted offset. While driving an Eye the
-// player's own motion continues to update its spawn separately.
+// player's own motion continues to update its spawn separately. `lift`: how far over the place (none:
+// carried_light_lift).
 std::optional<LightSource> player_carried_light(const Spawn& player, const Inventory& inventory,
-                                                const glm::vec3& controlled_position, bool driving_eye);
+                                                const glm::vec3& controlled_position, bool driving_eye,
+                                                std::optional<float> lift = std::nullopt);
 // Server-selected active light at the carrier's displayed position, using
-// the same modern palette and chest offset as the local player's light.
-std::optional<LightSource> spawn_carried_light(const Spawn& spawn);
+// the same modern palette and lift as the local player's light.
+std::optional<LightSource> spawn_carried_light(const Spawn& spawn, std::optional<float> lift = std::nullopt);
 
 // Hailstone's Carried Light controls (display.carried_light, display.carried_light_reach; 1 as above): a carried
 // light's colour x `strength` (0..kMaxCarriedLight) and its radius x `reach` (kMinCarriedReach..kMaxCarriedReach), for
@@ -97,5 +105,45 @@ using ParticleTextureColor = std::function<std::optional<glm::vec3>(const std::s
 std::vector<LightSource> particle_lights(const ParticleSystem& particles,
                                          const ParticleTextureColor& texture_color,
                                          std::size_t max, std::optional<glm::vec3> camera = std::nullopt);
+
+// Hailstone: the effect lights drawn from frame to frame. Picking the `max` strongest afresh each frame made a light at
+// the edge of that set (a weapon's glow among a crowd's) drop in and out as the scores jittered. A light keeps its
+// place over a newcomer up to kEffectLightKeep times as strong, and a light that joins or leaves fades over
+// kEffectLightFadeSeconds. Lights have no identity of their own: one is the same as last frame's within
+// kEffectLightMatch units (particle_lights' merge distance).
+inline constexpr float kEffectLightKeep = 1.5f;
+inline constexpr float kEffectLightFadeSeconds = 0.25f;
+inline constexpr float kEffectLightMatch = 12.0f;
+// At most this many lights fading out are drawn beside the picked ones.
+inline constexpr std::size_t kEffectLightLeavingMax = 8;
+// How many lights the characters' own effects (their models' and held items' emitters) give, each of the EDD's and
+// the WLD clouds' (display.character_effect_lights, Character Effect Lights). Hailstone's own: the original lights
+// nothing with them. Kept so both sets with their fading lights, the spells', bolts' and moving fires' stay well
+// inside render::kMaxSceneLights.
+inline constexpr int kDefaultCharacterEffectLights = 32;
+inline constexpr int kMaxCharacterEffectLights = 32;
+
+class EffectLightPicker {
+public:
+    // `lights`: this frame's candidates (particle_lights without a cap that matters). Returns the `max` picked, each at
+    // its fade, then up to min(`max`, kEffectLightLeavingMax) more fading out. `now`: seconds on any steady clock; a
+    // second call at the same time fades nothing further.
+    std::vector<LightSource> pick(std::span<const LightSource> lights, std::size_t max, const glm::vec3& camera,
+                                  double now);
+    void clear() {
+        tracks_.clear();
+        last_.reset();
+    }
+
+private:
+    struct Track {
+        LightSource light;
+        float fade = 0.0f;
+        bool picked = false;
+        bool seen = false;
+    };
+    std::vector<Track> tracks_;
+    std::optional<double> last_;
+};
 
 } // namespace hailstone::game

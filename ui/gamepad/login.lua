@@ -9,7 +9,7 @@
 --                   asks for the first field missing
 --   Account         username and password on the on-screen keys, the saved accounts in a list (its last entry
 --                   forgets one, after a question), Remember me (then Save my password), Log in
---   Server settings the server's name, address, port, its own files folder, Save and Delete
+--   Server settings the server's name, address, port, add-on UCS limit, its own files folder, Save and Delete
 --   Find servers    Hailstone's list of servers (view.serverIndex, docs/server-index.md), from the server list and
 --                   the setup's server step: A on one adds it (then offers its required add-ons' install cards),
 --                   picks it when it is saved already, gives a saved one the list's new address, installs one of
@@ -130,12 +130,17 @@ end
 
 local function closeEdit(accept, enter)
   local e = st.edit
+  -- Validate the whole entry. Truncating 10000 or stripping the sign from -10 would raise the send limit.
+  if accept and e.field == "addonUcsPerMinute" and (not e.buf:match("^%d+$") or tonumber(e.buf) > 1000) then
+    e.title = "Enter 0 to 1000 messages per minute. Use 0 for Off."
+    return
+  end
   st.edit = nil
   F:want(e.back)
   if not accept then return end
-  if e.field == "port" then
+  if e.field == "port" or e.field == "addonUcsPerMinute" then
     local n = tonumber(e.buf)
-    if n then API.pregame.LoginSet("port", n) end
+    if n then API.pregame.LoginSet(e.field, n) end
   elseif e.field then
     API.pregame.LoginSet(e.field, e.buf)
   end
@@ -731,6 +736,7 @@ local function setupPage(v, x0, y, x1, w)
   return y + rh
 end
 
+local ucsField, ucsToggle = {}, {}
 local function serverPage(v, x0, y, x1, w)
   local rh, gap = px(ROW_H), px(GAP)
   local busy = v.busy
@@ -749,6 +755,35 @@ local function serverPage(v, x0, y, x1, w)
     openEdit({ field = "port", title = "Port", text = tostring(v.port), digits = true, back = "##port", submit = true })
   end
   y = y + 3 * (rh + gap)
+  P.at(x0, y)
+  local rate, auto = v.addonUcsPerMinute, v.addonUcsDefault
+  ucsField.disabled, ucsToggle.disabled = busy, busy
+  if auto then
+    ucsField.note = v.addonUcsLocked and "The default stays at 3/min."
+      or "The default is 3/min. A server add-on can request up to 1000/min."
+  elseif rate == 0 then
+    ucsField.note = "Add-on messages and automatic channel joins are off."
+  elseif rate > 3 then
+    ucsField.note = "Your limit is fixed. Exceeding the server limit can disconnect you."
+  else
+    ucsField.note = "Your limit is fixed. Set 0 to turn off add-on messages."
+  end
+  if P.field(F, "##addonUcsPerMinute", "Add-on UCS", auto and "Auto" or rate == 0 and "Off" or rate .. " / min",
+        w, rh, ucsField) then
+    openEdit({ field = "addonUcsPerMinute", title = "Fixed add-on UCS limit per minute (0 for Off, 1000 max)",
+      text = tostring(rate), back = "##addonUcsPerMinute" })
+  end
+  y = y + rh + gap
+  P.at(x0, y)
+  local half = (w - gap) / 2
+  if P.toggle(F, "##addonUcsDefault", "Use default", auto, half, rh, ucsToggle) then
+    API.pregame.LoginSet("addonUcsDefault", not auto)
+  end
+  ui.SameLine(0, gap)
+  if P.toggle(F, "##addonUcsLocked", "Do not allow add-ons to override", v.addonUcsLocked, half, rh, ucsToggle) then
+    API.pregame.LoginSet("addonUcsLocked", not v.addonUcsLocked)
+  end
+  y = y + rh + gap
   P.at(x0, y)
   local files = picked and v.assetsDir or "A folder made when the server is saved"
   if P.field(F, "##files", "Server files", picked and fitStart(files, w - px(420)) or files, w, rh,

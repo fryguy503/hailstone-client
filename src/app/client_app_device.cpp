@@ -10,6 +10,7 @@
 #include "app/client_app_internal.h"
 
 #include <new>
+#include <utility>
 
 #include "render/device_build.h"
 
@@ -26,6 +27,30 @@ void ClientApp::recover_device() {
         rebuild_device(zone_name, all_art, saved_vsync, action);
         return quit_ || !vk_.device_lost();
     };
+    // Options > Graphics' Apply: the device was healthy and drained, so making the renderer again with the saved
+    // settings is no loss and counts toward neither limit below. A loss while it rebuilds, or soon after, goes
+    // through the counted paths with the settings the renderer had before (revert_recent_graphics_apply).
+    if (std::exchange(graphics_apply_requested_, false)) {
+        graphics_apply_.begin(graphics_keys_at_start_);
+        bool applied = false;
+        try {
+            reset_graphics_at_start();
+            log::info("Graphics settings: making the renderer again to apply them");
+            applied = rebuild(DeviceLossAction::Recover);
+        } catch (...) {
+            // A construction error can escape without setting the device-lost flag.
+            revert_recent_graphics_apply();
+            throw;
+        }
+        graphics_apply_.completed(Clock::now());
+        if (applied) {
+            graphics_reverted_ = false;
+            ++graphics_applies_;
+            if (!quit_) log::info("Graphics settings: applied");
+            return;
+        }
+    }
+    if (!vk_.restart_requested()) revert_recent_graphics_apply();
     // A requested restart has drained a healthy device. Keep its retry limit separate from real losses,
     // including a restart requested while load_zone is drawing the recovery's loading screen.
     const auto restart_renderer = [&] {
@@ -34,6 +59,7 @@ void ClientApp::recover_device() {
             if (renderer_restarts_.on_loss(Clock::now(), rebuilding) == DeviceLossAction::GiveUp)
                 throw std::runtime_error("Repeated renderer restarts (" + vk_.device_lost_reason() + ")");
             if (rebuild(DeviceLossAction::Recover)) return true;
+            if (!vk_.restart_requested()) revert_recent_graphics_apply();
             rebuilding = true;
         }
         return false;
@@ -48,14 +74,52 @@ void ClientApp::recover_device() {
     if (!quit_) log::info("GPU recovery: done");
 }
 
+GraphicsApply ClientApp::graphics_apply_now() const {
+    if (!graphics_at_start_) return GraphicsApply::None;
+    return graphics_apply_state(*graphics_at_start_, restart_graphics(config_, render::kMaxMsaa), safe_graphics_);
+}
+
+bool ClientApp::request_graphics_apply() {
+    if (graphics_apply_requested_ || vk_.device_lost() || graphics_apply_now() != GraphicsApply::Ready) return false;
+    const auto next = restart_graphics(config_, render::kMaxMsaa);
+    if (const auto problem = proposed_upscaler_problem(next.provider); !problem.empty()) {
+        log::warn("Graphics settings: Apply refused: {}", problem);
+        game_view_.chat.add(ui::ChatChannel::Error, "[Graphics] " + problem);
+        return false;
+    }
+    // Written first: a lost device while the renderer is made again must not leave the file behind the settings.
+    flush_config();
+    vk_.request_renderer_restart("graphics settings applied");
+    // wait_idle may have found the device already lost: that is a real loss, counted as one.
+    graphics_apply_requested_ = vk_.restart_requested();
+    return graphics_apply_requested_;
+}
+
+void ClientApp::reset_graphics_at_start() {
+    graphics_at_start_ = restart_graphics(config_, render::kMaxMsaa);
+    graphics_keys_at_start_ = snapshot_graphics(config_);
+    device_options_.ray_light = graphics_at_start_->ray_light;
+}
+
+void ClientApp::revert_recent_graphics_apply() {
+    auto previous = graphics_apply_.take_revert(Clock::now());
+    if (!previous) return;
+    log::warn("GPU device lost soon after graphics settings were applied: putting back the ones before");
+    restore_graphics(config_, *previous);
+    save_config_soon();
+    flush_config(); // the next start too must not come up with the settings that lost the device
+    reset_graphics_at_start();
+    graphics_reverted_ = true;
+    ++graphics_applies_; // the renderer is made again with the settings before: the Options window reads them anew
+}
+
 void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, render::VkContext::Vsync saved_vsync,
                                DeviceLossAction action) {
     const std::string reason = vk_.device_lost_reason();
     if (action == DeviceLossAction::RecoverSafe && !safe_graphics_) {
         // The second loss soon after: the costliest GPU work goes for this session (not saved), as the renderers are
         // made again below. apply_scene_options caps shadow maps and MSAA too.
-        safe_graphics_ = true;
-        upscaler_at_start_ = render::Upscaler::Fsr1;
+        safe_graphics_ = true; // SceneOptions::limit_after_device_loss: the upscaler too
         log::warn("GPU device lost again: conservative shadows, 1x MSAA and no frame generation or temporal upscaling until the client starts again");
     }
     log::info("GPU recovery: tearing down the renderer{}", zone_name.empty() ? "" : " (zone " + zone_name + ")");
@@ -102,6 +166,15 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
         std::uniform_int_distribution<int> stagger_ms(0, 1000);
         std::this_thread::sleep_for(std::chrono::milliseconds(stagger_ms(rng)));
     }
+    // A spontaneous recovery must never pick up a pending Options change.
+    std::string upscaler;
+    if (!safe_graphics_ && graphics_at_start_) upscaler = graphics_at_start_->provider;
+    if (!upscaler.empty()) {
+        if (const auto problem = proposed_upscaler_problem(upscaler); !problem.empty()) {
+            log::warn("GPU recovery: leaving out upscaler: {}", problem);
+            upscaler.clear();
+        }
+    }
     std::string last_error;
     bool made = false;
     for (int attempt = 0; attempt < DeviceLossPolicy::kTries && !made; ++attempt) {
@@ -119,9 +192,11 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
         }
         vk_.~VkContext();
         try {
-            // No upscaler provider: its create is called once per load (sdk/hailstone_upscaler.h); display.upscaler
-            // External falls back to the client's own (VkContext::set_scene_options).
-            new (&vk_) render::VkContext(window_, opts_.validation, nullptr, device_options_);
+            new (&vk_) render::VkContext(render::make_with_provider_fallback(
+                render::load_upscaler_setting(upscaler, platform::upscalers_dir(), platform::cache_dir() / "upscalers"),
+                [&](std::unique_ptr<render::UpscalerProvider> p) {
+                    return render::VkContext(window_, opts_.validation, std::move(p), device_options_);
+                }));
             made = true;
         } catch (const std::exception& e) {
             new (&vk_) render::VkContext(window_, render::VkContext::Unusable{});
@@ -129,9 +204,12 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
             log::warn("GPU recovery: try {} of {}: {}", attempt + 1, DeviceLossPolicy::kTries, last_error);
         }
     }
+    // Unusable reports a lost device. Let Apply roll back and retry with the previous settings.
+    if (!made && graphics_apply_.rebuilding()) return;
     if (!made)
         throw std::runtime_error("the GPU device was lost (" + reason + ") and could not be made again within " +
                                  std::to_string(DeviceLossPolicy::kRetryFor.count()) + " seconds: " + last_error);
+    addon_admission_.renderer_rebuilt();
     log::info("GPU recovery: {} ready", vk_.gpu_description());
 
     // 3. The context's settings, the UI's backend and the renderers, as at start.

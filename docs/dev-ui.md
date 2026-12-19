@@ -588,6 +588,13 @@ plates through walls and closed doors.
 Under **Shared defaults → Indicators**, use **Indicator scale** to size badges from 0.5 to 2.5 times their normal
 size. **Apply draft** saves the scale, including fractional values such as 1.25.
 
+When an active add-on reports server support, **Design → Shared defaults → Indicators** shows **Server indicators**
+at the top. **Sees your invis** adds an eye to NPCs that detect you. **Pacified and Mezzed** controls the dove
+and sleep symbols together. A server that reports only one of those states shows just its name. Both switches start
+on and keep the character's previous Crest choices. Try **Crowded pull** in the preview, enable custom nameplates
+and choose **Apply draft**. The switches and sample badges disappear when the provider becomes unavailable.
+**Concealment display** still describes the plate owner's own invisibility.
+
 **Standard Names** contains the regular nameplate visibility, highlighting, font and sizing controls. These settings
 apply immediately and use the character's existing preferences. Gamepad presents its nameplate controls in Options → Interface.
 
@@ -1053,7 +1060,8 @@ The main button's cascade menu keeps the game's rows and commands, laid out by `
 
 Modern's `options.lua` offers a category sidebar and searches across all categories. **Graphics & Display** puts quality
 presets, window settings and frame rates up front. Open **Advanced rendering** for individual rendering options and
-texture tools. **Addons** lists settings from active add-ons by add-on and section. Options registered without a
+texture tools; its Particles section has a Solo, Group and Raid choice per setting (graphics.md "Particles: particle
+sets"). **Addons** lists settings from active add-ons by add-on and section. Options registered without a
 section appear under **General**. The category remains available when there are no registered add-on settings.
 
 - Search matches every query word against setting labels, tooltips and section titles. It also matches the names of key

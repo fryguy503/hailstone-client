@@ -159,7 +159,13 @@ struct HitAnimInput {
     std::uint8_t local_stand_state = 100;
     std::uint8_t spell_target_anim = 0; // the spell's TargetAnim (type 231)
     bool spell_detrimental = false;
+    // Hailstone (option fall_reaction_by_damage, a deliberate difference from RoF2): a fall (0xfc) that takes less
+    // than kLightFallPercent of the target's maximum HP plays D01, the light flinch, not D03. 0: the maximum is not
+    // known (another spawn), and the fall plays D03 as in the original.
+    bool fall_by_damage = false;
+    std::int64_t target_max_hp = 0;
 };
+inline constexpr std::int64_t kLightFallPercent = 1;
 std::optional<std::uint8_t> hit_animation(const HitAnimInput& in);
 
 // ReportSuccessfulHit's shared tail (@0x5311ee) runs its landed-hit half when
@@ -210,6 +216,9 @@ struct EnvHitInput {
     std::uint32_t spell = 0;     // the hit's spell field (+5)
     std::int32_t zone_id = 0;
     std::int32_t filter_mode = 0; // ChatFilters_GetMode(0x11)
+    // Hailstone (option environment_damage_amounts, off by default): the line ends with the damage, "YOU were
+    // injured by falling. (5 points of damage)". The original's lines carry no number.
+    bool show_damage = false;
 };
 struct EnvHit {
     std::string text; // empty: none

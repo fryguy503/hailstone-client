@@ -40,21 +40,21 @@ std::string addon_upscaler_problem(const plugin::AddonRules& rules, const AddonR
                                                       (!addon.kind || *addon.kind == AddonKind::Upscaler);
                                            });
         if (unreadable)
-            return std::format("The running upscaler '{}' has an unreadable add-on record. Reinstall it and restart "
-                               "Hailstone before joining this server.", active_name);
+            return std::format("The '{}' upscaler has an unreadable add-on record. Reinstall it, then use Apply "
+                               "or restart Hailstone.", active_name);
         const std::string_view source = active ? std::string_view(active->source) : std::string_view{};
         if (!plugin::addon_allowed(rules, source) || (!rules.default_allow && !active))
-            return std::format("This server does not allow the active upscaler '{}'. Choose an allowed upscaler "
-                               "or a built-in option in Graphics, then restart Hailstone before joining.", active_name);
+            return std::format("This server does not allow the '{}' upscaler. Choose an allowed upscaler "
+                               "in Graphics, then use Apply or restart Hailstone.", active_name);
         if (active && !loaded_files_match(*active, loaded_folder))
-            return std::format("The running upscaler '{}' does not match its installed add-on. Reinstall it if "
-                               "needed, then restart Hailstone before joining this server.", active_name);
+            return std::format("The '{}' upscaler files do not match the add-on record. Reinstall it if "
+                               "needed, then use Apply or restart Hailstone.", active_name);
     }
     for (const auto& addon : registry.addons) {
         if (addon.kind != AddonKind::Upscaler || !plugin::addon_required(rules, addon.source)) continue;
         if (!iequals(addon.name, active_name))
-            return std::format("This server requires the '{}' upscaler to run. Select it in Graphics and restart "
-                               "Hailstone before joining.", addon.name);
+            return std::format("This server requires the '{}' upscaler to run. Select it in Graphics, then "
+                               "use Apply or restart Hailstone.", addon.name);
     }
     return {};
 }

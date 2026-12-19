@@ -393,6 +393,7 @@ void ParticleRenderer::upload_textures() {
         if (slot != kMissingParticleTexture) {
             colors_[name] = t.color;
             textures_.push_back(upload.immutable_texture(*t.image, TextureUse::Color));
+            bmp_slots_[slot] = t.bmp;
         } else if (!t.image) {
             log::debug("particle texture {} not found", name);
         } else {
@@ -436,8 +437,8 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     // from the view depth before projecting, so it keeps its place on the screen and its pixels grow). False when it
     // shows nothing. Called on the workers: it reads only what is shared and writes only `dst`.
     auto quad = [&](GpuVertex* dst, const game::Particle& p, std::uint32_t tex, glm::uvec2 grid,
-                    std::uint32_t atlas_frame, const glm::vec4& shade, const glm::vec4& haze, std::uint32_t billboard,
-                    float depth_offset) {
+                    std::uint32_t atlas_frame, bool rows_bottom_up, const glm::vec4& shade, const glm::vec4& haze,
+                    std::uint32_t billboard, float depth_offset) {
         if (billboard == game::kTriangleBillboard) {
             // An extension's mesh triangle (game/effect_hooks.h): its own corners and texture coordinates, then three
             // vertices at one point (no pixel) to fill the quad's six. `dst` is mapped memory meant for writing in
@@ -481,7 +482,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
             return true;
         }
         auto v = [&](int i, float u, bool top) {
-            float row = (top != rows_bottom_up_) ? 0.0f : 1.0f;
+            float row = (top != rows_bottom_up) ? 0.0f : 1.0f;
             return GpuVertex{corners[static_cast<std::size_t>(i)], (cell + glm::vec2(u, row)) * cs, p.color, tex, shade,
                              haze};
         };
@@ -531,7 +532,8 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
                 // Lowered once into the scratch buffer for both lookups, no string made.
                 const std::string& name = lowered(texture_frame_info.texture);
                 const auto texture_slot = particle_texture_slot(name, slots_, loading_);
-                l.frames.push_back({texture_slot.value_or(0u), !texture_slot});
+                const bool bottom_up = texture_slot && particle_rows_bottom_up(d, bmp_slots_[*texture_slot]);
+                l.frames.push_back({texture_slot.value_or(0u), !texture_slot, bottom_up});
             }
         }
         return l;
@@ -619,7 +621,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
                 if (d.billboard == 2 || d.billboard == game::kWorldBasisBillboard ||
                     d.billboard == game::kTriangleBillboard)
                     soft = 0.25f;
-                if (!quad(dst, p, tex, dl.grid, dl.separate_frames ? 0u : p.frame,
+                if (!quad(dst, p, tex, dl.grid, dl.separate_frames ? 0u : p.frame, fl.rows_bottom_up,
                           glm::vec4(light, std::max(soft, 0.25f)), glm::vec4(h.color, h.through), d.billboard,
                           d.depth_offset))
                     empty_quad(dst);
@@ -643,7 +645,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
                 mote.width = mote.height = 0.025f + 0.02f * seed.x;
                 mote.color.a = 0.32f * (1.0f - glm::smoothstep(8.0f, 16.0f, dist));
                 const auto tint = glm::vec3(1.0f, 0.92f, 0.75f) * (scene_light.at(mote.position) + 0.04f);
-                if (quad(out + count, mote, kMoteBit | kAdditiveBit, glm::uvec2(1), 0, glm::vec4(tint, 0.25f),
+                if (quad(out + count, mote, kMoteBit | kAdditiveBit, glm::uvec2(1), 0, false, glm::vec4(tint, 0.25f),
                          glm::vec4(1.0f), 0, 0.0f)) count += 6;
             }
         }
@@ -699,8 +701,8 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
                     if (!shows(p, dl)) continue;
                     const FrameLook& fl = dl.frames[p.frame % dl.frames.size()];
                     const auto texture = fl.tex | (!scene_ && d.additive ? kAdditiveBit : 0u) | wrap_bits(d);
-                    if (!quad(dst + written * 6, p, texture, dl.grid, dl.separate_frames ? 0u : p.frame, shade,
-                              glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), d.billboard, d.depth_offset))
+                    if (!quad(dst + written * 6, p, texture, dl.grid, dl.separate_frames ? 0u : p.frame,
+                              fl.rows_bottom_up, shade, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), d.billboard, d.depth_offset))
                         empty_quad(dst + written * 6);
                     ++written;
                 }

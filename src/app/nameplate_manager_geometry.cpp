@@ -318,10 +318,31 @@ void Geometry::diamond(Point center, float r, std::uint32_t color)
 
 void Geometry::vector_icon(std::string_view kind, Point center, float r, std::uint32_t color)
 {
-    const auto [x, y] = center;
     const auto stroke = std::max(0.5f, 0.18f * r);
-    const auto p = [&](float hx, float hy) -> Point { return {x + hx * r, y + hy * r}; };
-    if (kind == "sword") {
+    const auto p = [&](float hx, float hy) -> Point { return {center.x + hx * r, center.y + hy * r}; };
+    if (kind == "eye") {
+        auto top = p(-1, 0), bottom = top;
+        for (int n = 1; n <= 8; ++n) {
+            const auto t = static_cast<float>(n) / 8.0f;
+            const auto bulge = 2.4f * t * (1 - t);
+            const auto next_top = p(2 * t - 1, -bulge), next_bottom = p(2 * t - 1, bulge);
+            line(top, next_top, color, stroke);
+            line(bottom, next_bottom, color, stroke);
+            top = next_top; bottom = next_bottom;
+        }
+        circle(center, r * 0.3f, color);
+    } else if (kind == "peace") {
+        triangle(p(0, 0.2f), p(-0.7f, -1), p(0.15f, -0.3f), color);
+        triangle(p(-0.3f, 0.3f), p(-1, 0.6f), p(-0.6f, -0.2f), color);
+        circle(p(0.15f, 0.1f), r * 0.45f, color);
+        circle(p(0.55f, -0.2f), r * 0.25f, color);
+        triangle(p(0.7f, -0.3f), p(1, -0.15f), p(0.7f, 0), color);
+        line(p(0.6f, 0.15f), p(0.9f, 0.8f), color, stroke);
+    } else if (kind == "sleep") {
+        line(p(-0.8f, -0.8f), p(0.8f, -0.8f), color, stroke);
+        line(p(0.8f, -0.8f), p(-0.8f, 0.8f), color, stroke);
+        line(p(-0.8f, 0.8f), p(0.8f, 0.8f), color, stroke);
+    } else if (kind == "sword") {
         polygon({p(-0.15f, 0.2f), p(0.75f, -0.85f), p(0.85f, -0.75f), p(0.1f, 0.4f)}, color);
         line(p(-0.65f, 0.75f), p(-0.1f, 0.2f), color, stroke * 2);
         line(p(-0.5f, 0), p(0.4f, 0.7f), color, stroke * 1.5f);
@@ -837,7 +858,8 @@ std::optional<PlateModel> Geometry::build()
         const auto icon_width = data.text_only ? 0.0f : badge_size;
         const auto available = std::max(0.0f, badge_limit - icon_width - badge_gap * (data.text_only ? 2 : 3));
         const auto measured_width = extent(data.text, badge_font);
-        const auto size = data.text_only && measured_width > available
+        const bool fit_label = data.text_only || data.icon == "eye" || data.icon == "peace" || data.icon == "sleep";
+        const auto size = fit_label && measured_width > available
             ? std::max(4.0f, badge_font * available / measured_width) : badge_font;
         const auto label_width = std::min(size == badge_font ? measured_width : extent(data.text, size), available);
         const auto padding = badge_gap * (data.text.empty() || data.text_only ? 2 : 3);

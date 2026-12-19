@@ -150,12 +150,40 @@ TEST_CASE("hs.LoginScreen, LoginSet and LoginDo: nothing for an interface Hailst
     CHECK(ui("return hs.LoginScreen()") == "nil");
     CHECK_FALSE(ui.api.replaces("LoginScreen"));
     ui("hs.LoginSet('password', 'other') hs.LoginSet('addonLink', 'https://github.com/x/y')");
+    ui("hs.LoginSet('addonUcsPerMinute', 1000) hs.LoginSet('addonUcsLocked', true)");
+    CHECK(v.addon_ucs.accepts_override());
     CHECK(v.password == "secret");
     CHECK(v.addons.link.empty());
     CHECK(ui("return hs.LoginDo('addonInspect')") == "false");
     CHECK(ui("return hs.LoginDo('login')") == "false");
     ui.host.trusted_ui = true;
     CHECK(ui("return hs.LoginScreen().password") == "secret");
+}
+
+TEST_CASE("hs.LoginSet: only a valid add-on UCS limit changes the server draft") {
+    test::ScratchDir dir("lua_login_ucs_limit");
+    Ui ui;
+    ui::LoginView v = login_view(dir.path());
+    ui.host.login = &v;
+    CHECK(ui("return hs.LoginScreen().addonUcsPerMinute") == "3");
+    ui("hs.UI.pregame.LoginSet('addonUcsPerMinute', 1000) hs.LoginSet('addonUcsLocked', true)");
+    CHECK(ui("local v = hs.LoginScreen() return v.addonUcsPerMinute .. '/' .. v.servers[v.selected].addonUcsPerMinute") == "1000/3");
+    CHECK(ui("local v = hs.LoginScreen() local p = v.servers[v.selected] "
+             "return not v.addonUcsDefault and v.addonUcsLocked and p.addonUcsDefault and not p.addonUcsLocked") == "true");
+    ui("hs.LoginSet('addonUcsDefault', true)");
+    CHECK_FALSE(v.addon_ucs.per_minute.has_value());
+    CHECK_FALSE(v.addon_ucs.accepts_override());
+    ui("hs.LoginSet('addonUcsLocked', false)");
+    CHECK(v.addon_ucs.accepts_override());
+    ui("hs.LoginSet('addonUcsDefault', false)");
+    CHECK(v.addon_ucs.per_minute == 3);
+    ui("hs.LoginSet('addonUcsPerMinute', 0)");
+    ui("hs.LoginSet('addonUcsPerMinute', -1) hs.LoginSet('addonUcsPerMinute', 1001)");
+    CHECK(v.addon_ucs.per_minute == 0);
+    v.busy = true;
+    ui("hs.LoginSet('addonUcsPerMinute', 30) hs.LoginSet('addonUcsDefault', true) hs.LoginSet('addonUcsLocked', true)");
+    CHECK(v.addon_ucs.per_minute == 0);
+    CHECK_FALSE(v.addon_ucs.locked);
 }
 
 TEST_CASE("hs.LoginSet and hs.LoginDo: the fields change, and the buttons ask the client for their actions") {

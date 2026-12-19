@@ -43,6 +43,21 @@ void add_prepared_scene_light(inout vec3 light, inout vec3 carried_sum, inout ve
                              shadow_p, shadow_n);
 }
 
+// The same for a character's pixel, `even` of the light's facing lifted to 1 (the add_modern_scene_light with `even`).
+void add_prepared_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3 carried_top, vec4 carried, int i,
+                              PointLightGpu l, float reach, vec3 p, vec3 sn, float wrap, sampler2DArrayShadow map,
+                              vec4 shadow_lights[8], vec4 slots[8], vec4 params, vec3 shadow_p, vec3 shadow_n,
+                              float even) {
+    float dist2;
+    float lambert = scene_light_facing(l, reach, p, sn, wrap, dist2);
+    if (dist2 >= reach) return;
+    lambert = mix(lambert, 1.0, even);
+    if (lambert <= 0.0) return;
+    vec3 c = modern_light_pooled(lamp_constants.scene_lights[i].rgb, dist2, l.position_radius.w, lambert);
+    add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, c, map, shadow_lights, slots, params,
+                             shadow_p, shadow_n);
+}
+
 uvec2 lamp_cell(vec3 p) {
     uvec4 dims = zone_lights.dims;
     if (dims.x == 0u) return uvec2(0u);

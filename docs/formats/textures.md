@@ -105,6 +105,12 @@ BC1's punch-through alpha matters: 51 DXT1 members in 23 EQG archives have trans
 the DDS alpha flag on all of them is clear, so the rule must not depend on that flag. A test checks `broodlands.eqg`
 `swmp_canopy_trim.dds` against OpenEQ's count of 22,977 transparent texels.
 
+Some classic masked materials use a single-level DXT1 conversion that kept the BMP's transparent palette entry
+as opaque magenta. For example, the 39 magenta texels of `thegrey_chr.s3d`'s `IKSHE0004.DDS` lie exactly at
+palette index 0 in `global4_chr.s3d`'s `IKSHE0004.BMP` in WLD row order. When the material requests a mask
+and every texel is opaque, Hailstone gives exact RGB (255, 0, 255) alpha 0 before filtering. Textures with
+their own transparency or mip chains keep them. This is a rendering correction in Hailstone.
+
 Interpolation uses integer division on the expanded 8-bit values; GPUs may differ by about one step. The renderer
 uploads BCn directly when the device supports it, so this CPU path serves GPUs without BC support and tools.
 

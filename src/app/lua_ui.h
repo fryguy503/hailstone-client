@@ -66,6 +66,7 @@ class Gamepad;
 struct UiHost {
     game::NameplateCanvasRegistry* nameplates = nullptr;
     nameplates::Store nameplate_settings;
+    std::uint32_t nameplate_indicators = 0; // supported flags while the built-in manager is open
     std::function<std::vector<ui::UiPack>()> interface_list;
     std::function<ui::InterfaceStatus()> interface_status;
     net::GameConnection* conn = nullptr;   // the world / zone connection, null before login

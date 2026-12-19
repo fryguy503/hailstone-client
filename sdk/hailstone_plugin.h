@@ -835,6 +835,11 @@ typedef int (*HailstoneUiFn)(void* user, const HailstoneArgs* args, HailstoneOut
 typedef int (*HailstoneOptionGetFn)(void* user);
 typedef void (*HailstoneOptionSetFn)(void* user, int value);
 
+/* Server-reported states for the built-in Nameplate Manager. */
+#define HAILSTONE_NAMEPLATE_DETECTS_INVIS 1u
+#define HAILSTONE_NAMEPLATE_PACIFIED 2u
+#define HAILSTONE_NAMEPLATE_MEZZED 4u
+
 /* What the core asks a plugin (all optional; NULL = the stock answer). "Answered" functions return nonzero when
  * they set *out, zero for the stock answer. They run only while the plugin is active, and need HAILSTONE_CAP_EXTEND.
  * The names in brackets are the original client's functions the hook stands in for. */
@@ -937,6 +942,14 @@ typedef struct HailstoneHooks {
     /* EXTEND. AA database text by string ID and type (1 title, 4 description). NULL defers to the
      * next provider. An empty string is an answer. The host copies the result immediately. ABI 4 addition. */
     const char* (*aa_string)(uint32_t id, uint32_t type);
+    /* READ + UI + EXTEND. (0, 0) returns the supported HAILSTONE_NAMEPLATE_* states on this server.
+     * Otherwise return current states for this exact spawn incarnation. Return zero for unknown or stale data.
+     * Called during drawing, so use cached observations. Added in ABI 4. */
+    uint32_t (*nameplate_status)(uint32_t spawn_id, uint64_t incarnation);
+    /* READ + EXTEND. Optional name of one player plugin this extension replaces on this server,
+     * or NULL. Queried after successful startup and again at activation if initially unknown.
+     * The host copies the name. Server-owned and required plugins are protected. Added in ABI 4. */
+    const char* (*replaces_plugin)(void);
 } HailstoneHooks;
 
 
@@ -1441,6 +1454,10 @@ typedef struct PluginHostApi {
      * Pass "", 0 for the client's HSAddons default. Never supply a password. Returns 1 if selected, 0 on invalid
      * input or missing permission. Check ucs_status for availability. Test HAILSTONE_HOST_HAS first. */
     int (*ucs_channel)(void* host, const char* name, int joined_only);
+    /* 'extend'. Request a shared default for add-on UCS sends per rolling minute while this extension is
+     * active. Pass 1..1000, or 0 to withdraw. Returns 1 if recorded, 0 if refused. The player's explicit
+     * limit, Off or lock always wins. Server flood checks still apply. Test HAILSTONE_HOST_HAS first. */
+    int (*set_addon_ucs_per_minute)(void* host, uint32_t value);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and

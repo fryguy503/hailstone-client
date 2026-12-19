@@ -648,6 +648,12 @@ TEST_CASE("fuzz: textures (DDS, BMP, TGA, PNG)") {
                                 dds(4, 4, 1, nullptr, 24, 48), bmp(8, 8, 8, 0, 64), bmp(8, 8, 24, 0, 8 * 8 * 3), bmp(8, 8, 8, 1, 90),
                                 bmp(8, 8, 4, 2, 90), bmp(8, 8, 32, 0, 256), tga(2, 8, 8, 24, 192), tga(10, 8, 8, 32, 120), tga(1, 8, 8, 8, 80),
                                 png(8, 8, 8, 6, 0), png(8, 8, 1, 0, 0), png(8, 8, 4, 3, 1), png(4, 4, 16, 2, 0)};
+    ByteWriter keyed;
+    keyed.bytes(dds(4, 4, 1, "DXT1", 0, 0));
+    keyed.le<std::uint16_t>(0xf81f); // magenta key on a masked material
+    keyed.le<std::uint16_t>(0x07e0);
+    keyed.le<std::uint32_t>(0x44444444);
+    seeds.push_back(keyed.take());
     sweep("read_tsnc_probe", {test::tsnc_fixture()}, 5, 300, [](std::span<const std::byte> d) {
         (void)read_tsnc_probe(d);
     });

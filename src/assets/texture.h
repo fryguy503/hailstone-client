@@ -38,7 +38,7 @@ struct Image {
 };
 
 struct TextureOptions {
-    // Masked materials make palette index 0 of an 8-bit BMP transparent.
+    // Masked materials key palette index 0 of a BMP, or exact magenta in an otherwise opaque single-level DXT1.
     bool palette_index0_transparent = false;
     // WLD meshes (zones, placed objects, sky layers, characters) address BMPs with bottom-origin rows: their rows are
     // flipped to match the UVs. DDS data already matches, even under a .bmp name.

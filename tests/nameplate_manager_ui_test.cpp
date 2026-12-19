@@ -15,6 +15,7 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "game/server_ext.h"
 #include "mock_server/harness.h"
 #include "plugin/policy.h"
 #include "plugin/ui_bridge.h"
@@ -24,7 +25,21 @@
 using namespace hailstone;
 
 TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native settings and keep stable frames") {
-    test::Rig rig;
+    struct Provider final : game::ServerExtension {
+        std::uint32_t supported = 0;
+        mutable int queries = 0;
+        std::uint32_t nameplate_status(const net::GameConnection&, std::uint32_t id,
+                                       std::uint64_t incarnation) const override {
+            CHECK(id == 0);
+            CHECK(incarnation == 0);
+            ++queries;
+            return supported;
+        }
+    };
+    auto provider = std::make_shared<Provider>();
+    auto options = test::quick_options();
+    options.plugins = provider;
+    test::Rig rig(test::MockConfig::standard(), options);
     REQUIRE(rig.to_zone());
     test::ScratchDir scratch("nameplate_manager_ui");
     const auto scripts = std::filesystem::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
@@ -89,6 +104,7 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
 
     for (int i = 0; i < 5; ++i) frame();
     sample("closed", 256);
+    CHECK(provider->queries == 0);
     REQUIRE(api.replaces("NameplateManagerWindow"));
     REQUIRE_FALSE(host.nameplate_settings.settings().boolean("enabled"));
     api.show("NameplateManagerWindow", true);
@@ -240,11 +256,49 @@ TEST_CASE("Nameplate Manager: Modern previews and profile changes use the native
         local scale = assert(ranges["##np-badge_scale"])
         assert(scale[1] == 0.5 and scale[2] == 2.5 and scale[3] == 1)
         assert(widgets["np-stock_marks"])
+        assert(not widgets["np-server_indicators_awareness"] and not widgets["np-server_indicators_status"])
     )lua");
     click("##np-badge_scale");
     CHECK(host.nameplate_settings.settings().number("badge_scale") == 1);
     click("Apply draft");
     CHECK(host.nameplate_settings.settings().number("badge_scale") == doctest::Approx(1.5).epsilon(0.01));
+
+    // Support can change independently of settings and packets, even while the HUD replays this window.
+    io.AddMousePosEvent(0, 0);
+    for (int i = 0; i < 3; ++i) frame();
+    frame(true);
+    CHECK(lua.paint_stats().kept == 1);
+    provider->supported = game::kNameplateMezzed;
+    frame(true);
+    run(R"lua(
+        local detects, pacified, mezzed = hs.UI.nameplates.ServerIndicators()
+        assert(not detects and not pacified and mezzed)
+        assert(not widgets["np-server_indicators_awareness"] and widgets["np-server_indicators_status"])
+    )lua");
+    provider->supported |= game::kNameplateDetectsInvis | game::kNameplatePacified;
+    frame(true);
+    run(R"lua(
+        local detects, pacified, mezzed = hs.UI.nameplates.ServerIndicators()
+        assert(detects and pacified and mezzed)
+        assert(widgets["np-server_indicators_awareness"] and widgets["np-server_indicators_status"])
+    )lua");
+    click("np-server_indicators_awareness");
+    CHECK(host.nameplate_settings.settings().boolean("server_indicators_awareness"));
+    click("Apply draft");
+    CHECK_FALSE(host.nameplate_settings.settings().boolean("server_indicators_awareness"));
+    CHECK(host.nameplate_settings.settings().boolean("server_indicators_status"));
+    click("np-server_indicators_status");
+    click("Apply draft");
+    CHECK_FALSE(host.nameplate_settings.settings().boolean("server_indicators_status"));
+    run("widgets = {}");
+    provider->supported = 0;
+    frame(true);
+    run(R"lua(
+        assert(widgets["np-stock_marks"])
+        assert(not widgets["np-server_indicators_awareness"] and not widgets["np-server_indicators_status"])
+    )lua");
+    CHECK_FALSE(host.nameplate_settings.settings().boolean("server_indicators_awareness"));
+    CHECK_FALSE(host.nameplate_settings.settings().boolean("server_indicators_status"));
 
     run("restoreWidgets()");
     io.AddMousePosEvent(0, 0);

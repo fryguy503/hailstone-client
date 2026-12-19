@@ -506,6 +506,22 @@ void PlayerMovement::floor_test(const MoveWorld* world, float floor_offset) {
     std::array<float, 3> at{body.feet.x, body.feet.y, body.feet.z + floor_offset + floor_probe_lift(floor_offset)};
     floor_ = static_cast<float>(mech::get_player_floor_height(floor_cache_, at, true, floor_offset, fw, probe));
     collision_.step_count = floor_cache_.collision_counter;
+
+    // A dry ledge can cut through the walking sphere (Dragon Necropolis after the pool).
+    // The BSP rejects the floor probe inside the rock, but the movement sweep holds the
+    // sphere there. Only recover a front face between the rejected point and the centre.
+    if (floor_ == mech::kNoFloorHeight && body.fly_mode == mech::FlyMode::Ground && body.body_wet == 0 &&
+        radius_ > 0.0f && floor_offset > 0.0f) {
+        const float height = mech::collision_height_offset(ctl_.stand_state(), body.body_wet, race_, floor_offset, radius_);
+        const glm::vec3 centre = body.feet + glm::vec3(0, 0, floor_offset + height);
+        const glm::vec3 bottom = to_glm(at);
+        if (centre.z > bottom.z && world->in_world(centre) && !world->in_world(bottom)) {
+            const float r = floor_offset * 0.1f; // GetPlayerFloorHeight's probe radius
+            const auto hit = world->world_sweep(centre, bottom, r);
+            if (hit.collided && hit.out.position.z - r > bottom.z)
+                floor_ = hit.out.position.z - r + 0.001f;
+        }
+    }
 }
 
 void PlayerMovement::reset(const glm::vec3& feet, float yaw) {
@@ -533,10 +549,10 @@ void PlayerMovement::reset(const glm::vec3& feet, float yaw) {
 mech::FlyMode PlayerMovement::local_fly_mode(const net::GameConnection& conn, const game::Spawn* me,
                                             const mech::MovementFacts& facts, bool no_levitate_zone,
                                             mech::FlyMode current) {
-    // The buff slots' spells as the cache last saw them; a change clears the cache flag, so the next effect read
-    // rebuilds it. Hailstone sees the slots, not the packets: an OP_Buff that refreshes a slot with the same spell
-    // also clears the flag in the original, and is missed here (docs/unknowns.md).
-    const auto& slots = conn.spell_state().buffs;
+    // Slot differences identify levitation gains and losses. The revision also catches a refresh
+    // that leaves the same spell in place after EQEmu sent mode 0 for the old buff's fade.
+    const auto& spells = conn.spell_state();
+    const auto& slots = spells.buffs;
     std::vector<std::uint32_t> now(slots.size(), mech::kNoBuffSpell);
     for (std::size_t i = 0; i < slots.size(); ++i)
         if (!slots[i].empty()) now[i] = slots[i].spell;
@@ -562,12 +578,14 @@ mech::FlyMode PlayerMovement::local_fly_mode(const net::GameConnection& conn, co
         ev.levitate_faded = change.faded;
         ev.levitate_landed = change.landed;
         // The character's cache values standing in for the fallback's (or worn levitation) are a rebuild too.
-        ev.recache = change.changed || lev2 != fly_.lev2 || lev5 != fly_.lev5;
+        ev.recache = change.changed || spells.buff_effect_revision != fly_.buff_effect_revision ||
+                     lev2 != fly_.lev2 || lev5 != fly_.lev5;
         // PlayerPhysics_SetFlyMode throws above 5; such a value is ignored.
         if (me && me->fly_mode_sets != fly_.sets && me->fly_mode <= 5)
             ev.server_mode = static_cast<mech::FlyMode>(me->fly_mode);
     }
     if (me) fly_.sets = me->fly_mode_sets;
+    fly_.buff_effect_revision = spells.buff_effect_revision;
     fly_.buffs = std::move(now);
     fly_.lev2 = lev2;
     fly_.lev5 = lev5;
@@ -785,7 +803,7 @@ PlayerMovement::Frame PlayerMovement::update(const MovementKeys& keys, float yaw
     // The fly mode. An eye of Zomm's body takes its own spawn's mode. The player's is set outright by the server
     // (the spawn record at zone-in, OP_SpawnAppearance 19) and by a levitate buff landing or fading, and recomputed
     // from the buffs by UpdateLevitationState only when the effect cache is rebuilt (mech::local_fly_mode). A
-    // server-set mode therefore lasts until the buffs next change, as in the original.
+    // server-set mode therefore lasts until the buffs next change or refresh.
     if (eye) {
         if (cp && cp->fly_mode <= 5) body.fly_mode = static_cast<mech::FlyMode>(cp->fly_mode);
     } else {

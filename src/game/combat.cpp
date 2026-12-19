@@ -404,6 +404,11 @@ std::optional<std::uint8_t> hit_animation(const HitAnimInput& in) {
         if (in.type <= 0xf9) anim = 0xc;      // D01
         else if (in.type <= 0xfb) anim = 0xf; // D04
         else anim = 0xe;                      // D03
+        // Hailstone (HitAnimInput::fall_by_damage): a light fall, such as a loaded character's jump landing, flinches
+        // (D01) rather than taking D03's heavy hit.
+        if (in.type == 0xfc && in.fall_by_damage && in.target_max_hp > 0 && damage > 0 &&
+            static_cast<std::int64_t>(damage) * 100 < kLightFallPercent * in.target_max_hp)
+            anim = 0xc; // D01
     }
     if (damage > 0 && anim == -1 && in.local_stand_state != 115 && in.local_stand_state != 120) anim = 0xd;
     if (anim == -1) return std::nullopt;
@@ -474,6 +479,7 @@ EnvHit environment_hit(const EqStrings& strings, const EnvHitInput& in) {
     if (in.damage == 0 || id == 0) return out;
     std::string name = in.on_me ? str(strings, kStrYOU) : in.victim;
     out.text = capitalised(named ? str(strings, id, {name}) : str(strings, id));
+    if (in.show_damage) out.text += " (" + std::to_string(in.damage) + " points of damage)";
     return out;
 }
 

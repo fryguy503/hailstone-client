@@ -3038,10 +3038,14 @@ TEST_CASE("MQ Lua: a social cannot subscribe or send through the add-on UCS serv
     Host h(0);
     allow_buttons(h, plugin::ButtonMode::Full, plugin::kCapAll);
     REQUIRE(h.scripts->press_button(press(R"(
+print('limit', pcall(hailstone.set_addon_ucs_per_minute, 1000))
 print('channel', hailstone.ucs_channel('Team1', false))
 print('listen', hailstone.ucs_subscribe('demo', function() end))
 print('send', hailstone.ucs_send('demo', 'hello'))
 )")));
+    // Even a full social is never granted extend. Check the permission error before the other calls.
+    CHECK(printed_part(h, "limit false"));
+    CHECK(printed_part(h, "hailstone.set_addon_ucs_per_minute needs the server's 'extend' permission"));
     CHECK(h.printed_line("channel false script only"));
     CHECK(h.printed_line("listen false script only"));
     CHECK(h.printed_line("send false script only"));

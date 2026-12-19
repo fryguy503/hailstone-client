@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Fryguy
 #include "app/nameplate_manager_detail.h"
 #include "app/nameplate_manager_settings.h"
+#include "game/server_ext.h"
 
 #include <algorithm>
 #include <cmath>
@@ -518,6 +519,17 @@ std::optional<PlateModel> PresentationEngine::prepare_visible(const game::Namepl
             add_badge(plate, {"sword", decimal(*aggro) + "%", color("aggro_color"), {}, false, {}});
         if (!target && settings.boolean("highlight_aggro") && *aggro >= settings.number("aggro_threshold")) {
             plate.border = color("aggro_color");
+        }
+    }
+    // Reserve space for server-reported states before filling the remaining slots with observed auras.
+    if (extra.server_status && npc && !self && !actor.spawn.mercenary) {
+        if ((extra.server_status & game::kNameplateDetectsInvis) && settings.boolean("server_indicators_awareness"))
+            add_badge(plate, {"eye", "Sees your invis", 0xffc857, {}, false, {}});
+        if (settings.boolean("server_indicators_status")) {
+            if (extra.server_status & game::kNameplatePacified)
+                add_badge(plate, {"peace", "Pacified", 0x74deff, {}, false, {}});
+            if (extra.server_status & game::kNameplateMezzed)
+                add_badge(plate, {"sleep", "Mezzed", 0xd89bff, {}, false, {}});
         }
     }
     if (settings.boolean("show_auras")) {

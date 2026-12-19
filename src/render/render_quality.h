@@ -15,6 +15,7 @@ struct RenderQuality {
     bool streaming = false, animation_lod = false;
     bool horizons = false, indirect = false, reflections = false, atmosphere = false, materials = false;
     bool world_light = false, world_fx = false;
+    bool operator==(const RenderQuality&) const = default;
 };
 
 inline constexpr std::array<std::string_view, 11> quality_keys{
