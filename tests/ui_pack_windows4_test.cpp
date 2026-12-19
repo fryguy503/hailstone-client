@@ -2830,6 +2830,8 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
             return check(label, ...)
         end
         ui.BeginCombo = function(label, ...)
+            if label == "##AllLuclinPcModelsOff" then assert((...) == "New Models") end
+            if label == "##UseLuclinElementals" then assert((...) == "Old Models") end
             if label == "##map_pack" then oldControls[label] = true end
             return combo(label, ...)
         end
@@ -2875,6 +2877,12 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
         assert(not labels["Field of View"])
     )lua");
     CHECK(volume_writes == std::vector<int>{53});
+    search("wood elf");
+    run(R"lua(assert(labels["Wood Elf Male"] and labels["Wood Elf Female"]))lua");
+    search("new models");
+    run(R"lua(assert(labels["Player Models"] and labels["Elementals"]))lua");
+    search("server chat filtering");
+    run(R"lua(assert(labels["Server Chat Filtering"]))lua");
     search("target ring");
     run(R"lua(
         assert(headings["Target Ring"])

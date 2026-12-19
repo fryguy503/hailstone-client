@@ -28,7 +28,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
   - The rule about them in AGENTS.md.
 - [x] Remove the client UI's old `eq` global. [Migrate existing files to `hs`](ui-api.md#data-and-actions).
 - [ ] **Remove the older builds' fallbacks.**
-  - Chat filters and colours read from the asset folder's `eqclient.ini` under `chat.ini`.
+  - [x] Capture chat filters and colours once and read `chat.ini` over Hailstone's saved defaults.
   - Unsorted character folders adopted per world (docs/layout.md).
 - [ ] **Add-on safety** ("Add-ons" and "Code health").
   - Wrap the plugin functions and tables passed to pack functions.

@@ -1,11 +1,18 @@
 #include "game/client_options.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
+#include "core/config.h"
+#include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "core/msvc_atoi.h"
+#include "game/character_import.h"
+#include "game/chat_text.h"
+#include "game/chat_windows.h"
 #include "game/option_commands.h"
 
 namespace hailstone::game {
@@ -70,7 +77,7 @@ const std::array<ClientOptionInfo, kClientOptionCount> kClientOptions = {{
     {O::TrackAutoUpdate, "track_auto_update", "Defaults", "TrackAutoUpdate", 0, 0, 1, false,
      ClientOptionInfo::Text::TrueFalse},
     {O::InvWinLabels, "inv_win_labels", "Defaults", "InvWinLabels", 1, 0, 1, false, ClientOptionInfo::Text::TrueFalse},
-    // Keep Hailstone's default on when the character and eqclient.ini have no setting.
+    // Keep inspection on when neither the character nor the shared defaults set it.
     {O::InspectOthers, "inspect_others", "Defaults", "InspectOthers", 1, 0, 1, false, ClientOptionInfo::Text::TrueFalse},
     {O::TargetGroupBuff, "target_group_buff", "Defaults", "TargetGroupBuff", kTargetGroupBuffUnset, kTargetGroupBuffUnset,
      0x7fffffff},
@@ -78,6 +85,112 @@ const std::array<ClientOptionInfo, kClientOptionCount> kClientOptions = {{
      static_cast<int>(HideCorpseMode::None), static_cast<int>(HideCorpseMode::Always)},
     {O::ShowExtendedSpellData, "show_extended_spell_data", "Hailstone", "ShowExtendedSpellData", 1, 0, 1},
 }};
+
+namespace {
+
+enum class Kind { On, Off, IntegerFlag, Opacity, Channel };
+struct StartupOption {
+    std::string key;
+    Kind kind;
+    std::string config_key = "initial.Defaults." + key;
+};
+
+const auto& startup_options() {
+    static const auto options = [] {
+        std::vector<StartupOption> result{
+            {"AllLuclinPcModelsOff", Kind::Off}, {"UseLuclinElementals", Kind::On},
+            {"MultiPassLighting", Kind::Off}, {"ChatKeepAlive", Kind::IntegerFlag},
+            {"SpellParticleOpacity", Kind::Opacity}, {"ActorParticleOpacity", Kind::Opacity},
+            {"DefaultChannel", Kind::Channel},
+        };
+        for (const char* race : {"Human", "Barbarian", "Erudite", "WoodElf", "HighElf", "DarkElf", "HalfElf",
+                                 "Dwarf", "Troll", "Ogre", "Halfling", "Gnome", "Iksar", "VahShir"})
+            for (const char* sex : {"Male", "Female"})
+                result.push_back({"UseLuclin" + std::string(race) + sex, Kind::On});
+        return result;
+    }();
+    return options;
+}
+
+bool valid_channel(int value) {
+    for (const auto& item : chat_default_items())
+        if (item.enabled && item.channel == value) return true;
+    return false;
+}
+
+} // namespace
+
+bool seed_client_defaults(GameDir& game, Config& config, bool new_profile) {
+    const bool first = !config.get_bool("initial.complete", false) && game.has_base();
+    if (first) {
+        IniFile source;
+        if (auto path = game.find_base("eqclient.ini")) source.load(*path);
+        if (new_profile) seed_portable_options(source, config);
+        // Copy only settings we consume. Never carry arbitrary sections or account information into the profile.
+        auto copy = [&](std::string_view section, std::string_view key) {
+            if (auto value = source.get(section, key)) {
+                const auto target = "initial." + std::string(section) + "." + std::string(key);
+                const auto start = value->find_first_not_of(" \t");
+                if (!config.get(target)) config.set(target, start == value->npos ? "" : value->substr(start));
+            }
+        };
+        for (const auto& option : kClientOptions) {
+            if (option.section == std::string_view("Hailstone") || option.id == O::Anonymous ||
+                option.id == O::Roleplaying || option.id == O::LeadershipNoConfirm)
+                continue;
+            copy(option.section, option.key);
+        }
+        for (const auto& option : startup_options()) {
+            if (option.kind == Kind::Channel && !valid_channel(source.get_int("Defaults", option.key, -1))) continue;
+            copy("Defaults", option.key);
+        }
+        for (const char* key : {"ActorNewArmorFilter", "SpellParticleDensity", "ActorParticleDensity",
+                                "EnvironmentParticleDensity", "ServerFilter"})
+            copy("Defaults", key);
+        for (int i = 0; i < kChatFilterCount; ++i) copy("Options", ChatFilters::ini_key(i));
+        for (int i = 1; i <= kChatUserColorCount; ++i)
+            for (const char* component : {"Red", "Green", "Blue"})
+                copy("TextColors", "User_" + std::to_string(i) + "_" + component);
+        config.set_bool("initial.complete", true);
+    }
+    game.set_client_defaults(config);
+    return first;
+}
+
+std::optional<int> startup_option(const Config& config, std::string_view name) {
+    if (name.empty() || name.front() < 'A' || name.front() > 'Z') return {};
+    for (const auto& option : startup_options()) {
+        if (name != option.key) continue;
+        const auto& key = option.config_key;
+        switch (option.kind) {
+        case Kind::Opacity: return static_cast<int>(std::lround(std::clamp(config.get_float(key, 1.f), 0.f, 1.f) * 100));
+        case Kind::IntegerFlag: return config.get_int(key, 0) != 0;
+        case Kind::Channel: {
+            const int channel = config.get_int(key, 8);
+            return valid_channel(channel) ? channel : 8;
+        }
+        default: return eqclient_ini_bool(config.get(key), option.kind == Kind::On);
+        }
+    }
+    return std::nullopt;
+}
+
+bool set_startup_option(Config& config, std::string_view name, int value) {
+    if (name.empty() || name.front() < 'A' || name.front() > 'Z') return false;
+    for (const auto& option : startup_options()) {
+        if (name != option.key) continue;
+        const auto& key = option.config_key;
+        if (option.kind == Kind::Opacity)
+            config.set(key, std::to_string(static_cast<float>(std::clamp(value, 0, 100)) / 100.f));
+        else if (option.kind == Kind::Channel) {
+            if (!valid_channel(value)) return false;
+            config.set_int(key, value);
+        } else
+            config.set_bool(key, value != 0);
+        return true;
+    }
+    return false;
+}
 
 const ClientOptionInfo& client_option_info(ClientOption id) { return kClientOptions[static_cast<std::size_t>(id)]; }
 

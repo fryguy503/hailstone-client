@@ -187,9 +187,7 @@ void ClientApp::apply_frame_options() {
 }
 
 std::uint32_t ClientApp::hero_forge_filter() const {
-    // Once the Options window has set it, hailstone.ini's mask is the one in force; until then the character
-    // library's (the game folder eqclient.ini's ActorNewArmorFilter, default 24), so a filter the original
-    // client saved there still governs, and the window opens showing what is actually drawn.
+    // A character's choice overrides the library's initial ActorNewArmorFilter (default 24).
     const int saved = config_.get_int("display.hero_forge_filter", -1);
     if (saved >= 0) return static_cast<std::uint32_t>(saved) & static_cast<std::uint32_t>(game::kNewArmorAllBits);
     return actor_library_ ? actor_library_->new_armor_filter() : 24u;
@@ -485,6 +483,10 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // Hailstone: the server's [qol] over the QoL tab's options (app/qol_policy.h): 0 while it turns one off.
     if (auto blocked = app::qol_blocked_option(server_rules(), o)) return *blocked ? 1 : 0;
     if (app::qol_allowed(server_rules(), o) == false) return 0;
+    if (auto value = game::startup_option(config_, o)) return value;
+    if (o == "hide_swarm_pet_deaths")
+        return conn_ ? std::optional<int>(conn_->chat_filters().mode(game::kFilterSwarmPetDeath) == 1) : std::nullopt;
+    if (o == "server_filter") return conn_ ? std::optional<int>(conn_->server_filter()) : std::nullopt;
     // The game options (game/client_options.h): the character's, so only with a connection.
     if (auto id = game::find_client_option(o)) return conn_ ? std::optional<int>(conn_->client_options().get(*id)) : std::nullopt;
     // The boxes of the character's own state (auto split, auto consent, show helm): once the profile is in.
@@ -665,6 +667,18 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
 void ClientApp::set_option_value(std::string_view o, int v) {
     // A QoL option the server turns off keeps the player's choice for other servers; *_blocked cannot be set.
     if (app::qol_blocked_option(server_rules(), o) || app::qol_allowed(server_rules(), o) == false) return;
+    if (game::set_startup_option(config_, o, v)) {
+        save_config_soon();
+        return;
+    }
+    if (o == "hide_swarm_pet_deaths") {
+        if (conn_) conn_->change_chat_filter(game::kFilterSwarmPetDeath, v != 0 ? 1 : 0);
+        return;
+    }
+    if (o == "server_filter") {
+        if (conn_) conn_->change_server_filter(v != 0);
+        return;
+    }
     if (auto id = game::find_client_option(o)) {
         if (conn_) conn_->change_client_option(*id, v);
         return;

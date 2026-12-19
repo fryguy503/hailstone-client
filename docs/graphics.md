@@ -1465,6 +1465,14 @@ unset).
 Yours are those you cast or that land on you; others go by the caster's kind (pets and mercenaries included), or the
 struck spawn's when the caster is unknown.
 
+#### Shared graphics settings
+
+Under Options > Graphics & Display > Advanced rendering, choose **New Models** or **Old Models** for players and
+elementals independently. **New Models** lets you choose by race and sex. Switching to **Old Models** keeps those
+choices for later. Gamepad puts these choices under Models and the lighting and opacity settings under Display.
+Multi-pass lighting, model choices and spell and actor particle opacity apply to all characters after a restart.
+Opacity ranges from 0 to 100 percent and is independent of the particle density sets below.
+
 #### Particles: particle sets
 
 Hailstone's own (the original has one value for each setting): the six particle settings (spell, environment and actor

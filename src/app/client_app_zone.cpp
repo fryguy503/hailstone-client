@@ -258,7 +258,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             })) return;
         ui_host_.char_library = &actor_renderer_->library();
         actor_library_ = library;
-        apply_hero_forge_filter(); // the Options window's setting, over the library's eqclient.ini filter
+        apply_hero_forge_filter(); // the Options window's setting, over the library's initial filter
     } catch (const std::exception& e) {
         log::warn("character models unavailable in {}: {}", short_name, e.what());
     }
@@ -1039,7 +1039,7 @@ void ClientApp::set_particle_density(std::string_view kind, float density) {
 void ClientApp::set_solo_particle_value(std::size_t option, float value) {
     value = std::clamp(value, 0.0f, 1.0f);
     particle_solo_[option] = value;
-    // The densities keep their value (an eqclient.ini one such as 0.7 too); the per-source ones a choice 0..3.
+    // The densities keep their value (an initial one such as 0.7 too); the per-source ones a choice 0..3.
     const std::string key = std::format("display.{}", game::kParticleSetOptions[option]);
     if (is_source_option(option))
         config_.set_int(key, game::particle_density_choice(value));
@@ -1091,16 +1091,15 @@ void ClientApp::update_particle_set(bool in_world) {
 }
 
 void ClientApp::apply_particle_densities() {
-    // eqclient.ini [Defaults] EnvironmentParticleDensity (CEverQuest's constructor, default 1); the spell and actor
+    // hailstone.ini initial.Defaults.EnvironmentParticleDensity (CEverQuest's constructor, default 1); the spell and actor
     // ones were read by their emitters.
-    IniFile eqclient;
-    if (auto path = game_.find("eqclient.ini")) eqclient.load(*path);
+    const auto& defaults = game_.client_defaults();
     std::optional<float> environment;
-    if (auto v = eqclient.get("Defaults", "EnvironmentParticleDensity"); v && !v->empty())
+    if (auto v = defaults.get("Defaults", "EnvironmentParticleDensity"); v && !v->empty())
         environment = std::strtof(v->c_str(), nullptr);
-    particle_solo_[kSpellDensityOption] = spell_particles_ ? spell_particles_->eqclient_density() : 1.0f;
+    particle_solo_[kSpellDensityOption] = spell_particles_ ? spell_particles_->initial_density() : 1.0f;
     particle_solo_[kEnvironmentDensityOption] = game::spell_particle_settings(environment, std::nullopt).density;
-    particle_solo_[kActorDensityOption] = actor_emitters_ ? actor_emitters_->eqclient_density() : 1.0f;
+    particle_solo_[kActorDensityOption] = actor_emitters_ ? actor_emitters_->initial_density() : 1.0f;
     for (std::size_t option : {kSpellDensityOption, kEnvironmentDensityOption, kActorDensityOption}) {
         std::string key = std::format("display.{}", game::kParticleSetOptions[option]);
         if (config_.get(key)) particle_solo_[option] = std::clamp(config_float(key, 1.0f), 0.0f, 1.0f);

@@ -300,7 +300,7 @@ void usage() {
         "  --spell-bolt ID    viewer, modern lighting: throw spell ID's bolt or comet (app/spell_bolts.h)\n"
         "                     across the view every 2.5 s\n"
         "  --spell-effect N   viewer: play spellsnew.eff effect N's cast and impact stages 25 units in\n"
-        "                     front of the camera every 4 s (eqclient.ini particle density and opacity)\n"
+        "                     front of the camera every 4 s (saved particle density and opacity)\n"
         "  --sky-timescale S  viewer: the procedural sky's TimeScale property (cloud motion; default 1)\n"
         "  --time-type N      viewer zone time type: 1, 2, 5 outdoor, 4 half lit, else dark (default 1 with a\n"
         "                     sky, 0 without)\n"
@@ -393,7 +393,7 @@ void usage() {
         "                     haircolor, beardcolor, eyes, heritage, tattoo, details, showhelm (0/1),\n"
         "                     npctint (npct.ini index), class, hf (hero's forge set: slot s gets N + s),\n"
         "                     hf0..hf6 (one slot's hero's forge id);\n"
-        "                     --luclin: Luclin player models (as eqclient.ini enables them);\n"
+        "                     --new-models: use the player models enabled in Hailstone;\n"
         "                     --ride: the models in pairs (mount,rider,...), each rider seated on its mount's\n"
         "                     dag 0xe; size=S in a model's look gives it its own spawn size;\n"
         "                     --spell-effect N [--spell-stage S]: replay spellsnew.eff effect N's stage S\n"
@@ -888,7 +888,7 @@ Options parse_args(int argc, char** argv) {
                     if (q > p) o.model.codes.push_back(list.substr(p, q - p));
                     p = q + 1;
                 }
-            } else if (arg("--luclin")) {
+            } else if (arg("--new-models") || arg("--luclin")) {
                 o.model.luclin = true;
             } else if (arg("--ride")) {
                 o.model.ride = true;
@@ -1104,8 +1104,7 @@ std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext& vk, const O
         std::make_shared<const game::HeightTables>(game::parse_height_tables(racedata, text("Resources/moddat.ini")));
     world.old_model_scale = true; // 0xddfba4 stays 1 until an OP_NewZone, as at character select
     world.player_id = 0;          // no player: every spawn is another's
-    IniFile ini;
-    if (auto path = game_dir.find("eqclient.ini")) ini.load(*path);
+    const auto& ini = game_dir.client_defaults();
     world.luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
 
     // A race whose model is missing would be drawn as a human: left out, so each race drawn is its own.
@@ -1572,8 +1571,7 @@ int main(int argc, char** argv) {
             if (auto edd = fx_game.read("spellsnew.edd"))
                 fx_particles = std::make_unique<game::ParticleSystem>(assets::parse_edd(*edd));
             if (auto eff = fx_game.read("spellsnew.eff")) fx_effects = assets::parse_spell_effects(*eff);
-            IniFile ini;
-            if (auto path = fx_game.find("eqclient.ini")) ini.load(*path);
+            const auto& ini = fx_game.client_defaults();
             auto value = [&](std::string_view key) -> std::optional<float> {
                 auto v = ini.get("Defaults", key);
                 if (!v || v->empty()) return std::nullopt;

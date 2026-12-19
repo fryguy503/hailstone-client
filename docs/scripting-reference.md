@@ -364,7 +364,7 @@ The value of `Spell[...]`, `Me.Gem[n]`, `Me.Casting` and the like. Its plain val
 | Member | Gives | What |
 |---|---|---|
 | `ID`, `Name` | | |
-| `Level` | int | the level the player's class gets it; NULL when the class cannot use it |
+| `Level` | int | the level the player's class gets it, as the spell book shows it (a server plugin's answer on a multiclass server); NULL when the class cannot use it |
 | `Mana` | int | |
 | `Range`, `AERange` | float | |
 | `CastTime`, `RecastTime`, `RecoveryTime` | `timestamp` | the cast time, the gem's recast and the recovery after the cast, in milliseconds (as MQ's; `.TotalSeconds` for seconds) |

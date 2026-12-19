@@ -2,9 +2,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 
 #include "core/build_info.h"
 #include "manual_clock.h"
@@ -139,6 +141,31 @@ TEST_CASE("TLO: Zone.Name is the zone's own name whatever a server extension dis
     ctx.conn = world.conn.get();
     REQUIRE(world.conn->zone_display_name() == "Shown Elsewhere");
     CHECK(mq::parse_macro_data(ctx, "${Zone.Name} / ${Zone}") == "North Qeynos / North Qeynos");
+}
+
+// A multiclass server's plugin answers the spell levels: Spell.Level is the level the spell book shows
+// (GameConnection::spell_level_needed with the profile's class), not the class's byte in the file.
+TEST_CASE("TLO: Spell.Level is a server extension's spell level, as the spell book's") {
+    struct Levels final : game::ServerExtension {
+        std::optional<std::uint8_t> spell_level_needed(const net::GameConnection&, const game::SpellData& s,
+                                                       std::uint32_t class_id) const override {
+            if (class_id != 2) return std::nullopt; // the World's cleric
+            if (s.id == 11) return std::uint8_t{12};  // Holy Armor: the cleric's 3 in the file
+            if (s.id == 200) return std::uint8_t{255}; // Minor Healing: the cleric's 1 in the file
+            return std::nullopt;
+        }
+    };
+    net::ConnectionOptions options;
+    options.plugins = std::make_shared<Levels>();
+    mq_test::World world("hailstone_mq_tlo_spell_level", options);
+    mq::Registry reg;
+    mq::register_game_tlos(reg);
+    mq::Context ctx;
+    ctx.registry = &reg;
+    ctx.conn = world.conn.get();
+    CHECK(mq::parse_macro_data(ctx, "${Spell[11].Level}") == "12");
+    CHECK(mq::parse_macro_data(ctx, "${Spell[200].Level}") == "NULL");
+    CHECK(mq::parse_macro_data(ctx, "${Spell[Holy Armor].Level}") == "12");
 }
 
 TEST_CASE("TLO: Me's HP is Cur_HP / Max_HP, the items' HP EQEmu's HP update leaves out included") {

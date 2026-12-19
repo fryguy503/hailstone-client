@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "seed_defaults.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
 #include "game/interact.h"
@@ -105,6 +106,7 @@ TEST_CASE("player menu: /toggleinspect remembers each character's choice after r
     Rig restored(config, options);
     std::ofstream(restored.dir.path() / "eqclient.ini") << "[Defaults]\nInspectOthers=FALSE\n";
     restored.game.rescan();
+    test::seed_defaults(restored.game);
     REQUIRE(restored.to_zone());
     CHECK(restored.conn.inspect_others());
     restored.conn.right_click_player(add_player(restored.conn, 4100, "Bob"));

@@ -15,6 +15,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "seed_defaults.h"
 #include "assets/character.h"
 #include "assets/eqg.h"
 #include "assets/eqg_character.h"
@@ -146,11 +147,16 @@ TEST_CASE("UseLuclinElementals gates the implicit global NPC archive, not listed
     auto write_ini = [&](const char* value) {
         std::ofstream(dir.path() / "eqclient.ini") << "[Defaults]\nUseLuclinElementals=" << value << '\n';
     };
+    auto seeded = [&] {
+        GameDir game(dir.path());
+        test::seed_defaults(game);
+        return game;
+    };
     // No GlobalLoad entry names global5_chr: only the implicit load brings it in.
     std::ofstream(dir.path() / "Resources" / "GlobalLoad.txt") << "2,0,AAAAC,other_chr.s3d,x\n";
     for (const char* value : {"0", "FALSE", "", "1", "TRUE", "true"}) {
         write_ini(value);
-        const auto list = global_character_archives(GameDir(dir.path()), true);
+        const auto list = global_character_archives(seeded(), true);
         const bool enabled = value[0] == '1' || value[0] == 'T' || value[0] == 't';
         CHECK(has(list, "global5_chr.s3d") == enabled);
         CHECK(has(list, "other_chr.s3d"));
@@ -161,7 +167,7 @@ TEST_CASE("UseLuclinElementals gates the implicit global NPC archive, not listed
     std::ofstream(dir.path() / "Resources" / "GlobalLoad.txt")
         << "2,0,AAAAC,global5_chr.s3d,x\n2,0,AAAAC,global5_chr2.s3d,x\n2,0,AAAAC,frog_mount_chr.s3d,x\n";
     write_ini("FALSE");
-    const auto listed = global_character_archives(GameDir(dir.path()), true);
+    const auto listed = global_character_archives(seeded(), true);
     CHECK(has(listed, "global5_chr.s3d"));
     CHECK(has(listed, "global5_chr2.s3d"));
     CHECK(has(listed, "frog_mount_chr.s3d"));

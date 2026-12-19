@@ -339,10 +339,12 @@ public:
         if (opts_.clip_plane != 15) clip_plane_arg_ = opts_.clip_plane;
         if (opts_.max_fps_given) max_fps_arg_ = opts_.max_fps; // --max-fps 0 too: no cap over display.max_fps
         // The asset folder: --game-dir or EQ_GAME_DIR, else hailstone.ini assets.path, else the picker asks.
+        const bool new_profile = config_.entries().empty();
         if (!choose_asset_folder()) {
             quit_ = true;
             return;
         }
+        if (game::seed_client_defaults(game_, config_, new_profile)) config_.save(config_path_);
         apply_classic_folder();
         // The clear the Options window's Advanced tab asked for, before anything maps the cache (and whether it is on
         // this run or not).
@@ -1920,7 +1922,7 @@ private:
     // Vertical sync, the frame caps and the field of view (apply_settings).
     void apply_frame_options();
     // The hero's forge filter in force (hailstone.ini display.hero_forge_filter once the Options window has
-    // set it, else the character library's, from the game folder's eqclient.ini), and putting the saved one
+    // set it, else the character library's, from the shared defaults), and putting the saved one
     // on the zone's character library (client_app_zone.cpp, and as the option changes).
     std::uint32_t hero_forge_filter() const;
     void apply_hero_forge_filter();
@@ -2515,7 +2517,7 @@ private:
     Clock::time_point scribe_at_{};
     void auto_scribe(Clock::time_point now);
     // Global character archives, kept between zones; the Luclin player
-    // models load as eqclient.ini [Defaults] UseLuclin* enables them.
+    // models load according to the shared UseLuclin* settings.
     assets::CharacterArchiveCache characters_{true};
     std::unique_ptr<render::ActorRenderer> actor_renderer_; // character models; boxes for the rest
     // /debug_anipack_play: an animation being read from the packs for your model (assets::read_pack_animation),
@@ -2758,7 +2760,7 @@ private:
     };
     std::vector<DebugSpellLanding> debug_spell_landings_;
     // EnvironmentParticleDensity (/particledensity and the Options window's combo; display.environment_particle_density,
-    // else eqclient.ini's): what the zone's particle clouds emit, 0 none .. 1 all.
+    // else the shared defaults): what the zone's particle clouds emit, 0 none .. 1 all.
     float environment_particle_density_ = 1.0f;
     // ShowDynamicLights (/dynamiclights, display.dynamic_lights) as the zone was entered: the carried light and the
     // spells' lights.
@@ -2786,7 +2788,7 @@ private:
     // solo's display.<kind>_particle_density (0..1), or the group or raid set's entry (game/particle_sets.h).
     void set_particle_density(std::string_view kind, float density);
     // At the start and when the settings change hands (a character's): the solo values (hailstone.ini's over
-    // eqclient.ini's), then the set in force applied.
+    // the shared defaults), then the set in force applied.
     void apply_particle_densities();
     // Hailstone: particle sets (game/particle_sets.h, docs/graphics.md "Particle sets"). The set in force follows the
     // player's grouping (update_particle_set, each frame); particle_solo_ holds the normal settings' values, in
@@ -2801,7 +2803,7 @@ private:
     // ActorClipPlane (display.actor_clip_plane, default 50): how far spawns are drawn (game::actor_clip_distance).
     int actor_clip_plane_ = game::kDefaultActorClipPlane;
     std::optional<std::string> pending_ui_pack_; // /loadskin: the UI pack loaded before the next frame
-    // The options window's Mouse page (hailstone.ini mouse.*; eqclient.ini's keys are not read): the look's
+    // The options window's Mouse page (hailstone.ini mouse.*): the look's
     // vertical direction, its speed (0..20, 10 the stock 0.0025 radians a pixel) and the wheel's camera zoom.
     bool mouse_invert_y_ = false, mouse_wheel_zoom_ = true;
     int mouse_sensitivity_ = 10;

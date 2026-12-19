@@ -4,6 +4,7 @@
 #include <functional>
 #include <system_error>
 
+#include "core/config.h"
 #include "core/game_dir.h"
 
 namespace hailstone {
@@ -157,6 +158,10 @@ bool classic_preferred_file(std::string_view name) {
 
 GameDir open_game_dir(const std::filesystem::path& base, const std::filesystem::path& classic) {
     GameDir game(base);
+    // Standalone viewers follow the saved client choices without initializing a profile.
+    Config config;
+    config.load(default_config_path());
+    game.set_client_defaults(config);
     if (!classic.empty())
         game.set_classic(classic, is_live_asset_folder(game) ? GameDir::PreferRule(classic_preferred_file)
                                                              : GameDir::PreferRule());

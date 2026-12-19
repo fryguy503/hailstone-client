@@ -2722,6 +2722,9 @@ public:
         std::string zip_text;                  // MKPW_TaxInfoZipCodeEdit
         std::int64_t processing_ms = 0;        // wnd +0x328: when Confirm went (now_ms)
         std::int64_t ping_ms = 0;              // wnd +0x320: the last 0x5bd5 while shown
+        // A deliberate difference: the last state feed that came while a catalog waited for the next show, applied at
+        // that show (the original drops it). Cleared by a new catalog and once applied.
+        std::optional<std::vector<MarketplaceRowState>> held_states;
     };
     Marketplace& marketplace() { return marketplace_; }
     const Marketplace& marketplace() const { return marketplace_; }
@@ -3076,6 +3079,8 @@ public:
     // FollowPlayerAI's end: `eqstr` (12692 dead, 12693 too far) with the followed name, then TurnOffAutoFollow.
     void stop_follow_with(std::uint32_t eqstr);
     // The chat filters (eqclient.ini [Options] Channel00.., BadWord, Spam ...; game/chat_text.h).
+    bool server_filter() const { return server_filter_; }
+    void change_server_filter(bool enabled);
     const game::ChatFilters& chat_filters() const { return chat_filters_; }
     void set_chat_filter(int filter, std::int32_t value) { chat_filters_.set(filter, value); }
     // Hailstone extension (hailstone.ini combat.report_range): one distance from the player to the victim for
@@ -4643,6 +4648,7 @@ private:
     bool announce_ = false; // eqclient.ini [Defaults] Announce (Cmd_announce; not kept here)
     std::optional<std::string> window_toggle_;
     bool death_tip_pending_ = false;
+    bool server_filter_ = false;
     game::ChatFilters chat_filters_;
     float combat_report_range_ = 0.0f; // 0: RoF2's ranges
     game::ClientOptions client_options_;
@@ -4983,6 +4989,8 @@ private:
     void marketplace_send_preview();              // the model's preview request (SendItemPreview @0x6d86c0)
     void marketplace_result(const MarketplacePurchaseResult& r, bool timeout); // HandlePurchaseResult
     void marketplace_set_funds(std::uint32_t balance); // SetAvailableFunds @0x6d7f70
+    // HWM case 0x77a7's work on a shown catalog: the rows' states, the tree, the shelf (no preview request).
+    void marketplace_apply_states(const std::vector<MarketplaceRowState>& states);
     void marketplace_popup(std::string text);     // a ConfirmationDialog of the window's (OK, wnd +0x315)
     void open_name_change(int kind, bool remind);
     void set_name_reminder_disabled(int kind, bool disabled);

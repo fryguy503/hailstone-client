@@ -496,7 +496,8 @@ void GameConnection::memspell_command(std::string_view args) {
         }
     }
     if (!found) return; // not in the book (MQ says nothing)
-    if (found->level_needed(rules_class()) > pstatus_.level) return; // the level it needs not met
+    // The level it needs, as memorizing from the book asks it (can_memorize): the server extension's answer first.
+    if (spell_level_needed(*found, profile_->class_) > pstatus_.level) return;
     std::array<std::int32_t, game::kLoadoutGems> set;
     set.fill(-1);
     set[static_cast<std::size_t>(gem - 1)] = static_cast<std::int32_t>(found->id);

@@ -10,7 +10,15 @@
 
 #include "core/character_import_source.h"
 
+namespace hailstone {
+class Config;
+class IniFile;
+}
+
 namespace hailstone::game {
+
+// Only a new profile inherits bindings and portable options. Upgrades keep existing and reset bindings.
+void seed_portable_options(const IniFile& source, Config& config);
 
 // Paths are relative to the active character. nullopt represents a file that does not exist.
 using CharacterImportFiles = std::map<std::filesystem::path, std::optional<std::string>>;

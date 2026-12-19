@@ -197,8 +197,7 @@ void GameConnection::reload_game_files() {
         std::make_shared<const game::HeightTables>(game::parse_height_tables(racedata, text("Resources/moddat.ini")));
     character_property_sets_ = game::CharacterPropertySets::parse(text("Resources/CharacterPropertySets.txt"));
     // CDisplay's UseLuclinElementals (game/world_state.h luclin_elementals), read once as the display starts.
-    IniFile ini;
-    if (auto path = game_.find("eqclient.ini")) ini.load(*path);
+    const auto& ini = game_.client_defaults();
     world_.luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
 }
 
@@ -1580,7 +1579,7 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
         if (options_.servers_dir.empty()) adopt_unsorted_character_files(profile, ticket_.server_name, character_);
         else adopt_unsorted_character_files(profile, ticket_.server_name, character_, options_.servers_dir);
     }
-    load_chat_filters(); // the character's chat.ini over eqclient.ini's
+    load_chat_filters(); // the character's chat.ini over the shared defaults
     load_client_options(); // and options.ini
     load_race_change_reminder();
     load_kept_items();     // Hailstone: the Keep marks (kept_items.txt)

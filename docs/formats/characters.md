@@ -11,7 +11,7 @@ Implementation:
 | `src/game/race_models.{h,cpp}` | with the generated `race_models.inc` (`tools/gen_race_models.py`) |
 | `src/render/actor_renderer.{h,cpp}` | with `shaders/actor.{vert,frag}` (GPU skinning, tints) |
 
-Tools: `chrdump` (`--luclin`, `--names TEXT`), `hailstone --model` (appearance per model, `--dress`, `--luclin`).
+Tools: `chrdump` (`--luclin`, `--names TEXT`), `hailstone --model` (appearance per model, `--dress`, `--new-models`).
 Tests: `tests/character_test.cpp`, `tests/appearance_test.cpp`. Fragment layouts are in `docs/formats/wld.md`.
 
 Credits:
@@ -61,8 +61,8 @@ The first definition of an actor or track name wins. The app keeps the global ar
 The GlobalLoad.txt entries whose flags' fifth letter is `E` (equipment: `gequip*`, `frogequip`, `global_obj`,
 `loyequip`, `ldonequip`, `gatesequip`) are loaded too. They hold the `IT<n>_ACTORDEF` item models.
 
-With Luclin models on (the app always asks; eqclient.ini decides), `luclin_character_archives()` reads eqclient.ini
-`[Defaults]`:
+The client calls `luclin_character_archives()` with the shared settings from `hailstone.ini` under `initial.Defaults.`.
+Change them in Options under Graphics & Display > Advanced rendering (Gamepad has a Models page) and restart.
 
 - `AllLuclinPcModelsOff`;
 - `UseLuclin<Race><Male|Female>` (default TRUE; race names: Human, Barbarian, Erudite, WoodElf, HighElf, DarkElf,
@@ -515,12 +515,12 @@ UpdateNewArmorSlot.
 They are made when the spawn arrives and again when the group or raid changes; a change the active filter does not
 see rebuilds nothing.
 
-The filter starts as the game folder's `eqclient.ini` `[Defaults] ActorNewArmorFilter` (default 24: every player
+The filter starts as the shared `initial.Defaults.ActorNewArmorFilter` (default 24: every player
 and NPC shown). **Hero's Forge Armor** under Options > Controls > View in Modern and Options > Display in Gamepad
 offers the original Display page's nine
 choices — None, Me, My Group, My Raid, All PCs, Me + NPCs, Group + NPCs, Raid + NPCs, All
 (`game::kHeroForgeArmorFilters`, the original's table at 0xb39298: 0, 1, 3, 7, 8, 17, 19, 23, 24) — and keeps the
-picked mask in `hailstone.ini` (`display.hero_forge_filter`), over the `eqclient.ini` value from then on. The
+picked mask in `hailstone.ini` (`display.hero_forge_filter`), over the shared value from then on. The
 original writes the choice back to `eqclient.ini`; Hailstone does not, since the game folder is read-only. The
 window opens on the choice equal to the filter in force, else (a Hailstone extension) the one it draws as, else
 All, as the original's FilterChoice falls back (`game::hero_forge_armor_index`); a change takes effect at once,
@@ -724,7 +724,7 @@ family (`c_dkm_head_s`), as the palette order is not the file's.
 
 #### Hero's forge
 
-Hero's forge (`newArmorID`): the tag for (id, code) is looked up unless `ActorNewArmorFilter` hides it (eqclient.ini,
+Hero's forge (`newArmorID`): the tag for (id, code) is looked up unless `ActorNewArmorFilter` hides it (shared initial setting,
 default 24: players 8 and NPCs 0x10; 1 self, 2 group, 4 raid; `Appearance::new_armor_bits` above).
 
 - `NewArmorTagData.txt`'s `*` / `L` / `N` tags expand to the race table's codes with flags 0x20 / 0x20 without 8 /
@@ -802,7 +802,7 @@ male, 1 female, 2 neutral.
 
 #### Elemental swap
 
-Before the lookup, CreatePlayerActor swaps elementals (`luclin_elemental_swap` in `game/world_state.h`). eqclient.ini `[Defaults] UseLuclinElementals` (CDisplay +0x129, default TRUE, read as
+Before the lookup, CreatePlayerActor swaps elementals (`luclin_elemental_swap` in `game/world_state.h`). `initial.Defaults.UseLuclinElementals` (CDisplay +0x129, default TRUE, read as
 GetEQClientIniBool reads: T, t or 1) decides the direction.
 
 - **On.** Race 75 (`ELE`, one body with four skins: 0 earth, 1 fire, 2 water, 3 air) becomes the typed Luclin

@@ -19,7 +19,7 @@
 //   sell_items.txt    Hailstone: the items marked Sell, which a merchant's Sell marked sells (net/sell_items.h)
 //   options.ini       the Options window's game options (eqclient.ini [Options] / [Defaults], the UI ini's [Main]
 //                     ContextMenus and UseTellWindows, the character ini's [MailOptions]; game/client_options.h)
-// The asset folder is only read: its eqclient.ini gives the chat settings' and the options' defaults, and chat.ini and
+// The shared defaults in hailstone.ini supply missing chat settings and options. The character's chat.ini and
 // options.ini take every change.
 
 #include <filesystem>
@@ -96,10 +96,10 @@ CharacterFiles character_files(std::string_view profile, std::string_view world,
 int adopt_unsorted_character_files(std::string_view profile, std::string_view world, std::string_view character,
                                    const std::filesystem::path& servers = platform::servers_dir());
 
-// A character's chat settings: chat.ini over the asset folder's eqclient.ini, which gives what chat.ini lacks. An
+// A character's chat settings: chat.ini over the shared defaults. An
 // empty `chat_ini` reads the defaults alone.
 IniFile load_chat_settings(const GameDir& game, const std::filesystem::path& chat_ini);
-// A character's game options: options.ini over the asset folder's eqclient.ini, as load_chat_settings.
+// A character's game options: options.ini over the shared defaults, as load_chat_settings.
 IniFile load_option_settings(const GameDir& game, const std::filesystem::path& options_ini);
 // Stores one chat setting in chat.ini (created with its folder when missing); the asset folder is never written.
 // Handed to the file thread without waiting (core/file_writer.h), which logs a failure; false only when `chat_ini`

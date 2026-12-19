@@ -3615,6 +3615,220 @@ TEST_CASE("UI packs (modern): a frame's corner resizes it, never scales it") {
 }
 
 // A dialog's roll-up button sits beside its close box (ImGui's collapse button at the right of the title bar): a click
+// sends it to the window dock (dock.lua) and keeps that in hud.rolled.<window>. The dialog is then not drawn, and the
+// dock shows a button for it, which brings it back in front. Closed, it leaves the dock; opened again, it is back in it.
+TEST_CASE("UI packs (modern): a dialog goes to the window dock from the button beside its close box") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_dialog_rollup_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::ofstream(dir / "modern" / "zz_many_dialogs.lua") << R"(
+local hud = dofile("lib/hud.lua")
+ui.window("Many dialogs", function()
+  if not manyDialogs then return end
+  for i = 1, 16 do
+    hud.Dialog("AAWindow", "Long docked dialog title " .. i, { key = "Many" .. i, keepTitle = true,
+      size = function() return 200, 100 end }, function() end)
+  end
+end)
+)";
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        lua_State* L = s.lua.state();
+        auto run = [&](const char* code) {
+            REQUIRE(luaL_dostring(L, code) == LUA_OK);
+            std::string v = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+            lua_settop(L, 0);
+            return v;
+        };
+        // (the dock is off until Options > Windows > Window Dock switches it on)
+        run("ui.SetSetting('hud.dock', '1') ui.SetSetting('test.pos.AAWindow', '40,40') hs.ShowWindow('AAWindow', true)");
+        s.frames(3);
+        ImGuiWindow* win = ImGui::FindWindowByName("Alternate Advancement###modern.AAWindow");
+        REQUIRE(win);
+        CHECK_FALSE(win->Collapsed);
+        CHECK((win->Flags & ImGuiWindowFlags_NoCollapse) == 0);
+        auto dock = [] { return ImGui::FindWindowByName("Window Dock###modern.WindowDock"); };
+        CHECK((dock() == nullptr || !dock()->Active)); // (nothing docked: no dock)
+        ImGuiIO& io = ImGui::GetIO();
+        auto click = [&](ImVec2 at) {
+            io.AddMousePosEvent(at.x, at.y);
+            s.frames(1);
+            io.AddMouseButtonEvent(0, true);
+            s.frames(1);
+            io.AddMouseButtonEvent(0, false);
+            s.frames(1);
+            io.AddMousePosEvent(-1000, -1000);
+            s.frames(2);
+        };
+        auto clickRollup = [&] {
+            // where ImGui puts it with WindowMenuButtonPosition = Right: left of the close box
+            const ImGuiStyle& st = ImGui::GetStyle();
+            const float fs = win->TitleBarHeight - st.FramePadding.y * 2;
+            click(ImVec2(win->Pos.x + win->Size.x - st.FramePadding.x - fs - st.ItemInnerSpacing.x - fs / 2,
+                         win->Pos.y + st.FramePadding.y + fs / 2));
+        };
+        auto clickDockButton = [&] {
+            ImGuiWindow* d = dock();
+            REQUIRE(d);
+            click(ImVec2(d->Pos.x + 12, d->Pos.y + d->Size.y / 2)); // (the first button)
+        };
+        clickRollup();
+        CHECK(run("return ui.GetSetting('hud.rolled.AAWindow')") == "1");
+        CHECK(run("return tostring(hs.WindowShown('AAWindow'))") == "true"); // (docked, not closed)
+        CHECK_FALSE(win->Active);
+        REQUIRE(dock());
+        CHECK(dock()->Active);
+        ImGuiWindow* mark = ImGui::FindWindowByName("###hud.dock.AAWindow");
+        REQUIRE(mark);
+        CHECK(mark->Active);
+        CHECK(run("local l = dofile('lib/hud.lua').DockEntries() return #l == 1 and l[1].id == 'AAWindow' "
+                  "and l[1].title or ''") == "Alternate Advancement");
+        // its button in the dock: back, in front, and out of the dock
+        clickDockButton();
+        CHECK(win->Active);
+        CHECK_FALSE(win->Collapsed);
+        CHECK(run("return ui.GetSetting('hud.rolled.AAWindow') or ''") == "");
+        CHECK(ImGui::GetCurrentContext()->NavWindow == win);
+        s.frames(2);
+        CHECK_FALSE(dock()->Active);
+        // docked, then closed: out of the dock; opened again: back in it
+        clickRollup();
+        CHECK_FALSE(win->Active);
+        run("hs.ShowWindow('AAWindow', false)");
+        s.frames(2);
+        CHECK(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "0");
+        CHECK_FALSE(dock()->Active);
+        run("hs.ShowWindow('AAWindow', true)");
+        s.frames(2);
+        CHECK_FALSE(win->Active);
+        CHECK(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "1");
+        REQUIRE(dock()->Active);
+        // the buttons, all one width, fill a grid: one row until the dock is sized, then as many columns as its width
+        // holds; the dock is as large as its buttons
+        run("ui.SetSetting('hud.rolled.SkillsWindow', '1') hs.ShowWindow('SkillsWindow', true)");
+        s.frames(3);
+        REQUIRE(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "2");
+        const float oneRow = dock()->Size.y;
+        const float twoButtons = dock()->Size.x;
+        run("ui.SetSetting('hud.size.WindowDock', '100,28')"); // (one button wide)
+        s.frames(3);
+        CHECK(dock()->Size.y > oneRow * 1.5f);
+        CHECK(dock()->Size.x < twoButtons);
+        run("ui.SetSetting('hud.size.WindowDock', '600,200')"); // (wider and taller than two buttons need)
+        s.frames(3);
+        CHECK(dock()->Size.y == doctest::Approx(oneRow));
+        CHECK(dock()->Size.x == doctest::Approx(twoButtons));
+        run("ui.SetSetting('hud.size.WindowDock', '') ui.SetSetting('hud.rolled.SkillsWindow', '') "
+            "hs.ShowWindow('SkillsWindow', false)");
+        s.frames(3);
+        REQUIRE(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "1");
+        // at another HUD scale an unsized dock is still one row, and its last button is inside it: a click near its
+        // right end brings back the window docked last
+        run("ui.SetSetting('hud.scale', '1.32') ui.SetSetting('hud.rolled.InventoryWindow', '1') "
+            "hs.ShowWindow('InventoryWindow', true)");
+        s.frames(3);
+        run("ui.SetSetting('hud.rolled.SkillsWindow', '1') hs.ShowWindow('SkillsWindow', true)");
+        s.frames(3);
+        REQUIRE(run("local l = dofile('lib/hud.lua').DockEntries() return #l == 3 and l[3].id or ''") ==
+                "SkillsWindow");
+        const float uiScale = std::stof(run("return tostring(ui.GetIO().uiScale or 1)"));
+        CHECK(dock()->Size.y == doctest::Approx(28 * uiScale * 1.32f).epsilon(0.05));
+        click(ImVec2(dock()->Pos.x + dock()->Size.x - 40, dock()->Pos.y + dock()->Size.y / 2)); // (left of its X)
+        CHECK(run("return ui.GetSetting('hud.rolled.SkillsWindow') or ''") == "");
+        CHECK(run("return ui.GetSetting('hud.rolled.InventoryWindow') or ''") == "1");
+        run("ui.SetSetting('hud.scale', '') ui.SetSetting('hud.rolled.InventoryWindow', '') "
+            "hs.ShowWindow('InventoryWindow', false) hs.ShowWindow('SkillsWindow', false)");
+        s.frames(3);
+        REQUIRE(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "1");
+        // Options > Windows > Window Dock off (its default, an empty setting): the dock empties and a rolled-up dialog
+        // keeps its title bar; on again, it is back in the dock
+        run("ui.SetSetting('hud.dock', '')");
+        s.frames(3);
+        CHECK(win->Active);
+        CHECK(win->Collapsed);
+        CHECK_FALSE(dock()->Active);
+        CHECK(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "0");
+        run("ui.SetSetting('hud.dock', '1')");
+        s.frames(3);
+        CHECK_FALSE(win->Active);
+        CHECK(dock()->Active);
+        // the close box at a button's right end closes that window, also its lower right part under the frame's
+        // corner grip; it stays rolled up, so it is back in the dock
+        // when opened again
+        REQUIRE(dock()->Active);
+        click(ImVec2(dock()->Pos.x + dock()->Size.x - 13, dock()->Pos.y + dock()->Size.y / 2));
+        CHECK(run("return tostring(hs.WindowShown('AAWindow'))") == "false");
+        CHECK(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "0");
+        CHECK(run("return ui.GetSetting('hud.rolled.AAWindow') or ''") == "1");
+        run("hs.ShowWindow('AAWindow', true)");
+        s.frames(3);
+        CHECK_FALSE(win->Active);
+        REQUIRE(dock()->Active);
+        // Both an unsized dock and a previously saved wide dock wrap at the screen edge.
+        run("for i=1,16 do ui.SetSetting('hud.rolled.Many'..i, '1') end manyDialogs=true");
+        for (const char* size : {"", "4000,28"}) {
+            REQUIRE(s.lua.set_setting("hud.size.WindowDock", size));
+            s.frames(4);
+            REQUIRE(dock()->Active);
+            CHECK(dock()->Size.x <= io.DisplaySize.x);
+            CHECK(dock()->Size.y > oneRow);
+        }
+        run("manyDialogs=false ui.SetSetting('hud.size.WindowDock','') ui.SetSetting('hud.reopen','unrolled')");
+        s.frames(5);
+        REQUIRE(dock()->Active);
+        click(ImVec2(dock()->Pos.x + dock()->Size.x - 13, dock()->Pos.y + dock()->Size.y / 2));
+        CHECK(run("return ui.GetSetting('hud.rolled.AAWindow') or ''") == "");
+        run("ui.SetSetting('hud.rolled.AAWindow','1') hs.ShowWindow('AAWindow',true)");
+        s.frames(3);
+        // a docked dialog whose script stops drawing it leaves the dock
+        run("ui.DisableWindow('Alternate Advancement')");
+        s.frames(4);
+        CHECK(run("return tostring(#dofile('lib/hud.lua').DockEntries())") == "0");
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+// Before the world (character creation draws "Set Appearance") there is no dock: a rolled-up dialog keeps its title
+// bar there, as before.
+TEST_CASE("UI packs (modern): out of game a dialog rolls up to its title bar, not to the dock") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_dialog_rollup_pregame_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    {
+        std::ofstream f(dir / "modern" / "zz_dock_pregame_test.lua");
+        f << "local hud = dofile('lib/hud.lua')\n"
+             "ui.window('Dock pregame test', function()\n"
+             "  hud.Dialog('DockPregameTestWnd', 'Dock pregame test', { shown = true, keepTitle = true,\n"
+             "    size = function() return 200, 100 end, place = function() return 40, 40 end },\n"
+             "    function() end)\n"
+             "end)\n";
+    }
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        Session s(dir, "modern", {}, false);
+        REQUIRE(s.lua.set_setting("hud.rolled.DockPregameTestWnd", "1"));
+        s.frames(3);
+        ImGuiWindow* win = ImGui::FindWindowByName("Dock pregame test###modern.DockPregameTestWnd");
+        REQUIRE(win);
+        CHECK(win->Active);
+        CHECK(win->Collapsed);
+        CHECK(ImGui::FindWindowByName("###hud.dock.DockPregameTestWnd") == nullptr);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+// A dialog's roll-up button sits beside its close box (ImGui's collapse button at the right of the title bar): a click
 // rolls it up to its title bar and keeps that in hud.rolled.<window>, through closing and opening it again; a second
 // click unrolls it. A question to answer (rollup = false) has none.
 TEST_CASE("UI packs (modern): a dialog rolls up from the button beside its close box") {
@@ -3623,6 +3837,15 @@ TEST_CASE("UI packs (modern): a dialog rolls up from the button beside its close
     fs::path dir = dir_scratch.path();
     fs::create_directories(dir / "game");
     fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    // (a dialog on AAWindow's screen under a key of its own, drawn while keyedTestShown: as the dye picker draws one)
+    std::ofstream(dir / "modern" / "zz_keyed_dialog_test.lua") << R"(
+local hud = dofile("lib/hud.lua")
+ui.window("Keyed dialog test", function()
+  if not keyedTestShown or not hs.UI.windows.Shown("AAWindow") then return end
+  hud.Dialog("AAWindow", "Keyed test", { key = "KeyedTestDlg", keepTitle = true, size = function() return 200, 100 end,
+    place = function() return 600, 40 end }, function() end)
+end)
+)";
     ImGuiContext* ctx = ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
@@ -3673,6 +3896,92 @@ TEST_CASE("UI packs (modern): a dialog rolls up from the button beside its close
         clickRollup();
         CHECK_FALSE(win->Collapsed);
         CHECK(run("return ui.GetSetting('hud.rolled.AAWindow') or ''") == "");
+        // Options > Windows > Reopened Windows "Always unrolled": closed while rolled up, it opens unrolled
+        run("ui.SetSetting('hud.reopen', 'unrolled')");
+        clickRollup();
+        CHECK(win->Collapsed);
+        run("hs.ShowWindow('AAWindow', false)");
+        s.frames(2);
+        CHECK(run("return ui.GetSetting('hud.rolled.AAWindow') or ''") == "");
+        run("hs.ShowWindow('AAWindow', true)");
+        s.frames(2);
+        CHECK(win->Active);
+        CHECK_FALSE(win->Collapsed);
+        // a window whose script stops drawing while it is closed (the map): reopen.lua forgets its roll-up
+        run("ui.SetSetting('hud.rolled.MapViewWnd', '1') hs.ShowWindow('MapViewWnd', true)");
+        s.frames(3);
+        CHECK(run("return tostring(modern.reopenWatch.MapViewWnd)") == "MapViewWnd");
+        run("hs.ShowWindow('MapViewWnd', false)");
+        s.frames(2);
+        CHECK(run("return ui.GetSetting('hud.rolled.MapViewWnd') or ''") == "");
+        CHECK(run("return tostring(modern.reopenWatch.MapViewWnd)") == "nil");
+        // a dialog whose key is not its game screen (the dye picker's DyeColorPicker on ColorPickerWnd): rolled up while
+        // its screen is open, it stays rolled up
+        run("ui.SetSetting('hud.rolled.KeyedTestDlg', '1') keyedTestShown = true");
+        s.frames(3);
+        CHECK(run("return tostring(modern.reopenWatch.KeyedTestDlg)") == "AAWindow");
+        CHECK(run("return ui.GetSetting('hud.rolled.KeyedTestDlg') or ''") == "1");
+        run("keyedTestShown = false ui.SetSetting('hud.rolled.KeyedTestDlg', '')");
+        s.frames(2);
+        // Keep rolled up: closed and opened again, the map stays rolled up
+        run("ui.SetSetting('hud.reopen', 'rolled') ui.SetSetting('hud.rolled.MapViewWnd', '1') "
+            "hs.ShowWindow('MapViewWnd', true)");
+        s.frames(3);
+        run("hs.ShowWindow('MapViewWnd', false)");
+        s.frames(2);
+        CHECK(run("return ui.GetSetting('hud.rolled.MapViewWnd') or ''") == "1");
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+// Reopened Windows is the pack's setting; a plugin's ui.GetSetting falls back to the pack's key, so a plugin's dialog
+// closed while rolled up opens unrolled too.
+TEST_CASE("UI packs (modern): Reopened Windows reaches a plugin's dialog") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_dialog_reopen_plugin_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::create_directories(dir / "plug");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::ofstream(dir / "plug" / "plug.lua") << R"(
+local hud = dofile("lib/hud.lua")
+plugShown = true
+ui.window("Plug", function()
+  hud.Dialog("PlugDlg", "Plug", { shown = plugShown, keepTitle = true, size = function() return 200, 100 end,
+    place = function() return 300, 40 end }, function() end)
+end)
+)";
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        Session s(dir, "modern");
+        s.lua.set_folders({{"plugin:Example", dir / "plug"}});
+        s.frames(3);
+        auto plug = [&](const std::string& code) { return s.lua.run_for_test("plugin:Example", code); };
+        plug("ui.SetSetting('hud.rolled.PlugDlg', '1')");
+        s.frames(2);
+        ImGuiWindow* win = ImGui::FindWindowByName("Plug###modern.PlugDlg");
+        REQUIRE(win);
+        CHECK(win->Collapsed);
+        // the pack's default: closed and opened again, still rolled up
+        plug("plugShown = false");
+        s.frames(2);
+        plug("plugShown = true");
+        s.frames(2);
+        CHECK(win->Collapsed);
+        // the pack's Always unrolled
+        REQUIRE(luaL_dostring(s.lua.state(), "ui.SetSetting('hud.reopen', 'unrolled')") == LUA_OK);
+        s.frames(2);
+        plug("plugShown = false");
+        s.frames(2);
+        CHECK(plug("return ui.GetSetting('hud.rolled.PlugDlg') or ''") == "");
+        plug("plugShown = true");
+        s.frames(2);
+        CHECK(win->Active);
+        CHECK_FALSE(win->Collapsed);
+        CHECK(s.lua.load_status().errors.empty());
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
     ImGui::DestroyContext(ctx);

@@ -7,6 +7,8 @@
 #include <stdexcept>
 
 #include "core/ascii_case.h"
+#include "core/config.h"
+#include "core/ini_file.h"
 #include "core/path_utf8.h"
 
 namespace hailstone {
@@ -41,6 +43,7 @@ GameDir::GameDir(std::filesystem::path root, std::optional<std::filesystem::path
 
 GameDir::GameDir(const GameDir& other) {
     std::lock_guard lock(other.mutex_);
+    client_defaults_ = other.client_defaults_;
     shared_file_cache_ = other.shared_file_cache_;
     base_ = other.base_;
     overlay_ = other.overlay_;
@@ -57,6 +60,7 @@ GameDir::GameDir(const GameDir& other) {
 GameDir& GameDir::operator=(const GameDir& other) {
     if (this == &other) return *this;
     std::scoped_lock lock(mutex_, other.mutex_);
+    client_defaults_ = other.client_defaults_;
     shared_file_cache_ = other.shared_file_cache_;
     base_ = other.base_;
     overlay_ = other.overlay_;
@@ -73,6 +77,7 @@ GameDir& GameDir::operator=(const GameDir& other) {
 
 GameDir::GameDir(GameDir&& other) noexcept {
     std::lock_guard lock(other.mutex_);
+    client_defaults_ = std::move(other.client_defaults_);
     shared_file_cache_ = std::move(other.shared_file_cache_);
     base_ = std::move(other.base_);
     overlay_ = std::move(other.overlay_);
@@ -90,6 +95,7 @@ GameDir::GameDir(GameDir&& other) noexcept {
 GameDir& GameDir::operator=(GameDir&& other) noexcept {
     if (this == &other) return *this;
     std::scoped_lock lock(mutex_, other.mutex_);
+    client_defaults_ = std::move(other.client_defaults_);
     shared_file_cache_ = std::move(other.shared_file_cache_);
     base_ = std::move(other.base_);
     overlay_ = std::move(other.overlay_);
@@ -103,6 +109,23 @@ GameDir& GameDir::operator=(GameDir&& other) noexcept {
     index_ = std::move(other.index_);
     other.index_ = std::make_shared<const Index>();
     return *this;
+}
+
+void GameDir::set_client_defaults(const Config& config) {
+    auto defaults = std::make_shared<IniFile>();
+    constexpr std::string_view prefix = "initial.";
+    for (const auto& [key, value] : config.entries()) {
+        if (!key.starts_with(prefix)) continue;
+        const std::string_view field = std::string_view(key).substr(prefix.size());
+        const auto dot = field.find('.');
+        if (dot != field.npos) defaults->set(field.substr(0, dot), field.substr(dot + 1), value);
+    }
+    client_defaults_ = std::move(defaults);
+}
+
+const IniFile& GameDir::client_defaults() const {
+    static const IniFile empty;
+    return client_defaults_ ? *client_defaults_ : empty;
 }
 
 void GameDir::set_shared_file_cache(std::shared_ptr<SharedFileCache> cache) {

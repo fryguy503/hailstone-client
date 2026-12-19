@@ -2497,8 +2497,7 @@ bool multipass_lighting_setting(std::string_view v) {
 
 ZoneRenderOptions zone_render_options(const GameDir& game) {
     ZoneRenderOptions o;
-    IniFile ini;
-    if (auto path = game.find("eqclient.ini")) ini.load(*path);
+    const auto& ini = game.client_defaults();
     o.multipass_lighting = multipass_lighting_setting(ini.get_string("Defaults", "MultiPassLighting"));
     return o;
 }

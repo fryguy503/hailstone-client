@@ -7,6 +7,7 @@
 
 #include <fstream>
 
+#include "seed_defaults.h"
 #include "core/ini_file.h"
 #include "game/chat_text.h"
 #include "game/client_options.h"
@@ -481,6 +482,7 @@ TEST_CASE("Layout profiles: chat snapshots restore active filters and colours wi
     auto& conn = rig.conn;
     std::ofstream(rig.dir.path() / "eqclient.ini") << "[TextColors]\nUser_1_Red=12\nUser_1_Green=34\nUser_1_Blue=56\n";
     rig.game.rescan();
+    test::seed_defaults(rig.game);
     REQUIRE(rig.to_zone());
 
     constexpr int filter = 0;

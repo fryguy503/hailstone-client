@@ -508,9 +508,10 @@ function hud.AutoZControls(s)
   if ca or cb then API.map.AutoZ(on, a, b) end
 end
 
--- An X button of this UI's own (a frame's close box): size x size at x, y; onClose() when it is clicked.
-function hud.CloseX(id, x, y, size, onClose)
-  local clicked = T.Hit(id, x, y, x + size, y + size)
+-- An X button of this UI's own (a frame's close box): size x size at x, y; onClose() when it is clicked. overlap
+-- false keeps the hover from items drawn over it later (T.Hit's).
+function hud.CloseX(id, x, y, size, onClose, overlap)
+  local clicked = T.Hit(id, x, y, x + size, y + size, overlap)
   local hovered, active = ui.IsItemHovered(), ui.IsItemActive()
   local c = (hovered or active) and T.color.text or T.color.faint
   if hovered then ui.DrawRectFilled(x, y, x + size, y + size, 0.85, 0.30, 0.30, active and 0.9 or 0.6, size / 4) end
@@ -866,6 +867,131 @@ function hud.Window(screen, title, opts, body)
   return visible, windowName(k, title)
 end
 
+-- ---------------------------------------------------------------- the window dock
+-- A dialog's roll-up sends it to the dock (dock.lua): it is not drawn, and the dock shows a button with its title that
+-- brings it back, in front (hud.rolled.<window>, kept as the roll-up was: closed and opened again, or after a camp,
+-- it is back in the dock). shared.dock is the pack's: the pack's copy of this file makes it, and a plugin's dialogs write only
+-- strings, numbers and booleans into it through their view of the pack's table, so nothing of a plugin's stays there to
+-- run once it unloads. Entries by dock id (the owner and the window's key):
+--   titles[id]   the button's text              marks[id]  the ImGui name of the dialog's stand-in window
+--   order[id]    when it was docked (n)          fresh[id]  noted since the dock last checked it
+--   restore[id]  the dock's click, for the owner's hud.Dialog to take (a plugin's settings are its own)
+--   close[id]    the dock's close box, taken the same way (the owner closes it as its own close box does)
+--   rev          bumped on every change (the dock's list is rebuilt from it)
+-- A docked dialog begins an empty stand-in window each frame it is drawn (kept with it by a cached HUD), so the dock
+-- drops an entry whose script stopped drawing it (closed without asking hud.Dialog, or stopped) by ui.WindowUp.
+local function dockTable()
+  local D = shared.dock
+  if D == nil then
+    local _, owner = ui.StateRevision(true)
+    if owner ~= nil then return nil end -- (a plugin before the pack's first dialog: the roll-up as before)
+    D = { titles = {}, marks = {}, order = {}, fresh = {}, restore = {}, close = {}, n = 0, rev = 0 }
+    shared.dock = D
+  elseif D.close == nil and select(2, ui.StateRevision(true)) == nil then
+    D.close = {} -- (a table made by an older copy of this file, before a source reload)
+  end
+  return D
+end
+
+-- key -> { id = the dock id, mark = the stand-in's name }: this copy's (each script dofiles its own, as one owner)
+local dockNames = {}
+local function dockNamesOf(key)
+  local n = dockNames[key]
+  if not n then
+    local _, owner = ui.StateRevision(true)
+    local id = owner and (owner .. "/" .. key) or key
+    n = { id = id, mark = "###hud.dock." .. id }
+    dockNames[key] = n
+  end
+  return n
+end
+
+local function dockRemove(D, id)
+  local close = D.close or {}
+  if D.titles[id] == nil and D.restore[id] == nil and close[id] == nil then return end
+  D.titles[id], D.marks[id], D.order[id], D.fresh[id], D.restore[id], close[id] = nil, nil, nil, nil, nil, nil
+  D.rev = D.rev + 1
+  ui.Invalidate() -- (the dock reads this table, not an hs read)
+end
+
+local function dockNote(D, id, title, mark)
+  if D.titles[id] == title then return end
+  if D.titles[id] == nil then
+    D.n = D.n + 1
+    D.order[id], D.fresh[id] = D.n, true
+  end
+  D.titles[id], D.marks[id] = title, mark
+  D.rev = D.rev + 1
+  ui.Invalidate()
+end
+
+-- The stand-in: nothing drawn, no input, off screen; only up (ui.WindowUp) while its dialog is docked and drawn.
+local markFlags = nil
+local function dockMark(name)
+  if not markFlags then
+    local F = ui.WindowFlags
+    markFlags = F.NoDecoration | F.NoBackground | F.NoInputs | F.NoSavedSettings | F.NoFocusOnAppearing | F.NoNav
+      | F.NoBringToFrontOnFocus
+  end
+  ui.SetNextWindowPos(-100, -100, ui.Cond.Always)
+  ui.SetNextWindowSize(1, 1, ui.Cond.Always)
+  ui.Begin(name, nil, markFlags)
+  ui.End()
+end
+
+-- The dock's entries for dock.lua: { { id =, title = }, ... } in the order docked, the same table until something
+-- changes.
+local dockList = { rev = -1 }
+local function byDockOrder(a, b) return (a.order or 0) < (b.order or 0) end
+function hud.DockEntries()
+  local D = dockTable()
+  if not D then return dockList end
+  if dockList.rev ~= D.rev then
+    for i = #dockList, 1, -1 do dockList[i] = nil end
+    for id, title in pairs(D.titles) do dockList[#dockList + 1] = { id = id, title = title, order = D.order[id] } end
+    table.sort(dockList, byDockOrder)
+    dockList.rev = D.rev
+  end
+  return dockList
+end
+
+-- Whether an entry's dialog is still docked and drawn; drops it (false) when not. An entry noted since the last check
+-- passes once: its stand-in may begin after the dock in that frame.
+function hud.DockLive(id)
+  local D = dockTable()
+  if not D or D.titles[id] == nil then return false end
+  if D.fresh[id] then
+    D.fresh[id] = nil
+    return true
+  end
+  if ui.WindowUp(D.marks[id], 2) then return true end
+  dockRemove(D, id)
+  return false
+end
+
+-- Empties the dock (dock.lua, while Options > Windows > Window Dock is off: the dialogs roll up to their title bars).
+function hud.DockClear()
+  local D = dockTable()
+  if not D then return end
+  for id in pairs(D.titles) do dockRemove(D, id) end
+end
+
+-- The dock's button: brings the dialog back at its owner's next draw.
+function hud.DockRestore(id)
+  local D = dockTable()
+  if not D or D.titles[id] == nil then return end
+  D.restore[id] = true
+  ui.Invalidate()
+end
+
+-- The dock's close box: closes the dialog at its owner's next draw.
+function hud.DockClose(id)
+  local D = dockTable()
+  if not D or D.titles[id] == nil or not D.close then return end
+  D.close[id] = true
+  ui.Invalidate()
+end
+
 -- ---------------------------------------------------------------- dialogs
 -- A resizable dialog's right (right = true) or bottom edge, with the window's corner at gx, gy: lit while hovered or
 -- held; true while dragged.
@@ -893,18 +1019,86 @@ end
 --   opts.managedSettings(key) -> settings, reset revision   per-window palette, opacity, and position lock
 -- A resizable dialog's bottom-right corner resizes it as its edges do; its scale (hud.scale.<window>, text and all)
 -- is the right-click menu's slider, or Ctrl+mouse wheel over it. A dialog with a close box also
--- has a roll-up button beside it (and a double click on its title bar): rolled up, only the title bar is drawn
--- (hud.rolled.<window>, kept until it is unrolled, closing and opening it again included).
+-- rolls up to its title bar or, with Window Dock enabled, to its dock button
+-- (hud.rolled.<window>, kept until it is unrolled, closing and opening it again included unless Reopened Windows,
+-- below, says Always unrolled).
 --   body(x, y, w, h, s [, settings, colors])   draws the contents at that screen rectangle
 local dialogLayoutGeneration = {}
 local dialogResetRevision = {}
+-- Options > Windows > Reopened Windows (hud.reopen, the pack's setting): "unrolled" opens a dialog closed while rolled
+-- up unrolled; anything else keeps it rolled up. A plugin's copy reads the pack's choice through ui.GetSetting's
+-- fallback to the pack's key. A dialog forgets its roll-up when hud.Dialog is asked for it while the game has it
+-- closed; many scripts stop asking then (the map, the inventory, the bags), so the pack's game-window dialogs drawn
+-- rolled up are also noted in shared.reopenWatch (window -> its game screen: opts.key can differ from it), and
+-- reopen.lua forgets the roll-up of each one the game has closed (hud.ReopenSweep).
+shared.reopenWatch = shared.reopenWatch or {}
+
+function hud.ReopenSweep()
+  local watch = shared.reopenWatch
+  if next(watch) == nil or Setting("hud.reopen") ~= "unrolled" or not API.session.InGame() then return end
+  for key, screen in pairs(watch) do
+    local rolledKey = keysOf(key).rolled
+    if Setting(rolledKey) ~= "1" then
+      watch[key] = nil
+    elseif not API.windows.PeekShown(screen) then -- (a look that does not claim the game window)
+      ui.SetSetting(rolledKey, "")
+      watch[key] = nil
+    end
+  end
+end
 function hud.Dialog(screen, title, opts, body)
   local key = opts.key or screen
   local shown, sx, sy = gameShown(screen)
   if opts.shown ~= nil then shown = opts.shown end
-  if not shown then return end
-  if sx == nil then sx, sy = select(2, API.windows.Replace(screen)) end -- (where the stock window sits)
+  local rollable = opts.closable ~= false and opts.rollup ~= false
+  -- Options > Windows > Window Dock (hud.dock "1"; off by default; a plugin's copy reads the pack's choice through
+  -- ui.GetSetting's fallback to the pack's key). The dock is a frame of the game's HUD: a dialog drawn before the
+  -- world, at character creation, rolls up to its title bar as before.
+  local D = rollable and Setting("hud.dock") == "1" and API.session.InGame() and dockTable() or nil
+  local names = D and dockNamesOf(key)
+  if not shown then
+    if D then dockRemove(D, names.id) end
+    -- closed in the game (not at a camp, whose windows come back as they were left): with Always unrolled it forgets
+    -- its roll-up
+    if rollable and Setting("hud.reopen") == "unrolled"
+        and API.session.InGame() then
+      local rolledKey = keysOf(key).rolled
+      if Setting(rolledKey) == "1" then ui.SetSetting(rolledKey, "") end
+    end
+    return
+  end
   local k = keysOf(key)
+  local rolled = rollable and Setting(k.rolled) == "1"
+  local focus = false
+  if rolled and D and D.restore[names.id] then -- the dock's button: out of the dock, in front
+    ui.SetSetting(k.rolled, "")
+    rolled, focus = false, true
+  end
+  if not opts.keepTitle then
+    local gameTitle = API.windows.Title(screen)
+    if gameTitle and gameTitle ~= "" then title = gameTitle end
+  end
+  -- (a game window of the pack's, for reopen.lua: one the script draws itself, opts.shown, has no game state to
+  -- look at, and a plugin's roll-up is in its own settings)
+  if rolled and opts.shown == nil and not shared.reopenWatch[key] and select(2, ui.StateRevision(true)) == nil then
+    shared.reopenWatch[key] = screen
+    ui.Invalidate() -- (reopen.lua reads the table)
+  end
+  if D then
+    if rolled then
+      if D.close and D.close[names.id] then
+        dockRemove(D, names.id)
+        if Setting("hud.reopen") == "unrolled" then ui.SetSetting(k.rolled, "") end
+        if opts.onClose then opts.onClose() else API.windows.Show(screen, false) end
+        return
+      end
+      dockNote(D, names.id, title, names.mark)
+      dockMark(names.mark)
+      return
+    end
+    dockRemove(D, names.id)
+  end
+  if sx == nil then sx, sy = select(2, API.windows.Replace(screen)) end -- (where the stock window sits)
   local generation = API.layoutProfiles and API.layoutProfiles.Generation and API.layoutProfiles.Generation() or 0
   local restored = generation ~= (dialogLayoutGeneration[key] or 0)
   dialogLayoutGeneration[key] = generation
@@ -991,19 +1185,14 @@ function hud.Dialog(screen, title, opts, body)
   if locked then flags = flags | ui.WindowFlags.NoMove end
   if not opts.resizable then flags = flags | ui.WindowFlags.AlwaysAutoResize end
   -- the roll-up: ImGui's collapse button beside the close box, the state kept in the setting (applied every frame,
-  -- so a click or a double click on the title bar, which ImGui applies after it, still toggles it)
-  local rollable = opts.closable ~= false and opts.rollup ~= false
-  local rolled = false
+  -- so a click or a double click on the title bar, which ImGui applies after it, still toggles it). With the dock
+  -- the dialog is drawn only unrolled; a click sets the setting and the next frame docks it.
   if rollable then
-    rolled = Setting(k.rolled) == "1"
     ui.SetNextWindowCollapsed(rolled, ui.Cond.Always)
   else
     flags = flags | ui.WindowFlags.NoCollapse
   end
-  if not opts.keepTitle then
-    local gameTitle = API.windows.Title(screen)
-    if gameTitle and gameTitle ~= "" then title = gameTitle end
-  end
+  if focus then ui.SetNextWindowFocus() end
   local failure = nil
   local visible, open = ui.Begin(windowName(k, title), opts.closable ~= false or nil, flags, rollable)
   if opts.closable == false then open = true
@@ -1148,7 +1337,7 @@ function hud.Dialog(screen, title, opts, body)
       end
       if opts.closable ~= false then
         ui.Separator()
-        if rollable and ui.MenuItem("Roll up") then ui.SetSetting(k.rolled, "1") end
+        if rollable and ui.MenuItem(D and "Send to dock" or "Roll up") then ui.SetSetting(k.rolled, "1") end
         if ui.MenuItem("Close") then open = false end
         esc.MenuItem(key)
       end

@@ -688,7 +688,8 @@ end)
 TEST_CASE("Modern HUD: dragging an add-on dialog keeps each owner's scale") {
     ReplayRig rig(R"(
 hs.UI = { settings = { UiIni = function() end }, menus = { TakeWindow = function() end },
-          windows = { Shown = function() return true, 100, 100 end } }
+          windows = { Shown = function() return true, 100, 100 end },
+          session = { InGame = function() return true end } }
 local hud = dofile("lib/hud.lua")
 ui.SetSetting("hud.scale", "1.32")
 ui.window("Pack", function()

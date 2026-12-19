@@ -2,10 +2,17 @@
 // roleplay bits sharing one key, and the ranges.
 #include <doctest/doctest.h>
 
+#include <fstream>
 #include <string>
 
+#include "assets/character.h"
+#include "core/character_files.h"
+#include "core/config.h"
+#include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "game/client_options.h"
+#include "render/zone_renderer.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 using game::ClientOption;
@@ -113,4 +120,83 @@ TEST_CASE("client options: the context menus' test and the pet window's PopupOnP
     CHECK(game::pet_window_refresh(had, false, true));       // it went: hide
     CHECK_FALSE(game::pet_window_refresh(had, true, false)); // PopupOnPet off: the window stays as it is
     CHECK(had);
+}
+
+TEST_CASE("client options: seed once from the base folder and keep edits across characters and restarts") {
+    test::ScratchDir base("seed_base"), overlay("seed_overlay"), data("seed_data");
+    const auto path = data.path() / "hailstone.ini";
+    const auto source = base.path() / "EQClient.ini";
+    std::ofstream(source) << "[Defaults]\nUseLuclinElementals=FALSE\nUseLuclinHumanMale=FALSE\n"
+                            "MultiPassLighting=TRUE\nActorParticleOpacity=0.35\nSpellParticleDensity=0.7\n"
+                            "InspectOthers=FALSE\nChatKeepAlive=1\nDefaultChannel=2\nServerFilter=1\n"
+                            "CombatMusic=FALSE\nUnrelated=skip-me\n[Options]\nSwarmPetDeath=1\n"
+                            "ClipPlane=17\n[KeyMaps]\nkeymapping_forward_1=17\n"
+                            "[TextColors]\nUser_153_Red=42\nOther=skip-me\n";
+    std::ofstream(overlay.path() / "eqclient.ini") << "[Defaults]\nUseLuclinHumanMale=TRUE\n";
+    std::ofstream(base.path() / "globalhum_chr.s3d") << "fixture";
+    GameDir game(base.path(), overlay.path());
+    Config config;
+    config.set_int("display.clip_plane", 10);
+    REQUIRE(game::seed_client_defaults(game, config, true));
+    CHECK(config.get_int("display.clip_plane", 0) == 10);
+    CHECK_FALSE(config.get_bool("audio.combat_music", true));
+    CHECK(config.get_int("KEYMAPPING_FORWARD_1", 0) == 17);
+    CHECK(config.to_string().find("skip-me") == std::string::npos);
+    CHECK(assets::luclin_character_archives(game).empty());
+    CHECK(render::zone_render_options(game).multipass_lighting);
+    CHECK(game::startup_option(config, "UseLuclinElementals") == 0);
+    CHECK(game::startup_option(config, "UseLuclinVahShirFemale") == 1);
+    CHECK(game::startup_option(config, "ActorParticleOpacity") == 35);
+    CHECK(game::startup_option(config, "ChatKeepAlive") == 1);
+    CHECK(game::startup_option(config, "DefaultChannel") == 2);
+    CHECK_FALSE(game::set_startup_option(config, "DefaultChannel", 7));
+    CHECK_FALSE(game::set_startup_option(config, "UseLuclinUnknownMale", 1));
+    REQUIRE(config.attach_character(data.path() / "one.ini"));
+    REQUIRE(game::set_startup_option(config, "UseLuclinHumanMale", 1));
+    REQUIRE(game::set_startup_option(config, "MultiPassLighting", 0));
+    REQUIRE(game::set_startup_option(config, "DefaultChannel", 15));
+    REQUIRE(game::set_startup_option(config, "ActorParticleOpacity", 56));
+    REQUIRE(game::set_startup_option(config, "SpellParticleOpacity", 110));
+    CHECK_FALSE(config.character_has("initial.Defaults.UseLuclinHumanMale"));
+    REQUIRE(config.save_now(path));
+    CHECK(assets::luclin_character_archives(game).empty()); // active loaders keep the same set until restart
+    std::ofstream(source) << "[Defaults]\nUseLuclinHumanMale=FALSE\nInspectOthers=TRUE\n";
+    Config next;
+    REQUIRE(next.load(path));
+    GameDir restarted(base.path());
+    CHECK_FALSE(game::seed_client_defaults(restarted, next));
+    CHECK_FALSE(render::zone_render_options(restarted).multipass_lighting);
+    CHECK(assets::luclin_character_archives(restarted).size() == 1);
+    CHECK(game::startup_option(next, "ActorParticleOpacity") == 56);
+    CHECK(game::startup_option(next, "SpellParticleOpacity") == 100);
+    CHECK(game::startup_option(next, "DefaultChannel") == 15);
+    CHECK(restarted.client_defaults().get_string("Defaults", "SpellParticleDensity") == "0.7");
+    auto chat = load_chat_settings(restarted, {});
+    CHECK(chat.get_int("Defaults", "ServerFilter", 0) == 1);
+    CHECK(chat.get_int("Options", "SwarmPetDeath", 0) == 1);
+    CHECK(chat.get_int("TextColors", "User_153_Red", 0) == 42);
+    std::ofstream(data.path() / "options.ini") << "[Defaults]\nInspectOthers=TRUE\n";
+    game::ClientOptions options;
+    options.load(load_option_settings(restarted, data.path() / "options.ini"));
+    CHECK(options.on(ClientOption::InspectOthers));
+    restarted.set_base(overlay.path());
+    options.load(load_option_settings(restarted, {}));
+    CHECK_FALSE(options.on(ClientOption::InspectOthers));
+}
+
+TEST_CASE("client options: absent source completes setup only after selecting a folder") {
+    test::ScratchDir base("seed_empty");
+    GameDir game;
+    Config config;
+    CHECK_FALSE(game::seed_client_defaults(game, config));
+    game.set_base(base.path());
+    REQUIRE(game::seed_client_defaults(game, config));
+    std::ofstream(base.path() / "eqclient.ini") << "[Defaults]\nUseLuclinElementals=FALSE\n[KeyMaps]\nKEYMAPPING_FORWARD_1=18\n";
+    game.rescan();
+    CHECK_FALSE(game::seed_client_defaults(game, config));
+    CHECK(game::startup_option(config, "UseLuclinElementals") == 1);
+    Config upgraded;
+    REQUIRE(game::seed_client_defaults(game, upgraded));
+    CHECK(game::startup_option(upgraded, "UseLuclinElementals") == 0);
+    CHECK_FALSE(upgraded.get("KEYMAPPING_FORWARD_1"));
 }

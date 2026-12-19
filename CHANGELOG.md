@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.7-bastion.6
+
+- Modern adds an optional Window Dock for rolled-up windows. Move or resize the dock, restore a window with its button, or close it with the X. Reopened Windows controls whether a closed window opens rolled up or expanded.
+- Hailstone imports defaults from eqclient.ini once and saves them in its own settings. Modern and Gamepad add player and elemental model choices, multi-pass lighting, particle opacity, chat settings, swarm pet death messages and player inspection.
+- Marketplace items appear on the first open after login when the server sends the catalog early.
+- On multiclass servers, /memspell and Spell.Level use the spell level shown in the spell book.
+
 ## 0.7.7-bastion.5
 
 - Apply advanced graphics settings in Options with a zone reload. The client restores the previous settings if the new configuration fails.
@@ -63,6 +70,12 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- On a server whose plugin sets spell levels (a multiclass server), `/memspell` and the macro `Spell.Level` (also `Me.Book[n].Level`) now use the same spell level as the spell book. Before, `/memspell` silently refused spells of your other classes.
+- Marketplace: the store's items now show the first time you open it after logging in, on servers that announce them before the window is opened. Before, the window stayed empty until you changed zone.
+- Modern: a new **Window Dock** (Options > Windows, off by default). With it on, the roll-up button beside a window's close box (or a double click on its title bar) puts the window in the dock instead of leaving a dark title bar on the screen. The dock is a strip that wraps to fit the screen, with a button for each docked window; click one to bring that window back, or its small X to close that window. Drag the strip anywhere, as you do the other frames, and drag its edge or corner to set how wide it may get: the buttons then fill rows and columns, and the dock stays as small as the windows in it. Add-on windows built on the Modern dialogs, such as Auto Combat's settings, dock too. Windows you had rolled up go to the dock when you turn it on.
+
+- Modern: **Reopened Windows** in Options > Windows chooses what a window you closed while it was rolled up looks like when you open it again: **Keep rolled up** (as before) or **Always unrolled**. Add-on windows built on the Modern dialogs follow it too.
+- Hailstone now takes defaults from `eqclient.ini` once. Later edits to that file no longer change your settings. Options in Modern and Gamepad now include New Models and Old Models for players and elementals, multi-pass lighting, particle opacity, chat keepalive, the channel for new chat windows, server chat filtering, swarm pet death messages and player inspection.
 - Server plugins can now replace a conflicting optional plugin for the current server. Both can stay installed.
 - Choose **Add-on UCS** in each saved server's login settings. The default is 3 messages per minute unless a server add-on requests another allowance. Check **Do not allow add-ons to override** to keep 3, choose a fixed limit of 1–1,000, or turn add-on UCS Off. All add-ons share the limit. The server still enforces its own chat rules.
 - The bard epic 1.0's musical notes now appear upright. This also fixes upside-down sprites on other classic weapons and environmental effects such as torch flames. The model viewer shows equipped items' particles again.

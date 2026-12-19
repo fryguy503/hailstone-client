@@ -714,7 +714,7 @@ std::shared_ptr<const CharacterArchive> load_character_archive(const GameDir& ga
 // then Resources/GlobalLoad_chr.txt's S3D entries. EQG entries are skipped.
 // Also the equipment archives (GlobalLoad.txt flag E: gequip*, IT models)
 // and the extended armour textures global17..23_amr. With `luclin`, the
-// Luclin player-model archives enabled in eqclient.ini load after phase 2.
+// Luclin player-model archives enabled in Hailstone load after phase 2.
 std::vector<std::string> global_character_archives(const GameDir& game, bool luclin = false);
 // The resource level each global archive loads at, by its file name (as
 // global_character_archives lists it): a GlobalLoad.txt line whose FLAGS start
@@ -727,7 +727,7 @@ std::unordered_map<std::string, int> global_archive_levels(const GameDir& game);
 // letter is 'T' (@0x492063) and for the Luclin player models' global<code>_chr2 and _chr (@0x492507, @0x492597:
 // 0x1010000); the classic global_chr, the armor, Global NPC Models (global5/7_chr) and zone _chr loads leave it 0.
 std::unordered_set<std::string> long_track_archives(const GameDir& game, bool luclin = false);
-// The Luclin player-model archives eqclient.ini enables
+// The Luclin player-model archives the shared settings enable
 // (global<code>_chr2.s3d, global<code>_chr.s3d), in the client's race order.
 std::vector<std::string> luclin_character_archives(const GameDir& game);
 // The zone's own character archives: <zone>_chr2, <zone>2_chr, <zone>_chr and
@@ -772,7 +772,7 @@ private:
 };
 
 // Resources/npct.ini, itmt.ini, NewArmorTagData.txt, NewArmorAdjData.txt,
-// PlayerCustomization.txt and eqclient.ini's ActorNewArmorFilter.
+// PlayerCustomization.txt and the initial ActorNewArmorFilter.
 std::shared_ptr<const game::AppearanceData> load_appearance_data(const GameDir& game);
 
 namespace detail {
@@ -909,7 +909,7 @@ public:
                      std::vector<std::shared_ptr<const CharacterArchive>> zone_archives);
 
     // Loads the global archives and the zone's (zone may be empty); with
-    // `luclin`, the Luclin player models eqclient.ini enables.
+    // `luclin`, the Luclin player models the shared settings enable.
     static CharacterLibrary load(const GameDir& game, std::string_view zone, bool luclin = false);
     // Opens archives by file name; missing ones are skipped, broken ones logged. Those `halving` names
     // (long_track_archives) halve their long tracks.

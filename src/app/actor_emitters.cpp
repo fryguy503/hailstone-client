@@ -40,15 +40,14 @@ ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const s
     } catch (const std::exception& e) {
         log::warn("actor emitters: {}", e.what());
     }
-    IniFile ini;
-    if (auto path = game.find("eqclient.ini")) ini.load(*path);
+    const auto& ini = game.client_defaults();
     auto value = [&](std::string_view key) -> std::optional<float> {
         auto v = ini.get("Defaults", key);
         if (!v || v->empty()) return std::nullopt;
         return std::strtof(v->c_str(), nullptr);
     };
     settings_ = game::spell_particle_settings(value("ActorParticleDensity"), value("ActorParticleOpacity"));
-    eqclient_density_ = settings_.density;
+    initial_density_ = settings_.density;
     if (auto moddat = game.read("Resources/moddat.ini"))
         heights_ = game::parse_height_tables({}, std::string_view(reinterpret_cast<const char*>(moddat->data()), moddat->size()));
     // The scene's renderer is made now, so the first emitter in the world costs no hitch; an item preview's only when

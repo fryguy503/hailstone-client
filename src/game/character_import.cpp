@@ -9,6 +9,8 @@
 #include <utility>
 
 #include "core/ascii_case.h"
+#include "core/config.h"
+#include "core/ini_file.h"
 #include "core/path_utf8.h"
 #include "core/sha256.h"
 #include "game/chat_text.h"
@@ -213,7 +215,8 @@ bool chat_option(const IniField& field) {
     return false;
 }
 
-std::optional<std::pair<std::string_view, std::string_view>> portable_option(const IniField& field) {
+std::optional<std::pair<std::string_view, std::string_view>> portable_option(
+    std::string_view section_name, std::string_view key, std::string_view text) {
     struct Mapping {
         std::string_view section, legacy, native;
         std::optional<int> maximum; // An absent maximum denotes a boolean.
@@ -238,8 +241,8 @@ std::optional<std::pair<std::string_view, std::string_view>> portable_option(con
         {"Options", "MouseWheelZoom", "mouse.wheel_zoom", std::nullopt},
     };
     for (const auto& [section, legacy, native, maximum] : kKeys) {
-        if (!iequals(field.section, section) || !iequals(field.key, legacy)) continue;
-        const auto value = trim(field.value);
+        if (!iequals(section_name, section) || !iequals(key, legacy)) continue;
+        const auto value = trim(text);
         if (maximum) {
             const auto parsed = number(value);
             if (parsed && *parsed <= *maximum) return std::pair{native, value};
@@ -358,7 +361,7 @@ std::vector<CharacterImportRow> build_rows(std::span<const CharacterImportInput>
                         destination = kOptions;
                     else if (chat_option(field))
                         destination = kChat;
-                    else if (const auto option = portable_option(field)) {
+                    else if (const auto option = portable_option(field.section, field.key, field.value)) {
                         destination = kConfig;
                         section.clear();
                         key = option->first;
@@ -418,6 +421,24 @@ std::string merge_ini(std::string_view bytes, const IniDocument& doc, std::span<
     return result;
 }
 } // namespace
+
+void seed_portable_options(const IniFile& source, Config& config) {
+    for (const auto& section : source.sections()) {
+        if (!iequals(section, "Defaults") && !iequals(section, "Options") && !iequals(section, "KeyMaps")) continue;
+        for (const auto& key : source.keys(section)) {
+            if (iequals(section, "KeyMaps")) {
+                const auto* binding = key_binding(key);
+                if (!binding || config.get(binding->old_key) || config.get(binding->numeric_key)) continue;
+                for (const auto* name : {&binding->old_key, &binding->numeric_key})
+                    if (auto value = source.get(section, *name)) config.set(*name, trim(*value));
+            } else {
+                const auto value = source.get_string(section, key);
+                if (auto option = portable_option(section, key, value); option && !config.get(option->first))
+                    config.set(option->first, option->second);
+            }
+        }
+    }
+}
 
 bool valid_character_import_destination(const fs::path& path) {
     if (path.empty() || path.has_root_path()) return false;

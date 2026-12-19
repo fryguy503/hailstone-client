@@ -108,15 +108,14 @@ SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const
     } catch (const std::exception& e) {
         log::warn("spell particles: {}", e.what());
     }
-    IniFile ini;
-    if (auto path = game.find("eqclient.ini")) ini.load(*path);
+    const auto& ini = game.client_defaults();
     auto value = [&](std::string_view key) -> std::optional<float> {
         auto v = ini.get("Defaults", key);
         if (!v || v->empty()) return std::nullopt;
         return std::strtof(v->c_str(), nullptr);
     };
     settings_ = game::spell_particle_settings(value("SpellParticleDensity"), value("SpellParticleOpacity"));
-    eqclient_density_ = settings_.density;
+    initial_density_ = settings_.density;
     if (auto path = game.find("Resources/SPOffsets.ini")) sp_offsets_.load(*path);
     if (auto moddat = game.read("Resources/moddat.ini"))
         heights_ = game::parse_height_tables({}, std::string_view(reinterpret_cast<const char*>(moddat->data()),

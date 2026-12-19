@@ -16,6 +16,7 @@
 #include <memory>
 #include <thread>
 
+#include "seed_defaults.h"
 #include "app/actions_ui.h"
 #include "app/character_select.h"
 #include "app/fast_camp_option.h"
@@ -4384,6 +4385,7 @@ TEST_CASE("mock server: the Options' chat filters go to the zone (OP_SetServerFi
     const std::string eqclient = "[Options]\nBadWord=0\n";
     { std::ofstream(rig.dir.path() / "eqclient.ini", std::ios::binary) << eqclient; }
     rig.game.rescan();
+    test::seed_defaults(rig.game);
     // An earlier build's characters/<name>/ (no world folder): copied to the world's folder on entering the world.
     const std::filesystem::path unsorted = servers.path() / "test-server" / "characters" / "Gennro" / "chat.ini";
     std::filesystem::create_directories(unsorted.parent_path());
@@ -4418,6 +4420,11 @@ TEST_CASE("mock server: the Options' chat filters go to the zone (OP_SetServerFi
     IniFile ini;
     REQUIRE(ini.load(servers.path() / "test-server" / "characters" / "Mock EQEmu" / "Gennro" / "chat.ini"));
     CHECK(ini.get_int("Options", "PCSpells", -1) == 2);
+    conn.change_server_filter(true);
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::SetServerFilter) == 3; }));
+    CHECK(ByteReader(filter_packet(3).data).le<std::uint32_t>() == 1);
+    REQUIRE(ini.load(servers.path() / "test-server" / "characters" / "Mock EQEmu" / "Gennro" / "chat.ini"));
+    CHECK(ini.get_int("Defaults", "ServerFilter", 0) == 1);
     CHECK(ini.get_int("TextColors", "User_1_Red", -1) == 10); // the copied file's
     IniFile old_ini;
     REQUIRE(old_ini.load(unsorted));

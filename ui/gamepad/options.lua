@@ -880,6 +880,10 @@ local PAGES = {
         { "Hot buttons while casting", "buttons_while_casting", true },
         { "Unlock gems the server never answers", "cast_reply_timeout", true },
         { "Use tell windows", "use_tell_windows" },
+        { "Inspect other players", "inspect_others" },
+        { "Hide swarm pet deaths", "hide_swarm_pet_deaths" },
+        { "Server chat filtering", "server_filter" },
+        { "Chat keepalive (restart)", "ChatKeepAlive" },
         { "Attack until XTarget clear", "attack_until_xtarget_clear", true },
         { "Auto Target Attackers", "auto_target_xtarget", true }, { "Face target on attack", "face_on_attack", true },
         { "Red-con attack guard", "red_con_attack_guard" },
@@ -897,6 +901,8 @@ local PAGES = {
     if x then rows[#rows + 1] = x end
     -- The rest of the original's General page and its Mail page (Modern's General tab).
     local list = table.pack(
+      optionRow("New chat windows (restart)", "DefaultChannel",
+        { "Say", "Group", "Raid", "Guild", "OOC", "Auction" }, { 8, 2, 15, 0, 5, 4 }),
       optionRow("Allow trading with", "trade_with", { "Everyone", "Party members only", "No one" }, { 2, 1, 0 }),
       optionRow("Confirm raid invites", "raid_invite_confirm", "bool"),
       optionRow("Auto consent group", "auto_consent_group", "bool"),
@@ -1007,6 +1013,9 @@ local PAGES = {
       optionRow("Ground floating NPCs", "ground_npcs", "bool"),
       -- the original's Particles tabs (Spell, Environment, Actor); Hailstone's own: whose spells, on top of the spell
       -- density
+      optionRow("Multi-pass lighting (restart)", "MultiPassLighting", "bool"),
+      optionRow("Spell opacity (restart)", "SpellParticleOpacity", { 0, 100, 5, " %" }),
+      optionRow("Actor opacity (restart)", "ActorParticleOpacity", { 0, 100, 5, " %" }),
       particleSetRow(),
       particleRow("Spell particle density", "spell_particle_density"),
       particleRow("Your spell particles", "spell_particles_self"),
@@ -1179,7 +1188,26 @@ local PAGES = {
   -- Add-on options keep their usual A and left/right actions.
   { "Addons", addonRows },
   { "Controls", controlRows },
-  { "Hot Bars", hotBarRows }, -- (last: the pages before Controls keep their places, which tests use)
+  { "Models (restart)", function()
+    local rows = {}
+    local models = { "Old Models", "New Models" }
+    local function add(label, key, values)
+      local r = optionRow(label, key, models, values)
+      if r then rows[#rows + 1] = r end
+    end
+    add("Elementals", "UseLuclinElementals")
+    add("Player models", "AllLuclinPcModelsOff", { 1, 0 })
+    if API.settings.Option("AllLuclinPcModelsOff") == 0 then
+      for _, race in ipairs({ "Human", "Barbarian", "Erudite", "Wood Elf", "High Elf", "Dark Elf", "Half Elf",
+                              "Dwarf", "Troll", "Ogre", "Halfling", "Gnome", "Iksar", "Vah Shir" }) do
+        local key = "UseLuclin" .. race:gsub(" ", "")
+        add(race .. " male", key .. "Male")
+        add(race .. " female", key .. "Female")
+      end
+    end
+    return rows
+  end },
+  { "Hot Bars", hotBarRows }, -- LB from the first page goes straight to Hot Bars.
 }
 
 local restoreSection = ui.GetSetting("options.section")

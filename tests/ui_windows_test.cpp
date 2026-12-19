@@ -21,6 +21,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "seed_defaults.h"
 #include "game/accessibility.h"
 #include "lua_ui_api_mock.h"
 
@@ -4271,6 +4272,7 @@ TEST_CASE("Options window: the Colors page saves a user colour to the character'
     { std::ofstream(root / "eqclient.ini", std::ios::binary) << eqclient; }
     {
         GameDir game(root);
+        test::seed_defaults(game);
         Harness t(game);
         CHECK(app::default_user_color_rgb(1) == 0xbe28beu);
         CHECK(t.api->click_list("OptionsWindow", "ColorChooseList", 1, 0)); // Tell (user colour 1)

@@ -15,6 +15,7 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "seed_defaults.h"
 #include "lua_ui_api_mock.h"
 
 #include "app/chat_context_menu.h"
@@ -935,6 +936,7 @@ TEST_CASE("Chat windows: a layout and colours saved before the extended channels
         colors += std::format("User_{0}_Red={0}\nUser_{0}_Green=1\nUser_{0}_Blue=2\n", n);
     std::ofstream(dir / "game" / "eqclient.ini", std::ios::binary) << colors;
     GameDir game_dir(dir / "game");
+    test::seed_defaults(game_dir);
     {
         net::GameConnection conn(game_dir);
         ui::ChatView view;
@@ -1009,6 +1011,7 @@ TEST_CASE("Chat palette: extended colours load, edit, persist and reset without 
                                   "User_153_Red=4\nUser_153_Green=5\nUser_153_Blue=6\n";
     std::ofstream(dir / "game" / "eqclient.ini", std::ios::binary) << asset_ini;
     GameDir game_dir(dir / "game");
+    test::seed_defaults(game_dir);
     auto chosen_color = [](int index) { return 0x010000u + static_cast<std::uint32_t>(index) * 0x0101u; };
     for (int session = 0; session < 2; ++session) {
         net::GameConnection conn(game_dir);

@@ -7,7 +7,7 @@
 // game::spawn_stage_emitters / game::ParticleSystem, drawn by
 // render::ParticleRenderer. The emitters hang from the actors' spell points
 // (assets/model_points.h) as the actor renderer last posed them. Settings:
-// eqclient.ini [Defaults] SpellParticleDensity and SpellParticleOpacity.
+// hailstone.ini initial.Defaults.SpellParticleDensity and SpellParticleOpacity.
 
 #include <algorithm>
 #include <array>
@@ -92,11 +92,11 @@ public:
     // An indexed impact effect attached to the single actor in an offscreen preview.
     void play_preview(std::uint32_t effect, const render::ActorDraw& draw, float height);
     void step_preview(const render::ActorDraw& draw, float dt);
-    // SpellParticleDensity (the Options window's combo): the emitters made from now on. eqclient_density() is the
+    // SpellParticleDensity (the Options window's combo): the emitters made from now on. initial_density() is the
     // ini's, read at the start.
     void set_density(float density) { settings_.density = std::clamp(density, 0.0f, 1.0f); }
     float density() const { return settings_.density; }
-    float eqclient_density() const { return eqclient_density_; }
+    float initial_density() const { return initial_density_; }
     // Hailstone: the Options window's per-source densities (game::spell_fx_source), each scaling the density above
     // for the stages played from now on; 1 (High) by default.
     void set_source_density(game::SpellFxSource source, float density) {
@@ -152,7 +152,7 @@ private:
     assets::SpellPoints spell_points_;
     game::ParticleSystem particles_;
     game::SpellParticleSettings settings_;
-    float eqclient_density_ = 1.0f;
+    float initial_density_ = 1.0f;
     std::array<float, game::kSpellFxSourceCount> source_density_{1.0f, 1.0f, 1.0f};
     std::unique_ptr<render::ParticleRenderer> renderer_;
     std::optional<std::size_t> path_definition_; // the thin rainbow segments' definition

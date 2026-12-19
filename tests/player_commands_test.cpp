@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "game/server_ext.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/opcodes.h"
@@ -145,6 +148,37 @@ TEST_CASE("player commands: /memspell memorizes a spell of the book into one gem
     CHECK_FALSE(c.memorizing_set());
     // By the exact name, any case: gem 3's set memorization starts (MemorizeSet with that gem alone).
     c.memspell_command("3 \"test levitate\"");
+    CHECK(c.memorizing_set());
+}
+
+// A multiclass server's plugin answers the spell levels (GameConnection::spell_level_needed): /memspell asks it as
+// the spell book does, with the profile's class.
+TEST_CASE("player commands: /memspell uses the level a server extension gives, as the spell book") {
+    struct Levels final : game::ServerExtension {
+        mutable std::uint32_t asked_class = 0;
+        std::optional<std::uint8_t> spell_level_needed(const net::GameConnection&, const game::SpellData& s,
+                                                       std::uint32_t class_id) const override {
+            asked_class = class_id;
+            if (s.id == 3011) return std::uint8_t{1}; // Test Lofty: level 70 in the file, 1 here
+            if (s.id == 3010) return std::uint8_t{255}; // Test Armor: level 1 in the file, never here
+            return std::nullopt;
+        }
+    };
+    auto levels = std::make_shared<Levels>();
+    net::ConnectionOptions options = quick_options();
+    options.plugins = levels;
+    Rig rig(MockConfig::standard(), std::move(options));
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    make_caster(c);
+    c.set_spell_table_for_test(test_spells());
+    auto& sp = A::spells(c);
+    sp.book[0] = 3010;
+    sp.book[1] = 3011;
+    c.memspell_command("3 \"Test Armor\"");
+    CHECK_FALSE(c.memorizing_set());
+    CHECK(levels->asked_class == 2); // the profile's class
+    c.memspell_command("3 \"Test Lofty\"");
     CHECK(c.memorizing_set());
 }
 

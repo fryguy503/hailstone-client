@@ -703,14 +703,16 @@ scrolling pane if they cannot sit side by side.
 
 - **Scale** (`hud.scale.<window>`): the right-click menu's Scale slider or Ctrl+mouse wheel.
 - **Resize**: a dialog with `opts.resizable` resizes from its right and bottom edges and corner, through its own handles (`ui.EdgeButton`); ImGui's resize is off, since its grip would take the corner. The size is kept in `hud.size.<window>` in design pixels, so Scale zooms the whole window. A dialog sized to its contents has no grip.
-- **Roll up**: a closable dialog has a roll-up button beside the close box (`ui.Begin`'s `collapseRight`); a title-bar double click or the menu's Roll up does the same. Kept in `hud.rolled.<window>`, across closing and reopening.
+- **Window dock**: a closable dialog has a roll-up button beside the close box (`ui.Begin`'s `collapseRight`); a click, a title-bar double click or the menu's Send to dock puts it in the window dock (`dock.lua`) instead of leaving a title bar on the screen. Kept in `hud.rolled.<window>`: by default a docked window that is closed leaves the dock, and is back in it when opened again or after a camp. The dock is a HUD frame (`WindowDock`) with one button per docked window, in the order they were docked; a click brings that window back where it was, in front, and the small X at the button's right end closes that window (through the owner's `hud.Dialog`, as its own close box: `opts.onClose` or `hs.ShowWindow(screen, false)`; Reopened Windows applies here too). It shows only while something is docked, and in layout mode, and moves, scales, resizes and locks as the other frames do. The buttons are all one width (the widest title's, 80 to 180 design pixels) and fill a grid: as many columns as fit on screen until the player sizes the dock (`hud.size.WindowDock`), then as many columns as fit within both that width and the screen, and as many rows as the buttons need. The dock is drawn as large as its buttons (`opts.grow`, which also works out the columns once from the design width): the player's width is the most it takes, so one docked window makes a small dock. It is off by default: Options > Windows > Window Dock (`hud.dock` "1") switches it on. Off, the dock is empty and dialogs roll up to their title bars as before. Plugin dialogs follow the switch too: a plugin's `ui.GetSetting` falls back to the pack's key. A plugin's dialogs dock too: `lib/hud.lua` keeps the dock's list in the pack's shared table (`modern.dock`, strings and numbers only), and the dock's click is taken by the owner's own `hud.Dialog`, since a plugin's settings are its own. A docked dialog begins an empty stand-in window (`###hud.dock.<id>`) each time it is drawn, so the dock drops an entry whose script stopped drawing it (`ui.WindowUp`); while it has entries the dock looks again every second (`ui.RedrawIn(1)`). Out of the game (character creation's Set Appearance), and for a plugin dialog drawn before any of the pack's, there is no dock: the dialog rolls up to its title bar as before.
+
+- **Roll up**: a closable dialog has a roll-up button beside the close box (`ui.Begin`'s `collapseRight`); a title-bar double click or the menu's Roll up does the same. Kept in `hud.rolled.<window>`, across closing and reopening, unless Options > Windows > Reopened Windows (`hud.reopen`) is Always unrolled (`unrolled`): then a dialog closed in the game forgets its roll-up and opens unrolled (a camp does not count as closing; the windows come back as they were left). The default, Keep rolled up (`rolled`, or no setting), keeps it. Plugin dialogs follow it too: a plugin's `ui.GetSetting` falls back to the pack's key. A dialog forgets its roll-up when `hud.Dialog` is asked for it while closed; for the pack's game windows whose scripts stop asking then (the map, the inventory, the bags), `hud.Dialog` notes each one drawn rolled up in `modern.reopenWatch` (its key -> its game screen, since `opts.key` can differ), and `reopen.lua` (`hud.ReopenSweep`) forgets the roll-up of each one the game has closed (`hs.PeekWindowShown`, which does not claim the window). A plugin's dialog whose script stops drawing it while closed keeps its roll-up.
 - **No roll-up**: questions to answer (confirmation, quantity, text entry, bazaar purchase, the server plugins' question) say `rollup = false`, as does any dialog with `closable = false`.
 
 HUD frames have no title bar and do not roll up, unless their script gives them one: `opts.rollup` folds into the title bar the frame draws itself (`opts.titleHeight`, design pixels), kept in `hud.rolled.<window>`.
 
 #### Close boxes
 
-Every window that can be put away has a close box, which goes through the window's own close (`hs.ShowWindow(name, false)`): the merchant, bank, loot, trade and tradeskill windows end their sessions with the server. A window only the server closes (respawn choices) has none (`closable = false`). Modern frames have one only when they can be put away (`hud.Window` `opts.onClose`); gamepad windows have a round X next to B. A modern dialog's right-click menu has scale, opacity, Fades, Snap to grid, reset position and size, Roll up and Close.
+Every window that can be put away has a close box, which goes through the window's own close (`hs.ShowWindow(name, false)`): the merchant, bank, loot, trade and tradeskill windows end their sessions with the server. A window only the server closes (respawn choices) has none (`closable = false`). Modern frames have one only when they can be put away (`hud.Window` `opts.onClose`); gamepad windows have a round X next to B. A modern dialog's right-click menu has scale, opacity, Fades, Snap to grid, reset position and size, Send to dock and Close.
 
 #### Grid snapping
 
@@ -1057,6 +1059,12 @@ Testing: `test.tab.ActionsWindow.ACTW_ActionsSubwindows=n`, `test.show.MapToolba
 The main button's cascade menu keeps the game's rows and commands, laid out by `menus.lua`: it opens from the menu button wherever it was moved (`game_menu.lua` keeps its rectangle in `modern.menuAnchor`), toward the screen's middle. Line icons are this UI's own (`lib/menuicons.lua`, by row text), covering every row the client can offer under other skins' and later clients' names too; the gamepad pack's All Windows list uses its copy.
 
 #### The Options window
+
+**Chat & Social** (Gamepad **Game**) offers chat keepalive and the default channel for new windows.
+Changes to these two settings apply to all characters after a restart. Existing windows keep their channel.
+Server filtering, swarm pet death messages and player inspection apply immediately to the current character.
+[Shared graphics settings](graphics.md#shared-graphics-settings) also lists the model, lighting and particle
+choices that take effect at the next start.
 
 Modern's `options.lua` offers a category sidebar and searches across all categories. **Graphics & Display** puts quality
 presets, window settings and frame rates up front. Open **Advanced rendering** for individual rendering options and
@@ -1638,7 +1646,7 @@ NameChangeWnd, NameChangePetWnd and NameChangeMercWnd over `net/game_connection_
 #### Other lua_ui files
 
 - `lua_ui_items.cpp`: InventoryWindow, the bag windows (Pack<n>, BankPack<n>, SharedBankPack<n>), WorldContainer (the open tradeskill object, as a container or by Experiment; the plain fallback shows only without a pack's window), LootWnd, MerchantWnd, BankWnd / BigBankWnd, TradeWnd, GiveWnd.
-- `lua_ui_chat.cpp`: the 32 chat windows, channel routing, the chat menu and [ChatManager] keys, tabs, in the eqclient.ini user colours.
+- `lua_ui_chat.cpp`: the 32 chat windows, channel routing, the chat menu and [ChatManager] keys, tabs, in the saved user colours.
 - `lua_ui_menu.{h,cpp}`: the cascade menu (Hailstone's layout, or a server's `uifiles/default/CascadeMenu.txt`; docs/layout.md). EQMainWnd is in `lua_ui.cpp`.
 - `lua_ui_progress.cpp`: SkillsWindow, TrainWindow, AAWindow, TaskWnd, TaskSelectWnd.
 - `lua_ui_market.cpp`: BazaarWnd, BazaarSearchWnd, BazaarConfirmationWnd, BarterMerchantWnd, BarterSearchWnd, BarterWnd.
@@ -1653,7 +1661,7 @@ NameChangeWnd, NameChangePetWnd and NameChangeMercWnd over `net/game_connection_
 
 #### User colours
 
-`user_color_rgb(i)` (app/lua_ui_windows.h) is CDisplay's table of 99 plus Hailstone's 54 extended ones, read from the character's `chat.ini` [TextColors] over the asset folder's eqclient.ini, with the game's defaults. The Colors page writes `chat.ini` (`servers/<profile>/characters/<world>/<name>/`, core/character_files.h); the asset folder is never written.
+`user_color_rgb(i)` (app/lua_ui_windows.h) is CDisplay's table of 99 plus Hailstone's 54 extended ones, read from the character's `chat.ini` [TextColors] over the shared settings in `hailstone.ini`, with the game's defaults. The Colors page writes `chat.ini` (`servers/<profile>/characters/<world>/<name>/`, core/character_files.h); the asset folder is never written.
 
 #### Context menus
 

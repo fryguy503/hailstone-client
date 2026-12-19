@@ -104,7 +104,7 @@ float mesh_height(const assets::Mesh& mesh);
 inline constexpr float kLandTreeMinHeight = 20.0f;
 
 struct ZoneRenderOptions {
-    // eqclient.ini [Defaults] MultiPassLighting (render::read_multipass_lighting):
+    // initial.Defaults.MultiPassLighting (render::read_multipass_lighting):
     // the zone's point lights shade zone geometry whose effect has a
     // multi-pass (MPL) triple. Off draws the single-pass path, where the
     // region shaders' point lights are zero.
@@ -129,11 +129,11 @@ struct ZoneRenderOptions {
 };
 
 // CRender::ReadIniRenderSettings @0x10098350 and CDisplay::InitWorld: true
-// when eqclient.ini [Defaults] MultiPassLighting starts with t, T or 1. The
+// when initial.Defaults.MultiPassLighting starts with t, T or 1. The
 // original also needs a ps_1_1 card with a stencil depth format, which every
 // Vulkan device here is taken to have.
 bool multipass_lighting_setting(std::string_view value);
-// The options from the game directory's eqclient.ini.
+// The shared options captured at startup.
 ZoneRenderOptions zone_render_options(const GameDir& game);
 
 // The liquid surfaces of a classic zone's terrain, which the modern lighting draws as water or lava: per terrain mesh,

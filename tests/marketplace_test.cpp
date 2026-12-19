@@ -653,6 +653,38 @@ TEST_CASE("mock server: the marketplace's requests, catalog, states, wallet, pur
     REQUIRE(rig.until([&] { return !conn.marketplace().open; }));
 }
 
+TEST_CASE("marketplace connection: states that came while the catalog waited are applied at the show") {
+    // A deliberate difference from the original, which drops them: a server answering only the build's Ready
+    // (seen live) left the window empty until the next zone.
+    test::Rig rig(test::MockConfig::standard(), test::quick_options());
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    std::vector<MarketplaceEntry> c = {item(41, "Old", "Misc", 5)};
+    server.zone.send_reliable(encode_marketplace_items(c));
+    server.zone.send_reliable(encode_marketplace_states({{41, 0, 0, 0, ""}}));
+    // A new catalog drops the states held for the old one.
+    c = {item(51, "Lantern", "Misc", 5), item(52, "Rope", "Tools", 7)};
+    server.zone.send_reliable(encode_marketplace_items(c));
+    REQUIRE(rig.until([&] { return conn.marketplace().catalog.size() == 2; }));
+    CHECK_FALSE(conn.marketplace().held_states);
+    server.zone.send_reliable(encode_marketplace_states({{51, 0, 0, 0, ""}, {52, 0, 0, 0, ""}}));
+    REQUIRE(rig.until([&] { return conn.marketplace().held_states.has_value(); }));
+    CHECK(conn.marketplace().window.stale);
+    CHECK(conn.marketplace().window.visible.empty());
+
+    // The show's Ready goes unanswered; the held feed is enough.
+    conn.set_marketplace_open(true);
+    CHECK_FALSE(conn.marketplace().window.stale);
+    CHECK_FALSE(conn.marketplace().held_states);
+    for (const auto& r : conn.marketplace().window.rows) CHECK(r.state == 0);
+    CHECK(conn.marketplace().window.visible.size() == 2);
+
+    // A fresh feed after the show still applies over it.
+    server.zone.send_reliable(encode_marketplace_states({{51, 0, 0, 0, ""}, {52, 2, 0, 0, ""}}));
+    REQUIRE(rig.until([&] { return conn.marketplace().window.visible.size() == 1; }));
+}
+
 TEST_CASE("marketplace connection: the 60 s give-up and the keep-alive run on the frame clock") {
     test::Rig rig(test::MockConfig::standard(), test::quick_options());
     auto& conn = rig.conn;

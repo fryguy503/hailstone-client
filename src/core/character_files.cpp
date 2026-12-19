@@ -109,8 +109,7 @@ int adopt_unsorted_character_files(std::string_view profile, std::string_view wo
 }
 
 IniFile load_chat_settings(const GameDir& game, const std::filesystem::path& chat_ini) {
-    IniFile ini;
-    if (auto path = game.find("eqclient.ini")) ini.load(*path);
+    IniFile ini = game.client_defaults();
     if (chat_ini.empty()) return ini;
     IniFile own;
     if (!own.load(chat_ini)) return ini;

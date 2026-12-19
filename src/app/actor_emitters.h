@@ -9,7 +9,7 @@
 // the actor is made; it stays with the actor. Here the dressed mesh carries the
 // entries (assets::MeshEmitter) and each drawn actor keeps a persistent emitter
 // per entry on its point, placed each frame from the pose for that frame.
-// Density and opacity: eqclient.ini [Defaults] ActorParticleDensity /
+// Density and opacity: hailstone.ini initial.Defaults.ActorParticleDensity /
 // ActorParticleOpacity. Of the animation-started entries (trigger 1; their
 // animation is an index into eqgame's animation table at 0xaae3d8), those of
 // STND (31) and IDLE (32) run while the actor stands: the rune circles'
@@ -125,10 +125,10 @@ public:
     }
     // ActorParticleDensity (the Options window's combo; the effect manager's +0xac): the actors' running emitters
     // emit at it from now on, keeping their particles; at 0 the EDD entries are stopped and none is tried, and from 0
-    // they are made again. eqclient_density() is the ini's, read at the start.
+    // they are made again. initial_density() is the ini's, read at the start.
     void set_density(float density);
     float density() const { return settings_.density; }
-    float eqclient_density() const { return eqclient_density_; }
+    float initial_density() const { return initial_density_; }
 
 private:
     struct Live;
@@ -184,7 +184,7 @@ private:
     std::vector<std::shared_ptr<const assets::EmitterDefinition>> cloud_definitions_;
     game::HeightTables heights_;
     game::SpellParticleSettings settings_;
-    float eqclient_density_ = 1.0f;
+    float initial_density_ = 1.0f;
     std::unique_ptr<render::ParticleRenderer> renderer_;
     std::unique_ptr<render::ParticleRenderer> cloud_renderer_;
     render::ParticleRenderer::TextureReader texture_reader_;

@@ -5,7 +5,7 @@
 // (defaults.ini giving the defaults), and the few the UI ini keeps ([Main] ContextMenus, UseTellWindows). Each has a
 // name for the Options window (hs.Option / hs.SetOption) and an id for the code that acts on it.
 //
-// The asset folder's eqclient.ini gives the values a character has not set; every change goes to the character's
+// The shared defaults in hailstone.ini give the values a character has not set; every change goes to the character's
 // options.ini (core/character_files.h), as the chat filters go to chat.ini. Window, frame, audio, name and mouse
 // sensitivity settings are the client's own (hailstone.ini; app/client_app_options.cpp), not these.
 
@@ -18,9 +18,16 @@
 
 namespace hailstone {
 class IniFile;
+class Config;
+class GameDir;
 }
 
 namespace hailstone::game {
+
+// Run once after a base folder has been chosen, before attaching a character.
+bool seed_client_defaults(GameDir& game, Config& config, bool new_profile = false);
+std::optional<int> startup_option(const Config& config, std::string_view name);
+bool set_startup_option(Config& config, std::string_view name, int value);
 
 enum class ClientOption : std::uint8_t {
     // General page

@@ -1070,9 +1070,9 @@ void register_spell() {
     m("DurationCap", [](const Context&, const game::SpellData& s, std::string_view) { return V::integer(s.duration_cap); });
     m("Level", [](const Context& c, const game::SpellData& s, std::string_view) -> V {
         if (!c.conn || !c.conn->profile()) return V::nil();
-        int cls = static_cast<int>(c.conn->rules_class()); // a new class: its stock class's level
-        if (cls < 1 || cls > 16) return V::nil();
-        auto lvl = s.class_level[static_cast<std::size_t>(cls - 1)];
+        // The level the spell book shows: the server extension's answer (a multiclass server's), else the class's
+        // byte (a new class: its stock class's).
+        const std::uint8_t lvl = c.conn->spell_level_needed(s, c.conn->profile()->class_);
         return lvl == 255 ? V::nil() : V::integer(lvl);
     });
     m("TargetType", [](const Context&, const game::SpellData& s, std::string_view) {

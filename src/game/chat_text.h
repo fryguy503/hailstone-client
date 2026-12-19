@@ -82,7 +82,7 @@ std::string filter_profanity_and_slur(std::string_view text, std::uint8_t speake
 // (Channel00..Channel05, BadWord, ...). ChatFilters_GetMode @0x8cf360 maps a setting to a mode through the
 // definitions @0xa1e3c0 and the mode table @0xa1e384; for the filters msg_new_text asks, mode 1 hides.
 inline constexpr int kChatFilterCount = 34;
-inline constexpr int kFilterBadWord = 6, kFilterPcSpells = 7, kFilterSpam = 31;
+inline constexpr int kFilterBadWord = 6, kFilterPcSpells = 7, kFilterSwarmPetDeath = 28, kFilterSpam = 31;
 inline constexpr int kFilterGroup = 2, kFilterNpcSpells = 8, kFilterBardSongs = 9;
 struct ChatFilters {
     std::array<std::int32_t, kChatFilterCount> settings;

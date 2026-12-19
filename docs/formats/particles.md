@@ -87,7 +87,7 @@ scale (actor vtable +0x218: its model's `Resources\moddat.ini` `PESFactor`, 1 wi
 
 - A point the model lacks leaves the emitter on the actor alone.
 - The key is `spawn id << 16 | spell id`.
-- Density and opacity are eqclient.ini `[Defaults] SpellParticleDensity` and `SpellParticleOpacity` (clamped to
+- Density and opacity are shared settings `initial.Defaults.SpellParticleDensity` and `SpellParticleOpacity` (clamped to
   [0, 1]; 1.0 with the flag argument).
 
 `ParticleSystem::create` (`game::emitter_counts`) follows CreateEmitter:
@@ -169,7 +169,7 @@ When an actor is made, each always-on record whose point exists and whose varian
 point (CActor::vf126 @0x1003a950):
 
 - for 5,000,000 ms whatever +0x58 says;
-- with the actor density and opacity (eqclient.ini `ActorParticleDensity` / `ActorParticleOpacity`), scale 1;
+- with the actor density and opacity (shared `initial.Defaults.ActorParticleDensity` / `ActorParticleOpacity`), scale 1;
 - its shape and counts scaled by the actor's emitter-scaling radius over the record's +0xac, when that radius is 0 or
   more (OP_ZoneSpawns sends -1 from stock EQEmu: no scaling).
 

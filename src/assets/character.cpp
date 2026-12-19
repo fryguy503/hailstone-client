@@ -760,24 +760,8 @@ std::vector<std::string> luclin_character_archives(const GameDir& game) {
         {"Ogre", "ogm", "ogf"},     {"Halfling", "hom", "hof"},  {"Gnome", "gnm", "gnf"},
         {"Iksar", "ikm", "ikf"},    {"VahShir", "kem", "kef"},
     };
-    std::unordered_map<std::string, bool> keys;
-    if (auto data = game.read("eqclient.ini")) {
-        bool defaults = false;
-        for (const auto& raw : text_lines(*data)) {
-            std::string line = trim(raw);
-            if (line.starts_with('[')) {
-                defaults = lower(line) == "[defaults]";
-                continue;
-            }
-            auto eq = line.find('=');
-            if (!defaults || eq == std::string::npos) continue;
-            std::string v = lower(trim(line.substr(eq + 1)));
-            keys[lower(trim(line.substr(0, eq)))] = !v.empty() && (v[0] == 't' || v[0] == '1');
-        }
-    }
     auto flag = [&](const std::string& key, bool def) {
-        auto it = keys.find(lower(key));
-        return it == keys.end() ? def : it->second;
+        return eqclient_ini_bool(game.client_defaults().get("Defaults", key), def);
     };
     std::vector<std::string> out;
     if (flag("AllLuclinPcModelsOff", false)) return out;
@@ -806,9 +790,7 @@ bool chr_txt_entry_is_s3d(const GameDir& game, std::string_view code, std::strin
 }
 
 std::vector<std::string> global_character_archives(const GameDir& game, bool luclin) {
-    IniFile ini;
-    if (auto bytes = game.read("eqclient.ini"))
-        ini.parse(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+    const auto& ini = game.client_defaults();
     const bool elementals = eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
     std::vector<std::string> out;
     auto add = [&](std::string name) {
@@ -1201,19 +1183,8 @@ std::shared_ptr<const game::AppearanceData> load_appearance_data(const GameDir& 
     data->actor_tags.parse(text("Resources/ActorTagInfo.txt"));
     data->held_item_switches.parse(text("Resources/moddat.ini"));
     // [Defaults] ActorNewArmorFilter (0xe63518), default 24.
-    bool defaults = false;
-    auto ini = game.read("eqclient.ini");
-    for (const auto& raw : ini ? text_lines(*ini) : std::vector<std::string>{}) {
-        std::string line = trim(raw);
-        if (line.starts_with('[')) {
-            defaults = lower(line) == "[defaults]";
-            continue;
-        }
-        auto eq = line.find('=');
-        if (defaults && eq != std::string::npos && lower(trim(line.substr(0, eq))) == "actornewarmorfilter")
-            data->set_new_armor_filter(
-                static_cast<std::uint32_t>(std::strtoul(trim(line.substr(eq + 1)).c_str(), nullptr, 10)));
-    }
+    if (auto filter = game.client_defaults().get("Defaults", "ActorNewArmorFilter"))
+        data->set_new_armor_filter(static_cast<std::uint32_t>(std::strtoul(filter->c_str(), nullptr, 10)));
     log::info("appearance data: {} NPC tints, {} item tints, {} hero's forge tags, {} adjustments, {} customization entries, "
               "{} actor tags ({} shields), {} models with held-model switches",
               data->npc_tints.values.size(), data->item_tints.values.size(), data->new_armor.tag_count(),

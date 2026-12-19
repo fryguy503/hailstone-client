@@ -140,7 +140,7 @@ struct ChatState {
     UiHost* host = nullptr;
     std::array<std::uint32_t, game::kChatUserColorCount> user{}; // RGB of colours 256..408 (index colour - 256)
     bool colors_loaded = false;
-    std::filesystem::path chat_ini; // the character's chat.ini (core/character_files.h); empty: eqclient.ini alone
+    std::filesystem::path chat_ini; // the character's chat.ini (core/character_files.h); empty: shared defaults alone
     std::deque<std::string> history;       // newest last
     int history_at = -1;                   // -1: not browsing
     std::optional<std::string> take_focus; // what the chat keys put into the input (request_chat_focus)
@@ -186,7 +186,7 @@ void load_colors() {
     ChatState& s = state();
     if (s.colors_loaded || !s.host || !s.host->game) return;
     s.colors_loaded = true;
-    // eqclient.ini [TextColors] in the original; here the character's chat.ini over the asset folder's eqclient.ini.
+    // eqclient.ini [TextColors] in the original; here the character's chat.ini over the shared defaults.
     IniFile ini = load_chat_settings(*s.host->game, s.chat_ini);
     // The loader @0x48a160: the three keys as strings ("*NULL*" when missing); any missing takes the default.
     for (int n = 1; n <= static_cast<int>(s.user.size()); ++n) {
@@ -3980,12 +3980,7 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
     };
     auto text = [&](const std::string& key, const std::string& def) { return ini.get("ChatManager", key).value_or(def); };
     // CChatWindowManager::CChatWindowManager @0x654c80.
-    m.default_channel = 8; // eqclient.ini [Defaults] DefaultChannel
-    if (host.game) {
-        IniFile eqclient;
-        if (auto path = host.game->find("eqclient.ini")) eqclient.load(*path);
-        if (auto v = eqclient.get("Defaults", "DefaultChannel"); v && !v->empty()) m.default_channel = std::atoi(v->c_str());
-    }
+    m.default_channel = host.game ? host.game->client_defaults().get_int("Defaults", "DefaultChannel", 8) : 8;
     m.tell_windows = num("TellWindows", 0) != 0;
     m.full_context_menus = ini.get_own("ChatManager", "FullContextMenus") == "1";
     // CChatWindowManager_LoadLanguageSettings: the language if the character knows it, else 0.

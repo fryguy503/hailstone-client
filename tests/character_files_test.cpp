@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 
+#include "seed_defaults.h"
 #include "core/character_files.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -91,6 +92,7 @@ TEST_CASE("Character files: chat.ini over eqclient.ini, and saves only into chat
     fake_asset_folder(game_root.path);
     auto before = snapshot(game_root.path);
     GameDir game(game_root.path);
+    test::seed_defaults(game);
     fs::path chat = character_files("test", "Test", "Gennro", data.path / "servers").chat_ini();
 
     // No chat.ini yet: eqclient.ini's values are the defaults.

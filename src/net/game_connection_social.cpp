@@ -1627,15 +1627,19 @@ void GameConnection::change_chat_filter(int filter, std::int32_t value) {
     send_server_filter();
 }
 
+void GameConnection::change_server_filter(bool enabled) {
+    server_filter_ = enabled;
+    if (auto path = own_files().chat_ini(); !path.empty())
+        save_chat_setting(path, "Defaults", "ServerFilter", enabled ? "1" : "0");
+    send_server_filter();
+}
+
 void GameConnection::send_server_filter() {
     // Send_OP_SetServerFilter (SetServerFilter_Struct, RoF2: 35 x u32): eqclient.ini [Defaults] ServerFilter (0 or 1,
     // else 0), then each filter's setting as eqclient.ini keeps it (EQEmu's FilterGuildChat is 1, FilterNone 0).
     if (!in_zone_before_exit()) return;
-    IniFile ini;
-    if (auto path = game_.find("eqclient.ini")) ini.load(*path);
-    int server_filter = ini.get_int("Defaults", "ServerFilter", 0);
     ByteWriter w;
-    w.le<std::uint32_t>(server_filter == 1 ? 1u : 0u);
+    w.le<std::uint32_t>(server_filter_ ? 1u : 0u);
     for (int f = 0; f < 34; ++f)
         w.le<std::uint32_t>(f < game::kChatFilterCount ? static_cast<std::uint32_t>(chat_filters_.settings[static_cast<std::size_t>(f)]) : 0u);
     send_zone(make_packet(Op::SetServerFilter, std::move(w)));
@@ -1643,8 +1647,9 @@ void GameConnection::send_server_filter() {
 
 void GameConnection::load_chat_filters() {
     // ChatFilters_LoadFromIni @0x543e50: eqclient.ini [Options], one key per filter; here the character's chat.ini
-    // first, eqclient.ini giving the defaults (before a character is chosen, the defaults alone).
+    // first, hailstone.ini giving the defaults (before a character is chosen, the defaults alone).
     IniFile ini = load_chat_settings(game_, own_files().chat_ini());
+    server_filter_ = ini.get_int("Defaults", "ServerFilter", 0) == 1;
     for (int f = 0; f < game::kChatFilterCount; ++f)
         set_chat_filter(f, ini.get_int("Options", game::ChatFilters::ini_key(f), -1));
 }
@@ -2847,8 +2852,7 @@ void GameConnection::update_chat_server() {
         if (info.host == "localhost" || info.host.find('.') == std::string::npos) info.host = ticket_.world_host;
         if (iequals(info.character, character_) && (!chat_server_ || !chat_server_->keep_connection(info))) {
             if (!chat_server_) {
-                IniFile ini;
-                if (auto path = game_.find("eqclient.ini")) ini.load(*path);
+                const auto& ini = game_.client_defaults();
                 ChatServer::Options chat_options;
                 chat_options.session = ucs_session_options(ini.get_int("Defaults", "ChatKeepAlive", 0) != 0);
                 chat_options.session.clock = options_.session.clock;

@@ -44,6 +44,7 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
             return true;
         }
         m.catalog = std::move(*v);
+        m.held_states.reset(); // states held for the old catalog do not describe this one
         log::debug("marketplace: {} entries", m.catalog.size());
         w.pre_populate();
         if (m.open) {
@@ -60,37 +61,19 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
         if (auto v = decode_marketplace_funding(p)) m.funding = std::move(*v);
         return true;
     case kOpMarketplaceStates: {
-        // HWM case 0x77a7: ignored while a catalog waits for the next show.
+        // HWM case 0x77a7: the original ignores it while a catalog waits for the next show. A deliberate difference:
+        // the feed is held and applied at that show. A server may answer the build's Ready (sent while the window is
+        // hidden) and not the show's, which left the window empty until the next zone (seen live, Project Triune).
         auto v = decode_marketplace_states(p);
         if (w.stale) {
-            log::debug("marketplace: states for {} entries ignored (the window has not shown this catalog yet)",
+            log::debug("marketplace: states for {} entries held (the window has not shown this catalog yet)",
                        v ? v->size() : 0);
+            if (v) m.held_states = std::move(*v);
             return true;
         }
         if (!v) return true;
-        bool changed = false, categories = false;
-        std::set<std::uint32_t> ids;
-        for (const auto& e : m.catalog) ids.insert(e.id);
-        std::size_t unknown = 0;
-        for (const auto& s : *v) {
-            if (!ids.count(s.entry_id)) ++unknown;
-            auto r = w.apply_state(m.catalog, s);
-            changed |= r.changed;
-            categories |= r.categories;
-        }
-        std::size_t counted = 0;
-        for (const auto& r : w.rows)
-            if (r.state != game::kMarketplaceUncounted) ++counted;
-        // Rows stay hidden until this feed: the log says what it reached (the first store server tried showed none).
-        log::debug("marketplace: states for {} entries ({} not in the catalog); {} of {} rows can be shown", v->size(),
-                   unknown, counted, w.rows.size());
-        if (categories) w.rebuild_tree(kInGame);
-        // 0x6d2180: the selected entry's id (0 none or stale).
-        if (changed || !w.selected_entry(m.catalog)) {
-            w.refilter(m.catalog);
-            w.sync_shelf(m.catalog, kInGame);
-            marketplace_send_preview();
-        }
+        marketplace_apply_states(*v);
+        marketplace_send_preview();
         return true;
     }
     case kOpMarketplaceWallet: {
@@ -141,6 +124,33 @@ bool GameConnection::handle_marketplace(const AppPacket& p) {
     }
 }
 
+void GameConnection::marketplace_apply_states(const std::vector<MarketplaceRowState>& states) {
+    auto& m = marketplace_;
+    auto& w = m.window;
+    bool changed = false, categories = false;
+    std::set<std::uint32_t> ids;
+    for (const auto& e : m.catalog) ids.insert(e.id);
+    std::size_t unknown = 0;
+    for (const auto& s : states) {
+        if (!ids.count(s.entry_id)) ++unknown;
+        auto r = w.apply_state(m.catalog, s);
+        changed |= r.changed;
+        categories |= r.categories;
+    }
+    std::size_t counted = 0;
+    for (const auto& r : w.rows)
+        if (r.state != game::kMarketplaceUncounted) ++counted;
+    // Rows stay hidden until this feed: the log says what it reached (the first store server tried showed none).
+    log::debug("marketplace: states for {} entries ({} not in the catalog); {} of {} rows can be shown", states.size(),
+               unknown, counted, w.rows.size());
+    if (categories) w.rebuild_tree(kInGame);
+    // 0x6d2180: the selected entry's id (0 none or stale).
+    if (changed || !w.selected_entry(m.catalog)) {
+        w.refilter(m.catalog);
+        w.sync_shelf(m.catalog, kInGame);
+    }
+}
+
 // ---------------------------------------------------------------- the window
 
 void GameConnection::marketplace_build() {
@@ -149,6 +159,7 @@ void GameConnection::marketplace_build() {
     auto& m = marketplace_;
     m.built = true;
     m.window = {};
+    m.held_states.reset();
     m.wallet = game::kMarketplaceFundsUnknown;
     m.zip_on_file = false;
     send_zone(encode_marketplace_hello());
@@ -179,6 +190,12 @@ void GameConnection::set_marketplace_open(bool open) {
         w.pre_populate();
         w.populate(m.catalog, kInGame);
         w.stale = false;
+        // The held feed (see case 0x77a7); a later answer to this show's Ready still applies over it.
+        if (m.held_states) {
+            const auto held = std::move(*m.held_states);
+            m.held_states.reset();
+            marketplace_apply_states(held);
+        }
     }
     w.reset_view(m.catalog, kInGame);
     send_zone(encode_marketplace_request(kOpMarketplaceReady));

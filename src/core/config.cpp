@@ -268,7 +268,7 @@ bool Config::is_shared_key(std::string_view key) {
     // player's, not a character's (game/accessibility.h).
     static constexpr std::string_view kPrefixes[] = {"assets.", "addons.", "update.", "news.", "login.", "browser.",
                                                       "window.", "plugins.", "scripts.", "mapfilter.", "chatfilter.",
-                                                      "accessibility."};
+                                                      "accessibility.", "initial."};
     static constexpr std::string_view kKeys[] = {
         "display.window_mode", "display.resolution", "display.msaa", "display.smaa", "display.upscaler",
         "display.ray_light", "display.gpu_tier", "ui.name", "ui.scale", "ui.cpp_windows",

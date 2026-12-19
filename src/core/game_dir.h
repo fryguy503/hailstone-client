@@ -15,6 +15,8 @@
 namespace hailstone {
 
 class SharedFileCache;
+class IniFile;
+class Config;
 
 // The player's RoF2 installation. EQ treats file names case-insensitively,
 // so lookups go through a lower-cased index of the directory tree, which
@@ -58,6 +60,10 @@ public:
     std::optional<std::filesystem::path> classic() const;
     // The layers, highest priority first: the overlay (when set), the base (when set), then the classic folder.
     std::vector<std::filesystem::path> roots() const;
+
+    // Frozen before any loaders start. Copies and asset folder switches retain the same client preferences.
+    void set_client_defaults(const Config& config);
+    const IniFile& client_defaults() const;
 
     // Optional immutable archive backing, shared by copies and retained when asset layers change.
     void set_shared_file_cache(std::shared_ptr<SharedFileCache> cache);
@@ -132,6 +138,7 @@ private:
 
     std::filesystem::path base_;
     mutable std::mutex mutex_; // guards everything below
+    std::shared_ptr<const IniFile> client_defaults_;
     std::shared_ptr<SharedFileCache> shared_file_cache_;
     std::optional<std::filesystem::path> overlay_;
     std::shared_ptr<const Index> base_index_;
