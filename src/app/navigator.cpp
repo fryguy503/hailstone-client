@@ -73,11 +73,21 @@ constexpr float kDoorLookAhead = 30.0f;     // how far along the path a door is 
 constexpr double kDoorLookSeconds = 0.2;    // how often
 constexpr double kDoorOpenedSeconds = 120.0; // a door a walk opened is not clicked shut for this long while open
 constexpr int kDoorDetours = 2;              // ways round one door's leaf a walk tries before it treats it as a stall
-constexpr int kDoorClicksPerSpell = 2;       // clicks on one door in kDoorOpenedSeconds, by any walk
+// Shutting clicks on one door in kDoorOpenedSeconds, by any walk: the give-way click on a door at rest open that a
+// walk opened lately (Navigator::shutting_click). Every other click opens the door (one at rest shut, or one that
+// reads open while in the way: inverted doors, a gate's other halves) and is not counted: the server shuts a door
+// again after its close timer, so every pass through it needs one. One keeps a door that blocks both ways (the Plane
+// of Hate's side doors) to open, shut to give way, open again, and no more.
+constexpr int kDoorShutClicksPerSpell = 1;
+constexpr double kSecondsPerMinute = 60.0;
+constexpr int kDoorOpenedMinutes = static_cast<int>(kDoorOpenedSeconds / kSecondsPerMinute); // for the log
 constexpr float kDoorSwingClear = 14.0f;     // a walk keeps this far (times the door's scale) from a door swinging
 constexpr double kDoorNoAnswerSeconds = 1.5; // a clicked door that has not moved by then is not waited out here
 
 glm::vec3 door_position(const game::Door& d) { return {d.y, d.x, d.z}; }
+
+// "1 click", "2 clicks".
+std::string counted(int n, std::string_view one) { return std::format("{} {}{}", n, one, n == 1 ? "" : "s"); }
 
 nav::Area classify(const assets::ZoneRegions* regions, const glm::vec3& p) {
     if (!regions) return nav::Area::Ground;
@@ -275,6 +285,7 @@ std::string Navigator::begin(Goal g) {
     door_failed_.clear();
     doors_shut_.clear();
     doors_clicked_.clear();
+    doors_refused_.clear();
     early_door_.reset();
     early_checked_at_ = -10.0;
     door_detour_.reset();
@@ -895,7 +906,9 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
     // Close and in plain sight: straight at the spot. Plain sight at the body's middle can still have a wall's
     // corner in the body's way, so the straight line must also stay on the mesh (which keeps its margin from walls)
     // until it is within reach of the spot: a mob against a wall stands off the mesh's margin itself. Off the mesh
-    // (no answer), sight alone.
+    // (no answer), sight alone. Doors are not in the zone's geometry, so sight runs through a shut one: a door in
+    // the line's way (blocking_door, at the body's middle) sends the stick over the mesh, whose walk clicks it, until
+    // the line is clear again (the door open, with the doors not shut passed, or swung out of the way).
     const glm::vec2 to_spot = glm::vec2(spot - f.feet);
     const glm::vec3 eye(0.0f, 0.0f, f.height * 0.5f);
     auto mesh_clear = [&] {
@@ -904,8 +917,9 @@ nav::SteerOutput Navigator::stick_frame(const Frame& f) {
         if (!part) return true;
         return (1.0f - *part) * glm::length(to_spot) <= want;
     };
+    auto door_clear = [&] { return !doors_on() || !blocking_door(f.feet + eye, spot + eye); };
     if (glm::length(to_spot) <= kStickStraight && env_.line_of_sight && env_.line_of_sight(f.feet + eye, spot + eye) &&
-        mesh_clear()) {
+        door_clear() && mesh_clear()) {
         if (goal_.kind != GoalKind::None) {
             follower_.stop();
             goal_ = {};
@@ -1036,7 +1050,18 @@ bool Navigator::gave_way(const game::Door& d, double now) const {
 }
 
 bool Navigator::may_click(const game::Door& d, double now) const {
-    return recent_clicks(d.id, now) < kDoorClicksPerSpell || gave_way(d, now);
+    return !shutting_click(d, now) || recent_clicks(d.id, now) < kDoorShutClicksPerSpell;
+}
+
+bool Navigator::shutting_click(const game::Door& d, double now) const {
+    return d.state == game::kSwitchOpen && opened_lately(d.id, now);
+}
+
+void Navigator::note_refused(const game::Door& d, double now) {
+    if (std::find(doors_refused_.begin(), doors_refused_.end(), d.id) != doors_refused_.end()) return;
+    doors_refused_.push_back(d.id);
+    log::info("nav: door {} ({}) not clicked: {} in {}", d.id, d.name, counted(recent_clicks(d.id, now), "click"),
+              counted(kDoorOpenedMinutes, "minute"));
 }
 
 int Navigator::detour_tries(std::uint8_t id) const {
@@ -1142,7 +1167,9 @@ void Navigator::log_stuck(const Frame& f) const {
                   d->id, d->name, away, d->y, d->x, d->z, d->heading, d->default_heading, d->door_angle, d->state,
                   d->type, d->scale_factor, on_body ? ", its model on the body" : "",
                   opened_lately(d->id, f.now) ? ", opened by a walk" : "",
-                  recent_clicks(d->id, f.now) > 0 ? std::format(", {} recent clicks", recent_clicks(d->id, f.now)) : "");
+                  recent_clicks(d->id, f.now) > 0
+                      ? std::format(", {} recent shutting clicks", recent_clicks(d->id, f.now))
+                      : "");
     }
     if (auto id = door_in_way(f)) log::info("nav:   the way on runs into door {}", *id);
 }
@@ -1175,6 +1202,7 @@ bool Navigator::open_door_ahead(const Frame& f) {
             door_start_state_ = game::kSwitchClosed;
             door_start_stamp_ = d->timestamp;
             door_answered_ = false;
+            door_shutting_ = false;
             door_wait_until_ = f.now + kDoorWaitSeconds;
             return true;
         }
@@ -1182,23 +1210,26 @@ bool Navigator::open_door_ahead(const Frame& f) {
         // opened that is still in the way: not clicked shut while there may be a way round (a click would swing it
         // into the walk's face), but once the ways round have failed it is in the way open (a door that swings
         // across the passage being walked, not the one walked through), so it is shut; never more than
-        // kDoorClicksPerSpell clicks in kDoorOpenedSeconds, so a door that blocks both ways is not swung for ever.
-        // A door shut to give way and now shut in a walk's way is one being walked through (an open leaf that lies
-        // across a passage as wide as the door blocks the doorway from that side; opened from in front of it, the
-        // leaf swings past): it is opened again, past the click budget, once (may_click).
-        bool ours_open = d && d->state == game::kSwitchOpen && opened_lately(d->id, f.now);
+        // kDoorShutClicksPerSpell such clicks in kDoorOpenedSeconds (may_click), so a door that blocks both ways is
+        // not swung for ever. Any other click opens the door and is always made. A door shut to give way and now
+        // shut in a walk's way is one being walked through (an open leaf that lies across a passage as wide as the
+        // door blocks the doorway from that side; opened from in front of it, the leaf swings past): it is opened
+        // again, once, even soon after this walk shut it.
+        bool ours_open = d && shutting_click(*d, f.now);
         bool give_way = ours_open && (detour_tries(d->id) >= kDoorDetours || !pass_open_door(f));
-        bool spent = d && !may_click(*d, f.now);
-        if (early && d->state == game::kSwitchClosed && game::door_can_be_used(*d) && !shut(d->id) && !spent) best = d;
-        else if (resting && (!ours_open || give_way) && !spent && game::door_can_be_used(*d) && !shut(d->id) &&
-                 (!clicked_lately(d->id) || gave_way(*d, f.now)))
-            best = d;
+        bool usable = d && game::door_can_be_used(*d) && !shut(d->id);
+        bool again = d && (!clicked_lately(d->id) || gave_way(*d, f.now));
+        bool wanted =
+            usable && ((early && d->state == game::kSwitchClosed) || (resting && (!ours_open || give_way) && again));
+        if (wanted && may_click(*d, f.now)) best = d;
+        else if (wanted) note_refused(*d, f.now); // the budget alone stops this click
     }
     float best_d = 15.0f;
     if (!best)
         for (const game::Door* d : env_.doors()) {
+            // Only doors at rest shut: an opening click, which may_click does not limit.
             if (!d || d->state != game::kSwitchClosed || !game::door_blocks_movement(*d) || !game::door_can_be_used(*d) ||
-                shut(d->id) || (clicked_lately(d->id) && !gave_way(*d, f.now)) || !may_click(*d, f.now))
+                shut(d->id) || (clicked_lately(d->id) && !gave_way(*d, f.now)))
                 continue;
             glm::vec3 p = door_position(*d) - f.feet;
             float dist = glm::length(glm::vec2(p));
@@ -1211,7 +1242,7 @@ bool Navigator::open_door_ahead(const Frame& f) {
     if (!best) return false;
     door_clicked_at_ = f.now;
     bool reopen = gave_way(*best, f.now);
-    bool shutting = best->state == game::kSwitchOpen && opened_lately(best->id, f.now);
+    bool shutting = shutting_click(*best, f.now);
     if (reopen)
         log::info("nav: opening door {} ({}) again: shut to give way, it is the one being walked through", best->id,
                   best->name);
@@ -1225,12 +1256,13 @@ bool Navigator::open_door_ahead(const Frame& f) {
     if (reopen) std::erase_if(doors_gave_way_, [&](const auto& e) { return e.first == best->id; });
     if (early_door_ && early_door_->id == best->id) early_door_.reset();
     doors_clicked_.emplace_back(best->id, f.now);
-    doors_clicks_.emplace_back(best->id, f.now);
+    if (shutting) doors_clicks_.emplace_back(best->id, f.now);
     door_waiting_ = best->id;
     door_moved_ = false;
     door_start_state_ = before;
     door_start_stamp_ = stamp;
     door_answered_ = false;
+    door_shutting_ = shutting;
     door_wait_until_ = f.now + kDoorWaitSeconds;
     return true;
 }
@@ -1269,7 +1301,7 @@ void Navigator::open_door_early(const Frame& f) {
     for (const auto& [door, at] : doors_clicked_)
         if (door == d->id && f.now - at < kDoorReclickSeconds && !gave_way(*d, f.now)) return;
     if (!env_.door_reachable(d->id)) return; // not yet: looked at again as the walk comes nearer
-    if (!may_click(*d, f.now)) return;
+    // (At rest shut: an opening click, which may_click does not limit.)
     door_clicked_at_ = f.now;
     bool reopen = gave_way(*d, f.now);
     log::info("nav: opening door {} ({}) ahead{}, {:.1f} away, from ({:.1f}, {:.1f}, {:.1f})", d->id, d->name,
@@ -1279,7 +1311,6 @@ void Navigator::open_door_early(const Frame& f) {
     if (!env_.use_door(d->id)) return;
     note_swing(d->id, before, f.now);
     doors_clicked_.emplace_back(d->id, f.now);
-    doors_clicks_.emplace_back(d->id, f.now);
     if (reopen) std::erase_if(doors_gave_way_, [&](const auto& e) { return e.first == d->id; });
     early_door_ = EarlyDoor{d->id, f.now, false};
 }
@@ -1409,7 +1440,7 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
             if (env_.use_door(d->id)) {
                 note_swing(d->id, before, f.now);
                 doors_clicked_.emplace_back(d->id, f.now);
-                doors_clicks_.emplace_back(d->id, f.now);
+                if (door_shutting_) doors_clicks_.emplace_back(d->id, f.now); // a shut clicked again
                 door_clicked_at_ = f.now;
                 door_start_stamp_ = stamp;
                 door_wait_until_ = f.now + kDoorWaitSeconds;

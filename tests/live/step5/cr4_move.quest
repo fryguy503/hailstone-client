@@ -1,0 +1,26 @@
+# Hailstorm's step5-plan.md, slice C5-5c (the client's change CR4, the planned move): played WITHOUT --cap against a
+# world with World:HailstoneResume on (Hailstorm's C5-4b built: the zone attaches a hello to the live client, case A1).
+# Before Hailstorm's C5-5 the zone never sends a move, so the probe hands the client one (resume inject-move): to the
+# zone's own owner with the offer's token. The client sends the fence on the zone session (the zone logs "a resume
+# fence with no move under way; dropped" until C5-5), then resumes at the owner with a hello that says "move" and
+# carries the move's id, without a zone load; the spawns are kept, the zone's fresh offer comes on the new session.
+# The old session's keepalives (the zone still sends them) do not end the move's resume. Any character in a zone with
+# NPCs that stand still; under a minute. The real move, between two zone hosts, is Hailstorm's C5-5 move.sh (wave 15).
+# Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status granted
+resume status offered
+resume status resumed 0
+wait 4
+spawn-mark
+expect-no-zone-load
+resume inject-move followed
+wait 6
+resume status resumed 1
+expect-no-zone-load
+expect-spawns-kept
+expect-state InZone
+resume status offered
+wait 4
+expect-state InZone
+resume status resumed 1

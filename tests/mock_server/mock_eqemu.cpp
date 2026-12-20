@@ -436,6 +436,7 @@ void MockEqServer::enter_world(const std::string& name) {
         world.send_reliable(make_packet(Op::SetChatServer2, std::move(b)));
     }
     if (config.zone_unavailable) {
+        if (config.select_message) world.send_reliable(encode(*config.select_message));
         ByteWriter u;
         u.fixed_string(config.zones.at(current_zone_).short_name, 16);
         u.zeros(8);

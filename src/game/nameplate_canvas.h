@@ -98,7 +98,7 @@ struct NameplateCanvasModel {
     CanvasBounds bounds;
     std::vector<CanvasCommand> commands;
     float offset_x = 0, offset_y = 0;
-    bool through_walls = false, clickable = true, hide = false;
+    bool through_walls = false, clickable = true, hide = false, overlay = false;
     // Native drawing may lease commands until the canvas for this frame has been painted.
     // Models retained beyond this frame and all SDK/Lua submissions own their commands.
     std::span<const CanvasCommand> frame_commands;

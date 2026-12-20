@@ -8,10 +8,12 @@
 #include <ctime>
 #include <format>
 #include <set>
+#include <utility>
 
 #include "core/log.h"
 #include "core/process_serial.h"
 #include "core/sha256.h"
+#include "core/ui_revision.h"
 #include "game/eq_names.h"
 #include "game/item_options.h"
 #include "game/merchant.h"
@@ -340,6 +342,14 @@ void GameConnection::request_aa_data() {
     // (Send_OP_SendAATable @0x4a39b0), and the owned ranks (Send_OP_UpdateAA @0x756ff0).
     if (aa_requested_) return;
     aa_requested_ = true;
+    if (std::exchange(aa_table_refill_, false)) {
+        // A live-table reset's refill (handle_content_reset) may have been cut short by the zone change: the old
+        // zone's queue went with its link, and a partial table would stay so. The whole table again, from this zone.
+        log::info("AAs: the AA table is asked for again after the server's reset ({} ranks held)", alt_adv_.table.size());
+        alt_adv_.table.clear();
+        invalidate_character();
+        core::ui_revision::bump_game();
+    }
     if (alt_adv_.table.empty()) send_zone(make_empty(Op::SendAATable));
     send_zone(make_empty(Op::UpdateAA));
 }

@@ -1473,6 +1473,7 @@ bool GameConnection::handle_spell_updates(const AppPacket& p) {
         auto table = std::make_shared<game::SpellTable>(*spell_table_);
         if (table->apply_definitions(batch->records)) {
             spell_table_ = std::move(table);
+            ++content_revision_;
             invalidate_character();
         }
         return true;

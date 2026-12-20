@@ -1,0 +1,8 @@
+# Hailstorm's step5-plan.md, slice W5-4nc (the client half of W5-4n): played WITHOUT --cap against a Hailstorm world
+# (every Hailstorm world offers bit 4). The client asks for bit 4 itself, so world grants it; the probe's reading and
+# the client's own (GameConnection::select_message_granted) must agree. The refused login itself is checked by
+# Hailstorm's utils/world_ha/smoke/w5_4b_warm.sh, part refuse, with SELECT_MESSAGE=1 and this build's playprobe.
+# Any character. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+select-message granted
+expect-state InZone

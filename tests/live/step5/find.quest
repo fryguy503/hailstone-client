@@ -1,0 +1,26 @@
+# Hailstorm's zone hosts (zone-hosts.md, slice H5-5b's run): the /find path request (OP_FindPersonRequest) and the
+# zone's answer (OP_FindPersonReply), worked on the zone host's pool threads. A GM (#zone, #goto, #spawn, #depop) puts
+# an NPC in each of two zones (60 units away in qeynos2; at the safe point in qrg, where the probe stands) and asks for
+# the path to it; any answer with at least one point passes. The count is the zone's path without the destination the
+# reply puts first and the end it repeats: two, the straight line (a zone without a path map, or Pathing:Find off);
+# three or more, the path map's (make it find NAME 3 to require the path map). The zones and the qeynos2 spot are the step 5 smoke tests' (clear ground); edit them for another host. About a
+# minute. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+zone qeynos2
+goto 100 100 3
+say #spawn FindMe 1 5 0 5000
+wait 2
+goto 100 160 3
+wait 2
+find FindMe 1
+near FindMe
+say #depop
+wait 2
+zone qrg
+say #spawn FindMeToo 1 5 0 5000
+wait 2
+find FindMeToo 1
+near FindMeToo
+say #depop
+wait 2
+expect-state InZone

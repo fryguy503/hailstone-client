@@ -17,6 +17,9 @@ Hailstone works on any EQEmu server as is. A server can add the following featur
 This folder uses a Lua quest script: no C++ changes, rebuild or opcode edits. It runs next to the
 server's own quests (Perl or Lua) without replacing any. Tested on EQEmu 23.10.3 with the PEQ quests.
 
+A server built for Hailstone (Hailstorm) feeds game data and its policy from its database instead; see
+[Hailstorm servers](#hailstorm-servers). Nothing in that section applies to a stock EQEmu server.
+
 #### Declined group invitations
 
 A RoF2 client that declines sends OP_CancelInvite (0x2a50), which stock EQEmu maps to nothing, so the inviter is
@@ -354,6 +357,86 @@ those older clients get no cross-zone guild invitations there.)
 
 The script registers that event through an encounter loaded from `global/script_init.lua`, which EQEmu runs from
 every quest folder, so the server's own `global_player` scripts keep running.
+
+## Hailstorm servers
+
+Hailstorm is an EQEmu fork built for Hailstone. It answers most of the requests above in its own code, and it sends
+some of what a stock server leaves to files from its database, while playing. None of this changes what happens on
+a stock EQEmu server, with or without this script.
+
+#### The handshake and its capability bits
+
+Hailstone always puts a hello in OP_SendLoginInfo (bytes 128-175; [login](../docs/protocol/login.md), "The Hailstone
+handshake"). A Hailstorm world answers with OP_HailstoneHandshake (0x143f) and its capability bits. A stock EQEmu
+world, and this script, never answer it, so the client never sees a bit set.
+
+| Bit | Feature | With it | Without it |
+|---|---|---|---|
+| 0 | content feed | game data from the server (table below) over OP_HailstoneContentRequest 0x1440 / OP_HailstoneContent 0x1441 | the game folder's files and `client_files/` alone |
+| 1 | server policy | the client policy from the feed's domain 6, and the settings and account status pushed as OP_HailstoneSession (0x1442) | `client_files/hailstone.cfg`, and the settings asked for with 0x1432 as above |
+| 2 | live AA table | a reset (OP_HailstoneContent kind 5) clears the AA window's table and the zone sends it again | RoF2's AA table: filled once, nothing removed |
+
+The client sets all three in its hello. Each is on only when the world's answer sets it too. They are decided at
+the login's first handshake. A later handshake without a bit (a world restarted with the feed off) turns that
+feature off for the rest of the session. Without bit 0 the client sends no OP_HailstoneContentRequest; without bit
+1 it ignores 0x1442 and asks for the settings as above.
+
+#### What the feed carries (bit 0)
+
+The fed rows lie over the files of the game folder and `client_files/`. Most deleted rows give the file's back;
+the last column says what each domain does.
+
+| Domain | Replaces | A deleted row |
+|---|---|---|
+| 1 strings | `dbstr_us.txt` rows | the file's text |
+| 2 spells | `spells_us.txt` records | the file's record |
+| 3 base data | `Resources/BaseData.txt` rows | the file's row |
+| 4 skill caps | `Resources/SkillCaps.txt` rows | the file's row |
+| 5 zones | the zone names and expansion of the client's zone table | the table's names |
+| 6 policy | `client_files/hailstone.cfg` (only with bit 1, below) | the server sets no policy; `hailstone.cfg` does not take over (below) |
+| 7 kit categories | the Fellowship window's campsite categories (`Resources/campsitecategories.txt`) | the category is gone; the file's categories return only when none are left |
+
+The client syncs at login, before entering the world ("Updating game data" on the loading screen), and again in a
+zone when the server says its content changed. With a saved server profile it keeps what it received in
+`servers/<profile>/content/feed.bin`, so the next login fetches only what changed. A failed sync keeps what the
+cache and the files have, and the game goes on. The layout and the rules are in
+[content feed](../docs/protocol/content-feed.md).
+
+#### The policy and the session (bit 1)
+
+- The rules are taken from the fed policy (the server's `hs_client_policy`, in `hailstone.cfg`'s form) instead of
+  a `hailstone.cfg` among the server's files, which is not read. A policy change reaches players' clients live,
+  without a zone change.
+- `[client] deny` is not applied from the fed policy; a Hailstorm world turns an old build away at character select
+  instead.
+- Before the first zone-in the rules are still the last login's `hailstone.cfg`, so keep a current copy in
+  `client_files/` (Hailstorm's `policy:export --client`). It is also the policy of a Hailstone build without bit 1.
+- When the first sync fails and the client holds no fed policy, the server's files decide, with a warning in the log.
+- A server that stops feeding the policy (`hs_client_policy` cleared, so the row is deleted) sets no policy at all
+  once this login's sync has confirmed it: the client runs as with a server without a `hailstone.cfg`, and the
+  `hailstone.cfg` in `client_files/` does not take over. To keep the server's rules, keep a policy in
+  `hs_client_policy`.
+- OP_HailstoneSession replaces the settings answer: the client never sends 0x1432. The account status it carries
+  holds until the next one, also through zone changes, instead of lapsing after 60 seconds.
+
+#### What stays file-based
+
+- The game folder's own files (models, zones, sounds, `eqstr_us.txt` ...), and the file's rows for any key of a fed
+  domain the server sends no row for.
+- `client_files/` and its download (0x1434 / 0x1435): zones, models, the server's own scripts and plugins. With bit
+  1, the file list still says which scripts and plugins are the server's own.
+- OP_ZoneEntry and the world login still carry the checksums of the game folder's `spells_us.txt`, `SkillCaps.txt`
+  and `BaseData.txt`; Hailstorm ignores them for a feed client.
+- The other features on this page need nothing new in the client. Quest NPCs, zone links, group vitals, Server
+  Management (0x143a / 0x143b) and add-on messages use the same opcodes on both kinds of server. Hailstorm answers
+  the guild hello (0x1430) without the cross-zone bit, so the client keeps to EQEmu's own guild packets, which
+  Hailstorm carries across zones itself.
+
+#### Stock EQEmu servers
+
+A stock EQEmu world sends no handshake. The client then sends no feed request, ignores 0x1441 and 0x1442 as it does
+any opcode it does not know, reads only the header of its content cache (never the rows) and never writes it, and
+takes its policy, settings and data as the rest of this page describes.
 
 ## Group and pet vitals
 

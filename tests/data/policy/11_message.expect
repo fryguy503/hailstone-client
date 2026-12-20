@@ -1,0 +1,8 @@
+ok
+--- client
+[commands]
+allow = /echo, /who
+allow_groups = non_rof2
+blocked_message = "Not here; ask a #GM"
+default = deny
+gm = /nav:200 /follow:1

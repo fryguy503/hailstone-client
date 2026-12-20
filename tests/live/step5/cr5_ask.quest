@@ -1,0 +1,25 @@
+# Hailstorm's step5-plan.md, slice C5-7c (the client's change CR5, the client-asked resync): played WITHOUT --cap
+# against a world with World:HailstoneResume on (Hailstorm's slice C5-7 built). The frame blocks 12 s; at the next frame
+# the client asks the zone for a resync (OP_HailstoneResumeRequest kind 3, reason 2 frame stalled), and the zone's
+# answer (a resync of reason 5, scope 0x45) merges with every spawn kept. A second stall inside the zone's 30 s limit
+# is asked about too (the client keeps no limit of its own; the zone logs it dropped). Any zone with NPCs about; under a
+# minute. Not in tools/live_smoke.sh's default list: name it. Hailstorm's utils/hailstone_resume/smoke/afk_stall.sh with
+# CR5=1 (this build's playprobe as PLAYPROBE) is the full check.
+stop-on-fail
+resume status granted
+resume status asks 0
+wait 6
+spawn-mark
+stall 12
+wait 4
+resume status asks 1
+resume status merged
+expect-spawns-kept
+stall 12
+wait 3
+resume status asks 2
+# a short stall asks nothing
+stall 5
+wait 2
+resume status asks 2
+expect-state InZone

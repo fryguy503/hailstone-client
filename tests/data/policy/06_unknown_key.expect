@@ -1,0 +1,5 @@
+warn qol.npc_lvl
+--- client
+[qol]
+npc_level = on
+npc_lvl = off

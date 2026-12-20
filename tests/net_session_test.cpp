@@ -461,6 +461,7 @@ namespace {
 struct FakeServer {
     platform::UdpSocket sock;
     platform::Endpoint client;
+    platform::Endpoint last_from; // where the last datagram came from
     soe::SessionParams params;
     bool have_client = false;
     std::uint32_t connect_code = 0;
@@ -491,6 +492,7 @@ struct FakeServer {
         std::array<std::byte, 4096> buf;
         platform::Endpoint from;
         while (auto n = sock.recv_from(buf, from)) {
+            last_from = from;
             ByteSpan d(buf.data(), *n);
             if (std::to_integer<int>(d[0]) == 0 && std::to_integer<int>(d[1]) == soe::op::SessionRequest) {
                 REQUIRE(d.size() == 14);
@@ -578,6 +580,7 @@ TEST_CASE("session: only an exact current-session peer disconnect has peer prove
     CHECK_FALSE(session->peer_disconnected());
     auto packet = soe::make_disconnect(server.connect_code);
     bool valid = true;
+    auto expected_end = SessionEnd::Server;
     SUBCASE("matching six-byte packet") {}
     SUBCASE("another session's code") {
         packet = soe::make_disconnect(server.connect_code ^ 0x80000000u);
@@ -601,6 +604,7 @@ TEST_CASE("session: only an exact current-session peer disconnect has peer prove
     }
     SUBCASE("out of session is not a validated peer disconnect") {
         packet = b({0, soe::op::OutOfSession, 0, 0, 0, 0});
+        expected_end = SessionEnd::OutOfSession;
         valid = false;
     }
     server.send(packet);
@@ -610,6 +614,7 @@ TEST_CASE("session: only an exact current-session peer disconnect has peer prove
         std::this_thread::yield();
     }
     REQUIRE(session->state() == SessionState::Disconnected); // Existing close behavior is unchanged.
+    CHECK(session->ended_by() == expected_end);
     CHECK(session->peer_disconnected() == valid);
 }
 
@@ -754,6 +759,188 @@ TEST_CASE("session loopback: the HUD measures passive latency and resets on reco
     CHECK(session->stats().network.revision == 0);
     CHECK_FALSE(session->stats().network.ping_ms);
     CHECK_FALSE(session->stats().network.jitter_ms);
+}
+
+// The testing faults playprobe's resume steps use (Session::simulate_silence, simulate_blackout, simulate_rebind;
+// Hailstorm's client-resume.md, slice C5-0).
+namespace {
+struct FaultRig {
+    FakeServer server;
+    test::ManualClock clock;
+    SessionOptions options;
+    std::unique_ptr<Session> session;
+
+    explicit FaultRig(std::chrono::milliseconds idle = std::chrono::milliseconds(180000)) {
+        clock.hold();
+        options.clock = clock.source();
+        options.idle_timeout = idle;
+        options.stat_interval = std::chrono::milliseconds(0);
+        session = Session::create(options);
+        session->connect("127.0.0.1", server.port());
+        REQUIRE(until([&] { return session->state() == SessionState::Connected; }));
+    }
+    // Real time for the loopback, the session's own clock held.
+    // ready() is asked once a pass and may take what it looks for (a received packet).
+    template <typename F> bool until(F ready) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (ready()) return true;
+            server.poll(false);
+            session->update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+    // A while of real time with nothing expected, so a datagram that would arrive has.
+    void settle() {
+        for (int i = 0; i < 30; ++i) {
+            server.poll(false);
+            session->update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    void server_says(std::string_view text) { server.send(soe::encode_app(AppPacket(0x4321, str(text)))); }
+    // An unreliable packet from the client, flushed out of the hold.
+    void client_says(std::string_view text) {
+        session->send(AppPacket(0x4242, str(text)), false);
+        clock.advance(options.hold_time);
+        session->update();
+    }
+};
+} // namespace
+
+TEST_CASE("session fault: silence drops what arrives for its time and goes on sending; then it hears again") {
+    using namespace std::chrono_literals;
+    FaultRig rig;
+    rig.session->simulate_silence(1000ms);
+    rig.server_says("lost");
+    rig.settle();
+    CHECK_FALSE(rig.session->receive());
+    rig.client_says("still out");
+    REQUIRE(rig.until([&] { return rig.server.received.size() == 1; }));
+    CHECK(rig.server.received[0].data == str("still out"));
+    rig.clock.advance(1000ms);
+    rig.server_says("heard");
+    std::optional<AppPacket> got;
+    REQUIRE(rig.until([&] { return (got = rig.session->receive()).has_value(); }));
+    CHECK(got->data == str("heard"));
+    CHECK(rig.session->state() == SessionState::Connected);
+}
+
+TEST_CASE("session fault: a silence longer than the idle limit ends the link by the idle timeout") {
+    using namespace std::chrono_literals;
+    FaultRig rig(2000ms);
+    rig.session->simulate_silence(5000ms);
+    rig.server.sock.send_to(rig.server.client, b({0x00, 0x06})); // never heard
+    rig.clock.advance(1999ms);
+    rig.settle();
+    CHECK(rig.session->state() == SessionState::Connected);
+    rig.clock.advance(1ms);
+    REQUIRE(rig.until([&] { return rig.session->state() == SessionState::Disconnected; }));
+    CHECK(rig.session->error().find("timed out") != std::string::npos);
+}
+
+TEST_CASE("session fault: a blackout drops both ways for its time; the session goes on after it") {
+    using namespace std::chrono_literals;
+    FaultRig rig;
+    rig.session->simulate_blackout(1000ms);
+    rig.client_says("never sent");
+    rig.server_says("never heard");
+    rig.settle();
+    CHECK(rig.server.received.empty());
+    CHECK_FALSE(rig.session->receive());
+    rig.clock.advance(1000ms);
+    rig.client_says("after");
+    REQUIRE(rig.until([&] { return !rig.server.received.empty(); }));
+    CHECK(rig.server.received.back().data == str("after"));
+    rig.server_says("back");
+    std::optional<AppPacket> got;
+    REQUIRE(rig.until([&] { return (got = rig.session->receive()).has_value(); }));
+    CHECK(got->data == str("back"));
+}
+
+TEST_CASE("session fault: a rebind sends from a new local port; the old one hears nothing more") {
+    FaultRig rig;
+    rig.client_says("before");
+    REQUIRE(rig.until([&] { return rig.server.received.size() == 1; }));
+    const auto old_port = rig.server.last_from.port;
+    const auto r = rig.session->simulate_rebind();
+    REQUIRE(r);
+    CHECK(r->old_port == old_port);
+    CHECK(r->new_port != 0);
+    CHECK(r->new_port != r->old_port);
+    rig.client_says("after");
+    REQUIRE(rig.until([&] { return rig.server.received.size() == 2; }));
+    CHECK(rig.server.last_from.port == r->new_port);
+    // The server still answers the old port (it knows the session by it): nothing reaches the client.
+    rig.server_says("to the old port");
+    rig.settle();
+    CHECK_FALSE(rig.session->receive());
+    // A session with no socket has nothing to move.
+    rig.session->simulate_socket_loss();
+    CHECK_FALSE(rig.session->simulate_rebind());
+}
+
+TEST_CASE("session fault: a testing blackout set before the connect holds back the first SessionRequest") {
+    using namespace std::chrono_literals;
+    FakeServer server;
+    test::ManualClock clock;
+    clock.hold();
+    SessionOptions o;
+    o.clock = clock.source();
+    o.stat_interval = 0ms;
+    o.testing_blackout = 1000ms;
+    auto session = Session::create(o);
+    session->connect("127.0.0.1", server.port());
+    for (int i = 0; i < 30; ++i) {
+        server.poll(false);
+        session->update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK_FALSE(server.have_client); // nothing left during the blackout, the first request included
+    CHECK(session->state() == SessionState::Connecting);
+    clock.advance(1000ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (session->state() != SessionState::Connected && std::chrono::steady_clock::now() < deadline) {
+        server.poll(false);
+        session->update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(server.have_client);
+    CHECK(session->state() == SessionState::Connected);
+}
+
+TEST_CASE("session stats: the longest gap between the server's datagrams, since the connect and since a mark") {
+    using namespace std::chrono_literals;
+    FaultRig rig;
+    const auto heard = [&](std::string_view text) {
+        rig.server_says(text);
+        std::optional<AppPacket> got;
+        REQUIRE(rig.until([&] { return (got = rig.session->receive()).has_value(); }));
+    };
+    rig.clock.advance(300ms);
+    heard("a");
+    auto s = rig.session->stats();
+    CHECK(s.longest_rx_gap_ms == 300);
+    CHECK(s.rx_gap_since_mark_ms == 300);
+    rig.session->mark_rx_gap();
+    rig.clock.advance(100ms);
+    s = rig.session->stats();
+    CHECK(s.longest_rx_gap_ms == 300);
+    CHECK(s.rx_gap_since_mark_ms == 100); // the gap still open counts
+    heard("b");
+    rig.clock.advance(50ms);
+    s = rig.session->stats();
+    CHECK(s.longest_rx_gap_ms == 300);
+    CHECK(s.rx_gap_since_mark_ms == 100);
+    // A silence is a gap: what arrives is dropped, so the gap stays open.
+    rig.session->simulate_silence(1000ms);
+    rig.server_says("dropped");
+    rig.settle();
+    rig.clock.advance(450ms);
+    s = rig.session->stats();
+    CHECK(s.longest_rx_gap_ms == 500);
+    CHECK(s.rx_gap_since_mark_ms == 500);
 }
 
 TEST_CASE("session stats: incoming loss is unavailable without server counts and bounded with them") {
@@ -1045,6 +1232,9 @@ TEST_CASE("session: a send the network refuses is logged once an outage, not onc
     o.clock = clock.source();
     auto session = Session::create(o);
     clock.hold();
+    // The recent log also holds send errors from earlier mock sessions.
+    constexpr std::string_view marker = "begin refused datagram test";
+    log::info("{}", marker);
     session->connect("fe80::1%4000000", 9);
     session->update();
     if (session->state() == SessionState::Disconnected) {
@@ -1058,6 +1248,9 @@ TEST_CASE("session: a send the network refuses is logged once an outage, not onc
     char recent[4096];
     log::copy_recent_lines(recent, sizeof recent);
     std::string_view lines(recent);
+    const auto start = lines.rfind(marker);
+    REQUIRE(start != std::string_view::npos);
+    lines.remove_prefix(start + marker.size());
     std::size_t count = 0;
     for (auto at = lines.find("further send errors are counted"); at != std::string_view::npos;
          at = lines.find("further send errors are counted", at + 1))

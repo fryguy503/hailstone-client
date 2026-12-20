@@ -1,0 +1,6 @@
+# Slice N7c's stock check: against a stock EQEmu server (hts-server) the Fellowship window's kit categories still come
+# from EQ_GAME_DIR's Resources/campsitecategories.txt, as before C2: no handshake, so no feed and no domain 7. A live
+# install's file and the reference folder's both give 1 "Type: General". Leaves nothing behind. Played only when
+# named (docs/ci.md "Step 4 steps").
+fs-kit-categories file
+expect-kit-category 1 Type: General

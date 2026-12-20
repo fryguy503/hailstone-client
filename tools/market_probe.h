@@ -10,8 +10,9 @@
 //                     challenge that comes (targets the challenger, /duel); --duel-decline 1
 //                     declines it instead
 //   --inspect NAME    inspects the player NAME (walks there first) and prints the answer
-//   --trader PRICE    in the bazaar: opens the trader window, prices every satchel item at
-//                     PRICE copper and begins trader mode (ends it before camping)
+//   --trader PRICE    in the bazaar: walks onto the nearest trader stall (the client begins trader mode only on
+//                     one), opens the trader window, prices every satchel item at PRICE copper and begins trader
+//                     mode (ends it before camping)
 //   --shop-trader NAME  walks to the trader NAME ("any-trader": the nearest trader), opens its shop, prints its items and buys
 //                     the first one
 //   --bazaar TEXT     opens the bazaar search, searches for TEXT ("" = anything), prints the
@@ -38,6 +39,7 @@
 #include "net/opcodes.h"
 #include "net/market_packets.h"
 #include "net/player_packets.h"
+#include "market_probe_checks.h"
 
 namespace hailstone::probe {
 
@@ -231,9 +233,58 @@ private:
                             v.item_icons[static_cast<std::size_t>(i)]);
     }
 
+    // The Begin Trader button works only on a trader stall: the client's floor sweep names the switch under the
+    // player (GameConnection::set_touching_switch), which this headless probe has no collision for. So in the bazaar
+    // the probe walks (straight, at run speed, through walls) onto the nearest stall's own position and names that
+    // switch itself, as the sweep would. True once it stands there (or there is no stall to stand on: trader_start
+    // then refuses as the client does) and the server has had a moment to take the position.
+    bool stand_on_stall(net::GameConnection& conn, Clock::time_point now) {
+        if (stall_done_) return now - stall_at_ > std::chrono::seconds(2);
+        const float dt = stall_last_ == Clock::time_point{}
+                             ? 0.0f
+                             : std::min(0.1f, std::chrono::duration<float>(now - stall_last_).count());
+        stall_last_ = now;
+        const auto& doors = conn.doors();
+        const auto pick = game::is_bazaar_zone(conn.zone_id()) ? nearest_trader_stall(doors, pos_) : std::nullopt;
+        if (!pick) {
+            std::printf("  MARKET: no trader stall here (%s); trader mode will be refused\n",
+                        game::is_bazaar_zone(conn.zone_id()) ? "no stall door" : "not the bazaar");
+            stall_done_ = true;
+            stall_at_ = now - std::chrono::seconds(2);
+            return true;
+        }
+        const auto& d = doors[*pick];
+        const glm::vec3 to = d.world_position();
+        if (!stall_walking_) {
+            stall_walking_ = true;
+            std::printf("  MARKET: trader stall %u (%s, type %u) %.1f units away\n", d.id, d.name.c_str(), d.type,
+                        glm::length(glm::vec2(to.x - pos_.x, to.y - pos_.y)));
+        }
+        glm::vec3 delta = to - pos_;
+        delta.z = 0;
+        const float len = glm::length(delta);
+        glm::vec3 v(0.0f);
+        if (len > 0.1f) {
+            v = delta / len * near_speed_;
+            pos_ += len > near_speed_ * dt ? v * dt : delta;
+        }
+        pos_.z = to.z;
+        const bool there = on_trader_stall(d, pos_) && glm::length(glm::vec2(to.x - pos_.x, to.y - pos_.y)) <= 0.1f;
+        conn.set_player_motion(pos_, game::heading_to(pos_, to), there ? glm::vec3(0.0f) : v, !there);
+        if (!there) return false;
+        conn.send_position_now();
+        conn.set_touching_switch(d.id);
+        const auto sp = game::world_to_server(pos_);
+        std::printf("  MARKET: standing on trader stall %u at %.1f %.1f %.1f (#loc order)\n", d.id, sp.x, sp.y, sp.z);
+        stall_done_ = true;
+        stall_at_ = now;
+        return false;
+    }
+
     void trader_step(net::GameConnection& conn, Clock::time_point now) {
         if (!trader_price_) return;
         if (!trader_on_) {
+            if (!stand_on_stall(conn, now)) return;
             trader_on_ = true;
             std::printf("  MARKET: open_trader_window -> %d\n", conn.open_trader_window());
             const auto& t = conn.trader_state();
@@ -405,6 +456,8 @@ private:
     bool inspect_sent_ = false, inspect_printed_ = false;
     std::uint32_t trader_price_ = 0;
     bool trader_on_ = false, trader_printed_ = false;
+    bool stall_done_ = false, stall_walking_ = false; // --trader: on a stall (stand_on_stall)
+    Clock::time_point stall_at_{}, stall_last_{};
     bool shop_reported_ = false, shop_opened_ = false, shop_bought_ = false, shop_closed_ = false;
     int bazaar_buy_ = -1;
     bool bazaar_on_ = false, bazaar_opened_ = false, bazaar_searched_ = false, bazaar_printed_ = false;

@@ -1,0 +1,12 @@
+# Slice R5bC, live: after aa_reset.quest and aa.sh's clean-up (the character no longer owns rank 49990), the test AA
+# enabled again: run the server's utils/content_registry/smoke/aa_setup.sql on the content database (not applied; it
+# sets enabled = 1 and the setup values), then this. The re-enabled ability comes back into the client's table at the
+# apply, without zoning or a relog (R5's per-ability resend; enabling needs no reset). A GM of status 255.
+# Only the first rank comes back: a zone sends an ability's owned rank and the next one, or the first rank when none is
+# owned (Client::SendAlternateAdvancementAbility), so 49991 stays out of the table here.
+expect-no-aa 49990
+say #content apply registry aa reset back
+wait 10
+stop-on-fail
+expect-chat zones took it
+expect-aa-cost 49990 3

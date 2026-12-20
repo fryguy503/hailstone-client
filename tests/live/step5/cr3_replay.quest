@@ -1,0 +1,18 @@
+# Hailstorm's step5-plan.md, slice C5-4c, the replay refusal that waited for it (Hailstorm's hello.sh and C5-4a: "a
+# replayed token is refused 6"): played WITHOUT --cap against a world with World:HailstoneResume on (C5-4b built).
+# The client resumes after 5 s of silence through its own engine; the zone raised its generation floor past that
+# hello's token when it accepted it, so the same token said again by the probe on a session of its own is refused 6
+# (superseded), and the client plays on, attached once. Any character; under a minute. Not in tools/live_smoke.sh's
+# default list: name it.
+stop-on-fail
+resume status granted
+resume status offered
+wait 4
+silence 5
+wait 8
+resume status resumed 1
+hello engine to owner expect refused 6
+expect-state InZone
+wait 3
+resume status resumed 1
+expect-no-zone-load

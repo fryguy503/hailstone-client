@@ -262,10 +262,18 @@ glm::vec4 NameplateLayer::bounds_of(const NameplateText& p, glm::vec2 size) cons
 }
 
 bool NameplateLayer::paint(const NameplateText& p) const {
+    const auto overlay = [&]() {
+        if (!p.overlay) return;
+        const auto anchor = nameplate_overlay_anchor(p.pos, p.canvas ? &*p.canvas : nullptr,
+                                                    p.highlight ? name_size(p) : 0.0f);
+        paint_nameplate_canvas(*dl_, *p.overlay, anchor, style_.canvas, p.alpha);
+    };
     if (p.canvas) {
         auto style = style_.canvas;
         if (!style.font) style.font = font();
-        return paint_nameplate_canvas(*dl_, *p.canvas, p.pos, style, p.alpha);
+        if (!paint_nameplate_canvas(*dl_, *p.canvas, p.pos, style, p.alpha)) return false;
+        overlay();
+        return true;
     }
     const float px = p.pos.x, py = p.pos.y;
     // Every colour times the plate's alpha.
@@ -319,6 +327,7 @@ bool NameplateLayer::paint(const NameplateText& p) const {
         line(y, tag, l);
         y += tag;
     }
+    overlay();
     return true;
 }
 

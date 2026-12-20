@@ -1,0 +1,28 @@
+# Slice N7c, live (C2): the Fellowship window's kit categories are the feed's (domain 7), and a relabel applied on
+# the server reaches them in the zone, without zoning or a relog. Hailstorm with N7a's kit tables applied (kits.quest
+# and kits_restore.quest done), a GM of status 255 in no fellowship, the window's categories read as the window reads
+# them (GameConnection::kit_categories, else the file). Before it: kit_categories_relabel.sql on the content database
+# (not applied). After it: kit_categories_restore.sql, then kit_categories_restore.quest.
+zone qeynos2
+wait 3
+say #rules set Fellowship:RejoinCooldownSeconds 0
+# The feed's seeded labels, whatever campsitecategories.txt EQ_GAME_DIR has (a live install's has 1 and 2 only).
+fs-kit-categories feed
+expect-kit-category 1 Type: General
+expect-kit-category 6 Type: Illusions
+expect-kit-category 7 Type: Buffs
+# The relabel is not applied yet: the zone's notice brings it only after the apply.
+wait 5
+expect-kit-category 7 Type: Buffs
+say #content apply
+wait 5
+expect-chat Content applied
+# Live: the notice, the transfer, the new label, in this zone.
+expect-kit-category 7 Type: Campfire Buffs
+expect-kit-category 6 Type: Illusions
+fs-kit-categories feed
+# The catalog by the relabelled category's bit is unchanged: the id, not the label, is the request's mask.
+fs-create
+fs-kits-in 7 19
+fs-kits-in 6 34
+fs-end

@@ -21,7 +21,7 @@ bool GameConnection::server_management_available() const {
 }
 
 bool GameConnection::server_management_saving() const {
-    return server_management_pending_ && server_management_pending_->action == ServerManagementAction::Save;
+    return server_management_pending_ && server_management_pending_->action != ServerManagementAction::Open;
 }
 
 bool GameConnection::server_management_paused() const {
@@ -46,12 +46,14 @@ bool GameConnection::save_server_management(std::uint32_t revision, std::span<co
         !server_management_snapshot_ ||
         server_management_snapshot_->revision != revision) return false;
     const auto id = next_id(server_management_request_id_);
+    const bool draft = is_review_draft(edits);
+    if (draft && !server_management_snapshot_->text.ends_with(kDraftMarker)) return false;
     auto packet = encode_server_management_save(id, revision, edits);
     if (!packet) {
         server_management_message_ = "The draft contains an invalid or oversized setting.";
         return false;
     }
-    return send_server_management(*packet, id, ServerManagementAction::Save);
+    return send_server_management(*packet, id, draft ? ServerManagementAction::Draft : ServerManagementAction::Save);
 }
 
 void GameConnection::close_server_management() {
@@ -99,6 +101,11 @@ void GameConnection::update_server_management() {
         open_server_management();
     }
     if (!server_management_pending_ || now < server_management_pending_->deadline) return;
+    if (server_management_pending_->action == ServerManagementAction::Draft) {
+        server_management_pending_.reset();
+        server_management_message_ = "Submission unconfirmed. Check web review before retrying.";
+        return;
+    }
     const bool saving = server_management_saving();
     server_management_pending_.reset();
     if (saving) server_management_reload_required_ = true;
@@ -117,6 +124,10 @@ void GameConnection::handle_server_management(const AppPacket& packet) {
     }
     if (reply->id != server_management_pending_->id || reply->action != server_management_pending_->action) return;
     server_management_pending_.reset();
+    if (reply->action == ServerManagementAction::Draft) {
+        server_management_message_ = reply->text.empty() ? "Draft submission failed." : reply->text;
+        return; // Never interpret a review receipt as a policy snapshot.
+    }
     if (reply->status == ServerManagementStatus::Ok) {
         server_management_reloaded_ = reply->action == ServerManagementAction::Open && server_management_snapshot_.has_value();
         server_management_reload_required_ = false;

@@ -59,6 +59,26 @@ void ClientApp::draw_text_overlay() {
     }
 }
 
+void ClientApp::draw_resume_banner() {
+    // Hailstorm's client-resume.md 12 (change CR3; an extension past RoF2, never shown with a stock EQEmu server, which
+    // arms no resume): a small banner over the HUD while the zone link resumes, not a loading screen. The zone stays
+    // drawn and the player keeps moving.
+    if (!conn_ || !conn_->resume_banner()) return;
+    ImDrawList* dl = ui_.foreground_draw_list();
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImFont* font = ui::ui_font(6);
+    if (!font) font = ImGui::GetFont();
+    const float size = font->LegacySize;
+    const char* text = net::kResumeBannerText;
+    const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    const float pad = std::round(size * 0.4f);
+    const float x = std::round((display.x - ts.x) * 0.5f);
+    const float y = std::round(display.y * 0.12f);
+    dl->AddRectFilled(ImVec2(x - pad, y - pad * 0.5f), ImVec2(x + ts.x + pad, y + ts.y + pad * 0.5f), IM_COL32(0, 0, 0, 170),
+                      pad * 0.5f);
+    dl->AddText(font, size, ImVec2(x, y), IM_COL32(255, 230, 140, 255), text);
+}
+
 std::int32_t ClientApp::viewer_see_invisible_rank() const {
     if (!conn_) return 0;
     for (const auto& kv : conn_->world().spawns)
@@ -182,6 +202,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         PlateEntry& entry = plates_[plate_count_];
         NameplateText& plate = entry.plate;
         plate.canvas.reset();
+        plate.overlay = nullptr;
         entry.canvas_owner = 0;
         std::string& label = plate.name; // (built in place: the string keeps its capacity from frame to frame)
         label = game::display_name(s.name);
@@ -341,12 +362,15 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         for (auto& submission : submissions) {
             if (submission.candidate_index >= frame_entries.size() || !canvas_registry->owner_valid(submission.owner)) continue;
             auto& entry = plates_[frame_entries[submission.candidate_index]];
+            if (submission.model.overlay) {
+                entry.plate.overlay = &submission.model;
+                continue;
+            }
             entry.canvas_owner = submission.owner;
             entry.plate.through_walls = submission.model.through_walls ||
                 (native_owner_here && submission.owner == native_nameplate_owner_ && entry.plate.through_walls);
             entry.plate.canvas = std::move(submission.model);
         }
-        submissions.clear();
     }
     // Hailstone (game/nameplate_overlap.h): the nearer name is drawn over the farther, and a name a nearer one covers
     // fades toward a tenth of its alpha, smoothly (tau 0.3 s). The target stays at full alpha at its projected head.
@@ -398,9 +422,14 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
                                        entry.canvas_owner, spawn->second.incarnation});
         }
     }
-    // The native renderer lends its command storage for one draw. Hits keep just bounds and spawn identity.
+    // The native renderer lends its commands and the submissions lend overlays for one draw.
+    // Hits keep just the caption's bounds and spawn identity.
     if (canvas_active) {
-        for (std::size_t i = 0; i < plate_count_; ++i) plates_[i].plate.canvas.reset();
+        for (std::size_t i = 0; i < plate_count_; ++i) {
+            plates_[i].plate.canvas.reset();
+            plates_[i].plate.overlay = nullptr;
+        }
+        plate_canvas_submissions_.clear();
     }
     plate_hit_connection_ = conn_.get();
     plate_hit_serial_ = world.spawn_set_serial;
@@ -613,6 +642,7 @@ void ClientApp::update_ui_host() {
                     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string_view::npos)
                     view.file_revision = revision;
             }
+            view.drafts = snapshot.text.ends_with(net::kDraftMarker);
             view.saving = conn_->server_management_saving();
             view.reload_required = conn_->server_management_reload_required();
             view.reloading = conn_->server_management_reloading();

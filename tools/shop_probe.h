@@ -3,7 +3,14 @@
 // playprobe's merchant, dialogue and trade checks (included by tools/playprobe.cpp).
 // Each walks (straight, at run speed, through walls) to an NPC whose name
 // contains the given text, then:
-//   --shop TEXT        opens the merchant (TEXT "any": the nearest merchant),
+//   --shop TEXT        opens the merchant (TEXT "any": the nearest merchant that
+//                      deals with us: the nearest 8 are considered first, one
+//                      whose faction refuses is skipped, and one that does not
+//                      open is followed by the next, 3 in all; a merchant
+//                      other than the nearest is announced with a "SHOP:
+//                      WARNING" line, and --shop-fallback 0 keeps to the
+//                      nearest: a caller that placed the probe at the merchant
+//                      it chose, such as W5-0's seller, never sells elsewhere),
 //                      prints its stock and prices, sells --sell TEXT (the
 //                      first inventory item whose name contains it, --sell-qty
 //                      N, default 1), buys --buy TEXT (--buy-qty N), sells the
@@ -20,12 +27,16 @@
 //   --trade-accept 1   accepts incoming trades: offers --trade-coin N copper
 //                      and presses Trade once the partner is ready
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <glm/geometric.hpp>
 
@@ -35,6 +46,8 @@
 #include "game/world_state.h"
 #include "net/game_connection.h"
 #include "net/opcodes.h"
+#include "net/zone_packets.h"
+#include "market_probe_checks.h"
 
 namespace hailstone::probe {
 
@@ -45,6 +58,7 @@ public:
     bool option(const char* name, const char* value) {
         if (!std::strcmp(name, "--shop")) shop_ = value;
         else if (!std::strcmp(name, "--list-merchants")) list_ = std::atoi(value) != 0;
+        else if (!std::strcmp(name, "--shop-fallback")) shop_fallback_ = std::atoi(value) != 0;
         else if (!std::strcmp(name, "--buy")) buy_ = value;
         else if (!std::strcmp(name, "--buy-qty")) buy_qty_ = static_cast<std::uint32_t>(std::atoi(value));
         else if (!std::strcmp(name, "--sell")) sell_ = value;
@@ -75,6 +89,9 @@ public:
             std::printf("\n");
             break;
         }
+        case net::Op::Consider:
+            if (auto c = net::decode_consider(p); c && phase_ == Phase::Consider) cons_[c->target_id] = c->faction;
+            break;
         case net::Op::ItemPacket:
             if (auto ip = net::decode_item_packet(p); ip && ip->type != net::kItemPacketMerchant)
                 std::printf("  SHOP: item packet type %#x: %s x%u at %d/%d/%d\n", ip->type, ip->item.name.c_str(),
@@ -131,6 +148,22 @@ public:
                 std::printf("  SHOP: waiting for a trade request\n");
                 return;
             }
+            if (shop_ == "any") {
+                // The nearest merchants first; each is considered, and the first whose faction lets it deal with us is
+                // the one (a merchant that scowls at us never opens: merchant_deals).
+                candidates_ = merchants_by_distance(conn);
+                if (candidates_.empty()) {
+                    std::printf("  SHOP: no merchant here\n");
+                    phase_ = Phase::Done;
+                    return;
+                }
+                if (!shop_fallback_) candidates_.resize(1); // --shop-fallback 0: the nearest or none
+                cons_.clear();
+                for (const auto id : candidates_) conn.consider(id);
+                phase_ = Phase::Consider;
+                wait_until_ = now + std::chrono::seconds(4);
+                return;
+            }
             const std::string& want = !shop_.empty() ? shop_ : !hail_.empty() ? hail_ : !handin_.empty() ? handin_ : trade_with_;
             target_ = find(conn, want, !shop_.empty(), !trade_with_.empty());
             if (!target_) {
@@ -138,10 +171,28 @@ public:
                 phase_ = Phase::Done;
                 return;
             }
-            const auto& s = w.spawns.at(target_);
-            std::printf("  SHOP: walking to %s (id %u, class %u) %.0f units away\n", s.name.c_str(), target_, s.class_id,
-                        glm::distance(s.position, pos_));
-            phase_ = Phase::Walk;
+            start_walk(conn, now);
+            return;
+        }
+        case Phase::Consider: {
+            if (now < wait_until_ && cons_.size() < candidates_.size()) return;
+            for (const auto id : candidates_) {
+                const auto it = w.spawns.find(id);
+                const auto con = cons_.find(id);
+                std::printf("  SHOP: merchant %s (id %u) %.0f units away: %s\n",
+                            it != w.spawns.end() ? it->second.name.c_str() : "?", id,
+                            it != w.spawns.end() ? glm::distance(it->second.position, pos_) : 0.0f,
+                            con == cons_.end() ? "no consider answer"
+                            : merchant_deals(con->second) ? ("con " + std::to_string(con->second) + ", deals").c_str()
+                                                          : ("con " + std::to_string(con->second) + ", refuses (faction)").c_str());
+            }
+            if (!next_candidate(conn, now)) {
+                std::printf("  SHOP: %s refuses us (faction); trying the nearest anyway\n",
+                            shop_fallback_ ? "every merchant near" : "the nearest merchant (--shop-fallback 0)");
+                target_ = candidates_.front();
+                tried_.push_back(target_);
+                start_walk(conn, now);
+            }
             return;
         }
         case Phase::Walk: {
@@ -188,6 +239,8 @@ public:
                 phase_ = Phase::Stock;
             } else if (!conn.merchant()) {
                 std::printf("  SHOP: the merchant did not open\n");
+                // --shop any: the next merchant that deals with us, if there is one left (at most kMerchantTries).
+                if (shop_ == "any" && tried_.size() < kMerchantTries && next_candidate(conn, now)) return;
                 phase_ = Phase::Done;
             }
             return;
@@ -360,11 +413,49 @@ public:
     }
 
 private:
-    enum class Phase { Idle, Start, Walk, Arrived, WaitOpen, Stock, Sell, WaitSell, Buy, WaitBuy, SellBack, WaitSellBack, Close,
+    enum class Phase { Idle, Start, Consider, Walk, Arrived, WaitOpen, Stock, Sell, WaitSell, Buy, WaitBuy, SellBack, WaitSellBack, Close,
                        Hailed, Give, WaitTrade, PressGive, AfterGive, WaitTradeRequest, WaitPartner, End, Done };
 
     bool active() const {
         return !shop_.empty() || !hail_.empty() || !handin_.empty() || !trade_with_.empty() || trade_accept_;
+    }
+
+    static constexpr std::size_t kMerchantCandidates = 8; // --shop any: the nearest merchants considered
+    static constexpr std::size_t kMerchantTries = 3;      // and walked to, at most, when one does not open
+
+    std::vector<std::uint32_t> merchants_by_distance(const net::GameConnection& conn) const {
+        std::vector<std::pair<float, std::uint32_t>> all;
+        for (const auto& [id, s] : conn.world().spawns)
+            if (id != conn.world().player_id && !s.is_corpse && s.is_npc && s.class_id == 41)
+                all.emplace_back(glm::distance(s.position, pos_), id);
+        std::sort(all.begin(), all.end());
+        std::vector<std::uint32_t> out;
+        for (std::size_t i = 0; i < all.size() && i < kMerchantCandidates; ++i) out.push_back(all[i].second);
+        return out;
+    }
+
+    // The nearest candidate not tried yet that dealt with us at its consider, or did not answer it; false when none.
+    bool next_candidate(net::GameConnection& conn, Clock::time_point now) {
+        for (const auto id : candidates_) {
+            if (std::find(tried_.begin(), tried_.end(), id) != tried_.end() || !conn.world().spawns.contains(id)) continue;
+            const auto con = cons_.find(id);
+            if (con != cons_.end() && !merchant_deals(con->second)) continue;
+            target_ = id;
+            tried_.push_back(id);
+            if (id != candidates_.front())
+                std::printf("  SHOP: WARNING: not the nearest merchant (it refused us or did not open): a caller that "
+                            "chose the nearest (W5-0's seller) gets a sale to another (--shop-fallback 0 keeps to it)\n");
+            start_walk(conn, now);
+            return true;
+        }
+        return false;
+    }
+
+    void start_walk(const net::GameConnection& conn, Clock::time_point /*now*/) {
+        const auto& s = conn.world().spawns.at(target_);
+        std::printf("  SHOP: walking to %s (id %u, class %u) %.0f units away\n", s.name.c_str(), target_, s.class_id,
+                    glm::distance(s.position, pos_));
+        phase_ = Phase::Walk;
     }
 
     std::uint32_t find(const net::GameConnection& conn, const std::string& want, bool merchant, bool player) const {
@@ -448,6 +539,9 @@ private:
     bool list_ = false, sell_back_ = false, saylink_ = false, trade_accept_ = false;
     Phase phase_ = Phase::Idle;
     std::uint32_t target_ = 0;
+    bool shop_fallback_ = true; // --shop any: another merchant when the nearest refuses or does not open
+    std::vector<std::uint32_t> candidates_, tried_; // --shop any: the merchants considered, nearest first; walked to
+    std::map<std::uint32_t, std::uint32_t> cons_;   // their consider answers' faction, by spawn id
     glm::vec3 pos_{0.0f};
     Clock::time_point since_{}, last_step_{}, wait_until_{}, last_print_{};
     net::Coins coins_at_start_;

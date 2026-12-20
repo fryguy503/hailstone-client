@@ -1,0 +1,26 @@
+# Hailstorm's step5-plan.md, slice C5-6c (the client's change CR6, a crash takeover's clean-up), live with Hailstorm's
+# C5-6 (wave 17): played WITHOUT --cap against a world with World:HailstoneResume on, the probe's zone running on a
+# primary host with a backup. Gem 1 must hold a spell the character can cast on itself or its target with a cast time
+# of 5 s or more (memorize it first; a 10 s one leaves room). After "resume begin-cast 1" prints
+# "RESUME: casting ... from gem 1", the harness kills the zone's primary host (kill -9) before the cast's time is up;
+# "resume status takeovers 1" waits up to 60 s for the client to be taken back by the backup with the failover flag.
+# The cast is then cleared (the client casts nothing and the gem is ready), the zone's resync merges, and there is no
+# zone load. Any character in a zone with NPCs; about a minute. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status granted
+resume status offered
+resume status takeovers 0
+wait 4
+spawn-mark
+expect-no-zone-load
+resume begin-cast 1
+resume status takeovers 1
+resume status cleared cast
+resume status resumed 1
+resume status merged
+expect-no-zone-load
+expect-state InZone
+resume status offered
+wait 4
+expect-state InZone
+resume status takeovers 1

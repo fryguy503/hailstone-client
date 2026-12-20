@@ -31,8 +31,23 @@ enum class SessionState : std::uint8_t {
     Disconnected, // closed by either side, or timed out; see Session::error()
 };
 
+// Why a session ended (Session::ended_by()), for the callers that act on the cause: the zone resume (Hailstorm's
+// client-resume.md section 6) starts at once on OutOfSession or Socket, and leaves every other end to the stock path.
+enum class SessionEnd : std::uint8_t {
+    None,         // still up, or never connected
+    Owner,        // disconnect() (or the session's own drain after it)
+    Server,       // the server's SessionDisconnect
+    OutOfSession, // the server's OP_OutOfSession: the address answers but does not know this session
+    Socket,       // the session's socket was closed under it
+    Timeout,      // nothing received for SessionOptions::idle_timeout, or no SessionResponse within connect_timeout
+    Other,        // anything else (a lookup, a protocol error, too much data waiting)
+};
+
 struct SessionOptions {
     std::chrono::milliseconds connect_timeout{10000};
+    // Testing (playprobe's hello during a blackout): connect() starts the session in simulate_blackout for this long,
+    // before its first SessionRequest goes out. Zero (always, outside the probe): none.
+    std::chrono::milliseconds testing_blackout{0};
     std::chrono::milliseconds request_interval{1000}; // Params 0x21; UCS uses 5000 ms
     // No packet from the server for this long counts as link death. The original's no-data timeout is UdpManager
     // Params 0x12 (manager +0x58 → UdpConnection +0x15c @0x8c4197, checked in UdpConnection_InternalGiveTime
@@ -100,6 +115,10 @@ struct SessionStats {
     std::int32_t queued_packets = 0;  // reliable packets waiting for a slot
     std::int32_t oldest_unacked_ms = 0; // age since its first send; zero when no sent packet remains
     std::int64_t longest_stall_ms = 0; // the longest gap between the owner's update() calls
+    // The longest time without a datagram the server sent (one that restarts the link-death timer: a keepalive, or
+    // one that decodes), as the session's service saw them arrive, the gap still open now included: since the
+    // connect, and since the last mark_rx_gap() (playprobe's resume status max-gap; a stalled owner is no gap).
+    std::int64_t longest_rx_gap_ms = 0, rx_gap_since_mark_ms = 0;
     // The SessionStatRequest round trips (the server's SessionStatResponse echoes the request's 16-bit time): the
     // last, the average, the lowest and the highest; 0 before the first reply. /netstats (Cmd_netstats) shows them
     // as UdpConnection::GetStats' ping times.
@@ -137,6 +156,17 @@ public:
 
     virtual SessionStats stats() const { return {}; }
 
+    // Why the session ended (SessionEnd::None while it is up).
+    virtual SessionEnd ended_by() const { return SessionEnd::None; }
+    // When the last datagram the server sent arrived (one that restarts the link-death timer: a keepalive, or one that
+    // decodes), on the session's clock (SessionOptions::clock); the connect's time before any. nullopt when the
+    // session never connected. The zone resume's silence detection reads it (client-resume.md section 6).
+    virtual std::optional<std::chrono::steady_clock::time_point> last_received() const { return std::nullopt; }
+    // One KeepAlive (00 06) now, outside the multi-buffer, when connected; nothing otherwise. A zone resume sends it on
+    // the old session as it starts: a server process that no longer knows the session answers it with
+    // OP_OutOfSession at once (client-resume.md 6.1 step 1).
+    virtual void send_keepalive() {}
+
     // A bulk download (net/server_files.h): the small packets out, acks and requests, go at the next service pass
     // instead of waiting out the multi-buffer's hold_time, so the server's pieces are asked for and acknowledged
     // at once. Off: the original's hold.
@@ -148,6 +178,23 @@ public:
     // Testing: the session's socket is closed under it, so every send fails (as when its handle went bad); the
     // session ends at its next pass.
     virtual void simulate_socket_loss() {}
+    // Testing (playprobe's resume steps, Hailstorm's client-resume.md slice C5-0; the client never calls them). For
+    // `duration` of the session's clock from now, every datagram that arrives is dropped unread, while sends go on:
+    // the server's packets stop reaching us (a host that stalled or died, a one-way loss). A new connect() ends it.
+    virtual void simulate_silence(std::chrono::milliseconds /*duration*/) {}
+    // Testing: for `duration`, nothing goes out or comes in (simulate_link_loss for a while); afterwards the session
+    // goes on as before, if it is still alive. A new connect() ends it.
+    virtual void simulate_blackout(std::chrono::milliseconds /*duration*/) {}
+    // Testing: the socket is closed and a new one opened on another ephemeral local port, the session kept, so the
+    // server sees the same session come from another source port (a NAT rebinding, a Wi-Fi change). Returns the old
+    // and the new local port; nullopt when the session has no socket or a new one could not be opened (the session
+    // then ends at its next pass, as after simulate_socket_loss).
+    struct Rebind {
+        std::uint16_t old_port = 0, new_port = 0;
+    };
+    virtual std::optional<Rebind> simulate_rebind() { return std::nullopt; }
+    // Testing: SessionStats::rx_gap_since_mark_ms counts from now.
+    virtual void mark_rx_gap() {}
 };
 
 } // namespace hailstone::net

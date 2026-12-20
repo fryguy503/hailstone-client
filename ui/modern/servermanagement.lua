@@ -530,6 +530,39 @@ local function addons(s)
   if ui.CollapsingHeader("Add-on lists") then drawFields(ADDON_LISTS) end
 end
 
+local quest, target, before, after = true, "", "", ""
+local function reviewDraft()
+  heading("Submit for web review", "Nothing changes in game until a reviewer approves and publishes the change set.")
+  if not active.drafts then wrap("This server does not offer content drafts.", C.muted) return end
+  ui.BeginDisabled(active.saving or active.reload_required)
+  if ui.Button(quest and "Switch to NPC name" or "Switch to quest text") then
+    quest, target, before, after = not quest, "", "", ""
+  end
+  wrap(quest and "Quest script path" or "NPC type ID", C.muted)
+  ui.SetNextItemWidth(-1)
+  target = ui.InputTextWithHint("##draftTarget", quest and "zone/Guard.lua" or "123", target, 201)
+  wrap(quest and "Exact text occurring once on one line" or "Current NPC name, including underscores", C.muted)
+  ui.SetNextItemWidth(-1)
+  before = ui.InputTextWithHint("##draftBefore", "Original", before, 2049)
+  ui.SetNextItemWidth(-1)
+  after = ui.InputTextWithHint("##draftAfter", "Replacement", after, quest and 2049 or 61)
+  local ready = target ~= "" and before ~= "" and after ~= "" and before ~= after
+  ui.BeginDisabled(not ready)
+  if ui.Button("Submit draft") and ready then
+    local kind = quest and "draft_quest" or "draft_npc"
+    local ok = manager.Save(active.revision, {
+      {section = kind, key = "target", value = target},
+      {section = kind, key = "before", value = before},
+      {section = kind, key = "after", value = after},
+    })
+    if ok then localMessage = nil else localMessage = "Could not submit the draft." end
+  end
+  ui.EndDisabled()
+  ui.EndDisabled()
+  if active.saving then wrap("Submitting...", C.muted)
+  elseif active.message ~= "" then wrap(active.message, C.muted) end
+end
+
 local PAGES = {
   { label = "Commands", draw = commands },
   { label = "TLO access", draw = tlos },
@@ -539,6 +572,7 @@ local PAGES = {
   { label = "Scripts & plugins", title = "Scripts & plugins", description = "Manage player extensions and server autorun scripts.", fields = SCRIPTS },
   { label = "Socials", title = "Lua socials", description = "Set how scripts attached to social buttons can run.", fields = SOCIALS },
   { label = "Assets & web", title = "Assets & web", description = "Control local assets and the browser's host list.", fields = ASSETS },
+  { label = "Content drafts", draw = reviewDraft },
 }
 
 local function selectPage(index)
@@ -616,6 +650,7 @@ local function primary(label)
 end
 
 local function body(_, _, _, _, s)
+  if not active.drafts and PAGES[section].draw == reviewDraft then selectPage(1) end
   local width, height = ui.GetContentRegionAvail()
   colored("HAILSTONE", C.accent)
   ui.SameLine(math.max(106 * s, width - 115 * s))
@@ -630,7 +665,7 @@ local function body(_, _, _, _, s)
     ui.PopStyleColor()
     ui.BeginDisabled(confirmClose or active.saving)
     for index, entry in ipairs(PAGES) do
-      if ui.Selectable(entry.label, index == section, 0, 0, 26 * s) then selectPage(index) end
+      if (entry.draw ~= reviewDraft or active.drafts) and ui.Selectable(entry.label, index == section, 0, 0, 26 * s) then selectPage(index) end
     end
     ui.EndDisabled()
     ui.EndChild()
@@ -641,7 +676,7 @@ local function body(_, _, _, _, s)
     ui.SetNextItemWidth(-1)
     if ui.BeginCombo("##smsection", PAGES[section].label) then
       for index, entry in ipairs(PAGES) do
-        if ui.Selectable(entry.label, index == section) and not confirmClose and not active.saving then selectPage(index) end
+        if (entry.draw ~= reviewDraft or active.drafts) and ui.Selectable(entry.label, index == section) and not confirmClose and not active.saving then selectPage(index) end
       end
       ui.EndCombo()
     end
@@ -704,6 +739,8 @@ local function body(_, _, _, _, s)
       else localMessage = "Could not send policy changes. Check the server connection and try again." end
     end
     ui.EndDisabled()
+  elseif PAGES[section].draw == reviewDraft then
+    wrap("Review submitted drafts in the web dashboard.", C.muted)
   else
     ui.BeginDisabled(#changes == 0 and not next(draft.newAddons))
     if ui.Button("Discard##sm") then draft.edits, draft.newAddons, conflicts, localMessage = {}, {}, {}, nil end
@@ -733,7 +770,12 @@ local opts = {
 ui.window("Server Management", function()
   active = manager and manager.View(serial or 0, catalogSerial or 0) or nil
   if active and active.paused then return end
-  if not active then draft, serial, catalogSerial = nil, nil, nil return end
+  if not active then
+    section = 1
+    draft, serial, catalogSerial = nil, nil, nil
+    target, before, after = "", "", ""
+    return
+  end
   if not API.session.InGame() then return end
   if active.serial ~= serial then
     if active.reloaded and draft then

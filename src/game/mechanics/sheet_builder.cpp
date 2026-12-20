@@ -35,6 +35,12 @@ SpellLookup spell_lookup(const SpellTable& table) {
     };
 }
 
+SpellLookup spell_lookup(std::shared_ptr<const SpellTable> table) {
+    return [table = std::move(table)](std::int32_t id) -> const SpellData* {
+        return table && id > 0 ? table->get(static_cast<std::uint32_t>(id)) : nullptr;
+    };
+}
+
 CharacterSheet build_sheet(const net::PlayerProfile& p, const Inventory& inventory, const SpellState& spells,
                            const LiveState& live, const net::NewZone* zone, const WorldState* world) {
     CharacterSheet s;

@@ -481,6 +481,26 @@ void SpellTable::copy_definitions_from(const SpellTable& source) {
     build_indices();
 }
 
+bool SpellTable::set_feed_line(std::uint32_t id, std::string_view line) {
+    auto spell = parse_line(line);
+    if (!spell || spell->id != id) return false;
+    server_definition_ids_.erase(id); // the feed's row is the later word; a reload keeps it by applying it again
+    crcs_.insert_or_assign(id, spell_record_crc(spell_record_from_line(line)));
+    spells_.insert_or_assign(id, std::move(*spell));
+    return true;
+}
+
+void SpellTable::remove_feed_row(std::uint32_t id, const SpellTable& file) {
+    server_definition_ids_.erase(id);
+    if (auto it = file.spells_.find(id); it != file.spells_.end()) {
+        spells_.insert_or_assign(id, it->second);
+        crcs_.insert_or_assign(id, file.spell_crc(id));
+    } else {
+        spells_.erase(id);
+        crcs_.erase(id);
+    }
+}
+
 std::size_t SpellTable::parse(std::string_view text) {
     return parse_rows(text, false);
 }

@@ -80,6 +80,7 @@ PAGES = [
         ("docs/protocol/session.md", "Protocol-Session"),
         ("docs/protocol/login.md", "Protocol-Login"),
         ("docs/protocol/rof2-packets.md", "Protocol-RoF2-Packets"),
+        ("docs/protocol/content-feed.md", "Protocol-Content-Feed"),
     ]),
     ("File formats", [
         ("docs/formats/wld.md", "Format-WLD"),

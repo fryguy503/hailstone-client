@@ -535,8 +535,11 @@ private:
         const bool extended = host.get_option ? host.get_option("show_extended_spell_data") > 0
                                               : c.client_option(game::ClientOption::ShowExtendedSpellData);
         const auto colors = spell_slot_colors(host.slot_colors, host.get_option); // Options > QoL
-        if (!cached_ || cached_id_ != s->id || cached_extended_ != extended || cached_colors_ != colors) {
+        // (content_revision: the server changed the spell or its description while the window shows it)
+        if (!cached_ || cached_id_ != s->id || cached_extended_ != extended || cached_colors_ != colors ||
+            cached_revision_ != c.content_revision()) {
             cached_ = spell_display(*s, c, host.character, extended, colors);
+            cached_revision_ = c.content_revision();
             cached_id_ = s->id;
             cached_extended_ = extended;
             cached_colors_ = colors;
@@ -547,6 +550,7 @@ private:
     int n_;
     std::optional<game::SpellDisplay> cached_;
     std::uint32_t cached_id_ = 0;
+    std::uint64_t cached_revision_ = 0;
     bool cached_extended_ = false;
     game::SpellSlotColors cached_colors_;
 };

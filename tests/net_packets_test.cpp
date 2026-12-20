@@ -11,6 +11,8 @@
 #include "core/byte_io.h"
 #include "mock_server/profile_builder.h"
 #include "net/addon_message_packets.h"
+#include "net/content_feed_packets.h"
+#include "net/handshake_packets.h"
 #include "net/door_packets.h"
 #include "net/market_packets.h"
 #include "net/movement_packets.h"
@@ -173,7 +175,8 @@ TEST_CASE("OP_SendLoginInfo carries the Hailstone hello at 128, after the custom
 }
 
 TEST_CASE("OP_HailstoneHandshake: magic, the server's protocol, the oldest client it accepts, capabilities") {
-    AppPacket p = encode(ServerHello{.protocol = 3, .min_client_protocol = 2, .caps = 0x10});
+    // The 12 bytes a world without the content feed sends.
+    AppPacket p = encode(ServerHello{.protocol = 3, .min_client_protocol = 2, .caps = 0x10}, false);
     CHECK(p.opcode == 0x143f);
     REQUIRE(p.data.size() == 12);
     CHECK(u32_at(p, 0) == 0x4b485348);
@@ -182,9 +185,15 @@ TEST_CASE("OP_HailstoneHandshake: magic, the server's protocol, the oldest clien
     CHECK(d->protocol == 3);
     CHECK(d->min_client_protocol == 2);
     CHECK(d->caps == 0x10);
-    // Later versions append; a reader ignores what it does not know.
+    CHECK(d->content_version == 0);
+    CHECK(d->content_set_id == 0);
+    // Later versions append; a reader ignores what it does not know. A tail shorter than the content fields' 16
+    // bytes is not read as them.
     p.data.resize(20, std::byte{0x7f});
-    CHECK(decode_server_hello(p));
+    d = decode_server_hello(p);
+    REQUIRE(d);
+    CHECK(d->content_version == 0);
+    CHECK(d->content_set_id == 0);
     AppPacket bad = p;
     bad.data[0] = std::byte{0};
     CHECK_FALSE(decode_server_hello(bad)); // magic
@@ -197,6 +206,357 @@ TEST_CASE("OP_HailstoneHandshake: magic, the server's protocol, the oldest clien
     bad = p;
     bad.opcode = 0x1433;
     CHECK_FALSE(decode_server_hello(bad));
+}
+
+TEST_CASE("OP_HailstoneHandshake: a content feed world's 28 bytes carry its content version and set") {
+    CHECK(kCapContentFeed == 0x1);
+    CHECK((kClientCaps & kCapContentFeed) != 0); // the client says it can take the feed
+    CHECK(ClientHello{}.caps == kClientCaps);
+    AppPacket p = encode(ServerHello{.protocol = 1, .min_client_protocol = 1, .caps = kCapContentFeed,
+                                     .content_version = 0x01020304, .content_set_id = 0x1122334455667788ull});
+    CHECK(p.opcode == 0x143f);
+    REQUIRE(p.data.size() == 28);
+    CHECK(u32_at(p, 8) == 0x1);
+    CHECK(u32_at(p, 12) == 0x01020304); // content version
+    CHECK(u32_at(p, 16) == 0);          // reserved
+    CHECK(u32_at(p, 20) == 0x55667788); // content set id, low half first
+    CHECK(u32_at(p, 24) == 0x11223344);
+    auto d = decode_server_hello(p);
+    REQUIRE(d);
+    CHECK(d->caps == kCapContentFeed);
+    CHECK(d->content_version == 0x01020304);
+    CHECK(d->content_set_id == 0x1122334455667788ull);
+    p.data.resize(40, std::byte{0x7f}); // and later fields after them
+    d = decode_server_hello(p);
+    REQUIRE(d);
+    CHECK(d->content_set_id == 0x1122334455667788ull);
+    p.data.resize(27); // cut inside the content fields: the 12 bytes alone
+    d = decode_server_hello(p);
+    REQUIRE(d);
+    CHECK(d->caps == kCapContentFeed);
+    CHECK(d->content_version == 0);
+    CHECK(d->content_set_id == 0);
+}
+
+TEST_CASE("OP_HailstoneContentRequest: 36 bytes, what the client holds and the pieces it asks for") {
+    AppPacket p = encode(ContentRequest{.have_set = 0x1122334455667788ull, .have_version = 7, .want_version = 9,
+                                        .first_piece = 16, .piece_count = 16});
+    CHECK(p.opcode == 0x1440);
+    REQUIRE(p.data.size() == 36);
+    CHECK(u32_at(p, 0) == 0x51435348); // "HSCQ"
+    CHECK(byte_at(p, 0) == 'H');
+    CHECK(byte_at(p, 3) == 'Q');
+    CHECK(u16_at(p, 4) == 1); // format
+    CHECK(u16_at(p, 6) == 0); // flags
+    CHECK(u32_at(p, 8) == 0x55667788);
+    CHECK(u32_at(p, 12) == 0x11223344);
+    CHECK(u32_at(p, 16) == 7);
+    CHECK(u32_at(p, 20) == 9);
+    CHECK(u32_at(p, 24) == 16);
+    CHECK(u32_at(p, 28) == 16);
+    CHECK(u32_at(p, 32) == 0); // reserved
+    auto d = decode_content_request(p);
+    REQUIRE(d);
+    CHECK(d->have_set == 0x1122334455667788ull);
+    CHECK(d->have_version == 7);
+    CHECK(d->want_version == 9);
+    CHECK(d->first_piece == 16);
+    CHECK(d->piece_count == 16);
+    AppPacket bad = p;
+    bad.data[28] = std::byte{17}; // more than 16 pieces
+    CHECK_FALSE(decode_content_request(bad));
+    bad.data[28] = std::byte{0};
+    CHECK_FALSE(decode_content_request(bad));
+    bad = p;
+    bad.data[0] = std::byte{0};
+    CHECK_FALSE(decode_content_request(bad));
+    bad = p;
+    bad.data[4] = std::byte{2}; // another format
+    CHECK_FALSE(decode_content_request(bad));
+    bad = p;
+    bad.data.pop_back();
+    CHECK_FALSE(decode_content_request(bad));
+    bad = p;
+    bad.opcode = 0x1441;
+    CHECK_FALSE(decode_content_request(bad));
+}
+
+TEST_CASE("OP_HailstoneContent: the 40-byte header, its kinds, and a piece's bytes checked against the sizes") {
+    // A transfer of 32768 + 5 bytes: two pieces.
+    ContentHeader h{.kind = ContentKind::Piece, .set = 0x1122334455667788ull, .from = 3, .to = 9, .piece = 1, .pieces = 2,
+                    .total_size = 32773, .raw_size = 70000};
+    const std::vector<std::byte> tail(5, std::byte{0x5a});
+    AppPacket p = encode(h, tail);
+    CHECK(p.opcode == 0x1441);
+    REQUIRE(p.data.size() == 45);
+    CHECK(u32_at(p, 0) == 0x46435348); // "HSCF"
+    CHECK(byte_at(p, 3) == 'F');
+    CHECK(u16_at(p, 4) == 1);  // format
+    CHECK(u16_at(p, 6) == 1);  // kind: piece
+    CHECK(u32_at(p, 8) == 0x55667788);
+    CHECK(u32_at(p, 12) == 0x11223344);
+    CHECK(u32_at(p, 16) == 3);     // from
+    CHECK(u32_at(p, 20) == 9);     // to
+    CHECK(u32_at(p, 24) == 1);     // piece
+    CHECK(u32_at(p, 28) == 2);     // pieces
+    CHECK(u32_at(p, 32) == 32773); // total size
+    CHECK(u32_at(p, 36) == 70000); // raw size
+    CHECK(byte_at(p, 40) == 0x5a);
+    auto d = decode_content(p);
+    REQUIRE(d);
+    CHECK(d->header == h);
+    CHECK(d->bytes == tail);
+    CHECK(content_piece_count(32773) == 2);
+    CHECK(content_piece_length(32773, 0) == 32768);
+    CHECK(content_piece_length(32773, 1) == 5);
+    CHECK(content_piece_length(32773, 2) == 0);
+    CHECK(content_piece_count(32768) == 1);
+    CHECK(content_piece_count(0) == 0);
+
+    // The first piece is a full 32768 bytes; any other length is refused.
+    ContentHeader first = h;
+    first.piece = 0;
+    CHECK(decode_content(encode(first, std::vector<std::byte>(32768))));
+    CHECK_FALSE(decode_content(encode(first, std::vector<std::byte>(32767))));
+    CHECK_FALSE(decode_content(encode(first, tail)));
+    CHECK_FALSE(decode_content(encode(h, std::vector<std::byte>(6)))); // the last piece, one byte long
+    CHECK_FALSE(decode_content(encode(h)));                            // or with none
+    auto refused = [&](auto change) {
+        ContentHeader bad = h;
+        change(bad);
+        return !decode_content(encode(bad, tail));
+    };
+    CHECK(refused([](ContentHeader& b) { b.piece = 2; }));                    // past the last piece
+    CHECK(refused([](ContentHeader& b) { b.pieces = 3; }));                   // not what total size makes
+    CHECK(refused([](ContentHeader& b) { b.from = 10; }));                    // from after to
+    CHECK(refused([](ContentHeader& b) { b.raw_size = (128u << 20) + 1; }));  // more than 128 MiB inflated
+    CHECK(refused([](ContentHeader& b) { b.raw_size = 27; }));                // less than a body's header
+    CHECK(refused([](ContentHeader& b) { b.total_size = 0; b.pieces = 0; }));
+    {
+        ContentHeader most = h; // exactly 128 MiB is taken
+        most.raw_size = 128u << 20;
+        CHECK(decode_content(encode(most, tail)));
+    }
+
+    // Notice, restart and current have no bytes.
+    for (ContentKind kind : {ContentKind::Notice, ContentKind::Restart, ContentKind::Current}) {
+        ContentHeader n{.kind = kind, .set = 5, .to = 12};
+        AppPacket np = encode(n);
+        REQUIRE(np.data.size() == 40);
+        CHECK(u16_at(np, 6) == static_cast<std::uint16_t>(kind));
+        auto nd = decode_content(np);
+        REQUIRE(nd);
+        CHECK(nd->header == n);
+        CHECK(nd->bytes.empty());
+        np.data.push_back(std::byte{0});
+        CHECK_FALSE(decode_content(np));
+        np.data.resize(39);
+        CHECK_FALSE(decode_content(np));
+    }
+    CHECK(static_cast<int>(ContentKind::Notice) == 2);
+    CHECK(static_cast<int>(ContentKind::Restart) == 3);
+    CHECK(static_cast<int>(ContentKind::Current) == 4);
+    AppPacket bad = p;
+    bad.data[6] = std::byte{6}; // an unknown kind
+    CHECK_FALSE(decode_content(bad));
+    bad.data[6] = std::byte{0};
+    CHECK_FALSE(decode_content(bad));
+    bad = p;
+    bad.data[0] = std::byte{0};
+    CHECK_FALSE(decode_content(bad)); // magic
+    bad = p;
+    bad.data[4] = std::byte{2};
+    CHECK_FALSE(decode_content(bad)); // format
+    bad = p;
+    bad.opcode = 0x1440;
+    CHECK_FALSE(decode_content(bad));
+}
+
+TEST_CASE("OP_HailstoneContent: a reset (kind 5) is the header and u32 tables, with capability bit 2") {
+    CHECK(kCapLiveTables == 0x4);
+    CHECK((kClientCaps & kCapLiveTables) != 0); // the client says it can take a reset
+    CHECK(static_cast<int>(ContentKind::Reset) == 5);
+    CHECK(kContentResetAaTable == 0x1);
+    AppPacket p = encode_content_reset(0x1122334455667788ull, 12, kContentResetAaTable);
+    CHECK(p.opcode == 0x1441);
+    REQUIRE(p.data.size() == 44);
+    CHECK(u32_at(p, 0) == 0x46435348); // "HSCF"
+    CHECK(u16_at(p, 4) == 1);          // format
+    CHECK(u16_at(p, 6) == 5);          // kind: reset
+    CHECK(u32_at(p, 8) == 0x55667788); // the server's set
+    CHECK(u32_at(p, 12) == 0x11223344);
+    CHECK(u32_at(p, 16) == 0);  // from
+    CHECK(u32_at(p, 20) == 12); // to: the server's version
+    for (std::size_t at = 24; at < 40; at += 4) CHECK(u32_at(p, at) == 0);
+    CHECK(u32_at(p, 40) == 1); // tables: the AA table
+    auto d = decode_content(p);
+    REQUIRE(d);
+    CHECK(d->header.kind == ContentKind::Reset);
+    CHECK(d->header.set == 0x1122334455667788ull);
+    CHECK(d->header.to == 12);
+    CHECK(d->tables == kContentResetAaTable);
+    CHECK(d->bytes.empty());
+    // Tables this build does not know are carried for the caller to ignore.
+    auto more = decode_content(encode_content_reset(1, 2, 0x80000003u));
+    REQUIRE(more);
+    CHECK(more->tables == 0x80000003u);
+    // Exactly the 4 bytes of tables: none, fewer or more is refused.
+    AppPacket bad = p;
+    bad.data.resize(40);
+    CHECK_FALSE(decode_content(bad));
+    bad.data.resize(43);
+    CHECK_FALSE(decode_content(bad));
+    bad = p;
+    bad.data.push_back(std::byte{0});
+    CHECK_FALSE(decode_content(bad));
+    // The other kinds carry no tables.
+    auto notice = decode_content(encode(ContentHeader{.kind = ContentKind::Notice, .set = 1, .to = 2}));
+    REQUIRE(notice);
+    CHECK(notice->tables == 0);
+}
+
+TEST_CASE("content feed: the transfer body's layout, and every way it is refused whole") {
+    ContentBody body{.set = 0x1122334455667788ull, .from = 3, .to = 9, .records = {}};
+    body.records.push_back({.domain = 1, .op = kContentUpsert, .key = "6:40", .payload = "Text"});
+    body.records.push_back({.domain = 2, .op = kContentDelete, .key = "13", .payload = ""});
+    const std::vector<std::byte> raw = encode_content_body(body);
+    const AppPacket view(0, raw); // for the byte helpers
+    REQUIRE(raw.size() == 28 + (8 + 4 + 4) + (8 + 2));
+    CHECK(u32_at(view, 0) == 0x42435348); // "HSCB"
+    CHECK(byte_at(view, 3) == 'B');
+    CHECK(u16_at(view, 4) == 1); // format
+    CHECK(u16_at(view, 6) == 0); // reserved
+    CHECK(u32_at(view, 8) == 0x55667788);
+    CHECK(u32_at(view, 12) == 0x11223344);
+    CHECK(u32_at(view, 16) == 3); // from
+    CHECK(u32_at(view, 20) == 9); // to
+    CHECK(u32_at(view, 24) == 2); // count
+    CHECK(byte_at(view, 28) == 1);     // domain
+    CHECK(byte_at(view, 29) == 1);     // op: upsert
+    CHECK(u16_at(view, 30) == 4);      // key length
+    CHECK(byte_at(view, 32) == '6');
+    CHECK(u32_at(view, 36) == 4);      // payload length
+    CHECK(byte_at(view, 40) == 'T');
+    CHECK(byte_at(view, 44) == 2);     // the second record's domain
+    CHECK(byte_at(view, 45) == 2);     // op: delete
+    CHECK(u32_at(view, 50) == 0);      // a delete has no payload
+    auto d = read_content_body(raw);
+    REQUIRE(d);
+    CHECK(d->set == body.set);
+    CHECK(d->from == 3);
+    CHECK(d->to == 9);
+    CHECK(d->records == body.records);
+
+    auto refused = [&](auto change) {
+        std::vector<std::byte> bad = raw;
+        change(bad);
+        return !read_content_body(bad);
+    };
+    CHECK(refused([](auto& b) { b[0] = std::byte{0}; }));              // magic
+    CHECK(refused([](auto& b) { b[4] = std::byte{2}; }));              // format
+    CHECK(refused([](auto& b) { b[16] = std::byte{10}; }));            // from after to
+    CHECK(refused([](auto& b) { b[24] = std::byte{3}; }));             // a record more than there is
+    CHECK(refused([](auto& b) { b[24] = std::byte{1}; }));             // bytes left over
+    CHECK(refused([](auto& b) { b[29] = std::byte{3}; }));             // an op that is neither
+    CHECK(refused([](auto& b) { b[29] = std::byte{0}; }));
+    CHECK(refused([](auto& b) { b[28] = std::byte{3}; }));             // domains out of order
+    CHECK(refused([](auto& b) { b[30] = std::byte{200}; }));           // a key past the end
+    {
+        // A key of 64 bytes is the longest.
+        ContentBody keyed{.set = 1, .from = 0, .to = 1, .records = {{.domain = 1, .op = kContentUpsert,
+                                                                     .key = std::string(kContentMaxKey, '1'), .payload = "x"}}};
+        CHECK(read_content_body(encode_content_body(keyed)));
+        keyed.records[0].key.push_back('1');
+        CHECK_FALSE(read_content_body(encode_content_body(keyed)));
+        // Keys are ASCII digits and ':', never empty.
+        for (const char* key : {"", "k", "1:a", "-1", "1 ", "1:\xc2\xb2"}) {
+            keyed.records[0].key = key;
+            CHECK_FALSE(read_content_body(encode_content_body(keyed)));
+        }
+        for (const char* key : {"7", "1:2", "1:2:3"}) {
+            keyed.records[0].key = key;
+            CHECK(read_content_body(encode_content_body(keyed)));
+        }
+        CHECK(content_key_ok("12:34"));
+        CHECK_FALSE(content_key_ok(""));
+    }
+    {
+        // More records than any server's content has are refused by their count, however small each is: 9 bytes
+        // on the wire are several times that in memory.
+        ByteWriter w;
+        w.le(kContentBodyMagic);
+        w.le(kContentFormat);
+        w.le<std::uint16_t>(0);
+        w.le<std::uint64_t>(1);
+        w.le<std::uint32_t>(0);
+        w.le<std::uint32_t>(1);
+        const std::uint32_t count = kContentMaxRecords + 1;
+        w.le(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            w.le<std::uint8_t>(1);
+            w.le(kContentUpsert);
+            w.le<std::uint16_t>(1);
+            w.le<std::uint8_t>('1');
+            w.le<std::uint32_t>(0);
+        }
+        auto bytes = w.take();
+        CHECK_FALSE(read_content_body(bytes));
+        // At the bound it is read: the count alone is what refused it.
+        bytes[24] = static_cast<std::byte>(kContentMaxRecords & 0xff);
+        bytes[25] = static_cast<std::byte>((kContentMaxRecords >> 8) & 0xff);
+        bytes[26] = static_cast<std::byte>((kContentMaxRecords >> 16) & 0xff);
+        bytes[27] = static_cast<std::byte>(kContentMaxRecords >> 24);
+        bytes.resize(bytes.size() - 9);
+        const auto most = read_content_body(bytes);
+        REQUIRE(most);
+        CHECK(most->records.size() == kContentMaxRecords);
+    }
+    CHECK(refused([](auto& b) { b[50] = std::byte{1}; b.push_back(std::byte{0}); })); // a delete with a payload
+    CHECK(refused([](auto& b) { b.push_back(std::byte{0}); }));
+    for (std::size_t n = 0; n < raw.size(); ++n) // cut anywhere
+        CHECK_FALSE(read_content_body(std::span<const std::byte>(raw.data(), n)));
+    // A count that the bytes cannot hold is refused before anything is reserved for it.
+    CHECK(refused([](auto& b) { b[24] = b[25] = b[26] = b[27] = std::byte{0xff}; }));
+    // A payload over the server's own limit.
+    ContentBody big{.set = 1, .from = 0, .to = 1, .records = {{.domain = 1, .op = kContentUpsert, .key = "1:1",
+                                                                .payload = std::string(kContentMaxPayload, 'x')}}};
+    CHECK(read_content_body(encode_content_body(big)));
+    big.records[0].payload.push_back('x');
+    CHECK_FALSE(read_content_body(encode_content_body(big)));
+    // A domain this build does not know is carried, not refused.
+    ContentBody later{.set = 1, .from = 0, .to = 1, .records = {{.domain = 200, .op = kContentUpsert, .key = "7", .payload = "v"}}};
+    CHECK(read_content_body(encode_content_body(later)));
+
+    // Deflated and back: exactly the size the header named, from the whole stream.
+    const auto packed = deflate_content(raw);
+    REQUIRE_FALSE(packed.empty());
+    auto unpacked = inflate_content(packed, static_cast<std::uint32_t>(raw.size()));
+    REQUIRE(unpacked);
+    CHECK(*unpacked == raw);
+    CHECK_FALSE(inflate_content(packed, static_cast<std::uint32_t>(raw.size() - 1))); // more than was said
+    CHECK_FALSE(inflate_content(packed, static_cast<std::uint32_t>(raw.size() + 1))); // less
+    CHECK_FALSE(inflate_content(packed, (128u << 20) + 1));
+    auto cut = packed;
+    cut.pop_back();
+    CHECK_FALSE(inflate_content(cut, static_cast<std::uint32_t>(raw.size())));
+    auto extra = packed;
+    extra.push_back(std::byte{0});
+    CHECK_FALSE(inflate_content(extra, static_cast<std::uint32_t>(raw.size()))); // bytes after the stream
+    CHECK_FALSE(inflate_content({}, 0));
+
+    // A transfer that came as one piece, read whole.
+    ContentHeader h{.kind = ContentKind::Piece, .set = body.set, .from = 3, .to = 9, .piece = 0, .pieces = 1,
+                    .total_size = static_cast<std::uint32_t>(packed.size()),
+                    .raw_size = static_cast<std::uint32_t>(raw.size())};
+    auto whole = decode_content_transfer(encode(h, packed));
+    REQUIRE(whole);
+    CHECK(whole->records == body.records);
+    ContentHeader other = h;
+    other.to = 10; // not the transfer the body says it is
+    CHECK_FALSE(decode_content_transfer(encode(other, packed)));
+    other = h;
+    other.set = 1;
+    CHECK_FALSE(decode_content_transfer(encode(other, packed)));
 }
 
 TEST_CASE("OP_HailstoneAddonMessage: the add-on's name, the payload, both bounded") {

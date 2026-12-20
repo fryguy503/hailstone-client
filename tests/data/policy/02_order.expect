@@ -1,0 +1,11 @@
+ok
+--- client
+[camping]
+client_fast_camp = off
+
+[map]
+vanilla = on
+
+[qol]
+npc_class = off
+npc_level = off

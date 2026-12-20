@@ -1,0 +1,10 @@
+ok
+--- client
+[map]
+vanilla = off
+
+[alpha_script]
+mode = 2
+
+[zeta_script]
+greeting = Hello there

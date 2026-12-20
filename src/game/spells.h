@@ -186,6 +186,14 @@ public:
     // Apply a complete batch of wire records, each prefixed by its spell ID.
     bool apply_definitions(std::span<const std::byte> records);
     void copy_definitions_from(const SpellTable& source);
+    // The content feed (net/content_feed.h): a spell's spells_us.txt line from the server over the table's record,
+    // read as the file's lines are (parse_line, and spell_record_from_line for the CRC OP_CastSpell carries). False,
+    // and nothing changes, when the line is not a spell record or its id is not `id`. Several rows are set on a
+    // copy of the table, which finish_feed_rows() then makes ready for lookups by name and group.
+    bool set_feed_line(std::uint32_t id, std::string_view line);
+    // The server's row gone: `file`'s record again, or none (the Unknown Spell's CRC) when it has no such spell.
+    void remove_feed_row(std::uint32_t id, const SpellTable& file);
+    void finish_feed_rows() { build_indices(); }
 
     const SpellData* get(std::uint32_t id) const;
     // The spell named `name` (case-insensitive; the lowest id when several share it), or null.

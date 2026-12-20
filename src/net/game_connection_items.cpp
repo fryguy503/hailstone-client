@@ -573,6 +573,8 @@ bool GameConnection::move_item(const ItemSlot& from, const ItemSlot& to, std::ui
     // CInvSlotMgr::MoveItem @00698d80: swap locally, then tell the server. MoveItem itself plays nothing; the
     // item-moved wave belongs to its callers (item_moved_sound).
     if (move_blocked_by_cast(from, to)) return false;
+    // A zone resume's gap refuses the move before the swap, so the client's view stays the zone's (client-resume.md 12).
+    if (resume_gap_refuses(Op::MoveItem)) return false;
     if (!inventory_.swap(from, to)) return false;
     // Hailstone: an item this swap leaves on the cursor is the player's own pickup.
     if ((from.same(cursor_slot()) || to.same(cursor_slot())) && inventory_.cursor())
@@ -1260,11 +1262,12 @@ void GameConnection::loot_failed(std::uint32_t eqstr) {
     loot_all_active_ = false;
 }
 
-void GameConnection::reset_loot_session() {
+void GameConnection::reset_loot_session(bool clear_target) {
     discard_loot_questions();
     // unk_CLootWnd_ResetLootSession @0x6bd0b0 (OP_LootComplete): no target, no corpse, a looting player stands
-    // (100), the window hides. The target is cleared without telling the server (pinstTarget = 0).
-    if (loot_) world_.target_id = 0;
+    // (100), the window hides. The target is cleared without telling the server (pinstTarget = 0). A takeover's close
+    // (CR6) keeps it: no OP_LootComplete came, and the zone kept the target the resume hello named.
+    if (loot_ && clear_target) world_.target_id = 0;
     loot_.reset();
     loot_all_queue_.clear();
     loot_all_active_ = false;

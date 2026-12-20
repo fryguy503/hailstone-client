@@ -73,7 +73,7 @@ struct ModernPack {
 const char* kHud = R"lua(
 local any = { 1, 1, 1, 1 }
 local T = {
-  color = setmetatable({}, { __index = function() return any end }),
+  color = setmetatable({ accent = { 0, 1, 0, 1 } }, { __index = function() return any end }),
   font = {},
   Text = function() return 10, 10 end,
   TextSize = function() return 10, 10 end,
@@ -278,5 +278,37 @@ TEST_UI_API_ATTACH(hs)
         REQUIRE(luaL_dostring(L, "Q.place, Q.text, Q.value, Q.count = true, '5', 4, 5") == LUA_OK);
         frames(3);
         CHECK(box_text() == "5");
+    });
+}
+
+TEST_CASE("Modern UI: combat abilities sort elapsed times and highlight shared timers including zero") {
+    ModernPack pack("combat_ability_columns", "combatskillselect.lua");
+    if (!pack.ok) return;
+    pack.write("lib/hud.lua", kHud);
+    pack.write("a_eq.lua", "B = {}; hs = { InGame = function() return true end }; TEST_UI_API_ATTACH(hs)");
+    pack.write("lib/widgets.lua", "return { Text = function() return '' end, Button = function() ui.Dummy(1, 1) end }");
+    pack.write("lib/progress.lua", R"lua(
+return { TestOpen = function() end, Search = function() return "ki" end, Empty = function() end }
+)lua");
+    pack.write("lib/markets.lua", R"lua(
+return {
+  Number = function(_, color) return color end, TextCell = function() end,
+  Table = function(_, _, _, _, cols, opts)
+    local row = { texts = { "Kick", "2", "", "", "", "10:00:00", "0:01:02", "0" } }
+    B.duration, B.reuse = cols[3].sort(row), cols[4].sort(row)
+    B.matches = opts.filter(row) and not opts.filter({ texts = { "Bash" } })
+    B.timer = cols[5].text
+    B.marked = cols[5].cell(row) ~= cols[5].cell({ texts = { [8] = "1" } })
+    return 1, 0, row
+  end,
+}
+)lua");
+    pack.run([](auto frames, auto eval, lua_State*) {
+        frames(2);
+        CHECK(eval("B.duration") == "36000");
+        CHECK(eval("B.reuse") == "62");
+        CHECK(eval("B.matches") == "true");
+        CHECK(eval("B.timer") == "8");
+        CHECK(eval("B.marked") == "true");
     });
 }

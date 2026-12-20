@@ -1,0 +1,11 @@
+# Slice N8c (C1): the policy of a client without capability bit 1, and the fallback of one with it: the hailstone.cfg
+# among the server's files. Played with --server-files DIR (an empty folder) against Hailstorm with World:ContentFeed
+# off (no bit 0, so no bit 1) and client_files/hailstone.cfg holding "[qol]" "npc_level = off" and no [map] vanilla;
+# and, unchanged, against a stock EQEmu server running hailstone.lua with the same file (hts-server). A GM of status
+# 255. expect-rule names where the rules came from ("the server's files"). In playprobe's log the settings are asked
+# for (lines "server settings: flags") and there is no line "server session".
+zone qeynos2
+wait 3
+expect-rule qol.npc_level off
+expect-rule map.vanilla off
+expect-account-status 255

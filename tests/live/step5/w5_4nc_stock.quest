@@ -1,0 +1,8 @@
+# Hailstorm's step5-plan.md, slice W5-4nc, the stock check: on a stock EQEmu server (hts-server), which sends no
+# handshake, or with playprobe --nocap select-message against a Hailstorm world, bit 4 is not granted and the client
+# enters the world and plays as before. Any character. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+select-message not-granted
+expect-state InZone
+wait 3
+expect-state InZone

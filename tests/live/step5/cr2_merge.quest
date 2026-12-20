@@ -1,0 +1,25 @@
+# Hailstorm's step5-plan.md, slice C5-2c (the client's change CR2, the resync merge): played WITHOUT --cap against a
+# world with World:HailstoneResume on, by a GM of status 100 or more (#resync, Hailstorm's slice C5-2). A GM resync
+# resends every spawn: with the merge each one the client already holds keeps its incarnation (no NPC pops), the
+# bracket ends with the zone's count and id hash equal to the client's, and nothing is swept that the zone still has.
+# Then an empty bracket handed to the client as if the zone sent it sweeps every spawn but its own, and the next
+# #resync brings them all back with the hashes agreeing again. Any zone with NPCs about; under a minute. Not in
+# tools/live_smoke.sh's default list: name it. Hailstorm's utils/hailstone_resume/smoke/resync.sh with CR2=1 (this
+# build's playprobe as PLAYPROBE) is the full check.
+stop-on-fail
+resume status granted
+wait 3
+spawn-mark
+say #resync all
+wait 4
+expect-chat resync sent to
+resume status merged
+expect-spawns-kept
+spawn-dump
+resume inject-resync swept
+say #resync all
+wait 4
+resume status merged
+spawn-dump
+resume status
+expect-state InZone

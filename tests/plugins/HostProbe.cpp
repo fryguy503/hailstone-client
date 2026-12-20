@@ -1107,6 +1107,7 @@ void probe_map_thread(void*, const char*) {
 
 bool unregister_in_nameplate = false;
 bool nameplate_strides = false; // /probenameplate stride: also claim the second candidate with other command strides
+bool nameplate_overlay = false;
 
 void probe_nameplate_frame(void* userdata, const HailstoneNameplateFrame* frame) {
     if (!frame || frame->size < sizeof(*frame) || !frame->candidate_count) return;
@@ -1146,6 +1147,20 @@ void probe_nameplate_frame(void* userdata, const HailstoneNameplateFrame* frame)
     model.commands = commands;
     model.command_count = 2;
     model.command_size = sizeof(commands[0]);
+    if (nameplate_overlay) {
+        if (!HAILSTONE_HOST_HAS(host, world_capabilities) ||
+            !(host->world_capabilities(host->host) & HAILSTONE_WORLD_NAMEPLATE_OVERLAYS)) return;
+        model.command_count = 1;
+        for (const auto flag : {HAILSTONE_NAMEPLATE_HIDE, HAILSTONE_NAMEPLATE_CLICKABLE, HAILSTONE_NAMEPLATE_THROUGH_WALLS}) {
+            model.flags = HAILSTONE_NAMEPLATE_OVERLAY | flag;
+            if (host->nameplate_submit(host->host, &model)) return;
+        }
+        model.flags = HAILSTONE_NAMEPLATE_OVERLAY;
+        const int accepted = host->nameplate_submit(host->host, &model);
+        const int duplicate = host->nameplate_submit(host->host, &model);
+        WriteChatf("[Probe] nameplate overlay %d duplicate %d", accepted, duplicate);
+        return;
+    }
     const int no_image = host->nameplate_submit(host->host, &model);
     const int icon = host->nameplate_spell_icon(host->host, 37, &image);
     commands[1].texture = image.texture;
@@ -1220,6 +1235,7 @@ void probe_nameplate(void*, const char* args) {
     }
     unregister_in_nameplate = std::strcmp(args, "self-retire") == 0;
     nameplate_strides = std::strcmp(args, "stride") == 0;
+    nameplate_overlay = std::strcmp(args, "overlay") == 0;
     const int registered = host->nameplate_register(host->host, probe_nameplate_frame, &unregister_in_nameplate);
     WriteChatf("[Probe] nameplate register %d", registered);
 }

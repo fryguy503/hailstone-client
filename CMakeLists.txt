@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 # The oldest macOS a build runs on (set before project()). 13.3 is the first whose libc++ formats floating-point
 # numbers (std::format of a float, std::to_chars), which the client uses; the bundled MoltenVK needs 12.0.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the build runs on")
-project(hailstone VERSION 0.7.7 LANGUAGES C CXX)
+project(hailstone VERSION 0.7.8 LANGUAGES C CXX)
 # The release's pre-release label (SemVer: "0.1.0-alpha"); empty for a final release. With the version it is what the
 # updater compares against a release's manifest (core/version.h, docs/updater.md), so change both with each release.
 set(HAILSTONE_VERSION_LABEL "beta")
@@ -158,6 +158,14 @@ add_library(hailstone_engine STATIC
   src/net/addon_message_packets.cpp
   src/net/sell_items.cpp
   src/net/handshake_packets.cpp
+  src/net/content_feed_packets.cpp
+  src/net/content_feed.cpp
+  src/net/session_packets.cpp
+  src/net/resume_engine.cpp
+  src/net/resume_packets.cpp
+  src/net/select_message_packets.cpp
+  src/net/resync_state.cpp
+  src/net/resync_ask.cpp
   src/net/settings_packets.cpp
   src/net/server_management_packets.cpp
   src/net/quest_npc_packets.cpp
@@ -271,6 +279,8 @@ add_library(hailstone_engine STATIC
   src/net/game_connection_social.cpp
   src/net/game_connection_options.cpp
   src/net/game_connection_client.cpp
+  src/net/game_connection_content.cpp
+  src/net/game_connection_resume.cpp
   src/net/game_connection_petitions.cpp
   src/net/game_connection_soulmarks.cpp
   src/net/game_connection_staff_actions.cpp
@@ -1456,6 +1466,15 @@ if(HAILSTONE_BUILD_TESTS)
     tests/plugin_hooks_test.cpp
     tests/plugin_policy_test.cpp
     tests/server_files_test.cpp
+    tests/content_feed_test.cpp
+    tests/quest_probe_checks_test.cpp
+    tests/resume_packets_test.cpp
+    tests/select_message_test.cpp
+    tests/resync_merge_test.cpp
+    tests/resync_ask_test.cpp
+    tests/resume_engine_test.cpp
+    tests/resume_probe_checks_test.cpp
+    tests/market_probe_checks_test.cpp
     tests/mq_tlo_test.cpp
     tests/mq_calc_test.cpp
     tests/mq_combat_test.cpp
@@ -1585,6 +1604,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/net_login_test.cpp
     tests/net_packets_test.cpp
     tests/server_management_packets_test.cpp
+    tests/session_packets_test.cpp
     tests/shroud_packets_test.cpp
     tests/pfs_test.cpp
     tests/pfs_mapped_test.cpp

@@ -11,6 +11,7 @@
 #include "game/character_property_sets.h"
 #include "game/eq_names.h"
 #include "game/eq_strings.h"
+#include "game/inventory.h"
 #include "game/item_links.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/item_stats.h"
@@ -780,9 +781,12 @@ ItemDisplay build_item_display(const net::Item& item, const ItemDisplayContext& 
             // check fails, green otherwise.
             bool usable;
             int t = item.item_type;
-            if (t == 54 || t == 1 || t == 4 || t == 8 || t == 35)
-                usable = ctx.can_use_all || (ctx.character && ctx.character->can_use_item(item, false));
-            else usable = ctx.can_equip && ctx.can_equip(item);
+            if (t == 54 || t == 1 || t == 4 || t == 8 || t == 35) {
+                // BuildItemInfo @0x6a9d82 calls CanUseItem @0x44c430, which also checks class. The
+                // lighter Character::can_use_item used for worn stats leaves that check to the caller.
+                usable = ctx.can_use_all || (ctx.character && can_use_class(item, ctx.player_classes) &&
+                                             ctx.character->can_use_item(item, false));
+            } else usable = ctx.can_equip && ctx.can_equip(item);
             const bool prestige_ok = ctx.can_use_all || !ctx.character || ctx.character->can_use_item(item, true);
             d.info[0].argb = !usable ? kRed : (!prestige_ok ? kPurple : kGreen);
         }

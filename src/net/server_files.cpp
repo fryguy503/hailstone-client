@@ -213,11 +213,13 @@ plugin::Rules cached_server_rules(const fs::path& profile_dir) {
     return rules;
 }
 
-std::optional<std::set<std::string>> server_asset_only(const fs::path& profile_dir) {
+std::optional<std::set<std::string>> server_asset_only(const fs::path& profile_dir, const plugin::Rules* ruled) {
     ServerFileSync record(profile_dir, {});
     std::vector<plugin::ListedFile> files;
     for (const auto& f : record.installed()) files.push_back({f.path, f.sha256});
-    plugin::Rules rules = plugin::server_rules(profile_dir, files);
+    plugin::Rules read;
+    if (!ruled) read = plugin::server_rules(profile_dir, files);
+    const plugin::Rules& rules = ruled ? *ruled : read;
     if (!rules.configured || rules.player_assets) return std::nullopt;
     std::set<std::string> only;
     for (const auto& f : files)

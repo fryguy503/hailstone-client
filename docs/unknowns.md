@@ -101,6 +101,7 @@ Short entries stay on one line.
   - EQEmu's spawn record and SpawnAppearance carry regular invisibility only, and the server decides whose buffs it sends; a server would have to send more to mark other spawns.
 - **Native canvas providers.** `player` Same caption visibility and physical input checks.
   - Open: live interoperability with a compiled nameplate add-on, and dense-scene performance.
+    Check overlays on standard and stacked custom plates while targeting, moving behind walls and changing zones.
   - Stock spawn appearance combines invisibility and Hide; exact invisibility types are known only from received self
     or current-target spell effects.
 

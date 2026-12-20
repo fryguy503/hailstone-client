@@ -12,6 +12,7 @@
 #include <fstream>
 #include <memory>
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,6 +84,19 @@ struct GameConnectionTestAccess {
     static game::TaskState& tasks(GameConnection& c) { return c.tasks_; }
     static std::map<std::uint32_t, GameConnection::AltCurrency>& alt_currencies(GameConnection& c) { return c.alt_currencies_; }
     static std::optional<GameConnection::LootSession>& loot(GameConnection& c) { return c.loot_; }
+    static std::optional<QuantityRequest>& quantity(GameConnection& c) { return c.quantity_; }
+    static bool& combine_pending(GameConnection& c) { return c.combine_pending_; }
+    static game::TradeskillState& tradeskill(GameConnection& c) { return c.tradeskill_; }
+    static std::uint32_t& training_requested(GameConnection& c) { return c.training_requested_; }
+    static int& search_pending(GameConnection& c) { return c.search_pending_; }
+    static int& guild_bank_pending(GameConnection& c) { return c.guild_bank_.pending; }
+    // A sort job that waits (its next click far off), as one under way between two clicks.
+    static void park_item_job(GameConnection& c) {
+        GameConnection::ItemJob job;
+        job.clicks.push_back({});
+        job.next_ms = std::numeric_limits<std::int64_t>::max();
+        c.item_job_ = std::move(job);
+    }
     static GameConnection::Tribute& tribute(GameConnection& c) { return c.tribute_; }
     static game::BankCoins& bank_coins(GameConnection& c) { return c.bank_coins_; }
     static game::MercManager& merc(GameConnection& c) { return c.merc_; }

@@ -1,0 +1,9 @@
+# Phase two step 4's group steps, the inviting side: played at the same time as group_b.quest by a second playprobe
+# on another account. Replace ProbeA and ProbeB with the two characters' names (both GMs, both in qeynos2, neither in
+# a group); the group ends when they camp out. Before N2 a decline does not reach A; the native slice's
+# group_decline_a/b.quest check that.
+zone qeynos2
+wait 20
+group-invite ProbeB
+expect-group-member ProbeB
+wait 5

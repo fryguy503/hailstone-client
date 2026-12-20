@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -175,5 +176,8 @@ struct CharacterSheet {
 // Spell records by id (null for unknown ids).
 using SpellLookup = std::function<const SpellData*(std::int32_t id)>;
 SpellLookup spell_lookup(const SpellTable& table);
+// The same, keeping the table alive with the lookup: for a Character that outlives the call (the stats window's),
+// since the connection may replace its table at any packet.
+SpellLookup spell_lookup(std::shared_ptr<const SpellTable> table);
 
 } // namespace hailstone::game::mechanics

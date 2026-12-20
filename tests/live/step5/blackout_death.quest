@@ -1,0 +1,7 @@
+# Hailstorm's client-resume.md, slice C5-0: blackout drops all zone traffic both ways (and a hello's own session). The
+# client's idle limit ends the link at about 180 s, as with silence; the zone has meanwhile set the character link-dead
+# after its own 60 s. With resume (CR3) a blackout ends in a resume when it is shorter than the resume window. The run
+# ends with the link death; wait before the next login of the account. Any character; takes about 3 minutes.
+resume status
+blackout 200
+expect-link-death 175 190

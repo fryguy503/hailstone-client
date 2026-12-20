@@ -81,6 +81,47 @@ TEST_CASE("build_item_display: info lines, then the grid in its columns and bloc
     CHECK(d.measured[7].empty()); // no deity
 }
 
+TEST_CASE("Item inspection checks every player class for two-handed weapons, shields and augments") {
+    auto s = strings();
+    game::mechanics::CharacterSheet sheet;
+    sheet.class_id = 1; // Warrior
+    sheet.race = 1; // Human
+    sheet.prestige_limit = 0;
+    game::mechanics::GameTables tables;
+    game::mechanics::Character character(sheet, tables, {});
+    game::ItemDisplayContext ctx;
+    ctx.strings = &s;
+    ctx.character = &character;
+    ctx.player_class = sheet.class_id;
+
+    net::Item item;
+    item.name = "Test Item";
+    item.classes = 1u << 2; // Paladin only
+    item.races = 0xffff;
+    auto name_color = [&] { return game::build_item_display(item, ctx).info.at(0).argb; };
+    for (auto type : std::array<std::uint8_t, 5>{1, 4, 35, 8, 54}) {
+        CAPTURE(static_cast<int>(type));
+        item.item_type = type;
+        item.equip_slots = 1u << (type == 8 ? 14 : 13);
+        ctx.player_classes = 1u;
+        CHECK(name_color() == 0xffff0000u);
+        ctx.player_classes |= 1u << 2; // Warrior / Paladin
+        CHECK(name_color() == 0xff00ff00u);
+    }
+
+    item.item_type = 8;
+    item.equip_slots = 1u << 14;
+    item.races = 2; // Barbarian only
+    CHECK(name_color() == 0xffff0000u);
+    item.races = 0xffff;
+    item.prestige = 1;
+    CHECK(name_color() == 0xffa020f0u);
+    ctx.player_classes = 1u;
+    CHECK(name_color() == 0xffff0000u);
+    ctx.can_use_all = true;
+    CHECK(name_color() == 0xff00ff00u);
+}
+
 TEST_CASE("Item inspection colors each listed class without changing the measured text") {
     auto eq_strings = strings();
     net::Item item;

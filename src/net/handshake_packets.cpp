@@ -37,17 +37,27 @@ std::optional<ServerHello> decode_server_hello(const AppPacket& p) {
         v.min_client_protocol = r.le<std::uint16_t>();
         v.caps = r.le<std::uint32_t>();
         if (v.protocol == 0) return std::nullopt;
+        if (r.remaining() >= kServerHelloContentSize - kServerHelloSize) {
+            v.content_version = r.le<std::uint32_t>();
+            r.skip(4);
+            v.content_set_id = r.le<std::uint64_t>();
+        }
         return v;
     });
     return got ? *got : std::nullopt;
 }
 
-AppPacket encode(const ServerHello& v) {
+AppPacket encode(const ServerHello& v, bool content_fields) {
     ByteWriter w;
     w.le(kHailstoneHandshakeMagic);
     w.le(v.protocol);
     w.le(v.min_client_protocol);
     w.le(v.caps);
+    if (content_fields) {
+        w.le(v.content_version);
+        w.le<std::uint32_t>(0);
+        w.le(v.content_set_id);
+    }
     return AppPacket(kOpHailstoneHandshake, w.take());
 }
 

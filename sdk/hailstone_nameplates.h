@@ -122,7 +122,11 @@ typedef struct HailstoneNameplateCommand {
 enum HailstoneNameplateModelFlag {
     HAILSTONE_NAMEPLATE_HIDE = 1u << 0,
     HAILSTONE_NAMEPLATE_CLICKABLE = 1u << 1,
-    HAILSTONE_NAMEPLATE_THROUGH_WALLS = 1u << 2
+    HAILSTONE_NAMEPLATE_THROUGH_WALLS = 1u << 2,
+    /* With HAILSTONE_WORLD_NAMEPLATE_OVERLAYS, use this flag alone to decorate the visible caption.
+     * Bounds and commands are relative to its top center, above any target arrow. Negative y goes up.
+     * An overlay leaves the caption, its depth policy and its click area in the original owner's hands. */
+    HAILSTONE_NAMEPLATE_OVERLAY = 1u << 3
 };
 
 typedef struct HailstoneNameplateModel {

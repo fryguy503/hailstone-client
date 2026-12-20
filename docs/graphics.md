@@ -3762,6 +3762,8 @@ rendering rule.
   show through geometry.
 - **Show plates through walls** in the Nameplate Manager's shared Visibility settings lets all custom plates
   drawn by the Manager show through scene geometry, including closed doors.
+- An add-on's [nameplate overlay](plugins.md#decorating-a-visible-caption) follows the caption's depth and
+  fading settings. It sits above the standard or custom nameplate and leaves the clickable area unchanged.
 - Hidden pixels are dropped. The viewer's `--plate-test-ghost A` can still draw the test names behind the scene with
   an alpha A.
 

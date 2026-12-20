@@ -1,0 +1,9 @@
+# Slice N7c: after kit_categories_restore.sql on the content database. Applies it and checks the label is back, live.
+zone qeynos2
+wait 3
+say #content apply
+wait 5
+# "applied" after kit_categories_relabel.sql; "unchanged" if it was already restored (both say "(set")
+expect-chat (set
+expect-kit-category 7 Type: Buffs
+fs-kit-categories feed

@@ -34,6 +34,7 @@ struct NameplateText {
     float alpha = 1.0f;             // 0..1 on everything drawn (an overlapped name fades, game/nameplate_overlap.h)
     float scale = 1.0f;             // on the style's size (option plate_far_scale, game::plate_distance_factor)
     std::optional<game::NameplateCanvasModel> canvas;
+    const game::NameplateCanvasModel* overlay = nullptr; // borrowed from this frame's submissions until paint
 };
 
 // How every plate's text is drawn (game/nameplate_style.h): the defaults are ImGui's current font at its size with a

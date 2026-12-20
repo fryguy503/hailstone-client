@@ -253,3 +253,47 @@ TEST_CASE("server management pauses for zone transfer and needs a snapshot from 
     CHECK_FALSE(r.conn.server_management_paused());
     CHECK(management_requests(r) == 2);
 }
+
+TEST_CASE("management drafts use a separate review action") {
+    const std::array<ServerManagementEdit, 3> edits{{
+        {"draft_npc", "target", "42"}, {"draft_npc", "before", "Guard"}, {"draft_npc", "after", "Captain"}
+    }};
+    auto packet = encode_server_management_save(5, 17, edits);
+    REQUIRE(packet);
+    ByteReader r(packet->data);
+    r.fixed_string(4);
+    CHECK(r.le<std::uint16_t>() == 1);
+    CHECK(r.le<std::uint16_t>() == 4);
+    auto reply = decode_server_management_reply(management_reply(ServerManagementAction::Draft, 5,
+        ServerManagementStatus::Ok, 17, "Submitted"));
+    REQUIRE(reply);
+    CHECK(reply->text == "Submitted");
+}
+
+TEST_CASE("server management requires draft support and keeps policy after the receipt") {
+    for (bool advertised : {false, true}) {
+        test::Rig r(test::MockConfig::standard(), test::quick_options());
+        REQUIRE(r.to_zone());
+        r.server.zone.send_reliable(encode(HailstoneSettings{kServerManagementOffered}));
+        REQUIRE(r.until([&] { return r.conn.server_management_available(); }));
+        REQUIRE(r.conn.open_server_management());
+        REQUIRE(r.until([&] { return management_requests(r) == 1; }));
+        std::string cfg = "[commands]\nblock=/nav\n";
+        if (advertised) cfg += kDraftMarker;
+        r.server.zone.send_reliable(management_reply(ServerManagementAction::Open, 1, ServerManagementStatus::Ok, 42, cfg));
+        REQUIRE(r.until([&] { return r.conn.server_management_snapshot().has_value(); }));
+        const std::array<ServerManagementEdit, 3> edits{{
+            {"draft_npc", "target", "42"}, {"draft_npc", "before", "Guard"}, {"draft_npc", "after", "Captain"}
+        }};
+        REQUIRE(r.conn.save_server_management(42, edits) == advertised);
+        if (advertised) {
+            REQUIRE(r.until([&] { return management_requests(r) == 2; }));
+            r.server.zone.send_reliable(management_reply(ServerManagementAction::Draft, 2,
+                ServerManagementStatus::Ok, 42, "Submitted for review"));
+            REQUIRE(r.until([&] { return !r.conn.server_management_saving(); }));
+            CHECK(r.conn.server_management_message() == "Submitted for review");
+        }
+        CHECK(r.conn.server_management_snapshot()->text == cfg);
+        CHECK(r.conn.server_management_serial() == 1);
+    }
+}

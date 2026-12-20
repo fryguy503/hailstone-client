@@ -1547,6 +1547,98 @@ TEST_CASE("nav: /stick behind walks round to the spawn's back; a /nav walk ends 
     CHECK(h.nav.status().active);
 }
 
+TEST_CASE("nav: /stick does not walk straight into a shut door: over the mesh, the door clicked, then on") {
+    // A corridor (y 10..30) with a door across it at x 35, between the player (x 20) and the spawn (x 50): 30 apart
+    // in plain sight (doors are not in the zone's geometry), well within the stick's straight reach.
+    Scene s;
+    s.floor(0, 10, 100, 30, 0);
+    game::CollisionMesh collision = s.collision();
+    game::Door door;
+    door.id = 15;
+    door.name = "DNDOOR204";
+    door.state = game::kSwitchClosed;
+    door.y = 35.0f; // world x
+    door.x = 20.0f; // world y: the corridor's middle
+    game::Spawn mob;
+    mob.id = 7;
+    mob.name = "a_skeleton01";
+    mob.is_npc = true;
+    mob.position = {50, 20, 0};
+    int clicks = 0;
+    bool swing = false; // a click's answer (OP_MoveDoor) comes on the next frame
+    glm::vec3 feet(20, 20, 0);
+    app::Navigator::Env env;
+    env.spawn = [&](std::uint32_t id) -> const game::Spawn* { return id == mob.id ? &mob : nullptr; };
+    env.melee_range = [](std::uint32_t) -> std::optional<float> { return 8.0f; };
+    env.line_of_sight = [&](const glm::vec3& a, const glm::vec3& b) { return collision.line_of_sight(a, b); };
+    env.door = [&](std::uint8_t id) -> const game::Door* { return id == door.id ? &door : nullptr; };
+    env.doors = [&] { return std::vector<const game::Door*>{&door}; };
+    env.use_door = [&](std::uint8_t id) {
+        if (id != door.id) return false;
+        ++clicks;
+        swing = true;
+        return true;
+    };
+    env.door_reachable = [&](std::uint8_t) { return std::abs(feet.x - 35.0f) <= 25.0f; };
+    env.door_in_way = [&](const glm::vec3& a, const glm::vec3& b) -> std::optional<std::uint8_t> {
+        bool crosses = (a.x - 35.0f) * (b.x - 35.0f) <= 0.0f;
+        return door.state != game::kSwitchOpen && crosses ? std::optional<std::uint8_t>(door.id) : std::nullopt;
+    };
+    app::Navigator nav{env};
+    REQUIRE(nav.options().pass_open_doors);
+    nav.zone_loaded(collision, nullptr, {});
+    wait_for_mesh_of(nav, feet);
+    const glm::vec2 at(mob.position);
+    double t = 0.0;
+    // The stick walked over the mesh at some point: its walk's goal carries the spawn's name (status().active stays
+    // false under a stick), and the straight branch clears it.
+    bool walked = false;
+    auto run = [&](int frames) {
+        for (int i = 0; i < frames && glm::length(glm::vec2(feet) - at) > 6.0f; ++i) {
+            if (swing) {
+                door.state = game::kSwitchOpen;
+                ++door.timestamp;
+                swing = false;
+            }
+            app::Navigator::Frame f;
+            f.feet = feet;
+            f.now = t;
+            f.can_move = true;
+            nav::SteerOutput o = nav.frame(f);
+            walked = walked || nav.status().goal == mob.name;
+            feet = move(feet, o, 15.0f, 0.05f, [&](const glm::vec3& p) {
+                return door.state != game::kSwitchOpen && std::abs(p.x - 35.0f) < 2.0f;
+            });
+            t += 0.05;
+        }
+    };
+    SUBCASE("shut: clicked, and the spawn reached once it is open") {
+        REQUIRE(nav.stick(7, {}).empty());
+        run(400);
+        CHECK(clicks == 1);
+        CHECK(walked);
+        CHECK(door.state == game::kSwitchOpen);
+        CHECK(glm::length(glm::vec2(feet) - at) <= 6.0f);
+        CHECK(nav.status().stick_spawn == 7);
+    }
+    SUBCASE("open, with the doors not shut passed: straight at it as before, no click") {
+        door.state = game::kSwitchOpen;
+        REQUIRE(nav.stick(7, {}).empty());
+        run(400);
+        CHECK(clicks == 0);
+        CHECK_FALSE(walked);
+        CHECK(glm::length(glm::vec2(feet) - at) <= 6.0f);
+    }
+    SUBCASE("with the doors off: straight at it as before, into the door, no click") {
+        nav.options().open_doors = false;
+        REQUIRE(nav.stick(7, {}).empty());
+        run(100);
+        CHECK(clicks == 0);
+        CHECK_FALSE(walked);
+        CHECK(feet.x < 35.0f);
+    }
+}
+
 namespace {
 // The spawn walks a route at `speed` a second, one frame of the harness at a time: north past the wall's end, east,
 // then south down its far side.
@@ -3328,13 +3420,236 @@ TEST_CASE("nav: a door a walk opened that then swings across the passage being w
     CHECK(glm::length(glm::vec2(at) - glm::vec2(80, 20)) <= 2.5f);
     CHECK(clicks == 2 + extra);
     CHECK(door.state == game::kSwitchClosed);
-    // Back into the room soon after (two clicks in kDoorOpenedSeconds already): the door shut to give way is shut
+    // Back into the room soon after (the one shutting click in kDoorOpenedSeconds already made): the door shut to give way is shut
     // across the way now, so it is opened again, once, and the walk gets there (it stood shut against it before).
     REQUIRE(t < 100.0);
     at = walk(at, {20, 42, 0}, 160.0);
     CHECK(glm::length(glm::vec2(at) - glm::vec2(20, 42)) <= 2.5f);
     CHECK(clicks == 3 + extra);
     CHECK(door.state == game::kSwitchOpen);
+}
+
+TEST_CASE("nav: a door at rest shut is opened by every walk through it, however many in 2 minutes") {
+    // The corridor (y 10..30) with a door across it at x 50, in reach within 25 of it. The server shuts it again
+    // after its close timer (EQEmu's 5 s) between walks (the Dragon Necropolis's DNDOOR204, crossed by a script
+    // every minute or so): each walk finds it shut and needs an opening click of its own.
+    Scene s;
+    s.floor(0, 10, 100, 30, 0);
+    game::CollisionMesh collision = s.collision();
+    game::Door door;
+    door.id = 15;
+    door.name = "DNDOOR204";
+    door.state = game::kSwitchClosed;
+    door.y = 50.0f; // world x
+    door.x = 20.0f; // world y: the corridor's middle
+    int clicks = 0;
+    bool swing = false; // a click's answer (OP_MoveDoor) comes on the next frame
+    double t = 0.0;
+    glm::vec3 feet(10, 20, 0);
+    app::Navigator::Env env;
+    env.door = [&](std::uint8_t id) -> const game::Door* { return id == door.id ? &door : nullptr; };
+    env.doors = [&] { return std::vector<const game::Door*>{&door}; };
+    env.use_door = [&](std::uint8_t id) {
+        if (id != door.id) return false;
+        ++clicks;
+        swing = true;
+        return true;
+    };
+    env.door_reachable = [&](std::uint8_t) { return std::abs(feet.x - 50.0f) <= 25.0f; };
+    env.door_in_way = [&](const glm::vec3& a, const glm::vec3& b) -> std::optional<std::uint8_t> {
+        bool crosses = (a.x - 50.0f) * (b.x - 50.0f) <= 0.0f;
+        return door.state != game::kSwitchOpen && crosses ? std::optional<std::uint8_t>(door.id) : std::nullopt;
+    };
+    app::Navigator nav{env};
+    REQUIRE(nav.options().pass_open_doors);
+    nav.zone_loaded(collision, nullptr, {});
+    auto walk = [&](glm::vec3 to, double limit) {
+        REQUIRE(nav.go_to_point(to, 2.0f, "through the door", false).empty());
+        auto wall_clock = std::chrono::steady_clock::now();
+        while (nav.status().active && t < limit && std::chrono::steady_clock::now() - wall_clock < std::chrono::seconds(30)) {
+            if (swing) {
+                door.state = game::kSwitchOpen;
+                ++door.timestamp;
+                swing = false;
+            }
+            app::Navigator::Frame f;
+            f.feet = feet;
+            f.now = t;
+            nav::SteerOutput o = nav.frame(f);
+            if (nav.status().mesh_complete) {
+                feet = move(feet, o, 15.0f, 0.05f, [&](const glm::vec3& p) {
+                    return door.state != game::kSwitchOpen && std::abs(p.x - 50.0f) < 2.0f;
+                });
+                t += 0.05;
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    };
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        door.state = game::kSwitchClosed; // shut again by the server, and by the client's repop
+        ++door.timestamp;
+        const glm::vec3 to = i % 2 == 0 ? glm::vec3(90, 20, 0) : glm::vec3(10, 20, 0);
+        walk(to, t + 20.0);
+        CHECK_FALSE(nav.status().active);
+        CHECK(glm::length(glm::vec2(feet) - glm::vec2(to)) <= 2.5f);
+        CHECK(clicks == i + 1); // its own opening click, and only one
+    }
+    CHECK(t < 120.0); // all of them within kDoorOpenedSeconds
+}
+
+TEST_CASE("nav: a door that reads open while in the way, opened by no walk, is clicked by every walk through it") {
+    // The corridor (y 10..30) with an inverted door across it at x 50 (Kedge Keep's KEDBOX): it rests open yet is
+    // in the way, and a click swings it clear (shut, by its state) a second later. It is back in the way, reading
+    // open, before each walk. Its clicks open it, so none of them is held back however many walks come by.
+    Scene s;
+    s.floor(0, 10, 100, 30, 0);
+    game::CollisionMesh collision = s.collision();
+    game::Door door;
+    door.id = 18;
+    door.name = "KEDBOX";
+    door.state = game::kSwitchOpen;
+    door.y = 50.0f; // world x
+    door.x = 60.0f; // world y: origin off the corridor
+    int clicks = 0;
+    double t = 0.0, clicked_at = -1.0;
+    glm::vec3 feet(10, 20, 0);
+    auto clear = [&] { return door.state == game::kSwitchClosed; };
+    app::Navigator::Env env;
+    env.door = [&](std::uint8_t id) -> const game::Door* { return id == door.id ? &door : nullptr; };
+    env.doors = [&] { return std::vector<const game::Door*>{&door}; };
+    env.use_door = [&](std::uint8_t id) {
+        if (id != door.id) return false;
+        ++clicks;
+        clicked_at = t;
+        door.state = game::kSwitchClosing;
+        return true;
+    };
+    env.door_in_way = [&](const glm::vec3& a, const glm::vec3& b) -> std::optional<std::uint8_t> {
+        bool crosses = (a.x - 50.0f) * (b.x - 50.0f) <= 0.0f;
+        return !clear() && crosses ? std::optional<std::uint8_t>(door.id) : std::nullopt;
+    };
+    app::Navigator nav{env};
+    nav.options().pass_open_doors = false; // the leaves block, as the original's collision has them
+    nav.zone_loaded(collision, nullptr, {});
+    auto walk = [&](glm::vec3 to, double limit) {
+        REQUIRE(nav.go_to_point(to, 2.0f, "through the door", false).empty());
+        auto wall_clock = std::chrono::steady_clock::now();
+        while (nav.status().active && t < limit && std::chrono::steady_clock::now() - wall_clock < std::chrono::seconds(30)) {
+            if (door.state == game::kSwitchClosing && t - clicked_at >= 1.0) {
+                door.state = game::kSwitchClosed;
+                ++door.timestamp;
+            }
+            app::Navigator::Frame f;
+            f.feet = feet;
+            f.now = t;
+            nav::SteerOutput o = nav.frame(f);
+            if (nav.status().mesh_complete) {
+                feet = move(feet, o, 15.0f, 0.05f,
+                            [&](const glm::vec3& p) { return !clear() && std::abs(p.x - 50.0f) < 2.0f; });
+                t += 0.05;
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    };
+    for (int i = 0; i < 3; ++i) {
+        CAPTURE(i);
+        door.state = game::kSwitchOpen; // back in the way
+        ++door.timestamp;
+        const glm::vec3 to = i % 2 == 0 ? glm::vec3(90, 20, 0) : glm::vec3(10, 20, 0);
+        walk(to, t + 25.0);
+        CHECK_FALSE(nav.status().active);
+        CHECK(glm::length(glm::vec2(feet) - glm::vec2(to)) <= 2.5f);
+        CHECK(clicks == i + 1); // one click a walk (a second would swing it back)
+    }
+    CHECK(t < 120.0); // all of them within kDoorOpenedSeconds
+}
+
+TEST_CASE("nav: a door is shut to give way once in 2 minutes, and a shut held back is logged once a walk") {
+    // The corridor (y 10..30) with a door at x 50 whose leaf, open or shut, stands across all of it, so it blocks
+    // both ways (the Plane of Hate's side doors, with the doors not shut blocking): opened, shut to give way,
+    // opened again, and then not shut again by this walk or the next ones.
+    Scene s;
+    s.floor(0, 10, 100, 30, 0);
+    game::CollisionMesh collision = s.collision();
+    game::Door door;
+    door.id = 5;
+    door.name = "HPMDR401";
+    door.state = game::kSwitchClosed;
+    door.y = 50.0f;
+    door.x = 14.0f;
+    int clicks = 0;
+    bool swing = false; // a click's answer (OP_MoveDoor) comes on the next frame
+    app::Navigator::Env env;
+    env.door = [&](std::uint8_t id) -> const game::Door* { return id == door.id ? &door : nullptr; };
+    env.doors = [&] { return std::vector<const game::Door*>{&door}; };
+    env.use_door = [&](std::uint8_t id) {
+        if (id != door.id) return false;
+        ++clicks;
+        swing = true;
+        return true;
+    };
+    env.door_in_way = [&](const glm::vec3& a, const glm::vec3& b) -> std::optional<std::uint8_t> {
+        bool hits =
+            (a.x - 50.0f) * (b.x - 50.0f) <= 0.0f || std::abs(a.x - 50.0f) <= 2.0f || std::abs(b.x - 50.0f) <= 2.0f;
+        return hits ? std::optional<std::uint8_t>(door.id) : std::nullopt;
+    };
+    app::Navigator nav{env};
+    nav.options().pass_open_doors = false; // the leaves block, as the original's collision has them
+    nav.zone_loaded(collision, nullptr, {});
+    double t = 0.0;
+    auto walk = [&](glm::vec3 feet, double limit) {
+        REQUIRE(nav.go_to_point({80, 20, 0}, 2.0f, "past the door", false).empty());
+        auto wall_clock = std::chrono::steady_clock::now();
+        while (nav.status().active && t < limit && std::chrono::steady_clock::now() - wall_clock < std::chrono::seconds(30)) {
+            if (swing) {
+                door.state = door.state == game::kSwitchOpen ? game::kSwitchClosed : game::kSwitchOpen;
+                ++door.timestamp;
+                swing = false;
+            }
+            app::Navigator::Frame f;
+            f.feet = feet;
+            f.now = t;
+            nav::SteerOutput o = nav.frame(f);
+            if (nav.status().mesh_complete) {
+                feet = move(feet, o, 15.0f, 0.05f, [](const glm::vec3& p) { return std::abs(p.x - 50.0f) < 2.0f; });
+                t += 0.05;
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    };
+    // How often a walk logged the click it held back.
+    hailstone::test::ScratchDir logs("nav_door_refused");
+    auto refusals = [&](const std::filesystem::path& file) {
+        std::ifstream in(file);
+        std::string logged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string line = "nav: door 5 (HPMDR401) not clicked: 1 click in 2 minutes";
+        int n = 0;
+        for (std::size_t at = logged.find(line); at != std::string::npos; at = logged.find(line, at + line.size())) ++n;
+        return n;
+    };
+    // Opened (an opening click is free), shut to give way (the one budgeted click), opened again (free).
+    REQUIRE(log::open_file(logs.path() / "walk1.log"));
+    walk({20, 20, 0}, 40.0);
+    log::close_file();
+    CHECK(clicks == 3);
+    CHECK(door.state == game::kSwitchOpen);
+    CHECK(refusals(logs.path() / "walk1.log") <= 1);
+    // Later walks find it open in their way with no way round: a second shut is held back, logged once each.
+    for (int i = 2; i <= 3; ++i) {
+        CAPTURE(i);
+        const std::filesystem::path file = logs.path() / ("walk" + std::to_string(i) + ".log");
+        REQUIRE(log::open_file(file));
+        walk({40, 20, 0}, t + 30.0);
+        log::close_file();
+        CHECK(clicks == 3);
+        CHECK(door.state == game::kSwitchOpen);
+        CHECK(refusals(file) == 1);
+    }
+    CHECK(t < 120.0); // all of it within kDoorOpenedSeconds of the shut
 }
 
 TEST_CASE("nav: a gate in pieces and doors that block while reading open are each clicked, once") {

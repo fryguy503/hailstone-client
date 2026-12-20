@@ -1,0 +1,37 @@
+# Phase two step 5's resume steps (tools/quest_probe_resume.inc; Hailstorm's client-resume.md, slice C5-0), each run
+# once against a server as it is before the resume slices land: no server grants capability bit 3 or sends
+# OP_HailstoneResume yet, so the steps that need an offer can only report "not offered", and a hello gets no answer
+# (no zone or world recognises it). The short faults end before any timer does, so the probe plays on. The faults that
+# end the link are rebind_death, silence_death and blackout_death. Any character; on a Hailstorm server and on a stock
+# EQEmu server alike. Since the client's CR1 the client asks for bit 3 itself: against a world with
+# World:HailstoneResume on, play it with `--nocap resume`. Not in tools/live_smoke.sh's default list
+# (tests/live/*.quest): name it.
+stop-on-fail
+resume status not-offered
+resume status not-granted
+# No offer, so nothing to send: the hello reports it.
+hello expect not-offered
+hello tampered expect not-offered
+hello first to owner expect not-offered
+# A hello with 96 zero bytes needs no offer. Today's zone and world identify no stream that opens with it.
+hello zero to zone expect no-answer
+hello zero to world expect no-answer
+hello replay to zone expect no-answer
+# The spawn table, kept as it was while nothing is sent again.
+spawn-dump
+spawn-mark
+wait 3
+expect-spawns-kept
+# Short faults: the probe stays in the zone, without a zone load.
+stall 5
+expect-state InZone
+silence 3
+wait 6
+expect-state InZone
+blackout 3
+wait 8
+expect-state InZone
+resume status
+expect-no-zone-load
+expect-spawns-kept
+spawn-dump

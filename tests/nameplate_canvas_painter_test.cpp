@@ -76,6 +76,38 @@ TEST_CASE("nameplate canvas painter: alpha composes and hidden or invalid comman
     CHECK(draw->VtxBuffer.Size == count);
 }
 
+TEST_CASE("nameplate canvas painter: overlays track the top of stock and offset custom captions") {
+    CanvasGui gui;
+    using namespace hailstone;
+    const glm::vec2 position{500, 300};
+    CHECK(app::nameplate_overlay_anchor(position, nullptr, 0) == position);
+    const auto highlighted = app::nameplate_overlay_anchor(position, nullptr, 20);
+    CHECK(highlighted.x == position.x);
+    CHECK(highlighted.y == doctest::Approx(277));
+    auto caption = model();
+    caption.bounds = {-80, -50, 200, 50};
+    caption.offset_x = 10;
+    caption.offset_y = -32;
+    const auto anchor = app::nameplate_overlay_anchor(position, &caption, 20);
+    CHECK(anchor == glm::vec2(530, 218));
+
+    auto icon = model();
+    icon.overlay = true;
+    icon.clickable = false;
+    icon.bounds = {-8, -20, 16, 16};
+    auto& command = icon.commands.emplace_back();
+    command.x0 = -8; command.y0 = -20; command.x1 = 8; command.y1 = -4;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    REQUIRE(app::paint_nameplate_canvas(*draw, icon, anchor, {}, 0.5f));
+    for (const auto& vertex : draw->VtxBuffer) {
+        CHECK(vertex.pos.x >= 522);
+        CHECK(vertex.pos.x <= 538);
+        CHECK(vertex.pos.y >= 198);
+        CHECK(vertex.pos.y <= 214);
+        CHECK(((vertex.col >> IM_COL32_A_SHIFT) & 255u) == 128u);
+    }
+}
+
 TEST_CASE("nameplate canvas painter: image handles are checked again at draw time") {
     CanvasGui gui;
     using namespace hailstone;

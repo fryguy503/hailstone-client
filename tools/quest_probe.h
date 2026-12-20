@@ -26,6 +26,7 @@
 //   expect-active TITLE / expect-done TITLE / expect-not-active TITLE
 //   expect-element TITLE N   element N (activity id) of the active task is done
 //   expect-item ITEMID / expect-no-item ITEMID / expect-chat TEXT (any chat line since the previous expect-chat)
+//   expect-no-chat TEXT      no chat line since the previous expect-chat or expect-no-chat holds TEXT (clears as well)
 //   addon-send NAME TEXT     sends TEXT to the zone's server add-on NAME (OP_HailstoneAddonMessage)
 //   expect-addon NAME TEXT   a message from the add-on NAME containing TEXT since the previous expect-addon
 //   cancel TITLE        abandons the active task
@@ -62,7 +63,16 @@
 //   camp                /camp: checks that the countdown started; the steps after it run during the countdown (a GM
 //                       character camps at once on EQEmu: say #gm off first)
 //   uncamp              /camp again, which ends the countdown: checks that we stay in the zone
+//   management-open / draft-npc ID|old|new / draft-quest PATH|old|new / expect-management TEXT
 //   expect-state STATE  the connection's state is STATE (InZone, Camping)
+//
+// The content feed (net/content_feed.h; a Hailstorm server). Each waits, up to 60 s, for the feed to bring it:
+//   expect-content-version N|any   the feed has applied content version N or later (any: some version)
+//   expect-spell-name ID TEXT      spell ID is named TEXT (the spell table's, with the server's rows)
+//   expect-dbstr TYPE ID TEXT      dbstr row ID of TYPE reads TEXT ("-": no text)
+//   expect-zone-name ID TEXT       zone ID's long or short name is TEXT ("-": the zone is unknown)
+//   expect-base-hp LEVEL CLASS VALUE   BaseData's base HP for the level and class (0: no row)
+//   expect-skill-cap CLASS SKILL LEVEL VALUE   the skill cap
 //
 // Fellowship, real estate and marketplace steps (tools/quest_probe_features.inc) call what the windows' buttons call:
 //   fs-create, fs-invite NAME (a spawn in the zone), fs-wait-invite, fs-answer yes|no, fs-expire-invite (left
@@ -75,17 +85,152 @@
 //   re-destroy-cursor ITEMID (/destroycursor: refused for a housing item or a bag, else destroyed), re-print
 //   mk-open, mk-close, mk-expect-wallet N, mk-quantity ENTRY N, mk-buy ENTRY [N [ITEMID]], mk-buy-refused ENTRY [N],
 //   mk-preview ENTRY, mk-inspect ENTRY (ENTRY: a catalog entry id, or a one-word name)
+//
+// Phase two step 4's steps (tools/quest_probe_step4.inc; Hailstorm's step4-plan.md, slice N0). A step marked (w) waits,
+// up to 60 s unless said, for what it names (a change applied on the server reaches the zone, then us); the others
+// check once. NAME is a spawn's name with underscores for spaces, compared without the trailing digits.
+//   group-invite NAME, group-wait-invite (150 s), group-answer yes|no: what the group window calls
+//   expect-group-member NAME / expect-no-group-member NAME (w)
+//   group-forge-decline NAME [REASON]   a raw OP_CancelInvite (0x2a50) from us to NAME with no invite (reason 3)
+//   group-forge-follow NAME             a raw OP_GroupFollow2 accepting an invite from NAME that never came
+//   group-forge-invite NAME             a raw OP_GroupInvite to NAME, sent even while an invite to us is open
+//   group-leave                         /disband with no invite open: leaves the group
+//   guild-invite NAME (/guildinvite), guild-wait-invite (150 s), guild-answer yes|no (within the client's 10 s)
+//   expect-guild ID|none, expect-guild-rank N (w)
+//   guild-forge-accept GUILDID INVITER RESPONSE   a raw OP_GuildInviteAccept naming us
+//   expect-account-status N (w)         the account status the connection holds and gates GM commands by (it lapses
+//                                       60 s after the last OP_HailstoneSettings unless refreshed; with capability
+//                                       bit 1 it is OP_HailstoneSession's and holds); the packets' last value is
+//                                       printed beside it
+//   quest-npcs                          asks for the zone's quest NPCs (0x1436) and waits for the answer (30 s)
+//   expect-quest-npc NAME [FLAGS] / expect-no-quest-npc NAME (w)   the client's list (pushes count); FLAGS 1 hand-ins,
+//                                       2 talks; "no" needs a good answer to have come in this zone
+//   zone-links                          asks for the zone links (0x1438) and waits for the answer (30 s)
+//   expect-zone-link FROM TO / expect-no-zone-link FROM TO (w)   zone ids or short names; pushes count
+//   fs-kit-categories [feed|file]       prints the Fellowship window's kit categories (the feed's domain 7, else the
+//                                       game folder's campsitecategories.txt); with feed or file, waits (w) until they
+//                                       come from there
+//   expect-kit-category ID LABEL (w), fs-kits-in ID N (w: the kits listed for category ID alone, asked again every 5 s;
+//                                       in a fellowship only: fs-create first)
+//   expect-policy LINE / expect-no-policy LINE (w)   the fed policy (domain 6) has LINE: "[section] key = value", or a
+//                                       line in any section without the "[section]"
+//   expect-rule SECTION.KEY VALUE (w)   the rule the client plays by (on / off for a switch)
+//   logout-now                          OP_Logout without OP_Camp, then drops the link (the run ends there)
+//   expect-spawn NAME / expect-no-spawn NAME (w, 10 s)
+//   expect-spawn NAME hold S            NAME is here now and stays S seconds: fails the moment it goes
+//   expect-item-name ITEMID TEXT (w)    every ITEMID in the possessions, bags and cursor is named TEXT (and one is held)
+//   expect-item-count ITEMID N (w)      the possessions, bags and cursor hold N of ITEMID (stacks by their count)
+//   expect-item-stat ITEMID FIELD VALUE (w)   FIELD hp, mana, ac, price, delay or damage, of every ITEMID held
+//   mark-stat FIELD, expect-stat-delta FIELD N (w)   FIELD max_hp, max_mana or max_endurance as the server last sent
+//                                       it; the delta from the last mark
+//   expect-aa-cost RANKID N / expect-no-aa RANKID (w)   the client's AA table
+//   expect-merchant-item ITEMID (w, 30 s)   the open merchant sells ITEMID
+//   expect-npc-name ID TEXT (w)         NPC spawn ID ("target": ours, "newest": the living NPC that arrived last) is named TEXT
+//   give-money NAME PLATINUM GOLD SILVER COPPER   near NAME, gives it that coin alone: checks the trade held it and
+//                                       ended (what the NPC did with it is for expect-chat; the purse is printed)
+//
+// Phase two step 5's resume steps (tools/quest_probe_resume.inc; Hailstorm's client-resume.md, slices C5-0, CR1, CR2,
+// CR3, CR4, CR5, CR6). The faults act on the zone session through GameConnection's testing calls (a blackout covers the resume
+// engine's attempt sessions too). With an offer held (bit 3 granted) the client's resume engine (CR3) resumes after a
+// fault shorter than the resume window; without one (a stock server, --nocap resume) each fault ends in the stock link
+// death (expect-link-death checks when).
+//   resume status [offered | not-offered | granted | not-granted | max-gap MS | offers N | merged | asks N |
+//                  resumed N | banner | takeovers N | cleared cast|nothing]
+//                                       prints bit 3 as asked and granted, the newest OP_HailstoneResume offer (token
+//                                       generation, expiry, targets), the packets by kind, the client's own view (the
+//                                       caps its hello asked for, its grant, the offer it holds), the longest gap
+//                                       between datagrams received since the zone-in and since the last status (which
+//                                       restarts it), and the last hello; then checks: offered (w; the client holds it
+//                                       too when granted), not-offered (neither the probe nor the client saw one),
+//                                       granted, not-granted (the probe's reading and the client's agree), max-gap (the
+//                                       gap since the last status), offers N (w: at least N this zone-in, generations
+//                                       rising), merged (w: a resync bracket of the zone's that closed after the last
+//                                       spawn-mark, inject-resync or merged step, closed by its end, with the zone's
+//                                       record count and id hash equal to the client's; an older or injected bracket
+//                                       is not judged; the client's merge is printed with the status: records in
+//                                       place, replaced, new, swept), asks N (the client sent exactly N resync
+//                                       requests this connection: CR5's trigger, after a stall of 10 s or more or a
+//                                       window back from 5 min minimized, only with bit 3 granted), resumed N (w: the
+//                                       client's resume engine, CR3, was accepted exactly N times this connection;
+//                                       the status prints the engine's state and its last resume), banner (the
+//                                       client's "Reconnecting to the zone..." banner showed since the last fault),
+//                                       takeovers N (w: exactly N resumes this connection were accepted with the
+//                                       failover bit, CR6; the status prints what the last one cleared), cleared
+//                                       cast|nothing (the last takeover ended a cast and none runs now, or cleared
+//                                       nothing)
+//   resume begin-cast GEM               casts gem GEM (1-12) on the current target and does not wait for it to land
+//                                       (w: until the gem is ready): checks the client is casting it and prints
+//                                       "RESUME: casting ..." with its cast time, for a crash brought on from outside
+//                                       while the cast runs (CR6)
+//   resume inject-offer held|ignored    hands the client an offer the zone never sent (one owner at 192.0.2.1:7000)
+//                                       as if it came on the zone stream: held with bit 3 granted, ignored without
+//                                       (a stock server). The client then holds it until the next zone-in or offer
+//   resume inject-resync swept|ignored  hands the client an empty resync bracket (begin of spawns, no record, end) as
+//                                       if the zone sent it: with bit 3 granted the client sweeps every spawn but its
+//                                       own and its eye (until the zone sends them again: a zone-in, a #resync);
+//                                       ignored without (a stock server: the spawn table is unchanged)
+//   resume inject-move followed|ignored hands the client a planned move (CR4) the zone never sent, as if it came on
+//                                       the zone stream: with bit 3 granted and an offer held the client sends the
+//                                       fence on the zone session and resumes at the move's target, here the held
+//                                       offer's own hosts with its token (a same-host resume on a server without
+//                                       planned moves: `resume status resumed N` follows it); ignored without (a
+//                                       stock server: no fence, no resume)
+//   rebind                              the zone session moves to a new local UDP port (a NAT rebinding, a Wi-Fi change)
+//   silence SECONDS                     the zone session drops every datagram that arrives, for SECONDS; it sends on
+//   blackout SECONDS                    the zone session (and a hello's session) drops everything both ways, for SECONDS
+//   stall SECONDS                       the frame blocks for SECONDS (the sessions' service threads go on); with
+//                                       bit 3 granted, a stall of 10 s or more makes the client ask for a resync (CR5)
+//                                       at the next frame (not in the first 5 s after the zone-in)
+//   expect-link-death MIN MAX           the zone link dies MIN to MAX seconds after the last rebind, silence, blackout
+//                                       or stall began (the run ends with it: make it the last step)
+//   find NAME [MIN_POINTS]              the /find path (OP_FindPersonRequest) to the nearest living spawn named NAME,
+//                                       without moving: waits (15 s) for the zone's OP_FindPersonReply and prints its
+//                                       path's points, without the destination the reply puts first and the end it
+//                                       repeats (find_path_points; the wire count is printed too): none, the zone has
+//                                       no path; two, the straight line of a zone without a path map or with
+//                                       Pathing:Find off; three or more, a path from the path map. Passes on any
+//                                       answer with at least MIN_POINTS points (default 0; 3 asks for the path map).
+//                                       For zone hosts' H5-5b (the path is worked on the host's pool threads)
+//   select-message granted|not-granted  capability bit 4 (Hailstorm's W5-4n: the refused entry's message at character
+//                                       select) as the probe reads world's handshake and as the client holds it
+//                                       (GameConnection::select_message_granted); both must say the same
+//   expect-no-zone-load                 no zone load (loading screen) and no zone-in since the run's start or the last
+//                                       expect-no-zone-load
+//   hello [newest|first|tampered|replay|zero|engine] [to owner|backup|zone|world|HOST:PORT]
+//         [expect accepted|refused [REASON]|no-answer|not-offered] [wait SECONDS]
+//                                       a raw resume hello (OP_HailstoneResumeRequest kind 1, 136 bytes) on a new
+//                                       session of its own: the newest offer's token, this zone-in's first (one that
+//                                       has expired after 120 s), the newest with a MAC bit flipped, the last hello's
+//                                       again, 96 zero bytes (no offer needed), or the token of the client's resume
+//                                       engine's last hello (CR3: replayed after its accept); to the newest offer's owner (else
+//                                       the zone's address), its backup, the zone, the world or HOST:PORT; waits 2 s
+//                                       (or SECONDS) for accepted or refused. A hello the probe cannot send (no offer)
+//                                       passes only with expect not-offered
+//   spawn-dump [FILE]                   prints every spawn by id with its incarnation and the id hash (resync end's:
+//                                       spawn_id_hash over every id in the table, own spawn and corpses included;
+//                                       also printed without the own spawn); FILE also gets the lines
+//   spawn-mark, expect-spawns-kept [ignore NAME|NAME]   every spawn marked is still here with the same incarnation
+//                                       (no zone-in replaced it; with the client's resync merge, CR2, a resync's record
+//                                       of the same identity keeps it), except those whose names hold NAME
+// playprobe's --cap NAME / --nocap NAME put a capability bit into the world login's hello or leave it out (resume is
+// bit 3, which the client asks for itself since CR1: --nocap resume leaves it out); resume status prints what world
+// granted.
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <glm/geometric.hpp>
@@ -93,15 +238,27 @@
 #include "game/combat.h"
 #include "game/coords.h"
 #include "game/marketplace.h"
+#include "game/mechanics/tables.h"
+#include "game/zone_names.h"
 #include "game/real_estate.h"
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "game/zoning.h"
 #include "net/addon_message_packets.h"
 #include "net/game_connection.h"
+#include "net/group_packets.h"
+#include "net/movement_packets.h"
 #include "net/opcodes.h"
+#include "net/packet_io.h"
+#include "net/quest_npc_packets.h"
+#include "net/settings_packets.h"
+#include "net/social_packets.h"
 #include "net/spell_packets.h"
+#include "net/zone_link_packets.h"
 #include "net/zone_packets.h"
+#include "net/session.h"
+#include "quest_probe_checks.h"
+#include "resume_probe_checks.h"
 
 namespace hailstone::probe {
 
@@ -129,6 +286,8 @@ public:
     }
 
     bool active() const { return active_; }
+    // The game folder the kit category steps read (the window's campsitecategories.txt).
+    void set_game_dir(const GameDir* game) { game_ = game; }
     bool camping() const { return camping_; } // a camp step's countdown is running
     bool busy() const { return active_ && !done_; }
 
@@ -151,6 +310,8 @@ public:
             if (auto m = net::decode_addon_message(p)) addon_msgs_.push_back(std::move(*m));
             return;
         }
+        if (active_) tap_step4(p);
+        if (active_) tap_resume(p);
         if (!active_ || !player_) return;
         const net::Op op = net::from_wire(p.opcode);
         if (op == net::Op::Damage) {
@@ -221,6 +382,8 @@ public:
                 conn.move_to_zone(m);
             });
         }
+        zone_in_step4();
+        zone_in_resume();
         zoned_ = true;
         since_ = Clock::now();
     }
@@ -228,6 +391,13 @@ public:
     void step(net::GameConnection& conn) {
         if (!active_ || done_) return;
         auto now = Clock::now();
+        if (!zone_count_started_) {
+            // expect-no-zone-load counts from the run's first step: the zone-in that started it is not one.
+            zone_count_started_ = true;
+            zone_loads_ = zone_ins_ = 0;
+            zone_load_names_.clear();
+        }
+        resume_sample(conn, now);
         if (now < wait_until_) return;
         if (index_ >= lines_.size()) {
             finish_run();
@@ -273,10 +443,94 @@ public:
 
     bool all_passed() const { return failed_ == 0 && index_ >= lines_.size(); }
 
+    // ---- the resume steps' view of the run (tools/quest_probe_resume.inc), from playprobe ----
+    // The caps our world login's hello asked for (after --cap / --nocap), and the world it logged in to.
+    void set_hello_caps(std::uint32_t caps) { hello_caps_ = caps; }
+    void set_world_endpoint(std::string host, std::uint16_t port) { world_endpoint_ = {std::move(host), port}; }
+    // The connection asked for a zone's files to load (the loading screen): expect-no-zone-load counts it.
+    void zone_load(const std::string& zone) {
+        ++zone_loads_;
+        zone_load_names_.push_back(zone);
+    }
+    // The connection ended while a hello step waits for its answer (resume_probe_checks.h link_loss_action): an
+    // attach closes the old game session as it answers, so the close may come first. True while playprobe should
+    // keep ticking (the hello's own session still runs, called again each tick); false once the step is judged, or
+    // when no hello waits, and playprobe then calls link_lost and stops.
+    bool link_lost_in_hello(net::GameConnection& conn) {
+        if (!active_ || done_ || index_ >= lines_.size()) return false;
+        std::istringstream words(lines_[index_]);
+        std::string cmd, rest;
+        words >> cmd;
+        std::getline(words >> std::ws, rest);
+        const auto now = Clock::now();
+        const auto step_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - started_).count();
+        switch (link_loss_action(cmd, phase_, step_ms, std::int64_t{step_seconds(cmd, rest)} * 1000)) {
+        case LinkLossAction::Stop: return false;
+        case LinkLossAction::HelloTimedOut:
+            finish_hello("hello " + std::to_string(hello_attempts_) + " to " + hello_where_ +
+                             ": timed out after the game session closed",
+                         false);
+            return false;
+        case LinkLossAction::WaitForHello: break;
+        }
+        if (link_lost_at_ == Clock::time_point{}) {
+            link_lost_at_ = now;
+            std::printf("  RESUME: the game session closed during hello %u (%s); waiting for the hello's answer\n",
+                        hello_attempts_, conn.error().c_str());
+        }
+        const auto step = index_;
+        hello_step(conn, rest, now);
+        return index_ == step; // not judged yet
+    }
+
+    // The connection ended (playprobe's loop stops): an expect-link-death step waiting for it passes or fails here.
+    void link_lost(const net::GameConnection& conn) {
+        if (!active_ || done_ || index_ >= lines_.size()) return;
+        std::istringstream words(lines_[index_]);
+        std::string cmd, rest;
+        words >> cmd;
+        std::getline(words >> std::ws, rest);
+        if (cmd != "expect-link-death") return;
+        // A hello's attach closed the game session before it was judged: the link died then.
+        const auto now = link_lost_at_ != Clock::time_point{} ? link_lost_at_ : Clock::now();
+        if (phase_ == 0) std::printf("  QUEST [%zu] %s\n", index_ + 1, lines_[index_].c_str());
+        if (fault_at_ == Clock::time_point{}) start_fault("expect-link-death", now);
+        const auto a = link_death_args(rest);
+        const auto t = since_fault(now);
+        check(link_death_passes(conn.error(), t, a),
+              "the connection ended " + std::to_string(t) + " ms after " + fault_what_ + ": " + conn.error());
+        next();
+        if (index_ >= lines_.size()) finish_run();
+    }
+
 private:
     void run(net::GameConnection& conn, const std::string& cmd, const std::string& rest, Clock::time_point now) {
         const auto& w = conn.world();
-        if (cmd == "say") {
+        if (cmd == "management-open") {
+            check(conn.open_server_management(), "management request sent");
+            pause(now, 1500);
+        } else if (cmd == "expect-management") {
+            const auto& receipt = conn.server_management_message();
+            check(!conn.server_management_saving() && !rest.empty() && receipt.find(rest) != std::string::npos,
+                  "management reply " + receipt);
+            next();
+        } else if (cmd == "draft-npc" || cmd == "draft-quest") {
+            const auto& snapshot = conn.server_management_snapshot();
+            const auto split = rest.find('|');
+            const auto second = split == std::string::npos ? split : rest.find('|', split + 1);
+            bool sent = false;
+            if (snapshot && second != std::string::npos) {
+                const std::string kind = cmd == "draft-npc" ? "draft_npc" : "draft_quest";
+                const net::ServerManagementEdit fields[] = {
+                    {kind, "target", rest.substr(0, split)},
+                    {kind, "before", rest.substr(split + 1, second - split - 1)},
+                    {kind, "after", rest.substr(second + 1)}
+                };
+                sent = conn.save_server_management(snapshot->revision, fields);
+            }
+            check(sent, "management draft sent");
+            pause(now, 1500);
+        } else if (cmd == "say") {
             conn.say(rest);
             pause(now, 1500);
         } else if (cmd == "wait") {
@@ -493,11 +747,13 @@ private:
             bool have = find_item(conn, static_cast<std::uint32_t>(std::strtoul(rest.c_str(), nullptr, 10))).has_value();
             check(cmd == "expect-item" ? have : !have, "item " + rest + (have ? " in the inventory" : " not in the inventory"));
             next();
-        } else if (cmd == "expect-chat") {
+        } else if (cmd == "expect-chat" || cmd == "expect-no-chat") {
+            // Both check, then clear, the chat lines seen since the last chat step.
             std::string want = lower(rest);
             bool ok = std::any_of(chat_.begin(), chat_.end(), [&](const std::string& c) { return c.find(want) != std::string::npos; });
             chat_.clear();
-            check(ok, "chat \"" + rest + "\"");
+            if (cmd == "expect-chat") check(ok, "chat \"" + rest + "\"");
+            else check(!ok, ok ? "chat \"" + rest + "\" was seen" : "no chat \"" + rest + "\"");
             next();
         } else if (cmd == "addon-send" || cmd == "expect-addon") {
             const auto sp = rest.find(' ');
@@ -688,7 +944,81 @@ private:
             std::erase(want, ' ');
             check(state == want, std::string("state ") + net::to_string(conn.state()));
             next();
-        } else if (!feature(conn, cmd, rest, now)) {
+        } else if (cmd.rfind("expect-content-", 0) == 0 || cmd == "expect-spell-name" || cmd == "expect-dbstr" ||
+                   cmd == "expect-zone-name" || cmd == "expect-base-hp" || cmd == "expect-skill-cap") {
+            content(conn, cmd, rest, now);
+        } else if (!step4(conn, cmd, rest, now) && !resume_step(conn, cmd, rest, now) && !feature(conn, cmd, rest, now)) {
+            check(false, "unknown step \"" + cmd + "\"");
+            next();
+        }
+    }
+
+    // The content feed's steps: what the connection's tables answer now, polled until it is what the step names.
+    void content(net::GameConnection& conn, const std::string& cmd, const std::string& rest, Clock::time_point now) {
+        std::istringstream in(rest);
+        // The words after the step's numbers, as one text.
+        const auto text_after = [&in] {
+            std::string text;
+            std::getline(in >> std::ws, text);
+            return text;
+        };
+        const std::string feed = conn.content_feed() ? "" : " (the server offers no content feed)";
+        if (cmd == "expect-content-version") {
+            const std::uint32_t want = rest == "any" ? 1 : static_cast<std::uint32_t>(std::strtoul(rest.c_str(), nullptr, 10));
+            until(conn.content_feed() && conn.content_version() >= want && conn.content_version() != 0,
+                  "content version " + std::to_string(conn.content_version()) + ", " +
+                      std::to_string(conn.content_rows()) + " rows (wanted " + rest + ")" + feed,
+                  now, 0);
+        } else if (cmd == "expect-spell-name") {
+            std::uint32_t id = 0;
+            in >> id;
+            const std::string want = text_after();
+            const game::SpellData* spell = conn.spell_table().get(id);
+            until(spell && spell->name == want,
+                  "spell " + std::to_string(id) + " is " + (spell ? "\"" + spell->name + "\"" : std::string("unknown")) +
+                      " (wanted \"" + want + "\")" + feed,
+                  now, 0);
+        } else if (cmd == "expect-dbstr") {
+            std::uint32_t type = 0, id = 0;
+            in >> type >> id;
+            std::string want = text_after();
+            if (want == "-") want.clear();
+            const std::string have = conn.strings().db_string(id, type);
+            until(have == want,
+                  "dbstr " + std::to_string(type) + ":" + std::to_string(id) + " is \"" + have + "\" (wanted \"" + want +
+                      "\")" + feed,
+                  now, 0);
+        } else if (cmd == "expect-zone-name") {
+            std::uint32_t id = 0;
+            in >> id;
+            std::string want = text_after();
+            if (want == "-") want.clear();
+            const std::string long_name = game::zone_long_name(id), short_name = game::zone_short_name(id);
+            until(want.empty() ? short_name.empty() && long_name.empty() : long_name == want || short_name == want,
+                  "zone " + std::to_string(id) + " is \"" + long_name + "\" (" + short_name + "), wanted \"" + want +
+                      "\"" + feed,
+                  now, 0);
+        } else if (cmd == "expect-base-hp") {
+            int level = 0;
+            std::uint32_t cls = 0;
+            double want = 0;
+            in >> level >> cls >> want;
+            const auto* row = conn.stat_tables().class_levels.row(level, cls);
+            const double have = row ? row->base_hp : 0.0;
+            until(std::abs(have - want) < 0.0005,
+                  "base HP of level " + std::to_string(level) + " class " + std::to_string(cls) + " is " +
+                      std::to_string(have) + " (wanted " + std::to_string(want) + ")" + feed,
+                  now, 0);
+        } else if (cmd == "expect-skill-cap") {
+            std::uint32_t cls = 0, skill = 0, level = 0;
+            std::int32_t want = 0;
+            in >> cls >> skill >> level >> want;
+            const std::int32_t have = conn.stat_tables().skill_caps.cap(cls, skill, level);
+            until(have == want,
+                  "skill cap of class " + std::to_string(cls) + " skill " + std::to_string(skill) + " level " +
+                      std::to_string(level) + " is " + std::to_string(have) + " (wanted " + std::to_string(want) + ")" + feed,
+                  now, 0);
+        } else {
             check(false, "unknown step \"" + cmd + "\"");
             next();
         }
@@ -1078,6 +1408,11 @@ private:
 
     static int step_seconds(const std::string& cmd, const std::string& rest) {
         if (cmd == "zone" || cmd == "memorize") return 60;
+        if (const int s = step4_seconds(cmd, rest)) return s;
+        if (const int s = resume_seconds(cmd, rest)) return s;
+        if (cmd.rfind("expect-content-", 0) == 0 || cmd == "expect-spell-name" || cmd == "expect-dbstr" ||
+            cmd == "expect-zone-name" || cmd == "expect-base-hp" || cmd == "expect-skill-cap")
+            return 60; // a change applied on the server reaches the zone, then us
         if (cmd == "kill") return 30 * std::max(1, count_arg(rest));
         if (cmd == "melee") return 120;
         if (cmd == "cast") return 60;  // room for a fizzle's recasts
@@ -1090,13 +1425,14 @@ private:
         return 20;
     }
 
-    // #goto beside the nearest living spawn named NAME (case-insensitive; '_' or ' '); remembers it in target_.
-    bool go_near(net::GameConnection& conn, const std::string& name) {
+    // The nearest living spawn (not ourselves) whose name holds NAME (case-insensitive; '_' or ' '; "a|b|c": any of
+    // them); 0 for none.
+    std::uint32_t nearest_named(const net::GameConnection& conn, const std::string& name) const {
         const auto& w = conn.world();
         std::string want = lower(name);
         std::replace(want.begin(), want.end(), ' ', '_');
         float best = 1e30f;
-        target_ = 0;
+        std::uint32_t found = 0;
         for (const auto& [id, s] : w.spawns) {
             if (s.is_corpse || id == w.player_id) continue;
             std::string n = lower(s.name);
@@ -1110,8 +1446,15 @@ private:
             }
             if (!match) continue;
             float d = glm::distance(s.position, pos_);
-            if (d < best) { best = d; target_ = id; }
+            if (d < best) { best = d; found = id; }
         }
+        return found;
+    }
+
+    // #goto beside the nearest living spawn named NAME (case-insensitive; '_' or ' '); remembers it in target_.
+    bool go_near(net::GameConnection& conn, const std::string& name) {
+        const auto& w = conn.world();
+        target_ = nearest_named(conn, name);
         if (!target_) return false;
         moved_ = false;
         conn.say(goto_text(beside(w.spawns.at(target_))));
@@ -1242,6 +1585,8 @@ private:
     }
 
 #include "quest_probe_features.inc"
+#include "quest_probe_step4.inc"
+#include "quest_probe_resume.inc"
 
     std::vector<std::string> lines_;
     std::vector<std::string> chat_;
@@ -1283,6 +1628,15 @@ private:
     std::uint32_t item_count_ = 0;
     glm::vec3 pos_{0.0f};
     Clock::time_point wait_until_{}, started_{}, since_{};
+    // Phase two step 4 (quest_probe_step4.inc).
+    const GameDir* game_ = nullptr;
+    std::optional<int> account_status_;            // from the last OP_HailstoneSettings / OP_HailstoneSession
+    std::uint32_t quest_npc_replies_ = 0, zone_link_replies_ = 0, replies_before_ = 0;
+    std::map<std::string, std::int64_t> stat_marks_; // mark-stat
+    Purse give_purse_;                             // give-money
+    Clock::time_point kits_asked_{};               // fs-kits-in
+    Clock::time_point hold_from_{};                // expect-spawn NAME hold S
+    std::vector<std::uint32_t> spawn_arrivals_;    // spawn ids by arrival, oldest first (expect-npc-name newest)
 };
 
 } // namespace hailstone::probe

@@ -1,0 +1,24 @@
+# Slice N8c (C1), live, on Hailstorm with N8c's server half (capability bit 1): the client policy is the feed's
+# (domain 6) and an applied change reaches the rules the client plays by in this zone, without zoning; the account
+# status OP_HailstoneSession pushed still holds after 90 s idle (the settings reply's lapsed after 60 s). A GM of
+# status 255. Played with --server-files DIR (map.vanilla is a saved profile's rule; without it only commands, TLOs,
+# fast camp and [qol] are read, as a transient login's) and --seconds 300.
+# Before it: Hailstorm's utils/hailstone_native/smoke/policy_edit.sql on the content database ([map] vanilla = on,
+# [qol] npc_level = off, not applied; it assumes the policy held neither). After it: policy_restore.sql, then
+# policy_restore.quest (both Hailstorm's), then policy_live_restore.quest here.
+zone qeynos2
+wait 3
+expect-account-status 255
+# Not applied yet: the rules are the policy as it was.
+expect-rule map.vanilla off
+expect-rule qol.npc_level on
+say #content apply
+wait 5
+expect-chat Content applied
+# The zone's notice, the transfer, the rules made again: in this zone.
+expect-policy vanilla = on
+expect-rule map.vanilla on
+expect-rule qol.npc_level off
+# The status from OP_HailstoneSession does not lapse.
+wait 90
+expect-account-status 255

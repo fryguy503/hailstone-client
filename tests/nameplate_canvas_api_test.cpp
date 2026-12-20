@@ -589,6 +589,54 @@ TEST_CASE("nameplate canvas registry: fallback claims retain indexes and skip fu
     CHECK(output.empty());
 }
 
+TEST_CASE("nameplate canvas registry: captions keep their budget before competing overlays") {
+    NameplateCanvasRegistry registry;
+    auto frame = canvas_frame(4);
+    frame.candidates.back().context.target = true;
+    CanvasCommand box;
+    box.kind = CanvasCommandKind::Rect;
+    box.x1 = box.y1 = 10;
+    box.rounding = 1;
+    const auto per_caption = kCanvasMaxModelVertices / canvas_command_vertices(box);
+    REQUIRE(per_caption * frame.candidates.size() * canvas_command_vertices(box) == kCanvasMaxFrameVertices);
+    const auto model = [&](const NameplateCanvasCandidate& candidate, std::size_t count, bool overlay) {
+        NameplateCanvasModel result;
+        result.token = candidate.token;
+        result.bounds = {0, 0, 10, 10};
+        result.overlay = overlay;
+        result.clickable = !overlay;
+        result.commands.assign(count, box);
+        return result;
+    };
+    const auto first = registry.add("first", [&](const auto& current) {
+        return std::vector{model(current.candidates.front(), 1, true)};
+    });
+    const auto second = registry.add("second", [&](const auto& current) {
+        return std::vector{model(current.candidates.front(), 1, true), model(current.candidates.back(), 1, true)};
+    });
+    std::size_t spare = 0;
+    const auto captions = registry.add("captions", [&](const auto& current) {
+        CHECK(current.already_claimed.none());
+        std::vector<NameplateCanvasModel> result;
+        for (const auto& c : current.candidates) result.push_back(model(c, per_caption, false));
+        result.front().commands.resize(per_caption - spare);
+        return result;
+    }, {}, true);
+    for (; spare <= 2; ++spare) {
+        const auto result = registry.frame(frame);
+        REQUIRE(result.size() == 4 + spare);
+        for (std::size_t i = 0; i < 4; ++i) CHECK(result[i].owner == captions);
+        if (spare >= 1) {
+            CHECK(result[4].owner == second);
+            CHECK(result[4].candidate_index == 3);
+        }
+        if (spare == 2) {
+            CHECK(result[5].owner == first);
+            CHECK(result[5].candidate_index == 0);
+        }
+    }
+}
+
 TEST_CASE("nameplate canvas registry: numeric aliases never claim a current candidate") {
     NameplateCanvasRegistry registry;
     auto frame = canvas_frame(3);
@@ -636,4 +684,37 @@ TEST_CASE("nameplate canvas registry: frame-borrowed commands use the normal val
     CHECK(registry.frame(frame).empty());
     commands.assign(kCanvasMaxCommands + 1, {});
     CHECK(registry.frame(frame).empty());
+}
+
+TEST_CASE("nameplate canvas registry: retiring a hide provider restores the overlay in the same frame") {
+    NameplateCanvasRegistry registry;
+    auto frame = canvas_frame();
+    const auto hide = registry.add("hide", [](const auto& current) {
+        NameplateCanvasModel model;
+        model.token = current.candidates.front().token;
+        model.hide = true;
+        model.clickable = false;
+        return std::vector{model};
+    });
+    bool retire = false;
+    const auto icon = registry.add("icon", [&](const auto& current) {
+        if (retire) registry.remove(hide);
+        NameplateCanvasModel model;
+        model.token = current.candidates.front().token;
+        model.bounds = {0, 0, 10, 10};
+        model.overlay = true;
+        model.clickable = false;
+        CanvasCommand box;
+        box.kind = CanvasCommandKind::Rect;
+        box.x1 = box.y1 = 10;
+        model.commands.push_back(box);
+        return std::vector{model};
+    });
+    const auto hidden = registry.frame(frame);
+    REQUIRE(hidden.size() == 1);
+    CHECK(hidden.front().owner == hide);
+    retire = true;
+    const auto visible = registry.frame(frame);
+    REQUIRE(visible.size() == 1);
+    CHECK(visible.front().owner == icon);
 }

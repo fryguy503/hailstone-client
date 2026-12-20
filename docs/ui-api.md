@@ -607,6 +607,12 @@ API 1.6 adds `addons.Policy()` and `addons.PolicyAction(action, serial)` (flat `
 
 ## Server Management
 
+When the view has `drafts` enabled, the trusted Modern window can submit a single exact quest text replacement
+or NPC rename for web review. Action 4 uses the save envelope with three fields named `target`, `before` and
+`after` in `draft_quest` or `draft_npc`. Only send this action after the server advertises the
+`; hailstorm-drafts-v1` trailing comment. The reply carries a receipt and leaves the policy snapshot intact.
+
+
 The built-in Modern pack uses `serverManagement` for GM policy editing. The encounter grants access using the
 account's server-side status. This module is closed to add-on code and custom interface packs.
 

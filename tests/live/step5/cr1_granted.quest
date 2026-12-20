@@ -1,0 +1,9 @@
+# Hailstorm's step5-plan.md, slice C5-1c (the client's change CR1): played WITHOUT --cap against a world with
+# World:HailstoneResume on. The client asks for bit 3 itself now, so world grants it; the probe's reading and the
+# client's own (GameConnection::resume_granted) must agree. An offer handed to the client as if the zone sent it is
+# held. Before the server's offers (slice C5-3) the zone sends none; from C5-3 on, `resume status offered` (the zone's
+# offer, held by the client too) is the check to add. Any character. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status granted
+resume inject-offer held
+resume status

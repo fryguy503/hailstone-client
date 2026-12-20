@@ -38,7 +38,16 @@ public:
     bool load(const GameDir& game);
     std::size_t parse(std::string_view text);
     const ClassLevelRow* row(int level, std::uint32_t cls) const;
-    void set(int level, std::uint32_t cls, const ClassLevelRow& r); // one row (tests)
+    void set(int level, std::uint32_t cls, const ClassLevelRow& r); // one row (tests; the content feed's)
+    // One BaseData.txt line read as parse() reads it: its level, class and row; nullopt for a level above 100.
+    struct Line {
+        int level = 0;
+        std::uint32_t cls = 0;
+        ClassLevelRow row;
+    };
+    static std::optional<Line> parse_line(std::string_view line);
+    // The row gone: lookups answer as for a pair without a line.
+    void erase(int level, std::uint32_t cls);
     bool empty() const { return rows_.empty(); }
 
 private:
@@ -57,6 +66,9 @@ public:
     // EQ_Skill::MinLevel[cls] for skills 0..77, classes 1..35: the first level
     // 1..100 whose cap is non-zero, else 0 (0x5baa20 / 0x4a8f00).
     std::int32_t min_level(std::uint32_t skill, std::uint32_t cls) const;
+    // One cap (the content feed's rows): false outside the table (parse()'s bounds). A table never loaded is made,
+    // all zero, first.
+    bool set(std::uint32_t cls, std::uint32_t skill, std::uint32_t level, std::int32_t cap);
     bool empty() const { return caps_.empty(); }
 
 private:

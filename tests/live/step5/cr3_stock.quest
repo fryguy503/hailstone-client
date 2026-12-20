@@ -1,0 +1,21 @@
+# Hailstorm's step5-plan.md, slice C5-4c (the client's change CR3), the stock check: on a stock EQEmu server
+# (hts-server), on a Hailstorm world with World:HailstoneResume off, or with playprobe --nocap resume against one with
+# it on, bit 3 is not granted, no offer is held, and an offer handed to the client as if the zone sent it is ignored:
+# the client never resumes. A short silence is ridden out by the reliable layer as before (no hello, no banner, no
+# zone load), and a rebind ends in the stock link death (the zone's OP_OutOfSession answers the client's 15 s
+# keepalive at the latest). The run ends with the link death; wait before the next login of the account. Any
+# character; about a minute. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status not-granted
+resume status not-offered
+resume inject-offer ignored
+wait 4
+expect-no-zone-load
+silence 5
+wait 8
+expect-state InZone
+resume status resumed 0
+resume status
+expect-no-zone-load
+rebind
+expect-link-death 0 40

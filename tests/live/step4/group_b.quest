@@ -1,0 +1,6 @@
+# Phase two step 4's group steps, the invited side (see group_a.quest). Starts within 20 s of group_a.quest.
+zone qeynos2
+group-wait-invite
+group-answer yes
+expect-group-member ProbeA
+wait 10

@@ -1,0 +1,7 @@
+ok
+--- client
+[tlos]
+addon_allow = owner/repo:Spawn
+allow = Me, Target, Math
+block = Spawn
+default = deny

@@ -70,7 +70,10 @@ std::optional<std::string> server_file_destination(std::string_view path, bool* 
 // With [assets] player = off in the server's hailstone.cfg (plugin/policy.h): the files of servers/<profile>/assets/
 // that count, as GameDir names (normalized, relative to assets/), the server's own. nullopt: every file counts (no
 // hailstone.cfg, or it allows the player's). Textures always count (asset_counts).
-std::optional<std::set<std::string>> server_asset_only(const std::filesystem::path& profile_dir);
+// `rules`, when given, decide [assets] player in place of the folder's hailstone.cfg (a Hailstorm server's policy
+// from the content feed, GameConnection::server_policy_fed()).
+std::optional<std::set<std::string>> server_asset_only(const std::filesystem::path& profile_dir,
+                                                       const plugin::Rules* rules = nullptr);
 
 // The server's rules as its last login left them in `profile_dir` (its hailstone.cfg and the files recorded with
 // their hashes), marked provisional (plugin/policy.h): what may run before this login's zone-in has checked the

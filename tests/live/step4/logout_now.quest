@@ -1,0 +1,7 @@
+# Phase two step 4's logout-now step: OP_Logout without OP_Camp, then the link dropped. Before N8b the zone logs the
+# character out at once; after it a character in combat stays linkdead (the native slice's camp_forge_a/b.quest).
+# The run ends with the step; a second playprobe (or #who) checks what the zone did. A second probe checks it with
+# "expect-spawn NAME hold 10" (present, and still present 10 s on: a plain expect-spawn passes on a despawn that has
+# yet to reach it) or "wait 3" then "expect-no-spawn NAME".
+zone qeynos2
+logout-now

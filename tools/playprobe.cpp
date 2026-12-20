@@ -15,6 +15,16 @@
 //                      nearest zone-line region leading to zone id Z (0 = any)
 //                      and let the client's zone-line trigger zone us there
 //   --debug 1          log unhandled packets
+//   --build TEXT       the Hailstone hello (OP_SendLoginInfo) names TEXT as the client's build, not this one's
+//                      (a server's minimum build); no effect on a login without the hello
+//   --cap NAME         the Hailstone hello asks for capability NAME too (feed, policy, live-tables, resume,
+//                      select-message, or a bit number); --nocap NAME leaves it out (--nocap resume: a probe without
+//                      bit 3). Each may repeat
+//   --content-cache DIR  keep the content feed's cache (feed.bin) in DIR between runs, as a saved server's profile
+//                      does; without it the fed rows last for the run (net/content_feed.h)
+//   --server-files DIR the server's client files (its hailstone.cfg, scripts, plugins, assets) are fetched into DIR at
+//                      the zone-in and its policy is read as a saved server profile's (net/server_files.h); without it
+//                      none are fetched, and only a Hailstorm server's fed policy is read, as a transient login's
 //   --load-stall MS    block MS milliseconds when the zone's files would load,
 //                      as the client's zone loading does (testing the session)
 //   --fight-nearest L  target the nearest NPC of level <= L, consider it, walk
@@ -27,7 +37,7 @@
 //   spell checks: --spells, --spell-gem, --spell-med (tools/spell_probe.h)
 //   group / pet checks: --group-accept, --group-invite, --gsay, --group-leave,
 //   --pet-test (tools/group_probe.h)
-//   merchants, hail and trade: --shop, --list-merchants, --hail, --handin,
+//   merchants, hail and trade: --shop, --shop-fallback, --list-merchants, --hail, --handin,
 //   --trade-with, --trade-accept (tools/shop_probe.h)
 //   bank, coin moves and stack splits: --bank, --bank-keep; the bank as last seen: --bank-file (tools/bank_probe.h)
 //   AAs, training, tasks and combines: --aa, --train, --task, --combine, --object (tools/progress_probe.h)
@@ -42,6 +52,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <fstream>
 #include <cstdlib>
 #include <random>
@@ -71,6 +82,7 @@
 #include "social_probe.h"
 #include "augment_probe.h"
 #include "quest_probe.h"
+#include "resume_probe_checks.h"
 #include "game/server_ext_chain.h"
 #include "platform/paths.h"
 #include "platform/private_file.h"
@@ -159,6 +171,8 @@ int main(int argc, char** argv) {
     int book_step = 0;
     net::ConnectionOptions copts;
     std::string auth_key;                                              // --auth-key, for the NMS plugin
+    std::optional<std::string> hello_build;                            // --build
+    std::uint32_t caps_add = 0, caps_remove = 0;                       // --cap, --nocap
     std::filesystem::path plugin_dir = platform::install_dir() / "hailstone" / "plugins"; // --plugins
     probe::ItemProbe items;
     probe::SpellProbe spells;
@@ -189,6 +203,14 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--debug") && std::atoi(argv[i + 1])) log::set_level(log::Level::Debug);
         else if (!std::strcmp(argv[i], "--auth-key")) auth_key = argv[i + 1];
         else if (!std::strcmp(argv[i], "--plugins")) plugin_dir = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--content-cache")) copts.content_cache_dir = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--server-files")) copts.server_files_dir = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--build")) hello_build = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--cap") || !std::strcmp(argv[i], "--nocap")) {
+            const auto bit = probe::cap_mask(argv[i + 1]);
+            if (!bit) { std::fprintf(stderr, "%s: no capability named %s\n", argv[i], argv[i + 1]); return 2; }
+            (argv[i][2] == 'c' ? caps_add : caps_remove) |= *bit;
+        }
         else if (!std::strcmp(argv[i], "--race")) create_race = static_cast<std::uint32_t>(std::atoi(argv[i + 1]));
         else if (!std::strcmp(argv[i], "--class")) create_class = static_cast<std::uint32_t>(std::atoi(argv[i + 1]));
         else if (!spells.option(argv[i], argv[i + 1]) && !group.option(argv[i], argv[i + 1]) && !shop.option(argv[i], argv[i + 1]) && !bank.option(argv[i], argv[i + 1]) && !progress.option(argv[i], argv[i + 1]) && !market.option(argv[i], argv[i + 1]) && !social.option(argv[i], argv[i + 1]) && !augment.option(argv[i], argv[i + 1]) && !quest.option(argv[i], argv[i + 1])) items.option(argv[i], argv[i + 1]);
@@ -196,6 +218,7 @@ int main(int argc, char** argv) {
     const char* gd = std::getenv("EQ_GAME_DIR");
     if (!gd) { std::fprintf(stderr, "set EQ_GAME_DIR\n"); return 2; }
     GameDir game(gd);
+    quest.set_game_dir(&game);
 
     net::LoginClient login;
     login.start(host, port, user, pass);
@@ -234,6 +257,26 @@ int main(int argc, char** argv) {
     policy.set(plugin::Rules{});
     auto extensions = std::make_shared<game::ExtensionChain>();
     copts.hooks = &hooks;
+    if (hello_build) {
+        // The world login's hello names another build: the packet leaves through the hooks like any other.
+        hooks.on_packet(hooks.new_owner("playprobe --build"), plugin::Stream::World, plugin::Direction::Out,
+                        net::to_wire(net::Op::SendLoginInfo), [&hello_build](net::AppPacket& p) {
+                            if (probe::set_hello_build(p, *hello_build))
+                                std::printf("  the hello names build \"%s\"\n", hello_build->c_str());
+                            return plugin::Flow::Continue;
+                        });
+    }
+    quest.set_hello_caps((net::kClientCaps | caps_add) & ~caps_remove);
+    quest.set_world_endpoint(ticket.world_host, ticket.world_port);
+    if (caps_add || caps_remove) {
+        // The world login's hello asks for other capabilities: the packet leaves through the hooks like any other.
+        hooks.on_packet(hooks.new_owner("playprobe --cap"), plugin::Stream::World, plugin::Direction::Out,
+                        net::to_wire(net::Op::SendLoginInfo), [caps_add, caps_remove](net::AppPacket& p) {
+                            if (const auto caps = probe::set_hello_caps(p, caps_add, caps_remove))
+                                std::printf("  the hello asks for caps 0x%x\n", *caps);
+                            return plugin::Flow::Continue;
+                        });
+    }
     copts.plugins = extensions;
     bank.configure(copts);
     net::GameConnection conn(game, copts);
@@ -290,9 +333,12 @@ int main(int argc, char** argv) {
     while (Clock::now() < deadline) {
         conn.update();
         hooks.pulse();
-        if (auto z = conn.take_zone_to_load(); z && load_stall > 0) {
-            std::printf("  stalling %d ms as if loading %s\n", load_stall, z->c_str());
-            std::this_thread::sleep_for(std::chrono::milliseconds(load_stall));
+        if (auto z = conn.take_zone_to_load()) {
+            quest.zone_load(*z);
+            if (load_stall > 0) {
+                std::printf("  stalling %d ms as if loading %s\n", load_stall, z->c_str());
+                std::this_thread::sleep_for(std::chrono::milliseconds(load_stall));
+            }
         }
         if (conn.state() != last) {
             last = conn.state();
@@ -313,7 +359,16 @@ int main(int argc, char** argv) {
             if (t.rfind("You have slain", 0) == 0) killed = true;
             if (t.rfind("You have been slain", 0) == 0 || t == "You died.") died = true;
         }
-        if (conn.state() == net::ConnectionState::Disconnected) break;
+        if (conn.state() == net::ConnectionState::Disconnected) {
+            // A hello that attaches closes this game session as it answers on the hello's own: keep that step
+            // going until it is judged (the close may come before the accept).
+            if (quest.link_lost_in_hello(conn)) {
+                tick();
+                continue;
+            }
+            quest.link_lost(conn); // a --quest script's expect-link-death ends here
+            break;
+        }
         if (conn.state() == net::ConnectionState::CharacterSelect && !entered) {
             const auto& chars = conn.characters();
             std::printf("  %zu character(s):", chars.size());

@@ -33,7 +33,10 @@ std::vector<KitCategory> parse_kit_categories(std::span<const std::byte> bytes) 
         const auto separator = line.find('^');
         if (separator == std::string_view::npos) continue;
         const auto number = trim(line.substr(0, separator));
-        const auto name = trim(line.substr(separator + 1));
+        auto name = trim(line.substr(separator + 1));
+        // A live install's file closes every line with a '^' ("1^Type: General^"); the reference folder's does not.
+        // Exactly one closing caret ends the label: a further '^' (an empty or third field) still rejects the line.
+        if (!name.empty() && name.back() == '^') name = trim(name.substr(0, name.size() - 1));
         std::uint32_t id = 0;
         const auto parsed = std::from_chars(number.data(), number.data() + number.size(), id);
         if (parsed.ec != std::errc{} || parsed.ptr != number.data() + number.size() || id == 0 || id >= 32 ||

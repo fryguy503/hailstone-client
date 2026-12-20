@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "net/packet.h"
 
@@ -20,7 +21,7 @@ inline constexpr std::uint16_t kOpServerManagementReply = 0x143b;
 inline constexpr std::size_t kServerManagementMaxText = 16384;
 inline constexpr std::size_t kServerManagementMaxEdits = 64;
 
-enum class ServerManagementAction : std::uint16_t { Open = 1, Save = 2 };
+enum class ServerManagementAction : std::uint16_t { Open = 1, Save = 2, Draft = 4 };
 enum class ServerManagementStatus : std::uint16_t { Ok, Denied, Invalid, Conflict, Unavailable, Busy };
 
 struct ServerManagementEdit {
@@ -28,6 +29,12 @@ struct ServerManagementEdit {
     std::string key;
     std::string value;
 };
+
+inline constexpr std::string_view kDraftMarker = "\n; hailstorm-drafts-v1\n";
+
+inline bool is_review_draft(std::span<const ServerManagementEdit> edits) {
+    return !edits.empty() && (edits.front().section == "draft_quest" || edits.front().section == "draft_npc");
+}
 
 struct ServerManagementReply {
     ServerManagementAction action = ServerManagementAction::Open;

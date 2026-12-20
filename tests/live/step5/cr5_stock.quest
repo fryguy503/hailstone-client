@@ -1,0 +1,21 @@
+# Hailstorm's step5-plan.md, slice C5-7c (the client's change CR5), the stock check: on a stock EQEmu server
+# (hts-server), on a Hailstorm world with World:HailstoneResume off, or with playprobe --nocap resume against one with
+# it on, bit 3 is not granted and a frame stalled 12 s asks nothing: no OP_HailstoneResumeRequest leaves, and the
+# client stays in the zone and zones as before. Zoning uses #zone (a GM character). About a minute. Not in
+# tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status not-granted
+wait 6
+stall 12
+wait 3
+resume status asks 0
+expect-state InZone
+expect-no-zone-load
+zone qeynos
+wait 6
+stall 12
+wait 3
+resume status not-granted
+resume status asks 0
+zone qeynos2
+expect-state InZone

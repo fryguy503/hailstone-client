@@ -1,0 +1,9 @@
+ok
+--- client
+[addons]
+allow = https://github.com/a-b/c.d, x/y@v2
+block = bad/addon
+default = deny
+enforce = on
+required = Owner/Repo:1.0.0, other/thing
+suggest = https://github.com/owner/repo/releases/latest owner/two

@@ -1,0 +1,16 @@
+# Slice R5bC, live: a reset whose refill is cut short by a zone change. The same set-up as aa_reset.quest (the
+# server's utils/content_registry/smoke/aa.sh steps 1-3, then aa_restore.sql on the content database, not applied);
+# play this IN PLACE OF aa_reset.quest (or aa_live_restore.quest), in a separate pass, then let aa.sh's clean-up
+# follow. A GM of status 255, not in qeynos2. The zone change goes at once after the apply, so the old zone's
+# refill is likely cut short; the new zone must be asked for the whole table again. Afterwards the probe's log must
+# hold the line "the AA table is asked for again after the server's reset", and the AA window must list the
+# character's usual abilities (not a handful).
+say #content apply registry aa reset zone
+# The apply takes a few seconds: zoning before the old zone's reset arrives would test the landing zone's reset, not a
+# refill cut short. The owned rank 49990 leaves the table when the old zone's reset clears it; zone at once then.
+expect-no-aa 49990
+zone qeynos2
+wait 10
+stop-on-fail
+expect-no-aa 49991
+expect-no-aa 49990

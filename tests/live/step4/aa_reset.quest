@@ -1,0 +1,22 @@
+# Slice R5bC, live (Hailstorm content-registry.md slice 5b, the client's half): a disabled AA leaves the client's AA
+# table at the apply, without zoning or a relog (capability bit 2, OP_HailstoneContent kind 5). Hailstorm with R5 and
+# R5b, in the server's utils/content_registry/smoke/aa.sh flow: steps 1-3 done (the test AA 49990 -> 49991 applied, the
+# character owns rank 49990, aa_edit.sql applied so 49991 costs 4), then aa_restore.sql on the content database (not
+# applied; it disables ability 49990). Play this in place of aa_live_restore.quest; aa.sh's own clean-up (the owned
+# rank's row) follows as usual. A GM of status 255. aa_reset_back.quest enables the ability again.
+# The server's maximum hp is read from its OP_HPUpdate to us, which goes out only when the current hp changes (none
+# came yet at login): "#set hp 1" and "#heal" make it send one before the mark.
+say #set hp 1
+say #heal
+wait 3
+mark-stat max_hp
+# Before the apply the edited rank is in the table, as the zone sent it at login.
+expect-aa-cost 49991 4
+say #content apply registry aa reset
+wait 10
+stop-on-fail
+expect-chat zones took it
+# The reset cleared the table and the zone sent it again without the disabled ability: both its ranks are gone.
+expect-no-aa 49991
+expect-no-aa 49990
+expect-stat-delta max_hp -150

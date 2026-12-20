@@ -89,6 +89,17 @@ glm::vec4 nameplate_canvas_bounds(const game::NameplateCanvasModel& model, glm::
     return {x, y, x + model.bounds.w, y + model.bounds.h};
 }
 
+glm::vec2 nameplate_overlay_anchor(glm::vec2 position, const game::NameplateCanvasModel* caption,
+                                  float highlighted_font_size) {
+    if (caption) {
+        const auto bounds = nameplate_canvas_bounds(*caption, position);
+        return {(bounds.x + bounds.z) * 0.5f, bounds.y};
+    }
+    // Standard bounds start at the text. Clear the highest point of the bobbing target arrow
+    // (padding, gap, bob, triangle) so the decoration stays steady as the arrow moves.
+    return {position.x, position.y - highlighted_font_size * (0.12f + 0.25f + 0.3f + 0.4f * 1.2f)};
+}
+
 bool paint_nameplate_canvas(ImDrawList& draw, const game::NameplateCanvasModel& model,
                             glm::vec2 anchor, const NameplateCanvasPaintStyle& style, float opacity) {
     if (model.hide || !game::valid_canvas_model(model) || !std::isfinite(anchor.x) || !std::isfinite(anchor.y) ||

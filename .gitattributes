@@ -6,3 +6,5 @@
 compose.yaml text eol=lf
 # The updater's public key: the release containers read it (CMakeLists.txt, release_options.sh, make_update.py).
 update-key.pub text eol=lf
+# Server policy tests compare the marker and the rendered client policy byte for byte.
+tests/data/policy/*.expect text eol=lf

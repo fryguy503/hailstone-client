@@ -462,7 +462,8 @@ TEST_CASE("native plugins: placement is advertised without a render frame and re
     h.printed.clear();
 
     const auto prefix = "[Probe] placement: " +
-        std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER);
+        std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER |
+                       HAILSTONE_WORLD_NAMEPLATE_OVERLAYS);
     h.run("/probeworldplacement status");
     CHECK(h.printed_line(prefix + " 0 0 0 0"));
     h.placement_scene = plugin::WorldPlacementScene{1, 85, 2};
@@ -567,7 +568,8 @@ TEST_CASE("native plugins: placement stays on the actual client thread during a 
     CHECK_FALSE(h.plugins->world_placement_aiming());
     h.run("/probeworldplacement status");
     CHECK(h.printed_line("[Probe] placement: " +
-        std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER) + " 1 4 85 2"));
+        std::to_string(HAILSTONE_WORLD_PLACEMENT | HAILSTONE_WORLD_NATIVE_NAMEPLATE_MANAGER |
+                       HAILSTONE_WORLD_NAMEPLATE_OVERLAYS) + " 1 4 85 2"));
 }
 
 TEST_CASE("native plugins: nameplate status belongs to the active provider and spawn incarnation") {
@@ -761,6 +763,52 @@ TEST_CASE("native plugins: nameplate frame view steps candidates by its stride")
     old_view.candidate_size = offsetof(HailstoneNameplateCandidate, secondary_caption);
     CHECK(HAILSTONE_NAMEPLATE_CANDIDATE_HAS(&old_view, cast_name));
     CHECK_FALSE(HAILSTONE_NAMEPLATE_CANDIDATE_HAS(&old_view, secondary_caption));
+}
+
+TEST_CASE("native plugins: a nameplate overlay leaves the caption and its controls with the original provider") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapAll);
+    nameplate_test_metrics(h.canvas);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probenameplate overlay");
+    auto frame = sample_nameplate_frame();
+    const auto stock = h.canvas.frame(frame);
+    REQUIRE(h.printed_line("[Probe] nameplate overlay 1 duplicate 0"));
+    REQUIRE(stock.size() == 1);
+    CHECK(stock.front().model.overlay);
+    CHECK_FALSE(stock.front().model.clickable);
+    CHECK_FALSE(stock.front().model.through_walls);
+    CHECK_FALSE(stock.front().model.hide);
+
+    bool hidden = false;
+    const auto fallback = h.canvas.add("caption", [&](const auto& current) {
+        CHECK(current.already_claimed.none());
+        game::NameplateCanvasModel caption;
+        caption.token = current.candidates[0].token;
+        caption.bounds = {-30, -20, 60, 20};
+        caption.commands.emplace_back();
+        caption.through_walls = true;
+        caption.hide = hidden;
+        return std::vector{std::move(caption)};
+    }, {}, true);
+    const auto custom = h.canvas.frame(frame);
+    REQUIRE(custom.size() == 2);
+    CHECK(custom[0].owner == fallback);
+    CHECK(custom[0].model.clickable);
+    CHECK(custom[0].model.through_walls);
+    CHECK(custom[0].model.bounds.w == 60);
+    CHECK(custom[1].owner == stock.front().owner);
+    CHECK(custom[1].model.overlay);
+    CHECK(custom[1].candidate_index == custom[0].candidate_index);
+    hidden = true;
+    const auto suppressed = h.canvas.frame(frame);
+    REQUIRE(suppressed.size() == 1);
+    CHECK(suppressed[0].model.hide);
+    REQUIRE(h.plugins->unload("HostProbe"));
+    hidden = false;
+    const auto remaining = h.canvas.frame(frame);
+    REQUIRE(remaining.size() == 1);
+    CHECK(remaining[0].owner == fallback);
 }
 
 TEST_CASE("native plugins: native and Lua nameplates share candidate claims") {

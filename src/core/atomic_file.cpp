@@ -81,4 +81,15 @@ std::optional<std::string> read_text_file(const std::filesystem::path& path) {
     return std::move(s).str();
 }
 
+std::optional<std::string> read_file_head(const std::filesystem::path& path, std::size_t size) {
+    if (auto queued = core::file_writer().queued_text(path)) return queued->substr(0, size);
+    core::file_writer().settle(path);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::string head(size, '\0');
+    in.read(head.data(), static_cast<std::streamsize>(size));
+    head.resize(static_cast<std::size_t>(in.gcount()));
+    return head;
+}
+
 } // namespace hailstone

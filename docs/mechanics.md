@@ -829,6 +829,11 @@ A stack split from inventory needs the original stack and a free cursor.
 `can_use_item`: class, then deity 6857, level 136, race 6856 (skipped for type 20), prestige; refusals print for a
 player. Auto-inventory equips only what passes it.
 
+For two-handed weapons (1/4/35), shields (8) and augments (54), the item display checks class directly when
+colouring the name (RoF2 BuildItemInfo @0x6a9d82 calls CanUseItem @0x44c430). A match with any class in the
+server-supplied multiclass mask passes the class check. The name is green if usable, purple if only prestige
+blocks use and red otherwise. A server extension can bypass these checks with `items_any_class`.
+
 Auto-inventory (`GameConnection::auto_inventory`, AutoInventoryCursorItem @004fe090; `/autoinventory`, the doll, the
 Auto button):
 
@@ -3323,7 +3328,16 @@ vitality pools and caps, camp kits and the active camp's location and time left.
 through native gauge types 147/148 (AA from level 51), the truncated pool/cap ratio as in the original; zero caps draw
 empty.
 
-Campsite categories come from the layered `Resources/campsitecategories.txt`; selecting one sends its category bit.
+Campsite categories come from the layered `Resources/campsitecategories.txt` (`id^label`, a live install's lines
+closed by one more `^`); selecting one sends its category bit. A server with the content feed may send its own
+(domain 7, docs/protocol/content-feed.md): while it does, those replace the file's, and a change applied on the server
+shows at once, the window open or not. A chosen category that goes falls back to all categories and the list is asked
+for again. An extension past RoF2: a stock server sends none, and the file is read as before.
+The two files number kits differently: the reference (RoF2) file has seven types (`6 Illusions`, `7 Buffs`), a live
+install's only `1 General` and `2 Illusions`. A server that keeps RoF2's ids (stock EQEmu, and Hailstorm without
+content feed domain 7) puts no kit in category 2, so with a live install's file "Type: Illusions" lists nothing and the
+buff kits have no entry; "All categories" still lists every kit. This is known, not a parser bug: the client does not
+remap ids, and only Hailstorm's feed domain 7 sends labels that match the server's ids (with it, the file is not used).
 Kit descriptions use DBString type 0. Missing resources keep an all-category filter and the server's kit name.
 
 The server enforces admission, XP, supplies, placement, cooldown and expiry; the camp countdown is presentation only.

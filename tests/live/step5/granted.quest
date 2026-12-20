@@ -1,0 +1,5 @@
+# Hailstorm's step5-plan.md, slice C5-1's live test: against a world with World:HailstoneResume on, bit 3 is granted.
+# Since the client's CR1 the client asks for it itself; before CR1 it was played with `--cap resume` (playprobe puts
+# bit 3 into the world login's hello), which still works. Not playable through tools/live_smoke.sh against a world
+# with the rule off: run playprobe by hand (docs/ci.md "Step 5 steps").
+resume status granted

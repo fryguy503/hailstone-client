@@ -32,6 +32,7 @@ struct ServerManagementView {
     std::uint32_t serial = 0;
     std::uint32_t catalog_serial = 0;
     int minimum_status = 200;
+    bool drafts = false;
     bool saving = false;
     bool reload_required = false;
     bool reloading = false;

@@ -1,0 +1,21 @@
+# Hailstorm's step5-plan.md, slice C5-2c (the client's change CR2), the stock check: on a stock EQEmu server
+# (hts-server), on a Hailstorm world with World:HailstoneResume off, or with playprobe --nocap resume against one with
+# it on, bit 3 is not granted and a resync bracket handed to the client as if the zone sent it is ignored: no spawn is
+# swept, none is replaced, no bracket is recorded. The client idles and zones as before. Zoning uses #zone (a GM
+# character). About a minute. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status not-granted
+wait 3
+spawn-mark
+resume inject-resync ignored
+expect-spawns-kept
+resume status
+wait 3
+expect-state InZone
+expect-no-zone-load
+zone qeynos
+resume status not-granted
+resume inject-resync ignored
+zone qeynos2
+resume inject-resync ignored
+expect-state InZone

@@ -1,0 +1,24 @@
+# Hailstorm's step5-plan.md, slice C5-1c (the client's change CR1), the stock check: on a stock EQEmu server
+# (hts-server), on a Hailstorm world with World:HailstoneResume off, or with playprobe --nocap resume against one with
+# it on, bit 3 is not granted, nothing is offered, an OP_HailstoneResume handed to the client as if the zone sent it
+# is ignored, and the client idles in the zone past 2 s and 60 s and zones as before. Zoning uses #zone (a GM
+# character). Then rebind_death.quest and silence_death.quest check the link deaths are the stock ones. Takes about
+# 3 minutes. Not in tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status not-granted
+resume status not-offered
+resume inject-offer ignored
+resume status not-offered
+wait 3
+expect-state InZone
+wait 65
+expect-state InZone
+expect-no-zone-load
+zone qeynos
+resume status not-granted
+resume status not-offered
+resume inject-offer ignored
+zone qeynos2
+resume status not-granted
+resume status not-offered
+expect-state InZone

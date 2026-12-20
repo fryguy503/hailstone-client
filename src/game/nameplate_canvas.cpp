@@ -66,6 +66,7 @@ bool valid_canvas_command(const CanvasCommand &c) {
     return false;
 }
 bool valid_canvas_model(const NameplateCanvasModel &m) {
+    if (m.overlay && (m.clickable || m.hide || m.through_walls)) return false;
     const auto commands = m.drawing_commands();
     return text(m.token, 128) && !m.token.empty() && (m.hide || bounds(m.bounds)) && number(m.offset_x, -4096, 4096) &&
            number(m.offset_y, -4096, 4096) && commands.size() <= kCanvasMaxCommands &&
@@ -105,6 +106,23 @@ std::size_t canvas_model_vertices(const NameplateCanvasModel &m) {
     return count;
 }
 
+namespace {
+struct CanvasBudget {
+    std::size_t commands = 0, vertices = 0;
+    bool admit(const NameplateCanvasModel& model, bool reserve_target = false) {
+        const auto cost = canvas_model_vertices(model);
+        const auto count = model.drawing_commands().size();
+        const auto vertex_limit = kCanvasMaxFrameVertices - (reserve_target ? kCanvasMaxModelVertices : 0);
+        const auto command_limit = kCanvasMaxFrameCommands - (reserve_target ? kCanvasMaxCommands : 0);
+        if (cost > kCanvasMaxModelVertices || vertices + cost > vertex_limit || commands + count > command_limit)
+            return false;
+        vertices += cost;
+        commands += count;
+        return true;
+    }
+};
+} // namespace
+
 struct NameplateCanvasRegistry::Impl {
     struct Entry {
         std::string tag;
@@ -116,6 +134,7 @@ struct NameplateCanvasRegistry::Impl {
     NameplateCanvasOwner next = 1;
     std::uint64_t serial = 0;
     std::vector<NameplateCanvasSubmission>* active_output = nullptr;
+    std::vector<NameplateCanvasSubmission> overlays;
     Measure measure;
     Icon icon;
     std::shared_ptr<void> lifetime = std::make_shared<int>(0);
@@ -178,7 +197,7 @@ void NameplateCanvasRegistry::frame(NameplateCanvasFrame& frame, std::vector<Nam
     if (!valid_frame(frame) || impl_->serial == UINT64_MAX) return;
     struct Guard {
         Impl& impl;
-        ~Guard() { impl.active_output = nullptr; }
+        ~Guard() { impl.overlays.clear(); impl.active_output = nullptr; }
     } guard{*impl_};
     impl_->active_output = &out;
     frame.serial = ++impl_->serial;
@@ -202,9 +221,9 @@ void NameplateCanvasRegistry::frame(NameplateCanvasFrame& frame, std::vector<Nam
     for (const bool fallback : {false, true})
         for (const auto& [id, entry] : impl_->entries)
             if (entry->fallback == fallback) owners[owner_count++] = {id, entry};
-    std::bitset<kCanvasMaxCandidates> claimed;
+    std::bitset<kCanvasMaxCandidates> claimed, decorated, hidden;
     std::array<std::size_t, kCanvasMaxCandidates> indexes;
-    std::size_t command_count = 0, vertex_count = 0;
+    CanvasBudget budget, pending_budget;
     const auto target =
         std::find_if(frame.candidates.begin(), frame.candidates.end(), [](const auto &c) { return c.context.target; });
     const std::optional<std::size_t> target_index =
@@ -248,25 +267,39 @@ void NameplateCanvasRegistry::frame(NameplateCanvasFrame& frame, std::vector<Nam
         for (const bool targets : {true, false}) {
             for (std::size_t i = 0; i < result->size(); ++i) {
                 const auto index = indexes[i];
-                if (frame.candidates[index].context.target != targets || claimed.test(index)) continue;
                 auto& model = (*result)[i];
-                const auto vertices = canvas_model_vertices(model);
-                const auto commands = model.drawing_commands().size();
-                const bool reserve_target = target_index && !claimed.test(*target_index) && index != *target_index;
-                const auto vertex_limit = kCanvasMaxFrameVertices - (reserve_target ? kCanvasMaxModelVertices : 0);
-                const auto command_limit = kCanvasMaxFrameCommands - (reserve_target ? kCanvasMaxCommands : 0);
-                if (vertices > kCanvasMaxModelVertices || vertex_count > vertex_limit ||
-                    vertices > vertex_limit - vertex_count || command_count > command_limit ||
-                    commands > command_limit - command_count) continue;
-                claimed.set(index);
-                command_count += commands;
-                vertex_count += vertices;
-                out.push_back({owner, frame.serial, index, std::move(model)});
+                auto& claims = model.overlay ? decorated : claimed;
+                if (frame.candidates[index].context.target != targets || claims.test(index)) continue;
+                const bool reserve_target = target_index && !claims.test(*target_index) && index != *target_index;
+                if (!(model.overlay ? pending_budget : budget).admit(model, reserve_target)) continue;
+                claims.set(index);
+                if (model.hide) hidden.set(index);
+                auto& destination = model.overlay ? impl_->overlays : out;
+                destination.push_back({owner, frame.serial, index, std::move(model)});
             }
         }
     }
-    // A later callback may disable an earlier owner. Never commit that owner's prepared claims.
-    std::erase_if(out, [&](const auto &s) { return !owner_valid(s.owner); });
+    // A later callback can retire a provider. Its caption must neither hide a live
+    // decoration nor consume its budget. Recount only when a caption was removed.
+    const auto retired = [&](const auto& submission) { return !owner_valid(submission.owner); };
+    std::erase_if(impl_->overlays, retired);
+    if (std::erase_if(out, retired)) {
+        budget = {};
+        hidden.reset();
+        for (const auto& caption : out) {
+            budget.admit(caption.model);
+            if (caption.model.hide) hidden.set(caption.candidate_index);
+        }
+    }
+    // Even the last fallback caption has priority over a decoration. Bound the pending list above,
+    // then spend only the remaining frame budget on visible overlays, target first.
+    for (const bool targets : {true, false}) {
+        for (auto& overlay : impl_->overlays) {
+            const auto index = overlay.candidate_index;
+            if ((target_index == index) == targets && !hidden.test(index) && budget.admit(overlay.model))
+                out.push_back(std::move(overlay));
+        }
+    }
 }
 void NameplateCanvasRegistry::set_measure(Measure measure) { impl_->measure = std::move(measure); }
 std::optional<CanvasTextMetrics> NameplateCanvasRegistry::measure(std::string_view value, float size, int font) const {

@@ -23,9 +23,9 @@ namespace hailstone::app {
 
 using namespace game::mechanics;
 
-StatsUi::StatsUi(const GameDir& game) : tables_(std::make_unique<GameTables>()) {
-    if (!tables_->load(game)) log::warn("stats: Resources/BaseData.txt or SkillCaps.txt missing; values will be 0");
-}
+// The tables are the connection's (stat_tables()): a server may feed rows over BaseData and SkillCaps (the content
+// feed), and the window shows what the connection's own rules use. It had a copy of its own, read here.
+StatsUi::StatsUi(const GameDir&) {}
 
 StatsUi::~StatsUi() = default;
 
@@ -90,11 +90,12 @@ void StatsUi::update(net::GameConnection& conn) {
     const auto& zone = conn.zone_info();
     std::uint64_t key = sheet_inputs_fingerprint(*profile, conn.inventory(), conn.spell_state(), live, abilities,
                                                  zone ? &*zone : nullptr, &conn.world(), spell_lookup(conn.spell_table()));
-    // This window's own: the connection (its spell table and server extension, which the player reads), the
+    // This window's own: the connection (its server extension, which the player reads), what its spell table and
+    // stat tables hold (content_revision: a table's address says nothing, a new one may get the old one's), the
     // membership features (the prestige limit; the worn items' stats-disabled bytes).
     auto mix_key = [&key](std::uint64_t v) { key = (key ^ v) * 0x100000001b3ull; };
     mix_key(reinterpret_cast<std::uintptr_t>(&conn));
-    mix_key(reinterpret_cast<std::uintptr_t>(&conn.spell_table()));
+    mix_key(conn.content_revision());
     mix_key(static_cast<std::uint32_t>(conn.game_feature(0x13)));
     mix_key(static_cast<std::uint32_t>(conn.game_feature(0x15)));
     const auto now = std::chrono::steady_clock::now();
@@ -114,7 +115,9 @@ void StatsUi::update(net::GameConnection& conn) {
                      [&conn](std::vector<SheetAbility>& out) { conn.aa_sheet_abilities_into(out); },
                      zone ? &*zone : nullptr, &conn.world());
     sheet_->prestige_limit = conn.game_feature(0x13); // GetGameFeature(UseItem): the membership's (-1 none)
-    character_ = std::make_unique<Character>(*sheet_, *tables_, spell_lookup(conn.spell_table()));
+    // The player lives past this frame's packets, which may replace the spell table: its lookup keeps the table it
+    // was built from. The stat tables are one object for the connection's life.
+    character_ = std::make_unique<Character>(*sheet_, conn.stat_tables(), spell_lookup(conn.spell_table_ptr()));
     character_->process_all_stats();
     share_own_hp_items(conn, character_.get());
 }
@@ -147,7 +150,7 @@ void StatsUi::draw(net::GameConnection& conn, const ClassColors& class_colors) {
             as = sheet; // copy-assigned: the last copy's storage is reused
             as.class_id = c;
             as.vitals = {};
-            Character cc(as, *tables_, spell_lookup(conn.spell_table()));
+            Character cc(as, conn.stat_tables(), spell_lookup(conn.spell_table()));
             cc.process_all_stats();
             best_hp = std::max(best_hp, cc.max_hp());
             best_mana = std::max(best_mana, cc.max_mana());

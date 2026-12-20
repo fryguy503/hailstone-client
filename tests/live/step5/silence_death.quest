@@ -1,0 +1,7 @@
+# Hailstorm's client-resume.md, slice C5-0: silence drops every datagram that reaches the zone session, while the
+# client goes on sending. Nothing received for 180 s is the stock link death (net::SessionOptions::idle_timeout), so
+# `silence 200` ends the link at about 180 s. With resume (CR3) the silence starts a resume at 2 s instead. The run
+# ends with the link death; wait before the next login of the account. Any character; takes about 3 minutes.
+resume status
+silence 200
+expect-link-death 175 190

@@ -45,13 +45,12 @@ public:
     // from changed (game::mechanics::sheet_inputs_fingerprint), and every second at least (an item changed in place).
     // A rebuild replaces it: hold it for the frame only.
     const game::mechanics::Character* character() const { return character_.get(); }
-    // Drops that player. It reads its connection's spell table (spell_lookup) and server extension
+    // Drops that player. It reads its connection's stat tables (stat_tables()) and server extension
     // (CharacterSheet::skill_rules), which go with the connection: the app calls this before it drops or replaces
-    // one, and update() does when not in a zone (camping counts as in one).
+    // one, and update() does when not in a zone (camping counts as in one). Its spell table it keeps alive itself.
     void forget();
 
 private:
-    std::unique_ptr<game::mechanics::GameTables> tables_;
     // Character keeps a reference to its sheet, so both live here.
     std::unique_ptr<game::mechanics::CharacterSheet> sheet_;
     std::unique_ptr<game::mechanics::Character> character_;

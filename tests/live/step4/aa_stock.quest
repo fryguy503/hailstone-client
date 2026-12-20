@@ -1,0 +1,10 @@
+# Slice R5bC on a stock EQEmu server (hts-server): the client's hello now sets capability bit 2, which a stock world
+# ignores, and it sends no handshake, so the AA table is RoF2's. Logs in, zones once and checks the AA table answers
+# (a rank that no server has is not in it). The probe's log must hold no line "resets the AA table". A GM
+# character (the zone steps use #zone).
+zone qeynos2
+wait 3
+expect-no-aa 999999
+zone qeynos
+wait 3
+expect-no-aa 999999

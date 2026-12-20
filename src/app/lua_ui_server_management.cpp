@@ -132,6 +132,8 @@ int ServerManagementViewFn(lua_State* L) {
     lua_setfield(L, -2, "serial");
     lua_pushinteger(L, static_cast<lua_Integer>(view->catalog_serial));
     lua_setfield(L, -2, "catalog_serial");
+    lua_pushboolean(L, view->drafts);
+    lua_setfield(L, -2, "drafts");
     lua_pushboolean(L, view->saving);
     lua_setfield(L, -2, "saving");
     lua_pushboolean(L, view->reload_required);

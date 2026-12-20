@@ -42,6 +42,35 @@ TEST_CASE("fellowship categories: external labels and bit identifiers are bounde
     CHECK(game::parse_kit_categories(bytes(std::string(game::kMaxKitCategoryBytes + 1, 'x'))).empty());
 }
 
+TEST_CASE("fellowship categories: a live install's closing caret ends the label") {
+    // A live install's layout: CRLF lines, a '#' header, and a '^' closing every line. The reference folder's file has
+    // no closing caret; both load the same labels.
+    const std::string live = "#CATEGORY_ID^CATEGORY_DESCRIPTION^\r\n1^Type: General^\r\n2^Type: Illusions^\r\n";
+    const std::string reference = "#*CATEGORY_ID^CATEGORY_DESCRIPTION\r\n1^Type: General\r\n2^Type: Illusions\r\n";
+    for (const auto& text : {live, reference}) {
+        const auto categories = game::parse_kit_categories(bytes(text));
+        REQUIRE(categories.size() == 2);
+        CHECK(categories[0].id == 1);
+        CHECK(categories[0].name == "Type: General");
+        CHECK(categories[1].id == 2);
+        CHECK(categories[1].name == "Type: Illusions");
+        CHECK(categories[1].mask() == 4u);
+    }
+    // The header without its '#' is not a category in either layout.
+    CHECK(game::parse_kit_categories(bytes("CATEGORY_ID^CATEGORY_DESCRIPTION^\n")).empty());
+    // Blanks around the closing caret go; a last line without a newline still loads.
+    const auto spaced = game::parse_kit_categories(bytes("3 ^ Spaced label ^ \r\n4^Last^"));
+    REQUIRE(spaced.size() == 2);
+    CHECK(spaced[0].name == "Spaced label");
+    CHECK(spaced[1].name == "Last");
+    // One closing caret only: an empty label, a third field or a doubled caret still rejects the line.
+    const std::string bad = "5^^\n6^ ^\n7^Two^fields^\n8^Doubled^^\n9^^Leading^\n10^Kept^\n";
+    const auto kept = game::parse_kit_categories(bytes(bad));
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].id == 10);
+    CHECK(kept[0].name == "Kept");
+}
+
 TEST_CASE("fellowship categories: layered files reload without retaining a previous server catalog") {
     test::ScratchDir scratch("fellowship_categories");
     const auto base = scratch.path() / "base";
@@ -65,7 +94,7 @@ TEST_CASE("fellowship categories: layered files reload without retaining a previ
 }
 
 TEST_CASE("fellowship categories: truncated and mutated metadata remains bounded") {
-    const std::string text = "# fixture\n1^One\n2^Two\n31^Top\n";
+    const std::string text = "# fixture\n1^One\n2^Two^\r\n31^Top\n";
     fuzz::Bytes seed(bytes(text).begin(), bytes(text).end());
     fuzz::Rng random(0xca7e90);
     for (std::size_t size = 0; size <= seed.size(); ++size)
@@ -84,12 +113,7 @@ TEST_CASE("fellowship categories: truncated and mutated metadata remains bounded
 TEST_CASE("fellowship categories: installed catalog supplies the player's labels" * doctest::skip(!test::game_dir())) {
     if (!test::game_file(kCampsiteCategories)) return;
     const auto result = game::load_kit_categories(*test::game_dir(), kCampsiteCategories);
-    // A live install ends every line with a '^' ("1^Type: General^"), which the parser refuses, as it does any name
-    // with a '^' in it: nothing loads from such a file. The reference folder's lines have no trailing '^'.
-    if (result.empty() && !test::reference_folder()) {
-        MESSAGE(kCampsiteCategories << " gave no category this parser accepts: nothing more to check");
-        return;
-    }
+    // A live install's lines end with a '^' ("1^Type: General^") and the reference folder's do not: both load.
     REQUIRE_FALSE(result.empty());
     CHECK(result.size() <= 31);
     std::set<std::uint32_t> identifiers;

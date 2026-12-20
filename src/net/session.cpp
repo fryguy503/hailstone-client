@@ -89,7 +89,12 @@ public:
         auto now = now_();
         started_ = last_recv_ = last_stat_ = now;
         last_update_ = now;
+        rx_mark_ = now;
         host_ = host;
+        if (opt_.testing_blackout.count() > 0) {
+            blackout_until_ = now + opt_.testing_blackout;
+            faults_ = true;
+        }
         if (auto ep = platform::numeric_endpoint(host, port)) {
             begin(*ep, now);
         } else {
@@ -166,6 +171,61 @@ public:
         socket_.close();
     }
 
+    void simulate_silence(milliseconds duration) override {
+        std::lock_guard lock(mutex_);
+        silent_until_ = now_() + duration;
+        faults_ = true;
+    }
+
+    void simulate_blackout(milliseconds duration) override {
+        std::lock_guard lock(mutex_);
+        blackout_until_ = now_() + duration;
+        faults_ = true;
+    }
+
+    void mark_rx_gap() override {
+        std::lock_guard lock(mutex_);
+        rx_mark_ = now_();
+        rx_gap_mark_ms_ = 0;
+    }
+
+    std::optional<Rebind> simulate_rebind() override {
+        std::lock_guard lock(mutex_);
+        if (!socket_.is_open()) return std::nullopt;
+        Rebind r;
+        if (auto local = socket_.local_endpoint()) r.old_port = local->port;
+        // The new socket first, so the old port is still taken and the system cannot hand it out again.
+        platform::UdpSocket next;
+        std::string err;
+        if (!next.open(peer_.family, err)) {
+            log::warn("session {}: rebind: {}", peer_.to_string(), err);
+            socket_.close();
+            return std::nullopt;
+        }
+        socket_ = std::move(next);
+        if (auto local = socket_.local_endpoint()) r.new_port = local->port;
+        log::info("testing: session {} moved from local port {} to {}", peer_.to_string(), r.old_port, r.new_port);
+        return r;
+    }
+
+    SessionEnd ended_by() const override {
+        std::lock_guard lock(mutex_);
+        return state_ == SessionState::Disconnected ? end_ : SessionEnd::None;
+    }
+
+    std::optional<Clock::time_point> last_received() const override {
+        std::lock_guard lock(mutex_);
+        if (!ever_connected_) return std::nullopt;
+        return last_recv_;
+    }
+
+    void send_keepalive() override {
+        std::lock_guard lock(mutex_);
+        if (state_ != SessionState::Connected) return;
+        ++keepalives_sent_;
+        send_now(soe::make_keepalive());
+    }
+
     void set_no_hold(bool on) override {
         std::lock_guard lock(mutex_);
         no_hold_ = on;
@@ -177,6 +237,7 @@ public:
             std::lock_guard lock(mutex_);
             if (state_ == SessionState::Connecting) {
                 state_ = SessionState::Disconnected;
+                end_ = SessionEnd::Owner;
                 socket_.close();
                 join = true;
             } else if (state_ == SessionState::Connected) {
@@ -263,18 +324,20 @@ private:
             }
             if (now - started_ > opt_.connect_timeout)
                 return fail(std::format("no session response from {} after {:.1f} s", peer_.to_string(),
-                                        static_cast<double>(opt_.connect_timeout.count()) / 1000.0));
+                                        static_cast<double>(opt_.connect_timeout.count()) / 1000.0),
+                            SessionEnd::Timeout);
             if (now - last_request_ >= opt_.request_interval) send_session_request(now);
             return;
         }
 
         // A socket closed under the session cannot send or receive again: every datagram would fail until a timer
         // ends the link, so end it now.
-        if (!socket_.is_open()) return fail("the session's socket was closed");
+        if (!socket_.is_open()) return fail("the session's socket was closed", SessionEnd::Socket);
         // InternalGiveTime @0x8c638e: the link times out once the silence reaches the limit (not only past it).
         if (opt_.idle_timeout.count() > 0 && now - last_recv_ >= opt_.idle_timeout)
             return fail(std::format("connection to {} timed out (nothing received for {} s)", peer_.to_string(),
-                                    std::chrono::duration_cast<milliseconds>(now - last_recv_).count() / 1000));
+                                    std::chrono::duration_cast<milliseconds>(now - last_recv_).count() / 1000),
+                        SessionEnd::Timeout);
 
         if (state_ == SessionState::Connected && opt_.stat_interval.count() > 0 && now - last_stat_ >= opt_.stat_interval) {
             last_stat_ = now;
@@ -301,6 +364,7 @@ private:
             send_now(soe::make_disconnect(connect_code_));
             report(reliable_idle() ? "closed" : "closed with unacknowledged data");
             state_ = SessionState::Disconnected;
+            end_ = SessionEnd::Owner;
             socket_.close();
         }
     }
@@ -328,13 +392,34 @@ private:
             pending_.push_back({std::move(pieces[i]), i == 0 && pieces.size() > 1});
     }
 
+    static std::int64_t ms_between(Clock::time_point from, Clock::time_point to) {
+        return std::chrono::duration_cast<milliseconds>(to - from).count();
+    }
+
+    // A datagram of the server's arrived: restarts the link-death timer, and keeps the longest gap (SessionStats).
+    void heard(Clock::time_point now) {
+        rx_gap_ms_ = std::max<std::int64_t>(rx_gap_ms_, ms_between(last_recv_, now));
+        rx_gap_mark_ms_ = std::max<std::int64_t>(rx_gap_mark_ms_, ms_between(std::max(last_recv_, rx_mark_), now));
+        last_recv_ = now;
+    }
+
+    // simulate_silence / simulate_blackout: a datagram that arrives now is dropped unread.
+    bool dropping_received() const {
+        const auto now = now_();
+        return now < silent_until_ || now < blackout_until_;
+    }
+
     void reset() {
+        faults_ = false;
+        silent_until_ = blackout_until_ = {};
         socket_.close();
         lookup_.reset();
         peer_ = {};
         state_ = SessionState::Disconnected;
         peer_disconnected_ = false;
         error_.clear();
+        end_ = SessionEnd::None;
+        ever_connected_ = false;
         failed_sends_ = 0;
         params_ = {};
         next_out_ = 0;
@@ -355,6 +440,7 @@ private:
         bytes_sent_ = bytes_received_ = 0;
         duplicates_ = early_received_ = acks_sent_ = 0;
         longest_stall_ms_ = 0;
+        rx_gap_ms_ = rx_gap_mark_ms_ = 0;
         stall_received_ = stall_sent_ = 0;
         ping_last_ = ping_low_ = ping_high_ = ping_count_ = 0;
         ping_total_ = 0;
@@ -387,6 +473,14 @@ private:
                 s.oldest_unacked_ms = reliable_elapsed(clock_ms(now_()), slot.first_send);
         }
         s.longest_stall_ms = longest_stall_ms_;
+        s.longest_rx_gap_ms = rx_gap_ms_;
+        s.rx_gap_since_mark_ms = rx_gap_mark_ms_;
+        if (state_ != SessionState::Disconnected) { // the gap still open
+            const auto now = now_();
+            s.longest_rx_gap_ms = std::max<std::int64_t>(s.longest_rx_gap_ms, ms_between(last_recv_, now));
+            s.rx_gap_since_mark_ms =
+                std::max<std::int64_t>(s.rx_gap_since_mark_ms, ms_between(std::max(last_recv_, rx_mark_), now));
+        }
         s.ping_last = ping_last_;
         s.ping_average = ping_count_ ? static_cast<std::int32_t>(ping_total_ / ping_count_) : 0;
         s.ping_low = ping_low_;
@@ -409,10 +503,11 @@ private:
                    channel_.rtt, longest_stall_ms_);
     }
 
-    void fail(std::string message) {
+    void fail(std::string message, SessionEnd why = SessionEnd::Other) {
         log::debug("session: {}", message);
         if (state_ == SessionState::Connected || state_ == SessionState::Disconnecting) report(message);
         error_ = std::move(message);
+        end_ = why;
         state_ = SessionState::Disconnected;
         socket_.close();
     }
@@ -424,6 +519,7 @@ private:
 
     void send_now(ByteSpan packet) {
         if (deaf_) return; // simulate_link_loss
+        if (faults_ && now_() < blackout_until_) return; // simulate_blackout
         if (opt_.trace) opt_.trace(true, packet);
         Bytes datagram = soe::encode_datagram(params_, packet);
         const bool sent = socket_.send_to(peer_, datagram);
@@ -641,6 +737,7 @@ private:
                 return;
             }
             if (deaf_) continue; // simulate_link_loss
+            if (faults_ && dropping_received()) continue;
             ++datagrams_received_;
             bytes_received_ += *size;
             on_datagram(ByteSpan(buf.data(), *size), from);
@@ -676,7 +773,8 @@ private:
             params_.max_packet_size = std::clamp<std::uint32_t>(params_.max_packet_size, 64, 8192);
             init_channel();
             state_ = SessionState::Connected;
-            last_recv_ = now_();
+            ever_connected_ = true;
+            heard(now_());
             log::debug("session: connected to {}: crc {} bytes, passes {}/{}, max packet {}", peer_.to_string(),
                        params_.crc_bytes, static_cast<int>(params_.passes[0]), static_cast<int>(params_.passes[1]),
                        params_.max_packet_size);
@@ -694,7 +792,7 @@ private:
         // original's last-receive time (UdpConnection +0x1d0) skips a datagram that fails its CRC is not known
         // (docs/unknowns.md).
         if (protocol && (opcode == soe::op::KeepAlive || opcode == soe::op::OutboundPing)) {
-            last_recv_ = now_();
+            heard(now_());
             if (opt_.trace) opt_.trace(false, d.first(2));
             return;
         }
@@ -707,7 +805,7 @@ private:
             const auto code = r.be<std::uint32_t>();
             if (code != 0 && code != connect_code_) return;
             if (opt_.trace) opt_.trace(false, d);
-            return fail("the server does not know this session (OP_OutOfSession)");
+            return fail("the server does not know this session (OP_OutOfSession)", SessionEnd::OutOfSession);
         }
         if (protocol && (opcode == soe::op::SessionRequest || opcode == soe::op::SessionResponse)) return;
 
@@ -717,7 +815,7 @@ private:
             log::debug("session: dropped a datagram that failed the CRC or decode ({} bytes)", d.size());
             return;
         }
-        last_recv_ = now_();
+        heard(now_());
         if (opt_.trace) opt_.trace(false, *packet);
         process(*packet, 0);
     }
@@ -799,7 +897,7 @@ private:
                 ByteReader reader(p.subspan(2));
                 peer_disconnected_ = reader.be<std::uint32_t>() == connect_code_;
             }
-            return fail("the server closed the session");
+            return fail("the server closed the session", SessionEnd::Server);
         default:
             log::debug("session: ignoring protocol opcode 0x{:02x} ({} bytes)", opcode, p.size());
             return;
@@ -889,6 +987,10 @@ private:
     // Guards everything below; the service thread holds it while it works.
     mutable std::mutex mutex_;
     bool deaf_ = false; // simulate_link_loss
+    // simulate_silence and simulate_blackout: until when each drops datagrams; faults_ once either was asked for, so
+    // a session never tested reads no clock for them.
+    bool faults_ = false;
+    Clock::time_point silent_until_{}, blackout_until_{};
     bool no_hold_ = false; // set_no_hold
     std::condition_variable wake_;
     std::thread thread_;
@@ -903,11 +1005,15 @@ private:
     SessionState state_ = SessionState::Disconnected;
     bool peer_disconnected_ = false;
     std::string error_;
+    SessionEnd end_ = SessionEnd::None; // ended_by()
+    bool ever_connected_ = false;       // last_received(): a SessionResponse came
     std::mt19937_64 rng_;
     std::uint32_t connect_code_ = 0;
     soe::SessionParams params_;
 
     Clock::time_point started_, last_request_, last_recv_, last_send_, last_stat_, drain_started_, last_update_;
+    Clock::time_point rx_mark_;                     // mark_rx_gap
+    std::int64_t rx_gap_ms_ = 0, rx_gap_mark_ms_ = 0; // SessionStats::longest_rx_gap_ms, rx_gap_since_mark_ms
 
     std::uint16_t next_out_ = 0;
     struct Pending {

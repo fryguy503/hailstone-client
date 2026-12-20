@@ -1,0 +1,8 @@
+# Hailstorm's client-resume.md, slice C5-0: rebind moves the zone session to a new local UDP port, as a NAT rebinding
+# or a Wi-Fi change does. Today's zone knows the session only by its old address and port, so it answers our next
+# datagram (the 15 s keepalive at the latest) with OP_OutOfSession, and the client takes the stock link death. With
+# resume (CR3, bit 3 granted) this becomes a resume instead. The run ends with the link death; the character is left
+# link-dead on the server for its usual time, so wait before the next login of the account. Any character.
+resume status
+rebind
+expect-link-death 0 40

@@ -1,0 +1,6 @@
+# The Fellowship window's kit categories (verbs.quest's fs-kit-categories step) on their own, for a stock EQEmu server
+# too: there no feed is asked for, so the labels come from EQ_GAME_DIR's Resources/campsitecategories.txt. A live
+# install closes each line with a '^' ("1^Type: General^"), the reference folder does not; both load the same labels.
+# Leaves nothing behind. Played only when named (docs/ci.md "Step 4 steps").
+fs-kit-categories
+expect-kit-category 1 Type: General

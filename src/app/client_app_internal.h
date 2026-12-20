@@ -1632,7 +1632,7 @@ private:
     void reload_server_files(bool at_login = true);
     // The server's [assets] rule (net::server_asset_only) on the overlay, from what its folder holds now; true when
     // what counts changed.
-    bool apply_asset_rules(const std::filesystem::path& profile_dir);
+    bool apply_asset_rules(const std::filesystem::path& profile_dir, const plugin::Rules* rules = nullptr);
     std::optional<std::set<std::string>> asset_only_; // the overlay files that count (nullopt: all)
     std::uint32_t asset_rules_serial_ = 0;             // the connection's server_rules_serial() last seen
     // Makes the user interface `id` (a folder of ui/; empty: hailstone.ini ui.name) the running one, when it is not
@@ -1814,6 +1814,7 @@ private:
     std::optional<int> ring_option(std::string_view name) const;
     bool set_ring_option(std::string_view name, int value);
     void draw_text_overlay();
+    void draw_resume_banner(); // the zone resume's "Reconnecting to the zone..." (CR3)
     void update_combat_input();
     // The gamepad (app/client_app_gamepad.cpp; docs/gamepad.md, a client extension), once a frame before the UI
     // frame: its mode, and in game mode its key commands (pad_events_, run with the keys' in update_player), its own
@@ -2275,6 +2276,7 @@ private:
     // characters_serial() and the login's servers_serial() last built from, and when the server select's add-on
     // hint (which reads the server's folder) was last made.
     std::uint32_t characters_listed_serial_ = 0;
+    std::uint32_t select_message_shown_serial_ = 0; // GameConnection::select_message_serial() last put in the status
     std::uint32_t servers_listed_serial_ = 0;
     Clock::time_point server_hint_at_{};
     std::vector<std::string> worlds_noted_; // the worlds the login server listed, as set_listed_worlds() last had them

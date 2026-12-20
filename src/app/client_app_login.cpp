@@ -576,8 +576,8 @@ std::string ClientApp::wanted_ui_pack() const {
     return config_.get_string("ui.name", ui_name_);
 }
 
-bool ClientApp::apply_asset_rules(const std::filesystem::path& profile_dir) {
-    auto only = profile_dir.empty() ? std::nullopt : net::server_asset_only(profile_dir);
+bool ClientApp::apply_asset_rules(const std::filesystem::path& profile_dir, const plugin::Rules* rules) {
+    auto only = profile_dir.empty() ? std::nullopt : net::server_asset_only(profile_dir, rules);
     if (only == asset_only_) return false;
     asset_only_ = std::move(only);
     if (asset_only_) {
@@ -975,6 +975,8 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
         copts.server_files_limits.max_file = mb("assets.server_files_max_file_mb", copts.server_files_limits.max_file);
         copts.server_files_limits.max_total =
             mb("assets.server_files_max_total_mb", copts.server_files_limits.max_total);
+        // What a server with the content feed sent (net/content_feed.h), kept between logins.
+        copts.content_cache_dir = copts.server_files_dir / "content";
     } else {
         copts.server_access_dir = profile_dir(files_profile_, login_view_.servers_dir) / ".admission";
     }
@@ -1182,6 +1184,8 @@ void ClientApp::update_connection() {
     const bool bubbles_on = ui_host_.chat_bubble_settings.options().enabled && screen_ == Screen::InGame;
     conn_->set_chat_speech_enabled(bubbles_on);
     if (!bubbles_on && !chat_bubbles_.empty()) clear_chat_bubbles();
+    // A window back from a long minimize asks the zone for a resync (CR5; only where world granted zone resume).
+    conn_->note_window_minimized(window_.minimized());
     conn_->update();
     // A new hailstone.cfg may change which of the server's assets folder counts ([assets] player).
     bool assets_ruled = false;
@@ -1189,8 +1193,10 @@ void ClientApp::update_connection() {
     if (rules_changed) {
         asset_rules_serial_ = conn_->server_rules_serial();
         // (Not from the provisional rules before the zone-in: the server's files are checked then.)
-        if (conn_->server_rules() && !conn_->server_rules()->provisional && !conn_->server_rules()->dir.empty())
-            assets_ruled = apply_asset_rules(conn_->server_rules()->dir);
+        // (A Hailstorm server's fed policy is not the folder's hailstone.cfg: its own rules decide.)
+        const auto& rules = conn_->server_rules();
+        if (rules && !rules->provisional && !rules->dir.empty())
+            assets_ruled = apply_asset_rules(rules->dir, conn_->server_policy_fed() ? &*rules : nullptr);
     }
     if (conn_->take_server_files_changed() || assets_ruled) {
         // The server's files came at this zone-in: read again what was read from the old ones, before the zone
@@ -1268,6 +1274,11 @@ void ClientApp::update_connection() {
                 screen_ = Screen::Characters;
             }
         } else if (screen_ != Screen::Create) {
+            // A server's select message is shown even over an older line (and when it came with no state change).
+            if (conn_->select_message_serial() != select_message_shown_serial_) {
+                select_message_shown_serial_ = conn_->select_message_serial();
+                if (!conn_->error().empty()) char_view_.status = {conn_->error(), true};
+            }
             if (!conn_->error().empty() && char_view_.status.text.empty()) char_view_.status = {conn_->error(), true};
             screen_ = Screen::Characters;
         }
@@ -1319,6 +1330,14 @@ void ClientApp::update_connection() {
         }
         loading_view_.title = conn_->state() == S::Zoning ? "Zoning" : "Loading";
         loading_view_.detail = conn_->status();
+        if (const auto* content = conn_->content_download()) {
+            // The login's game data from the server (the content feed), before the world is entered.
+            loading_view_.title = "Updating game data";
+            loading_view_.detail = content->status();
+            loading_view_.progress = content->progress();
+            screen_ = Screen::Loading;
+            break;
+        }
         if (const auto* files = conn_->server_files_download()) {
             // Said plainly, so a long first zone-in on a server is not taken for a hang.
             loading_view_.title = files->downloading() ? "Downloading server files" : "Checking server files";

@@ -1,0 +1,6 @@
+# Hailstorm's step5-plan.md, slices C5-0 and C5-1: a probe that does not ask for bit 3 is not granted it, whatever the
+# world's World:HailstoneResume; a stock world, which sends no handshake, grants nothing. Since the client's CR1 the
+# client asks for bit 3 itself, so against a world with the rule on this is played with `--nocap resume` (without it
+# the bit is granted: cr1_granted.quest). Holds on today's servers.
+resume status not-granted
+resume status not-offered

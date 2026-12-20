@@ -124,7 +124,7 @@ NativeNameplateFrame::NativeNameplateFrame(game::NameplateCanvasRegistry& regist
 
 int NativeNameplateFrame::submit(const HailstoneNameplateModel* source) {
     constexpr std::uint32_t allowed = HAILSTONE_NAMEPLATE_HIDE | HAILSTONE_NAMEPLATE_CLICKABLE |
-                                      HAILSTONE_NAMEPLATE_THROUGH_WALLS;
+                                      HAILSTONE_NAMEPLATE_THROUGH_WALLS | HAILSTONE_NAMEPLATE_OVERLAY;
     if (!source || source->size < sizeof(*source) || !source->frame || source->frame != frame_.serial ||
         source->candidate_index >= candidates_.size() || source->candidate_index >= claimed_.size() ||
         claimed_.test(source->candidate_index) || (source->flags & ~allowed) != 0 ||
@@ -141,6 +141,7 @@ int NativeNameplateFrame::submit(const HailstoneNameplateModel* source) {
     model.hide = (source->flags & HAILSTONE_NAMEPLATE_HIDE) != 0;
     model.clickable = (source->flags & HAILSTONE_NAMEPLATE_CLICKABLE) != 0;
     model.through_walls = (source->flags & HAILSTONE_NAMEPLATE_THROUGH_WALLS) != 0;
+    model.overlay = (source->flags & HAILSTONE_NAMEPLATE_OVERLAY) != 0;
     model.commands.reserve(source->command_count);
     // By the plugin's stride: a newer SDK's larger record keeps the fields this host knows at their offsets, and
     // only those are copied (memcpy: a stride need not keep the record aligned).

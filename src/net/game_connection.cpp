@@ -2,6 +2,8 @@
 
 #include "net/notice_packets.h"
 #include "net/player_packets.h"
+#include "net/select_message_packets.h"
+#include "net/session_packets.h"
 #include "net/settings_packets.h"
 #include "net/spell_packets.h"
 
@@ -169,8 +171,18 @@ void GameConnection::set_own_hp_items(std::int64_t cur, std::int64_t max) {
 }
 
 void GameConnection::reload_game_files() {
+    // With the content feed the files are read anew, so a row they no longer have does not stay under the server's.
+    // Without it (a stock server) a reload reads over what is held, as it always did: a server's string file of its
+    // own lines alone still shows the game folder's other lines in the session it was fetched in.
+    if (content_feed_) strings_.clear_files();
     strings_.load(game_);
-    tables_.reset();
+    // Read again in place: the object stays the connection's one (stat_tables(), which the stats window's player
+    // holds), and the server's rows go over the new file rows below.
+    content_file_tables_.reset();
+    if (tables_) {
+        *tables_ = game::mechanics::GameTables{};
+        if (!tables_->load(game_)) log::warn("training: SkillCaps / BaseData not found in the game directory");
+    }
     // Load skill caps before inventory clicks can need them.
     if (game_.exists("Resources/SkillCaps.txt")) (void)tables();
     auto table = std::make_shared<game::SpellTable>();
@@ -183,6 +195,9 @@ void GameConnection::reload_game_files() {
     } else {
         spell_table_ = file_spell_table_ = std::move(table);
     }
+    ++content_revision_;
+    // What the server fed is not the files': it is laid over the tables just read (net/game_connection_content.cpp).
+    if (content_applied_) apply_content_all();
     if (spell_id_limit_ > game::kRof2StockMaxSpellId && !spell_data_ready())
         log::warn("Reloaded spells_us.txt does not support the current zone's spell ID limit {}", spell_id_limit_);
     // SetHeights' data: racedata.txt's default heights and moddat.ini's ROffsets (game/spawn_heights.h).
@@ -238,6 +253,7 @@ void GameConnection::fail(std::string message) {
     reset_fellowship();
     reset_achievements();
     reset_rewards();
+    reset_resume();
     log::warn("connection: {}", message);
     capture_bank();
     error_ = std::move(message);
@@ -411,6 +427,9 @@ std::vector<GameConnection::ZoneClientMessage> GameConnection::take_zone_client_
 void GameConnection::start(const WorldTicket& ticket) {
     large_dialog_.reset();
     spell_table_ = file_spell_table_;
+    ++content_revision_;
+    reset_content_feed();
+    reset_resume();
     regen_divisors_.reset();
     pstatus_.berserk = false;
     cancel_local_fling();
@@ -463,6 +482,7 @@ void GameConnection::start(const WorldTicket& ticket) {
     zone_client_messages_.reset();
     zoning_ = false;
     zone_reentry_ = false;
+    peek_content_cache(); // its version goes in the world login's hello
     connect_world(false);
 }
 
@@ -508,8 +528,18 @@ void GameConnection::update() {
             info.account_id = std::to_string(ticket_.account_id);
             info.session_key = ticket_.session_key;
             info.zoning = zoning_;
-            info.hello = ClientHello{.build = build_version()};
+            // The content version the cache holds for this server (the feed's rows once it runs); a world without the
+            // feed, and a stock one, do not read it.
+            info.hello = ClientHello{.content_version = content_cache_head_ ? content_cache_head_->second
+                                                                            : content_store_.version(),
+                                     .build = build_version()};
             server_hello_.reset();
+            // Until this connection's handshake says otherwise (a stock world sends none); send_world takes the caps the
+            // hello leaves with.
+            hello_caps_ = 0;
+            resume_granted_ = false;
+            select_message_granted_ = false;
+            select_message_pending_.reset();
             if (!login_info_fits(info)) {
                 // EQEmu's login server sends a 10-character key; a longer one cannot be sent whole.
                 const std::size_t room = info.account_id.size() < 62 ? 62 - info.account_id.size() : 0;
@@ -549,6 +579,7 @@ void GameConnection::update() {
             // "ZONING": Net_ConnectToServer with the address from OP_ZoneServerInfo.
             world_drop_pending_ = false;
             zone_session_ = Session::create(options_.session);
+            leave_resume_zone_in(); // an offer, and a resync, are the zone-in's that sent them
             chat_server_refresh_requested_ = false;
             zone_session_->connect(zone_host_, zone_port_);
         } else if (Clock::now() >= world_drop_deadline_) {
@@ -557,8 +588,12 @@ void GameConnection::update() {
         }
     }
 
+    update_content_feed();
     if (zone_session_) {
         zone_session_->update();
+        // A zone resume (CR3) whose old session hears the zone again ends before what it heard is handled.
+        if (resume_.resuming())
+            resume_old_heard_check(options_.session.clock ? options_.session.clock() : std::chrono::steady_clock::now());
         if (zone_session_->state() == SessionState::Connected && state_ == ConnectionState::ZoneConnecting) {
             // World identity is known now. Publish readiness before the outgoing packet hook runs.
             select_zone_spell_limit();
@@ -637,6 +672,7 @@ void GameConnection::update() {
             }
         }
         update_spline_actors();
+        expire_resync();
         // CTaskWnd::OnProcessFrame: the task compass mark looked for again once marked (0x76ff70).
         if (task_compass_dirty_ && in_zone_before_exit()) update_task_compass();
         if (zone_session_ && zone_exit_ != ZoneExit::None && zone_session_->state() != SessionState::Disconnected &&
@@ -666,7 +702,9 @@ void GameConnection::update() {
                 }
             }
         }
-        if (zone_session_ && zone_session_->state() == SessionState::Disconnected) {
+        // A zone resume (CR3) keeps the session that ended while it resumes, and starts on OP_OutOfSession or a closed
+        // socket; never without an offer (a stock EQEmu server sends none).
+        if (zone_session_ && zone_session_->state() == SessionState::Disconnected && !resume_takes_session_end()) {
             std::string why = zone_session_->error();
             const bool peer_disconnected = zone_session_->peer_disconnected();
             zone_session_.reset();
@@ -680,18 +718,12 @@ void GameConnection::update() {
             if (zone_exit_ != ZoneExit::None) {
                 leave_zone_dropped();
             } else if (state_ != ConnectionState::Zoning && state_ != ConnectionState::Disconnected) {
-                // A link death. In game (also during the camp's 30 s, before OP_Logout) DoMainLoop's
-                // HandleWorldDisconnect(…, 0) sets 0xddfd5b = 1 after its pause, and DoMainLoop leaves the camp's way
-                // with the camp kind as it stands; during the zone-in, HandleWorldDisconnect(…, 1) goes to the front
-                // end.
-                bool in_game = state_ == ConnectionState::InZone || state_ == ConnectionState::Camping;
-                bool connected = state_ != ConnectionState::ZoneConnecting;
-                fail("lost the connection to the zone server" + (why.empty() ? std::string() : ": " + why));
-                bool offline = in_game && offline_mode_at_ != 0 && now_ms() - offline_mode_at_ < 15000; // @0x53ddc3: 0x3a98 ms
-                if (connected) link_death_ = LinkDeath{in_game, in_game ? camp_kind_ : 0, offline};
+                zone_link_death(why);
             }
         }
     }
+    resume_tick();     // the zone resume (CR3): silence, the attempts and their answers
+    resync_ask_tick(); // the client-asked resync (CR5): a frame that stalled, a window back from minimized
 
     // Drain the zone first so a living spawn already on the link can complete the respawn.
     if (respawn_spawn_deadline_ms_ && in_zone_before_exit() && respawn_now_ms() >= *respawn_spawn_deadline_ms_) {
@@ -719,7 +751,9 @@ void GameConnection::update() {
     }
     path_tick();
     save_tick();
+    // A zone resume's gap holds the camp's logout until it ends (client-resume.md 12).
     if (state_ == ConnectionState::Camping && camp_started_ != Clock::time_point{} && !zone_change_pending_ &&
+        !resume_.resuming() &&
         (Clock::now() - camp_started_ >= std::chrono::seconds(30) ||
          (fast_camp_ && !camp_client_fast_camp_blocked_ && !client_fast_camp_blocked()))) {
         // DoPassageOfTime ("I have completed camping"): OP_Logout, then up to 3 s for the zone to drop the link.
@@ -733,13 +767,16 @@ void GameConnection::update() {
         send_zone(make_empty(Op::Logout));
     }
 
-    if (zone_change_pending_ && zone_change_retry_at_ != Clock::time_point{} && Clock::now() >= zone_change_retry_at_) {
+    // A zone resume's gap holds a pending zone change's retry and its time-out (the gap would refuse the retry as a
+    // player action); after_resume_gap starts its answer wait again.
+    if (zone_change_pending_ && !resume_.resuming() && zone_change_retry_at_ != Clock::time_point{} &&
+        Clock::now() >= zone_change_retry_at_) {
         zone_change_retry_at_ = {};
         zone_change_sent_ = Clock::now();
         log::info("zone change: the zone was not ready, asking again");
         send_zone(encode(zone_change_request_));
     }
-    if (zone_change_pending_ && Clock::now() - zone_change_sent_ > kZoneChangeAnswerWait) {
+    if (zone_change_pending_ && !resume_.resuming() && Clock::now() - zone_change_sent_ > kZoneChangeAnswerWait) {
         zone_change_pending_ = false;
         vehicle_transfer_pending_ = false;
         chat(ChatEvent::Kind::System, "The zone change request timed out.");
@@ -839,10 +876,22 @@ void GameConnection::send_world(const AppPacket& p) {
     if (options_.hooks && options_.hooks->has_packet_hooks(plugin::Stream::World, plugin::Direction::Out)) {
         AppPacket copy = p;
         if (options_.hooks->packet(plugin::Stream::World, plugin::Direction::Out, copy) == plugin::Flow::Drop) return;
+        note_hello_caps(copy);
         if (world_session_) world_session_->send(copy);
         return;
     }
+    note_hello_caps(p);
     world_session_->send(p);
+}
+
+// The caps the world login's hello asks for, as the packet leaves: a hook may have changed them (playprobe's --nocap),
+// and only what was asked for can be granted (resume_granted()).
+void GameConnection::note_hello_caps(const AppPacket& p) {
+    if (from_wire(p.opcode) != Op::SendLoginInfo) return;
+    hello_caps_ = 0;
+    if (p.data.size() < kClientHelloOffset + kClientHelloSize) return;
+    ByteReader r(std::span<const std::byte>(p.data).subspan(kClientHelloOffset, kClientHelloSize));
+    if (const auto hello = read_client_hello(r)) hello_caps_ = hello->caps;
 }
 
 bool GameConnection::send_zone(const AppPacket& p, bool reliable, const std::function<bool()>& still_current) {
@@ -854,6 +903,8 @@ bool GameConnection::send_zone(const AppPacket& p, bool reliable, const std::fun
     } else {
         core::ui_revision::bump_game();
     }
+    // A zone resume's gap (CR3): movement stays local, chat and /camp wait for the new session, the rest is refused.
+    if (resume_.resuming()) return resume_gap_send(p, reliable);
     if (!zone_session_ || zone_session_->state() != SessionState::Connected) return false;
     if (still_current && !still_current()) return false;
     const auto* session = zone_session_.get();
@@ -984,11 +1035,49 @@ void GameConnection::handle_server_hello(const AppPacket& p) {
     server_hello_ = *v;
     log::info("world: Hailstone protocol {} (accepts clients from {}), capabilities {:#x}", v->protocol,
               v->min_client_protocol, v->caps);
+    // Resume is the zone's, and world tells each zone what it granted: decided again at every handshake.
+    resume_granted_ = (v->caps & hello_caps_ & kCapResume) != 0;
+    if (resume_granted_) log::info("world: zone resume granted (capability bit 3)");
+    select_message_granted_ = (v->caps & hello_caps_ & kCapSelectMessage) != 0;
+    if (select_message_granted_) log::info("world: character select messages granted (capability bit 4)");
     // The server also puts its refusal in the character list; this says why in the client's own words.
-    if (v->min_client_protocol > kHailstoneProtocolVersion)
+    if (v->min_client_protocol > kHailstoneProtocolVersion) {
         fail(std::format("This server needs a newer Hailstone (protocol {} or later; this build has {}). Update Hailstone "
                          "to play here.",
                          v->min_client_protocol, kHailstoneProtocolVersion));
+        return;
+    }
+    begin_content_feed(*v);
+}
+
+// OP_HailstoneSelectMessage (net/select_message_packets.h), only with kCapSelectMessage. While an entry waits for
+// world's answer: with kSelectMessageReplacesNext the OP_ZoneUnavail that follows shows this text in place of its
+// generic line (and moves to character select as it always does); without the flag the message is the answer, and
+// moves there itself. At character select it is shown; anywhere else it is logged and left.
+void GameConnection::handle_select_message(const AppPacket& p) {
+    const auto v = decode_select_message(p);
+    if (!v) {
+        log::warn("world: a bad OP_HailstoneSelectMessage ({} bytes) ignored", p.data.size());
+        return;
+    }
+    log::info("world: character select message (reason {}, flags {:#x}): {}", v->reason, v->flags, v->text);
+    const bool entering = state_ == ConnectionState::EnteringWorld && !zone_reentry_;
+    if (entering && (v->flags & kSelectMessageReplacesNext)) {
+        select_message_pending_ = select_message_text(*v);
+    } else if (entering) {
+        pending_zone_assignment_.reset();
+        world_entry_request_.reset();
+        error_ = select_message_text(*v);
+        ++select_message_serial_;
+        state_ = ConnectionState::CharacterSelect;
+        zone_reentry_ = false;
+    } else if (state_ == ConnectionState::CharacterSelect) {
+        // Already back at character select (the entry ended before world's answer): shown now, and with the flag it
+        // also stands in for the OP_ZoneUnavail that follows, which would otherwise put the generic line over it.
+        error_ = select_message_text(*v);
+        if (v->flags & kSelectMessageReplacesNext) select_message_pending_ = error_;
+        ++select_message_serial_;
+    }
 }
 
 bool GameConnection::handle_world_admission(const AppPacket& p) {
@@ -1184,8 +1273,23 @@ void GameConnection::session_control_tick() {
 }
 
 void GameConnection::handle_world(const AppPacket& p) {
+    if (select_message_granted_ && p.opcode == kOpHailstoneSelectMessage) {
+        handle_select_message(p);
+        return;
+    }
     if (p.opcode == kOpHailstoneHandshake) {
         handle_server_hello(p);
+        return;
+    }
+    // The content feed's packets, only from a world that offered it (or the live tables' reset); otherwise the opcode
+    // is as unknown as before.
+    if ((content_feed_ || live_tables_) && p.opcode == kOpHailstoneContent) {
+        handle_content(p, ContentStream::World);
+        return;
+    }
+    // World sends OP_HailstoneSession right after the handshake, only to a client whose hello offered kCapPolicy.
+    if (server_policy_ && p.opcode == kOpHailstoneSession) {
+        handle_hailstone_session(p);
         return;
     }
     if (handle_world_admission(p)) return;
@@ -1307,13 +1411,16 @@ void GameConnection::handle_world(const AppPacket& p) {
         // OP_WorldComplete, then the zone is connected once world has dropped the link (case @0x4cac19; EQEmu
         // closes it on OP_WorldComplete). The fresh zone connection replaces any old one.
         zone_session_.reset();
+        leave_resume_zone_in();
         reset_staff_tools();
         reset_item_transactions();
         reset_inventory_reconcile();
         idle_status_sent_ = false;
         invalidate_interaction_context();
         server_management_offered_ = false;
-        command_account_status_.reset();
+        // OP_HailstoneSession's status holds for the session (the zone sends it again at the zone-in); the settings
+        // reply's is the zone's and is asked for again.
+        if (!server_policy_) command_account_status_.reset();
         settings_requested_at_ = {};
         command_account_status_received_at_ = {};
         if (!server_management_waiting_for_zone_) close_server_management();
@@ -1464,8 +1571,16 @@ void GameConnection::handle_world(const AppPacket& p) {
     }
     case Op::ZoneUnavail: {
         auto zone = decode_zone_unavail(p);
-        // During a transfer this world link has no fresh character list. Leave the old character normally.
-        reject_zone_admission("That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".");
+        // A select message that asked to stand in for this one's line (handle_select_message), for this entry only.
+        // At character select it is a message that came after the entry had already ended (handle_select_message).
+        auto message = std::exchange(select_message_pending_, std::nullopt);
+        if (!((state_ == ConnectionState::EnteringWorld && !zone_reentry_) || state_ == ConnectionState::CharacterSelect))
+            message.reset();
+        if (message) ++select_message_serial_;
+        auto line = message ? std::move(*message)
+                            : "That zone is not available" + (zone ? " (" + *zone + ")" : std::string()) + ".";
+        if (state_ == ConnectionState::CharacterSelect) error_ = std::move(line);
+        else reject_zone_admission(std::move(line));
         break;
     }
     case Op::MOTD:
@@ -1592,11 +1707,16 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     // tutorial's), so the u32 EQEmu reads as return_home is 0x101.
     if (return_home) e.return_home = 0x101;
     world_entry_request_ = e;
-    send_world(encode(e));
+    // A login's content transfer (the content feed) ends before the world is entered: the request waits for it
+    // (finish_content_sync sends it), as the zone-in waits for the server's files.
+    content_entry_held_ = content_sync_.active() && content_stream_ == ContentStream::World;
+    if (!content_entry_held_) send_world(encode(e));
     error_.clear();
+    select_message_pending_.reset();
     state_ = ConnectionState::EnteringWorld;
     zone_reentry_ = false;
-    status_ = (return_home ? "Returning home as " : "Entering the world as ") + name;
+    status_ = content_entry_held_ ? std::string("Updating game data")
+                                  : (return_home ? "Returning home as " : "Entering the world as ") + name;
 }
 
 void GameConnection::quit_character_select() {
@@ -1884,26 +2004,34 @@ void GameConnection::apply_spawn(const Spawn& s) {
     }
     out.form_mount_id = 0;
     world_.set_heights(out);
-    out.melee_radius = s.melee_radius;
-    out.walk_speed = s.walk_speed;
-    out.run_speed = s.run_speed;
     set_spawn_motion(out, s.motion);
     out.fly_mode = s.fly_mode; // UnSerializeSpawn's PlayerPhysics_SetFlyMode
     ++out.fly_mode_sets;
+    out.npc_name = false;
+    out.npc_combat_level_cap.reset();
+    out.animation_sound_until_ms = 0;
+    copy_spawn_record_state(out, s);
+    note_pet_spawn(out);
+    reconcile_eye_control();
+}
+
+// The spawn record's state as sent, for a full spawn (apply_spawn) and the resync's in-place update (CR2) alike: what
+// the record carries besides its identity, its model's heights and its position.
+void GameConnection::copy_spawn_record_state(game::Spawn& out, const Spawn& s) {
+    out.melee_radius = s.melee_radius;
+    out.walk_speed = s.walk_speed;
+    out.run_speed = s.run_speed;
     out.hp_percent = s.hp_percent;
     out.hp_known = s.hp_percent <= 100;
     out.stand_state = s.stand_state ? s.stand_state : 100;
     out.targetable = s.targetable;
     out.cyclable = s.targetable_with_hotkey;
     out.show_name = s.show_name;
-    out.npc_name = false;
-    out.npc_combat_level_cap.reset();
     out.click_through = (s.bitfield >> 31) != 0;
     out.removal_pending = false;
     out.suppress_fidgets = (s.bitfield & (1u << 30)) != 0;
     out.particle_radius = std::isfinite(s.emitter_scaling_radius) ? s.emitter_scaling_radius : -1.0f;
     out.weapon_animation_columns = s.weapon_animation_columns;
-    out.animation_sound_until_ms = 0;
     out.mercenary = s.is_mercenary != 0;
     out.body_type = s.body_type;
     out.properties = s.properties;
@@ -1957,8 +2085,6 @@ void GameConnection::apply_spawn(const Spawn& s) {
     // EQPlayer::EQPlayer applies the new-armor filter. Every corpse (NPC 2 from EQEmu for a player's and an
     // NPC's alike; RoF2 takes any Type above 1 as a corpse) has hero's forge hidden.
     refresh_new_armor_bits(out);
-    note_pet_spawn(out);
-    reconcile_eye_control();
 }
 
 void GameConnection::finish_server_files() {
@@ -1976,6 +2102,9 @@ void GameConnection::finish_server_files() {
 
 // A transient login reads access, command, TLO and camping policy. A saved profile uses the full policy and keeps its folder for
 // plugin settings (server_config_dir), including on a server without the Hailstone script.
+// With the server policy (kCapPolicy, Hailstorm's change C1) the policy text is the feed's (fed_policy): the server's
+// files still say which scripts and plugins are its own, but a listed hailstone.cfg is not read, and the fed policy
+// never refuses the client ([client] deny is the files'; Hailstorm turns an old build away at character select).
 bool GameConnection::update_server_rules() {
     plugin::Rules rules;
     rules.dir = options_.server_files_dir;
@@ -1983,7 +2112,29 @@ bool GameConnection::update_server_rules() {
     const bool synced = server_files_ && server_files_->state() == ServerFileSync::State::Done;
     const bool use_cached = server_files_ && server_files_->state() == ServerFileSync::State::Failed &&
                             !options_.server_files_dir.empty();
-    if (synced || use_cached) {
+    const FedPolicy fed = fed_policy();
+    if (server_policy_ && !fed.fed)
+        log::warn("server rules: no fed policy (the content feed holds nothing of this server's); using the server's files");
+    if (fed.fed) {
+        std::vector<std::string> warnings;
+        auto received = fed.text ? plugin::parse_server_cfg(*fed.text, &warnings) : plugin::Rules{};
+        for (const auto& w : warnings) log::warn("the server's policy: {}", w);
+        if (synced || use_cached) {
+            std::vector<plugin::ListedFile> files;
+            for (const auto& f : server_files_->installed()) files.push_back({f.path, f.sha256});
+            const auto& files_dir = rules.dir.empty() ? options_.server_access_dir : options_.server_files_dir;
+            received.server_files = plugin::server_rules(files_dir, files).server_files;
+        }
+        if (!options_.server_files_dir.empty()) {
+            rules = std::move(received);
+            rules.dir = options_.server_files_dir;
+        } else {
+            rules.commands = std::move(received.commands);
+            rules.tlos = std::move(received.tlos);
+            rules.client_fast_camp = received.client_fast_camp;
+            rules.qol = received.qol;
+        }
+    } else if (synced || use_cached) {
         std::vector<plugin::ListedFile> files;
         for (const auto& f : server_files_->installed()) files.push_back({f.path, f.sha256});
         std::vector<std::string> warnings;
@@ -2000,9 +2151,12 @@ bool GameConnection::update_server_rules() {
             rules.qol = received.qol;
         }
     }
+    rules_policy_ = fed;
     const bool transient_policy = rules.commands.enabled || !rules.tlos.default_allow || !rules.tlos.block.empty() ||
                                   !rules.client_fast_camp || !rules.qol.all_on();
-    log::info("server rules: {}", rules.configured ? std::format("{} ({} scripts and plugins of its own)", plugin::kServerCfgName,
+    const std::string source = fed.fed ? std::format("the server's policy (content version {})", content_version())
+                                       : std::string(plugin::kServerCfgName);
+    log::info("server rules: {}", rules.configured ? std::format("{} ({} scripts and plugins of its own)", source,
                                                                  rules.server_files.size())
                                                    : std::string(transient_policy ? "client policy (transient login)"
                                                                                   : "none: plugins and scripts run freely"));
@@ -2191,8 +2345,12 @@ void GameConnection::finish_zone_in() {
     // Whether the zone carries guild invitations to other zones (server/'s script; net/social_packets.h OP_HailstoneGuild).
     guild_world_invites_ = false;
     if (entered) send_zone(encode_hailstone_guild({}));
-    // And the server's settings for the client; a server without Hailstone's script does not answer.
-    if (entered) request_hailstone_settings();
+    // And the server's settings for the client; a server without Hailstone's script does not answer. One with the
+    // server policy (kCapPolicy) pushes them as OP_HailstoneSession instead, and is not asked; the zone-in's time is
+    // still noted, so a Server Management window paused for the zone change waits the same 10 s for the zone's push
+    // (update_server_management) before it is closed.
+    if (entered && !server_policy_) request_hailstone_settings();
+    else if (entered) settings_requested_at_ = options_.session.clock ? options_.session.clock() : Clock::now();
     if (entered) request_race_change_options();
     // The camera effect's reset @0x4939b0 runs on the zone-in: a new zone starts unshaken.
     camera_shake_.reset();
@@ -2215,7 +2373,31 @@ void GameConnection::request_hailstone_settings() {
     send_zone(encode_hailstone_settings_request());
 }
 
+// OP_HailstoneSession (net/session_packets.h), only with kCapPolicy: what OP_HailstoneSettings says, pushed. From
+// world after the handshake (the status alone counts there) and from the zone at each zone-in and on a change.
+void GameConnection::handle_hailstone_session(const AppPacket& p) {
+    const auto v = decode_hailstone_session(p);
+    if (!v) {
+        log::warn("server session: a bad OP_HailstoneSession ({} bytes) ignored", p.data.size());
+        return;
+    }
+    log::info("server session: flags {:#x}, account status {}", v->flags,
+              v->account_status ? std::to_string(*v->account_status) : std::string("none"));
+    hailstone_script_ = true;
+    command_account_status_ = v->account_status;
+    command_account_status_received_at_ = options_.session.clock ? options_.session.clock() : Clock::now();
+    if (state_ == ConnectionState::InZone) {
+        server_management_offered_ = (v->flags & kServerManagementOffered) != 0;
+        if (!server_management_offered_) close_server_management();
+        group_vitals_offered_ = (v->flags & kServerGroupVitals) != 0;
+        if (!group_vitals_offered_) clear_group_vitals();
+    }
+}
+
 void GameConnection::update_command_account_status() {
+    // OP_HailstoneSession's status does not lapse: the server sends the next one when it changes (C1). Without that,
+    // a GM would lose GM-gated commands a minute after the zone-in.
+    if (server_policy_) return;
     if (state_ != ConnectionState::InZone || zone_change_pending_ || !server_rules_ || server_rules_->provisional ||
         server_rules_->commands.gm.empty()) return;
     const auto now = options_.session.clock ? options_.session.clock() : Clock::now();
@@ -2447,6 +2629,15 @@ void GameConnection::handle_zone(const AppPacket& p) {
         handle_server_management(p);
         return;
     }
+    if ((content_feed_ || live_tables_) && p.opcode == kOpHailstoneContent) {
+        handle_content(p, ContentStream::Zone);
+        return;
+    }
+    // Without the bit (a stock server) 0x1443 goes on down the stock path, as before.
+    if (resume_granted_ && p.opcode == kOpHailstoneResume) {
+        handle_resume(p);
+        return;
+    }
     if (p.opcode == kOpHsFiles) {
         if (auto reply = decode_server_files(p); reply && server_files_ && !server_files_->finished()) {
             server_files_->handle(*reply, ServerFileSync::Clock::now());
@@ -2496,6 +2687,10 @@ void GameConnection::handle_zone(const AppPacket& p) {
         } else {
             log::warn("zone links: a bad OP_HsZoneLinks ({} bytes) ignored", p.data.size());
         }
+        return;
+    }
+    if (server_policy_ && p.opcode == kOpHailstoneSession) {
+        handle_hailstone_session(p);
         return;
     }
     if (p.opcode == kOpHailstoneSettings) {
@@ -2646,12 +2841,24 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::NewSpawn: {
         auto s = decode_spawn(p);
         if (!s) { log::debug("undecodable spawn ({} bytes)", p.data.size()); break; }
+        // CR6 case D. Only the matching own record in the accepted bracket
+        // can transfer control, including when the server reused the same id.
+        const bool placed = pending_placement_ && resync_.resync_id() == pending_placement_ &&
+                            resync_.covers(kResyncScopeSpawns) && last_resume_ && s->npc == 0 &&
+                            s->spawn_id && s->spawn_id == last_resume_->player_id && s->name == character_;
         // The old ID still belongs to our corpse. A stale living record for that ID cannot publish a respawn.
-        if (respawn_spawn_deadline_ms_ && s->spawn_id == world_.player_id && s->npc == 0 && s->name == character_)
+        if (!placed && respawn_spawn_deadline_ms_ && s->spawn_id == world_.player_id && s->npc == 0 && s->name == character_)
             break;
+        // Inside the zone's resync bracket (CR2; never without resume granted): a spawn the client holds under the same
+        // identity is updated in place.
+        if (resync_.covers(kResyncScopeSpawns) && resync_spawn_record(*s) && !placed) {
+            if (s->spawn_id == world_.player_id) refresh_instrument_state();
+            break;
+        }
         apply_spawn(*s);
-        if ((!own_spawn_seen_ || respawn_spawn_deadline_ms_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
-            const bool respawning = respawn_spawn_deadline_ms_.has_value();
+        if ((placed || !own_spawn_seen_ || respawn_spawn_deadline_ms_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
+            const bool respawning = placed || respawn_spawn_deadline_ms_;
+            if (placed) pending_placement_ = 0;
             world_.player_id = s->spawn_id;
             invis_state_ = s->invis;
             own_spawn_seen_ = true;
@@ -2797,7 +3004,10 @@ void GameConnection::handle_zone(const AppPacket& p) {
         break;
     }
     case Op::DeleteSpawn:
-        if (auto id = decode_delete_spawn(p)) remove_zone_spawn(*id, decode_delete_spawn_decayed(p).value_or(false));
+        if (auto id = decode_delete_spawn(p)) {
+            remove_zone_spawn(*id, decode_delete_spawn_decayed(p).value_or(false));
+            resync_.spawn_deleted(*id); // inside a resync bracket: no longer seen
+        }
         break;
     case Op::SetBodyType:
         if (auto update = decode_set_body_type(p)) {
@@ -3480,6 +3690,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 large_dialog_.reset();
                 pause_server_management_for_zone();
                 state_ = ConnectionState::Zoning;
+                leave_resume_zone_in(); // the zone being left: nothing to resume into
                 if (!zone_client_messages_) zone_client_messages_.emplace();
                 reset_fellowship(true);
                 reset_guild_banner();
@@ -3904,13 +4115,40 @@ bool GameConnection::request_zone_change(std::uint16_t zone_id, std::uint16_t in
 
 void GameConnection::simulate_link_loss() {
     log::info("testing: the links go silent");
+    // A zone resume's attempts go nowhere either: the network is gone.
+    zone_blackout_until_ = (options_.session.clock ? options_.session.clock() : std::chrono::steady_clock::now()) +
+                           std::chrono::hours(24);
     if (zone_session_) zone_session_->simulate_link_loss();
     if (world_session_) world_session_->simulate_link_loss();
+}
+
+bool GameConnection::simulate_zone_silence(std::chrono::milliseconds duration) {
+    if (!zone_session_) return false;
+    log::info("testing: the zone link drops what arrives for {} ms", duration.count());
+    zone_session_->simulate_silence(duration);
+    return true;
+}
+
+bool GameConnection::simulate_zone_blackout(std::chrono::milliseconds duration) {
+    if (!zone_session_) return false;
+    log::info("testing: the zone link drops everything for {} ms", duration.count());
+    zone_session_->simulate_blackout(duration);
+    // A zone resume's attempts are blacked out too, from their first SessionRequest (SessionOptions::testing_blackout).
+    zone_blackout_until_ =
+        (options_.session.clock ? options_.session.clock() : std::chrono::steady_clock::now()) + duration;
+    return true;
+}
+
+std::optional<Session::Rebind> GameConnection::simulate_zone_rebind() {
+    return zone_session_ ? zone_session_->simulate_rebind() : std::nullopt;
 }
 
 void GameConnection::disconnect() {
     cancel_local_fling();
     spell_table_ = file_spell_table_;
+    ++content_revision_;
+    reset_content_feed();
+    reset_resume();
     regen_divisors_.reset();
     pstatus_.berserk = false;
     reset_server_movement();
@@ -4052,6 +4290,11 @@ void GameConnection::set_auto_attack(bool on) {
     auto_attack_ = on;
     if (!on) attack_held_for_xtarget_ = false;
     if (on == sent_auto_attack_ || !in_zone_before_exit()) return;
+    // A zone resume's gap refuses it before the client shows it (client-resume.md 12).
+    if (resume_gap_refuses(Op::AutoAttack)) {
+        auto_attack_ = sent_auto_attack_;
+        return;
+    }
     // DoPassageOfTime sends both whenever __Attack differs from the last sent value.
     send_zone(encode_auto_attack(false, on));
     send_zone(encode_auto_attack(true, on));
@@ -4815,6 +5058,92 @@ GameConnection::DebugModel GameConnection::debug_model(std::string_view args) {
     ill.drakkin_heritage = ill.drakkin_tattoo = ill.drakkin_details = 0xffffffffu;
     change_form(sp, ill);
     return DebugModel::Changed;
+}
+
+// ---------------------------------------------------------------- the content feed's table and zone rows
+// (the rest is net/game_connection_content.cpp; these read game/mechanics/tables.h and game/zone_names.h)
+
+void GameConnection::keep_content_file_tables() {
+    if (!content_file_tables_) content_file_tables_ = std::make_unique<game::mechanics::GameTables>(tables());
+}
+
+void GameConnection::revert_content_tables() {
+    if (!content_file_tables_ || !tables_) return;
+    *tables_ = *content_file_tables_;
+}
+
+void GameConnection::forget_content_file_tables() { content_file_tables_.reset(); }
+
+void GameConnection::clear_content_zone_names() {
+    if (std::exchange(content_zone_names_, false)) game::clear_zone_name_overrides();
+}
+
+bool GameConnection::apply_content_base_data(bool erase, std::string_view key, std::string_view payload) {
+    const auto id = content_key_pair(key); // <level>:<class>
+    if (!id || id->first < 1 || id->first > 100) return false;
+    const int level = static_cast<int>(id->first);
+    std::optional<game::mechanics::ClassLevelTable::Line> line;
+    if (!erase) {
+        line = game::mechanics::ClassLevelTable::parse_line(payload);
+        if (!line || line->level != level || line->cls != id->second) return false;
+    }
+    keep_content_file_tables();
+    auto& rows = tables_->class_levels;
+    if (line) {
+        rows.set(level, id->second, line->row);
+    } else if (const auto* file = content_file_tables_->class_levels.row(level, id->second)) {
+        rows.set(level, id->second, *file); // the deleted row falls back to BaseData.txt's
+    } else {
+        rows.erase(level, id->second);
+    }
+    return true;
+}
+
+bool GameConnection::apply_content_skill_caps(bool erase, std::string_view key, std::string_view payload) {
+    using namespace game::mechanics;
+    const auto id = content_key_pair(key); // <class>:<skill>
+    if (!id || id->first >= static_cast<std::uint32_t>(kCapClasses) || id->second >= static_cast<std::uint32_t>(kSkillCount))
+        return false;
+    // {u16 count 1-101; count x u16 cap}, for levels 0 to count - 1; the levels after them have no cap.
+    std::vector<std::int32_t> caps;
+    if (!erase) {
+        try {
+            ByteReader r(std::span<const std::byte>(reinterpret_cast<const std::byte*>(payload.data()), payload.size()));
+            const auto count = r.le<std::uint16_t>();
+            if (count < 1 || count > kCapLevels || r.remaining() != std::size_t{count} * 2) return false;
+            caps.reserve(count);
+            for (std::uint16_t i = 0; i < count; ++i) caps.push_back(r.le<std::uint16_t>());
+        } catch (const std::out_of_range&) {
+            return false;
+        }
+    }
+    keep_content_file_tables();
+    for (std::uint32_t level = 0; level < static_cast<std::uint32_t>(kCapLevels); ++level) {
+        const std::int32_t cap = erase                 ? content_file_tables_->skill_caps.cap(id->first, id->second, level)
+                                 : level < caps.size() ? caps[level]
+                                                       : 0;
+        tables_->skill_caps.set(id->first, id->second, level, cap);
+    }
+    return true;
+}
+
+bool GameConnection::apply_content_zone(bool erase, std::string_view key, std::string_view payload) {
+    const auto id = content_key_id(key);
+    if (!id || *id == 0) return false;
+    if (erase) {
+        game::erase_zone_name_override(*id);
+        return true;
+    }
+    // short_name^long_name^expansion
+    const auto first = payload.find('^');
+    const auto second = first == std::string_view::npos ? first : payload.find('^', first + 1);
+    if (second == std::string_view::npos || payload.find('^', second + 1) != std::string_view::npos) return false;
+    const auto expansion = content_key_id(payload.substr(second + 1));
+    if (!expansion ||
+        !game::set_zone_name_override(*id, payload.substr(0, first), payload.substr(first + 1, second - first - 1), *expansion))
+        return false;
+    content_zone_names_ = true;
+    return true;
 }
 
 } // namespace hailstone::net

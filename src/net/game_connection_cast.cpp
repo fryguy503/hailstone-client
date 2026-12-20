@@ -583,6 +583,10 @@ void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* 
     // CastSpell's lock until the server answers (@0x43c76b): the gem timer and the recovery lock at now + 10000.
     for (std::size_t g = 0; g < me.gem_eta.size(); ++g) spells_.gems[g].ready = me.gem_eta[g];
     spells_.recovery_ready = me.cooldown_eta;
+    // Kept for a crash takeover (CR6): the locks this call put on, which only the dead host's answer would lift.
+    const std::uint32_t lock = st.now + 10000u;
+    if (a.slot <= game::kItemGem && me.gem_eta[a.slot] == lock) cast_locks_[a.slot] = lock;
+    if (a.slot < game::kSpellGems && me.cooldown_eta == lock) cast_recovery_lock_ = lock;
     spells_.pending += st.item_pending; // IsItemPending: the server's OP_ManaChange answers it
     if (sent) {
         // Hailstone (set_cast_reply_timeout): wait for the server's OP_ManaChange until the cast time and the

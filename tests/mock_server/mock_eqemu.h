@@ -26,6 +26,7 @@
 #include "net/login.h"
 #include "net/opcodes.h"
 #include "net/packet.h"
+#include "net/select_message_packets.h"
 #include "net/world_packets.h"
 #include "net/zone_packets.h"
 
@@ -79,6 +80,9 @@ struct MockConfig {
     std::vector<MockCharacter> characters;
     std::string motd = "Welcome to the mock server.";
     bool zone_unavailable = false; // answer OP_EnterWorld with OP_ZoneUnavail
+    // With zone_unavailable: OP_HailstoneSelectMessage (net/select_message_packets.h) just before the OP_ZoneUnavail,
+    // as a Hailstorm world refusing a second login; sent whatever the handshake granted, so a test can show it unread.
+    std::optional<net::SelectMessage> select_message;
     bool send_chat_server = false; // OP_SetChatServer and OP_SetChatServer2 point at the `ucs` socket
     std::uint32_t log_server_spell_scribe = 0; // OP_LogServer +0x18 (EQEmu sends 0)
     std::string world_short_name = "mock";     // OP_LogServer +36 (__ServerName), at most 31 characters

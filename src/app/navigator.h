@@ -299,11 +299,16 @@ private:
         glm::vec3 beside{0.0f}, past{0.0f};
     };
     std::optional<DoorWay> pass_open_door(const Frame& f) const;
-    // Clicks on a door in the last kDoorOpenedSeconds, by any walk (doors_clicks_).
+    // Shutting clicks on a door in the last kDoorOpenedSeconds, by any walk (doors_clicks_).
     int recent_clicks(std::uint8_t id, double now) const;
-    // Whether a door may be clicked again now: under kDoorClicksPerSpell recent clicks, or shut by a walk to give
-    // way (doors_gave_way_) and shut still: a walk that finds it in its way opens it again, once.
+    // Whether a door may be clicked now: always for an opening click (a door shut again by the server's close timer
+    // is opened on every pass), a shutting click only under kDoorShutClicksPerSpell recent ones.
     bool may_click(const game::Door& d, double now) const;
+    // A click now would shut the door: it rests open and a walk opened it lately (a give-way shut). Any other click
+    // opens it (at rest shut, or reading open while in the way: an inverted door, a gate's other half).
+    bool shutting_click(const game::Door& d, double now) const;
+    // Logs, once a walk, a click on the door that may_click alone held back.
+    void note_refused(const game::Door& d, double now);
     // Shut by a walk to give way in the last kDoorOpenedSeconds, and at rest shut now (a reopen is due).
     bool gave_way(const game::Door& d, double now) const;
     int detour_tries(std::uint8_t id) const;
@@ -369,10 +374,12 @@ private:
     std::uint8_t door_start_state_ = 0;        // that state
     std::uint32_t door_start_stamp_ = 0;       // its timestamp then: a change with no move is the server's answer
     bool door_answered_ = false;               // clicked again after an answer that left it as it was
+    bool door_shutting_ = false;               // that click was a shutting one (shutting_click)
     std::vector<std::pair<std::uint8_t, double>> doors_clicked_; // this walk's clicks: a door is not clicked again soon
     double door_wait_until_ = 0.0;
     std::string door_failed_;                  // the last door that did not open, for the stuck message
     std::vector<std::uint8_t> doors_shut_;     // doors clicked this walk that did not open: not clicked again
+    std::vector<std::uint8_t> doors_refused_;  // doors this walk's budget held back a click on (logged once)
     struct EarlyDoor {
         std::uint8_t id = 0;
         double at = 0.0;
@@ -390,7 +397,7 @@ private:
     std::vector<std::pair<std::uint8_t, double>> doors_opened_;
     std::optional<glm::vec3> door_detour_; // the point past a leaf the walk is going round by (pass_open_door)
     std::vector<std::pair<std::uint8_t, int>> detour_tries_;    // this walk's ways round each door's leaf
-    std::vector<std::pair<std::uint8_t, double>> doors_clicks_; // every walk's door clicks, for recent_clicks
+    std::vector<std::pair<std::uint8_t, double>> doors_clicks_; // every walk's shutting door clicks (recent_clicks)
     std::vector<std::pair<std::uint8_t, double>> doors_gave_way_; // doors any walk shut to give way, and when
     double early_checked_at_ = -10.0;
     bool swim_logged_ = false; // the walk is swimming (logged once each way)

@@ -1,0 +1,59 @@
+# Phase two step 4's playprobe steps (tools/quest_probe_step4.inc), each run once against a Hailstorm test server as
+# it is before the step 4 slices land: what each step reads is there today (hailstone.lua answers 0x1432, 0x1436 and
+# 0x1438; the feed runs; the fellowship catalog filters by category). The slices' own scripts check what changes.
+# Since N7a and N7c the kit category step needs the feed's domain 7: on a server without it that step fails.
+# Not in tools/live_smoke.sh's default list (tests/live/*.quest): name it, as docs/ci.md "Step 4 steps" says.
+# A GM character of an account with status 255 on stock PEQ data. Leaves nothing behind: the cap is nuked, the NPCs
+# spawned for it are killed, the fellowship made for the kit list is ended.
+zone qeynos2
+# Settings: hailstone.lua's 0x1433 (status bit 2) or, after N8c, 0x1442.
+expect-account-status 255
+# Quest NPCs and zone links, asked now.
+quest-npcs
+# Dranom Ghenson spawns in qeynos2 and has qeynos2/Dranom_Ghenson.lua (Captain Tillin is in qeynos, not here).
+expect-quest-npc Dranom_Ghenson
+expect-no-quest-npc Probe_Nobody_Here
+zone-links
+expect-zone-link qeynos2 qeynos
+expect-no-zone-link qeynos2 freporte
+# The Fellowship window's categories, which on Hailstorm (feed domain 7, slices N7a and N7c) must be the feed's
+# labels, not the game folder's file; and the catalog by one category's bit: 34 illusion kits (6) and 19 buff kits
+# (7) in the seeded hs_fellowship_kits. The kit list is asked for only in a fellowship: one is made for it and
+# ended after.
+fs-kit-categories feed
+expect-kit-category 1 Type: General
+expect-kit-category 6 Type: Illusions
+expect-kit-category 7 Type: Buffs
+fs-create
+fs-kits-in 6 34
+fs-kits-in 7 19
+fs-end
+# The fed policy: no domain 6 before N8a, so no line is there yet.
+expect-no-policy [map] vanilla = probe
+# Items, stats and AAs.
+say #nukeitem 1001
+wait 2
+say #summonitem 1001
+wait 2
+expect-item-count 1001 1
+expect-item-name 1001 Cloth Cap
+expect-item-stat 1001 hp 0
+mark-stat max_hp
+expect-stat-delta max_hp 0
+expect-no-aa 999999
+# NPC names, spawns, money and forged group packets against an NPC spawned for it (no quest script of its own).
+say #spawn Probe_Namer 1 5 0 1000
+wait 2
+expect-spawn Probe_Namer
+expect-spawn Probe_Namer hold 3
+expect-npc-name newest Probe Namer
+say #givemoney 0 0 0 50
+wait 2
+give-money Probe_Namer 0 0 0 7
+group-forge-decline Probe_Nobody 3
+expect-no-group-member Probe_Nobody
+kill Probe_Namer
+expect-no-spawn Probe_Namer
+say #nukeitem 1001
+wait 2
+expect-item-count 1001 0

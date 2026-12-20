@@ -220,9 +220,18 @@ public:
 
 private:
     void sync(UiHost& host) {
-        // Called for every child, list and combo each frame: the category file is
-        // looked up again only when the game folder changes or the window opens.
-        if (!categories_loaded_ || category_game_ != host.game) load_categories(host);
+        // Called for every child, list and combo each frame: the categories are
+        // looked up again only when the game folder changes, the window opens, or
+        // the server's fed categories change (a stock server's serial never moves).
+        if (!categories_loaded_ || category_game_ != host.game) {
+            load_categories(host);
+        } else if (fed_category_serial(host) != category_serial_) {
+            // Changed live: a filter whose category went shows all categories, and the open list is asked again.
+            const auto old_mask = category_mask();
+            load_categories(host);
+            if (open_ && host.conn && category_mask() != old_mask)
+                host.conn->fellowship_refresh_kits(!show_all_, category_mask());
+        }
         if (!host.conn) return;
         const auto& f = host.conn->fellowship();
         if (f.id != fellowship_id_ || f.motd != received_motd_) {
@@ -240,9 +249,19 @@ private:
         const auto it = std::find_if(list.begin(), list.end(), [&](const auto& kit) { return kit.camp_type_id == selected_kit_; });
         return it == list.end() ? nullptr : &*it;
     }
+    static std::uint32_t fed_category_serial(const UiHost& host) {
+        return host.conn ? host.conn->kit_categories_serial() : 0;
+    }
     void load_categories(UiHost& host) {
         const auto old_mask = category_mask();
-        categories_ = host.game ? game::load_kit_categories(*host.game, "Resources/campsitecategories.txt") : std::vector<game::KitCategory>{};
+        categories_.clear();
+        if (host.conn && !host.conn->kit_categories().empty()) {
+            // Extension past RoF2 (hailstone-native.md, C2): a Hailstorm server feeds the categories with the ids
+            // its kits carry (content feed domain 7), so the labels match its catalog whatever file the player has.
+            for (const auto& [id, label] : host.conn->kit_categories()) categories_.push_back({id, label});
+        } else if (host.game) {
+            categories_ = game::load_kit_categories(*host.game, "Resources/campsitecategories.txt");
+        }
         filter_.choices = {"All categories"};
         filter_.selected = 0;
         for (const auto& category : categories_) {
@@ -251,6 +270,7 @@ private:
         }
         categories_loaded_ = true;
         category_game_ = host.game;
+        category_serial_ = fed_category_serial(host);
     }
     std::uint32_t category_mask() const {
         const auto selected = filter_.selected;
@@ -285,6 +305,7 @@ private:
     ComboData filter_;
     std::vector<game::KitCategory> categories_;
     const GameDir* category_game_ = nullptr;
+    std::uint32_t category_serial_ = 0; // the connection's kit_categories_serial() they were loaded at
     bool categories_loaded_ = false;
     bool show_all_ = false;
 };

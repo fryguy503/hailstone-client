@@ -27,6 +27,11 @@ std::uint64_t db_key(std::uint32_t id, std::uint32_t type) { return (static_cast
 
 } // namespace
 
+void EqStrings::clear_files() {
+    templates_.clear();
+    db_.clear();
+}
+
 void EqStrings::load(const GameDir& game) {
     if (auto data = game.read("eqstr_us.txt")) {
         for_each_line(*data, [&](std::string_view line) {
@@ -52,9 +57,17 @@ void EqStrings::load(const GameDir& game) {
 }
 
 std::string EqStrings::db_string(std::uint32_t id, std::uint32_t type) const {
+    if (!db_fed_.empty())
+        if (auto fed = db_fed_.find(db_key(id, type)); fed != db_fed_.end()) return fed->second;
     auto it = db_.find(db_key(id, type));
     return it == db_.end() ? std::string() : it->second;
 }
+
+void EqStrings::set_db(std::uint32_t id, std::uint32_t type, std::string text) {
+    db_fed_.insert_or_assign(db_key(id, type), std::move(text));
+}
+
+void EqStrings::erase_db(std::uint32_t id, std::uint32_t type) { db_fed_.erase(db_key(id, type)); }
 
 std::string EqStrings::format(std::uint32_t id, std::span<const std::string> args, ArgumentSpan* tracked) const {
     std::string out;

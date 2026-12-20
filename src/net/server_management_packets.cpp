@@ -52,7 +52,7 @@ std::optional<AppPacket> encode_server_management_save(std::uint32_t id, std::ui
 
     ByteWriter w;
     w.reserve(18 + fields_size);
-    write_header(w, ServerManagementAction::Save, id);
+    write_header(w, is_review_draft(edits) ? ServerManagementAction::Draft : ServerManagementAction::Save, id);
     w.le(revision);
     w.le(static_cast<std::uint16_t>(edits.size()));
     for (const auto& edit : edits) {
@@ -72,7 +72,8 @@ std::optional<ServerManagementReply> decode_server_management_reply(const AppPac
     auto reply = detail::decode_with(p, [](ByteReader& r) -> std::optional<ServerManagementReply> {
         if (r.le<std::uint32_t>() != kMagic || r.le<std::uint16_t>() != kVersion) return std::nullopt;
         auto action = static_cast<ServerManagementAction>(r.le<std::uint16_t>());
-        if (action != ServerManagementAction::Open && action != ServerManagementAction::Save) return std::nullopt;
+        if (action != ServerManagementAction::Open && action != ServerManagementAction::Save &&
+            action != ServerManagementAction::Draft) return std::nullopt;
         const auto id = r.le<std::uint32_t>();
         const auto status = static_cast<ServerManagementStatus>(r.le<std::uint16_t>());
         const auto revision = r.le<std::uint32_t>();

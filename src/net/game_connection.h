@@ -118,12 +118,17 @@
 #include "net/zone_guide_packets.h"
 #include "plugin/policy.h"
 #include "net/server_files.h"
+#include "net/content_feed.h"
 #include "net/merchant_packets.h"
 #include "net/movement_packets.h"
 #include "net/neighborhood_poll_packets.h"
 #include "net/quest_npc_packets.h"
 #include "net/player_packets.h"
 #include "net/rename_packets.h"
+#include "net/resume_engine.h"
+#include "net/resume_packets.h"
+#include "net/resync_ask.h"
+#include "net/resync_state.h"
 #include "net/tribute_packets.h"
 #include "net/item_transaction_packets.h"
 #include "net/commerce_compat_packets.h"
@@ -427,6 +432,9 @@ struct ConnectionOptions {
     ServerFileSync::AssetFolderFile server_files_asset_folder;
     // The asset folder's file hashes, shared by every server profile (ServerFileSync::set_hash_cache).
     std::filesystem::path server_files_hash_cache;
+    // The content feed's cache folder (servers/<id>/content/, net/content_feed.h): feed.bin in it holds what a server
+    // with the feed last sent. Empty (a login without a saved server): the rows are kept for the session only.
+    std::filesystem::path content_cache_dir;
     // Hailstone: the bank as last seen is read from and saved to the character's bank.dat (game/bank_snapshot.h).
     // Off: kept for the session only (tests, which share character names).
     bool bank_snapshot_file = false;
@@ -480,6 +488,156 @@ public:
     // The world's answer to the Hailstone handshake (net/handshake_packets.h) on this login; nullopt from a stock EQEmu
     // world, which never sends one.
     const std::optional<ServerHello>& server_hello() const { return server_hello_; }
+    // ---- zone resume (net/resume_packets.h; Hailstorm's client-resume.md, change CR1; an extension past RoF2) ----
+    // The capability bits the hello of this login's world connection asked for, as the packet left (after the packet
+    // hooks, which may change them); 0 before it, and when it carried no hello.
+    std::uint32_t hello_caps() const { return hello_caps_; }
+    // Whether the zone may offer resume: this world connection's handshake carried kCapResume and our hello asked for
+    // it. Decided at every handshake (world sends one at each zone change too, before the zone's address) and false
+    // from the world login until it comes; never true with a stock EQEmu world, which sends no handshake. Without it
+    // OP_HailstoneResume is not read.
+    bool resume_granted() const { return resume_granted_; }
+    // Whether world may send the character select a message (OP_HailstoneSelectMessage, net/select_message_packets.h;
+    // the refused second login's reason): this world connection's handshake carried kCapSelectMessage and our hello
+    // asked for it. Decided at every handshake, false from the world login until it comes, never true with a stock
+    // EQEmu world. With it the message's text is the character select's error(), in place of the generic line of the
+    // OP_ZoneUnavail it comes with; without it 0x1446 is not read.
+    bool select_message_granted() const { return select_message_granted_; }
+    // Counts the select messages put into error(), so the character select shows a newer one even when the state did
+    // not change (a message that came while already at character select) or an older line is still on screen.
+    std::uint32_t select_message_serial() const { return select_message_serial_; }
+    // The newest OP_HailstoneResume offer of this zone-in (kind 1, with at least one target), held only while
+    // resume_granted(); cleared at each zone change, at a new zone connection and when the connection ends. The
+    // token stays opaque. It arms the resume engine (CR3, below).
+    const std::optional<ResumePacket>& resume_offer() const { return resume_offer_; }
+    // How many offers this zone-in held (resume_offer() is the newest), and when the newest came (the session clock).
+    int resume_offers() const { return resume_offers_; }
+    std::chrono::steady_clock::time_point resume_offer_at() const { return resume_offer_at_; }
+    // The zone's resync bracket (OP_HailstoneResume kinds 5 and 6; net/resync_state.h, change CR2), only while
+    // resume_granted(): whether one is open now, and the last one that closed (an end, a time-out, a later begin, the
+    // zone left), with what the client counted. Inside an open bracket that covers spawns a record for a spawn the
+    // client holds under the same identity updates it in place (its incarnation, actor, target, casting and buffs
+    // stay); at the end the spawns, doors and ground objects of its scopes that were not sent are removed.
+    bool resync_open() const { return resync_.open(); }
+    const std::optional<ResyncSummary>& last_resync() const { return last_resync_; }
+    // How many brackets have closed this connection (last_resync() is the newest): tells a new one from an old one.
+    std::uint64_t resyncs_closed() const { return resyncs_closed_; }
+    // The client-asked resync (net/resync_ask.h, change CR5): the app reports the window's minimized state once a
+    // frame; update() then asks the zone for a resync (OP_HailstoneResumeRequest kind 3) after a window back from 5
+    // min or more minimized (reason 1), or a frame that stalled 10 s or more (reason 2), only while resume_granted()
+    // in a zone. Never with a stock EQEmu server. resync_asks() counts the requests sent this connection, and
+    // last_resync_ask() is the reason of the newest (0: none).
+    void note_window_minimized(bool minimized);
+    std::uint64_t resync_asks() const { return resync_asks_; }
+    std::uint32_t last_resync_ask() const { return last_resync_ask_; }
+    // The resume engine (net/resume_engine.h, change CR3), armed only by an offer held as above (never with a stock
+    // EQEmu server). In a zone (InZone or Camping, before the camp's logout), when the zone session hears nothing for
+    // the offer's silence (2 s), or ends with OP_OutOfSession or a closed socket, the client resumes: it keeps the
+    // zone, the old session stays open, and a new session to the zone's host says hello with the newest token. On
+    // accepted that session is the zone session (the zone's resync follows); a window that runs out (90 s from the
+    // silence) or a dead token ends in the stock link death. During the gap movement stays local, up to 16 chat lines
+    // wait for the new session, /camp is held, and actions that change state are refused with a system line.
+    bool resume_armed() const { return resume_granted_ && resume_.armed(); }
+    bool resuming() const { return resume_.resuming(); }
+    // The "Reconnecting to the zone..." banner (client-resume.md 12, step5-plan.md 4.13): while resuming, once the zone
+    // has been silent 2 s (a resume started by silence shows it at once), and not once the old session was heard again.
+    bool resume_banner() const;
+    // Resumes started and accepted this connection, and the last that ended (accepted, recovered or failed). A move
+    // that replaces a resume under way (one gap) is not a second start.
+    std::uint64_t resume_starts() const { return resume_starts_; }
+    std::uint64_t resumes() const { return resumes_; }
+    const std::optional<ResumeSummary>& last_resume() const { return last_resume_; }
+    // The token the last hello sent (playprobe's hello replay); nullopt before any.
+    const std::optional<ResumeToken>& resume_last_hello_token() const { return resume_last_hello_token_; }
+    // The attempt in flight now (resuming), for the probe's status.
+    const std::optional<ResumeAttempt>& resume_attempt() const { return resume_.attempt(); }
+    // An attempt whose hello got no answer in time, still heard for a late answer (net/resume_engine.h).
+    const std::optional<ResumeAttempt>& resume_late_attempt() const { return resume_.late(); }
+    // Resyncs this connection asked for after a gap that refused or dropped something (CR5's request, reason 3).
+    std::uint64_t resume_gap_resyncs() const { return resume_gap_resyncs_; }
+    // A planned move (OP_HailstoneResume kind 2, change CR4; client-resume.md section 8), acted on only while
+    // resume_armed() in a zone, as a resume could start: everything the zone sent before it has been handled (the
+    // stream is ordered), then the fence (OP_HailstoneResumeRequest kind 2 with the move's id) goes out on the old
+    // session as the last thing sent there, and a resume starts at once with the move's token, asking the move's
+    // target first (its backup after), with hellos that say "move" and carry the move's id. The gap's rules hold from
+    // the fence on; the old session is closed on accepted. Moves acted on this connection, fences sent, and whether
+    // the resume under way answers a move.
+    std::uint64_t resume_moves() const { return resume_moves_; }
+    std::uint64_t resume_fences() const { return resume_fences_; }
+    bool resume_moving() const { return resume_.moving(); }
+    // A crash takeover's clean-up (change CR6; client-resume.md section 9): an accepted with bit 0 (failover) says the
+    // zone was taken over from a copy that holds no cast in progress, no open loot and no open trade. On it the client
+    // ends its cast as the zone's spell-bar enable would (the gem and recovery locks its CastSpell set lifted, a bard's
+    // song ended), lets go of the requests the dead host never answered, closes the loot and trade windows without
+    // telling the zone (it cancelled them itself), and drops what it was moving between slots (a quantity window of
+    // the inventory, a sort or bulk job): the inventory, the cursor and the money come from the zone's resync. A
+    // merchant window stays, its buys, sells and parcel requests let go. Also let go: the 10 s gem and recovery locks
+    // of an instant cast or item click never answered, a combine, a memorise sent, a training request, bazaar
+    // purchases and guild bank actions (each would otherwise wait for an answer that never comes, most until a zone
+    // change). Never with a stock EQEmu server, which sends no OP_HailstoneResume.
+    struct TakeoverCleanup {
+        std::uint32_t cast_spell = game::kNoSpell; // the cast that was cleared, if one was in progress
+        int requests = 0;                          // IsItemPending requests let go
+        std::uint32_t loot_corpse = 0;             // the corpse whose loot window closed (0: none was open)
+        std::uint32_t trade_partner = 0;           // the partner whose trade closed (0: none was open)
+        bool trade_open = false;                   // it was a trade window, not only a request
+        bool quantity = false;                     // an inventory quantity window was dropped
+        bool item_job = false;                     // a sort, stack or bulk job was stopped
+        int locks = 0;                             // CastSpell's gem and recovery locks lifted (cast or instant)
+        int merchant_requests = 0;                 // a merchant's buys, sells and parcel requests let go
+        bool combine = false;                      // a tradeskill combine (or auto-combine) let go
+        int other_requests = 0;                    // training, bazaar purchases, guild bank, a memorise sent
+        bool any() const {
+            return cast_spell != game::kNoSpell || requests || loot_corpse || trade_partner || quantity || item_job ||
+                   locks || merchant_requests || combine || other_requests;
+        }
+    };
+    // Takeovers this connection (accepted with the failover bit), and the newest one's clean-up.
+    std::uint64_t resume_takeovers() const { return resume_takeovers_; }
+    const std::optional<TakeoverCleanup>& last_takeover_cleanup() const { return last_takeover_; }
+    // ---- the content feed (net/content_feed.h, docs/protocol/content-feed.md; an extension past RoF2) ----
+    // Whether this login's world offered the feed (kCapContentFeed in its handshake). Decided once, at the login's
+    // first handshake, and kept through zone changes, where the handshake is asked again and server_hello() is
+    // empty meanwhile. Never true with a stock EQEmu world, which sends no handshake: the client then reads its
+    // files alone and sends neither feed opcode.
+    bool content_feed() const { return content_feed_; }
+    // Whether this login's world offered the live tables (kCapLiveTables): OP_HailstoneContent's reset (kind 5) clears
+    // the AA table, which the server then sends again. Decided as content_feed() is; never true with a stock world, whose
+    // AA table stays as RoF2's: filled once, ranks replaced by id.
+    bool live_tables() const { return live_tables_; }
+    // Whether this login's world offered the server policy (kCapPolicy, Hailstorm's change C1): the client policy
+    // from the feed's domain 6 (server_policy_fed()) and OP_HailstoneSession's pushed status in place of
+    // OP_HailstoneSettingsRequest's polled one. Decided as content_feed() is; never true with a stock world.
+    bool server_policy() const { return server_policy_; }
+    // Whether server_rules() were last made from the feed's policy (its domain-6 row, or none when the server feeds
+    // none), not from the hailstone.cfg among the server's files. False without server_policy(), and with it while
+    // the content store holds nothing of the server's (the login's first transfer failed and there is no cache).
+    bool server_policy_fed() const { return rules_policy_.fed; }
+    bool aa_table_refill() const { return aa_table_refill_; } // a reset's refill not yet made whole by a zone-in
+    // The server's content set and the version of it laid over the game folder's tables; 0 with none.
+    std::uint64_t content_set() const { return content_applied_ ? content_store_.set() : 0; }
+    std::uint32_t content_version() const { return content_applied_ ? content_store_.version() : 0; }
+    std::size_t content_rows() const { return content_applied_ ? content_store_.rows().size() : 0; }
+    // The rows held in memory, laid over the tables or not (tests: none before a world offered the feed).
+    std::size_t content_rows_held() const { return content_store_.rows().size(); }
+    // Every row held, of the domains this build applies and of those it only carries (playprobe's feed checks read
+    // the policy and kit category rows through it). Read only; laid over the tables or not, as content_rows_held.
+    const ContentStore& content_store() const { return content_store_; }
+    // Changes whenever what spell_table(), strings(), stat_tables() or game/zone_names.h answer may have changed (a
+    // feed transfer applied, the spell table replaced, the game files read again): a caller that keeps something
+    // made from them makes it again then.
+    std::uint64_t content_revision() const { return content_revision_; }
+    // The Fellowship kit categories the feed laid over the game folder's Resources/campsitecategories.txt (domain 7:
+    // the id, the kit request's mask bit, and its label), by id. Empty without them, and always with a stock server or
+    // a handshake without the feed: the window then reads the file as RoF2 does.
+    const std::map<std::uint32_t, std::string>& kit_categories() const { return content_kit_categories_; }
+    // Changes whenever kit_categories() does (a row fed, changed or deleted, a whole transfer, leaving the server);
+    // 0 while no feed ever set one. Process-unique (core::next_process_serial), so a new connection's first change
+    // differs from an old one's.
+    std::uint32_t kit_categories_serial() const { return kit_categories_serial_; }
+    // The login's content transfer the entry to the world is waiting for, for the loading screen; null otherwise
+    // (a transfer in game holds nothing up and is not shown).
+    const ContentFeed* content_download() const { return content_entry_held_ ? &content_sync_ : nullptr; }
     // Where a finished camp goes (the camp kind at 0xdd2664: 0 character select, 1 the desktop, 2 the server list), once the
     // zone has dropped the link after OP_Logout (state Disconnected, error "Camped out."); nullopt otherwise.
     std::optional<std::uint32_t> camped_out() const { return camped_out_; }
@@ -497,6 +655,19 @@ public:
     const std::optional<LinkDeath>& link_death() const { return link_death_; }
     // Testing (app/input_script.h's droplink): the world and zone links go silent (net::Session::simulate_link_loss).
     void simulate_link_loss();
+    // Testing (playprobe's resume steps, Hailstorm's client-resume.md slice C5-0; the client never calls them): the
+    // zone session alone drops what arrives for `duration` (Session::simulate_silence), drops everything both ways
+    // for `duration` (Session::simulate_blackout), or moves to a new local UDP port (Session::simulate_rebind). Each
+    // returns false when there is no zone session.
+    bool simulate_zone_silence(std::chrono::milliseconds duration);
+    bool simulate_zone_blackout(std::chrono::milliseconds duration);
+    std::optional<Session::Rebind> simulate_zone_rebind();
+    // Testing: the zone session's SessionStats::rx_gap_since_mark_ms counts from now (Session::mark_rx_gap).
+    void mark_zone_rx_gap() {
+        if (zone_session_) zone_session_->mark_rx_gap();
+    }
+    // The zone server's address and port as world gave them (OP_ZoneServerInfo); empty before the first zone.
+    std::pair<std::string, std::uint16_t> zone_endpoint() const { return {zone_host_, zone_port_}; }
     // Human-readable progress for loading screens.
     const std::string& status() const { return status_; }
 
@@ -1837,6 +2008,13 @@ public:
 
     // ---- spells (game/spells.h; net/game_connection_spells.cpp) ----
     const game::SpellTable& spell_table() const { return *spell_table_; }
+    // The same table, kept alive by the holder: the server may replace the table at any packet (OP_SpellDefinitions,
+    // the content feed), and what outlives the frame's packet handling (the stats window's player) must not read
+    // the one that went.
+    std::shared_ptr<const game::SpellTable> spell_table_ptr() const { return spell_table_; }
+    // SkillCaps / BaseData as the character rules read them, with the server's rows (the content feed). One object
+    // for the connection's life, changed in place.
+    const game::mechanics::GameTables& stat_tables() const { return tables(); }
     const std::optional<ZoneSpellRequirements>& zone_spell_requirements() const { return spell_requirements_; }
     void report_zone_view_distances(const ZoneViewDistances& settings);
     std::uint32_t spell_id_limit() const { return spell_id_limit_; }
@@ -2606,6 +2784,10 @@ public:
     // zone-in has checked the server's files and kept while in the world; the serial changes with it.
     const std::optional<plugin::Rules>& server_rules() const { return server_rules_; }
     std::uint32_t server_rules_serial() const { return server_rules_serial_; }
+    // The account status server_command_allowed gates GM rules by: the last OP_HailstoneSettings', none before one
+    // or once update_command_account_status has let it lapse; with server_policy(), the last OP_HailstoneSession's,
+    // which holds until the next one. Read only (playprobe's expect-account-status).
+    const std::optional<int>& command_account_status() const { return command_account_status_; }
     // Zone packets the abilities code reads (OP_SpawnAppearance, OP_CancelSneakHide, OP_SkillUpdate, OP_Taunt,
     // OP_Begging, OP_PickPocket, OP_Track, OP_FeignDeath), oldest first; OP_SkillUpdate also updates the profile.
     std::optional<AppPacket> poll_ability_packet();
@@ -3500,6 +3682,105 @@ private:
     void fail(std::string message);
     void handle_world(const AppPacket& p);
     void handle_server_hello(const AppPacket& p);
+    void note_hello_caps(const AppPacket& p); // send_world: hello_caps_ from an OP_SendLoginInfo as it leaves
+    void handle_resume(const AppPacket& p); // OP_HailstoneResume, only while resume_granted()
+    void handle_select_message(const AppPacket& p); // OP_HailstoneSelectMessage, only while select_message_granted()
+    void reset_resume();                    // the login's grant and the zone-in's offer
+    void leave_resume_zone_in();            // the zone-in's offer and an open resync bracket, at a zone change
+    // The resync merge (CR2, net/game_connection_resume.cpp).
+    void handle_resync_begin(const ResumePacket& v);
+    void handle_resync_end(const ResumePacket& v);
+    void close_resync(const ResyncSummary& s); // logs it and keeps it as last_resync_
+    void expire_resync();                      // update(): a bracket open past its limit ends without a sweep
+    void resync_ask_tick();                    // update(): CR5's trigger (net/resync_ask.h)
+    // The resume engine (CR3, net/game_connection_resume.cpp).
+    bool resume_eligible() const;
+    // The zone session ended: true when the resume takes it (one in progress keeps the old session; OP_OutOfSession or
+    // a closed socket starts one), false for the stock path.
+    bool resume_takes_session_end();
+    void begin_resume(std::uint32_t why, std::chrono::steady_clock::time_point silence_began,
+                      std::chrono::steady_clock::time_point now);
+    // The gap's bookkeeping at the start of a resume (begin_resume, handle_resume_move).
+    void open_resume_gap();
+    // OP_HailstoneResume kind 2 (CR4): the fence on the old session, then a move's resume.
+    void handle_resume_move(const ResumePacket& v);
+    void resume_tick(); // update(): silence detection, the attempts, their answers
+    // While resuming: the old session heard the server again; true when that ended the resume (recovered).
+    bool resume_old_heard_check(std::chrono::steady_clock::time_point now);
+    void start_resume_attempt(const ResumeAttempt& a, std::chrono::steady_clock::time_point now);
+    // The hello, built as things stand (position, target, newest token) and sent on the attempt's session once the
+    // main thread saw it connected; only then is the hello out (resume_.hello_sent).
+    void send_resume_hello(std::chrono::steady_clock::time_point now);
+    void drop_resume_attempt(); // the attempt in flight
+    void drop_resume_late();    // the late attempt (resume_.late())
+    // The late attempt's session: its answer, or its end.
+    void resume_late_tick(std::chrono::steady_clock::time_point now);
+    void switch_resume_session(std::chrono::steady_clock::time_point now, bool late = false);
+    // CR6: what an accepted with the failover bit clears (resume_takeovers()).
+    TakeoverCleanup takeover_cleanup();
+    // After a gap ends with the client staying in the zone: the target as it stands, and a resync (CR5's request,
+    // reason 3) when the gap refused or dropped something the client's own view already shows.
+    void after_resume_gap(bool resumed);
+    // Ends a resume as the engine's Stop says.
+    void resume_stopped(std::chrono::steady_clock::time_point now);
+    void end_resume_recovered(std::chrono::steady_clock::time_point now);
+    void give_up_resume(ResumeEnd why, std::chrono::steady_clock::time_point now);
+    void abandon_resume(); // the zone left or the connection ended: no summary, nothing sent
+    bool resume_gap_send(const AppPacket& p, bool reliable);
+    // A player action the gap refuses, checked before the client changes its own view (the item swap, auto attack):
+    // true (and the line said) while resuming.
+    bool resume_gap_refuses(Op op);
+    void resume_say_refused(); // kResumeRefusedLine, at most once a second
+    void flush_resume_queue();
+    // The stock link death of the zone link (update()'s, and a resume that failed).
+    void zone_link_death(const std::string& why);
+    // A spawn record inside a bracket that covers spawns: true when it was applied in place (the caller then skips
+    // apply_spawn); for another identity the old spawn is removed first. Marks the id seen either way.
+    bool resync_spawn_record(const Spawn& s);
+    void merge_spawn_in_place(game::Spawn& out, const Spawn& s);
+    void resync_door(std::uint32_t id) { if (resync_.covers(kResyncScopeDoors)) resync_.door(id); }
+    void resync_object(std::uint32_t drop_id) { if (resync_.covers(kResyncScopeObjects)) resync_.object(drop_id); }
+    // The content feed (net/game_connection_content.cpp).
+    enum class ContentStream : std::uint8_t { None, World, Zone };
+    void reset_content_feed();
+    ContentFeed::Clock::time_point content_now() const;
+    void peek_content_cache();
+    void load_content_cache();
+    void save_content_cache();
+    void begin_content_feed(const ServerHello& hello);
+    void start_content_sync(ContentStream stream);
+    void handle_content(const AppPacket& p, ContentStream stream);
+    void handle_content_reset(const ContentPacket& packet);
+    void update_content_feed();
+    void settle_content_sync();
+    void finish_content_sync();
+    void discard_content();
+    void apply_content_body(const ContentBody& body);
+    void apply_content_all();
+    void revert_content_stores();
+    // With server_policy(): the policy the store now holds, and server_rules() made again when it is not the one they
+    // were made from (a live change in the zone; not before the zone-in has made them).
+    struct FedPolicy {
+        bool fed = false;                // false: the server's files decide
+        std::optional<std::string> text; // the domain-6 row; nullopt with fed: the server sets no policy
+        bool operator==(const FedPolicy&) const = default;
+    };
+    FedPolicy fed_policy() const;
+    void refresh_fed_policy();
+    void handle_hailstone_session(const AppPacket& p);
+    // One row onto the stores; `spells` is the table being staged (null when no spell row can come). False for a row
+    // this build cannot read.
+    bool apply_content_row(std::uint8_t domain, std::uint8_t op, std::string_view key, std::string_view payload,
+                           game::SpellTable* spells);
+    // The rows of game/mechanics/tables.h and game/zone_names.h (net/game_connection.cpp, which includes them).
+    bool apply_content_base_data(bool erase, std::string_view key, std::string_view payload);
+    bool apply_content_skill_caps(bool erase, std::string_view key, std::string_view payload);
+    bool apply_content_zone(bool erase, std::string_view key, std::string_view payload);
+    bool apply_content_kit_category(bool erase, std::string_view key, std::string_view payload);
+    void keep_content_file_tables();
+    void revert_content_tables();
+    void forget_content_file_tables();
+    void clear_content_zone_names();
     bool handle_world_admission(const AppPacket& p);
     bool handle_zone_session_control(const AppPacket& p);
     bool handle_petitions(const AppPacket& p);
@@ -3555,6 +3836,8 @@ private:
     void finish_zone_in();
     void send_position(bool force, glm::vec3 position, bool reliable = false);
     void apply_spawn(const Spawn& s);
+    // The record's state that a full spawn and the resync's in-place update (CR2) both take as sent.
+    void copy_spawn_record_state(game::Spawn& out, const Spawn& s);
     void set_spawn_motion(game::Spawn& s, const Motion& m);
     void connect_world(bool zoning);
     // `client_codes`: the client's own line keeps the MQ colour codes it wrote (client_message).
@@ -3806,7 +4089,8 @@ private:
     void update_loot();
     void discard_loot_questions();
     void loot_failed(std::uint32_t eqstr);
-    void reset_loot_session();
+    // `clear_target` false: a takeover's close (CR6), which keeps the target the zone kept from the hello.
+    void reset_loot_session(bool clear_target = true);
     void auto_bank_cursor(bool stacks);
     // ItemContainer_MergeStacks through Send_OP_MoveItem: 0 merged whole,
     // 1 part moved, 2 nothing (not stackable together or no room).
@@ -4879,8 +5163,77 @@ private:
     std::uint64_t findable_npcs_revision_ = 0;
     std::unordered_map<std::string, std::uint8_t> quest_npcs_;
     bool quest_npcs_asked_ = false;
-    bool hailstone_script_ = false;   // a zone answered OP_HailstoneSettingsRequest
+    bool hailstone_script_ = false;   // a zone answered OP_HailstoneSettingsRequest, or sent OP_HailstoneSession
     std::optional<ServerHello> server_hello_; // the world's OP_HailstoneHandshake, reset at each world login
+    // Zone resume (resume_granted(), resume_offer()).
+    std::uint32_t hello_caps_ = 0;
+    bool resume_granted_ = false;
+    // The character select's messages (select_message_granted()); the pending text stands in for the generic line of
+    // the next OP_ZoneUnavail answering this entry (kSelectMessageReplacesNext), or, when the message came at
+    // character select, the next one there; cleared by it, by a new entry and by a new world login.
+    bool select_message_granted_ = false;
+    std::optional<std::string> select_message_pending_;
+    std::uint32_t select_message_serial_ = 0;
+    std::optional<ResumePacket> resume_offer_;
+    int resume_offers_ = 0;
+    std::chrono::steady_clock::time_point resume_offer_at_{};
+    ResyncState resync_;
+    std::uint32_t pending_placement_ = 0; // accepted resync id, consumed once
+    std::optional<ResyncSummary> last_resync_;
+    std::uint64_t resyncs_closed_ = 0;
+    ResyncAskTrigger resync_ask_;
+    std::uint64_t resync_asks_ = 0;
+    std::uint32_t last_resync_ask_ = 0;
+    // The resume engine (CR3).
+    ResumeEngine resume_;
+    std::unique_ptr<Session> resume_session_;                   // the attempt in flight
+    bool resume_hello_pending_ = false;                         // its hello not sent yet (waits for Connected)
+    std::unique_ptr<Session> resume_late_session_;              // the late attempt's (resume_.late())
+    bool resume_gap_refused_ = false;                           // the gap refused or dropped an action
+    bool resume_gap_target_ = false;                            // the gap dropped a target change
+    std::uint64_t resume_gap_resyncs_ = 0;
+    std::chrono::steady_clock::time_point resume_old_rx_{};     // the old session's last receive when it began
+    std::vector<std::pair<AppPacket, bool>> resume_queue_;      // chat and /camp, for the session after the gap
+    std::size_t resume_chat_queued_ = 0;
+    std::chrono::steady_clock::time_point resume_refused_said_{}; // kResumeRefusedLine, once a second
+    std::uint64_t resume_starts_ = 0, resumes_ = 0;
+    std::uint64_t resume_moves_ = 0, resume_fences_ = 0; // planned moves acted on (CR4), and their fences sent
+    std::uint64_t resume_takeovers_ = 0;                 // accepted with the failover bit (CR6)
+    std::optional<TakeoverCleanup> last_takeover_;
+    // The 10 s locks CastSpell last put on each gem (12: the item gem) and on the recovery, until the server's answer
+    // replaces them. A takeover lifts those still standing (an instant cast or item click the dead host never answered).
+    std::array<std::uint32_t, game::kSpellGems + 1> cast_locks_{};
+    std::uint32_t cast_recovery_lock_ = 0;
+    std::optional<ResumeSummary> last_resume_;
+    std::optional<ResumeToken> resume_last_hello_token_;
+    // Testing (simulate_zone_blackout): a blackout also covers the attempts' sessions until then (the session clock).
+    std::chrono::steady_clock::time_point zone_blackout_until_{};
+    // The content feed. content_feed_ is the login's decision (content_feed()); the store is the cache as read when
+    // the world offered the feed and then every row fed, and its rows are over the tables once content_applied_.
+    bool content_feed_ = false;
+    bool content_feed_decided_ = false;
+    bool live_tables_ = false; // kCapLiveTables, decided with content_feed_ (live_tables())
+    bool server_policy_ = false; // kCapPolicy, decided with content_feed_ (server_policy())
+    FedPolicy rules_policy_;     // what server_rules_ were last made from (server_policy_fed())
+    bool content_confirmed_ = false; // this login's server confirmed the store's version (fed_policy)
+    // A reset (kind 5) cleared the AA table and its refill comes from the zone's queue with no end marker: a zone
+    // change or a lost link can cut it short. Set until the next zone-in, which asks for the whole table again.
+    bool aa_table_refill_ = false;
+    bool content_applied_ = false;
+    bool content_entry_held_ = false; // enter_world()'s OP_EnterWorld waits for the login's transfer
+    bool content_zone_names_ = false; // this connection set zone rows (game/zone_names.h)
+    std::map<std::uint32_t, std::string> content_kit_categories_; // domain 7, by id (kit_categories())
+    std::uint32_t kit_categories_serial_ = 0;
+    ContentStore content_store_;
+    // The set and version feed.bin's header names, from start() until the world's handshake decides whether its rows
+    // are read (a world that sends none never has them read).
+    std::optional<std::pair<std::uint64_t, std::uint32_t>> content_cache_head_;
+    ContentFeed content_sync_;
+    ContentStream content_stream_ = ContentStream::None; // the stream content_sync_ runs on
+    std::optional<std::pair<std::uint64_t, std::uint32_t>> content_notice_; // the newest notice's set and version
+    std::uint64_t content_revision_ = 1;
+    // SkillCaps / BaseData as the files gave them, kept from the first fed row on: what a deleted row goes back to.
+    std::unique_ptr<game::mechanics::GameTables> content_file_tables_;
     std::optional<int> command_account_status_;
     std::chrono::steady_clock::time_point settings_requested_at_{};
     std::chrono::steady_clock::time_point command_account_status_received_at_{};

@@ -93,6 +93,8 @@ hailstone/
     copy-backups/<stamp>/    what each copy of a character's settings replaced, for its Undo (core/character_copy.h)
     .download/               a download that has not finished; moved into place when every file has come
     maps/                    map edits made on this server, for all its worlds; maps added by hand for it
+    content/feed.bin         what a server with the content feed last sent: its content set, version and rows
+                             (net/content_feed.h; docs/protocol/content-feed.md). Safe to delete: it comes again
     zone_links.txt           how the zones connect, for the map's zone finder: "s <from> <to>" from the server's
                              list, "l <from> <to>" learned from zone points (game/zone_routes.h)
     worlds.ini               [<world>] name, listed: the worlds the login server listed last

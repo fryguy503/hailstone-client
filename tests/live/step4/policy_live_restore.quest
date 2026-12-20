@@ -1,0 +1,9 @@
+# Slice N8c (C1): after Hailstorm's policy_restore.sql and policy_restore.quest, the rules the client plays by are
+# back, live. Played with --server-files DIR, as policy_live.quest.
+zone qeynos2
+wait 3
+say #content apply
+wait 5
+expect-no-policy vanilla = on
+expect-rule map.vanilla off
+expect-rule qol.npc_level on

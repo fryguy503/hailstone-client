@@ -3098,9 +3098,9 @@ The plugin owns the server protocol. Stock RoF2 needs no additional packets.
 
 ## Native world nameplate canvases
 
-Plugins with `read`, `ui` and `extend` can replace whole world captions through the nameplate canvas Lua uses. Check
-`HAILSTONE_HOST_HAS(host, nameplate_spell_icon)` before using this append-only ABI 3 service. Records and flags are in
-`sdk/hailstone_nameplates.h`.
+Plugins with `read`, `ui` and `extend` can replace whole world captions or decorate them through the shared
+nameplate canvas. Check `HAILSTONE_HOST_HAS(host, nameplate_spell_icon)` before using this append-only ABI 3
+service. Records and flags are in `sdk/hailstone_nameplates.h`.
 
 - **Registering.** One callback, `nameplate_register(host, fn, userdata)`. Unregister before registering a
   replacement. Both native `set_active(0)` and Lua `set_active(false)` retire existing registrations.
@@ -3136,6 +3136,32 @@ Plugins with `read`, `ui` and `extend` can replace whole world captions through 
   it to the stock caption and other providers. Duplicate and stale claims are refused.
 - **The shared canvas** enforces geometry budgets, depth and competing claims; clicks target as on a Lua canvas.
   Unregistering, unloading, deactivation or losing a capability retires the provider and its click areas.
+
+#### Decorating a visible caption
+
+On hosts with overlay support, a compiled plugin can place an icon or other drawing above a standard name,
+a Nameplate Manager layout or another provider's caption. Check `world_capabilities` while in a zone
+before registering a provider that needs overlays. Earlier clients omit the flag. Existing frame,
+candidate, command and model layouts are unchanged.
+
+```c
+if (HAILSTONE_HOST_HAS(host, world_capabilities) &&
+    (host->world_capabilities(host->host) & HAILSTONE_WORLD_NAMEPLATE_OVERLAYS)) {
+    model.flags = HAILSTONE_NAMEPLATE_OVERLAY;
+    host->nameplate_submit(host->host, &model);
+}
+```
+
+Use the overlay flag alone. Combining it with hide, clickable or through-walls flags fails. Bounds,
+commands and offsets use window pixels relative to the top center of the final caption, including any
+stacking offset. A negative Y puts the drawing above the caption. The standard target arrow has room to bob.
+The overlay inherits the caption's scene depth policy and fade. It adds no hit area and leaves the original
+provider's click and overlap bounds unchanged. Hidden captions also hide their overlays. If a callback retires the provider
+that hid a caption, the overlay can draw again in that same frame.
+
+A provider may submit one model per candidate per frame. The first accepted overlay and the first accepted
+caption can come from different providers. A decoration leaves the caption available to the built-in renderer.
+Captions get the frame's command and vertex budgets first, then overlays use the remaining space, target first.
 
 ## Web pages
 

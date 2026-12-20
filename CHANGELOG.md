@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.8-bastion.1
+
+- Modern Combat Abilities now sorts by name, level, duration, reuse and timer. Select an ability to see which others share its cooldown.
+- The item window shows two-handed weapons, shields and augments in red when your class cannot use them.
+- /stick can route around closed doors and /nav opens doors on repeated trips. Add-ons can display icons above your existing nameplates.
+- Fixed missing Fellowship campsite categories and a crash in the Stats window during live spell updates.
+- Supporting servers can refresh game data, abilities and rules while you play, restore nearby objects after a stall, and reconnect you after a brief outage or zone move.
+- Supporting servers can explain when a character is still logged in elsewhere and accept quest text or NPC name changes for review.
+
 ## 0.7.7-bastion.6
 
 - Modern adds an optional Window Dock for rolled-up windows. Move or resize the dock, restore a window with its button, or close it with the X. Reopened Windows controls whether a closed window opens rolled up or expanded.
@@ -70,6 +79,24 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- The item window now shows the names of two-handed weapons, shields and augments in red when your class cannot use them.
+- Add-ons can draw icons above standard and custom nameplates while keeping the player's chosen layout and click area.
+- `/nav` walks (and add-ons that use them, such as Auto Combat) open a door every time they pass it. Before, a door passed more than twice in 2 minutes stayed shut and the walk ran into it. Only shutting a door to make way is still limited, to once in 2 minutes; a shut held back is now logged.
+- `/stick` no longer walks into a shut door between you and the target: it walks there over the navigation mesh and opens the door, as `/nav` does.
+- Modern: the Combat Abilities list (the "S" on the combat ability window) is now a table with column heads: name, level, duration, reuse and reuse timer. Click a head to sort by it. Abilities on the same timer as the selected one (they share a reuse) have their timer marked.
+
+## 0.7.8-beta (2026-12-19)
+- On supporting servers, the Modern Server Management window can submit a quest text change or NPC rename for web review.
+- Servers built for Hailstone can send their game data while you play (docs/protocol/content-feed.md): spell definitions, database strings such as spell and item descriptions, base hit points and other per-level numbers, skill caps and zone names come from the server at login and change live when its admin edits them, with no patch and no relog. The client keeps a copy per server (`servers/<server>/content/feed.bin`) and fetches only what changed. A stock EQEmu server is not asked for anything and your game folder's files are used as before.
+- On servers built for Hailstone, an alternate ability the admin disables or hides from your class leaves the AA window at once, without a relog. A stock EQEmu server is not affected.
+- Servers built for Hailstone can send the Fellowship window's campsite categories with their game data, so the category list matches the server's kits whatever `campsitecategories.txt` your game folder has, and a change the admin makes shows at once. A stock EQEmu server sends none and the file is used as before.
+- Servers built for Hailstone can send their client policy (what `hailstone.cfg` sets: which scripts and plugins run, the map and QoL switches, command and TLO rules) with their game data, so a change the admin makes applies at once, without a zone change; the server's `hailstone.cfg` is used when the server sends none or its data could not be fetched. Such a server also sends your account status itself, so GM-only command rules no longer lapse a minute after you zone in. A stock EQEmu server is not affected: its `hailstone.cfg` and settings are used as before.
+- On servers built for Hailstone, a character you cannot enter because it is still logged in elsewhere says so at character select ("This character is still logged in elsewhere. Try again in a few seconds."), instead of the generic "That zone is not available". A stock EQEmu server is not affected.
+- On servers built for Hailstone, a dropped connection to the zone (a Wi-Fi change, a router that changed your address, a few seconds' outage) no longer sends you back to character select: after 2 s without word from the zone a small "Reconnecting to the zone..." banner shows, and the client reconnects in the background without a loading screen, keeping the zone, your target and your windows. Chat typed meanwhile is sent once reconnected; actions such as moving items, looting, trading or casting are refused until then ("You cannot do that while reconnecting."). After 90 s it gives up as before. A stock EQEmu server is not affected.
+- On servers built for Hailstone, a zone the server moves to another machine (an update, a rebalance) takes you along without a loading screen: the world around you pauses for a moment and goes on, and the banner shows only if the move takes longer than 1.5 s. A stock EQEmu server is not affected.
+- On servers built for Hailstone, when the machine running your zone crashes and another takes the zone over, you are taken along in a few seconds without a loading screen. A spell you were casting is cancelled (you can cast again at once, also after an instant spell or item click the crashed machine never answered), and loot and trade windows close, as the server cancelled them; your inventory and money are what the server has. A merchant window stays open and takes your next buy or sell, and a combine, a guildmaster's training, a bazaar purchase or a guild bank action that the crashed machine never answered no longer blocks the next one. A stock EQEmu server is not affected.
+- Fixed: the Fellowship window's campsite categories load from a live EverQuest install's `campsitecategories.txt`, whose lines end in `^`; before, that file gave no category and only the all-category search was offered.
+- Fixed: a server that replaces spell definitions while you play could make the stats window's character read a spell table that was already freed.
 - On a server whose plugin sets spell levels (a multiclass server), `/memspell` and the macro `Spell.Level` (also `Me.Book[n].Level`) now use the same spell level as the spell book. Before, `/memspell` silently refused spells of your other classes.
 - Marketplace: the store's items now show the first time you open it after logging in, on servers that announce them before the window is opened. Before, the window stayed empty until you changed zone.
 - Modern: a new **Window Dock** (Options > Windows, off by default). With it on, the roll-up button beside a window's close box (or a double click on its title bar) puts the window in the dock instead of leaving a dark title bar on the screen. The dock is a strip that wraps to fit the screen, with a button for each docked window; click one to bring that window back, or its small X to close that window. Drag the strip anywhere, as you do the other frames, and drag its edge or corner to set how wide it may get: the buttons then fill rows and columns, and the dock stays as small as the windows in it. Add-on windows built on the Modern dialogs, such as Auto Combat's settings, dock too. Windows you had rolled up go to the dock when you turn it on.

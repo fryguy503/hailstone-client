@@ -1,0 +1,32 @@
+# Hailstorm's step5-plan.md, slice C5-4c (the client's change CR3, the resume engine): played WITHOUT --cap against a
+# world with World:HailstoneResume on (Hailstorm's C5-4b built: the zone holds a lost link and attaches a hello). Two
+# faults shorter than the window, each resumed by the client itself without a zone load: 5 s of silence (the client
+# resumes after 2 s; the zone's client is still live, case A1) and a rebind (a NAT rebinding or Wi-Fi change: the
+# zone answers the old session's KeepAlive with OP_OutOfSession, case A1). The silence shows the banner (2 s after the
+# zone was last heard, the owner's answer 13); a rebind usually resumes before that, so its banner is not checked. The
+# spawns are kept (the zone's resync merges in place) and the zone's fresh offer comes on the new session. Any
+# character in a zone with NPCs that stand still; under a minute. Hailstorm's utils/hailstone_resume/smoke/reconnect.sh with ENGINE=1 and
+# this build's playprobe is the full check (A2 through 65 s and 85 s blackouts, the group, the window's end). Not in
+# tools/live_smoke.sh's default list: name it.
+stop-on-fail
+resume status granted
+resume status offered
+resume status resumed 0
+wait 4
+spawn-mark
+expect-no-zone-load
+silence 5
+wait 8
+resume status resumed 1
+resume status banner
+expect-no-zone-load
+expect-spawns-kept
+expect-state InZone
+rebind
+wait 6
+resume status resumed 2
+expect-no-zone-load
+resume status offered
+wait 4
+expect-state InZone
+resume status resumed 2

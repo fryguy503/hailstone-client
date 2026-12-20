@@ -1538,6 +1538,7 @@ int ClientApp::run() {
                     lap.mark("nameplates");
                     if (!chat_bubbles_.empty()) draw_chat_bubbles(plain_vp, now);
                     draw_text_overlay();
+                    draw_resume_banner();
                     lap.mark("text overlay");
                 }
                 // The camera as CCamera::GetScreenRay reads it, in the 3D view's window (mouse) coordinates. Picking

@@ -120,6 +120,7 @@ void GameConnection::upsert_door(const DoorRecord& record, bool update_definitio
         spawn.top_speed2 = it->top_speed2;
     }
     auto door = game::make_door(spawn, static_cast<std::uint32_t>(session_now_ms()));
+    resync_door(record.door_id); // inside a resync bracket (CR2): seen
     if (it == doors_.end()) {
         doors_.push_back(std::move(door));
         return;
@@ -425,6 +426,7 @@ void GameConnection::handle_door(Op op, const AppPacket& p) {
             g.size = o->size;
             g.type = o->object_type;
             std::erase_if(ground_objects_, [&](const game::GroundObject& x) { return x.drop_id == g.drop_id; });
+            resync_object(g.drop_id); // inside a resync bracket (CR2): seen
             log::debug("ground object {} {} type {} at ({:.1f} {:.1f} {:.1f})", g.drop_id, g.name, g.type, g.position.x,
                        g.position.y, g.position.z);
             ground_objects_.push_back(std::move(g));
