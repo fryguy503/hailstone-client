@@ -1,4 +1,4 @@
-// Opt in with HAILSTONE_TEST_RENDERER=dx12, opengl or vulkan. No player assets.
+// Opt in with HAILSTONE_TEST_RENDERER=dx12, opengl, metal or vulkan. No player assets.
 #include <doctest/doctest.h>
 
 #include <array>
@@ -63,7 +63,7 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
     const std::string_view name = selected;
     CAPTURE(name);
     const auto canonical = render::RendererChoice::canonical(name);
-    REQUIRE((canonical == "dx12" || canonical == "opengl" || canonical == "vulkan"));
+    REQUIRE((canonical == "dx12" || canonical == "opengl" || canonical == "vulkan" || canonical == "metal"));
     test::ScratchDir profile("renderer_gpu");
     struct RestorePaths {
         ~RestorePaths() {
@@ -438,6 +438,274 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.check(7 * w / 8, h / 2, {255, 0, 0, 255});
     };
     modern();
+    if (canonical == "dx12") {
+        const auto w = capture.w, h = capture.h;
+        Effects fx{};
+        auto& env = fx.data;
+        env[7][0] = 1.0f / static_cast<float>(w);
+        env[7][1] = 1.0f / static_cast<float>(h);
+        env[7][2] = env[8][1] = env[8][2] = 1.0f;
+        for (auto& channel : env[20]) channel = 1.0f;
+        for (int j = 0; j < 16; j += 5) fx.reprojection[j] = 1;
+        // Two unclipped colour fields plus an overlay with a one-pixel
+        // scissor. Scaling and AA must leave the UI in display space.
+        draws.clear();
+        add(blue, Blend::Opaque, 0.75f);
+        add(red, Blend::Opaque, 0.5f, 0, 0, w / 2, h);
+        add(half_green, Blend::Overlay, 1.0f, w - 2, 2, 1, 1);
+        device->set_msaa(1);
+        const auto check_fields = [&] {
+            capture.present(window, *device, draws, &fx);
+            capture.check(w / 4, h / 2, {255, 0, 0, 255});
+            capture.check(3 * w / 4, h / 2, {0, 0, 255, 255});
+            capture.check(w - 2, 2, {0, 128, 127, 255});
+            capture.check(w - 3, 2, {0, 0, 255, 255});
+        };
+        for (auto scale : {1.0f, 0.67f}) {
+            fx.render_scale = scale;
+            for (std::uint32_t preset = 0; preset <= 4; ++preset) {
+                fx.smaa = preset;
+                check_fields();
+            }
+        }
+        fx.smaa = 0;
+        fx.sharpness = 0.5f;
+        fx.temporal = 1;
+        fx.jitter[0] = 0.25f;
+        check_fields();
+        fx.jitter[0] = -0.25f;
+        check_fields();
+        fx.reset_history = 1;
+        std::swap(draws[0].texture, draws[1].texture);
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 4, h / 2, {0, 0, 255, 255});
+        capture.check(3 * w / 4, h / 2, {255, 0, 0, 255});
+
+        // Full bloom spreads some red beyond the four-tap filter's reach.
+        fx.temporal = 0;
+        fx.render_scale = 1.0f;
+        env[7][3] = 1.0f;
+        device->set_msaa(4);
+        capture.present(window, *device, draws, &fx);
+        const auto i = (std::size_t{h / 2} * w + w / 2 - 10) * 4;
+        CHECK(capture.pixels[i] > 4);
+        CHECK(capture.pixels[i + 2] > 235);
+        device->set_msaa(1);
+
+        // Native post works on reversed depth. The red/blue discontinuity
+        // exercises both depth directions and must not leak across the UI.
+        fx.sharpness = 0;
+        env[7][3] = 0;
+        std::swap(draws[0].texture, draws[1].texture);
+        auto& pp = fx.post;
+        pp.depth[0] = 0.01f;
+        pp.depth[1] = 1.01f;
+        pp.depth[2] = 1;
+        pp.depth[3] = 101;
+        pp.grade[1] = pp.grade[2] = pp.exposure = 1;
+        for (auto& value : pp.mood) value = 1;
+        pp.ao[0] = pp.ao[1] = pp.ao[3] = 1;
+        pp.ao[2] = 4;
+        for (auto count : {1u, 4u}) {
+            device->set_msaa(count);
+            for (auto flags : {2u, 10u, 74u}) {
+                pp.flags = flags;
+                check_fields();
+            }
+        }
+        device->set_msaa(1);
+        pp.flags = 138; // AO term only. Unoccluded surfaces are white.
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 4, h / 2, {255, 255, 255, 255});
+        capture.check(3 * w / 4, h / 2, {255, 255, 255, 255});
+        pp.flags = 74;
+        pp.horizons = 1;
+        fx.temporal = 1;
+        fx.render_scale = 0.67f;
+        check_fields();
+        fx.temporal = 0;
+        fx.render_scale = 1;
+        pp = {};
+
+        // Look up through an overcast sky. Validate the compute output,
+        // toggling, a history reset and the clear atmosphere independently.
+        env[7][3] = 0;
+        fx.sharpness = 0;
+        auto& sky = fx.clouds;
+        sky.inverse_view_proj[0] = sky.inverse_view_proj[5] = sky.inverse_view_proj[15] = 1;
+        sky.inverse_view_proj[10] = -1;
+        sky.inverse_view_proj[14] = 1;
+        sky.inverse_view_proj[11] = 1;
+        sky.to_light[2] = 1;
+        sky.atmosphere[0][0] = sky.atmosphere[0][2] = sky.atmosphere[0][3] = 1;
+        sky.atmosphere[3][2] = -1;
+        sky.params[0] = sky.params[1] = sky.ambient[3] = 1;
+        for (int j = 0; j < 3; ++j) sky.ambient[j] = sky.light[j] = 0.3f;
+        capture.present(window, *device, {}, &fx);
+        const auto clear_sky = capture.pixels;
+        const auto centre = (std::size_t{h / 2} * w + w / 2) * 4;
+        CHECK(clear_sky[centre + 2] > 10);
+        sky.extent[0] = 73;
+        sky.extent[1] = 51;
+        sky.extent[2] = 128;
+        capture.present(window, *device, {}, &fx);
+        const auto cloudy = capture.pixels;
+        CHECK(cloudy != clear_sky);
+        fx.reset_history = 0;
+        sky.last_view_proj[0] = sky.last_view_proj[5] = sky.last_view_proj[11] = 1;
+        capture.present(window, *device, {}, &fx);
+        sky.ambient[3] = 0;
+        fx.reset_history = 1;
+        capture.present(window, *device, {}, &fx);
+        CHECK(capture.pixels == clear_sky);
+        sky.extent[0] = 0;
+        capture.present(window, *device, {}, &fx);
+        CHECK(capture.pixels == clear_sky);
+    }
+    if (canonical == "dx12") {
+        const auto w = capture.w, h = capture.h, x = (w / 2) & ~1u, y = h / 2;
+        Effects fx{};
+        auto& env = fx.data;
+        env[0][2] = 100000.0f;
+        env[7][0] = 1.0f / static_cast<float>(w);
+        env[7][1] = 1.0f / static_cast<float>(h);
+        env[7][2] = env[8][1] = env[8][2] = 1.0f;
+        for (auto& channel : env[20]) channel = 1.0f;
+        env[48][0] = -1.0f;
+        env[48][1] = -0.5f; // View depth = 0.5 / (1 - depth).
+        auto wide = vertices;
+        for (auto& v : wide) {
+            v.x *= 1024;
+            v.y *= 1024;
+        }
+        const auto plane = device->vertices(wide);
+        const auto water = [&] {
+            // The footprint is larger than every ripple, so the water is level.
+            add(blue, Blend::Opaque, 0.5f);
+            auto& d = draws.back();
+            d.vertices = plane;
+            d.transform[0] = d.transform[5] = 1.0f / 1024.0f;
+            d.light[15] = 3.0f;
+        };
+        // Classic lakes such as Oasis have two coincident sheets. Their
+        // draw order must not put dark rectangles into the lit surface.
+        auto sheet = [&](float normal) {
+            auto mesh = wide;
+            for (auto& v : mesh) {
+                v.nz = normal;
+                v.sky = 1.0f;
+            }
+            return device->vertices(mesh);
+        };
+        const auto up = sheet(1.0f), down = sheet(-1.0f);
+        env[3][2] = 1.0f;
+        draws.clear();
+        water();
+        draws.back().vertices = up;
+        water();
+        draws.back().vertices = down;
+        draws.back().width = x;
+        draws.back().height = h;
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 4, y, {0, 0, 185, 255});
+        capture.check(3 * w / 4, y, {0, 0, 185, 255});
+        env[3][2] = 0.0f;
+        device->release(up);
+        device->release(down);
+        for (const auto samples : {1u, 4u}) {
+            CAPTURE(samples);
+            device->set_msaa(samples);
+            // The water arrives first. Both opaque panels must be visible
+            // through 31 units of water, with red absorbed faster than blue.
+            draws.clear();
+            water();
+            add(red, Blend::Opaque, 0.984375f, 0, 0, x, h);
+            add(blue, Blend::Opaque, 0.984375f, x, 0, w, h);
+            add(red, Blend::Opaque, 0.25f, 0, 0, w, y);
+            add(half_green, Blend::Additive, 0.125f, x, 0, w, y);
+            capture.present(window, *device, draws, &fx);
+            capture.check(w / 4, 3 * h / 4, {57, 0, 0, 255});
+            capture.check(3 * w / 4, 3 * h / 4, {0, 0, 214, 255});
+            capture.check(w / 4, h / 4, {255, 0, 0, 255});
+            capture.check(3 * w / 4, h / 4, {255, 188, 0, 255});
+        }
+        // Keep the touching shore clear. Only the rising bank in the next
+        // pixel receives foam, not the flat shallow floor farther right.
+        draws.clear();
+        env[2][3] = 1.0f;
+        add(red, Blend::Opaque, 0.5f, 0, 0, x + 1, h);
+        add(red, Blend::Opaque, 0.75f, x + 1, 0, w, h);
+        water();
+        const auto green = (std::size_t{y} * w + x + 1) * 4 + 1;
+        // Distant water suppresses foam beyond 3000 world units.
+        capture.present(window, *device, draws, &fx);
+        CHECK(capture.pixels[green] == 0);
+        env[0][2] = 1000.0f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {255, 0, 0, 255});
+        CHECK(capture.pixels[green] > 40);
+        CHECK(capture.pixels[green + 16] == 0);
+        env[0][2] = 100000.0f;
+        env[2][3] = 0.0f;
+
+        // Open air in the mirror leaves the water's sky reflection in
+        // place. A reflected direction on screen sees the real sky instead.
+        draws.clear();
+        fx.reflection_count = 1;
+        env[6][1] = env[17][3] = 1.0f;
+        env[14][0] = env[15][1] = 1.0f / 1024.0f;
+        env[5][0] = 1.0f;
+        add(blue, Blend::Opaque, 0.75f);
+        draws.back().light[15] = 23.0f;
+        water();
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {39, 0, 0, 255});
+        // The black clear colour at sky depth is still a valid reflection
+        // even though the material's fallback remains red.
+        draws.back().transform[11] = 1.0f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {0, 0, 0, 255});
+        env[5][0] = 0.0f;
+
+        // The red planar mirror is the fallback. Project the reflected ray
+        // away from the scene, then into a blue surface two units deep.
+        draws.clear();
+        add(red, Blend::Opaque, 0.25f);
+        add(blue, Blend::Opaque, 0.75f);
+        water();
+        draws.back().transform[11] = -1.0f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {39, 0, 251, 255});
+        draws.back().transform[11] = 1.0f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {0, 0, 254, 255});
+        device->release(plane);
+
+        // A near surface refracts a stationary striped floor over time.
+        fx.reflection_count = 0;
+        env[6][1] = 0.0f;
+        env[0][2] = 10.0f;
+        constexpr std::array<std::uint8_t, 8> stripes{255, 0, 0, 255, 0, 255, 0, 255};
+        const auto pattern = device->texture(2, 1, std::as_bytes(std::span(stripes)));
+        auto repeated = vertices;
+        for (auto& v : repeated) v.u *= static_cast<float>(w);
+        const auto floor = device->vertices(repeated);
+        draws.clear();
+        add(pattern, Blend::Opaque, 0.984375f);
+        draws.back().vertices = floor;
+        add(blue, Blend::Alpha, 0.5f);
+        draws.back().light[15] = 3.0f;
+        capture.present(window, *device, draws, &fx);
+        const auto still = capture.pixels;
+        env[0][3] = 1.0f;
+        capture.present(window, *device, draws, &fx);
+        std::size_t shifted = 0;
+        for (std::size_t i = 0; i < still.size(); i += 4)
+            if (std::abs(int(still[i]) - int(capture.pixels[i])) > 5) ++shifted;
+        CHECK(shifted > std::size_t{w} * h / 20);
+        device->release(floor);
+        device->release(pattern);
+    }
     if (canonical == "dx12") {
         const auto w = capture.w, h = capture.h, x = w / 2, y = h / 2;
         Effects fx{};

@@ -49,12 +49,13 @@ vec3 airLight(vec3 dir, vec3 sun) {
     return radiance * 12.0;
 }
 
-vec3 atmosphereColor(vec3 ray) {
+vec3 atmosphereWithAir(vec3 ray, out vec3 air) {
     vec3 sun = env[49].xyz;
     float storm = env[49].w;
     float night = 1.0 - smoothstep(-0.2, 0.05, sun.z);
     vec3 d = normalize(vec3(ray.xy, max(0.002, ray.z)));
     vec3 color = airLight(d, sun) + vec3(0.0015, 0.0025, 0.006) * (1.0 + 2.0 * exp(-5.0 * d.z));
+    air = color;
     color += env[2].rgb * 6.0 * smoothstep(0.99986, 0.99991, dot(ray, sun));
     vec3 moon = env[50].xyz;
     float disc = smoothstep(0.99965, 0.99972, dot(ray, moon));
@@ -76,4 +77,55 @@ vec3 atmosphereColor(vec3 ray) {
     color = mix(color, cloudLight, cover * mix(0.73, 0.55, night));
     float horizon = 1.0 - smoothstep(-0.02, 0.12, ray.z);
     return mix(color * (1.0 - 0.58 * storm), env[5].rgb, horizon * horizon) + vec3(0.8, 0.85, 1.0) * env[4].w;
+}
+
+// Preserve clear air before the discs, clouds and fog for distant terrain.
+vec3 atmosphereColor(vec3 ray) {
+    vec3 air;
+    return atmosphereWithAir(ray, air);
+}
+
+vec2 ridgeTurn(vec2 p) {
+    return vec2(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y);
+}
+
+float ridgeCliff(vec2 p) {
+    p.x += 1.6 * (skyNoise(p * 0.42) - 0.5);
+    float rock = 0.5 * skyNoise(p);
+    p = ridgeTurn(p);
+    rock += 0.28 * skyNoise(p);
+    p = ridgeTurn(p);
+    return rock + 0.15 * skyNoise(p) + 0.07 * skyNoise(ridgeTurn(p));
+}
+
+// PortableHorizon provides the same two cylinders as atmosphere.frag.
+// Their top edges include the fine noise. Shade the cliffs in world space
+// so the slopes and snow stay in place as the eye crosses the zone.
+vec3 ridgeColor(vec3 world, vec4 profile, float layer) {
+    float radius = max(length(profile.xy), 1.0);
+    vec2 dir = profile.xy / radius;
+    float z = profile.z;
+    vec2 p = dir * 65.0;
+    float rock = mix(ridgeCliff(vec2(p.x, z * 38.0)), ridgeCliff(vec2(p.y, z * 38.0)),
+                     smoothstep(0.35, 0.85, abs(dir.x)));
+    float lit = smoothstep(0.3, 0.78, rock) * smoothstep(-0.15, 0.35, env[49].z);
+    float snow = profile.w * smoothstep(0.055, 0.17, z + 0.16 * (rock - 0.5));
+    vec3 stone = mix(vec3(0.22, 0.34, 0.48), vec3(0.56, 0.65, 0.73), lit);
+    stone = mix(stone, vec3(0.86, 0.94, 1.0) + vec3(1.4, 1.25, 1.12) * lit, snow);
+    float phase = env[0].w * (6.2831853 * 5.0 / 1024.0);
+    vec2 shade = dir * ((1.0 + layer) * 7.0) + vec2(cos(phase), sin(phase)) * 2.6;
+    stone *= 1.0 - smoothstep(-0.2, 0.05, env[49].z) * 0.28 * smoothstep(0.38, 0.76, skyNoise(shade));
+
+    // Match horizon_visibility without reuploading a mesh on every step
+    // of a weather transition. The outer range has twice the radius.
+    vec3 center = world - vec3(profile.xy, z * radius);
+    float distanceRatio = length(env[0].xyz - center) * (1.0 + layer) / radius;
+    float visibility = smoothstep(450.0, 1750.0, 1.0 / max(env[5].w, 1e-7))
+                     * (1.0 - smoothstep(0.7, 0.95, distanceRatio)) * (1.0 - smoothstep(0.15, 0.95, env[49].w));
+    vec3 air;
+    vec3 sky = atmosphereWithAir(normalize(world - env[0].xyz), air);
+    vec3 haze = mix(env[5].rgb, air, smoothstep(0.01, 0.14, z) * 0.52);
+    float contrast = mix(0.66, 0.36, layer) * smoothstep(0.015, 0.105, z);
+    vec3 mountain = mix(haze, haze * stone, contrast);
+    return mix(sky, mountain, visibility * smoothstep(0.0, 0.035, z));
 }

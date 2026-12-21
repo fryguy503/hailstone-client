@@ -192,9 +192,41 @@ class Runs(unittest.TestCase):
             self.assertEqual(left[1:-1], right[3:-1])
             self.assertEqual(left.count("--msaa"), 1)
         commands = [" ".join(cmd) for cmd in self.calls]
-        for flag in ("--smaa ultra", "--upscaler taa", "--upscaler fsr3", "--lighting classic",
+        for flag in ("--smaa ultra", "--upscaler taa", "--upscaler fsr3", "--upscaler fsr1 --render-scale 67",
+                     "--lighting classic",
                      "--plate-test", "--no-dither"):
             self.assertTrue(any(flag in cmd for cmd in commands))
+
+    def test_portable_api_is_recorded_and_probe_notes_match_the_capture(self):
+        def candidate(api):
+            def run(cmd, **kwargs):
+                result = self.client(cmd, **kwargs)
+                if "--renderer" in cmd:
+                    result.stdout += f"Renderer: dx12 (portable rendering API v{api}, experimental)\n"
+                return result
+            return run
+
+        for api in (3, 4):
+            self.out = self.out.parent / f"capture-{api}"
+            self.assertEqual(self.main("--out", str(self.out), "--renderer", "dx12", "--scene", "taa",
+                                       "--scene", "fsr3", run=candidate(api)), 0, self.output.getvalue())
+            report = json.loads((self.out / "summary.json").read_text())
+            page = (self.out / "report.html").read_text(encoding="utf-8")
+            self.assertEqual(report["candidate_api"], api)
+            self.assertIn(f"API v{api}", page)
+            self.assertNotIn("private message", page + str(report))
+            taa = report["scenes"]["taa"]
+            self.assertEqual("fallback" in taa, api == 3)
+            self.assertIn(taa["fallback" if api == 3 else "detail"], page)
+            self.assertIn(report["scenes"]["fsr3"]["fallback"], page)
+
+    def test_metal_is_opt_in_and_reports_spatial_filter(self):
+        self.assertEqual(self.main("--scene", "smaa", "--renderer", "metal"), 0)
+        self.assertNotIn("--renderer", self.calls[0])
+        self.assertEqual(self.calls[1][1:3], ["--renderer", "metal"])
+        report = json.loads((self.out / "summary.json").read_text())
+        self.assertIn("SMAA Ultra is unavailable", report["scenes"]["smaa"]["fallback"])
+        self.assertIn("Metal", (self.out / "report.html").read_text(encoding="utf-8"))
 
     def test_never_write_inside_game_folder_or_reuse_old_results(self):
         self.out.mkdir()

@@ -68,6 +68,7 @@ set(HAILSTONE_MOTION_STAGES
 function(hailstone_compile_shader name src)
   if(name MATCHES "^rhi")
     list(APPEND HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_shared.glsl
+         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_foliage.glsl
          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_atmosphere.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_fx.glsl)
   endif()
   set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)

@@ -1,12 +1,16 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <tuple>
 #include <vector>
 
 #include "assets/zone.h"
 #include "core/byte_io.h"
+#include "render/horizon.h"
 #include "render/portable_horizon.h"
 #include "render/renderer.h"
 #include "render/tree_impostor.h"
@@ -20,10 +24,16 @@ struct Trace {
     std::uint64_t next = 1;
     int alive = 0;
     bool tree_image = false;
+    std::vector<rhi::Vertex> ridges;
+    static constexpr auto segments = std::tuple_size_v<decltype(HorizonSkyline::samples)> * 4;
     rhi::Device device{
         this,
-        [](void* self, rhi::BufferKind, const void*, std::uint64_t, rhi::Error&) {
+        [](void* self, rhi::BufferKind kind, const void* data, std::uint64_t size, rhi::Error&) {
             auto& trace = *static_cast<Trace*>(self);
+            if (kind == rhi::BufferKind::Vertex && size == segments * 4 * sizeof(rhi::Vertex)) {
+                trace.ridges.resize(segments * 4);
+                std::memcpy(trace.ridges.data(), data, static_cast<std::size_t>(size));
+            }
             ++trace.alive;
             return rhi::Buffer{trace.next++};
         },
@@ -100,6 +110,26 @@ TEST_CASE("Portable horizon draws the zone's land, distant tree cards and haze-d
         CHECK(draws[1].transform[14] < draws[0].transform[14]);
         CHECK(draws[1].transform[14] > 0.9999f);
         CHECK(draws[1].first_index == draws[0].index_count);
+        CHECK(draws[0].index_count == Trace::segments * 6);
+        CHECK(draws[1].index_count == Trace::segments * 6);
+        REQUIRE(trace.ridges.size() == Trace::segments * 4);
+        const auto& far_top = trace.ridges[1];
+        const auto& near_top = trace.ridges[Trace::segments * 2 + 1];
+        CHECK(far_top.r == 255);
+        CHECK(near_top.r == 0);
+        CHECK(far_top.nx == doctest::Approx(near_top.nx * 2.0f));
+        CHECK(far_top.nx > 0);
+        CHECK(far_top.nz > 0);
+        CHECK(far_top.z == doctest::Approx(far_top.nz * far_top.nx));
+        CHECK(trace.ridges.back().ny < 0);
+        CHECK(trace.ridges[3].ny > 0);
+        // Extra vertices add outcrops between the original skyline samples.
+        bool detailed = false;
+        for (std::size_t i = 1; i + 8 < 2 * Trace::segments; i += 8) {
+            const float middle = (trace.ridges[i].nz + trace.ridges[i + 8].nz) * 0.5f;
+            if (std::abs(trace.ridges[i + 4].nz - middle) > 0.0005f) detailed = true;
+        }
+        CHECK(detailed);
         CHECK(trace.tree_image);
         CHECK(std::any_of(draws.begin(), draws.end(), [](const auto& draw) {
             return draw.light[15] == 2.0f && draw.blend == rhi::Blend::Opaque && draw.index_count > 6;
@@ -110,6 +140,13 @@ TEST_CASE("Portable horizon draws the zone's land, distant tree cards and haze-d
         rhi::Effects fx;
         CHECK(renderer.present(64, 64, draws, clear, {}, &fx));
         const auto next = trace.next;
+        const auto ring = draws.front().vertices.id;
+        draws.clear();
+        land.append(draws, vp, {}, 1100.0f, 0.45f);
+        REQUIRE(draws.size() >= 2);
+        CHECK(draws.front().light[15] == 13.0f);
+        CHECK(draws.front().vertices.id == ring);
+        CHECK(trace.next == next);
         draws.clear();
         land.append(draws, vp, {}, 2000.0f, 1.0f);
         CHECK_FALSE(draws.empty());

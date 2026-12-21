@@ -61,7 +61,7 @@ vec3 scatter(vec3 dir, vec3 sun, float mie_scale) {
     float phase_r = 3.0 / (16.0 * kPi) * (1.0 + mu * mu);
     float g2 = kMieG * kMieG;
     float phase_m = 3.0 / (8.0 * kPi) * ((1.0 - g2) * (1.0 + mu * mu)) /
-                    ((2.0 + g2) * pow(1.0 + g2 - 2.0 * kMieG * mu, 1.5));
+                    ((2.0 + g2) * pow(abs(1.0 + g2 - 2.0 * kMieG * mu), 1.5));
     vec3 sum_r = vec3(0.0), sum_m = vec3(0.0);
     float depth_r = 0.0, depth_m = 0.0;
     for (int i = 0; i < kSteps; ++i) {
@@ -345,8 +345,8 @@ vec3 skyline(vec3 color, vec3 air, vec3 dir, vec3 sun, float pixel, float night)
         if (z <= 0.0 || z > 0.55) continue;
         vec2 hit = land.eye.xy + ray * distance_xy;
         float u = fract(atan(hit.y, hit.x) / (2.0 * kPi)) * 768.0;
-        int index = int(u) % 768;
-        vec4 a = land.ridge[index], b = land.ridge[(index + 1) % 768];
+        uint index = uint(u) % 768u;
+        vec4 a = land.ridge[index], b = land.ridge[(index + 1u) % 768u];
         float f = fract(u);
         vec4 r = mix(a, b, f);
         float aa = max(0.0006, pixel * distance_xy / radius);

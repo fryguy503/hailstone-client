@@ -19,7 +19,7 @@ vec3 bakedLight(vec3 c) {
 
 // Same cascade selection and normal offset as lighting.glsl. The atlas has
 // no border texels. Clamp each tap to its tile so a neighbour cannot leak in.
-float shadowAt(vec3 world, vec3 normal, float facing) {
+float shadowAt(vec3 world, vec3 normal, float facing, bool blade) {
     float texel = env[1].w;
     if (texel <= 0.0 || facing <= 0.0) return 1.0;
     float distanceAlongView = dot(world - env[0].xyz, env[12].xyz);
@@ -35,6 +35,17 @@ float shadowAt(vec3 world, vec3 normal, float facing) {
     vec2 uv = origin + ndc.xy * vec2(0.25, -0.25) + 0.25;
     vec2 low = origin + 0.5 * texel;
     vec2 high = origin + 0.5 - 0.5 * texel;
+    if (blade) {
+        // lawn.frag and flora.frag use a single bilinear comparison sample.
+        // Reconstruct it from the portable point sampler inside this cascade.
+        vec2 base = floor(uv / texel - 0.5) + 0.5;
+        vec2 f = uv / texel - base;
+        vec2 a = clamp(base * texel, low, high);
+        vec2 b = clamp((base + 1.0) * texel, low, high);
+        float lo = mix(step(depth, readShadow(a)), step(depth, readShadow(vec2(b.x, a.y))), f.x);
+        float hi = mix(step(depth, readShadow(vec2(a.x, b.y))), step(depth, readShadow(b)), f.x);
+        return mix(mix(lo, hi, f.y), 1.0, smoothstep(0.85 * splits.w, splits.w, distanceAlongView));
+    }
     // A three-tap separable tent, centred to sub-texel precision.
     vec2 f = fract(uv / texel) - 0.5;
     vec2 center = uv - texel * f;
@@ -103,14 +114,106 @@ vec2 waterSlope(vec2 p, float t, float footprint) {
     return slope * (0.55 + 0.7 * (0.3 + 0.7 * clamp(env[49].w, 0.0, 1.0)));
 }
 
+#ifdef HAILSTONE_WATER_CAPTURE
+// zone.frag's opaque colour and depth pass with the RHI's forward depth.
+// The depth clear value is 1. The colour and depth share a top-left origin.
+vec2 waterUV(vec4 p) { return p.xy * vec2(0.5, -0.5) / max(0.0001, p.w) + 0.5; }
+
+float floorDepth(vec2 uv) {
+    float d = readOpaqueDepth(uv);
+    return d < 1.0 ? -env[48].y / max(1e-7, -env[48].x - d) : 1e5;
+}
+
+vec3 refractedWater(vec3 world, vec3 normal, vec3 albedo, vec3 deep, float verticalView, float footprint,
+                    out vec3 seen, out float vertical, out float rise) {
+    vec4 p = waterClip(vec4(world, 1.0));
+    vec2 uv = waterUV(p);
+    float floor0 = floorDepth(uv);
+    float thick = max(floor0 - p.w, 0.0);
+    // Ignore silhouettes between us and the water when measuring bank slope.
+    vec2 pair = vec2(thick * verticalView, floor0 < p.w ? 1.0 : 0.0);
+    vec2 dx = dFdxFine(pair), dy = dFdyFine(pair);
+    rise = length(vec2(dx.y == 0.0 ? dx.x : 0.0, dy.y == 0.0 ? dy.x : 0.0)) / max(footprint, 0.001);
+    float distanceToEye = max(length(env[0].xyz - world), 0.001);
+    vec2 offset = normal.xy * 0.05 * clamp(thick / 12.0, 0.0, 1.0) * clamp(30.0 / distanceToEye, 0.2, 1.0);
+    vec2 bent = uv + offset;
+    float floor1 = floorDepth(bent);
+    if (floor1 < p.w) {
+        bent = uv;
+        floor1 = floor0;
+    }
+    thick = max(floor1 - p.w, 0.0);
+    vertical = thick * verticalView;
+    seen = readScene(bent);
+    vec3 absorb = (1.0 - clamp(albedo * 2.0, 0.0, 1.0)) * 0.09 + 0.012;
+    return mix(deep, seen, exp(-absorb * min(thick, 400.0)));
+}
+
+// Project the origin and direction once. The affine combination remains
+// exact until the perspective divide, including during the five refinements.
+vec3 waterReflection(vec3 world, vec3 ray, vec3 fallback) {
+    vec4 start = waterClip(vec4(world + vec3(0.0, 0.0, 0.05), 1.0));
+    vec4 direction = waterClip(vec4(ray, 0.0));
+    float t = 1.0, previous = 0.0;
+    for (int i = 0; i < 40; ++i) {
+        vec4 p = start + direction * t;
+        vec2 uv = waterUV(p);
+        if (p.w <= 0.5 || min(uv.x, uv.y) < 0.0 || max(uv.x, uv.y) > 1.0) break;
+        float z = floorDepth(uv);
+        if (p.w > z) {
+            if (p.w - z >= max(t - previous, 2.0) * 2.0) break;
+            float lo = previous, hi = t;
+            for (int j = 0; j < 5; ++j) {
+                float mid = 0.5 * (lo + hi);
+                vec4 q = start + direction * mid;
+                if (q.w > floorDepth(waterUV(q))) hi = mid;
+                else lo = mid;
+            }
+            p = start + direction * hi;
+            uv = waterUV(p);
+            // Reject hits across a silhouette, leaving the planar mirror in place.
+            if (abs(p.w - floorDepth(uv)) > 0.2 + 0.006 * p.w) break;
+            vec2 edge = min(uv, 1.0 - uv);
+            return mix(fallback, readScene(uv), smoothstep(0.0, 0.08, min(edge.x, edge.y)));
+        }
+        previous = t;
+        t = t * 1.15 + 1.0;
+    }
+    return fallback;
+}
+
+vec3 waterShore(vec3 world, vec3 color, vec3 lighting, vec3 seen, float vertical, float rise, float footprint) {
+    float band = clamp(footprint * 2.0, 4.0, 10.0);
+    float shore = (1.0 - smoothstep(0.0, band, vertical)) * smoothstep(0.015, 0.1, rise) *
+                  (1.0 - smoothstep(1500.0, 3000.0, length(env[0].xyz - world)));
+    if (shore > 0.0) {
+        float t = env[0].w;
+        float noise = fxNoise(world.xy * 0.9 + vec2(t * 0.15, t * 0.05)) * 0.6
+                    + fxNoise(world.xy * 2.3 - vec2(t * 0.1, -t * 0.12)) * 0.4;
+        float patches = smoothstep(0.8 - shore * 0.45, 0.95 - shore * 0.4, noise);
+        float foam = mix(patches, 0.25, smoothstep(0.4, 2.0, footprint)) * shore;
+        color = mix(color, lighting * 0.75, foam * 0.6);
+    }
+    return mix(seen, color, smoothstep(0.0, 0.5, vertical));
+}
+#endif
+
 vec3 waterColor(vec3 world, vec3 viewDir, vec3 sampled, vec3 lighting, float shadow, inout float alpha) {
-    // The last mip supplies the material colour, with some of the moving
-    // surface retained. There is no opaque floor copy in this pass.
+    // The last mip supplies the material colour, with some of the moving surface retained.
     vec3 albedo = decodeColor(mix(readWaterAverage(), sampled, 0.3));
     vec3 deep = albedo * lighting * 0.5;
     bool below = viewDir.z < 0.0;
-    vec2 slope = waterSlope(world.xy, env[0].w, length(fwidth(world.xy)));
+    float footprint = length(fwidth(world.xy));
+    vec2 slope = waterSlope(world.xy, env[0].w, footprint);
     vec3 n = normalize(vec3(-slope * (below ? 0.25 : 1.0), 1.0));
+#ifdef HAILSTONE_WATER_CAPTURE
+    alpha = 1.0;
+    vec3 seen;
+    float vertical, rise;
+    vec3 body = refractedWater(world, n, albedo, deep, abs(viewDir.z), footprint, seen, vertical, rise);
+#else
+    vec3 body = deep;
+#endif
     if (below) {
         // Snell's window above the swimmer. Outside the window the surface
         // reflects the dimmer water, never the sky or the planar reflection.
@@ -127,6 +230,18 @@ vec3 waterColor(vec3 world, vec3 viewDir, vec3 sampled, vec3 lighting, float sha
     vec3 zenith = s > 0.00001 ? env[3].rgb * (h * 0.8 / s) : env[5].rgb;
     vec3 reflected = mix(env[5].rgb, zenith, 0.75 * pow(smoothstep(0.0, 0.7, ray.z), 0.6));
     reflected += env[2].rgb * (pow(alignment, 8.0) * 0.06 + pow(alignment, 64.0) * 0.12) * min(h * 8.0, 1.0);
+#ifdef HAILSTONE_WATER_CAPTURE
+    // As in zone.frag, sample the actual sky only where the reflected
+    // direction is on screen and the opaque depth is still clear.
+    vec4 skyClip = waterClip(vec4(ray, 0.0));
+    if (skyClip.w > 0.0001) {
+        vec2 skyUV = waterUV(skyClip);
+        vec2 edge = min(skyUV, 1.0 - skyUV);
+        float coverage = smoothstep(0.0, 0.1, min(edge.x, edge.y));
+        if (coverage > 0.0 && readOpaqueDepth(skyUV) >= 1.0)
+            reflected = mix(reflected, readScene(skyUV), coverage);
+    }
+#endif
     if (env[6].y > 0.0 && abs(world.z - env[6].x) < 0.5) {
         vec4 p = vec4(world, 1.0);
         float w = dot(env[17], p);
@@ -134,12 +249,28 @@ vec3 waterColor(vec3 world, vec3 viewDir, vec3 sampled, vec3 lighting, float sha
         uv += n.xy * 0.02;
         vec2 border = min(uv, 1.0 - uv);
         float valid = smoothstep(0.0, 0.05, min(border.x, border.y));
-        if (w > 0.0 && valid > 0.0) reflected = mix(reflected, readMirror(uv), valid);
+        if (w > 0.0 && valid > 0.0) {
+#ifdef HAILSTONE_MIRROR_COVERAGE
+            // The HDR mirror has full radiance and premultiplied coverage.
+            vec4 plane = readCoveredMirror(uv);
+            reflected = reflected * (1.0 - plane.a * valid) + plane.rgb * valid;
+#else
+            reflected = mix(reflected, readMirror(uv), valid);
+#endif
+        }
     }
     float fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 5.0);
     alpha = max(alpha, fresnel);
     float glint = pow(alignment, 400.0) * 40.0 + pow(alignment, 60.0);
-    return mix(deep, reflected, fresnel) + env[2].rgb * (glint * shadow);
+#ifdef HAILSTONE_WATER_CAPTURE
+    if (env[6].y > 0.0) reflected = waterReflection(world, ray, reflected);
+#endif
+    vec3 color = mix(body, reflected, fresnel) + env[2].rgb * (glint * shadow);
+#ifdef HAILSTONE_WATER_CAPTURE
+    return waterShore(world, color, lighting, seen, vertical, rise, footprint);
+#else
+    return color;
+#endif
 }
 
 vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kind) {
@@ -153,26 +284,38 @@ vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kin
 #ifndef HAILSTONE_SEPARATE_FX
     if (kind == 11.0 || kind == 12.0) return shadeFx(sampled, tint, world, normalSky, kind);
 #endif
-    if (kind == 13.0) {
-        // The ridges fade into the same air as the sky (atmosphere.frag).
-        // The cheap zenith estimate for reflections leaves a blue seam at dusk.
-        vec3 dir = normalize(world - env[0].xyz);
-        vec3 air = atmosphereColor(dir);
-        vec3 haze = mix(env[5].rgb, air, smoothstep(0.01, 0.14, dir.z) * 0.52);
-        return vec4(haze * tint.rgb, 1.0);
-    }
+    if (kind == 13.0) return vec4(ridgeColor(world, normalSky, tint.r), 1.0);
     if (kind == 8.0) return vec4(decodeColor(texel.rgb) * (env[3].rgb + env[2].rgb * 0.32), texel.a);
     vec3 delta = env[0].xyz - world;
     float distanceToEye = max(length(delta), 0.001);
     vec3 viewDir = delta / distanceToEye;
     vec3 n = normalSky.xyz;
     n = dot(n, n) > 0.00001 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+    // Classic zones use coincident upper and lower sheets for a lake.
+    // Both are visible in a two-sided pass. Light the surface from above
+    // regardless of which sheet wins, as waterColor does for the waves.
+    if (kind == 3.0 && n.z < -0.6) n = -n;
     bool foliage = kind == 5.0;
+    bool lawn = foliage && normalSky.w > 1.5;
+    bool plant = foliage && normalSky.w < -0.5;
+    vec3 face = n;
+    if (lawn || plant) n = vec3(0.0, 0.0, 1.0);
     float facing = dot(n, env[1].xyz);
     facing = foliage ? abs(facing) * 0.75 + 0.25 : max(facing, 0.0);
+    if (plant) facing = clamp(env[1].z * 0.6 + 0.4, 0.0, 1.0);
     vec3 ambient = mix(env[4].rgb, env[3].rgb, 0.5 + 0.5 * n.z) + env[19].rgb;
-    float shadow = shadowAt(world, dot(n, env[1].xyz) < 0.0 ? -n : n, facing);
-    vec3 sunlight = env[2].rgb * (facing * shadow);
+    vec3 biasNormal = dot(n, env[1].xyz) < 0.0 && !(lawn || plant) ? -n : n;
+    float shadow = shadowAt(world, biasNormal, facing, lawn || plant);
+#ifdef HAILSTONE_CLOUD_SHADE
+    // Project to the same six-kilometre field as zone.frag's cloud_light_at.
+    if (postSettings.x > 0.0 && env[1].z > 0.02) {
+        vec2 uv = 0.5 + (delta.z * env[1].xy / max(env[1].z, 0.1) - delta.xy) / 6000.0;
+        float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+        float weight = (1.0 - smoothstep(0.4, 0.5, edge)) * smoothstep(0.02, 0.18, env[1].z);
+        shadow *= mix(1.0, cloudShade.SampleLevel(linearClamp, uv, 0.0).r, 0.35 * weight);
+    }
+#endif
+    vec3 sunlight = env[2].rgb * ((lawn ? 0.0 : facing) * shadow);
     bool region = kind == 2.0 || kind == 3.0;
     float sky = region ? normalSky.w : 1.0;
     vec3 baked = region ? tint.rgb * env[2].w : vec3(0.0, 0.0, 0.0);
@@ -200,8 +343,39 @@ vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kin
         }
     }
     lighting += mix(brightest, held, env[9].w);
+    vec3 albedo;
+    if (lawn) {
+        // As in lawn.frag, the grass inherits ground hue, with warmer
+        // tips and less saturation and contrast in the distance.
+        bool meadow = normalSky.w > 3.5;
+        float up = clamp(normalSky.w - (meadow ? 4.0 : 2.0), 0.0, 1.0);
+        float distant = smoothstep(40.0, 250.0, distanceToEye);
+        vec3 ground = decodeColor(tint.rgb);
+        float lum = max(grey(ground), 0.0001);
+        ground = mix(vec3(lum, lum, lum), ground, mix(0.98, 0.74, distant)) * (clamp(lum, 0.045, 0.1) / lum);
+        float shade = tint.a * 1.5;
+        vec3 warmth = mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.04, 0.8), up * up);
+        albedo = mix(ground * mix(0.85, 1.35, up) * warmth * shade, ground, 0.55 * distant);
+        float roots = mix(mix(0.42, 1.0, smoothstep(0.0, 0.72, up)), 0.88, distant);
+        // Use the upward normal for local lights, the bent face for sun
+        // and the light that passes through from behind.
+        if (dot(face, viewDir) < 0.0) face = -face;
+        float ndl = max(dot(normalize(mix(face, n, 0.7)), env[1].xyz), 0.0);
+        float through = max(dot(-face, env[1].xyz), 0.0) * 0.35 * up;
+        vec3 transmission = vec3(through, through, through);
+        if (meadow) {
+            transmission *= vec3(1.38, 1.23, 0.78);
+            albedo *= mix(vec3(0.96, 1.02, 0.98), vec3(1.09, 1.01, 0.86), smoothstep(0.9, 1.18, shade));
+        }
+        ndl = mix(ndl, max(env[1].z, 0.0), distant * 0.8);
+        vec3 sun = (ndl * 0.85 + transmission * (1.0 - 0.7 * distant)) * shadow;
+        lighting = (lighting + env[2].rgb * sun) * roots;
+        texel.a = 1.0;
+    } else if (plant) {
+        albedo = decodeColor(sampled.rgb) * tint.rgb * (255.0 / 128.0);
+        lighting *= mix(0.65, 1.0, clamp(-normalSky.w - 1.0, 0.0, 1.0));
+    } else albedo = decodeColor(region ? sampled.rgb : texel.rgb);
     if (!region) lighting = max(lighting, env[18].w);
-    vec3 albedo = decodeColor(region ? sampled.rgb : texel.rgb);
     float openUp = kind == 2.0 ? sky * smoothstep(0.35, 0.9, n.z) : 0.0;
     albedo *= 1.0 - 0.25 * env[6].z * openUp;
     albedo = mix(albedo, vec3(0.78, 0.84, 0.9), env[6].w * openUp);
@@ -239,6 +413,10 @@ vec3 toneAgx(vec3 c) {
 
 // During post, the nearest sampler contains the opaque scene depth.
 float viewDepth(vec2 uv) {
+#ifdef HAILSTONE_CLOUD_SHADE
+    // Contact and shore taps still read this frame's jittered depth.
+    uv += postSettings.yz;
+#endif
     return -env[48].y / max(1e-7, -env[48].x - readShadow(uv));
 }
 
@@ -295,10 +473,15 @@ vec3 finishScene(vec2 uv) {
         c = mix(c, (x + y) * 0.5, smoothstep(100.0, 550.0, z) * 0.55 * env[48].w);
     }
     if (env[7].w > 0.0) {
+#ifdef HAILSTONE_BLOOM_CHAIN
+        // post.frag mixes the sum of six half-sized levels in linear light.
+        c = mix(c, readMirror(uv) / 6.0, 0.08 * min(env[7].w, 1.0));
+#else
         vec2 d = pixelSize * 3.5;
         vec3 blur = readScene(uv + d) + readScene(uv - d)
                   + readScene(uv + vec2(d.x, -d.y)) + readScene(uv + vec2(-d.x, d.y));
         c += max(blur * 0.25 - 0.7, 0.0) * (0.22 * env[7].w);
+#endif
     }
     c *= env[7].z * env[20].rgb;
     if (env[8].w == 1.0) c = toneAgx(c);

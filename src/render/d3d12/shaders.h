@@ -1,6 +1,7 @@
 #pragma once
 
 #include <rhi_shared_shader.h>
+#include <rhi_foliage_shader.h>
 
 namespace hailstone::render::d3d12 {
 
@@ -72,7 +73,10 @@ void shadowCutout(Caster p) {
 // Appended to the classic program when creating the HDR pipelines. The same surface and post
 // functions are compiled into every module, with the API-specific sampling routines below.
 inline constexpr char kModernShader[] = R"(
-cbuffer Effects : register(b1) { float4 env[64]; }
+#define HAILSTONE_BLOOM_CHAIN
+cbuffer Effects : register(b1) { float4 env[64]; float4 postSettings; }
+#define HAILSTONE_CLOUD_SHADE
+Texture2D<float4> cloudShade : register(t5);
 #ifdef HAILSTONE_MSAA_POST
 // Resolve depth at the post taps only. The native Vulkan path uses sample
 // zero, including on partially covered edges. Match point-clamp addressing.
@@ -92,8 +96,27 @@ Texture2D<float4> mirrorTarget : register(t2);
 Texture2D<float4> sceneTarget : register(t3);
 SamplerState linearClamp : register(s2);
 float3 readMirror(float2 uv) { return mirrorTarget.SampleLevel(linearClamp, uv, 0).rgb; }
+#define HAILSTONE_MIRROR_COVERAGE
+float4 readCoveredMirror(float2 uv) { return mirrorTarget.SampleLevel(linearClamp, uv, 0); }
 float3 readScene(float2 uv) { return sceneTarget.SampleLevel(linearClamp, uv, 0).rgb; }
 float3 readWaterAverage() { return tex.SampleLevel(repeatSampler, float2(0.5, 0.5), 14.0).rgb; }
+#ifdef HAILSTONE_WATER_CAPTURE
+float4 waterClip(float4 p) { return mul(transform, p); }
+#ifdef HAILSTONE_MSAA_WATER
+Texture2DMS<float> opaqueDepth : register(t4);
+float readOpaqueDepth(float2 uv) {
+    uint w, h, samples;
+    opaqueDepth.GetDimensions(w, h, samples);
+    int2 size = int2(w, h);
+    return opaqueDepth.Load(clamp(int2(uv * float2(size)), int2(0, 0), size - 1), 0);
+}
+#else
+Texture2D<float> opaqueDepth : register(t4);
+float readOpaqueDepth(float2 uv) { return opaqueDepth.SampleLevel(nearestClamp, uv, 0); }
+#endif
+#define dFdxFine ddx_fine
+#define dFdyFine ddy_fine
+#endif
 #define vec2 float2
 #define vec3 float3
 #define vec4 float4
@@ -110,6 +133,7 @@ struct SurfacePixel {
     nointerpolation float kind : TEXCOORD3;
     float4 tint : COLOR;
 };
+)" RHI_FOLIAGE_SHADER R"(
 SurfacePixel surfaceVertex(float3 position : POSITION, float2 uv : TEXCOORD, float4 color : COLOR,
                            float4 normalSky : NORMAL) {
     SurfacePixel result;
@@ -118,6 +142,10 @@ SurfacePixel surfaceVertex(float3 position : POSITION, float2 uv : TEXCOORD, flo
     result.world = position;
     result.normalSky = normalSky;
     result.kind = directional.w;
+    if (result.kind == 5.0 && special.y != 0.0) {
+        moveFoliage(result.world, result.normalSky, uv, ambient, special);
+        result.position = mul(transform, float4(result.world, 1.0));
+    }
     if (result.kind == 10.0 || result.kind == 26.0) {
         float4 p = float4(position, 1.0);
         float3 n = result.normalSky.xyz;
@@ -129,16 +157,29 @@ SurfacePixel surfaceVertex(float3 position : POSITION, float2 uv : TEXCOORD, flo
     return result;
 }
 float4 surfacePixel(SurfacePixel p) : SV_Target {
+    // Preserve transparent black for open air in the mirror, as the
+    // native water pass does. The water shader supplies the reflected sky.
+    if (p.kind == 23.0) return float4(0, 0, 0, 0);
     float4 sampled = tex.Sample(repeatSampler, p.uv);
     if (p.kind <= 0.0) return sampled * p.tint;
-    return shadeSurface(sampled, p.tint, p.world, p.normalSky, p.kind);
+    float4 color = shadeSurface(sampled, p.tint, p.world, p.normalSky, p.kind);
+    if (p.kind > 16.0) color.a = 1.0;
+    return color;
 }
+#ifdef HAILSTONE_WATER_CAPTURE
+float4 waterPixel(SurfacePixel p) : SV_Target {
+    float4 sampled = tex.Sample(repeatSampler, p.uv);
+    return shadeSurface(sampled, p.tint, p.world, p.normalSky, 3.0);
+}
+#endif
 float4 surfaceCutout(SurfacePixel p, out uint coverage : SV_Coverage) : SV_Target {
     float4 sampled = tex.Sample(repeatSampler, p.uv);
     coverage = cutoutMask(sampled.a * p.tint.a, p.position.xy);
     if (!coverage) discard;
     if (p.kind <= 0.0) return sampled * p.tint;
-    return shadeSurface(sampled, p.tint, p.world, p.normalSky, p.kind);
+    float4 color = shadeSurface(sampled, p.tint, p.world, p.normalSky, p.kind);
+    if (p.kind > 16.0) color.a = 1.0;
+    return color;
 }
 // Evaluate PortableFx's two-texel ramp directly. The shared shader still
 // owns the shape, light, animation and haze of both procedural passes.
@@ -158,8 +199,19 @@ ScreenPixel screenVertex(uint id : SV_VertexID) {
     result.position = float4(result.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return result;
 }
+// Same triangular dither as fsr_rcas.frag when no sharpening pass follows.
+float ditherNoise(float2 p) {
+    float3 v = frac(p.xyx * 0.1031);
+    v += dot(v, v.yzx + 33.33);
+    return frac((v.x + v.y) * v.z);
+}
 float4 screenPixel(ScreenPixel p) : SV_Target {
-    return float4(finishScene(p.uv), 1.0);
+    float3 color = finishScene(p.uv);
+    if (postSettings.w > 0.0) {
+        float2 q = p.position.xy + (postSettings.w - 1.0) * float2(17.0, 29.0);
+        color += (ditherNoise(q) + ditherNoise(q + 71.3) - 1.0) / 255.0;
+    }
+    return float4(color, 1.0);
 }
 )";
 

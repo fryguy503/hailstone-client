@@ -11,7 +11,9 @@
 // as it is, and an old one takes a little of each frame, never less than 1 / kMaxWeight of it.
 
 layout(set = 0, binding = 0) uniform sampler2D lit;        // temporal_prep.frag's colour (a: reactive), scene size
+#ifndef HAILSTONE_CAMERA_MOTION
 layout(set = 0, binding = 1) uniform sampler2D motion_map; // its motion, UV to last frame (nearest)
+#endif
 layout(set = 0, binding = 2) uniform sampler2D depth_map;  // the scene's depth (nearest)
 layout(set = 0, binding = 3) uniform sampler2D history;    // last frame's result, view size (linear filter)
 
@@ -19,6 +21,9 @@ layout(push_constant) uniform Push {
     vec4 sizes;  // the scene's width and height, the view's
     vec4 jitter; // xy: this frame's jitter in scene pixels (x right, y down); z: the exposure; w: 1 to drop the history
     vec4 params; // x: the most weight the history keeps (kMaxWeight)
+#ifdef HAILSTONE_CAMERA_MOTION
+    mat4 previous_clip; // Unjittered current clip space to previous clip space.
+#endif
 } pc;
 
 layout(location = 0) out vec4 o_color;
@@ -99,6 +104,9 @@ void main() {
             nearest = max(nearest, exp(-2.29 * dot(out_off, out_off)));
             // The nearest surface's motion (reverse Z: the greatest depth): edges move with what is in front.
             float d = texelFetch(depth_map, q, 0).r;
+#ifdef HAILSTONE_CAMERA_MOTION
+            d = 1.0 - d; // The portable scene clears to 1 and tests less or equal.
+#endif
             if (d > front) {
                 front = d;
                 front_at = q;
@@ -106,8 +114,18 @@ void main() {
         }
     vec3 current = sum / max(weight, 1e-6);
     // Particles, spells and other draws without motion of their own: the history gives way to this frame there.
+#ifdef HAILSTONE_CAMERA_MOTION
+    // Use camera motion at the closest visible point. The colour alpha in
+    // this path is coverage, so moving objects rely on history clipping.
+    vec2 sample_uv = (vec2(front_at) + 0.5 - pc.jitter.xy) / scene_size;
+    vec2 ndc = sample_uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+    vec4 prev = pc.previous_clip * vec4(ndc, 1.0 - front, 1.0);
+    vec2 motion = prev.xy / max(prev.w, 1e-6) * vec2(0.5, -0.5) + 0.5 - sample_uv;
+    float reactive = prev.w <= 0.0 ? 1.0 : 0.0;
+#else
     float reactive = texelFetch(lit, clamp(centre, ivec2(0), last), 0).a;
     vec2 motion = texelFetch(motion_map, front_at, 0).xy;
+#endif
     vec2 prev_uv = uv + motion;
 
     float kept = 0.0;

@@ -154,7 +154,7 @@ struct Material {
 };
 
 struct Prepared {
-    std::vector<rhi::Vertex> vertices;
+    std::vector<rhi::Vertex> vertices, ridge_vertices;
     std::vector<Index> indices;
     std::vector<Batch> batches;
     std::vector<Material> materials;
@@ -311,25 +311,46 @@ void trees(Prepared& out, const assets::Zone& zone, const HorizonField& field, c
     for (auto* m : kinds) m->tiles.finish(out, std::move(m->tree->image), 5.0f);
 }
 
-// Two silhouette rings use the profiles of atmosphere.frag. The far one
-// goes first, with lower contrast where more haze separates it from the eye.
-std::vector<rhi::Vertex> ridges(const HorizonSkyline& sky, float visibility) {
-    std::vector<rhi::Vertex> vertices;
-    vertices.reserve(sky.samples.size() * 4);
-    for (int layer = 1; layer >= 0; --layer) {
-        const float radius = sky.radius * static_cast<float>(1 + layer);
-        for (std::size_t i = 0; i < sky.samples.size(); ++i) {
-            const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(i) /
-                                static_cast<float>(sky.samples.size());
-            const auto& sample = sky.samples[i];
-            const auto foot = sky.center + radius * glm::vec3(std::cos(angle), std::sin(angle), 0.0f);
-            const float height = sample[layer];
-            const float snow = sample.z * glm::smoothstep(0.055f, 0.17f, height);
-            const auto stone = glm::mix(glm::vec3(0.22f, 0.34f, 0.48f), glm::vec3(0.86f, 0.94f, 1.0f), snow);
-            const float contrast = (layer == 0 ? 0.48f : 0.24f) * glm::smoothstep(0.015f, 0.105f, height);
-            const auto top = glm::mix(glm::vec3(1.0f), stone, contrast * visibility);
-            vertices.push_back(vertex(foot, {}, {}, glm::vec4(1.0f)));
-            vertices.push_back(vertex(foot + glm::vec3(0, 0, height * radius), {}, {}, glm::vec4(top, 1)));
+// atmosphere.frag's noise2 at z = 1. Sample the smaller outcrops on the
+// worker as well as the 768 large features from horizon_skyline. Using the
+// direction rather than the angle keeps the wrap at +X continuous.
+float ridge_noise(glm::vec2 point) {
+    auto hash = [](glm::vec2 cell) {
+        auto p = glm::fract(glm::vec3(cell, 1.0f) * 0.1031f);
+        p += glm::dot(p, glm::vec3(p.z, p.y, p.x) + 31.32f);
+        return glm::fract((p.x + p.y) * p.z);
+    };
+    const auto i = glm::floor(point);
+    const auto f = glm::fract(point);
+    const auto u = f * f * (3.0f - 2.0f * f);
+    return glm::mix(glm::mix(hash(i), hash(i + glm::vec2(1, 0)), u.x),
+                    glm::mix(hash(i + glm::vec2(0, 1)), hash(i + 1.0f), u.x), u.y);
+}
+
+// Draw the far ring first, with lower contrast where more haze separates it from the eye.
+std::vector<rhi::Vertex> ridges(const HorizonSkyline& sky) {
+    constexpr std::size_t subdivisions = 4;
+    const auto count = sky.samples.size() * subdivisions;
+    std::vector<rhi::Vertex> vertices(count * 4);
+    for (std::size_t i = 0; i < count; ++i) {
+        const float angle = 2.0f * std::numbers::pi_v<float> * static_cast<float>(i) / static_cast<float>(count);
+        const auto j = i / subdivisions;
+        const auto sample = glm::mix(sky.samples[j], sky.samples[(j + 1) % sky.samples.size()],
+                                     static_cast<float>(i % subdivisions) / static_cast<float>(subdivisions));
+        const glm::vec2 dir(std::cos(angle), std::sin(angle));
+        const auto p = dir * 65.0f;
+        const float tooth = 0.009f * (ridge_noise(p * 2.7f) - 0.5f) + 0.004f * (ridge_noise(p * 6.9f) - 0.5f);
+        for (int layer = 1; layer >= 0; --layer) {
+            const float radius = sky.radius * static_cast<float>(1 + layer);
+            const float z = sample[layer] > 0.0f ? std::max(0.0f, sample[layer] + tooth) : 0.0f;
+            // ridgeColor uses the horizontal offset from the centre and the
+            // relative elevation to shade each fragment on the cylinder.
+            const glm::vec3 offset(dir * radius, 0.0f);
+            const auto foot = sky.center + offset;
+            const glm::vec4 tint(static_cast<float>(layer), 0.0f, 0.0f, sample.z);
+            const auto base = 2 * (i + (layer == 1 ? 0 : count));
+            vertices[base] = vertex(foot, {}, offset, tint);
+            vertices[base + 1] = vertex(foot + glm::vec3(0, 0, z * radius), {}, glm::vec3(dir * radius, z), tint);
         }
     }
     return vertices;
@@ -351,7 +372,8 @@ Prepared prepare(const assets::Zone& zone, bool draw_trees) {
     auto mesh = horizon_mesh(field);
     if (mesh.empty()) return out;
     out.skyline = horizon_skyline(field, zone.name);
-    const auto count = static_cast<Index>(out.skyline.samples.size());
+    out.ridge_vertices = ridges(out.skyline);
+    const auto count = static_cast<Index>(out.ridge_vertices.size() / 4);
     for (Index base : {0u, 2 * count}) {
         for (Index i = 0; i < count; ++i) {
             const auto a = base + 2 * i, b = base + 2 * ((i + 1) % count);
@@ -403,7 +425,6 @@ struct PortableHorizon::Data {
     rhi::Buffer vertices, indices, ridge;
     HorizonSkyline skyline;
     Index ridge_indices = 0;
-    int visibility = -1;
 
     void poll() {
         if (finished) return;
@@ -415,6 +436,7 @@ struct PortableHorizon::Data {
         if (result.vertices.empty() || result.materials.empty()) return;
         vertices = renderer.vertices(result.vertices);
         indices = renderer.indices(result.indices);
+        ridge = renderer.vertices(result.ridge_vertices);
         materials.reserve(result.materials.size());
         for (const auto& m : result.materials)
             materials.push_back({renderer.material_texture(m.image.width, m.image.height, m.image.mips.front()), m.kind});
@@ -429,6 +451,10 @@ PortableHorizon::PortableHorizon(Renderer& renderer, const assets::Zone& zone, b
 PortableHorizon::~PortableHorizon() = default;
 
 void PortableHorizon::wait_idle() { data_->job.wait_idle(); }
+
+const HorizonSkyline* PortableHorizon::skyline() const {
+    return data_->batches.empty() ? nullptr : &data_->skyline;
+}
 
 void PortableHorizon::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye,
                              float haze_length, float storm) {
@@ -448,14 +474,7 @@ void PortableHorizon::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp,
         std::copy_n(glm::value_ptr(matrix), 16, draw.transform);
     };
 
-    const auto fade = static_cast<int>(std::round(64.0f * horizon_visibility(d.skyline, eye, haze_length, storm)));
-    if (fade > 0) {
-        // Only the small profile buffer changes as a storm or thick fog approaches.
-        if (fade != d.visibility) {
-            auto ridge = d.renderer.vertices(ridges(d.skyline, static_cast<float>(fade) / 64.0f));
-            d.renderer.release(std::exchange(d.ridge, ridge));
-            d.visibility = fade;
-        }
+    if (horizon_visibility(d.skyline, eye, haze_length, storm) > 0.0f) {
         // Give each range its own plane just inside the sky. At exactly z=w
         // interpolation can clip alternating mountain faces against the sky.
         const auto range = d.ridge_indices / 2;

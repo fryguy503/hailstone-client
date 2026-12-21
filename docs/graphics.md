@@ -37,13 +37,14 @@ A missing module, incompatible interface or unavailable device produces a startu
 | `vulkan` | Full native Vulkan scene in the Vulkan module | Default |
 | `dx12` | Native Direct3D 12 module | Experimental, Windows |
 | `opengl` | OpenGL 3.3 core module | Experimental |
+| `metal` | Native Metal module | Opt-in macOS build, awaiting hardware validation |
 
 The old experimental name `rhi_vulkan` is an alias for `vulkan`. Each run uses one graphics device.
 Direct3D 12 and OpenGL handle rendering, resize, recovery and screenshots without starting a Vulkan device.
 
-### Direct3D 12 and OpenGL coverage
+### Portable scene coverage
 
-Both use the portable scene path. It draws textured zones and props, skinned actors, animated textures,
+Direct3D 12, OpenGL and Metal use the portable scene path. It draws textured zones and props, skinned actors, animated textures,
 cutouts, precipitation, zone and switch particles, spell sprites and ImGui draw lists, including the font
 atlas, item and spell icons, Lua images and browser pages. The same selection applies to the zone viewer,
 the model viewer (including animation recording) and batch image export. For example, run
@@ -51,8 +52,8 @@ the model viewer (including animation recording) and batch image export. For exa
 
 Direct3D 12 checks support for matching multisampled colour and depth targets. It selects 4, 2 or 1
 samples for both Classic and Modern. It resolves colour before post-processing and UI, reads the first
-depth sample for post-processing and uses anisotropic filtering for mipmapped world textures. OpenGL
-uses a single sample. Modern lighting can apply a spatial edge filter on single-sample targets.
+depth sample for post-processing and uses anisotropic filtering for mipmapped world textures. OpenGL and Metal
+use a single sample. Modern lighting can apply a spatial edge filter on single-sample targets.
 
 Choose Modern lighting or pass `--lighting modern` to enable the following features.
 
@@ -66,15 +67,33 @@ Choose Modern lighting or pass `--lighting modern` to enable the following featu
   and colour grading. HDR here describes intermediate scene values. The output and screenshots are SDR.
   The UI is composited in display space after tone mapping.
 
-Direct3D 12 and OpenGL remain experimental. Use `vulkan` for the full feature set.
+Direct3D 12 has additional passes in Modern lighting.
 
-| Area | Direct3D 12 and OpenGL limits compared with full Vulkan |
+- The original atmosphere shaders draw the sun, moon, stars, aurora and skyline. When volumetric clouds
+  are enabled two compute shaders produce the noise fields, march the half-resolution cloud layer and
+  update its history. The optional cloud shade map follows the sun over the ground.
+- Water samples the opaque scene and depth before transparent draws. It combines screen and planar
+  reflections, refraction, absorption and shoreline foam.
+- The depth pass converts the nearest surface at sample zero to Vulkan's reverse-Z convention.
+  Ambient occlusion supports full and half resolution, with full-resolution depth taps at every radius.
+  The post shader filters the packed result, adds indirect light and sun shafts when enabled, then
+  applies zone effects, tone mapping, colour grading and dither. With temporal processing, occlusion
+  and indirect lighting run before history accumulation.
+- A six-level bloom chain, SMAA Low through Ultra, FSR 1 spatial scaling and sharpening use Vulkan's
+  shaders. The temporal resolve uses camera reprojection. Its two colour histories reset on a cut or
+  target change. TAA uses single-sample depth. The UI stays at output resolution.
+- An FSR 3 request on Direct3D 12 uses camera TAA at the requested scale with optional sharpening.
+  It does not run FidelityFX FSR 3 or generate frames.
+
+Use Vulkan for the full feature set. These differences still matter when comparing images.
+
+| Area | Portable module limits |
 | --- | --- |
 | Lighting and shadows | Up to 13 nearby lights. Four filtered directional cascades up to 2048 each, redrawn every frame. No point-light shadow cubes, probe grid or ray queries. |
-| Surfaces | Simplified material shading, water edges and wetness. No copied underwater scene for refraction or screen-space reflection tracing. |
-| Sky and landscape | Shorter atmospheric integration, procedural clouds, simplified distant materials, static foliage without bending or wind. |
+| Surfaces | Simplified material shading, wetness and reflection coverage. Only Direct3D 12 copies the opaque scene for water. |
+| Sky and landscape | OpenGL and Metal use shorter atmospheric integration and procedural clouds. Distant materials and plant motion can differ on all three. |
 | Effects | Simplified particle lighting and depth intersections. No separate actor glow, level-up emitter, world decal, add-on geometry or target ring passes. |
-| Post and presentation | Spatial filtering for SMAA requests. No temporal history, upscaling or frame generation. Local bloom and contact shading approximate the full passes. |
+| Post and presentation | No per-object velocities or reactive masks. OpenGL and Metal retain local bloom and spatial filtering. Direct3D 12 omits the separate zone lighting and depth prepasses and the AO depth mip chain. |
 | Client | Classic and Smooth Classic use the classic pass. CPU skinning and retained uploads cost time and memory in crowds. No cached HUD or 3D item previews. Nameplates use cached line of sight. The zone viewer omits the nameplate depth probe. |
 
 ### Building and extending the renderer API
@@ -85,13 +104,25 @@ Vulkan module also share `imgui` and `hailstone_runtime` to keep one UI context 
 The build always produces the shared Vulkan module. `HAILSTONE_RENDER_DX12` (Windows) and
 `HAILSTONE_RENDER_OPENGL` control the optional modules. Both options default to on where available.
 
+On Windows, use a developer shell with the Windows SDK's `fxc` on PATH or set `HAILSTONE_FXC`.
+`cmake/D3D12Shaders.cmake` runs SPIRV-Cross on the compiled GLSL, then FXC compiles the translated
+HLSL to bytecode embedded in the Direct3D module. Generated files stay in the build tree. Set
+`HAILSTONE_SPIRV_CROSS` to an installed CLI, or allow CMake to build the pinned tool on the host.
+Cross builds require a host CLI. Players need neither tool. A Vulkan pass also needs matching resources,
+bindings, synchronization and dispatch or draw commands in each backend that uses it.
+
+The two post shaders that gather packed integer AO request HLSL 6.7 syntax from SPIRV-Cross.
+`cmake/D3D12Space.cmake` removes explicit register space zero and rejects nonzero spaces.
+FXC compiles the resulting source to shader model 5.0 like the other passes. Keep the register
+layout in `src/render/d3d12/post_pipelines.inc` in sync with the GLSL bindings.
+
 Modules live under `renderers/` beside the executable. MSVC builds delay-load `renderers/hailstone_vulkan.dll`.
 On Linux and macOS the system loader needs the Vulkan module at startup even when OpenGL is selected.
 Keep the installed layout intact when copying a build.
 
 Renderer modules are trusted native code shipped with the client, separate from the gameplay add-on SDK.
 The host opens `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
-letters, digits and underscores. The host checks the selected module's `hailstone_renderer_v3` table, name,
+letters, digits and underscores. The host checks the selected module's `hailstone_renderer_v4` table, name,
 size and ABI before creating the window with the requested surface type. It owns the window and keeps the
 module loaded until the device is destroyed.
 
@@ -102,8 +133,8 @@ The Vulkan module exposes two interfaces in the same library.
   setup and recording jobs in `src/render/vulkan/module.cpp`, including the different sky, depth and
   water snapshot points used by the game and viewers. It owns shadow recording, the Vulkan commands,
   GPU passes, Volk, VMA and the ImGui Vulkan backend. `VkContext` handles synchronization and presentation.
-- The portable GPU test uses `hailstone_renderer_v3` to exercise the same draw interface that Direct3D 12
-  and OpenGL implement. It creates a single Vulkan device through `VkContext` for that test.
+- The portable GPU test uses `hailstone_renderer_v4` to exercise the same draw interface that Direct3D 12,
+  OpenGL and Metal implement. It creates a single Vulkan device through `VkContext` for that test.
 
 `render::Display` owns the frame transaction. It acquires a target, runs preparation, scene and UI work
 only for a usable frame and submits it. Its public header describes frame targets, settings, timings and
@@ -130,11 +161,11 @@ The post pass reads scene depth in the sampler slot used for shadows during scen
 coordinates start at the top left. Scissors are in pixels of the current target. The four directional
 cascades share a 2×2 depth atlas and use the full renderer's frustum fitting and texel snapping. The material
 and post functions in `shaders/rhi_shared.glsl` compile to SPIR-V for Vulkan. The Direct3D and OpenGL
-modules embed them as source. A null effects pointer keeps the direct classic path.
+modules embed these functions as source. Metal translates the portable SPIR-V at build time. A null effects pointer keeps the direct classic path.
 
 ### Comparing backends
 
-After building the client and tests, set `HAILSTONE_TEST_RENDERER` to `dx12`, `opengl` or `vulkan` and run
+After building the client and tests, set `HAILSTONE_TEST_RENDERER` to `dx12`, `opengl`, `metal` or `vulkan` and run
 `hailstone_tests -tc="Portable renderer GPU*"`. The hidden-window test checks pixel values, depth, clips,
 sampling, minification, blending, HDR, shadow cutouts, reflections, procedural effects, UI, resize and
 device recreation. Set `HAILSTONE_TEST_RENDERER_VALIDATE=1` for device validation where installed.
@@ -157,7 +188,7 @@ python3 tools/renderer_parity.py --reference build/hailstone/hailstone.exe \
 
 Omit the `--scene` options for the eight default 720p captures, including water, rain, spells, fire and UI.
 To compare Vulkan builds, point `--reference` to the earlier executable with its own shaders and libraries.
-Use `--renderer vulkan` and add `--scene taa --scene fsr3 --scene smaa --scene classic --scene plates`
+Use `--renderer vulkan` and add `--scene taa --scene fsr1 --scene fsr3 --scene smaa --scene classic --scene plates`
 to check additional passes. `--scene crowd_still` disables dithering for a second crowd comparison.
 The asynchronous dressing step can change the dither phase even with a fixed simulation clock.
 `--bench 1600 --repeat 3` adds three pairs of 1,600-frame runs per scene, alternating launch order and
@@ -174,53 +205,46 @@ python3 tools/renderer_matrix.py --input vulkan=build/parity-vulkan --input dx12
     --input opengl=build/parity-opengl --out build/comparison
 ```
 
-The report marks the TAA, FSR 3, SMAA Ultra and nameplate probes as fallbacks for the portable backends.
-The other scenes can also vary in lighting, reflections and effects. Use the same reference build and
-quality settings when comparing the frame times.
+The report labels fallbacks by renderer and portable API version. Add
+`--input dx12@v3=build/previous-dx12` alongside the new Direct3D 12 input for an archived comparison.
+Use matching reference builds and quality settings when comparing timings.
 
-### Metal feasibility
+### Experimental native Metal
 
-A native Metal backend is feasible for the portable scene. **There is no `--renderer metal` option today.**
-The macOS build targets 13.3 and bundles MoltenVK by default (`cmake/Dependencies.cmake`). That gives the
-Vulkan module a route to Metal. It does not implement the portable API with native Metal commands.
-The macOS arm64 build is on hold for release purposes (docs/ci.md, “macOS arm64”).
+The default macOS build ships [MoltenVK](https://github.com/KhronosGroup/MoltenVK/tree/v1.4.2)
+beside the client. `--renderer vulkan` runs the full Vulkan module through this driver. MoltenVK
+translates SPIR-V into Metal shaders at runtime. Vulkan's GPU capability checks still apply.
+Keep `HAILSTONE_MOLTENVK=ON` for comparisons and use the same Mac and game directory for both runs.
 
-The portable API already supplies indexed geometry, texture mip levels, camera transforms, lights, the
-shadow and reflection draw lists and the ImGui overlay. Metal has the [render command encoder](https://developer.apple.com/documentation/metal/mtlrendercommandencoder)
-and [texture formats](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) needed to target
-that contract. Verify RGBA8 sampling, RGBA16Float filtering and blending, and Depth32Float rendering and
-sampling on the target GPU. The first milestone would be the same feature set and limits as Direct3D 12
-and OpenGL above. The portable interface has no commands for the full Vulkan scene's compute passes,
-ray queries or temporal history. Those need separate interface and shader work.
+To build the separate Metal module, install
+SPIRV-Cross and Xcode with the Metal toolchain. Check that `xcrun --sdk macosx --find metal`
+and `xcrun --sdk macosx --find metallib` both succeed.
 
-The work falls into four parts.
+```sh
+cmake -S . -B build-metal -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHAILSTONE_RENDER_METAL=ON
+cmake --build build-metal --target hailstone hailstone_tests
+HAILSTONE_TEST_RENDERER=metal build-metal/hailstone_tests -tc="Portable renderer GPU*"
+build-metal/hailstone/hailstone --renderer metal
+```
 
-1. **Window and device.** Register `metal` in `RendererChoice` and the module checks. Add a Metal surface
-   choice to `src/render/rhi.h` and `src/platform/window.*`, with [`SDL_WINDOW_METAL`](https://wiki.libsdl.org/SDL3/SDL_WindowFlags).
-   On the main thread, [create the Metal view](https://wiki.libsdl.org/SDL3/SDL_Metal_CreateView), get its
-   layer and assign the device. Keep the drawable size in framebuffer pixels across resize and display
-   changes. Acquire a [`CAMetalLayer` drawable](https://developer.apple.com/documentation/quartzcore/cametallayer)
-   late, skip a frame if none is available, present through the command buffer and
-   [destroy the view](https://wiki.libsdl.org/SDL3/SDL_Metal_DestroyView) before its window.
-2. **Commands and shaders.** Implement `hailstone_renderer_v3` under `src/render/metal/`. Map the 40-byte
-   vertex and 32-bit indices, blend and depth rules, target-relative scissors and texture samplers.
-   Port the vertex, shadow, material and post shaders to Metal Shading Language, including the functions
-   in `shaders/rhi_shared.glsl` and its includes. Check the 64 four-float uniforms and top-left texture
-   coordinates across shadow, mirror, HDR, post and UI passes. Track [command completion](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work)
-   before recycling uploads. Map failures to the renderer status codes and [read back captured pixels](https://developer.apple.com/documentation/metal/reading-pixel-data-from-a-drawable-texture)
-   as top-down RGBA8, including the overlay.
-3. **Build and install.** Use an Apple-only `hailstone_renderer` target with Objective-C++ enabled for
-   the implementation and link Metal, QuartzCore and Foundation. [Precompile the shaders](https://developer.apple.com/documentation/metal/building-a-shader-library-by-precompiling-source-files)
-   with the Xcode Metal tools. Stage the resulting `.metallib` in `shaders/` for both development and
-   install, beside the existing shader assets. Package `renderers/hailstone_metal.dylib`, retain the
-   current startup libraries, and extend the macOS workflow's `otool -L` check to the module. Verify
-   the installed Mach-O signatures after the install paths are set.
-4. **Validation.** Add `metal` to the portable GPU test and exercise the installed build on a Mac with
-   a display. Use Xcode's [Metal API](https://developer.apple.com/documentation/xcode/validating-your-apps-metal-api-usage)
-   and [shader validation](https://developer.apple.com/documentation/xcode/validating-your-apps-metal-shader-usage).
-   Compare against Vulkan on the same Mac with the captures and separate timing runs above. Check
-   Retina scaling, minimizing and restoring, device recreation, zoning and sustained play. A headless
-   build and unit test run leaves presentation, image quality and frame pacing unverified.
+The Objective-C++ module in `src/render/metal/` uses an SDL Metal view and a single command queue.
+It submits the portable scene, including the depth atlas, planar reflection, HDR target, post and
+overlay, and reads back top-down RGBA8 screenshots. The build translates six portable GLSL stages
+from SPIR-V to Metal Shading Language and compiles them with a depth conversion kernel into
+`shaders/hailstone.metallib`. Keep this file, the renderer and the usual startup libraries together.
+
+For an offline comparison with the bundled Vulkan path, use the installed client for both roles.
+
+```sh
+cmake --install build-metal --prefix build-metal/installed
+app="$PWD/build-metal/installed/hailstone"
+python3 tools/renderer_parity.py --reference "$app" --candidate "$app" --renderer metal \
+    --game-dir "$EQ_GAME_DIR" --out build-metal/comparison --bench 1600 --repeat 3
+```
+
+This module awaits a native build and display tests on a Mac. Check Xcode's Metal API and shader
+validation, Retina scaling, resize, minimize, device recreation, zoning and sustained play. Compare
+images and frame times against the Vulkan module on the same machine before enabling it by default.
 
 ## Experimental rendering options
 

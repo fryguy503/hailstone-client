@@ -28,6 +28,7 @@ public:
 
     void set_reach(float units);
     void set_density(float share);
+    void set_meadow(bool enabled);
     void set_distant(bool show);
     using CoverTest = std::function<bool(const glm::vec3&)>;
     using CoverSource = std::function<CoverTest(glm::vec2, glm::vec2)>;

@@ -25,6 +25,7 @@
 #include "app/spell_bolts.h"
 #include "app/ui_demo.h"
 #include "app/zone_particles.h"
+#include "render/ambient_probe.h"
 #include "render/portable_effects.h"
 #include "app/spell_particles.h"
 #include "render/portable_foliage.h"
@@ -199,6 +200,9 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
     const auto tt = viewer_fog.time_type;
     const bool outdoor = tt == 1 || tt == 2 || tt == 5;
     render::HazeBlend haze_blend;
+    render::AmbientProbe ambient;
+    render::ProbeBlend ambient_blend;
+    render::WorldDetail world_detail;
     render::PortableEffects effects;
     std::optional<GameDir> fx_game;
     std::unique_ptr<app::ZoneParticles> zone_particles;
@@ -228,12 +232,14 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 log::warn("spell {} has no bolt or comet", opts.spell_bolt);
         }
         scene = std::make_unique<render::PortableZone>(*renderer, *zone);
+        if (opts.modern && scene_options.quality.world_light) ambient = render::AmbientProbe(*zone);
         if (opts.modern && !opts.no_grass) {
             assets::add_zone_flora(*fx_game, *zone, platform::flora_dir(), outdoor, nullptr);
             if (!zone->flora.empty()) {
                 foliage = std::make_unique<render::PortableFoliage>(*renderer, *zone);
                 foliage->set_reach(opts.flora_distance);
                 foliage->set_density(opts.grass_density / 100.0f);
+                foliage->set_meadow(scene_options.quality.world_fx);
             }
         }
         if (opts.modern && outdoor && !opts.no_horizon)
@@ -347,9 +353,11 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 sky->append(draws, proj, camera.view(), sky_hour, seconds, look.storm, opts.modern);
             scene->append(draws, vp, camera.position, static_cast<std::uint64_t>(seconds * 1000.0),
                           opts.modern ? render::ScenePass::Lit : render::ScenePass::Classic);
+            const render::HorizonSkyline* skyline = nullptr;
             if (horizon && !assets::is_water_type(camera_region)) {
                 if (!waiting && frame + 1 == limit && !opts.screenshot.empty()) horizon->wait_idle();
                 horizon->append(draws, vp, camera.position, haze.length, look.storm);
+                skyline = horizon->skyline();
             }
             const auto instances = draws.size();
             std::span<const render::Box> foliage_bounds;
@@ -386,7 +394,8 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             }
             if (opts.modern) {
                 auto day = render::daylight(sky_hour, outdoor, phase, blood);
-                const auto grade = render::color_grade(day, outdoor, render::linear_color(background), look.storm);
+                const auto fog = render::linear_color(background);
+                auto grade = render::color_grade(day, outdoor, fog, look.storm);
                 render::apply_storm(day, look.storm);
                 std::vector<game::LightSource> dynamic;
                 if (spells) dynamic = spells->lights(8, camera.position);
@@ -399,8 +408,24 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                     render::set_haze_linear(lighting, camera.position, haze.length,
                                             render::lightning_haze(haze.color, look.flash, look.storm));
                 render::set_weather(lighting, look);
+                if (scene_options.quality.world_light && scene_options.color_grade) {
+                    lighting.probe = ambient_blend.update(ambient.sample(camera.position), dt);
+                    world_detail.update(lighting, ambient, camera.position, scene_options.quality, outdoor, dt);
+                    const auto mood = world_detail.grade(glm::vec4(grade.tint, grade.saturation), fog);
+                    grade = {glm::vec3(mood), mood.w};
+                }
+                render::PortableSkyFrame atmosphere;
+                if (sky && fog_frame.sky && !render::horizon_open_below(zone->name)) {
+                    atmosphere = {sky->sky_index(), !opts.no_clouds, sky_hour, std::max(opts.aurora, 0.0f),
+                                  look.flash, far_plane, haze.length, skyline};
+                    // A visible sky uses open-air light even from a sheltered camera.
+                    day = render::daylight(sky_hour, true, phase, blood);
+                    render::apply_storm(day, look.storm);
+                }
+                atmosphere.far_plane = far_plane;
+                atmosphere.shafts = fog_frame.sky;
                 passes = effects.compose(draws, *scene, instances, camera, proj, w, h, seconds, scene_options,
-                                         lighting, grade, day, look.storm, foliage_bounds);
+                                         lighting, grade, day, look.storm, foliage_bounds, atmosphere);
             }
         }
         if (layer) {

@@ -31,6 +31,7 @@
 #include "render/fsr3_upscaler.h"
 #include "render/pipeline_cache.h"
 #include "render/point_shadows.h"
+#include "render/post_settings.h"
 #include "render/readback.h"
 #include "render/retire_queue.h"
 #include "render/scene_helpers.h"
@@ -95,19 +96,6 @@ struct DeviceCaps {
 // kMinRenderScale..1):
 // each side rounded, at least one pixel.
 VkExtent2D scaled_extent(VkExtent2D view, float scale);
-
-// The sun's light shafts (god rays) for one frame: where the sun is on the screen (UV, may lie off it), how strong
-// (0 none), and its light (linear).
-struct SunShafts {
-    glm::vec2 uv{0.5f};
-    float strength = 0.0f;
-    glm::vec3 color{1.0f};
-};
-
-// The shafts for the sun at `to_sun` (a direction) seen through `view_proj`, lit by `light` (linear): strongest with
-// the sun on the screen and above the horizon, fading as it leaves the screen (by half a screen past the edge) or
-// sets; none behind the camera.
-SunShafts sun_shafts_for(const glm::mat4& view_proj, const glm::vec3& to_sun, const glm::vec3& light);
 
 // One frame being recorded. Rendering into the scene target (colour + depth) is already begun.
 // What a scene pipeline's fragment shader writes besides the colour, under the temporal upscaler

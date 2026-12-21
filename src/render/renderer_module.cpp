@@ -26,7 +26,7 @@ struct RendererModule::State {
 
     State(platform::SharedLibrary loaded, const rhi::Backend* source, std::string_view expected)
         : library(std::move(loaded)), name(expected) {
-        // Read only the header until we know the complete v3 table is present.
+        // Read only the header until we know the complete table is present.
         if (!source || source->abi != rhi::kAbi || source->size < sizeof(rhi::Backend))
             throw std::runtime_error("Incompatible renderer ABI for " + name);
         if (expected == "vulkan") {
@@ -44,7 +44,7 @@ struct RendererModule::State {
         if (!source->create || !source->destroy)
             throw std::runtime_error("Missing renderer device functions for " + name);
         if (source->surface != rhi::Surface::Native && source->surface != rhi::Surface::Vulkan &&
-            source->surface != rhi::Surface::OpenGL)
+            source->surface != rhi::Surface::OpenGL && source->surface != rhi::Surface::Metal)
             throw std::runtime_error("Unknown renderer surface for " + name);
         table = *source;
         table.size = sizeof(table);
@@ -70,8 +70,9 @@ RendererModule RendererModule::load(const std::filesystem::path& directory, std:
     platform::SharedLibrary library(path);
     if (!library.loaded())
         throw std::runtime_error("Cannot load renderer " + path_utf8(path) + ": " + library.error());
-    const auto entry = reinterpret_cast<rhi::Entry>(library.symbol("hailstone_renderer_v3"));
-    if (!entry) throw std::runtime_error("Missing hailstone_renderer_v3 in " + path_utf8(path));
+    const auto symbol = "hailstone_renderer_v" + std::to_string(rhi::kAbi);
+    const auto entry = reinterpret_cast<rhi::Entry>(library.symbol(symbol.c_str()));
+    if (!entry) throw std::runtime_error("Missing " + symbol + " in " + path_utf8(path));
     const auto* source = entry();
     return RendererModule(std::make_unique<State>(std::move(library), source, name));
 }

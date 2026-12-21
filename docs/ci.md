@@ -867,6 +867,11 @@ Start it from the Actions tab, with `gh workflow run macos.yml -f ref=<commit or
 `macos/<topic>` branch; then `gh run download <run> -n hailstone-macos-arm64` and `tar xf` it. The repository is
 public, so its minutes are free.
 
+The default build includes the Vulkan module and MoltenVK. For the extra native Metal module,
+choose **Include the experimental native Metal renderer** in the manual workflow or add `-f metal=true`.
+The job checks the installed modules and MoltenVK for arm64 code and external library dependencies,
+and requires the Metal shader library for the optional build. These checks do not exercise a display.
+
 The build:
 
 - sets `CMAKE_OSX_DEPLOYMENT_TARGET` to 13.3 (the first macOS whose libc++ formats floating-point numbers);

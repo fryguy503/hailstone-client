@@ -52,6 +52,7 @@ SCENES = {
 DEFAULT_SCENES = tuple(SCENES)
 SCENES.update({
     "taa": SCENES["rain"] + " --pan 6",
+    "fsr1": SCENES["harbor"] + " --pan 6",
     "fsr3": SCENES["harbor"] + " --pan 6",
     "smaa": SCENES["water"],
     "classic": SCENES["hills"],
@@ -61,6 +62,7 @@ SCENES.update({
 DEFAULT_OPTIONS = "--lighting modern --msaa 4 --shadows 2048"
 OPTIONS = {
     "taa": "--lighting modern --msaa 1 --shadows 2048 --upscaler taa",
+    "fsr1": "--lighting modern --msaa 1 --shadows 2048 --upscaler fsr1 --render-scale 67",
     "fsr3": "--lighting modern --msaa 1 --shadows 2048 --upscaler fsr3 --render-scale 67",
     "smaa": "--lighting modern --msaa 1 --shadows 2048 --smaa ultra --depth-prepass --zone-light 1x1 --no-ao-half",
     "classic": "--lighting classic --msaa 4",
@@ -70,8 +72,57 @@ ROLES = ("reference", "candidate")
 TITLES = {"hills": "Qeynos Hills", "harbor": "Oasis coastline", "water": "Shoreline",
           "rain": "Rain over Qeynos Hills", "crowd": "Bazaar crowd", "spell": "Spell at night",
           "fire": "Fire and bolt", "ui": "Game UI", "taa": "Rain · TAA in motion",
+          "fsr1": "Coast · FSR 1 at 67% in motion",
           "fsr3": "Coast · FSR 3 at 67% in motion", "smaa": "Water · SMAA Ultra and depth prepass",
           "classic": "Hills · Classic lighting", "plates": "Nameplate depth", "crowd_still": "Crowd · dither off"}
+
+# These describe the renderer paths requested by the probes. An image alone
+# cannot tell us which optional hardware features were active at runtime.
+PORTABLE = ("dx12", "opengl", "metal")
+CURRENT_API = 4
+FALLBACKS = {
+    "taa": "TAA is unavailable. The moving view is drawn without temporal history.",
+    "fsr1": "FSR 1 is unavailable. The portable scene renders at the output resolution.",
+    "fsr3": "FSR 3 is unavailable. The portable scene renders at the output resolution.",
+    "smaa": "SMAA Ultra is unavailable. The portable post pass applies its own edge filter.",
+    "plates": "The nameplate depth probe is unavailable. The scene omits the test plates.",
+}
+
+
+def probe_notes(renderer, scene, api=None):
+    """Use the same probe labels in standalone reports and combined matrices."""
+    if renderer not in PORTABLE:
+        return {}
+    if renderer == "dx12" and (api or CURRENT_API) >= 4:
+        if scene == "taa":
+            return {"detail": "TAA uses camera motion and depth. It lacks per-object motion and a reactive mask."}
+        if scene == "fsr1":
+            return {"detail": "FSR 1 scales the 67% scene to output size with EASU and RCAS."}
+        if scene == "fsr3":
+            return {"fallback": "The FSR 3 request uses TAA upscaling at 67% with camera motion and depth."}
+        if scene == "smaa":
+            return {"detail": "SMAA Ultra is available. The native depth prepass and separate zone-light pass are omitted."}
+    return {"fallback": FALLBACKS[scene]} if scene in FALLBACKS else {}
+
+
+def probe_html(entry):
+    if "fallback" in entry:
+        return f'<p class="note"><strong>Intentional fallback</strong> · {escape(entry["fallback"])}</p>'
+    if "detail" in entry:
+        return f'<p>{escape(entry["detail"])}</p>'
+    return ""
+
+
+def renderer_note(renderer, api=None):
+    if renderer == "dx12":
+        support = ("TAA uses camera motion only. FSR 3 requests use TAA upscaling."
+                   if (api or CURRENT_API) >= 4 else
+                   "Temporal history and render scaling are unavailable.")
+        return f"Direct3D 12 v{api or CURRENT_API} is experimental. Hardware MSAA depends on GPU support. {support}"
+    if renderer in ("opengl", "metal"):
+        name = "Metal on macOS" if renderer == "metal" else "OpenGL"
+        return f"{name} is experimental. Modern scenes use a spatial filter for MSAA requests."
+    return ""
 
 
 def compare(reference, candidate):
@@ -175,6 +226,15 @@ def launch(args, scene, role, repetition=0):
                                         text=True, errors="replace", timeout=300, **window_options())
             if result.returncode:
                 raise ValueError(f"client exited with status {result.returncode}")
+            if role == "candidate" and renderer in PORTABLE:
+                # Keep only the numeric API version. Older clients and builds
+                # with console logging off may not print this line.
+                marker = re.search(r"Renderer: (\w+) \(portable rendering API v(\d+),", result.stdout)
+                if marker:
+                    api = int(marker[2])
+                    if marker[1] != renderer or args.candidate_api not in (None, api):
+                        raise ValueError("candidate renderer or API changed during the run")
+                    args.candidate_api = api
             if repetition:
                 row = benchmark(result.stdout, scene, args.bench)
                 print(" ".join(f"{k}={v}" for k, v in row.items()), file=log)
@@ -290,6 +350,14 @@ def report_html(report):
     """Use local image links and inline the interaction so file:// needs no server."""
     width, height = report["size"]
     reference, candidate = (escape(report["renderers"][role]) for role in ROLES)
+    api = report.get("candidate_api")
+    if api:
+        candidate += f" · API v{escape(str(api))}"
+    renderer_info = renderer_note(report["renderers"]["candidate"], api)
+    if report["renderers"]["candidate"] == "dx12" and not api:
+        renderer_info += " The client did not print an API version, so this report uses v4 feature labels."
+    if renderer_info:
+        renderer_info = f'<p>{escape(renderer_info)}</p>'
     nav, sections = [], []
     for name, data in report["scenes"].items():
         title = escape(TITLES[name])
@@ -308,6 +376,7 @@ def report_html(report):
         sections.append(f"""<section id="{name}">
 <div class="heading"><h2>{title}</h2><a href="#top">Back to scenes</a></div>
 <p><code>{escape(OPTIONS.get(name, DEFAULT_OPTIONS))} {escape(SCENES[name])}</code></p>
+{probe_html(data)}
 <div class="links">
 <a href="{left}" target="_blank" rel="noopener">Reference · {reference} · Full PNG ↗</a>
 <a href="{right}" target="_blank" rel="noopener">Candidate · {candidate} · Full PNG ↗</a></div>
@@ -327,6 +396,7 @@ def report_html(report):
 <h1>Renderer comparison</h1>
 <p>Hailstone · {width} × {height} · Fixed simulation clock · <a href="summary.json">Raw measurements</a></p>
 {warning}
+{renderer_info}
 <p>Drag the divider or use the arrow keys. The reference is on the left and the candidate is on the right.
 Home shows the candidate alone. End shows the reference alone.</p>
 <p>RGB MAE averages absolute channel differences from 0 to 255. Percentiles and pixel shares use
@@ -349,12 +419,14 @@ def main(argv=None):
     parser.add_argument("--candidate", required=True, type=Path, help="new client executable")
     parser.add_argument("--game-dir", required=True, type=Path, help="read-only asset folder")
     parser.add_argument("--out", required=True, type=Path, help="new or empty directory for report.html and captures")
-    parser.add_argument("--renderer", default="vulkan", help="candidate renderer name (default vulkan)")
+    parser.add_argument("--renderer", default="vulkan",
+                        help="candidate renderer, e.g. vulkan (default), dx12, opengl or metal (opt-in on macOS)")
     parser.add_argument("--scene", type=str.lower, choices=SCENES, action="append",
                         help="repeat to select scenes (default: the eight cross-backend scenes)")
     parser.add_argument("--bench", type=int, metavar="N", help="also time N frames per run")
     parser.add_argument("--repeat", type=int, default=3, help="benchmark pairs, alternating launch order (default 3)")
     args = parser.parse_args(argv)
+    args.candidate_api = None
     if (args.bench is not None and args.bench < 1) or args.repeat < 1:
         parser.error("--bench and --repeat must be positive")
     if not re.fullmatch("[a-z0-9_]+", args.renderer):
@@ -385,6 +457,10 @@ def main(argv=None):
                               f"p99 {row['p99_ms']:.3f} ms")
             report["complete"] = True
         finally:
+            if args.candidate_api:
+                report["candidate_api"] = args.candidate_api
+            for scene, entry in report["scenes"].items():
+                entry.update(probe_notes(args.renderer, scene, args.candidate_api))
             (args.out / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n",
                                                    encoding="utf-8")
             (args.out / "report.html").write_text(report_html(report), encoding="utf-8")

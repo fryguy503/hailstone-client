@@ -88,7 +88,7 @@ float density(vec3 p, float hf, bool detail) {
 
 float henyey_greenstein(float mu, float g) {
     float g2 = g * g;
-    return (1.0 - g2) / (4.0 * kPi * pow(1.0 + g2 - 2.0 * g * mu, 1.5));
+    return (1.0 - g2) / (4.0 * kPi * pow(abs(1.0 + g2 - 2.0 * g * mu), 1.5));
 }
 
 // The optical depth from `p` towards the light: six steps, each longer than the last (about 3 km in all).

@@ -123,6 +123,7 @@ struct PortableSky::Data {
     std::size_t patch_index_count = 0;
     Palette last{};
     float time_scale = 1.0f;
+    int sky_index = 0;
     double previous = -1.0;
 
     rhi::Texture texture(const assets::Sky& sky, const assets::Material& material, rhi::Blend blend) {
@@ -251,6 +252,7 @@ struct PortableSky::Data {
 PortableSky::PortableSky(Renderer& renderer, const assets::Sky& sky, const GameDir* game, std::string_view zone)
     : data_(std::make_unique<Data>(renderer)) {
     auto& d = *data_;
+    d.sky_index = sky.index;
     if (sky.dome) d.add(sky, sky.dome->mesh, sky.dome->color_entry, Layer::Dome);
     if (sky.bodies) d.add(sky, *sky.bodies, {}, Layer::Bodies);
     if (sky.clouds) d.add(sky, sky.clouds->mesh, sky.clouds->color_entry, Layer::Clouds);
@@ -259,6 +261,7 @@ PortableSky::PortableSky(Renderer& renderer, const assets::Sky& sky, const GameD
 }
 
 PortableSky::~PortableSky() = default;
+int PortableSky::sky_index() const { return data_->sky_index; }
 void PortableSky::set_time_scale(float scale) { data_->time_scale = scale; }
 
 void PortableSky::append(std::vector<rhi::Draw>& draws, const glm::mat4& projection, const glm::mat4& view,

@@ -121,21 +121,64 @@ class Matrix(unittest.TestCase):
         self.assertIn(hills["sheet"], links.assets)
 
     def test_explicit_fallbacks_and_extra_model_folder_with_escaped_title(self):
-        self.add("vulkan", list(matrix.FALLBACKS), 10, 0)
-        self.add("opengl", list(matrix.FALLBACKS), 10, 0)
+        probes = ("taa", "fsr1", "fsr3", "smaa", "plates")
+        self.add("vulkan", probes, 10, 0)
+        self.add("opengl", probes, 10, 0)
         models = self.root / "models"
         for name in ["reference", "vulkan", "dx12"]:
             self.capture(models / "Orc & elf" / name, 22, width=4)
         self.assertEqual(self.main("--extra", str(models)), 0, self.output.getvalue())
         report, page, links = self.read()
-        for scene in ("taa", "fsr3", "smaa", "plates"):
+        for scene in probes:
             pairs = report["scenes"][scene]["pairs"]
             self.assertNotIn("fallback", pairs["vulkan"])
             self.assertIn(pairs["opengl"]["fallback"], page)
         self.assertEqual(report["scenes"]["Orc & elf"]["size"], [4, 1])
         self.assertIn("Orc &amp; elf", page)
         self.assertIn("Intentional fallback", page)
-        self.assertEqual(len(links.sliders), 10)
+        self.assertEqual(len(links.sliders), 12)
+        self.assertNotIn("Metal", page)
+
+    def test_v3_and_v4_dx12_side_by_side_with_metal(self):
+        probes = ("taa", "fsr1", "fsr3", "smaa", "plates")
+        old = self.add("dx12", probes, 10, 1)
+        self.argv[-1] = f"dx12@v3={old}"
+        self.add("dx12", probes, 10, 2)
+        self.add("metal", probes, 10, 3)
+        self.assertEqual(self.main(), 0, self.output.getvalue())
+        report, page, links = self.read()
+        self.assertEqual(report["renderers"], ["dx12@v3", "dx12", "metal"])
+        self.assertEqual(len(set(links.sliders)), 15)
+        self.assertIn("Metal", page)
+        for scene in probes:
+            pairs = report["scenes"][scene]["pairs"]
+            self.assertIn("fallback", pairs["metal"])
+            self.assertIn("fallback", pairs["dx12@v3"])
+            self.assertEqual(pairs["dx12@v3"]["image"]["max_channel_difference"], 1)
+            current = pairs["dx12"]
+            self.assertEqual(current["image"]["max_channel_difference"], 2)
+            if scene in ("taa", "fsr1", "smaa"):
+                self.assertNotIn("fallback", current)
+                self.assertIn(current["detail"], page)
+            else:
+                self.assertIn(current["fallback"], page)
+        self.assertIn("67%", report["scenes"]["fsr3"]["pairs"]["dx12"]["fallback"])
+        self.assertIn("camera motion", report["scenes"]["taa"]["pairs"]["dx12"]["detail"])
+
+    def test_detected_api_selects_column_and_rejects_conflicting_tag(self):
+        root = self.add("dx12", ["taa"], 5, 1)
+        file = root / "summary.json"
+        data = json.loads(file.read_text())
+        data["candidate_api"] = 3
+        file.write_text(json.dumps(data))
+        self.assertEqual(self.main(), 0, self.output.getvalue())
+        report, _, _ = self.read()
+        self.assertIn("fallback", report["scenes"]["taa"]["pairs"]["dx12@v3"])
+        self.argv[-1] = f"dx12@v4={root}"
+        self.assertEqual(self.main("--out", str(self.root / "wrong")), 2)
+        data["candidate_api"] = 4
+        file.write_text(json.dumps(data))
+        self.assertEqual(self.main("--out", str(self.root / "current")), 0)
 
     def test_disjoint_inputs_and_incomplete_run_are_visible(self):
         self.add("dx12", ["ui"], 4, 1)

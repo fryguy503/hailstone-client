@@ -18,7 +18,7 @@ RendererChoice::RendererChoice(std::string_view name, const std::filesystem::pat
     : shaders_(install / "shaders"), module_(RendererModule::load(install / "renderers", canonical(name))),
       scene_(module_.scene()) {
     const auto directory = install / "renderers";
-    // Build the menu once. Looking for the three known files must never load unselected libraries.
+    // Build the menu once without loading unselected libraries.
     const auto installed = [&](Option option) {
         std::error_code ec;
         const auto library = "hailstone_" + std::string(option.key) + std::string(platform::shared_library_suffix());
@@ -27,12 +27,14 @@ RendererChoice::RendererChoice(std::string_view name, const std::filesystem::pat
     installed({"vulkan", "Vulkan (default)"});
     installed({"dx12", "Direct3D 12 (experimental)"});
     installed({"opengl", "OpenGL (experimental)"});
+    installed({"metal", "Metal (experimental)"});
 }
 
 platform::WindowDesc RendererChoice::window(platform::WindowDesc desc) const {
     switch (module_.backend().surface) {
     case rhi::Surface::Vulkan: desc.surface = platform::WindowSurface::Vulkan; break;
     case rhi::Surface::OpenGL: desc.surface = platform::WindowSurface::OpenGL; break;
+    case rhi::Surface::Metal: desc.surface = platform::WindowSurface::Metal; break;
     case rhi::Surface::Native: desc.surface = platform::WindowSurface::Native; break;
     }
     return desc;

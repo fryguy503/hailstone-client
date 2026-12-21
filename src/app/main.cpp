@@ -319,7 +319,7 @@ void usage() {
         "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
         "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
         "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
-        "  --renderer NAME   vulkan (default), dx12 or opengl\n"
+        "  --renderer NAME   vulkan (default), dx12, opengl or metal (where installed)\n"
         "  --no-vsync         present without waiting for the display (measuring frame times; the client: for\n"
         "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"

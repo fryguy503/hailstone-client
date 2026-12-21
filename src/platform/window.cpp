@@ -154,6 +154,7 @@ Window::Window(const WindowDesc& desc) {
 
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (desc.surface == WindowSurface::Vulkan) flags |= SDL_WINDOW_VULKAN;
+    if (desc.surface == WindowSurface::Metal) flags |= SDL_WINDOW_METAL;
     if (desc.surface == WindowSurface::OpenGL) {
         flags |= SDL_WINDOW_OPENGL;
         SDL_GL_ResetAttributes();

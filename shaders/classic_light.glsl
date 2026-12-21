@@ -26,7 +26,8 @@ const float kSoftKnee = 0.8f;
 float soft_highlight(float c) {
     float d = pow(max(c, 0.0f), 1.0f / 2.2f);
     if (d <= kSoftKnee) return c;
-    return pow(kSoftKnee + (1.0f - kSoftKnee) * (1.0f - exp((kSoftKnee - d) / (1.0f - kSoftKnee))), 2.2f);
+    float shoulder = kSoftKnee + (1.0f - kSoftKnee) * (1.0f - exp((kSoftKnee - d) / (1.0f - kSoftKnee)));
+    return pow(max(shoulder, 0.0f), 2.2f);
 }
 
 vec3 soft_highlights(vec3 c) { return vec3(soft_highlight(c.x), soft_highlight(c.y), soft_highlight(c.z)); }

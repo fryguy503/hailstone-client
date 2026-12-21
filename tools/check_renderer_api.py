@@ -19,10 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_core_names import strip_c  # noqa: E402
 from check_layers import LEVEL, SOURCE_EXT  # noqa: E402
 
-INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^">]+)[">]', re.M)
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]*[<"]([^">]+)[">]', re.M)
 STRING = re.compile(r'R"(\w*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"', re.S)
 DRIVER_HEADER = re.compile(
-    r"(?:vulkan|gl|opengl|gles\d*|metal|metalKit|directx)/|"
+    r"(?:vulkan|gl|opengl|gles\d*|metal|metalkit|directx)/|QuartzCore/CAMetal|"
     r"(?:.*/)?(?:volk|vk_mem_alloc|vk_\w+|d3d\w*|dxgi\w*|sdl_(?:opengl|vulkan|metal)\w*|"
     r"imgui_impl_(?:vulkan|dx\d+|opengl\d+|metal))\.h$",
     re.I,
@@ -30,7 +30,7 @@ DRIVER_HEADER = re.compile(
 DRIVER = re.compile(
     r"\b(?:(?:Vk|vk|Vma|vma|volk)[A-Z]\w*|(?:VK|VMA|VOLK)_\w+|vulkan_backend|vulkan(?=\s*\()|"
     r"ImGui_Impl(?:Vulkan|DX\d+|OpenGL\d+|Metal)_\w+|SDL_(?:Vulkan|GL|Metal)_\w+|"
-    r"I?D3D\d+\w*|I?DXGI\w*|MTL[A-Z]\w*|"
+    r"I?D3D\d+\w*|I?DXGI\w*|MTL[A-Z]\w*|CAMetal\w+|"
     r"GL_\w+|GL(?:uint|int|enum|sizei|sync|float)|gl[A-Z]\w*(?=\s*\())\b"
 )
 # Shared UI and effect classes have native overloads taking an opaque context.
@@ -156,6 +156,9 @@ def check_targets(root: Path, modules: set[str], errors: list[str]) -> None:
         targets_text = ", ".join(sorted(owners))
         if file in vulkan or file.startswith("render/vulkan/"):
             errors.append(f"CMakeLists.txt: {targets_text} compiles Vulkan implementation src/{file}")
+            continue
+        if any(file.startswith(f"render/{name}/") for name in modules):
+            errors.append(f"CMakeLists.txt: {targets_text} compiles renderer implementation src/{file}")
             continue
         path = root / "src" / file
         if path.suffix.lower() not in {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"} or not path.is_file():

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "classic_light.glsl"
+#include "rhi_foliage.glsl"
 
 layout(constant_id = 1) const bool modern = false;
 layout(location = 0) in vec3 position;
@@ -25,6 +26,10 @@ void main() {
     v_world = position;
     v_normal_sky = normal_sky;
     v_kind = modern ? draw.directional.w : 0.0;
+    if (v_kind == 5.0 && draw.special.y != 0.0) {
+        moveFoliage(v_world, v_normal_sky, uv, draw.ambient, draw.special);
+        gl_Position = draw.transform * vec4(v_world, 1.0);
+    }
     if (v_kind == 10.0 || v_kind == 26.0) {
         vec4 p = vec4(position, 1.0);
         vec3 n = v_normal_sky.xyz;

@@ -6,6 +6,13 @@ WoWDBDefs' table definitions (CC BY-SA 4.0). None of them is compiled in: Molten
 beside the macOS binary, Material Icons a font file the client reads from `fonts/` at run time, and the table
 definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged and with its licence.
 
+## Shader build tools
+
+[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (Apache-2.0, fallback revision
+`d8e3e2b141b8c8a167b2e3984736a6baacff316c`) is a separate build-time command-line tool.
+It translates Hailstone shaders to HLSL or Metal Shading Language. No compiler source or library
+is linked into Hailstone or distributed with the client.
+
 ## Libraries
 
 | Library | Licence | Use |

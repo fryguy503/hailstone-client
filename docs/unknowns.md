@@ -192,12 +192,16 @@ Short entries stay on one line.
 
 ## Experimental rendering
 
+- **Native Metal** `player`
+  - The optional macOS module implements the portable passes. Cross-translation alone cannot establish
+    native compilation, resource binding, presentation, Retina scaling or readback correctness.
+  - Build the installed client and run the portable GPU suite and Vulkan comparisons on Apple hardware
+    under Xcode validation (docs/graphics.md, Experimental native Metal).
 - **Direct3D 12 and OpenGL coverage** `player`
-  - Both use the portable scene path. Full Vulkan still has cached shadows, point-light shadow maps, volumetric
-    clouds, refraction, temporal processing, specialized actor effects, 3D previews and HUD caching. The portable
-    path skins actors on the CPU. Direct3D 12 supports hardware MSAA, OpenGL uses a spatial filter in Modern.
-    The portable water and distant sky still differ in matched captures. The cost in crowds and the visual
-    differences across drivers remain open.
+  - Direct3D 12 runs the atmosphere, volumetric cloud, AO, post and bloom passes, SMAA, camera TAA, FSR 1 and
+    water refraction. OpenGL uses simplified sky, water and spatial filtering. Both still lack Vulkan's
+    cached shadows, point-light shadow maps, actor motion vectors, FSR 3, specialized actor effects,
+    3D previews and HUD caching. CPU skinning cost and moving views remain open.
   - Compare matched scenes and frame times with `tools/renderer_parity.py` (docs/graphics.md, Renderer modules).
     Exercise login, zoning, combat, device resets, high DPI and sustained play on each supported platform.
     Check memory use, frame pacing and moving views as well as still captures.

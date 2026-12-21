@@ -41,6 +41,7 @@ struct Mesh {
     glm::vec3 eye;
     Box bounds;
     std::uint32_t plants = 0;
+    bool meadow = false;
     std::size_t size = 0;
     std::vector<rhi::Vertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -64,14 +65,16 @@ struct Mesh {
         std::vector<std::uint32_t>().swap(indices);
     }
 
-    void vertex(glm::vec3 p, glm::vec2 uv, glm::vec3 tint) {
-        if (vertices.empty()) bounds = {p, p};
+    void vertex(glm::vec3 p, glm::vec2 uv, glm::vec3 tint, glm::vec4 motion, glm::vec3 reach,
+                float alpha = 255.0f) {
+        if (vertices.empty()) bounds = {p - reach, p + reach};
         else {
-            bounds.min = glm::min(bounds.min, p);
-            bounds.max = glm::max(bounds.max, p);
+            bounds.min = glm::min(bounds.min, p - reach);
+            bounds.max = glm::max(bounds.max, p + reach);
         }
         auto byte = [](float c) { return static_cast<std::uint8_t>(std::clamp(c, 0.0f, 255.0f) + 0.5f); };
-        vertices.push_back({p.x, p.y, p.z, uv.x, uv.y, byte(tint.r), byte(tint.g), byte(tint.b), 255, 0, 0, 1, 1});
+        vertices.push_back({p.x, p.y, p.z, uv.x, uv.y, byte(tint.r), byte(tint.g), byte(tint.b),
+                            byte(alpha), motion.x, motion.y, motion.z, motion.w});
     }
 };
 
@@ -99,19 +102,28 @@ glm::vec3 color(std::uint32_t rgba) {
 
 void plant(Mesh& mesh, std::vector<std::uint32_t>& indices, const assets::FloraInstance& p,
            const assets::eqg::FloraDefinition& def, float fade) {
-    const glm::vec3 tint = def.inherit_vertex_color ? color(p.color) * (255.0f / 128.0f) : glm::vec3(255);
+    const glm::vec3 tint = def.inherit_vertex_color ? color(p.color) : glm::vec3(128);
     const int quarter = std::clamp(def.texture_index, 0, 3);
     const glm::vec2 uv = def.quad_texture ? glm::vec2(quarter & 1, quarter >> 1) * 0.5f : glm::vec2(0);
     const float side = def.quad_texture ? 0.5f : 1.0f;
     const float angle = glm::radians(p.rotation);
     glm::vec3 across = glm::vec3(std::cos(angle), std::sin(angle), 0) * (p.width * fade * 0.5f);
     const glm::vec3 top = p.position + glm::vec3(0, 0, p.height * fade);
+    const glm::vec4 root(0, 0, 0, -1);
+    glm::vec4 tip(0);
+    if (def.sway && std::isfinite(def.sway_displacement) && std::isfinite(def.sway_period)) {
+        const auto axis = glm::vec2(std::cos(angle + 0.7f), std::sin(angle + 0.7f));
+        tip = glm::vec4(axis * (def.sway_displacement * p.height * fade),
+                        glm::dot(glm::vec2(p.position), glm::vec2(0.13f, 0.071f)),
+                        6.2831853f / std::max(def.sway_period, 0.1f));
+    }
+    const glm::vec3 reach(glm::abs(glm::vec2(tip)), 0);
     for (int i = 0; i < (def.cross ? 2 : 1); ++i) {
         const auto v = static_cast<std::uint32_t>(mesh.vertices.size());
-        mesh.vertex(p.position - across, uv + glm::vec2(0, side), tint);
-        mesh.vertex(p.position + across, uv + glm::vec2(side), tint);
-        mesh.vertex(top + across, uv + glm::vec2(side, 0), tint);
-        mesh.vertex(top - across, uv, tint);
+        mesh.vertex(p.position - across, uv + glm::vec2(0, side), tint, root, glm::vec3(0));
+        mesh.vertex(p.position + across, uv + glm::vec2(side), tint, root, glm::vec3(0));
+        mesh.vertex(top + across, uv + glm::vec2(side, 0), tint, tip, reach);
+        mesh.vertex(top - across, uv, tint, tip, reach);
         indices.insert(indices.end(), {v, v + 1, v + 2, v, v + 2, v + 3});
         across = glm::vec3(-across.y, across.x, 0);
     }
@@ -129,8 +141,72 @@ glm::vec2 fractions(std::uint32_t bits) {
     return glm::vec2(bits & 0xffffu, bits >> 16) / 65535.0f;
 }
 
+// Unlike the native instanced draw, each strip consumes cached vertices. Keep
+// three per blade throughout the tile before spending eight more on each nearby
+// tuft. On dense tiles, fade out these extra shoots sooner rather than leaving
+// the last rows of the tile bare when the upload limit is reached.
+struct LawnBudget {
+    float tuft_end = kLawnMid;
+    float share = 1.0f;
+};
+
+LawnBudget lawn_budget(std::span<const assets::FloraInstance> plants, const glm::vec3& eye,
+                       float reach, float density) {
+    std::size_t base = 0, other = 0;
+    constexpr float step = 10.0f;
+    std::array<std::size_t, static_cast<std::size_t>(kLawnMid / step)> extra{};
+    for (const auto& p : plants) {
+        if (p.definition != assets::kLawnDefinition) {
+            other += 8;
+            continue;
+        }
+        const float distance = glm::distance(p.position, eye);
+        if (!(distance < reach) || !(p.cover > 0)) continue;
+        const auto blades = static_cast<std::size_t>(std::ceil(lawn_blades(distance, density)));
+        base += blades * 3;
+        if (distance < kLawnMid) extra[static_cast<std::size_t>(distance / step)] += blades * 8;
+    }
+    if (!base) return {};
+    const auto limit = kTileVertices - std::min(kTileVertices, other);
+    if (base > limit) return {0, static_cast<float>(limit) / static_cast<float>(base)};
+    for (std::size_t i = 0; i < extra.size(); ++i) {
+        base += extra[i];
+        if (base > limit) return {static_cast<float>(i) * step};
+    }
+    return {};
+}
+
+struct Blade {
+    float height, turn, facing, lean, width, shade;
+};
+
+void shoot(Mesh& mesh, std::vector<std::uint32_t>& indices, const glm::vec3& root, glm::vec3 ground,
+           Blade b, float phase, float far_shape, bool shoulder) {
+    const auto v = static_cast<std::uint32_t>(mesh.vertices.size());
+    const auto lean = glm::vec2(std::cos(b.turn), std::sin(b.turn)) * b.lean;
+    const glm::vec4 motion(lean, b.height, phase);
+    auto level = [&](float t) {
+        const float facing = b.facing + (phase - 3.14159265f) * 0.22f * t * (1.0f - far_shape);
+        const float profile = (1.0f - t) * glm::mix(0.55f + 1.35f * t, 1.12f, far_shape);
+        const auto across = glm::vec3(std::cos(facing), std::sin(facing), 0) * (b.width * 0.5f * profile);
+        const auto p = root + glm::vec3(0, 0, t * b.height);
+        // rhi_foliage.glsl recovers t from the integer part of v, and the
+        // curve flattening from its fraction. The unused alpha holds shade.
+        const glm::vec2 uv(facing, 2.0f * t + 0.5f * far_shape);
+        const float limit = t * b.height * 0.9f;
+        const glm::vec3 reach(limit, limit, 0);
+        mesh.vertex(p - across, uv, ground, motion, reach, b.shade * 170.0f);
+        if (t < 1.0f) mesh.vertex(p + across, uv, ground, motion, reach, b.shade * 170.0f);
+    };
+    level(0.0f);
+    if (shoulder) level(0.5f);
+    level(1.0f);
+    if (shoulder) indices.insert(indices.end(), {v, v + 1, v + 3, v, v + 3, v + 2, v + 2, v + 3, v + 4});
+    else indices.insert(indices.end(), {v, v + 1, v + 2});
+}
+
 void lawn(Mesh& mesh, std::vector<std::uint32_t>& indices, const assets::FloraInstance& p,
-          float distance, float density, float fade) {
+          float distance, float density, float fade, LawnBudget budget) {
     if (!(p.cover > 0) || !std::isfinite(p.slope.x) || !std::isfinite(p.slope.y)) return;
     // The shader's patch seed uses a signed 32-bit quarter-unit grid.
     if (std::abs(p.position.x) >= 536870912.0f || std::abs(p.position.y) >= 536870912.0f) return;
@@ -146,47 +222,89 @@ void lawn(Mesh& mesh, std::vector<std::uint32_t>& indices, const assets::FloraIn
                                static_cast<std::uint32_t>(cell.y) * 19349663u);
     const auto shift = fractions(seed);
     const float cover = std::round(std::min(p.cover, 1.0f) * 255.0f) / 255.0f;
-    const auto g = glm::vec2(p.position) * 0.011f;
-    const float comb = std::sin(g.x + std::sin(g.y * 1.7f) * 1.3f) * 1.6f +
-                       std::sin(g.y * 0.8f - g.x * 0.6f + 2.0f) * 1.2f;
-    // Static single-triangle blades, as in the most distant lawn draw. No wind or footsteps.
-    for (std::uint32_t i = 0; static_cast<float>(i) < blades && mesh.vertices.size() + 3 <= kTileVertices; ++i) {
-        auto state = mix_bits(seed ^ i * 83492791u);
-        if (fractions(mix_bits(state ^ 0x5bd1e995u)).x >= cover) continue;
+    const bool tuft = distance < budget.tuft_end;
+    const float far_shape = tuft ? glm::smoothstep(std::min(kLawnNear, budget.tuft_end * 0.5f),
+                                                   budget.tuft_end, distance) : 1.0f;
+    const float shown = budget.share < 1.0f ? std::floor(std::ceil(blades) * budget.share) : blades;
+    for (std::uint32_t i = 0; static_cast<float>(i) < shown; ++i) {
+        if (mesh.vertices.size() + (tuft ? 11 : 3) > kTileVertices) break;
+        const auto initial = mix_bits(seed ^ i * 83492791u);
+        if (fractions(mix_bits(initial ^ 0x5bd1e995u)).x >= cover) continue;
+        auto state = initial;
         auto next = [&] {
             state = mix_bits(state + 0x9e3779b9u);
             return fractions(state).x;
         };
         const float blade = static_cast<float>(i);
         auto offset = (glm::fract(shift + blade * glm::vec2(0.7548776662f, 0.5698402910f)) - 0.5f) * side;
-        offset += (fractions(mix_bits(state ^ 0xac9be31du)) - 0.5f) *
+        offset += (fractions(mix_bits(initial ^ 0xac9be31du)) - 0.5f) *
                   glm::min(glm::vec2(0.18f * side), side - 2.0f * glm::abs(offset));
-        const auto root = p.position + glm::vec3(offset, glm::dot(offset, p.slope));
-        const float height = p.height * fade * (0.85f + 0.25f * next()) * glm::smoothstep(0.0f, 1.0f, blades - blade);
-        const float turn = comb + (next() - 0.5f) * 2.7f;
-        const float facing = next() * 6.2831853f;
-        const float lean = height * (0.4f + 0.25f * next());
-        const auto across = glm::vec3(std::cos(facing), std::sin(facing), 0) * (width * (0.4f + 0.2f * next()));
-        const auto tip = root + glm::vec3(lean * std::cos(turn), lean * std::sin(turn), height);
-        const float shade = 0.94f + 0.12f * next();
-        const auto v = static_cast<std::uint32_t>(mesh.vertices.size());
-        mesh.vertex(root - across, glm::vec2(0), ground * (0.65f * shade));
-        mesh.vertex(root + across, glm::vec2(0), ground * (0.65f * shade));
-        mesh.vertex(tip, glm::vec2(0), ground * glm::vec3(1.2f, 1.18f, 1.04f) * shade);
-        indices.insert(indices.end(), {v, v + 1, v + 2});
+        auto foot = [&](glm::vec2 at) { return p.position + glm::vec3(at, glm::dot(at, p.slope)); };
+        const auto root = foot(offset);
+        const auto g = glm::vec2(root) * 0.011f;
+        const float comb = std::sin(g.x + std::sin(g.y * 1.7f) * 1.3f) * 1.6f +
+                           std::sin(g.y * 0.8f - g.x * 0.6f + 2.0f) * 1.2f;
+        // Keep the draw order of lawn.vert's random numbers. Adjacent shoots
+        // share the centre's comb and meadow variation at their common root.
+        Blade b{};
+        b.height = p.height * fade * (0.85f + 0.25f * next()) * glm::smoothstep(0.0f, 1.0f, shown - blade);
+        b.turn = comb + (next() - 0.5f) * 0.9f;
+        b.facing = next() * 6.2831853f;
+        b.lean = b.height * (0.4f + 0.25f * next());
+        b.width = width * (0.8f + 0.4f * next());
+        b.shade = 0.94f + 0.12f * next();
+        if (mesh.meadow) {
+            const auto xy = glm::vec2(root);
+            const float clump = std::sin(glm::dot(xy, glm::vec2(0.71f, -0.38f)) + std::sin(xy.y)) *
+                                std::sin(glm::dot(xy, glm::vec2(0.24f, 0.59f)));
+            const float size = next();
+            const float fringe = glm::mix(0.51f + 0.43f * size + 0.22f * clump, 1.0f, cover);
+            b.height *= std::clamp(0.65f + 0.44f * size + 0.19f * clump, 0.45f, 1.0f) * std::min(fringe, 1.0f);
+            b.lean *= 0.35f + 0.66f * next();
+            b.turn += 1.15f * clump + 3.5f * (next() - 0.5f);
+            b.width *= 0.66f + 0.34f * next();
+            b.shade *= 0.86f + 0.25f * size + 0.10f * clump;
+        } else {
+            b.turn += (next() - 0.5f) * 1.8f;
+            b.lean *= 0.55f + 0.65f * next();
+            const float stature = 0.72f + 0.28f * next();
+            b.height *= stature;
+            b.lean *= stature;
+            b.shade *= 0.8f + 0.24f * stature;
+        }
+        const float phase = next() * 6.2831853f;
+        const auto branch_seed = state;
+        auto centre = b;
+        centre.width *= glm::mix(0.78f, 1.0f, far_shape);
+        shoot(mesh, indices, root, ground, centre, phase, far_shape, tuft);
+        if (!tuft) continue;
+        for (float sign : {-1.0f, 1.0f}) {
+            const auto spread = fractions(mix_bits(initial ^ (sign < 0 ? 0xafa1u : 0x2facu))) - 0.5f;
+            const auto at = offset + spread * glm::min(glm::vec2(0.24f), side - 2.0f * glm::abs(offset));
+            state = mix_bits(branch_seed ^ (sign < 0 ? 0x3137u : 0x91c5u));
+            auto branch = b;
+            branch.height *= (0.48f + 0.43f * next()) * (1.0f - far_shape);
+            branch.lean = branch.height * (0.28f + 0.39f * next());
+            branch.turn += sign * (0.85f + 1.3f * next());
+            branch.facing += sign * (0.65f + 1.5f * next());
+            branch.width *= (0.72f + 0.35f * next()) * (1.0f - far_shape);
+            branch.shade *= 0.83f + 0.21f * next();
+            shoot(mesh, indices, foot(at), ground, branch, phase, far_shape, false);
+        }
     }
 }
 
 struct View {
     glm::vec3 camera;
     float reach, density;
-    bool distant;
+    bool distant, meadow;
 };
 
 Grown grow(const assets::ZoneFlora& flora, std::span<const std::size_t> slots,
            std::uint32_t t, const assets::FloraCover& cover, const View& view) {
     auto mesh = std::make_shared<Mesh>();
     mesh->eye = view.camera;
+    mesh->meadow = view.meadow;
     const auto& tile = flora.tiles[t];
     std::vector<assets::FloraInstance> grown;
     std::span<const assets::FloraInstance> plants;
@@ -198,6 +316,7 @@ Grown grow(const assets::ZoneFlora& flora, std::span<const std::size_t> slots,
         plants = std::span<const assets::FloraInstance>(flora.instances).subspan(tile.first, tile.count);
     }
 
+    const auto budget = lawn_budget(plants, view.camera, view.reach, view.density);
     std::array<std::vector<std::uint32_t>, kTextures + 1> by_texture;
     for (std::uint32_t j = 0; j < plants.size() && mesh->vertices.size() + 8 <= kTileVertices; ++j) {
         const auto& p = plants[j];
@@ -207,7 +326,7 @@ Grown grow(const assets::ZoneFlora& flora, std::span<const std::size_t> slots,
         float fade = std::min(1.0f, (view.reach - distance) / (view.reach * 0.2f));
         const auto start = mesh->vertices.size();
         if (p.definition == assets::kLawnDefinition) {
-            lawn(*mesh, by_texture[kLawn], p, distance, view.density, fade);
+            lawn(*mesh, by_texture[kLawn], p, distance, view.density, fade, budget);
         } else {
             if (p.definition >= slots.size() || slots[p.definition] >= kTextures) continue;
             if (distance > kFloraReach) {
@@ -245,7 +364,7 @@ struct PortableFoliage::Data {
     std::vector<rhi::Texture> textures;
     std::vector<std::size_t> slots;
     CoverSource cover;
-    View view{glm::vec3(0), kFloraReach, 1.0f, false};
+    View view{glm::vec3(0), kFloraReach, 1.0f, false, false};
     std::vector<std::pair<float, std::uint32_t>> nearby;
     std::vector<Box> draw_bounds;
     std::vector<bool> active;
@@ -375,6 +494,13 @@ void PortableFoliage::set_density(float share) {
     d.growth.regrow([](std::uint32_t) { return true; });
 }
 
+void PortableFoliage::set_meadow(bool enabled) {
+    auto& d = *data_;
+    if (d.view.meadow == enabled) return;
+    d.view.meadow = enabled;
+    d.growth.regrow([](std::uint32_t) { return true; });
+}
+
 void PortableFoliage::set_distant(bool show) {
     auto& d = *data_;
     if (d.view.distant == show) return;
@@ -439,6 +565,9 @@ std::uint32_t PortableFoliage::append(std::vector<rhi::Draw>& draws, const glm::
             draw.first_index = batch.first;
             draw.index_count = batch.count;
             draw.blend = batch.slot == kLawn ? rhi::Blend::Opaque : rhi::Blend::Cutout;
+            // rhi_foliage.glsl reads this alongside the current wind in
+            // light[0..3] and the scene time in light[4], set during compose.
+            draw.light[5] = batch.slot == kLawn ? (mesh.meadow ? 2.0f : 1.0f) : -1.0f;
             draw.light[15] = 5;
             std::copy_n(glm::value_ptr(view_projection), 16, draw.transform);
         }

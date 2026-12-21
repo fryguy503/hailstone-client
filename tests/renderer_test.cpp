@@ -1,11 +1,13 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -15,17 +17,23 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <glm/gtc/type_ptr.hpp>
 
 #include "render/portable_effects.h"
+#include "assets/sky.h"
 #include "assets/zone.h"
 #include "render/atmosphere.h"
+#include "render/clouds.h"
+#include "render/horizon.h"
 #include "render/scene_lighting.h"
 #include "render/scene_options.h"
 #include "core/png_write.h"
 #include "game/scene_light.h"
 #include "render/camera.h"
 #include "render/portable_zone.h"
+#include "render/post_settings.h"
 #include "render/renderer.h"
+#include "render/weather_look.h"
 #include "render/device_status.h"
 #include "ui/imgui_renderer.h"
 #include "ui/texture_ids.h"
@@ -477,6 +485,234 @@ TEST_CASE("Portable renderer: pass ranges, caster types and trailing overlays ar
     CHECK_THROWS_AS(submit(), std::invalid_argument);
 }
 
+TEST_CASE("Portable renderer zone: post settings, reverse depth, transient zone effects and temporal AO") {
+    static_assert(offsetof(PostParams, zone_effects) == 112 && offsetof(PostParams, ao) == 128);
+    static_assert(offsetof(PostParams, horizons) == 144);
+    Recorder recorder;
+    auto renderer = recorder.open();
+    assets::Zone zone;
+    render::PortableZone scene(renderer, zone);
+    render::FlyCamera camera;
+    camera.pitch = 0.25f;
+    camera.near_plane = 0.5f;
+    render::PortableEffects passes;
+    render::SceneOptions options;
+    options.shadow_size = 0;
+    options.upscaler = render::Upscaler::Taa;
+    options.quality.horizons = options.quality.indirect = options.quality.world_light = true;
+    options.exposure = 1.0f;
+    options.tonemap = render::Tonemap::AgX;
+    options.brightness = 0.15f;
+    options.contrast = 1.1f;
+    options.gamma = 1.2f;
+    options.bloom = 0.75f;
+    const render::ColorGrade grade{{0.95f, 1.1f, 1.0f}, 1.2f};
+    render::PortableSkyFrame frame;
+    frame.far_plane = 2400;
+    frame.shafts = true;
+    render::Daylight day;
+    day.to_sun = camera.forward();
+    day.light = {2, 3, 4};
+    const auto projection = render::scene_projection(camera, 640, 360, frame.far_plane);
+    auto build = [&] {
+        std::vector<Draw> draws;
+        return passes.compose(draws, scene, 0, camera, projection, 640, 360, 0, options,
+                              {}, grade, day, 0.25f, {}, frame)->post;
+    };
+    passes.set_zone_post_effects({1.0f, 0.0f, 0.25f, 0.5f, 1.0f, 0.75f}, 0x123456u);
+    auto p = build();
+    CHECK(p.flags == (render::kPostEncodeOutput | render::kPostDither | render::kPostAo | render::kPostAoHalf |
+                      render::kPostLightingPlus | render::kPostBlur));
+    CHECK(p.horizons == 1);
+    CHECK(p.exposure == 2.0f);
+    CHECK(p.tonemap == static_cast<std::uint32_t>(render::Tonemap::AgX));
+    CHECK(p.depth[1] / (1.0f + p.depth[0]) == doctest::Approx(camera.near_plane));
+    CHECK(p.depth[1] / p.depth[0] == doctest::Approx(frame.far_plane));
+    CHECK(p.depth[2] == options.ao_strength);
+    CHECK(p.depth[3] == frame.far_plane);
+    const auto ao = camera.ao_view(640, 360, frame.far_plane);
+    CHECK(glm::make_vec4(p.ao) == glm::vec4(ao.tan_half_x, ao.tan_half_y, ao.radius, ao.intensity));
+    CHECK(glm::make_vec4(p.offset) == glm::vec4(0, 0, ao.tan_half_x, ao.tan_half_y));
+    CHECK(glm::make_vec4(p.mood) == glm::vec4(grade.tint, grade.saturation));
+    CHECK(glm::make_vec4(p.grade) == glm::vec4(options.brightness, options.contrast, options.gamma, 0.25f));
+    CHECK(p.zone_effects[0] == 0xff804000u);
+    CHECK(p.zone_effects[1] == 191);
+    CHECK(p.zone_effects[2] == 0x123456u);
+    CHECK(p.zone_effects[3] == 255);
+    CHECK(p.sun[0] == doctest::Approx(0.5f));
+    CHECK(p.sun[1] == doctest::Approx(0.5f));
+    CHECK(p.sun[2] == doctest::Approx(0.75f));
+    CHECK(p.sun[3] == 1.0f);
+    CHECK(glm::make_vec3(p.sun_color) == day.light * 0.35f);
+    options.quality = {};
+    options.ao_half = options.color_grade = options.distance_blur = false;
+    options.upscaler = render::Upscaler::Fsr1;
+    options.ao_test.term = true;
+    frame.shafts = false;
+    p = build();
+    CHECK(p.flags == (render::kPostEncodeOutput | render::kPostAo | render::kPostAoTerm));
+    CHECK(p.horizons == 0);
+    CHECK(p.grade[3] == doctest::Approx(0.06f));
+    for (auto value : p.zone_effects) CHECK(value == 0);
+    CHECK(glm::make_vec4(p.mood) == glm::vec4(1));
+    CHECK(glm::make_vec4(p.sun) == glm::vec4(0));
+    options.ambient_occlusion = options.ao_test.term = options.dither = false;
+    CHECK(build().flags == render::kPostEncodeOutput);
+    frame.far_plane = 0;
+    CHECK(build().depth[3] == 0);
+}
+
+TEST_CASE("Portable renderer zone: atmosphere uses the native sky rays, star rotation and skyline") {
+    static_assert(offsetof(CloudParams, extent) == 208 && offsetof(CloudParams, atmosphere) == 224);
+    Recorder recorder;
+    auto renderer = recorder.open();
+    assets::Zone zone;
+    render::PortableZone scene(renderer, zone);
+    render::FlyCamera camera;
+    camera.position = {140, -110, 23};
+    camera.yaw = 0.73f;
+    camera.pitch = -0.2f;
+    render::PortableEffects passes;
+    render::SceneOptions options;
+    options.shadow_size = 0;
+    render::SceneLighting light;
+    light.haze_color = {0.27f, 0.32f, 0.45f, 0.0f};
+    render::HorizonSkyline rings;
+    rings.center = {40, -60, 21};
+    rings.radius = 1000;
+    rings.samples.front() = {0.1f, 0.15f, 0.4f, 0.3f};
+    rings.samples.back() = {0.3f, 0.04f, 0.23f, 0.17f};
+    render::PortableSkyFrame frame{2, false, 17.25f, 0.35f, 0.22f, 1800.0f, 1600.0f, &rings};
+    constexpr float storm = 0.3f;
+    auto day = render::daylight(frame.hour, true, 0.2f, 0.4f);
+    render::apply_storm(day, storm);
+    const auto projection = render::scene_projection(camera, 1280, 720, frame.far_plane);
+    const auto compose = [&] {
+        std::vector<Draw> draws(1);
+        draws[0].light[15] = 7;
+        return passes.compose(draws, scene, 0, camera, projection, 1280, 720, 1028.5, options, light,
+                              {}, day, storm, {}, frame);
+    };
+    const auto* fx = compose();
+    const auto& c = fx->clouds;
+    CHECK(c.extent[0] == 0);
+    CHECK(c.extent[1] == 0);
+    CHECK(c.atmosphere[0][3] == 2.5f);
+    CHECK(glm::make_vec3(c.atmosphere[0]) == day.to_sun);
+    CHECK(c.atmosphere[1][0] == 4.5f);
+    const float heading = assets::sky_sweep_heading(frame.hour) + 256;
+    CHECK(c.atmosphere[1][1] == doctest::Approx(-heading * 2.0f * std::numbers::pi_v<float> / 512.0f));
+    CHECK(c.atmosphere[1][2] == storm);
+    CHECK(c.atmosphere[1][3] == frame.flash);
+    CHECK(glm::make_vec3(c.atmosphere[2]) == glm::vec3(light.haze_color));
+    CHECK(c.atmosphere[2][3] == doctest::Approx(1.35f));
+    CHECK(glm::make_vec3(c.atmosphere[3]) == day.to_moon);
+    CHECK(c.atmosphere[3][3] == day.blood_moon);
+    const auto inverse = glm::make_mat4(c.inverse_view_proj);
+    auto ray = [&](float y) {
+        const auto near_clip = inverse * glm::vec4(0, y, 1, 1);
+        const auto far_clip = inverse * glm::vec4(0, y, 0, 1);
+        return glm::normalize(glm::vec3(far_clip / far_clip.w - near_clip / near_clip.w));
+    };
+    CHECK(glm::distance(ray(0), camera.forward()) < 0.0001f);
+    CHECK(ray(1).z > ray(0).z);
+    REQUIRE(fx->skyline);
+    const auto* activity = fx->skyline + 18 * 4;
+    const float cycle = 4.5f * 2.0f * std::numbers::pi_v<float> / 1024.0f;
+    CHECK(activity[0] == doctest::Approx(std::cos(cycle * 8)));
+    CHECK(activity[2] == doctest::Approx(0.28f * std::sin(cycle * 3)));
+    CHECK(activity[3] == storm * render::horizon_visibility(rings, camera.position, frame.haze_length, 0));
+    const auto* eye = fx->skyline + 19 * 4;
+    CHECK(glm::make_vec3(eye) == (camera.position - rings.center) / rings.radius);
+    CHECK(eye[3] == render::horizon_visibility(rings, camera.position, frame.haze_length, storm));
+    CHECK(glm::make_vec4(fx->skyline + 20 * 4) == rings.samples.front());
+    CHECK(glm::make_vec4(fx->skyline + 787 * 4) == rings.samples.back());
+    frame.skyline = nullptr;
+    frame.index = 4;
+    fx = compose();
+    CHECK(fx->skyline == nullptr);
+    CHECK(fx->clouds.atmosphere[0][3] == 1.0f);
+    for (int index : {0, 3}) {
+        frame.index = index;
+        frame.volumetric_clouds = true;
+        fx = compose();
+        CHECK(fx->clouds.atmosphere[0][3] == 0);
+        CHECK(fx->clouds.extent[0] == 0);
+    }
+}
+
+TEST_CASE("Portable renderer zone: cloud cover, scaled targets, wind and history independent of temporal AA") {
+    Recorder recorder;
+    auto renderer = recorder.open();
+    assets::Zone zone;
+    render::PortableZone scene(renderer, zone), other(renderer, zone);
+    render::FlyCamera camera;
+    render::PortableEffects passes;
+    render::SceneOptions options;
+    options.shadow_size = 0;
+    options.render_scale = 0.625f;
+    options.upscaler = render::Upscaler::Fsr1;
+    render::PortableSkyFrame frame{1, true, 15.0f, 0, 0, 2000};
+    auto day = render::daylight(frame.hour, true);
+    float storm = 0;
+    auto compose = [&](render::PortableZone& target, double seconds) {
+        const auto projection = render::scene_projection(camera, 1281, 719, frame.far_plane);
+        std::vector<Draw> draws(1);
+        draws[0].light[15] = 7;
+        return passes.compose(draws, target, 0, camera, projection, 1281, 719, seconds, options, {},
+                              {}, day, storm, {}, frame)->clouds;
+    };
+    auto c = compose(scene, 4096.5);
+    CHECK(c.extent[0] == 401); // 1281 * 0.625 rounds to 801, then half rounded up.
+    CHECK(c.extent[1] == 225);
+    CHECK(c.extent[2] == 0);
+    CHECK(c.params[2] == 0.5f);
+    CHECK(c.params[3] == 0);
+    CHECK(c.ambient[3] == render::cloud_cover(1, storm).coverage);
+    CHECK(glm::make_vec3(c.to_light) == day.to_light);
+    CHECK(glm::make_vec3(c.light) == day.light);
+    CHECK(glm::make_vec3(c.ambient) == day.sky);
+    CHECK(glm::make_vec4(c.wind) == glm::vec4(0, 0, 0, 1));
+    options.quality.atmosphere = true;
+    c = compose(scene, 4096.75);
+    CHECK(c.extent[2] == 128);
+    const auto step = render::cloud_wind_step(0.25f, storm);
+    CHECK(glm::make_vec2(c.wind) == glm::mod(step, glm::vec2(600.0f)));
+    CHECK(c.wind[2] == 3);
+    const auto last = camera.projection(1281, 719, frame.far_plane) * glm::mat4(glm::mat3(camera.view()));
+    camera.yaw += 0.02f;
+    c = compose(scene, 4097.0);
+    CHECK(c.wind[2] == 1);
+    CHECK(c.wind[3] == 0);
+    CHECK(glm::make_mat4(c.last_view_proj) == last);
+    c = compose(scene, 4097.25);
+    CHECK(c.wind[2] == 2);
+    CHECK(c.wind[3] == 0);
+    storm = 1;
+    render::apply_storm(day, storm);
+    c = compose(scene, 4097.5);
+    CHECK(c.wind[3] == 1);
+    const auto cover = render::cloud_cover(1, storm);
+    CHECK(c.light[3] == cover.darkness);
+    CHECK(c.ambient[3] == cover.coverage);
+    CHECK(c.params[0] == cover.density);
+    CHECK(c.params[1] == cover.type);
+    CHECK(c.params[3] == 4);
+    CHECK(compose(scene, 4097.75).wind[3] == 0);
+    camera.yaw += 2.0f;
+    CHECK(compose(scene, 4098.0).wind[3] == 1);
+    options.render_scale = 1.0f;
+    c = compose(scene, 4098.25);
+    CHECK(c.wind[3] == 1);
+    CHECK(c.extent[0] == 641);
+    CHECK(c.extent[1] == 360);
+    CHECK(glm::make_vec4(compose(other, 4098.5).wind) == glm::vec4(0, 0, 0, 1));
+    frame.volumetric_clouds = false;
+    CHECK(compose(other, 4098.75).extent[0] == 0);
+    frame.volumetric_clouds = true;
+    CHECK(glm::make_vec4(compose(other, 4099.0).wind) == glm::vec4(0, 0, 0, 1));
+}
+
 TEST_CASE("Portable renderer zone: independent water and shadow passes reset on a settings change") {
     Recorder recorder;
     auto renderer = recorder.open();
@@ -553,6 +789,26 @@ TEST_CASE("Portable renderer zone: independent water and shadow passes reset on 
     CHECK(fx->data[6][1] == 0);
     CHECK(fx->data[1][3] == 0);
     CHECK(draws.size() == 3);
+    options.msaa = 1;
+    options.smaa = render::SmaaPreset::Ultra;
+    CHECK(build()->smaa == 4);
+    options.upscaler = render::Upscaler::Taa;
+    options.render_scale = 0.67f;
+    fx = build();
+    CHECK(fx->temporal == 1);
+    CHECK(fx->render_scale == 0.67f);
+    CHECK(fx->smaa == 0);
+    CHECK(fx->reset_history == 1);
+    const auto jitter = fx->jitter[0];
+    fx = build();
+    CHECK(fx->reset_history == 0);
+    CHECK(fx->jitter[0] != jitter);
+    camera.position.x += 300.0f;
+    CHECK(build()->reset_history == 1);
+    options.upscaler = render::Upscaler::Fsr1;
+    CHECK(build()->temporal == 0);
+    options.upscaler = render::Upscaler::Fsr3;
+    CHECK(build()->reset_history == 1);
 }
 
 TEST_CASE("Portable renderer zone: shadow cascades skip grass outside each tile's scissor") {

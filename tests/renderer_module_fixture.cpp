@@ -21,7 +21,7 @@ const Backend fixture{kAbi, sizeof(Backend), "fixture", create, destroy, Surface
 #define HAILSTONE_FIXTURE_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-HAILSTONE_FIXTURE_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v3() noexcept {
+HAILSTONE_FIXTURE_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v4() noexcept {
     return &fixture;
 }
 

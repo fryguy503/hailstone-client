@@ -4,8 +4,10 @@
 python tools/renderer_matrix.py --input vulkan=VK --input dx12=DX --input opengl=GL \
     --extra MODELS --out REPORT
 
-Repeat --input for disjoint scene sets. Optional MODELS contains one folder per
-scene with reference/screen.png and one or more <renderer>/screen.png files.
+Repeat --input for disjoint scene sets. Add --input dx12@v3=OLD to compare
+archived Direct3D 12 runs alongside v4. Unversioned DX12 runs default to v4.
+Optional MODELS contains one folder per scene with reference/screen.png and
+one or more <renderer>/screen.png files.
 Open REPORT/report.html locally. The report copies screenshots, never logs or
 profiles. Keep it private because the captures contain the player's game art.
 """
@@ -24,13 +26,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import renderer_parity as parity  # noqa: E402
 
 
-LABELS = {"vulkan": "Vulkan", "dx12": "Direct3D 12", "opengl": "OpenGL"}
-FALLBACKS = {
-    "taa": "TAA is unavailable. The moving view is drawn without temporal history.",
-    "fsr3": "FSR 3 is unavailable. The portable scene renders at the output resolution.",
-    "smaa": "SMAA Ultra is unavailable. The portable post pass applies its own edge filter.",
-    "plates": "The nameplate depth probe is unavailable. The scene omits the test plates.",
-}
+LABELS = {"vulkan": "Vulkan", "dx12@v3": "Direct3D 12 · v3", "dx12": "Direct3D 12 · v4",
+          "opengl": "OpenGL", "metal": "Metal"}
+
+
+def column(renderer, report):
+    """Distinguish archived DX12 comparisons without inferring versions from paths."""
+    candidate = report["renderers"]["candidate"].lower()
+    name, _, tag = renderer.partition("@")
+    if candidate in (*parity.PORTABLE, "vulkan", "rhi_vulkan") and name != candidate.removeprefix("rhi_"):
+        raise ValueError(f"{renderer} input was captured with {candidate}")
+    if name != "dx12":
+        return name
+    api = report.get("candidate_api")
+    if api is not None and (api not in (3, 4) or (tag and tag != f"v{api}")):
+        raise ValueError(f"{renderer} input has an incompatible candidate API")
+    return "dx12@v3" if tag == "v3" or api == 3 else "dx12"
+
+
+def backend(renderer):
+    return ("dx12", 3) if renderer == "dx12@v3" else (renderer, None)
 
 
 def collect(inputs, extra):
@@ -45,15 +60,13 @@ def collect(inputs, extra):
 
     for item in inputs:
         renderer, sep, root = item.partition("=")
-        if not sep or renderer not in LABELS or not root:
-            raise ValueError("expected --input vulkan=DIR, dx12=DIR or opengl=DIR")
+        if not sep or renderer not in (*LABELS, "dx12@v4") or not root:
+            raise ValueError("expected --input vulkan=DIR, dx12=DIR, dx12@v3=DIR, opengl=DIR or metal=DIR")
         root = Path(root)
         report = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+        renderer = column(renderer, report)
         if not report["complete"]:
             incomplete.append(renderer)
-        candidate = report["renderers"]["candidate"].lower()
-        if candidate in (*LABELS, "rhi_vulkan") and renderer != candidate.removeprefix("rhi_"):
-            raise ValueError(f"{renderer} input was captured with {candidate}")
         for name, scene in report["scenes"].items():
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
                 raise ValueError("invalid scene folder in summary.json")
@@ -106,7 +119,7 @@ GLYPHS = {
     "A": "25755", "B": "65656", "C": "34443", "D": "65556", "E": "74647", "F": "74644", "G": "34553",
     "I": "72227", "K": "55655", "L": "44447", "N": "57775", "O": "25552", "P": "65644", "S": "34216",
     "T": "72222", "U": "55557", "V": "55552", "X": "55255", "1": "26227", "2": "71247", "4": "55711",
-    " ": "00000",
+    "M": "57755", "3": "71717", " ": "00000",
 }
 BOOST = bytes(min(255, i * 4) for i in range(256))
 
@@ -136,7 +149,7 @@ def contact_sheet(path, pairs, width, height):
 
     rows = []
     for name, (left, right, delta, fallback) in pairs.items():
-        label = name.upper() + (" FALLBACK" if fallback else "")
+        label = ("DX12 V4" if name == "dx12" else name.upper().replace("@", " ")) + (" FALLBACK" if fallback else "")
         tiles = (tile("NATIVE", left, False), tile(label, right, False), tile("ABS X4", delta, True))
         rows.extend(gap + gap.join(triple) + gap for triple in zip(*tiles))
     write_png(path, rows)
@@ -191,8 +204,9 @@ def build_scene(out, key, name, scene):
         pair = pairs[renderer] = {"reference": left, "candidate": right, "difference": filename, "image": scores}
         if bench:
             pair["bench"] = measurements(bench)
-        if renderer != "vulkan" and not scene["model"] and name in FALLBACKS:
-            pair["fallback"] = FALLBACKS[name]
+        if not scene["model"]:
+            module_name, api = backend(renderer)
+            pair.update(parity.probe_notes(module_name, name, api))
         sheet[renderer] = native[3], module[3], difference, "fallback" in pair
     contact_sheet(area / "sheet.png", sheet, *size)
     return {"title": name if scene["model"] else parity.TITLES.get(name, name), "size": size,
@@ -228,7 +242,7 @@ section { scroll-margin-top: .5rem }
 def panel(key, title, renderer, pair, size):
     width, height = size
     label = LABELS[renderer]
-    note = f'<p class="note">Intentional fallback · {escape(pair["fallback"])}</p>' if "fallback" in pair else ""
+    note = parity.probe_html(pair)
     timings = parity.timing_table(pair["bench"]) if "bench" in pair else ""
     return f"""<article data-panel="{renderer}">
 {note}
@@ -297,6 +311,18 @@ def cell(key, renderer, pair):
 
 def html(report):
     headers = "".join(f"<th>{LABELS[r]}</th>" for r in report["renderers"])
+    notes = []
+    for renderer in report["renderers"]:
+        info = parity.renderer_note(*backend(renderer))
+        if info:
+            notes.append(f"<li>{escape(info)}</li>")
+    details = ""
+    if notes:
+        details = (f'<div class="note"><ul>{"".join(notes)}</ul>'
+                   'The scene names describe requested settings. Lighting, shadows, foliage, reflections and '
+                   'post-processing can differ even when a probe has no marked fallback.</div>')
+    if "dx12" in report["renderers"]:
+        details += "<p>Direct3D 12 captures without a version use the v4 feature labels.</p>"
     rows, sections = [], []
     for scene in report["scenes"].values():
         title = escape(scene["title"])
@@ -317,9 +343,7 @@ def html(report):
 <p>Choose a result to inspect the pair. The left image is the native reference supplied for that comparison.
 Timings show the median of each build’s mean frame times and the equivalent FPS, native → module.
 Positive time changes mean slower frames. A dash means no pair was supplied.</p>
-<p class="note">Direct3D 12 and OpenGL are experimental. Marked probes use fallbacks for TAA, FSR 3, SMAA Ultra
-or nameplate depth. Other views can also differ in lighting, shadows, foliage, reflections and post-processing.
-Direct3D 12 uses hardware MSAA when supported. OpenGL uses a spatial filter in Modern mode.</p></header>
+{details}</header>
 <div class="summary scroll"><table><thead><tr><th>Scene</th>{headers}</tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>
 <p>Drag the divider or use the arrow keys. Native Vulkan is on the left and the selected module on the right.
@@ -354,7 +378,8 @@ for (const slider of document.querySelectorAll('.pair input')) {{
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--input", action="append", required=True, metavar="RENDERER=DIR",
-                        help="renderer_parity.py output, e.g. dx12=results/dx12")
+                        help="renderer_parity.py output for vulkan, dx12, opengl or metal. "
+                             "Use dx12@v3=DIR for older captures without a recorded version (default v4).")
     parser.add_argument("--extra", type=Path, help="optional folder of model scenes")
     parser.add_argument("--out", required=True, type=Path, help="new or empty output folder")
     args = parser.parse_args(argv)

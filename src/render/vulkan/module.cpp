@@ -52,7 +52,7 @@ constexpr SceneApi scene{kSceneVersion, prepare, record};
 } // namespace
 } // namespace hailstone::render
 
-HAILSTONE_RENDER_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v3() noexcept {
+HAILSTONE_RENDER_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v4() noexcept {
     return &hailstone::render::rhi::vulkan_backend();
 }
 

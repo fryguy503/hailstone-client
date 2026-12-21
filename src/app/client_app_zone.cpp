@@ -372,7 +372,8 @@ void ClientApp::update_zone_post_effects(double now) {
         if (updates[slot]) active = {*updates[slot], now};
         strengths[slot] = active.update.amount((now - active.received) * 1000.0);
     }
-    if (!display_.portable()) display_.set_zone_post_effects(strengths, zone_post_effects_[2].update.rgb);
+    if (display_.portable()) portable_effects_.set_zone_post_effects(strengths, zone_post_effects_[2].update.rgb);
+    else display_.set_zone_post_effects(strengths, zone_post_effects_[2].update.rgb);
 }
 
 void ClientApp::update_zone_environment_emitters() {
@@ -488,7 +489,8 @@ void ClientApp::unload_zone(bool gpu_reload) {
     if (!gpu_reload) {
         missiles_.clear(); // CEverQuest_ClearZoneWorldState -> EQMissile_UpdateAll
         zone_post_effects_ = {};
-        if (!display_.portable()) display_.set_zone_post_effects({}, 0);
+        if (display_.portable()) portable_effects_.set_zone_post_effects({}, 0);
+        else display_.set_zone_post_effects({}, 0);
         weather_.reset();
         weather_look_ = {};
         haze_blend_.reset();

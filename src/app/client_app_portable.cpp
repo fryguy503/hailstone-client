@@ -1,5 +1,6 @@
 // Scene submission through the renderer module API.
 #include "app/client_app_internal.h"
+#include "render/horizon.h"
 
 namespace hailstone::app::client_internal {
 
@@ -25,15 +26,19 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         if (portable_zone_)
             portable_zone_->append(draws, vp, camera_.position, static_cast<std::uint64_t>(seconds * 1000.0),
                                    input.modern ? render::ScenePass::Lit : render::ScenePass::Classic);
+        const render::HorizonSkyline* skyline = nullptr;
         if (in_game && input.modern && input.outdoor && horizon_hills_ && portable_horizon_ &&
-            !assets::is_water_type(camera_region_))
+            !assets::is_water_type(camera_region_)) {
             portable_horizon_->append(draws, vp, camera_.position, input.haze.length, weather_look_.storm);
+            skyline = portable_horizon_->skyline();
+        }
         const auto instances = draws.size();
         std::span<const render::Box> foliage_bounds;
         if (input.modern && grass_ && portable_foliage_) {
             update_flora_cover();
             portable_foliage_->set_reach(flora_reach_);
             portable_foliage_->set_density(static_cast<float>(grass_density_) / 100.0f);
+            portable_foliage_->set_meadow(display_.scene_options().quality.world_fx);
             portable_foliage_->append(draws, vp, camera_.position);
             foliage_bounds = portable_foliage_->draw_bounds();
         }
@@ -87,8 +92,8 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             const float ambient = static_cast<float>(ambient_light_) / 100.0f;
             auto sky = render::daylight(sky_hour, input.outdoor, moon_phase_, blood_moon_, ambient,
                                         static_cast<float>(baked_lamp_light_) / 100.0f);
-            const auto grade = render::color_grade(sky, input.outdoor, render::linear_color(input.view.fog_color),
-                                                    weather_look_.storm);
+            const auto fog = render::linear_color(input.view.fog_color);
+            auto grade = render::color_grade(sky, input.outdoor, fog, weather_look_.storm);
             render::apply_storm(sky, weather_look_.storm);
             auto scene_light = input.light;
             scene_light.special_ambient *= ambient;
@@ -99,9 +104,32 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
                 render::set_haze_linear(lighting, camera_.position, input.haze.length,
                     render::lightning_haze(input.haze.color * input.haze_scale, weather_look_.flash, weather_look_.storm));
             render::set_weather(lighting, weather_look_);
+            const auto& options = display_.scene_options();
+            if (options.quality.world_light && options.color_grade) {
+                auto probe_at = camera_.position;
+                if (in_game) probe_at = feet_ + glm::vec3(0, 0, floor_offset_ + 3.0f);
+                else if (pre_game_world_) {
+                    const auto it = pre_game_world_->spawns.find(kModelPlayerId);
+                    if (it != pre_game_world_->spawns.end()) probe_at = it->second.position + glm::vec3(0, 0, 3);
+                }
+                lighting.probe = probe_blend_.update(ambient_probe_.sample(probe_at), dt);
+                world_detail_.update(lighting, ambient_probe_, camera_.position, options.quality, input.outdoor, dt);
+                const auto mood = world_detail_.grade(glm::vec4(grade.tint, grade.saturation), fog);
+                grade = {glm::vec3(mood), mood.w};
+            }
+            render::PortableSkyFrame atmosphere;
+            if (show_sky && portable_sky_ && !(zone_ && render::horizon_open_below(zone_->name))) {
+                atmosphere = {portable_sky_->sky_index(), volumetric_clouds_, sky_hour,
+                              opts_.aurora >= 0.0f ? opts_.aurora : sky_clock_.aurora(seconds),
+                              weather_look_.flash, far_plane, input.haze.length, skyline};
+                sky = render::daylight(sky_hour, true, moon_phase_, blood_moon_);
+                render::apply_storm(sky, weather_look_.storm);
+            }
+            atmosphere.far_plane = far_plane;
+            atmosphere.shafts = input.outdoor && show_sky;
             passes = portable_effects_.compose(draws, *portable_zone_, instances, camera_, projection, width, height, seconds,
                                                display_.scene_options(), lighting, grade, sky, weather_look_.storm,
-                                               foliage_bounds);
+                                               foliage_bounds, atmosphere);
         }
     }
     target.effects = passes;

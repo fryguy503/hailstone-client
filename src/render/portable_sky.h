@@ -23,6 +23,7 @@ public:
     PortableSky& operator=(const PortableSky&) = delete;
 
     void set_time_scale(float scale);
+    int sky_index() const;
 
     // Before the scene. The sky stays at the far plane and follows only the view's rotation.
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& projection, const glm::mat4& view,

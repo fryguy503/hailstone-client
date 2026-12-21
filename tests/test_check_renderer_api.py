@@ -66,6 +66,20 @@ class RendererApiTest(unittest.TestCase):
                 self.write("src/render/renderer_choice.cpp", code)
                 self.assertIn("src/render/renderer_choice.cpp", self.errors())
 
+    def test_metal_window_and_driver_stay_in_the_selected_module(self):
+        cmake = 'hailstone_renderer(metal src/render/metal/backend.mm "-framework Metal")\n'
+        self.write("CMakeLists.txt", cmake)
+        self.write("src/render/metal/backend.mm", '#import <Metal/Metal.h>\n#include "platform/window_metal.h"\n')
+        self.write("src/platform/window_metal.h", '#import <QuartzCore/CAMetalLayer.h>\n')
+        self.assertEqual(self.errors(), "")
+        self.write("CMakeLists.txt", cmake + "target_sources(hailstone_engine PRIVATE src/render/metal/backend.mm)")
+        self.assertIn("compiles renderer implementation src/render/metal/backend.mm", self.errors())
+        self.write("CMakeLists.txt", cmake)
+        for code in ('#import <Metal/Metal.h>', '#include "platform/window_metal.h"', "CAMetalLayer* layer;"):
+            with self.subTest(code=code):
+                self.write("src/app/main.cpp", code)
+                self.assertIn("portable code", self.errors())
+
     def test_native_scene_glue_is_allowed_only_as_vulkan_sources(self):
         cmake = """
             hailstone_renderer(vulkan src/render/vulkan/module.cpp hailstone_runtime imgui)

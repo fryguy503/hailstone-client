@@ -20,7 +20,7 @@ union SDL_Event;
 
 namespace hailstone::platform {
 
-enum class WindowSurface : std::uint8_t { Vulkan, Native, OpenGL };
+enum class WindowSurface : std::uint8_t { Vulkan, Native, OpenGL, Metal };
 
 struct WindowDesc {
     std::string title = "Hailstone";

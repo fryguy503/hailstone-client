@@ -38,7 +38,9 @@ vec3 cell_random(ivec3 c, uint seed) {
 }
 
 ivec3 wrap(ivec3 c, int period) {
-    return ((c % period) + period) % period;
+    // Inputs are in the unit cube with at most one neighbour outside.
+    // One period puts every component in the unsigned range.
+    return ivec3(uvec3(c + period) % uint(period));
 }
 
 // Worley (cellular) noise over `p` in the unit cube, `period` cells a side, tiling: 1 at a feature point falling to 0

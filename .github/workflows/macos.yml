@@ -8,6 +8,10 @@ name: macOS arm64
 on:
   workflow_dispatch:
     inputs:
+      metal:
+        description: Include the experimental native Metal renderer beside Vulkan on MoltenVK
+        type: boolean
+        default: false
       ref:
         description: The commit, tag or branch to build
         required: false
@@ -19,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.ref }}-${{ inputs.ref }}
+  group: macos-${{ github.ref }}-${{ inputs.ref }}-${{ inputs.metal || false }}
   cancel-in-progress: true
 
 jobs:
@@ -42,8 +46,15 @@ jobs:
       - name: Install tools
         run: brew install ninja glslang
 
+      - name: Check native Metal tools
+        if: inputs.metal
+        run: |
+          brew install spirv-cross
+          xcrun --sdk macosx --find metal
+          xcrun --sdk macosx --find metallib
+
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=${{ inputs.metal && 'ON' || 'OFF' }}
 
       - name: Build
         run: cmake --build build -- -k 0 # every error in one run
@@ -67,14 +78,28 @@ jobs:
             fi
           done
 
-      # Every library the client loads at start is the system's or one beside it.
-      - name: Check the binary's libraries
+      # Verify the actual install, including modules loaded later through SDL.
+      - name: Check the renderer package
+        env:
+          NATIVE_METAL: ${{ inputs.metal && 'ON' || 'OFF' }}
         run: |
-          otool -L dist/hailstone/hailstone
-          if otool -L dist/hailstone/hailstone | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/)'; then
-            echo "a library outside the system and the folder"; exit 1
+          cd dist/hailstone
+          test -s libMoltenVK.dylib
+          test -s MoltenVK-LICENSE.txt
+          test -s renderers/hailstone_vulkan.dylib
+          test -s shaders/atmosphere.frag.spv
+          if [[ "$NATIVE_METAL" == ON ]]; then
+            test -s renderers/hailstone_metal.dylib
+            test -s shaders/hailstone.metallib
           fi
-          ls -l dist/hailstone
+          for binary in hailstone libMoltenVK.dylib renderers/*.dylib; do
+            lipo -verify_arch arm64 "$binary"
+            otool -L "$binary"
+            if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/|@loader_path/)'; then
+              echo "$binary uses a library outside the system and the folder"
+              exit 1
+            fi
+          done
 
       # A tar, since an artifact's zip drops the files' Unix permissions (the executable bit).
       - name: Pack

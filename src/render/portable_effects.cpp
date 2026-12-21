@@ -2,16 +2,23 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <numbers>
+#include <utility>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include "assets/sky.h"
 #include "render/atmosphere.h"
 #include "render/camera.h"
+#include "render/horizon.h"
 #include "render/portable_zone.h"
+#include "render/post_settings.h"
 #include "render/scene_lighting.h"
 #include "render/scene_options.h"
 #include "render/shadows.h"
+#include "render/weather_look.h"
 
 namespace hailstone::render {
 namespace {
@@ -37,11 +44,85 @@ Frustum shadow_volume(const glm::mat4& view, const ShadowRect& clip, std::uint32
 
 } // namespace
 
+void PortableEffects::set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint) {
+    zone_effects_ = pack_zone_post_effects(levels, tint);
+}
+
+void PortableEffects::prepare_sky(const PortableSkyFrame& frame, const PortableZone& zone, const FlyCamera& camera,
+                                  int width, int height, double seconds, bool shade, const glm::vec3& haze,
+                                  const Daylight& sky, float storm) {
+    // SkyRenderer::has_atmosphere selects the normal, desert and cottony skies.
+    if ((frame.index != 1 && frame.index != 2 && frame.index != 4) || !(frame.far_plane > camera.near_plane)) {
+        clouds_ = {};
+        return;
+    }
+    const auto write = [](float* out, const glm::vec4& v) { std::copy_n(glm::value_ptr(v), 4, out); };
+    auto& c = effects_.clouds;
+    // The sky and the cloud march use the same unjittered reverse-Z rays as
+    // atmosphere.frag and clouds.comp, even on a standard-depth scene.
+    const auto view = camera.view();
+    const auto sky_vp = camera.projection(width, height, frame.far_plane) * glm::mat4(glm::mat3(view));
+    const auto inverse = glm::inverse(sky_vp);
+    std::copy_n(glm::value_ptr(inverse), 16, c.inverse_view_proj);
+    const float heading = assets::sky_sweep_heading(frame.hour) + 256.0f;
+    constexpr float turn = 2.0f * std::numbers::pi_v<float>;
+    const float stamp = static_cast<float>(std::fmod(seconds, 1024.0));
+    write(c.atmosphere[0], {sky.to_sun, frame.index == 2 ? 2.5f : 1.0f});
+    write(c.atmosphere[1], {stamp, -heading * turn / 512.0f, storm, frame.flash});
+    write(c.atmosphere[2], {haze, 1.0f + std::clamp(frame.aurora, 0.0f, 1.0f)});
+    write(c.atmosphere[3], {sky.to_moon, sky.blood_moon});
+    if (frame.skyline) {
+        // Match SkyRenderer::draw's ColorBlock followed by both ranges.
+        static_assert(assets::kSkyColors == 18 && sizeof(HorizonSkyline::samples) == 768 * 16);
+        const auto& rings = *frame.skyline;
+        const float level = assets::sky_level(frame.hour);
+        for (int i = 0; i < assets::kSkyColors; ++i)
+            write(skyline_ + i * 4, {assets::sky_color(level, i), 1.0f});
+        const float cycle = stamp * (turn / 1024.0f);
+        const auto visibility = horizon_visibility(rings, camera.position, frame.haze_length, storm);
+        write(skyline_ + 18 * 4, {std::cos(cycle * 8), std::sin(cycle * 8), 0.28f * std::sin(cycle * 3),
+                                  storm * horizon_visibility(rings, camera.position, frame.haze_length, 0.0f)});
+        write(skyline_ + 19 * 4, visibility > 0 ? glm::vec4((camera.position - rings.center) / rings.radius, visibility)
+                                                : glm::vec4(0));
+        std::memcpy(skyline_ + 20 * 4, rings.samples.data(), sizeof(rings.samples));
+        effects_.skyline = skyline_;
+    }
+    if (!frame.volumetric_clouds) {
+        clouds_ = {};
+        return;
+    }
+    // Match post_plan's rounded scene dimensions before halving, rounding
+    // up, for the cloud image. Temporal AA and cloud history are independent.
+    const auto pixels = [&](int n) {
+        return std::max(1u, static_cast<std::uint32_t>(static_cast<float>(n) * effects_.render_scale + 0.5f));
+    };
+    const auto extent = cloud_extent(pixels(width), pixels(height));
+    auto& last = clouds_;
+    if (last.zone != &zone || last.index != frame.index || seconds < last.seconds) last = {};
+    const auto dt = last.seconds < 0.0 ? 0.0f : static_cast<float>(seconds - last.seconds);
+    const auto wind = glm::mod(last.key.wind + cloud_wind_step(dt, storm), glm::vec2(600.0f));
+    const CloudHistoryKey key{sky.to_light, storm, wind};
+    const bool reset = !last.frame || last.extent != extent || camera_cut(last.view, view) ||
+                       cloud_history_stale(last.key, key);
+    const auto cover = cloud_cover(frame.index, storm);
+    std::copy_n(glm::value_ptr(reset ? sky_vp : last.sky_vp), 16, c.last_view_proj);
+    write(c.to_light, {sky.to_light, 0.0f});
+    write(c.light, {sky.light, cover.darkness});
+    write(c.ambient, {sky.sky, cover.coverage});
+    write(c.params, {cover.density, cover.type, static_cast<float>(std::fmod(seconds, 4096.0)),
+                     static_cast<float>(last.frame % 64)});
+    write(c.wind, {wind, static_cast<float>(cloud_update_slot(last.frame)), reset ? 1.0f : 0.0f});
+    c.extent[0] = static_cast<std::int32_t>(extent.x);
+    c.extent[1] = static_cast<std::int32_t>(extent.y);
+    c.extent[2] = shade ? 128 : 0;
+    last = {&zone, frame.index, seconds, last.frame + 1, extent, view, sky_vp, key};
+}
+
 const rhi::Effects* PortableEffects::compose(
     std::vector<rhi::Draw>& scene, PortableZone& zone, std::size_t first_instance,
     const FlyCamera& camera, const glm::mat4& projection, int width, int height, double seconds,
     const SceneOptions& options, const SceneLighting& light, const ColorGrade& grade,
-    const Daylight& sky, float storm, std::span<const Box> foliage_bounds) {
+    const Daylight& sky, float storm, std::span<const Box> foliage_bounds, PortableSkyFrame atmosphere) {
     effects_ = {};
     passes_.clear();
     auto put = [&](int i, const glm::vec4& value) { std::copy_n(glm::value_ptr(value), 4, effects_.data[i]); };
@@ -54,13 +135,74 @@ const rhi::Effects* PortableEffects::compose(
     const auto tile = std::min(options.shadow_size, 2048u);
     const auto view_matrix = camera.view();
     const auto vp = projection * view_matrix;
+    effects_.render_scale = std::clamp(options.render_scale, kMinRenderScale, 1.0f);
+    prepare_sky(atmosphere, zone, camera, width, height, seconds, options.quality.atmosphere,
+                glm::vec3(light.haze_color), sky, storm);
+    effects_.sharpness = std::clamp(options.sharpness, 0.0f, 1.0f);
+    effects_.dither = options.dither ? 1u : 0u;
+    effects_.smaa = static_cast<std::uint32_t>(smaa_running(options.smaa, options.msaa, options.upscaler));
+    if (options.upscaler != Upscaler::Fsr1) {
+        effects_.temporal = 1;
+        if (previous_zone_ != &zone || camera_cut(previous_view_, view_matrix)) {
+            phase_ = 0;
+            effects_.reset_history = 1;
+        }
+        const auto jitter = jitter_offset(phase_++, jitter_phases(effects_.render_scale));
+        const auto motion = effects_.reset_history ? glm::mat4(1.0f) :
+            reprojection(previous_view_, previous_projection_, view_matrix, projection);
+        std::copy_n(glm::value_ptr(jitter), 2, effects_.jitter);
+        std::copy_n(glm::value_ptr(motion), 16, effects_.reprojection);
+        previous_zone_ = &zone;
+        previous_view_ = view_matrix;
+        previous_projection_ = projection;
+    } else {
+        previous_zone_ = nullptr;
+    }
     const auto plane = zone.water_height(vp, camera.position);
+    const auto zone_effects = std::exchange(zone_effects_, glm::uvec4(0));
+    const auto weather_bloom = static_cast<float>(zone_effects.w) / 255.0f;
+    if (options.modern_lighting && atmosphere.far_plane > camera.near_plane) {
+        auto& p = effects_.post;
+        const auto use = scene_target_use(options);
+        const auto ao = camera.ao_view(width, height, atmosphere.far_plane);
+        const float n = ao.near_plane, f = ao.far_plane;
+        const auto write = [](float* out, const glm::vec4& v) { std::copy_n(glm::value_ptr(v), 4, out); };
+        p.exposure = std::exp2(options.exposure);
+        p.tonemap = static_cast<std::uint32_t>(options.tonemap);
+        p.flags = kPostEncodeOutput | (options.dither ? kPostDither : 0u) | (use.ao ? kPostAo : 0u) |
+                  (use.ao_half ? kPostAoHalf : 0u) | (options.distance_blur ? kPostBlur : 0u);
+        if (options.ao_test.term && !effects_.temporal)
+            p.flags = (p.flags & (kPostEncodeOutput | kPostAo | kPostAoHalf)) | kPostAoTerm;
+        write(p.depth, {n / (f - n), f * n / (f - n), options.ao_strength, f});
+        write(p.ao, {ao.tan_half_x, ao.tan_half_y, ao.radius, ao.intensity});
+        p.horizons = options.quality.horizons ? 1u : 0u;
+        write(p.grade, {options.brightness, options.contrast, std::max(options.gamma, 0.1f),
+                        std::max(std::min(options.bloom, 1.0f) * 0.08f, weather_bloom * 0.25f)});
+        write(p.mood, options.color_grade ? glm::vec4(grade.tint, grade.saturation) : glm::vec4(1));
+        std::copy_n(glm::value_ptr(zone_effects), 4, p.zone_effects);
+        if (options.quality.indirect) {
+            p.flags |= kPostLightingPlus;
+            write(p.offset, {0, 0, ao.tan_half_x, ao.tan_half_y});
+        }
+        if (atmosphere.shafts) {
+            auto shafts = sun_shafts_for(vp, sky.to_sun, sky.light * 0.35f);
+            shafts.strength *= 1.0f - storm;
+            if (shafts.strength > 0) {
+                write(p.sun, {shafts.uv, shafts.strength, 0});
+                write(p.sun_color, {shafts.color, 0});
+            }
+        }
+        if (options.quality.world_light) p.sun[3] = 1.0f;
+    }
 
     // World geometry is culled again from each pass's viewpoint. Reuse the
     // posed buffers of visible actors and props without another skin or upload.
     auto instances = [&](const glm::mat4& view, const Frustum* shadow) {
         for (auto i = first_instance; i < scene.size(); ++i) {
             if (!solid(scene[i])) continue;
+            // Like FloraRenderer, the lawn and radial plants receive the
+            // scene's shadows but don't cast or appear in the water pass.
+            if (scene[i].light[15] == 5.0f && scene[i].light[5] != 0.0f) continue;
             if (shadow && i - first_instance < foliage_bounds.size() && scene[i].light[15] == 5.0f) {
                 // The CPU-expanded mesh includes every blade and plant tip.
                 // Allow one world unit of slack at the clip planes.
@@ -78,8 +220,15 @@ const rhi::Effects* PortableEffects::compose(
             if (!shadow) d.light[15] += 16.0f;
         }
     };
-    for (auto& d : scene)
+    const auto wind = wind_at(seconds, storm);
+    const auto blade_time = static_cast<float>(std::fmod(seconds, 4096.0));
+    for (auto& d : scene) {
         if (d.light[15] == 0.0f) d.light[15] = d.blend == rhi::Blend::Additive ? 6.0f : 1.0f;
+        if (d.light[15] == 5.0f && d.light[5] != 0.0f) {
+            std::copy_n(glm::value_ptr(wind), 4, d.light);
+            d.light[4] = blade_time;
+        }
+    }
     if (tile && glm::vec3(light.light) != glm::vec3(0.0f)) {
         // Match the full renderer's frustum splits and texel snapping. Pack its
         // four layers into a single D32 atlas, top row first on every device.
@@ -152,7 +301,7 @@ const rhi::Effects* PortableEffects::compose(
     put(5, {glm::vec3(light.haze_color), light.haze.z > 0 ? light.haze.x : 0.0f});
     put(6, {plane.value_or(0.0f), effects_.reflection_count ? 1.0f : 0.0f, light.weather.x, light.weather.y});
     put(7, {1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height),
-            std::exp2(options.exposure), options.bloom});
+            std::exp2(options.exposure), std::max(options.bloom, weather_bloom)});
     put(8, {options.brightness, options.contrast, 1.0f / std::max(0.1f, options.gamma),
             static_cast<float>(options.tonemap)});
     const int count = static_cast<int>(std::clamp(light.params.y, 0.0f, 13.0f));

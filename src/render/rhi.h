@@ -1,6 +1,6 @@
 #pragma once
 
-// Renderer module v3. Only the host owns the window, paths and memory passed to a call.
+// Renderer module v4. Only the host owns the window, paths and memory passed to a call.
 // No STL containers, driver objects or exceptions cross the module boundary.
 
 #include <cstdint>
@@ -8,7 +8,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kAbi = 3;
+inline constexpr std::uint32_t kAbi = 4;
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
 struct Error {
@@ -17,7 +17,7 @@ struct Error {
     Status status = Status::Failed;
 };
 static_assert(sizeof(Error) == 512);
-enum class Surface : std::uint32_t { Native, Vulkan, OpenGL };
+enum class Surface : std::uint32_t { Native, Vulkan, OpenGL, Metal };
 enum class BufferKind : std::uint32_t { Vertex, Index };
 enum class Blend : std::uint32_t { Opaque, Cutout, Alpha, Additive, Overlay };
 
@@ -59,6 +59,30 @@ struct Draw {
     // Reflected draws add 16. Local objects supply three affine rows in light[0..11].
     float light[16]{};
 };
+// First 224 bytes match clouds.comp. Both matrices are column-major with
+// reversed depth (far = 0) and Y up. A zero extent disables the cloud march.
+struct CloudParams {
+    float inverse_view_proj[16], last_view_proj[16];
+    float to_light[4], light[4], ambient[4], params[4], wind[4];
+    std::int32_t extent[4];
+    // AtmospherePush after its inverse matrix. Positive to_sun.w selects
+    // the atmospheric sky even if volumetric clouds are switched off.
+    float atmosphere[4][4];
+};
+static_assert(sizeof(CloudParams) == 288 && std::is_trivial_v<CloudParams>);
+
+// The first 128 bytes match post.frag. A positive far plane (depth.w)
+// supplies the full scene post pass and its reverse-Z depth coefficients.
+struct PostParams {
+    float exposure;
+    std::uint32_t tonemap, flags, frame;
+    float depth[4], grade[4], sun[4], sun_color[4], offset[4], mood[4];
+    std::uint32_t zone_effects[4];
+    float ao[4]; // Tangents of the half field of view, radius and intensity.
+    std::uint32_t horizons;
+};
+static_assert(sizeof(PostParams) == 148 && std::is_trivial_v<PostParams>);
+
 // Ordered passes over Frame::draws. Shadow and reflection are optional prefixes.
 // The rest is the HDR scene up to the first Overlay, then display-space UI.
 // All sampled targets have a top-left UV origin in the shared shader.
@@ -67,6 +91,16 @@ struct Effects {
     // three affine rows per cascade. shadow_size spans the 2x2 atlas.
     float data[64][4]{};
     std::uint32_t shadow_size = 0, shadow_count = 0, reflection_count = 0;
+    // Optional post passes. A backend without temporal support must ignore
+    // jitter as well, so the draw list itself always remains unjittered.
+    std::uint32_t smaa = 0; // 0 off, 1 low .. 4 ultra
+    std::uint32_t temporal = 0, reset_history = 0, dither = 0;
+    float render_scale = 1.0f, sharpness = 0.0f;
+    float jitter[2]{}; // Scene pixels, positive right and down.
+    float reprojection[16]{}; // Current clip to previous clip, column major.
+    CloudParams clouds{};
+    const float* skyline = nullptr; // Optional atmosphere horizon data borrowed until submit returns.
+    PostParams post{};
 };
 
 struct Frame {

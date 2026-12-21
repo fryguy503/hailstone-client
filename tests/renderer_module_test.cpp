@@ -25,7 +25,7 @@ static_assert(std::is_nothrow_move_constructible_v<RendererModule> && std::is_no
 TEST_CASE("Renderer module validates the built-in table before exposing its functions") {
     auto source = builtin;
     SUBCASE("Accept all supported surface types") {
-        for (auto surface : {rhi::Surface::Native, rhi::Surface::Vulkan, rhi::Surface::OpenGL}) {
+        for (auto surface : {rhi::Surface::Native, rhi::Surface::Vulkan, rhi::Surface::OpenGL, rhi::Surface::Metal}) {
             source.surface = surface;
             auto module = RendererModule::builtin(source, "test_3");
             CHECK(module.backend().surface == surface);
@@ -66,7 +66,7 @@ TEST_CASE("Renderer module refuses a Vulkan table without the native scene inter
 TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a matching module") {
     CHECK(RendererChoice::canonical("vulkan") == "vulkan");
     CHECK(RendererChoice::canonical("rhi_vulkan") == "vulkan");
-    for (const std::string_view name : {"dx12", "opengl", "fixture", "rhi_other"})
+    for (const std::string_view name : {"dx12", "opengl", "metal", "fixture", "rhi_other"})
         CHECK(RendererChoice::canonical(name) == name);
     test::ScratchDir install("renderer_menu");
     const auto dir = install.path() / "renderers";
@@ -83,19 +83,29 @@ TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a
 
     // These are deliberately mismatched libraries. Discover them for the menu,
     // but only validate their tables when selected.
-    for (const auto* name : {"vulkan", "dx12", "opengl"}) add(name);
+    for (const auto* name : {"vulkan", "dx12", "opengl", "metal"}) add(name);
     const RendererChoice choices("fixture", install.path());
     CHECK(choices.portable());
     CHECK(choices.window({}).surface == platform::WindowSurface::Native);
-    REQUIRE(choices.menu().size() == 3);
+    REQUIRE(choices.menu().size() == 4);
     CHECK(choices.menu()[0].key == "vulkan");
     CHECK(choices.menu()[1].key == "dx12");
     CHECK(choices.menu()[2].key == "opengl");
+    CHECK(choices.menu()[3].key == "metal");
     for (const auto* name : {"vulkan", "rhi_vulkan"})
         CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("hailstone_vulkan_scene_v2"));
 }
 
 #ifdef HAILSTONE_RENDERER_TREE
+#ifdef HAILSTONE_TEST_METAL_MODULE
+TEST_CASE("Metal selects an SDL Metal surface and ships its precompiled shader library") {
+    const RendererChoice choice("metal", HAILSTONE_RENDERER_TREE);
+    CHECK(choice.portable());
+    CHECK(choice.window({}).surface == platform::WindowSurface::Metal);
+    CHECK(std::filesystem::file_size(std::filesystem::path(HAILSTONE_RENDERER_TREE) / "shaders" /
+                                     "hailstone.metallib") > 0);
+}
+#endif
 TEST_CASE("Renderer module selection uses native Vulkan for both names without creating a device") {
     for (const auto* name : {"vulkan", "rhi_vulkan"}) {
         CAPTURE(name);

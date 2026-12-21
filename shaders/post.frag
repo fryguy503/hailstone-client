@@ -41,8 +41,8 @@ float view_depth(float d) { return ao_view_depth(d, pc.depth.xy); }
 
 // The filtered AO at pixel p, whose depth `d` is a surface's (above 0), from whichever AO image this frame drew.
 float filtered_ao(ivec2 p, float d) {
-    if ((pc.flags & kAoHalf) != 0u) return blurred_ao_half(ao_map, p, view_depth(d), pc.depth.xy);
-    return blurred_ao(ao_map, p, pc.depth.xy);
+    return (pc.flags & kAoHalf) != 0u ? blurred_ao_half(ao_map, p, view_depth(d), pc.depth.xy)
+                                      : blurred_ao(ao_map, p, pc.depth.xy);
 }
 
 // The depth texel under view texel `p`. Under the temporal upscaler this pass runs at the view's size while the
@@ -59,7 +59,7 @@ vec3 linear_to_srgb(vec3 c) {
 
 // For an SRGB swapchain, which encodes what is written again.
 vec3 srgb_to_linear(vec3 c) {
-    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+    return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), greaterThan(c, vec3(0.04045)));
 }
 
 // AgX (Troy Sobotka), the minimal fit by Benjamin Wrensch: linear Rec.709 in, linear Rec.709 out.
@@ -177,7 +177,7 @@ void main() {
             vec3 sum = c;
             for (int i = 0; i < 6; ++i) {
                 float a = float(i) * 1.0471976 + 0.5;
-                sum += texture(scene, uv + vec2(cos(a), sin(a)) * r / size).rgb;
+                sum += textureLod(scene, uv + vec2(cos(a), sin(a)) * r / size, 0.0).rgb;
             }
             c = sum / 7.0;
         }

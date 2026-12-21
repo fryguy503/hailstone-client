@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include <rhi_shared_shader.h>
+#include <rhi_foliage_shader.h>
 
 #include "platform/renderer_module_gl.h"
 
@@ -97,6 +98,7 @@ out vec4 colour;
 out vec3 worldPosition;
 out vec4 normalAndSky;
 flat out float surfaceKind;
+)" RHI_FOLIAGE_SHADER R"(
 void main() {
     vec4 clip = transform * vec4(position, 1.0);
     gl_Position = vec4(clip.xy, 2.0 * clip.z - clip.w, clip.w);
@@ -104,6 +106,11 @@ void main() {
     worldPosition = position;
     normalAndSky = normalSky;
     surfaceKind = modern ? light[3].w : 0.0;
+    if (surfaceKind == 5.0 && light[1].y != 0.0) {
+        moveFoliage(worldPosition, normalAndSky, uv, light[0], light[1]);
+        clip = transform * vec4(worldPosition, 1.0);
+        gl_Position = vec4(clip.xy, 2.0 * clip.z - clip.w, clip.w);
+    }
     if (surfaceKind == 10.0 || surfaceKind == 26.0) {
         vec4 p = vec4(position, 1.0);
         vec3 n = normalAndSky.xyz;
@@ -706,6 +713,6 @@ __declspec(dllexport)
 #else
 __attribute__((visibility("default")))
 #endif
-const hailstone::render::rhi::Backend* hailstone_renderer_v3() {
+const hailstone::render::rhi::Backend* hailstone_renderer_v4() {
     return &hailstone::render::opengl::backend;
 }
