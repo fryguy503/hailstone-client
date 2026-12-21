@@ -588,7 +588,7 @@ std::optional<glm::vec3> ClientApp::first_person_sit_position(float dt) {
     const auto time = sit_camera_animation_.sample_time(clip ? clip->duration_seconds() : 0.0f);
     if (!clip || !time) return std::nullopt;
 
-    auto pose = render::ActorRenderer::render_pose(*actor, *model, conn_->world().height_tables.get());
+    auto pose = choice_.scene()->services().render_pose(*actor, *model, conn_->world().height_tables.get());
     pose.clip = clip;
     pose.time = *time;
     pose.loop = false;

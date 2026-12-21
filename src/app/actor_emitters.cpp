@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/actor_emitters.h"
 
 #include <algorithm>
@@ -61,7 +62,7 @@ ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const s
     shader_dir_ = shader_dir;
     // The scene's renderer is made now, so the first emitter in the world costs no hitch; an item preview's only when
     // its item has an emitter: each renderer maps its own vertex ring (about 17 MB), and most items have none.
-    if (!particles_.empty() && scene) renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir, scene);
+    if (!particles_.empty() && scene) renderer_ = render::make_scene_resource<render::ParticleRenderer>(vk, game, shader_dir, scene);
 }
 
 void ActorEmitters::set_texture_reader(TextureReader reader, bool any_thread) {
@@ -418,12 +419,12 @@ void ActorEmitters::prepare() {
     finish();
     if (renderer_) renderer_->upload_textures();
     else if (!particles_.emitters().empty() && vk_ && game_) {
-        renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
+        renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
         renderer_->request_textures(particles_);
     }
     if (cloud_renderer_) cloud_renderer_->upload_textures();
     else if (!clouds_.emitters().empty() && vk_ && game_) {
-        cloud_renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
+        cloud_renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
         cloud_renderer_->set_texture_reader(texture_reader_, texture_reader_any_thread_);
         cloud_renderer_->request_textures(clouds_);
     }

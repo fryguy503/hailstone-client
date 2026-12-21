@@ -206,10 +206,9 @@ Short entries stay on one line.
     Exercise login, zoning, combat, device resets, high DPI and sustained play on each supported platform.
     Check memory use, frame pacing and moving views as well as still captures.
 - **Renderer loading** `player`
-  - The native Vulkan scene uses a same-build C++ interface. MSVC delay-loads the Vulkan module. On Linux and
-    macOS the executable still needs that library at startup for OpenGL, though only the selected device starts.
-    To settle independent loading, run the installed OpenGL client without the Vulkan module on both platforms,
-    including startup, zone changes, recovery and shutdown.
+  - The client loads only the selected module. Windows and Linux (software OpenGL) ran without the Vulkan
+    module through startup, simulated recovery and shutdown. Check OpenGL-only installs on hardware on
+    Linux and macOS, including zone changes. The Vulkan scene needs the matching module from the same build.
 
 - **GPU visibility, character streaming and enhanced lighting** `player`
   - The options in docs/graphics.md are off by default. Compare the same moving view with each option independently

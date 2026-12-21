@@ -81,7 +81,7 @@ public:
 
     // scene=false targets a single-colour preview image, without the scene's motion/reactive attachments or depth copy.
     ParticleRenderer(VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir, bool scene = true);
-    ~ParticleRenderer();
+    virtual ~ParticleRenderer();
     ParticleRenderer(const ParticleRenderer&) = delete;
     ParticleRenderer& operator=(const ParticleRenderer&) = delete;
 
@@ -92,23 +92,24 @@ public:
     // loader job, so a read waiting on its source (the library's lock, held by the background dresser) never holds
     // up a frame. Otherwise it runs when textures are requested, on the calling thread.
     using TextureReader = std::function<std::optional<std::vector<std::byte>>(const std::string&)>;
-    void set_texture_reader(TextureReader reader, bool any_thread = false);
+    virtual void set_texture_reader(TextureReader reader, bool any_thread = false);
     // Asks for the textures the live emitters need, and puts up those the loader thread has finished (a frame or
     // more later: until then their particles are not drawn); call outside a frame.
-    void prepare(const game::ParticleSystem& particles);
+    virtual void prepare(const game::ParticleSystem& particles);
     // Queue reads and decoding for the current emitters. This does no Vulkan work.
-    void request_textures(const game::ParticleSystem& particles);
+    virtual void request_textures(const game::ParticleSystem& particles);
     // Put up completed textures. Call outside a frame.
-    void upload_textures();
+    virtual void upload_textures();
     // `glow` scales the additive particles' light (the modern lighting's HDR: above 1 they bloom). The emitters
     // whose entry in `hidden` (by emitter index, when given) is non-zero are left out. With `modern` (the frame's
     // modern SceneLighting, its haze and screen set) they are drawn the modern way, after begin_translucent.
-    void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
-              const game::ParticleSystem& particles, float glow = 1.0f, std::span<const std::uint8_t> hidden = {},
-              const SceneLighting* modern = nullptr, bool zone_air = false);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
+                      const game::ParticleSystem& particles, float glow = 1.0f,
+                      std::span<const std::uint8_t> hidden = {},
+                      const SceneLighting* modern = nullptr, bool zone_air = false);
     // A loaded texture's colour, its brightest channel 1 (what its additive particles add, on average): the hue of
     // the light they give off (game::particle_lights). No colour until the sprite can draw.
-    std::optional<glm::vec3> texture_color(const std::string& name) const;
+    virtual std::optional<glm::vec3> texture_color(const std::string& name) const;
 
 private:
     // `name` lower-cased into lower_scratch_, valid until the next call: the per-frame lookups make no string.

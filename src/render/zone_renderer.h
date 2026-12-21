@@ -239,37 +239,37 @@ public:
     ZoneRenderer(VkContext& vk, const assets::Zone& zone, const std::filesystem::path& shader_dir,
                  const ZoneRenderOptions& options = {});
     ZoneRenderer(VkContext& vk, PreparedPtr prepared, const std::filesystem::path& shader_dir);
-    ~ZoneRenderer();
+    virtual ~ZoneRenderer();
     ZoneRenderer(const ZoneRenderer&) = delete;
     ZoneRenderer& operator=(const ZoneRenderer&) = delete;
 
     // The chunks in `view_proj`'s frustum.
-    void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-              const game::ViewDistance& view, double time_seconds, ZonePhase phase = ZonePhase::All);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                      const game::ViewDistance& view, double time_seconds, ZonePhase phase = ZonePhase::All);
     // The opaque and alpha-tested geometry into the scene's depth buffer, before draw's opaque phase
     // (SceneOptions::depth_prepass): the colour pass then tests equal and writes no depth.
-    bool gpu_visibility();
-    void cull_opaque(const FrameInfo& frame);
-    void draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                    const game::ViewDistance& view, double time_seconds);
+    virtual bool gpu_visibility();
+    virtual void cull_opaque(const FrameInfo& frame);
+    virtual void draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                            const game::ViewDistance& view, double time_seconds);
     // The zone's light in a pass of its own (render/zone_light_pass.h, SceneOptions::zone_light): after draw_depth and
     // before draw's opaque phase, on the frame's thread with no scene draws queued (it splits the scene's rendering:
     // VkContext::zone_light_pass), the lit draws over the pre-pass write their light without the sun's direct term,
     // at the option's rate; draw's opaque phase then reads it. light_pass_ready: whether this frame may run it (true
     // does not promise that draw_light will: it also needs this frame's pre-pass). It runs only where the lamp light in
     // view pays for it (zone_light_pays), weighed once a frame.
-    bool light_pass_ready(const glm::mat4& view_proj);
+    virtual bool light_pass_ready(const glm::mat4& view_proj);
     // The lamp light the last weighing found (light_pass_ready; zone_light_work), 0 before the first.
     float light_work_weighed() const { return light_work_; }
-    bool draw_light(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                    const game::ViewDistance& view, double time_seconds);
+    virtual bool draw_light(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                            const game::ViewDistance& view, double time_seconds);
     // The opaque and alpha-tested geometry into shadow cascade `cascade`, between VkContext::begin_shadow_cascade and
     // end_shadow_cascade; the cascades come from the last set_lighting. With kCoverLayer, the cover map
     // (render/cover_map.h): the opaque geometry only; with kWaterLayer, the water map: the water surfaces only. Only
     // the chunks in the layer's view, from the same set_lighting (the cascade's matrix, the maps' square).
     void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
     // Before the shadow passes, with the same time as draw(). True when a cutout changes the sun's casters.
-    bool set_shadow_time(double time_seconds);
+    virtual bool set_shadow_time(double time_seconds);
     std::uint64_t shadow_texture_ms() const { return shadow_texture_ms_; }
     // The solid geometry within `radius` of `light`, found once for the light's six faces (point_reach: the chunks in
     // its sphere, in drawing order); then into face `face` of its shadow cube (render/point_shadows.h) those on the
@@ -286,13 +286,13 @@ public:
                            std::span<const PointShadowChunk> chunks, std::uint32_t face,
                            PointShadowTouched* touched = nullptr);
     // After sky and actor preparation, before recording the zone's drawing commands.
-    void prepare_reflection(const FrameInfo& frame, const glm::mat4& vp, glm::vec3 eye,
-                            VkDescriptorImageInfo clouds, class ActorRenderer* actors = nullptr,
-                            class ObjectRenderer* objects = nullptr);
+    virtual void prepare_reflection(const FrameInfo& frame, const glm::mat4& vp, glm::vec3 eye,
+                                    VkDescriptorImageInfo clouds, class ActorRenderer* actors = nullptr,
+                                    class ObjectRenderer* objects = nullptr);
     // Whether the zone has water surfaces (the water map is worth drawing).
     bool has_water() const { return !water_draws_.empty(); }
     // Conservative test for the water pass's opaque-scene colour dependency. Use the same camera as draw().
-    bool water_in_view(const glm::mat4& view_proj) const;
+    virtual bool water_in_view(const glm::mat4& view_proj) const;
     // One water draw's part of water_in_view: a distant one only while the distant land shows, its box in the
     // frustum, and one of its chunks' boxes in it too (chunks: anything with box_min and box_max).
     template <class Chunks>
@@ -311,13 +311,13 @@ public:
     std::size_t animated_parts() const { return animated_instances_; }
     // Whether what draw_shadow draws into the cover or water map (kCoverLayer, kWaterLayer) moves from frame to frame
     // in the map's view, from the last set_lighting: the plants' swaying parts, with wind.
-    bool map_moves(std::uint32_t layer) const;
+    virtual bool map_moves(std::uint32_t layer) const;
     // A number no other zone renderer made in this run has (what the cover and water maps show).
     std::uint64_t id() const { return id_; }
     // The modern lighting's backdrop where no sky is drawn, from the last set_lighting (shaders/underwater.frag): the
     // haze as it is infinitely far away, its glow towards the sun too; with the camera under water
     // (render::set_underwater), the open water, its colour and light shafts. Draw it first in the scene.
-    void draw_backdrop(const FrameInfo& frame, const glm::mat4& view_proj);
+    virtual void draw_backdrop(const FrameInfo& frame, const glm::mat4& view_proj);
     // The land round the zone (render/horizon.h), built from its terrain while preparing it: what was measured, and whether draw and draw_depth draw it (off until set; the modern lighting outdoors).
     const HorizonLand& horizon() const { return horizon_; }
     // What the land was built from (its field: how far each square lies past the zone's edge); null without land.
@@ -329,17 +329,17 @@ public:
     ZoneDrawn take_drawn() { return std::exchange(drawn_, ZoneDrawn{}); }
     void set_vertex_lighting(VertexLighting mode) { lighting_ = mode; }
     // The frame's lighting constants (game::compute_scene_light).
-    void set_scene_light(const game::SceneLight& light);
+    virtual void set_scene_light(const game::SceneLight& light);
     // The modern mode's switch, daylight and dynamic lights (render/scene_lighting.h); classic: params.x 0.
-    void set_lighting(const SceneLighting& lighting);
+    virtual void set_lighting(const SceneLighting& lighting);
     // Record before rendering, after the frame slot's fence has passed.
-    void update_ray_light(const FrameInfo& frame, SceneLighting& lighting);
+    virtual void update_ray_light(const FrameInfo& frame, SceneLighting& lighting);
     // Call before recording any world passes, including secondary buffers.
-    void share_light_grid(FrameInfo& frame);
+    virtual void share_light_grid(FrameInfo& frame);
     // On the frame thread after its slot is free, before any shadow or scene recording (including workers).
-    void stream_textures(const FrameInfo& frame, glm::vec3 eye);
+    virtual void stream_textures(const FrameInfo& frame, glm::vec3 eye);
     // Between frames, after a change to the game's named environmental fires.
-    void refresh_light_grid(const assets::Zone& zone);
+    virtual void refresh_light_grid(const assets::Zone& zone);
     // The smooth classic lighting (LightingMode::SmoothClassic, Hailstone's own): the classic region light per pixel
     // instead of per vertex (shaders/zone.frag; SceneLighting::ambient.w). No effect on the modern lighting.
     void set_classic_smooth(bool on) { scene_.lighting.ambient.w = on ? 1.0f : 0.0f; }
@@ -445,7 +445,7 @@ private:
     // water, which the modern lighting draws blended after VkContext::begin_translucent.
     static bool in_depth_prepass(const Draw& d) { return d.pass == Pass::Opaque && d.liquid != Liquid::Water; }
     // The modern lighting (set_lighting), not the classic.
-    bool modern_lighting() const;
+    virtual bool modern_lighting() const;
     static bool blends_background(const Draw& draw);
     static bool blended_ground(const Draw& draw);
     static bool sort_alpha(const Draw& draw);

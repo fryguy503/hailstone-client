@@ -573,7 +573,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Close the Direct3D 12 and OpenGL gaps in lighting, reflections, effects, temporal processing, 3D previews
   and HUD caching. Compare captures and frame times with full Vulkan using `tools/renderer_parity.py`, then
   check sustained play, zoning and recovery (docs/unknowns.md, Experimental rendering).
-- [ ] Remove the Linux and macOS startup dependency on the Vulkan module for OpenGL runs.
+- [x] Remove the client and runtime link dependency on the Vulkan module on every platform.
+- [ ] Verify OpenGL-only installs on macOS and Linux hardware through startup, zone changes, recovery and exit.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.
 - [x] Reuse synchronized character poses and stream nearby opaque HD character colours on demand.
 - [x] Offer immutable object, flora, sky, weather and particle textures to the Windows GPU broker.

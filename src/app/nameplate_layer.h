@@ -5,9 +5,7 @@
 // so each plate's text runs through a pipeline of ours (shaders/plate_depth.*) that tests every pixel against the
 // scene's depth, bound by ImGui draw callbacks: same frame, pixel exact.
 
-#include <array>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,7 +15,8 @@
 
 #include "game/nameplate_style.h"
 #include "app/nameplate_canvas_painter.h"
-#include "render/vk_context.h"
+
+namespace hailstone::render { struct FrameInfo; }
 
 namespace hailstone::app {
 
@@ -50,17 +49,18 @@ struct NameplateDrawStyle {
 
 class NameplateLayer {
 public:
-    // When the pipeline cannot be made (a missing shader) the log says so and the plates are drawn plain.
     NameplateLayer() = default; // Plain labels without the optional scene depth pass.
-    NameplateLayer(render::VkContext& vk, const std::filesystem::path& shader_dir);
-    ~NameplateLayer();
+    virtual ~NameplateLayer() = default;
     NameplateLayer(const NameplateLayer&) = delete;
     NameplateLayer& operator=(const NameplateLayer&) = delete;
 
     // Starts a frame of plates on `dl`; `view`: the 3D view in window pixels (x, y, width, height), `near_plane` and
     // `far_plane` the projection's (they give the scene's view depth from its depth buffer).
-    void begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane, float far_plane,
-               double animation_time);
+    virtual void begin(const render::FrameInfo&, ImDrawList* dl, const glm::vec4&, float, float,
+                       double animation_time) {
+        dl_ = dl;
+        animation_time_ = animation_time;
+    }
     bool draw(const NameplateText& plate);
     // The name's box under pos: the widest line by the lines' height (what the overlap rules measure).
     glm::vec2 size_of(const NameplateText& plate) const;
@@ -75,50 +75,20 @@ public:
     // The alpha where the scene hides text: 0 (the viewer's default) drops it; only the viewer's test sets it.
     void set_occluded_alpha(float alpha) { occluded_alpha_ = alpha; }
 
+protected:
+    virtual bool bind_depth(const NameplateText&) { return false; }
+    bool usable_ = false;
+    float occluded_alpha_ = 0.0f;
+    ImDrawList* dl_ = nullptr;
+    double animation_time_ = 0.0;
+
 private:
-    static constexpr std::uint32_t kMaxPlates = 1024; // a frame's, each with its own parameters in the buffer
-    struct Params {
-        glm::vec4 view;  // the view on the framebuffer, pixels
-        glm::vec4 depth; // the depth terms, the plate's depth, the margin
-        glm::vec4 extra; // the alpha of text behind the scene
-    };
-    struct Callback {
-        NameplateLayer* layer;
-        std::uint32_t index;
-    };
-    static void bind(const ImDrawList*, const ImDrawCmd* cmd);
-    void create(const std::filesystem::path& shader_dir);
     bool paint(const NameplateText& plate) const;
     ImFont* font() const;
     float name_size(const NameplateText& plate) const; // the name's text size in ImGui pixels
 
-    render::VkContext* vk_ = nullptr;
-    VkDevice device_ = VK_NULL_HANDLE;
-    VmaAllocator allocator_ = nullptr;
-    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE; // set 2: the depth and the parameters
-    VkDescriptorSetLayout font_layout_ = VK_NULL_HANDLE; // set 0, as ImGui's: its font texture (an image)
-    VkDescriptorSetLayout sampler_layout_ = VK_NULL_HANDLE; // set 1, as ImGui's: the sampler it binds
-    VkDescriptorPool pool_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkPipeline pipeline_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, render::VkContext::kFramesInFlight> sets_{};
-    std::array<VkBuffer, render::VkContext::kFramesInFlight> buffers_{};
-    std::array<VmaAllocation, render::VkContext::kFramesInFlight> allocations_{};
-    std::array<void*, render::VkContext::kFramesInFlight> mapped_{};
-    VkDeviceSize stride_ = 0;
-
-    bool usable_ = false; // the pipeline was made
     bool depth_test_ = true;
-    float occluded_alpha_ = 0.0f;
     NameplateDrawStyle style_;
-    // This frame's.
-    std::uint32_t slot_ = 0;
-    ImDrawList* dl_ = nullptr;
-    glm::vec4 view_{0.0f};
-    glm::vec2 depth_terms_{0.0f};
-    std::uint32_t plates_ = 0;
-    bool flushed_ = false;
-    double animation_time_ = 0.0;
 };
 
 } // namespace hailstone::app

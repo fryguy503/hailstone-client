@@ -54,17 +54,17 @@ public:
 
     // `zone` must outlive this (its archives give the textures and it holds the plants).
     FloraRenderer(VkContext& vk, const assets::Zone& zone, const std::filesystem::path& shader_dir);
-    ~FloraRenderer();
+    virtual ~FloraRenderer();
     FloraRenderer(const FloraRenderer&) = delete;
     FloraRenderer& operator=(const FloraRenderer&) = delete;
 
     // How far the plants are drawn: kFloraReach .. kMaxFloraReach (display.flora_distance).
-    void set_reach(float reach);
+    virtual void set_reach(float reach);
     float reach() const { return reach_; }
     // Grow plants on the extra ground only while the land round the zone is drawn.
-    void set_distant(bool show);
+    virtual void set_distant(bool show);
     // How thick the lawn is: kMinGrassDensity .. kMaxGrassDensity (display.grass_density).
-    void set_density(float density);
+    virtual void set_density(float density);
     float density() const { return density_; }
 
     // Cover the zone's files do not hold (the server's doors and objects, a campfire; assets::FloraCover), asked
@@ -76,17 +76,17 @@ public:
     void set_cover(CoverSource source) { cover_ = std::move(source); }
     // Grows again the grown tiles whose square, with assets::kFloraCoverMargin round it, touches [lo, hi] (cover
     // there came or went). Each keeps its plants until its new ones have grown, nearest first.
-    void regrow(glm::vec2 lo, glm::vec2 hi);
+    virtual void regrow(glm::vec2 lo, glm::vec2 hi);
 
     // Who the plants bend away from (Hailstone's own): xyz a foot, w how far round it (the player, the spawns walking
     // through the grass); at most kMaxPushers, nearest first. Kept until changed.
-    void set_pushers(std::span<const glm::vec4> pushers);
+    virtual void set_pushers(std::span<const glm::vec4> pushers);
 
     // The plants within reach() of `camera`, nearest tiles first, opaque, just after VkContext::begin_translucent
     // (its depth copy holds the ground without them, for the target ring) and before the water. `lighting`: the frame's (modern: lit in the shaders with the sun's shadow, the
     // sky, the lamps and the haze; classic: the scene's ambient and sun). Returns how many were drawn.
-    std::uint32_t draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, double seconds,
-                       const SceneLighting& lighting, bool modern);
+    virtual std::uint32_t draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
+                               double seconds, const SceneLighting& lighting, bool modern);
 
 private:
     void create_pipelines(const std::filesystem::path& shader_dir);

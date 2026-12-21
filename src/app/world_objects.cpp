@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/world_objects.h"
 
 #include "app/debug_hide.h"
@@ -95,7 +96,7 @@ std::optional<assets::Mesh> mds_mesh(std::span<const std::byte> data, const std:
 } // namespace
 
 WorldObjects::WorldObjects(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir)
-    : game_(game), renderer_(std::make_unique<render::ObjectRenderer>(vk, shader_dir)) {}
+    : game_(game), renderer_(render::make_scene_resource<render::ObjectRenderer>(vk, shader_dir)) {}
 
 WorldObjects::WorldObjects(render::Renderer& renderer, const GameDir& game, const std::filesystem::path&)
     : game_(game), portable_(std::make_unique<render::PortableObjects>(renderer)) {}

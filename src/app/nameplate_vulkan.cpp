@@ -1,6 +1,8 @@
 #include "app/nameplate_layer.h"
 
 #include <algorithm>
+#include <array>
+#include <filesystem>
 #include <cmath>
 #include <cfloat>
 #include <cstring>
@@ -9,10 +11,58 @@
 
 #include "core/log.h"
 #include "render/pipeline_objects.h"
+#include "render/vk_context.h"
+#include "ui/scene_services.h"
 
 namespace hailstone::app {
 
-NameplateLayer::NameplateLayer(render::VkContext& vk, const std::filesystem::path& shader_dir)
+namespace {
+
+class VulkanNameplates final : public NameplateLayer {
+public:
+    VulkanNameplates(render::VkContext& vk, const std::filesystem::path& shader_dir);
+    ~VulkanNameplates() override;
+    void begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane,
+               float far_plane, double animation_time) override;
+
+private:
+    bool bind_depth(const NameplateText& plate) override;
+    static constexpr std::uint32_t kMaxPlates = 1024; // a frame's, each with its own parameters in the buffer
+    struct Params {
+        glm::vec4 view;  // the view on the framebuffer, pixels
+        glm::vec4 depth; // the depth terms, the plate's depth, the margin
+        glm::vec4 extra; // the alpha of text behind the scene
+    };
+    struct Callback {
+        VulkanNameplates* layer;
+        std::uint32_t index;
+    };
+    static void bind(const ImDrawList*, const ImDrawCmd* cmd);
+    void create(const std::filesystem::path& shader_dir);
+
+    render::VkContext* vk_ = nullptr;
+    VkDevice device_ = VK_NULL_HANDLE;
+    VmaAllocator allocator_ = nullptr;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE; // set 2: the depth and the parameters
+    VkDescriptorSetLayout font_layout_ = VK_NULL_HANDLE; // set 0, as ImGui's: its font texture (an image)
+    VkDescriptorSetLayout sampler_layout_ = VK_NULL_HANDLE; // set 1, as ImGui's: the sampler it binds
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, render::VkContext::kFramesInFlight> sets_{};
+    std::array<VkBuffer, render::VkContext::kFramesInFlight> buffers_{};
+    std::array<VmaAllocation, render::VkContext::kFramesInFlight> allocations_{};
+    std::array<void*, render::VkContext::kFramesInFlight> mapped_{};
+    VkDeviceSize stride_ = 0;
+
+    std::uint32_t slot_ = 0;
+    glm::vec4 view_{0.0f};
+    glm::vec2 depth_terms_{0.0f};
+    std::uint32_t plates_ = 0;
+    bool flushed_ = false;
+};
+
+VulkanNameplates::VulkanNameplates(render::VkContext& vk, const std::filesystem::path& shader_dir)
     : vk_(&vk), device_(vk.device()), allocator_(vk.allocator()) {
     try {
         create(shader_dir);
@@ -24,7 +74,7 @@ NameplateLayer::NameplateLayer(render::VkContext& vk, const std::filesystem::pat
     }
 }
 
-void NameplateLayer::create(const std::filesystem::path& shader_dir) {
+void VulkanNameplates::create(const std::filesystem::path& shader_dir) {
     using render::vk_check;
     const render::VkContext& vk = *vk_;
     // Sets 0 and 1 must be defined as ImGui's are (since 1.92.8 a sampled image, and a sampler of its own, each at
@@ -163,7 +213,7 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
     vk_check(r, "vkCreateGraphicsPipelines (plate depth)");
 }
 
-NameplateLayer::~NameplateLayer() {
+VulkanNameplates::~VulkanNameplates() {
     if (!vk_) return;
     vk_->wait_idle();
     if (pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
@@ -176,7 +226,7 @@ NameplateLayer::~NameplateLayer() {
         if (buffers_[s]) vmaDestroyBuffer(allocator_, buffers_[s], allocations_[s]);
 }
 
-void NameplateLayer::begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane,
+void VulkanNameplates::begin(const render::FrameInfo& frame, ImDrawList* dl, const glm::vec4& view, float near_plane,
                            float far_plane, double animation_time) {
     slot_ = frame.frame_slot;
     dl_ = dl;
@@ -200,10 +250,19 @@ void NameplateLayer::begin(const render::FrameInfo& frame, ImDrawList* dl, const
     vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
 }
 
-void NameplateLayer::bind(const ImDrawList*, const ImDrawCmd* cmd) {
+bool VulkanNameplates::bind_depth(const NameplateText& plate) {
+    if (plates_ >= kMaxPlates - (plate.target ? 0u : 1u)) return false;
+    Params params{view_, glm::vec4(depth_terms_.x, depth_terms_.y, plate.depth, 3.0f), glm::vec4(occluded_alpha_, 0.0f, 0.0f, 0.0f)};
+    std::memcpy(static_cast<char*>(mapped_[slot_]) + plates_ * stride_, &params, sizeof(params));
+    Callback data{this, plates_++};
+    dl_->AddCallback(&VulkanNameplates::bind, &data, sizeof(data)); // ImGui keeps a copy of the data
+    return true;
+}
+
+void VulkanNameplates::bind(const ImDrawList*, const ImDrawCmd* cmd) {
     const auto* data = static_cast<const Callback*>(cmd->UserCallbackData);
     const auto* rs = static_cast<const ImGui_ImplVulkan_RenderState*>(ImGui::GetPlatformIO().Renderer_RenderState);
-    NameplateLayer& l = *data->layer;
+    VulkanNameplates& l = *data->layer;
     // ImGui replays these callbacks after the whole list is built. Flush its contiguous used range once,
     // before binding anything that reads it. On failure the regular ImGui pipeline remains bound.
     if (!l.flushed_) {
@@ -221,4 +280,13 @@ void NameplateLayer::bind(const ImDrawList*, const ImDrawCmd* cmd) {
     vkCmdBindDescriptorSets(rs->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, l.layout_, 2, 1, &l.sets_[l.slot_], 1, &offset);
 }
 
+} // namespace
 } // namespace hailstone::app
+
+namespace hailstone::ui {
+
+std::unique_ptr<app::NameplateLayer> make_nameplates(render::VkContext& vk, const std::filesystem::path& shader_dir) {
+    return std::make_unique<app::VulkanNameplates>(vk, shader_dir);
+}
+
+} // namespace hailstone::ui

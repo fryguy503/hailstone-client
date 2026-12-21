@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/actor_glows.h"
 
 #include <algorithm>
@@ -123,7 +124,7 @@ void ActorGlows::update(float dt, std::span<const ActorEmitters::Actor> actors,
         it = live_.erase(it);
     }
     if (!renderer_ && vk_ && game_ && !live_.empty()) {
-        renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_);
+        renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_);
         // The extensions' textures (their readers are safe on any thread).
         renderer_->set_texture_reader([](const std::string& name) { return game::read_extra_effect_texture(name); },
                                       true);

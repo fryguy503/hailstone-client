@@ -60,7 +60,7 @@ TEST_CASE("Renderer module rejects paths and non-ASCII names before library look
 TEST_CASE("Renderer module refuses a Vulkan table without the native scene interface") {
     auto source = builtin;
     source.name = "vulkan";
-    CHECK_THROWS_WITH(RendererModule::builtin(source, "vulkan"), doctest::Contains("hailstone_vulkan_scene_v2"));
+    CHECK_THROWS_WITH(RendererModule::builtin(source, "vulkan"), doctest::Contains("hailstone_vulkan_scene_v3"));
 }
 
 TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a matching module") {
@@ -93,7 +93,7 @@ TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a
     CHECK(choices.menu()[2].key == "opengl");
     CHECK(choices.menu()[3].key == "metal");
     for (const auto* name : {"vulkan", "rhi_vulkan"})
-        CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("hailstone_vulkan_scene_v2"));
+        CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("hailstone_vulkan_scene_v3"));
 }
 
 #ifdef HAILSTONE_RENDERER_TREE
@@ -124,6 +124,8 @@ TEST_CASE("Renderer module: scene scheduling preserves opaque depth, colour and 
     const RendererChoice choice("vulkan", HAILSTONE_RENDERER_TREE);
     const auto* api = choice.scene();
     REQUIRE(api);
+    REQUIRE(api->services);
+    CHECK(&api->services() == &api->services());
     std::string trace;
     const auto step = [&](char c) { return [&, c] { trace += c; }; };
     const auto lighting = step('l'), previews = step('p'), clouds = step('c'), reflection = step('r'), begin = step('b');

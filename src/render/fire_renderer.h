@@ -29,15 +29,15 @@ public:
     static constexpr std::uint32_t kMaxFires = kMaxFireSources;
 
     FireRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~FireRenderer();
+    virtual ~FireRenderer();
     FireRenderer(const FireRenderer&) = delete;
     FireRenderer& operator=(const FireRenderer&) = delete;
 
     // The flames within `range` of `camera`, after VkContext::begin_translucent. `lighting` gives the haze and the
     // depth copy's terms (set_haze, set_screen); `glow` scales the light (kParticleGlow's role).
-    void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, double seconds,
-              std::span<const FireSource> fires, const SceneLighting& lighting, float range = 1500.0f,
-              float glow = 1.0f);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, double seconds,
+                      std::span<const FireSource> fires, const SceneLighting& lighting, float range = 1500.0f,
+                      float glow = 1.0f);
 
 private:
     void create_pipeline(const std::filesystem::path& shader_dir);

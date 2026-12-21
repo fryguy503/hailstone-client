@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/switch_particles.h"
 
 #include <algorithm>
@@ -204,7 +205,7 @@ void SwitchParticles::update(float dt, const glm::vec3& viewer) {
     // Most zones have no particle switches. Allocate the GPU buffers only once
     // an effect actually starts, outside the network callback and draw frame.
     if (!renderer_ && vk_ && !particles_.emitters().empty()) {
-        renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_);
+        renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_);
         // Safe on the loader's thread: the archive is shared and immutable, and PfsArchive::read is const with scratch
         // of its own (a mapped file's guard is per thread).
         renderer_->set_texture_reader([archive = archive_](const std::string& name) { return archive->read(name); },

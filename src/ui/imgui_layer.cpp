@@ -17,9 +17,10 @@
 
 #include "core/log.h"
 #include "platform/window.h"
+#include "render/scene_services.h"
 #include "render/vk_context.h"
 #include "ui/imgui_renderer.h"
-#include "ui/imgui_vk_textures.h"
+#include "ui/scene_services.h"
 #include "ui/lua/lua_host.h"
 #include "ui/text_floor.h"
 
@@ -286,7 +287,7 @@ struct ImGuiLayer::LiveOverlays {
         }
     }
 
-    void draw(ImDrawList& list, const render::FrameInfo& frame) {
+    void draw(SceneImGui& backend, ImDrawList& list, const render::FrameInfo& frame) {
         if (list.VtxBuffer.empty()) return;
         const auto& viewport = *ImGui::GetMainViewport();
         data.Clear();
@@ -298,13 +299,13 @@ struct ImGuiLayer::LiveOverlays {
         // Use the live atlas list so the backend sees both newly grown pages and pages removed by NewFrame.
         data.Textures = &ImGui::GetIO().Fonts->TexList;
         data.AddDrawList(&list);
-        ImGuiVulkanBackend::draw(data, frame);
+        backend.draw(data, frame);
     }
 };
 
 struct ImGuiLayer::Vulkan {
     render::VkContext& vk;
-    ImGuiVulkanBackend backend{};
+    std::unique_ptr<SceneImGui> backend = vk.services().ui().imgui();
 };
 
 ImGuiLayer::ImGuiLayer(platform::Window& window, render::VkContext& vk, const ImGuiLayerDesc& desc)
@@ -377,7 +378,7 @@ void ImGuiLayer::attach_device() {
         backend_ready_ = true;
         return;
     }
-    vulkan_->backend.attach(vulkan_->vk);
+    vulkan_->backend->attach(vulkan_->vk);
     backend_ready_ = true;
 }
 
@@ -388,7 +389,7 @@ void ImGuiLayer::release_device() {
         backend_ready_ = false;
         return;
     }
-    vulkan_->backend.release(vulkan_->vk);
+    vulkan_->backend->release(vulkan_->vk);
     backend_ready_ = false;
 }
 
@@ -660,7 +661,7 @@ void ImGuiLayer::new_frame() {
         if (vulkan_) vulkan_->vk.wait_idle();
         build_fonts();
     }
-    if (vulkan_) vulkan_->backend.new_frame(vulkan_->vk);
+    if (vulkan_) vulkan_->backend->new_frame(vulkan_->vk);
     apply_pad_navigation();
     ImGui_ImplSDL3_NewFrame();
     feed_pad_pointer();
@@ -848,12 +849,12 @@ void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
     frame_open_ = false;
     ImDrawData* data = draw ? ImGui::GetDrawData() : nullptr;
     if (!cached) {
-        if (data) ImGuiVulkanBackend::draw(*data, frame);
+        if (data) vulkan_->backend->draw(*data, frame);
         return;
     }
 
     if (data && vk.begin_hud_cache(frame)) {
-        const bool captured = ImGuiVulkanBackend::draw(*data, frame);
+        const bool captured = vulkan_->backend->draw(*data, frame);
         vk.end_hud_cache(frame);
         if (!captured) {
             vk.invalidate_hud_cache(); // the next frame must repaint the HUD instead of reusing the empty capture
@@ -861,10 +862,10 @@ void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
         }
         data = nullptr;
     }
-    live_overlays_->draw(live_overlays_->world, frame);
-    if (data) ImGuiVulkanBackend::draw(*data, frame); // allocation failure falls back to direct drawing
+    live_overlays_->draw(*vulkan_->backend, live_overlays_->world, frame);
+    if (data) vulkan_->backend->draw(*data, frame); // allocation failure falls back to direct drawing
     else if (vk.hud_cache_valid()) vk.composite_hud_cache(frame);
-    live_overlays_->draw(live_overlays_->foreground, frame);
+    live_overlays_->draw(*vulkan_->backend, live_overlays_->foreground, frame);
 }
 
 void ImGuiLayer::render(std::vector<render::rhi::Draw>& draws) {

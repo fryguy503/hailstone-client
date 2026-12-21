@@ -12,8 +12,9 @@
 #include "core/log.h"
 #include "game/view_distance.h"
 #include "render/actor_renderer.h"
-#include "render/vk_util.h"
-#include "ui/imgui_vk_textures.h"
+#include "render/scene_services.h"
+#include "render/vk_context.h"
+#include "ui/scene_services.h"
 
 namespace hailstone::app {
 
@@ -22,52 +23,14 @@ ItemPreviewView::ItemPreviewView(render::VkContext& vk, const GameDir& game,
                                  const std::filesystem::path& shader_dir)
     : vk_(vk), game_(game), shader_dir_(shader_dir), library_(std::move(library)) {
     // Its own targets, the colour alone (not the scene's motion and reactive mask).
-    actors_ = std::make_unique<render::ActorRenderer>(vk_, library_, shader_dir, nullptr, false);
+    actors_ = render::make_scene_resource<render::ActorRenderer>(vk_, library_, shader_dir, nullptr, false);
     emitters_ = std::make_unique<ActorEmitters>(vk_, game, shader_dir, false);
     emitters_->set_texture_reader([library = library_](const std::string& name) { return library->read_file(name); }, true);
-    try {
-        create_resolve(shader_dir);
-    } catch (...) {
-        destroy_resolve();
-        throw;
-    }
+    targets_ = vk_.services().ui().preview(vk_, shader_dir);
 }
 
 ItemPreviewView::~ItemPreviewView() {
-    vk_.wait_idle();
-    for (auto& t : targets_) {
-        if (t.set) ui::remove_imgui_texture(t.set);
-        destroy_images(t);
-    }
-    destroy_resolve();
-}
-
-void ItemPreviewView::make_target(Target& t, int width, int height) {
-    if (vk_.frames_begun() < t.retry_frame) return;
-    // A resize must keep the descriptor ImGui has already put on its draw list. Keep the old images usable
-    // until all replacement views have been created, including the extra attachment view.
-    Target next;
-    next.set = t.set;
-    next.resolve_set = t.resolve_set;
-    try {
-        create_target_images(next, width, height);
-        if (!next.set) {
-            next.set = ui::add_imgui_texture(next.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        } else {
-            ui::update_imgui_texture(next.set, next.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        }
-    } catch (const render::DeviceLost& e) {
-        destroy_images(next);
-        vk_.note_device_lost(e.what());
-        return;
-    } catch (const std::exception& e) {
-        destroy_images(next);
-        t.retry_frame = vk_.frames_begun() + 60;
-        log::warn("3D preview resize deferred: {}", e.what());
-        return;
-    }
-    destroy_images(t);
-    t = next;
+    targets_.reset(); // Wait for the preview frame before dropping its actors and effects.
 }
 
 void ItemPreviewView::reset_camera() {
@@ -162,14 +125,7 @@ void* ItemPreviewView::image(int width, int height) {
     want_width_ = std::min(width, 2048);
     want_height_ = std::min(height, 2048);
     want_slot_ = vk_.next_frame_slot();
-    Target& t = targets_[want_slot_];
-    // The descriptor set must exist now; it is drawn later. When add_imgui_texture found none (out of memory for a
-    // pool), nothing is drawn (null) and the set is asked for again on the next call, not the images made again.
-    if (!t.set) {
-        if (!t.out) make_target(t, want_width_, want_height_);
-        else t.set = ui::add_imgui_texture(t.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    return t.set;
+    return targets_->image(want_slot_, want_width_, want_height_);
 }
 
 void ItemPreviewView::control(std::string_view what, float x, float y) {
@@ -228,15 +184,10 @@ std::pair<glm::vec3, glm::vec3> ItemPreviewView::camera() const {
 }
 
 void ItemPreviewView::record(const render::FrameInfo& frame) {
-    const int requested_width = want_width_, requested_height = want_height_;
+    int width = want_width_, height = want_height_;
     want_width_ = want_height_ = 0;
-    if (requested_width == 0 || !model_ || frame.frame_slot != want_slot_) return;
-    Target& t = targets_[frame.frame_slot];
-    if (t.width != requested_width || t.height != requested_height || !t.out)
-        make_target(t, requested_width, requested_height); // this slot's frame is done
-    if (!t.out || !t.set || vk_.device_lost()) return;
-    const int width = t.width, height = t.height;
-    begin_target(frame.cmd, t);
+    if (width == 0 || !model_ || frame.frame_slot != want_slot_) return;
+    if (!targets_->begin(frame, width, height)) return;
 
     // The orbit camera: the model faces +X (yaw 0), seen from in front.
     const float distance = radius_ * 2.4f * zoom_;
@@ -267,7 +218,7 @@ void ItemPreviewView::record(const render::FrameInfo& frame) {
     actors_->draw(frame, proj * view, eye, no_fog, std::span<const render::ActorDraw>(&a, 1));
     emitters_->draw(frame, proj * view, view);
     if (spell_effects_) spell_effects_->draw(frame, proj * view, view);
-    resolve_target(frame.cmd, t);
+    targets_->resolve(frame);
 }
 
 } // namespace hailstone::app

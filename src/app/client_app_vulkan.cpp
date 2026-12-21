@@ -87,7 +87,8 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 const bool light_shadows = modern && zone_ && zone_renderer_ && vk_.point_shadow_slots() > 0;
                 // Animate first. Particle attachments can read their current bones on demand even when the
                 // resulting light list leaves an offscreen actor out of the GPU poses.
-                render::UploadBatch actor_upload(vk_);
+                auto upload = render::make_scene_resource<render::UploadBatch>(vk_);
+                auto& actor_upload = *upload;
                 if (actor_renderer_) {
                     // The actor clip uses the original Yon even with the modern lighting's longer view.
                     actor_renderer_->set_actor_clip(game::actor_clip_distance(actor_clip_plane_, view_.far_plane));
@@ -124,7 +125,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 render::SceneLighting lighting = scene_lighting(scene_light, sky, &moving_lights);
                 std::vector<std::uint32_t> point_builds;
                 if (light_shadows) {
-                    render::sync_point_shadows(point_shadows_, vk_);
+                    vk_.services().sync_point_shadows(point_shadows_, vk_);
                     point_shadows_.set_dynamic(moving_lights, camera_.position);
                     point_builds = point_shadows_.update(zone_->lights, camera_.position, dt, sky);
                 }
@@ -241,7 +242,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     }
                 }
                 if (light_shadows)
-                    render::apply_point_shadows(point_shadows_, vk_, zone_->lights, camera_.position,
+                    vk_.services().apply_point_shadows(point_shadows_, vk_, zone_->lights, camera_.position,
                                                 actor_renderer_.get(), lighting, objects,
                                                 zone_renderer_->shadow_texture_ms());
                 lap.mark("plan point shadows");
@@ -300,13 +301,13 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     water_state_, watering, cover_,
                     render::cover_contents(watering ? zone_renderer_->id() : 0, vk_.shadow_generation(), 0),
                     watering && zone_renderer_->map_moves(render::kWaterLayer));
-                render::record_shadow_maps(vk_, *f, shadow_recorder_.get(), parallel_record_, zone_renderer_.get(),
+                vk_.services().record_shadow_maps(vk_, *f, shadow_recorder_.get(), parallel_record_, zone_renderer_.get(),
                                            actor_renderer_.get(), objects, shadows ? shadow_cascades_drawn_ : 0,
                                            draw_cover, draw_water, &lap);
                 cover_drawn_ = covering;
                 vk_.gpu_pass(*f, "light shadows");
                 if (light_shadows)
-                    render::draw_point_shadows(vk_, *f, point_shadows_, zone_->lights, point_builds, *zone_renderer_,
+                    vk_.services().draw_point_shadows(vk_, *f, point_shadows_, zone_->lights, point_builds, *zone_renderer_,
                                                actor_renderer_.get(), objects);
                 lap.mark("draw point shadows");
                 vk_.gpu_mark(*f, "light shadows");

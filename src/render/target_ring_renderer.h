@@ -55,12 +55,12 @@ struct TargetRingBatch {
 class TargetRingRenderer {
 public:
     TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~TargetRingRenderer();
+    virtual ~TargetRingRenderer();
     TargetRingRenderer(const TargetRingRenderer&) = delete;
     TargetRingRenderer& operator=(const TargetRingRenderer&) = delete;
 
     // After begin_depth_projectors and opaque actors, before begin_translucent replaces the snapshot.
-    void draw(const FrameInfo& frame, const TargetRingView& view, const TargetRingBatch& batch);
+    virtual void draw(const FrameInfo& frame, const TargetRingView& view, const TargetRingBatch& batch);
 
 private:
     explicit TargetRingRenderer(VkContext& vk) : vk_(vk) {}

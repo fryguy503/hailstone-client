@@ -33,20 +33,20 @@ public:
     static constexpr float kNearest = 2.5f;
 
     WeatherRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~WeatherRenderer();
+    virtual ~WeatherRenderer();
     WeatherRenderer(const WeatherRenderer&) = delete;
     WeatherRenderer& operator=(const WeatherRenderer&) = delete;
 
     // The definitions' textures (Resources/Precipitation/<File>.dds); call outside a frame.
-    void load_textures(const GameDir& game, const game::PrecipitationDefinitions& defs);
+    virtual void load_textures(const GameDir& game, const game::PrecipitationDefinitions& defs);
 
     // The field's falling and splashing particles, depth tested against the scene with no depth write. `forward`
     // is the camera's direction, `pixel` the world size of a pixel one unit in front of it (the drops are at least
     // a pixel wide, as the original's), `light` scales the sky's colours (1: as they are), `style` the streaks'
     // length and width.
-    void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, const glm::vec3& forward,
-              float pixel, const game::PrecipitationField& field, float light = 1.0f,
-              const PrecipitationStyle& style = kClassicPrecipitation);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
+                      const glm::vec3& forward, float pixel, const game::PrecipitationField& field, float light = 1.0f,
+                      const PrecipitationStyle& style = kClassicPrecipitation);
 
 private:
     std::uint32_t texture_slot(const std::string& file) const;

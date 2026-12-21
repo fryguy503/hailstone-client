@@ -116,9 +116,11 @@ The two post shaders that gather packed integer AO request HLSL 6.7 syntax from 
 FXC compiles the resulting source to shader model 5.0 like the other passes. Keep the register
 layout in `src/render/d3d12/post_pipelines.inc` in sync with the GLSL bindings.
 
-Modules live under `renderers/` beside the executable. MSVC builds delay-load `renderers/hailstone_vulkan.dll`.
-On Linux and macOS the system loader needs the Vulkan module at startup even when OpenGL is selected.
-Keep the installed layout intact when copying a build.
+Modules live under `renderers/` beside the executable. The client and its shared runtime have no link
+dependency on a renderer module. Only the selected module needs to be present. If you omit Vulkan,
+choose another installed renderer on the command line or in `display.renderer` before starting.
+Keep the shared runtime and modules from the same build together. Vulkan also needs `shaders/`.
+The test executable and GPU probes link the Vulkan module directly to exercise its implementation.
 
 Renderer modules are trusted native code shipped with the client, separate from the gameplay add-on SDK.
 The host opens `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
@@ -128,8 +130,10 @@ module loaded until the device is destroyed.
 
 The Vulkan module exposes two interfaces in the same library.
 
-- The default client checks `hailstone_vulkan_scene_v2` and uses a private C++ interface for the full
-  scene. This requires a matching client and module from the same build and toolchain. The module orders the
+- The default client checks `hailstone_vulkan_scene_v3` and uses a private C++ interface for the full
+  scene. This requires a matching client and module from the same build and toolchain. Its service table
+  creates the device, scene resources and UI backend. Client and viewer adapters still know the scene's
+  C++ types and supply jobs, camera state, assets and visibility decisions. The module orders the
   setup and recording jobs in `src/render/vulkan/module.cpp`, including the different sky, depth and
   water snapshot points used by the game and viewers. It owns shadow recording, the Vulkan commands,
   GPU passes, Volk, VMA and the ImGui Vulkan backend. `VkContext` handles synchronization and presentation.
@@ -139,8 +143,9 @@ The Vulkan module exposes two interfaces in the same library.
 `render::Display` owns the frame transaction. It acquires a target, runs preparation, scene and UI work
 only for a usable frame and submits it. Its public header describes frame targets, settings, timings and
 recovery without including a driver. The client and viewers supply scene data. The private `*_vulkan.cpp`
-adapters build jobs for the same-build scene interface. The client still owns concrete scene resources
-and constructs some of them via `scene_bindings.h`. These C++ types are outside the portable module ABI.
+adapters build jobs for the same-build scene interface. The module creates the resources and supplies
+their operations through `scene_services.h`. The client holds owning pointers and releases them before
+unloading the module. These C++ types are outside the portable module ABI.
 
 The portable client path starts in `src/app/client_app_portable.cpp`. Both scene paths receive the same
 scene time, camera environment and view. `tools/check_renderer_api.py` checks their dependencies.

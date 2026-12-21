@@ -49,6 +49,7 @@ public:
     template<class Create> decltype(auto) bind(Create&& create);
     template<class T, class... Args> std::unique_ptr<T> make(Args&&... args);
     template<class T, class... Args> std::unique_ptr<T> make_scene(Args&&... args);
+    template<class T, class... Args> std::unique_ptr<T> make_resource(Args&&... args);
 
     bool device_lost() const;
     void note_device_lost(std::string_view reason);

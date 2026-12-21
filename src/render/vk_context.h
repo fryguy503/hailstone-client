@@ -50,6 +50,7 @@
 namespace hailstone::render {
 
 class GpuSharedCache;
+struct SceneServices;
 
 // Only the client owns the disk cache and file thread. A module passes an empty
 // set of callbacks and can still use a Vulkan pipeline cache and request_frame.
@@ -174,17 +175,19 @@ public:
     // (ClientApp::recover_device) and a try fails. Nothing can be drawn with it; destroying it destroys nothing.
     struct Unusable {};
     VkContext(platform::VulkanWindowView window, Unusable) noexcept;
-    ~VkContext();
+    virtual ~VkContext();
+    // Resolve native resource factories through the module that owns this device.
+    virtual const SceneServices& services() const;
     VkContext(const VkContext&) = delete;
     VkContext& operator=(const VkContext&) = delete;
 
     // Waits for the frame slot, acquires an image and begins rendering into the scene target, cleared to
     // `clear_color` (display sRGB, as the fog colour is given; converted to linear here).
     // Returns nullopt when nothing can be drawn this frame (minimised, resizing).
-    std::optional<FrameInfo> begin_frame(const glm::vec4& clear_color);
-    std::optional<FrameInfo> begin_frame_commands();
-    void begin_scene(const FrameInfo& frame, const glm::vec4& clear_color);
-    void begin_overlay(const FrameInfo& frame);
+    virtual std::optional<FrameInfo> begin_frame(const glm::vec4& clear_color);
+    virtual std::optional<FrameInfo> begin_frame_commands();
+    virtual void begin_scene(const FrameInfo& frame, const glm::vec4& clear_color);
+    virtual void begin_overlay(const FrameInfo& frame);
     // The screen-space HUD uses the same attachment format as the ordinary overlay. Refresh its transparent image
     // between these calls, then blend it into the ordinary overlay at the HUD's place in the draw order.
     bool hud_cache_supported() const {
@@ -197,12 +200,12 @@ public:
     // instead, for good on some desktops: render/swapchain_size.h).
     VkExtent2D swapchain_made_for() const { return made_for_; }
     void invalidate_hud_cache() { hud_cache_valid_ = false; }
-    bool begin_hud_cache(const FrameInfo& frame);
-    void end_hud_cache(const FrameInfo& frame);
-    void composite_hud_cache(const FrameInfo& frame);
+    virtual bool begin_hud_cache(const FrameInfo& frame);
+    virtual void end_hud_cache(const FrameInfo& frame);
+    virtual void composite_hud_cache(const FrameInfo& frame);
     // Copies opaque depth for translucent effects, plus colour when visible water needs it, then resumes rendering.
     // At most once per frame, inside the scene.
-    void begin_translucent(const FrameInfo& frame, bool copy_color = true);
+    virtual void begin_translucent(const FrameInfo& frame, bool copy_color = true);
     // Read single-sample scene depth in a compute pass between dynamic renderings.
     using DepthPass = std::function<void(VkDescriptorImageInfo)>;
     bool after_zone_depth(const FrameInfo& frame, const DepthPass& pass) {
@@ -210,7 +213,7 @@ public:
     }
     // Snapshot opaque-world depth for projectors before actors are drawn. The
     // later translucent split can refresh both opaque color and depth.
-    bool begin_depth_projectors(const FrameInfo& frame);
+    virtual bool begin_depth_projectors(const FrameInfo& frame);
     bool opaque_depth_snapshot_ready() const { return scene_open_ && opaque_depth_snapshot_ready_; }
     // The zone's light pass (render/zone_light_pass.h): splits the scene's rendering as begin_translucent does, renders
     // `draws` into the zone light target over the scene's depth (loaded and only read; the target not cleared: the
@@ -257,12 +260,12 @@ public:
     // The fog bank past the zone's edge (render/zone_fog.h): its field, uploaded (an invalid one clears it; the zone's,
     // at zone-in), and this frame's view, drawn over the scene as it ends in frames that also gave set_ao_view (the
     // depth's terms are the AO view's); call before begin_overlay.
-    void set_zone_fog_field(const ZoneFogField& field);
+    virtual void set_zone_fog_field(const ZoneFogField& field);
     void set_zone_fog(const ZoneFogView& view) { zone_fog_view_ = view; }
     // This frame's colour grade (render/atmosphere.h ColorGrade: rgb a tint of the linear scene before the tonemap,
     // w the saturation after it); none, or with SceneOptions::color_grade off, leaves the picture as it is.
     void set_color_grade(const glm::vec4& mood) { mood_ = mood; }
-    void set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint_rgb);
+    virtual void set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint_rgb);
     // The temporal upscaler (SceneOptions::upscaler Taa): the NDC offset to put on this frame's scene projection
     // (render/temporal.h jittered), zero without it. Valid from begin_frame_commands. Picking, the name plates and the
     // sun's place on the screen take the projection without it.
@@ -284,24 +287,24 @@ public:
     // Frame generation runs (SceneOptions::frame_gen under a temporal upscaler, its images made).
     bool frame_gen_active() const { return frame_gen_ && overlay_.image != VK_NULL_HANDLE; }
     // Frame generation's counters, pacing and GPU time (the performance window).
-    FrameGenStats frame_gen_stats() const;
+    virtual FrameGenStats frame_gen_stats() const;
     // The passes' GPU time (render/gpu_timer.h), for the performance window: on only while it is asked for (the
     // window open) and the device can time. gpu_mark ends a section after the commands recorded so far; outside a
     // frame, while off, or past kMaxGpuMarks it does nothing. gpu_sections is the last frame read back, and
     // gpu_sections_serial counts the frames read, so a reader adds each one once.
     void set_gpu_timing(bool on) { gpu_timing_ = on && timestamp_capable(); }
     bool timestamp_capable() const { return timestamp_period_ns_ > 0.0f && !gpu_queries_failed_; }
-    void gpu_mark(const FrameInfo& frame, const char* name);
+    virtual void gpu_mark(const FrameInfo& frame, const char* name);
     // Opens the capture tools' label of the pass whose gpu_mark has the same `name` (render/debug_labels.h), on the
     // frame's command buffer; that mark, the next gpu_pass or the frame's end closes it. Done whether or not the
     // passes are timed. Not inside a rendering whose contents are secondary buffers: their jobs carry the label
     // (SceneRecorder::label).
-    void gpu_pass(const FrameInfo& frame, const char* name);
+    virtual void gpu_pass(const FrameInfo& frame, const char* name);
     // A mark inside worker-recorded secondary buffers (render/scene_recorder.h): reserve_gpu_mark takes the frame's
     // next timestamp for `name` on the frame's thread, in the order the commands will run, and returns its query (-1
     // when gpu_mark would write nothing); write_gpu_mark writes it into a secondary buffer, from any thread.
-    int reserve_gpu_mark(const FrameInfo& frame, const char* name);
-    void write_gpu_mark(VkCommandBuffer cmd, int query) const;
+    virtual int reserve_gpu_mark(const FrameInfo& frame, const char* name);
+    virtual void write_gpu_mark(VkCommandBuffer cmd, int query) const;
     std::span<const GpuSection> gpu_sections() const { return gpu_sections_; }
     std::uint64_t gpu_sections_serial() const { return gpu_sections_serial_; }
     // The real frames presented so far and when the last one's vkQueuePresentKHR returned (frame generation's
@@ -370,13 +373,13 @@ public:
     VkDescriptorSet shadow_set() const { return shadow_set_; }
     VkDescriptorSetLayout zone_scene_layout() const { return zone_scene_layout_; }
     VkDescriptorSet lamp_grid(const FrameInfo& frame) const { return frame.lamp_grid ? frame.lamp_grid : empty_grid_; }
-    FrameOutcome end_frame(const FrameInfo& frame);
+    virtual FrameOutcome end_frame(const FrameInfo& frame);
 
     // Call once before the scene renderers are made (their pipelines take the
     // sample count); later calls change the tonemap and exposure, and the
     // sample count only for renderers made after them. The post-process
     // shaders are read from shader_dir.
-    void set_scene_options(const SceneOptions& options, const std::filesystem::path& shader_dir);
+    virtual void set_scene_options(const SceneOptions& options, const std::filesystem::path& shader_dir);
     // The 3D view's rectangle on the window's image, in pixels (/viewport); an empty one is the whole image. The scene
     // target takes its size (made again when that changes, at the next frame); the post pass draws it into the
     // rectangle and clears the rest of the image to black, under the UI.
@@ -412,10 +415,10 @@ public:
     // being recorded: for what a frame in flight, or an upload, may still use. `frames_ahead`: frames not begun yet
     // that may use it too (1 for the UI's textures: ImGui's draw lists are built before their frame begins). Main
     // thread only.
-    void retire(std::function<void()> release, std::uint32_t frames_ahead = 0);
+    virtual void retire(std::function<void()> release, std::uint32_t frames_ahead = 0);
     // False after a loss or renderer restart. Do not create more resources in that case.
-    bool wait_idle();
-    void request_renderer_restart(std::string_view reason, bool disable_sharing = false);
+    virtual bool wait_idle();
+    virtual void request_renderer_restart(std::string_view reason, bool disable_sharing = false);
     bool restart_requested() const { return restart_requested_; }
     bool sharing_disabled() const { return disable_sharing_; }
 
@@ -425,14 +428,14 @@ public:
     // makes the context again.
     bool device_lost() const { return device_lost_; }
     // A renderer can also find the loss while making resources. The first report wins.
-    void note_device_lost(std::string_view where, bool simulated = false);
+    virtual void note_device_lost(std::string_view where, bool simulated = false);
     // Renderer construction only. Do not unwind game updates or frames being recorded.
     void check_device(std::string_view stage) const;
     // The call that found it, for the log.
     const std::string& device_lost_reason() const { return device_lost_reason_; }
     // /debug_gpulost: at the next begin_frame_commands, between frames, the device is waited for (really) and then
     // taken as lost, so recovery can be tried without a GPU reset.
-    void simulate_device_lost();
+    virtual void simulate_device_lost();
     static constexpr VkDeviceSize kMaxStagingInFlight = VkDeviceSize{256} << 20;
     // The frame slot the next begin_frame_commands uses (per-frame resources picked before it, by the UI).
     std::uint32_t next_frame_slot() const { return frame_index_; }
@@ -443,14 +446,14 @@ public:
     // Ordinary screenshots read back after their slot's fence and save on the file thread.
     // Capture waits for readback; JPEG paths retain their metadata comment.
     using ScreenshotMode = render::ScreenshotMode;
-    bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
-                            ScreenshotMode mode = ScreenshotMode::File, std::string comment = {});
+    virtual bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
+                                    ScreenshotMode mode = ScreenshotMode::File, std::string comment = {});
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width, std::string comment) {
         return request_screenshot(std::move(path), max_width, ScreenshotMode::Capture, std::move(comment));
     }
     // Top-first RGBA pixels (alpha 255 unless raw_output), delivered on the calling thread inside end_frame.
     using FrameSink = std::function<void(std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height)>;
-    bool request_frame(FrameSink sink, std::uint32_t max_width = 0);
+    virtual bool request_frame(FrameSink sink, std::uint32_t max_width = 0);
     // With frame generation, the screenshot saves the frame's in-between frame instead of the real one (the viewer's
     // --screenshot-generated; the real one when the frame made none).
     void screenshot_generated(bool on) { screenshot_generated_ = on; }
@@ -463,10 +466,10 @@ public:
     // The GPU in use, for the first start's graphics settings (render/graphics_tier.h); cpu_threads left 0.
     const GpuProfile& gpu_profile() const { return gpu_profile_; }
     // FSR 3.1's passes' mean GPU times (HAILSTONE_FSR3_TIMING); empty without them.
-    std::string fsr3_timing() const;
+    virtual std::string fsr3_timing() const;
     // Each memory heap's use and budget as the allocator sees them (VMA's heap budgets), for the performance window.
     using HeapUse = render::HeapUse;
-    std::vector<HeapUse> heap_use() const;
+    virtual std::vector<HeapUse> heap_use() const;
     std::uint64_t texture_allowance(bool actors, std::uint64_t resident);
 
     // The pipeline cache every pipeline is made with: read from cache/pipelines.bin when the device is made and

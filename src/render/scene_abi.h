@@ -36,13 +36,16 @@ struct SceneJobs {
     SceneJob background, depth, colour, objects, actors, markers, snapshot, foliage, translucent, effects, finish;
 };
 
+struct SceneServices;
+
 struct SceneApi {
     std::uint32_t version;
     void (*prepare)(const SceneSetup&);
     void (*record)(const SceneLayout&, const SceneJobs&);
+    const SceneServices& (*services)();
 };
 
-inline constexpr std::uint32_t kSceneVersion = 2;
+inline constexpr std::uint32_t kSceneVersion = 3;
 using SceneEntry = const SceneApi* (*)() noexcept;
 
 } // namespace hailstone::render

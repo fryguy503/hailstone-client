@@ -121,7 +121,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 for (const auto& fire : meshes) render::add_fire_sources(fire, zone_mesh_fires_);
                 log::info("zone fires: {} flames, {} lights added for them", zone_fires_.size(), lights);
                 if (!display_.portable() && !fire_renderer_ && !render::build_for_device(display_, "FireRenderer", [&] {
-                        fire_renderer_ = display_.make_scene<render::FireRenderer>(shader_dir_);
+                        fire_renderer_ = display_.make_resource<render::FireRenderer>(shader_dir_);
                     })) return;
             }
         }
@@ -151,18 +151,18 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             portable_zone_ = std::make_unique<render::PortableZone>(*renderer, *zone_);
         } else {
             {
-                auto options = render::zone_render_options(game_);
+                auto options = choice_.scene()->services().zone_render_options(game_);
                 options.terrain_cache = terrain_cache_path(server_profile_.id, zone_->name);
                 options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
                 if (!render::build_for_device(display_, "ZoneRenderer", [&] {
-                        zone_renderer_ = display_.make_scene<render::ZoneRenderer>(*zone_, shader_dir_, options);
+                        zone_renderer_ = display_.make_resource<render::ZoneRenderer>(*zone_, shader_dir_, options);
                     })) return;
             }
             display_.reset_history(); // the temporal upscaler's history shows the last zone
             mark("zone renderer");
             try {
                 if (!render::build_for_device(display_, "WorldGeometryRenderer", [&] {
-                        world_geometry_renderer_ = display_.make_scene<render::WorldGeometryRenderer>(shader_dir_);
+                        world_geometry_renderer_ = display_.make_resource<render::WorldGeometryRenderer>(shader_dir_);
                     })) return;
             } catch (const std::exception& e) {
                 world_geometry_renderer_.reset();
@@ -171,7 +171,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             }
             try {
                 if (!render::build_for_device(display_, "WorldDecalRenderer", [&] {
-                        world_decal_renderer_ = display_.make_scene<render::WorldDecalRenderer>(shader_dir_);
+                        world_decal_renderer_ = display_.make_resource<render::WorldDecalRenderer>(shader_dir_);
                     })) return;
             } catch (const std::exception& e) {
                 world_decal_renderer_.reset();
@@ -238,7 +238,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                     portable_foliage_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
                 }
             } else if (!zone_->flora.empty() && !render::build_for_device(display_, "FloraRenderer", [&] {
-                    flora_renderer_ = display_.make_scene<render::FloraRenderer>(*zone_, shader_dir_);
+                    flora_renderer_ = display_.make_resource<render::FloraRenderer>(*zone_, shader_dir_);
                 })) return;
             // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
             flora_campfires_.clear();
@@ -279,7 +279,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             ui_host_.char_library = library.get();
         } else {
             if (!render::build_for_device(display_, "ActorRenderer", [&] {
-                    actor_renderer_ = display_.make_scene<render::ActorRenderer>(library, shader_dir_, std::move(actor_kept_));
+                    actor_renderer_ = display_.make_resource<render::ActorRenderer>(library, shader_dir_, std::move(actor_kept_));
                 })) return;
             ui_host_.char_library = &actor_renderer_->library();
         }
@@ -341,7 +341,7 @@ void ClientApp::set_zone_sky_model(std::uint8_t id) {
             portable_sky_ = std::make_unique<render::PortableSky>(*renderer, *sky, &game_, zone_->name);
         } else {
             render::build_for_device(display_, "SkyRenderer", [&] {
-                sky_renderer_ = display_.make_scene<render::SkyRenderer>(*sky, shader_dir_, &game_,
+                sky_renderer_ = display_.make_resource<render::SkyRenderer>(*sky, shader_dir_, &game_,
                                                                       zone_ ? zone_->name : std::string(), &sky_cache_);
             });
         }

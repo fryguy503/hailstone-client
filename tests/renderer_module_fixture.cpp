@@ -26,6 +26,9 @@ HAILSTONE_FIXTURE_EXPORT const hailstone::render::rhi::Backend* hailstone_render
 }
 
 // A mismatched native scene interface must only affect a Vulkan selection.
-HAILSTONE_FIXTURE_EXPORT const hailstone::render::SceneApi* hailstone_vulkan_scene_v2() noexcept {
-    return nullptr;
+HAILSTONE_FIXTURE_EXPORT const hailstone::render::SceneApi* hailstone_vulkan_scene_v3() noexcept {
+    using namespace hailstone::render;
+    static constexpr SceneApi incomplete{kSceneVersion, [](const SceneSetup&) {},
+        [](const SceneLayout&, const SceneJobs&) {}, nullptr};
+    return &incomplete;
 }

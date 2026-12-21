@@ -177,7 +177,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     if (!render::build_for_device(display_, "recovery UI", [&] { ui_.attach_device(); })) return;
     if (lua_ui_) lua_ui_->invalidate_paint(); // the kept Lua windows drew with the old device's textures
     if (!render::build_for_device(display_, "recovery SpawnRenderer", [&] {
-            spawn_renderer_ = display_.make_scene<render::SpawnRenderer>(shader_dir_);
+            spawn_renderer_ = display_.make_resource<render::SpawnRenderer>(shader_dir_);
         })) return;
     if (!render::build_for_device(display_, "recovery ObjectRenderer", [&] {
             world_objects_ = display_.make_scene<WorldObjects>(game_, shader_dir_);
@@ -193,13 +193,13 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
     if (!render::build_for_device(display_, "recovery spell and actor effects", [&] { make_effect_renderers(); })) return;
     apply_particle_densities();
     if (!render::build_for_device(display_, "recovery WeatherRenderer", [&] {
-            weather_renderer_ = display_.make_scene<render::WeatherRenderer>(shader_dir_);
+            weather_renderer_ = display_.make_resource<render::WeatherRenderer>(shader_dir_);
             if (!display_.device_lost()) load_precipitation();
         })) return;
     if (!render::build_for_device(display_, "recovery scene recorders", [&] {
             if (browser_) web_textures_ = display_.make_scene<ui::WebTextures>();
-            scene_recorder_ = display_.make_scene<render::SceneRecorder>();
-            shadow_recorder_ = display_.make_scene<render::SceneRecorder>(false);
+            scene_recorder_ = display_.make_resource<render::SceneRecorder>();
+            shadow_recorder_ = display_.make_resource<render::SceneRecorder>(false);
         })) return;
 
     // The scene. Character select loads its own again on its next frame (pre_game_loaded_ is false); a zone is

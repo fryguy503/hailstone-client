@@ -108,7 +108,7 @@ class RendererApiTest(unittest.TestCase):
             set(ALIAS "${HAILSTONE_VULKAN_SOURCES}")
             add_library(hailstone_engine STATIC src/game/movement.cpp)
             add_executable(hailstone src/app/main.cpp)
-            target_link_libraries(hailstone_engine PUBLIC hailstone_runtime hailstone_vulkan)
+            target_link_libraries(hailstone_engine PUBLIC hailstone_runtime)
         """
         self.write("CMakeLists.txt", cmake)
         self.assertEqual(self.errors(), "")
@@ -123,6 +123,50 @@ class RendererApiTest(unittest.TestCase):
                 self.assertIn("compiles Vulkan implementation", self.errors())
         self.write("CMakeLists.txt", cmake.replace("src/core/log.cpp", "src/render/vma_impl.cpp"))
         self.assertIn("hailstone_runtime compiles Vulkan implementation", self.errors())
+
+    def test_only_tests_and_gpu_tools_can_link_renderer_targets(self):
+        cmake = """
+            hailstone_renderer(vulkan src/render/vulkan/module.cpp hailstone_runtime imgui)
+            hailstone_renderer(dx12 src/render/d3d12/backend.cpp d3d12 dxgi)
+            hailstone_renderer(another src/render/other/backend.cpp)
+            target_link_libraries(hailstone PRIVATE hailstone_engine)
+            target_link_libraries(hailstone_engine PUBLIC hailstone_runtime Vulkan::Headers volk::volk_headers)
+            add_dependencies(hailstone hailstone_vulkan hailstone_dx12)
+            target_link_libraries(hailstone_gpu_lab PUBLIC hailstone_engine hailstone_vulkan)
+            target_link_libraries(hailstone_tests PRIVATE hailstone_gpu_lab hailstone_vulkan)
+            target_link_libraries(world_geometry_probe PRIVATE hailstone_engine hailstone_vulkan)
+            target_link_options(hailstone_tests PRIVATE /DELAYLOAD:hailstone_vulkan.dll)
+            set_target_properties(hailstone PROPERTIES INSTALL_RPATH "$ORIGIN")
+            set(RENDERER_LIBS hailstone_vulkan)
+            add_library(Provider::Test ALIAS hailstone_dx12)
+        """
+        self.write("CMakeLists.txt", cmake)
+        self.assertEqual(self.errors(), "")
+        for line in ("target_link_libraries(hailstone PRIVATE hailstone_dx12)",
+                     "target_link_libraries(hailstone_engine PUBLIC ${RENDERER_LIBS})",
+                     "target_link_libraries(hailstone_runtime PRIVATE ${ROOT}/renderers/hailstone_vulkan.so)",
+                     "target_link_libraries(hailstone_runtime PRIVATE Vulkan::Vulkan)",
+                     "target_link_libraries(hailstone PRIVATE $<LINK_ONLY:hailstone_another>)",
+                     "target_link_libraries(hailstone PRIVATE Provider::Test)",
+                     "target_link_libraries(hailstone_engine PRIVATE hailstone_gpu_lab)",
+                     "target_link_options(hailstone PRIVATE /DELAYLOAD:HAILSTONE_VULKAN.dll)",
+                     "set_property(TARGET hailstone APPEND PROPERTY LINK_OPTIONS /delayload:hailstone_dx12.dll)",
+                     "set_target_properties(hailstone_engine PROPERTIES LINK_FLAGS /DELAYLOAD:hailstone_vulkan.dll)",
+                     "add_link_options(-lhailstone_vulkan)",
+                     "link_libraries(vulkan-1.lib)"):
+            with self.subTest(line=line):
+                self.write("CMakeLists.txt", cmake + line)
+                self.assertIn("links a renderer into the client", self.errors())
+
+    def test_extension_cannot_link_renderer_into_engine_through_libraries(self):
+        self.write("cmake/extensions/sample.cmake", """
+            hailstone_add_extension(sample SOURCES src/game/sample.cpp LIBRARIES utility TEST_LIBRARIES hailstone_dx12)
+        """)
+        self.assertEqual(self.errors(), "")
+        self.write("cmake/extensions/sample.cmake", """
+            hailstone_add_extension(sample SOURCES src/game/sample.cpp LIBRARIES hailstone_dx12)
+        """)
+        self.assertIn("hailstone_engine links a renderer", self.errors())
 
     def test_direct_calls_are_checked_by_build_target(self):
         self.write("CMakeLists.txt", """

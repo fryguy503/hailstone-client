@@ -81,7 +81,7 @@ std::optional<assets::Image> prepare_immutable_texture_image(const assets::Image
 class UploadBatch {
 public:
     explicit UploadBatch(VkContext& vk) : vk_(vk) {}
-    ~UploadBatch();
+    virtual ~UploadBatch();
     UploadBatch(const UploadBatch&) = delete;
     UploadBatch& operator=(const UploadBatch&) = delete;
 
@@ -104,7 +104,7 @@ public:
     // Mutable/UI uploads continue to use texture(). Unsupported images retain the normal private upload.
     Texture immutable_texture(const assets::Image& image, TextureUse use = TextureUse::Data);
 
-    void submit();
+    virtual void submit();
     void discard(); // release abandoned staging without submitting its commands
 
 private:

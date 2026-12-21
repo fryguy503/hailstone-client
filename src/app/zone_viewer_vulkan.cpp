@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include <algorithm>
 #include <chrono>
 #include <charconv>
@@ -70,6 +71,7 @@
 #include "render/atmosphere.h"
 #include "render/weather_renderer.h"
 #include "app/nameplate_layer.h"
+#include "ui/scene_services.h"
 #include "app/plate_test.h"
 #include "game/collision.h"
 #include "game/zone_names.h"
@@ -86,7 +88,7 @@ namespace hailstone::app::viewer {
 
 struct SceneCrowd : CrowdScene {
     std::unique_ptr<hailstone::render::ActorRenderer> actors;
-    std::optional<hailstone::render::UploadBatch> upload; // a frame's, from animate to pose
+    std::unique_ptr<hailstone::render::UploadBatch> upload; // a frame's, from animate to pose
     // This frame's CPU time in the actor work, and the sums over the timed frames.
     double animate_ms = 0.0, pose_ms = 0.0, light_ms = 0.0;
     double animate_sum = 0.0, pose_sum = 0.0, total_sum = 0.0;
@@ -100,7 +102,7 @@ struct SceneCrowd : CrowdScene {
                  const hailstone::game::ViewDistance& view, float dt) {
         using namespace hailstone;
         const auto t0 = Clock::now();
-        upload.emplace(vk);
+        upload = hailstone::render::make_scene_resource<hailstone::render::UploadBatch>(vk);
         // The original's Yon and the default clip planes (no eqclient.ini here), as the client's defaults.
         actors->set_actor_clip(game::actor_clip_distance(game::kDefaultActorClipPlane, view.far_plane));
         actors->set_shadow_reach(camera.position, game::shadow_clip_distance(game::kDefaultShadowClipPlane));
@@ -178,8 +180,11 @@ struct SceneCrowd : CrowdScene {
 int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone, platform::WindowDesc window_desc) {
     platform::Window window(window_desc);
     app::apply_window_icon(window);
-    render::VkContext vk(window, opts.validation, render::load_upscaler_setting(opts.upscaler_name, platform::upscalers_dir(),
-                                                                             platform::cache_dir() / "upscalers"));
+    const auto& api = pipeline.services();
+    auto provider = api.load_upscaler_setting(opts.upscaler_name, platform::upscalers_dir(),
+                                               platform::cache_dir() / "upscalers");
+    auto context = api.context(window, opts.validation, std::move(provider), {}, render::default_vk_context_io());
+    auto& vk = *context;
     std::filesystem::path shader_dir = platform::shaders_dir();
     vk.set_scene_options(opts.scene, shader_dir);
     if (opts.no_vsync) vk.set_vsync(render::VkContext::Vsync::Off);
@@ -196,7 +201,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         std::size_t lights = assets::add_fire_lights(*zone, fires);
         for (const auto& fire : fires) render::add_fire_sources(fire, opts.fires);
         log::info("zone fires: {} flames, {} lights added for them", fires.size(), lights);
-        if (opts.modern && !opts.no_fire) fire_renderer = std::make_unique<render::FireRenderer>(vk, shader_dir);
+        if (opts.modern && !opts.no_fire) fire_renderer = render::make_scene_resource<render::FireRenderer>(vk, shader_dir);
     }
 
     std::unique_ptr<render::FloraRenderer> flora_renderer;
@@ -216,11 +221,11 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     render::FlyCamera camera;
     if (zone) {
         const GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
-        auto options = render::zone_render_options(game);
+        auto options = pipeline.services().zone_render_options(game);
         options.land_trees = !opts.no_land_trees;
         options.terrain_cache = app::terrain_cache_path("viewer", zone->name);
         options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
-        zone_renderer = std::make_unique<render::ZoneRenderer>(vk, *zone, shader_dir, options);
+        zone_renderer = render::make_scene_resource<render::ZoneRenderer>(vk, *zone, shader_dir, options);
         zone_renderer->set_hide_flames(opts.modern);
         zone_renderer->set_lod_scale(opts.tree_detail);
         zone_renderer->set_relief(!opts.no_relief);
@@ -230,7 +235,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5,
                                    land ? &land->lawn : nullptr);
             if (!zone->flora.empty()) {
-                flora_renderer = std::make_unique<render::FloraRenderer>(vk, *zone, shader_dir);
+                flora_renderer = render::make_scene_resource<render::FloraRenderer>(vk, *zone, shader_dir);
                 flora_renderer->set_reach(opts.flora_distance);
                 flora_renderer->set_density(opts.grass_density / 100.0f);
                 if (opts.flora_push) {
@@ -251,7 +256,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     std::unique_ptr<SceneCrowd> crowd;
     if (zone && opts.crowd > 0) {
         if (opts.modern) crowd = make_crowd<SceneCrowd>(opts, *zone, camera, [&](auto library) {
-            return std::make_unique<render::ActorRenderer>(vk, library, shader_dir);
+            return render::make_scene_resource<render::ActorRenderer>(vk, library, shader_dir);
         });
         else log::warn("--crowd needs --lighting modern; no crowd is drawn");
     }
@@ -274,7 +279,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     auto sky_clock = viewer_clock(opts);
     if (zone && opts.sky > 0) {
         if (auto sky = assets::load_sky(open_game_dir(opts.game_dir, opts.classic_dir), opts.sky))
-            sky_renderer = std::make_unique<render::SkyRenderer>(vk, *sky, shader_dir, &sky_game, opts.zone);
+            sky_renderer = render::make_scene_resource<render::SkyRenderer>(vk, *sky, shader_dir, &sky_game, opts.zone);
         if (sky_renderer) sky_renderer->set_time_scale(opts.sky_timescale);
         else
             log::warn("sky {} not found in sky.s3d", opts.sky);
@@ -285,7 +290,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     std::unique_ptr<render::WeatherRenderer> weather_renderer;
     if (zone && opts.weather) {
         auto weather_game = open_game_dir(opts.game_dir, opts.classic_dir);
-        weather_renderer = std::make_unique<render::WeatherRenderer>(vk, shader_dir);
+        weather_renderer = render::make_scene_resource<render::WeatherRenderer>(vk, shader_dir);
         weather.load(*weather_renderer, weather_game, *zone, camera, *opts.weather, opts.weather_age,
                      opts.weather_stopped, opts.time_hour, opts.modern);
     }
@@ -308,7 +313,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         };
         fx_settings = game::spell_particle_settings(value("SpellParticleDensity"), value("SpellParticleOpacity"));
         if (fx_particles && static_cast<std::size_t>(opts.spell_effect) < fx_effects.size())
-            fx_renderer = std::make_unique<render::ParticleRenderer>(vk, fx_game, shader_dir);
+            fx_renderer = render::make_scene_resource<render::ParticleRenderer>(vk, fx_game, shader_dir);
         else
             log::warn("spell effect {} not available", opts.spell_effect);
     }
@@ -329,7 +334,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         bolt_style.server_missile = false;
         if (bolt_style.form != game::ProjectileForm::None && opts.modern) {
             bolts = std::make_unique<game::SpellProjectiles>();
-            bolt_renderer = std::make_unique<render::SpellFxRenderer>(vk, shader_dir);
+            bolt_renderer = render::make_scene_resource<render::SpellFxRenderer>(vk, shader_dir);
             log::info("spell bolt {}: form {} element {}", opts.spell_bolt, static_cast<int>(bolt_style.form),
                       static_cast<int>(bolt_style.element));
         } else {
@@ -346,7 +351,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     if (zone && opts.plate_test) {
         plate_collision = game::CollisionMesh::build(*zone);
         plate_ui = std::make_unique<ui::ImGuiLayer>(window, vk, ui::ImGuiLayerDesc{});
-        plate_layer = std::make_unique<app::NameplateLayer>(vk, shader_dir);
+        plate_layer = pipeline.services().ui().nameplates(vk, shader_dir);
         plate_layer->set_depth_test(!opts.plate_plain);
         plate_layer->set_occluded_alpha(opts.plate_ghost);
     }
@@ -668,13 +673,13 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                         // --spell-effect's glow casts shadows as a spell's does in the client.
                         render::DynamicShadowLights moving;
                         moving.spells = glows;
-                        render::sync_point_shadows(point_shadows, vk);
+                        pipeline.services().sync_point_shadows(point_shadows, vk);
                         point_shadows.set_dynamic(moving, camera.position);
                     }
                     if (vk.point_shadow_slots() > 0)
                         point_builds = crowd ? point_shadows.update(zone->lights, camera.position, dt)
-                                             : render::plan_point_shadows(point_shadows, vk, zone->lights,
-                                                                          camera.position, dt, nullptr, lighting);
+                                             : pipeline.services().plan_point_shadows(point_shadows, vk, zone->lights,
+                                                                          camera.position, dt, nullptr, lighting, nullptr);
                     if (crowd) {
                         // plan_point_shadows in the client's two halves: the crowd is posed between them, so the
                         // lights with characters in reach take live cubes (render/point_shadow_pass.h).
@@ -684,7 +689,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                         crowd->pose(*f, camera.projection(width, height, draw_view.far_plane) * camera.view(), shadows,
                                     reach);
                         if (vk.point_shadow_slots() > 0)
-                            render::apply_point_shadows(point_shadows, vk, zone->lights, camera.position,
+                            pipeline.services().apply_point_shadows(point_shadows, vk, zone->lights, camera.position,
                                                         crowd->actors.get(), lighting, nullptr,
                                                         zone_renderer->shadow_texture_ms());
                     }
@@ -699,8 +704,8 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     vk.gpu_mark(*f, "frame start, uploads");
                     vk.gpu_pass(*f, "light shadows");
                     if (vk.point_shadow_slots() > 0)
-                        render::draw_point_shadows(vk, *f, point_shadows, zone->lights, point_builds, *zone_renderer,
-                                                   crowd ? crowd->actors.get() : nullptr);
+                        pipeline.services().draw_point_shadows(vk, *f, point_shadows, zone->lights, point_builds, *zone_renderer,
+                                                   crowd ? crowd->actors.get() : nullptr, nullptr);
                     vk.gpu_mark(*f, "light shadows");
                     if (!shadows) shadow_cache.invalidate();
                     // Each map only when what it shows has changed (render/cover_map.h).
@@ -712,7 +717,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     const bool draw_water = render::cover_map_stale(
                         water_state, watering, cover, contents,
                         watering && zone_renderer->map_moves(render::kWaterLayer));
-                    render::record_shadow_maps(vk, *f, nullptr, false, zone_renderer.get(),
+                    pipeline.services().record_shadow_maps(vk, *f, nullptr, false, zone_renderer.get(),
                                                crowd ? crowd->actors.get() : nullptr, nullptr,
                                                shadows ? shadow_cascades_drawn : 0, draw_cover, draw_water, nullptr);
                 }

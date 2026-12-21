@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/spell_bolts.h"
 
 #include <algorithm>
@@ -160,7 +161,7 @@ std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& p
 }
 
 SpellBolts::SpellBolts(render::VkContext& vk, const std::filesystem::path& shader_dir)
-    : renderer_(std::make_unique<render::SpellFxRenderer>(vk, shader_dir)) {}
+    : renderer_(render::make_scene_resource<render::SpellFxRenderer>(vk, shader_dir)) {}
 
 SpellBolts::SpellBolts(render::Renderer& renderer, const std::filesystem::path&)
     : portable_(std::make_unique<render::PortableFx>(renderer)) {}

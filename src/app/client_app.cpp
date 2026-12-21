@@ -118,8 +118,8 @@ int ClientApp::run() {
         parallel_record_ = config_.get_bool("display.parallel_record", true);
         particle_offscreen_hold_ = config_.get_bool("display.particle_offscreen_hold", true);
         if (!display_.portable()) {
-            scene_recorder_ = display_.make_scene<render::SceneRecorder>();
-            shadow_recorder_ = display_.make_scene<render::SceneRecorder>(false);
+            scene_recorder_ = display_.make_resource<render::SceneRecorder>();
+            shadow_recorder_ = display_.make_resource<render::SceneRecorder>(false);
         }
     }
     // --bench (app/frame_bench.h): frames timed in the settled zone, one log line, then the client leaves as a

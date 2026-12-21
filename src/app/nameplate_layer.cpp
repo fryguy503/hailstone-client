@@ -3,20 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
-#include <cstring>
 
 namespace hailstone::app {
 
 bool NameplateLayer::draw(const NameplateText& plate) {
     if (plate.canvas && (!supports_canvas() || plate.canvas->hide)) return false;
-    if (usable_ && depth_test_ && !plate.through_walls && plates_ >= kMaxPlates - (plate.target ? 0u : 1u)) return false;
-    if (!usable_ || !depth_test_ || plate.through_walls) {
-        return paint(plate);
-    }
-    Params params{view_, glm::vec4(depth_terms_.x, depth_terms_.y, plate.depth, 3.0f), glm::vec4(occluded_alpha_, 0.0f, 0.0f, 0.0f)};
-    std::memcpy(static_cast<char*>(mapped_[slot_]) + plates_ * stride_, &params, sizeof(params));
-    Callback data{this, plates_++};
-    dl_->AddCallback(&NameplateLayer::bind, &data, sizeof(data)); // ImGui keeps a copy of the data
+    if (!usable_ || !depth_test_ || plate.through_walls) return paint(plate);
+    if (!bind_depth(plate)) return false;
     const bool painted = paint(plate);
     dl_->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);   // and ImGui's own pipeline again
     return painted;

@@ -20,11 +20,14 @@ class SceneDevice {
 public:
     SceneDevice(platform::VulkanWindowView window, bool validation, DeviceOptions options,
                 std::unique_ptr<UpscalerProvider> provider, VkContextIO io);
-    ~SceneDevice();
-    void discard(platform::VulkanWindowView window);
-    void recreate(platform::VulkanWindowView window, bool validation, DeviceOptions options,
-                  std::unique_ptr<UpscalerProvider> provider, VkContextIO io);
-    FrameInfo* acquire(bool timing);
+    virtual ~SceneDevice();
+    // Let the module supply the context reference. Calling through the value
+    // member directly lets a host compiler bypass the module's virtual dispatch.
+    virtual VkContext& vk() { return context; }
+    virtual void discard(platform::VulkanWindowView window);
+    virtual void recreate(platform::VulkanWindowView window, bool validation, DeviceOptions options,
+                          std::unique_ptr<UpscalerProvider> provider, VkContextIO io);
+    virtual FrameInfo* acquire(bool timing);
     VkContext context;
 
 private:

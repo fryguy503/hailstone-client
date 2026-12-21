@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/zone_particles.h"
 
 #include <algorithm>
@@ -92,7 +93,7 @@ ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const s
                              const assets::Zone& zone)
     : ZoneParticles(zone) {
     if (empty()) return;
-    renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
+    renderer_ = render::make_scene_resource<render::ParticleRenderer>(vk, game, shader_dir);
     renderer_->set_texture_reader([&zone](const std::string& name) { return zone.read_file(name); });
 }
 

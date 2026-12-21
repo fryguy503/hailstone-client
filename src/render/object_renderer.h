@@ -76,12 +76,12 @@ public:
     }
 
     ObjectRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~ObjectRenderer();
+    virtual ~ObjectRenderer();
     ObjectRenderer(const ObjectRenderer&) = delete;
     ObjectRenderer& operator=(const ObjectRenderer&) = delete;
 
     // Between frames on a zone change. The pipelines and the white fallback texture belong to the device.
-    void clear_models();
+    virtual void clear_models();
 
     // Returns a handle now. Reads finish here, CPU work can overlap the rest of the frame and prepare finishes
     // uploads before shadows or scenery use the model. BMP textures get the WLD meshes' bottom-origin rows (TextureOptions::
@@ -93,7 +93,7 @@ public:
     // If waiting geometry exceeds the budget, prepare can reacquire the mesh on the frame thread
     // when it actually has a dispatch slot. The callback never runs on a worker or during teardown.
     using ReloadMesh = std::function<assets::Mesh()>;
-    int stream_model(assets::Mesh mesh, FileReader read, float radius, ReloadMesh reload = {});
+    virtual int stream_model(assets::Mesh mesh, FileReader read, float radius, ReloadMesh reload = {});
     std::size_t waiting_bytes() const { return waiting_bytes_; }
     std::size_t pending_count() const { return waiting_.size() + pending_models_.size(); }
     std::size_t visible_pending() const { return visible_pending_; }
@@ -102,19 +102,20 @@ public:
               const game::ViewDistance& view, std::span<const Instance> instances);
     // draw in two halves, so the shadows can be drawn between them: prepare writes this frame's model matrices and
     // each instance's bounds (before VkContext::begin_scene), draw_prepared records the scene pass.
-    void prepare(const FrameInfo& frame, std::span<const Instance> instances, const glm::mat4* view_proj = nullptr);
-    void draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                       const game::ViewDistance& view, ObjectPhase phase = ObjectPhase::All);
+    virtual void prepare(const FrameInfo& frame, std::span<const Instance> instances,
+                         const glm::mat4* view_proj = nullptr);
+    virtual void draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                               const game::ViewDistance& view, ObjectPhase phase = ObjectPhase::All);
     // The prepared instances' opaque and alpha-tested parts into shadow cascade `cascade` (the cascades from the
     // last set_lighting), between VkContext::begin_shadow_cascade and end_shadow_cascade. With kCoverLayer, their
     // opaque parts alone into the cover map (render/cover_map.h), so their roofs keep the rain and snow off what is
     // under them; nothing into the water map.
-    void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
+    virtual void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
     void draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height);
     void draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height);
     // What draw_shadow draws into the cover map, as a number that changes when it does: the casters in the map's box
     // (from the last set_lighting), their models and where they stand.
-    std::uint64_t cover_signature() const;
+    virtual std::uint64_t cover_signature() const;
     // Whether a prepared instance reaches within `radius` of `light`; and those that do into face `face` of the
     // light's shadow cube (render/point_shadows.h), between VkContext::begin_point_shadow and end_point_shadow.
     bool any_in_reach(const glm::vec3& light, float radius) const;
@@ -143,7 +144,7 @@ public:
     // never cast shadows.
     void set_hide_flames(bool hide) { hide_flames_ = hide; }
     // The prepared instances' flames, where they stand (a door's campfire, a dropped campfire), appended to `out`.
-    void prepared_fires(std::vector<assets::ZoneFire>& out) const;
+    virtual void prepared_fires(std::vector<assets::ZoneFire>& out) const;
 
 private:
     explicit ObjectRenderer(VkContext& vk);

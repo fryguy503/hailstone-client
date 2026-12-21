@@ -1,6 +1,13 @@
 #include "app/item_preview_view.h"
 
+#include <array>
+
+#include "core/log.h"
 #include "render/pipeline_objects.h"
+#include "render/vk_context.h"
+#include "render/vk_util.h"
+#include "ui/imgui_vk_textures.h"
+#include "ui/scene_services.h"
 
 namespace hailstone::app {
 
@@ -28,9 +35,120 @@ VkImage make_image(VmaAllocator allocator, VkFormat format, VkImageUsageFlags us
     return image;
 }
 
-} // namespace
+// All native handles, including the per-frame ImGui descriptor sets, stay
+// with the device that created them.
+class VulkanPreviewTargets final : public ItemPreviewTargets {
+public:
+    VulkanPreviewTargets(render::VkContext& vk, const std::filesystem::path& shader_dir);
+    ~VulkanPreviewTargets() override;
+    void* image(std::uint32_t slot, int width, int height) override;
+    bool begin(const render::FrameInfo& frame, int& width, int& height) override;
+    void resolve(const render::FrameInfo& frame) override;
 
-void ItemPreviewView::create_resolve(const std::filesystem::path& shader_dir) {
+private:
+    struct Target {
+        int width = 0, height = 0;
+        VkImage msaa = VK_NULL_HANDLE, resolve = VK_NULL_HANDLE, depth = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
+        VmaAllocation msaa_alloc = VK_NULL_HANDLE, resolve_alloc = VK_NULL_HANDLE, depth_alloc = VK_NULL_HANDLE,
+                      out_alloc = VK_NULL_HANDLE;
+        VkImageView msaa_view = VK_NULL_HANDLE, resolve_view = VK_NULL_HANDLE, depth_view = VK_NULL_HANDLE,
+                    out_view = VK_NULL_HANDLE, out_attachment_view = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE; // ImGui's
+        VkDescriptorSet resolve_set = VK_NULL_HANDLE;
+        bool drawn = false; // the out image has been through a frame (shader-read layout)
+        std::uint64_t retry_frame = 0;
+    };
+    void make_target(Target& t, int width, int height);
+    void create_target_images(Target& t, int width, int height);
+    void destroy_images(Target& t);
+    void create_resolve(const std::filesystem::path& shader_dir);
+    void destroy_resolve();
+    void begin_target(VkCommandBuffer cmd, const Target& t);
+    void resolve_target(VkCommandBuffer cmd, Target& t);
+
+    render::VkContext& vk_;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout resolve_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool resolve_pool_ = VK_NULL_HANDLE;
+    VkPipelineLayout resolve_layout_ = VK_NULL_HANDLE;
+    VkPipeline resolve_pipeline_ = VK_NULL_HANDLE;
+    std::array<Target, render::VkContext::kFramesInFlight> targets_{};
+};
+
+VulkanPreviewTargets::VulkanPreviewTargets(render::VkContext& vk, const std::filesystem::path& shader_dir)
+    : vk_(vk) {
+    try {
+        create_resolve(shader_dir);
+    } catch (...) {
+        destroy_resolve();
+        throw;
+    }
+}
+
+VulkanPreviewTargets::~VulkanPreviewTargets() {
+    vk_.wait_idle();
+    for (auto& t : targets_) {
+        if (t.set) ui::remove_imgui_texture(t.set);
+        destroy_images(t);
+    }
+    destroy_resolve();
+}
+
+void VulkanPreviewTargets::make_target(Target& t, int width, int height) {
+    if (vk_.frames_begun() < t.retry_frame) return;
+    // A resize must keep the descriptor ImGui has already put on its draw list. Keep the old images usable
+    // until all replacement views have been created, including the extra attachment view.
+    Target next;
+    next.set = t.set;
+    next.resolve_set = t.resolve_set;
+    try {
+        create_target_images(next, width, height);
+        if (!next.set) {
+            next.set = ui::add_imgui_texture(next.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } else {
+            ui::update_imgui_texture(next.set, next.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    } catch (const render::DeviceLost& e) {
+        destroy_images(next);
+        vk_.note_device_lost(e.what());
+        return;
+    } catch (const std::exception& e) {
+        destroy_images(next);
+        t.retry_frame = vk_.frames_begun() + 60;
+        log::warn("3D preview resize deferred: {}", e.what());
+        return;
+    }
+    destroy_images(t);
+    t = next;
+}
+
+void* VulkanPreviewTargets::image(std::uint32_t slot, int width, int height) {
+    Target& t = targets_[slot];
+    // The descriptor set must exist now; it is drawn later. When add_imgui_texture found none (out of memory for a
+    // pool), nothing is drawn (null) and the set is asked for again on the next call, not the images made again.
+    if (!t.set) {
+        if (!t.out) make_target(t, width, height);
+        else t.set = ui::add_imgui_texture(t.out_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    return t.set;
+}
+
+bool VulkanPreviewTargets::begin(const render::FrameInfo& frame, int& width, int& height) {
+    Target& t = targets_[frame.frame_slot];
+    if (t.width != width || t.height != height || !t.out)
+        make_target(t, width, height); // this slot's frame is done
+    if (!t.out || !t.set || vk_.device_lost()) return false;
+    width = t.width;
+    height = t.height;
+    begin_target(frame.cmd, t);
+    return true;
+}
+
+void VulkanPreviewTargets::resolve(const render::FrameInfo& frame) {
+    resolve_target(frame.cmd, targets_[frame.frame_slot]);
+}
+
+void VulkanPreviewTargets::create_resolve(const std::filesystem::path& shader_dir) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -119,7 +237,7 @@ void ItemPreviewView::create_resolve(const std::filesystem::path& shader_dir) {
     vkDestroyShaderModule(device, vertex, nullptr);
 }
 
-void ItemPreviewView::destroy_resolve() {
+void VulkanPreviewTargets::destroy_resolve() {
     const VkDevice device = vk_.device();
     if (resolve_pipeline_) vkDestroyPipeline(device, resolve_pipeline_, nullptr);
     if (resolve_layout_) vkDestroyPipelineLayout(device, resolve_layout_, nullptr);
@@ -133,7 +251,7 @@ void ItemPreviewView::destroy_resolve() {
     resolve_set_layout_ = VK_NULL_HANDLE;
 }
 
-void ItemPreviewView::destroy_images(Target& t) {
+void VulkanPreviewTargets::destroy_images(Target& t) {
     VkDevice d = vk_.device();
     VmaAllocator a = vk_.allocator();
     auto drop = [&](VkImage& image, VmaAllocation& alloc, VkImageView& view) {
@@ -153,7 +271,7 @@ void ItemPreviewView::destroy_images(Target& t) {
     t.drawn = false;
 }
 
-void ItemPreviewView::create_target_images(Target& t, int width, int height) {
+void VulkanPreviewTargets::create_target_images(Target& t, int width, int height) {
     VmaAllocator a = vk_.allocator();
     VkDevice d = vk_.device();
     const VkSampleCountFlagBits samples = vk_.scene_samples();
@@ -182,7 +300,7 @@ void ItemPreviewView::create_target_images(Target& t, int width, int height) {
     t.height = height;
 }
 
-void ItemPreviewView::begin_target(VkCommandBuffer cmd, const Target& t) {
+void VulkanPreviewTargets::begin_target(VkCommandBuffer cmd, const Target& t) {
     const int width = t.width, height = t.height;
     using render::image_barrier;
     const bool msaa = t.msaa != VK_NULL_HANDLE;
@@ -232,7 +350,7 @@ void ItemPreviewView::begin_target(VkCommandBuffer cmd, const Target& t) {
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
 
-void ItemPreviewView::resolve_target(VkCommandBuffer cmd, Target& t) {
+void VulkanPreviewTargets::resolve_target(VkCommandBuffer cmd, Target& t) {
     using render::image_barrier;
     vkCmdEndRendering(cmd);
 
@@ -268,4 +386,14 @@ void ItemPreviewView::resolve_target(VkCommandBuffer cmd, Target& t) {
     t.drawn = true;
 }
 
+} // namespace
 } // namespace hailstone::app
+
+namespace hailstone::ui {
+
+std::unique_ptr<app::ItemPreviewTargets> make_preview_targets(render::VkContext& vk,
+                                                            const std::filesystem::path& shader_dir) {
+    return std::make_unique<app::VulkanPreviewTargets>(vk, shader_dir);
+}
+
+} // namespace hailstone::ui

@@ -39,6 +39,7 @@ STL = re.compile(r"\bstd::(?:vector|array|span|(?:unordered_)?(?:map|set)|string
                  r"(?:shared|unique|weak)_ptr|function|optional|filesystem)\b")
 CALL = re.compile(
     r"^\s*(hailstone_renderer|hailstone_add_extension|target_link_libraries|target_sources|"
+    r"target_link_options|link_libraries|add_link_options|set_target_properties|set_property|"
     r"add_library|add_executable|set|list)\s*\(([^)]*)\)",
     re.I | re.M,
 )
@@ -79,15 +80,27 @@ def cmake_calls(root: Path):
         for cmd, body in CALL.findall(cmake):
             args = body.replace('"', '').replace(';', ' ').split()
             if cmd.lower() == "hailstone_add_extension":
-                # cmake/Extensions.cmake adds SOURCES to the engine, TESTS to hailstone_tests.
-                if "SOURCES" not in args:
+                # Only SOURCES and LIBRARIES reach the client in cmake/Extensions.cmake.
+                section = ""
+                for arg in args[1:]:
+                    if arg in {"SOURCES", "TESTS", "LIBRARIES", "TEST_LIBRARIES"}:
+                        section = arg
+                    elif section in {"SOURCES", "LIBRARIES"}:
+                        command = "target_sources" if section == "SOURCES" else "target_link_libraries"
+                        yield command, ["hailstone_engine", arg]
+            elif cmd.lower() in {"link_libraries", "add_link_options"}:
+                yield "target_link_libraries", ["hailstone", *args]
+            elif cmd.lower() in {"set_property", "set_target_properties"}:
+                if cmd.lower() == "set_property" and args[:1] != ["TARGET"]:
                     continue
-                sources = []
-                for arg in args[args.index("SOURCES") + 1:]:
-                    if arg in {"TESTS", "LIBRARIES", "TEST_LIBRARIES"}:
-                        break
-                    sources.append(arg)
-                yield "target_sources", ["hailstone_engine", *sources]
+                # LINK_FLAGS includes MSVC's /DELAYLOAD, which still creates an import.
+                for i, arg in enumerate(args):
+                    if re.fullmatch(r"(?:INTERFACE_)?LINK_(?:OPTIONS|LIBRARIES|FLAGS(?:_\w+)?)", arg):
+                        for target in args:
+                            if target in {"PROPERTY", "PROPERTIES"}:
+                                break
+                            if target not in {"TARGET", "APPEND", "APPEND_STRING"}:
+                                yield "target_link_options", [target, *args[i + 1:]]
             else:
                 yield cmd.lower(), args
 
@@ -107,6 +120,7 @@ def check_targets(root: Path, modules: set[str], errors: list[str]) -> None:
     lists = {}
     client = {}
     vulkan = set(VULKAN_GLUE)
+    links = {}
 
     def expand(items):
         # Resolve simple list aliases when they are defined, as CMake does.
@@ -128,12 +142,15 @@ def check_targets(root: Path, modules: set[str], errors: list[str]) -> None:
                 lists.setdefault(args[1], []).extend(list(expand(args[2:])))
             continue
         target = "hailstone_" + args[0] if cmd == "hailstone_renderer" else args[0]
+        if cmd in {"target_link_libraries", "target_link_options"} or (
+                cmd == "add_library" and args[1:2] == ["ALIAS"]):
+            links.setdefault(target, []).extend(expand(args[1:]))
         if target not in targets and target not in CLIENT_TARGETS:
             continue
         for arg in expand(args[1:]):
             file = source_path(arg)
             if target in CLIENT_TARGETS:
-                if cmd == "target_link_libraries":
+                if cmd in {"target_link_libraries", "target_link_options"}:
                     continue
                 if file:
                     client.setdefault(file, set()).add(target)
@@ -148,6 +165,24 @@ def check_targets(root: Path, modules: set[str], errors: list[str]) -> None:
                     target != "hailstone_vulkan" and re.search(r"\bhailstone_runtime\b", arg)) or (
                     file and not module_dependency(targets[target], file)):
                 errors.append(f"CMakeLists.txt: {cmd}({args[0]} ...) pulls client code into a renderer via {arg}")
+
+    # A module must be optional at process start, including on ELF with
+    # eager binding. Follow local link dependencies and aliases, but not
+    # add_dependencies (build ordering) or header-only Vulkan targets.
+    names = "|".join(re.escape(name) for name in targets)
+    forbidden = re.compile(rf"(?<!\w)(?:-l|lib)?(?:{names}|Vulkan::Vulkan|vulkan(?:-1)?)(?![\w:])", re.I)
+    pending = list(CLIENT_TARGETS)
+    visited = set()
+    while pending:
+        target = pending.pop()
+        if target in visited:
+            continue
+        visited.add(target)
+        for arg in links.get(target, ()):
+            if forbidden.search(arg):
+                errors.append(f"CMakeLists.txt: {target} links a renderer into the client via {arg}")
+            else:
+                pending.extend(token for token in re.findall(r"[\w.-]+(?:::[\w.-]+)*", arg) if token in links)
 
     # Inspect only the actual client translation units. The diagnostic GPU lab
     # and test probes are separate executables and may issue their own calls.

@@ -1,6 +1,7 @@
 // ClientApp: Text overlay, nameplates and the Lua UI host glue.
 
 #include "app/client_app_internal.h"
+#include "ui/scene_services.h"
 #include "app/nameplate_layer.h"
 #include "app/nameplate_canvas_context.h"
 #include "app/nameplate_manager_observation.h"
@@ -134,7 +135,10 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // plain.
     if (!plate_layer_) {
         if (display_.portable()) plate_layer_ = std::make_unique<NameplateLayer>();
-        else plate_layer_ = display_.make_scene<NameplateLayer>(shader_dir_);
+        else {
+            auto& ctx = render::SceneBindings::context(display_);
+            plate_layer_ = ctx.services().ui().nameplates(ctx, shader_dir_);
+        }
     }
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
                         far_plane, seconds);

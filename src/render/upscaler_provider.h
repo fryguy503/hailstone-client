@@ -96,7 +96,7 @@ public:
     // is for a newer ABI.
     static std::unique_ptr<UpscalerProvider> load(const std::filesystem::path& upscalers_dir, std::string_view name,
                                                   std::string& error, const std::filesystem::path& load_from = {});
-    ~UpscalerProvider();
+    virtual ~UpscalerProvider();
     UpscalerProvider(const UpscalerProvider&) = delete;
     UpscalerProvider& operator=(const UpscalerProvider&) = delete;
 
@@ -107,7 +107,7 @@ public:
     const std::filesystem::path& loaded_folder() const { return loaded_folder_; }
     bool sharpens() const { return (flags_ & HAILSTONE_UPSCALER_SHARPENS) != 0; }
     // Borrowed until the next call into the provider.
-    std::span<const HailstoneUiContribution* const> ui_contributions() const;
+    virtual std::span<const HailstoneUiContribution* const> ui_contributions() const;
 
     // Each false means the provider is out (logged); the caller drops it.
     bool instance_requirements(std::vector<std::string>& extensions, std::uint32_t& min_api_version);

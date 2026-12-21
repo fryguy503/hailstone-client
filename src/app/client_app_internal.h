@@ -431,7 +431,7 @@ public:
         }
         world_objects_ = display_.make<WorldObjects>(game_, shader_dir_);
         if (!display_.portable()) {
-            spawn_renderer_ = display_.make_scene<render::SpawnRenderer>(shader_dir_);
+            spawn_renderer_ = display_.make_resource<render::SpawnRenderer>(shader_dir_);
             make_target_ring_renderer();
         }
         log_memory("startup: world objects");
@@ -1489,7 +1489,7 @@ public:
         log_memory("startup: spell particles");
         apply_particle_densities();
         if (!display_.portable()) {
-            weather_renderer_ = display_.make_scene<render::WeatherRenderer>(shader_dir_);
+            weather_renderer_ = display_.make_resource<render::WeatherRenderer>(shader_dir_);
         } else {
             portable_weather_ = std::make_unique<render::PortableWeather>(*display_.portable());
         }

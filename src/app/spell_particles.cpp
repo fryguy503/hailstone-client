@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/spell_particles.h"
 
 #include <algorithm>
@@ -108,7 +109,7 @@ SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const
     bind_collision(std::move(collision));
     auto reader = load_effects(game, scene);
     if (particles_.empty()) return;
-    renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir, scene);
+    renderer_ = render::make_scene_resource<render::ParticleRenderer>(vk, game, shader_dir, scene);
     if (reader) renderer_->set_texture_reader(std::move(reader), true);
 }
 

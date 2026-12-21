@@ -304,6 +304,7 @@ set(HAILSTONE_VULKAN_SOURCES
   src/render/vulkan/frame_buffers.cpp
   src/render/vulkan/passes.cpp
   src/render/vulkan/scene_device.cpp
+  src/render/vulkan/scene_services.cpp
   src/render/vulkan/scene_shadows.cpp
   src/render/vulkan/ui_resources.cpp
   src/render/weather_renderer.cpp
@@ -1253,7 +1254,7 @@ hailstone_separate_symbols(hailstone_runtime)
 
 function(hailstone_renderer name source)
   if(name STREQUAL "vulkan")
-    # The native scene extension also has a private same-toolchain C++ interface.
+    # Only the tests and GPU lab link this module to exercise native resources.
     add_library(hailstone_${name} SHARED ${source})
   else()
     add_library(hailstone_${name} MODULE ${source})
@@ -1265,7 +1266,9 @@ function(hailstone_renderer name source)
     LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>
     RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>)
   if(APPLE)
-    set_target_properties(hailstone_${name} PROPERTIES SUFFIX ".dylib")
+    set_target_properties(hailstone_${name} PROPERTIES SUFFIX ".dylib" INSTALL_RPATH "@loader_path/..")
+  elseif(UNIX)
+    set_target_properties(hailstone_${name} PROPERTIES INSTALL_RPATH "$ORIGIN/..")
   endif()
   hailstone_separate_symbols(hailstone_${name})
   add_dependencies(hailstone hailstone_${name})
@@ -1286,13 +1289,11 @@ set_target_properties(hailstone_vulkan PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 add_dependencies(hailstone_vulkan hailstone_shaders hailstone_fsr3_shaders hailstone_smaa_shaders)
 if(MSVC)
   target_compile_definitions(hailstone_vulkan PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(hailstone PRIVATE delayimp)
-  target_link_options(hailstone PRIVATE /DELAYLOAD:hailstone_vulkan.dll)
 elseif(UNIX AND NOT APPLE AND NOT HAILSTONE_SANITIZE)
   target_link_options(hailstone_runtime PRIVATE "LINKER:--no-undefined")
   target_link_options(hailstone_vulkan PRIVATE "LINKER:--no-undefined")
 endif()
-target_link_libraries(hailstone_engine PUBLIC hailstone_runtime hailstone_vulkan)
+target_link_libraries(hailstone_engine PUBLIC hailstone_runtime)
 
 set(volk_probes
     tests/vulkan_render_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
@@ -1310,6 +1311,8 @@ if(WIN32)
       COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:${library}> ${HAILSTONE_TREE_DIR}
       VERBATIM)
   endforeach()
+  # The test and probe executables live in the build root. The client and
+  # installed trees get the module only under renderers/.
   add_custom_command(TARGET hailstone_vulkan POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:hailstone_vulkan> $<TARGET_FILE_DIR:hailstone_runtime>
     VERBATIM)
@@ -1348,7 +1351,7 @@ if(APPLE)
     hailstone_renderer(metal src/render/metal/backend.mm
       "-framework Foundation" "-framework Metal" "-framework QuartzCore")
     set_target_properties(hailstone_metal PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON
-      OBJCXX_EXTENSIONS OFF INSTALL_RPATH "@loader_path/..")
+      OBJCXX_EXTENSIONS OFF)
     target_compile_options(hailstone_metal PRIVATE -fobjc-arc)
     include(src/render/metal/Shaders.cmake)
   endif()
@@ -1358,7 +1361,7 @@ add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${HAILSTONE_SHADER_OUT} $<TARGET_FILE_DIR:hailstone>/shaders)
 if(WIN32)
   add_custom_command(TARGET hailstone POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<FILTER:$<TARGET_RUNTIME_DLLS:hailstone>,EXCLUDE,hailstone_vulkan> $<TARGET_FILE_DIR:hailstone>
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:hailstone> $<TARGET_FILE_DIR:hailstone>
     COMMAND_EXPAND_LISTS)
 endif()
 # The Lua UI packs (ui/<name>) next to the executable, kept in step with the source (cmake/SyncUiPacks.cmake): a
@@ -1389,12 +1392,10 @@ endif()
 # plugin is its own component (cmake --install build --component examples), and so are the server plugins when
 # checked out (--component nms, --component projecttriune). A release ships neither: they are add-ons.
 if(APPLE)
-  set_target_properties(hailstone PROPERTIES INSTALL_RPATH "@executable_path;@executable_path/renderers")
-  set_target_properties(hailstone_vulkan PROPERTIES INSTALL_RPATH "@loader_path/..")
+  set_target_properties(hailstone PROPERTIES INSTALL_RPATH "@executable_path")
   set_target_properties(imgui hailstone_runtime PROPERTIES INSTALL_RPATH "@loader_path")
 elseif(UNIX)
-  set_target_properties(hailstone PROPERTIES INSTALL_RPATH "$ORIGIN;$ORIGIN/renderers")
-  set_target_properties(hailstone_vulkan PROPERTIES INSTALL_RPATH "$ORIGIN/..")
+  set_target_properties(hailstone PROPERTIES INSTALL_RPATH "$ORIGIN")
   set_target_properties(imgui hailstone_runtime PROPERTIES INSTALL_RPATH "$ORIGIN")
 endif()
 install(TARGETS hailstone RUNTIME DESTINATION .)
@@ -1420,7 +1421,7 @@ if(HAILSTONE_MOLTENVK_DYLIB)
   install(FILES ${HAILSTONE_MOLTENVK_LICENSE} RENAME MoltenVK-LICENSE.txt DESTINATION .)
 endif()
 if(WIN32)
-  install(FILES $<FILTER:$<TARGET_RUNTIME_DLLS:hailstone>,EXCLUDE,hailstone_vulkan> DESTINATION .)
+  install(FILES $<TARGET_RUNTIME_DLLS:hailstone> DESTINATION .)
 elseif(TARGET SDL3-shared)
   get_target_property(hailstone_sdl_imported SDL3-shared IMPORTED)
   if(NOT hailstone_sdl_imported)
@@ -1456,6 +1457,7 @@ foreach(tool ${HAILSTONE_TOOLS})
   endif()
   target_link_libraries(${tool} PRIVATE hailstone_engine)
 endforeach()
+target_link_libraries(world_geometry_probe PRIVATE hailstone_vulkan)
 # Local package preparation uses the same validation and transaction installer as Add-ons.
 add_executable(hailstone_addon_install_local EXCLUDE_FROM_ALL tools/addon_install_local.cpp ${HAILSTONE_WIN_MANIFEST})
 target_compile_options(hailstone_addon_install_local PRIVATE ${HAILSTONE_WARNINGS})
@@ -1478,7 +1480,7 @@ add_library(hailstone_gpu_lab STATIC
   src/platform/gpu_external_memory_export.cpp)
 target_include_directories(hailstone_gpu_lab PUBLIC tools)
 target_compile_options(hailstone_gpu_lab PRIVATE ${HAILSTONE_WARNINGS})
-target_link_libraries(hailstone_gpu_lab PUBLIC hailstone_engine)
+target_link_libraries(hailstone_gpu_lab PUBLIC hailstone_engine hailstone_vulkan)
 if(WIN32)
   target_link_libraries(hailstone_gpu_lab PUBLIC bcrypt)
 endif()
@@ -2184,7 +2186,8 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_SHARED_CACHE_PROBE="$<TARGET_FILE:hailstone_shared_cache_probe>")
   target_compile_options(hailstone_tests PRIVATE ${HAILSTONE_WARNINGS})
   add_dependencies(hailstone_tests hailstone_probe_shaders)
-  target_link_libraries(hailstone_tests PRIVATE hailstone_engine hailstone_gpu_lab hailstone_texpack doctest::doctest)
+  target_link_libraries(hailstone_tests PRIVATE hailstone_engine hailstone_gpu_lab hailstone_vulkan
+    hailstone_texpack doctest::doctest)
   # Full and short tables, ABI 1, and a library with only retired entry points.
   add_library(ExtendRetired MODULE tests/plugins/ExtendTest.c)
   target_compile_definitions(ExtendRetired PRIVATE HAILSTONE_TEST_RETIRED)

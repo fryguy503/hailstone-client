@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/portable_model.h"
 
 #include <stdexcept>
@@ -24,10 +25,12 @@ namespace {
 class VulkanModels final : public ModelRenderer {
 public:
     VulkanModels(const render::SceneApi& pipeline, const ModelScene& scene)
-        : pipeline_(pipeline), scene_(scene), vk_(scene.window, scene.validation), shaders_(platform::shaders_dir()) {
+        : pipeline_(pipeline), scene_(scene),
+          context_(pipeline.services().context(scene.window, scene.validation, nullptr, {}, render::default_vk_context_io())),
+          vk_(*context_), shaders_(platform::shaders_dir()) {
         if (scene.viewer) vk_.set_scene_options(scene.viewer->scene, shaders_);
         else vk_.set_scene_options(render::SceneOptions{}, shaders_);
-        if (scene.zone) zone_ = std::make_unique<render::ZoneRenderer>(vk_, *scene.zone, shaders_);
+        if (scene.zone) zone_ = render::make_scene_resource<render::ZoneRenderer>(vk_, *scene.zone, shaders_);
         trim();
         if (scene.viewer) {
             emitters_ = std::make_unique<ActorEmitters>(vk_, scene.game, shaders_);
@@ -41,7 +44,7 @@ public:
     void trim() override {
         spell_.reset();
         actors_.reset();
-        actors_ = std::make_unique<render::ActorRenderer>(vk_, scene_.library, shaders_);
+        actors_ = render::make_scene_resource<render::ActorRenderer>(vk_, scene_.library, shaders_);
     }
 
     ActorEmitters& emitters() override { return *emitters_; }
@@ -55,7 +58,7 @@ public:
     bool begin(const game::ParticleSystem* particles, bool, int& width, int& height) override {
         if (particles) {
             if (!spell_) {
-                spell_ = std::make_unique<render::ParticleRenderer>(vk_, scene_.game, shaders_);
+                spell_ = render::make_scene_resource<render::ParticleRenderer>(vk_, scene_.game, shaders_);
                 spell_->set_texture_reader([](const std::string& name) {
                     return game::read_extra_effect_texture(name);
                 }, true);
@@ -101,7 +104,7 @@ public:
             actors_->set_lighting(lighting);
             actors_->prepare(*frame_, draws);
             if (lighting.shadow_params.x > 0.0f)
-                render::record_shadow_maps(vk_, *frame_, nullptr, false, zone_.get(), actors_.get(), nullptr,
+                pipeline_.services().record_shadow_maps(vk_, *frame_, nullptr, false, zone_.get(), actors_.get(), nullptr,
                                            (1u << render::kShadowCascades) - 1u, false, false, nullptr);
         };
         const auto reflection = [&] {
@@ -148,7 +151,8 @@ public:
 private:
     const render::SceneApi& pipeline_;
     ModelScene scene_;
-    render::VkContext vk_;
+    std::unique_ptr<render::VkContext> context_;
+    render::VkContext& vk_;
     std::filesystem::path shaders_;
     std::optional<render::FrameInfo> frame_;
     std::unique_ptr<render::ZoneRenderer> zone_;

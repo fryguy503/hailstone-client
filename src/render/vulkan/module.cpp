@@ -9,6 +9,9 @@
 #endif
 
 namespace hailstone::render {
+
+const SceneServices& scene_services();
+
 namespace {
 
 void prepare(const SceneSetup& jobs) {
@@ -47,7 +50,7 @@ void record(const SceneLayout& layout, const SceneJobs& jobs) {
     jobs.finish();
 }
 
-constexpr SceneApi scene{kSceneVersion, prepare, record};
+constexpr SceneApi scene{kSceneVersion, prepare, record, scene_services};
 
 } // namespace
 } // namespace hailstone::render
@@ -56,6 +59,6 @@ HAILSTONE_RENDER_EXPORT const hailstone::render::rhi::Backend* hailstone_rendere
     return &hailstone::render::rhi::vulkan_backend();
 }
 
-HAILSTONE_RENDER_EXPORT const hailstone::render::SceneApi* hailstone_vulkan_scene_v2() noexcept {
+HAILSTONE_RENDER_EXPORT const hailstone::render::SceneApi* hailstone_vulkan_scene_v3() noexcept {
     return &hailstone::render::scene;
 }

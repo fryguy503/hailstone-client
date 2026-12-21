@@ -3,10 +3,10 @@
 #include <cstring>
 
 #include "core/log.h"
+#include "render/scene_services.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
-#include "render/vulkan/ui_resources.h"
-#include "ui/imgui_vk_textures.h"
+#include "ui/scene_services.h"
 #include "ui/ui_textures.h"
 #include "web/browser_host.h"
 
@@ -35,7 +35,7 @@ struct WebTextures::Portable {
 WebTextures::WebTextures(render::Renderer& renderer) : portable_(std::make_unique<Portable>(renderer)) {}
 
 WebTextures::WebTextures(render::VkContext& vk) : vk_(&vk), staging_(render::VkContext::kFramesInFlight) {
-    sampler_ = render::create_ui_sampler(vk);
+    sampler_ = vk.services().ui().create_sampler(vk, nullptr);
 }
 
 WebTextures::~WebTextures() {
@@ -43,8 +43,8 @@ WebTextures::~WebTextures() {
     vk_->wait_idle();
     for (auto& [key, e] : entries_) destroy(e);
     for (auto& [frame, e] : retired_) destroy(e);
-    for (Staging& s : staging_) s.buffer.destroy(vk_->allocator());
-    render::destroy_ui_sampler(*vk_, sampler_);
+    for (Staging& s : staging_) vk_->services().ui().destroy_web_staging(*vk_, s.buffer);
+    vk_->services().ui().destroy_sampler(*vk_, sampler_);
 }
 
 WebTextures::View WebTextures::texture(std::uint32_t tab, web::Layer layer) const {
@@ -64,13 +64,13 @@ WebTextures::Entry WebTextures::make(std::uint16_t width, std::uint16_t height) 
     Entry e;
     e.width = width;
     e.height = height;
-    render::create_web_image(*vk_, width, height, e.image, e.allocation, e.view);
+    vk_->services().ui().create_web_image(*vk_, width, height, e.image, e.allocation, e.view);
     return e;
 }
 
 void WebTextures::destroy(Entry& e) {
-    if (e.set) ui::remove_imgui_texture(e.set);
-    render::destroy_web_image(*vk_, e.image, e.allocation, e.view);
+    if (e.set) vk_->services().ui().remove_texture(e.set);
+    vk_->services().ui().destroy_web_image(*vk_, e.image, e.allocation, e.view);
     e = Entry{};
 }
 
@@ -189,7 +189,7 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                 }
             }
             // add_imgui_texture found no descriptor set (out of memory for a pool): tried again until one is made.
-            if (e.image && !e.set) e.set = ui::add_imgui_texture(e.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (e.image && !e.set) e.set = vk_->services().ui().add_texture(e.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (!e.ready || e.refresh) dirty = {{0, 0, img.width, img.height}};
             if (dirty.empty()) continue;
             Job job{&e, &img, {}};
@@ -220,7 +220,7 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
     };
 
     Staging& s = staging_[frame.frame_slot]; // this slot's last frame is done (begin_frame_commands waited for it)
-    if (VkResult result = render::ensure_web_staging(*vk_, total, s.buffer, s.mapped); result != VK_SUCCESS)
+    if (VkResult result = vk_->services().ui().ensure_web_staging(*vk_, total, s.buffer, s.mapped); result != VK_SUCCESS)
         return defer(result, "create web staging buffer");
     auto* dst = static_cast<std::byte*>(s.mapped);
     for (const Job& job : jobs) {
@@ -234,12 +234,12 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                             row);
         }
     }
-    if (VkResult result = render::flush_web_staging(*vk_, s.buffer, total); result != VK_SUCCESS)
+    if (VkResult result = vk_->services().ui().flush_web_staging(*vk_, s.buffer, total); result != VK_SUCCESS)
         return defer(result, "flush browser pixels");
 
     for (Job& job : jobs) {
         Entry& e = *job.entry;
-        render::copy_web_pixels(frame.cmd, s.buffer.buffer, e.image, e.ready, job.regions);
+        vk_->services().ui().copy_web_pixels(frame.cmd, s.buffer.buffer, e.image, e.ready, job.regions);
         e.ready = true;
         e.refresh = false;
     }

@@ -9,9 +9,9 @@
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "render/gpu.h"
+#include "render/scene_services.h"
 #include "render/vk_context.h"
-#include "render/vulkan/ui_resources.h"
-#include "ui/imgui_vk_textures.h"
+#include "ui/scene_services.h"
 #include "ui/ui_textures.h"
 
 namespace hailstone::ui {
@@ -43,7 +43,7 @@ struct SpellIconCache::Sheet {
 SpellIconCache::SpellIconCache(render::Renderer& renderer, const GameDir& game) : renderer_(&renderer), game_(game) {}
 
 SpellIconCache::SpellIconCache(render::VkContext& vk, const GameDir& game) : vk_(&vk), game_(game) {
-    sampler_ = render::create_ui_sampler(vk, "spell icons");
+    sampler_ = vk.services().ui().create_sampler(vk, "spell icons");
 }
 
 SpellIconCache::~SpellIconCache() {
@@ -51,10 +51,9 @@ SpellIconCache::~SpellIconCache() {
     vk_->wait_idle();
     for (auto& [n, s] : sheets_) {
         if (!s) continue;
-        if (s->set) ui::remove_imgui_texture(s->set);
-        s->texture.destroy(vk_->device(), vk_->allocator());
+        vk_->services().ui().destroy(*vk_, s->set, s->texture);
     }
-    render::destroy_ui_sampler(*vk_, static_cast<VkSampler>(sampler_));
+    vk_->services().ui().destroy_sampler(*vk_, static_cast<VkSampler>(sampler_));
 }
 
 const SpellIconCache::Sheet* SpellIconCache::sheet(int number) {
@@ -79,17 +78,11 @@ const SpellIconCache::Sheet* SpellIconCache::sheet(int number) {
                 }
                 return (sheets_[number] = std::move(s)).get();
             }
-            render::UploadBatch batch(*vk_);
-            s->texture = batch.texture(rgba);
-            batch.submit();
-            s->set = ui::add_imgui_texture(s->texture.view,
-                                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            s->set = vk_->services().ui().upload(*vk_, rgba, s->texture);
             if (!s->set) {
                 log::warn("spell icons: no descriptor left for {}", name);
                 // Its upload may still be on the GPU.
-                vk_->retire([texture = s->texture, device = vk_->device(), allocator = vk_->allocator()]() mutable {
-                    texture.destroy(device, allocator);
-                });
+                vk_->services().ui().retire(*vk_, VK_NULL_HANDLE, std::move(s->texture), 0);
                 s.reset();
             }
         } else {

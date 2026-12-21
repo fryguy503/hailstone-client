@@ -22,9 +22,10 @@
 #include "core/sha256.h"
 #include "render/gpu.h"
 #include "render/renderer.h"
+#include "render/scene_services.h"
 #include "render/vk_context.h"
-#include "render/vulkan/ui_resources.h"
-#include "ui/imgui_vk_textures.h"
+#include "ui/scene_services.h"
+#include "ui/texture_ids.h"
 #include "ui/item_windows.h"
 #include "ui/spell_windows.h"
 
@@ -298,7 +299,7 @@ struct UiTextures::Entry {
 UiTextures::UiTextures(render::Renderer& renderer, const GameDir& game) : renderer_(&renderer), game_(game) {}
 
 UiTextures::UiTextures(render::VkContext& vk, const GameDir& game) : vk_(&vk), game_(game) {
-    sampler_ = render::create_ui_sampler(vk, "UI art");
+    sampler_ = vk.services().ui().create_sampler(vk, "UI art");
 }
 
 void UiTextures::collect() { retired_.clear(); }
@@ -308,12 +309,11 @@ UiTextures::~UiTextures() {
     vk_->wait_idle();
     auto destroy = [&](std::unique_ptr<Entry>& e) {
         if (!e) return;
-        if (e->set) ui::remove_imgui_texture(e->set);
-        e->texture.destroy(vk_->device(), vk_->allocator());
+        vk_->services().ui().destroy(*vk_, e->set, e->texture);
     };
     for (auto& [name, f] : files_) destroy(f.entry);
     for (auto& [name, e] : pictures_) destroy(e);
-    render::destroy_ui_sampler(*vk_, static_cast<VkSampler>(sampler_));
+    vk_->services().ui().destroy_sampler(*vk_, static_cast<VkSampler>(sampler_));
 }
 
 bool is_icon_file(std::string_view name) {
@@ -481,10 +481,7 @@ void UiTextures::retire(std::unique_ptr<Entry> e) {
     }
     if (e->set) texture_id_removed(reinterpret_cast<const void*>(e->set));
     // A draw list of the frame being built may hold it: it goes after that frame too.
-    vk_->retire([set = e->set, texture = e->texture, device = vk_->device(), allocator = vk_->allocator()]() mutable {
-        if (set) ui::remove_imgui_texture(set);
-        texture.destroy(device, allocator);
-    }, 1);
+    vk_->services().ui().retire(*vk_, e->set, std::move(e->texture), 1);
 }
 
 std::unique_ptr<UiTextures::Entry> UiTextures::make(std::span<const std::byte> data, const std::string& what) {
@@ -513,11 +510,7 @@ std::unique_ptr<UiTextures::Entry> UiTextures::upload(assets::Image rgba, const 
             return nullptr;
         }
     }
-    render::UploadBatch batch(*vk_);
-    e->texture = batch.texture(rgba);
-    batch.submit();
-    e->set = ui::add_imgui_texture(e->texture.view,
-                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    e->set = vk_->services().ui().upload(*vk_, rgba, e->texture);
     if (!e->set) {
         log::warn("ui art: no descriptor left for {}", what);
         retire(std::move(e)); // its upload may still be on the GPU

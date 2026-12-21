@@ -31,10 +31,10 @@ struct RendererModule::State {
             throw std::runtime_error("Incompatible renderer ABI for " + name);
         if (expected == "vulkan") {
             const auto query = library.loaded()
-                ? reinterpret_cast<SceneEntry>(library.symbol("hailstone_vulkan_scene_v2")) : nullptr;
+                ? reinterpret_cast<SceneEntry>(library.symbol("hailstone_vulkan_scene_v3")) : nullptr;
             scene = query ? query() : nullptr;
-            if (!scene || scene->version != kSceneVersion || !scene->prepare || !scene->record)
-                throw std::runtime_error("Missing or incompatible hailstone_vulkan_scene_v2. "
+            if (!scene || scene->version != kSceneVersion || !scene->prepare || !scene->record || !scene->services)
+                throw std::runtime_error("Missing or incompatible hailstone_vulkan_scene_v3. "
                                          "Install the Vulkan renderer that came with this client.");
             if (source->surface != rhi::Surface::Vulkan)
                 throw std::runtime_error("Vulkan renderer requires a Vulkan window surface");
