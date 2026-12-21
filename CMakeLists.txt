@@ -1282,6 +1282,13 @@ elseif(UNIX AND NOT APPLE AND NOT HAILSTONE_SANITIZE)
 endif()
 target_link_libraries(hailstone_engine PUBLIC hailstone_runtime hailstone_vulkan)
 
+set(volk_probes
+    tests/vulkan_render_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
+    tests/vulkan_failure_test.cpp tests/vulkan_swapchain_test.cpp src/render/tsnc_probe.cpp src/render/visibility_probe.cpp
+    src/platform/gpu_external_memory_export.cpp tools/gpu_share_probe.cpp tools/gpu_asset_probe.cpp
+    tools/world_geometry_probe.cpp tools/gpu_lab/gpu_asset_view_probe.cpp tools/gpu_lab/gpu_cache_broker.cpp
+    tools/gpu_lab/gpu_share_capabilities.cpp)
+
 if(WIN32)
   # Updating a DLL implementation alone need not relink the importing executable.
   # Keep the development tree and the tests on the same build in that case too.
@@ -1302,11 +1309,12 @@ if(WIN32)
   file(READ "${volk_SOURCE_DIR}/volk.h" volk_import)
   string(REPLACE "extern PFN_vk" "extern __declspec(dllimport) PFN_vk" volk_import "${volk_import}")
   file(CONFIGURE OUTPUT "${volk_import_dir}/volk.h" CONTENT "${volk_import}" @ONLY)
-  set_property(SOURCE tests/vulkan_render_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
-    tests/vulkan_failure_test.cpp tests/vulkan_swapchain_test.cpp src/render/tsnc_probe.cpp src/render/visibility_probe.cpp
-    src/platform/gpu_external_memory_export.cpp tools/gpu_share_probe.cpp tools/gpu_asset_probe.cpp
-    tools/world_geometry_probe.cpp tools/gpu_lab/gpu_asset_view_probe.cpp tools/gpu_lab/gpu_cache_broker.cpp
-    tools/gpu_lab/gpu_share_capabilities.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${volk_import_dir}")
+  set_property(SOURCE ${volk_probes} APPEND PROPERTY INCLUDE_DIRECTORIES "${volk_import_dir}")
+else()
+  # Export a single dispatch table for the GPU tests and lab tools. Use Volk's
+  # C++ namespace so its data cannot interpose the Vulkan loader's C functions.
+  target_compile_definitions(hailstone_vulkan PRIVATE VOLK_DEFAULT_VISIBILITY VOLK_NAMESPACE)
+  set_property(SOURCE ${volk_probes} APPEND PROPERTY COMPILE_DEFINITIONS VOLK_NAMESPACE)
 endif()
 
 option(HAILSTONE_RENDER_OPENGL "Build the OpenGL renderer module" ON)
