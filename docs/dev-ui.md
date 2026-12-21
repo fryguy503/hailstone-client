@@ -30,6 +30,8 @@ The client uses [Dear ImGui](https://github.com/ocornut/imgui) (v1.93.0, fetched
 - `src/core/config.{h,cpp}` and `src/platform/paths.{h,cpp}`: the `key=value` settings file `hailstone.ini` in the Hailstone folder beside the binary (or `~/.config/hailstone`, `%APPDATA%\hailstone` or `~/Library/Application Support/hailstone` when that is not writable; `docs/layout.md`). It names the last server used (`login.profile`).
 - `src/core/server_profile.{h,cpp}`: the saved servers, each a folder `servers/<id>/` with a `server.ini` (name, address, port, username).
   - New, Save and Delete edit them; Login saves the picked one.
+  - **Renderer** in login Settings (Gamepad **More options**) saves `display.renderer` for the next client start.
+    The built-in login form offers the same installed modules. No account or saved server is needed.
   - The username is kept when "Remember username" is ticked. The password never is.
   - The Assets row shows the server's own files folder (`servers/<id>/assets`, Open folder button). Its files replace the asset folder's files of the same name for that server (`GameDir::set_overlay`, applied at Login).
   - The old `login.host`, `login.port` and `login.username` keys become the first saved server.

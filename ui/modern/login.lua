@@ -17,7 +17,7 @@
 --                     Servers       My servers: the saved servers, each one's name, address, interface and files;
 --                                   Save, Delete. Find servers: Hailstone's list of servers (docs/server-index.md),
 --                                   each with Add and the add-ons it needs
---                     Settings      the music, the interface, the game files, the texture pack
+--                     Settings      the music, interface, renderer, game files, texture and animation packs
 --                     Box set       the accounts that log in together, each in a window of its own, and what each
 --                                   plays
 --                     Add-ons       the store and the add-ons installed (docs/addons.md)
@@ -924,6 +924,23 @@ local function settingsCard(view, s, bh)
       detail("Interface", s, function()
         interfaceCombo(view)
         P.Faint("Kept with " .. serverName(view))
+      end)
+    end
+    local renderer = API.settings.Option("renderer")
+    if renderer ~= nil then
+      detail("Renderer", s, function()
+        local choices = API.settings.OptionChoices("renderer")
+        ui.BeginDisabled(#choices == 0)
+        if ui.BeginCombo("##renderer", choices[renderer + 1] or "Not listed") then
+          for i, name in ipairs(choices) do
+            if ui.Selectable(name, i == renderer + 1) and i ~= renderer + 1 then
+              API.settings.SetOption("renderer", i - 1)
+            end
+          end
+          ui.EndCombo()
+        end
+        ui.EndDisabled()
+        P.Faint("Restart Hailstone to apply")
       end)
     end
     if view.gameFolders[1] then

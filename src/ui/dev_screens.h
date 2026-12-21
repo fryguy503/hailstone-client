@@ -337,6 +337,9 @@ struct LoginView {
     std::string ui = "modern";
     // A test login's server (--host/--port): no profile is picked or saved, and the profile controls are hidden.
     bool transient = false;
+    // Installed renderers for the next client start. Independent of the server and account.
+    std::vector<std::string> renderer_choices;
+    int renderer = -1; // a missing module or a selection outside the built-in menu
     // The game files every server's own files go over: the folder in use first, then the ones used before.
     // Picking one returns UseGameFolder with game_choice set; Browse returns BrowseGameFolder (the picker).
     // game_folder_fixed: --game-dir / EQ_GAME_DIR set it, so the row only shows it.

@@ -900,6 +900,24 @@ LoginAction login_screen(LoginView& view) {
     };
     constexpr ImGuiInputTextFlags kEnter = ImGuiInputTextFlags_EnterReturnsTrue;
     const bool picked = view.selected >= 0 && view.selected < static_cast<int>(view.profiles.size());
+    if (!view.renderer_choices.empty()) {
+        label("Renderer");
+        const auto& choices = view.renderer_choices;
+        const bool known = view.renderer >= 0 && view.renderer < static_cast<int>(choices.size());
+        const char* preview = known ? choices[static_cast<std::size_t>(view.renderer)].c_str() : "Other or unavailable";
+        const char* hint = "On next start";
+        ImGui::SetNextItemWidth(field_w - ImGui::CalcTextSize(hint).x - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::BeginCombo("##renderer", preview)) {
+            for (int i = 0; i < static_cast<int>(choices.size()); ++i) {
+                const bool selected = i == view.renderer;
+                if (ImGui::Selectable(choices[static_cast<std::size_t>(i)].c_str(), selected)) view.renderer = i;
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(kDimColor, "%s", hint);
+    }
     // The game files (the asset folder): RoF2 or live, for every server.
     if (!view.game_folders.empty()) {
         label("Game files");

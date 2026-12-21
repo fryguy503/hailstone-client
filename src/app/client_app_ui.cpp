@@ -143,7 +143,11 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
             if (ui_host_.login_action) action = static_cast<ui::LoginAction>(*ui_host_.login_action);
             ui_host_.login_action.reset();
         } else {
+            // A command-line override affects this run only. Show the same saved choice as the Lua packs.
+            const int saved = video_option("renderer").value_or(-1);
+            login_view_.renderer = saved;
             action = ui::login_screen(login_view_);
+            if (login_view_.renderer != saved) set_video_option("renderer", login_view_.renderer);
         }
         switch (action) {
         case ui::LoginAction::Submit: start_login(); break;

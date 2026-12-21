@@ -1595,6 +1595,83 @@ end
     }
 }
 
+TEST_CASE("UI packs: login settings preserve an unlisted renderer until the player picks one for next start") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("ui_pack_login_renderer");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        ui::LoginView login;
+        login.servers_dir = dir / "servers";
+        login.ui = login.default_ui = pack;
+        login.game_folders = {{"/games/rof2", false, true}};
+        std::optional<int> renderer;
+        std::vector<int> writes;
+        Session s(dir, pack, {}, false);
+        s.host.login = &login;
+        s.host.find_option = [&](std::string_view key) { return key == "renderer" ? renderer : std::nullopt; };
+        s.host.option_choices = [](std::string_view key) {
+            return key == "renderer" ? std::vector<std::string>{"Vulkan", "DX12", "OpenGL"} : std::vector<std::string>{};
+        };
+        s.host.set_option = [&](std::string_view key, int value) {
+            if (key != "renderer") return;
+            writes.push_back(value);
+            renderer = value;
+        };
+        lua_State* L = s.lua.state();
+        // Open the modern combo in place, or the gamepad field and its list on the next frame.
+        REQUIRE(luaL_dostring(L, R"lua(
+ui.SetSetting('test.login', 'more')
+local begin, finish, select = ui.BeginCombo, ui.EndCombo, ui.Selectable
+local button, text = ui.InvisibleButton, ui.DrawText
+local opened, row = false, 0
+ui.BeginCombo = function(id, preview, ...)
+  if id == "##renderer" then
+    rendererSeen, rendererLabel = true, preview
+    if pickRenderer then opened = true; return true end
+  end
+  return begin(id, preview, ...)
+end
+ui.EndCombo = function()
+  if opened then opened = false; return end
+  return finish()
+end
+ui.Selectable = function(label, ...)
+  return select(label, ...) or (opened and label == "DX12")
+end
+ui.InvisibleButton = function(id, ...)
+  local hit = button(id, ...)
+  if id == "##renderer" then rendererSeen = true; return hit or pickRenderer end
+  if pickRenderer and id == "##row" then row = row + 1; return hit or row == 2 end
+  return hit
+end
+ui.DrawText = function(x, y, r, g, b, a, label, ...)
+  if label == "Not listed" or label == "DX12" then rendererLabel = label end
+  return text(x, y, r, g, b, a, label, ...)
+end
+)lua") == LUA_OK);
+        s.frames(3);
+        CHECK(s.api.replaces("LoginScreen"));
+        CHECK(luaL_dostring(L, "assert(not rendererSeen)") == LUA_OK); // No renderer option supplied by the host.
+        renderer = -1; // the saved module is outside this install's list
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, "assert(rendererSeen and rendererLabel == 'Not listed')") == LUA_OK);
+        CHECK(writes.empty());
+        REQUIRE(luaL_dostring(L, "pickRenderer = true") == LUA_OK);
+        s.frames(std::string_view(pack) == "modern" ? 1 : 2);
+        REQUIRE(luaL_dostring(L, "pickRenderer = false; rendererLabel = nil") == LUA_OK);
+        s.frames(2);
+        CHECK(writes == std::vector<int>{1});
+        CHECK(luaL_dostring(L, "assert(rendererLabel == 'DX12')") == LUA_OK);
+        CHECK_FALSE(s.host.login_action);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+}
+
 TEST_CASE("UI packs: the login screen's More options pick the texture pack (hs.Option texture_pack)") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(pack);

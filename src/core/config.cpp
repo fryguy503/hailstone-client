@@ -270,7 +270,7 @@ bool Config::is_shared_key(std::string_view key) {
                                                       "window.", "plugins.", "scripts.", "mapfilter.", "chatfilter.",
                                                       "accessibility.", "initial."};
     static constexpr std::string_view kKeys[] = {
-        "display.window_mode", "display.resolution", "display.msaa", "display.smaa", "display.upscaler",
+        "display.window_mode", "display.resolution", "display.renderer", "display.msaa", "display.smaa", "display.upscaler",
         "display.ray_light", "display.gpu_tier", "display.dismissed_overlays", "ui.name", "ui.scale", "ui.cpp_windows",
         "ui.refresh_fps", "ui.skip_unchanged_refreshes", "ui.dev_windows", "ui.perf_window", "ui.perf_log_hitches", "game.fixed_step", "audio.pregame_music",
         "audio.enabled", "audio.soundfont", "audio.mix_ahead", "nav.threads", "nav.prebuild"};

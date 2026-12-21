@@ -2,6 +2,7 @@
 
 ## Unreleased
 - The zone viewer, model viewer and batch image exporter now use the selected renderer. Direct3D 12 adds hardware MSAA where supported. Direct3D 12 and OpenGL improve water shading and recover from device loss between frames.
+- Pick a renderer from Settings on the login screen (More options on Gamepad). The choice applies to every server the next time Hailstone starts.
 - The client loads only the selected renderer. Vulkan remains the default and now ships in `renderers/`. Keep the executable, renderer modules, shared libraries and shaders from the same build together. The old `rhi_vulkan` setting selects full Vulkan.
 - Mac developers can build the experimental native Metal module with `-DHAILSTONE_RENDER_METAL=ON`. It still needs testing on a Mac.
 - Try experimental Direct3D 12 on Windows with `--renderer dx12` or OpenGL with `--renderer opengl`. Both support modern HDR shading, directional shadows, water reflections, foliage and spell effects. Direct3D 12 now adds atmospheric skies, volumetric clouds, water refraction, ambient occlusion, multiscale bloom, SMAA, camera TAA and FSR 1. FSR 3 and 3D item previews still require Vulkan. See [renderer modules](docs/graphics.md#renderer-modules) for the full list.

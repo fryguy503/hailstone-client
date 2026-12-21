@@ -574,7 +574,7 @@ TEST_CASE("Settings files: a command-line flag's value holds for the run and is 
 
 TEST_CASE("Settings files: the keys a character's settings leave in hailstone.ini") {
     for (const char* key : {"assets.path", "addons.index", "update.skip", "login.profile", "login.last_world.x",
-                            "window.x", "display.window_mode", "display.resolution", "display.msaa",
+                            "window.x", "display.window_mode", "display.resolution", "display.renderer", "display.msaa",
                             "display.smaa", "display.upscaler", "display.ray_light", "ui.name",
                             "ui.scale", "audio.pregame_music", "plugins.autoload", "scripts.autoload", "news.last_read"})
         CHECK_MESSAGE(Config::is_shared_key(key), key);
@@ -608,6 +608,23 @@ TEST_CASE("Settings files: ray lighting is opt-in and shared across character sw
     REQUIRE(off.load(shared));
     CHECK_FALSE(off.get_bool("display.ray_light", true));
     CHECK(off.get_int("display.render_preset", 0) == 3);
+}
+
+TEST_CASE("Settings files: the next renderer is shared by login and every character") {
+    test::ScratchDir tmp("next_renderer");
+    const auto shared = tmp.path() / "hailstone.ini";
+    Config config;
+    config.set("display.renderer", "dx12");
+    REQUIRE(config.save_now(shared));
+    REQUIRE(config.attach_character(tmp.path() / "One" / "hailstone.ini"));
+    CHECK(config.get_string("display.renderer") == "dx12");
+    config.set("display.renderer", "opengl");
+    REQUIRE(config.save_now(shared));
+    REQUIRE(config.attach_character(tmp.path() / "Two" / "hailstone.ini"));
+    CHECK(config.get_string("display.renderer") == "opengl");
+    Config next;
+    REQUIRE(next.load(shared));
+    CHECK(next.get_string("display.renderer") == "opengl");
 }
 
 TEST_CASE("Settings files: Find trail choice is restored independently for each character") {

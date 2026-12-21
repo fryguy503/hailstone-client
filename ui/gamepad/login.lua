@@ -15,8 +15,8 @@
 --                   picks it when it is saved already, gives a saved one the list's new address, installs one of
 --                   its add-ons (or all of them; the install cards show on this page) or opens its Discord or
 --                   website. Search servers (Y) narrows the list on the on-screen keys
---   More (Y)        the box set, the game files, the texture pack, the add-ons, About Hailstone (What's new, its
---                   GitHub page), the music and Quit
+--   More (Y)        box sets, game files, renderer, texture and animation packs, add-ons, About Hailstone
+--                   (What's new, its GitHub page), music and Quit
 --   Box sets        the server's box sets (core/box_sets.h): the set played (made, renamed, copied, exported to and
 --                   imported from the clipboard, deleted), each character in it on or left out, what it plays, its
 --                   tag (four a page), how the windows start, whether this window plays too, one password saved
@@ -1803,14 +1803,31 @@ local function morePage(v, x0, y, x1, w)
     y = y + px(76) + gap + px(12)
   end
 
-  y = heading("Game files", x0, y, w)
+  -- Share a row so the Back button stays above the pad hints on this fixed-height page.
+  local renderer = API.settings.Option("renderer")
+  local fileW = renderer ~= nil and (w - gap) / 2 or w
+  local labelW = renderer ~= nil and 148 or 210
+  y = heading(renderer ~= nil and "Game files and graphics" or "Game files", x0, y, w)
   P.at(x0, y)
   local cur = v.gameFolders[1]
   local label = cur and cur.label or "None found"
   local note = v.gameFolderFixed and "Set by --game-dir or EQ_GAME_DIR" or (cur and cur.path) or ""
-  if P.field(F, "##game", "Playing with", label, w, px(76), { chevron = not v.gameFolderFixed, note = fitStart(note, w - px(260)),
-        disabled = busy or v.gameFolderFixed }) then
+  if P.field(F, "##game", "Playing with", label, fileW, px(76), { chevron = not v.gameFolderFixed,
+        labelW = labelW, note = fitStart(note, fileW - px(labelW + 50)), disabled = busy or v.gameFolderFixed }) then
     openGameFolders(v)
+  end
+  if renderer ~= nil then
+    local choices = API.settings.OptionChoices("renderer")
+    ui.SameLine(0, gap)
+    if P.field(F, "##renderer", "Renderer", choices[renderer + 1] or "Not listed", fileW, px(76),
+          { labelW = 128, chevron = #choices > 0, note = "Restart Hailstone to apply", disabled = busy or #choices == 0 }) then
+      local items = {}
+      for i, name in ipairs(choices) do
+        items[i] = { label = name, current = i == renderer + 1,
+          fn = function() if i ~= renderer + 1 then API.settings.SetOption("renderer", i - 1) end end }
+      end
+      openPick("Renderer on next start", items, "##renderer", "Chosen")
+    end
   end
   y = y + px(76) + gap
 

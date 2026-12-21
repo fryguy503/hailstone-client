@@ -77,7 +77,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
         const auto& choices = choice_.menu();
         const auto setting = config_.get_string("display.renderer", "vulkan");
         const auto saved = render::RendererChoice::canonical(setting);
-        if (choices.size() == 1 && saved == "vulkan" && choices.front().key == saved) return std::nullopt;
+        if (choices.empty()) return std::nullopt;
         for (std::size_t i = 0; i < choices.size(); ++i)
             if (saved == choices[i].key) return static_cast<int>(i);
         return -1; // an explicit external renderer, or one removed since the last start

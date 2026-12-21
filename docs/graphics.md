@@ -27,8 +27,11 @@ Hailstone does not disable overlays or change driver settings.
 ## Renderer modules
 
 Vulkan remains the default. To try Direct3D 12 on Windows, start the client with `--renderer dx12`.
-For a persistent choice, set **Renderer on next start** in Graphics & Display or the gamepad pack's
-Display settings, then restart. The list shows installed first-party modules. The command line overrides
+To save your choice before signing in, open **Settings → Renderer** on the Modern login screen or
+**More options → Renderer** on Gamepad. The built-in login form has a **Renderer** row. In game, use
+**Renderer on next start** in Graphics & Display or the gamepad pack's Display settings. These selectors
+list installed first-party modules. The choice applies to all characters and servers after restarting.
+The command line overrides
 `display.renderer` in `hailstone.ini` for one run. Use `--renderer vulkan` to recover from a bad setting.
 A missing module, incompatible interface or unavailable device produces a startup error.
 
