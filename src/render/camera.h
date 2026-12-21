@@ -10,7 +10,7 @@
 
 #include "game/view_distance.h"
 #include "render/shadows.h"
-#include "render/vk_context.h"
+#include "render/ao_view.h"
 
 namespace hailstone::render {
 
@@ -56,7 +56,7 @@ struct FlyCamera {
         return c;
     }
 
-    // The projection terms the screen-space AO rebuilds positions with (render/vk_context.h AoView).
+    // The projection terms the screen-space AO rebuilds positions with (render/ao_view.h).
     AoView ao_view(int width, int height, float far_plane) const {
         auto fov = game::camera_fov(view_fov_units(), width, height);
         AoView v;

@@ -34,6 +34,7 @@
 #include "render/actor_dress_queue.h"
 #include "render/actor_lamps.h"
 #include "render/actor_layers.h"
+#include "render/actor_model.h"
 #include "render/actor_surface.h"
 #include "render/bone_history.h"
 #include "render/culling.h"
@@ -94,40 +95,6 @@ struct ActorDraw {
     // Who this is from frame to frame (a spawn's id + 1), for its motion under the temporal upscaler: its bones a frame
     // ago are drawn beside this frame's (ActorRenderer::prepare). 0: none kept, it moves with the camera only.
     std::uint64_t motion_key = 0;
-};
-
-// A race/gender is resolved once per renderer. No spawn or renderer references cross to the worker.
-class ActorModelQueue {
-public:
-    struct Choice {
-        std::shared_ptr<const assets::CharacterModel> model;
-        bool actor = false;
-        bool human_fallback = false;
-    };
-    struct Stats {
-        std::size_t resolved = 0, synchronous = 0, pending = 0;
-        double worker_ms = 0.0, synchronous_ms = 0.0;
-    };
-    static core::JobPriority priority(const game::WorldState& world, std::uint32_t id, bool hidden,
-                                      float distance, float clip);
-    // nullopt means not ready. A completed lookup (even a missing model) always has a Choice.
-    std::optional<Choice> lookup(const std::shared_ptr<const assets::CharacterLibrary>& library,
-                                 const std::shared_ptr<const game::HeightTables>& tables,
-                                 std::uint16_t race, std::uint8_t gender, bool defer,
-                                 core::JobPriority urgency = core::JobPriority::Normal);
-    void poll();
-    Stats stats() const;
-    void stop();
-    void wait_idle() { if (jobs_) jobs_->wait_idle(); } // tests
-
-private:
-    struct Result {
-        Choice choice;
-        double ms = 0.0;
-    };
-    Stats stats_;
-    std::unordered_map<std::uint32_t, Choice> choices_;
-    std::unique_ptr<core::LatestJobs<std::uint32_t, Result>> jobs_;
 };
 
 struct ActorRenderStats {
@@ -302,34 +269,13 @@ public:
     // Poses explicit instances into this frame's bone buffer, for draw_shadow and draw_prepared (draw in two halves).
     void prepare(const FrameInfo& frame, std::span<const ActorDraw> actors);
 
-    // The local player's motion as its controller knows it (the world's spawn
-    // has no speeds or water levels for it): drives its animation.
-    struct PlayerMotion {
-        bool valid = false;
-        glm::vec3 velocity{0.0f}; // units per tick
-        float speed_run = 0.0f;
-        std::uint8_t feet_wet = 0, body_wet = 0;
-        float speed_heading = 0.0f; // +0x8c
-        bool attacking = false;     // __Attack (auto attack on)
-        bool first_person = false;  // CDisplay::cameraType 0
-        std::int32_t colliding_type = 0; // CollidingType +0x24 (6: on a ladder)
-    };
+    using PlayerMotion = render::PlayerMotion;
     void set_player_motion(const PlayerMotion& m) { player_motion_ = m; }
     // The animation object's vf24 on a spawn drawn with a model (game::mechanics::is_jump_animation on its +0x10c0
     // as last chosen); nothing for a spawn not drawn yet.
     std::optional<bool> jump_animation_playing(std::uint32_t id) const;
 
-    // The pose a spawn was last drawn in (read-only), for the mouse pick
-    // (game/picking.h): its triangles in world space, each wound so that
-    // normalize((v0 - v1) x (v2 - v1)) faces out of the front face (the zone
-    // records' rule), and each bone that has a parent as (parent, bone) world
-    // positions. False when the spawn was not drawn with a model last frame.
-    struct SpawnPose {
-        std::vector<glm::vec3> triangles; // 3 vertices each
-        std::vector<std::pair<glm::vec3, glm::vec3>> bones;
-        glm::vec3 center{0.0f}; // bounding sphere of the triangles
-        float radius = 0.0f;
-    };
+    using SpawnPose = render::SpawnPose;
     bool spawn_pose(std::uint32_t id, SpawnPose& out) const;
     // The radius about the model origin, at the model's scale, used for the frustum, the shadows' reach and the
     // picking pre-selection: the model's own or its dressed items' reach
@@ -835,9 +781,6 @@ private:
     ActorModelQueue model_queue_;
     std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer,
                                             core::JobPriority urgency = core::JobPriority::Normal);
-    // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
-    // no model: the game's.
-    std::unordered_map<std::uint32_t, ModelChoice> by_look_;
     // set_spawn_model's models, by spawn id.
     std::unordered_map<std::uint32_t, ModelChoice> by_spawn_;
     std::unordered_map<std::uint32_t, std::uint32_t> item_swaps_; // set_item_swap's: IT<from> -> IT<to>

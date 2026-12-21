@@ -8,12 +8,15 @@ SpawnPickSource ClientApp::spawn_pick_source(std::uint32_t id, const game::Spawn
     SpawnPickSource source;
     source.position = spawn.display_valid ? spawn.display_position : spawn.position;
     source.size = spawn.size;
-    if (!actor_renderer_) return source;
+    if (!actor_renderer_ && !portable_actors_) return source;
     // A body-less skeleton (race 127's IVM): its model, drawn or past the actor clip.
-    const auto choice = actor_renderer_->request_model(spawn);
+    const auto choice = actor_renderer_ ? actor_renderer_->request_model(spawn) : portable_actors_->request_model(spawn);
     // Until the model is known, don't turn a potentially meshless actor into a clickable box.
     source.bodiless = !choice || (choice->model && assets::bodiless_skeleton(*choice->model));
-    source.bounds = [this, id](glm::vec3& origin, float& radius) { return actor_renderer_->spawn_bounds(id, origin, radius); };
+    source.bounds = [this, id](glm::vec3& origin, float& radius) {
+        return actor_renderer_ ? actor_renderer_->spawn_bounds(id, origin, radius)
+                               : portable_actors_->spawn_bounds(id, origin, radius);
+    };
     return source;
 }
 
@@ -52,8 +55,9 @@ std::optional<float> ClientApp::nameplate_pixel_depth(glm::vec2 at) const {
         if (id == hidden || conn_->spawn_invisible(spawn, see_invisible)) continue;
         SpawnPickSource source = spawn_pick_source(id, spawn);
         source.posed = [this, id](game::PickActor& actor, const glm::vec3& origin) {
-            render::ActorRenderer::SpawnPose pose;
-            if (!actor_renderer_->spawn_pose(id, pose)) return false;
+            render::SpawnPose pose;
+            if (!(actor_renderer_ ? actor_renderer_->spawn_pose(id, pose)
+                                  : portable_actors_ && portable_actors_->spawn_pose(id, pose))) return false;
             actor.position = origin;
             actor.bound_center = pose.center;
             actor.bound_radius = pose.radius;
@@ -238,8 +242,9 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
         a.invisible = conn_->spawn_invisible(s, see_invisible); // IsInvisible (slot 2 skips it)
         SpawnPickSource source = spawn_pick_source(id, s);
         source.posed = [this, id](game::PickActor& actor, const glm::vec3& origin) {
-            render::ActorRenderer::SpawnPose pose;
-            if (!actor_renderer_->spawn_pose(id, pose)) return false;
+            render::SpawnPose pose;
+            if (!(actor_renderer_ ? actor_renderer_->spawn_pose(id, pose)
+                                  : portable_actors_ && portable_actors_->spawn_pose(id, pose))) return false;
             actor.position = origin;
             actor.bound_center = pose.center;
             actor.bound_radius = pose.radius;
@@ -613,7 +618,7 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
         if (k == 0 && !opts_.screenshot.empty()) {
             std::string shot = opts_.screenshot;
             auto dot = shot.rfind('.');
-            vk_.request_screenshot(dot == std::string::npos ? shot + "-first" : shot.substr(0, dot) + "-first" + shot.substr(dot));
+            display_.request_screenshot(dot == std::string::npos ? shot + "-first" : shot.substr(0, dot) + "-first" + shot.substr(dot));
         }
         log::info("pick-test: from ({:.1f} {:.1f} {:.1f}) yon {:.0f}", pick_camera_.position.x, pick_camera_.position.y,
                   pick_camera_.position.z, pick_camera_.yon);
@@ -624,7 +629,7 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
             pick_test_clicked_ = true;
             left_click_spawn(hit.id);
             log::info("pick-test: left click on {}: target now {}", hit.id, conn_->world().target_id);
-            if (!opts_.screenshot.empty()) vk_.request_screenshot(opts_.screenshot);
+            if (!opts_.screenshot.empty()) display_.request_screenshot(opts_.screenshot);
         }
         return;
     }
@@ -682,7 +687,7 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
         if (!opts_.screenshot.empty()) {
             std::string shot = opts_.screenshot;
             auto dot = shot.rfind('.');
-            vk_.request_screenshot(dot == std::string::npos ? shot + "-door" : shot.substr(0, dot) + "-door" + shot.substr(dot));
+            display_.request_screenshot(dot == std::string::npos ? shot + "-door" : shot.substr(0, dot) + "-door" + shot.substr(dot));
         }
         pick_test_step_ = 4;
     }

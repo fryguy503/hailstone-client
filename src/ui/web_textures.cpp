@@ -8,6 +8,7 @@
 #include "render/vk_context.h"
 #include "render/vk_util.h"
 #include "ui/imgui_vk_textures.h"
+#include "ui/ui_textures.h"
 #include "web/browser_host.h"
 
 namespace hailstone::ui {
@@ -19,24 +20,46 @@ constexpr std::uint64_t kRetireFrames = render::VkContext::kFramesInFlight + 1;
 
 } // namespace
 
-WebTextures::WebTextures(render::VkContext& vk) : vk_(vk), staging_(render::VkContext::kFramesInFlight) {
+struct WebTextures::Portable {
+    struct Page {
+        PortableUiTexture texture;
+        std::uint16_t width = 0, height = 0;
+        std::uint64_t retry_frame = 0;
+    };
+    explicit Portable(render::Renderer& owner) : renderer(owner) {}
+    render::Renderer& renderer;
+    std::map<Key, Page> pages;
+    std::vector<std::byte> rgba;
+    std::uint64_t frame = 0;
+};
+
+WebTextures::WebTextures(render::Renderer& renderer) : portable_(std::make_unique<Portable>(renderer)) {}
+
+WebTextures::WebTextures(render::VkContext& vk) : vk_(&vk), staging_(render::VkContext::kFramesInFlight) {
     VkSamplerCreateInfo s{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     s.magFilter = s.minFilter = VK_FILTER_LINEAR;
     s.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     s.addressModeU = s.addressModeV = s.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     s.maxLod = 0.0f;
-    render::vk_check(vkCreateSampler(vk_.device(), &s, nullptr, &sampler_), "vkCreateSampler");
+    render::vk_check(vkCreateSampler(vk_->device(), &s, nullptr, &sampler_), "vkCreateSampler");
 }
 
 WebTextures::~WebTextures() {
-    vk_.wait_idle();
+    if (!vk_) return;
+    vk_->wait_idle();
     for (auto& [key, e] : entries_) destroy(e);
     for (auto& [frame, e] : retired_) destroy(e);
-    for (Staging& s : staging_) s.buffer.destroy(vk_.allocator());
-    vkDestroySampler(vk_.device(), sampler_, nullptr);
+    for (Staging& s : staging_) s.buffer.destroy(vk_->allocator());
+    vkDestroySampler(vk_->device(), sampler_, nullptr);
 }
 
 WebTextures::View WebTextures::texture(std::uint32_t tab, web::Layer layer) const {
+    if (portable_) {
+        const auto it = portable_->pages.find({tab, layer});
+        if (it == portable_->pages.end()) return {};
+        const auto& page = it->second;
+        return {page.texture.id(), page.width, page.height};
+    }
     auto it = entries_.find({tab, layer});
     // No set (none could be made: record tries again each frame): nothing to draw yet.
     if (it == entries_.end() || !it->second.ready || !it->second.set) return {};
@@ -59,9 +82,9 @@ WebTextures::Entry WebTextures::make(std::uint16_t width, std::uint16_t height) 
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
-    render::vk_check(vmaCreateImage(vk_.allocator(), &info, &ai, &e.image, &e.allocation, nullptr), "create web image");
+    render::vk_check(vmaCreateImage(vk_->allocator(), &info, &ai, &e.image, &e.allocation, nullptr), "create web image");
     try {
-        e.view = render::create_image_view(vk_.device(), e.image, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        e.view = render::create_image_view(vk_->device(), e.image, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
     } catch (...) {
         destroy(e);
         throw;
@@ -71,17 +94,17 @@ WebTextures::Entry WebTextures::make(std::uint16_t width, std::uint16_t height) 
 
 void WebTextures::destroy(Entry& e) {
     if (e.set) ui::remove_imgui_texture(e.set);
-    if (e.view) vkDestroyImageView(vk_.device(), e.view, nullptr);
-    if (e.image) vmaDestroyImage(vk_.allocator(), e.image, e.allocation);
+    if (e.view) vkDestroyImageView(vk_->device(), e.view, nullptr);
+    if (e.image) vmaDestroyImage(vk_->allocator(), e.image, e.allocation);
     e = Entry{};
 }
 
 // Counted in the renderer's frames, not in record() calls, so a frame that does not record the tabs still counts.
-void WebTextures::retire(Entry e) { retired_.emplace_back(vk_.frames_begun() + kRetireFrames, e); }
+void WebTextures::retire(Entry e) { retired_.emplace_back(vk_->frames_begun() + kRetireFrames, e); }
 
 void WebTextures::collect() {
     if (retired_.empty()) return;
-    const std::uint64_t now = vk_.frames_begun();
+    const std::uint64_t now = vk_->frames_begun();
     std::erase_if(retired_, [&](auto& r) {
         if (r.first > now) return false;
         destroy(r.second);
@@ -89,7 +112,53 @@ void WebTextures::collect() {
     });
 }
 
+void WebTextures::record(web::BrowserHost& host) {
+    if (!portable_) return;
+    auto& cache = *portable_;
+    ++cache.frame;
+    std::erase_if(cache.pages, [&](const auto& entry) {
+        const web::Tab* tab = host.tab(entry.first.first);
+        if (!tab) return true;
+        const auto& image = entry.first.second == web::Layer::Popup ? tab->popup : tab->view;
+        return !image.width || !image.height;
+    });
+    for (const auto id : host.tabs()) {
+        const auto* tab = host.tab(id);
+        if (!tab) continue;
+        for (auto layer : {web::Layer::View, web::Layer::Popup}) {
+            const auto& image = layer == web::Layer::Popup ? tab->popup : tab->view;
+            if (!image.width || !image.height) continue;
+            auto& page = cache.pages[{id, layer}];
+            if (cache.frame < page.retry_frame) continue;
+            if (image.dirty.empty() && page.texture.id() && !page.retry_frame &&
+                page.width == image.width && page.height == image.height) continue;
+            // The helper has already patched the complete BGRA image. RHI v1 textures are immutable,
+            // so replace just the changed layers, reusing one RGBA conversion buffer across tabs.
+            const auto pixels = std::size_t{image.width} * image.height;
+            if (image.bgra.size() % 4 || image.bgra.size() / 4 != pixels) continue;
+            try {
+                cache.rgba.resize(image.bgra.size());
+                for (std::size_t i = 0; i < cache.rgba.size(); i += 4) {
+                    cache.rgba[i] = image.bgra[i + 2];
+                    cache.rgba[i + 1] = image.bgra[i + 1];
+                    cache.rgba[i + 2] = image.bgra[i];
+                    cache.rgba[i + 3] = image.bgra[i + 3];
+                }
+                page.texture.upload(cache.renderer, image.width, image.height, cache.rgba);
+                page.width = image.width;
+                page.height = image.height;
+                page.retry_frame = 0;
+                host.take_dirty(id, layer);
+            } catch (const std::exception& error) {
+                page.retry_frame = cache.frame + 60;
+                log::warn("browser: texture update deferred: {}", error.what());
+            }
+        }
+    }
+}
+
 void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host) {
+    if (portable_) return record(host);
     collect();
 
     // Tabs that are gone, or have no image any more.
@@ -118,15 +187,15 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
             const web::Image& img = layer == web::Layer::Popup ? t->popup : t->view;
             std::vector<web::Image::Rect> dirty = host.take_dirty(id, layer);
             if (img.width == 0 || img.height == 0) continue;
-            if (!web_image_fits(img.width, img.height, vk_.caps().max_image_2d)) {
+            if (!web_image_fits(img.width, img.height, vk_->caps().max_image_2d)) {
                 if (!too_large_logged_)
                     log::warn("browser: a {}x{} page is larger than this GPU's textures ({}); not shown", img.width,
-                              img.height, vk_.caps().max_image_2d);
+                              img.height, vk_->caps().max_image_2d);
                 too_large_logged_ = true;
                 continue;
             }
             Entry& e = entries_[{id, layer}];
-            if (vk_.frames_begun() < e.retry_frame) continue;
+            if (vk_->frames_begun() < e.retry_frame) continue;
             if (e.width != img.width || e.height != img.height) {
                 // Reserve before creating a replacement. A failed resize must leave a single owner of the old view.
                 try {
@@ -135,10 +204,10 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                     if (e.image) retire(e);
                     e = next;
                 } catch (const render::DeviceLost& error) {
-                    vk_.note_device_lost(error.what());
+                    vk_->note_device_lost(error.what());
                     return;
                 } catch (const std::exception& error) {
-                    e.retry_frame = vk_.frames_begun() + 60;
+                    e.retry_frame = vk_->frames_begun() + 60;
                     e.refresh = true;
                     log::warn("browser: resize deferred: {}", error.what());
                     continue;
@@ -169,9 +238,9 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
         // take_dirty consumed the rectangles. Preserve the last picture and refresh the entire page on retry.
         for (Job& job : jobs) {
             job.entry->refresh = true;
-            job.entry->retry_frame = vk_.frames_begun() + 60;
+            job.entry->retry_frame = vk_->frames_begun() + 60;
         }
-        if (failure == VK_ERROR_DEVICE_LOST) vk_.note_device_lost(operation);
+        if (failure == VK_ERROR_DEVICE_LOST) vk_->note_device_lost(operation);
         log::warn("browser: {} failed (VkResult {})", operation, static_cast<int>(failure));
     };
 
@@ -185,9 +254,9 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo out{};
         render::Buffer next;
-        VkResult result = vmaCreateBuffer(vk_.allocator(), &info, &ai, &next.buffer, &next.allocation, &out);
+        VkResult result = vmaCreateBuffer(vk_->allocator(), &info, &ai, &next.buffer, &next.allocation, &out);
         if (result != VK_SUCCESS) return defer(result, "create web staging buffer");
-        s.buffer.destroy(vk_.allocator());
+        s.buffer.destroy(vk_->allocator());
         s.buffer = next;
         s.buffer.size = info.size;
         s.mapped = out.pMappedData;
@@ -204,7 +273,7 @@ void WebTextures::record(const render::FrameInfo& frame, web::BrowserHost& host)
                             row);
         }
     }
-    if (VkResult result = vmaFlushAllocation(vk_.allocator(), s.buffer.allocation, 0, total); result != VK_SUCCESS)
+    if (VkResult result = vmaFlushAllocation(vk_->allocator(), s.buffer.allocation, 0, total); result != VK_SUCCESS)
         return defer(result, "flush browser pixels");
 
     using render::image_barrier;

@@ -182,12 +182,6 @@ bool particle_glows(const assets::EmitterDefinition& definition) {
                 "globe", "glitter", "pulse", "lightn", "ember", "lava"});
 }
 
-float effect_light_score(const LightSource& light, const glm::vec3& camera) {
-    const float luma = glm::dot(light.color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
-    const float gap = std::max(glm::distance(light.position, camera) - light.radius, 0.0f);
-    return luma * light.radius / (gap + 40.0f); // same falloff as the point shadow picker
-}
-
 std::vector<LightSource> particle_lights(const ParticleSystem& particles,
                                          const ParticleTextureColor& texture_color,
                                          std::size_t max, std::optional<glm::vec3> camera) {

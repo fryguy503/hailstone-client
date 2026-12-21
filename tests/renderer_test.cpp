@@ -1,0 +1,660 @@
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include "assets/zone.h"
+#include "core/png_write.h"
+#include "game/scene_light.h"
+#include "render/camera.h"
+#include "render/portable_zone.h"
+#include "render/renderer.h"
+#include "ui/imgui_renderer.h"
+#include "ui/texture_ids.h"
+#include "ui/ui_textures.h"
+
+using namespace hailstone;
+using namespace hailstone::render::rhi;
+
+namespace {
+constexpr float clear[]{0.25f, 0.5f, 0, 1};
+constexpr std::array<std::uint32_t, 3> triangle{0, 1, 2};
+constexpr std::array<std::byte, 4> pixel{std::byte{8}, std::byte{31}, std::byte{45}, std::byte{255}};
+
+// Each creation issues fresh native handles. The renderer must replay its own
+// copies of uploads and translate the original draw list before resubmitting.
+struct Recorder {
+    Device device{};
+    int creates = 0, destroys = 0, uploads = 0, submits = 0;
+    int fail_upload = 0, lose_uploads = 0;
+    bool refuse = false, incomplete = false;
+    std::uint64_t next = 100;
+    std::uint32_t width = 0, height = 0, vsync = 0;
+    std::string shaders;
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<std::uint8_t> texels;
+    Buffer vb{}, ib{};
+    Texture image{};
+    std::vector<std::uint64_t> freed_buffers, freed_textures;
+    std::vector<Draw> commands;
+    std::vector<Status> results;
+
+    bool reject_upload(Error& error) {
+        ++uploads;
+        if (lose_uploads == 0) return uploads == fail_upload;
+        --lose_uploads;
+        error.status = Status::DeviceLost;
+        return true;
+    }
+
+    static Buffer buffer(void* self, BufferKind kind, const void* data, std::uint64_t bytes, Error& error) {
+        auto& r = *static_cast<Recorder*>(self);
+        if (r.reject_upload(error)) return {};
+        const auto size = static_cast<std::size_t>(bytes);
+        if (kind == BufferKind::Vertex) {
+            r.vertices.resize(size / sizeof(Vertex));
+            std::memcpy(r.vertices.data(), data, size);
+            r.vb = {r.next++};
+            return r.vb;
+        }
+        r.indices.resize(size / sizeof(std::uint32_t));
+        std::memcpy(r.indices.data(), data, size);
+        r.ib = {r.next++};
+        return r.ib;
+    }
+
+    static Texture texture(void* self, std::uint32_t w, std::uint32_t h, const std::uint8_t* data, Error& error) {
+        auto& r = *static_cast<Recorder*>(self);
+        if (r.reject_upload(error)) return {};
+        r.texels.assign(data, data + std::size_t{w} * h * 4);
+        r.image = {r.next++};
+        return r.image;
+    }
+
+    static Status submit(void* self, const Frame& frame, Error&) {
+        auto& r = *static_cast<Recorder*>(self);
+        const auto index = static_cast<std::size_t>(r.submits++);
+        r.commands.clear();
+        if (frame.count) r.commands.assign(frame.draws, frame.draws + frame.count);
+        const auto result = index < r.results.size() ? r.results[index] : Status::Ok;
+        if (result == Status::Ok && frame.capture) frame.capture[0] = 42;
+        return result;
+    }
+
+    static Device* create(const DeviceOptions& options, Error&) {
+        auto& r = *static_cast<Recorder*>(options.sdl_window);
+        ++r.creates;
+        if (r.refuse) return nullptr;
+        r.width = options.width;
+        r.height = options.height;
+        r.vsync = options.vsync;
+        r.shaders = options.shader_directory;
+        r.device = {
+            &r, buffer, texture,
+            [](void* p, Buffer b) { static_cast<Recorder*>(p)->freed_buffers.push_back(b.id); },
+            [](void* p, Texture t) { static_cast<Recorder*>(p)->freed_textures.push_back(t.id); },
+            r.incomplete ? nullptr : submit
+        };
+        return &r.device;
+    }
+
+    static void destroy(Device* d) { ++static_cast<Recorder*>(d->self)->destroys; }
+
+    render::Renderer open() {
+        constexpr Backend api{kAbi, sizeof(Backend), "record", create, destroy, Surface::Native};
+        std::string path = "temporary shader directory";
+        return render::Renderer(render::RendererModule::builtin(api, "record"),
+                                {.sdl_window = this, .shader_directory = path.c_str()});
+    }
+};
+
+Draw upload(render::Renderer& renderer) {
+    std::array<Vertex, 3> v{};
+    v[2].x = 0.75f;
+    Draw draw{};
+    draw.vertices = renderer.vertices(v);
+    draw.indices = renderer.indices(triangle);
+    draw.texture = renderer.texture(1, 1, pixel);
+    draw.index_count = 3;
+    return draw;
+}
+
+assets::Mesh panel(float z, assets::BlendMode mode = assets::BlendMode::Opaque) {
+    assets::Mesh mesh;
+    mesh.vertices = {{{-0.25f, -0.25f, z}}, {{0.25f, -0.25f, z}}, {{0, 0.25f, z}}};
+    mesh.vertices[0].uv = {0.125f, 0.75f};
+    mesh.vertices[1].color = 0xff332211u;
+    mesh.indices.assign(triangle.begin(), triangle.end());
+    mesh.parts.push_back({0, 3, 0});
+    mesh.materials.emplace_back().blend = mode;
+    return mesh;
+}
+} // namespace
+
+TEST_CASE("Portable renderer: failure during creation or an incomplete table cleans up exactly once") {
+    Recorder r;
+    r.refuse = true;
+    CHECK_THROWS_AS(r.open(), std::runtime_error);
+    CHECK(r.destroys == 0);
+    r.refuse = false;
+    r.incomplete = true;
+    CHECK_THROWS_AS(r.open(), std::runtime_error);
+    CHECK(r.destroys == 1);
+    r.incomplete = false;
+    {
+        auto renderer = r.open();
+        CHECK(renderer.name() == "record");
+    }
+    CHECK(r.creates == 3);
+    CHECK(r.destroys == 2);
+}
+
+TEST_CASE("Portable renderer: malformed uploads, invalid handles and short captures never reach submit") {
+    Recorder r;
+    auto renderer = r.open();
+    CHECK_THROWS_AS(renderer.vertices({}), std::invalid_argument);
+    CHECK_THROWS_AS(renderer.indices({}), std::invalid_argument);
+    CHECK_THROWS_AS(renderer.texture(1, 0, {}), std::invalid_argument);
+    CHECK_THROWS_AS(renderer.texture(2, 2, pixel), std::invalid_argument);
+    CHECK_THROWS_AS(renderer.texture(UINT32_MAX, UINT32_MAX, {}), std::invalid_argument);
+    CHECK(r.uploads == 0);
+    const Draw valid = upload(renderer);
+    REQUIRE(renderer.has_texture(valid.texture));
+    CHECK_FALSE(renderer.has_texture({valid.vertices.id}));
+    std::array<std::uint8_t, 3> short_capture{};
+    CHECK_THROWS_AS(renderer.present(1, 1, {}, clear, short_capture), std::invalid_argument);
+    CHECK_FALSE(renderer.present(0, 1, {}, clear));
+    Draw bad = valid;
+    auto present = [&] { return renderer.present(16, 16, std::span(&bad, 1), clear); };
+    bad.vertices = valid.indices;
+    CHECK_THROWS_AS(present(), std::logic_error);
+    bad = valid;
+    bad.texture = {valid.vertices.id};
+    CHECK_THROWS_AS(present(), std::logic_error);
+    bad = valid;
+    bad.first_index = UINT32_MAX;
+    CHECK_THROWS_AS(present(), std::logic_error);
+    bad = valid;
+    bad.blend = static_cast<Blend>(99);
+    CHECK_THROWS_AS(present(), std::logic_error);
+    bad = valid;
+    renderer.release(Texture{bad.vertices.id});
+    renderer.release(Buffer{bad.texture.id});
+    CHECK(r.freed_buffers.empty());
+    CHECK(r.freed_textures.empty());
+    renderer.release(valid.texture);
+    renderer.release(valid.texture);
+    CHECK_FALSE(renderer.has_texture(valid.texture));
+    CHECK_THROWS_AS(present(), std::logic_error);
+    REQUIRE(r.freed_textures.size() == 1);
+    CHECK(r.freed_textures.front() == r.image.id);
+    CHECK(r.submits == 0);
+}
+
+TEST_CASE("Portable renderer: signed base vertex checks only the selected indices") {
+    Recorder r;
+    auto renderer = r.open();
+    Draw draw = upload(renderer);
+    auto present = [&] { return renderer.present(8, 8, std::span(&draw, 1), clear); };
+    draw.vertex_offset = -1;
+    CHECK_THROWS_AS(present(), std::invalid_argument);
+    draw.vertex_offset = 1;
+    CHECK_THROWS_AS(present(), std::invalid_argument);
+    constexpr std::array<std::uint32_t, 6> shifted{UINT32_MAX, 0, 1, 5, 7, 6};
+    draw.indices = renderer.indices(shifted);
+    draw.vertex_offset = 1; // UINT32_MAX must not wrap to vertex zero.
+    CHECK_THROWS_AS(present(), std::invalid_argument);
+    CHECK(r.submits == 0);
+    draw.first_index = 3;
+    draw.vertex_offset = -5;
+    REQUIRE(present());
+    REQUIRE(r.commands.size() == 1);
+    CHECK(r.commands[0].first_index == 3);
+    CHECK(r.commands[0].vertex_offset == -5);
+    draw.vertex_offset = INT32_MIN;
+    CHECK_THROWS_AS(present(), std::invalid_argument);
+    CHECK(r.submits == 1);
+}
+
+TEST_CASE("Portable renderer: loss replays only live resources and retries once with fresh device handles") {
+    Recorder r;
+    auto renderer = r.open();
+    r.fail_upload = 1;
+    CHECK_THROWS_AS(renderer.indices(triangle), std::runtime_error);
+    const auto extra = renderer.texture(1, 1, pixel);
+    renderer.release(extra);
+    const auto draw = upload(renderer);
+    const auto original_vb = r.vb;
+    const auto original_native_texture = r.image;
+    r.results = {Status::DeviceLost, Status::Ok, Status::Skip, Status::Failed, Status::DeviceLost, Status::DeviceLost};
+    std::array<std::uint8_t, 24> capture{};
+    const auto present = [&] { return renderer.present(3, 2, std::span(&draw, 1), clear, capture); };
+    REQUIRE(present());
+    CHECK(capture.front() == 42);
+    CHECK(r.submits == 2);
+    CHECK(r.creates == 2);
+    CHECK(r.destroys == 1);
+    CHECK(r.uploads == 8);
+    CHECK(r.shaders == "temporary shader directory");
+    CHECK(r.width == 3);
+    CHECK(r.height == 2);
+    REQUIRE(r.commands.size() == 1);
+    CHECK(r.commands[0].vertices.id == r.vb.id);
+    CHECK(r.commands[0].vertices.id != original_vb.id);
+    CHECK(r.commands[0].indices.id == r.ib.id);
+    CHECK(r.commands[0].texture.id == r.image.id);
+    CHECK(r.commands[0].texture.id != original_native_texture.id);
+    CHECK(renderer.has_texture(draw.texture));
+    REQUIRE(r.vertices.size() == 3);
+    CHECK(r.vertices.back().x == 0.75f);
+    CHECK((r.indices == std::vector<std::uint32_t>{0, 1, 2}));
+    CHECK((r.texels == std::vector<std::uint8_t>{8, 31, 45, 255}));
+    CHECK_FALSE(present());
+    CHECK_THROWS_AS(present(), std::runtime_error);
+    CHECK(r.creates == 2);
+    CHECK_THROWS_AS(present(), std::runtime_error);
+    CHECK(r.creates == 3);
+    CHECK(r.submits == 6);
+}
+
+TEST_CASE("Portable renderer: failed recovery tears down the partial device and can restart later") {
+    Recorder r;
+    auto renderer = r.open();
+    const auto draw = upload(renderer);
+    r.fail_upload = r.uploads + 2;
+    CHECK_THROWS_AS(renderer.restart(false), std::runtime_error);
+    CHECK(r.destroys == 2);
+    CHECK_THROWS_AS(renderer.present(2, 2, {}, clear), std::runtime_error);
+    CHECK_THROWS_AS(renderer.texture(1, 1, pixel), std::runtime_error);
+    renderer.restart(false);
+    CHECK(r.vsync == 0);
+    CHECK(renderer.present(2, 2, std::span(&draw, 1), clear));
+    CHECK(r.creates == 3);
+}
+
+TEST_CASE("Portable renderer: loss during upload replays the new resource along with previous ones") {
+    Recorder r;
+    auto renderer = r.open();
+    const auto original = upload(renderer);
+    const auto old_vertex = r.vb.id;
+    const auto old_texture = r.image.id;
+    std::array<Draw, 2> draws{original, original};
+    r.lose_uploads = 1;
+    SUBCASE("Buffer") {
+        draws[1].indices = renderer.indices(triangle);
+        CHECK(draws[1].indices.id != original.indices.id);
+    }
+    SUBCASE("Texture") {
+        draws[1].texture = renderer.texture(1, 1, pixel);
+        CHECK(draws[1].texture.id != original.texture.id);
+        CHECK(renderer.has_texture(draws[1].texture));
+    }
+    CHECK(r.creates == 2);
+    CHECK(r.destroys == 1);
+    CHECK(r.uploads == 8);
+    REQUIRE(renderer.present(8, 8, draws, clear));
+    REQUIRE(r.commands.size() == 2);
+    CHECK(r.commands[0].vertices.id != old_vertex);
+    CHECK(r.commands[0].texture.id != old_texture);
+    CHECK(r.commands[0].vertices.id == r.commands[1].vertices.id);
+    CHECK((r.commands[0].indices.id != r.commands[1].indices.id ||
+           r.commands[0].texture.id != r.commands[1].texture.id));
+}
+
+TEST_CASE("Portable renderer: a second loss during upload aborts recovery and discards the failed upload") {
+    Recorder r;
+    auto renderer = r.open();
+    const auto draw = upload(renderer);
+    r.lose_uploads = 2;
+    CHECK_THROWS_AS(renderer.texture(1, 1, pixel), std::runtime_error);
+    CHECK(r.creates == 2);
+    CHECK(r.destroys == 2);
+    CHECK_THROWS_AS(renderer.present(8, 8, {}, clear), std::runtime_error);
+    const auto before = r.uploads;
+    renderer.restart(true);
+    CHECK(r.uploads == before + 3);
+    CHECK(renderer.present(8, 8, std::span(&draw, 1), clear));
+}
+
+TEST_CASE("Portable renderer UI: Lua IDs survive device resets and retire only on successful replacement") {
+    Recorder r;
+    auto renderer = r.open();
+    const auto before = ui::texture_id_removals();
+    void* replacement = nullptr;
+    {
+        ui::PortableUiTexture image;
+        image.upload(renderer, 1, 1, pixel);
+        auto* original = image.id();
+        REQUIRE(ui::texture_id_live(original));
+        renderer.restart(false);
+        CHECK(image.id() == original);
+        CHECK(ui::texture_id_live(original));
+        r.fail_upload = r.uploads + 1;
+        CHECK_THROWS_AS(image.upload(renderer, 1, 1, pixel), std::runtime_error);
+        CHECK(ui::texture_id_live(original));
+        CHECK(ui::texture_id_removals() == before);
+        image.upload(renderer, 1, 1, pixel);
+        replacement = image.id();
+        CHECK_FALSE(ui::texture_id_live(original));
+        CHECK(ui::texture_id_live(replacement));
+    }
+    CHECK_FALSE(ui::texture_id_live(replacement));
+    CHECK(ui::texture_id_removals() == before + 2);
+    CHECK(r.freed_textures.size() == 2);
+}
+
+TEST_CASE("Portable renderer UI: stale images are skipped and registered alpha pages are updated and released") {
+    Recorder r;
+    auto renderer = r.open();
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {320, 240};
+    io.DisplayFramebufferScale = {2, 2};
+    ImTextureData page;
+    page.Create(ImTextureFormat_Alpha8, 1, 1);
+    page.Pixels[0] = 63;
+    ImGui::RegisterUserTexture(&page);
+    const Texture stale = renderer.texture(1, 1, pixel);
+    renderer.release(stale);
+    Texture newest;
+    {
+        ui::ImGuiRenderer overlay(renderer);
+        ImGui::NewFrame();
+        auto* list = ImGui::GetForegroundDrawList();
+        list->AddImage(ImTextureRef(stale.id), {0, 0}, {5, 5});
+        list->PushClipRect({10, 15}, {30, 45});
+        list->AddImage(page.GetTexRef(), {0, 0}, {40, 50});
+        list->PopClipRect();
+        ImGui::Render();
+        std::vector<Draw> draws;
+        overlay.append(*ImGui::GetDrawData(), draws);
+        REQUIRE(draws.size() == 1);
+        CHECK(draws[0].blend == Blend::Overlay);
+        CHECK(draws[0].texture.id == page.GetTexID());
+        CHECK(draws[0].x == 20);
+        CHECK(draws[0].y == 30);
+        CHECK(draws[0].width == 40);
+        CHECK(draws[0].height == 60);
+        CHECK((r.texels == std::vector<std::uint8_t>{255, 255, 255, 63}));
+        REQUIRE(renderer.present(640, 480, draws, clear));
+        const Texture previous = draws[0].texture;
+        page.Pixels[0] = 92;
+        page.SetStatus(ImTextureStatus_WantUpdates);
+        draws.clear();
+        overlay.append(*ImGui::GetDrawData(), draws);
+        REQUIRE(draws.size() == 1);
+        CHECK_FALSE(renderer.has_texture(previous));
+        newest = draws.front().texture;
+        CHECK(renderer.has_texture(newest));
+        CHECK((r.texels == std::vector<std::uint8_t>{255, 255, 255, 92}));
+        REQUIRE(renderer.present(640, 480, draws, clear));
+    }
+    CHECK_FALSE(renderer.has_texture(newest));
+    CHECK(page.GetTexID() == ImTextureID_Invalid);
+    CHECK(page.BackendUserData == nullptr);
+    ImGui::UnregisterUserTexture(&page);
+}
+
+TEST_CASE("Portable renderer UI: a focused text field keeps its draft and input through a device restart") {
+    Recorder r;
+    auto renderer = r.open();
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {640, 480};
+    io.ConfigInputTrickleEventQueue = false;
+    ui::ImGuiRenderer overlay(renderer);
+    char draft[64]{};
+    const auto frame = [&](bool focus) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize({320, 120});
+        ImGui::Begin("Chat");
+        if (focus) ImGui::SetKeyboardFocusHere();
+        ImGui::InputText("##draft", draft, sizeof(draft));
+        ImGui::End();
+        ImGui::Render();
+        std::vector<Draw> draws;
+        overlay.append(*ImGui::GetDrawData(), draws);
+        REQUIRE(renderer.present(640, 480, draws, clear));
+    };
+    frame(true);
+    frame(false);
+    io.AddInputCharactersUTF8("draft");
+    frame(false);
+    REQUIRE(std::string_view(draft) == "draft");
+    renderer.restart(false);
+    io.AddInputCharactersUTF8(" kept");
+    frame(false);
+    CHECK(io.WantTextInput);
+    CHECK(std::string_view(draft) == "draft kept");
+    CHECK_FALSE(r.commands.empty());
+}
+
+TEST_CASE("Portable renderer zone: empty zones and invalid parts emit no draws or empty buffers") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    SUBCASE("No terrain or placements") {}
+    SUBCASE("Broken index ranges, missing materials and incomplete triangles") {
+        auto mesh = panel(0.5f);
+        mesh.indices[2] = 99;
+        mesh.parts.push_back({UINT32_MAX, 3, 0});
+        mesh.parts.push_back({0, 2, 0});
+        mesh.parts.push_back({0, 3, 2});
+        zone.terrain.push_back(std::move(mesh));
+    }
+    SUBCASE("Repeated indices and non-finite transformed positions") {
+        auto mesh = panel(0.5f);
+        mesh.indices = {0, 0, 1, 1, 2, 2, 2, 1, 2};
+        mesh.parts.front().index_count = 9;
+        zone.terrain.push_back(std::move(mesh));
+        zone.terrain.push_back(panel(std::numeric_limits<float>::infinity()));
+        zone.terrain.push_back(panel(0.5f));
+        zone.terrain.back().vertices[2].position.x = std::numeric_limits<float>::quiet_NaN();
+    }
+    SUBCASE("Invisible, empty overlay, distant LOD and missing model") {
+        zone.terrain.push_back(panel(0.5f, assets::BlendMode::Invisible));
+        zone.terrain.push_back(panel(0.5f));
+        zone.terrain.back().parts[0].lod_near = 40;
+        zone.terrain.push_back(panel(0.5f));
+        zone.terrain.back().materials[0].effect.empty_overlay = true;
+        zone.placements.emplace_back().actor = "NOT_PRESENT";
+    }
+    render::PortableZone scene(renderer, zone);
+    std::vector<Draw> draws;
+    scene.append(draws, glm::mat4(1), glm::vec3(0), 0);
+    CHECK(draws.empty());
+    CHECK(r.vertices.empty());
+    CHECK(r.indices.empty());
+}
+
+TEST_CASE("Portable renderer zone: adjacent triangles share vertices within one material") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    auto mesh = panel(0.5f);
+    mesh.vertices.push_back({{0.5f, 0.25f, 0.5f}});
+    mesh.indices = {0, 1, 2, 2, 1, 3};
+    mesh.parts.front().index_count = 6;
+    zone.terrain.push_back(std::move(mesh));
+    render::PortableZone scene(renderer, zone);
+    CHECK(r.vertices.size() == 4);
+    CHECK((r.indices == std::vector<std::uint32_t>{0, 1, 2, 2, 1, 3}));
+}
+
+TEST_CASE("Portable renderer zone: an index upload failure releases earlier uploads") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.terrain.push_back(panel(0.5f));
+    r.fail_upload = 3;
+    CHECK_THROWS_AS(render::PortableZone(renderer, zone), std::runtime_error);
+    REQUIRE(r.freed_buffers.size() == 1);
+    CHECK(r.freed_buffers[0] == r.vb.id);
+    REQUIRE(r.freed_textures.size() == 1);
+    CHECK(r.freed_textures[0] == r.image.id);
+    renderer.restart(true);
+    CHECK(r.uploads == 3);
+}
+
+TEST_CASE("Portable renderer zone: placements transform geometry, preserve tints and cull in world space") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.objects["ARCH"] = panel(0.125f);
+    zone.draw_objects["ARCH"] = panel(0.25f);
+    zone.draw_objects["ARCH"].vertices[0].normal = {0, 1, 2};
+    zone.draw_objects["ARCH"].vertices[1].normal = {};
+    auto& placement = zone.placements.emplace_back();
+    placement.actor = "ARCH";
+    placement.transform[2][2] = 2.0f;
+    placement.transform[3] = {0.5f, -0.25f, 0.125f, 1};
+    placement.vertex_colors = {0x80654321u};
+    {
+        render::PortableZone scene(renderer, zone);
+        REQUIRE(r.vertices.size() == 3);
+        CHECK((r.indices == std::vector<std::uint32_t>{0, 1, 2}));
+        const auto& v = r.vertices[0];
+        CHECK(v.x == 0.25f);
+        CHECK(v.y == -0.5f);
+        CHECK(v.z == 0.625f);
+        CHECK(v.u == 0.125f);
+        CHECK(v.v == 0.75f);
+        CHECK(v.r == 0x21);
+        CHECK(v.g == 0x43);
+        CHECK(v.b == 0x65);
+        CHECK(v.a == 255);
+        CHECK(v.sky == doctest::Approx(128.0f / 255));
+        CHECK(v.nx == 0);
+        CHECK(v.ny == doctest::Approx(0.70710678f));
+        CHECK(v.nz == doctest::Approx(0.70710678f));
+        CHECK(r.vertices[1].r == 0x11);
+        CHECK(r.vertices[1].nz == 1);
+        game::SceneLight light;
+        light.ambient.x = 0.25f;
+        light.special_ambient.y = 0.5f;
+        light.bounce.z = 0.625f;
+        light.directional.x = 0.75f;
+        light.direction = {0, 0.6f, -0.8f};
+        scene.set_scene_light(light);
+        std::vector<Draw> draws(1);
+        glm::mat4 vp(1);
+        vp[3][0] = 2.0f;
+        scene.append(draws, vp, glm::vec3(0), 0);
+        CHECK(draws.size() == 1);
+        vp[3][0] = -0.5f;
+        scene.append(draws, vp, glm::vec3(0), 0);
+        REQUIRE(draws.size() == 2);
+        CHECK(draws[1].transform[12] == -0.5f);
+        CHECK(draws[1].index_count == 3);
+        CHECK(draws[1].light[0] == 0.25f);
+        CHECK(draws[1].light[3] == 0);
+        CHECK(draws[1].light[5] == 0.5f);
+        CHECK(draws[1].light[7] == 0.6f);
+        CHECK(draws[1].light[10] == 0.625f);
+        CHECK(draws[1].light[11] == -0.8f);
+        CHECK(draws[1].light[12] == 0.75f);
+        CHECK(renderer.present(8, 8, std::span(&draws[1], 1), clear));
+    }
+    CHECK(r.freed_buffers.size() == 2);
+    CHECK(r.freed_textures.size() == 1);
+}
+
+TEST_CASE("Portable renderer zone: visible opaque and cutout draws precede back-to-front translucent materials") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.terrain.push_back(panel(0.4f, assets::BlendMode::Invisible));
+    zone.draw_terrain = {panel(0.25f, assets::BlendMode::Transparent50), panel(0.75f, assets::BlendMode::Additive),
+                         panel(0.5f, assets::BlendMode::Masked), panel(0.125f), panel(-1.0f), panel(2.0f)};
+    render::PortableZone scene(renderer, zone);
+    std::vector<Draw> draws;
+    scene.append(draws, glm::mat4(1), glm::vec3(0), 0);
+    REQUIRE(draws.size() == 4);
+    CHECK(draws[0].blend == Blend::Opaque);
+    CHECK(draws[1].blend == Blend::Cutout);
+    CHECK(draws[2].blend == Blend::Additive);
+    CHECK(draws[3].blend == Blend::Alpha);
+    REQUIRE(draws[3].first_index < r.indices.size());
+    const auto vertex = r.indices[draws[3].first_index];
+    REQUIRE(vertex < r.vertices.size());
+    CHECK(r.vertices[vertex].a == 128);
+    draws.clear();
+    scene.append(draws, glm::mat4(1), glm::vec3(0, 0, 1), 0);
+    REQUIRE(draws.size() == 4);
+    CHECK(draws[2].blend == Blend::Alpha);
+    CHECK(draws[3].blend == Blend::Additive);
+}
+
+TEST_CASE("Portable renderer zone: merge contiguous visible faces without drawing hidden ones") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.terrain = {panel(0.1f), panel(0.2f, assets::BlendMode::Masked), panel(0.3f),
+                    panel(-2.0f), panel(0.4f)};
+    render::PortableZone scene(renderer, zone);
+    std::vector<Draw> draws;
+    scene.append(draws, glm::mat4(1), glm::vec3(0), 0);
+    REQUIRE(draws.size() == 3);
+    CHECK(draws[0].index_count == 6);
+    CHECK(draws[1].index_count == 3);
+    CHECK(draws[1].first_index == 9);
+    CHECK(draws[2].blend == Blend::Cutout);
+    CHECK(r.vertices[r.indices[3]].z == 0.3f);
+    CHECK(r.vertices[r.indices[9]].z == 0.4f);
+    CHECK(renderer.present(8, 8, draws, clear));
+}
+
+TEST_CASE("Portable renderer zone: texture animation advances at its authored interval and loops") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    auto mesh = panel(0.5f);
+    auto& material = mesh.materials[0];
+    material.frame_delay_ms = 100;
+    material.frames = {"rhi_first.png", "rhi_second.png"};
+    for (const auto& name : material.frames) {
+        auto colour = pixel;
+        if (name == material.frames.back()) colour[1] = std::byte{72};
+        const auto png = encode_png_rgba(colour, 1, 1);
+        const auto bytes = std::as_bytes(std::span(png));
+        zone.generated_files[name].assign(bytes.begin(), bytes.end());
+    }
+    zone.terrain.push_back(std::move(mesh));
+    render::PortableZone scene(renderer, zone);
+    std::vector<Draw> draws;
+    for (auto t : {0u, 99u, 100u, 200u}) scene.append(draws, glm::mat4(1), glm::vec3(0), t);
+    REQUIRE(draws.size() == 4);
+    CHECK(draws[0].texture.id == draws[1].texture.id);
+    CHECK(draws[1].texture.id != draws[2].texture.id);
+    CHECK(draws[3].texture.id == draws[0].texture.id);
+    CHECK(renderer.has_texture(draws[2].texture));
+}
+
+TEST_CASE("Portable renderer zone: scene projection maps near to zero and far to one") {
+    render::FlyCamera camera;
+    camera.near_plane = 1.0f;
+    const auto vp = render::scene_projection(camera, 640, 480, 256.0f) * camera.view();
+    const auto depth = [&](float distance) {
+        const auto point = vp * glm::vec4(distance, 0, 0, 1);
+        return point.z / point.w;
+    };
+    CHECK(depth(1) == doctest::Approx(0.0f).epsilon(0.00001));
+    CHECK(depth(256) == doctest::Approx(1.0f));
+    CHECK(depth(2) < depth(4));
+}

@@ -1,0 +1,95 @@
+#pragma once
+
+// Renderer module v1. Only the host owns the window, paths and memory passed to a call.
+// No STL containers, driver objects or exceptions cross the module boundary.
+
+#include <cstdint>
+#include <type_traits>
+
+namespace hailstone::render::rhi {
+
+inline constexpr std::uint32_t kAbi = 1;
+
+enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
+struct Error {
+    char text[508]{};
+    // For failed calls returning a pointer or handle. submit reports its status directly.
+    Status status = Status::Failed;
+};
+static_assert(sizeof(Error) == 512);
+enum class Surface : std::uint32_t { Native, Vulkan, OpenGL };
+enum class BufferKind : std::uint32_t { Vertex, Index };
+enum class Blend : std::uint32_t { Opaque, Cutout, Alpha, Additive, Overlay };
+
+struct DeviceOptions {
+    void* sdl_window = nullptr;         // SDL_Window* for native window integration.
+    const char* shader_directory = nullptr; // UTF-8
+    // Levels 0 through 3 are debug, info, warning and error. Bytes are borrowed for the call.
+    void (*log)(std::uint32_t level, const char* text, std::uint64_t length) = nullptr;
+    std::uint32_t width = 0, height = 0;
+    std::uint32_t vsync = 1, validation = 0;
+};
+
+struct Vertex {
+    float x, y, z;
+    float u, v;
+    std::uint8_t r, g, b, a;
+    // World-space unit normal and the sky contribution of a lit region vertex.
+    float nx = 0, ny = 0, nz = 0, sky = 0;
+};
+static_assert(sizeof(Vertex) == 40);
+
+struct Buffer { std::uint64_t id = 0; };
+struct Texture { std::uint64_t id = 0; };
+
+struct Draw {
+    Buffer vertices, indices;
+    Texture texture;
+    std::uint32_t first_index = 0, index_count = 0;
+    std::int32_t vertex_offset = 0;
+    Blend blend = Blend::Opaque;
+    std::uint32_t x = 0, y = 0, width = 0, height = 0; // Top-left scissor, zero uses whole target.
+    // Column-major, clip Y up, depth in [0, 1]. Vertex colour multiplies the sampled RGBA.
+    float transform[16]{};
+    // Four vec4s: ambient, special, bounce and directional. The first three
+    // w components form the light direction. Zero leaves the tint unchanged.
+    float light[16]{};
+};
+struct Frame {
+    std::uint32_t width = 0, height = 0;
+    float clear[4]{0, 0, 0, 1};
+    const Draw* draws = nullptr;
+    std::uint32_t count = 0;
+    // Optional synchronous screenshot, top-down RGBA8. Caller supplies width*height*4 bytes.
+    std::uint8_t* capture = nullptr;
+};
+
+// Uploads copy the supplied bytes before returning. A zero handle reports failure.
+// On device loss set Error::status to DeviceLost so the host can replay live uploads.
+// Draws use uint32 indices, bilinear repeat sampling, no culling, normal depth (less or equal).
+// Opaque and Cutout (alpha threshold 0.5) write depth. Alpha and Additive test only.
+// Sampled and target bytes use UNORM, without sRGB conversion. Every draw binds a texture.
+// Additive contributes RGB * alpha. All blends composite alpha as src + dst * (1 - src).
+// Overlay ignores depth. Alpha and Overlay use straight alpha. Release after submit is safe.
+struct Device {
+    void* self;
+    Buffer (*buffer)(void*, BufferKind, const void*, std::uint64_t bytes, Error&);
+    Texture (*texture)(void*, std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba, Error&);
+    void (*release_buffer)(void*, Buffer);
+    void (*release_texture)(void*, Texture);
+    Status (*submit)(void*, const Frame&, Error&);
+};
+
+struct Backend {
+    std::uint32_t abi;
+    std::uint32_t size;
+    const char* name;
+    Device* (*create)(const DeviceOptions&, Error&);
+    void (*destroy)(Device*);
+    Surface surface;
+};
+using Entry = const Backend* (*)();
+static_assert(std::is_standard_layout_v<Backend> && std::is_standard_layout_v<Device>);
+static_assert(std::is_trivially_copyable_v<Frame> && std::is_trivially_copyable_v<Draw>);
+
+} // namespace hailstone::render::rhi

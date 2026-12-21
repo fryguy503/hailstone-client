@@ -13,7 +13,7 @@
 #include "ui/item_windows.h"
 
 namespace hailstone { class GameDir; }
-namespace hailstone::render { class VkContext; }
+namespace hailstone::render { class Renderer; class VkContext; }
 namespace hailstone::net { class GameConnection; }
 
 namespace hailstone::app {
@@ -23,6 +23,7 @@ class ClassColors;
 class ItemUi {
 public:
     ItemUi(render::VkContext& vk, const GameDir& game);
+    ItemUi(render::Renderer& renderer, const GameDir& game);
     // Without item icons (a headless run or a test): the windows draw, an icon shows its name instead.
     ItemUi() = default;
     ~ItemUi();

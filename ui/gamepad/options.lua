@@ -944,6 +944,7 @@ local PAGES = {
     local list = table.pack(
       optionRow("Display mode", "window_mode", { "Windowed", "Borderless", "Fullscreen" }),
       resolutionRow(),
+      optionRow("Renderer on next start", "renderer", API.settings.OptionChoices("renderer")),
       optionRow("Vertical sync", "vsync", { "Off", "On", "Adaptive" }),
       optionRow("Frame rate limit", "max_fps", FPS_NAMES, FPS),
       optionRow("Background frame rate", "background_fps", BG_FPS_NAMES, BG_FPS),

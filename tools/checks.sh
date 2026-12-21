@@ -19,8 +19,10 @@ core_names() {
 
 layers() {
   run python3 tools/check_layers.py
+  run python3 tools/check_renderer_api.py
   run python3 tools/check_path_strings.py
   run python3 -m unittest discover -s tests -p 'test_debt_checks.py'
+  run python3 -m unittest discover -s tests -p 'test_check_renderer_api.py'
 }
 
 wiki() {

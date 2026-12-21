@@ -116,6 +116,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     float sx = view_area_.w / static_cast<float>(extent.width), sy = view_area_.h / static_cast<float>(extent.height);
     dl->PushClipRect(ImVec2(view_area_.x, view_area_.y), ImVec2(view_area_.x + view_area_.w, view_area_.y + view_area_.h));
     const auto& world = conn_->world();
+    const auto sight_time = display_.portable() ? static_cast<std::uint64_t>(net::GameConnection::now_ms()) : 0;
     // The leadership marks (game::name_sprite_with_marks).
     game::NameSpriteMarks marks;
     {
@@ -132,7 +133,10 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // Hailstone (docs/graphics.md "Name plates"), a deliberate difference: each plate's text is hidden wherever the
     // scene is nearer, pixel by pixel (app/nameplate_layer.h); without the pipeline (a missing shader) it is drawn
     // plain.
-    if (!plate_layer_) plate_layer_ = std::make_unique<NameplateLayer>(vk_, shader_dir_);
+    if (!plate_layer_) {
+        if (display_.portable()) plate_layer_ = std::make_unique<NameplateLayer>();
+        else plate_layer_ = std::make_unique<NameplateLayer>(display_.vulkan(), shader_dir_);
+    }
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
                         far_plane, seconds);
     auto* canvas_registry = automation_ ? &automation_->nameplates() : nullptr;
@@ -196,6 +200,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         if (!std::isfinite(clip.w) || clip.w <= 0.1f) continue;
         glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
         if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) || std::abs(ndc.x) > 1.0f || std::abs(ndc.y) > 1.0f) continue;
+        // UI-only nameplates do not have access to the depth buffer.
+        if (display_.portable() && game::plate_hidden_by_scene(id == world.target_id, target_plate_through_walls_) &&
+            !visible_head(plate_sight_[id % plate_sight_.size()], s, head, sight_time)) continue;
         float px = view_area_.x + (ndc.x * 0.5f + 0.5f) * static_cast<float>(extent.width) * sx;
         float py = view_area_.y + (0.5f - ndc.y * 0.5f) * static_cast<float>(extent.height) * sy;
         if (plate_count_ == plates_.size()) plates_.emplace_back();
@@ -455,16 +462,16 @@ void ClientApp::sync_item_preview() {
 
 bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
     if (slot.view) return true;
-    if (!actor_library_ || vk_.frames_begun() < slot.retry_frame) return false;
+    if (display_.portable() || !actor_library_ || display_.vulkan().frames_begun() < slot.retry_frame) return false;
     try {
-        slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
+        slot.view = std::make_unique<ItemPreviewView>(display_.vulkan(), game_, actor_library_, shader_dir_);
         slot.retry_frame = 0;
         return true;
     } catch (const render::DeviceLost& e) {
-        vk_.note_device_lost(e.what());
+        display_.vulkan().note_device_lost(e.what());
         return false;
     } catch (const std::exception& e) {
-        slot.retry_frame = vk_.frames_begun() + 60;
+        slot.retry_frame = display_.vulkan().frames_begun() + 60;
         log::warn("3D preview unavailable: {}", e.what());
         return false;
     }
@@ -555,11 +562,11 @@ void ClientApp::update_ui_host() {
     h.conn = conn_.get();
     h.real_fps = perf_ui_.real_fps();
     h.real_frame_ms = perf_ui_.real_frame_ms();
-    const bool active_upscaler = vk_.active_upscaler_provider() != nullptr;
+    const bool active_upscaler = display_.active_upscaler_provider() != nullptr;
     if (active_upscaler != static_cast<bool>(h.collect_upscaler_ui_contributions)) {
         if (active_upscaler) {
             h.collect_upscaler_ui_contributions = [this](plugin::UiBridge& snapshot) {
-                if (const auto* provider = vk_.active_upscaler_provider())
+                if (const auto* provider = display_.active_upscaler_provider())
                     for (const auto* entry : provider->ui_contributions())
                         snapshot.set_contribution_from_sdk(provider->name(), entry, plugin::UiBridge::Kind::Upscaler);
             };
@@ -724,10 +731,16 @@ void ClientApp::update_ui_host() {
                         : std::string();
     h.character = stats_ui_ ? stats_ui_->character() : nullptr;
     // The player customization window's model (app/lua_ui_customization.cpp).
-    h.char_library = actor_renderer_ ? &actor_renderer_->library() : nullptr;
+    h.char_library = actor_renderer_ ? &actor_renderer_->library() : actor_library_.get();
     h.player_model.reset();
-    if (actor_renderer_ && h.in_game)
-        if (const game::Spawn* me = conn_->world().player()) h.player_model = actor_renderer_->ready_model(*me);
+    if (h.in_game) {
+        if (const auto* me = conn_->world().player()) {
+            if (actor_renderer_) h.player_model = actor_renderer_->ready_model(*me);
+            else if (portable_actors_) {
+                if (auto choice = portable_actors_->request_model(*me)) h.player_model = choice->model;
+            }
+        }
+    }
     h.hot_buttons = actions_ui_ ? &actions_ui_->hot_buttons() : nullptr;
     h.actions = actions_ui_.get();
     h.layout_setting = [this](std::string_view key) { return lua_ui_ ? lua_ui_->setting(key) : std::string(); };

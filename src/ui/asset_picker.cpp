@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <span>
 #include <system_error>
 #include <thread>
 
@@ -14,11 +15,14 @@
 
 #include "core/asset_folder_choice.h"
 #include "core/file_writer.h"
+#include "core/jpeg_write.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "core/png_write.h"
 #include "platform/open_folder_dialog.h"
 #include "platform/paths.h"
 #include "platform/window.h"
+#include "render/renderer.h"
 #include "render/vk_context.h"
 #include "ui/imgui_layer.h"
 
@@ -324,9 +328,10 @@ AssetPickerAction asset_picker_screen(AssetPickerView& view, bool dialog_open) {
     return action;
 }
 
-std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, render::VkContext& vk,
-                                                      ImGuiLayer& imgui, AssetPickerView& view, int max_frames,
-                                                      const std::string& screenshot) {
+namespace {
+template <class Present>
+std::optional<std::filesystem::path> picker_loop(platform::Window& window, ImGuiLayer& imgui,
+                                                 AssetPickerView& view, int max_frames, Present present) {
     FolderDialog dialog;
     view.window_closed = false;
     // Paced, as the main loop is (app/frame_pace.h): with vsync off, or minimised (begin_frame returns nothing before
@@ -346,7 +351,6 @@ std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, 
             break;
         }
         if (max_frames > 0 && frame >= max_frames) break;
-        if (!screenshot.empty() && frame == max_frames - 1) vk.request_screenshot(screenshot);
         if (auto r = dialog.take()) {
             if (r->folder) set_picker_folder(view, *r->folder);
             else if (!r->error.empty()) {
@@ -371,17 +375,61 @@ std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, 
         case AssetPickerAction::Quit: imgui.end_frame_without_render(); return std::nullopt;
         case AssetPickerAction::None: break;
         }
+        pace(present(max_frames > 0 && frame == max_frames - 1) ? kShown : kHidden);
+    }
+    return std::nullopt;
+}
+
+void save_picker(std::filesystem::path path, std::vector<std::uint8_t> capture, std::uint32_t w, std::uint32_t h) {
+    core::file_writer().post(path, [path, capture = std::move(capture), w, h] {
+        auto ext = path_utf8(path.extension());
+        for (char& c : ext) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        const auto pixels = std::as_bytes(std::span(capture));
+        const bool jpeg = ext == ".jpg" || ext == ".jpeg";
+        if (jpeg ? write_jpeg_rgba(path, pixels, w, h, 90) : write_png_rgba(path, pixels, w, h))
+            log::info("screenshot saved to {}", path_utf8(path));
+        else
+            log::error("could not write screenshot {}", path_utf8(path));
+    });
+}
+} // namespace
+
+std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, render::VkContext& vk,
+                                                      ImGuiLayer& imgui, AssetPickerView& view, int max_frames,
+                                                      const std::string& screenshot) {
+    return picker_loop(window, imgui, view, max_frames, [&](bool last) {
+        if (last && !screenshot.empty()) vk.request_screenshot(screenshot);
         auto f = vk.begin_frame(glm::vec4(0.05f, 0.06f, 0.08f, 1.0f));
         if (!f) {
             imgui.end_frame_without_render();
-            pace(kHidden);
-            continue;
+            return false;
         }
         imgui.render(*f);
         vk.end_frame(*f);
-        pace(kShown);
-    }
-    return std::nullopt;
+        return true;
+    });
+}
+
+std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, render::Renderer& renderer,
+                                                      ImGuiLayer& imgui, AssetPickerView& view, int max_frames,
+                                                      const std::string& screenshot) {
+    std::vector<render::rhi::Draw> draws;
+    return picker_loop(window, imgui, view, max_frames, [&](bool last) {
+        std::uint32_t width = 0, height = 0;
+        window.framebuffer_size(width, height);
+        if (window.minimized() || !width || !height) {
+            imgui.end_frame_without_render();
+            return false;
+        }
+        draws.clear();
+        imgui.render(draws);
+        std::vector<std::uint8_t> capture;
+        if (last && !screenshot.empty()) capture.resize(std::size_t{width} * height * 4);
+        constexpr float clear[]{0.05f, 0.06f, 0.08f, 1.0f};
+        if (!renderer.present(width, height, draws, clear, capture)) return false;
+        if (!capture.empty()) save_picker(std::u8string(screenshot.begin(), screenshot.end()), std::move(capture), width, height);
+        return true;
+    });
 }
 
 } // namespace hailstone::ui

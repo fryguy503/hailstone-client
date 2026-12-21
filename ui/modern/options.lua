@@ -491,6 +491,9 @@ local function displayTab()
         ui.EndDisabled()
       end, "resolution")
     end
+    combo("renderer", "Renderer on next start", API.settings.OptionChoices("renderer"),
+      "Restart to apply. Experimental modules use classic lighting and omit some effects. "
+      .. "Start with --renderer vulkan to recover the default.")
     combo("vsync", "Vertical Sync", { "Off", "On", "Adaptive" },
       "On: no tearing, the frame rate follows the monitor. Off: lowest latency, may tear. "
       .. "Adaptive: syncs, but tears instead of stuttering when a frame is late (where the driver supports it).")

@@ -51,6 +51,7 @@ struct NameplateDrawStyle {
 class NameplateLayer {
 public:
     // When the pipeline cannot be made (a missing shader) the log says so and the plates are drawn plain.
+    NameplateLayer() = default; // Plain labels without the optional scene depth pass.
     NameplateLayer(render::VkContext& vk, const std::filesystem::path& shader_dir);
     ~NameplateLayer();
     NameplateLayer(const NameplateLayer&) = delete;
@@ -91,9 +92,9 @@ private:
     ImFont* font() const;
     float name_size(const NameplateText& plate) const; // the name's text size in ImGui pixels
 
-    render::VkContext& vk_;
-    VkDevice device_;
-    VmaAllocator allocator_;
+    render::VkContext* vk_ = nullptr;
+    VkDevice device_ = VK_NULL_HANDLE;
+    VmaAllocator allocator_ = nullptr;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE; // set 2: the depth and the parameters
     VkDescriptorSetLayout font_layout_ = VK_NULL_HANDLE; // set 0, as ImGui's: its font texture (an image)
     VkDescriptorSetLayout sampler_layout_ = VK_NULL_HANDLE; // set 1, as ImGui's: the sampler it binds

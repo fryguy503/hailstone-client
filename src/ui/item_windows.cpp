@@ -18,6 +18,7 @@
 #include "render/vk_context.h"
 #include "render/vk_util.h"
 #include "ui/imgui_vk_textures.h"
+#include "ui/ui_textures.h"
 
 namespace hailstone::ui {
 
@@ -41,10 +42,16 @@ std::optional<IconCell> icon_cell(std::uint32_t icon) {
 struct ItemIconCache::Sheet {
     render::Texture texture;
     VkDescriptorSet set = VK_NULL_HANDLE;
+    PortableUiTexture portable;
+    ImTextureID id() const {
+        return set ? reinterpret_cast<ImTextureID>(set) : reinterpret_cast<ImTextureID>(portable.id());
+    }
     float width = 256.0f, height = 256.0f;
 };
 
-ItemIconCache::ItemIconCache(render::VkContext& vk, const GameDir& game) : vk_(vk), game_(game) {
+ItemIconCache::ItemIconCache(render::Renderer& renderer, const GameDir& game) : renderer_(&renderer), game_(game) {}
+
+ItemIconCache::ItemIconCache(render::VkContext& vk, const GameDir& game) : vk_(&vk), game_(game) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
     si.minFilter = VK_FILTER_LINEAR;
@@ -52,18 +59,19 @@ ItemIconCache::ItemIconCache(render::VkContext& vk, const GameDir& game) : vk_(v
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.maxLod = 0.0f; // the base level only: the 40-pixel cells must not bleed into each other
     VkSampler sampler = VK_NULL_HANDLE;
-    render::vk_check(vkCreateSampler(vk_.device(), &si, nullptr, &sampler), "vkCreateSampler (item icons)");
+    render::vk_check(vkCreateSampler(vk_->device(), &si, nullptr, &sampler), "vkCreateSampler (item icons)");
     sampler_ = sampler;
 }
 
 ItemIconCache::~ItemIconCache() {
-    vk_.wait_idle();
+    if (!vk_) return;
+    vk_->wait_idle();
     for (auto& [n, s] : sheets_) {
         if (!s) continue;
         if (s->set) ui::remove_imgui_texture(s->set);
-        s->texture.destroy(vk_.device(), vk_.allocator());
+        s->texture.destroy(vk_->device(), vk_->allocator());
     }
-    if (sampler_) vkDestroySampler(vk_.device(), static_cast<VkSampler>(sampler_), nullptr);
+    if (sampler_) vkDestroySampler(vk_->device(), static_cast<VkSampler>(sampler_), nullptr);
 }
 
 const ItemIconCache::Sheet* ItemIconCache::sheet(int number) {
@@ -79,7 +87,16 @@ const ItemIconCache::Sheet* ItemIconCache::sheet(int number) {
             s = std::make_unique<Sheet>();
             s->width = static_cast<float>(rgba.width);
             s->height = static_cast<float>(rgba.height);
-            render::UploadBatch batch(vk_);
+            if (renderer_) {
+                try {
+                    s->portable.upload(*renderer_, rgba.width, rgba.height, rgba.mips.front());
+                } catch (const std::exception& failure) {
+                    log::warn("item icons: {}: {}", name, failure.what());
+                    s.reset();
+                }
+                return (sheets_[number] = std::move(s)).get();
+            }
+            render::UploadBatch batch(*vk_);
             s->texture = batch.texture(rgba);
             batch.submit();
             s->set = ui::add_imgui_texture(s->texture.view,
@@ -87,7 +104,7 @@ const ItemIconCache::Sheet* ItemIconCache::sheet(int number) {
             if (!s->set) {
                 log::warn("item icons: no descriptor left for {}", name);
                 // Its upload may still be on the GPU.
-                vk_.retire([texture = s->texture, device = vk_.device(), allocator = vk_.allocator()]() mutable {
+                vk_->retire([texture = s->texture, device = vk_->device(), allocator = vk_->allocator()]() mutable {
                     texture.destroy(device, allocator);
                 });
                 s.reset();
@@ -116,7 +133,7 @@ bool ItemIconCache::draw(std::uint32_t icon, float size, const char* fallback_te
     }
     ImVec2 uv0(static_cast<float>(cell->x) / s->width, static_cast<float>(cell->y) / s->height);
     ImVec2 uv1(static_cast<float>(cell->x + 40) / s->width, static_cast<float>(cell->y + 40) / s->height);
-    ImGui::Image(reinterpret_cast<ImTextureID>(s->set), ImVec2(size, size), uv0, uv1);
+    ImGui::Image(s->id(), ImVec2(size, size), uv0, uv1);
     return true;
 }
 
@@ -130,7 +147,7 @@ bool ItemIconCache::draw_at(void* draw_list, std::uint32_t icon, float x, float 
     }
     ImVec2 uv0(static_cast<float>(cell->x) / s->width, static_cast<float>(cell->y) / s->height);
     ImVec2 uv1(static_cast<float>(cell->x + 40) / s->width, static_cast<float>(cell->y + 40) / s->height);
-    dl->AddImage(reinterpret_cast<ImTextureID>(s->set), ImVec2(x, y), ImVec2(x + size, y + size), uv0, uv1);
+    dl->AddImage(s->id(), ImVec2(x, y), ImVec2(x + size, y + size), uv0, uv1);
     return true;
 }
 

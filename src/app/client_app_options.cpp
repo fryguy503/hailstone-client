@@ -73,7 +73,15 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
             if (modes[i].width == at.width && modes[i].height == at.height) return static_cast<int>(i);
         return -1;
     }
-    if (name == "vsync") return static_cast<int>(vk_.vsync());
+    if (name == "renderer") {
+        const auto& choices = choice_.menu();
+        const auto saved = config_.get_string("display.renderer", "vulkan");
+        if (choices.size() == 1 && saved == "vulkan") return std::nullopt;
+        for (std::size_t i = 0; i < choices.size(); ++i)
+            if (saved == choices[i].key) return static_cast<int>(i);
+        return -1; // an explicit external renderer, or one removed since the last start
+    }
+    if (name == "vsync") return static_cast<int>(display_.vsync());
     if (name == "max_fps") return opts_.max_fps;
     if (name == "background_fps") return background_fps_;
     if (name == "ui_refresh_fps") return ui_refresh_fps_;
@@ -140,10 +148,14 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
         const platform::DisplayMode& m = modes[static_cast<std::size_t>(value)];
         config_.set("display.resolution", std::format("{}x{}", m.width, m.height));
         if (window_.mode() != platform::WindowMode::Borderless) window_.set_mode(window_.mode(), m);
+    } else if (name == "renderer") {
+        const auto& choices = choice_.menu();
+        if (value < 0 || static_cast<std::size_t>(value) >= choices.size()) return true;
+        config_.set("display.renderer", std::string(choices[static_cast<std::size_t>(value)].key));
     } else if (name == "vsync") {
         int v = std::clamp(value, 0, 2);
         config_.set("display.vsync", kVsyncModes[v]);
-        vk_.set_vsync(static_cast<render::VkContext::Vsync>(v));
+        display_.set_vsync(static_cast<render::VkContext::Vsync>(v));
     } else if (name == "max_fps") {
         opts_.max_fps = max_fps_setting(value); // kMaxFpsAuto: just under the display's refresh rate
         config_.set_int("display.max_fps", opts_.max_fps);
@@ -175,7 +187,7 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
 }
 
 void ClientApp::apply_frame_options() {
-    vk_.set_vsync(static_cast<render::VkContext::Vsync>(
+    display_.set_vsync(static_cast<render::VkContext::Vsync>(
         index_of(kVsyncModes, 3, config_.get_string("display.vsync", "on"), 1)));
     // --max-fps first (0 included); -1 (kMaxFpsAuto) is auto.
     opts_.max_fps = max_fps_in_use(max_fps_arg_, config_.get_int("display.max_fps", 0));
@@ -242,7 +254,8 @@ bool ClientApp::choose_asset_folder() {
         view.recent = recent_asset_folders(config_);
         if (!r.path.empty()) ui::set_picker_folder(view, r.path.string());
         else if (!view.recent.empty()) ui::set_picker_folder(view, view.recent.front());
-        folder = ui::run_asset_picker(window_, vk_, ui_, view, opts_.frames, opts_.screenshot);
+        folder = display_.portable() ? ui::run_asset_picker(window_, *display_.portable(), ui_, view, opts_.frames, opts_.screenshot)
+                                     : ui::run_asset_picker(window_, display_.vulkan(), ui_, view, opts_.frames, opts_.screenshot);
         if (view.recent != recent_asset_folders(config_)) config_.set("assets.recent", join_recent_folders(view.recent));
         if (folder) remember_asset_folder(config_, *folder);
         config_.save(config_path_);
@@ -275,7 +288,8 @@ void ClientApp::change_asset_folder_at_login() {
     view.recent = recent_asset_folders(config_);
     view.cancel = true;
     ui::set_picker_folder(view, game_.root().string());
-    std::optional<std::filesystem::path> folder = ui::run_asset_picker(window_, vk_, ui_, view);
+    std::optional<std::filesystem::path> folder = display_.portable() ? ui::run_asset_picker(window_, *display_.portable(), ui_, view)
+                                     : ui::run_asset_picker(window_, display_.vulkan(), ui_, view);
     if (view.recent != recent_asset_folders(config_)) config_.set("assets.recent", join_recent_folders(view.recent));
     if (view.window_closed) {
         config_.save(config_path_); // assets.pick stays: the picker shows at the next start
@@ -412,6 +426,8 @@ void ClientApp::apply_light_tweaks(const LightTweaks& v) {
 
 std::vector<std::string> ClientApp::option_choices(std::string_view name) const {
     std::vector<std::string> out;
+    if (name == "renderer")
+        for (const auto& entry : choice_.menu()) out.emplace_back(entry.label);
     // Light Tweaks (app/light_tweaks.h): each preset, then Custom (the sliders matching none).
     if (name == "light_tweaks") {
         for (const auto& p : kLightTweakPresets) out.emplace_back(p.name);
@@ -451,7 +467,7 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
     // The upscaler providers installed (render/upscaler_provider.h): the Upscaler choices after FSR 3.1
     // (display_option "upscaler" 4 on), each by its own name once it runs, else by its folder's.
     if (name == "upscaler_providers") {
-        const render::UpscalerProvider* running = vk_.upscaler_provider();
+        const render::UpscalerProvider* running = display_.upscaler_provider();
         for (const auto& p : upscaler_providers()) out.push_back(running && running->name() == p ? running->label() : p);
     }
     // The asset folder the game runs with (one entry; "asset_folder_pick" changes it on the login screen).
@@ -1024,13 +1040,15 @@ void ClientApp::set_option_value(std::string_view o, int v) {
 }
 
 render::GpuProfile ClientApp::graphics_profile() const {
-    render::GpuProfile gpu = vk_.gpu_profile();
+    render::GpuProfile gpu = display_.gpu_profile();
     gpu.cpu_threads = std::thread::hardware_concurrency();
     return gpu;
 }
 
 void ClientApp::detect_graphics_at_first_start() {
-    if (config_.get(render::kGraphicsTierKey)) return;
+    // Only the full renderer reports the device's memory and feature profile. Keep a first
+    // module launch from saving the lowest quality tier for a later Vulkan start.
+    if (display_.portable() || config_.get(render::kGraphicsTierKey)) return;
     const render::GpuProfile gpu = graphics_profile();
     const std::optional<render::GraphicsTier> applied = render::first_start_graphics(config_, gpu);
     log::info("graphics: {} ({} MiB of its own memory, {} CPU threads) is {}{}", gpu.name, gpu.device_local_bytes >> 20,

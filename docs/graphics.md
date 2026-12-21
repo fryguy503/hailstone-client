@@ -24,6 +24,71 @@ If you see flicker, freezes or crashes, disable one overlay or capture feature a
 restart Hailstone and repeat the same steps. Include the log and which change helped when reporting the issue.
 Hailstone does not disable overlays or change driver settings.
 
+## Renderer modules
+
+The client starts with the full Vulkan renderer. Choose **Renderer on next start** in Graphics & Display
+or the gamepad pack’s Display settings. The list shows the installed first-party modules. An explicit `--renderer` overrides `display.renderer`
+in `hailstone.ini` for that run. Restart the client to switch. Use `--renderer vulkan` to override a bad setting.
+A missing module, incompatible interface or unavailable device produces a startup error.
+
+| Choice | Implementation | Availability |
+| --- | --- | --- |
+| `vulkan` | Full Vulkan rendering, built into the client | Default |
+| `rhi_vulkan` | Vulkan module using the same device and submission code | Experimental |
+| `dx12` | Native Direct3D 12 module | Experimental, Windows |
+| `opengl` | OpenGL 3.3 core module | Experimental |
+
+The three modules use the same scene builder and UI. They draw indexed meshes, placed objects, skinned
+actors, animated textures, cutouts and translucent surfaces, classic vertex lighting, sky layers, rain and snow.
+The client also submits ImGui draw lists, including the font atlas, item and spell icons, Lua images and browser
+pages. Resize and screenshots use the selected device. Modules never start a parallel full Vulkan device.
+
+The module path uses the classic material pass even with modern lighting selected. It lacks the full
+renderer’s HDR and post-processing chain, shadows, reflections, modern water and clouds, advanced particles,
+world geometry from add-ons, decals, target rings, cached HUD and 3D item previews. It uses CPU skinning
+and keeps upload data in RAM for recovery. Dense crowds can be expensive. Nameplates use a cached line
+of sight check in place of per-pixel depth. The separate model viewer and batch tools require `vulkan`.
+Use the default for normal play and for testing advanced graphics settings.
+
+### Building and extending the renderer API
+
+Build `hailstone` with shared SDL3. Modules go in `renderers/` next to the client.
+`HAILSTONE_RENDER_DX12` (Windows), `HAILSTONE_RENDER_OPENGL` and `HAILSTONE_RENDER_VULKAN`
+control which are built. A static SDL build uses the full renderer alone. The host still needs the Vulkan
+headers and shader toolchain at build time. A native or OpenGL run does not need a Vulkan device.
+
+A renderer is trusted native code installed with the client. It is separate from the gameplay add-on SDK.
+The host loads just `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
+letters, digits and underscores. It validates the exported `hailstone_renderer_v1` table, name, size and
+ABI before creating the window with the requested surface type. The module stays loaded until after the
+device is destroyed. The window belongs to the host.
+
+A new backend implements the tables in `src/render/rhi.h` and registers with `hailstone_renderer` in CMake.
+Keep window-system calls in `src/platform/`. Modules own shaders, pipeline state, upload synchronization,
+deferred release, swapchain and presentation. A draw uses a column-major transform, Y up, depth from
+zero to one, a top-left scissor and a single RGBA texture. The header specifies sampling and blend rules.
+The host owns the logical handles, validates indexed draw ranges, and replays live uploads once on device
+loss. Backend errors cross the boundary as a status and an error buffer. The Vulkan module uses an in-memory
+pipeline cache. Screenshots go back to the host, which writes them through the file worker.
+
+The full path records its passes in `src/app/client_app_vulkan.cpp`. The module path starts in
+`src/app/client_app_portable.cpp`. Both receive the same scene time, camera environment and view.
+`tools/check_renderer_api.py` checks dependencies in the shared code and module implementations.
+
+### Comparing backends
+
+After building the client and tests, set `HAILSTONE_TEST_RENDERER` to a module choice and run
+`hailstone_tests -tc="Portable renderer GPU*"`. The hidden-window test checks pixel values, depth, clips,
+sampling, blending, lighting, UI, resize and device recreation. Unset the variable for the normal test suite.
+For real scenes use an isolated `HAILSTONE_DATA_DIR` per run and point `EQ_GAME_DIR` at your game folder.
+
+```sh
+hailstone --renderer dx12 --zone qeytoqrg --pos 0 0 300 --stand --look 35 -7 --time 8 --weather rain 6 --window-size 1280x720 --frame-dt 0.0166667 --frames 10 --screenshot hills.png
+```
+
+Repeat with the other choices. Compare the three modules first to catch API differences, then compare
+against full Vulkan to identify missing passes. Measure frame times in a separate run without capture or VSync.
+
 ## Experimental rendering options
 
 Both UI packs offer a rendering preset and individual overrides in Display. Restart to apply changes.

@@ -290,7 +290,7 @@ void ClientApp::drive_drop_pickup() {
             if (elapsed < std::chrono::seconds(4)) {
                 // Leave it lying a moment; with --screenshot and no --frames, take the picture now.
                 if (elapsed > std::chrono::seconds(2) && !opts_.screenshot.empty() && opts_.frames == 0 && !auto_shot_) {
-                    vk_.request_screenshot(opts_.screenshot);
+                    display_.request_screenshot(opts_.screenshot);
                     auto_shot_ = true;
                 }
                 return;

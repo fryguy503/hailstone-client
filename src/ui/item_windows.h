@@ -24,7 +24,7 @@
 #include "net/item_packets.h"
 
 namespace hailstone { class GameDir; }
-namespace hailstone::render { class VkContext; }
+namespace hailstone::render { class Renderer; class VkContext; }
 
 namespace hailstone::ui {
 
@@ -39,6 +39,7 @@ std::optional<IconCell> icon_cell(std::uint32_t icon);
 class ItemIconCache {
 public:
     ItemIconCache(render::VkContext& vk, const GameDir& game);
+    ItemIconCache(render::Renderer& renderer, const GameDir& game);
     ~ItemIconCache();
     ItemIconCache(const ItemIconCache&) = delete;
     ItemIconCache& operator=(const ItemIconCache&) = delete;
@@ -54,7 +55,8 @@ private:
     struct Sheet;
     const Sheet* sheet(int number);
 
-    render::VkContext& vk_;
+    render::VkContext* vk_ = nullptr;
+    render::Renderer* renderer_ = nullptr;
     const GameDir& game_;
     void* sampler_ = nullptr; // VkSampler
     std::map<int, std::unique_ptr<Sheet>> sheets_;

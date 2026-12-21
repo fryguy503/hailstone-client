@@ -1,0 +1,212 @@
+#include "render/renderer.h"
+
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace hailstone::render {
+namespace {
+
+std::size_t image_bytes(std::uint32_t w, std::uint32_t h) {
+    if (!w || !h || std::numeric_limits<std::size_t>::max() / 4 / w < h)
+        throw std::invalid_argument("Invalid renderer image extent");
+    return static_cast<std::size_t>(w) * h * 4;
+}
+
+[[noreturn]] void fail(const char* stage, const rhi::Error& error) {
+    throw std::runtime_error(std::string(stage) + ": " +
+                             std::string(error.text, std::find(std::begin(error.text), std::end(error.text), '\0')));
+}
+
+struct Resource {
+    std::vector<std::byte> data;
+    std::uint32_t width = 0, height = 0; // A nonzero width denotes a texture.
+    rhi::BufferKind kind = rhi::BufferKind::Vertex;
+    std::uint64_t native = 0;
+    std::uint32_t lowest = 0, highest = 0;
+};
+
+} // namespace
+
+struct Renderer::State {
+    RendererModule module;
+    std::string shaders;
+    rhi::DeviceOptions options;
+    std::unique_ptr<rhi::Device, void (*)(rhi::Device*)> device;
+    std::uint64_t next = 1;
+    std::unordered_map<std::uint64_t, Resource> resources;
+    std::vector<rhi::Draw> commands;
+
+    State(RendererModule m, const rhi::DeviceOptions& opts)
+        : module(std::move(m)), shaders(opts.shader_directory ? opts.shader_directory : ""),
+          options(opts), device(nullptr, module.backend().destroy) {
+        options.shader_directory = shaders.c_str();
+        create();
+    }
+
+    static void upload(rhi::Device& target, Resource& r, rhi::Error& error) {
+        if (r.width) {
+            const auto* pixels = reinterpret_cast<const std::uint8_t*>(r.data.data());
+            r.native = target.texture(target.self, r.width, r.height, pixels, error).id;
+        } else {
+            r.native = target.buffer(target.self, r.kind, r.data.data(), r.data.size(), error).id;
+        }
+    }
+
+    void create() {
+        // Release the old swapchain before creating another for the same window. Publish the
+        // new device only after every live handle has been restored, including a failed upload.
+        device.reset();
+        rhi::Error error{};
+        decltype(device) replacement(module.backend().create(options, error), module.backend().destroy);
+        if (!replacement) fail("Creating renderer", error);
+        if (!replacement->buffer || !replacement->texture || !replacement->release_buffer ||
+            !replacement->release_texture || !replacement->submit)
+            throw std::runtime_error("Incomplete renderer device");
+        for (auto& [id, r] : resources) {
+            (void)id;
+            rhi::Error replay{};
+            upload(*replacement, r, replay);
+            if (!r.native) fail("Restoring renderer resource", replay);
+        }
+        device = std::move(replacement);
+    }
+
+    std::uint64_t add(Resource r) {
+        if (!device) throw std::runtime_error("Renderer device is unavailable");
+        auto it = resources.emplace(next++, std::move(r)).first;
+        try {
+            rhi::Error error{};
+            upload(*device, it->second, error);
+            if (!it->second.native) {
+                if (error.status != rhi::Status::DeviceLost) fail("Uploading renderer resource", error);
+                // A device can disappear between frames. Replay once, never retry during recovery.
+                create();
+            }
+        } catch (...) {
+            resources.erase(it);
+            throw;
+        }
+        return it->first;
+    }
+
+    void release(std::uint64_t id, bool texture) {
+        if (!id) return;
+        const auto it = resources.find(id);
+        if (it == resources.end() || (it->second.width != 0) != texture) return;
+        if (device) {
+            if (texture) device->release_texture(device->self, {it->second.native});
+            else device->release_buffer(device->self, {it->second.native});
+        }
+        resources.erase(it);
+    }
+
+    void record(std::span<const rhi::Draw> draws) {
+        commands.assign(draws.begin(), draws.end());
+        for (auto& d : commands) {
+            const auto& v = resources.at(d.vertices.id);
+            const auto& i = resources.at(d.indices.id);
+            const auto& t = resources.at(d.texture.id);
+            if (v.width || i.width || !t.width || v.kind != rhi::BufferKind::Vertex ||
+                i.kind != rhi::BufferKind::Index || d.blend > rhi::Blend::Overlay ||
+                std::uint64_t(d.first_index) + d.index_count > i.data.size() / sizeof(std::uint32_t))
+                throw std::invalid_argument("Invalid renderer draw");
+            // Bounds for an entire mesh normally prove every sub-draw. For a sub-mesh
+            // with a signed base vertex, check only its own range if needed.
+            const auto fits = [&](std::uint32_t index) {
+                const auto actual = std::int64_t(index) + d.vertex_offset;
+                return actual >= 0 && static_cast<std::size_t>(actual) < v.data.size() / sizeof(rhi::Vertex);
+            };
+            if (!fits(i.lowest) || !fits(i.highest)) {
+                for (std::size_t j = 0; j < d.index_count; ++j) {
+                    std::uint32_t index;
+                    std::memcpy(&index, i.data.data() + (d.first_index + j) * sizeof(index), sizeof(index));
+                    if (!fits(index)) throw std::invalid_argument("Renderer vertex index out of bounds");
+                }
+            }
+            d.vertices.id = v.native;
+            d.indices.id = i.native;
+            d.texture.id = t.native;
+        }
+    }
+};
+
+Renderer::Renderer(RendererModule module, const rhi::DeviceOptions& options)
+    : state_(std::make_unique<State>(std::move(module), options)) {}
+Renderer::~Renderer() = default;
+std::string_view Renderer::name() const { return state_->module.backend().name; }
+
+rhi::Buffer Renderer::buffer(rhi::BufferKind kind, std::span<const std::byte> bytes) {
+    if (bytes.empty()) throw std::invalid_argument("Empty renderer buffer");
+    Resource r;
+    r.kind = kind;
+    r.data.assign(bytes.begin(), bytes.end());
+    return {state_->add(std::move(r))};
+}
+rhi::Buffer Renderer::vertices(std::span<const rhi::Vertex> data) {
+    return buffer(rhi::BufferKind::Vertex, std::as_bytes(data));
+}
+rhi::Buffer Renderer::indices(std::span<const std::uint32_t> data) {
+    const auto handle = buffer(rhi::BufferKind::Index, std::as_bytes(data));
+    auto& resource = state_->resources.at(handle.id);
+    const auto bounds = std::minmax_element(data.begin(), data.end());
+    resource.lowest = *bounds.first;
+    resource.highest = *bounds.second;
+    return handle;
+}
+
+rhi::Texture Renderer::texture(std::uint32_t width, std::uint32_t height, std::span<const std::byte> rgba) {
+    if (rgba.size() != image_bytes(width, height)) throw std::invalid_argument("Invalid renderer texture size");
+    Resource r;
+    r.width = width;
+    r.height = height;
+    r.data.assign(rgba.begin(), rgba.end());
+    return {state_->add(std::move(r))};
+}
+bool Renderer::has_texture(rhi::Texture texture) const {
+    const auto it = state_->resources.find(texture.id);
+    return it != state_->resources.end() && it->second.width != 0;
+}
+void Renderer::release(rhi::Buffer buffer) { state_->release(buffer.id, false); }
+void Renderer::release(rhi::Texture texture) { state_->release(texture.id, true); }
+
+void Renderer::restart(bool vsync) {
+    auto& s = *state_;
+    s.options.vsync = vsync ? 1 : 0;
+    s.create();
+}
+
+bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<const rhi::Draw> draws,
+                       const float (&clear)[4], std::span<std::uint8_t> capture) {
+    if (!width || !height) return false;
+    if (draws.size() > std::numeric_limits<std::uint32_t>::max() ||
+        (!capture.empty() && capture.size() != image_bytes(width, height)))
+        throw std::invalid_argument("Invalid renderer frame size");
+    auto& s = *state_;
+    s.options.width = width;
+    s.options.height = height;
+    rhi::Frame frame{};
+    frame.width = width;
+    frame.height = height;
+    std::copy_n(clear, 4, frame.clear);
+    frame.capture = capture.empty() ? nullptr : capture.data();
+    frame.count = static_cast<std::uint32_t>(draws.size());
+    for (int attempt = 0;; ++attempt) {
+        if (!s.device) throw std::runtime_error("Renderer device is unavailable");
+        s.record(draws);
+        frame.draws = s.commands.data();
+        rhi::Error error{};
+        const auto result = s.device->submit(s.device->self, frame, error);
+        if (result == rhi::Status::Ok) return true;
+        if (result == rhi::Status::Skip) return false;
+        if (result != rhi::Status::DeviceLost || attempt != 0) fail("Presenting renderer frame", error);
+        restart(s.options.vsync != 0);
+    }
+}
+
+} // namespace hailstone::render

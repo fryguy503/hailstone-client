@@ -50,7 +50,7 @@ void ClientApp::wire_bug_reports(UiHost& h) {
             bug_capture_ = platform::cache_dir() / "bug-report-capture.png";
             std::error_code ec;
             fs::remove(bug_capture_, ec); // never last report's picture
-            vk_.request_screenshot(bug_capture_, 1920, render::VkContext::ScreenshotMode::Capture);
+            display_.request_screenshot(bug_capture_, 1920, render::VkContext::ScreenshotMode::Capture);
         };
         h.bug_report_now = [this](BugReport& r) { fill_bug_report(r); };
         h.save_bug_report = [this](BugReport r) { return save_bug_report(std::move(r)); };
@@ -121,8 +121,8 @@ void ClientApp::fill_bug_report(BugReport& r) {
     std::vector<std::pair<std::string, std::string>> facts = {
         {"Build", std::string("Hailstone ") + build_version()},
         {"System", platform::system_description()},
-        {"GPU", vk_.gpu_description()},
-        {"Display", std::format("{}x{}, {:.0f} fps", vk_.swapchain_extent().width, vk_.swapchain_extent().height, fps_)},
+        {"GPU", display_.gpu_description()},
+        {"Display", std::format("{}x{}, {:.0f} fps", display_.swapchain_extent().width, display_.swapchain_extent().height, fps_)},
         {"UI", ui_name_},
         // Its name, not its address: the report is posted in public. One with no name of its own shows its host,
         // which the redaction (BugReport::hosts) writes <server>.
@@ -181,7 +181,7 @@ void ClientApp::report_last_crash() {
         {"Build", first_line_after(text, "\nbuild: ")},
         {"Now running", std::string("Hailstone ") + build_version()},
         {"System", platform::system_description()},
-        {"GPU", vk_.gpu_description()},
+        {"GPU", display_.gpu_description()},
         {"UI", ui_name_},
     };
     for (fs::path& log : crashed_run_logs(crash)) r.logs.push_back(std::move(log));

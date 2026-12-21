@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
@@ -21,6 +22,7 @@
 #include "core/path_utf8.h"
 #include "core/sha256.h"
 #include "render/gpu.h"
+#include "render/renderer.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
 #include "ui/imgui_vk_textures.h"
@@ -260,13 +262,43 @@ template <typename Map> void scan_screens(const std::string& text, Map& out) {
     }
 }
 
+PortableUiTexture::~PortableUiTexture() { reset(); }
+
+void PortableUiTexture::reset() {
+    if (!renderer_) return;
+    texture_id_removed(id());
+    renderer_->release(render::rhi::Texture{id_});
+    renderer_ = nullptr;
+    id_ = 0;
+}
+
+void PortableUiTexture::upload(render::Renderer& renderer, std::uint32_t width, std::uint32_t height,
+                               std::span<const std::byte> rgba) {
+    const auto next = renderer.texture(width, height, rgba);
+    try {
+        if (next.id > std::numeric_limits<std::uintptr_t>::max())
+            throw std::overflow_error("UI texture does not fit a Lua handle");
+        texture_id_added(reinterpret_cast<void*>(static_cast<std::uintptr_t>(next.id)));
+    } catch (...) {
+        renderer.release(next);
+        throw;
+    }
+    // Preserve the last image if uploading or registering its replacement failed.
+    reset();
+    renderer_ = &renderer;
+    id_ = next.id;
+}
+
 struct UiTextures::Entry {
+    PortableUiTexture portable;
     render::Texture texture;
     VkDescriptorSet set = VK_NULL_HANDLE;
     Texture info;
 };
 
-UiTextures::UiTextures(render::VkContext& vk, const GameDir& game) : vk_(vk), game_(game) {
+UiTextures::UiTextures(render::Renderer& renderer, const GameDir& game) : renderer_(&renderer), game_(game) {}
+
+UiTextures::UiTextures(render::VkContext& vk, const GameDir& game) : vk_(&vk), game_(game) {
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = VK_FILTER_LINEAR;
     si.minFilter = VK_FILTER_LINEAR;
@@ -274,20 +306,23 @@ UiTextures::UiTextures(render::VkContext& vk, const GameDir& game) : vk_(vk), ga
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.maxLod = 0.0f; // the base level: atlas cells must not bleed into each other
     VkSampler sampler = VK_NULL_HANDLE;
-    render::vk_check(vkCreateSampler(vk_.device(), &si, nullptr, &sampler), "vkCreateSampler (UI art)");
+    render::vk_check(vkCreateSampler(vk_->device(), &si, nullptr, &sampler), "vkCreateSampler (UI art)");
     sampler_ = sampler;
 }
 
+void UiTextures::collect() { retired_.clear(); }
+
 UiTextures::~UiTextures() {
-    vk_.wait_idle();
+    if (!vk_) return;
+    vk_->wait_idle();
     auto destroy = [&](std::unique_ptr<Entry>& e) {
         if (!e) return;
         if (e->set) ui::remove_imgui_texture(e->set);
-        e->texture.destroy(vk_.device(), vk_.allocator());
+        e->texture.destroy(vk_->device(), vk_->allocator());
     };
     for (auto& [name, f] : files_) destroy(f.entry);
     for (auto& [name, e] : pictures_) destroy(e);
-    if (sampler_) vkDestroySampler(vk_.device(), static_cast<VkSampler>(sampler_), nullptr);
+    if (sampler_) vkDestroySampler(vk_->device(), static_cast<VkSampler>(sampler_), nullptr);
 }
 
 bool is_icon_file(std::string_view name) {
@@ -448,9 +483,14 @@ const UiTextures::Texture* UiTextures::load_interface_content(std::uint64_t scop
 
 void UiTextures::retire(std::unique_ptr<Entry> e) {
     if (!e) return;
+    if (renderer_) {
+        texture_id_removed(e->info.id);
+        retired_.push_back(std::move(e));
+        return;
+    }
     if (e->set) texture_id_removed(reinterpret_cast<const void*>(e->set));
     // A draw list of the frame being built may hold it: it goes after that frame too.
-    vk_.retire([set = e->set, texture = e->texture, device = vk_.device(), allocator = vk_.allocator()]() mutable {
+    vk_->retire([set = e->set, texture = e->texture, device = vk_->device(), allocator = vk_->allocator()]() mutable {
         if (set) ui::remove_imgui_texture(set);
         texture.destroy(device, allocator);
     }, 1);
@@ -472,7 +512,17 @@ std::unique_ptr<UiTextures::Entry> UiTextures::upload(assets::Image rgba, const 
     auto e = std::make_unique<Entry>();
     e->info.width = static_cast<int>(rgba.width);
     e->info.height = static_cast<int>(rgba.height);
-    render::UploadBatch batch(vk_);
+    if (renderer_) {
+        try {
+            e->portable.upload(*renderer_, rgba.width, rgba.height, rgba.mips.front());
+            e->info.id = e->portable.id();
+            return e;
+        } catch (const std::exception& error) {
+            log::warn("ui art: {}: {}", what, error.what());
+            return nullptr;
+        }
+    }
+    render::UploadBatch batch(*vk_);
     e->texture = batch.texture(rgba);
     batch.submit();
     e->set = ui::add_imgui_texture(e->texture.view,

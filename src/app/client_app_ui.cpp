@@ -454,7 +454,7 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 }
                 if (auto_cast_done_ && !opts_.screenshot.empty() && opts_.frames == 0) {
                     if (now - in_zone_since_ > std::chrono::milliseconds(6800) && !auto_shot_) {
-                        vk_.request_screenshot(opts_.screenshot);
+                        display_.request_screenshot(opts_.screenshot);
                         auto_shot_ = true;
                     }
                     if (now - in_zone_since_ > std::chrono::milliseconds(7600)) quit_ = true;

@@ -15,13 +15,7 @@
 
 #include "core/env.h"
 #include "core/log.h"
-#include "core/jpeg_write.h"
-#include "core/file_writer.h"
-#include "render/zone_texture_stream.h"
-#include "core/png_write.h"
 #include "core/path_utf8.h"
-#include "platform/paths.h"
-#include "platform/window.h"
 #include "render/debug_labels.h"
 #include "render/descriptor_limits.h"
 #include "render/device_build.h"
@@ -34,6 +28,7 @@
 #include "render/swapchain_size.h"
 #include "render/pipeline_objects.h"
 #include "render/vk_util.h"
+#include "render/zone_texture_stream.h"
 #include "assets/texture.h"
 
 namespace hailstone::render {
@@ -295,6 +290,7 @@ constexpr std::uint32_t kPostLightingPlus = 32;
 constexpr std::uint32_t kPostBlur = 16; // the distance blur
 constexpr std::uint32_t kPostAoTerm = 128; // the filtered AO term alone (AoTestOptions::term)
 constexpr std::uint32_t kPostAoHalf = 64; // the AO image is half size: filter it with blurred_ao_half
+constexpr std::uint32_t kPostRawOutput = 256; // scene already in display-space RGBA8
 static_assert((kPostAoTerm & (kPostAoHalf | kPostLightingPlus | kPostAo | kPostBlur | kPostDither | kPostEncodeOutput)) == 0);
 
 } // namespace
@@ -395,9 +391,9 @@ std::string joined(const std::vector<std::string>& names) {
 }
 } // namespace
 
-VkContext::VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler,
-                     DeviceOptions options)
-    : window_(window), provider_(std::move(upscaler)) {
+VkContext::VkContext(platform::VulkanWindowView window, bool validation,
+                     std::unique_ptr<UpscalerProvider> upscaler, DeviceOptions options, VkContextIO io)
+    : window_(window), io_(std::move(io)), provider_(std::move(upscaler)) {
     disable_sharing_ = options.disable_sharing;
     // A failure part way (a driver still starting after a GPU reset, ClientApp::recover_device) lets go of what was
     // made, so a try can follow.
@@ -412,8 +408,8 @@ VkContext::VkContext(platform::Window& window, bool validation, std::unique_ptr<
             fallbacks_ = parsed.forced;
             if (fallbacks_.any()) log::warn("GPU fallbacks forced: {}", gpu_fallback_names(fallbacks_));
         }
-        if (auto loader = window_.bundled_vulkan_loader())
-            volkInitializeCustom(loader); // the MoltenVK a macOS release ships, as the window loaded it
+        if (auto loader = window_.loader())
+            volkInitializeCustom(loader); // Use SDL's loader for a borrowed window or the bundled MoltenVK.
         else
             vk_check(volkInitialize(), "volkInitialize (is a Vulkan driver installed?)");
         create_instance(validation);
@@ -448,7 +444,7 @@ VkContext::VkContext(platform::Window& window, bool validation, std::unique_ptr<
     }
 }
 
-VkContext::VkContext(platform::Window& window, Unusable) noexcept : window_(window) {
+VkContext::VkContext(platform::VulkanWindowView window, Unusable) noexcept : window_(window) {
     device_lost_ = true;
     device_lost_reason_ = "no device";
 }
@@ -605,7 +601,7 @@ void VkContext::create_instance(bool validation) {
     // What the window needs, as the library offers it (render/gpu_requirements.h: the portability opt-in only where
     // the loader has it, a missing one named).
     std::vector<std::string> wanted;
-    for (const char* name : window_.required_instance_extensions()) wanted.emplace_back(name);
+    for (const char* name : platform::required_instance_extensions()) wanted.emplace_back(name);
     headless_surface_ = render::headless_surface(wanted); // the free function, not the accessor of that name
     const auto offered_props = enumerate_vk<VkExtensionProperties>(
         [](auto* count, VkExtensionProperties* entries) {
@@ -1131,10 +1127,9 @@ void VkContext::create_pipeline_cache() {
     cache_device_.device_id = props.deviceID;
     cache_device_.driver_version = props.driverVersion;
     std::memcpy(cache_device_.uuid.data(), props.pipelineCacheUUID, cache_device_.uuid.size());
-    pipeline_cache_path_ = platform::pipeline_cache_file();
     std::vector<std::byte> data;
     try {
-        data = load_pipeline_cache(pipeline_cache_path_, cache_device_);
+        if (io_.load_cache) data = io_.load_cache(io_.cache_path, cache_device_);
     } catch (const std::exception& e) {
         log::warn("Starting without the saved pipeline cache ({})", e.what());
     }
@@ -1151,15 +1146,15 @@ void VkContext::create_pipeline_cache() {
 }
 
 void VkContext::save_pipeline_cache_file() try {
-    if (!pipeline_cache_) return;
+    if (!pipeline_cache_ || !io_.save_cache) return;
     std::size_t size = 0;
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || size == 0) return;
     std::vector<std::byte> data(size);
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS) return;
     if (!size || size > data.size()) return;
     data.resize(size);
-    if (!save_pipeline_cache(pipeline_cache_path_, data, cache_device_))
-        log::warn("could not write the pipeline cache {}", path_utf8(pipeline_cache_path_));
+    if (!io_.save_cache(io_.cache_path, data, cache_device_))
+        log::warn("could not write the pipeline cache {}", path_utf8(io_.cache_path));
 } catch (const std::exception& e) {
     // Cache export is optional even during a low-memory shutdown.
     log::warn("Skipping pipeline cache export ({})", e.what());
@@ -1400,9 +1395,9 @@ void VkContext::create_scene_targets() {
     view_extent_ = scene_area_.extent;
     scene_extent_ = scaled_extent(view_extent_, scene_options_.render_scale);
     if (scene_samples_ != VK_SAMPLE_COUNT_1_BIT)
-        scene_msaa_ = create_target(kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        scene_msaa_ = create_target(scene_format(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                                     scene_samples_, VK_IMAGE_ASPECT_COLOR_BIT);
-    scene_resolved_ = create_target(kSceneFormat,
+    scene_resolved_ = create_target(scene_format(),
                                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                                     VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1419,7 +1414,7 @@ void VkContext::create_scene_targets() {
                                         VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     const auto use = scene_target_use(scene_options_);
     constexpr VkExtent2D placeholder{1, 1};
-    water_color_ = create_target(kSceneFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    water_color_ = create_target(scene_format(), VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                  VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, use.modern ? scene_extent_ : placeholder);
     water_depth_ = create_target(depth_format_, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                  VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -1545,7 +1540,8 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     const VkExtent2D scaled = scaled_extent(view_extent_, options.render_scale);
     const bool rescaled = scaled.width != scene_extent_.width || scaled.height != scene_extent_.height;
     SceneOptions chosen = lighting_budgets(options);
-    const bool targets_changed = scene_target_use(chosen) != scene_target_use(scene_options_);
+    const bool targets_changed = scene_target_use(chosen) != scene_target_use(scene_options_) ||
+                                 chosen.raw_output != scene_options_.raw_output;
     if (chosen.upscaler == Upscaler::External && (!provider_ || provider_failed_)) {
         chosen.upscaler = provider_fallback(provider_failed_, caps_.fsr3);
         if (!provider_fallback_logged_)
@@ -1577,6 +1573,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     const bool new_point = chosen.light_shadows != scene_options_.light_shadows ||
                            chosen.light_shadow_size != scene_options_.light_shadow_size || !shadow_request_applied_;
     scene_options_ = chosen;
+    scene_color_formats_[0] = chosen.raw_output ? VK_FORMAT_R8G8B8A8_UNORM : kSceneFormat;
     // The largest supported count not above the request; one under the temporal upscaler, which resolves the edges
     // itself (and whose motion and depth are taken per pixel).
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
@@ -2459,51 +2456,6 @@ std::vector<VkContext::HeapUse> VkContext::heap_use() const {
     return out;
 }
 
-namespace {
-VkExtent2D prepare_readback(std::vector<std::byte>& rgba, VkExtent2D extent, bool bgra, std::uint32_t max_width) {
-    if (bgra)
-        for (std::size_t i = 0; i < rgba.size(); i += 4) std::swap(rgba[i], rgba[i + 2]);
-    for (std::size_t i = 3; i < rgba.size(); i += 4) rgba[i] = std::byte{0xff};
-    std::uint32_t width = extent.width, height = extent.height;
-    if (max_width && width > max_width) {
-        // Shrink by a whole factor, averaging the pixels in each block.
-        const std::uint32_t factor = 1 + (width - 1) / max_width;
-        const std::uint32_t w = width / factor, h = std::max(1u, height / factor);
-        const std::uint32_t rows = std::min(factor, height);
-        std::vector<std::byte> small(std::size_t{w} * h * 4);
-        for (std::uint32_t y = 0; y < h; ++y)
-            for (std::uint32_t x = 0; x < w; ++x)
-                for (std::uint32_t c = 0; c < 4; ++c) {
-                    std::uint64_t sum = 0;
-                    for (std::uint32_t dy = 0; dy < rows; ++dy)
-                        for (std::uint32_t dx = 0; dx < factor; ++dx)
-                            sum += std::to_integer<std::uint32_t>(
-                                rgba[((std::size_t{y} * factor + dy) * width + std::size_t{x} * factor + dx) * 4 + c]);
-                    small[(std::size_t{y} * w + x) * 4 + c] = static_cast<std::byte>(sum / (std::uint64_t{factor} * rows));
-                }
-        rgba = std::move(small);
-        width = w;
-        height = h;
-    }
-    return {width, height};
-}
-
-// Runs on the file thread, with no Vulkan handles or references to the renderer.
-void save_readback(std::filesystem::path path, std::vector<std::byte> rgba, VkExtent2D extent, bool bgra,
-                   std::uint32_t max_width, bool automatic, std::time_t taken, const std::string& comment) {
-    if (automatic) path = platform::new_screenshot_path(path, taken);
-    const auto size = prepare_readback(rgba, extent, bgra, max_width);
-    std::string extension = path_utf8(path.extension());
-    for (char& c : extension) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    const bool jpeg = extension == ".jpg" || extension == ".jpeg";
-    if (jpeg ? write_jpeg_rgba(path, rgba, size.width, size.height, 90, comment)
-             : write_png_rgba(path, rgba, size.width, size.height))
-        log::info("screenshot saved to {}", path_utf8(path));
-    else
-        log::error("could not write screenshot {}", path_utf8(path));
-}
-} // namespace
-
 void VkContext::finish_readback(Readback& shot, bool save) noexcept {
     if (!shot.buffer) return;
     // Called with proof of completion, or to discard an unsubmitted capture or a lost device's buffer.
@@ -2523,16 +2475,13 @@ void VkContext::finish_readback(Readback& shot, bool save) noexcept {
                 const auto* start = static_cast<const std::byte*>(shot.mapped) + size * i;
                 std::vector<std::byte> rgba(start, start + size);
                 if (shot.sink) {
-                    const auto extent = prepare_readback(rgba, shot.extent, bgra, shot.max_width);
+                    const auto extent = prepare_readback(rgba, {shot.extent.width, shot.extent.height}, bgra,
+                                                         shot.max_width, scene_options_.raw_output);
                     shot.sink(std::move(rgba), extent.width, extent.height);
                     break;
                 }
-                core::file_writer().post(path, [path, rgba = std::move(rgba), bgra,
-                                                extent = shot.extent, maximum = shot.max_width, taken = shot.taken,
-                                                automatic = shot.mode == ScreenshotMode::Automatic,
-                                                comment = shot.comment]() mutable {
-                    save_readback(path, std::move(rgba), extent, bgra, maximum, automatic, taken, comment);
-                });
+                io_.post_screenshot(std::move(path), std::move(rgba), {shot.extent.width, shot.extent.height},
+                                    bgra, shot.max_width, shot.mode == ScreenshotMode::Automatic, shot.taken, shot.comment);
             }
         } catch (const DeviceLost& e) {
             note_device_lost(e.what());
@@ -2553,6 +2502,17 @@ void VkContext::drain_screenshots() noexcept {
 
 bool VkContext::request_screenshot(std::filesystem::path path, std::uint32_t max_width, ScreenshotMode mode,
                                   std::string comment) {
+    if (!io_.post_screenshot) return false;
+    return request_readback(std::move(path), max_width, mode, std::move(comment), {});
+}
+
+bool VkContext::request_frame(FrameSink sink, std::uint32_t max_width) {
+    if (!sink) return false;
+    return request_readback("(frame)", max_width, ScreenshotMode::Capture, {}, std::move(sink));
+}
+
+bool VkContext::request_readback(std::filesystem::path path, std::uint32_t max_width, ScreenshotMode mode,
+                                std::string comment, FrameSink sink) {
     if (!screenshots_supported_) {
         log::warn("screenshot {} not taken: the swapchain's images cannot be copied from or are not 8-bit RGBA",
                   path_utf8(path));
@@ -2562,12 +2522,6 @@ bool VkContext::request_screenshot(std::filesystem::path path, std::uint32_t max
     screenshot_max_width_ = max_width;
     screenshot_mode_ = mode;
     screenshot_comment_ = std::move(comment);
-    screenshot_sink_ = nullptr;
-    return true;
-}
-
-bool VkContext::request_frame(FrameSink sink, std::uint32_t max_width) {
-    if (!request_screenshot("(frame)", max_width, ScreenshotMode::Capture)) return false;
     screenshot_sink_ = std::move(sink);
     return true;
 }
@@ -2805,7 +2759,10 @@ void VkContext::begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm:
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-    color.clearValue.color = {{linear(clear_color.r), linear(clear_color.g), linear(clear_color.b), clear_color.a}};
+    if (scene_options_.raw_output)
+        color.clearValue.color = {{clear_color.r, clear_color.g, clear_color.b, clear_color.a}};
+    else
+        color.clearValue.color = {{linear(clear_color.r), linear(clear_color.g), linear(clear_color.b), clear_color.a}};
     // Stored, multisampled too: begin_translucent goes on drawing into the same targets. After the last rendering only
     // the resolved images are read: the multisampled ones need not be written back.
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -3211,6 +3168,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                       ? 0u : kPostEncodeOutput) |
                  (scene_options_.dither ? kPostDither : 0u) | (ao && !taa ? kPostAo : 0u) |
                  (taken && scene_options_.distance_blur ? kPostBlur : 0u) | (ao && ao_half_ ? kPostAoHalf : 0u);
+    if (scene_options_.raw_output) push.flags |= kPostRawOutput;
     // The viewer's --ao-term, on the plain path: no dither (nor any other effect; post.frag returns the term).
     if (ao_test.term && !taa)
         push.flags = (push.flags & (kPostEncodeOutput | kPostAo | kPostAoHalf)) | kPostAoTerm;

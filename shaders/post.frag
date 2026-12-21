@@ -32,6 +32,7 @@ const uint kLightingPlus = 32u;
 const uint kBlur = 16u;
 const uint kAoTerm = 128u; // the viewer's --ao-term: the filtered AO term alone
 const uint kAoHalf = 64u; // the AO image is half size (display.ao_half)
+const uint kRawOutput = 256u; // the renderer module already drew in display space
 
 #include "ao_blur.glsl"
 #include "classic_light.glsl"
@@ -145,6 +146,12 @@ vec3 zone_color_effects(vec3 color) {
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy - pc.offset.xy);
+    if ((pc.flags & kRawOutput) != 0u) {
+        vec4 raw = texelFetch(scene, p, 0);
+        if ((pc.flags & kEncodeOutput) == 0u) raw.rgb = srgb_to_linear(raw.rgb);
+        o_color = raw;
+        return;
+    }
     if ((pc.flags & kAoTerm) != 0u) {
         // White where nothing is occluded and over the sky; stored as the term itself, whatever the swapchain's
         // format: no exposure, tonemap, grade, dither, bloom, blur or shafts.

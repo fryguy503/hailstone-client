@@ -26,6 +26,7 @@
 #include "app/update_install.h"
 #include "app/updater.h"
 #include "app/viewer_crowd.h"
+#include "app/viewer_weather.h"
 #include "mq/lua_mq.h"
 #include "core/build_info.h"
 #include "app/model_batch.h"
@@ -75,6 +76,13 @@
 #include "platform/window.h"
 #include "game/sky_clock.h"
 #include "render/camera.h"
+#include "core/file_writer.h"
+#include "core/png_write.h"
+#include "render/portable_zone.h"
+#include "render/portable_actors.h"
+#include "render/portable_sky.h"
+#include "render/portable_weather.h"
+#include "render/renderer_choice.h"
 #include "render/debug_labels.h"
 #include "render/vk_context.h"
 #include "render/sky_renderer.h"
@@ -97,6 +105,7 @@
 namespace {
 
 struct Options {
+    std::string renderer;
     bool validation = false;
     int frames = 0; // stop after this many frames; 0 runs until closed
     bool soak = false;
@@ -417,12 +426,13 @@ void usage() {
         "                     or buff-song-hud\n"
         "  --ui-scale S       UI scale (default: the display's content scale)\n"
         "  --no-audio         never open an audio device (sound settings: audio.* in hailstone.ini)\n"
-        "  --validation       enable the Vulkan validation layer\n"
+        "  --validation       enable Vulkan validation or the Direct3D 12 debug layer\n"
         "  --frames N         exit after N frames; the log then gives the mean frame time\n"
         "  --soak             client: log frame times and memory every minute of play without camping\n"
         "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
         "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
         "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
+        "  --renderer NAME   vulkan (default), rhi_vulkan, or an installed renderer module (dx12, opengl)\n"
         "  --no-vsync         present without waiting for the display (measuring frame times; the client: for\n"
         "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"
@@ -794,6 +804,10 @@ Options parse_args(int argc, char** argv) {
                 o.abilities_test = argv[++i];
             } else if (arg("--no-audio")) {
                 o.no_audio = true;
+            } else if (arg("--renderer")) {
+                need(1);
+                o.renderer = argv[++i];
+                if (o.renderer.empty()) throw std::runtime_error("Empty renderer name");
             } else if (arg("--no-vsync")) {
                 o.no_vsync = true;
             } else if (arg("--frame-dt")) {
@@ -985,6 +999,7 @@ struct CrowdScene {
 
     hailstone::assets::CharacterArchiveCache characters{true}; // the Luclin models on, as the client's
     std::unique_ptr<hailstone::render::ActorRenderer> actors;
+    std::unique_ptr<hailstone::render::PortableActors> portable;
     hailstone::game::WorldState world;
     hailstone::render::AmbientProbe probe; // the zone's baked light for the characters, as the client's
     hailstone::render::ProbeBlend probe_blend;
@@ -1085,14 +1100,16 @@ struct CrowdScene {
 
 // The crowd for `zone` in front of `camera`: the races whose models load, the NPCs on the floor (a place without one
 // is left out), their heights and actors made as character select makes them (ClientApp::switch_model_player).
-std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext& vk, const Options& o,
+std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext* vk, const Options& o,
                                        const hailstone::assets::Zone& zone, const hailstone::render::FlyCamera& camera,
-                                       const std::filesystem::path& shader_dir) {
+                                       const std::filesystem::path& shader_dir,
+                                       hailstone::render::Renderer* renderer = nullptr) {
     using namespace hailstone;
     auto crowd = std::make_unique<CrowdScene>();
     GameDir game_dir = open_game_dir(o.game_dir, o.classic_dir);
-    crowd->actors = std::make_unique<render::ActorRenderer>(vk, crowd->characters.library_for_zone(game_dir, o.zone),
-                                                            shader_dir);
+    auto library = crowd->characters.library_for_zone(game_dir, o.zone);
+    if (renderer) crowd->portable = std::make_unique<render::PortableActors>(*renderer, library);
+    else crowd->actors = std::make_unique<render::ActorRenderer>(*vk, library, shader_dir);
     // SetHeights' data as the connection reads it (net/game_connection.cpp): racedata.txt and moddat.ini.
     auto text = [&](std::string_view file) {
         auto bytes = game_dir.read(file);
@@ -1109,6 +1126,7 @@ std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext& vk, const O
     world.luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
 
     // A race whose model is missing would be drawn as a human: left out, so each race drawn is its own.
+    if (crowd->portable) crowd->portable->poll_models(world.height_tables);
     std::vector<app::CrowdRace> races;
     std::size_t skipped = 0;
     for (const app::CrowdRace& r : app::crowd_races()) {
@@ -1116,7 +1134,7 @@ std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext& vk, const O
         probe.race = r.race;
         probe.gender = r.gender;
         probe.is_npc = true;
-        const auto choice = crowd->actors->choose_model(probe);
+        const auto choice = crowd->portable ? crowd->portable->inspect(probe) : crowd->actors->choose_model(probe);
         if (choice.model && !choice.human_fallback) races.push_back(r);
         else ++skipped;
     }
@@ -1135,9 +1153,8 @@ std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext& vk, const O
         world.spawns.emplace(s.id, std::move(s));
     }
     ++world.spawn_set_serial;
-    render::ActorRenderer& actors = *crowd->actors;
-    world.make_actors([&actors](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
-        const auto choice = actors.choose_model(s);
+    world.make_actors([&crowd](const game::Spawn& s) -> std::optional<game::WorldState::ActorModel> {
+        const auto choice = crowd->portable ? crowd->portable->inspect(s) : crowd->actors->choose_model(s);
         return game::WorldState::ActorModel{choice.model && choice.model->find_bone("TUNIC_POINT_TRACK") >= 0,
                                             choice.human_fallback};
     });
@@ -1155,6 +1172,225 @@ std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext& vk, const O
     crowd->dress_start = CrowdScene::Clock::now();
     crowd->dressing = !world.spawns.empty(); // nobody to dress: nothing to wait for
     return crowd;
+}
+
+void position_camera(hailstone::render::FlyCamera& camera, const hailstone::assets::Zone& zone, const Options& opts) {
+    using namespace hailstone;
+    camera.position = opts.position.value_or((zone.bounds_min + zone.bounds_max) * 0.5f);
+    if (opts.stand && opts.position) {
+        // As a player stands there: eye height over the floor (the comparison surveys).
+        const auto collision = game::CollisionMesh::build(zone);
+        // A ceiling's underside can be the highest collision plane below the survey point.
+        if (auto floor = collision.ground_below(camera.position)) camera.position.z = *floor + 6.0f;
+        else log::warn("--stand: no floor under ({:.0f} {:.0f})", camera.position.x, camera.position.y);
+    }
+}
+
+// The same zone, camera, materials, characters and UI drive all v1 modules.
+hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts) {
+    using namespace hailstone;
+    game::ZoneFogInput viewer_fog = opts.zone_fog.value_or(game::ZoneFogInput{});
+    if (opts.fog) {
+        viewer_fog.fog_minclip = opts.fog->x;
+        viewer_fog.fog_maxclip = opts.fog->y;
+    }
+    viewer_fog.time_type = static_cast<std::uint8_t>(opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0));
+    return viewer_fog;
+}
+
+hailstone::game::SkyClock viewer_clock(const Options& opts) {
+    hailstone::game::SkyClock sky_clock;
+    float h = opts.time_hour <= 0.0f ? opts.time_hour + 24.0f : opts.time_hour;
+    int hour = static_cast<int>(h);
+    sky_clock.set(hour, static_cast<int>((h - static_cast<float>(hour)) * 60.0f), 0.0);
+    return sky_clock;
+}
+
+hailstone::game::SceneFogFrame viewer_environment(hailstone::game::SceneFog& scene_fog, float sky_hour,
+        const Options& opts, const std::optional<hailstone::assets::Zone>& zone,
+        const hailstone::render::FlyCamera& camera, std::uint8_t& camera_region) {
+    using namespace hailstone;
+    game::SceneFogInput in;
+    float h = std::fmod(sky_hour, 24.0f);
+    if (h < 0.0f) h += 24.0f;
+    int hour = static_cast<int>(std::floor(h));
+    in.minute = std::clamp(static_cast<int>((h - static_cast<float>(hour)) * 60.0f), 0, 59);
+    in.hour = hour < 1 ? hour + 24 : hour;
+    // The region type at the camera (outside the world the last one stays).
+    if (zone && !zone->regions.empty() && zone->regions.in_world(camera.position))
+        camera_region = static_cast<std::uint8_t>(zone->regions.lookup(camera.position).flags & 0xff);
+    in.camera_region = camera_region;
+    in.clip_plane = opts.clip_plane; // no player actor: light level 1
+    in.infravision_innate = opts.vision == 1;
+    in.ultravision_innate = opts.vision == 2;
+    return scene_fog.frame(in);
+}
+
+hailstone::game::SceneLight viewer_light(const hailstone::game::ZoneFogInput& viewer_fog, float sky_hour,
+        const hailstone::assets::Zone& zone, const hailstone::game::SceneFogFrame& fog_frame) {
+    using namespace hailstone;
+    game::SceneLightInput light;
+    light.time_type = viewer_fog.time_type;
+    light.hour = sky_hour;
+    light.global_ambient = zone.global_ambient;
+    light.player_light = fog_frame.light_level;
+    light.ambient_colour = fog_frame.ambient;
+    light.special_colour = fog_frame.special_ambient;
+    light.vision_lift = fog_frame.vision_lift;
+    return game::compute_scene_light(light);
+}
+
+int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& choice,
+                        const std::optional<hailstone::assets::Zone>& zone, hailstone::platform::WindowDesc desc) {
+    using namespace hailstone;
+    using Clock = std::chrono::steady_clock;
+    platform::Window window(choice.window(desc));
+    app::apply_window_icon(window);
+    auto renderer = choice.start(window, !opts.no_vsync, opts.validation);
+    const auto viewer_fog = viewer_fog_input(opts);
+    game::SceneFog scene_fog;
+    scene_fog.set_zone(viewer_fog, opts.sky > 0);
+    std::uint8_t camera_region = 0;
+    auto sky_clock = viewer_clock(opts);
+    std::unique_ptr<render::PortableZone> scene;
+    std::unique_ptr<render::PortableSky> sky;
+    render::FlyCamera camera;
+    if (zone) {
+        scene = std::make_unique<render::PortableZone>(*renderer, *zone);
+        if (opts.sky > 0) {
+            auto sky_game = open_game_dir(opts.game_dir, opts.classic_dir);
+            if (auto layers = assets::load_sky(sky_game, opts.sky)) {
+                sky = std::make_unique<render::PortableSky>(*renderer, *layers, &sky_game, opts.zone);
+                sky->set_time_scale(opts.sky_timescale);
+            } else {
+                log::warn("sky {} not found in sky.s3d", opts.sky);
+            }
+        }
+        position_camera(camera, *zone, opts);
+        if (opts.yaw_deg) camera.yaw = glm::radians(*opts.yaw_deg);
+        if (opts.pitch_deg) camera.pitch = glm::radians(*opts.pitch_deg);
+    }
+    std::unique_ptr<CrowdScene> crowd;
+    if (zone && opts.crowd > 0) crowd = make_crowd(nullptr, opts, *zone, camera, {}, renderer.get());
+    app::ViewerWeather weather;
+    std::unique_ptr<render::PortableWeather> weather_renderer;
+    if (zone && opts.weather) {
+        auto weather_game = open_game_dir(opts.game_dir, opts.classic_dir);
+        weather_renderer = std::make_unique<render::PortableWeather>(*renderer);
+        weather.load(*weather_renderer, weather_game, *zone, camera, *opts.weather, opts.weather_age,
+                     opts.weather_stopped, opts.time_hour, opts.modern);
+    }
+
+    std::unique_ptr<ui::ImGuiLayer> layer;
+    std::unique_ptr<GameDir> game;
+    std::unique_ptr<ui::ItemIconCache> icons;
+    std::unique_ptr<ui::UiTextures> textures;
+    std::unique_ptr<app::UiDemo> demo;
+    if (opts.ui_demo) {
+        ui::ImGuiLayerDesc ui_desc;
+        ui_desc.scale_override = opts.ui_scale;
+        layer = std::make_unique<ui::ImGuiLayer>(window, *renderer, ui_desc);
+        demo = std::make_unique<app::UiDemo>(*opts.ui_demo);
+        if (!opts.game_dir.empty()) {
+            game = std::make_unique<GameDir>(open_game_dir(opts.game_dir, opts.classic_dir));
+            icons = std::make_unique<ui::ItemIconCache>(*renderer, *game);
+            demo->set_item_icons(icons.get());
+            if (demo->uses_modern_textures()) {
+                textures = std::make_unique<ui::UiTextures>(*renderer, *game);
+                demo->set_modern_textures(textures.get());
+            }
+        }
+    }
+    auto start = Clock::now(), previous = start;
+    std::vector<render::rhi::Draw> draws;
+    std::vector<std::uint8_t> pixels;
+    int frame = 0;
+    const int limit = opts.frames;
+    const int timed_from = limit / 4;
+    auto timed_start = start;
+    app::FrameBench bench(opts.bench_frames, opts.bench_settle < 0.0 ? 2.0 : opts.bench_settle);
+    app::PresentInterval bench_present;
+    Clock::time_point presented{};
+    while (window.poll_events() && (!limit || frame < limit)) {
+        const auto now = Clock::now();
+        const bool waiting = crowd && crowd->dressing;
+        if (waiting) start = now;
+        if (!waiting && frame == timed_from) timed_start = now;
+        if (bench.add(frame > 0, std::chrono::duration<double>(now - start).count(),
+                      bench_present.update(static_cast<std::uint64_t>(frame), presented))) {
+            log::info("{}", app::bench_line(opts.zone, app::bench_stats(bench.times()), {}));
+            break;
+        }
+        if (window.input().was_pressed(platform::Key::Escape) && (!layer || !layer->wants_keyboard())) break;
+        const float dt = waiting ? 0.0f : opts.frame_dt > 0.0f ? opts.frame_dt :
+                         std::min(0.1f, std::chrono::duration<float>(now - previous).count());
+        previous = now;
+        const double seconds = opts.frame_dt > 0.0f ? frame * static_cast<double>(opts.frame_dt) :
+                               std::chrono::duration<double>(now - start).count();
+        if (!limit && !opts.bench_frames)
+            update_camera(camera, window, dt, !layer || !layer->wants_mouse(), !layer || !layer->wants_keyboard());
+        camera.position += opts.fly * dt;
+        camera.yaw += glm::radians(opts.pan) * dt;
+        std::uint32_t width = 0, height = 0;
+        window.framebuffer_size(width, height);
+        if (!width || !height) continue;
+        draws.clear();
+        const float sky_hour = sky_clock.hour(seconds);
+        const auto fog_frame = viewer_environment(scene_fog, sky_hour, opts, zone, camera, camera_region);
+        const auto background = fog_frame.view.fog_color;
+        const float clear[4]{background.x, background.y, background.z, 1.0f};
+        if (scene) {
+            scene->set_scene_light(viewer_light(viewer_fog, sky_hour, *zone, fog_frame));
+            const auto proj = render::scene_projection(camera, static_cast<int>(width), static_cast<int>(height),
+                                                       fog_frame.view.far_plane);
+            const auto vp = proj * camera.view();
+            if (weather_renderer && !waiting) weather.update(seconds, dt, camera);
+            if (sky && fog_frame.sky) sky->append(draws, proj, camera.view(), sky_hour, seconds, weather.look().storm);
+            scene->append(draws, vp, camera.position, static_cast<std::uint64_t>(seconds * 1000.0));
+            if (crowd) {
+                crowd->portable->append(draws, vp, camera.position, crowd->world, 0, seconds);
+                if (waiting && crowd->portable->ready()) {
+                    crowd->dressing = false;
+                    log::info("Renderer crowd ready with {} instances", crowd->portable->instances());
+                }
+                if (waiting && std::chrono::duration<double>(now - crowd->dress_start).count() > kCrowdDressSeconds)
+                    throw std::runtime_error("Timed out preparing renderer crowd");
+            }
+            if (weather_renderer) {
+                weather_renderer->append(draws, vp, camera.position, camera.forward(),
+                                         2.0f / (static_cast<float>(width) * proj[0][0]), weather.particles(), 1.0f,
+                                         opts.modern ? render::kModernPrecipitation : render::kClassicPrecipitation);
+            }
+        }
+        if (layer) {
+            if (textures) textures->collect();
+            layer->new_frame();
+            demo->draw({dt, opts.zone, camera.position.x, camera.position.y, camera.position.z,
+                        glm::degrees(camera.yaw), &window.input()});
+            if (demo->quit_requested()) break;
+            layer->render(draws);
+        }
+        const bool capture = !waiting && frame + 1 == limit && !opts.screenshot.empty();
+        if (capture) pixels.resize(std::size_t(width) * height * 4);
+        if (!renderer->present(width, height, draws, clear, pixels) || waiting) continue;
+        presented = Clock::now();
+        ++frame;
+        if (capture) {
+            // The last frame is complete. Save through the file worker and report errors to the caller.
+            const auto path = std::filesystem::path(std::u8string(opts.screenshot.begin(), opts.screenshot.end()));
+            if (!core::file_writer().run([&] {
+                    return write_png_rgba(path, std::as_bytes(std::span(pixels)), width, height);
+                }).get()) throw std::runtime_error("Could not save renderer screenshot");
+            log::info("screenshot saved to {}", opts.screenshot);
+        }
+    }
+    if (limit && frame > timed_from && presented > timed_start) {
+        const double ms = std::chrono::duration<double, std::milli>(presented - timed_start).count();
+        log::info("frame time: {:.3f} ms mean over frames {}..{} ({:.0f} fps); the last submitted {} draws to {}",
+                  ms / (frame - timed_from), timed_from, frame - 1, 1000.0 * (frame - timed_from) / ms,
+                  draws.size(), renderer->name());
+    }
+    return 0;
 }
 
 } // namespace
@@ -1228,6 +1464,9 @@ int main(int argc, char** argv) {
             // The viewers' replacement textures: --textures, else hailstone.ini's (assets/texture_overrides.h).
             Config config;
             config.load(default_config_path());
+            if (opts.renderer.empty()) opts.renderer = config.get_string("display.renderer", "vulkan");
+            if (opts.renderer != "vulkan" && (!opts.model.codes.empty() || !opts.batch.jobs.empty()))
+                throw std::runtime_error("Model tools currently require --renderer vulkan");
             assets::texture_overrides().set_folder(assets::texture_folder_setting(
                 opts.textures ? *opts.textures : config.get_string("display.texture_folder", ""),
                 platform::textures_dir()));
@@ -1270,6 +1509,7 @@ int main(int argc, char** argv) {
         }
         if (opts.zone.empty() && !opts.ui_demo) {
             app::ClientOptions c;
+            c.renderer = opts.renderer;
             // The updater is for a player's own runs, not the test drives that stop after some frames. A ticket
             // launch keeps it, but is never restarted into another version before its one-use ticket is sent
             // (update_at_start_allowed); the next start without a ticket finishes what update_at_start would do.
@@ -1377,6 +1617,8 @@ int main(int argc, char** argv) {
             window_desc.width = opts.window_width;
             window_desc.height = opts.window_height;
         }
+        render::RendererChoice renderer(opts.renderer);
+        if (renderer.portable()) return run_portable_viewer(opts, renderer, zone, window_desc);
         platform::Window window(window_desc);
         app::apply_window_icon(window);
         render::VkContext vk(window, opts.validation, render::load_upscaler_setting(opts.upscaler_name, platform::upscalers_dir(),
@@ -1445,14 +1687,7 @@ int main(int argc, char** argv) {
             const auto& s = zone_renderer->stats();
             log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                       s.draws, s.chunks, s.textures, s.missing_textures);
-            camera.position = opts.position.value_or((zone->bounds_min + zone->bounds_max) * 0.5f);
-            if (opts.stand && opts.position) {
-                // As a player stands there: eye height over the floor (the comparison surveys).
-                const auto collision = game::CollisionMesh::build(*zone);
-                // A ceiling's underside can be the highest collision plane below the survey point.
-                if (auto floor = collision.ground_below(camera.position)) camera.position.z = *floor + 6.0f;
-                else log::warn("--stand: no floor under ({:.0f} {:.0f})", camera.position.x, camera.position.y);
-            }
+            position_camera(camera, *zone, opts);
         }
         if (opts.yaw_deg) camera.yaw = glm::radians(*opts.yaw_deg);
         if (opts.pitch_deg) camera.pitch = glm::radians(*opts.pitch_deg);
@@ -1460,18 +1695,13 @@ int main(int argc, char** argv) {
         // alone has the client's shadows and lighting calls to draw them with.
         std::unique_ptr<CrowdScene> crowd;
         if (zone && opts.crowd > 0) {
-            if (opts.modern) crowd = make_crowd(vk, opts, *zone, camera, shader_dir);
+            if (opts.modern) crowd = make_crowd(&vk, opts, *zone, camera, shader_dir);
             else log::warn("--crowd needs --lighting modern; no crowd is drawn");
         }
 
         // Without a server: --zone-fog's OP_NewZone values, else the client's no-fog fallback (no fog clips:
         // 500/600 grey, density 0, so nothing fogs). The fog then runs per frame as in game (game::SceneFog).
-        game::ZoneFogInput viewer_fog = opts.zone_fog.value_or(game::ZoneFogInput{});
-        if (opts.fog) {
-            viewer_fog.fog_minclip = opts.fog->x;
-            viewer_fog.fog_maxclip = opts.fog->y;
-        }
-        viewer_fog.time_type = static_cast<std::uint8_t>(opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0));
+        auto viewer_fog = viewer_fog_input(opts);
         game::SceneFog scene_fog;
         scene_fog.set_zone(viewer_fog, opts.sky > 0);
         game::ViewDistance view = game::compute_view_distance(viewer_fog, opts.clip_plane);
@@ -1484,7 +1714,7 @@ int main(int argc, char** argv) {
         // Sky and time of day (viewer: --sky, --time; sky 0 is an indoor zone).
         std::unique_ptr<render::SkyRenderer> sky_renderer;
         GameDir sky_game = open_game_dir(opts.game_dir, opts.classic_dir);
-        game::SkyClock sky_clock;
+        auto sky_clock = viewer_clock(opts);
         if (zone && opts.sky > 0) {
             if (auto sky = assets::load_sky(open_game_dir(opts.game_dir, opts.classic_dir), opts.sky))
                 sky_renderer = std::make_unique<render::SkyRenderer>(vk, *sky, shader_dir, &sky_game, opts.zone);
@@ -1492,67 +1722,15 @@ int main(int argc, char** argv) {
             else
                 log::warn("sky {} not found in sky.s3d", opts.sky);
         }
-        {
-            float h = opts.time_hour <= 0.0f ? opts.time_hour + 24.0f : opts.time_hour;
-            int hour = static_cast<int>(h);
-            sky_clock.set(hour, static_cast<int>((h - static_cast<float>(hour)) * 60.0f), 0.0);
-        }
-
-        // --weather: as if it had been raining or snowing for a while.
-        game::Weather weather;
-        render::WeatherLook weather_look;
+        app::ViewerWeather weather;
+        const auto& weather_look = weather.look();
         render::HazeBlend haze_blend;
         std::unique_ptr<render::WeatherRenderer> weather_renderer;
-        std::optional<game::CollisionMesh> weather_ground;
-        game::SkyState weather_sky;
-        std::minstd_rand weather_random{0x5eed};
-        double weather_clock = 600.0; // the weather's own clock where the frames take over
-        // One frame of the precipitation's particles (ClientApp::update_precipitation's, without a player).
-        auto weather_particles = [&](const render::FlyCamera& cam) {
-            game::PrecipitationField::Frame f;
-            if (opts.modern) f.eased_intensity = weather_look.precipitation * render::kModernPrecipitation.density;
-            f.camera = cam.position;
-            f.heading = std::fmod(cam.yaw * (512.0f / (2.0f * std::numbers::pi_v<float>)) + 512.0f, 512.0f);
-            const std::int32_t kind = weather.particles().kind();
-            if (const auto& map = weather_sky.current_map(); map && kind >= 0 && kind < 12)
-                f.colours = {game::colour_cell(*map, 4 + 2 * kind), game::colour_cell(*map, 5 + 2 * kind)};
-            f.random = [&] { return std::uniform_int_distribution<std::int32_t>(0, 0x7fff)(weather_random); };
-            f.ground = [&](const glm::vec3& a, const glm::vec3& b,
-                           bool back_faces) -> std::optional<game::PrecipitationHit> {
-                auto hit = weather_ground->first_hit(a, b, back_faces);
-                if (!hit) return std::nullopt;
-                return game::PrecipitationHit{hit->t, hit->normal.z};
-            };
-            weather.update_particles(f);
-        };
         if (zone && opts.weather) {
-            GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
+            auto weather_game = open_game_dir(opts.game_dir, opts.classic_dir);
             weather_renderer = std::make_unique<render::WeatherRenderer>(vk, shader_dir);
-            if (auto defs = game::PrecipitationDefinitions::load(game)) {
-                weather_renderer->load_textures(game, *defs);
-                weather.set_precipitation_definitions(std::move(*defs));
-            }
-            weather_ground = game::CollisionMesh::build(*zone);
-            weather_sky = game::SkyState(game::SkyDefinitions::load(game));
-            weather_sky.set_sky(zone->name);
-            float h = opts.time_hour <= 0.0f ? opts.time_hour + 24.0f : opts.time_hour;
-            weather_sky.set_time_of_day(std::clamp(h / 24.0f, 0.0f, 1.0f));
-            weather.handle_message(opts.weather->first, opts.weather->second);
-            auto steady = [] { return std::int32_t{0x4000}; };
-            // --weather-age S: S seconds after it began (default 600, settled); --weather-stopped S: stopped S seconds
-            // ago after 600 seconds (the clearing).
-            const double began = opts.weather_age >= 0.0f ? opts.weather_age : 600.0;
-            const double run = began + std::max(opts.weather_stopped, 0.0f);
-            for (double s = 0.0; s < run; s += 0.1) {
-                if (opts.weather_stopped >= 0.0f && s >= began && s - 0.1 < began) weather.handle_message(0xff, 0);
-                weather.update(s, true, steady);
-                weather_look.update(weather, 0.1f);
-                weather_sky.update(100.0f, weather.precipitation(), 0xff000000u);
-                if (s > run - 30.0) weather_particles(camera);
-            }
-            weather_clock = run;
-            weather_look.flash = 0.0f;
-            weather_look.strike_age = 10.0f;
+            weather.load(*weather_renderer, weather_game, *zone, camera, *opts.weather, opts.weather_age,
+                         opts.weather_stopped, opts.time_hour, opts.modern);
         }
 
         // --spell-effect: a spell effect's particle stages in front of the camera.
@@ -1812,34 +1990,11 @@ int main(int argc, char** argv) {
                 app::projectile_pieces(*bolts, t, bolt_pieces);
             }
             float sky_hour = sky_clock.hour(t);
-            // The precipitation draws its random numbers each frame, whatever dt: held while the crowd dresses.
-            if (weather_renderer && !crowd_waiting) {
-                weather.update(weather_clock + t, true, [] { return std::int32_t{0x4000}; });
-                weather_look.update(weather, dt);
-                weather_sky.set_time_of_day(std::clamp(sky_hour / 24.0f, 0.0f, 1.0f));
-                weather_sky.update(dt * 1000.0f, weather.precipitation(), 0xff000000u);
-                weather_particles(camera);
-            }
+            if (weather_renderer && !crowd_waiting) weather.update(t, dt, camera);
             const float moon_phase = opts.moon_phase >= 0.0f ? opts.moon_phase : 0.5f;
             const float blood_moon = std::max(opts.blood_moon, 0.0f);
-            game::SceneFogFrame fog_frame;
-            {
-                game::SceneFogInput in;
-                float h = std::fmod(sky_hour, 24.0f);
-                if (h < 0.0f) h += 24.0f;
-                int hour = static_cast<int>(std::floor(h));
-                in.minute = std::clamp(static_cast<int>((h - static_cast<float>(hour)) * 60.0f), 0, 59);
-                in.hour = hour < 1 ? hour + 24 : hour;
-                // The region type at the camera (outside the world the last one stays).
-                if (zone && !zone->regions.empty() && zone->regions.in_world(camera.position))
-                    camera_region = static_cast<std::uint8_t>(zone->regions.lookup(camera.position).flags & 0xff);
-                in.camera_region = camera_region;
-                in.clip_plane = opts.clip_plane; // no player actor: light level 1
-                in.infravision_innate = opts.vision == 1;
-                in.ultravision_innate = opts.vision == 2;
-                fog_frame = scene_fog.frame(in);
-                view = fog_frame.view;
-            }
+            const auto fog_frame = viewer_environment(scene_fog, sky_hour, opts, zone, camera, camera_region);
+            view = fog_frame.view;
             vk.set_gpu_timing(opts.gpu_timing);
             auto f = vk.begin_frame_commands();
             if (!f) {
@@ -1870,15 +2025,7 @@ int main(int argc, char** argv) {
             std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge (render/zone_fog.h)
             if (zone_renderer) {
                 // The lighting and the shadow cascades come before the scene.
-                game::SceneLightInput light;
-                light.time_type = viewer_fog.time_type;
-                light.hour = sky_hour;
-                light.global_ambient = zone->global_ambient;
-                light.player_light = fog_frame.light_level;
-                light.ambient_colour = fog_frame.ambient;
-                light.special_colour = fog_frame.special_ambient;
-                light.vision_lift = fog_frame.vision_lift;
-                game::SceneLight scene_light = game::compute_scene_light(light);
+                auto scene_light = viewer_light(viewer_fog, sky_hour, *zone, fog_frame);
                 zone_renderer->set_scene_light(scene_light);
                 zone_renderer->stream_textures(*f, camera.position);
                 // The zone objects that play their own animation, on the viewer's clock (from its start).

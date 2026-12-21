@@ -121,7 +121,43 @@ if(HAILSTONE_CLANG_TIDY)
 endif()
 
 # Engine library: everything except main(), so tools and tests link it too.
+# Shared Vulkan implementation. The renderer DLL has its own instance, queues and
+# allocator. Client I/O and gameplay stay out of the module.
+set(HAILSTONE_VULKAN_SOURCES
+  src/render/vk_context.cpp
+  src/render/readback.cpp
+  src/render/vma_impl.cpp
+  src/render/gpu.cpp
+  src/render/gpu_fallbacks.cpp
+  src/render/gpu_requirements.cpp
+  src/render/gpu_timer.cpp
+  src/render/debug_labels.cpp
+  src/render/gpu_cache_protocol.cpp
+  src/render/gpu_share_link.cpp
+  src/render/gpu_shared_cache.cpp
+  src/render/temporal.cpp
+  src/render/smaa.cpp
+  src/render/upscaler_provider.cpp
+  src/render/frame_gen.cpp
+  src/render/fsr3_upscaler.cpp
+  src/render/spirv_file.cpp
+  src/render/zone_fog.cpp
+  src/render/point_shadows.cpp
+  src/render/scene_lighting.cpp
+  src/render/atmosphere.cpp
+  src/platform/window_vulkan.cpp
+  src/platform/gpu_external_memory.cpp
+  src/platform/gpu_ipc.cpp
+  src/platform/shared_library.cpp
+  src/assets/texture.cpp
+  src/assets/png_read.cpp
+  src/core/sha256.cpp
+)
+
 add_library(hailstone_engine STATIC
+  src/core/addon_manifest.cpp
+  src/core/update_manifest.cpp
+  ${HAILSTONE_VULKAN_SOURCES}
   src/core/log.cpp
   src/core/build_info.cpp
   src/core/item_id_lines.cpp
@@ -133,16 +169,13 @@ add_library(hailstone_engine STATIC
   src/core/zip_read.cpp
   src/core/version.cpp
   src/core/ed25519.cpp
-  src/core/update_manifest.cpp
   src/core/addon_dependency.cpp
-  src/core/addon_manifest.cpp
   src/core/addon_index.cpp
   src/core/server_index.cpp
   src/core/changelog.cpp
   src/core/addon_source.cpp
   src/core/binary_header.cpp
   src/core/sha1.cpp
-  src/core/sha256.cpp
     src/core/binary_measurement.cpp
   src/core/shared_file_cache.cpp
   src/core/worker_pool.cpp
@@ -198,8 +231,6 @@ add_library(hailstone_engine STATIC
   src/plugin/lua_value.cpp
   src/game/conversation_journal.cpp
   src/game/light_list.cpp
-  src/render/scene_lighting.cpp
-  src/render/atmosphere.cpp
   src/render/clouds.cpp
   src/render/horizon.cpp
   src/render/horizon_scenery.cpp
@@ -213,7 +244,6 @@ add_library(hailstone_engine STATIC
   src/render/cover_map.cpp
   src/render/culling.cpp
   src/render/shadow_chunks.cpp
-  src/render/point_shadows.cpp
   src/render/point_shadow_pass.cpp
   src/game/weather.cpp
   src/render/weather_renderer.cpp
@@ -401,13 +431,11 @@ add_library(hailstone_engine STATIC
   src/platform/durable_file.cpp
   src/platform/shared_file.cpp
   src/platform/read_only_directory.cpp
-  src/platform/shared_library.cpp
-  src/platform/gpu_ipc.cpp
-  src/platform/gpu_external_memory.cpp
   src/platform/process.cpp
   src/game/eq_names.cpp
   src/ui/font_faces.cpp
   src/ui/imgui_layer.cpp
+  src/ui/imgui_renderer.cpp
   src/ui/imgui_vk_textures.cpp
   src/ui/web_textures.cpp
   src/ui/asset_picker.cpp
@@ -482,8 +510,6 @@ add_library(hailstone_engine STATIC
   src/assets/eqg_character.cpp
   src/assets/model_points.cpp
   src/assets/regions.cpp
-  src/assets/texture.cpp
-  src/assets/png_read.cpp
   src/assets/jpeg_read.cpp
   src/assets/look_jobs.cpp
   src/assets/item_stand_in.cpp
@@ -512,7 +538,16 @@ add_library(hailstone_engine STATIC
   src/platform/credentials.cpp
   src/platform/child_processes.cpp
   src/platform/helper_process.cpp
-  src/render/vk_context.cpp
+  src/render/renderer.cpp
+  src/render/display.cpp
+  src/render/renderer_choice.cpp
+  src/render/portable_zone.cpp
+  src/render/portable_sky.cpp
+  src/render/portable_weather.cpp
+  src/render/portable_actors.cpp
+  src/render/portable_objects.cpp
+  src/render/renderer_module.cpp
+  src/render/vk_context_io.cpp
   src/app/plate_test.cpp
   src/app/nameplate_layer.cpp
   src/app/nameplate_canvas_context.cpp
@@ -528,27 +563,13 @@ add_library(hailstone_engine STATIC
   src/app/spawn_pick.cpp
   src/game/nameplate_canvas.cpp
   src/ui/lua/lua_nameplate_canvas.cpp
-  src/render/gpu_fallbacks.cpp
-  src/render/gpu_requirements.cpp
   src/render/graphics_tier.cpp
-  src/render/gpu_cache_protocol.cpp
-  src/render/gpu_share_link.cpp
-  src/render/gpu_shared_cache.cpp
   src/render/pipeline_cache.cpp
-  src/render/gpu.cpp
-  src/render/gpu_timer.cpp
-  src/render/debug_labels.cpp
   src/render/zone_geometry.cpp
   src/render/zone_renderer.cpp
   src/render/zone_visibility.cpp
-  src/render/zone_fog.cpp
   src/render/sky_renderer.cpp
   src/render/cloud_renderer.cpp
-  src/render/temporal.cpp
-  src/render/smaa.cpp
-  src/render/upscaler_provider.cpp
-  src/render/frame_gen.cpp
-  src/render/fsr3_upscaler.cpp
   src/render/particle_renderer.cpp
   src/render/scene_recorder.cpp
   src/render/fire_renderer.cpp
@@ -792,9 +813,9 @@ add_library(hailstone_engine STATIC
   src/net/movement_packets.cpp
   src/net/notice_packets.cpp
   src/render/spawn_renderer.cpp
-  src/render/spirv_file.cpp
   src/render/particle_textures.cpp
   src/render/actor_renderer.cpp
+  src/render/actor_model.cpp
   src/render/actor_layers.cpp
   src/render/object_renderer.cpp
   src/app/debug_hide.cpp
@@ -803,7 +824,6 @@ add_library(hailstone_engine STATIC
   src/app/debug_m2_spell.cpp
   src/app/world_objects.cpp
   src/app/world_objects_ladder.cpp
-  src/render/vma_impl.cpp
   src/assets/sound_files.cpp
   src/assets/xmi.cpp
   src/game/sound_rules.cpp
@@ -984,6 +1004,8 @@ if(MSVC)
 endif()
 
 hailstone_add_shaders(hailstone_shaders
+  shaders/rhi.vert
+  shaders/rhi.frag
   shaders/zone.vert
   shaders/actor_mirror.vert
   shaders/actor_mirror.frag
@@ -1129,7 +1151,8 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
 endif()
 
 add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
-target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp)
+target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp
+  src/app/client_app_vulkan.cpp src/app/client_app_portable.cpp)
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
 # Windows: a Release (or MinSizeRel) client is a GUI program, so no console window opens beside it; main() stays the
@@ -1144,6 +1167,59 @@ endif()
 target_link_libraries(hailstone PRIVATE hailstone_engine)
 set_target_properties(hailstone PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}$<0:>)
 hailstone_separate_symbols(hailstone)
+
+# Native renderers are private to the installation, separate from gameplay plugins.
+# A module depends on the RHI contract, SDL and its own graphics implementation.
+function(hailstone_renderer name source)
+  add_library(hailstone_${name} MODULE ${source})
+  target_compile_options(hailstone_${name} PRIVATE ${HAILSTONE_WARNINGS})
+  target_include_directories(hailstone_${name} PRIVATE src)
+  target_link_libraries(hailstone_${name} PRIVATE SDL3::SDL3 ${ARGN})
+  set_target_properties(hailstone_${name} PROPERTIES PREFIX ""
+    LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>
+    RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>)
+  if(APPLE)
+    set_target_properties(hailstone_${name} PROPERTIES SUFFIX ".dylib")
+  endif()
+  add_dependencies(hailstone hailstone_${name})
+  install(TARGETS hailstone_${name} LIBRARY DESTINATION renderers RUNTIME DESTINATION renderers)
+endfunction()
+
+# Statically linking SDL would give each DLL a different copy of the window registry.
+get_target_property(HAILSTONE_SDL_TYPE SDL3::SDL3 TYPE)
+if(NOT HAILSTONE_SDL_TYPE STREQUAL "STATIC_LIBRARY")
+  option(HAILSTONE_RENDER_VULKAN "Build the Vulkan renderer module for the portable path" ON)
+  if(HAILSTONE_RENDER_VULKAN)
+    hailstone_renderer(vulkan src/render/vulkan/module.cpp Vulkan::Headers volk::volk_headers
+      GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB hailstone_bcdec hailstone_stb)
+    target_sources(hailstone_vulkan PRIVATE src/render/vulkan/backend.cpp ${HAILSTONE_VULKAN_SOURCES})
+    target_compile_definitions(hailstone_vulkan PRIVATE VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
+    target_include_directories(hailstone_vulkan PRIVATE sdk ${PROJECT_BINARY_DIR}/generated)
+    set_target_properties(hailstone_vulkan PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    add_dependencies(hailstone_vulkan hailstone_shaders hailstone_fsr3_shaders hailstone_smaa_shaders)
+    if(MSVC)
+      target_compile_definitions(hailstone_vulkan PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(WIN32)
+      target_link_libraries(hailstone_vulkan PRIVATE advapi32)
+    else()
+      target_link_libraries(hailstone_vulkan PRIVATE ${CMAKE_DL_LIBS})
+      if(NOT APPLE)
+        target_link_options(hailstone_vulkan PRIVATE "LINKER:--no-undefined")
+      endif()
+    endif()
+  endif()
+  option(HAILSTONE_RENDER_OPENGL "Build the OpenGL renderer module" ON)
+  if(HAILSTONE_RENDER_OPENGL)
+    hailstone_renderer(opengl src/render/opengl/backend.cpp)
+  endif()
+  if(WIN32)
+    option(HAILSTONE_RENDER_DX12 "Build the Direct3D 12 renderer module" ON)
+    if(HAILSTONE_RENDER_DX12)
+      hailstone_renderer(dx12 src/render/d3d12/backend.cpp d3d12 dxgi d3dcompiler)
+    endif()
+  endif()
+endif()
 # Shaders are looked up next to the executable.
 add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${HAILSTONE_SHADER_OUT} $<TARGET_FILE_DIR:hailstone>/shaders)
@@ -1343,6 +1419,13 @@ if(HAILSTONE_BUILD_TESTS)
     tests/tsnc_probe_test.cpp
     src/render/visibility_probe.cpp
     tests/visibility_probe_test.cpp
+    tests/renderer_module_test.cpp
+    tests/renderer_test.cpp
+    tests/renderer_gpu_test.cpp
+    tests/portable_actors_test.cpp
+    tests/portable_objects_test.cpp
+    tests/portable_weather_test.cpp
+    tests/portable_sky_test.cpp
     tests/vulkan_render_test.cpp
     tests/vulkan_swapchain_test.cpp
     tests/vulkan_failure_test.cpp
@@ -1931,6 +2014,17 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_hosted_test.cpp
   )
   target_include_directories(hailstone_tests PRIVATE tests sdk)
+  add_library(hailstone_fixture SHARED tests/renderer_module_fixture.cpp)
+  target_include_directories(hailstone_fixture PRIVATE src)
+  set_target_properties(hailstone_fixture PROPERTIES PREFIX "")
+  add_dependencies(hailstone_tests hailstone_fixture)
+  foreach(module hailstone_dx12 hailstone_opengl hailstone_vulkan)
+    if(TARGET ${module})
+      add_dependencies(hailstone_tests ${module})
+    endif()
+  endforeach()
+  set_property(SOURCE tests/renderer_gpu_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_RENDERER_TREE="${HAILSTONE_TREE_DIR}")
+  target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_RENDERER_FIXTURE="$<TARGET_FILE:hailstone_fixture>")
   if(WIN32)
     # Run the real install and rollback from a disposable copy with its own loaded runtime libraries.
     add_executable(hailstone_update_probe tests/update_probe.cpp ${HAILSTONE_WIN_MANIFEST})

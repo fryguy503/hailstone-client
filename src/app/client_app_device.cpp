@@ -17,6 +17,7 @@
 namespace hailstone::app::client_internal {
 
 void ClientApp::recover_device() {
+    auto& vk_ = display_.vulkan();
     // The first teardown clears all three. Keep the original request through a second loss, even when
     // the new device never got as far as making the UI or loading the zone.
     const std::string zone_name = pre_game_loaded_ ? std::string() : loaded_zone_name_;
@@ -75,11 +76,13 @@ void ClientApp::recover_device() {
 }
 
 GraphicsApply ClientApp::graphics_apply_now() const {
-    if (!graphics_at_start_) return GraphicsApply::None;
+    if (display_.portable() || !graphics_at_start_) return GraphicsApply::None;
     return graphics_apply_state(*graphics_at_start_, restart_graphics(config_, render::kMaxMsaa), safe_graphics_);
 }
 
 bool ClientApp::request_graphics_apply() {
+    if (display_.portable()) return false;
+    auto& vk_ = display_.vulkan();
     if (graphics_apply_requested_ || vk_.device_lost() || graphics_apply_now() != GraphicsApply::Ready) return false;
     const auto next = restart_graphics(config_, render::kMaxMsaa);
     if (const auto problem = proposed_upscaler_problem(next.provider); !problem.empty()) {
@@ -115,6 +118,7 @@ void ClientApp::revert_recent_graphics_apply() {
 
 void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, render::VkContext::Vsync saved_vsync,
                                DeviceLossAction action) {
+    auto& vk_ = display_.vulkan();
     const std::string reason = vk_.device_lost_reason();
     if (action == DeviceLossAction::RecoverSafe && !safe_graphics_) {
         // The second loss soon after: the costliest GPU work goes for this session (not saved), as the renderers are

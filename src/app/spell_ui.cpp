@@ -167,6 +167,9 @@ SpellUi::SpellUi(render::VkContext& vk, const GameDir& game) {
     }
 }
 
+SpellUi::SpellUi(render::Renderer& renderer, const GameDir& game)
+    : icons_(std::make_unique<ui::SpellIconCache>(renderer, game)) {}
+
 SpellUi::~SpellUi() = default;
 
 bool SpellUi::apply_book_toggle(net::GameConnection& conn, bool toggle) {

@@ -597,7 +597,7 @@ void ClientApp::reload_server_files(bool at_login) {
     bool all_art = ui_textures_ ? ui_textures_->all_art() : true;
     ui_host_.textures = nullptr;
     retired_ui_textures_ = std::move(ui_textures_);
-    ui_textures_ = std::make_unique<ui::UiTextures>(vk_, game_);
+    ui_textures_ = display_.make<ui::UiTextures>(game_);
     ui_textures_->set_all_art(all_art);
     ui_host_.textures = ui_textures_.get();
     if (audio_) {
@@ -614,32 +614,32 @@ void ClientApp::reload_server_files(bool at_login) {
     actor_kept_.reset(); // the meshes and textures read from them
     if (world_objects_) world_objects_->reset_game_files();
     if (ui_api_) ui_api_->reload_game_files();
-    vk_.wait_idle();
-    if (vk_.device_lost()) return;
+    display_.wait_idle();
+    if (display_.device_lost()) return;
     // Their icon sheets (spells<nn>.tga, dragitem<n>.dds); the old ones' destructors wait for the GPU.
     spell_ui_.reset();
-    spell_ui_ = std::make_unique<SpellUi>(vk_, game_);
+    spell_ui_ = display_.make<SpellUi>(game_);
     item_ui_.reset();
-    item_ui_ = std::make_unique<ItemUi>(vk_, game_);
-    render::build_for_device(vk_, "server files spell and actor effects", [&] { make_effect_renderers(); });
+    item_ui_ = display_.make<ItemUi>(game_);
+    if (!display_.portable()) render::build_for_device(display_.vulkan(), "server files spell and actor effects", [&] { make_effect_renderers(); });
 }
 
 void ClientApp::make_effect_renderers() {
-    spell_particles_ = std::make_unique<SpellParticles>(vk_, game_, shader_dir_, [this] {
+    spell_particles_ = std::make_unique<SpellParticles>(display_.vulkan(), game_, shader_dir_, [this] {
         return collision_ ? &*collision_ : nullptr;
     });
-    if (vk_.device_lost()) return;
-    spell_bolts_ = std::make_unique<SpellBolts>(vk_, shader_dir_);
-    if (vk_.device_lost()) return;
+    if (display_.device_lost()) return;
+    spell_bolts_ = std::make_unique<SpellBolts>(display_.vulkan(), shader_dir_);
+    if (display_.device_lost()) return;
     // Hailstone's own bolts are the server's bolt spells'; another spell gets a projectile only for an extension's
     // missile look to fly on (SpellParticles::update_projectiles), never drawn itself. Set here so that every
     // maker (start, a server files reload, a GPU recovery) gets it.
     spell_bolts_->set_wanted([this](std::uint32_t spell) {
         return spell_particles_ && conn_ && spell_particles_->has_missile_look(*conn_, spell);
     });
-    actor_emitters_ = std::make_unique<ActorEmitters>(vk_, game_, shader_dir_);
-    if (vk_.device_lost()) return;
-    actor_glows_ = std::make_unique<ActorGlows>(vk_, game_, shader_dir_);
+    actor_emitters_ = std::make_unique<ActorEmitters>(display_.vulkan(), game_, shader_dir_);
+    if (display_.device_lost()) return;
+    actor_glows_ = std::make_unique<ActorGlows>(display_.vulkan(), game_, shader_dir_);
     emitter_reader_library_.reset(); // the new emitters have no reader yet
     level_effects_wired_ = {};       // nor callbacks (a new object can take an old one's address)
 }

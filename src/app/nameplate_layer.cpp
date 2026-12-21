@@ -13,12 +13,12 @@
 namespace hailstone::app {
 
 NameplateLayer::NameplateLayer(render::VkContext& vk, const std::filesystem::path& shader_dir)
-    : vk_(vk), device_(vk.device()), allocator_(vk.allocator()) {
+    : vk_(&vk), device_(vk.device()), allocator_(vk.allocator()) {
     try {
         create(shader_dir);
         usable_ = true;
     } catch (const render::DeviceLost& e) {
-        vk_.note_device_lost(e.what());
+        vk_->note_device_lost(e.what());
     } catch (const std::exception& e) {
         log::warn("name plates: no depth test ({}); names are drawn over the scene", e.what());
     }
@@ -26,7 +26,7 @@ NameplateLayer::NameplateLayer(render::VkContext& vk, const std::filesystem::pat
 
 void NameplateLayer::create(const std::filesystem::path& shader_dir) {
     using render::vk_check;
-    const render::VkContext& vk = vk_;
+    const render::VkContext& vk = *vk_;
     // Sets 0 and 1 must be defined as ImGui's are (since 1.92.8 a sampled image, and a sampler of its own, each at
     // binding 0, fragment stage) and the push constants as its own (the vertex stage's scale and translate), or the
     // font texture and sampler its draw commands bind would not fit our pipeline. Set 2 is ours: the scene's depth,
@@ -164,7 +164,8 @@ void NameplateLayer::create(const std::filesystem::path& shader_dir) {
 }
 
 NameplateLayer::~NameplateLayer() {
-    vk_.wait_idle();
+    if (!vk_) return;
+    vk_->wait_idle();
     if (pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (pool_) vkDestroyDescriptorPool(device_, pool_, nullptr);
@@ -189,7 +190,7 @@ void NameplateLayer::begin(const render::FrameInfo& frame, ImDrawList* dl, const
     depth_terms_ = {near_plane / (far_plane - near_plane), far_plane * near_plane / (far_plane - near_plane)};
     // The scene's depth, as the post pass reads it: the frame's own, valid from begin_overlay (which the UI's render
     // calls before it runs ImGui's draw commands) to the end of the frame.
-    VkDescriptorImageInfo image{vk_.post_sampler(), vk_.overlay_depth_view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo image{vk_->post_sampler(), vk_->overlay_depth_view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = sets_[slot_];
     w.dstBinding = 0;
@@ -209,7 +210,7 @@ void NameplateLayer::bind(const ImDrawList*, const ImDrawCmd* cmd) {
         l.flushed_ = true;
         const VkResult result = vmaFlushAllocation(l.allocator_, l.allocations_[l.slot_], 0, l.plates_ * l.stride_);
         if (result != VK_SUCCESS) {
-            if (result == VK_ERROR_DEVICE_LOST) l.vk_.note_device_lost("flush nameplate uniforms");
+            if (result == VK_ERROR_DEVICE_LOST) l.vk_->note_device_lost("flush nameplate uniforms");
             log::warn("name plates: disabling depth test after flush failure (VkResult {})", static_cast<int>(result));
             l.usable_ = false;
         }

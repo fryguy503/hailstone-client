@@ -18,6 +18,8 @@
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
+#include "platform/window_vulkan.h"
+#include "render/ao_view.h"
 #include "render/render_quality.h"
 #include "render/debug_labels.h"
 #include "render/frame_gen.h"
@@ -27,6 +29,7 @@
 #include "render/fsr3_upscaler.h"
 #include "render/pipeline_cache.h"
 #include "render/point_shadows.h"
+#include "render/readback.h"
 #include "render/retire_queue.h"
 #include "render/shadows.h"
 #include "render/smaa.h"
@@ -40,11 +43,19 @@
 #include "render/actor_lamps.h"
 #include "render/zone_light_pass.h"
 
-namespace hailstone::platform { class Window; }
-
 namespace hailstone::render {
 
 class GpuSharedCache;
+
+// Only the client owns the disk cache and file thread. A module passes an empty
+// set of callbacks and can still use a Vulkan pipeline cache and request_frame.
+struct VkContextIO {
+    std::filesystem::path cache_path;
+    decltype(&load_pipeline_cache) load_cache = nullptr;
+    decltype(&save_pipeline_cache) save_cache = nullptr;
+    decltype(&save_readback) post_screenshot = nullptr;
+};
+VkContextIO default_vk_context_io();
 
 // Selected before Vulkan device creation. Keep these choices through
 // renderer recovery even if a restart-only setting has since changed.
@@ -174,6 +185,8 @@ struct SceneOptions {
     ActorLampLight actor_lamps = ActorLampLight::Exact;
     RenderQuality quality{};
     AoTestOptions ao_test;
+    // The renderer module draws directly in display-space RGBA8. Keep blending and capture in that format.
+    bool raw_output = false;
 
     // Applied only to the session's copy, before the replacement pipelines choose a sample count.
     void limit_after_device_loss() {
@@ -229,18 +242,6 @@ struct SunShafts {
 // the sun on the screen and above the horizon, fading as it leaves the screen (by half a screen past the edge) or
 // sets; none behind the camera.
 SunShafts sun_shafts_for(const glm::mat4& view_proj, const glm::vec3& to_sun, const glm::vec3& light);
-
-// The view the screen-space AO reconstructs positions with: FlyCamera's projection terms, and the AO's reach.
-struct AoView {
-    float tan_half_x = 1.0f;
-    float tan_half_y = 1.0f;
-    float near_plane = 1.0f;
-    float far_plane = 1000.0f;
-    float radius = 4.0f;    // world units: well under a character's height (6), or legs smear the ground
-    // ao_visibility's scale (shaders/ao_kernel.glsl): 12 puts a contact corner's shade near the old kernel's (4 with
-    // its x5 and 1/|v| weight) at mid range, while a low-poly face's shallow creases stay unshaded.
-    float intensity = 12.0f;
-};
 
 // Parses display.tonemap's values (none, agx, aces, soft); unknown names give None.
 Tonemap parse_tonemap(std::string_view name);
@@ -315,12 +316,13 @@ public:
     // `upscaler`: an upscaler provider (render/upscaler_provider.h) to run when SceneOptions::upscaler is External.
     // Its instance and device requirements are added here; one the GPU or the loader cannot meet, or that says no,
     // is dropped (logged), and External then falls back.
-    VkContext(platform::Window& window, bool validation, std::unique_ptr<UpscalerProvider> upscaler = nullptr,
-              DeviceOptions options = {});
+    VkContext(platform::VulkanWindowView window, bool validation,
+              std::unique_ptr<UpscalerProvider> upscaler = nullptr, DeviceOptions options = {},
+              VkContextIO io = default_vk_context_io());
     // A context with no instance or device, lost from the start: what stands in while a lost device is made again
     // (ClientApp::recover_device) and a try fails. Nothing can be drawn with it; destroying it destroys nothing.
     struct Unusable {};
-    VkContext(platform::Window& window, Unusable) noexcept;
+    VkContext(platform::VulkanWindowView window, Unusable) noexcept;
     ~VkContext();
     VkContext(const VkContext&) = delete;
     VkContext& operator=(const VkContext&) = delete;
@@ -598,7 +600,7 @@ public:
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width, std::string comment) {
         return request_screenshot(std::move(path), max_width, ScreenshotMode::Capture, std::move(comment));
     }
-    // The real frame's top-first RGBA pixels (alpha 255), delivered on the calling thread inside end_frame.
+    // Top-first RGBA pixels (alpha 255 unless raw_output), delivered on the calling thread inside end_frame.
     using FrameSink = std::function<void(std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height)>;
     bool request_frame(FrameSink sink, std::uint32_t max_width = 0);
     // With frame generation, the screenshot saves the frame's in-between frame instead of the real one (the viewer's
@@ -645,7 +647,7 @@ public:
     // Coverage diagnostics for the explicit immutable upload path; not native GPU-memory measurements.
     void note_shared_gpu_texture(bool imported);
     VkFormat color_format() const { return swapchain_format_; } // the swapchain: UI pipelines
-    VkFormat scene_format() const { return kSceneFormat; }      // scene pipelines
+    VkFormat scene_format() const { return scene_color_formats_[0]; } // scene pipelines
     VkSampleCountFlagBits scene_samples() const { return scene_samples_; }
     VkFormat depth_format() const { return depth_format_; }
     const DeviceCaps& caps() const { return caps_; }
@@ -720,6 +722,8 @@ private:
         std::string comment;
         FrameSink sink;
     };
+    bool request_readback(std::filesystem::path path, std::uint32_t max_width, ScreenshotMode mode,
+                          std::string comment, FrameSink sink);
     void finish_readback(Readback& shot, bool save) noexcept;
     void drain_screenshots() noexcept;
     struct Frame {
@@ -782,7 +786,8 @@ private:
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
     bool scene_secondary_ = false; // set_scene_secondary
 
-    platform::Window& window_;
+    platform::VulkanWindowView window_;
+    VkContextIO io_;
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
@@ -805,7 +810,6 @@ private:
     double benchmark_shared_fence_wait_ms_ = 0.0;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     PipelineCacheDevice cache_device_;
-    std::filesystem::path pipeline_cache_path_;
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchain_format_ = VK_FORMAT_UNDEFINED;

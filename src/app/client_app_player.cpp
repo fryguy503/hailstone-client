@@ -202,9 +202,12 @@ void ClientApp::tilt_view(float delta) {
 // Riding (game/mounts.h): the link asks the models and the room; a change of the controlled spawn moves the
 // controls to the mount or back (the body keeps the spawn z: update_player's AvatarHeight follow-up).
 bool ClientApp::MountAnswers::mount_point(const game::Spawn& rider, const game::Spawn& mount) {
-    if (!app->actor_renderer_) return true;
-    auto r = app->actor_renderer_->choose_model(rider).model;
-    auto m = app->actor_renderer_->choose_model(mount).model;
+    if (!app->actor_renderer_ && !app->portable_actors_) return true;
+    auto model = [this](const game::Spawn& s) {
+        return app->actor_renderer_ ? app->actor_renderer_->choose_model(s).model : app->portable_actors_->inspect(s).model;
+    };
+    auto r = model(rider);
+    auto m = model(mount);
     return r && m && m->mount_point_bone(r->code) >= 0;
 }
 
@@ -302,7 +305,7 @@ void ClientApp::update_vehicles() {
             }
         return std::nullopt;
     };
-    if (!actor_renderer_ || !conn_) return;
+    if ((!actor_renderer_ && !portable_actors_) || !conn_) return;
     constexpr float kVehicleReach = 400.0f;
     constexpr auto kVehicleRefresh = std::chrono::milliseconds(200);
     const auto now = Clock::now();
@@ -313,10 +316,12 @@ void ClientApp::update_vehicles() {
         const game::BoatPose pose = game::drawn_pose(s);
         if (glm::distance(pose.position, feet_) > kVehicleReach) continue;
         VehicleModel& m = vehicle_models_[id];
-        const void* drawn = actor_renderer_->drawn_model(id);
+        const void* drawn = actor_renderer_ ? actor_renderer_->drawn_model(id) : portable_actors_->drawn_model(id);
         if (drawn && (drawn != m.model || now - m.taken >= kVehicleRefresh)) {
             VehicleModel fresh;
-            if (actor_renderer_->spawn_local_triangles(id, fresh.triangles) && !fresh.triangles.empty()) {
+            const bool posed = actor_renderer_ ? actor_renderer_->spawn_local_triangles(id, fresh.triangles)
+                                                : portable_actors_->spawn_local_triangles(id, fresh.triangles);
+            if (posed && !fresh.triangles.empty()) {
                 fresh.model = drawn;
                 fresh.taken = now;
                 glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
@@ -366,6 +371,7 @@ void ClientApp::update_npc_bodies() {
         if (!game::npc_blocks_player(s, controlled)) continue;
         // An NPC that is not drawn (invisible to the player, an unseen marker, past the clip plane) is no wall.
         if (actor_renderer_ && !actor_renderer_->drawn_model(id)) continue;
+        if (portable_actors_ && !portable_actors_->drawn_model(id)) continue;
         const glm::vec3 at = s.display_valid ? s.display_position : s.position;
         if (glm::distance(at, feet_) > kNpcReach) continue;
         npc_bodies_.push_back(game::npc_body(s, at));
@@ -392,6 +398,10 @@ void ClientApp::update_riding() {
 }
 
 void ClientApp::update_player(float dt) {
+    auto set_actor_motion = [this](const render::PlayerMotion& motion) {
+        if (actor_renderer_) actor_renderer_->set_player_motion(motion);
+        if (portable_actors_) portable_actors_->set_player_motion(motion);
+    };
     using platform::Key;
     // SendTeleportIndexRequestAndWait @0x506560: the original sleeps in a loop that only delivers the network's
     // packets until the server's 0xcadf ends the wait (+0x1f05), so nothing else of the game runs. Here the window
@@ -455,9 +465,8 @@ void ClientApp::update_player(float dt) {
                 step_move_ = last_velocity_ = glm::vec3(0.0f);
                 step_turn_ = step_pitch_ = last_speed_run_ = 0.0f;
                 motion_ = {};
-                if (actor_renderer_)
-                    actor_renderer_->set_player_motion({true, glm::vec3(0.0f), 0.0f, 0, 0, 0.0f, false,
-                                                        camera_type_ == game::kCameraFirstPerson, 0});
+                set_actor_motion({true, glm::vec3(0.0f), 0.0f, 0, 0, 0.0f, false,
+                                  camera_type_ == game::kCameraFirstPerson, 0});
                 motion_body_wet_ = motion_head_wet_ = head_wet_ = 0;
                 listener_ceiling_.reset();
                 boat_hold_.reset();
@@ -1044,11 +1053,16 @@ void ClientApp::update_player(float dt) {
             // 0x406740: the duck track's length (L08, or CRCH_BA_1 on an EQG skeleton: the actor's vtable +0xbc, as
             // the bone groups ask it) caps the jump's crouch window.
             const assets::AnimationClip* duck_clip = nullptr;
-            if (actor_renderer_)
-                if (auto model = actor_renderer_->model_for(*me))
-                    duck_clip = model->clip(game::mechanics::jump_duck_clip(model->eqg));
+            std::shared_ptr<const assets::CharacterModel> body_model;
+            if (actor_renderer_) body_model = actor_renderer_->model_for(*me);
+            else if (portable_actors_) {
+                if (auto choice = portable_actors_->request_model(*me, core::JobPriority::Highest))
+                    body_model = choice->model;
+            }
+            if (body_model) duck_clip = body_model->clip(game::mechanics::jump_duck_clip(body_model->eqg));
             movement_.set_crouch_window(game::mechanics::jump_crouch_window(duck_clip));
-            movement_.set_jump_animation(actor_renderer_ ? actor_renderer_->jump_animation_playing(me->id) : std::nullopt);
+            movement_.set_jump_animation(actor_renderer_ ? actor_renderer_->jump_animation_playing(me->id) :
+                                         portable_actors_ ? portable_actors_->jump_animation_playing(me->id) : std::nullopt);
             movement_.set_touch_context(me->heights.height, static_cast<std::int32_t>(conn_->zone_id()));
             movement_.set_touch_handler([this](std::uint8_t id) { return touching_switch(id); });
         }
@@ -1156,9 +1170,8 @@ void ClientApp::update_player(float dt) {
             conn_->set_air_supply(local_body_movement_->air_supply());
             conn_->set_player_environment(body.feet_wet, body.body_wet, body.fly_mode);
             conn_->set_standing_on(local_body_movement_->standing_on());
-            if (actor_renderer_)
-                actor_renderer_->set_player_motion({true, body.velocity, body.speed_run, body.feet_wet, body.body_wet,
-                    body.speed_heading, conn_->auto_attack(), false, body.colliding_type});
+            set_actor_motion({true, body.velocity, body.speed_run, body.feet_wet, body.body_wet,
+                              body.speed_heading, conn_->auto_attack(), false, body.colliding_type});
         }
         if (melee_on) {
             const auto& cs = movement_.controls_state();
@@ -1232,11 +1245,10 @@ void ClientApp::update_player(float dt) {
             (!enhanced_profile || (enhanced_profile->flags & game::FollowCancelOnMove))) conn_->stop_follow(true);
         motion_body_wet_ = frame.body_wet;
         if (!local_body_movement_) conn_->set_player_environment(frame.feet_wet, frame.body_wet, frame.fly_mode);
-        if (actor_renderer_ && !local_body_movement_)
-            actor_renderer_->set_player_motion({true, frame.velocity, frame.speed_run, frame.feet_wet, frame.body_wet,
-                                                frame.speed_heading, conn_->auto_attack(),
-                                                camera_type_ == game::kCameraFirstPerson,
-                                                frame.colliding_type});
+        if (!local_body_movement_)
+            set_actor_motion({true, frame.velocity, frame.speed_run, frame.feet_wet, frame.body_wet,
+                              frame.speed_heading, conn_->auto_attack(), camera_type_ == game::kCameraFirstPerson,
+                              frame.colliding_type});
         motion_.moving = frame.moving;
         motion_.running = frame.running;
         motion_.wet = frame.wet;

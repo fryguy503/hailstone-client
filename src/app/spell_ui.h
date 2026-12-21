@@ -14,7 +14,7 @@
 #include "ui/spell_windows.h"
 
 namespace hailstone { class GameDir; }
-namespace hailstone::render { class VkContext; }
+namespace hailstone::render { class Renderer; class VkContext; }
 namespace hailstone::net { class GameConnection; }
 namespace hailstone::game { struct SpellData; struct SpellDisplay; struct SpellGem; struct SpellState; class EqStrings; }
 namespace hailstone::game::mechanics { class Character; }
@@ -24,6 +24,7 @@ namespace hailstone::app {
 class SpellUi {
 public:
     SpellUi(render::VkContext& vk, const GameDir& game);
+    SpellUi(render::Renderer& renderer, const GameDir& game);
     ~SpellUi();
 
     // Apply a pending book toggle even when the HUD reuses its last image. Returns whether one was consumed.

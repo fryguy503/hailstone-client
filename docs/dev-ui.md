@@ -1067,7 +1067,8 @@ Server filtering, swarm pet death messages and player inspection apply immediate
 choices that take effect at the next start.
 
 Modern's `options.lua` offers a category sidebar and searches across all categories. **Graphics & Display** puts quality
-presets, window settings and frame rates up front. Open **Advanced rendering** for individual rendering options and
+presets, window settings and frame rates up front. Both packs show the installed renderer choices for the next
+start through the `renderer` option (docs/graphics.md, Renderer modules). Open **Advanced rendering** for individual rendering options and
 texture tools; its Particles section has a Solo, Group and Raid choice per setting (graphics.md "Particles: particle
 sets"). **Addons** lists settings from active add-ons by add-on and section. Options registered without a
 section appear under **General**. The category remains available when there are no registered add-on settings.

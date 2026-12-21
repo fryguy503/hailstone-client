@@ -249,16 +249,19 @@ TEST_CASE("UI packs (gamepad): Options > Display edits the particle sets, openin
 
 TEST_CASE("UI packs (gamepad): Options > Display has the frame caps, resolution, field of view, picture and graphics") {
     PackFixture f({{"options.section", "Display"}});
-    f.options = {{"window_mode", 0}, {"resolution", 0}, {"max_fps", 0}, {"background_fps", 0}, {"fov", 63},
+    f.options = {{"window_mode", 0}, {"resolution", 0}, {"renderer", 0}, {"max_fps", 0}, {"background_fps", 0}, {"fov", 63},
                  {"font_face", 0}, {"spell_particles_self", 3}, {"brightness", 14}, {"contrast", 10}, {"gamma", 8},
                  {"distance_blur", 1}, {"bloom", 10}, {"tonemap", 0}, {"exposure", 10}, {"upscaler", 0},
                  {"texture_studio", 1}};
-    f.choices = {{"resolution", {"1280x720", "1920x1080"}}, {"font_face", {"Default", "Sans"}}};
+    f.choices = {{"renderer", {"Vulkan", "OpenGL"}}, {"resolution", {"1280x720", "1920x1080"}}, {"font_face", {"Default", "Sans"}}};
     auto& s = *f.s;
     s.api.show("OptionsWindow", true);
     s.frames(3);
     REQUIRE(f.no_errors());
     CHECK(f.drew("1280x720"));
+    CHECK(f.drew("Vulkan"));
+    f.click_row("setting:renderer");
+    CHECK(f.options["renderer"] == 1);
     // left / right steps the resolution; A opens Video Modes (system.lua) for the refresh rates too
     f.click_row("setting:resolution");
     CHECK(s.api.shown("VideoModesWindow"));

@@ -1,0 +1,117 @@
+"""Portable renderer boundaries, including new backends and common headers."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import check_renderer_api  # noqa: E402
+
+
+class RendererApiTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.write("CMakeLists.txt", "hailstone_renderer(dx12 src/render/d3d12/backend.cpp d3d12 dxgi)\n")
+        self.write("src/render/rhi.h", "#include <cstdint>\nstruct Texture { std::uint64_t id; };\n")
+
+    def write(self, file, text):
+        path = self.root / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def errors(self):
+        return "\n".join(check_renderer_api.violations(self.root))
+
+    def test_scene_code_can_use_game_data_but_modules_use_only_the_contract(self):
+        self.write("src/render/portable_zone.cpp", '#include "game/scene_light.h"\n#include "render/renderer.h"\n')
+        self.write("src/render/renderer.h", '#include "render/rhi.h"\n#include <vector>\nstd::vector<Texture> images;')
+        self.write("src/render/d3d12/backend.cpp", '#include "render/rhi.h"\n#include "platform/d3d12.h"\n'
+                                                  '#include <d3d12.h>\n#include "render/d3d12/heap.h"\nID3D12Device* gpu;')
+        self.write("src/render/metal/backend.mm", '#include "../rhi.h"\n#include <Metal/Metal.h>\n')
+        self.assertEqual(self.errors(), "")
+
+    def test_vulkan_can_compile_shared_renderer_and_texture_code_but_not_link_client_code(self):
+        good = """
+            hailstone_renderer(vulkan src/render/vulkan/module.cpp)
+            set(HAILSTONE_VULKAN_SOURCES src/render/vk_context.cpp src/render/gpu.cpp
+                src/platform/window_vulkan.cpp src/assets/texture.cpp src/assets/png_read.cpp src/core/sha256.cpp)
+            target_sources(hailstone_vulkan PRIVATE src/render/vulkan/backend.cpp ${HAILSTONE_VULKAN_SOURCES})
+        """
+        self.write("CMakeLists.txt", good)
+        self.write("src/render/display.h", '#include "render/vk_context.h"\nVkContext* context;')
+        self.write("src/render/vulkan/backend.h", '#include "render/rhi.h"\n')
+        self.write("src/render/vulkan/module.cpp", '#include "render/vulkan/backend.h"\n#include "core/log.h"\n')
+        self.write("src/render/vulkan/backend.cpp", '#include "render/vk_context.h"\n#include "assets/texture.h"\n'
+                                                   '#include "platform/window_vulkan.h"\nVkDevice device;')
+        self.assertEqual(self.errors(), "")
+        for dep in ("game/world.h", "ui/ui_textures.h", "assets/character.h"):
+            with self.subTest(header=dep):
+                self.write("src/render/vulkan/backend.cpp", f'#include "{dep}"')
+                self.assertIn(dep, self.errors())
+        self.write("src/render/vulkan/backend.cpp", "")
+        for line in ("target_link_libraries(hailstone_vulkan PRIVATE hailstone_engine)",
+                     "target_sources(hailstone_vulkan PRIVATE src/core/log.cpp)",
+                     "list(APPEND HAILSTONE_VULKAN_SOURCES src/game/light_list.cpp)",
+                     "target_sources(hailstone_vulkan PRIVATE src/assets/texture_overrides.cpp)"):
+            with self.subTest(line=line):
+                self.write("CMakeLists.txt", good.replace("target_sources(", line + "\n            target_sources("))
+                self.assertIn("CMakeLists.txt", self.errors())
+
+    def test_renderer_selection_cannot_expose_or_call_vulkan(self):
+        for code in ('#include "render/vulkan/backend.h"', 'auto& api = rhi::vulkan_backend();'):
+            with self.subTest(code=code):
+                self.write("src/render/renderer_choice.cpp", code)
+                self.assertIn("src/render/renderer_choice.cpp", self.errors())
+
+    def test_contract_cannot_depend_on_host_headers_or_expose_stl_objects(self):
+        self.write("src/render/rhi.h", '#include "platform/window.h"\nstruct Draw { std::vector<float> data; };')
+        errors = self.errors()
+        self.assertIn("platform/window.h", errors)
+        self.assertIn("std::vector", errors)
+
+    def test_portable_sources_cannot_access_graphics_apis(self):
+        for code in ('#include <vulkan/vulkan.h>', '#include "render/vk_context.h"', '#include <GL/gl.h>',
+                     '#include <d3d12.h>', 'VkContext* vk;', 'ID3D12Device* device;', 'glDrawArrays();'):
+            with self.subTest(code=code):
+                self.write("src/render/portable_sky.cpp", code)
+                self.assertIn("src/render/portable_sky.cpp", self.errors())
+
+    def test_shared_header_cannot_bring_a_driver_into_ui_or_scene_code(self):
+        self.write("src/ui/imgui_renderer.cpp", '#include "render/helper.h"\n')
+        self.write("src/render/helper.h", '#include "helper.h"\n# include <volk.h>\n')
+        self.assertIn("src/render/helper.h", self.errors())
+        self.write("src/render/helper.h", '#include "helper.h"\n// VkBuffer\n/* #include <volk.h> */\n'
+                                          'const char* text = "VkContext";\n')
+        self.assertEqual(self.errors(), "")
+
+    def test_new_module_cannot_include_game_or_host_renderer_even_via_a_relative_path(self):
+        self.write("src/render/new/backend.cpp", '#include "render/rhi.h"\n#include "private.h"\n')
+        self.write("src/render/new/private.h", '#include "../../game/world.h"\n#include "render/renderer.h"\n')
+        errors = self.errors()
+        self.assertIn("game/world.h", errors)
+        self.assertIn("render/renderer.h", errors)
+        self.write("src/render/new/private.h", '#include "render/rhi.h"\n')
+        self.write("src/render/renderer_module.cpp", '#include "render/new/private.h"\n')
+        self.assertIn("src/render/renderer_module.cpp", self.errors())
+
+    def test_cmake_cannot_add_client_code_to_a_renderer(self):
+        self.write("CMakeLists.txt", """
+            target_link_libraries(hailstone PRIVATE hailstone_engine)
+            hailstone_renderer(alt src/render/new/module.cpp graphics)
+            # target_link_libraries(hailstone_alt PRIVATE hailstone_engine)
+        """)
+        self.assertEqual(self.errors(), "")
+        for line in ('hailstone_renderer(alt src/render/new/module.cpp hailstone_engine)',
+                     'target_link_libraries(hailstone_alt\n PRIVATE hailstone_engine)',
+                     'target_link_libraries(hailstone_${name} PRIVATE hailstone_engine)',
+                     'target_sources(hailstone_alt PRIVATE src/game/world.cpp)'):
+            with self.subTest(line=line):
+                self.write("CMakeLists.txt", "hailstone_renderer(alt src/render/new/module.cpp graphics)\n" + line)
+                self.assertIn("CMakeLists.txt", self.errors())
+
+
+if __name__ == "__main__":
+    unittest.main()

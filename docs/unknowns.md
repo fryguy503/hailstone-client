@@ -192,6 +192,13 @@ Short entries stay on one line.
 
 ## Experimental rendering
 
+- **Renderer module coverage** `player`
+  - The portable path covers textured scene geometry, actors, classic sky and lighting, precipitation and the UI.
+    The full Vulkan renderer still owns advanced passes, effects, previews and some device-specific client code.
+  - Compare matched cameras and clocks with every effect enabled. Exercise login, zoning, combat, device resets,
+    high DPI and sustained play on each supported platform. Check frame time, memory use and captures before
+    promoting any module. The feature list and test commands are in docs/graphics.md.
+
 - **GPU visibility, character streaming and enhanced lighting** `player`
   - The options in docs/graphics.md are off by default. Compare the same moving view with each option independently
     across indoor and outdoor zones. Check thin occluders, TAA jitter, water at multiple levels, foliage in motion,

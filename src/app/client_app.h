@@ -11,6 +11,7 @@
 namespace hailstone::app {
 
 struct ClientOptions {
+    std::string renderer; // Empty uses display.renderer.
     std::string game_dir;
     std::string classic_dir; // --classic-dir: the classic folder, over hailstone.ini assets.classic
     bool validation = false;
