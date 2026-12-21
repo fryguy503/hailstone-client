@@ -17,6 +17,7 @@ layout(location = 0) out vec4 o_color;
 
 float readShadow(vec2 uv) { return texture(shadowMap, uv).r; }
 vec3 readMirror(vec2 uv) { return texture(mirrorMap, uv).rgb; }
+vec3 readWaterAverage() { return textureLod(diffuse, vec2(0.5), 14.0).rgb; }
 vec3 readScene(vec2 uv) { return vec3(0.0); }
 #include "rhi_shared.glsl"
 

@@ -4,8 +4,12 @@
 
 #include "assets/character.h"
 #include "core/log.h"
+#include "render/particle_renderer.h"
 
 namespace hailstone::app {
+
+ActorGlows::ActorGlows() = default;
+ActorGlows::~ActorGlows() = default;
 
 ActorGlows::ActorGlows(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir)
     : vk_(&vk), game_(&game), shader_dir_(shader_dir) {}

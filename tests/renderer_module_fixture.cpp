@@ -1,3 +1,4 @@
+#include "render/scene_abi.h"
 #include "render/rhi.h"
 
 namespace {
@@ -20,11 +21,11 @@ const Backend fixture{kAbi, sizeof(Backend), "fixture", create, destroy, Surface
 #define HAILSTONE_FIXTURE_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-HAILSTONE_FIXTURE_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v2() noexcept {
+HAILSTONE_FIXTURE_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v3() noexcept {
     return &fixture;
 }
 
 // A mismatched native scene interface must only affect a Vulkan selection.
-HAILSTONE_FIXTURE_EXPORT std::uint32_t hailstone_vulkan_scene_v1() noexcept {
-    return 0;
+HAILSTONE_FIXTURE_EXPORT const hailstone::render::SceneApi* hailstone_vulkan_scene_v2() noexcept {
+    return nullptr;
 }

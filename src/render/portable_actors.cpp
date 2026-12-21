@@ -29,6 +29,7 @@
 #include "game/sine_table.h"
 #include "game/spawn_heights.h"
 #include "game/view_distance.h"
+#include "render/actor_draw.h"
 #include "render/actor_layers.h"
 #include "render/corpse_pose.h"
 #include "render/culling.h"
@@ -115,7 +116,7 @@ void dye(assets::Image& base, const assets::Image& layer, std::uint32_t tint) {
     }
 }
 
-// Only the loader thread uses these caches. Once published, it passes on shared
+// Each loader has a single thread. Once published, it passes on shared
 // pointers without reading their contents. The render thread can then free uploaded
 // pixel and index data. A weak entry never pins a previous outfit in GPU memory.
 struct Loader {
@@ -164,9 +165,18 @@ struct Loader {
         auto mesh = library.dress(*model, look.appearance);
         if (!mesh || mesh->indices.empty()) return {};
         if (auto cached = meshes[mesh->serial.value()].lock()) return cached;
-        auto result = std::make_shared<Geometry>();
+        auto result = build(library, model.get(), mesh.get());
+        if (!result) return {};
         result->model = model;
         result->mesh = mesh;
+        meshes[mesh->serial.value()] = result;
+        std::erase_if(meshes, [](const auto& e) { return e.second.expired(); });
+        std::erase_if(textures, [](const auto& e) { return e.second.expired(); });
+        return result;
+    }
+
+    std::shared_ptr<Geometry> build(const Library& library, const Model* model, const assets::CharacterMesh* mesh) {
+        auto result = std::make_shared<Geometry>();
         result->radius = std::max({mesh->held_reach, model->bounding_radius,
                                    glm::length(glm::max(glm::abs(model->bounds_min), glm::abs(model->bounds_max)))});
         for (const auto& name : model->bone_names)
@@ -205,9 +215,6 @@ struct Loader {
             result->parts.push_back(std::move(p));
         }
         if (result->parts.empty()) return {};
-        meshes[mesh->serial.value()] = result;
-        std::erase_if(meshes, [](const auto& e) { return e.second.expired(); });
-        std::erase_if(textures, [](const auto& e) { return e.second.expired(); });
         return result;
     }
 };
@@ -400,26 +407,31 @@ glm::mat4 transform(const game::Spawn& spawn, const Model& model, const game::He
 }
 
 struct Instance {
-    Actor* actor;
-    const game::Spawn* spawn;
+    const Geometry* geometry;
+    const Model* model;
+    const assets::CharacterMesh* mesh;
+    const PoseInput* pose;
+    const glm::mat4* matrix;
+    std::size_t order;
     std::size_t offset;
     float distance;
+    float alpha = 1.0f;
+    const glm::mat4* camera_view = nullptr;
     bool posed = false;
 };
 
 // The same palettes and weights as actor.vert, including the equipment palette after
 // the body. Produce disjoint ranges of one vertex upload for the entire crowd.
-void skin(Instance& instance, std::uint64_t ms, rhi::Vertex* out, bool modern) {
-    auto& actor = *instance.actor;
-    const auto& geometry = *actor.geometry;
-    const auto& mesh = *geometry.mesh;
+void skin(Instance& instance, rhi::Vertex* out, bool modern) {
+    const auto& geometry = *instance.geometry;
+    const auto& mesh = *instance.mesh;
     thread_local std::vector<assets::BonePose> local, previous;
     thread_local std::vector<glm::mat4> bones;
-    pose_actor(*geometry.model, actor.pose, local, previous, bones);
-    geometry.model->skin(bones);
-    const assets::CharacterMesh::PoseClock clock{ms, nullptr, actor.matrix};
+    pose_actor(*instance.model, *instance.pose, local, previous, bones);
+    instance.model->skin(bones);
+    const assets::CharacterMesh::PoseClock clock{instance.pose->global_ms, instance.camera_view, *instance.matrix};
     if (!mesh.append_skin_bones(bones, &clock)) return;
-    for (auto& bone : bones) bone = actor.matrix * bone;
+    for (auto& bone : bones) bone = *instance.matrix * bone;
     const auto key = glm::normalize(glm::vec3(0.4f, 0.3f, 0.85f));
     for (const auto& src : geometry.vertices) {
         const auto& v = mesh.vertices[src.index];
@@ -440,7 +452,9 @@ void skin(Instance& instance, std::uint64_t ms, rhi::Vertex* out, bool modern) {
             if (!modern) color *= 0.85f + 0.15f * glm::dot(normal, key);
         }
         const auto rgb = glm::u8vec3(glm::clamp(color + 0.5f, 0.0f, 255.0f));
-        *out++ = {p.x, p.y, p.z, v.uv.x, v.uv.y, rgb.r, rgb.g, rgb.b, src.alpha,
+        const auto alpha = instance.alpha >= 1.0f ? src.alpha :
+                           static_cast<std::uint8_t>(std::lround(src.alpha * instance.alpha));
+        *out++ = {p.x, p.y, p.z, v.uv.x, v.uv.y, rgb.r, rgb.g, rgb.b, alpha,
                   normal.x, normal.y, normal.z, src.lit ? 1.0f : 0.0f};
     }
     instance.posed = true;
@@ -471,6 +485,18 @@ struct PortableActors::State {
         rhi::Texture texture;
     };
     std::vector<Upload> uploads;
+    // Model viewers supply the poses themselves. Keep their texture cache separate from the
+    // live world's worker and own only default meshes generated for draws without a mesh.
+    struct Viewer {
+        struct Pose {
+            PoseInput input;
+            glm::mat4 matrix;
+        };
+        Loader loader;
+        std::unordered_map<std::uint64_t, std::shared_ptr<Geometry>> shapes;
+        std::vector<Pose> poses;
+    };
+    std::unique_ptr<Viewer> viewer;
     Loader loader;
     core::LatestJobs<std::uint32_t, std::shared_ptr<Geometry>> jobs;
 
@@ -626,21 +652,63 @@ struct PortableActors::State {
             if (!box_in_frustum(frustum, sphere_box(center, actor.radius))) continue;
             if (total > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
                 throw std::runtime_error("Actor vertex offset exceeds renderer limit");
-            visible.push_back({&actor, &s, total, glm::distance(eye, center)});
+            visible.push_back({&geometry, geometry.model.get(), geometry.mesh.get(), &actor.pose,
+                               &actor.matrix, id, total, glm::distance(eye, center)});
             total += geometry.vertices.size();
         }
+        emit(draws, vp, ms, total, modern);
+    }
+
+    void append_models(std::vector<rhi::Draw>& draws, const glm::mat4& vp, std::span<const ActorDraw> models_in,
+                       double seconds, bool modern) {
+        renderer.release(std::exchange(positions, {}));
+        count = 0;
+        visible.clear();
+        if (!library || models_in.empty()) return;
+        if (!viewer) viewer = std::make_unique<Viewer>();
+        viewer->poses.resize(models_in.size());
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < models_in.size(); ++i) {
+            const auto& draw = models_in[i];
+            if (!draw.model || !draw.clip || !(draw.alpha > 0.0f)) continue;
+            const auto key = draw.mesh ? draw.mesh->serial.value() : draw.model->serial.value();
+            auto [it, added] = viewer->shapes.try_emplace(key);
+            auto& shape = it->second;
+            if (added) {
+                std::shared_ptr<const assets::CharacterMesh> fallback;
+                if (!draw.mesh) fallback = std::make_shared<assets::CharacterMesh>(draw.model->default_mesh());
+                shape = viewer->loader.build(*library, draw.model, draw.mesh ? draw.mesh : fallback.get());
+                if (shape) shape->mesh = std::move(fallback);
+            }
+            if (!shape) continue;
+            upload(shape);
+            if (total > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+                throw std::runtime_error("Actor vertex offset exceeds renderer limit");
+            auto& pose = viewer->poses[i];
+            pose.input = actor_pose_input(draw);
+            pose.matrix = actor_draw_matrix(draw);
+            const auto center = vp * pose.matrix[3];
+            visible.push_back({shape.get(), draw.model, draw.mesh ? draw.mesh : shape->mesh.get(),
+                               &pose.input, &pose.matrix, i, total, center.w, draw.alpha,
+                               draw.camera_view ? &*draw.camera_view : nullptr});
+            total += shape->vertices.size();
+        }
+        emit(draws, vp, static_cast<std::uint64_t>(std::max(seconds, 0.0) * 1000.0), total, modern);
+    }
+
+    void emit(std::vector<rhi::Draw>& draws, const glm::mat4& vp, std::uint64_t ms, std::size_t total, bool modern) {
         if (visible.empty()) return;
         vertices.resize(total);
         core::parallel_for(visible.size(), 4, [&](std::size_t begin, std::size_t end) {
             for (auto i = begin; i < end; ++i)
-                skin(visible[i], ms, vertices.data() + visible[i].offset, modern);
+                skin(visible[i], vertices.data() + visible[i].offset, modern);
         });
         positions = renderer.vertices(vertices);
 
         // Opaque and cutout write depth first. Composite translucent bodies back to front.
         std::sort(visible.begin(), visible.end(), [](const Instance& a, const Instance& b) {
             if (a.distance != b.distance) return a.distance > b.distance;
-            return a.spawn->id < b.spawn->id;
+            return a.order < b.order;
         });
         rhi::Draw draw{};
         draw.vertices = positions;
@@ -650,13 +718,15 @@ struct PortableActors::State {
             for (const auto& instance : visible) {
                 if (!instance.posed) continue;
                 if (!pass) ++count;
-                const auto& shape = *instance.actor->geometry;
+                const auto& shape = *instance.geometry;
                 draw.indices = shape.handle;
                 draw.vertex_offset = static_cast<std::int32_t>(instance.offset);
                 for (const auto& part : shape.parts) {
-                    const int layer = part.blend == rhi::Blend::Additive ? 2 : part.blend == rhi::Blend::Alpha ? 1 : 0;
+                    const auto blend = instance.alpha < 1.0f && part.blend != rhi::Blend::Additive
+                                           ? rhi::Blend::Alpha : part.blend;
+                    const int layer = blend == rhi::Blend::Additive ? 2 : blend == rhi::Blend::Alpha ? 1 : 0;
                     if (pass != layer) continue;
-                    draw.blend = part.blend;
+                    draw.blend = blend;
                     draw.first_index = part.first;
                     draw.index_count = part.count;
                     draw.texture = part.frames[texture_frame(ms, part.delay_ms, part.frames.size())]->handle;
@@ -756,6 +826,10 @@ bool PortableActors::spawn_local_triangles(std::uint32_t id, std::vector<glm::ve
 void PortableActors::append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& eye,
                             const game::WorldState& world, std::uint32_t hidden_id, double seconds, bool modern) {
     state_->append(draws, view_proj, eye, world, hidden_id, seconds, modern);
+}
+void PortableActors::append_models(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj,
+                                   std::span<const ActorDraw> models, double seconds, bool modern) {
+    state_->append_models(draws, view_proj, models, seconds, modern);
 }
 bool PortableActors::ready() const { return state_->ready; }
 std::size_t PortableActors::instances() const { return state_->count; }

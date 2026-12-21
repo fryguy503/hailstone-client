@@ -10,8 +10,11 @@
 #include "core/ascii_case.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "render/particle_renderer.h"
 
 namespace hailstone::app {
+
+ZoneParticles::~ZoneParticles() = default;
 
 assets::ZoneFire measure_flame_cloud(game::ParticleSystem& sim, std::uint32_t definition, const glm::mat4& node) {
     assets::ZoneFire f;

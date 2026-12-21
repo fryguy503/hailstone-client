@@ -73,9 +73,6 @@ bool upscaler_provider_name_ok(std::string_view name);
 std::filesystem::path upscaler_provider_library(const std::filesystem::path& upscalers_dir, std::string_view name);
 // The providers installed in `upscalers_dir`: each folder with a library of its name, sorted by name.
 std::vector<std::string> installed_upscaler_providers(const std::filesystem::path& upscalers_dir);
-// display.upscaler's value as the scene's upscaler: parse_upscaler's (render/temporal.h), but External for a name an
-// upscaler provider may have (installed or not: VkContext falls back from one that is not running).
-Upscaler upscaler_from_setting(std::string_view name);
 
 // The folder a provider is loaded from when `copies_dir` is given: a copy of upscalers_dir/<name>/ in
 // copies_dir/<name>-<key>/, the key taken from its files' names, sizes and times, so the add-on manager can replace

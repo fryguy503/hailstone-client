@@ -12,7 +12,7 @@
 #include "game/chat_windows.h"
 #include "mq/chat_text_filter.h"
 #include "net/server_files.h"
-#include "render/device_build.h"
+#include "render/device_recovery.h"
 #include "ui/ui_ini.h"
 #include "platform/open_folder.h"
 #include "plugin/policy.h"
@@ -615,23 +615,23 @@ void ClientApp::reload_server_files(bool at_login) {
     if (world_objects_) world_objects_->reset_game_files();
     if (ui_api_) ui_api_->reload_game_files();
     display_.wait_idle();
-    if (display_.device_lost()) return;
+    if (!display_.can_build_scene()) return;
     // Their icon sheets (spells<nn>.tga, dragitem<n>.dds); the old ones' destructors wait for the GPU.
     spell_ui_.reset();
     spell_ui_ = display_.make<SpellUi>(game_);
     item_ui_.reset();
     item_ui_ = display_.make<ItemUi>(game_);
     if (display_.portable()) make_effect_renderers();
-    else render::build_for_device(display_.vulkan(), "server files spell and actor effects", [&] { make_effect_renderers(); });
+    else render::build_for_device(display_, "server files spell and actor effects", [&] { make_effect_renderers(); });
 }
 
 void ClientApp::make_effect_renderers() {
     spell_particles_ = display_.make<SpellParticles>(game_, shader_dir_, [this] {
         return collision_ ? &*collision_ : nullptr;
     });
-    if (display_.device_lost()) return;
+    if (!display_.can_build_scene()) return;
     spell_bolts_ = display_.make<SpellBolts>(shader_dir_);
-    if (display_.device_lost()) return;
+    if (!display_.can_build_scene()) return;
     // Hailstone's own bolts are the server's bolt spells'; another spell gets a projectile only for an extension's
     // missile look to fly on (SpellParticles::update_projectiles), never drawn itself. Set here so that every
     // maker (start, a server files reload, a GPU recovery) gets it.
@@ -642,9 +642,9 @@ void ClientApp::make_effect_renderers() {
         portable_fire_ = std::make_unique<render::PortableFx>(*renderer);
         return;
     }
-    actor_emitters_ = std::make_unique<ActorEmitters>(display_.vulkan(), game_, shader_dir_);
+    actor_emitters_ = display_.make_scene<ActorEmitters>(game_, shader_dir_);
     if (display_.device_lost()) return;
-    actor_glows_ = std::make_unique<ActorGlows>(display_.vulkan(), game_, shader_dir_);
+    actor_glows_ = display_.make_scene<ActorGlows>(game_, shader_dir_);
     emitter_reader_library_.reset(); // the new emitters have no reader yet
     level_effects_wired_ = {};       // nor callbacks (a new object can take an old one's address)
 }

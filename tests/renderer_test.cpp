@@ -16,15 +16,17 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
-#include "app/portable_effects.h"
+#include "render/portable_effects.h"
 #include "assets/zone.h"
 #include "render/atmosphere.h"
 #include "render/scene_lighting.h"
+#include "render/scene_options.h"
 #include "core/png_write.h"
 #include "game/scene_light.h"
 #include "render/camera.h"
 #include "render/portable_zone.h"
 #include "render/renderer.h"
+#include "render/device_status.h"
 #include "ui/imgui_renderer.h"
 #include "ui/texture_ids.h"
 #include "ui/ui_textures.h"
@@ -45,7 +47,7 @@ struct Recorder {
     int fail_upload = 0, lose_uploads = 0;
     bool refuse = false, incomplete = false;
     std::uint64_t next = 100;
-    std::uint32_t width = 0, height = 0, vsync = 0;
+    std::uint32_t width = 0, height = 0, vsync = 0, msaa = 0;
     std::string shaders;
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -91,6 +93,7 @@ struct Recorder {
     static Status submit(void* self, const Frame& frame, Error&) {
         auto& r = *static_cast<Recorder*>(self);
         const auto index = static_cast<std::size_t>(r.submits++);
+        r.msaa = frame.msaa;
         r.commands.clear();
         if (frame.count) r.commands.assign(frame.draws, frame.draws + frame.count);
         const auto result = index < r.results.size() ? r.results[index] : Status::Ok;
@@ -488,7 +491,7 @@ TEST_CASE("Portable renderer zone: independent water and shadow passes reset on 
     REQUIRE(scene.water_height(vp, camera.position) == 0.5f);
     CHECK_FALSE(scene.water_height(vp, {0, 0, 0}));
     std::vector<Draw> draws;
-    app::PortableEffects passes;
+    render::PortableEffects passes;
     render::SceneOptions options;
     options.shadow_size = 8192;
     options.quality.reflections = true;
@@ -550,6 +553,48 @@ TEST_CASE("Portable renderer zone: independent water and shadow passes reset on 
     CHECK(fx->data[6][1] == 0);
     CHECK(fx->data[1][3] == 0);
     CHECK(draws.size() == 3);
+}
+
+TEST_CASE("Portable renderer zone: shadow cascades skip grass outside each tile's scissor") {
+    Recorder recorder;
+    auto renderer = recorder.open();
+    assets::Zone zone;
+    render::PortableZone scene(renderer, zone);
+    render::FlyCamera camera;
+    render::SceneOptions options;
+    options.shadow_size = 2048;
+    render::SceneLighting light;
+    light.light = glm::vec4(1.0f);
+    // Straight down from the sun, looking along +X from the eye. Two small
+    // tiles are in separate slices, a third spans the gap between them.
+    const std::array<render::Box, 3> tiles{{
+        {{10, -1, 0}, {12, 1, 1}},
+        {{330, -1, 0}, {332, 1, 1}},
+        {{10, -1, 0}, {332, 1, 1}},
+    }};
+    std::vector<Draw> draws(4);
+    for (std::size_t i = 0; i < draws.size(); ++i) {
+        draws[i].light[15] = i < tiles.size() ? 5.0f : 4.0f;
+        draws[i].vertices.id = i + 1;
+        draws[i].blend = i == 1 ? Blend::Cutout : Blend::Opaque;
+    }
+    render::PortableEffects passes;
+    const auto projection = render::scene_projection(camera, 640, 360, 1200);
+    const auto* fx = passes.compose(draws, scene, 0, camera, projection, 640, 360, 0,
+                                     options, light, {}, {}, 0, tiles);
+    REQUIRE(draws.size() == fx->shadow_count + 4);
+    std::array<unsigned, 4> masks{};
+    for (std::size_t i = 0; i < fx->shadow_count; ++i) {
+        const auto& d = draws[i];
+        const auto cascade = d.x / 2048 + 2 * (d.y / 2048);
+        REQUIRE(cascade < 4);
+        masks.at(static_cast<std::size_t>(d.vertices.id - 1)) |= 1u << cascade;
+    }
+    CHECK(masks[0] == 0b0001u);
+    CHECK(masks[1] == 0b0100u);
+    CHECK(masks[2] == 0b0111u);
+    CHECK(masks[3] == 0b1111u); // No pose bounds. Never guess an actor's reach.
+    for (std::size_t i = 0; i < 4; ++i) CHECK(draws[fx->shadow_count + i].vertices.id == i + 1);
 }
 
 TEST_CASE("Portable renderer zone: empty zones and invalid parts emit no draws or empty buffers") {
@@ -764,4 +809,55 @@ TEST_CASE("Portable renderer zone: scene projection maps near to zero and far to
     CHECK(depth(1) == doctest::Approx(0.0f).epsilon(0.00001));
     CHECK(depth(256) == doctest::Approx(1.0f));
     CHECK(depth(2) < depth(4));
+}
+
+TEST_CASE("Portable renderer: deferred upload loss keeps a whole zone across failed replay") {
+    Recorder r;
+    auto renderer = r.open();
+    renderer.defer_recovery();
+    r.lose_uploads = 2;
+    const auto draw = upload(renderer);
+    CHECK_FALSE(renderer.device_lost_reason().empty());
+    CHECK(r.creates == 1);
+    CHECK(r.uploads == 1);
+    const auto temp = renderer.texture(1, 1, pixel);
+    renderer.release(temp);
+    CHECK(r.freed_textures.empty());
+    CHECK_THROWS_AS(renderer.present(8, 8, std::span(&draw, 1), clear), render::DeviceLost);
+    CHECK(r.submits == 0);
+    CHECK_THROWS_AS(renderer.restart(false), render::DeviceLost);
+    CHECK_FALSE(renderer.device_lost_reason().empty());
+    CHECK_THROWS_AS(renderer.present(8, 8, {}, clear), render::DeviceLost);
+    const auto before = r.uploads;
+    renderer.restart(false);
+    CHECK(renderer.device_lost_reason().empty());
+    CHECK(r.uploads == before + 3);
+    REQUIRE(renderer.present(8, 8, std::span(&draw, 1), clear));
+    REQUIRE(r.commands.size() == 1);
+    CHECK(r.commands.front().vertices.id == r.vb.id);
+    CHECK(r.commands.front().texture.id == r.image.id);
+}
+
+TEST_CASE("Portable renderer: a client recovers between frames and preserves scene samples and names") {
+    Recorder r;
+    auto renderer = r.open();
+    renderer.defer_recovery();
+    const auto draw = upload(renderer);
+    const auto before = r.vb;
+    renderer.set_msaa(4);
+    r.results = {Status::DeviceLost, Status::Ok};
+    const auto draw_frame = [&] { return renderer.present(8, 8, std::span(&draw, 1), clear); };
+    CHECK_THROWS_AS(draw_frame(), render::DeviceLost);
+    CHECK(r.creates == 1);
+    CHECK(r.submits == 1);
+    renderer.restart(false);
+    CHECK(draw_frame());
+    CHECK(r.creates == 2);
+    CHECK(r.msaa == 4);
+    REQUIRE(r.commands.size() == 1);
+    CHECK(r.commands.front().vertices.id != before.id);
+    CHECK(r.commands.front().vertices.id == r.vb.id);
+    renderer.set_msaa(1);
+    CHECK(draw_frame());
+    CHECK(r.msaa == 1);
 }

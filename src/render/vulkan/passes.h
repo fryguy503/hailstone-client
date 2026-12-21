@@ -5,8 +5,8 @@
 #include <memory>
 
 #include "render/rhi.h"
-#include "render/scene_lighting.h"
 #include "render/vk_context.h"
+#include "render/vulkan/frame_buffers.h"
 
 namespace hailstone::render::rhi {
 

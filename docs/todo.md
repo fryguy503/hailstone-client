@@ -563,6 +563,10 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] Share a modern HDR scene, sun shadows, water reflections, terrain, foliage, particle effects and post-processing across renderer modules.
 - [x] Move the full Vulkan scene passes, device, Volk, VMA and ImGui GPU backend into the shared Vulkan module.
   Keep the portable renderer API in the same library for GPU tests.
+- [x] Move frame acquisition and submission into Display, schedule native scene jobs inside the Vulkan
+  module and share the client device-loss policy with retained draw streams.
+- [x] Run zone, model and batch viewers through the selected renderer. Compare their output in one report.
+- [x] Add supported hardware MSAA levels to Direct3D 12 and improve portable water shading.
 - [ ] Close the Direct3D 12 and OpenGL gaps in lighting, reflections, effects, temporal processing, 3D previews
   and HUD caching. Compare captures and frame times with full Vulkan using `tools/renderer_parity.py`, then
   check sustained play, zoning and recovery (docs/unknowns.md, Experimental rendering).

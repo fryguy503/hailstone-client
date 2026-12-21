@@ -17,7 +17,8 @@
 #include <string_view>
 #include <vector>
 
-namespace hailstone::render { class VkContext; }
+#include <span>
+#include "render/device_status.h"
 
 namespace hailstone::app {
 
@@ -41,8 +42,8 @@ struct BenchMemory {
     std::optional<std::uint64_t> gpu;              // bytes the allocator holds in device-local heaps
 };
 
-// The process's memory now, and the device-local bytes `vk`'s allocator holds.
-BenchMemory bench_memory(const render::VkContext& vk);
+// The process's memory now, and the device-local bytes in the renderer's heaps.
+BenchMemory bench_memory(std::span<const render::HeapUse> heaps);
 
 // The log line above, without a newline. `label` has its spaces and '=' replaced by '_', so the line stays
 // key=value pairs.

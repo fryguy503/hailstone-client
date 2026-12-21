@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The zone viewer, model viewer and batch image exporter now use the selected renderer. Direct3D 12 adds hardware MSAA where supported. Direct3D 12 and OpenGL improve water shading and recover from device loss between frames.
 - Vulkan remains the default and now ships in `renderers/`. Keep the executable, renderer modules, shared libraries and shaders from the same build together. The old `rhi_vulkan` setting selects full Vulkan.
 - Try experimental Direct3D 12 on Windows with `--renderer dx12` or OpenGL with `--renderer opengl`. Both support modern HDR shading, directional shadows, water reflections, foliage and spell effects. Temporal upscaling, 3D item previews and other features still require Vulkan. See [renderer modules](docs/graphics.md#renderer-modules) for the full list.
 - Lua and compiled add-ons can subscribe to filtered game events, publish versioned local services and declare controls under Options → Addons. Both packs support panels, menu actions and tooltips in item displays.

@@ -195,7 +195,9 @@ Short entries stay on one line.
 - **Direct3D 12 and OpenGL coverage** `player`
   - Both use the portable scene path. Full Vulkan still has cached shadows, point-light shadow maps, volumetric
     clouds, refraction, temporal processing, specialized actor effects, 3D previews and HUD caching. The portable
-    path skins actors on the CPU. Its cost in crowded scenes and the visual differences across drivers remain open.
+    path skins actors on the CPU. Direct3D 12 supports hardware MSAA, OpenGL uses a spatial filter in Modern.
+    The portable water and distant sky still differ in matched captures. The cost in crowds and the visual
+    differences across drivers remain open.
   - Compare matched scenes and frame times with `tools/renderer_parity.py` (docs/graphics.md, Renderer modules).
     Exercise login, zoning, combat, device resets, high DPI and sustained play on each supported platform.
     Check memory use, frame pacing and moving views as well as still captures.

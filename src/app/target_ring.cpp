@@ -29,7 +29,7 @@ bool ClientApp::target_rings_shown() const {
 void ClientApp::make_target_ring_renderer() {
     // Compile before recording starts. The first selection, hover or movement marker then uses the same pipeline.
     try {
-        target_ring_renderer_ = std::make_unique<render::TargetRingRenderer>(display_.vulkan(), shader_dir_);
+        target_ring_renderer_ = display_.make_scene<render::TargetRingRenderer>(shader_dir_);
     } catch (const render::DeviceLost&) {
         throw;
     } catch (const std::exception& e) {

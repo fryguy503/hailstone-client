@@ -1,4 +1,4 @@
-#include "render/scene_lighting.h"
+#include "render/vulkan/frame_buffers.h"
 
 #include <algorithm>
 #include <cstddef>

@@ -60,7 +60,7 @@ TEST_CASE("Renderer module rejects paths and non-ASCII names before library look
 TEST_CASE("Renderer module refuses a Vulkan table without the native scene interface") {
     auto source = builtin;
     source.name = "vulkan";
-    CHECK_THROWS_WITH(RendererModule::builtin(source, "vulkan"), doctest::Contains("hailstone_vulkan_scene_v1"));
+    CHECK_THROWS_WITH(RendererModule::builtin(source, "vulkan"), doctest::Contains("hailstone_vulkan_scene_v2"));
 }
 
 TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a matching module") {
@@ -92,7 +92,7 @@ TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a
     CHECK(choices.menu()[1].key == "dx12");
     CHECK(choices.menu()[2].key == "opengl");
     for (const auto* name : {"vulkan", "rhi_vulkan"})
-        CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("hailstone_vulkan_scene_v1"));
+        CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("hailstone_vulkan_scene_v2"));
 }
 
 #ifdef HAILSTONE_RENDERER_TREE
@@ -108,6 +108,42 @@ TEST_CASE("Renderer module selection uses native Vulkan for both names without c
         CHECK(choice.menu().front().key == "vulkan");
         for (const auto& item : choice.menu()) CHECK(item.key != "rhi_vulkan");
     }
+}
+
+TEST_CASE("Renderer module: scene scheduling preserves opaque depth, colour and water dependencies") {
+    const RendererChoice choice("vulkan", HAILSTONE_RENDERER_TREE);
+    const auto* api = choice.scene();
+    REQUIRE(api);
+    std::string trace;
+    const auto step = [&](char c) { return [&, c] { trace += c; }; };
+    const auto lighting = step('l'), previews = step('p'), clouds = step('c'), reflection = step('r'), begin = step('b');
+    api->prepare({lighting, previews, clouds, reflection, begin});
+    CHECK(trace == "lpcrb");
+    const auto sky = step('S'), depth = step('D'), colour = step('C'), objects = step('O'), actors = step('A');
+    const auto markers = step('M'), water = step('W'), grass = step('G'), blend = step('B'), effects = step('E');
+    const auto finish = step('F');
+    // Copying a job must keep the callable, even when the source slot is reassigned.
+    SceneJob source = sky;
+    const SceneJob copy = source;
+    source = depth;
+    trace.clear();
+    copy();
+    CHECK(trace == "S");
+    const SceneJobs jobs{sky, depth, colour, objects, actors, markers, water, grass, blend, effects, finish};
+    const auto check = [&](SceneLayout options, std::string_view expected) {
+        trace.clear();
+        api->record(options, jobs);
+        CHECK(trace == expected);
+    };
+    check({}, "SDCOAMGBEF");
+    check({true}, "DCSOAMWGBEF");
+    check({true, true}, "SDCOAMWGBEF");
+    check({true, true, true, true}, "DSOACMWGBEF");
+    check({true, false, false, true, true}, "DOACMGSWBEF");
+    trace.clear();
+    const auto abort_frame = [] { throw std::runtime_error("failed pass"); };
+    CHECK_THROWS_AS(api->prepare({lighting, {}, abort_frame, reflection, begin}), std::runtime_error);
+    CHECK(trace == "l");
 }
 #endif
 

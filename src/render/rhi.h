@@ -1,6 +1,6 @@
 #pragma once
 
-// Renderer module v2. Only the host owns the window, paths and memory passed to a call.
+// Renderer module v3. Only the host owns the window, paths and memory passed to a call.
 // No STL containers, driver objects or exceptions cross the module boundary.
 
 #include <cstdint>
@@ -8,7 +8,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kAbi = 2;
+inline constexpr std::uint32_t kAbi = 3;
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
 struct Error {
@@ -77,6 +77,7 @@ struct Frame {
     // Optional synchronous screenshot, top-down RGBA8. Caller supplies width*height*4 bytes.
     std::uint8_t* capture = nullptr;
     const Effects* effects = nullptr; // null selects direct UNORM rendering
+    std::uint32_t msaa = 1; // Requested scene samples. Backends may reduce to a supported count.
 };
 
 // Uploads copy the supplied bytes before returning. A zero handle reports failure.

@@ -22,17 +22,19 @@ struct RendererModule::State {
     platform::SharedLibrary library;
     std::string name;
     rhi::Backend table{};
+    const SceneApi* scene = nullptr;
 
     State(platform::SharedLibrary loaded, const rhi::Backend* source, std::string_view expected)
         : library(std::move(loaded)), name(expected) {
-        // Read only the header until we know the complete v2 table is present.
+        // Read only the header until we know the complete v3 table is present.
         if (!source || source->abi != rhi::kAbi || source->size < sizeof(rhi::Backend))
             throw std::runtime_error("Incompatible renderer ABI for " + name);
         if (expected == "vulkan") {
-            const auto scene = library.loaded()
-                ? reinterpret_cast<VulkanSceneEntry>(library.symbol("hailstone_vulkan_scene_v1")) : nullptr;
-            if (!scene || scene() != kVulkanSceneV1)
-                throw std::runtime_error("Missing or incompatible hailstone_vulkan_scene_v1. "
+            const auto query = library.loaded()
+                ? reinterpret_cast<SceneEntry>(library.symbol("hailstone_vulkan_scene_v2")) : nullptr;
+            scene = query ? query() : nullptr;
+            if (!scene || scene->version != kSceneVersion || !scene->prepare || !scene->record)
+                throw std::runtime_error("Missing or incompatible hailstone_vulkan_scene_v2. "
                                          "Install the Vulkan renderer that came with this client.");
             if (source->surface != rhi::Surface::Vulkan)
                 throw std::runtime_error("Vulkan renderer requires a Vulkan window surface");
@@ -68,11 +70,13 @@ RendererModule RendererModule::load(const std::filesystem::path& directory, std:
     platform::SharedLibrary library(path);
     if (!library.loaded())
         throw std::runtime_error("Cannot load renderer " + path_utf8(path) + ": " + library.error());
-    const auto entry = reinterpret_cast<rhi::Entry>(library.symbol("hailstone_renderer_v2"));
-    if (!entry) throw std::runtime_error("Missing hailstone_renderer_v2 in " + path_utf8(path));
+    const auto entry = reinterpret_cast<rhi::Entry>(library.symbol("hailstone_renderer_v3"));
+    if (!entry) throw std::runtime_error("Missing hailstone_renderer_v3 in " + path_utf8(path));
     const auto* source = entry();
     return RendererModule(std::make_unique<State>(std::move(library), source, name));
 }
+
+const SceneApi* RendererModule::scene() const { return state_ ? state_->scene : nullptr; }
 
 const rhi::Backend& RendererModule::backend() const {
     if (!state_) throw std::runtime_error("Renderer module has been moved");

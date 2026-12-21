@@ -3,10 +3,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include <glm/glm.hpp>
 
+#include "render/culling.h"
 #include "render/rhi.h"
 
 namespace hailstone::assets { struct Zone; }
@@ -38,6 +40,8 @@ public:
 
     // Once per frame. Returns the number of plants and lawn patches in visible tiles.
     std::uint32_t append(std::vector<rhi::Draw>& draws, const glm::mat4& view_projection, const glm::vec3& camera);
+    // One world-space box per draw emitted by the last append, valid until the next append.
+    std::span<const Box> draw_bounds() const;
     void wait_idle(); // Tests only. The next append takes the completed jobs.
 
 private:

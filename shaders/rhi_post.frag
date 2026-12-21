@@ -9,6 +9,7 @@ layout(location = 0) out vec4 o_color;
 layout(set = 1, binding = 1) uniform sampler2D depthMap;
 float readShadow(vec2 uv) { return texture(depthMap, uv).r; }
 vec3 readMirror(vec2 uv) { return vec3(0.0); }
+vec3 readWaterAverage() { return vec3(0.0); }
 vec3 readScene(vec2 uv) { return texture(sceneMap, uv).rgb; }
 #include "rhi_shared.glsl"
 

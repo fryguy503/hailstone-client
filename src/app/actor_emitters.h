@@ -37,9 +37,10 @@
 #include "core/worker_pool.h"
 #include "game/particles.h"
 #include "game/spawn_heights.h"
-#include "render/particle_renderer.h"
+#include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render { class VkContext; class ParticleRenderer; struct FrameInfo; struct SceneLighting; }
 namespace hailstone::assets { struct ObjectAnimation; }
 
 namespace hailstone::app {
@@ -48,15 +49,19 @@ class ActorEmitters {
 public:
     ActorEmitters(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                   bool scene = true);
+    // Portable renderers consume the same simulations and load their own textures.
+    explicit ActorEmitters(const GameDir& game, bool scene = true);
     // Without a renderer (the tests). `async`: stepped by simulate_async as the scene's are, not by update.
     explicit ActorEmitters(std::vector<assets::EmitterDefinition> definitions, game::HeightTables heights = {},
                            bool async = false);
+    ~ActorEmitters();
     // The simulations as of the last step (waiting for a step still running on a worker).
     const game::ParticleSystem& simulation() const { finish(); return particles_; }
     const game::ParticleSystem& cloud_simulation() const { finish(); return clouds_; }
     // The loaded character/equipment archives supply WLD cloud sprites (outside the EDD effect folders).
     // `any_thread`: render::ParticleRenderer::set_texture_reader.
-    void set_texture_reader(render::ParticleRenderer::TextureReader reader, bool any_thread = false);
+    using TextureReader = render::PortableParticles::TextureReader;
+    void set_texture_reader(TextureReader reader, bool any_thread = false);
     std::optional<glm::vec3> texture_color(const std::string& name, bool cloud = false) const;
 
     // An actor drawn this frame and the mesh it was drawn with.
@@ -187,7 +192,7 @@ private:
     float initial_density_ = 1.0f;
     std::unique_ptr<render::ParticleRenderer> renderer_;
     std::unique_ptr<render::ParticleRenderer> cloud_renderer_;
-    render::ParticleRenderer::TextureReader texture_reader_;
+    TextureReader texture_reader_;
     bool texture_reader_any_thread_ = false;
     render::VkContext* vk_ = nullptr;
     const GameDir* game_ = nullptr;

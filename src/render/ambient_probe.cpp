@@ -1,4 +1,5 @@
 #include "render/ambient_probe.h"
+#include "render/render_quality.h"
 
 #include <algorithm>
 #include <cmath>

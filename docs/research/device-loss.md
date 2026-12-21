@@ -110,9 +110,21 @@ the window's size, and the first frame the window has a size makes it.
 
 ## Recovery: `ClientApp::recover_device`
 
-The frame loop checks `vk_.device_lost()` at the top of each turn, between frames, and recovers there. Recovery runs on
+The frame loop checks `display_.device_lost()` at the top of each turn, between frames, and recovers there. Recovery runs on
 the main thread and blocks it for a few seconds, as a zone load does: the connection's session thread
 (`net/session.cpp`) keeps the link alive meanwhile.
+
+`render::Display` reports loss and restart requests for the selected device. The same retry and safe
+graphics policy applies to both resource lifetimes. A retained renderer keeps logical handles, accepts
+the remaining uploads of an interrupted zone load and replays the live resources on its replacement
+device. A failed replay leaves the loss latched. The zone, effects and UI keep their references. Standalone
+portable viewers instead retry once when an upload or submission reports loss.
+
+For an offline check, run the client with `--renderer dx12 --simulate-device-loss 30 --frames 90`
+and a screenshot path. Repeat with `opengl` and `vulkan`. Check the recovery log and the final image.
+This exercises the policy at login. A real driver reset and a connected zone still need separate checks.
+
+The following steps describe a scene device that rebuilds its resources, as the Vulkan module does.
 
 ### 1. Teardown
 
@@ -138,7 +150,7 @@ clicks.
 
 ### 2. The context, made again in place
 
-`vk_` is a member by value and the renderers, the UI and other members hold it by reference, so it is destroyed and
+The Vulkan module owns the context in `SceneDevice`. Several renderers hold it by reference, so it is destroyed and
 constructed again in the same storage (placement new; the references then name the new object). The whole context goes,
 instance and surface included, which also covers an instance a driver restart left stale.
 
@@ -173,8 +185,8 @@ screen has none.
 
 Anything that makes Vulkan objects has to take part in recovery, or it keeps handles of a dead device:
 
-- **One device.** The client has one `VkDevice`, `VkContext`'s. Do not make another (the model viewer and `main.cpp`'s
-  tool modes have their own contexts and are not recovered).
+- **One device.** The client has one `VkDevice`, `VkContext`'s. Do not make another (the standalone Vulkan
+  viewers have their own contexts and are not recovered).
 - **Waits and submits go through `VkContext`.** Use `submit_upload`, `immediate_submit`, `wait_idle` and `retire`.
   They stop waiting once the device is lost. Check the result of `wait_idle` before creating replacements.
 - **Hold `VkContext&`.** The context is rebuilt in the same storage, so a reference to it stays good. A copied

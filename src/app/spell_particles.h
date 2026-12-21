@@ -33,12 +33,12 @@
 #include "game/path_trail.h"
 #include "game/spawn_heights.h"
 #include "game/spell_effect_timers.h"
-#include "render/particle_renderer.h"
 #include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::assets { struct CharacterModel; }
 namespace hailstone::render { class ActorRenderer; class PortableActors; struct ActorDraw; }
+namespace hailstone::render { class VkContext; class ParticleRenderer; struct FrameInfo; struct SceneLighting; }
 namespace hailstone::game { class CollisionMesh; struct Missile; class SpellProjectiles; }
 namespace hailstone::net { class GameConnection; struct SpellEffectCue; struct EffectPacketCue; }
 
@@ -58,6 +58,7 @@ public:
     // The same gameplay-to-emitter runtime without a GPU; useful to offline tools and protocol integration tests.
     SpellParticles(std::vector<assets::EmitterDefinition> definitions, std::vector<assets::SpellEffect> effects,
                    CollisionSource collision = {});
+    ~SpellParticles();
     const game::ParticleSystem& simulation() const { return particles_; }
     // Offline tools may supply the same named blood-point pose that the actor renderer normally resolves.
     using BloodPoint = std::function<std::optional<glm::mat4>(std::uint32_t)>;

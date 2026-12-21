@@ -172,6 +172,7 @@ uniform vec4 env[64];
 out vec4 result;
 float readShadow(vec2 uv) { return available.x ? texture(shadowMap, vec2(uv.x, 1.0 - uv.y)).r : 1.0; }
 vec3 readMirror(vec2 uv) { return available.y ? texture(mirrorMap, vec2(uv.x, 1.0 - uv.y)).rgb : vec3(0.0); }
+vec3 readWaterAverage() { return textureLod(image, vec2(0.5), 14.0).rgb; }
 vec3 readScene(vec2 uv) { return vec3(0.0); }
 )" RHI_SHARED_SHADER R"(
 void main() {
@@ -198,6 +199,7 @@ uniform vec4 env[64];
 out vec4 result;
 float readShadow(vec2 uv) { return texture(depthMap, vec2(uv.x, 1.0 - uv.y)).r; }
 vec3 readMirror(vec2 uv) { return vec3(0.0); }
+vec3 readWaterAverage() { return vec3(0.0); }
 vec3 readScene(vec2 uv) { return texture(sceneMap, vec2(uv.x, 1.0 - uv.y)).rgb; }
 )" RHI_SHARED_SHADER R"(
 void main() {
@@ -704,6 +706,6 @@ __declspec(dllexport)
 #else
 __attribute__((visibility("default")))
 #endif
-const hailstone::render::rhi::Backend* hailstone_renderer_v2() {
+const hailstone::render::rhi::Backend* hailstone_renderer_v3() {
     return &hailstone::render::opengl::backend;
 }

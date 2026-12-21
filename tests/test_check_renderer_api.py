@@ -41,7 +41,7 @@ class RendererApiTest(unittest.TestCase):
             target_sources(hailstone_vulkan PRIVATE src/render/vulkan/backend.cpp ${HAILSTONE_VULKAN_SOURCES})
         """
         self.write("CMakeLists.txt", good)
-        self.write("src/render/display.h", '#include "render/vk_context.h"\nVkContext* context;')
+        self.write("src/render/vk_context.h", '#include <volk.h>\nclass VkContext { VkDevice device; };')
         self.write("src/render/vulkan/backend.h", '#include "render/rhi.h"\n')
         self.write("src/render/vulkan/module.cpp", '#include "render/vulkan/backend.h"\n#include "core/log.h"\n')
         self.write("src/render/vulkan/backend.cpp", '#include "render/vk_context.h"\n#include "assets/texture.h"\n'
@@ -124,7 +124,7 @@ class RendererApiTest(unittest.TestCase):
         for file in ("src/platform/gpu_external_memory_export.cpp", "src/render/visibility_probe.cpp",
                      "src/render/zone_renderer.cpp"):
             self.write(file, "vkCreateDevice();")
-        self.write("src/app/main.cpp", 'VkDevice gpu; // vkCreateImage()\n/* vmaMapMemory() */\n'
+        self.write("src/app/main.cpp", '// vkCreateImage()\n/* VkDevice gpu; vmaMapMemory() */\n'
                                        'auto text = "vkCmdBindPipeline()"; auto raw = R"(vkDestroyDevice())";')
         self.assertEqual(self.errors(), "")
         self.write("src/app/main.cpp", "vkCmdDraw /* command */ \n (cmd);")
@@ -175,6 +175,48 @@ class RendererApiTest(unittest.TestCase):
             with self.subTest(code=code):
                 self.write("src/render/portable_sky.cpp", code)
                 self.assertIn("src/render/portable_sky.cpp", self.errors())
+
+    def test_portable_entry_points_and_display_contract_are_driver_free(self):
+        for file in ("app/main.cpp", "app/zone_viewer.cpp", "app/model_viewer.cpp", "app/model_batch.cpp",
+                     "app/model_batch_spells.h", "app/model_batch_more.cpp", "render/display.h", "render/scene_options.h"):
+            with self.subTest(file=file):
+                self.write(f"src/{file}", '#include "render/vk_context.h"\nVkContext* device;')
+                errors = self.errors()
+                self.assertIn(f"src/{file}: portable code includes graphics header", errors)
+                self.assertIn(f"src/{file}: portable code uses graphics API VkContext", errors)
+                self.write(f"src/{file}", "")
+
+    def test_portable_viewer_checks_indirect_driver_includes_and_calls(self):
+        self.write("src/app/zone_viewer.cpp", '#include "app/effects.h"\n')
+        self.write("src/app/effects.h", '#include "../ui/shared.h"\nclass VkContext;\nvoid draw(VkContext&);\n')
+        self.write("src/ui/shared.h", '#include "app/effects.h"\n#include "render/helper.h"\nVkContext* ctx;')
+        self.write("src/render/helper.h", '#include "render/rhi.h"\n')
+        self.assertEqual(self.errors(), "")
+        self.write("src/render/helper.h", '#include <volk.h>\n')
+        self.assertIn("src/render/helper.h: portable code includes graphics header volk.h", self.errors())
+        self.write("src/render/helper.h", "")
+        self.write("src/ui/shared.h", "void draw() { vmaMapMemory(allocator, object, &data); }")
+        self.assertIn("src/ui/shared.h: portable code uses graphics API vmaMapMemory", self.errors())
+
+    def test_client_uses_scene_objects_without_direct_driver_access(self):
+        self.write("src/app/client_app.cpp", '#include "app/client_app_internal.h"\n')
+        self.write("src/app/client_app_internal.h", '#include "render/actor_renderer.h"\n')
+        self.write("src/render/actor_renderer.h", '#include "render/vk_context.h"\nVkContext& device;')
+        self.write("src/app/client_app_vulkan.cpp", '#include "render/vk_context.h"\nauto& vk = display.vulkan();')
+        self.write("src/app/client_app_scene_vulkan.cpp", 'VkContext* vk;')
+        self.write("src/app/client_app_options.cpp", 'auto name = "vulkan"; // display.vulkan()\n')
+        self.assertEqual(self.errors(), "")
+        for file, code in (("client_app.cpp", "display.vulkan();"),
+                           ("client_app_internal.h", "VkDevice device;"),
+                           ("client_app_options.cpp", "display->vulkan /* native */ ();"),
+                           ("client_app_extra.cpp", '#include "render/vulkan/backend.h"'),
+                           ("client_app_extra.h", "#include <d3d12.h>"),
+                           ("client_app_portable.cpp", "ImGui_ImplVulkan_NewFrame();"),
+                           ("client_app_vulkan.h", "vkCmdDraw(cmd);")):
+            with self.subTest(file=file, code=code):
+                self.write(f"src/app/{file}", code)
+                self.assertIn(f"src/app/{file}:", self.errors())
+                self.write(f"src/app/{file}", "")
 
     def test_shared_header_cannot_bring_a_driver_into_ui_or_scene_code(self):
         self.write("src/ui/imgui_renderer.cpp", '#include "render/helper.h"\n')

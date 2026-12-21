@@ -27,9 +27,12 @@
 #include "game/missiles.h"
 #include "net/game_connection.h"
 #include "render/actor_renderer.h"
+#include "render/particle_renderer.h"
 #include "render/portable_actors.h"
 
 namespace hailstone::app {
+
+SpellParticles::~SpellParticles() = default;
 
 namespace {
 // This is a separate named actor role, not one of the ten spell points.

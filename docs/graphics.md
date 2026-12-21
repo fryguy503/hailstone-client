@@ -45,7 +45,14 @@ Direct3D 12 and OpenGL handle rendering, resize, recovery and screenshots withou
 
 Both use the portable scene path. It draws textured zones and props, skinned actors, animated textures,
 cutouts, precipitation, zone and switch particles, spell sprites and ImGui draw lists, including the font
-atlas, item and spell icons, Lua images and browser pages.
+atlas, item and spell icons, Lua images and browser pages. The same selection applies to the zone viewer,
+the model viewer (including animation recording) and batch image export. For example, run
+`hailstone --renderer dx12 --model HUM --anim P01 --lighting modern --msaa 4`.
+
+Direct3D 12 checks support for matching multisampled colour and depth targets. It selects 4, 2 or 1
+samples for both Classic and Modern. It resolves colour before post-processing and UI, reads the first
+depth sample for post-processing and uses anisotropic filtering for mipmapped world textures. OpenGL
+uses a single sample. Modern lighting can apply a spatial edge filter on single-sample targets.
 
 Choose Modern lighting or pass `--lighting modern` to enable the following features.
 
@@ -53,7 +60,7 @@ Choose Modern lighting or pass `--lighting modern` to enable the following featu
   haze, underwater absorption, wet surfaces, snow, procedural fire, spell bolts and comets.
 - Distant ground, skyline silhouettes, tree cards, nearby grass and foliage. An offline still capture
   waits for the visible foliage and horizon jobs. Interactive frames poll for them without waiting.
-- Animated water with sky reflection. Planar Water Reflections adds a half-resolution mirrored view
+- Animated water with wind-driven waves, sky reflection and an underwater view. Planar Water Reflections adds a half-resolution mirrored view
   of the dominant visible plane. The offline viewer enables this with `HAILSTONE_LIGHTING_PLUS=1`.
 - A linear RGBA16F scene, depth-based contact shading, bloom, edge filtering, exposure, tone mapping
   and colour grading. HDR here describes intermediate scene values. The output and screenshots are SDR.
@@ -67,8 +74,8 @@ Direct3D 12 and OpenGL remain experimental. Use `vulkan` for the full feature se
 | Surfaces | Simplified material shading, water edges and wetness. No copied underwater scene for refraction or screen-space reflection tracing. |
 | Sky and landscape | Shorter atmospheric integration, procedural clouds, simplified distant materials, static foliage without bending or wind. |
 | Effects | Simplified particle lighting and depth intersections. No separate actor glow, level-up emitter, world decal, add-on geometry or target ring passes. |
-| Post and presentation | Spatial filtering for multisample or SMAA requests. No hardware MSAA, temporal history, upscaling or frame generation. Local bloom and contact shading approximate the full passes. |
-| Client | Classic and Smooth Classic use the classic pass. CPU skinning and retained uploads cost time and memory in crowds. No cached HUD or 3D item previews. Nameplates use cached line of sight. The separate model viewer and batch tools require `vulkan`. |
+| Post and presentation | Spatial filtering for SMAA requests. No temporal history, upscaling or frame generation. Local bloom and contact shading approximate the full passes. |
+| Client | Classic and Smooth Classic use the classic pass. CPU skinning and retained uploads cost time and memory in crowds. No cached HUD or 3D item previews. Nameplates use cached line of sight. The zone viewer omits the nameplate depth probe. |
 
 ### Building and extending the renderer API
 
@@ -84,18 +91,25 @@ Keep the installed layout intact when copying a build.
 
 Renderer modules are trusted native code shipped with the client, separate from the gameplay add-on SDK.
 The host opens `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
-letters, digits and underscores. The host checks the selected module's `hailstone_renderer_v2` table, name,
+letters, digits and underscores. The host checks the selected module's `hailstone_renderer_v3` table, name,
 size and ABI before creating the window with the requested surface type. It owns the window and keeps the
 module loaded until the device is destroyed.
 
 The Vulkan module exposes two interfaces in the same library.
 
-- The default client checks `hailstone_vulkan_scene_v1` and uses a private C++ interface for the full
-  scene. This requires a matching client and module from the same build and toolchain. The host coordinates
-  the scene in `src/app/client_app_vulkan.cpp`. The module owns the Vulkan commands, GPU passes, Volk,
-  VMA and the ImGui Vulkan backend. `VkContext` handles device creation, synchronization and presentation.
-- The portable GPU test uses `hailstone_renderer_v2` to exercise the same draw interface that Direct3D 12
+- The default client checks `hailstone_vulkan_scene_v2` and uses a private C++ interface for the full
+  scene. This requires a matching client and module from the same build and toolchain. The module orders the
+  setup and recording jobs in `src/render/vulkan/module.cpp`, including the different sky, depth and
+  water snapshot points used by the game and viewers. It owns shadow recording, the Vulkan commands,
+  GPU passes, Volk, VMA and the ImGui Vulkan backend. `VkContext` handles synchronization and presentation.
+- The portable GPU test uses `hailstone_renderer_v3` to exercise the same draw interface that Direct3D 12
   and OpenGL implement. It creates a single Vulkan device through `VkContext` for that test.
+
+`render::Display` owns the frame transaction. It acquires a target, runs preparation, scene and UI work
+only for a usable frame and submits it. Its public header describes frame targets, settings, timings and
+recovery without including a driver. The client and viewers supply scene data. The private `*_vulkan.cpp`
+adapters build jobs for the same-build scene interface. The client still owns concrete scene resources
+and constructs some of them via `scene_bindings.h`. These C++ types are outside the portable module ABI.
 
 The portable client path starts in `src/app/client_app_portable.cpp`. Both scene paths receive the same
 scene time, camera environment and view. `tools/check_renderer_api.py` checks their dependencies.
@@ -105,11 +119,11 @@ deferred release, swapchain and presentation. A draw uses a column-major transfo
 zero to one, a top-left scissor and a single RGBA texture. The header specifies sampling and blend rules.
 World materials use a shared chain of colour and coverage-preserving mip levels through the optional
 `mipped_texture` callback. UI textures, effect ramps and sprites stay single-level.
-The host owns the logical handles, validates indexed draw ranges, and replays live uploads once on device
-loss. Backend errors cross the boundary as a status and an error buffer. The portable Vulkan test uses an
+The host owns the logical handles and validates indexed draw ranges. The game retains pending uploads
+through a device loss and restores them between frames. Standalone tools retry the failed operation once. Backend errors cross the boundary as a status and an error buffer. The portable Vulkan test uses an
 in-memory pipeline cache. Portable screenshots go back to the host, which writes them through the file worker.
 
-With `Frame::effects` set, the host in `src/app/portable_effects.cpp` orders a shadow prefix, a
+With `Frame::effects` set, the host in `src/render/portable_effects.cpp` orders a shadow prefix, a
 reflection prefix, the HDR scene and trailing overlays. Empty prefixes disable their inputs. Draws in the
 first two passes have their own clip transforms. Each backend owns and transitions the offscreen targets.
 The post pass reads scene depth in the sampler slot used for shadows during scene drawing. Sampled
@@ -150,6 +164,63 @@ The asynchronous dressing step can change the dither phase even with a fixed sim
 timing separately from screenshots with VSync off. Open `build/parity-dx12/report.html` to inspect the
 captures, pixel differences and median timings. Completion alone does not establish parity. Keep the
 report, `summary.json` and scene folders together and private because the captures contain game art.
+
+For a single report with a draggable divider, full PNGs, contact sheets, amplified differences and
+timings, supply the output folders from the comparisons. The optional `--extra` folder accepts
+`<scene>/reference/screen.png` and `<scene>/<renderer>/screen.png` for model or batch images.
+
+```sh
+python3 tools/renderer_matrix.py --input vulkan=build/parity-vulkan --input dx12=build/parity-dx12 \
+    --input opengl=build/parity-opengl --out build/comparison
+```
+
+The report marks the TAA, FSR 3, SMAA Ultra and nameplate probes as fallbacks for the portable backends.
+The other scenes can also vary in lighting, reflections and effects. Use the same reference build and
+quality settings when comparing the frame times.
+
+### Metal feasibility
+
+A native Metal backend is feasible for the portable scene. **There is no `--renderer metal` option today.**
+The macOS build targets 13.3 and bundles MoltenVK by default (`cmake/Dependencies.cmake`). That gives the
+Vulkan module a route to Metal. It does not implement the portable API with native Metal commands.
+The macOS arm64 build is on hold for release purposes (docs/ci.md, “macOS arm64”).
+
+The portable API already supplies indexed geometry, texture mip levels, camera transforms, lights, the
+shadow and reflection draw lists and the ImGui overlay. Metal has the [render command encoder](https://developer.apple.com/documentation/metal/mtlrendercommandencoder)
+and [texture formats](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) needed to target
+that contract. Verify RGBA8 sampling, RGBA16Float filtering and blending, and Depth32Float rendering and
+sampling on the target GPU. The first milestone would be the same feature set and limits as Direct3D 12
+and OpenGL above. The portable interface has no commands for the full Vulkan scene's compute passes,
+ray queries or temporal history. Those need separate interface and shader work.
+
+The work falls into four parts.
+
+1. **Window and device.** Register `metal` in `RendererChoice` and the module checks. Add a Metal surface
+   choice to `src/render/rhi.h` and `src/platform/window.*`, with [`SDL_WINDOW_METAL`](https://wiki.libsdl.org/SDL3/SDL_WindowFlags).
+   On the main thread, [create the Metal view](https://wiki.libsdl.org/SDL3/SDL_Metal_CreateView), get its
+   layer and assign the device. Keep the drawable size in framebuffer pixels across resize and display
+   changes. Acquire a [`CAMetalLayer` drawable](https://developer.apple.com/documentation/quartzcore/cametallayer)
+   late, skip a frame if none is available, present through the command buffer and
+   [destroy the view](https://wiki.libsdl.org/SDL3/SDL_Metal_DestroyView) before its window.
+2. **Commands and shaders.** Implement `hailstone_renderer_v3` under `src/render/metal/`. Map the 40-byte
+   vertex and 32-bit indices, blend and depth rules, target-relative scissors and texture samplers.
+   Port the vertex, shadow, material and post shaders to Metal Shading Language, including the functions
+   in `shaders/rhi_shared.glsl` and its includes. Check the 64 four-float uniforms and top-left texture
+   coordinates across shadow, mirror, HDR, post and UI passes. Track [command completion](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work)
+   before recycling uploads. Map failures to the renderer status codes and [read back captured pixels](https://developer.apple.com/documentation/metal/reading-pixel-data-from-a-drawable-texture)
+   as top-down RGBA8, including the overlay.
+3. **Build and install.** Use an Apple-only `hailstone_renderer` target with Objective-C++ enabled for
+   the implementation and link Metal, QuartzCore and Foundation. [Precompile the shaders](https://developer.apple.com/documentation/metal/building-a-shader-library-by-precompiling-source-files)
+   with the Xcode Metal tools. Stage the resulting `.metallib` in `shaders/` for both development and
+   install, beside the existing shader assets. Package `renderers/hailstone_metal.dylib`, retain the
+   current startup libraries, and extend the macOS workflow's `otool -L` check to the module. Verify
+   the installed Mach-O signatures after the install paths are set.
+4. **Validation.** Add `metal` to the portable GPU test and exercise the installed build on a Mac with
+   a display. Use Xcode's [Metal API](https://developer.apple.com/documentation/xcode/validating-your-apps-metal-api-usage)
+   and [shader validation](https://developer.apple.com/documentation/xcode/validating-your-apps-metal-shader-usage).
+   Compare against Vulkan on the same Mac with the captures and separate timing runs above. Check
+   Retina scaling, minimizing and restoring, device recreation, zoning and sustained play. A headless
+   build and unit test run leaves presentation, image quality and frame pacing unverified.
 
 ## Experimental rendering options
 

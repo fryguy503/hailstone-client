@@ -12,8 +12,11 @@
 #include "assets/wld_particles.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "render/particle_renderer.h"
 
 namespace hailstone::app {
+
+SwitchParticles::~SwitchParticles() = default;
 
 namespace {
 constexpr std::int32_t kSwitchDurationMs = 43'200'000; // ProcessSwitches, 0x48d530: twelve hours

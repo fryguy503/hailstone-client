@@ -9,7 +9,7 @@
 #include "app/frame_pace.h"
 #include "app/hud_refresh.h"
 #include "platform/precise_sleep.h"
-#include "render/device_build.h"
+#include "render/device_recovery.h"
 #include "core/build_info.h"
 #include "core/file_writer.h"
 #include "core/frame_sections.h"
@@ -118,8 +118,8 @@ int ClientApp::run() {
         parallel_record_ = config_.get_bool("display.parallel_record", true);
         particle_offscreen_hold_ = config_.get_bool("display.particle_offscreen_hold", true);
         if (!display_.portable()) {
-            scene_recorder_ = std::make_unique<render::SceneRecorder>(display_.vulkan());
-            shadow_recorder_ = std::make_unique<render::SceneRecorder>(display_.vulkan(), false);
+            scene_recorder_ = display_.make_scene<render::SceneRecorder>();
+            shadow_recorder_ = display_.make_scene<render::SceneRecorder>(false);
         }
     }
     // --bench (app/frame_bench.h): frames timed in the settled zone, one log line, then the client leaves as a
@@ -143,7 +143,8 @@ int ClientApp::run() {
     bool recovering = false;
     for (int frame = 0; !quit_ && window_.poll_events(); ++frame) try {
         if (opts_.frames && frame >= opts_.frames) break;
-        // A lost GPU device (render::VkContext::device_lost): made again, with everything drawn with it, between
+        if (opts_.loss_frame > 0 && frame == opts_.loss_frame - 1) display_.simulate_device_lost();
+        // A lost GPU device: made again, with everything drawn with it, between
         // frames (docs/research/device-loss.md).
         if (display_.device_lost()) {
             recovering = true;
@@ -202,7 +203,7 @@ int ClientApp::run() {
                                              bench_ui_frame.reason == HudPaintReason::Cursor)) {
                 const auto& world = conn_->world();
                 // A separate prefix keeps a long session out of the fixed-scene nightly history.
-                const auto line = bench_line(world.zone_short_name, sample->stats, display_.portable() ? BenchMemory{} : bench_memory(display_.vulkan()));
+                const auto line = bench_line(world.zone_short_name, sample->stats, bench_memory(display_.heap_use()));
                 log::info("soak: elapsed_s={:.3f} visits={} pack={} spawns={} background_frames={} cursor_frames={} {}",
                           sample->elapsed, sample->visits, ui_name_, world.spawns.size(), sample->background_frames,
                           sample->cursor_frames, std::string_view(line).substr(std::string_view("bench: ").size()));
@@ -232,7 +233,7 @@ int ClientApp::run() {
         bench_gpu_frame.clear();
         if (finished_bench) {
             const std::string zone = conn_ ? conn_->world().zone_short_name : std::string();
-            log::info("{}", bench_line(zone, bench_stats(bench.times()), display_.portable() ? BenchMemory{} : bench_memory(display_.vulkan())));
+            log::info("{}", bench_line(zone, bench_stats(bench.times()), bench_memory(display_.heap_use())));
             const double count = static_cast<double>(bench_count);
             log::info("{}", crowd.line(bench_count));
             log::info("bench-ui: fps_cap={} repaint_frames={} reused_frames={} lua_mean_ms={:.5f} "
@@ -355,7 +356,7 @@ int ClientApp::run() {
         cache_in.in_game = screen_ == Screen::InGame && player_ready_;
         cache_in.settling = zone_settling();
         cache_in.modal = ui_host_.client_confirm || (automation_ && automation_->plugin_consent().has_value());
-        cache_in.cache_supported = !display_.portable() && display_.vulkan().hud_cache_supported();
+        cache_in.cache_supported = display_.hud_cache_supported();
         const bool cached_hud = hud_cache_used(cache_in);
         bool draw_hud = true;
         HudPaintReason frame_reason = HudPaintReason::FreeRunning;
@@ -363,16 +364,16 @@ int ClientApp::run() {
         if (cached_hud) {
             std::uint32_t width = 0, height = 0;
             window_.framebuffer_size(width, height);
-            const auto size = display_.vulkan().swapchain_made_for();
+            const auto size = display_.swapchain_made_for();
             const auto& pad = window_.input().pad;
             const bool pad_changed = std::ranges::any_of(pad.pressed, std::identity{}) ||
                                      std::ranges::any_of(pad.released, std::identity{});
             const bool dragging = ui_host_.cursor_button || ui_host_.cursor_spell || conn_->inventory().cursor() ||
                 std::ranges::any_of(conn_->cursor_coins(), [](std::uint32_t amount) { return amount != 0; });
             HudPaintInputs paint_in;
-            paint_in.cache_valid = display_.vulkan().hud_cache_valid();
+            paint_in.cache_valid = display_.hud_cache_valid();
             paint_in.refresh_unsubmitted = refresh_unsubmitted;
-            paint_in.refresh_pending = display_.vulkan().hud_cache_refresh_pending();
+            paint_in.refresh_pending = display_.hud_cache_refresh_pending();
             paint_in.framebuffer_width = width;
             paint_in.framebuffer_height = height;
             paint_in.swapchain_width = size.width;
@@ -429,7 +430,7 @@ int ClientApp::run() {
             frame_reason = reason;
         } else {
             hud_schedule.reset();
-            if (!display_.portable()) display_.vulkan().invalidate_hud_cache();
+            display_.invalidate_hud_cache();
         }
         if (draw_hud) ui_.new_frame();
         update_lap.mark("gamepad, UI new frame");
@@ -619,7 +620,7 @@ int ClientApp::run() {
             if (actor_renderer_) perf.actors = &actor_renderer_->stats();
             if (world_objects_ && world_objects_->renderer()) perf.objects = &world_objects_->renderer()->stats();
             perf.conn = conn_.get();
-            perf.gpu = display_.portable() ? nullptr : &display_.vulkan();
+            perf.gpu = &display_;
             perf.shared_files = game_.shared_file_cache().get();
             if (conn_) {
                 const auto& w = conn_->world();
@@ -723,7 +724,7 @@ int ClientApp::run() {
                 const auto lamps = zone_particles_->light_sources(meshes);
                 if (auto first = assets::refresh_fire_lights(*zone_, authored_lights_, lamps); first && zone_renderer_) {
                     point_shadows_.refresh_lamps(zone_->lights, *first);
-                    if (!render::build_for_device(display_.vulkan(), "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
+                    if (!render::build_for_device(display_, "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
                         continue;
                 }
                 fire_lights_dirty_ = false;
@@ -805,24 +806,81 @@ int ClientApp::run() {
             if (slot.view) slot.view->prepare(dt);
         // A frame not drawn (the background frame rate, or a minimised window) runs as one the GPU had no image for.
         const bool screenshot_frame = !opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1;
-        if (display_.portable()) {
-            if (in_world && conn_) conn_->take_level_effect_cues();
-            if (cadence.due(pace, now) || screenshot_frame) {
-                cadence.acquired(now);
-                if (in_world) update_precipitation(dt, sky_hour);
-                draw_portable(scene_frame, draw_hud);
-            } else {
-                update_scene_particles(dt, in_world, pre_game, camera_.position);
-                ui_.end_frame_without_render();
+        const bool in_game = screen_ == Screen::InGame && player_ready_;
+        const auto prepare = [&] {
+            perf_ui_.mark(FramePhase::Wait);
+            if (cadence.acquired(now)) display_.reset_history();
+            refresh_unsubmitted = false;
+            if (opts_.bench_frames && display_.gpu_sections_serial() != bench_gpu_serial) {
+                bench_gpu_serial = display_.gpu_sections_serial();
+                // GPU timestamps arrive after the frame slot's fence, a few frames behind CPU samples.
+                const auto sections = display_.gpu_sections();
+                bench_gpu_frame.assign(sections.begin(), sections.end());
+                for (const auto& section : sections)
+                    if (std::string_view(section.name) == "UI") bench_ui_frame.gpu_ms = section.ms;
             }
-            weather_.discard_particle_steps();
-            continue;
+            const auto presented_area = display_.active_scene_rect();
+            const auto surface_size = display_.swapchain_extent();
+            view_area_ = render::window_view(logical_window_, {surface_size.width, surface_size.height},
+                                             presented_area.offset.x, presented_area.offset.y, {presented_area.extent.width, presented_area.extent.height});
+            if (!display_.portable()) ui_.start_live_overlays(cached_hud);
+            lap = core::frame_sections::Lap();
+        };
+        const auto scene = [&](render::FrameTarget& target) {
+            if (target.draws) draw_portable(scene_frame, target);
+            else record_scene(scene_frame, *target.recording, lap);
+        };
+        const auto overlay = [&](render::FrameTarget& target) {
+            if (draw_hud && in_game && ui_.visible()) draw_nameplate_personal(ui_host_);
+            const auto ui_record_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
+            if (target.draws) ui_.render(*target.draws);
+            else ui_.render(*target.recording, cached_hud);
+            if (draw_hud && lua_ui_ && ui_.visible()) {
+                lua_ui_->after_render();
+                const auto stats = lua_ui_->paint_stats();
+                bench_ui_frame.kept = stats.kept;
+                bench_ui_frame.live = stats.live;
+                hud_sample.lua_drawn = stats.live;
+                hud_sample.lua_kept = stats.kept;
+                hud_windows_.paint(now);
+                for (const auto& w : lua_ui_->other_windows()) {
+                    ++(w.kept ? hud_sample.other_kept : hud_sample.other_drawn);
+                    if (const ImGuiWindow* window = ImGui::FindWindowByID(w.id)) {
+                        std::string_view name(window->Name);
+                        if (const auto id = name.find("##"); id != 0 && id != std::string_view::npos) name = name.substr(0, id);
+                        hud_windows_.add(name, w.kept, now);
+                    }
+                }
+            }
+            hud_sample.painted = draw_hud && ui_.visible();
+            hud_sample.reused = cached_hud && !draw_hud && display_.hud_cache_valid();
+            hud_sample.reason = frame_reason;
+            hud_meter_.add(hud_sample, now);
+            if (draw_hud) {
+                last_hud_paint = now;
+                previous_paint = cached_hud ? frame_reason : HudPaintReason::FreeRunning;
+            }
+            if (cached_hud && draw_hud && display_.hud_cache_valid()) hud_schedule.painted(now, ui_refresh_fps_);
+            if (opts_.bench_frames) {
+                bench_ui_frame.repaint = draw_hud && ui_.visible();
+                bench_ui_frame.reused = cached_hud && !draw_hud && display_.hud_cache_valid();
+                bench_ui_frame.record_ms =
+                    std::chrono::duration<double, std::milli>(Clock::now() - ui_record_start).count();
+            }
+            lap.mark("ImGui render");
+            perf_ui_.mark(FramePhase::Record);
+        };
+        std::optional<render::FrameOutcome> outcome;
+        try {
+            outcome = display_.frame(cadence.due(pace, now) || screenshot_frame,
+                                     perf_ui_.open() || opts_.bench_frames > 0, prepare, scene, overlay);
+        } catch (...) {
+            retire_world_geometry();
+            throw;
         }
-        auto& vk_ = display_.vulkan();
-        vk_.set_gpu_timing(perf_ui_.open() || opts_.bench_frames > 0);
-        auto f = cadence.due(pace, now) || screenshot_frame ? vk_.begin_frame_commands() : std::nullopt;
-        perf_ui_.mark(FramePhase::Wait);
-        if (!f) {
+        if (!outcome) {
+            perf_ui_.mark(FramePhase::Wait);
+            if (display_.portable() && in_world && conn_) conn_->take_level_effect_cues();
             refresh_unsubmitted |= cached_hud && draw_hud;
             if (automation_) automation_->world_unavailable();
             ui_.end_frame_without_render();
@@ -832,76 +890,16 @@ int ClientApp::run() {
             update_scene_particles(dt, in_world, pre_game, camera_.position);
             continue;
         }
-        if (cadence.acquired(now)) vk_.reset_history();
-        refresh_unsubmitted = false;
-        if (opts_.bench_frames && vk_.gpu_sections_serial() != bench_gpu_serial) {
-            bench_gpu_serial = vk_.gpu_sections_serial();
-            // GPU timestamps arrive after the frame slot's fence, a few frames behind CPU samples.
-            const auto sections = vk_.gpu_sections();
-            bench_gpu_frame.assign(sections.begin(), sections.end());
-            for (const auto& section : sections)
-                if (std::string_view(section.name) == "UI") bench_ui_frame.gpu_ms = section.ms;
-        }
-        const auto presented_area = vk_.active_scene_rect();
-        const auto surface_size = vk_.swapchain_extent();
-        view_area_ = render::window_view(logical_window_, {surface_size.width, surface_size.height},
-                                         presented_area.offset.x, presented_area.offset.y, {presented_area.extent.width, presented_area.extent.height});
-        ui_.start_live_overlays(cached_hud);
-        lap = core::frame_sections::Lap();
-        const bool in_game = screen_ == Screen::InGame && player_ready_;
-        draw_vulkan(scene_frame, *f, lap);
-        if (draw_hud && in_game && ui_.visible()) draw_nameplate_personal(ui_host_);
-        const auto ui_record_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
-        ui_.render(*f, cached_hud);
-        if (draw_hud && lua_ui_ && ui_.visible()) {
-            lua_ui_->after_render();
-            const auto stats = lua_ui_->paint_stats();
-            bench_ui_frame.kept = stats.kept;
-            bench_ui_frame.live = stats.live;
-            hud_sample.lua_drawn = stats.live;
-            hud_sample.lua_kept = stats.kept;
-            hud_windows_.paint(now);
-            for (const auto& w : lua_ui_->other_windows()) {
-                ++(w.kept ? hud_sample.other_kept : hud_sample.other_drawn);
-                if (const ImGuiWindow* window = ImGui::FindWindowByID(w.id)) {
-                    std::string_view name(window->Name);
-                    if (const auto id = name.find("##"); id != 0 && id != std::string_view::npos) name = name.substr(0, id);
-                    hud_windows_.add(name, w.kept, now);
-                }
-            }
-        }
-        hud_sample.painted = draw_hud && ui_.visible();
-        hud_sample.reused = cached_hud && !draw_hud && vk_.hud_cache_valid();
-        hud_sample.reason = frame_reason;
-        hud_meter_.add(hud_sample, now);
-        if (draw_hud) {
-            last_hud_paint = now;
-            previous_paint = cached_hud ? frame_reason : HudPaintReason::FreeRunning;
-        }
-        if (cached_hud && draw_hud && vk_.hud_cache_valid()) hud_schedule.painted(now, ui_refresh_fps_);
-        if (opts_.bench_frames) {
-            bench_ui_frame.repaint = draw_hud && ui_.visible();
-            bench_ui_frame.reused = cached_hud && !draw_hud && vk_.hud_cache_valid();
-            bench_ui_frame.record_ms =
-                std::chrono::duration<double, std::milli>(Clock::now() - ui_record_start).count();
-        }
-        lap.mark("ImGui render");
-        perf_ui_.mark(FramePhase::Record);
-        try {
-            const auto outcome = vk_.end_frame(*f);
-            if (in_game && automation_) automation_->world_finish(outcome.submitted, outcome.presented);
-            perf_ui_.set_outcome(outcome);
-        } catch (...) {
-            retire_world_geometry();
-            throw;
-        }
+        if (display_.portable()) weather_.discard_particle_steps();
+        if (in_game && automation_ && !display_.portable()) automation_->world_finish(outcome->submitted, outcome->presented);
+        perf_ui_.set_outcome(*outcome);
         perf_ui_.mark(FramePhase::Present);
-        settle_frame_.scene = in_game;
+        settle_frame_.scene = in_game && (!display_.portable() || outcome->presented);
         update_zone_settle();
     } catch (const render::DeviceLost& error) {
         // Failures during the rebuild, including exhaustion of the retry limit, must propagate.
         if (recovering) throw;
-        display_.vulkan().note_device_lost(error.what());
+        display_.note_device_lost(error.what());
         retire_world_geometry();
     }
     if (ui_api_) ui_api_->save_layout();
@@ -1070,8 +1068,8 @@ int ClientApp::world_geometry_anchor(std::uint32_t id, HailstoneWorldAnchor& anc
         return HAILSTONE_WORLD_RESOLVED;
     }
     glm::mat4 transform;
-    if (!actor_renderer_->current_render_transform(id, display_.vulkan().frames_begun(), transform))
-        return actor_renderer_->pending_render_transform(id, display_.vulkan().frames_begun()) ? HAILSTONE_WORLD_DEFERRED
+    if (!actor_renderer_->current_render_transform(id, display_.frames_begun(), transform))
+        return actor_renderer_->pending_render_transform(id, display_.frames_begun()) ? HAILSTONE_WORLD_DEFERRED
                                                                                : HAILSTONE_WORLD_MISSING;
     const glm::vec3 origin(transform[3]);
     const auto heading = drawn_world_heading(transform);
@@ -1107,7 +1105,7 @@ bool ClientApp::record_world_geometry(const glm::mat4& view_projection) {
     world_recorded_.clear();
     world_decals_recorded_.clear();
     if (!automation_ || !automation_->world_wanted()) return false; // no plugin draws in the world: no frame is built
-    if (!world_geometry_scene_current() || !world_geometry_renderer_ || !display_.vulkan().frames_begun()) {
+    if (!world_geometry_scene_current() || !world_geometry_renderer_ || !display_.frames_begun()) {
         automation_->world_unavailable();
         return false;
     }
@@ -1122,7 +1120,7 @@ bool ClientApp::record_world_geometry(const glm::mat4& view_projection) {
     context.size = sizeof(context);
     context.capabilities = HAILSTONE_WORLD_GEOMETRY | HAILSTONE_WORLD_PRESENT_RECEIPTS;
     if (world_decal_renderer_) context.capabilities |= HAILSTONE_WORLD_DECALS;
-    context.frame = display_.vulkan().frames_begun();
+    context.frame = display_.frames_begun();
     context.epoch = world_epoch_;
     context.collision_revision = world_collision_revision_;
     context.now_ms = static_cast<std::uint64_t>(

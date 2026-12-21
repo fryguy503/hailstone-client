@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include "render/renderer_module.h"
@@ -32,8 +33,13 @@ public:
                  const float (&clear)[4], std::span<std::uint8_t> capture = {},
                  const rhi::Effects* effects = nullptr);
     void restart(bool vsync);
+    // Live clients recover between frames. Standalone tools retry the submission once.
+    void defer_recovery();
+    const std::string& device_lost_reason() const;
+    void set_msaa(std::uint32_t samples) { msaa_ = samples; }
 
 private:
+    std::uint32_t msaa_ = 1;
     struct State;
     std::unique_ptr<State> state_;
     rhi::Buffer buffer(rhi::BufferKind kind, std::span<const std::byte> bytes);

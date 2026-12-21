@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "assets/texture.h"
+#include "render/device_status.h"
 
 namespace hailstone::render {
 namespace {
@@ -22,8 +23,10 @@ std::size_t image_bytes(std::uint32_t w, std::uint32_t h) {
 }
 
 [[noreturn]] void fail(const char* stage, const rhi::Error& error) {
-    throw std::runtime_error(std::string(stage) + ": " +
-                             std::string(error.text, std::find(std::begin(error.text), std::end(error.text), '\0')));
+    const std::string reason(error.text, std::find(std::begin(error.text), std::end(error.text), '\0'));
+    const auto message = std::string(stage) + ": " + reason;
+    if (error.status == rhi::Status::DeviceLost) throw DeviceLost(message);
+    throw std::runtime_error(message);
 }
 
 struct Resource {
@@ -43,6 +46,8 @@ struct Renderer::State {
     rhi::DeviceOptions options;
     std::unique_ptr<rhi::Device, void (*)(rhi::Device*)> device;
     std::uint64_t next = 1;
+    bool defer_recovery = false;
+    std::string loss;
     std::unordered_map<std::uint64_t, Resource> resources;
     std::vector<rhi::Draw> commands;
 
@@ -92,17 +97,25 @@ struct Renderer::State {
             if (!r.native) fail("Restoring renderer resource", replay);
         }
         device = std::move(replacement);
+        loss.clear();
     }
 
     std::uint64_t add(Resource r) {
-        if (!device) throw std::runtime_error("Renderer device is unavailable");
+        if (!device && loss.empty()) throw DeviceLost("Renderer device is unavailable");
         auto it = resources.emplace(next++, std::move(r)).first;
+        // Keep building the logical scene after a loss. The next restart
+        // uploads all live handles, including the rest of this zone load.
+        if (!loss.empty()) return it->first;
         try {
             rhi::Error error{};
             upload(*device, it->second, error);
             if (!it->second.native) {
                 if (error.status != rhi::Status::DeviceLost) fail("Uploading renderer resource", error);
-                // A device can disappear between frames. Replay once, never retry during recovery.
+                if (defer_recovery) {
+                    loss = "Device lost uploading renderer resource";
+                    return it->first;
+                }
+                // A standalone tool replays once, never during recovery.
                 create();
             }
         } catch (...) {
@@ -116,7 +129,7 @@ struct Renderer::State {
         if (!id) return;
         const auto it = resources.find(id);
         if (it == resources.end() || (it->second.width != 0) != texture) return;
-        if (device) {
+        if (device && loss.empty()) {
             if (texture) device->release_texture(device->self, {it->second.native});
             else device->release_buffer(device->self, {it->second.native});
         }
@@ -204,8 +217,17 @@ void Renderer::release(rhi::Texture texture) { state_->release(texture.id, true)
 void Renderer::restart(bool vsync) {
     auto& s = *state_;
     s.options.vsync = vsync ? 1 : 0;
-    s.create();
+    try {
+        s.create();
+    } catch (const std::exception& e) {
+        if (!s.defer_recovery) throw;
+        s.loss = std::string("Restarting renderer: ") + e.what();
+        throw DeviceLost(s.loss);
+    }
 }
+
+void Renderer::defer_recovery() { state_->defer_recovery = true; }
+const std::string& Renderer::device_lost_reason() const { return state_->loss; }
 
 bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<const rhi::Draw> draws,
                        const float (&clear)[4], std::span<std::uint8_t> capture, const rhi::Effects* effects) {
@@ -231,20 +253,27 @@ bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<cons
         }
     }
     frame.effects = effects;
+    frame.msaa = msaa_;
     frame.width = width;
     frame.height = height;
     std::copy_n(clear, 4, frame.clear);
     frame.capture = capture.empty() ? nullptr : capture.data();
     frame.count = static_cast<std::uint32_t>(draws.size());
     for (int attempt = 0;; ++attempt) {
-        if (!s.device) throw std::runtime_error("Renderer device is unavailable");
+        if (!s.loss.empty()) throw DeviceLost(s.loss);
+        if (!s.device) throw DeviceLost("Renderer device is unavailable");
         s.record(draws);
         frame.draws = s.commands.data();
         rhi::Error error{};
         const auto result = s.device->submit(s.device->self, frame, error);
         if (result == rhi::Status::Ok) return true;
         if (result == rhi::Status::Skip) return false;
-        if (result != rhi::Status::DeviceLost || attempt != 0) fail("Presenting renderer frame", error);
+        if (result != rhi::Status::DeviceLost) fail("Presenting renderer frame", error);
+        if (s.defer_recovery) s.loss = "Device lost presenting renderer frame";
+        if (attempt != 0 || s.defer_recovery) {
+            error.status = result;
+            fail("Presenting renderer frame", error);
+        }
         restart(s.options.vsync != 0);
     }
 }

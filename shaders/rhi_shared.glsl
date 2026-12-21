@@ -61,14 +61,72 @@ vec3 skyColor(vec3 ray) {
     return c * (1.0 - 0.56 * env[49].w) + env[4].w;
 }
 
-vec3 waterColor(vec3 world, vec3 viewDir, vec3 base) {
-    float t = env[0].w;
-    vec2 wave = vec2(sin(world.x * 0.43 + world.y * 0.18 + t * 1.8),
-                     cos(world.y * 0.61 - world.x * 0.27 - t * 1.35));
-    wave += 0.5 * sin(world.yx * 1.39 + t * 2.1);
-    vec3 n = normalize(vec3(wave * 0.054, 1.0));
+// zone.frag's noise_grad, keeping only the two slope components.
+vec2 waterGradient(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float a = hash12(i), b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + 1.0);
+    return du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx);
+}
+
+// Match wind_at and zone.frag's twelve overlapping waves. Stop once the
+// wavelength falls below four pixels, including for the distant horizon.
+vec2 waterSlope(vec2 p, float t, float footprint) {
+    if (footprint >= 4.5) return vec2(0.0, 0.0);
+    float heading = 0.8 + 0.5 * sin(t * 0.011) + 0.2 * sin(t * 0.037 + 1.0);
+    vec2 wind = vec2(cos(heading), sin(heading));
+    vec2 across = vec2(-wind.y, wind.x);
+    vec2 q = p + 10.0 * vec2(fxNoise(p * 0.033 + vec2(t * 0.01, 3.1)),
+                              fxNoise(p * 0.031 + vec2(7.7, -t * 0.012)));
+    float gust = smoothstep(0.25, 0.8, fxNoise(p * 0.035 - wind * t * 0.06));
+    vec2 slope = vec2(0.0, 0.0);
+    for (int i = 0; i < 12; ++i) {
+        float fi = float(i);
+        float len = 18.0 * pow(0.73, fi);
+        if (footprint * 4.0 >= len) break;
+        float angle = (fract(fi * 0.618034 + 0.31) - 0.5) * 2.4 + (i % 4 == 3 ? 1.4 : 0.0);
+        vec2 d = wind * cos(angle) + across * sin(angle);
+        float k = 6.2831853 / len;
+        float fade = 1.0 - smoothstep(0.25, 1.0, footprint * 4.0 / len);
+        float steep = 0.05 * pow(0.95, fi) * mix(mix(0.35, 1.6, gust), 1.0, smoothstep(2.0, 8.0, len));
+        float phase = k * dot(d, q) - sqrt(16.0 * k) * t + hash12(vec2(fi, 17.0)) * 6.2831853;
+        slope += d * (steep * cos(phase) * fade);
+    }
+    if (footprint < 0.5) {
+        float chop = (1.0 - smoothstep(0.1, 0.5, footprint)) * mix(0.3, 1.0, gust);
+        vec2 a = waterGradient(p * 0.9 + wind * t * 0.8);
+        vec2 b = waterGradient(p * 1.7 - across * t * 0.6 + 13.0);
+        slope += (a * 0.9 + b * 1.7) * (0.012 * chop);
+    }
+    return slope * (0.55 + 0.7 * (0.3 + 0.7 * clamp(env[49].w, 0.0, 1.0)));
+}
+
+vec3 waterColor(vec3 world, vec3 viewDir, vec3 sampled, vec3 lighting, float shadow, inout float alpha) {
+    // The last mip supplies the material colour, with some of the moving
+    // surface retained. There is no opaque floor copy in this pass.
+    vec3 albedo = decodeColor(mix(readWaterAverage(), sampled, 0.3));
+    vec3 deep = albedo * lighting * 0.5;
+    bool below = viewDir.z < 0.0;
+    vec2 slope = waterSlope(world.xy, env[0].w, length(fwidth(world.xy)));
+    vec3 n = normalize(vec3(-slope * (below ? 0.25 : 1.0), 1.0));
+    if (below) {
+        // Snell's window above the swimmer. Outside the window the surface
+        // reflects the dimmer water, never the sky or the planar reflection.
+        vec3 r = refract(-viewDir, -n, 1.33);
+        float window = smoothstep(0.0, 0.3, r.z);
+        vec3 above = env[3].rgb * 1.6 + env[2].rgb * pow(max(dot(r, env[1].xyz), 0.0), 48.0) * 4.0;
+        vec3 inside = env[21].z > 1.5 ? env[5].rgb * 0.55 : deep;
+        return mix(inside, above * (0.75 + albedo * 0.5), window);
+    }
     vec3 ray = reflect(-viewDir, n);
-    vec3 reflected = skyColor(ray);
+    ray = normalize(vec3(ray.xy, max(ray.z, 0.02)));
+    float alignment = clamp(dot(ray, env[1].xyz), 0.0, 1.0);
+    float h = grey(env[5].rgb), s = grey(env[3].rgb);
+    vec3 zenith = s > 0.00001 ? env[3].rgb * (h * 0.8 / s) : env[5].rgb;
+    vec3 reflected = mix(env[5].rgb, zenith, 0.75 * pow(smoothstep(0.0, 0.7, ray.z), 0.6));
+    reflected += env[2].rgb * (pow(alignment, 8.0) * 0.06 + pow(alignment, 64.0) * 0.12) * min(h * 8.0, 1.0);
     if (env[6].y > 0.0 && abs(world.z - env[6].x) < 0.5) {
         vec4 p = vec4(world, 1.0);
         float w = dot(env[17], p);
@@ -78,10 +136,10 @@ vec3 waterColor(vec3 world, vec3 viewDir, vec3 base) {
         float valid = smoothstep(0.0, 0.05, min(border.x, border.y));
         if (w > 0.0 && valid > 0.0) reflected = mix(reflected, readMirror(uv), valid);
     }
-    float fresnel = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 5.0);
-    float alignment = clamp(dot(ray, env[1].xyz), 0.0, 1.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 5.0);
+    alpha = max(alpha, fresnel);
     float glint = pow(alignment, 400.0) * 40.0 + pow(alignment, 60.0);
-    return mix(base * 0.45, reflected, 0.02 + 0.98 * fresnel) + env[2].rgb * glint;
+    return mix(deep, reflected, fresnel) + env[2].rgb * (glint * shadow);
 }
 
 vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kind) {
@@ -96,8 +154,12 @@ vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kin
     if (kind == 11.0 || kind == 12.0) return shadeFx(sampled, tint, world, normalSky, kind);
 #endif
     if (kind == 13.0) {
-        vec3 air = skyColor(normalize(world - env[0].xyz));
-        return vec4(mix(env[5].rgb, air, 0.52) * tint.rgb, 1.0);
+        // The ridges fade into the same air as the sky (atmosphere.frag).
+        // The cheap zenith estimate for reflections leaves a blue seam at dusk.
+        vec3 dir = normalize(world - env[0].xyz);
+        vec3 air = atmosphereColor(dir);
+        vec3 haze = mix(env[5].rgb, air, smoothstep(0.01, 0.14, dir.z) * 0.52);
+        return vec4(haze * tint.rgb, 1.0);
     }
     if (kind == 8.0) return vec4(decodeColor(texel.rgb) * (env[3].rgb + env[2].rgb * 0.32), texel.a);
     vec3 delta = env[0].xyz - world;
@@ -109,7 +171,8 @@ vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kin
     float facing = dot(n, env[1].xyz);
     facing = foliage ? abs(facing) * 0.75 + 0.25 : max(facing, 0.0);
     vec3 ambient = mix(env[4].rgb, env[3].rgb, 0.5 + 0.5 * n.z) + env[19].rgb;
-    vec3 sunlight = env[2].rgb * (facing * shadowAt(world, dot(n, env[1].xyz) < 0.0 ? -n : n, facing));
+    float shadow = shadowAt(world, dot(n, env[1].xyz) < 0.0 ? -n : n, facing);
+    vec3 sunlight = env[2].rgb * (facing * shadow);
     bool region = kind == 2.0 || kind == 3.0;
     float sky = region ? normalSky.w : 1.0;
     vec3 baked = region ? tint.rgb * env[2].w : vec3(0.0, 0.0, 0.0);
@@ -150,7 +213,7 @@ vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kin
         float sheen = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 4.0);
         color = mix(color, skyColor(ray), wet * (0.025 + 0.32 * puddle) * (0.25 + 0.75 * sheen));
     }
-    if (kind == 3.0) color = waterColor(world, viewDir, color);
+    if (kind == 3.0) color = waterColor(world, viewDir, sampled.rgb, lighting, shadow, texel.a);
     if (kind == 9.0) color += decodeColor(texel.rgb) * (1.6 + 0.35 * sin(world.x + env[0].w));
     if (env[21].z > 1.5) color *= exp(-distanceToEye * vec3(0.018, 0.006, 0.004));
     float x = distanceToEye * env[5].w;

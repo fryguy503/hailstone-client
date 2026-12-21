@@ -17,8 +17,7 @@
 1 src/app/lua_ui_chat.cpp
 1 src/app/lua_ui_pregame.cpp
 1 src/app/lua_ui_scripts.cpp
-5 src/app/main.cpp
-2 src/app/model_viewer.cpp
+3 src/app/main.cpp
 16 src/app/update_install.cpp
 3 src/app/updater.cpp
 1 src/app/window_icon.cpp

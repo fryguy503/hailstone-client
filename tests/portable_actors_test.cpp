@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstring>
 #include <memory>
 #include <unordered_set>
@@ -10,6 +11,7 @@
 #include "game/world_state.h"
 #include "game_files.h"
 #include "pfs_fixtures.h"
+#include "render/actor_draw.h"
 #include "render/portable_actors.h"
 #include "render/renderer.h"
 #include "wld_fixtures.h"
@@ -180,6 +182,59 @@ TEST_CASE("Portable actor jobs share a dressed mesh and retire resources on desp
     CHECK(trace.buffers == 0);
     CHECK(trace.textures == 0);
     CHECK_FALSE(renderer.has_texture(texture));
+}
+
+TEST_CASE("Portable model tools pose explicit meshes synchronously and share their uploads") {
+    Trace trace;
+    auto renderer = trace.renderer();
+    auto world = std::make_unique<game::WorldState>();
+    human(*world, 1);
+    {
+        PortableActors actors(renderer, library());
+        const auto model = actors.inspect(world->spawns.at(1)).model;
+        REQUIRE(model);
+        const auto mesh = model->default_mesh();
+        ActorDraw first;
+        first.model = model.get();
+        first.mesh = &mesh;
+        first.clip = &model->first_clip({"P01", "O01"});
+        std::array<ActorDraw, 3> subjects{first, first, {}};
+        subjects[1].attached = true;
+        subjects[1].parent[3].x = 3.0f;
+        subjects[1].alpha = 0.5f;
+        std::vector<rhi::Draw> draws;
+        actors.append_models(draws, glm::mat4(1), subjects, 0, true);
+        REQUIRE(actors.instances() == 2);
+        REQUIRE(draws.size() >= 2);
+        CHECK(draws.front().light[15] == 4.0f);
+        CHECK(draws.front().indices.id == draws.back().indices.id);
+        CHECK(draws.front().blend == rhi::Blend::Opaque);
+        CHECK(draws.back().blend == rhi::Blend::Alpha);
+        const auto offset = static_cast<std::size_t>(draws.back().vertex_offset);
+        REQUIRE(offset > 0);
+        REQUIRE(offset < trace.vertices.size());
+        CHECK(trace.vertices[offset].x == doctest::Approx(trace.vertices.front().x + 3.0f));
+        CHECK(trace.vertices[offset].a == 128);
+        CHECK(trace.buffers == 2);
+        CHECK(trace.textures == 2);
+        const auto indices = draws.front().indices.id;
+        const auto texture = draws.front().texture.id;
+        const float clear[4]{};
+        REQUIRE(renderer.present(16, 16, draws, clear));
+        subjects[1].mesh = nullptr;
+        draws.clear();
+        actors.append_models(draws, glm::mat4(1), subjects, 0.2, false);
+        REQUIRE(actors.instances() == 2);
+        REQUIRE(draws.size() >= 2);
+        CHECK(draws.front().indices.id == indices);
+        CHECK(draws.front().texture.id != texture);
+        CHECK(draws.front().light[15] == 0.0f);
+        CHECK(trace.textures == 2);
+        CHECK(trace.buffers == 3);
+        REQUIRE(renderer.present(16, 16, draws, clear));
+    }
+    CHECK(trace.buffers == 0);
+    CHECK(trace.textures == 0);
 }
 
 TEST_CASE("Portable actor jobs ignore cancelled spawns and settle missing models") {

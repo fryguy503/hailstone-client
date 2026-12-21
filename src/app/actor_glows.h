@@ -26,7 +26,6 @@
 #include "assets/character.h"
 #include "game/effect_hooks.h"
 #include "game/particles.h"
-#include "render/particle_renderer.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::assets { struct AnimationClip; }
@@ -38,7 +37,8 @@ public:
     // Drawn: its renderer is made when the first glow shows.
     ActorGlows(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir);
     // Without a renderer (the tests).
-    ActorGlows() = default;
+    ActorGlows();
+    ~ActorGlows();
 
     // The clip an actor is drawn playing with its whole body, its time and loop, its drawn scale, and the M2 sequence
     // it blends out of (render::ActorRenderer::drawn_clip); false when not drawn.

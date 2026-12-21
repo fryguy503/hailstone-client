@@ -31,13 +31,41 @@ Pixel vertex(float3 position : POSITION, float2 uv : TEXCOORD, float4 color : CO
 float4 pixel(Pixel p) : SV_Target {
     return tex.Sample(repeatSampler, p.uv) * p.color;
 }
-float4 cutout(Pixel p) : SV_Target {
+// Match coverage.glsl and sample_coverage.glsl. The ramp stays narrow on
+// minified foliage, and neighbouring pixels rotate their covered samples.
+uint cutoutMask(float alpha, float2 frag) {
+    uint count = GetRenderTargetSampleCount();
+    if (count == 1) return alpha >= 0.5 ? 1u : 0u;
+    float a = saturate((alpha - 0.5) / clamp(fwidth(alpha), 0.0001, 0.05) + 0.5);
+    float n = frac(52.9829189 * frac(dot(frag.yx + float2(17, 53), float2(0.06711056, 0.00583715))));
+    uint keep = min(count, uint(a * float(count) + n));
+    uint mask = (1u << keep) - 1u;
+    uint turn = uint(frac(n * 7.0) * float(count)) & (count - 1u);
+    return ((mask << turn) | (mask >> (count - turn))) & ((1u << count) - 1u);
+}
+float4 cutout(Pixel p, out uint coverage : SV_Coverage) : SV_Target {
     float4 c = tex.Sample(repeatSampler, p.uv) * p.color;
-    clip(c.a - 0.5);
+    coverage = cutoutMask(c.a, p.position.xy);
+    if (!coverage) discard;
     return c;
 }
-void shadowCutout(Pixel p) {
-    clip(tex.Sample(repeatSampler, p.uv).a * p.color.a - 0.5);
+float4 shadowVertex(float3 position : POSITION) : SV_Position {
+    return mul(transform, float4(position, 1.0));
+}
+struct Caster {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD;
+    float alpha : COLOR;
+};
+Caster maskedVertex(float3 position : POSITION, float2 uv : TEXCOORD, float4 color : COLOR) {
+    Caster result;
+    result.position = shadowVertex(position);
+    result.uv = uv;
+    result.alpha = color.a;
+    return result;
+}
+void shadowCutout(Caster p) {
+    clip(tex.Sample(repeatSampler, p.uv).a * p.alpha - 0.5);
 }
 )";
 
@@ -45,14 +73,27 @@ void shadowCutout(Pixel p) {
 // functions are compiled into every module, with the API-specific sampling routines below.
 inline constexpr char kModernShader[] = R"(
 cbuffer Effects : register(b1) { float4 env[64]; }
+#ifdef HAILSTONE_MSAA_POST
+// Resolve depth at the post taps only. The native Vulkan path uses sample
+// zero, including on partially covered edges. Match point-clamp addressing.
+Texture2DMS<float> sceneDepth : register(t1);
+float readShadow(float2 uv) {
+    uint w, h, samples;
+    sceneDepth.GetDimensions(w, h, samples);
+    int2 size = int2(w, h);
+    return sceneDepth.Load(clamp(int2(uv * float2(size)), int2(0, 0), size - 1), 0);
+}
+#else
 Texture2D<float> shadowTarget : register(t1);
+SamplerState nearestClamp : register(s1);
+float readShadow(float2 uv) { return shadowTarget.SampleLevel(nearestClamp, uv, 0); }
+#endif
 Texture2D<float4> mirrorTarget : register(t2);
 Texture2D<float4> sceneTarget : register(t3);
-SamplerState nearestClamp : register(s1);
 SamplerState linearClamp : register(s2);
-float readShadow(float2 uv) { return shadowTarget.SampleLevel(nearestClamp, uv, 0); }
 float3 readMirror(float2 uv) { return mirrorTarget.SampleLevel(linearClamp, uv, 0).rgb; }
 float3 readScene(float2 uv) { return sceneTarget.SampleLevel(linearClamp, uv, 0).rgb; }
+float3 readWaterAverage() { return tex.SampleLevel(repeatSampler, float2(0.5, 0.5), 14.0).rgb; }
 #define vec2 float2
 #define vec3 float3
 #define vec4 float4
@@ -92,9 +133,10 @@ float4 surfacePixel(SurfacePixel p) : SV_Target {
     if (p.kind <= 0.0) return sampled * p.tint;
     return shadeSurface(sampled, p.tint, p.world, p.normalSky, p.kind);
 }
-float4 surfaceCutout(SurfacePixel p) : SV_Target {
+float4 surfaceCutout(SurfacePixel p, out uint coverage : SV_Coverage) : SV_Target {
     float4 sampled = tex.Sample(repeatSampler, p.uv);
-    clip(sampled.a * p.tint.a - 0.5);
+    coverage = cutoutMask(sampled.a * p.tint.a, p.position.xy);
+    if (!coverage) discard;
     if (p.kind <= 0.0) return sampled * p.tint;
     return shadeSurface(sampled, p.tint, p.world, p.normalSky, p.kind);
 }

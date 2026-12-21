@@ -63,6 +63,8 @@ int upscale_quality_percent(UpscaleQuality q);
 // an installed upscaler provider, which the client loads at the start (External).
 Upscaler parse_upscaler(std::string_view name);
 std::string_view upscaler_name(Upscaler u);
+// Recognize external provider names before the device is created. A missing provider falls back at startup.
+Upscaler upscaler_from_setting(std::string_view name);
 
 // display.upscaler = "off": no upscaling and no frame generation at all. The view is drawn at its full size whatever
 // display.render_scale says (Fsr1 at 100 draws as it is, MSAA as display.msaa says), and display.frame_gen is

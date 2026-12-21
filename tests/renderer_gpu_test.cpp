@@ -227,6 +227,37 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         device->release(mesh);
         device->release(checker);
     }
+    if (canonical == "dx12") {
+        // Eight texels along V and one along U per pixel. The mipped material
+        // should retain the vertical red band and filter the horizontal green
+        // band. The same pixels as a one-level UI atlas must remain unblurred.
+        std::array<std::uint8_t, 8 * 8 * 4> bands{};
+        for (std::size_t i = 0; i < 64; ++i) {
+            bands[i * 4] = i % 8 < 4 ? 255 : 0;
+            bands[i * 4 + 1] = i / 8 < 4 ? 255 : 0;
+            bands[i * 4 + 3] = 255;
+        }
+        const auto material = device->material_texture(8, 8, std::as_bytes(std::span(bands)));
+        const auto image = device->texture(8, 8, std::as_bytes(std::span(bands)));
+        auto repeated = vertices;
+        for (auto& v : repeated) {
+            v.u = v.u * static_cast<float>(capture.w) * 0.25f + 0.1875f;
+            v.v = v.v * static_cast<float>(capture.h) * 2.0f - 0.25f;
+        }
+        const auto mesh = device->vertices(repeated);
+        draws.clear();
+        add(material, Blend::Opaque, 0.5f);
+        add(image, Blend::Overlay, 0.5f, 16, 0, 16, capture.h);
+        for (auto& draw : draws) draw.vertices = mesh;
+        capture.present(window, *device, draws);
+        const auto first = (std::size_t{8} * capture.w + 8) * 4;
+        CHECK(capture.pixels[first] > 220);
+        CHECK(capture.pixels[first + 1] < 210);
+        capture.check(24, 8, {255, 255, 0, 255});
+        device->release(material);
+        device->release(image);
+        device->release(mesh);
+    }
     const auto modern = [&] {
         REQUIRE(window.poll_events());
         std::uint32_t w = 0, h = 0;
@@ -264,10 +295,23 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.check(w / 4, h / 2, {0, 0, 188, 255});
         capture.check(3 * w / 4, h / 2, {128, 0, 94, 255});
 
-        // The two casters straddle the alpha threshold. Only the upper half of
-        // cascade zero should shadow the receiver. Clips are in atlas pixels.
+        // At the bottom of a distant ridge the sky has faded into the
+        // haze completely. Even in a storm the seam keeps that colour.
         draws.clear();
-        fx.shadow_count = 2;
+        env[49][2] = 1.0f;
+        env[49][3] = 1.0f;
+        env[5][1] = 1.0f;
+        env[7][2] = 1.0f;
+        surface(blue, Blend::Opaque, 0.25f, 13.0f);
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 2, h / 2, {0, 255, 0, 255});
+        env[49][2] = env[49][3] = env[5][1] = 0.0f;
+
+        // Two cutouts straddle the alpha threshold. Between them are adjacent
+        // opaque ranges with different textures. Only the second range has a
+        // real triangle, and its texture must not affect either cutout.
+        draws.clear();
+        fx.shadow_count = 4;
         fx.shadow_size = 64;
         env[1][3] = 1.0f / 64.0f;
         env[2][0] = env[2][1] = env[2][2] = 1.0f;
@@ -278,7 +322,10 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
             env[52 + 3 * c][0] = env[53 + 3 * c][1] = 1.0f;
             env[54 + 3 * c][3] = 0.625f;
         }
-        add(half_red, Blend::Cutout, 0.25f, 0, 0, 32, 16);
+        add(half_red, Blend::Cutout, 0.25f, 16, 0, 16, 16);
+        add(blue, Blend::Opaque, 0.25f, 0, 0, 16, 16);
+        draws.back().first_index = 0;
+        add(hole, Blend::Opaque, 0.25f, 0, 0, 16, 16);
         add(hole, Blend::Cutout, 0.125f, 0, 0, 32, 32);
         surface(blue, Blend::Opaque, 0.625f, 5.0f);
         capture.present(window, *device, draws, &fx);
@@ -330,6 +377,36 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.present(window, *device, std::span(draws).last(1), &fx);
         capture.check(w / 2, h / 4, {0, 0, 0, 255});
 
+        // From below, overhead sky reaches the eye through Snell's window.
+        // At a grazing angle there is total internal reflection instead.
+        env[0][2] = -100.0f;
+        env[3][2] = 0.25f;
+        capture.present(window, *device, std::span(draws).last(1), &fx);
+        capture.check(w / 2, h / 2, {0, 0, 188, 255});
+        env[0][0] = 1000.0f;
+        capture.present(window, *device, std::span(draws).last(1), &fx);
+        capture.check(w / 2, h / 2, {0, 0, 0, 255});
+        env[0][0] = env[3][2] = 0.0f;
+        env[0][2] = 100.0f;
+
+        // Sample the black quadrant of a checker. The water retains 70% of
+        // the final mip (188 sRGB) before lighting and a 2% Fresnel loss.
+        constexpr std::array<std::uint8_t, 16> checks{
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+        };
+        auto fixed = vertices;
+        for (auto& v : fixed) v.u = v.v = 0.25f;
+        const auto panel = device->vertices(fixed);
+        const auto liquid = device->material_texture(2, 2, std::as_bytes(std::span(checks)));
+        draws.clear();
+        surface(liquid, Blend::Opaque, 0.5f, 3.0f).vertices = panel;
+        env[2][3] = 1.0f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 2, h / 2, {94, 94, 94, 255});
+        env[2][3] = 0.0f;
+        device->release(panel);
+        device->release(liquid);
+
         // Three additive draws must change shaders even though blending never
         // changes. Look along +Y at an upright green flame and a bright orb.
         render::PortableFx procedural(*device);
@@ -361,6 +438,65 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.check(7 * w / 8, h / 2, {255, 0, 0, 255});
     };
     modern();
+    if (canonical == "dx12") {
+        const auto w = capture.w, h = capture.h, x = w / 2, y = h / 2;
+        Effects fx{};
+        auto& env = fx.data;
+        env[7][0] = 1.0f / static_cast<float>(w);
+        env[7][1] = 1.0f / static_cast<float>(h);
+        env[7][2] = env[8][1] = env[8][2] = 1.0f;
+        for (auto& channel : env[20]) channel = 1.0f;
+        // The near red edge covers the right half of a pixel. The farther
+        // blue draw must still pass depth on exactly the uncovered samples.
+        draws.clear();
+        add(red, Blend::Opaque, 0.25f);
+        draws.back().transform[12] = (2.0f * static_cast<float>(x) + 0.9f) / static_cast<float>(w);
+        add(blue, Blend::Opaque, 0.5f);
+        for (auto& draw : draws) draw.light[15] = 1.0f;
+        for (const auto samples : {2u, 1u, 4u}) {
+            CAPTURE(samples);
+            device->set_msaa(samples);
+            capture.present(window, *device, draws);
+            if (samples == 1) capture.check(x, y, {255, 0, 0, 255});
+            else capture.check(x, y, {128, 0, 128, 255});
+            capture.present(window, *device, draws, &fx);
+            // HDR resolves in linear space before encoding, not after.
+            if (samples == 1) capture.check(x, y, {255, 0, 0, 255});
+            else capture.check(x, y, {188, 0, 188, 255});
+        }
+        // A second edge between the first and second 4x sample locations.
+        draws.front().transform[12] = (2.0f * static_cast<float>(x) + 0.4f) / static_cast<float>(w);
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {225, 0, 137, 255});
+
+        // A filtered cutout edge through the pixel centre has the same
+        // half coverage, including the depth that occludes the blue draw.
+        auto ramp = vertices;
+        ramp[1].a = ramp[3].a = 0;
+        const auto mesh = device->vertices(ramp);
+        auto& front = draws.front();
+        front.blend = Blend::Cutout;
+        front.vertices = mesh;
+        front.transform[0] = 0.5f;
+        front.transform[12] = (2.0f * static_cast<float>(x) + 1.0f) / static_cast<float>(w) - 1.5f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {188, 0, 188, 255});
+        device->release(mesh);
+
+        // A depth step crosses three of the four contact-occlusion taps.
+        // The near and far view distances are 2/3 and 1 respectively.
+        draws.clear();
+        add(red, Blend::Opaque, 0.5f);
+        add(blue, Blend::Opaque, 0.25f, x + 3, 0, w, h);
+        for (auto& draw : draws) draw.light[15] = 1.0f;
+        env[48][0] = -1.0f;
+        env[48][1] = -0.5f;
+        env[48][2] = 1.0f;
+        capture.present(window, *device, draws, &fx);
+        capture.check(x, y, {212, 0, 0, 255});
+        capture.check(x - 15, y, {255, 0, 0, 255});
+        // Keep 4x active through resize, reflection, ImGui and device recreation.
+    }
     const auto before = capture.w;
     window.set_mode(platform::WindowMode::Windowed, {415, 275});
     modern();

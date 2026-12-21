@@ -34,8 +34,9 @@ constexpr DXGI_FORMAT kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr UINT kFrames = 3;
 constexpr UINT kTextures = 65536;
 constexpr UINT kNone = UINT32_MAX;
-// The last five SRVs are private to the renderer. The two null views are never overwritten.
-enum : UINT { kShadowView = kTextures, kMirrorView, kSceneView, kDepthView, kNullDepth, kNullColor, kViewCount };
+// The last SRVs are private to the renderer. The two null views are never overwritten.
+enum : UINT { kShadowView = kTextures, kMirrorView, kSceneView, kDepthView, kMsDepthView,
+              kNullDepth, kNullColor, kViewCount };
 
 [[noreturn]] void fail(const char* message, HRESULT hr = E_FAIL) {
     Error failure{};
@@ -75,18 +76,51 @@ ComPtr<ID3DBlob> compile(std::string_view source, const char* entry, const char*
     return code;
 }
 
-using Modes = std::array<ComPtr<ID3D12PipelineState>, static_cast<UINT>(Blend::Overlay) + 1>;
+// A scene needs the same sample count on colour and depth. Colour resolves
+// in hardware, depth is read through an R32_FLOAT view by the post shader.
+UINT supported_samples(ID3D12Device* device, DXGI_FORMAT color) {
+    const auto supports = [device](DXGI_FORMAT format, UINT bits) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT formats{};
+        formats.Format = format;
+        return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &formats, sizeof(formats))) &&
+               (formats.Support1 & bits) == bits;
+    };
+    if (!supports(color, D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET) ||
+        !supports(DXGI_FORMAT_R32_FLOAT, D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD)) return 1;
+    UINT counts = 1;
+    for (const UINT samples : {2u, 4u}) {
+        const auto available = [device, samples](DXGI_FORMAT format) {
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels{};
+            levels.Format = format;
+            levels.SampleCount = samples;
+            return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                                                          &levels, sizeof(levels))) && levels.NumQualityLevels > 0;
+        };
+        if (available(color) && available(kDepth)) counts |= samples;
+    }
+    return counts;
+}
+
+constexpr UINT kBlendCount = static_cast<UINT>(Blend::Overlay) + 1;
+constexpr UINT kFire = kBlendCount, kSpell = kFire + 1;
+using Modes = std::array<ComPtr<ID3D12PipelineState>, kSpell + 1>;
+struct ScenePipelines {
+    UINT counts = 1; // supported counts as a bit mask
+    std::array<Modes, 3> variants; // 1x, 2x, 4x
+    const Modes& at(UINT samples) const { return variants[samples / 2]; }
+};
 
 struct Pipelines {
     ComPtr<ID3D12RootSignature> root;
-    Modes classic, surface, shadow;
-    ComPtr<ID3D12PipelineState> post, fire, spell;
+    ScenePipelines classic, surface;
+    Modes shadow;
+    ComPtr<ID3D12PipelineState> post, ms_post;
 
     void create(ID3D12Device* device) {
         // b0: the draw transform and light. t0: its texture. b1: frame lighting and matrices.
         // Separate t1..3 tables let each pass bind only the completed targets that it reads.
         D3D12_DESCRIPTOR_RANGE textures[4]{};
-        D3D12_ROOT_PARAMETER params[6]{};
+        D3D12_ROOT_PARAMETER params[7]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, 32};
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -100,20 +134,22 @@ struct Pipelines {
             param.DescriptorTable = {1, &textures[i]};
             param.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_STATIC_SAMPLER_DESC samplers[3]{};
-        for (UINT i = 0; i < 3; ++i) {
+        // s0 switches between single-level UI/FX and mipped world textures.
+        D3D12_DESCRIPTOR_RANGE material{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 0, 0, 0};
+        params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[6].DescriptorTable = {1, &material};
+        params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_STATIC_SAMPLER_DESC samplers[2]{};
+        for (UINT i = 0; i < 2; ++i) {
             auto& sampler = samplers[i];
-            sampler.ShaderRegister = i;
-            sampler.Filter = i == 0 ? D3D12_FILTER_MIN_MAG_MIP_LINEAR :
-                             i == 1 ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
-            sampler.MaxLOD = i == 0 ? D3D12_FLOAT32_MAX : 0.0f;
-            sampler.AddressU = sampler.AddressV = sampler.AddressW =
-                i ? D3D12_TEXTURE_ADDRESS_MODE_CLAMP : D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+            sampler.ShaderRegister = i + 1;
+            sampler.Filter = i ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_POINT;
+            sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
             sampler.MaxAnisotropy = 1;
             sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
             sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_ROOT_SIGNATURE_DESC signature{6, params, 3, samplers,
+        D3D12_ROOT_SIGNATURE_DESC signature{7, params, 2, samplers,
                                             D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
         ComPtr<ID3DBlob> blob;
         check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
@@ -121,6 +157,8 @@ struct Pipelines {
         check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)),
               "create root signature");
 
+        classic.counts = supported_samples(device, kColor);
+        surface.counts = supported_samples(device, kHdr);
         create_modes(device, kClassicShader, classic, false);
     }
 
@@ -156,50 +194,63 @@ struct Pipelines {
         return desc;
     }
 
-    void create_modes(ID3D12Device* device, std::string_view source, Modes& modes, bool modern) {
+    void create_modes(ID3D12Device* device, std::string_view source, ScenePipelines& modes, bool modern) {
         const auto vs = compile(source, modern ? "surfaceVertex" : "vertex", "vs_5_0");
         const auto ps = compile(source, modern ? "surfacePixel" : "pixel", "ps_5_0");
         const auto cut = compile(source, modern ? "surfaceCutout" : "cutout", "ps_5_0");
         auto desc = descriptor(vs.Get());
         desc.RTVFormats[0] = modern ? kHdr : kColor;
         auto& color = desc.BlendState.RenderTarget[0];
-        for (UINT i = 0; i < modes.size(); ++i) {
+        // The same bytecode uses the active sample count in the cutout shader.
+        // Only the PSO differs. Never compile the material shaders per setting.
+        const auto variants = [&](UINT index, ID3DBlob* shader) {
+            desc.PS = {shader->GetBufferPointer(), shader->GetBufferSize()};
+            for (const UINT samples : {1u, 2u, 4u}) {
+                if (!(modes.counts & samples)) continue;
+                desc.SampleDesc.Count = samples;
+                desc.RasterizerState.MultisampleEnable = samples > 1;
+                auto& output = modes.variants[samples / 2][index];
+                check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&output)), "create scene pipeline");
+            }
+        };
+        for (UINT i = 0; i < kBlendCount; ++i) {
             const auto mode = static_cast<Blend>(i);
             if (modern && mode == Blend::Overlay) continue;
             const bool opaque = mode == Blend::Opaque || mode == Blend::Cutout;
-            auto* shader = mode == Blend::Cutout ? cut.Get() : ps.Get();
-            desc.PS = {shader->GetBufferPointer(), shader->GetBufferSize()};
             color.BlendEnable = !opaque;
             color.DestBlend = mode == Blend::Additive ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
             desc.DepthStencilState.DepthEnable = mode != Blend::Overlay;
             desc.DepthStencilState.DepthWriteMask = opaque ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-            check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&modes[i])), "create pipeline");
+            variants(i, mode == Blend::Cutout ? cut.Get() : ps.Get());
             if (modern && mode == Blend::Additive) {
                 // Compile the noise fields once each, outside the opaque and cutout shaders.
                 // FXC's full optimisation pass spends seconds expanding their nested octaves.
-                const auto effect = [&](const char* entry, ComPtr<ID3D12PipelineState>& output) {
+                const auto effect = [&](const char* entry, UINT index) {
                     constexpr UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL1 | D3DCOMPILE_PREFER_FLOW_CONTROL;
                     const auto code = compile(source, entry, "ps_5_0", flags);
-                    desc.PS = {code->GetBufferPointer(), code->GetBufferSize()};
-                    check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&output)), entry);
+                    variants(index, code.Get());
                 };
-                effect("firePixel", fire);
-                effect("spellPixel", spell);
+                effect("firePixel", kFire);
+                effect("spellPixel", kSpell);
             }
         }
     }
 
     void create_modern(ID3D12Device* device) {
         if (post) return;
-        const auto vs = compile(kClassicShader, "vertex", "vs_5_0");
+        const auto vs = compile(kClassicShader, "shadowVertex", "vs_5_0");
+        const auto masked = compile(kClassicShader, "maskedVertex", "vs_5_0");
         const auto cut = compile(kClassicShader, "shadowCutout", "ps_5_0");
         auto desc = descriptor(vs.Get());
+        desc.InputLayout.NumElements = 1; // position only
         desc.NumRenderTargets = 0;
         desc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
         desc.DepthStencilState.DepthEnable = TRUE;
         desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&shadow[static_cast<UINT>(Blend::Opaque)])),
               "create opaque shadow pipeline");
+        desc.InputLayout.NumElements = 3; // position, UV and vertex alpha
+        desc.VS = {masked->GetBufferPointer(), masked->GetBufferSize()};
         desc.PS = {cut->GetBufferPointer(), cut->GetBufferSize()};
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&shadow[static_cast<UINT>(Blend::Cutout)])),
               "create masked shadow pipeline");
@@ -211,6 +262,11 @@ struct Pipelines {
         desc = descriptor(fullscreen.Get());
         desc.InputLayout = {};
         desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        if (surface.counts != 1) {
+            const auto ms = compile("#define HAILSTONE_MSAA_POST\n" + source, "screenPixel", "ps_5_0");
+            desc.PS = {ms->GetBufferPointer(), ms->GetBufferSize()};
+            check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&ms_post)), "create MSAA post pipeline");
+        }
         desc.PS = {finish->GetBufferPointer(), finish->GetBufferSize()};
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&post)), "create post pipeline");
     }
@@ -307,6 +363,7 @@ struct Resource {
     UINT size = 0; // Buffer bytes or texture descriptor index.
     UINT pending = kNone;
     UINT next = kNone; // Free list or frame retirement list.
+    bool mipped = false;
 };
 
 struct Upload {
@@ -334,6 +391,8 @@ struct Batch {
     const Resource* indices;
     D3D12_GPU_DESCRIPTOR_HANDLE texture;
     D3D12_RECT clip;
+    UINT count;
+    bool mipped;
 };
 
 struct Target {
@@ -358,10 +417,12 @@ private:
     Allocation acquire_buffer(UINT64 bytes, D3D12_HEAP_TYPE heap_type);
     ComPtr<ID3D12DescriptorHeap> heap(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count);
     D3D12_CPU_DESCRIPTOR_HANDLE attachment(ID3D12DescriptorHeap* table, D3D12_DESCRIPTOR_HEAP_TYPE type, UINT index);
-    D3D12_GPU_DESCRIPTOR_HANDLE sample(ID3D12Resource* image, DXGI_FORMAT format, UINT index, UINT levels = 1);
+    D3D12_GPU_DESCRIPTOR_HANDLE sample(ID3D12Resource* image, DXGI_FORMAT format, UINT index, UINT levels = 1,
+                                      bool multisampled = false);
     Target color_target(UINT width, UINT height, UINT rtv, UINT srv);
-    Target depth_target(UINT width, UINT height, UINT dsv, bool sampled);
+    Target depth_target(UINT width, UINT height, UINT dsv, bool sampled, UINT samples = 1);
     void targets(UINT width, UINT height);
+    UINT scene_samples(UINT request, bool modern);
     void modern_targets(const Effects& effects, Slot& slot);
     void wait(UINT64 value);
     void recycle(UINT index) noexcept;
@@ -369,15 +430,20 @@ private:
     UINT64 upload(Kind kind, const D3D12_RESOURCE_DESC& desc, Upload job);
     void copy_uploads();
     void prepare(const Frame& frame);
-    void draw(const Frame& frame, const Slot& slot);
-    void draw_batches(const std::vector<Batch>& batches, const Modes& modes);
+    void draw(const Frame& frame, const Slot& slot, UINT samples);
+    void draw_batches(const std::vector<Batch>& batches, const Modes& modes, bool shadow = false);
 
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12CommandQueue> queue_;
     ComPtr<ID3D12Fence> fence_;
     ComPtr<IDXGISwapChain3> swapchain_;
-    ComPtr<ID3D12DescriptorHeap> rtv_, dsv_, views_;
+    ComPtr<ID3D12DescriptorHeap> rtv_, dsv_, views_, samplers_;
+    D3D12_GPU_DESCRIPTOR_HANDLE linear_sampler_{}, material_sampler_{};
     Target depth_, shadow_, mirror_, mirror_depth_, scene_;
+    Target ms_color_, ms_depth_;
+    DXGI_FORMAT ms_format_ = DXGI_FORMAT_UNKNOWN;
+    UINT ms_count_ = 1;
+    UINT ms_limit_ = 4;
     D3D12_GPU_DESCRIPTOR_HANDLE null_depth_{}, null_color_{};
     UINT shadow_size_ = 0;
     ComPtr<ID3D12GraphicsCommandList> commands_;
@@ -448,12 +514,30 @@ Renderer::Renderer(const DeviceOptions& options) : vsync_(options.vsync != 0) {
     check(factory->CreateSwapChainForHwnd(queue_.Get(), window, &desc, nullptr, nullptr, &swap), "create swap chain");
     check(swap.As(&swapchain_), "query swap chain");
     check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "set SDL fullscreen ownership");
-    rtv_ = heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFrames + 2);
-    dsv_ = heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3);
+    rtv_ = heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFrames + 3);
+    dsv_ = heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 4);
     views_ = heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViewCount);
     stride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     null_depth_ = sample(nullptr, DXGI_FORMAT_R32_FLOAT, kNullDepth);
     null_color_ = sample(nullptr, kHdr, kNullColor);
+    // Match the Vulkan scene samplers without changing the footprint of
+    // fonts, atlases or the procedural effects' small lookup textures.
+    samplers_ = heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2);
+    auto cpu = samplers_->GetCPUDescriptorHandleForHeapStart();
+    const auto step = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    linear_sampler_ = samplers_->GetGPUDescriptorHandleForHeapStart();
+    material_sampler_.ptr = linear_sampler_.ptr + step;
+    D3D12_SAMPLER_DESC filter{};
+    filter.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    filter.AddressU = filter.AddressV = filter.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    filter.MaxAnisotropy = 1;
+    filter.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    filter.MaxLOD = D3D12_FLOAT32_MAX;
+    device_->CreateSampler(&filter, cpu);
+    cpu.ptr += step;
+    filter.Filter = D3D12_FILTER_ANISOTROPIC;
+    filter.MaxAnisotropy = 8;
+    device_->CreateSampler(&filter, cpu);
     free_views_.reserve(kTextures);
     for (UINT i = kTextures; i; --i) free_views_.push_back(i - 1);
     targets(desc.Width, desc.Height);
@@ -470,7 +554,8 @@ ComPtr<ID3D12DescriptorHeap> Renderer::heap(D3D12_DESCRIPTOR_HEAP_TYPE type, UIN
     D3D12_DESCRIPTOR_HEAP_DESC desc{};
     desc.Type = type;
     desc.NumDescriptors = count;
-    if (type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
+        desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     ComPtr<ID3D12DescriptorHeap> result;
     check(device_->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&result)), "create descriptor heap");
     return result;
@@ -492,6 +577,9 @@ ComPtr<ID3D12Resource> Renderer::allocate(const D3D12_RESOURCE_DESC& desc, D3D12
         geometry_ = {};
         hr = create_resource();
     }
+    // Multisampled scene attachments are optional. Keep the single-sample
+    // targets alive and retry a smaller pair if the budget has run out.
+    if (hr == E_OUTOFMEMORY && desc.SampleDesc.Count > 1) return {};
     check(hr, "allocate GPU resource");
     return result;
 }
@@ -515,9 +603,12 @@ Allocation Renderer::acquire_buffer(UINT64 bytes, D3D12_HEAP_TYPE heap_type) {
 }
 
 void Renderer::wait(UINT64 value) {
-    if (fence_->GetCompletedValue() < value)
+    auto completed = fence_->GetCompletedValue();
+    if (completed < value) {
         check(fence_->SetEventOnCompletion(value, nullptr), "wait for frame");
-    if (fence_->GetCompletedValue() == UINT64_MAX)
+        completed = fence_->GetCompletedValue();
+    }
+    if (completed == UINT64_MAX)
         fail("device removed while waiting for frame", DXGI_ERROR_DEVICE_REMOVED);
 }
 
@@ -528,16 +619,17 @@ D3D12_CPU_DESCRIPTOR_HANDLE Renderer::attachment(ID3D12DescriptorHeap* table, D3
     return handle;
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE Renderer::sample(ID3D12Resource* image, DXGI_FORMAT format, UINT index, UINT levels) {
+D3D12_GPU_DESCRIPTOR_HANDLE Renderer::sample(ID3D12Resource* image, DXGI_FORMAT format, UINT index, UINT levels,
+                                            bool multisampled) {
     auto cpu = views_->GetCPUDescriptorHandleForHeapStart();
     auto gpu = views_->GetGPUDescriptorHandleForHeapStart();
     cpu.ptr += static_cast<SIZE_T>(index) * stride_;
     gpu.ptr += static_cast<UINT64>(index) * stride_;
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format = format;
-    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    view.ViewDimension = multisampled ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
     view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    view.Texture2D.MipLevels = levels;
+    if (!multisampled) view.Texture2D.MipLevels = levels;
     device_->CreateShaderResourceView(image, &view, cpu);
     return gpu;
 }
@@ -553,22 +645,27 @@ Target Renderer::color_target(UINT width, UINT height, UINT rtv, UINT srv) {
     return target;
 }
 
-Target Renderer::depth_target(UINT width, UINT height, UINT dsv, bool sampled) {
+Target Renderer::depth_target(UINT width, UINT height, UINT dsv, bool sampled, UINT samples) {
     Target target;
     auto desc = image_desc(width, height, sampled ? DXGI_FORMAT_R32_TYPELESS : kDepth);
+    desc.SampleDesc.Count = samples;
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     if (!sampled) desc.Flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
     D3D12_CLEAR_VALUE clear{};
     clear.Format = kDepth;
     clear.DepthStencil.Depth = 1.0f;
-    const auto initial = sampled && dsv != 0 ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    const auto initial = dsv == 2 ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
     target.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, initial, &clear);
+    if (!target.image) return {};
     target.attachment = attachment(dsv_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, dsv);
     D3D12_DEPTH_STENCIL_VIEW_DESC view{};
     view.Format = kDepth;
-    view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    view.ViewDimension = samples > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
     device_->CreateDepthStencilView(target.image.Get(), &view, target.attachment);
-    if (sampled) target.sample = sample(target.image.Get(), DXGI_FORMAT_R32_FLOAT, dsv == 0 ? kDepthView : kShadowView);
+    if (sampled) {
+        const UINT index = samples > 1 ? kMsDepthView : dsv == 0 ? kDepthView : kShadowView;
+        target.sample = sample(target.image.Get(), DXGI_FORMAT_R32_FLOAT, index, 1, samples > 1);
+    }
     return target;
 }
 
@@ -585,6 +682,10 @@ void Renderer::targets(UINT width, UINT height) {
         mirror_ = {};
         mirror_depth_ = {};
         scene_ = {};
+        ms_color_ = {};
+        ms_depth_ = {};
+        ms_count_ = 1;
+        ms_limit_ = 4;
         check(swapchain_->ResizeBuffers(kFrames, width, height, kColor, swap_flags_), "resize swap chain");
     }
     for (UINT i = 0; i < kFrames; ++i) {
@@ -596,6 +697,42 @@ void Renderer::targets(UINT width, UINT height) {
     depth_ = depth_target(width, height, 0, true);
     width_ = width;
     height_ = height;
+}
+
+UINT Renderer::scene_samples(UINT request, bool modern) {
+    // A login screen or a frame containing only ImGui needs no multisample targets.
+    if (batches_.empty()) return 1;
+    const auto format = modern ? kHdr : kColor;
+    const auto supported = modern ? pipelines_.surface.counts : pipelines_.classic.counts;
+    for (const UINT count : {4u, 2u, 1u}) {
+        if (count > std::max(1u, request) || count > ms_limit_ || !(supported & count)) continue;
+        if (ms_count_ == count && ms_format_ == format) return count;
+        if (ms_count_ > 1) {
+            // Only a setting or scene format change replaces the resources
+            // and descriptor in place. All frames share one ordered queue.
+            wait(sequence_);
+            ms_color_ = {};
+            ms_depth_ = {};
+            ms_count_ = 1;
+        }
+        if (count == 1) break;
+        auto desc = image_desc(width_, height_, format);
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        desc.SampleDesc.Count = count;
+        auto color = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if (color) ms_depth_ = depth_target(width_, height_, 3, true, count);
+        if (!color || !ms_depth_.image) {
+            ms_limit_ = count / 2; // Try the higher count again after a resize.
+            continue;
+        }
+        ms_color_.image = std::move(color);
+        ms_color_.attachment = attachment(rtv_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFrames + 2);
+        device_->CreateRenderTargetView(ms_color_.image.Get(), nullptr, ms_color_.attachment);
+        ms_format_ = format;
+        ms_count_ = count;
+        return count;
+    }
+    return 1;
 }
 
 void Renderer::modern_targets(const Effects& effects, Slot& slot) {
@@ -633,6 +770,7 @@ UINT64 Renderer::upload(Kind kind, const D3D12_RESOURCE_DESC& desc, Upload job) 
     resource.kind = kind;
     resource.size = image ? free_views_.back() : static_cast<UINT>(desc.Width);
     if (image) {
+        resource.mipped = desc.MipLevels > 1;
         resource.storage.gpu = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
         sample(resource.storage.gpu.Get(), desc.Format, resource.size, desc.MipLevels);
     } else {
@@ -786,14 +924,19 @@ void Renderer::prepare(const Frame& frame) {
     reflected_.clear();
     overlays_.clear();
     bool overlay = false;
+    // The classic path also accepts interleaved overlays. Resolve before the
+    // final contiguous UI list only, preserving all earlier draw ordering.
+    auto ui_start = frame.count;
+    while (ui_start && frame.draws[ui_start - 1].blend == Blend::Overlay) --ui_start;
+    const auto base = views_->GetGPUDescriptorHandleForHeapStart();
     for (UINT i = 0; i < frame.count; ++i) {
         const auto& draw = frame.draws[i];
         const auto& vb = resolve(draw.vertices.id, Kind::Vertices);
         const auto& ib = resolve(draw.indices.id, Kind::Indices);
         const auto& texture = resolve(draw.texture.id, Kind::Texture);
-        if (static_cast<UINT>(draw.blend) >= pipelines_.classic.size()) fail("invalid blend mode");
+        if (static_cast<UINT>(draw.blend) >= kBlendCount) fail("invalid blend mode");
         if (UINT64{draw.first_index} + draw.index_count > ib.size / sizeof(UINT)) fail("invalid index range");
-        auto* destination = &batches_;
+        auto* destination = i >= ui_start ? &overlays_ : &batches_;
         UINT width = frame.width, height = frame.height;
         if (effects) {
             if (draw.blend == Blend::Overlay) overlay = true;
@@ -807,8 +950,6 @@ void Renderer::prepare(const Frame& frame) {
                 destination = &reflected_;
                 width = std::max(1u, width / 2);
                 height = std::max(1u, height / 2);
-            } else if (overlay) {
-                destination = &overlays_;
             }
         }
         if (!draw.index_count) continue;
@@ -820,16 +961,29 @@ void Renderer::prepare(const Frame& frame) {
             rect.right = static_cast<LONG>(draw.x + std::min(draw.width, width - draw.x));
             rect.bottom = static_cast<LONG>(draw.y + std::min(draw.height, height - draw.y));
         }
-        auto srv = views_->GetGPUDescriptorHandleForHeapStart();
+        // Opaque depth depends only on position. Join adjacent material
+        // ranges after validation, preserving holes from frustum culling.
+        if (i < shadows && draw.blend == Blend::Opaque && !casters_.empty()) {
+            auto& last = casters_.back();
+            const auto& prev = *last.draw;
+            if (prev.blend == Blend::Opaque && last.indices == &ib && last.vertices == &vb &&
+                prev.vertex_offset == draw.vertex_offset && prev.first_index + last.count == draw.first_index &&
+                last.count % 3 == 0 && !std::memcmp(&last.clip, &rect, sizeof(rect)) &&
+                !std::memcmp(prev.transform, draw.transform, sizeof(draw.transform))) {
+                last.count += draw.index_count;
+                continue;
+            }
+        }
+        auto srv = base;
         srv.ptr += static_cast<UINT64>(texture.size) * stride_;
-        destination->push_back({&draw, &vb, &ib, srv, rect});
+        destination->push_back({&draw, &vb, &ib, srv, rect, draw.index_count, texture.mipped});
     }
 }
 
-void Renderer::draw(const Frame& frame, const Slot& slot) {
+void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
     auto* cmd = commands_.Get();
-    ID3D12DescriptorHeap* heaps[] = {views_.Get()};
-    cmd->SetDescriptorHeaps(1, heaps);
+    ID3D12DescriptorHeap* heaps[] = {views_.Get(), samplers_.Get()};
+    cmd->SetDescriptorHeaps(2, heaps);
     cmd->SetGraphicsRootSignature(pipelines_.root.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const auto viewport = [cmd](UINT w, UINT h) {
@@ -841,24 +995,41 @@ void Renderer::draw(const Frame& frame, const Slot& slot) {
         cmd->ClearRenderTargetView(color, clear, 0, nullptr);
         cmd->ClearDepthStencilView(depth.attachment, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     };
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto render = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    constexpr auto depth_write = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    const auto& depth = samples > 1 ? ms_depth_ : depth_;
+    const auto resolve = [&](ID3D12Resource* result, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        auto* source = ms_color_.image.Get();
+        cmd->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+        transition(cmd, source, render, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+        transition(cmd, result, before, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+        cmd->ResolveSubresource(result, 0, source, 0, ms_format_);
+        transition(cmd, result, D3D12_RESOURCE_STATE_RESOLVE_DEST, after);
+        transition(cmd, source, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, render);
+    };
+    const auto overlay = [&] {
+        if (overlays_.empty()) return;
+        cmd->OMSetRenderTargets(1, &slot.view, FALSE, &depth_.attachment);
+        draw_batches(overlays_, pipelines_.classic.at(1));
+    };
     if (!frame.effects) {
         viewport(width_, height_);
-        begin_color(slot.view, depth_, frame.clear);
-        draw_batches(batches_, pipelines_.classic);
+        begin_color(samples > 1 ? ms_color_.attachment : slot.view, depth, frame.clear);
+        draw_batches(batches_, pipelines_.classic.at(samples));
+        if (samples > 1) resolve(slot.color.Get(), render, render);
+        overlay();
         return;
     }
 
     const auto& effects = *frame.effects;
     cmd->SetGraphicsRootConstantBufferView(2, slot.environment.gpu->GetGPUVirtualAddress());
-    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    constexpr auto render = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    constexpr auto depth_write = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     if (effects.shadow_count) {
         transition(cmd, shadow_.image.Get(), sampled, depth_write);
         viewport(shadow_size_, shadow_size_);
         cmd->OMSetRenderTargets(0, nullptr, FALSE, &shadow_.attachment);
         cmd->ClearDepthStencilView(shadow_.attachment, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-        draw_batches(casters_, pipelines_.shadow);
+        draw_batches(casters_, pipelines_.shadow, true);
         transition(cmd, shadow_.image.Get(), depth_write, sampled);
     }
     cmd->SetGraphicsRootDescriptorTable(3, effects.shadow_count ? shadow_.sample : null_depth_);
@@ -871,42 +1042,41 @@ void Renderer::draw(const Frame& frame, const Slot& slot) {
         transition(cmd, mirror_.image.Get(), sampled, render);
         viewport(std::max(1u, width_ / 2), std::max(1u, height_ / 2));
         begin_color(mirror_.attachment, mirror_depth_, linear);
-        draw_batches(reflected_, pipelines_.surface);
+        draw_batches(reflected_, pipelines_.surface.at(1));
         transition(cmd, mirror_.image.Get(), render, sampled);
         cmd->SetGraphicsRootDescriptorTable(4, mirror_.sample);
     }
 
-    transition(cmd, scene_.image.Get(), sampled, render);
+    if (samples == 1) transition(cmd, scene_.image.Get(), sampled, render);
     viewport(width_, height_);
-    begin_color(scene_.attachment, depth_, linear);
-    draw_batches(batches_, pipelines_.surface);
-    transition(cmd, scene_.image.Get(), render, sampled);
+    begin_color(samples > 1 ? ms_color_.attachment : scene_.attachment, depth, linear);
+    draw_batches(batches_, pipelines_.surface.at(samples));
+    if (samples > 1) resolve(scene_.image.Get(), sampled, sampled);
+    else transition(cmd, scene_.image.Get(), render, sampled);
 
     cmd->OMSetRenderTargets(1, &slot.view, FALSE, nullptr);
-    transition(cmd, depth_.image.Get(), depth_write, sampled);
-    cmd->SetGraphicsRootDescriptorTable(3, depth_.sample);
+    transition(cmd, depth.image.Get(), depth_write, sampled);
+    cmd->SetGraphicsRootDescriptorTable(3, depth.sample);
     cmd->SetGraphicsRootDescriptorTable(5, scene_.sample);
-    cmd->SetPipelineState(pipelines_.post.Get());
+    cmd->SetPipelineState(samples > 1 ? pipelines_.ms_post.Get() : pipelines_.post.Get());
     const D3D12_RECT full{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
     cmd->RSSetScissorRects(1, &full);
     cmd->DrawInstanced(3, 1, 0, 0);
-    transition(cmd, depth_.image.Get(), sampled, depth_write);
-    if (!overlays_.empty()) {
-        cmd->OMSetRenderTargets(1, &slot.view, FALSE, &depth_.attachment);
-        draw_batches(overlays_, pipelines_.classic);
-    }
+    transition(cmd, depth.image.Get(), sampled, depth_write);
+    overlay();
 }
 
-void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& modes) {
+void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& modes, bool shadow) {
     auto* cmd = commands_.Get();
     const Batch* previous = nullptr;
+    const Batch* material = nullptr;
     ID3D12PipelineState* bound = nullptr;
     for (const auto& batch : batches) {
         const auto& item = *batch.draw;
         auto* pipeline = modes[static_cast<UINT>(item.blend)].Get();
-        if (&modes == &pipelines_.surface && item.blend == Blend::Additive) {
-            if (item.light[15] == 11.0f) pipeline = pipelines_.fire.Get();
-            if (item.light[15] == 12.0f) pipeline = pipelines_.spell.Get();
+        if (modes[kFire] && item.blend == Blend::Additive) {
+            if (item.light[15] == 11.0f) pipeline = modes[kFire].Get();
+            if (item.light[15] == 12.0f) pipeline = modes[kSpell].Get();
         }
         if (pipeline != bound) {
             cmd->SetPipelineState(pipeline);
@@ -922,15 +1092,21 @@ void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& mode
             const D3D12_INDEX_BUFFER_VIEW ib{address, batch.indices->size, DXGI_FORMAT_R32_UINT};
             cmd->IASetIndexBuffer(&ib);
         }
-        if (!previous || previous->texture.ptr != batch.texture.ptr)
-            cmd->SetGraphicsRootDescriptorTable(1, batch.texture);
-        cmd->RSSetScissorRects(1, &batch.clip);
+        if (!shadow || item.blend == Blend::Cutout) {
+            if (!material || material->texture.ptr != batch.texture.ptr)
+                cmd->SetGraphicsRootDescriptorTable(1, batch.texture);
+            if (!material || material->mipped != batch.mipped)
+                cmd->SetGraphicsRootDescriptorTable(6, batch.mipped ? material_sampler_ : linear_sampler_);
+            material = &batch;
+        }
+        if (!previous || std::memcmp(&previous->clip, &batch.clip, sizeof(batch.clip)))
+            cmd->RSSetScissorRects(1, &batch.clip);
         // Most zone batches share both the camera and the time-of-day lighting.
         if (!previous || std::memcmp(previous->draw->transform, item.transform, sizeof(item.transform)))
             cmd->SetGraphicsRoot32BitConstants(0, 16, item.transform, 0);
-        if (!previous || std::memcmp(previous->draw->light, item.light, sizeof(item.light)))
+        if (!shadow && (!previous || std::memcmp(previous->draw->light, item.light, sizeof(item.light))))
             cmd->SetGraphicsRoot32BitConstants(0, 16, item.light, 16);
-        cmd->DrawIndexedInstanced(item.index_count, 1, item.first_index, item.vertex_offset, 0);
+        cmd->DrawIndexedInstanced(batch.count, 1, item.first_index, item.vertex_offset, 0);
         previous = &batch;
     }
 }
@@ -945,6 +1121,9 @@ Status Renderer::submit(const Frame& frame) {
     auto& slot = slots_[index];
     retire(slot);
     if (frame.effects) modern_targets(*frame.effects, slot);
+    const UINT samples = scene_samples(frame.msaa, frame.effects != nullptr);
+    // The shared shader's spatial AA is the fallback for single-sample targets.
+    if (frame.effects && samples > 1) static_cast<float*>(slot.environment.mapped)[9 * 4 + 1] = 0.0f;
 
     ComPtr<ID3D12Resource> readback;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -960,7 +1139,7 @@ Status Renderer::submit(const Frame& frame) {
     copy_uploads();
     auto* color = slot.color.Get();
     transition(cmd, color, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    draw(frame, slot);
+    draw(frame, slot, samples);
     auto state = D3D12_RESOURCE_STATE_RENDER_TARGET;
     if (readback) {
         transition(cmd, color, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1036,6 +1215,6 @@ constexpr Backend kBackend{kAbi, sizeof(Backend), "dx12", create, destroy, Surfa
 } // namespace
 } // namespace hailstone::render::d3d12
 
-extern "C" __declspec(dllexport) const hailstone::render::rhi::Backend* hailstone_renderer_v2() {
+extern "C" __declspec(dllexport) const hailstone::render::rhi::Backend* hailstone_renderer_v3() {
     return &hailstone::render::d3d12::kBackend;
 }

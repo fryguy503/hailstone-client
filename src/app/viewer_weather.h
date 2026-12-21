@@ -11,11 +11,13 @@
 #include "assets/zone.h"
 #include "core/game_dir.h"
 #include "game/collision.h"
+#include "game/precipitation.h"
 #include "game/sky_clock.h"
 #include "game/sky_colours.h"
 #include "game/weather.h"
 #include "render/camera.h"
-#include "render/weather_renderer.h"
+#include "render/weather_look.h"
+#include "render/precipitation_style.h"
 
 namespace hailstone::app {
 

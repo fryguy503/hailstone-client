@@ -16,7 +16,7 @@ RendererChoice::RendererChoice(std::string_view name) : RendererChoice(name, pla
 
 RendererChoice::RendererChoice(std::string_view name, const std::filesystem::path& install)
     : shaders_(install / "shaders"), module_(RendererModule::load(install / "renderers", canonical(name))),
-      portable_(canonical(name) != "vulkan") {
+      scene_(module_.scene()) {
     const auto directory = install / "renderers";
     // Build the menu once. Looking for the three known files must never load unselected libraries.
     const auto installed = [&](Option option) {

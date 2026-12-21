@@ -25,10 +25,10 @@
 
 #include "assets/zone_fires.h"
 #include "game/particles.h"
-#include "render/particle_renderer.h"
 #include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render { class VkContext; class ParticleRenderer; struct FrameInfo; struct SceneLighting; }
 namespace hailstone::assets { struct Zone; }
 
 namespace hailstone::app {
@@ -51,6 +51,7 @@ public:
                   const assets::Zone& zone);
     ZoneParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path& shader_dir,
                   const assets::Zone& zone);
+    ~ZoneParticles();
     void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
 
     bool empty() const { return particles_.emitters().empty(); }

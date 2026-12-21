@@ -160,7 +160,8 @@
 #include "render/smaa.h"
 #include "render/spawn_renderer.h"
 #include "render/display.h"
-#include "app/portable_effects.h"
+#include "render/scene_bindings.h"
+#include "render/portable_effects.h"
 #include "render/portable_foliage.h"
 #include "render/portable_fx.h"
 #include "render/portable_horizon.h"
@@ -255,11 +256,11 @@ inline float ui_scale_setting(const ClientOptions& o, const Config& c) {
 
 // The upscaler provider is loaded before the Vulkan instance takes its requirements.
 // Read --upscaler here without applying run overrides to the saved config before first-start detection.
-inline std::unique_ptr<render::UpscalerProvider> start_upscaler_provider(const ClientOptions& o, const Config& c) {
+inline std::string start_upscaler_setting(const ClientOptions& o, const Config& c) {
     auto setting = c.get_string("display.upscaler", "off");
     for (const auto& [key, value] : o.display_settings)
         if (key == "display.upscaler") setting = value;
-    return render::load_upscaler_setting(setting, platform::upscalers_dir(), platform::cache_dir() / "upscalers");
+    return setting;
 }
 
 inline ui::ChatChannel chat_channel(net::ChatEvent::Kind k) {
@@ -300,7 +301,7 @@ public:
         if (auto commit = platform::private_commit_memory())
             line(std::format("memory checkpoint: {}: private commit {:.2f} MiB", phase, double(*commit) / mib));
         if (display_.portable()) return;
-        const auto heaps = display_.vulkan().heap_use();
+        const auto heaps = display_.heap_use();
         for (std::size_t i = 0; i < heaps.size(); ++i)
             line(std::format("memory GPU: {}: heap {} ({}), allocation bytes {:.2f} MiB, {} allocations", phase, i,
                              heaps[i].device_local ? "device-local" : "host", double(heaps[i].allocated) / mib,
@@ -329,8 +330,7 @@ public:
         ui::ImGuiLayerDesc desc{.scale_override = ui_scale_setting(options, config_),
                                 .ini_path = platform::imgui_ini(),
                                 .bundled_fonts_dir = platform::fonts_dir()};
-        if (auto* renderer = display_.portable()) return ui::ImGuiLayer(window_, *renderer, desc);
-        return ui::ImGuiLayer(window_, display_.vulkan(), desc);
+        return display_.bind([&](auto& device) { return ui::ImGuiLayer(window_, device, desc); });
     }
 
     explicit ClientApp(ClientOptions& options)
@@ -338,16 +338,11 @@ public:
           device_options_{.ray_light = config_.get_bool("display.ray_light", false)},
           choice_(options.renderer.empty() ? config_.get_string("display.renderer", "vulkan") : options.renderer),
           window_(choice_.window(window_desc(options, &config_))),
-          display_(choice_, window_, options.validation, [&] {
-              return render::make_with_provider_fallback(start_upscaler_provider(options, config_),
-                  [&](std::unique_ptr<render::UpscalerProvider> p) {
-                      return render::VkContext(window_, options.validation, std::move(p), device_options_);
-                  });
-          }),
+          display_(choice_, window_, options.validation, device_options_, start_upscaler_setting(options, config_)),
           ui_(make_ui(options)) {
         core::wipe(options.login_launch.ticket); // opts_ owns the only application copy now
         log_memory("startup: window, renderer, fonts");
-        if (!display_.portable()) display_.vulkan().screenshot_generated(options.screenshot_generated);
+        if (!display_.portable()) display_.screenshot_generated(options.screenshot_generated);
         apply_window_icon(window_);
         shader_dir_ = platform::shaders_dir();
         // A box set's other windows keep their window's mode, size and place per character, never in hailstone.ini
@@ -436,7 +431,7 @@ public:
         }
         world_objects_ = display_.make<WorldObjects>(game_, shader_dir_);
         if (!display_.portable()) {
-            spawn_renderer_ = std::make_unique<render::SpawnRenderer>(display_.vulkan(), shader_dir_);
+            spawn_renderer_ = display_.make_scene<render::SpawnRenderer>(shader_dir_);
             make_target_ring_renderer();
         }
         log_memory("startup: world objects");
@@ -1494,7 +1489,7 @@ public:
         log_memory("startup: spell particles");
         apply_particle_densities();
         if (!display_.portable()) {
-            weather_renderer_ = std::make_unique<render::WeatherRenderer>(display_.vulkan(), shader_dir_);
+            weather_renderer_ = display_.make_scene<render::WeatherRenderer>(shader_dir_);
         } else {
             portable_weather_ = std::make_unique<render::PortableWeather>(*display_.portable());
         }
@@ -1720,7 +1715,8 @@ private:
     // the loading screen. The connection, the game and the UI's state carry on. Throws when it gives up.
     // A new member that owns GPU objects (and is not per zone) must be reset and made again there.
     void recover_device();
-    void rebuild_device(const std::string& zone_name, bool all_art, render::VkContext::Vsync saved_vsync,
+    void release_scene_resources();
+    void rebuild_device(const std::string& zone_name, bool all_art, render::Vsync saved_vsync,
                         DeviceLossAction action);
     // The spell effects, bolts, emitters and glows (made at start, again when the game files change and after a lost
     // device).
@@ -1808,7 +1804,7 @@ private:
     // The floor game::WorldState::ground_npcs measures a spawn against: the zone's and the doors', the higher.
     std::optional<float> grounding_floor(const glm::vec3& p) const;
     void draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                         VkExtent2D extent, float far_plane, float dt, double seconds);
+                         render::Extent extent, float far_plane, float dt, double seconds);
     glm::vec3 actor_nameplate_head(const game::Spawn& spawn, glm::vec3 base) const;
     void receive_chat_bubble(const net::ChatEvent& event);
     void draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now);
@@ -2043,7 +2039,7 @@ private:
         scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
         scene.upscaler = graphics_at_start_->upscaler;
         // Frame generation (render/frame_gen.h): applied at once (the swapchain is made again); only with a temporal
-        // upscaler, which VkContext checks.
+        // upscaler, which the device checks.
         scene.frame_gen = config_.get_bool("display.frame_gen", false);
         std::string tonemap = config_.get_string("display.tonemap", "auto");
         scene.tonemap = tonemap != "auto" ? render::parse_tonemap(tonemap) : render::automatic_tonemap(lighting_mode_);
@@ -2213,8 +2209,7 @@ private:
     std::unique_ptr<render::PortableSky> portable_sky_;
     std::unique_ptr<render::PortableWeather> portable_weather_;
     std::unique_ptr<render::PortableActors> portable_actors_;
-    std::vector<render::rhi::Draw> portable_draws_;
-    PortableEffects portable_effects_;
+    render::PortableEffects portable_effects_;
     std::unique_ptr<render::PortableFoliage> portable_foliage_;
     std::unique_ptr<render::PortableHorizon> portable_horizon_;
     std::unique_ptr<render::PortableFx> portable_fire_;
@@ -2229,10 +2224,10 @@ private:
         render::HazeTarget haze;
         game::SceneLight light;
     };
-    void draw_portable(const SceneFrame& input, bool draw_hud);
-    void draw_vulkan(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap);
+    void draw_portable(const SceneFrame& input, render::FrameTarget& target);
+    void record_scene(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap);
 
-    // Declared after display_.vulkan(), so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
+    // Declared after display_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
     nameplates::Renderer native_nameplates_;
@@ -2251,11 +2246,10 @@ private:
     bool visible_head(OverlaySight& sight, const game::Spawn& spawn, glm::vec3 head, std::uint64_t time) const;
     bool chat_bubble_press_ = false;
     // The scene's draws recorded on the worker threads (render/scene_recorder.h; display.parallel_record), made in
-    // run(); after display_.vulkan(), so it goes before the device.
+    // run(); after display_, so it goes before the device.
     std::unique_ptr<render::SceneRecorder> scene_recorder_;
     // The shadow layers' draws recorded the same way (display.parallel_record), with buffers of their own.
     std::unique_ptr<render::SceneRecorder> shadow_recorder_;
-    std::vector<std::uint32_t> shadow_layers_; // this frame's shadow layers, kept for its capacity
     bool parallel_record_ = true;
     // draw_nameplates' lists, kept for their capacity (and the plates' strings for theirs): the first plate_count_.
     struct PlateEntry {
@@ -2820,7 +2814,7 @@ private:
     int shadow_clip_plane_ = game::kDefaultShadowClipPlane;
     // The 3D view's rectangle (/viewport, display.viewport; the original keeps it in the UI ini's ViewPort section):
     // kept as typed, and where it falls this frame in window coordinates (the whole window without one, or out of the
-    // game). The scene is drawn there (render::VkContext::set_scene_rect); the windows stay over the whole window.
+    // game). The scene is drawn there (render::set_scene_rect); the windows stay over the whole window.
     std::optional<game::Viewport> viewport_;
     render::WindowView view_area_;
     render::Extent logical_window_;

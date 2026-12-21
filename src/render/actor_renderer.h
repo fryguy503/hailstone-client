@@ -31,6 +31,7 @@
 #include "game/spawn_animation.h"
 #include "game/world_state.h"
 #include "render/actor_constants.h"
+#include "render/actor_draw.h"
 #include "render/actor_dress_queue.h"
 #include "render/actor_lamps.h"
 #include "render/actor_layers.h"
@@ -43,59 +44,13 @@
 #include "render/scene_lighting.h"
 #include "render/texture_claims.h"
 #include "render/vk_context.h"
+#include "render/vulkan/frame_buffers.h"
 
 namespace hailstone::game {
 struct ViewDistance;
 }
 
 namespace hailstone::render {
-
-// One model to draw.
-struct ActorDraw {
-    const assets::CharacterModel* model = nullptr;
-    // Geometry to draw (an appearance from CharacterLibrary::dress), or
-    // nullptr for the model's default geometry.
-    const assets::CharacterMesh* mesh = nullptr;
-    glm::vec3 position{0.0f}; // model origin, world coordinates
-    float yaw = 0.0f;         // radians, counterclockwise from +X (the model's front)
-    float scale = 1.0f;
-    // Current clip and time; when blend < 1, the pose is mixed from
-    // previous_clip at previous_time (weight 1 - blend).
-    const assets::AnimationClip* clip = nullptr;
-    float time = 0.0f;
-    bool loop = true;
-    bool holding = false; // game::holds_item: the clips are the model's holding variants (CharacterModel::clip)
-    assets::PackState pack; // what an animation pack's rules read (style, combat): CharacterModel::clip
-    std::shared_ptr<const assets::PackChooser> pack_plays; // keeps pack.chooser alive while the draw is kept
-    const assets::AnimationClip* previous_clip = nullptr;
-    float previous_time = 0.0f;
-    bool previous_loop = true; // the previous clip's loop flag: a played-out one-shot holds its last frame
-    float blend = 1.0f;
-    // The upper body's own animation (render/actor_layers.h: an action over the legs): when `upper_clip` is set,
-    // the bones `bone_groups` puts in game::kUpperBones are posed from it (blended the same way), the others from
-    // `clip`. Unset: the whole body plays `clip`.
-    const assets::AnimationClip* upper_clip = nullptr;
-    float upper_time = 0.0f;
-    bool upper_loop = true;
-    const assets::AnimationClip* upper_previous_clip = nullptr;
-    float upper_previous_time = 0.0f;
-    bool upper_previous_loop = true;
-    float upper_blend = 1.0f;
-    const std::vector<std::uint8_t>* bone_groups = nullptr; // per bone of the model (game/anim_layers.h)
-    // A rider hangs from its mount's dag 0xe (PlayerClient_AttachRiderToMount, the actor vtable +0x1b8): its
-    // model's world matrix is the bone's world matrix (`parent`, the mount's scale included; ActorRenderer::seat_rider);
-    // its own scale, position and yaw are unused.
-    bool attached = false;
-    glm::mat4 parent{1.0f};
-    float alpha = 1.0f; // actor visibility supplied by its owner, independent of material opacity
-    // An M2 creature's live bones (assets::LiveBone): the scene's clock its global sequences keep, and the camera's
-    // view (the world to the eye) its billboards face; unset, they are not turned.
-    std::uint32_t global_ms = 0;
-    std::optional<glm::mat4> camera_view;
-    // Who this is from frame to frame (a spawn's id + 1), for its motion under the temporal upscaler: its bones a frame
-    // ago are drawn beside this frame's (ActorRenderer::prepare). 0: none kept, it moves with the camera only.
-    std::uint64_t motion_key = 0;
-};
 
 struct ActorRenderStats {
     ActorModelQueue::Stats model_lookups;
@@ -181,7 +136,9 @@ public:
     std::shared_ptr<const assets::CharacterModel> model_for(const game::Spawn& spawn) { return choose_model(spawn).model; }
     // The model origin's height above the spawn's z at the actor scale `scale` (SetHeights' +0x31c, a spawn's
     // heights.model_scale): 0 for WLD models, the ROOT_BONE drop for EQG ones (game/spawn_heights.h).
-    static float model_z_offset(const assets::CharacterModel& model, float scale, const game::HeightTables* tables);
+    static float model_z_offset(const assets::CharacterModel& model, float scale, const game::HeightTables* tables) {
+        return actor_model_z_offset(model, scale, tables);
+    }
     // New appearances are built on a worker thread (dressing, reading their textures and building their mips: 10 to
     // 30 ms each in a busy zone); the main thread applies the finished ones in prepare_spawns, putting their meshes
     // and textures up for the GPU. The time a frame may spend applying them, in milliseconds; the rest wait for the
@@ -412,12 +369,14 @@ public:
     bool drawn_name_position(std::uint32_t id, glm::vec3& position) const;
     static bool name_position(const ActorDraw& actor, glm::vec3& position);
     // A bone's world matrix for an instance in its pose (the model viewer's draws).
-    static bool bone_world(const ActorDraw& a, int bone, glm::mat4& world);
+    static bool bone_world(const ActorDraw& a, int bone, glm::mat4& world) { return actor_bone_world(a, bone, world); }
     // An instance's own world matrix (drawn_transform's, for the model viewer's draws).
-    static glm::mat4 draw_matrix(const ActorDraw& a) { return instance_matrix(a); }
+    static glm::mat4 draw_matrix(const ActorDraw& a) { return actor_draw_matrix(a); }
     // Seats `rider` on `mount` as it is posed (PlayerClient_AttachRiderToMount): on the mount's dag 0xe
     // (CharacterModel::mount_point_bone). False, leaving the rider as it is, when the mount has no such dag.
-    static bool seat_rider(const ActorDraw& mount, ActorDraw& rider, const game::HeightTables* tables);
+    static bool seat_rider(const ActorDraw& mount, ActorDraw& rider, const game::HeightTables* tables) {
+        return actor_seat_rider(mount, rider, tables);
+    }
     // The top of a seated rider (attached by seat_rider): its model's rest-pose top in the mount's bone frame it is
     // drawn in, where a standing actor's is its spawn's place plus that top. False when `a` is not seated.
     static bool rider_top(const ActorDraw& a, glm::vec3& top);
@@ -427,7 +386,7 @@ public:
     // bones from upper_clip when it has one), model space.
     static void pose_bones(const ActorDraw& a, std::vector<assets::BonePose>& local,
                            std::vector<assets::BonePose>& previous, std::vector<glm::mat4>& world);
-    static PoseInput pose_input(const ActorDraw& a); // what pose_bones poses
+    static PoseInput pose_input(const ActorDraw& a) { return actor_pose_input(a); }
     // /debug_animinfo: describe_pose of the spawn as last drawn (render/actor_layers.h), empty when it was not drawn.
     // Main thread only.
     std::vector<std::string> describe_animation(std::uint32_t id) const;
@@ -472,11 +431,11 @@ public:
     static void pose_instances(std::span<const ActorDraw> actors, std::span<PoseJob> jobs, std::span<glm::mat4> bones);
     // Whether it stands: drawn in its stand (P01) or idle (O01) clip, or the rest pose; eqgame's STND and IDLE
     // animations (app/actor_emitters.h: the model emitters those start). False when it was not drawn.
-    static bool standing(const ActorDraw& a);
+    static bool standing(const ActorDraw& a) { return actor_standing(a); }
     bool drawn_standing(std::uint32_t id) const;
     // Whether the actor drawn last was playing the clip `code` (its whole body or its upper body), and how far in.
     bool drawn_playing(std::uint32_t id, std::string_view code, float& time) const;
-    static bool playing(const ActorDraw& a, std::string_view code, float& time);
+    static bool playing(const ActorDraw& a, std::string_view code, float& time) { return actor_playing(a, code, time); }
     // The clip the actor drawn last played with its whole body, its time and loop, and its drawn scale; false when it
     // was not drawn or had no clip.
     // Whether an instance's parts take their look from its clips (an M2 creature's: AnimationClip::part_looks): its
@@ -609,7 +568,7 @@ private:
     std::unordered_map<const assets::CharacterModel*, std::vector<std::uint8_t>> bone_groups_;
 
     // An instance's placement.
-    static glm::mat4 instance_matrix(const ActorDraw& a);
+    static glm::mat4 instance_matrix(const ActorDraw& a) { return actor_draw_matrix(a); }
 
     // A texture a part draws with, and how it is read (a colour texture, or a texture pack's map of `name`).
     struct TextureRef {

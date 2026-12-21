@@ -3,20 +3,16 @@
 
 namespace hailstone::app::client_internal {
 
-void ClientApp::draw_portable(const SceneFrame& input, bool draw_hud) {
+void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& target) {
     const bool in_game = input.in_game, pre_game = input.pre_game;
     const float dt = input.dt, sky_hour = input.sky_hour, far_plane = input.view.far_plane;
     const double seconds = input.seconds;
     const bool show_sky = input.show_sky;
     if (portable_zone_) portable_zone_->set_scene_light(input.light);
-    auto& draws = portable_draws_;
-    draws.clear();
-    const auto size = display_.swapchain_extent();
-    if (!size.width || !size.height) {
-        update_scene_particles(dt, in_game, pre_game, camera_.position);
-        ui_.end_frame_without_render();
-        return;
-    }
+    auto& draws = *target.draws;
+    const auto size = target.size;
+    if (in_game && conn_) conn_->take_level_effect_cues();
+    if (in_game) update_precipitation(dt, sky_hour);
     if (automation_) automation_->world_unavailable();
     const auto width = static_cast<int>(size.width), height = static_cast<int>(size.height);
     const render::rhi::Effects* passes = nullptr;
@@ -33,11 +29,13 @@ void ClientApp::draw_portable(const SceneFrame& input, bool draw_hud) {
             !assets::is_water_type(camera_region_))
             portable_horizon_->append(draws, vp, camera_.position, input.haze.length, weather_look_.storm);
         const auto instances = draws.size();
+        std::span<const render::Box> foliage_bounds;
         if (input.modern && grass_ && portable_foliage_) {
             update_flora_cover();
             portable_foliage_->set_reach(flora_reach_);
             portable_foliage_->set_density(static_cast<float>(grass_density_) / 100.0f);
             portable_foliage_->append(draws, vp, camera_.position);
+            foliage_bounds = portable_foliage_->draw_bounds();
         }
         if (world_objects_) world_objects_->append(draws, vp, camera_.position, seconds, input.modern);
         moving_fires_.clear();
@@ -102,21 +100,17 @@ void ClientApp::draw_portable(const SceneFrame& input, bool draw_hud) {
                     render::lightning_haze(input.haze.color * input.haze_scale, weather_look_.flash, weather_look_.storm));
             render::set_weather(lighting, weather_look_);
             passes = portable_effects_.compose(draws, *portable_zone_, instances, camera_, projection, width, height, seconds,
-                                               display_.scene_options(), lighting, grade, sky, weather_look_.storm);
+                                               display_.scene_options(), lighting, grade, sky, weather_look_.storm,
+                                               foliage_bounds);
         }
     }
-    if (draw_hud && in_game && ui_.visible()) draw_nameplate_personal(ui_host_);
-    ui_.render(draws);
-    if (draw_hud && lua_ui_ && ui_.visible()) lua_ui_->after_render();
-    perf_ui_.mark(FramePhase::Record);
-    const auto background = input.view.fog_color;
-    const float clear[4]{background.x, background.y, background.z, 1.0f};
-    const float black[4]{0.0f, 0.0f, 0.0f, 1.0f};
-    const auto outcome = display_.present(draws, (in_game || pre_game) ? clear : black, passes);
-    perf_ui_.set_outcome(outcome);
-    perf_ui_.mark(FramePhase::Present);
-    settle_frame_.scene = in_game && outcome.presented;
-    update_zone_settle();
+    target.effects = passes;
+    if (in_game || pre_game) {
+        const auto color = input.view.fog_color;
+        target.clear[0] = color.x;
+        target.clear[1] = color.y;
+        target.clear[2] = color.z;
+    }
 }
 
 } // namespace hailstone::app::client_internal

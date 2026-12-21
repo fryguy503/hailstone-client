@@ -111,6 +111,10 @@ TEST_CASE("Portable foliage: native crossed atlas plant, cached buffers and view
         CHECK(draws[0].light[15] == 5);
         REQUIRE(trace.vertices.size() == 8);
         REQUIRE(trace.indices.size() == 12);
+        REQUIRE(plants.draw_bounds().size() == 1);
+        const auto& box = plants.draw_bounds().front();
+        CHECK(box.min == glm::vec3(-0.5f, -0.5f, 0));
+        CHECK(box.max == glm::vec3(0.5f, 0.5f, 1));
         CHECK(trace.vertices[0].x == -0.5f);
         CHECK(trace.vertices[4].y == -0.5f);
         CHECK(trace.vertices[0].u == 0.5f);
@@ -133,6 +137,7 @@ TEST_CASE("Portable foliage: native crossed atlas plant, cached buffers and view
         draws.clear();
         CHECK(plants.append(draws, vp, glm::vec3(2000)) == 0);
         CHECK(draws.empty());
+        CHECK(plants.draw_bounds().empty());
         CHECK(trace.live == 2);
     }
     CHECK(trace.live == 0);
@@ -163,6 +168,13 @@ TEST_CASE("Portable foliage: density changes keep surviving blades on the same s
         CHECK(draws[0].blend == rhi::Blend::Opaque);
         CHECK(draws[0].index_count == lawn_lod_blades(0) * 3);
         REQUIRE(trace.vertices.size() == draws[0].index_count);
+        REQUIRE(plants.draw_bounds().size() == 1);
+        const auto& box = plants.draw_bounds().front();
+        for (const auto& v : trace.vertices) {
+            const glm::vec3 p(v.x, v.y, v.z);
+            CHECK(glm::all(glm::greaterThanEqual(p, box.min)));
+            CHECK(glm::all(glm::lessThanEqual(p, box.max)));
+        }
         const auto& a = trace.vertices[0];
         const auto& b = trace.vertices[1];
         const float x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f;
@@ -258,6 +270,9 @@ TEST_CASE("Portable foliage: offline prewarming settles more tiles than a frame 
     plants.prewarm(vp, eye);
     CHECK(plants.append(draws, vp, eye) == 8);
     CHECK(draws.size() == 8);
+    REQUIRE(plants.draw_bounds().size() == draws.size());
+    for (std::size_t i = 0; i < draws.size(); ++i)
+        CHECK(plants.draw_bounds()[i].min.x == static_cast<float>(i) * flora.tile_size - 0.5f);
     CHECK(trace.next == uploads);
     plants.prewarm(vp, glm::vec3(0, 0, std::numeric_limits<float>::quiet_NaN()));
     CHECK(trace.next == uploads);

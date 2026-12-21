@@ -33,6 +33,7 @@
 #include "render/point_shadows.h"
 #include "render/scene_lighting.h"
 #include "render/vk_context.h"
+#include "render/vulkan/frame_buffers.h"
 
 namespace hailstone::assets { struct Mesh; }
 namespace hailstone::game { struct ViewDistance; }

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <unordered_set>
 #include <vector>
 
@@ -14,6 +15,7 @@
 namespace hailstone::render {
 
 class Renderer;
+struct ActorDraw;
 
 // One per zone. The renderer must outlive the actors. Models, appearances and texture
 // pixels are prepared on a worker. Only the renderer thread creates and releases handles.
@@ -48,6 +50,10 @@ public:
     // previous frame's skinned vertex buffer.
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& eye,
                 const game::WorldState& world, std::uint32_t hidden_id, double seconds, bool modern = false);
+    // Model tools only. Resolve explicit immutable meshes and materials synchronously, retaining
+    // their uploads for this batch. As with append, submit the draws before the next call.
+    void append_models(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj,
+                       std::span<const ActorDraw> models, double seconds, bool modern);
     bool ready() const; // All requested looks settled, including absent models.
     std::size_t instances() const; // Visible actors emitted by the last append.
     void wait_idle(); // Loading tools and tests only. The next append collects completed work.

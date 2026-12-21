@@ -4,47 +4,193 @@
 
 #include "core/file_writer.h"
 #include "render/readback.h"
+#include "platform/paths.h"
+#include "render/scene_bindings.h"
+#include "render/scene_device.h"
 
 namespace hailstone::render {
 
-VkContext& Display::vulkan() const {
-    if (!native_) throw std::logic_error("A Vulkan pass was requested on a portable renderer");
-    return *native_;
+namespace {
+
+std::unique_ptr<UpscalerProvider> provider(std::string_view name) {
+    return load_upscaler_setting(name, platform::upscalers_dir(), platform::cache_dir() / "upscalers");
 }
 
-void Display::set_vsync(VkContext::Vsync mode) {
-    if (native_) native_->set_vsync(mode);
-    else if ((mode == VkContext::Vsync::Off) != (vsync_ == VkContext::Vsync::Off)) reset_ = true;
+} // namespace
+
+Display::Display(RendererChoice& choice, platform::Window& window, bool validation,
+                 DeviceOptions options, std::string_view setting)
+    : window_(window), validation_(validation) {
+    if (choice.portable()) {
+        renderer_ = choice.start(window, true, validation);
+        renderer_->defer_recovery();
+        description_ = std::string(renderer_->name());
+    } else {
+        scene_ = std::make_unique<SceneDevice>(window, validation, options, provider(setting), default_vk_context_io());
+    }
+}
+
+Display::~Display() = default;
+
+VkContext& SceneBindings::context(Display& display) {
+    if (!display.scene_) throw std::logic_error("Selected renderer does not record native scene commands");
+    return display.scene_->context;
+}
+
+void Display::release_device(DeviceOptions& options) {
+    if (scene_) {
+        options.disable_sharing |= scene_->context.sharing_disabled();
+        scene_->discard(window_);
+    }
+}
+
+void Display::recreate(DeviceOptions options, std::string_view setting) {
+    if (scene_) {
+        scene_->recreate(window_, validation_, options, provider(setting), default_vk_context_io());
+    } else {
+        renderer_->restart(vsync_ != Vsync::Off);
+        loss_.clear();
+        reset_ = vsync_changed_ = false;
+    }
+}
+
+void Display::note_device_lost(std::string_view reason) {
+    if (scene_) scene_->context.note_device_lost(reason);
+    else loss_ = reason.empty() ? "device lost" : reason;
+}
+
+void Display::simulate_device_lost() {
+    if (scene_) scene_->context.simulate_device_lost();
+    else note_device_lost("simulated loss");
+}
+
+void Display::request_renderer_restart(std::string_view reason) {
+    if (scene_) scene_->context.request_renderer_restart(reason);
+    else reset_ = true;
+}
+
+void Display::set_scene_options(const SceneOptions& options, const std::filesystem::path& shaders) {
+    if (scene_) scene_->context.set_scene_options(options, shaders);
+    else {
+        options_ = options;
+        renderer_->set_msaa(options.msaa);
+    }
+}
+
+void Display::set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint) {
+    if (scene_) scene_->context.set_zone_post_effects(levels, tint);
+}
+
+void Display::set_scene_rect(ViewRect r) {
+    if (scene_) scene_->context.set_scene_rect({{r.offset.x, r.offset.y}, {r.extent.width, r.extent.height}});
+}
+
+ViewRect Display::active_scene_rect() const {
+    if (!scene_) return {{}, swapchain_extent()};
+    const auto r = scene_->context.active_scene_rect();
+    return {{r.offset.x, r.offset.y}, {r.extent.width, r.extent.height}};
+}
+
+Extent Display::swapchain_made_for() const {
+    if (!scene_) return swapchain_extent();
+    const auto size = scene_->context.swapchain_made_for();
+    return {size.width, size.height};
+}
+
+std::optional<FrameTarget> Display::acquire(bool timing) {
+    if (scene_) {
+        auto* frame = scene_->acquire(timing);
+        if (!frame) return std::nullopt;
+        return FrameTarget{{frame->extent.width, frame->extent.height}, frame};
+    }
+    const auto size = swapchain_extent();
+    if (!size.width || !size.height) return std::nullopt;
+    draws_.clear();
+    return FrameTarget{size, nullptr, &draws_};
+}
+
+FrameOutcome Display::submit(FrameTarget& target) {
+    if (scene_) return scene_->context.end_frame(*target.recording);
+    return present(target);
+}
+
+bool Display::device_lost() const { return scene_ ? scene_->context.device_lost() : !device_lost_reason().empty() || reset_; }
+bool Display::restart_requested() const {
+    return scene_ ? scene_->context.restart_requested() : device_lost_reason().empty() && reset_;
+}
+const std::string& Display::device_lost_reason() const {
+    if (scene_) return scene_->context.device_lost_reason();
+    return loss_.empty() ? renderer_->device_lost_reason() : loss_;
+}
+const std::string& Display::gpu_name() const { return scene_ ? scene_->context.gpu_name() : description_; }
+const std::string& Display::gpu_description() const {
+    return scene_ ? scene_->context.gpu_description() : description_;
+}
+GpuProfile Display::gpu_profile() const { return scene_ ? scene_->context.gpu_profile() : GpuProfile{}; }
+std::vector<HeapUse> Display::heap_use() const {
+    return scene_ ? scene_->context.heap_use() : std::vector<HeapUse>{};
+}
+std::uint64_t Display::frames_begun() const { return scene_ ? scene_->context.frames_begun() : last_.count; }
+PresentStamp Display::last_present() const { return scene_ ? scene_->context.last_present() : last_; }
+const SceneOptions& Display::scene_options() const { return scene_ ? scene_->context.scene_options() : options_; }
+Vsync Display::vsync() const { return scene_ ? scene_->context.vsync() : vsync_; }
+const UpscalerProvider* Display::upscaler_provider() const {
+    return scene_ ? scene_->context.upscaler_provider() : nullptr;
+}
+const UpscalerProvider* Display::active_upscaler_provider() const {
+    return scene_ ? scene_->context.active_upscaler_provider() : nullptr;
+}
+std::uint64_t Display::gpu_sections_serial() const { return scene_ ? scene_->context.gpu_sections_serial() : 0; }
+FrameGenStats Display::frame_gen_stats() const {
+    return scene_ ? scene_->context.frame_gen_stats() : FrameGenStats{};
+}
+std::span<const GpuSection> Display::gpu_sections() const {
+    return scene_ ? scene_->context.gpu_sections() : std::span<const GpuSection>{};
+}
+bool Display::hud_cache_supported() const { return scene_ && scene_->context.hud_cache_supported(); }
+bool Display::hud_cache_valid() const { return scene_ && scene_->context.hud_cache_valid(); }
+bool Display::hud_cache_refresh_pending() const { return scene_ && scene_->context.hud_cache_refresh_pending(); }
+bool Display::timestamp_capable() const { return scene_ && scene_->context.timestamp_capable(); }
+bool Display::memory_budget() const { return scene_ && scene_->context.caps().memory_budget; }
+void Display::invalidate_hud_cache() { if (scene_) scene_->context.invalidate_hud_cache(); }
+void Display::wait_idle() { if (scene_) scene_->context.wait_idle(); }
+void Display::reset_history() { if (scene_) scene_->context.reset_history(); }
+void Display::screenshot_generated(bool on) { if (scene_) scene_->context.screenshot_generated(on); }
+
+void Display::set_vsync(Vsync mode) {
+    if (scene_) scene_->context.set_vsync(mode);
+    else if ((mode == Vsync::Off) != (vsync_ == Vsync::Off)) vsync_changed_ = true;
     vsync_ = mode;
 }
 
-VkExtent2D Display::swapchain_extent() const {
-    if (native_) return native_->swapchain_extent();
-    VkExtent2D extent{};
+Extent Display::swapchain_extent() const {
+    if (scene_) {
+        const auto extent = scene_->context.swapchain_extent();
+        return {extent.width, extent.height};
+    }
+    Extent extent{};
     window_.framebuffer_size(extent.width, extent.height);
     return extent;
 }
 
-bool Display::request_screenshot(std::filesystem::path path, std::uint32_t max_width, VkContext::ScreenshotMode mode) {
-    if (native_) return native_->request_screenshot(std::move(path), max_width, mode);
+bool Display::request_screenshot(std::filesystem::path path, std::uint32_t max_width, ScreenshotMode mode) {
+    if (scene_) return scene_->context.request_screenshot(std::move(path), max_width, mode);
     screenshot_ = std::move(path);
     max_width_ = max_width;
-    automatic_ = mode == VkContext::ScreenshotMode::Automatic;
+    automatic_ = mode == ScreenshotMode::Automatic;
     return !screenshot_.empty();
 }
 
-FrameOutcome Display::present(std::span<const rhi::Draw> draws, const float (&clear)[4],
-                              const rhi::Effects* effects) {
-    const auto [width, height] = swapchain_extent();
-    if (!width || !height) return {};
-    if (reset_) {
-        renderer_->restart(vsync_ != VkContext::Vsync::Off);
-        reset_ = false;
+FrameOutcome Display::present(const FrameTarget& target) {
+    const auto [width, height] = target.size;
+    if (vsync_changed_ && !device_lost()) {
+        renderer_->restart(vsync_ != Vsync::Off);
+        vsync_changed_ = false;
     }
     std::vector<std::byte> capture;
     if (!screenshot_.empty()) capture.resize(std::size_t(width) * height * 4);
     const auto pixels = std::span(reinterpret_cast<std::uint8_t*>(capture.data()), capture.size());
-    if (!renderer_->present(width, height, draws, clear, pixels, effects)) return {};
+    if (!renderer_->present(width, height, *target.draws, target.clear, pixels, target.effects)) return {};
     ++last_.count;
     last_.at = std::chrono::steady_clock::now();
     if (!capture.empty()) {

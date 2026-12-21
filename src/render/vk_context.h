@@ -20,6 +20,8 @@
 
 #include "platform/window_vulkan.h"
 #include "render/ao_view.h"
+#include "render/scene_options.h"
+#include "render/device_status.h"
 #include "render/render_quality.h"
 #include "render/debug_labels.h"
 #include "render/frame_gen.h"
@@ -58,13 +60,6 @@ struct VkContextIO {
 };
 VkContextIO default_vk_context_io();
 
-// Selected before Vulkan device creation. Keep these choices through
-// renderer recovery even if a restart-only setting has since changed.
-struct DeviceOptions {
-    bool disable_sharing = false;
-    bool ray_light = false;
-};
-
 // Optional device capabilities the renderers adapt to.
 struct DeviceCaps {
     bool ray_light = false; // opt-in ray queries for the zone irradiance grid
@@ -95,132 +90,6 @@ struct DeviceCaps {
     // enabled with the device): the zone's light can be worked out in blocks of pixels.
     bool shading_rate = false;
 };
-
-// How the scene is drawn and shown. The scene renders in linear colour into a floating-point target (multisampled
-// when msaa > 1), which a full-screen pass tonemaps into the swapchain before the UI is drawn on top.
-// The most MSAA samples the scene is drawn with: a request for more (display.msaa 8, --msaa 8) is drawn at this.
-inline constexpr std::uint32_t kMaxMsaa = 4;
-
-// The zone viewer's AO test switches (src/app/main.cpp --ao-mip-bias, --ao-mip-levels, --ao-reference, --ao-term);
-// never set by the client.
-struct AoTestOptions {
-    // The depth mips' bias (shaders/ao_depth_mips.glsl ao_mip_level); below 0 its default (kAoMipBias), 16 or more
-    // no mips.
-    int mip_bias = -1;
-    // The AO takes every turn of the 4 x 4 pattern at every pixel from the full-size depth: the converged kernel the
-    // pattern and its filter approximate. Slow; for comparisons.
-    bool reference = false;
-    // The highest depth mip level a sample may read (ao_mip_level's max_level); below 0 all of them
-    // (kAoDepthMipLevels), 0 none.
-    int mip_levels = -1;
-    // The picture is the filtered AO term alone (white where nothing occludes), stored as round(255 x term) in an
-    // 8-bit screenshot. Without a temporal upscaler only.
-    bool term = false;
-};
-
-struct SceneOptions {
-    std::uint32_t msaa = 4;         // samples per pixel; cut to kMaxMsaa and to what the device supports
-    Tonemap tonemap = Tonemap::None;
-    float exposure = 0.0f;          // EV: the scene is scaled by 2^exposure before the tonemap
-    bool dither = true;             // break up banding in fog and sky gradients
-    std::uint32_t shadow_size = 2048; // texels per side of each shadow cascade (render/shadows.h); 0: no shadows
-    // The zone lights' shadows (render/point_shadows.h): how many lights (at most kMaxPointShadows; 0 none) and the
-    // texels per side of each cube face.
-    std::uint32_t light_shadows = 8;
-    std::uint32_t light_shadow_size = 512;
-    bool ambient_occlusion = true;    // screen-space AO (shaders/ao.frag) in frames that give set_ao_view
-    float ao_strength = 0.85f;        // how far the AO darkens the scene (0..1)
-    // Half-size AO (display.ao_half; the modern lighting, with ambient_occlusion on): the AO is worked out for one
-    // pixel of every 2 x 2 block and brought up to the scene's size by depth. On by default; off draws the sharper
-    // full-size AO.
-    bool ao_half = true;
-    bool distance_blur = true;        // soften the far distance a little, with the AO's frames
-    // Draw the opaque geometry depth-only first, then colour it with the depth test equal and no depth write
-    // (render/zone_renderer.cpp draw_depth): a pixel covered by several surfaces is shaded once.
-    bool depth_prepass = false;
-    // Keep the far sun cascades between frames (render/shadows.h ShadowCascadeCache), drawing them every few frames.
-    bool shadow_keep = true;
-    // Bright light spreading into its surroundings (0 off .. 1 strong), with the AO's frames: a chain of
-    // half-size levels of the scene (shaders/bloom_down.frag, bloom_up.frag) mixed in before the tonemap.
-    float bloom = 0.5f;
-    // The picture's grade after the tonemap, in display values (the UI is not graded): brightness is added (0 none),
-    // contrast scales around mid grey (1 none), gamma bends the curve (1 none, above 1 brighter shadows).
-    float brightness = 0.0f;
-    float contrast = 1.0f;
-    float gamma = 1.0f;
-    // The modern look's colour grade (set_color_grade; display.color_grade): by the time of day, the weather and the
-    // zone's mood.
-    bool color_grade = true;
-    // The 3D view drawn at this share of its size on each side (display.render_scale, kMinRenderScale..1) and brought up to it by
-    // FSR 1 (shaders/fsr_easu.frag, sharpened by fsr_rcas.frag at `sharpness`, 0 none .. 1 the most); 1 draws it
-    // at its own size, without them.
-    float render_scale = 1.0f;
-    float sharpness = 0.5f;
-    // How the view is brought up to its size (render/temporal.h, display.upscaler). Taa draws with one sample
-    // whatever msaa says, jitters the scene's projection each frame (projection_jitter) and resolves it into a
-    // history at the view's size; `sharpness` then sharpens that with RCAS (0 none). Fsr3 does the same with AMD
-    // FSR 3.1's upscaler in place of the resolve, sharpened by the same RCAS; Taa where DeviceCaps::fsr3 is false.
-    // External runs the upscaler provider VkContext was made with in FSR 3.1's place (Fsr3, then Taa, without one).
-    Upscaler upscaler = Upscaler::Fsr1;
-    // SMAA 1x on the finished picture (render/smaa.h, display.smaa): after the tonemap and the grade, before the UI,
-    // and below a render scale of 100 before FSR 1's upscale. Only with one sample and no temporal upscaler
-    // (smaa_running); a change applies at the next frame, no restart.
-    SmaaPreset smaa = SmaaPreset::Off;
-    // Frame generation (render/frame_gen.h, display.frame_gen): a frame made between each two real ones from the
-    // temporal upscaler's motion and depth, presented before the real one, the UI drawn sharp over both. Only with a
-    // temporal upscaler; the swapchain then keeps vertical sync (FIFO paces the two frames) and one more image.
-    bool frame_gen = false;
-    // Classic and Smooth Classic still use depth, including rings and particles.
-    bool modern_lighting = true;
-    // The zone's light in a pass of its own at this rate (render/zone_light_pass.h, display.zone_light), where it can
-    // run: the device's shading rate (DeviceCaps::shading_rate), one sample, the depth pre-pass and the modern
-    // lighting, with any upscaler; else, and Off, the zone's colour pass works it out as before.
-    ZoneLightRate zone_light = ZoneLightRate::Off;
-    // Character Lamp Light (render/actor_lamps.h, display.actor_lamps): Fast works the far zone lamps without a shadow
-    // out once per character (the modern lighting only); Exact every lamp at every pixel. The game's setting defaults
-    // to Fast; a scene with no setting (the viewer without --actor-lamps) draws Exact.
-    ActorLampLight actor_lamps = ActorLampLight::Exact;
-    RenderQuality quality{};
-    AoTestOptions ao_test;
-    // The renderer module draws directly in display-space RGBA8. Keep blending and capture in that format.
-    bool raw_output = false;
-
-    // Applied only to the session's copy, before the replacement pipelines choose a sample count.
-    void limit_after_device_loss() {
-        quality = {};
-        frame_gen = false;
-        upscaler = Upscaler::Fsr1;
-        zone_light = ZoneLightRate::Off;
-        msaa = 1;
-        shadow_size = std::min(shadow_size, 2048u);
-        light_shadows = std::min(light_shadows, 4u);
-        light_shadow_size = std::min(light_shadow_size, 512u);
-    }
-};
-
-// ao_half: the AO target is half the scene's size, so switching it changes the targets; set only with the AO in use.
-struct SceneTargetUse {
-    bool modern, ao, bloom, ao_half;
-    bool zone_light; // SceneOptions::zone_light can run with these options (the device decides the rest)
-    bool operator==(const SceneTargetUse&) const = default;
-};
-
-inline SceneTargetUse scene_target_use(const SceneOptions& options) {
-    const bool modern = options.modern_lighting;
-    const bool ao = modern && options.ambient_occlusion;
-    const bool zone_light = modern && options.depth_prepass && options.zone_light != ZoneLightRate::Off;
-    return {modern, ao, modern && options.bloom > 0.0f, ao && options.ao_half, zone_light};
-}
-
-// Keep the saved budgets in the caller. Only the effective device settings
-// use placeholder shadows, so returning to Modern restores both choices.
-inline SceneOptions lighting_budgets(SceneOptions options) {
-    if (!options.modern_lighting) {
-        options.shadow_size = 0;
-        options.light_shadows = 0;
-    }
-    return options;
-}
 
 // The scene targets' size for a 3D view of `view` pixels at `scale` (SceneOptions::render_scale, kept in
 // kMinRenderScale..1):
@@ -449,10 +318,7 @@ public:
     std::uint64_t gpu_sections_serial() const { return gpu_sections_serial_; }
     // The real frames presented so far and when the last one's vkQueuePresentKHR returned (frame generation's
     // in-between frames not counted): --bench times frames from one present to the next (app/frame_bench.h).
-    struct PresentStamp {
-        std::uint64_t count = 0;
-        std::chrono::steady_clock::time_point at{};
-    };
+    using PresentStamp = render::PresentStamp;
     PresentStamp last_present() const { return last_present_; }
     // The window's surface is a headless one (render/gpu_requirements.h headless_surface): its swapchain gets
     // kHeadlessSwapchainImages (render/frame_gen_logic.h).
@@ -532,7 +398,7 @@ public:
 
     // Vertical sync: Off (immediate, else mailbox), On (FIFO) or Adaptive (FIFO relaxed: tears only when a frame is
     // late); a mode the surface lacks falls back to FIFO. The swapchain is rebuilt on the next frame.
-    enum class Vsync : std::uint8_t { Off, On, Adaptive };
+    using Vsync = render::Vsync;
     void set_vsync(Vsync v) {
         if (v == vsync_) return;
         vsync_ = v;
@@ -588,7 +454,7 @@ public:
 
     // Ordinary screenshots read back after their slot's fence and save on the file thread.
     // Capture waits for readback; JPEG paths retain their metadata comment.
-    enum class ScreenshotMode { File, Automatic, Capture };
+    using ScreenshotMode = render::ScreenshotMode;
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
                             ScreenshotMode mode = ScreenshotMode::File, std::string comment = {});
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width, std::string comment) {
@@ -611,12 +477,7 @@ public:
     // FSR 3.1's passes' mean GPU times (HAILSTONE_FSR3_TIMING); empty without them.
     std::string fsr3_timing() const;
     // Each memory heap's use and budget as the allocator sees them (VMA's heap budgets), for the performance window.
-    struct HeapUse {
-        bool device_local = false; // VRAM, else system memory
-        std::uint64_t usage = 0, budget = 0; // the process's use of the heap, and how much it may use
-        std::uint64_t allocated = 0;         // what the allocator's blocks hold
-        std::uint32_t allocations = 0;
-    };
+    using HeapUse = render::HeapUse;
     std::vector<HeapUse> heap_use() const;
     std::uint64_t texture_allowance(bool actors, std::uint64_t resident);
 

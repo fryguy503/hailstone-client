@@ -50,7 +50,7 @@ void ClientApp::wire_bug_reports(UiHost& h) {
             bug_capture_ = platform::cache_dir() / "bug-report-capture.png";
             std::error_code ec;
             fs::remove(bug_capture_, ec); // never last report's picture
-            display_.request_screenshot(bug_capture_, 1920, render::VkContext::ScreenshotMode::Capture);
+            display_.request_screenshot(bug_capture_, 1920, render::ScreenshotMode::Capture);
         };
         h.bug_report_now = [this](BugReport& r) { fill_bug_report(r); };
         h.save_bug_report = [this](BugReport r) { return save_bug_report(std::move(r)); };

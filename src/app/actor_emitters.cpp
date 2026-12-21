@@ -13,8 +13,11 @@
 #include "core/log.h"
 #include "core/worker_pool.h"
 #include "game/mechanics/anim_select.h"
+#include "render/particle_renderer.h"
 
 namespace hailstone::app {
+
+ActorEmitters::~ActorEmitters() = default;
 
 namespace {
 // eqgame's animation table (0xaae3d8): the standing and idle animations.
@@ -32,9 +35,8 @@ ActorEmitters::ActorEmitters(std::vector<assets::EmitterDefinition> definitions,
                              bool async)
     : particles_(std::move(definitions)), heights_(std::move(heights)), async_(async) {}
 
-ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
-                             bool scene)
-    : vk_(&vk), game_(&game), shader_dir_(shader_dir), scene_(scene), async_(scene) {
+ActorEmitters::ActorEmitters(const GameDir& game, bool scene)
+    : game_(&game), scene_(scene), async_(scene) {
     try {
         if (auto data = game.read("actoremittersnew.edd")) particles_ = game::ParticleSystem(assets::parse_edd(*data));
     } catch (const std::exception& e) {
@@ -50,12 +52,19 @@ ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const s
     initial_density_ = settings_.density;
     if (auto moddat = game.read("Resources/moddat.ini"))
         heights_ = game::parse_height_tables({}, std::string_view(reinterpret_cast<const char*>(moddat->data()), moddat->size()));
+}
+
+ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
+                             bool scene)
+    : ActorEmitters(game, scene) {
+    vk_ = &vk;
+    shader_dir_ = shader_dir;
     // The scene's renderer is made now, so the first emitter in the world costs no hitch; an item preview's only when
     // its item has an emitter: each renderer maps its own vertex ring (about 17 MB), and most items have none.
     if (!particles_.empty() && scene) renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir, scene);
 }
 
-void ActorEmitters::set_texture_reader(render::ParticleRenderer::TextureReader reader, bool any_thread) {
+void ActorEmitters::set_texture_reader(TextureReader reader, bool any_thread) {
     texture_reader_ = std::move(reader);
     texture_reader_any_thread_ = any_thread;
     if (cloud_renderer_) cloud_renderer_->set_texture_reader(texture_reader_, texture_reader_any_thread_);

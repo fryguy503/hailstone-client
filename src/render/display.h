@@ -1,70 +1,123 @@
 #pragma once
 
+#include <array>
+#include <filesystem>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "render/device_status.h"
+#include "render/frame_gen_logic.h"
+#include "render/gpu_timer.h"
+#include "render/graphics_tier.h"
 #include "render/renderer_choice.h"
-#include "render/vk_context.h"
+#include "render/scene_options.h"
 
 namespace hailstone::render {
 
-// One active device. The Vulkan module provides the native scene interface
-// and the other modules consume the portable draw stream.
+class UpscalerProvider;
+class SceneDevice;
+struct FrameInfo;
+
+// A frame is borrowed until submission. Scene backends supply a recording
+// target, draw-stream backends take a list with an optional lighting pass.
+struct FrameTarget {
+    Extent size;
+    FrameInfo* recording = nullptr;
+    std::vector<rhi::Draw>* draws = nullptr;
+    const rhi::Effects* effects = nullptr;
+    float clear[4]{0, 0, 0, 1};
+};
+
+// One device for the lifetime of the window. A restart preserves this object
+// and the UI's device reference. A retained draw stream can replay uploads
+// directly, other devices ask the client to repopulate the scene.
 class Display {
 public:
-    template<class Create>
-    Display(RendererChoice& choice, platform::Window& window, bool validation, Create create)
-        : window_(window) {
-        if (choice.portable()) {
-            renderer_ = choice.start(window, true, validation);
-            description_ = std::string(renderer_->name());
-        } else {
-            native_.reset(new VkContext(create()));
-        }
-    }
+    Display(RendererChoice& choice, platform::Window& window, bool validation,
+            DeviceOptions options = {}, std::string_view provider = {});
+    ~Display();
 
     Renderer* portable() const { return renderer_.get(); }
-    VkContext& vulkan() const;
-    template<class T, class... Args>
-    std::unique_ptr<T> make(Args&&... args) {
-        if (renderer_) return std::make_unique<T>(*renderer_, std::forward<Args>(args)...);
-        return std::make_unique<T>(*native_, std::forward<Args>(args)...);
-    }
+    bool retains_resources() const { return renderer_ != nullptr; }
+    // Retained uploads can finish a zone load without a live GPU. The
+    // client still waits for recovery before submitting the next frame.
+    bool can_build_scene() const { return retains_resources() || !device_lost(); }
+    template<class Create> decltype(auto) bind(Create&& create);
+    template<class T, class... Args> std::unique_ptr<T> make(Args&&... args);
+    template<class T, class... Args> std::unique_ptr<T> make_scene(Args&&... args);
 
-    bool device_lost() const { return native_ && native_->device_lost(); }
-    void wait_idle() { if (native_) native_->wait_idle(); }
-    void simulate_device_lost() {
-        if (native_) native_->simulate_device_lost();
-        else reset_ = true;
-    }
-    void set_vsync(VkContext::Vsync mode);
-    VkContext::Vsync vsync() const { return native_ ? native_->vsync() : vsync_; }
-    void set_scene_options(const SceneOptions& options, const std::filesystem::path& shaders) {
-        if (native_) native_->set_scene_options(options, shaders);
-        else options_ = options;
-    }
-    const SceneOptions& scene_options() const { return native_ ? native_->scene_options() : options_; }
-    const UpscalerProvider* upscaler_provider() const { return native_ ? native_->upscaler_provider() : nullptr; }
-    const UpscalerProvider* active_upscaler_provider() const { return native_ ? native_->active_upscaler_provider() : nullptr; }
-    const std::string& gpu_description() const { return native_ ? native_->gpu_description() : description_; }
-    GpuProfile gpu_profile() const { return native_ ? native_->gpu_profile() : GpuProfile{}; }
-    VkExtent2D swapchain_extent() const;
-    VkContext::PresentStamp last_present() const { return native_ ? native_->last_present() : last_; }
+    bool device_lost() const;
+    void note_device_lost(std::string_view reason);
+    void simulate_device_lost();
+    bool restart_requested() const;
+    void request_renderer_restart(std::string_view reason);
+    const std::string& device_lost_reason() const;
+    void wait_idle();
+    void release_device(DeviceOptions& options);
+    void recreate(DeviceOptions options, std::string_view provider);
+    void set_vsync(Vsync mode);
+    Vsync vsync() const;
+    void set_scene_options(const SceneOptions& options, const std::filesystem::path& shaders);
+    const SceneOptions& scene_options() const;
+    const UpscalerProvider* upscaler_provider() const;
+    const UpscalerProvider* active_upscaler_provider() const;
+    const std::string& gpu_description() const;
+    const std::string& gpu_name() const;
+    GpuProfile gpu_profile() const;
+    std::vector<HeapUse> heap_use() const;
+    bool memory_budget() const;
+    bool timestamp_capable() const;
+    FrameGenStats frame_gen_stats() const;
+    std::span<const GpuSection> gpu_sections() const;
+    std::uint64_t gpu_sections_serial() const;
+    std::uint64_t frames_begun() const;
+    Extent swapchain_extent() const;
+    Extent swapchain_made_for() const;
+    ViewRect active_scene_rect() const;
+    void set_scene_rect(ViewRect rect);
+    void set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint);
+    void reset_history();
+    bool hud_cache_supported() const;
+    bool hud_cache_valid() const;
+    bool hud_cache_refresh_pending() const;
+    void invalidate_hud_cache();
+    PresentStamp last_present() const;
+    void screenshot_generated(bool on);
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
-                            VkContext::ScreenshotMode mode = VkContext::ScreenshotMode::File);
-    FrameOutcome present(std::span<const rhi::Draw> draws, const float (&clear)[4],
-                         const rhi::Effects* effects = nullptr);
+                            ScreenshotMode mode = ScreenshotMode::File);
+
+    // Acquisition, recording and presentation form one transaction. No
+    // drawing callback runs on a skipped frame.
+    template<class Prepare, class Scene, class Overlay>
+    std::optional<FrameOutcome> frame(bool due, bool timing, Prepare prepare, Scene scene, Overlay overlay) {
+        auto target = due ? acquire(timing) : std::nullopt;
+        if (!target) return std::nullopt;
+        prepare();
+        scene(*target);
+        overlay(*target);
+        return submit(*target);
+    }
 
 private:
+    friend class SceneBindings;
+    std::optional<FrameTarget> acquire(bool timing);
+    FrameOutcome submit(FrameTarget& target);
+    FrameOutcome present(const FrameTarget& target);
+
     platform::Window& window_;
-    std::unique_ptr<VkContext> native_;
+    bool validation_;
+    std::unique_ptr<SceneDevice> scene_;
     std::unique_ptr<Renderer> renderer_;
+    std::vector<rhi::Draw> draws_;
     SceneOptions options_;
-    VkContext::Vsync vsync_ = VkContext::Vsync::On;
-    VkContext::PresentStamp last_;
-    std::string description_;
-    bool reset_ = false;
+    Vsync vsync_ = Vsync::On;
+    PresentStamp last_;
+    std::string description_, loss_;
+    bool reset_ = false, vsync_changed_ = false;
     std::filesystem::path screenshot_;
     std::uint32_t max_width_ = 0;
     bool automatic_ = false;

@@ -247,6 +247,7 @@ struct PortableFoliage::Data {
     CoverSource cover;
     View view{glm::vec3(0), kFloraReach, 1.0f, false};
     std::vector<std::pair<float, std::uint32_t>> nearby;
+    std::vector<Box> draw_bounds;
     std::vector<bool> active;
     // The previously uploaded tile still draws if its replacement is waiting
     // for upload space. Uploaded meshes no longer own CPU vertex/index arrays.
@@ -417,6 +418,7 @@ void PortableFoliage::prewarm(const glm::mat4& view_projection, const glm::vec3&
 std::uint32_t PortableFoliage::append(std::vector<rhi::Draw>& draws, const glm::mat4& view_projection,
                                      const glm::vec3& camera) {
     auto& d = *data_;
+    d.draw_bounds.clear();
     if (!d.usable(camera)) return 0;
     d.view.camera = camera;
     d.update();
@@ -428,6 +430,8 @@ std::uint32_t PortableFoliage::append(std::vector<rhi::Draw>& draws, const glm::
         if (!visible) continue;
         auto& mesh = *visible;
         for (const auto& batch : mesh.batches) {
+            // Use the actual resident mesh. A replacement can still be waiting for upload.
+            d.draw_bounds.push_back(mesh.bounds);
             auto& draw = draws.emplace_back();
             draw.vertices = mesh.vb;
             draw.indices = mesh.ib;
@@ -442,5 +446,7 @@ std::uint32_t PortableFoliage::append(std::vector<rhi::Draw>& draws, const glm::
     }
     return count;
 }
+
+std::span<const Box> PortableFoliage::draw_bounds() const { return data_->draw_bounds; }
 
 } // namespace hailstone::render

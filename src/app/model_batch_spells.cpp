@@ -47,10 +47,8 @@ assets::SpOffsetLookup sp_offsets(const GameDir& game) {
 
 } // namespace
 
-SpellStrip::SpellStrip(render::VkContext& vk, const GameDir& game, const assets::CharacterLibrary& library,
-                       const std::filesystem::path& shader_dir)
-    : vk_(vk), game_(game), shader_dir_(shader_dir), spell_points_(sp_offsets(game)) {
-    renew_renderer();
+SpellStrip::SpellStrip(const GameDir& game, const assets::CharacterLibrary& library)
+    : spell_points_(sp_offsets(game)) {
 
     const game::RaceModel* race = game::find_race_model(kFigureRace, kFigureGender);
     if (!race) {
@@ -75,7 +73,7 @@ SpellStrip::SpellStrip(render::VkContext& vk, const GameDir& game, const assets:
     h.height = kFigureSize;
     game::set_heights(h, game::height_inputs(&heights, kFigureRace, kFigureGender, false), 0.0f, 1.0f);
     const float scale = h.model_scale > 0.0f ? h.model_scale : 1.0f;
-    const float z = render::ActorRenderer::model_z_offset(*model_, scale, &heights);
+    const float z = render::actor_model_z_offset(*model_, scale, &heights);
     const float tall = std::max((model_->bounds_max.z - model_->bounds_min.z) * scale, 1.0f);
     spacing_ = tall * 1.4f;
     chest_ = z + model_->bounds_min.z * scale + tall * 0.6f;
@@ -105,13 +103,6 @@ bool SpellStrip::has_figure(std::string* why) const {
     return false;
 }
 
-void SpellStrip::renew_renderer() {
-    renderer_.reset();
-    renderer_ = std::make_unique<render::ParticleRenderer>(vk_, game_, shader_dir_);
-    // An extension's effect textures (game/effect_hooks.h), its readers safe on any thread.
-    renderer_->set_texture_reader([](const std::string& name) { return game::read_extra_effect_texture(name); }, true);
-}
-
 glm::mat4 SpellStrip::world_of(int slot) const {
     if (slot == 1) {
         // The missile, flying from the caster's chest to the target's: its x along the flight (+Y), z up.
@@ -124,7 +115,7 @@ glm::mat4 SpellStrip::world_of(int slot) const {
     }
     // At the figure's feet, turned as it is.
     const render::ActorDraw& a = draws_[slot == 0 ? 0 : 1];
-    glm::mat4 m = render::ActorRenderer::draw_matrix(a);
+    glm::mat4 m = render::actor_draw_matrix(a);
     for (int c = 0; c < 3; ++c) m[c] = glm::vec4(glm::normalize(glm::vec3(m[c])), 0.0f);
     m[3] = glm::vec4(a.position, 1.0f);
     return m;
@@ -137,7 +128,7 @@ game::EffectPoints SpellStrip::points_of(int slot) {
     const auto& sp = spell_points_.of(*a.model);
     for (std::size_t p = 0; p < points.size(); ++p) {
         glm::mat4 bone;
-        if (!((sp.mask >> p) & 1u) || !render::ActorRenderer::bone_world(a, sp.bone[p], bone)) continue;
+        if (!((sp.mask >> p) & 1u) || !render::actor_bone_world(a, sp.bone[p], bone)) continue;
         points[p] = glm::vec3((bone * sp.local[p])[3]);
     }
     return points;
@@ -241,7 +232,7 @@ bool SpellStrip::start(std::int32_t visual, std::string* why) {
         hi_ = glm::max(hi_, p);
     };
     for (const render::ActorDraw& a : draws_) {
-        const glm::mat4 m = render::ActorRenderer::draw_matrix(a);
+        const glm::mat4 m = render::actor_draw_matrix(a);
         for (int c = 0; c < 8; ++c)
             add(glm::vec3(m * glm::vec4(c & 1 ? a.model->bounds_max.x : a.model->bounds_min.x,
                                         c & 2 ? a.model->bounds_max.y : a.model->bounds_min.y,
@@ -295,13 +286,9 @@ void SpellStrip::fit(render::FlyCamera& camera, float tan_half_x, float tan_half
     view_ = camera.view();
 }
 
-void SpellStrip::prepare() {
+const game::ParticleSystem& SpellStrip::prepare() {
     for (Run& r : runs_) r.layers = stills_.show(particles_, r.key, r.shown, r.layers, kLayersPerRun);
-    renderer_->prepare(particles_);
-}
-
-void SpellStrip::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view) {
-    renderer_->draw(frame, view_proj, view, particles_);
+    return particles_;
 }
 
 void SpellStrip::finish() {

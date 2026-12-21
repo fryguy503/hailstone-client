@@ -25,7 +25,8 @@ import zlib
 
 def read_png(path):
     """(width, height, channels, rows) of an 8-bit, non-interlaced PNG, each row a bytes of width * channels."""
-    data = open(path, "rb").read()
+    with open(path, "rb") as stream:
+        data = stream.read()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"{path}: not a PNG")
     pos, idat, width = 8, b"", 0
@@ -41,9 +42,18 @@ def read_png(path):
             idat += body
         pos += 12 + n
     raw, stride, rows, prev = zlib.decompress(idat), width * channels, [], bytes(width * channels)
+    if len(raw) != height * (stride + 1):
+        raise ValueError(f"{path}: invalid scanline length")
     for y in range(height):
         f = raw[y * (stride + 1)]
-        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        data_row = raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)]
+        if f == 0:  # The viewer writes unfiltered rows. The next row can still depend on this one.
+            prev = data_row
+            rows.append(prev)
+            continue
+        if f > 4:
+            raise ValueError(f"{path}: unknown PNG filter")
+        line = bytearray(data_row)
         for i in range(stride):
             a = line[i - channels] if i >= channels else 0
             b = prev[i]

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "render/scene_options.h"
+
 #include "render/zone_liquid.h"
 
 #include <algorithm>
@@ -69,10 +71,6 @@ struct ZoneLightBuffers {
         retire(std::exchange(*this, next));
     }
 };
-
-// How zone geometry is lit: the original's region vertex shader
-// (game/scene_light.h) or full-bright (a debugging view).
-enum class VertexLighting : std::uint32_t { Classic = 0, None = 1 };
 
 // One of the land's materials (render/horizon.h): the zone's plain material it borrows, mapped flat with the zone's
 // own texture scale and wound as the zone winds its own, under one colour (the level ground's median baked light).

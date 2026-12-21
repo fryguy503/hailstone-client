@@ -27,7 +27,7 @@
 #include "nav/zone_nav.h"
 #include "platform/crash_log.h"
 #include "platform/process.h"
-#include "render/device_build.h"
+#include "render/device_recovery.h"
 #include <unordered_set>
 
 namespace hailstone::app::client_internal {
@@ -42,7 +42,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
     }
     // The old scene's wait can itself lose the device. Keep the new name for recover_device:
     // take_zone_to_load already consumed the connection's request.
-    if (display_.device_lost()) return;
+    if (!display_.can_build_scene()) return;
     loading_view_.detail = "Loading " + short_name;
     auto t0 = Clock::now();
     // What each step of the load leaves in memory, so a load that holds much more than its geometry can be read.
@@ -72,16 +72,16 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         {
             if (auto* renderer = display_.portable())
                 zone_particles_ = std::make_unique<ZoneParticles>(*renderer, game_, shader_dir_, *zone_);
-            else if (!render::build_for_device(display_.vulkan(), "ZoneParticles", [&] {
-                    zone_particles_ = std::make_unique<ZoneParticles>(display_.vulkan(), game_, shader_dir_, *zone_);
+            else if (!render::build_for_device(display_, "ZoneParticles", [&] {
+                    zone_particles_ = display_.make_scene<ZoneParticles>(game_, shader_dir_, *zone_);
                 })) return;
             zone_particles_->set_density(environment_particle_density_);
             if (gpu_reload) zone_particles_->restore(saved_emitters_);
             saved_emitters_.clear();
             if (auto* renderer = display_.portable())
                 switch_particles_ = std::make_unique<SwitchParticles>(*renderer, game_, shader_dir_);
-            else if (!render::build_for_device(display_.vulkan(), "SwitchParticles", [&] {
-                    switch_particles_ = std::make_unique<SwitchParticles>(display_.vulkan(), game_, shader_dir_);
+            else if (!render::build_for_device(display_, "SwitchParticles", [&] {
+                    switch_particles_ = display_.make_scene<SwitchParticles>(game_, shader_dir_);
                 })) return;
             switch_particles_->set_density(environment_particle_density_);
             if (conn_) {
@@ -120,8 +120,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 zone_mesh_fires_.clear();
                 for (const auto& fire : meshes) render::add_fire_sources(fire, zone_mesh_fires_);
                 log::info("zone fires: {} flames, {} lights added for them", zone_fires_.size(), lights);
-                if (!display_.portable() && !fire_renderer_ && !render::build_for_device(display_.vulkan(), "FireRenderer", [&] {
-                        fire_renderer_ = std::make_unique<render::FireRenderer>(display_.vulkan(), shader_dir_);
+                if (!display_.portable() && !fire_renderer_ && !render::build_for_device(display_, "FireRenderer", [&] {
+                        fire_renderer_ = display_.make_scene<render::FireRenderer>(shader_dir_);
                     })) return;
             }
         }
@@ -154,15 +154,15 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 auto options = render::zone_render_options(game_);
                 options.terrain_cache = terrain_cache_path(server_profile_.id, zone_->name);
                 options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
-                if (!render::build_for_device(display_.vulkan(), "ZoneRenderer", [&] {
-                        zone_renderer_ = std::make_unique<render::ZoneRenderer>(display_.vulkan(), *zone_, shader_dir_, options);
+                if (!render::build_for_device(display_, "ZoneRenderer", [&] {
+                        zone_renderer_ = display_.make_scene<render::ZoneRenderer>(*zone_, shader_dir_, options);
                     })) return;
             }
-            display_.vulkan().reset_history(); // the temporal upscaler's history shows the last zone
+            display_.reset_history(); // the temporal upscaler's history shows the last zone
             mark("zone renderer");
             try {
-                if (!render::build_for_device(display_.vulkan(), "WorldGeometryRenderer", [&] {
-                        world_geometry_renderer_ = std::make_unique<render::WorldGeometryRenderer>(display_.vulkan(), shader_dir_);
+                if (!render::build_for_device(display_, "WorldGeometryRenderer", [&] {
+                        world_geometry_renderer_ = display_.make_scene<render::WorldGeometryRenderer>(shader_dir_);
                     })) return;
             } catch (const std::exception& e) {
                 world_geometry_renderer_.reset();
@@ -170,8 +170,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 log::warn("world geometry rendering unavailable in {}: {}", short_name, e.what());
             }
             try {
-                if (!render::build_for_device(display_.vulkan(), "WorldDecalRenderer", [&] {
-                        world_decal_renderer_ = std::make_unique<render::WorldDecalRenderer>(display_.vulkan(), shader_dir_);
+                if (!render::build_for_device(display_, "WorldDecalRenderer", [&] {
+                        world_decal_renderer_ = display_.make_scene<render::WorldDecalRenderer>(shader_dir_);
                     })) return;
             } catch (const std::exception& e) {
                 world_decal_renderer_.reset();
@@ -237,8 +237,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                     portable_foliage_ = std::make_unique<render::PortableFoliage>(*renderer, *zone_);
                     portable_foliage_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
                 }
-            } else if (!zone_->flora.empty() && !render::build_for_device(display_.vulkan(), "FloraRenderer", [&] {
-                    flora_renderer_ = std::make_unique<render::FloraRenderer>(display_.vulkan(), *zone_, shader_dir_);
+            } else if (!zone_->flora.empty() && !render::build_for_device(display_, "FloraRenderer", [&] {
+                    flora_renderer_ = display_.make_scene<render::FloraRenderer>(*zone_, shader_dir_);
                 })) return;
             // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
             flora_campfires_.clear();
@@ -266,7 +266,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         game_view_.chat.add(ui::ChatChannel::Error,
                             "This zone's scenery cannot be loaded (" + short_name + "); spawns are still shown.");
         unload_zone(gpu_reload);
-        if (display_.device_lost()) {
+        if (!display_.can_build_scene()) {
             loaded_zone_name_ = short_name;
             return;
         }
@@ -278,8 +278,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             portable_actors_ = std::make_unique<render::PortableActors>(*renderer, library);
             ui_host_.char_library = library.get();
         } else {
-            if (!render::build_for_device(display_.vulkan(), "ActorRenderer", [&] {
-                    actor_renderer_ = std::make_unique<render::ActorRenderer>(display_.vulkan(), library, shader_dir_, std::move(actor_kept_));
+            if (!render::build_for_device(display_, "ActorRenderer", [&] {
+                    actor_renderer_ = display_.make_scene<render::ActorRenderer>(library, shader_dir_, std::move(actor_kept_));
                 })) return;
             ui_host_.char_library = &actor_renderer_->library();
         }
@@ -290,7 +290,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
     }
     // Install once, when the item models for dropped items are known (or unavailable).
     world_objects_->set_zone(zone_ ? &*zone_ : nullptr, actor_library_);
-    if (display_.device_lost()) return;
+    if (!display_.can_build_scene()) return;
     if (const auto& z = conn_->zone_info()) {
         game::ZoneFogInput fog;
         fog.fog_enabled = z->zone_type != 0; // SetFog(ztype != 0, ...)
@@ -306,7 +306,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         scene_fog_.set_zone(fog, z->sky != 0);
         // The procedural sky's setting: SkyString2 (not sent), else zone_short_name2 (RealRender_World @0x49d237).
         if (display_.portable()) load_precipitation();
-        else if (!render::build_for_device(display_.vulkan(), "WeatherRenderer precipitation", [&] { load_precipitation(); })) return;
+        else if (!render::build_for_device(display_, "WeatherRenderer precipitation", [&] { load_precipitation(); })) return;
         sky_state_.set_sky(z->zone_short_name2.empty() ? z->zone_short_name : z->zone_short_name2);
         player_light_.reset();
         emitter_view_proj_.reset(); // the last zone's view: every actor counts as in view until a frame is drawn
@@ -320,7 +320,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         outdoor_light_ = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
         time_type_ = z->time_type;
         set_zone_sky_model(z->sky);
-        if (display_.device_lost()) return;
+        if (!display_.can_build_scene()) return;
     }
     if (loading_since_)
         zone_loaded_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *loading_since_).count();
@@ -332,7 +332,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
 void ClientApp::set_zone_sky_model(std::uint8_t id) {
     sky_renderer_.reset();
     portable_sky_.reset();
-    if (id == 0 || (!zone_renderer_ && !portable_zone_) || display_.device_lost()) return;
+    if (id == 0 || (!zone_renderer_ && !portable_zone_) || !display_.can_build_scene()) return;
     try {
         auto sky = assets::load_sky(game_, id);
         if (!sky) {
@@ -340,8 +340,8 @@ void ClientApp::set_zone_sky_model(std::uint8_t id) {
         } else if (auto* renderer = display_.portable()) {
             portable_sky_ = std::make_unique<render::PortableSky>(*renderer, *sky, &game_, zone_->name);
         } else {
-            render::build_for_device(display_.vulkan(), "SkyRenderer", [&] {
-                sky_renderer_ = std::make_unique<render::SkyRenderer>(display_.vulkan(), *sky, shader_dir_, &game_,
+            render::build_for_device(display_, "SkyRenderer", [&] {
+                sky_renderer_ = display_.make_scene<render::SkyRenderer>(*sky, shader_dir_, &game_,
                                                                       zone_ ? zone_->name : std::string(), &sky_cache_);
             });
         }
@@ -372,7 +372,7 @@ void ClientApp::update_zone_post_effects(double now) {
         if (updates[slot]) active = {*updates[slot], now};
         strengths[slot] = active.update.amount((now - active.received) * 1000.0);
     }
-    if (!display_.portable()) display_.vulkan().set_zone_post_effects(strengths, zone_post_effects_[2].update.rgb);
+    if (!display_.portable()) display_.set_zone_post_effects(strengths, zone_post_effects_[2].update.rgb);
 }
 
 void ClientApp::update_zone_environment_emitters() {
@@ -488,7 +488,7 @@ void ClientApp::unload_zone(bool gpu_reload) {
     if (!gpu_reload) {
         missiles_.clear(); // CEverQuest_ClearZoneWorldState -> EQMissile_UpdateAll
         zone_post_effects_ = {};
-        if (!display_.portable()) display_.vulkan().set_zone_post_effects({}, 0);
+        if (!display_.portable()) display_.set_zone_post_effects({}, 0);
         weather_.reset();
         weather_look_ = {};
         haze_blend_.reset();
@@ -524,7 +524,7 @@ void ClientApp::unload_zone(bool gpu_reload) {
     sky_renderer_.reset();
     // Leave room for the incoming zone on a crowded heap. The cache only holds resources we can regenerate.
     if (sky_cache_ && !display_.device_lost()) {
-        for (const auto& heap : display_.vulkan().heap_use())
+        for (const auto& heap : display_.heap_use())
             if (heap.device_local && heap.budget && heap.usage >= heap.budget - heap.budget / 10) {
                 sky_cache_.reset();
                 break;
@@ -1038,17 +1038,17 @@ void ClientApp::update_view_area() {
         return;
     }
     if (!viewport_ || screen_ != Screen::InGame || ww <= 0 || wh <= 0) {
-        display_.vulkan().set_scene_rect({});
+        display_.set_scene_rect({});
         return;
     }
     game::ViewRect r = game::viewport_rect(*viewport_, ww, wh);
     const render::WindowView requested {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)};
     const float sx = static_cast<float>(pw) / static_cast<float>(ww), sy = static_cast<float>(ph) / static_cast<float>(wh);
-    VkRect2D px{};
+    render::ViewRect px{};
     px.offset = {static_cast<std::int32_t>(std::lround(requested.x * sx)), static_cast<std::int32_t>(std::lround(requested.y * sy))};
     px.extent = {static_cast<std::uint32_t>(std::max(1L, std::lround(requested.w * sx))),
                  static_cast<std::uint32_t>(std::max(1L, std::lround(requested.h * sy)))};
-    display_.vulkan().set_scene_rect(px);
+    display_.set_scene_rect(px);
 }
 
 namespace {

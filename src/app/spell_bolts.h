@@ -17,10 +17,11 @@
 
 #include "game/light_list.h"
 #include "game/spell_projectiles.h"
+#include "render/fx_geometry.h"
 #include "render/portable_fx.h"
-#include "render/spell_fx_renderer.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render { class VkContext; class SpellFxRenderer; struct FrameInfo; struct SceneLighting; }
 
 namespace hailstone::net { class GameConnection; struct SpellEffectCue; }
 
@@ -36,6 +37,7 @@ class SpellBolts {
 public:
     SpellBolts(render::VkContext& vk, const std::filesystem::path& shader_dir);
     SpellBolts(render::Renderer& renderer, const std::filesystem::path& shader_dir);
+    ~SpellBolts();
 
     // --spell-bolt has no server missile. Throw the spell across the view every 2.5 seconds.
     bool set_viewer_spell(const GameDir& game, int spell);

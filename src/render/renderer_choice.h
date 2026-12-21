@@ -20,14 +20,15 @@ public:
     }
     struct Option { std::string_view key, label; };
     const std::vector<Option>& menu() const { return menu_; }
-    bool portable() const { return portable_; }
+    bool portable() const { return !scene_; }
+    const SceneApi* scene() const { return scene_; }
     platform::WindowDesc window(platform::WindowDesc desc) const;
     std::unique_ptr<Renderer> start(platform::Window& window, bool vsync, bool validation);
 
 private:
     std::filesystem::path shaders_;
     RendererModule module_;
-    bool portable_;
+    const SceneApi* scene_;
     std::vector<Option> menu_;
 };
 

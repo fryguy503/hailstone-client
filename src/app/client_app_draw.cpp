@@ -8,7 +8,6 @@
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
 #include "core/ui_revision.h"
-#include "render/vk_util.h"
 #include "ui/lua/lua_host.h"
 #include "ui/texture_ids.h"
 
@@ -108,7 +107,7 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
 }
 
 void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                                VkExtent2D extent, float far_plane, float dt, double seconds) {
+                                render::Extent extent, float far_plane, float dt, double seconds) {
     plate_hits_.clear();
     if (!conn_) return;
     ImDrawList* dl = ui_.world_draw_list();
@@ -135,7 +134,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // plain.
     if (!plate_layer_) {
         if (display_.portable()) plate_layer_ = std::make_unique<NameplateLayer>();
-        else plate_layer_ = std::make_unique<NameplateLayer>(display_.vulkan(), shader_dir_);
+        else plate_layer_ = display_.make_scene<NameplateLayer>(shader_dir_);
     }
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
                         far_plane, seconds);
@@ -462,16 +461,16 @@ void ClientApp::sync_item_preview() {
 
 bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
     if (slot.view) return true;
-    if (display_.portable() || !actor_library_ || display_.vulkan().frames_begun() < slot.retry_frame) return false;
+    if (display_.portable() || !actor_library_ || display_.frames_begun() < slot.retry_frame) return false;
     try {
-        slot.view = std::make_unique<ItemPreviewView>(display_.vulkan(), game_, actor_library_, shader_dir_);
+        slot.view = display_.make_scene<ItemPreviewView>(game_, actor_library_, shader_dir_);
         slot.retry_frame = 0;
         return true;
     } catch (const render::DeviceLost& e) {
-        display_.vulkan().note_device_lost(e.what());
+        display_.note_device_lost(e.what());
         return false;
     } catch (const std::exception& e) {
-        slot.retry_frame = display_.vulkan().frames_begun() + 60;
+        slot.retry_frame = display_.frames_begun() + 60;
         log::warn("3D preview unavailable: {}", e.what());
         return false;
     }

@@ -10,7 +10,6 @@
 
 #include <array>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -22,10 +21,8 @@
 #include "assets/model_points.h"
 #include "game/effect_hooks.h"
 #include "game/particles.h"
-#include "render/actor_renderer.h"
+#include "render/actor_draw.h"
 #include "render/camera.h"
-#include "render/particle_renderer.h"
-#include "render/vk_context.h"
 
 namespace hailstone { class GameDir; }
 
@@ -38,8 +35,7 @@ public:
     static constexpr float kAfter = 1.2f;   // seconds after it lands
     static constexpr float kStill = 0.35f;  // the still's moment, after it lands
 
-    SpellStrip(render::VkContext& vk, const GameDir& game, const assets::CharacterLibrary& library,
-               const std::filesystem::path& shader_dir);
+    SpellStrip(const GameDir& game, const assets::CharacterLibrary& library);
     ~SpellStrip();
     SpellStrip(const SpellStrip&) = delete;
     SpellStrip& operator=(const SpellStrip&) = delete;
@@ -59,13 +55,10 @@ public:
     // The camera, from in front and a little above, stood back until the figures and all it showed in the unseen
     // play fit a view whose half-angles have these tangents, the layers turned to face it; `far` set to see it all.
     void fit(render::FlyCamera& camera, float tan_half_x, float tan_half_y, float& far);
-    // Outside a frame: shows the layers and asks for their textures, putting up those read.
-    void prepare();
-    void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view);
+    // Collect the current layers before the renderer asks for particle textures.
+    const game::ParticleSystem& prepare();
     // Drops what start played.
     void finish();
-    // Makes the particle renderer anew (its textures freed), as the batch does its actor renderer.
-    void renew_renderer();
 
 private:
     struct Run {
@@ -86,9 +79,6 @@ private:
     void step(float dt);
     void collect();
 
-    render::VkContext& vk_;
-    const GameDir& game_;
-    std::filesystem::path shader_dir_;
     std::shared_ptr<const assets::CharacterModel> model_;
     std::shared_ptr<const assets::CharacterMesh> mesh_;
     const assets::AnimationClip* stand_ = nullptr;
@@ -100,7 +90,6 @@ private:
     float chest_ = 3.0f;   // the missile's height above the figures' feet
     game::ParticleSystem particles_;
     game::EffectStills stills_;
-    std::unique_ptr<render::ParticleRenderer> renderer_;
     std::vector<Run> runs_;
     std::uint32_t next_key_ = 0;
     bool tried_ = false;

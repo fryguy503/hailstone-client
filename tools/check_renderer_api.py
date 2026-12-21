@@ -4,9 +4,10 @@
 Usage: tools/check_renderer_api.py [repo root]
 
 Like check_layers, inspect literal includes even inside conditional compilation.
-Follow renderer headers from the portable paths so a shared helper cannot pull
-in a driver. The native scene can use Vulkan types in the client, but GPU calls
-belong to the module. Inspect literal CMake targets and lists without evaluating CMake.
+Follow project headers from portable entry points so a shared helper cannot
+pull in a driver. The client still owns concrete scene objects, but direct
+driver use belongs behind its native adapters and GPU calls in the module.
+Inspect literal CMake targets and lists without evaluating CMake.
 """
 
 import posixpath
@@ -22,13 +23,18 @@ INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^">]+)[">]', re.M)
 STRING = re.compile(r'R"(\w*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"', re.S)
 DRIVER_HEADER = re.compile(
     r"(?:vulkan|gl|opengl|gles\d*|metal|metalKit|directx)/|"
-    r"(?:.*/)?(?:volk|vk_mem_alloc|vk_\w+|d3d\w*|dxgi\w*|sdl_(?:opengl|vulkan|metal)\w*|imgui_impl_(?:vulkan|dx\d+|opengl\d+))\.h$",
+    r"(?:.*/)?(?:volk|vk_mem_alloc|vk_\w+|d3d\w*|dxgi\w*|sdl_(?:opengl|vulkan|metal)\w*|"
+    r"imgui_impl_(?:vulkan|dx\d+|opengl\d+|metal))\.h$",
     re.I,
 )
 DRIVER = re.compile(
-    r"\b(?:Vk[A-Z]\w*|vk[A-Z]\w*|VK_\w+|Vma[A-Z]\w*|vulkan_backend|I?D3D\d+\w*|I?DXGI\w*|MTL[A-Z]\w*|"
+    r"\b(?:(?:Vk|vk|Vma|vma|volk)[A-Z]\w*|(?:VK|VMA|VOLK)_\w+|vulkan_backend|vulkan(?=\s*\()|"
+    r"ImGui_Impl(?:Vulkan|DX\d+|OpenGL\d+|Metal)_\w+|SDL_(?:Vulkan|GL|Metal)_\w+|"
+    r"I?D3D\d+\w*|I?DXGI\w*|MTL[A-Z]\w*|"
     r"GL_\w+|GL(?:uint|int|enum|sizei|sync|float)|gl[A-Z]\w*(?=\s*\())\b"
 )
+# Shared UI and effect classes have native overloads taking an opaque context.
+OPAQUE_CONTEXT = re.compile(r"\bclass\s+VkContext\s*;|\bVkContext(?=\s*[*&])")
 STL = re.compile(r"\bstd::(?:vector|array|span|(?:unordered_)?(?:map|set)|string(?:_view)?|"
                  r"(?:shared|unique|weak)_ptr|function|optional|filesystem)\b")
 CALL = re.compile(
@@ -172,7 +178,7 @@ def violations(root: Path) -> list[str]:
     backend_paths = tuple(f"render/{name}/" for name in modules)
     seen = set()
 
-    def check(file: str, module: str = "") -> None:
+    def check(file: str, module: str = "", *, direct_only: bool = False) -> None:
         if file in seen:
             return
         seen.add(file)
@@ -187,10 +193,13 @@ def violations(root: Path) -> list[str]:
                 errors.append(f"src/{file}: renderer ABI depends on {header}")
             elif DRIVER_HEADER.match(dep) or dep.startswith(backend_paths):
                 errors.append(f"src/{file}: portable code includes graphics header {header}")
-            elif dep.startswith("render/") and (src / dep).is_file():
+            elif not direct_only and local and (src / dep).is_file():
                 check(dep)
         if not module:
             tokens = STRING.sub("", INCLUDE.sub("", code))
+            if (file.startswith(("ui/", "app/")) and file.endswith(".h")
+                    and not file.startswith(("app/client_app", "app/model_batch", "ui/imgui_renderer."))):
+                tokens = OPAQUE_CONTEXT.sub("", tokens)
             match = DRIVER.search(tokens)
             if match:
                 errors.append(f"src/{file}: portable code uses graphics API {match.group()}")
@@ -203,11 +212,22 @@ def violations(root: Path) -> list[str]:
         folder = path.relative_to(render).parts[0]
         if folder in modules:
             check(path.relative_to(src).as_posix(), folder)
-        elif path.parent == render and (path.stem in {"rhi", "renderer", "renderer_choice", "renderer_module"}
+        elif path.parent == render and (path.name in {"display.h", "scene_options.h"}
+                                        or path.stem in {"rhi", "renderer", "renderer_choice", "renderer_module"}
                                         or path.stem.startswith("portable_")):
             check(path.relative_to(src).as_posix())
     for path in sorted((src / "ui").glob("imgui_renderer.*")):
         check(path.relative_to(src).as_posix())
+    for path in sorted((src / "app").glob("*")):
+        if path.suffix.lower() not in SOURCE_EXT or not path.is_file():
+            continue
+        if path.name in {"main.cpp", "zone_viewer.cpp", "model_viewer.cpp"} or path.stem.startswith("model_batch"):
+            check(path.relative_to(src).as_posix())
+    # Run direct-only checks last so they never short-circuit a portable include walk.
+    # client_app_internal.h still includes the concrete scene renderers.
+    for path in sorted((src / "app").glob("client_app*")):
+        if path.suffix.lower() in SOURCE_EXT and path.is_file() and not path.name.endswith("_vulkan.cpp"):
+            check(path.relative_to(src).as_posix(), direct_only=True)
     return errors
 
 

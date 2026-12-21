@@ -9,6 +9,7 @@
 // the sky's share, as in the original's region shader), and the nearby point lights.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -19,10 +20,9 @@
 #include <glm/vec4.hpp>
 
 #include "game/view_distance.h"
-#include "render/gpu.h"
 #include "render/point_shadows.h"
+#include "render/scene_helpers.h"
 #include "render/shadows.h"
-#include "render/vk_context.h"
 
 namespace hailstone::game { struct SceneLight; struct LightSource; }
 
@@ -289,27 +289,5 @@ glm::vec3 classic_actor_light(const SceneLighting& lighting, const glm::vec3& no
 // A classic scene light that leaves the characters' textures as they are (ambient 1): the item preview's, and the
 // actor renderer's until it is given one.
 SceneLighting classic_full_bright();
-
-// One host-visible, mapped buffer per frame in flight.
-class FrameBuffers {
-public:
-    FrameBuffers(VkContext& vk, VkDeviceSize size, VkBufferUsageFlags usage);
-    ~FrameBuffers();
-    FrameBuffers(const FrameBuffers&) = delete;
-    FrameBuffers& operator=(const FrameBuffers&) = delete;
-
-    void write(std::uint32_t frame_slot, const void* data, VkDeviceSize size);
-    // `size` bytes at `offset` (what lies past the buffer's end is left out), the rest of the buffer as it was.
-    void write(std::uint32_t frame_slot, VkDeviceSize offset, const void* data, VkDeviceSize size);
-    VkBuffer buffer(std::size_t frame_slot) const { return buffers_[frame_slot].buffer; }
-    VkDeviceSize size() const { return size_; }
-
-private:
-    VkContext& vk_;
-    VkDeviceSize size_;
-    explicit FrameBuffers(VkContext& vk) : vk_(vk), size_(0) {}
-    std::array<Buffer, VkContext::kFramesInFlight> buffers_{};
-    std::array<void*, VkContext::kFramesInFlight> mapped_{};
-};
 
 } // namespace hailstone::render

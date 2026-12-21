@@ -17,7 +17,7 @@
 
 #include "core/config.h"
 #include "render/render_quality.h"
-#include "render/upscaler_provider.h"
+#include "render/temporal.h"
 
 namespace hailstone::app {
 

@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "render/rhi.h"
+#include "render/scene_abi.h"
 
 namespace hailstone::render {
 
@@ -23,6 +24,7 @@ public:
     RendererModule& operator=(const RendererModule&) = delete;
 
     const rhi::Backend& backend() const;
+    const SceneApi* scene() const;
 
 private:
     struct State;
