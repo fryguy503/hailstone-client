@@ -621,15 +621,16 @@ void ClientApp::reload_server_files(bool at_login) {
     spell_ui_ = display_.make<SpellUi>(game_);
     item_ui_.reset();
     item_ui_ = display_.make<ItemUi>(game_);
-    if (!display_.portable()) render::build_for_device(display_.vulkan(), "server files spell and actor effects", [&] { make_effect_renderers(); });
+    if (display_.portable()) make_effect_renderers();
+    else render::build_for_device(display_.vulkan(), "server files spell and actor effects", [&] { make_effect_renderers(); });
 }
 
 void ClientApp::make_effect_renderers() {
-    spell_particles_ = std::make_unique<SpellParticles>(display_.vulkan(), game_, shader_dir_, [this] {
+    spell_particles_ = display_.make<SpellParticles>(game_, shader_dir_, [this] {
         return collision_ ? &*collision_ : nullptr;
     });
     if (display_.device_lost()) return;
-    spell_bolts_ = std::make_unique<SpellBolts>(display_.vulkan(), shader_dir_);
+    spell_bolts_ = display_.make<SpellBolts>(shader_dir_);
     if (display_.device_lost()) return;
     // Hailstone's own bolts are the server's bolt spells'; another spell gets a projectile only for an extension's
     // missile look to fly on (SpellParticles::update_projectiles), never drawn itself. Set here so that every
@@ -637,6 +638,10 @@ void ClientApp::make_effect_renderers() {
     spell_bolts_->set_wanted([this](std::uint32_t spell) {
         return spell_particles_ && conn_ && spell_particles_->has_missile_look(*conn_, spell);
     });
+    if (auto* renderer = display_.portable()) {
+        portable_fire_ = std::make_unique<render::PortableFx>(*renderer);
+        return;
+    }
     actor_emitters_ = std::make_unique<ActorEmitters>(display_.vulkan(), game_, shader_dir_);
     if (display_.device_lost()) return;
     actor_glows_ = std::make_unique<ActorGlows>(display_.vulkan(), game_, shader_dir_);

@@ -1,6 +1,6 @@
 #pragma once
 
-// Renderer module v1. Only the host owns the window, paths and memory passed to a call.
+// Renderer module v2. Only the host owns the window, paths and memory passed to a call.
 // No STL containers, driver objects or exceptions cross the module boundary.
 
 #include <cstdint>
@@ -8,7 +8,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kAbi = 1;
+inline constexpr std::uint32_t kAbi = 2;
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
 struct Error {
@@ -48,13 +48,27 @@ struct Draw {
     std::uint32_t first_index = 0, index_count = 0;
     std::int32_t vertex_offset = 0;
     Blend blend = Blend::Opaque;
-    std::uint32_t x = 0, y = 0, width = 0, height = 0; // Top-left scissor, zero uses whole target.
+    std::uint32_t x = 0, y = 0, width = 0, height = 0; // Top-left scissor in target pixels, zero uses whole target.
     // Column-major, clip Y up, depth in [0, 1]. Vertex colour multiplies the sampled RGBA.
     float transform[16]{};
     // Four vec4s: ambient, special, bounce and directional. The first three
     // w components form the light direction. Zero leaves the tint unchanged.
+    // HDR surface IDs in the last component (shaders/rhi_shared.glsl).
+    // 0 classic, 1 unlit, 2 region, 3 water, 4 actor, 5 foliage, 6 emissive,
+    // 7 sky, 9 lava, 10 local object, 11 flame, 12 bolt, 13 ridge, 14 smoke.
+    // Reflected draws add 16. Local objects supply three affine rows in light[0..11].
     float light[16]{};
 };
+// Ordered passes over Frame::draws. Shadow and reflection are optional prefixes.
+// The rest is the HDR scene up to the first Overlay, then display-space UI.
+// All sampled targets have a top-left UV origin in the shared shader.
+struct Effects {
+    // [10..13] splits, texel sizes, view direction and biases. [52..63] are
+    // three affine rows per cascade. shadow_size spans the 2x2 atlas.
+    float data[64][4]{};
+    std::uint32_t shadow_size = 0, shadow_count = 0, reflection_count = 0;
+};
+
 struct Frame {
     std::uint32_t width = 0, height = 0;
     float clear[4]{0, 0, 0, 1};
@@ -62,6 +76,7 @@ struct Frame {
     std::uint32_t count = 0;
     // Optional synchronous screenshot, top-down RGBA8. Caller supplies width*height*4 bytes.
     std::uint8_t* capture = nullptr;
+    const Effects* effects = nullptr; // null selects direct UNORM rendering
 };
 
 // Uploads copy the supplied bytes before returning. A zero handle reports failure.
@@ -78,6 +93,10 @@ struct Device {
     void (*release_buffer)(void*, Buffer);
     void (*release_texture)(void*, Texture);
     Status (*submit)(void*, const Frame&, Error&);
+    // Optional full trilinear chain for world materials, RGBA8 level zero first.
+    // Each dimension halves (floor), stopping at one. All data is borrowed.
+    Texture (*mipped_texture)(void*, std::uint32_t width, std::uint32_t height,
+                              const std::uint8_t* const* levels, std::uint32_t count, Error&) = nullptr;
 };
 
 struct Backend {

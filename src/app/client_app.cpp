@@ -713,7 +713,7 @@ int ClientApp::run() {
         }
         if (zone_particles_ && (in_world || pre_game)) {
             fire_lights_dirty_ |= zone_particles_->update(dt, camera_.position);
-            if (fire_lights_dirty_ && zone_ && zone_renderer_) {
+            if (fire_lights_dirty_ && zone_ && (zone_renderer_ || portable_zone_)) {
                 // Coalesce every change in this frame. Regenerate the suffix so a second flame sharing a
                 // lamp keeps it when its neighbor stops. Authored lights and their indices never change.
                 const auto meshes = assets::placement_fires(*zone_);
@@ -721,7 +721,7 @@ int ClientApp::run() {
                 for (const auto& fire : assets::merge_fires(meshes, zone_particles_->fires()))
                     render::add_fire_sources(fire, zone_fires_);
                 const auto lamps = zone_particles_->light_sources(meshes);
-                if (auto first = assets::refresh_fire_lights(*zone_, authored_lights_, lamps)) {
+                if (auto first = assets::refresh_fire_lights(*zone_, authored_lights_, lamps); first && zone_renderer_) {
                     point_shadows_.refresh_lamps(zone_->lights, *first);
                     if (!render::build_for_device(display_.vulkan(), "fire lights", [&] { zone_renderer_->refresh_light_grid(*zone_); }))
                         continue;
@@ -790,7 +790,7 @@ int ClientApp::run() {
             const render::Daylight sun = render::daylight(sky_hour, true, moon_phase_, blood_moon_);
             haze_scale = render::haze_ambient_scale(sun.to_sun.z, outdoor, static_cast<float>(ambient_light_) / 100.0f);
             haze = haze_blend_.update(render::haze_target(view_, view_distance_, extend, outdoor,
-                                                          sky_renderer_ != nullptr && extend, sun.to_sun,
+                                                          (sky_renderer_ || portable_sky_) && extend, sun.to_sun,
                                                           weather_look_.storm, weather_look_.snowing,
                                                           zone_ && render::horizon_open_below(zone_->name)),
                                       dt);
@@ -806,18 +806,13 @@ int ClientApp::run() {
         // A frame not drawn (the background frame rate, or a minimised window) runs as one the GPU had no image for.
         const bool screenshot_frame = !opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1;
         if (display_.portable()) {
-            // Even without a particle pass the connection produces one-shot events on skipped frames.
-            if (in_world && conn_) {
-                note_recent_spells(conn_->take_spell_effect_cues());
-                conn_->take_effect_packets();
-                conn_->take_level_effect_cues();
-                conn_->take_environment_emitters();
-            }
+            if (in_world && conn_) conn_->take_level_effect_cues();
             if (cadence.due(pace, now) || screenshot_frame) {
                 cadence.acquired(now);
                 if (in_world) update_precipitation(dt, sky_hour);
                 draw_portable(scene_frame, draw_hud);
             } else {
+                update_scene_particles(dt, in_world, pre_game, camera_.position);
                 ui_.end_frame_without_render();
             }
             weather_.discard_particle_steps();
@@ -1300,6 +1295,7 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         });
     }
     if (spell_particles_ && in_game && conn_) {
+        spell_particles_->set_portable_actors(portable_actors_.get());
         apply_missile_particle_cues();
         auto cues = conn_->take_spell_effect_cues();
         note_recent_spells(cues);

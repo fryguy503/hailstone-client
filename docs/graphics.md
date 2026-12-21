@@ -38,17 +38,34 @@ A missing module, incompatible interface or unavailable device produces a startu
 | `dx12` | Native Direct3D 12 module | Experimental, Windows |
 | `opengl` | OpenGL 3.3 core module | Experimental |
 
-The three modules use the same scene builder and UI. They draw indexed meshes, placed objects, skinned
-actors, animated textures, cutouts and translucent surfaces, classic vertex lighting, sky layers, rain and snow.
-The client also submits ImGui draw lists, including the font atlas, item and spell icons, Lua images and browser
-pages. Resize and screenshots use the selected device. Modules never start a parallel full Vulkan device.
+The three modules share scene construction, UI, material shading and post-processing. All three render
+textured zones and props, skinned actors, animated textures, cutouts, precipitation, zone and switch
+particles, spell sprites and ImGui draw lists. These include the font atlas, item and spell icons, Lua
+images and browser pages. Resize, recovery and screenshots use the selected device. The modules do
+not start a second device for the full renderer.
 
-The module path uses the classic material pass even with modern lighting selected. It lacks the full
-renderer’s HDR and post-processing chain, shadows, reflections, modern water and clouds, advanced particles,
-world geometry from add-ons, decals, target rings, cached HUD and 3D item previews. It uses CPU skinning
-and keeps upload data in RAM for recovery. Dense crowds can be expensive. Nameplates use a cached line
-of sight check in place of per-pixel depth. The separate model viewer and batch tools require `vulkan`.
-Use the default for normal play and for testing advanced graphics settings.
+Choose Modern lighting or pass `--lighting modern` to enable the following on a module.
+
+- Sun and moon lighting, local lights, baked lighting, directional shadows, atmospheric scattering,
+  haze, underwater absorption, wet surfaces, snow, procedural fire, spell bolts and comets.
+- Distant ground, skyline silhouettes, tree cards, nearby grass and foliage. An offline still capture
+  waits for the visible foliage and horizon jobs. Interactive frames poll for them without waiting.
+- Animated water with sky reflection. Planar Water Reflections adds a half-resolution mirrored view
+  of the dominant visible plane. The offline viewer enables this with `HAILSTONE_LIGHTING_PLUS=1`.
+- A linear RGBA16F scene, depth-based contact shading, bloom, edge filtering, exposure, tone mapping
+  and colour grading. HDR here describes intermediate scene values. The output and screenshots are SDR.
+  The UI is composited in display space after tone mapping.
+
+The modules remain experimental. Use the default for the full rendering feature set.
+
+| Area | Module limits compared with full Vulkan |
+| --- | --- |
+| Lighting and shadows | Up to 13 nearby lights. Four filtered directional cascades up to 2048 each, redrawn every frame. No point-light shadow cubes, probe grid or ray queries. |
+| Surfaces | Simplified material shading, water edges and wetness. No copied underwater scene for refraction or screen-space reflection tracing. |
+| Sky and landscape | Shorter atmospheric integration, procedural clouds, simplified distant materials, static foliage without bending or wind. |
+| Effects | Simplified particle lighting and depth intersections. No separate actor glow, level-up emitter, world decal, add-on geometry or target ring passes. |
+| Post and presentation | Spatial filtering for multisample or SMAA requests. No hardware MSAA, temporal history, upscaling or frame generation. Local bloom and contact shading approximate the full passes. |
+| Client | Classic and Smooth Classic use the classic pass. CPU skinning and retained uploads cost time and memory in crowds. No cached HUD or 3D item previews. Nameplates use cached line of sight. The separate model viewer and batch tools require `vulkan`. |
 
 ### Building and extending the renderer API
 
@@ -59,17 +76,29 @@ headers and shader toolchain at build time. A native or OpenGL run does not need
 
 A renderer is trusted native code installed with the client. It is separate from the gameplay add-on SDK.
 The host loads just `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
-letters, digits and underscores. It validates the exported `hailstone_renderer_v1` table, name, size and
+letters, digits and underscores. It validates the exported `hailstone_renderer_v2` table, name, size and
 ABI before creating the window with the requested surface type. The module stays loaded until after the
 device is destroyed. The window belongs to the host.
 
+Build the host, modules and shaders together. A version 1 module cannot load into a version 2 client.
 A new backend implements the tables in `src/render/rhi.h` and registers with `hailstone_renderer` in CMake.
 Keep window-system calls in `src/platform/`. Modules own shaders, pipeline state, upload synchronization,
 deferred release, swapchain and presentation. A draw uses a column-major transform, Y up, depth from
 zero to one, a top-left scissor and a single RGBA texture. The header specifies sampling and blend rules.
+World materials use a shared chain of colour and coverage-preserving mip levels through the optional
+`mipped_texture` callback. UI textures, effect ramps and sprites stay single-level.
 The host owns the logical handles, validates indexed draw ranges, and replays live uploads once on device
 loss. Backend errors cross the boundary as a status and an error buffer. The Vulkan module uses an in-memory
 pipeline cache. Screenshots go back to the host, which writes them through the file worker.
+
+With `Frame::effects` set, the host in `src/app/portable_effects.cpp` orders a shadow prefix, a
+reflection prefix, the HDR scene and trailing overlays. Empty prefixes disable their inputs. Draws in the
+first two passes have their own clip transforms. Each backend owns and transitions the offscreen targets.
+The post pass reads scene depth in the sampler slot used for shadows during scene drawing. Sampled
+coordinates start at the top left. Scissors are in pixels of the current target. The four directional
+cascades share a 2×2 depth atlas and the full renderer’s frustum fitting and texel snapping. The material and post functions in `shaders/rhi_shared.glsl` compile
+to SPIR-V and are embedded as source for the Direct3D and OpenGL modules. A null effects pointer keeps
+the direct classic path.
 
 The full path records its passes in `src/app/client_app_vulkan.cpp`. The module path starts in
 `src/app/client_app_portable.cpp`. Both receive the same scene time, camera environment and view.
@@ -79,11 +108,12 @@ The full path records its passes in `src/app/client_app_vulkan.cpp`. The module 
 
 After building the client and tests, set `HAILSTONE_TEST_RENDERER` to a module choice and run
 `hailstone_tests -tc="Portable renderer GPU*"`. The hidden-window test checks pixel values, depth, clips,
-sampling, blending, lighting, UI, resize and device recreation. Unset the variable for the normal test suite.
+sampling, minification, blending, HDR, shadow cutouts, reflections, procedural effects, UI, resize and
+device recreation. Set `HAILSTONE_TEST_RENDERER_VALIDATE=1` for device validation where installed. Unset the variable for the normal test suite.
 For real scenes use an isolated `HAILSTONE_DATA_DIR` per run and point `EQ_GAME_DIR` at your game folder.
 
 ```sh
-hailstone --renderer dx12 --zone qeytoqrg --pos 0 0 300 --stand --look 35 -7 --time 8 --weather rain 6 --window-size 1280x720 --frame-dt 0.0166667 --frames 10 --screenshot hills.png
+hailstone --renderer dx12 --lighting modern --zone qeytoqrg --pos 0 0 300 --stand --look 35 -7 --time 8 --weather rain 6 --window-size 1280x720 --frame-dt 0.0166667 --frames 10 --screenshot hills.png
 ```
 
 Repeat with the other choices. Compare the three modules first to catch API differences, then compare

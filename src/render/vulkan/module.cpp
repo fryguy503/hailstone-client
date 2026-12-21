@@ -42,7 +42,7 @@ __declspec(dllexport)
 #else
 __attribute__((visibility("default")))
 #endif
-const hailstone::render::rhi::Backend* hailstone_renderer_v1() noexcept {
+const hailstone::render::rhi::Backend* hailstone_renderer_v2() noexcept {
     static const auto backend = [] {
         auto table = hailstone::render::rhi::vulkan_backend();
         table.create = create;

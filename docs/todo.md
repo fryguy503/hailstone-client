@@ -560,6 +560,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Add a versioned renderer module interface and a shared classic scene path for Vulkan, Direct3D 12 and OpenGL.
+- [x] Share a modern HDR scene, sun shadows, water reflections, terrain, foliage, particle effects and post-processing across renderer modules.
 - [ ] Complete renderer independence and verify parity with full Vulkan (docs/unknowns.md, Experimental rendering).
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.
 - [x] Reuse synchronized character poses and stream nearby opaque HD character colours on demand.

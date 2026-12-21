@@ -93,7 +93,7 @@ assets::Image rgba(const Library& library, std::string_view name, std::string_vi
     return std::move(*image);
 }
 
-// A v1 draw samples one texture. Composite the Luclin dye layer before upload so only
+// A material draw samples one texture. Composite the Luclin dye layer before upload so only
 // the authored mask receives the dye. Base alpha still controls the silhouette.
 void dye(assets::Image& base, const assets::Image& layer, std::uint32_t tint) {
     if (layer.mips.empty()) return;
@@ -172,7 +172,7 @@ struct Loader {
         for (const auto& name : model->bone_names)
             result->groups.push_back(model->eqg ? game::new_style_bone_group(name) : game::classic_bone_group(name));
 
-        // Split vertices shared by parts. v1 carries tint, lighting and opacity in the vertex.
+        // Split vertices shared by parts. The module carries tint, lighting and opacity in the vertex.
         result->vertices.reserve(mesh->vertices.size());
         result->indices.reserve(mesh->indices.size());
         std::vector<std::size_t> remap(mesh->vertices.size(), SIZE_MAX);
@@ -373,6 +373,7 @@ struct Actor {
     bool loading = false;
     double last_time = 0;
     PoseInput pose;
+    std::vector<glm::mat4> attachment_bones;
     glm::mat4 matrix{1};
     glm::vec3 position{};
     float heading = 0;
@@ -408,7 +409,7 @@ struct Instance {
 
 // The same palettes and weights as actor.vert, including the equipment palette after
 // the body. Produce disjoint ranges of one vertex upload for the entire crowd.
-void skin(Instance& instance, std::uint64_t ms, rhi::Vertex* out) {
+void skin(Instance& instance, std::uint64_t ms, rhi::Vertex* out, bool modern) {
     auto& actor = *instance.actor;
     const auto& geometry = *actor.geometry;
     const auto& mesh = *geometry.mesh;
@@ -431,14 +432,16 @@ void skin(Instance& instance, std::uint64_t ms, rhi::Vertex* out) {
         }
         const auto p = matrix * glm::vec4(v.position, 1.0f);
         auto color = src.tint;
+        glm::vec3 normal(0.0f);
         if (src.lit) {
-            auto normal = glm::mat3(matrix) * v.normal;
+            normal = glm::mat3(matrix) * v.normal;
             const float len = glm::length(normal);
             normal = len > 1e-6f ? normal / len : glm::vec3(0, 0, 1);
-            color *= 0.85f + 0.15f * glm::dot(normal, key);
+            if (!modern) color *= 0.85f + 0.15f * glm::dot(normal, key);
         }
         const auto rgb = glm::u8vec3(glm::clamp(color + 0.5f, 0.0f, 255.0f));
-        *out++ = {p.x, p.y, p.z, v.uv.x, v.uv.y, rgb.r, rgb.g, rgb.b, src.alpha};
+        *out++ = {p.x, p.y, p.z, v.uv.x, v.uv.y, rgb.r, rgb.g, rgb.b, src.alpha,
+                  normal.x, normal.y, normal.z, src.lit ? 1.0f : 0.0f};
     }
     instance.posed = true;
 }
@@ -491,7 +494,7 @@ struct PortableActors::State {
                 if (t->handle.id) continue;
                 uploads.push_back({t, {}, {}});
                 const auto& pixels = t->pixels;
-                uploads.back().texture = t->handle = renderer.texture(pixels.width, pixels.height, pixels.mips.front());
+                uploads.back().texture = t->handle = renderer.material_texture(pixels.width, pixels.height, pixels.mips.front());
                 t->pixels = {};
             }
         }
@@ -572,6 +575,7 @@ struct PortableActors::State {
             const float dt = static_cast<float>(std::clamp(seconds - actor.last_time, 0.0, 0.25));
             actor.last_time = seconds;
             actor.pose = actor.animation.step(*actor.geometry, s, world, player, dt, ms);
+            actor.attachment_bones.clear();
             actor.position = origin(s);
             actor.heading = s.display_valid ? s.display_heading : s.heading;
             actor.matrix = transform(s, *actor.geometry->model, tables.get());
@@ -604,7 +608,7 @@ struct PortableActors::State {
     }
 
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye,
-                const game::WorldState& world, std::uint32_t hidden, double seconds) {
+                const game::WorldState& world, std::uint32_t hidden, double seconds, bool modern) {
         renderer.release(std::exchange(positions, {}));
         count = 0;
         if (!library) return;
@@ -629,7 +633,7 @@ struct PortableActors::State {
         vertices.resize(total);
         core::parallel_for(visible.size(), 4, [&](std::size_t begin, std::size_t end) {
             for (auto i = begin; i < end; ++i)
-                skin(visible[i], ms, vertices.data() + visible[i].offset);
+                skin(visible[i], ms, vertices.data() + visible[i].offset, modern);
         });
         positions = renderer.vertices(vertices);
 
@@ -640,6 +644,7 @@ struct PortableActors::State {
         });
         rhi::Draw draw{};
         draw.vertices = positions;
+        if (modern) draw.light[15] = 4.0f;
         std::memcpy(draw.transform, glm::value_ptr(vp), sizeof(draw.transform));
         for (int pass = 0; pass < 3; ++pass) {
             for (const auto& instance : visible) {
@@ -694,6 +699,28 @@ const assets::CharacterModel* PortableActors::drawn_model(std::uint32_t id) cons
     return it->second.geometry->model.get();
 }
 
+bool PortableActors::drawn_transform(std::uint32_t id, glm::mat4& world) const {
+    if (!drawn_model(id)) return false;
+    world = state_->actors.at(id).matrix;
+    return true;
+}
+
+bool PortableActors::drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const {
+    const auto* model = drawn_model(id);
+    if (!model || bone < 0) return false;
+    auto& actor = state_->actors.at(id);
+    // Spell points use the posed bone before the mesh's inverse bind matrix. Resolve only
+    // actors with attachments, once per pose even when several spell stages use them.
+    if (actor.attachment_bones.empty()) {
+        thread_local std::vector<assets::BonePose> local, previous;
+        pose_actor(*model, actor.pose, local, previous, actor.attachment_bones);
+    }
+    const auto index = static_cast<std::size_t>(bone);
+    if (index >= actor.attachment_bones.size()) return false;
+    world = actor.matrix * actor.attachment_bones[index];
+    return true;
+}
+
 std::optional<bool> PortableActors::jump_animation_playing(std::uint32_t id) const {
     if (!drawn_model(id)) return std::nullopt;
     const auto& animation = state_->actors.at(id).animation;
@@ -727,8 +754,8 @@ bool PortableActors::spawn_local_triangles(std::uint32_t id, std::vector<glm::ve
 }
 
 void PortableActors::append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& eye,
-                            const game::WorldState& world, std::uint32_t hidden_id, double seconds) {
-    state_->append(draws, view_proj, eye, world, hidden_id, seconds);
+                            const game::WorldState& world, std::uint32_t hidden_id, double seconds, bool modern) {
+    state_->append(draws, view_proj, eye, world, hidden_id, seconds, modern);
 }
 bool PortableActors::ready() const { return state_->ready; }
 std::size_t PortableActors::instances() const { return state_->count; }

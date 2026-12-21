@@ -93,6 +93,14 @@ ZoneParticles::ZoneParticles(render::VkContext& vk, const GameDir& game, const s
     renderer_->set_texture_reader([&zone](const std::string& name) { return zone.read_file(name); });
 }
 
+ZoneParticles::ZoneParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path&,
+                             const assets::Zone& zone)
+    : ZoneParticles(zone) {
+    if (empty()) return;
+    portable_ = std::make_unique<render::PortableParticles>(renderer, game,
+        [&zone](const std::string& name) { return zone.read_file(name); });
+}
+
 void ZoneParticles::restore(const Replacements& changes) {
     for (const auto& [key, change] : changes) {
         (void)key;
@@ -158,7 +166,17 @@ bool ZoneParticles::update(float dt, const glm::vec3& viewer) {
     for (const auto& emitter : particles_.emitters())
         flame_.push_back(flame_definitions_[emitter.definition] && !replaced_.contains(emitter.key.local().value_or(0)));
     if (renderer_) renderer_->prepare(particles_);
+    if (portable_) {
+        portable_->upload_textures();
+        portable_->request_textures(particles_);
+    }
     return changed;
+}
+
+void ZoneParticles::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj,
+                           const glm::mat4& view, bool modern) {
+    if (portable_)
+        portable_->append(draws, view_proj, view, particles_, modern, modern ? flame_ : std::span<const std::uint8_t>{});
 }
 
 void ZoneParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,

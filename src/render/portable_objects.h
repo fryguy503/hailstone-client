@@ -13,7 +13,7 @@
 #include "render/rhi.h"
 
 namespace hailstone::core { class FileWriter; }
-namespace hailstone::assets { struct Mesh; }
+namespace hailstone::assets { struct Mesh; struct ZoneFire; }
 
 namespace hailstone::render {
 class Renderer;
@@ -36,7 +36,8 @@ public:
 
     // Place this frame's instances, then append once to advance uploads and consume the placements.
     void place(int handle, const glm::mat4& transform, Preview preview = Preview::None, bool transient = false);
-    void append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye, double seconds);
+    void append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye, double seconds, bool modern = false);
+    void prepared_fires(std::vector<assets::ZoneFire>& out) const;
 
 private:
     struct Data;

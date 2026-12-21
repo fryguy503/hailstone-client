@@ -34,10 +34,11 @@
 #include "game/spawn_heights.h"
 #include "game/spell_effect_timers.h"
 #include "render/particle_renderer.h"
+#include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::assets { struct CharacterModel; }
-namespace hailstone::render { class ActorRenderer; struct ActorDraw; }
+namespace hailstone::render { class ActorRenderer; class PortableActors; struct ActorDraw; }
 namespace hailstone::game { class CollisionMesh; struct Missile; class SpellProjectiles; }
 namespace hailstone::net { class GameConnection; struct SpellEffectCue; struct EffectPacketCue; }
 
@@ -49,6 +50,11 @@ public:
     using CollisionSource = std::function<const game::CollisionMesh*()>;
     SpellParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                    CollisionSource collision, bool scene = true);
+    SpellParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path& shader_dir,
+                   CollisionSource collision = {});
+    void set_portable_actors(const render::PortableActors* actors) { portable_actors_ = actors; }
+    void update_viewer(int effect, const glm::vec3& position, double seconds, float dt);
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
     // The same gameplay-to-emitter runtime without a GPU; useful to offline tools and protocol integration tests.
     SpellParticles(std::vector<assets::EmitterDefinition> definitions, std::vector<assets::SpellEffect> effects,
                    CollisionSource collision = {});
@@ -110,7 +116,7 @@ public:
     void set_trail_floor(FloorFn floor) { trail_floor_ = std::move(floor); }
     // A spawn's spell point (0..9) in the world as last drawn; nullopt when it is not drawn or has no such point.
     std::optional<glm::mat4> spell_point_world(const render::ActorRenderer& actors, std::uint32_t id, int point) {
-        return point_world(actors, id, point);
+        return point_world(&actors, id, point);
     }
     // The strongest lights round the camera (game::particle_lights).
     std::vector<game::LightSource> lights(std::size_t max, const glm::vec3& camera) const;
@@ -124,12 +130,15 @@ public:
     game::FindTrailStyle find_trail_style() const { return find_trail_style_; }
 
 private:
+    render::PortableParticles::TextureReader load_effects(const GameDir& game, bool scene);
     void bind_collision(CollisionSource collision);
     // The find path's look in the world (game/player_path.h, PlayerPath_Update's drawing half): its line as glowing
     // still navigation ribbons or rainbow strands and the supported FinishEmitterN at the end.
     void update_path(net::GameConnection& conn);
     // The point's world matrix on a spawn as last drawn.
-    std::optional<glm::mat4> point_world(const render::ActorRenderer& actors, std::uint32_t id, int point);
+    std::optional<glm::mat4> point_world(const render::ActorRenderer* actors, std::uint32_t id, int point);
+    const assets::CharacterModel* model_for(const render::ActorRenderer* actors, std::uint32_t id, bool drawn) const;
+    bool bone_for(const render::ActorRenderer* actors, std::uint32_t id, int bone, glm::mat4& pose) const;
     std::optional<glm::mat4> preview_point(const render::ActorDraw& draw, int point);
     std::optional<glm::mat4> blood_point_world(const render::ActorRenderer* actors, std::uint32_t id) const;
     void update_blood(net::GameConnection& conn, const render::ActorRenderer* actors);
@@ -152,6 +161,9 @@ private:
     float initial_density_ = 1.0f;
     std::array<float, game::kSpellFxSourceCount> source_density_{1.0f, 1.0f, 1.0f};
     std::unique_ptr<render::ParticleRenderer> renderer_;
+    std::unique_ptr<render::PortableParticles> portable_;
+    const render::PortableActors* portable_actors_ = nullptr;
+    double viewer_next_ = 0.0;
     std::optional<std::size_t> path_definition_; // the thin rainbow segments' definition
     std::optional<std::size_t> navigation_definition_;
     game::FindTrailStyle find_trail_style_ = game::FindTrailStyle::Navigation;

@@ -103,6 +103,9 @@ struct PortableSky::Data {
     ~Data() {
         renderer.release(vertices);
         renderer.release(indices);
+        renderer.release(atmosphere);
+        renderer.release(cube);
+        renderer.release(white);
         renderer.release(patches);
         renderer.release(patch_indices);
         for (const auto& entry : textures) renderer.release(entry.second);
@@ -115,6 +118,8 @@ struct PortableSky::Data {
     std::vector<Batch> batches, cloud_batches;
     std::vector<Clouds> clouds;
     rhi::Buffer vertices, indices, patches, patch_indices;
+    rhi::Buffer atmosphere, cube;
+    rhi::Texture white;
     std::size_t patch_index_count = 0;
     Palette last{};
     float time_scale = 1.0f;
@@ -132,12 +137,12 @@ struct PortableSky::Data {
                     {.palette_index0_transparent = masked, .wld_bmp_rows = true, .reads_alpha = alpha});
             if (image && !image->mips.empty()) {
                 if (image->format != assets::PixelFormat::RGBA8) *image = assets::to_rgba8(*image);
-                // The classic sun and moon add their whole colour. v1 multiplies by alpha.
+                // The classic sun and moon add their whole colour. The renderer multiplies by alpha.
                 if (!alpha) assets::make_opaque(*image);
                 it->second = renderer.texture(image->width, image->height, image->mips.front());
             } else {
-                constexpr std::uint32_t white = 0xffffffffu;
-                it->second = renderer.texture(1, 1, std::as_bytes(std::span(&white, 1)));
+                constexpr std::uint32_t pixel = 0xffffffffu;
+                it->second = renderer.texture(1, 1, std::as_bytes(std::span(&pixel, 1)));
             }
         }
         return it->second;
@@ -257,8 +262,30 @@ PortableSky::~PortableSky() = default;
 void PortableSky::set_time_scale(float scale) { data_->time_scale = scale; }
 
 void PortableSky::append(std::vector<rhi::Draw>& draws, const glm::mat4& projection, const glm::mat4& view,
-                         float hour, double seconds, float storm) {
+                         float hour, double seconds, float storm, bool modern) {
     auto& d = *data_;
+    // Sky vertices describe directions. Pin clip z to w at the far plane.
+    auto vp = projection * glm::mat4(glm::mat3(view));
+    for (int i = 0; i < 4; ++i) vp[i][2] = vp[i][3];
+    if (modern) {
+        // One closed cube covers the entire field of view, even in zones
+        // whose original dome has holes or only a few cloud sprites.
+        if (!d.atmosphere.id) {
+            std::array<rhi::Vertex, 8> corners{};
+            for (unsigned i = 0; i < corners.size(); ++i)
+                corners[i] = {i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f, i & 4 ? 1.0f : -1.0f,
+                              0, 0, 255, 255, 255, 255};
+            constexpr std::array<std::uint32_t, 36> cube{
+                0,1,2, 1,2,3, 4,5,6, 5,6,7, 0,1,4, 1,4,5, 2,3,6, 3,6,7, 0,2,4, 2,4,6, 1,3,5, 3,5,7};
+            const std::uint32_t white = 0xffffffff;
+            d.white = d.renderer.texture(1, 1, std::as_bytes(std::span(&white, 1)));
+            d.cube = d.renderer.indices(cube);
+            d.atmosphere = d.renderer.vertices(corners);
+        }
+        draw(draws, {0, 36, d.white, rhi::Blend::Opaque, Layer::Dome}, d.atmosphere, d.cube, vp);
+        draws.back().light[15] = 7.0f;
+        return;
+    }
     if (!d.indices.id && d.clouds.empty()) return;
     const auto level = assets::sky_level(hour);
     const auto palette = colors(level, std::clamp(storm, 0.0f, 1.0f));
@@ -272,10 +299,6 @@ void PortableSky::append(std::vector<rhi::Draw>& draws, const glm::mat4& project
         d.last = palette;
     }
 
-    // Sky vertices describe directions. Pin clip z to w (v1's far depth is 1), even when
-    // the mesh is nearer than the camera's near plane. No sky surface can hide the world.
-    auto vp = projection * glm::mat4(glm::mat3(view));
-    for (int i = 0; i < 4; ++i) vp[i][2] = vp[i][3];
     const float heading = assets::sky_sweep_heading(hour) + 256.0f;
     const auto bodies = glm::rotate(vp, -heading * std::numbers::pi_v<float> / 256.0f, glm::vec3(1, 0, 0));
     for (const auto& batch : d.batches)

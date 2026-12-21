@@ -160,6 +160,10 @@
 #include "render/smaa.h"
 #include "render/spawn_renderer.h"
 #include "render/display.h"
+#include "app/portable_effects.h"
+#include "render/portable_foliage.h"
+#include "render/portable_fx.h"
+#include "render/portable_horizon.h"
 #include "render/portable_zone.h"
 #include "render/portable_sky.h"
 #include "core/frame_sections.h"
@@ -1486,10 +1490,10 @@ public:
             std::filesystem::create_directories(platform::ui_packs_dir() / ui::kPictureFolder, ec);
         }
         audio_->music_selection(audio::kMusicLogin, pregame_music_); // CDisplay_InitDisplay
+        make_effect_renderers();
+        log_memory("startup: spell particles");
+        apply_particle_densities();
         if (!display_.portable()) {
-            make_effect_renderers();
-            log_memory("startup: spell particles");
-            apply_particle_densities();
             weather_renderer_ = std::make_unique<render::WeatherRenderer>(display_.vulkan(), shader_dir_);
         } else {
             portable_weather_ = std::make_unique<render::PortableWeather>(*display_.portable());
@@ -2210,6 +2214,10 @@ private:
     std::unique_ptr<render::PortableWeather> portable_weather_;
     std::unique_ptr<render::PortableActors> portable_actors_;
     std::vector<render::rhi::Draw> portable_draws_;
+    PortableEffects portable_effects_;
+    std::unique_ptr<render::PortableFoliage> portable_foliage_;
+    std::unique_ptr<render::PortableHorizon> portable_horizon_;
+    std::unique_ptr<render::PortableFx> portable_fire_;
     void set_pick_camera(int width, int height, const glm::mat4& plain_proj, const game::IsoReveal& reveal);
     // The same clock, view and environment feed both paths. Backends own recording and presentation.
     struct SceneFrame {

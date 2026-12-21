@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include "render/gpu.h"
 #include "render/pipeline_objects.h"
 #include "render/vk_context.h"
+#include "render/vulkan/passes.h"
 
 namespace hailstone::render::rhi {
 namespace {
@@ -98,19 +100,30 @@ struct Adapter {
         vk.wait_idle();
         textures.clear();
         buffers.clear();
-        for (const auto pipeline : pipelines)
+        const auto destroy = [&](VkPipeline pipeline) {
             if (pipeline) vkDestroyPipeline(vk.device(), pipeline, nullptr);
+        };
+        for (const auto pipeline : pipelines) destroy(pipeline);
+        for (const auto pipeline : hdr) destroy(pipeline);
+        for (const auto pipeline : shadows) destroy(pipeline);
+        destroy(post);
         if (layout) vkDestroyPipelineLayout(vk.device(), layout, nullptr);
         if (set_layout) vkDestroyDescriptorSetLayout(vk.device(), set_layout, nullptr);
         if (sampler) vkDestroySampler(vk.device(), sampler, nullptr);
+        if (mipped_sampler) vkDestroySampler(vk.device(), mipped_sampler, nullptr);
     }
 
     Device api{};
     VkContext vk;
+    Passes passes{vk};
     VkSampler sampler{};
+    VkSampler mipped_sampler{};
     VkDescriptorSetLayout set_layout{};
     VkPipelineLayout layout{};
     std::array<VkPipeline, 5> pipelines{};
+    std::array<VkPipeline, 4> hdr{};
+    std::array<VkPipeline, 2> shadows{};
+    VkPipeline post{};
     std::vector<std::shared_ptr<TexturePool>> pools;
     Resources<Geometry> buffers;
     Resources<Image> textures;
@@ -121,9 +134,12 @@ struct Adapter {
     void initialize(const DeviceOptions& options);
     void create_pipelines(const std::filesystem::path& directory);
     Buffer buffer(BufferKind kind, const void* data, std::uint64_t bytes);
-    Texture texture(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba);
+    Texture texture(std::uint32_t width, std::uint32_t height, const std::uint8_t* const* levels,
+                    std::uint32_t count);
     Status submit(const Frame& frame);
-    void record(const FrameInfo& target, const Frame& frame) const;
+    void record(const FrameInfo& target, const Frame& frame, Pass pass, VkExtent2D extent,
+                std::uint32_t first, std::uint32_t end, std::span<const VkPipeline> modes) const;
+    void render(const FrameInfo& target, const Frame& frame, std::uint32_t overlay);
 
     template<class T> std::uint64_t publish(Resources<T>& resources, const std::shared_ptr<T>& item,
                                             UploadBatch& upload) {
@@ -163,12 +179,19 @@ void Adapter::initialize(const DeviceOptions& options) {
     vk.set_scene_options(scene, directory);
     vk.check_device("RHI scene");
     vk.set_vsync(options.vsync ? VkContext::Vsync::On : VkContext::Vsync::Off);
+    passes.initialize();
 
     VkSamplerCreateInfo sampling{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampling.magFilter = sampling.minFilter = VK_FILTER_LINEAR;
     sampling.addressModeU = sampling.addressModeV = sampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    sampling.maxLod = 0.0f; // v1 samples only the uploaded image, even when a mip chain is available
+    // UploadBatch may build additional levels for a single image. UI and other
+    // single-level resources must still sample only the submitted base level.
+    sampling.maxLod = 0.0f;
     check_created(vkCreateSampler(vk.device(), &sampling, nullptr, &sampler), sampler, "create RHI sampler");
+    sampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sampling.maxLod = VK_LOD_CLAMP_NONE;
+    check_created(vkCreateSampler(vk.device(), &sampling, nullptr, &mipped_sampler), mipped_sampler,
+                  "create RHI trilinear sampler");
     const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                                VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -177,9 +200,10 @@ void Adapter::initialize(const DeviceOptions& options) {
     check_created(vkCreateDescriptorSetLayout(vk.device(), &set, nullptr, &set_layout), set_layout,
                   "create RHI descriptor layout");
     const VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Draw::transform) + sizeof(Draw::light)};
+    const VkDescriptorSetLayout layouts[] = {set_layout, passes.layout()};
     VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    info.setLayoutCount = 1;
-    info.pSetLayouts = &set_layout;
+    info.setLayoutCount = 2;
+    info.pSetLayouts = layouts;
     info.pushConstantRangeCount = 1;
     info.pPushConstantRanges = &push;
     check_created(vkCreatePipelineLayout(vk.device(), &info, nullptr, &layout), layout, "create RHI pipeline layout");
@@ -189,11 +213,17 @@ void Adapter::initialize(const DeviceOptions& options) {
 void Adapter::create_pipelines(const std::filesystem::path& directory) {
     const PipelineShader vertex(vk.device(), directory / "rhi.vert.spv");
     const PipelineShader fragment(vk.device(), directory / "rhi.frag.spv");
-    VkBool32 cutout = VK_FALSE;
-    const VkSpecializationMapEntry entry{0, 0, sizeof(cutout)};
-    const VkSpecializationInfo spec{1, &entry, sizeof(cutout), &cutout};
-    const VkPipelineShaderStageCreateInfo stages[] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr},
+    const PipelineShader shadow_vertex(vk.device(), directory / "rhi_shadow.vert.spv");
+    const PipelineShader shadow(vk.device(), directory / "rhi_shadow.frag.spv");
+    const PipelineShader post_vertex(vk.device(), directory / "rhi_post.vert.spv");
+    const PipelineShader post_fragment(vk.device(), directory / "rhi_post.frag.spv");
+    // The classic and overlay pipelines can discard all HDR shader work at creation.
+    VkBool32 flags[2]{}; // cutout, modern
+    const VkSpecializationMapEntry entries[] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo vertex_spec{1, entries + 1, sizeof(flags), flags};
+    const VkSpecializationInfo spec{2, entries, sizeof(flags), flags};
+    VkPipelineShaderStageCreateInfo stages[] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", &vertex_spec},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", &spec},
     };
     const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -232,7 +262,7 @@ void Adapter::create_pipelines(const std::filesystem::path& directory) {
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = 2;
     dynamic.pDynamicStates = states;
-    const auto rendering = vk.scene_rendering();
+    auto rendering = vk.scene_rendering();
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.pNext = &rendering;
     info.stageCount = 2;
@@ -246,15 +276,42 @@ void Adapter::create_pipelines(const std::filesystem::path& directory) {
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = layout;
-    for (std::size_t i = 0; i < pipelines.size(); ++i) {
-        const auto mode = static_cast<Blend>(i);
-        cutout = mode == Blend::Cutout ? VK_TRUE : VK_FALSE;
-        depth.depthTestEnable = mode != Blend::Overlay ? VK_TRUE : VK_FALSE;
-        depth.depthWriteEnable = mode == Blend::Opaque || mode == Blend::Cutout ? VK_TRUE : VK_FALSE;
-        color.blendEnable = depth.depthWriteEnable ? VK_FALSE : VK_TRUE;
-        color.dstColorBlendFactor = mode == Blend::Additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        vk_check(make_pipeline(vk.device(), vk.pipeline_cache(), info, &pipelines[i], "rhi"), "create RHI pipeline");
-    }
+    const auto create = [&](VkPipeline& pipeline) {
+        check_created(make_pipeline(vk.device(), vk.pipeline_cache(), info, &pipeline, "rhi"), pipeline,
+                      "create RHI pipeline");
+    };
+    const auto geometry = [&](std::span<VkPipeline> modes, VkBool32 modern) {
+        flags[1] = modern;
+        for (std::size_t i = 0; i < modes.size(); ++i) {
+            const auto mode = static_cast<Blend>(i);
+            flags[0] = mode == Blend::Cutout ? VK_TRUE : VK_FALSE;
+            depth.depthTestEnable = mode != Blend::Overlay ? VK_TRUE : VK_FALSE;
+            depth.depthWriteEnable = mode == Blend::Opaque || mode == Blend::Cutout ? VK_TRUE : VK_FALSE;
+            color.blendEnable = depth.depthWriteEnable ? VK_FALSE : VK_TRUE;
+            color.dstColorBlendFactor = mode == Blend::Additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            create(modes[i]);
+        }
+    };
+    geometry(pipelines, VK_FALSE);
+    rendering.depthAttachmentFormat = Passes::kDepth;
+    rendering.pColorAttachmentFormats = &Passes::kColor;
+    geometry(hdr, VK_TRUE);
+    rendering.colorAttachmentCount = blend.attachmentCount = 0;
+    input.vertexAttributeDescriptionCount = 3;
+    stages[0].module = shadow_vertex;
+    stages[0].pSpecializationInfo = nullptr;
+    stages[1].module = shadow;
+    geometry(shadows, VK_FALSE);
+
+    rendering = vk.scene_rendering();
+    blend.attachmentCount = 1;
+    color.blendEnable = VK_FALSE;
+    depth.depthTestEnable = depth.depthWriteEnable = VK_FALSE;
+    input.vertexBindingDescriptionCount = input.vertexAttributeDescriptionCount = 0;
+    stages[0].module = post_vertex;
+    stages[1].module = post_fragment;
+    stages[0].pSpecializationInfo = stages[1].pSpecializationInfo = nullptr;
+    create(post);
 }
 
 Buffer Adapter::buffer(BufferKind kind, const void* data, std::uint64_t bytes) {
@@ -278,15 +335,23 @@ Buffer Adapter::buffer(BufferKind kind, const void* data, std::uint64_t bytes) {
     return {publish(buffers, item, upload)};
 }
 
-Texture Adapter::texture(std::uint32_t width, std::uint32_t height, const std::uint8_t* rgba) {
-    if (!rgba || !width || !height || std::max(width, height) > vk.caps().max_image_2d ||
+Texture Adapter::texture(std::uint32_t width, std::uint32_t height, const std::uint8_t* const* levels,
+                         std::uint32_t count) {
+    if (!levels || !count || !width || !height || std::max(width, height) > vk.caps().max_image_2d ||
+        count > static_cast<std::uint32_t>(std::bit_width(std::max(width, height))) ||
         std::uint64_t{width} * height > std::numeric_limits<std::size_t>::max() / 4)
         throw std::invalid_argument("Invalid Vulkan texture data or size");
     assets::Image source;
     source.width = width;
     source.height = height;
-    auto& pixels = source.mips.emplace_back(std::size_t{width} * height * 4);
-    std::memcpy(pixels.data(), rgba, pixels.size());
+    source.mips.reserve(count);
+    for (std::uint32_t level = 0; level < count; ++level) {
+        if (!levels[level]) throw std::invalid_argument("Missing Vulkan texture mip level");
+        const auto w = std::max(1u, width >> level);
+        const auto h = std::max(1u, height >> level);
+        auto& pixels = source.mips.emplace_back(std::size_t{w} * h * 4);
+        std::memcpy(pixels.data(), levels[level], pixels.size());
+    }
     auto pool = std::find_if(pools.begin(), pools.end(), [](const auto& p) { return p->used < TexturePool::kCapacity; });
     if (pool == pools.end()) {
         pools.push_back(std::make_shared<TexturePool>(vk));
@@ -303,7 +368,8 @@ Texture Adapter::texture(std::uint32_t width, std::uint32_t height, const std::u
     item->texture = upload.texture(source, TextureUse::Data);
     if (item->texture.width != width || item->texture.height != height)
         throw std::runtime_error("Vulkan texture exceeds the supported image size");
-    const VkDescriptorImageInfo image{sampler, item->texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo image{count > 1 ? mipped_sampler : sampler, item->texture.view,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = item->set;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -313,25 +379,24 @@ Texture Adapter::texture(std::uint32_t width, std::uint32_t height, const std::u
     return {publish(textures, item, upload)};
 }
 
-void Adapter::record(const FrameInfo& target, const Frame& frame) const {
-    // VkContext normally clears for reverse Z. The module's clip coordinates use forward Z.
-    VkClearAttachment depth{};
-    depth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    depth.clearValue.depthStencil = {1.0f, 0};
-    const VkClearRect area{{{0, 0}, target.extent}, 0, 1};
-    vkCmdClearAttachments(target.cmd, 1, &depth, 1, &area);
-
+void Adapter::record(const FrameInfo& target, const Frame& frame, Pass pass, VkExtent2D extent,
+                     std::uint32_t first, std::uint32_t end, std::span<const VkPipeline> modes) const {
+    if (first == end) return;
+    passes.bind(target, layout, pass);
     VkPipeline bound{};
+    VkRect2D previous_scissor{};
     Bindings previous{};
-    for (std::size_t i = 0; i < bindings.size(); ++i) {
+    for (std::uint32_t i = first; i < end; ++i) {
         const auto& draw = frame.draws[i];
-        VkRect2D scissor{{0, 0}, target.extent};
+        VkRect2D scissor{{0, 0}, extent};
         if (draw.width && draw.height) {
-            if (draw.x >= frame.width || draw.y >= frame.height) continue;
+            // Clip coordinates are pixels of this pass's target, including shadows and reflections.
+            if (draw.x >= extent.width || draw.y >= extent.height) continue;
             scissor.offset = {static_cast<std::int32_t>(draw.x), static_cast<std::int32_t>(draw.y)};
-            scissor.extent = {std::min(draw.width, frame.width - draw.x), std::min(draw.height, frame.height - draw.y)};
+            scissor.extent = {std::min(draw.width, extent.width - draw.x),
+                              std::min(draw.height, extent.height - draw.y)};
         }
-        const auto pipeline = pipelines[static_cast<std::size_t>(draw.blend)];
+        const auto pipeline = modes[static_cast<std::size_t>(draw.blend)];
         if (pipeline != bound) {
             vkCmdBindPipeline(target.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
@@ -346,17 +411,60 @@ void Adapter::record(const FrameInfo& target, const Frame& frame) const {
         if (previous.texture != current.texture)
             vkCmdBindDescriptorSets(target.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &current.texture, 0, nullptr);
         previous = current;
-        vkCmdSetScissor(target.cmd, 0, 1, &scissor);
-        vkCmdPushConstants(target.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(draw.transform), draw.transform);
-        vkCmdPushConstants(target.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, sizeof(draw.transform), sizeof(draw.light), draw.light);
+        if (previous_scissor.offset.x != scissor.offset.x || previous_scissor.offset.y != scissor.offset.y ||
+            previous_scissor.extent.width != scissor.extent.width || previous_scissor.extent.height != scissor.extent.height) {
+            vkCmdSetScissor(target.cmd, 0, 1, &scissor);
+            previous_scissor = scissor;
+        }
+        static_assert(offsetof(Draw, light) == offsetof(Draw, transform) + sizeof(Draw::transform));
+        const auto* data = std::as_bytes(std::span(&draw, 1)).data() + offsetof(Draw, transform);
+        vkCmdPushConstants(target.cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(draw.transform) + sizeof(draw.light), data);
         vkCmdDrawIndexed(target.cmd, draw.index_count, 1, draw.first_index, draw.vertex_offset, 0);
     }
+}
+
+void Adapter::render(const FrameInfo& target, const Frame& frame, std::uint32_t overlay) {
+    const glm::vec4 clear{frame.clear[0], frame.clear[1], frame.clear[2], frame.clear[3]};
+    if (!frame.effects) {
+        vk.begin_scene(target, clear);
+        // VkContext normally clears for reverse Z. The module's clip coordinates use forward Z.
+        VkClearAttachment depth{};
+        depth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        depth.clearValue.depthStencil = {1.0f, 0};
+        const VkClearRect area{{{0, 0}, target.extent}, 0, 1};
+        vkCmdClearAttachments(target.cmd, 1, &depth, 1, &area);
+        record(target, frame, Pass::Scene, target.extent, 0, frame.count, pipelines);
+        return;
+    }
+
+    const auto& fx = *frame.effects;
+    const auto offscreen = [&](Pass pass, std::uint32_t first, std::uint32_t end, std::span<const VkPipeline> modes) {
+        const auto extent = passes.begin(target.cmd, pass, frame);
+        record(target, frame, pass, extent, first, end, modes);
+        passes.end(target.cmd, pass);
+    };
+    const auto scene = fx.shadow_count + fx.reflection_count;
+    if (fx.shadow_count) offscreen(Pass::Shadow, 0, fx.shadow_count, shadows);
+    if (fx.reflection_count) offscreen(Pass::Mirror, fx.shadow_count, scene, hdr);
+    offscreen(Pass::Scene, scene, overlay, hdr);
+
+    // Presentation and capture use the same display-space target. Composite the UI after tone mapping.
+    vk.begin_scene(target, clear);
+    vkCmdBindPipeline(target.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, post);
+    passes.bind(target, layout, Pass::Post);
+    vkCmdDraw(target.cmd, 3, 1, 0, 0);
+    record(target, frame, Pass::Scene, target.extent, overlay, frame.count, pipelines);
 }
 
 Status Adapter::submit(const Frame& frame) {
     if (!frame.width || !frame.height) return Status::Skip;
     if (frame.count && !frame.draws) throw std::invalid_argument("Missing Vulkan draw list");
     // Reject the entire list before acquiring an image. No invalid draw can strand a frame's fence.
+    const auto shadow_count = frame.effects ? frame.effects->shadow_count : 0;
+    const auto reflection_count = frame.effects ? frame.effects->reflection_count : 0;
+    if (shadow_count > frame.count || reflection_count > frame.count - shadow_count)
+        throw std::invalid_argument("Invalid Vulkan pass ranges");
+    auto overlay = frame.count;
     bindings.clear();
     bindings.reserve(frame.count);
     for (std::uint32_t i = 0; i < frame.count; ++i) {
@@ -367,13 +475,24 @@ Status Adapter::submit(const Frame& frame) {
         if (vertices == buffers.end() || !vertices->second->indices.empty() ||
             indices == buffers.end() || indices->second->indices.empty() || image == textures.end())
             throw std::invalid_argument("Invalid or released Vulkan draw resource");
-        if (static_cast<std::size_t>(draw.blend) >= pipelines.size() ||
-            !indices->second->fits(draw, vertices->second->buffer.size / sizeof(Vertex)))
+        const auto mode = static_cast<std::size_t>(draw.blend);
+        if (mode >= pipelines.size() || !indices->second->fits(draw, vertices->second->buffer.size / sizeof(Vertex)))
             throw std::invalid_argument("Invalid Vulkan blend mode or index range");
+        if (frame.effects) {
+            if (i < shadow_count && mode >= shadows.size())
+                throw std::invalid_argument("Invalid Vulkan shadow blend mode");
+            if (draw.blend == Blend::Overlay) {
+                if (i < shadow_count + reflection_count) throw std::invalid_argument("Vulkan offscreen overlay");
+                overlay = std::min(i, overlay);
+            } else if (overlay != frame.count) {
+                throw std::invalid_argument("Vulkan scene draw after an overlay");
+            }
+        }
         bindings.push_back({vertices->second->buffer.buffer, indices->second->buffer.buffer, image->second->set});
     }
 
-    const auto target = vk.begin_frame({frame.clear[0], frame.clear[1], frame.clear[2], frame.clear[3]});
+    passes.prepare(frame);
+    const auto target = vk.begin_frame_commands();
     vk.check_device("begin RHI frame");
     if (!target) return Status::Skip;
     // A resize can race the host's framebuffer query. Finish the acquired frame, but never copy a
@@ -381,8 +500,23 @@ Status Adapter::submit(const Frame& frame) {
     const auto size = vk.swapchain_extent();
     const bool matches = size.width == frame.width && size.height == frame.height &&
                          target->extent.width == frame.width && target->extent.height == frame.height;
-    if (matches) {
-        record(*target, frame);
+    const auto clear_frame = [&] {
+        vk.begin_scene(*target, {frame.clear[0], frame.clear[1], frame.clear[2], frame.clear[3]});
+    };
+    if (!matches) {
+        clear_frame();
+    } else {
+        try {
+            passes.update(*target, frame);
+        } catch (const DeviceLost&) {
+            throw;
+        } catch (...) {
+            // A failed mapped-buffer flush must still return the acquired image.
+            clear_frame();
+            vk.end_frame(*target);
+            throw;
+        }
+        render(*target, frame, overlay);
         if (frame.capture) {
             capture.clear();
             vk.request_frame([this, size](std::vector<std::byte> rgba, std::uint32_t width, std::uint32_t height) {
@@ -439,7 +573,7 @@ Device* create(const DeviceOptions& options, Error& error) noexcept {
             },
             [](void* self, std::uint32_t w, std::uint32_t h, const std::uint8_t* rgba, Error& out) {
                 auto* device = static_cast<Adapter*>(self);
-                return invoke(device, out, Texture{}, [&] { return device->texture(w, h, rgba); });
+                return invoke(device, out, Texture{}, [&] { return device->texture(w, h, &rgba, 1); });
             },
             [](void* self, Buffer buffer) {
                 auto& device = *static_cast<Adapter*>(self);
@@ -452,6 +586,11 @@ Device* create(const DeviceOptions& options, Error& error) noexcept {
             [](void* self, const Frame& frame, Error& out) {
                 auto* device = static_cast<Adapter*>(self);
                 return invoke(device, out, Status::Failed, [&] { return device->submit(frame); });
+            },
+            [](void* self, std::uint32_t w, std::uint32_t h, const std::uint8_t* const* levels,
+               std::uint32_t count, Error& out) {
+                auto* device = static_cast<Adapter*>(self);
+                return invoke(device, out, Texture{}, [&] { return device->texture(w, h, levels, count); });
             },
         };
         return &adapter.release()->api;

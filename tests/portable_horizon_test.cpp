@@ -1,0 +1,149 @@
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "assets/zone.h"
+#include "core/byte_io.h"
+#include "render/portable_horizon.h"
+#include "render/renderer.h"
+#include "render/tree_impostor.h"
+
+using namespace hailstone;
+using namespace hailstone::render;
+
+namespace {
+
+struct Trace {
+    std::uint64_t next = 1;
+    int alive = 0;
+    bool tree_image = false;
+    rhi::Device device{
+        this,
+        [](void* self, rhi::BufferKind, const void*, std::uint64_t, rhi::Error&) {
+            auto& trace = *static_cast<Trace*>(self);
+            ++trace.alive;
+            return rhi::Buffer{trace.next++};
+        },
+        [](void* self, std::uint32_t w, std::uint32_t h, const std::uint8_t*, rhi::Error&) {
+            auto& trace = *static_cast<Trace*>(self);
+            ++trace.alive;
+            if (w == 2 * kImpostorSize && h == kImpostorSize) trace.tree_image = true;
+            return rhi::Texture{trace.next++};
+        },
+        [](void* self, rhi::Buffer) { --static_cast<Trace*>(self)->alive; },
+        [](void* self, rhi::Texture) { --static_cast<Trace*>(self)->alive; },
+        [](void*, const rhi::Frame&, rhi::Error&) { return rhi::Status::Ok; }
+    };
+};
+
+constexpr rhi::Backend backend{
+    rhi::kAbi, sizeof(rhi::Backend), "horizon",
+    [](const rhi::DeviceOptions& options, rhi::Error&) { return &static_cast<Trace*>(options.sdl_window)->device; },
+    [](rhi::Device*) {}, rhi::Surface::Native
+};
+
+assets::Zone plain() {
+    assets::Zone zone;
+    zone.name = "plain";
+    zone.bounds_min = {-1024, -1024, 0};
+    zone.bounds_max = {1024, 1024, 0};
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(4);
+    mesh.vertices[0].position = zone.bounds_min;
+    mesh.vertices[1].position = {1024, -1024, 0};
+    mesh.vertices[2].position = zone.bounds_max;
+    mesh.vertices[3].position = {-1024, 1024, 0};
+    for (auto& v : mesh.vertices) v.uv = glm::vec2(v.position) / 64.0f;
+    mesh.indices = {0, 1, 2, 2, 3, 0};
+    mesh.parts.push_back({0, 6, 0});
+    mesh.materials.emplace_back().frames = {"ground.tga"};
+
+    ByteWriter tga;
+    tga.zeros(2);
+    tga.le<std::uint8_t>(2);
+    tga.zeros(9);
+    tga.le<std::uint16_t>(1);
+    tga.le<std::uint16_t>(1);
+    tga.le<std::uint8_t>(32);
+    tga.le<std::uint8_t>(8);
+    tga.le<std::uint32_t>(0xff406030);
+    zone.generated_files["ground.tga"] = tga.take();
+    zone.generated_files["tree.tga"] = zone.generated_files.at("ground.tga");
+    zone.objects["pine"] = impostor_cards({-12, -12, 0}, {12, 12, 50}, "tree.tga");
+    zone.placements.emplace_back().actor = "pine";
+    return zone;
+}
+
+} // namespace
+
+TEST_CASE("Portable horizon draws the zone's land, distant tree cards and haze-dependent skyline") {
+    Trace trace;
+    Renderer renderer(RendererModule::builtin(backend, "horizon"), {.sdl_window = &trace});
+    const auto zone = plain();
+    constexpr float clear[4]{0, 0, 0, 1};
+    glm::mat4 vp(1.0f);
+    vp[0][0] = vp[1][1] = 1.0f / 20000.0f;
+    vp[2][2] = 1.0f / 40000.0f;
+    vp[3][2] = 0.5f;
+    std::vector<rhi::Draw> draws;
+    {
+        PortableHorizon land(renderer, zone);
+        land.wait_idle();
+        land.append(draws, vp, {});
+        REQUIRE(draws.size() >= 2);
+        CHECK(draws[0].light[15] == 13.0f);
+        CHECK(draws[1].light[15] == 13.0f);
+        CHECK(draws[0].transform[14] < 1.0f);
+        CHECK(draws[1].transform[14] < draws[0].transform[14]);
+        CHECK(draws[1].transform[14] > 0.9999f);
+        CHECK(draws[1].first_index == draws[0].index_count);
+        CHECK(trace.tree_image);
+        CHECK(std::any_of(draws.begin(), draws.end(), [](const auto& draw) {
+            return draw.light[15] == 2.0f && draw.blend == rhi::Blend::Opaque && draw.index_count > 6;
+        }));
+        CHECK(std::any_of(draws.begin(), draws.end(), [](const auto& draw) {
+            return draw.light[15] == 5.0f && draw.blend == rhi::Blend::Cutout && draw.index_count > 0;
+        }));
+        rhi::Effects fx;
+        CHECK(renderer.present(64, 64, draws, clear, {}, &fx));
+        const auto next = trace.next;
+        draws.clear();
+        land.append(draws, vp, {}, 2000.0f, 1.0f);
+        CHECK_FALSE(draws.empty());
+        CHECK(std::none_of(draws.begin(), draws.end(), [](const auto& draw) { return draw.light[15] == 13.0f; }));
+        CHECK(trace.next == next);
+        draws.clear();
+        vp[3][0] = 10;
+        land.append(draws, vp, {}, 200.0f, 0.0f);
+        CHECK(draws.empty());
+    }
+    CHECK(trace.alive == 0);
+    trace.tree_image = false;
+    {
+        PortableHorizon terrain(renderer, zone, false);
+        terrain.wait_idle();
+        vp[3][0] = 0;
+        draws.clear();
+        terrain.append(draws, vp, {});
+        CHECK_FALSE(trace.tree_image);
+        CHECK(std::any_of(draws.begin(), draws.end(), [](const auto& draw) { return draw.light[15] == 2.0f; }));
+        CHECK(std::none_of(draws.begin(), draws.end(), [](const auto& draw) { return draw.light[15] == 5.0f; }));
+    }
+    CHECK(trace.alive == 0);
+}
+
+TEST_CASE("Portable horizon leaves open sky under a floating zone") {
+    Trace trace;
+    Renderer renderer(RendererModule::builtin(backend, "horizon"), {.sdl_window = &trace});
+    auto zone = plain();
+    zone.name = "poair";
+    PortableHorizon land(renderer, zone);
+    land.wait_idle();
+    std::vector<rhi::Draw> draws;
+    land.append(draws, glm::mat4(1.0f), {});
+    CHECK(draws.empty());
+    CHECK(trace.next == 1);
+}

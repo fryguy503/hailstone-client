@@ -14,12 +14,14 @@
 
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
+#include "assets/zone_fires.h"
 #include "core/log.h"
 #include "game/scene_light.h"
 #include "render/camera.h"
 #include "render/culling.h"
 #include "render/material_state.h"
 #include "render/renderer.h"
+#include "render/zone_liquid.h"
 
 namespace hailstone::render {
 
@@ -37,11 +39,13 @@ struct Material {
     rhi::Blend blend{};
     std::vector<rhi::Texture> frames;
     std::uint32_t delay = 0;
+    bool flame = false;
 };
 struct Batch {
     std::size_t material;
     std::uint32_t first, count;
     Box box;
+    float kind;
 };
 struct Pending {
     const Batch* batch;
@@ -79,6 +83,7 @@ struct PortableZone::Data {
     std::map<TextureKey, rhi::Texture> textures;
     std::vector<Material> materials;
     std::vector<Batch> batches;
+    std::vector<Box> water;
     std::vector<Pending> translucent;
     std::array<float, 16> light{};
     std::size_t missing = 0;
@@ -97,7 +102,7 @@ struct PortableZone::Data {
                 if (opaque) {
                     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = std::byte{255};
                 }
-                it->second = renderer.texture(image->width, image->height, pixels);
+                it->second = renderer.material_texture(image->width, image->height, pixels);
             } else ++missing;
         }
         return it->second.id ? it->second : white;
@@ -115,7 +120,8 @@ PortableZone::PortableZone(Renderer& renderer, const assets::Zone& zone) : data_
     constexpr auto unused = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::uint32_t> remap;
     std::vector<std::uint32_t> used;
-    auto add = [&](const assets::Mesh& mesh, const glm::mat4& transform, std::span<const std::uint32_t> tint) {
+    auto add = [&](const assets::Mesh& mesh, const glm::mat4& transform, std::span<const std::uint32_t> tint,
+                   std::span<const std::uint8_t> liquids = {}) {
         const glm::mat3 linear(transform);
         const glm::mat3 normal_matrix = std::abs(glm::determinant(linear)) > 1e-12f
             ? glm::transpose(glm::inverse(linear)) : glm::mat3(1.0f);
@@ -129,12 +135,21 @@ PortableZone::PortableZone(Renderer& renderer, const assets::Zone& zone) : data_
             const auto [it, inserted] = materials.try_emplace(&m, d.materials.size());
             if (inserted) {
                 Material material{blend_for(state), {}, m.frame_delay_ms};
+                material.flame = assets::flame_material_hue(m) != assets::FlameHue::None;
                 for (const auto& name : m.frames) material.frames.push_back(d.texture(zone, name, state));
                 if (material.frames.empty()) material.frames.push_back(d.white);
                 d.materials.push_back(std::move(material));
             }
 
-            const auto first = count32(indices.size());
+            auto first = count32(indices.size());
+            float kind = 0;
+            auto flush = [&](const Box& bounds) {
+                const auto end = count32(indices.size());
+                if (end == first) return;
+                d.batches.push_back({it->second, first, end - first, bounds, kind});
+                if (kind == 3 && bounds.max.z - bounds.min.z < 0.5f) d.water.push_back(bounds);
+                first = end;
+            };
             Box box{};
             used.clear();
             for (std::size_t j = 0; j + 2 < part.index_count; j += 3) {
@@ -151,9 +166,22 @@ PortableZone::PortableZone(Renderer& renderer, const assets::Zone& zone) : data_
                     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) valid = false;
                 }
                 if (!valid) continue;
+                const auto index = (part.first_index + j) / 3;
+                const auto liquid = index < liquids.size() ? liquids[index] : 0;
+                const float surface = m.eqg_shader == assets::EqgShader::Water || liquid == kLiquidWater ? 3.0f :
+                    liquid == kLiquidLava ? 9.0f : state.pass == 2 ? 6.0f : state.lit ? 2.0f : 1.0f;
+                if (surface != kind) {
+                    flush(box);
+                    kind = surface;
+                }
                 for (unsigned k = 0; k < 3; ++k) {
                     const auto i = triangle[k];
                     if (remap[i] != unused) {
+                        const auto& v = vertices[remap[i]];
+                        const glm::vec3 p(v.x, v.y, v.z);
+                        if (first == indices.size()) box = {p, p};
+                        box.min = glm::min(box.min, p);
+                        box.max = glm::max(box.max, p);
                         indices.push_back(remap[i]);
                         continue;
                     }
@@ -176,11 +204,24 @@ PortableZone::PortableZone(Renderer& renderer, const assets::Zone& zone) : data_
                 }
             }
             for (auto index : used) remap[index] = unused;
-            if (indices.size() > first) d.batches.push_back({it->second, first, count32(indices.size()) - first, box});
+            flush(box);
         }
     };
-    for (const auto& mesh : zone.draw_terrain.empty() ? zone.terrain : zone.draw_terrain)
-        add(mesh, glm::mat4(1.0f), {});
+    const auto liquids = classic_liquid_triangles(zone);
+    const bool refined = !zone.draw_terrain.empty();
+    const auto& terrain = refined ? zone.draw_terrain : zone.terrain;
+    for (std::size_t i = 0; i < terrain.size(); ++i) {
+        if (!refined) {
+            add(terrain[i], glm::mat4(1.0f), {}, liquids[i]);
+            continue;
+        }
+        std::vector<std::uint8_t> remapped;
+        if (i < liquids.size() && i < zone.draw_terrain_source.size()) {
+            for (auto source : zone.draw_terrain_source[i])
+                remapped.push_back(source < liquids[i].size() ? liquids[i][source] : 0);
+        }
+        add(terrain[i], glm::mat4(1.0f), {}, remapped);
+    }
     for (const auto& p : zone.placements) {
         if (auto override_mesh = zone.draw_objects.find(p.actor); override_mesh != zone.draw_objects.end())
             add(override_mesh->second, p.transform, p.vertex_colors);
@@ -219,18 +260,37 @@ void PortableZone::set_scene_light(const game::SceneLight& s) {
                     s.directional.x, s.directional.y, s.directional.z, 0.0f};
 }
 
+std::optional<float> PortableZone::water_height(const glm::mat4& vp, const glm::vec3& eye) const {
+    const auto volume = frustum_from(vp);
+    std::optional<float> height;
+    float best = 0;
+    for (const auto& box : data_->water) {
+        if (eye.z <= box.max.z || !box_in_frustum(volume, box)) continue;
+        const auto distance = glm::clamp(eye, box.min, box.max) - eye;
+        const auto area = box.max - box.min;
+        const float score = area.x * area.y / (1.0f + glm::dot(distance, distance));
+        if (score > best) {
+            height = (box.max.z + box.min.z) * 0.5f;
+            best = score;
+        }
+    }
+    return height;
+}
+
 void PortableZone::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye,
-                          std::uint64_t time_ms) {
+                          std::uint64_t time_ms, ScenePass pass) {
     auto& d = *data_;
     const auto volume = frustum_from(vp);
     d.translucent.clear();
     const auto begin = draws.size();
     auto draw = [&](const Batch& batch) {
         const auto& m = d.materials[batch.material];
+        const float kind = pass == ScenePass::Classic ? 0.0f :
+                           pass == ScenePass::Reflection ? batch.kind + 16.0f : batch.kind;
         const auto texture = m.frames[texture_frame(time_ms, m.delay, m.frames.size())];
         if (draws.size() > begin) {
             auto& last = draws.back();
-            if (last.blend == m.blend && last.texture.id == texture.id &&
+            if (last.blend == m.blend && last.texture.id == texture.id && last.light[15] == kind &&
                 last.first_index + last.index_count == batch.first) {
                 last.index_count += batch.count;
                 return;
@@ -244,13 +304,17 @@ void PortableZone::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, co
         out.first_index = batch.first;
         out.index_count = batch.count;
         std::copy(d.light.begin(), d.light.end(), out.light);
+        out.light[15] = kind;
         std::copy_n(glm::value_ptr(vp), 16, out.transform);
     };
     for (const auto& batch : d.batches) {
+        if (pass != ScenePass::Classic && d.materials[batch.material].flame) continue;
+        const bool secondary = pass == ScenePass::Reflection || pass == ScenePass::Shadow;
+        if (secondary && batch.kind == 3.0f) continue;
         if (!box_in_frustum(volume, batch.box)) continue;
         const auto blend = d.materials[batch.material].blend;
         if (blend == rhi::Blend::Opaque || blend == rhi::Blend::Cutout) draw(batch);
-        else {
+        else if (!secondary) {
             const auto delta = (batch.box.min + batch.box.max) * 0.5f - eye;
             d.translucent.push_back({&batch, glm::dot(delta, delta)});
         }

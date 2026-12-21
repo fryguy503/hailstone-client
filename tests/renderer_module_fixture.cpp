@@ -20,6 +20,6 @@ __declspec(dllexport)
 #else
 __attribute__((visibility("default")))
 #endif
-const hailstone::render::rhi::Backend* hailstone_renderer_v1() {
+const hailstone::render::rhi::Backend* hailstone_renderer_v2() {
     return &fixture;
 }

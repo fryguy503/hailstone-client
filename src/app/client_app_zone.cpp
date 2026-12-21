@@ -69,14 +69,18 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             log::info("smoothed ground: {} triangles drawn as {}, {} curved edges, at most {:.2f} units off",
                       r.ground_triangles, r.triangles, r.curved_edges, r.max_offset);
         }
-        if (!display_.portable()) {
-            if (!render::build_for_device(display_.vulkan(), "ZoneParticles", [&] {
+        {
+            if (auto* renderer = display_.portable())
+                zone_particles_ = std::make_unique<ZoneParticles>(*renderer, game_, shader_dir_, *zone_);
+            else if (!render::build_for_device(display_.vulkan(), "ZoneParticles", [&] {
                     zone_particles_ = std::make_unique<ZoneParticles>(display_.vulkan(), game_, shader_dir_, *zone_);
                 })) return;
             zone_particles_->set_density(environment_particle_density_);
             if (gpu_reload) zone_particles_->restore(saved_emitters_);
             saved_emitters_.clear();
-            if (!render::build_for_device(display_.vulkan(), "SwitchParticles", [&] {
+            if (auto* renderer = display_.portable())
+                switch_particles_ = std::make_unique<SwitchParticles>(*renderer, game_, shader_dir_);
+            else if (!render::build_for_device(display_.vulkan(), "SwitchParticles", [&] {
                     switch_particles_ = std::make_unique<SwitchParticles>(display_.vulkan(), game_, shader_dir_);
                 })) return;
             switch_particles_->set_density(environment_particle_density_);
@@ -116,7 +120,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                 zone_mesh_fires_.clear();
                 for (const auto& fire : meshes) render::add_fire_sources(fire, zone_mesh_fires_);
                 log::info("zone fires: {} flames, {} lights added for them", zone_fires_.size(), lights);
-                if (!fire_renderer_ && !render::build_for_device(display_.vulkan(), "FireRenderer", [&] {
+                if (!display_.portable() && !fire_renderer_ && !render::build_for_device(display_.vulkan(), "FireRenderer", [&] {
                         fire_renderer_ = std::make_unique<render::FireRenderer>(display_.vulkan(), shader_dir_);
                     })) return;
             }
@@ -214,19 +218,26 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         world_detail_ = {};
         // The workers have finished reading the zone. Bin its ground and the land built by the renderer
         // together, so the first frame needn't read the rules and donors and set up the whole zone again.
-        if (!display_.portable()) {
+        {
             if (config_.get_bool("display.zone_flora", true)) {
                 // flora/default.txt only where the server calls the zone outdoor (OP_NewZone's time type 1, 2 or 5), so
                 // a dungeon's mossy floor stays bare.
                 bool outdoor = false;
                 if (conn_)
                     if (const auto& z = conn_->zone_info()) outdoor = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
-                const auto& land = zone_renderer_->horizon_build();
-                assets::add_zone_flora(game_, *zone_, platform::flora_dir(), outdoor, land ? &land->lawn : nullptr);
+                const auto* land = zone_renderer_ && zone_renderer_->horizon_build()
+                                       ? &zone_renderer_->horizon_build()->lawn : nullptr;
+                assets::add_zone_flora(game_, *zone_, platform::flora_dir(), outdoor, land);
             }
             mark("flora");
             flora_renderer_.reset();
-            if (!zone_->flora.empty() && !render::build_for_device(display_.vulkan(), "FloraRenderer", [&] {
+            portable_foliage_.reset();
+            if (auto* renderer = display_.portable()) {
+                if (!zone_->flora.empty()) {
+                    portable_foliage_ = std::make_unique<render::PortableFoliage>(*renderer, *zone_);
+                    portable_foliage_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
+                }
+            } else if (!zone_->flora.empty() && !render::build_for_device(display_.vulkan(), "FloraRenderer", [&] {
                     flora_renderer_ = std::make_unique<render::FloraRenderer>(display_.vulkan(), *zone_, shader_dir_);
                 })) return;
             // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
@@ -234,6 +245,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
             if (flora_renderer_)
                 flora_renderer_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
+            if (auto* renderer = display_.portable())
+                portable_horizon_ = std::make_unique<render::PortableHorizon>(*renderer, *zone_);
             mark("flora renderer");
         }
         // Zone-line boxes under the terrain (a client addition, game/zone_lines.h): walking over them fires them.
@@ -491,7 +504,10 @@ void ClientApp::unload_zone(bool gpu_reload) {
     ui_host_.zone_exits.clear();
     ui_host_.zone_exits_zone = 0;
     portable_sky_.reset();
+    portable_horizon_.reset();
+    portable_foliage_.reset();
     portable_zone_.reset();
+    if (spell_particles_) spell_particles_->set_portable_actors(nullptr);
     portable_actors_.reset();
     zone_renderer_.reset();
     flora_renderer_.reset(); // holds the zone's plants
@@ -1699,10 +1715,14 @@ void ClientApp::apply_missile_particle_cues() {
 
 
 void ClientApp::update_flora_cover() {
-    if (!flora_renderer_) return;
+    if (!flora_renderer_ && !portable_foliage_) return;
+    auto regrow = [&](glm::vec2 lo, glm::vec2 hi) {
+        if (portable_foliage_) portable_foliage_->regrow(lo, hi);
+        else flora_renderer_->regrow(lo, hi);
+    };
     // The doors and objects that came, went or moved: the grass round them grows again.
     if (world_objects_)
-        for (const auto& [lo, hi] : world_objects_->take_flora_changes()) flora_renderer_->regrow(lo, hi);
+        for (const auto& [lo, hi] : world_objects_->take_flora_changes()) regrow(lo, hi);
     // The campfire spawns (race 567) standing now, by their feet; they do not move, so a list that differs from the
     // last frame's means one came or went.
     std::vector<assets::CoverDisc>& fires = flora_campfires_now_; // capacity kept
@@ -1717,7 +1737,7 @@ void ClientApp::update_flora_cover() {
                                     const std::vector<assets::CoverDisc>& in) {
         for (const auto& d : from)
             if (std::find(in.begin(), in.end(), d) == in.end())
-                flora_renderer_->regrow(glm::vec2(d.feet) - d.radius, glm::vec2(d.feet) + d.radius);
+                regrow(glm::vec2(d.feet) - d.radius, glm::vec2(d.feet) + d.radius);
     };
     regrow_missing(flora_campfires_, fires); // gone
     regrow_missing(fires, flora_campfires_); // came

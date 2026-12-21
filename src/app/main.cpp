@@ -36,6 +36,11 @@
 #include "app/overlay_warning.h"
 #include "app/ui_demo.h"
 #include "app/zone_particles.h"
+#include "app/portable_effects.h"
+#include "app/spell_particles.h"
+#include "render/portable_foliage.h"
+#include "render/portable_fx.h"
+#include "render/portable_horizon.h"
 #include "game/spells.h"
 #include "assets/ground_refine.h"
 #include "assets/mesh_tangents.h"
@@ -1174,6 +1179,20 @@ std::unique_ptr<CrowdScene> make_crowd(hailstone::render::VkContext* vk, const O
     return crowd;
 }
 
+// Use the client's carried-light order and default stacking for every viewer.
+hailstone::render::SceneLighting viewer_lighting(const hailstone::assets::Zone& zone, const CrowdScene* crowd,
+                                                const hailstone::game::SceneLight& scene, const glm::vec3& eye,
+                                                const std::vector<hailstone::game::LightSource>& glows,
+                                                const hailstone::render::Daylight& sky, std::size_t budget) {
+    using namespace hailstone;
+    auto lights = game::select_lights(zone.lights, glows, eye, render::kLampLightDistance, budget);
+    const auto held = crowd && !crowd->carried.empty()
+        ? app::put_carried_first(lights, crowd->carried, glows.size(), eye, render::kLampLightDistance, budget) : 0;
+    const float stacking = static_cast<float>(app::LightTweaks{}.carried_light_stacking) / 100.0f;
+    return render::make_scene_lighting(scene, lights, held + glows.size(), render::LightingMode::Modern,
+                                       sky, held, stacking);
+}
+
 void position_camera(hailstone::render::FlyCamera& camera, const hailstone::assets::Zone& zone, const Options& opts) {
     using namespace hailstone;
     camera.position = opts.position.value_or((zone.bounds_min + zone.bounds_max) * 0.5f);
@@ -1186,7 +1205,7 @@ void position_camera(hailstone::render::FlyCamera& camera, const hailstone::asse
     }
 }
 
-// The same zone, camera, materials, characters and UI drive all v1 modules.
+// The same zone, camera, materials, characters and UI drive all modules.
 hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts) {
     using namespace hailstone;
     game::ZoneFogInput viewer_fog = opts.zone_fog.value_or(game::ZoneFogInput{});
@@ -1241,7 +1260,7 @@ hailstone::game::SceneLight viewer_light(const hailstone::game::ZoneFogInput& vi
 }
 
 int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& choice,
-                        const std::optional<hailstone::assets::Zone>& zone, hailstone::platform::WindowDesc desc) {
+                        std::optional<hailstone::assets::Zone>& zone, hailstone::platform::WindowDesc desc) {
     using namespace hailstone;
     using Clock = std::chrono::steady_clock;
     platform::Window window(choice.window(desc));
@@ -1252,11 +1271,50 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
     scene_fog.set_zone(viewer_fog, opts.sky > 0);
     std::uint8_t camera_region = 0;
     auto sky_clock = viewer_clock(opts);
+    auto scene_options = opts.scene;
+    if (!opts.tonemap_given) scene_options.tonemap = render::automatic_tonemap(lighting_mode(opts));
+    const auto tt = viewer_fog.time_type;
+    const bool outdoor = tt == 1 || tt == 2 || tt == 5;
+    render::HazeBlend haze_blend;
+    app::PortableEffects effects;
+    std::optional<GameDir> fx_game;
+    std::unique_ptr<app::ZoneParticles> zone_particles;
+    std::unique_ptr<app::SpellParticles> spells;
+    std::unique_ptr<render::PortableFoliage> foliage;
+    std::unique_ptr<render::PortableFx> flames;
+    std::unique_ptr<app::SpellBolts> bolts;
+    std::unique_ptr<render::PortableHorizon> horizon;
+    auto fire_list = opts.fires;
     std::unique_ptr<render::PortableZone> scene;
     std::unique_ptr<render::PortableSky> sky;
     render::FlyCamera camera;
     if (zone) {
+        fx_game.emplace(open_game_dir(opts.game_dir, opts.classic_dir));
+        const std::filesystem::path shaders;
+        zone_particles = std::make_unique<app::ZoneParticles>(*renderer, *fx_game, shaders, *zone);
+        if (opts.spell_effect > 0) spells = std::make_unique<app::SpellParticles>(*renderer, *fx_game, shaders);
+        const auto fires = assets::merge_fires(assets::placement_fires(*zone), zone_particles->fires());
+        assets::add_fire_lights(*zone, fires);
+        if (opts.modern && !opts.no_fire) {
+            for (const auto& fire : fires) render::add_fire_sources(fire, fire_list);
+            flames = std::make_unique<render::PortableFx>(*renderer);
+        }
+        if (opts.modern && opts.spell_bolt > 0) {
+            bolts = std::make_unique<app::SpellBolts>(*renderer, shaders);
+            if (!bolts->set_viewer_spell(*fx_game, opts.spell_bolt))
+                log::warn("spell {} has no bolt or comet", opts.spell_bolt);
+        }
         scene = std::make_unique<render::PortableZone>(*renderer, *zone);
+        if (opts.modern && !opts.no_grass) {
+            assets::add_zone_flora(*fx_game, *zone, platform::flora_dir(), outdoor, nullptr);
+            if (!zone->flora.empty()) {
+                foliage = std::make_unique<render::PortableFoliage>(*renderer, *zone);
+                foliage->set_reach(opts.flora_distance);
+                foliage->set_density(opts.grass_density / 100.0f);
+            }
+        }
+        if (opts.modern && outdoor && !opts.no_horizon)
+            horizon = std::make_unique<render::PortableHorizon>(*renderer, *zone, !opts.no_land_trees);
         if (opts.sky > 0) {
             auto sky_game = open_game_dir(opts.game_dir, opts.classic_dir);
             if (auto layers = assets::load_sky(sky_game, opts.sky)) {
@@ -1339,16 +1397,42 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         const auto fog_frame = viewer_environment(scene_fog, sky_hour, opts, zone, camera, camera_region);
         const auto background = fog_frame.view.fog_color;
         const float clear[4]{background.x, background.y, background.z, 1.0f};
+        const render::rhi::Effects* passes = nullptr;
         if (scene) {
-            scene->set_scene_light(viewer_light(viewer_fog, sky_hour, *zone, fog_frame));
-            const auto proj = render::scene_projection(camera, static_cast<int>(width), static_cast<int>(height),
-                                                       fog_frame.view.far_plane);
-            const auto vp = proj * camera.view();
+            const auto scene_light = viewer_light(viewer_fog, sky_hour, *zone, fog_frame);
+            scene->set_scene_light(scene_light);
             if (weather_renderer && !waiting) weather.update(seconds, dt, camera);
-            if (sky && fog_frame.sky) sky->append(draws, proj, camera.view(), sky_hour, seconds, weather.look().storm);
-            scene->append(draws, vp, camera.position, static_cast<std::uint64_t>(seconds * 1000.0));
+            const auto& look = weather.look();
+            const auto w = static_cast<int>(width), h = static_cast<int>(height);
+            const float phase = opts.moon_phase >= 0.0f ? opts.moon_phase : 0.5f;
+            const float blood = std::max(opts.blood_moon, 0.0f);
+            render::HazeTarget haze;
+            float far_plane = fog_frame.view.far_plane;
+            if (opts.modern) {
+                const auto sun = render::daylight(sky_hour, true, phase, blood);
+                haze = haze_blend.update(render::haze_target(fog_frame.view, opts.view_distance, fog_frame.sky,
+                    outdoor, sky && fog_frame.sky, sun.to_sun, look.storm, look.snowing,
+                    render::horizon_open_below(zone->name)), dt);
+                far_plane = render::modern_view(fog_frame.view, opts.view_distance, haze.extend).view.far_plane;
+            }
+            const auto proj = render::scene_projection(camera, w, h, far_plane);
+            const auto vp = proj * camera.view();
+            if (sky && fog_frame.sky)
+                sky->append(draws, proj, camera.view(), sky_hour, seconds, look.storm, opts.modern);
+            scene->append(draws, vp, camera.position, static_cast<std::uint64_t>(seconds * 1000.0),
+                          opts.modern ? render::ScenePass::Lit : render::ScenePass::Classic);
+            if (horizon && !assets::is_water_type(camera_region)) {
+                if (!waiting && frame + 1 == limit && !opts.screenshot.empty()) horizon->wait_idle();
+                horizon->append(draws, vp, camera.position, haze.length, look.storm);
+            }
+            const auto instances = draws.size();
+            if (foliage) {
+                if (!waiting && frame + 1 == limit && !opts.screenshot.empty())
+                    foliage->prewarm(vp, camera.position);
+                foliage->append(draws, vp, camera.position);
+            }
             if (crowd) {
-                crowd->portable->append(draws, vp, camera.position, crowd->world, 0, seconds);
+                crowd->portable->append(draws, vp, camera.position, crowd->world, 0, seconds, opts.modern);
                 if (waiting && crowd->portable->ready()) {
                     crowd->dressing = false;
                     log::info("Renderer crowd ready with {} instances", crowd->portable->instances());
@@ -1356,10 +1440,39 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 if (waiting && std::chrono::duration<double>(now - crowd->dress_start).count() > kCrowdDressSeconds)
                     throw std::runtime_error("Timed out preparing renderer crowd");
             }
+            zone_particles->update(dt, camera.position);
+            zone_particles->append(draws, vp, camera.view(), opts.modern);
+            if (flames) flames->append_fires(draws, vp, camera.position, fire_list, std::min(far_plane, 1500.0f));
+            if (bolts) {
+                bolts->update_viewer(camera.position, camera.forward(), seconds);
+                bolts->append(draws, vp, camera.position);
+            }
+            if (spells) {
+                spells->update_viewer(opts.spell_effect, camera.position + camera.forward() * 25.0f, seconds, dt);
+                spells->append(draws, vp, camera.view(), opts.modern);
+            }
             if (weather_renderer) {
                 weather_renderer->append(draws, vp, camera.position, camera.forward(),
                                          2.0f / (static_cast<float>(width) * proj[0][0]), weather.particles(), 1.0f,
                                          opts.modern ? render::kModernPrecipitation : render::kClassicPrecipitation);
+            }
+            if (opts.modern) {
+                auto day = render::daylight(sky_hour, outdoor, phase, blood);
+                const auto grade = render::color_grade(day, outdoor, render::linear_color(background), look.storm);
+                render::apply_storm(day, look.storm);
+                std::vector<game::LightSource> dynamic;
+                if (spells) dynamic = spells->lights(8, camera.position);
+                if (bolts)
+                    for (const auto& glow : bolts->lights(6, camera.position)) dynamic.push_back(glow);
+                auto lighting = viewer_lighting(*zone, crowd.get(), scene_light, camera.position, dynamic, day, 13);
+                if (assets::is_water_type(camera_region))
+                    render::set_underwater(lighting, camera.position, render::underwater_color(day));
+                else
+                    render::set_haze_linear(lighting, camera.position, haze.length,
+                                            render::lightning_haze(haze.color, look.flash, look.storm));
+                render::set_weather(lighting, look);
+                passes = effects.compose(draws, *scene, instances, camera, proj, w, h, seconds, scene_options,
+                                         lighting, grade, day, look.storm);
             }
         }
         if (layer) {
@@ -1372,7 +1485,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         }
         const bool capture = !waiting && frame + 1 == limit && !opts.screenshot.empty();
         if (capture) pixels.resize(std::size_t(width) * height * 4);
-        if (!renderer->present(width, height, draws, clear, pixels) || waiting) continue;
+        if (!renderer->present(width, height, draws, clear, pixels, passes) || waiting) continue;
         presented = Clock::now();
         ++frame;
         if (capture) {
@@ -2046,25 +2159,10 @@ int main(int argc, char** argv) {
                             8, camera.position);
                     if (bolts)
                         for (const auto& l : app::projectile_lights(*bolts, t, 6, camera.position)) glows.push_back(l);
-                    auto lights = game::select_lights(zone->lights, glows, camera.position, render::kLampLightDistance,
-                                                      render::kMaxSceneLights);
                     render::Daylight sky = render::daylight(sky_hour, tt == 1 || tt == 2 || tt == 5, moon_phase, blood_moon);
                     render::apply_storm(sky, weather_look.storm);
-                    // --crowd-lights: the carried lights lead, as the client's (ClientApp::scene_lighting), stacked
-                    // as its default Carried Light Stacking stacks them.
-                    const std::size_t carried_count =
-                        crowd && !crowd->carried.empty()
-                            ? app::put_carried_first(lights, crowd->carried, glows.size(), camera.position,
-                                                     render::kLampLightDistance, render::kMaxSceneLights)
-                            : 0;
-                    constexpr float kPercent = 100.0f;
-                    const float stacking = static_cast<float>(app::LightTweaks{}.carried_light_stacking) / kPercent;
-                    auto lighting = carried_count == 0
-                                        ? render::make_scene_lighting(scene_light, lights, glows.size(),
-                                                                      render::LightingMode::Modern, sky)
-                                        : render::make_scene_lighting(scene_light, lights, carried_count + glows.size(),
-                                                                      render::LightingMode::Modern, sky, carried_count,
-                                                                      stacking);
+                    auto lighting = viewer_lighting(*zone, crowd.get(), scene_light, camera.position, glows, sky,
+                                                    render::kMaxSceneLights);
                     bool shadows = vk.shadows_enabled() && sky.light != glm::vec3(0.0f);
                     if (shadows) {
                         shadow_cache.set_enabled(vk.scene_options().shadow_keep);

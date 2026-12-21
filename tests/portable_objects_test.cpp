@@ -9,6 +9,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/model.h"
+#include "assets/zone_fires.h"
 #include "core/byte_io.h"
 #include "core/file_writer.h"
 #include "render/portable_objects.h"
@@ -176,4 +177,52 @@ TEST_CASE("Portable objects preserve cutout coverage on previews, reject bad par
     CHECK(reads->load() == 0);
     CHECK(objects.visible_pending() == 0);
     CHECK(recorder.textures.empty());
+}
+
+TEST_CASE("Portable objects replace moving flame meshes in HDR and keep placement lights visual only") {
+    Recorder recorder;
+    Renderer renderer(RendererModule::builtin(backend, "objects"), {.sdl_window = &recorder});
+    core::FileWriter files;
+    PortableObjects objects(renderer, files);
+    auto mesh = triangle();
+    mesh.materials[0].name = "BFIRE1_MDF";
+    mesh.materials[0].blend = assets::BlendMode::Additive;
+    mesh.materials[0].frames.resize(1);
+    mesh.vertices[2].position.z = 1.0f;
+    mesh.parts.push_back({3000, 3, 0}); // Invalid ranges cannot reach the flame box builder.
+    const auto handle = objects.stream_model(std::move(mesh), pixel, 1);
+    REQUIRE(handle >= 0);
+
+    std::vector<rhi::Draw> draws;
+    std::vector<assets::ZoneFire> fires;
+    const auto frame = [&](bool modern) {
+        draws.clear();
+        fires.clear();
+        objects.place(handle, glm::translate(identity, glm::vec3(0.5f, 0, 0)));
+        objects.place(handle, identity, PortableObjects::Preview::Allowed);
+        objects.place(handle, glm::translate(identity, glm::vec3(10, 0, 0)));
+        objects.append(draws, identity, glm::vec3(0), 0, modern);
+        objects.prepared_fires(fires);
+    };
+    frame(true);
+    CHECK(fires.empty());
+    files.read([] {}).get();
+    frame(true);
+    CHECK(draws.empty());
+    REQUIRE(fires.size() == 3);
+    CHECK(fires[0].base.x == 0.75f);
+    CHECK(fires[0].hue == assets::FlameHue::Blue);
+    CHECK(fires[0].height == doctest::Approx(1.1));
+    CHECK_FALSE(fires[0].visual_only);
+    CHECK(fires[1].visual_only);
+    CHECK(fires[2].base.x == 10.25f); // Can illuminate the scene from outside the frustum.
+    frame(false);
+    CHECK(fires.empty());
+    REQUIRE(draws.size() == 2);
+    CHECK(draws[0].blend == rhi::Blend::Additive);
+    frame(true);
+    objects.clear_models();
+    fires.clear();
+    objects.prepared_fires(fires);
+    CHECK(fires.empty());
 }

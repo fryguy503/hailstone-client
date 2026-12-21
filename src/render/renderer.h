@@ -21,6 +21,7 @@ public:
     rhi::Buffer vertices(std::span<const rhi::Vertex> data);
     rhi::Buffer indices(std::span<const std::uint32_t> data);
     rhi::Texture texture(std::uint32_t width, std::uint32_t height, std::span<const std::byte> rgba);
+    rhi::Texture material_texture(std::uint32_t width, std::uint32_t height, std::span<const std::byte> rgba);
     bool has_texture(rhi::Texture texture) const;
     void release(rhi::Buffer buffer);
     void release(rhi::Texture texture);
@@ -28,7 +29,8 @@ public:
     // A false result means there was no usable surface this frame (e.g. minimized).
     // The optional capture is synchronous. It receives the exact frame presented.
     bool present(std::uint32_t width, std::uint32_t height, std::span<const rhi::Draw> draws,
-                 const float (&clear)[4], std::span<std::uint8_t> capture = {});
+                 const float (&clear)[4], std::span<std::uint8_t> capture = {},
+                 const rhi::Effects* effects = nullptr);
     void restart(bool vsync);
 
 private:

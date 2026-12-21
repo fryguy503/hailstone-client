@@ -13,7 +13,7 @@ namespace hailstone::render {
 
 class Renderer;
 
-// The game's precipitation field expanded into textured, depth-tested quads for v1.
+// The game's precipitation field expanded into textured, depth-tested quads for the renderer modules.
 class PortableWeather {
 public:
     explicit PortableWeather(Renderer& renderer);

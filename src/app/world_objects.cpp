@@ -814,7 +814,7 @@ std::size_t WorldObjects::visible_pending() const {
 }
 
 void WorldObjects::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_projection,
-                          const glm::vec3& eye, double seconds) {
+                          const glm::vec3& eye, double seconds, bool modern) {
     if (!portable_) return;
     using Preview = render::PortableObjects::Preview;
     using Placement = render::ObjectRenderer::PlacementPreview;
@@ -823,8 +823,13 @@ void WorldObjects::append(std::vector<render::rhi::Draw>& draws, const glm::mat4
                              instance.placement_preview == Placement::Blocked ? Preview::Blocked : Preview::None;
         portable_->place(instance.model, instance.transform, preview, instance.transient);
     }
-    portable_->append(draws, view_projection, eye, seconds);
+    portable_->append(draws, view_projection, eye, seconds, modern);
     publish_emitters();
+}
+
+void WorldObjects::prepared_fires(std::vector<assets::ZoneFire>& out) const {
+    if (renderer_) renderer_->prepared_fires(out);
+    else portable_->prepared_fires(out);
 }
 
 void WorldObjects::publish_emitters() {

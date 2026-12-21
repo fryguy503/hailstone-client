@@ -14,6 +14,7 @@
 #include <glm/gtc/type_ptr.hpp>
 
 #include "assets/texture_overrides.h"
+#include "assets/zone_fires.h"
 #include "core/file_writer.h"
 #include "core/log.h"
 #include "render/caster_bounds.h"
@@ -56,7 +57,7 @@ struct Source {
         if (opaque) assets::make_opaque(*image);
         else assets::remove_color_key(*image);
 
-        // v1 has a fixed cutout threshold and alpha-weighted additive blending. Bake the
+        // The renderer has a fixed cutout threshold and alpha-weighted additive blending. Bake the
         // authored alpha test, opacity and ONE/ONE additive convention into the texture.
         auto& pixels = image->mips.front();
         const bool solid = (state.pass == 2 && !additive_by_alpha) || (state.pass == 0 && state.alpha_ref > 0);
@@ -94,12 +95,14 @@ struct Part {
     rhi::Blend blend;
     std::vector<Surface*> frames;
     float near_distance, far_distance;
+    bool flame = false;
 };
 struct Model {
     float radius = 0;
     std::vector<rhi::Vertex> vertices;
     std::vector<std::uint32_t> indices;
     std::vector<Part> parts;
+    std::vector<assets::FlameBox> flames;
     rhi::Buffer vb, ib;
     int priority = 0;
     Preview preview = Preview::None;
@@ -140,6 +143,7 @@ struct PortableObjects::Data {
     std::vector<Read> reads;
     std::vector<Placement> placements;
     std::vector<Blended> blended;
+    std::vector<assets::ZoneFire> fires;
     std::size_t waiting = 0;
 
     // Only the frame touches GPU resources. Discarding a zone abandons packaged-task
@@ -148,7 +152,7 @@ struct PortableObjects::Data {
         std::erase_if(reads, [&](Read& read) {
             if (read.result.wait_for(std::chrono::seconds{0}) != std::future_status::ready) return false;
             auto image = read.result.get();
-            read.target->gpu = renderer.texture(image.width, image.height, image.mips.front());
+            read.target->gpu = renderer.material_texture(image.width, image.height, image.mips.front());
             read.target->pending = false;
             return true;
         });
@@ -221,9 +225,12 @@ int PortableObjects::stream_model(assets::Mesh mesh, FileReader read, float radi
         return -1;
     Model model;
     model.radius = radius;
+    // mesh_flames consumes complete triangle ranges, so remove malformed parts first.
+    std::erase_if(mesh.parts, [&](const auto& p) {
+        return p.material >= mesh.materials.size() || !p.index_count || p.index_count % 3 ||
+               std::uint64_t{p.first_index} + p.index_count > mesh.indices.size();
+    });
     for (const auto& p : mesh.parts) {
-        if (p.material >= mesh.materials.size() || !p.index_count || p.index_count % 3 ||
-            std::uint64_t{p.first_index} + p.index_count > mesh.indices.size()) continue;
         const auto& m = mesh.materials[p.material];
         const auto state = material_state(m);
         if (!state.draw || m.blend == assets::BlendMode::Invisible || m.effect.empty_overlay || m.frames.empty())
@@ -234,6 +241,7 @@ int PortableObjects::stream_model(assets::Mesh mesh, FileReader read, float radi
         const auto blend = state.pass == 2 ? rhi::Blend::Additive : state.pass == 1 ? rhi::Blend::Alpha :
                            state.alpha_ref > 0 ? rhi::Blend::Cutout : rhi::Blend::Opaque;
         Part part{p.first_index, p.index_count, m.frame_delay_ms, blend, {}, p.lod_near, p.lod_far};
+        part.flame = assets::flame_material_hue(m) != assets::FlameHue::None;
         for (const auto& name : m.frames) {
             auto [it, created] = data_->surfaces.try_emplace(
                 TextureKey{assets::texture_identity(name, m.item_archive), m.eqg_shader, m.blend, m.additive_by_alpha});
@@ -243,9 +251,12 @@ int PortableObjects::stream_model(assets::Mesh mesh, FileReader read, float radi
         model.parts.push_back(std::move(part));
     }
     if (model.parts.empty()) return -1;
+    if (std::any_of(model.parts.begin(), model.parts.end(), [](const Part& p) { return p.flame; }))
+        model.flames = assets::mesh_flames(mesh);
     model.vertices.reserve(mesh.vertices.size());
     for (const auto& v : mesh.vertices) {
-        model.vertices.push_back({v.position.x, v.position.y, v.position.z, v.uv.x, v.uv.y, 255, 255, 255, 255});
+        model.vertices.push_back({v.position.x, v.position.y, v.position.z, v.uv.x, v.uv.y, 255, 255, 255, 255,
+                                  v.normal.x, v.normal.y, v.normal.z, 1.0f});
         model.radius = std::max(model.radius, glm::length(v.position));
     }
     model.indices = std::move(mesh.indices);
@@ -258,7 +269,8 @@ void PortableObjects::place(int handle, const glm::mat4& transform, Preview prev
     data_->placements.push_back({static_cast<std::size_t>(handle), transform, preview, transient});
 }
 
-void PortableObjects::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye, double seconds) {
+void PortableObjects::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye, double seconds,
+                             bool modern) {
     auto& d = *data_;
     const auto frustum = frustum_from(vp);
     for (auto& p : d.placements) {
@@ -273,13 +285,23 @@ void PortableObjects::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp,
     d.advance();
     const auto ms = static_cast<std::uint64_t>(std::max(0.0, seconds) * 1000.0);
     d.blended.clear();
+    d.fires.clear();
     for (const auto& p : d.placements) {
         const auto& model = d.models[p.model];
-        if (!p.visible || !model.ib.id) continue;
+        if (!model.ib.id) continue;
+        // Offscreen torches can light visible walls. The placement ghost glows only by itself.
+        if (modern) {
+            for (const auto& box : model.flames) {
+                auto& fire = d.fires.emplace_back(assets::place_flame(box, p.transform));
+                fire.visual_only = p.preview != Preview::None;
+            }
+        }
+        if (!p.visible) continue;
         const glm::mat4 transform = vp * p.transform;
         const auto delta = glm::vec3(p.transform[3]) - eye;
         const float distance = glm::dot(delta, delta);
         for (const auto& part : model.parts) {
+            if (modern && part.flame) continue;
             if (distance < part.near_distance * part.near_distance ||
                 (part.far_distance > 0 && distance >= part.far_distance * part.far_distance)) continue;
             auto* frame = part.frames[texture_frame(ms, part.delay, part.frames.size())];
@@ -293,6 +315,12 @@ void PortableObjects::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp,
             draw.first_index = part.first;
             draw.index_count = part.count;
             draw.blend = part.blend;
+            if (modern) {
+                // In local space the first three light vectors carry the model rows.
+                for (int j = 0; j < 3; ++j)
+                    for (int k = 0; k < 4; ++k) draw.light[j * 4 + k] = p.transform[k][j];
+                draw.light[15] = 10.0f;
+            }
             std::copy_n(glm::value_ptr(transform), 16, draw.transform);
         }
     }
@@ -301,6 +329,10 @@ void PortableObjects::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp,
     });
     for (const auto& entry : d.blended) draws.push_back(entry.draw);
     d.placements.clear();
+}
+
+void PortableObjects::prepared_fires(std::vector<assets::ZoneFire>& out) const {
+    out.insert(out.end(), data_->fires.begin(), data_->fires.end());
 }
 
 } // namespace hailstone::render

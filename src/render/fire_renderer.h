@@ -16,6 +16,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/zone_fires.h"
+#include "render/fx_geometry.h"
 #include "render/gpu.h"
 #include "render/vk_context.h"
 
@@ -23,24 +24,9 @@ namespace hailstone::render {
 
 struct SceneLighting;
 
-// One flame: where it stands and how big it is, in world units.
-struct FireSource {
-    glm::vec3 base{0.0f};   // the middle of its foot
-    float height = 4.0f;    // from its foot to the tips of its tongues
-    float width = 2.0f;     // across its foot
-    float seed = 0.0f;      // its own turbulence (any number; fires near each other differ)
-    float intensity = 1.0f; // its brightness, 1 a torch's
-    glm::vec3 tint{1.0f};   // a magic flame's hue (blue, green...): its brightness in this colour
-    float recolor = 0.0f;   // how far the tint takes it: 0 ordinary fire, 1 wholly the tint
-};
-
-// A zone's fire (assets/zone_fires.h) as flames, appended to `out`: its hue's tint, a seed from where it stands. A
-// wide fire (a campfire, a brazier) burns as a middle flame with smaller tongues round it rather than one broad one.
-void add_fire_sources(const assets::ZoneFire& fire, std::vector<FireSource>& out);
-
 class FireRenderer {
 public:
-    static constexpr std::uint32_t kMaxFires = 4096;
+    static constexpr std::uint32_t kMaxFires = kMaxFireSources;
 
     FireRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
     ~FireRenderer();

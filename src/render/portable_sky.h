@@ -26,7 +26,7 @@ public:
 
     // Before the scene. The sky stays at the far plane and follows only the view's rotation.
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& projection, const glm::mat4& view,
-                float hour, double seconds, float storm = 0.0f);
+                float hour, double seconds, float storm = 0.0f, bool modern = false);
 
 private:
     struct Data;

@@ -34,7 +34,7 @@ template<class Definition> TextureKey key(const Definition& def) {
     return {std::move(name), def.orientation == 0 ? atlas_side(def.frames) : 0};
 }
 
-// precipitation.frag fades distant flakes to a soft dot. A v1 draw samples one texture,
+// precipitation.frag fades distant flakes to a soft dot. A material draw samples one texture,
 // so bake the alpha ramp at quarter steps for each frame of a facing particle's atlas.
 void fade_to_dot(std::vector<std::byte>& pixels, const assets::Image& image, int side, float fade) {
     const auto& rgba = image.mips.front();

@@ -1,6 +1,7 @@
 #include "render/renderer.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -8,6 +9,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "assets/texture.h"
 
 namespace hailstone::render {
 namespace {
@@ -28,6 +31,7 @@ struct Resource {
     std::uint32_t width = 0, height = 0; // A nonzero width denotes a texture.
     rhi::BufferKind kind = rhi::BufferKind::Vertex;
     std::uint64_t native = 0;
+    bool material = false;
     std::uint32_t lowest = 0, highest = 0;
 };
 
@@ -50,7 +54,20 @@ struct Renderer::State {
     }
 
     static void upload(rhi::Device& target, Resource& r, rhi::Error& error) {
-        if (r.width) {
+        if (r.material && target.mipped_texture && (r.width > 1 || r.height > 1)) {
+            // Use the same linear-light filter and cutout coverage as full Vulkan.
+            // Retain only level zero for a device restart.
+            assets::Image image;
+            image.width = r.width;
+            image.height = r.height;
+            image.mips.emplace_back(r.data);
+            assets::build_color_mips(image);
+            std::array<const std::uint8_t*, 32> levels{};
+            for (std::size_t i = 0; i < image.mips.size(); ++i)
+                levels[i] = reinterpret_cast<const std::uint8_t*>(image.mips[i].data());
+            r.native = target.mipped_texture(target.self, r.width, r.height, levels.data(),
+                                             static_cast<std::uint32_t>(image.mips.size()), error).id;
+        } else if (r.width) {
             const auto* pixels = reinterpret_cast<const std::uint8_t*>(r.data.data());
             r.native = target.texture(target.self, r.width, r.height, pixels, error).id;
         } else {
@@ -168,6 +185,15 @@ rhi::Texture Renderer::texture(std::uint32_t width, std::uint32_t height, std::s
     r.data.assign(rgba.begin(), rgba.end());
     return {state_->add(std::move(r))};
 }
+rhi::Texture Renderer::material_texture(std::uint32_t width, std::uint32_t height, std::span<const std::byte> rgba) {
+    if (rgba.size() != image_bytes(width, height)) throw std::invalid_argument("Invalid renderer material size");
+    Resource r;
+    r.width = width;
+    r.height = height;
+    r.material = true;
+    r.data.assign(rgba.begin(), rgba.end());
+    return {state_->add(std::move(r))};
+}
 bool Renderer::has_texture(rhi::Texture texture) const {
     const auto it = state_->resources.find(texture.id);
     return it != state_->resources.end() && it->second.width != 0;
@@ -182,7 +208,7 @@ void Renderer::restart(bool vsync) {
 }
 
 bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<const rhi::Draw> draws,
-                       const float (&clear)[4], std::span<std::uint8_t> capture) {
+                       const float (&clear)[4], std::span<std::uint8_t> capture, const rhi::Effects* effects) {
     if (!width || !height) return false;
     if (draws.size() > std::numeric_limits<std::uint32_t>::max() ||
         (!capture.empty() && capture.size() != image_bytes(width, height)))
@@ -191,6 +217,20 @@ bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<cons
     s.options.width = width;
     s.options.height = height;
     rhi::Frame frame{};
+    if (effects) {
+        const auto prefix = std::uint64_t{effects->shadow_count} + effects->reflection_count;
+        if (prefix > draws.size() || (effects->shadow_count && !effects->shadow_size) || effects->shadow_size > 4096)
+            throw std::invalid_argument("Invalid renderer pass range");
+        bool overlay = false;
+        for (std::size_t i = 0; i < draws.size(); ++i) {
+            const auto blend = draws[i].blend;
+            if (blend == rhi::Blend::Overlay) overlay = true;
+            if ((overlay && (i < prefix || blend != rhi::Blend::Overlay)) ||
+                (i < effects->shadow_count && blend != rhi::Blend::Opaque && blend != rhi::Blend::Cutout))
+                throw std::invalid_argument("Invalid renderer pass order");
+        }
+    }
+    frame.effects = effects;
     frame.width = width;
     frame.height = height;
     std::copy_n(clear, 4, frame.clear);

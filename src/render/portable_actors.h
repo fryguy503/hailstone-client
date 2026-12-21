@@ -38,6 +38,8 @@ public:
 
     // These include off-camera actors within the actor clip, so collision doesn't depend on camera orientation.
     const assets::CharacterModel* drawn_model(std::uint32_t id) const;
+    bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
+    bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     bool spawn_bounds(std::uint32_t id, glm::vec3& center, float& radius) const;
     bool spawn_pose(std::uint32_t id, SpawnPose& out) const;
     bool spawn_local_triangles(std::uint32_t id, std::vector<glm::vec3>& out) const;
@@ -45,7 +47,7 @@ public:
     // Absolute scene time. Submit the draws before the next append, which retires the
     // previous frame's skinned vertex buffer.
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& eye,
-                const game::WorldState& world, std::uint32_t hidden_id, double seconds);
+                const game::WorldState& world, std::uint32_t hidden_id, double seconds, bool modern = false);
     bool ready() const; // All requested looks settled, including absent models.
     std::size_t instances() const; // Visible actors emitted by the last append.
     void wait_idle(); // Loading tools and tests only. The next append collects completed work.

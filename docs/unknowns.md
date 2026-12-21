@@ -193,8 +193,10 @@ Short entries stay on one line.
 ## Experimental rendering
 
 - **Renderer module coverage** `player`
-  - The portable path covers textured scene geometry, actors, classic sky and lighting, precipitation and the UI.
-    The full Vulkan renderer still owns advanced passes, effects, previews and some device-specific client code.
+  - The modules now share a modern HDR path with directional shadows, water, atmospheric sky, distant terrain,
+    foliage, spell and fire effects. Full Vulkan still owns cached cascades, local shadow cubes, volumetric clouds,
+    refraction, temporal passes, specialized actor effects, previews and parts of the client. The module
+    approximations and their limits are listed in docs/graphics.md under Renderer modules.
   - Compare matched cameras and clocks with every effect enabled. Exercise login, zoning, combat, device resets,
     high DPI and sustained play on each supported platform. Check frame time, memory use and captures before
     promoting any module. The feature list and test commands are in docs/graphics.md.

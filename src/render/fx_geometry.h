@@ -1,0 +1,45 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+namespace hailstone::assets { struct ZoneFire; }
+
+namespace hailstone::render {
+
+inline constexpr std::uint32_t kMaxFireSources = 4096;
+inline constexpr std::uint32_t kMaxSpellFxPieces = 8192;
+
+// One flame: where it stands and how big it is, in world units.
+struct FireSource {
+    glm::vec3 base{0.0f};   // the middle of its foot
+    float height = 4.0f;    // from its foot to the tips of its tongues
+    float width = 2.0f;     // across its foot
+    float seed = 0.0f;      // its own turbulence (any number; fires near each other differ)
+    float intensity = 1.0f; // its brightness, 1 a torch's
+    glm::vec3 tint{1.0f};   // a magic flame's hue (blue, green...): its brightness in this colour
+    float recolor = 0.0f;   // how far the tint takes it: 0 ordinary fire, 1 wholly the tint
+};
+
+// A zone's fire (assets/zone_fires.h) as flames, appended to `out`: its hue's tint, a seed from where it stands. A
+// wide fire (a campfire, a brazier) burns as a middle flame with smaller tongues round it rather than one broad one.
+void add_fire_sources(const assets::ZoneFire& fire, std::vector<FireSource>& out);
+
+// One piece to draw, in world units.
+struct SpellFxPiece {
+    enum class Kind : std::uint8_t { Orb, Trail, Spark, Burst, Ring, Beam };
+    Kind kind = Kind::Orb;
+    std::uint8_t element = 0; // game::SpellElement
+    glm::vec3 a{0.0f};        // the point (a segment's head)
+    float radius_a = 1.0f;
+    glm::vec3 b{0.0f};        // a segment's tail
+    float radius_b = 1.0f;
+    float age = 0.0f;         // a burst's, ring's or fizzle's progress, 0..1
+    float seed = 0.0f;
+    float intensity = 1.0f;
+    float phase = 0.0f;       // an orb's: 0 flying, 1 waiting at its target, 2 fizzling
+};
+
+} // namespace hailstone::render

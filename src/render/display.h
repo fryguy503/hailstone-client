@@ -53,7 +53,8 @@ public:
     VkContext::PresentStamp last_present() const { return full_ ? full_->last_present() : last_; }
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
                             VkContext::ScreenshotMode mode = VkContext::ScreenshotMode::File);
-    FrameOutcome present(std::span<const rhi::Draw> draws, const float (&clear)[4]);
+    FrameOutcome present(std::span<const rhi::Draw> draws, const float (&clear)[4],
+                         const rhi::Effects* effects = nullptr);
 
 private:
     platform::Window& window_;

@@ -16,7 +16,10 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "app/portable_effects.h"
 #include "assets/zone.h"
+#include "render/atmosphere.h"
+#include "render/scene_lighting.h"
 #include "core/png_write.h"
 #include "game/scene_light.h"
 #include "render/camera.h"
@@ -443,6 +446,110 @@ TEST_CASE("Portable renderer UI: a focused text field keeps its draft and input 
     CHECK(io.WantTextInput);
     CHECK(std::string_view(draft) == "draft kept");
     CHECK_FALSE(r.commands.empty());
+}
+
+TEST_CASE("Portable renderer: pass ranges, caster types and trailing overlays are validated") {
+    Recorder recorder;
+    auto renderer = recorder.open();
+    std::array draws{upload(renderer), upload(renderer)};
+    Effects fx{};
+    const auto submit = [&] { return renderer.present(64, 64, draws, clear, {}, &fx); };
+    fx.shadow_count = 1;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.shadow_size = 8192;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.shadow_size = 128;
+    fx.reflection_count = std::numeric_limits<std::uint32_t>::max();
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.reflection_count = 1;
+    draws[1].blend = Blend::Overlay;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.reflection_count = 0;
+    draws[0].blend = Blend::Alpha;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    draws[0].blend = Blend::Cutout;
+    REQUIRE(submit());
+    fx.shadow_count = 0;
+    std::swap(draws[0], draws[1]);
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+}
+
+TEST_CASE("Portable renderer zone: independent water and shadow passes reset on a settings change") {
+    Recorder recorder;
+    auto renderer = recorder.open();
+    assets::Zone zone;
+    zone.terrain.push_back(panel(0.25f));
+    zone.terrain.push_back(panel(0.50f));
+    zone.terrain.back().materials.front().eqg_shader = assets::EqgShader::Water;
+    render::PortableZone scene(renderer, zone);
+    render::FlyCamera camera;
+    camera.position = {0.0f, 0.0f, 1.0f};
+    const glm::mat4 vp(1.0f);
+    REQUIRE(scene.water_height(vp, camera.position) == 0.5f);
+    CHECK_FALSE(scene.water_height(vp, {0, 0, 0}));
+    std::vector<Draw> draws;
+    app::PortableEffects passes;
+    render::SceneOptions options;
+    options.shadow_size = 8192;
+    options.quality.reflections = true;
+    options.exposure = 1.0f;
+    render::SceneLighting light;
+    light.light = glm::vec4(1.0f);
+    light.params.y = 40;
+    const auto build = [&] {
+        draws.clear();
+        scene.append(draws, vp, camera.position, 0, render::ScenePass::Lit);
+        const auto first = draws.size();
+        auto& actor = draws.emplace_back(upload(renderer));
+        actor.light[15] = 4;
+        return passes.compose(draws, scene, first, camera, vp * glm::inverse(camera.view()), 640, 360, 0,
+                              options, light, {}, {}, 0);
+    };
+    const auto* fx = build();
+    REQUIRE(fx->shadow_count >= 5); // Actor in all four cascades, plus visible terrain.
+    REQUIRE(draws.size() == fx->shadow_count + 5);
+    std::array<unsigned, 4> actors{};
+    for (std::size_t i = 0; i < fx->shadow_count; ++i) {
+        const auto& d = draws[i];
+        REQUIRE(d.x < 4096);
+        REQUIRE(d.y < 4096);
+        const auto x = d.x / 2048, y = d.y / 2048;
+        CHECK(d.width > 0);
+        CHECK(d.height > 0);
+        CHECK(d.x + d.width <= (x + 1) * 2048);
+        CHECK(d.y + d.height <= (y + 1) * 2048);
+        if (d.light[15] == 4) {
+            const auto c = x + 2 * y;
+            ++actors[c];
+            CHECK(d.transform[12] == doctest::Approx((fx->data[52 + c * 3][3] + (x ? 1 : -1)) * 0.5f));
+            CHECK(d.transform[13] == doctest::Approx((fx->data[53 + c * 3][3] + (y ? -1 : 1)) * 0.5f));
+        }
+    }
+    for (auto count : actors) CHECK(count == 1);
+    for (int i = 1; i < 4; ++i) {
+        CHECK(fx->data[10][i - 1] < fx->data[10][i]);
+        CHECK(fx->data[11][i - 1] < fx->data[11][i]);
+    }
+    REQUIRE(fx->reflection_count == 2);
+    CHECK(fx->shadow_size == 4096);
+    CHECK(fx->data[6][1] == 1);
+    CHECK(fx->data[7][2] == 2);
+    CHECK(fx->data[9][0] == 13);
+    const auto mirror = fx->shadow_count;
+    CHECK(draws[0].light[15] == 2);
+    CHECK(draws[mirror].light[15] == 18);
+    CHECK(draws[mirror + 1].light[15] == 20);
+    CHECK(draws[mirror + 1].transform[10] == -1);
+    CHECK(draws[mirror + 1].transform[14] == 1);
+    CHECK(renderer.present(640, 360, draws, clear, {}, fx));
+    options.quality.reflections = false;
+    options.shadow_size = 0;
+    fx = build();
+    CHECK(fx->shadow_count == 0);
+    CHECK(fx->reflection_count == 0);
+    CHECK(fx->data[6][1] == 0);
+    CHECK(fx->data[1][3] == 0);
+    CHECK(draws.size() == 3);
 }
 
 TEST_CASE("Portable renderer zone: empty zones and invalid parts emit no draws or empty buffers") {

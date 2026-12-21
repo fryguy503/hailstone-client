@@ -541,9 +541,15 @@ add_library(hailstone_engine STATIC
   src/render/renderer.cpp
   src/render/display.cpp
   src/render/renderer_choice.cpp
+  src/render/zone_liquid.cpp
   src/render/portable_zone.cpp
   src/render/portable_sky.cpp
   src/render/portable_weather.cpp
+  src/render/portable_particles.cpp
+  src/render/portable_foliage.cpp
+  src/render/portable_horizon.cpp
+  src/render/portable_fx.cpp
+  src/render/flora_rules.cpp
   src/render/portable_actors.cpp
   src/render/portable_objects.cpp
   src/render/renderer_module.cpp
@@ -848,6 +854,7 @@ add_library(hailstone_engine STATIC
   src/app/spell_particles.cpp
   src/app/spell_bolts.cpp
   src/app/zone_particles.cpp
+  src/app/portable_effects.cpp
   src/app/switch_particles.cpp
   src/audio/codec_impl.cpp
   src/platform/audio_device.cpp
@@ -1006,6 +1013,10 @@ endif()
 hailstone_add_shaders(hailstone_shaders
   shaders/rhi.vert
   shaders/rhi.frag
+  shaders/rhi_shadow.vert
+  shaders/rhi_shadow.frag
+  shaders/rhi_post.vert
+  shaders/rhi_post.frag
   shaders/zone.vert
   shaders/actor_mirror.vert
   shaders/actor_mirror.frag
@@ -1170,10 +1181,28 @@ hailstone_separate_symbols(hailstone)
 
 # Native renderers are private to the installation, separate from gameplay plugins.
 # A module depends on the RHI contract, SDL and its own graphics implementation.
+# Compile one source for the shared material and post passes. The GL and
+# D3D modules embed it so they have no runtime source file dependency.
+set(rhi_shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_shared.glsl")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rhi_shader}")
+file(READ "${rhi_shader}" rhi_source)
+foreach(part atmosphere fx)
+  set(part_path "${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_${part}.glsl")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${part_path}")
+  file(READ "${part_path}" body)
+  string(REPLACE "#include \"rhi_${part}.glsl\"" "${body}" rhi_source "${rhi_source}")
+endforeach()
+string(REPLACE "\\" "\\\\" rhi_source "${rhi_source}")
+string(REPLACE "\"" "\\\"" rhi_source "${rhi_source}")
+string(REPLACE "\r" "" rhi_source "${rhi_source}")
+string(REPLACE "\n" "\\n\" \"" rhi_source "${rhi_source}")
+file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/generated/rhi_shared_shader.h"
+     CONTENT "#pragma once\n#define RHI_SHARED_SHADER \"${rhi_source}\"\n")
+
 function(hailstone_renderer name source)
   add_library(hailstone_${name} MODULE ${source})
   target_compile_options(hailstone_${name} PRIVATE ${HAILSTONE_WARNINGS})
-  target_include_directories(hailstone_${name} PRIVATE src)
+  target_include_directories(hailstone_${name} PRIVATE src ${PROJECT_BINARY_DIR}/generated)
   target_link_libraries(hailstone_${name} PRIVATE SDL3::SDL3 ${ARGN})
   set_target_properties(hailstone_${name} PROPERTIES PREFIX ""
     LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>
@@ -1192,7 +1221,8 @@ if(NOT HAILSTONE_SDL_TYPE STREQUAL "STATIC_LIBRARY")
   if(HAILSTONE_RENDER_VULKAN)
     hailstone_renderer(vulkan src/render/vulkan/module.cpp Vulkan::Headers volk::volk_headers
       GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB hailstone_bcdec hailstone_stb)
-    target_sources(hailstone_vulkan PRIVATE src/render/vulkan/backend.cpp ${HAILSTONE_VULKAN_SOURCES})
+    target_sources(hailstone_vulkan PRIVATE src/render/vulkan/backend.cpp src/render/vulkan/passes.cpp
+                   ${HAILSTONE_VULKAN_SOURCES})
     target_compile_definitions(hailstone_vulkan PRIVATE VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
     target_include_directories(hailstone_vulkan PRIVATE sdk ${PROJECT_BINARY_DIR}/generated)
     set_target_properties(hailstone_vulkan PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
@@ -1425,6 +1455,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/portable_actors_test.cpp
     tests/portable_objects_test.cpp
     tests/portable_weather_test.cpp
+    tests/portable_particles_test.cpp
+    tests/portable_foliage_test.cpp
+    tests/portable_fx_test.cpp
+    tests/portable_horizon_test.cpp
     tests/portable_sky_test.cpp
     tests/vulkan_render_test.cpp
     tests/vulkan_swapchain_test.cpp

@@ -1,0 +1,249 @@
+// Shared by GLSL and HLSL. See portable_effects.cpp for the uniform layout.
+// The driver supplies readShadow (point clamp), readMirror and readScene (linear clamp).
+float grey(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+vec3 decodeColor(vec3 c) {
+    c = max(c, 0.0);
+    vec3 p = pow((c + 0.055) / 1.055, vec3(2.4, 2.4, 2.4));
+    return mix(c / 12.92, p, step(0.04045, c));
+}
+
+vec3 bakedLight(vec3 c) {
+    float y = grey(c);
+    float scale = decodeColor(vec3(y, y, y)).r / max(0.0001, y);
+    return mix(decodeColor(c), c * scale, 0.7);
+}
+
+#include "rhi_atmosphere.glsl"
+#include "rhi_fx.glsl"
+
+// Same cascade selection and normal offset as lighting.glsl. The atlas has
+// no border texels. Clamp each tap to its tile so a neighbour cannot leak in.
+float shadowAt(vec3 world, vec3 normal, float facing) {
+    float texel = env[1].w;
+    if (texel <= 0.0 || facing <= 0.0) return 1.0;
+    float distanceAlongView = dot(world - env[0].xyz, env[12].xyz);
+    vec4 splits = env[10];
+    if (distanceAlongView >= splits.w) return 1.0;
+    int c = distanceAlongView < splits.x ? 0 : distanceAlongView < splits.y ? 1 : distanceAlongView < splits.z ? 2 : 3;
+    vec4 p = vec4(world + normal * (1.5 * env[11][c]), 1.0);
+    int row = 52 + c * 3;
+    vec3 ndc = vec3(dot(env[row], p), dot(env[row + 1], p), dot(env[row + 2], p));
+    if (max(abs(ndc.x), abs(ndc.y)) >= 1.0 || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
+    float depth = ndc.z - max(0.000001, env[13][c] * 0.15);
+    vec2 origin = vec2(float(c & 1), float(c >> 1)) * 0.5;
+    vec2 uv = origin + ndc.xy * vec2(0.25, -0.25) + 0.25;
+    vec2 low = origin + 0.5 * texel;
+    vec2 high = origin + 0.5 - 0.5 * texel;
+    // A three-tap separable tent, centred to sub-texel precision.
+    vec2 f = fract(uv / texel) - 0.5;
+    vec2 center = uv - texel * f;
+    float visibility = 0.0;
+    for (int i = -1; i <= 1; ++i) {
+        for (int j = -1; j <= 1; ++j) {
+            vec2 tap = vec2(float(i), float(j));
+            vec2 weight = max(1.5 - abs(tap - f), 0.0);
+            vec2 coord = clamp(center + texel * tap, low, high);
+            visibility += weight.x * weight.y * step(depth, readShadow(coord));
+        }
+    }
+    visibility /= (2.5 - abs(f.x)) * (2.5 - abs(f.y));
+    return mix(visibility, 1.0, smoothstep(0.85 * splits.w, splits.w, distanceAlongView));
+}
+
+vec3 skyColor(vec3 ray) {
+    float up = clamp(ray.z, 0.0, 1.0);
+    float sun = max(dot(ray, env[1].xyz), 0.0);
+    vec3 zenith = env[3].rgb * vec3(0.34, 0.66, 1.15);
+    vec3 c = mix(env[5].rgb, zenith, 1.0 - exp(-up * 3.5));
+    c += env[2].rgb * (0.08 * pow(sun, 8.0) + 0.23 * pow(sun, 120.0)
+                      + 5.0 * smoothstep(0.99981, 0.99986, sun));
+    return c * (1.0 - 0.56 * env[49].w) + env[4].w;
+}
+
+vec3 waterColor(vec3 world, vec3 viewDir, vec3 base) {
+    float t = env[0].w;
+    vec2 wave = vec2(sin(world.x * 0.43 + world.y * 0.18 + t * 1.8),
+                     cos(world.y * 0.61 - world.x * 0.27 - t * 1.35));
+    wave += 0.5 * sin(world.yx * 1.39 + t * 2.1);
+    vec3 n = normalize(vec3(wave * 0.054, 1.0));
+    vec3 ray = reflect(-viewDir, n);
+    vec3 reflected = skyColor(ray);
+    if (env[6].y > 0.0 && abs(world.z - env[6].x) < 0.5) {
+        vec4 p = vec4(world, 1.0);
+        float w = dot(env[17], p);
+        vec2 uv = vec2(dot(env[14], p), dot(env[15], p)) * vec2(0.5, -0.5) / max(0.001, w) + 0.5;
+        uv += n.xy * 0.02;
+        vec2 border = min(uv, 1.0 - uv);
+        float valid = smoothstep(0.0, 0.05, min(border.x, border.y));
+        if (w > 0.0 && valid > 0.0) reflected = mix(reflected, readMirror(uv), valid);
+    }
+    float fresnel = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 5.0);
+    float alignment = clamp(dot(ray, env[1].xyz), 0.0, 1.0);
+    float glint = pow(alignment, 400.0) * 40.0 + pow(alignment, 60.0);
+    return mix(base * 0.45, reflected, 0.02 + 0.98 * fresnel) + env[2].rgb * glint;
+}
+
+vec4 shadeSurface(vec4 sampled, vec4 tint, vec3 world, vec4 normalSky, float kind) {
+    bool mirror = kind > 16.0;
+    if (mirror) kind -= 16.0;
+    if (mirror && kind != 7.0 && kind != 8.0 && world.z < env[6].x - 0.04) discard;
+    vec4 texel = sampled * tint;
+    if (kind == 1.0 || kind == 6.0 || (kind == 4.0 && normalSky.w < 0.5))
+        return vec4(decodeColor(texel.rgb) * (kind == 6.0 ? 2.5 : 1.0), texel.a);
+    if (kind == 7.0) return vec4(atmosphereColor(normalize(world)), 1.0);
+#ifndef HAILSTONE_SEPARATE_FX
+    if (kind == 11.0 || kind == 12.0) return shadeFx(sampled, tint, world, normalSky, kind);
+#endif
+    if (kind == 13.0) {
+        vec3 air = skyColor(normalize(world - env[0].xyz));
+        return vec4(mix(env[5].rgb, air, 0.52) * tint.rgb, 1.0);
+    }
+    if (kind == 8.0) return vec4(decodeColor(texel.rgb) * (env[3].rgb + env[2].rgb * 0.32), texel.a);
+    vec3 delta = env[0].xyz - world;
+    float distanceToEye = max(length(delta), 0.001);
+    vec3 viewDir = delta / distanceToEye;
+    vec3 n = normalSky.xyz;
+    n = dot(n, n) > 0.00001 ? normalize(n) : vec3(0.0, 0.0, 1.0);
+    bool foliage = kind == 5.0;
+    float facing = dot(n, env[1].xyz);
+    facing = foliage ? abs(facing) * 0.75 + 0.25 : max(facing, 0.0);
+    vec3 ambient = mix(env[4].rgb, env[3].rgb, 0.5 + 0.5 * n.z) + env[19].rgb;
+    vec3 sunlight = env[2].rgb * (facing * shadowAt(world, dot(n, env[1].xyz) < 0.0 ? -n : n, facing));
+    bool region = kind == 2.0 || kind == 3.0;
+    float sky = region ? normalSky.w : 1.0;
+    vec3 baked = region ? tint.rgb * env[2].w : vec3(0.0, 0.0, 0.0);
+    if (min(min(tint.r, tint.g), min(tint.b, sky)) > 0.998) baked *= 0.0;
+    vec3 lighting = bakedLight(baked + env[18].rgb) + sky * (ambient + sunlight + env[4].w);
+    bool smoke = kind == 14.0;
+    if (smoke) lighting = mix(env[4].rgb, env[3].rgb, 0.65) + env[2].rgb * 0.3 + decodeColor(env[18].rgb);
+    vec3 held = vec3(0.0, 0.0, 0.0);
+    vec3 brightest = held;
+    for (int i = 0; i < min(13, int(env[9].x)); ++i) {
+        vec4 lamp = env[22 + i * 2];
+        vec3 v = lamp.xyz - world;
+        float d2 = max(dot(v, v), 0.0001);
+        float r2 = lamp.w * lamp.w;
+        if (d2 < r2) {
+            float q = d2 / r2;
+            float core = clamp(lamp.w * 0.2, 8.0, 16.0);
+            float a = (1.0 - q) * core * core / (core * core + d2);
+            float diffuse = max(0.0, dot(n, v) * inversesqrt(d2));
+            vec3 pool = env[23 + i * 2].rgb * a * (smoke ? 0.2 : 0.15 + 0.85 * diffuse);
+            if (i < int(env[9].z)) {
+                held += pool;
+                brightest = max(brightest, pool);
+            } else lighting += pool;
+        }
+    }
+    lighting += mix(brightest, held, env[9].w);
+    if (!region) lighting = max(lighting, env[18].w);
+    vec3 albedo = decodeColor(region ? sampled.rgb : texel.rgb);
+    float openUp = kind == 2.0 ? sky * smoothstep(0.35, 0.9, n.z) : 0.0;
+    albedo *= 1.0 - 0.25 * env[6].z * openUp;
+    albedo = mix(albedo, vec3(0.78, 0.84, 0.9), env[6].w * openUp);
+    vec3 color = albedo * lighting;
+    if (openUp * env[6].z > 0.0) {
+        vec3 ray = reflect(-viewDir, n);
+        float wet = env[6].z * openUp;
+        float puddle = smoothstep(0.52, 0.62, skyNoise(world.xy * 0.13)) * smoothstep(0.96, 1.0, n.z);
+        float sheen = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 4.0);
+        color = mix(color, skyColor(ray), wet * (0.025 + 0.32 * puddle) * (0.25 + 0.75 * sheen));
+    }
+    if (kind == 3.0) color = waterColor(world, viewDir, color);
+    if (kind == 9.0) color += decodeColor(texel.rgb) * (1.6 + 0.35 * sin(world.x + env[0].w));
+    if (env[21].z > 1.5) color *= exp(-distanceToEye * vec3(0.018, 0.006, 0.004));
+    float x = distanceToEye * env[5].w;
+    float haze = 1.0 - exp(-3.5 * x * x * exp(-max(-delta.z, 0.0) * env[21].y));
+    float glow = pow(max(0.0, dot(-viewDir, env[1].xyz)), 6.0);
+    color = mix(color, env[5].rgb + env[2].rgb * (glow * env[19].w), haze);
+    return vec4(color, texel.a);
+}
+
+// The same AgX transform and contrast fit as post.frag (Sobotka / Wrensch).
+vec3 toneAgx(vec3 c) {
+    c = c.r * vec3(0.842479, 0.042328, 0.042376) + c.g * vec3(0.078434, 0.878469, 0.078434)
+      + c.b * vec3(0.079224, 0.079166, 0.879143);
+    vec3 x = clamp((log2(max(c, 1e-10)) + 12.47393) / 16.5, 0.0, 1.0);
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    c = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    c = max(grey(c) + 1.2 * (c - grey(c)), 0.0);
+    c = c.r * vec3(1.196879, -0.052897, -0.052972) + c.g * vec3(-0.098021, 1.151903, -0.098043)
+      + c.b * vec3(-0.099030, -0.098961, 1.151074);
+    return pow(max(c, 0.0), vec3(2.2, 2.2, 2.2));
+}
+
+// During post, the nearest sampler contains the opaque scene depth.
+float viewDepth(vec2 uv) {
+    return -env[48].y / max(1e-7, -env[48].x - readShadow(uv));
+}
+
+float contact(vec2 uv, vec2 offset, float z) {
+    float a = z - viewDepth(uv - offset);
+    float b = z - viewDepth(uv + offset);
+    // Reject linear depth ramps and discontinuities across empty space.
+    float d = max(0.0, min(a + b, max(a, b)));
+    return smoothstep(0.025, 0.32, d) * (1.0 - smoothstep(0.6, 3.6, d));
+}
+
+float waterRay(vec2 uv) {
+    return dot(env[51].xy, uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0)) + env[51].z;
+}
+
+vec3 finishScene(vec2 uv) {
+    vec3 c = readScene(uv);
+    vec2 pixelSize = env[7].xy;
+    float z = env[48].y < 0.0 ? viewDepth(uv) : 0.0;
+    if (env[48].z > 0.0 && z > 0.0 && z < 280.0) {
+        vec2 r = pixelSize * clamp(360.0 / z, 1.5, 10.0);
+        float occ = contact(uv, vec2(r.x, 0.0), z) + contact(uv, vec2(0.0, r.y), z)
+                  + contact(uv, r * 0.45, z) + contact(uv, vec2(r.x, -r.y) * 0.45, z);
+        c *= 1.0 - occ * 0.115 * env[48].z * (1.0 - smoothstep(140.0, 280.0, z));
+    }
+    // Find opaque shores at the selected surface, fading the shallow edge
+    // toward the adjacent beach colour over the last few screen pixels.
+    if (env[51].w > 0.5 && z > 0.0 && z < 1500.0) {
+        float height = env[0].z - env[6].x;
+        float epsilon = 0.025 + z * z * 0.00000045;
+        if (abs(height + z * waterRay(uv)) < epsilon) {
+            vec3 bank = vec3(0.0, 0.0, 0.0);
+            float weight = 0.0;
+            for (int i = 0; i < 4; ++i) {
+                vec2 offset = i < 2 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+                vec2 p = uv + offset * pixelSize * ((i == 0 || i == 2) ? 9.0 : -9.0);
+                float dy = height + viewDepth(p) * waterRay(p);
+                float w = smoothstep(epsilon, epsilon + 0.4, dy) * (1.0 - smoothstep(2.0, 8.0, dy));
+                bank += readScene(p) * w;
+                weight += w;
+            }
+            if (weight > 0.0) c = mix(c, bank / weight + 0.16, min(0.7, weight * 0.38));
+        }
+    }
+    if (env[9].y > 0.0 || env[48].w > 0.0) {
+        vec2 dx = vec2(pixelSize.x, 0.0);
+        vec2 dy = vec2(0.0, pixelSize.y);
+        vec3 x = (readScene(uv - dx) + readScene(uv + dx)) * 0.5;
+        vec3 y = (readScene(uv - dy) + readScene(uv + dy)) * 0.5;
+        float gx = abs(grey(x - c));
+        float gy = abs(grey(y - c));
+        float edge = smoothstep(0.012, 0.15, max(gx, gy) / (0.2 + grey(c)));
+        c = mix(c, mix(x, y, (gx + 0.001) / (gx + gy + 0.002)), edge * 0.45 * env[9].y);
+        c = mix(c, (x + y) * 0.5, smoothstep(100.0, 550.0, z) * 0.55 * env[48].w);
+    }
+    if (env[7].w > 0.0) {
+        vec2 d = pixelSize * 3.5;
+        vec3 blur = readScene(uv + d) + readScene(uv - d)
+                  + readScene(uv + vec2(d.x, -d.y)) + readScene(uv + vec2(-d.x, d.y));
+        c += max(blur * 0.25 - 0.7, 0.0) * (0.22 * env[7].w);
+    }
+    c *= env[7].z * env[20].rgb;
+    if (env[8].w == 1.0) c = toneAgx(c);
+    else if (env[8].w == 2.0) c = clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+    else if (env[8].w == 3.0) c = min(c, 0.64) + 0.36 * (1.0 - exp(-max(c - 0.64, 0.0) / 0.36));
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c * 12.92, 1.055 * pow(c, vec3(0.41666667, 0.41666667, 0.41666667)) - 0.055, step(0.0031308, c));
+    c = max(grey(c) + (c - grey(c)) * env[20].w, 0.0);
+    c = pow(c, env[8].zzz);
+    return clamp((c - 0.5) * env[8].y + 0.5 + env[8].x, 0.0, 1.0);
+}

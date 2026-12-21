@@ -12,6 +12,8 @@
 
 #include "core/file_writer.h"
 #include "platform/paths.h"
+#include "render/fx_geometry.h"
+#include "render/portable_fx.h"
 #include "render/renderer_choice.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
@@ -25,7 +27,8 @@ struct Capture {
     std::uint32_t w = 0, h = 0;
     std::vector<std::uint8_t> pixels;
 
-    void present(platform::Window& window, render::Renderer& renderer, std::span<const Draw> draws) {
+    void present(platform::Window& window, render::Renderer& renderer, std::span<const Draw> draws,
+                 const Effects* effects = nullptr) {
         constexpr float clear[]{0, 0, 0, 1};
         // A swapchain awaiting recreation can skip a frame after changing the window size.
         for (int attempt = 0; attempt < 8; ++attempt) {
@@ -34,7 +37,7 @@ struct Capture {
             REQUIRE(w >= 32);
             REQUIRE(h >= 32);
             pixels.assign(std::size_t{w} * h * 4, 0);
-            if (renderer.present(w, h, draws, clear, pixels)) return;
+            if (renderer.present(w, h, draws, clear, pixels, effects)) return;
         }
         FAIL("No frame presented");
     }
@@ -75,7 +78,7 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
     desc.height = 240;
     desc.hidden = true;
     platform::Window window(choice.window(desc));
-    auto device = choice.start(window, false, false);
+    auto device = choice.start(window, false, std::getenv("HAILSTONE_TEST_RENDERER_VALIDATE") != nullptr);
     REQUIRE(device->name() == (name == "rhi_vulkan" ? "vulkan" : name));
 
     // One oversized triangle. The dummy vertex and first three indices make
@@ -196,16 +199,179 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         device->release(mesh);
         device->release(atlas);
     }
+    {
+        // A rectangular checker tests the last level after one axis has reached 1.
+        // At one repeat per pixel, level zero alone would sample black texel
+        // centres. The linear-light average in the generated chain is sRGB 188.
+        std::array<std::uint8_t, 8 * 4 * 4> pixels{};
+        for (std::size_t i = 0; i < 8 * 4; ++i) {
+            const auto value = static_cast<std::uint8_t>(((i + i / 8) & 1u) * 255u);
+            pixels[4 * i] = pixels[4 * i + 1] = pixels[4 * i + 2] = value;
+            pixels[4 * i + 3] = 255;
+        }
+        const auto checker = device->material_texture(8, 4, std::as_bytes(std::span(pixels)));
+        const auto w = capture.w, h = capture.h;
+        auto repeated = vertices;
+        for (auto& v : repeated) {
+            v.u = v.u * 2.0f * static_cast<float>(w) + 0.0625f;
+            v.v = v.v * 2.0f * static_cast<float>(h) + 0.125f;
+        }
+        const auto mesh = device->vertices(repeated);
+        draws.clear();
+        add(checker, Blend::Opaque, 0.5f);
+        draws.back().vertices = mesh;
+        capture.present(window, *device, draws);
+        capture.check(w / 4, h / 4, {188, 188, 188, 255});
+        capture.check(3 * w / 4, 3 * h / 4, {188, 188, 188, 255});
+        device->release(mesh);
+        device->release(checker);
+    }
+    const auto modern = [&] {
+        REQUIRE(window.poll_events());
+        std::uint32_t w = 0, h = 0;
+        window.framebuffer_size(w, h);
+        Effects fx{};
+        auto& env = fx.data;
+        env[0][2] = 100.0f; // Eye above the XY plane.
+        env[1][2] = 1.0f;
+        env[7][0] = 1.0f / static_cast<float>(w);
+        env[7][1] = 1.0f / static_cast<float>(h);
+        env[8][1] = env[8][2] = 1.0f;
+        for (auto& channel : env[20]) channel = 1.0f;
+        const auto surface = [&](Texture texture, Blend blend, float z, float kind) -> Draw& {
+            add(texture, blend, z);
+            draws.back().light[15] = kind;
+            return draws.back();
+        };
+        const auto top_half = [](Draw& draw) {
+            draw.transform[5] = 0.5f;
+            draw.transform[13] = 0.5f;
+        };
+
+        // Keep 2.5 in the HDR target through the depth test, then expose to 0.5
+        // linear (188 sRGB). The overlay blends in display space after the post.
+        draws.clear();
+        env[7][2] = 0.2f;
+        surface(blue, Blend::Opaque, 0.25f, 6.0f);
+        surface(red, Blend::Opaque, 0.75f, 1.0f);
+        add(half_red, Blend::Overlay, 0.875f, w / 2, 0, w, h);
+        constexpr float clear[]{0, 0, 0, 1};
+        CHECK_FALSE(device->present(0, h, draws, clear, {}, &fx));
+        capture.present(window, *device, draws, &fx);
+        REQUIRE(capture.w == w);
+        REQUIRE(capture.h == h);
+        capture.check(w / 4, h / 2, {0, 0, 188, 255});
+        capture.check(3 * w / 4, h / 2, {128, 0, 94, 255});
+
+        // The two casters straddle the alpha threshold. Only the upper half of
+        // cascade zero should shadow the receiver. Clips are in atlas pixels.
+        draws.clear();
+        fx.shadow_count = 2;
+        fx.shadow_size = 64;
+        env[1][3] = 1.0f / 64.0f;
+        env[2][0] = env[2][1] = env[2][2] = 1.0f;
+        env[7][2] = 1.0f;
+        env[12][0] = 1.0f;
+        for (int c = 0; c < 4; ++c) {
+            env[10][c] = static_cast<float>(c + 1);
+            env[52 + 3 * c][0] = env[53 + 3 * c][1] = 1.0f;
+            env[54 + 3 * c][3] = 0.625f;
+        }
+        add(half_red, Blend::Cutout, 0.25f, 0, 0, 32, 16);
+        add(hole, Blend::Cutout, 0.125f, 0, 0, 32, 32);
+        surface(blue, Blend::Opaque, 0.625f, 5.0f);
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 4, h / 4, {0, 0, 0, 255}); // Negative view depth still selects tile zero.
+        capture.check(w / 2, h / 4, {0, 0, 0, 255});
+        capture.check(w - 1, h / 4, {0, 0, 0, 255}); // Shadow filter taps must stop before the empty right tile.
+        capture.check(w / 2, 3 * h / 4, {0, 0, 255, 255});
+
+        // View depth is now world.x + 1. Each tile casts into a different
+        // horizontal band, with its own X projection centred on the test ray.
+        // The last ray is beyond all splits but still projects into tile 3.
+        draws.clear();
+        fx.shadow_count = 4;
+        env[0][0] = -1.0f;
+        for (std::uint32_t c = 0; c < 4; ++c) {
+            env[10][c] = c == 3 ? 1.75f : 0.4f * static_cast<float>(c + 1);
+            auto& row = env[52 + 3 * c];
+            row[0] = c == 3 ? 0.5f : 2.0f;
+            row[3] = row[0] * (0.8f - 0.4f * static_cast<float>(c));
+            add(red, Blend::Opaque, 0.25f, 32 * (c % 2) + 8, 32 * (c / 2) + 8 * c, 16, 8);
+        }
+        surface(blue, Blend::Opaque, 0.625f, 5.0f);
+        capture.present(window, *device, draws, &fx);
+        for (std::uint32_t x = 0; x < 5; ++x)
+            for (std::uint32_t y = 0; y < 4; ++y)
+                capture.check((2 * x + 1) * w / 10, (2 * y + 1) * h / 8, {0, 0, x == y ? 0 : 255, 255});
+        env[0][0] = 0.0f;
+
+        // Look straight down on unlit water. Reflection contributes 2% of
+        // linear blue above the centre and red below (39 sRGB). The mirror
+        // uses its own depth buffer, with the blue draw closer than red.
+        draws.clear();
+        fx.shadow_count = 0;
+        fx.reflection_count = 2;
+        env[1][3] = 0.0f;
+        env[2][0] = env[2][1] = env[2][2] = 0.0f;
+        env[6][1] = 1.0f;
+        env[14][0] = env[15][1] = env[17][3] = 1.0f;
+        top_half(surface(blue, Blend::Opaque, 0.25f, 17.0f));
+        surface(red, Blend::Opaque, 0.75f, 17.0f);
+        surface(blue, Blend::Opaque, 0.5f, 3.0f);
+        capture.present(window, *device, draws, &fx);
+        capture.check(w / 2, h / 4, {0, 0, 39, 255});
+        capture.check(w / 2, 3 * h / 4, {39, 0, 0, 255});
+
+        // A pass can disappear on the next frame without reusing stale pixels.
+        fx.reflection_count = 0;
+        env[6][1] = 0.0f;
+        capture.present(window, *device, std::span(draws).last(1), &fx);
+        capture.check(w / 2, h / 4, {0, 0, 0, 255});
+
+        // Three additive draws must change shaders even though blending never
+        // changes. Look along +Y at an upright green flame and a bright orb.
+        render::PortableFx procedural(*device);
+        glm::mat4 vp(0.0f);
+        vp[0][0] = vp[2][1] = vp[3][3] = 1.0f;
+        vp[3][2] = 0.5f;
+        const glm::vec3 eye(0, -10, 0);
+        render::FireSource flame;
+        flame.base = {-0.5f, 0, -0.18f};
+        flame.width = 0.5f;
+        flame.height = 1.0f;
+        flame.tint = {0, 1.5f, 0};
+        flame.recolor = 1;
+        render::SpellFxPiece orb;
+        orb.element = 2; // Magic.
+        orb.radius_a = 0.25f;
+        draws.clear();
+        procedural.append_fires(draws, vp, eye, std::span(&flame, 1));
+        procedural.append_spells(draws, vp, eye, std::span(&orb, 1));
+        add(red, Blend::Additive, 0.5f, 3 * w / 4, 0, w, h);
+        draws.back().light[15] = 6.0f;
+        REQUIRE(draws.size() == 3);
+        capture.present(window, *device, draws, &fx);
+        const auto fire = (std::size_t{h / 2} * w + w / 4) * 4;
+        // Turbulence varies across drivers, so check for a bright green centre.
+        CHECK(capture.pixels[fire + 1] > 160);
+        CHECK(capture.pixels[fire + 1] > capture.pixels[fire]);
+        capture.check(w / 2, h / 2, {255, 255, 255, 255});
+        capture.check(7 * w / 8, h / 2, {255, 0, 0, 255});
+    };
+    modern();
     const auto before = capture.w;
     window.set_mode(platform::WindowMode::Windowed, {415, 275});
-    scene();
+    modern();
     CHECK(capture.w != before);
+    scene();
     {
         ui::ImGuiLayer layer(window, *device);
         for (int pass = 0; pass < 2; ++pass) {
             if (pass) {
                 device->restart(false);
                 layer.set_min_text_size(20.0f);
+                modern();
                 scene();
             }
             draws.clear();

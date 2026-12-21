@@ -93,7 +93,9 @@ public:
     bool has_instances() const { return !instances_.empty(); }
     std::size_t visible_pending() const;
     void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_projection, const glm::vec3& eye,
-                double seconds);
+                double seconds, bool modern = false);
+    // Appends flames on this frame's prepared doors, dropped items and placement ghosts.
+    void prepared_fires(std::vector<assets::ZoneFire>& out) const;
     void prepare(const render::FrameInfo& frame, const glm::mat4* view_proj = nullptr);
     void draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade);
     render::ObjectRenderer* renderer() { return renderer_.get(); }

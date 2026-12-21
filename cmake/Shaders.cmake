@@ -66,6 +66,10 @@ set(HAILSTONE_MOTION_STAGES
     spell_fx.frag target_ring.frag world_decal.frag world_geometry.frag)
 
 function(hailstone_compile_shader name src)
+  if(name MATCHES "^rhi")
+    list(APPEND HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_shared.glsl
+         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_atmosphere.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rhi_fx.glsl)
+  endif()
   set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
   hailstone_shader_check(${src} ${out})
   if(HAILSTONE_GLSLC)

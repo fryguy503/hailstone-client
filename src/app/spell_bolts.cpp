@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/log.h"
+#include "game/spells.h"
 #include "net/game_connection.h"
 
 namespace hailstone::app {
@@ -158,6 +159,46 @@ std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& p
 SpellBolts::SpellBolts(render::VkContext& vk, const std::filesystem::path& shader_dir)
     : renderer_(std::make_unique<render::SpellFxRenderer>(vk, shader_dir)) {}
 
+SpellBolts::SpellBolts(render::Renderer& renderer, const std::filesystem::path&)
+    : portable_(std::make_unique<render::PortableFx>(renderer)) {}
+
+bool SpellBolts::set_viewer_spell(const GameDir& game, int spell) {
+    clear();
+    game::SpellTable table;
+    if (spell <= 0 || !table.load(game)) return false;
+    const auto id = static_cast<std::uint32_t>(spell);
+    const auto* data = table.get(id);
+    if (!data) return false;
+    viewer_style_ = game::projectile_style(*data);
+    if (viewer_style_.form == ProjectileForm::None) return false;
+    viewer_style_.server_missile = false;
+    viewer_spell_ = id;
+    log::info("spell bolt {}: form {} element {}", id, static_cast<int>(viewer_style_.form),
+              static_cast<int>(viewer_style_.element));
+    return true;
+}
+
+void SpellBolts::update_viewer(const glm::vec3& eye, const glm::vec3& forward, double now) {
+    if (!viewer_spell_) return;
+    if (now >= viewer_next_) {
+        viewer_next_ = now + 2.5;
+        auto right = glm::cross(forward, glm::vec3(0, 0, 1));
+        right = glm::length(right) > 1e-4f ? glm::normalize(right) : glm::vec3(1, 0, 0);
+        viewer_from_ = eye + forward * 14.0f - right * 6.0f - glm::vec3(0, 0, 3);
+        viewer_to_ = eye + forward * 75.0f + right * 8.0f - glm::vec3(0, 0, 2);
+        projectiles_.landed(viewer_spell_, viewer_style_, 1, 2, now, glm::length(viewer_to_ - viewer_from_));
+    }
+    game::ProjectileWorld world;
+    world.hands = [this](std::uint32_t id, const glm::vec3&) {
+        return id == 1 ? std::optional(viewer_from_) : std::nullopt;
+    };
+    world.chest = [this](std::uint32_t id) { return id == 2 ? std::optional(viewer_to_) : std::nullopt; };
+    world.feet = [this](std::uint32_t id) {
+        return id == 2 ? std::optional(viewer_to_ - glm::vec3(0, 0, 3)) : std::nullopt;
+    };
+    step(now, world);
+}
+
 void SpellBolts::take_cues(const net::GameConnection& conn, std::span<net::SpellEffectCue> cues, double now) {
     const auto me = conn.world().player_id;
     for (net::SpellEffectCue& cue : cues) {
@@ -214,6 +255,10 @@ void SpellBolts::update(const net::GameConnection& conn, double now,
         return b->feet;
     };
     world.missile = missile_at;
+    step(now, world);
+}
+
+void SpellBolts::step(double now, const game::ProjectileWorld& world) {
     projectiles_.update(now, world);
     now_ = now;
     pieces_.clear();
@@ -232,7 +277,13 @@ void SpellBolts::draw(const render::FrameInfo& frame, const glm::mat4& view_proj
     if (renderer_) renderer_->draw(frame, view_proj, camera, seconds, pieces_, lighting, glow);
 }
 
+void SpellBolts::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& camera) {
+    if (portable_) portable_->append_spells(draws, view_proj, camera, pieces_);
+}
+
 void SpellBolts::clear() {
+    viewer_spell_ = 0;
+    viewer_next_ = 0.0;
     projectiles_.clear();
     pieces_.clear();
     was_casting_ = false;

@@ -33,7 +33,8 @@ bool Display::request_screenshot(std::filesystem::path path, std::uint32_t max_w
     return !screenshot_.empty();
 }
 
-FrameOutcome Display::present(std::span<const rhi::Draw> draws, const float (&clear)[4]) {
+FrameOutcome Display::present(std::span<const rhi::Draw> draws, const float (&clear)[4],
+                              const rhi::Effects* effects) {
     const auto [width, height] = swapchain_extent();
     if (!width || !height) return {};
     if (reset_) {
@@ -43,7 +44,7 @@ FrameOutcome Display::present(std::span<const rhi::Draw> draws, const float (&cl
     std::vector<std::byte> capture;
     if (!screenshot_.empty()) capture.resize(std::size_t(width) * height * 4);
     const auto pixels = std::span(reinterpret_cast<std::uint8_t*>(capture.data()), capture.size());
-    if (!renderer_->present(width, height, draws, clear, pixels)) return {};
+    if (!renderer_->present(width, height, draws, clear, pixels, effects)) return {};
     ++last_.count;
     last_.at = std::chrono::steady_clock::now();
     if (!capture.empty()) {
