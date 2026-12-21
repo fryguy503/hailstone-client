@@ -34,6 +34,7 @@
 //   strings and effect lines after each
 //   /probecommand <name>  command_exists with the rest of the line as it is, when the host table has it
 //   /probescriptsdir  get_scripts_config_dir, when the host table has it
+//   /probegetservice  discover versioned spawn and UCS tables and read one spawn through the service
 //   /probeaddon <name>  addon_version for that name into 4 bytes and into 64, when the host table has it
 //   /probehosted <slot> <name>  hosted_addon_status into a 64-byte reason, and with a null slot
 //   /probehostedrun <slot> <name> <0|1>  hosted_addon_running
@@ -139,9 +140,11 @@ static_assert(offsetof(PluginHostApi, ucs_send) == offsetof(PluginHostApi, ucs_s
 static_assert(offsetof(PluginHostApi, ucs_channel) == offsetof(PluginHostApi, ucs_send) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, set_addon_ucs_per_minute) ==
               offsetof(PluginHostApi, ucs_channel) + sizeof(PluginHostApi::caps));
+static_assert(offsetof(PluginHostApi, get_service) ==
+              offsetof(PluginHostApi, set_addon_ucs_per_minute) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(void*) != 8 || offsetof(PluginHostApi, arg_node) == 1136);
 static_assert(offsetof(PluginHostApi, get_large_dialog) ==
-              offsetof(PluginHostApi, set_addon_ucs_per_minute) + sizeof(PluginHostApi::caps));
+              offsetof(PluginHostApi, get_service) + sizeof(PluginHostApi::caps));
 static_assert(offsetof(PluginHostApi, answer_large_dialog) ==
               offsetof(PluginHostApi, get_large_dialog) + sizeof(PluginHostApi::caps));
 static_assert(sizeof(HailstoneLargeDialog) == 40);
@@ -184,6 +187,69 @@ void probe_dialog_thread(void*, const char*) {
 }
 
 void nothing(void*, const char*) {}
+
+void probe_settings(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, get_service)) return;
+    auto* service = static_cast<const HailstoneSettingsV1*>(host->get_service(host->host, HAILSTONE_SERVICE_SETTINGS, 1));
+    if (!service || service->size < sizeof(*service)) return;
+    void* h = host->host;
+    int value = -1;
+    const int added = service->declare(h, "distance", "Distance", "Map", 0, 100, 30);
+    const int changed = service->set(h, "distance", 44);
+    const int got = service->get(h, "distance", &value);
+    const int reset = service->reset(h, "distance");
+    WriteChatf("[Probe] settings %d %d %d %d %d", added, changed, got, value, reset);
+}
+
+void probe_bus(void*, const char* args) {
+    auto* h = host->host;
+    const auto* e = static_cast<const HailstoneEventsV1*>(host->get_service(h, "events", 1));
+    const auto* api = static_cast<const HailstoneServicesV1*>(host->get_service(h, "services", 1));
+    if (!e || !api || e->size != sizeof(*e) || api->size != sizeof(*api)) return;
+    static std::uint64_t token = 0;
+    if (args && std::string_view(args) == "start") {
+        token = e->subscribe(h, "spawn.remove", 44);
+        const auto fn = [](void*, const char* text, char* out, std::size_t n) {
+            return std::snprintf(out, n, "reply-%s", text) > 0 ? 1 : 0;
+        };
+        const int ok = api->publish(h, "probe.echo", 1, fn, nullptr);
+        WriteChatf("[Probe] bus %d %d", token ? 1 : 0, ok);
+    } else {
+        HailstoneEventV1 event{};
+        char owner[128]{}, reply[128]{};
+        if (e->poll(h, token, &event) && e->unsubscribe(h, token) &&
+            api->provider(h, "external", 1, owner, sizeof(owner)) &&
+            api->call(h, "external", 1, "abc", reply, sizeof(reply)))
+            WriteChatf("[Probe] bus %d %s %s", static_cast<int>(event.value), owner, reply);
+    }
+}
+
+void probe_get_service(void*, const char*) {
+    if (!HAILSTONE_HOST_HAS(host, get_service)) return;
+    const auto lookup = [](const char* name, std::uint32_t version) {
+        return host->get_service(host->host, name, version);
+    };
+    constexpr auto unsupported = std::numeric_limits<std::uint32_t>::max();
+    if (lookup(nullptr, 1) || lookup("", 1) || lookup("missing.test", 1) ||
+        lookup("spawns", 0) || lookup("spawns", unsupported) || lookup("ucs", 0) || lookup("ucs", unsupported)) {
+        WriteChatf("[Probe] unexpected service");
+        return;
+    }
+    const auto* spawns = static_cast<const HailstoneSpawnsV1*>(lookup("spawns", 1));
+    const auto* ucs = static_cast<const HailstoneUcsV1*>(lookup("ucs", 1));
+    if (!spawns || spawns->size < sizeof(*spawns) || !spawns->get || !spawns->next || !spawns->page ||
+        spawns->get != host->get_spawn || spawns->next != host->next_spawn || spawns->page != host->get_spawn_page ||
+        !ucs || ucs->size < sizeof(*ucs) || !ucs->status || !ucs->send || !ucs->subscribe || !ucs->channel ||
+        ucs->status != host->ucs_status || ucs->send != host->ucs_send ||
+        ucs->subscribe != host->ucs_subscribe || ucs->channel != host->ucs_channel) {
+        WriteChatf("[Probe] service table mismatch");
+        return;
+    }
+    HailstoneSpawnPosition row{};
+    std::size_t count = 99, total = 99;
+    const auto generation = spawns->page(host->host, 0, 0, &row, sizeof(row), 1, &count, &total);
+    WriteChatf("[Probe] service page %d %zu/%zu id %u", generation ? 1 : 0, count, total, row.id);
+}
 
 void probe_page(void*, const char* args) {
     if (!HAILSTONE_HOST_HAS(host, get_spawn_page)) return;
@@ -1670,6 +1736,9 @@ int probe_tlo(void*, const char*, const char* member, const char*, HailstoneValu
 } // namespace
 
 HAILSTONE_API void InitializePlugin(void) {
+    AddCommand("/probesettings", probe_settings, nullptr);
+    AddCommand("/probebus", probe_bus, nullptr);
+    AddCommand("/probegetservice", probe_get_service, nullptr);
     AddCommand("/probepage", probe_page, nullptr);
     AddCommand("/proberecords", probe_record_sizes, nullptr);
     AddCommand("/probedialog", probe_dialog, nullptr);
@@ -1740,6 +1809,9 @@ HAILSTONE_API void InitializePlugin(void) {
 #endif
 }
 HAILSTONE_API void ShutdownPlugin(void) {
+    RemoveCommand("/probesettings");
+    RemoveCommand("/probebus");
+    RemoveCommand("/probegetservice");
     RemoveCommand("/probepage");
     RemoveCommand("/proberecords");
     RemoveCommand("/probedialog");

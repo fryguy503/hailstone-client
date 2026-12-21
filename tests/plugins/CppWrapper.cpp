@@ -62,6 +62,19 @@ bool answer(std::string_view text, const char* index, const char* member, Hailst
 } // namespace
 
 HAILSTONE_API void InitializePlugin(void) {
+    if (std::string_view(host->name(host->host)) == "CppPeer") {
+        hs::AddCommand("/peerhello", [](const char*) { WriteChatf("[Peer] hello"); });
+        hs::AddTopLevelObject("PeerValue", [](const char*, const char*, const char*, HailstoneValue& out) {
+            out = hs::Int(42);
+            return true;
+        });
+        return;
+    }
+    AddCommand("/cppcheckowner", [](void*, const char*) {
+        const bool command = hs::RemoveCommand("/cppthrow");
+        const bool tlo = hs::RemoveTopLevelObject("CppWrap");
+        WriteChatf("[Cpp] retained %d %d", command ? 1 : 0, tlo ? 1 : 0);
+    }, nullptr);
     greeter = std::make_unique<Greeter>("hi");
     hs::AddCommand("/cppreplace", [](const char*) {
         hs::AddCommand("/cppreplace", [](const char*) { WriteChatf("[Cpp] replaced"); });
@@ -99,6 +112,7 @@ HAILSTONE_API void InitializePlugin(void) {
 }
 
 HAILSTONE_API void ShutdownPlugin(void) {
+    RemoveCommand("/cppcheckowner");
     greeter.reset();
     hs::RemoveAllCommands();
     hs::RemoveAllTopLevelObjects();

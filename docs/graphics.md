@@ -7,6 +7,23 @@ This client keeps the game's assets and world data (zones, models, the day clock
 hints) and draws them with a modern renderer. The procedural sky's colour maps, the EQG material classes and the
 multi-pass light details are not planned unless a feature needs them. The classic path stays as the `classic` look.
 
+## Windows overlays and capture tools
+
+Before the first frame, Hailstone checks its own process for known 64-bit DLLs from AMD Radeon, Discord,
+OBS-compatible capture tools, RivaTuner Statistics Server and Steam Overlay. It logs the names it recognizes.
+A loaded component can be idle. The check cannot tell whether an overlay is drawing, whether a capture is
+running or what caused a crash. It misses tools that attach later and tools with unrecognized DLL names.
+
+When Vulkan selects an AMD GPU, a normal interactive launch also shows the list. **Continue** leaves the
+warning on. **Don't warn again for this list** remembers the latest dismissed combination in
+`display.dismissed_overlays` in `hailstone.ini`. Remove that line with the client closed to reset it.
+Minimized, automated and box child launches skip the popup. If Vulkan initialization throws an error before
+the GPU is known, the existing error dialog can still list components that remain loaded on any GPU.
+
+If you see flicker, freezes or crashes, disable one overlay or capture feature at a time in its own application,
+restart Hailstone and repeat the same steps. Include the log and which change helped when reporting the issue.
+Hailstone does not disable overlays or change driver settings.
+
 ## Experimental rendering options
 
 Both UI packs offer a rendering preset and individual overrides in Display. Restart to apply changes.

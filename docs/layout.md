@@ -164,6 +164,8 @@ hailstone/
   actors/                    <uuid>.peer and <uuid>.lock, one pair per running client: the scripts' actors find
                              each other by them (docs/plugins.md "Actors"). The .lock is held while the client
                              runs; a pair whose lock no one holds (a crash) is removed by the next client to see it
+  addon-settings.ini         settings declared by add-ons, separated by kind and owner and, for server-supplied
+                             add-ons, by server profile (docs/ui-api.md "Declarative add-on settings")
   addons/                    the add-on manager's (docs/addons.md): installed.txt (each add-on installed from GitHub,
                              its source, version, accepted capabilities, key, files and any declined removal reason's hash) and its copy
                              installed.bak.txt, its downloads, an

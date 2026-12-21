@@ -23,6 +23,7 @@
 #include "app/lua_ui.h"
 #include "app/lua_ui_caps.h"
 #include "app/lua_ui_plugins.h"
+#include "core/file_writer.h"
 #include "plugin/policy.h"
 #include "plugin/ui_bridge.h"
 #include "scratch_dir.h"
@@ -89,6 +90,52 @@ struct SandboxUi {
 };
 
 } // namespace
+
+TEST_CASE("Plugin UI: host-managed settings use the pack controls and save by kind, name and server profile") {
+    using Bridge = plugin::UiBridge;
+    constexpr auto script = Bridge::Kind::Script;
+    constexpr auto native = Bridge::Kind::Plugin;
+    SandboxUi s;
+    const auto path = s.scratch.path() / "addon-settings.ini";
+    s.bridge.load_settings(path);
+    REQUIRE(s.bridge.declare_setting(script, "Example", "range", "Range", "Map", 0, 100, 10));
+    REQUIRE(s.bridge.declare_setting(native, "Example", "range", "Range", "Map", 0, 100, 22));
+    CHECK_FALSE(s.bridge.declare_setting(script, "Example", "range", "Bad", "Map", 0, 100, -1));
+    CHECK_FALSE(s.bridge.declare_setting(script, "Example", "bad=key", "Bad", "", 0, 1, 0));
+    CHECK_FALSE(s.bridge.declare_setting(script, "Example", "range", "Bad", "Line\nbreak", 0, 1, 0));
+    s.frame();
+    CHECK(s.run("", R"lua(
+        local options = hs.UI.plugins.Options()
+        assert(#options == 2 and options[1].section == "Map" and options[1].value == 10)
+        hs.UI.plugins.SetOption("script:Example", "range", 150)
+        return hs.UI.plugins.Options()[1].value
+    )lua") == "100");
+    CHECK(s.bridge.get_setting(native, "Example", "range") == 22);
+    const auto dir = s.scratch.path() / "servers" / "first" / "scripts";
+    const auto profile = Bridge::setting_profile(dir / "example" / "init.lua", dir);
+    REQUIRE(profile == "first");
+    CHECK(Bridge::setting_profile(s.scratch.path() / "example.lua", dir).empty());
+    s.bridge.remove("Example", script);
+    REQUIRE(s.bridge.declare_setting(script, "Example", "range", "", "", 0, 100, 2, profile));
+    CHECK(s.bridge.get_setting(script, "Example", "range") == 2);
+    REQUIRE(s.bridge.set_setting(script, "Example", "range", 72));
+    REQUIRE(core::file_writer().flush(path));
+
+    Bridge reloaded;
+    reloaded.load_settings(path);
+    REQUIRE(reloaded.declare_setting(script, "example", "range", "", "", 0, 80, 7));
+    CHECK(reloaded.get_setting(script, "Example", "range") == 80);
+    REQUIRE(reloaded.declare_setting(script, "Example", "range", "", "", 0, 100, 5, "second"));
+    CHECK(reloaded.get_setting(script, "Example", "range") == 5);
+    REQUIRE(reloaded.declare_setting(script, "Example", "range", "", "", 0, 100, 5, profile));
+    CHECK(reloaded.get_setting(script, "Example", "range") == 72);
+    REQUIRE(reloaded.set_setting(script, "Example", "range", std::nullopt));
+    REQUIRE(core::file_writer().flush(path));
+    Bridge reset;
+    reset.load_settings(path);
+    REQUIRE(reset.declare_setting(script, "Example", "range", "", "", 0, 100, 8, profile));
+    CHECK(reset.get_setting(script, "Example", "range") == 8);
+}
 
 // hs.PluginOptions runs each option's get; a get that adds options (moving the bridge's list) or replaces its own
 // option (destroying the function running) leaves the call sound.
@@ -694,6 +741,31 @@ ui.window('Legacy root',function() rootDraw=hs.InGame() and eq==nil end)
     CHECK(s.run("plugin:legacy", "return eq==nil and tostring(hs.UI.windows.ClickChild('NoWnd','X'))") == "nil");
     s.caps["plugin:legacy"] |= plugin::kCapActions;
     CHECK(s.run("plugin:legacy", "return tostring(hs.ClickChild('NoWnd','X'))") == "false");
+}
+
+TEST_CASE("Plugin UI: both shipped consent windows are reserved before the first pack draw") {
+    SandboxUi s;
+    s.caps["plugin:X"] = plugin::kCapAll;
+    s.add_folder("plugin:X", R"lua(
+ui.window("Other", function()
+  MODERN = ui.Begin("Another title###modern.PluginConsent") ui.End()
+  GAMEPAD = ui.Begin("Server Plugins") ui.End()
+  ui.Begin("Ordinary") ui.End()
+end)
+)lua");
+    // No pack window has registered itself yet. Neither Begin may create the prompt.
+    ui::lua::set_consent_guard(true);
+    s.frame();
+    ui::lua::set_consent_guard(false);
+    CHECK(s.run("plugin:X", "return tostring(MODERN) .. '/' .. tostring(GAMEPAD)") == "false/false");
+    CHECK_FALSE(ImGui::FindWindowByName("Allow?###modern.PluginConsent"));
+    CHECK_FALSE(ImGui::FindWindowByName("Server Plugins"));
+    CHECK(ImGui::FindWindowByName("Ordinary") != nullptr);
+
+    // The reservation lasts only for a pending question.
+    s.frame();
+    CHECK(ImGui::FindWindowByName("Allow?###modern.PluginConsent") != nullptr);
+    CHECK(ImGui::FindWindowByName("Server Plugins") != nullptr);
 }
 
 // While the player is asked about a server's compiled plugins, no plugin can draw over the question (ui.Foreground),

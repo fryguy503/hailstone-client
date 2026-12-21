@@ -12,7 +12,6 @@ Hailstone is a portable client for EQEmu servers, written from scratch in C++20 
 
 The product name is Hailstone, and the code uses it too (`namespace hailstone`, `HAILSTONE_*`, the `hailstone_*` targets). Up to 0.6 those were `nmsc`, `NMSC_*` and `nmsc_*`. The old names stay only where something outside the repository still uses them:
 
-- the SDK's compatibility headers `sdk/nmsc_*.h` and export names;
 - `NMSC_*` environment variables and CMake settings, read as a fallback;
 - saved window names, renamed at start.
 

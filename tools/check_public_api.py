@@ -42,7 +42,7 @@ def sdk_contract(header):
     numbers = dict(re.findall(r"^#define[ \t]+((?:HS_BULK|HAILSTONE)_\w+)[ \t]+(0x[\da-fA-F]+|\d+)[uUlL]*[ \t]*$",
                               source, re.M))
     # Also pin expression-valued flags and string entry names in the included SDK headers.
-    for name, value in re.findall(r"^#define[ \t]+((?:HS_BULK|HAILSTONE)_\w+)[ \t]+(\([^\n]+\))[ \t]*$",
+    for name, value in re.findall(r"^#define[ \t]+((?:HS_BULK|HAILSTONE)_\w+)[ \t]+(\([^\n]+\)|U?INT(?:8|16|32|64)_(?:MIN|MAX))[ \t]*$",
                                   source, re.M):
         numbers[name] = re.sub(r"\s+", "", value)
     strings = dict(re.findall(r'^#define[ \t]+(HAILSTONE_\w+)[ \t]+("(?:\\.|[^"\\\n])*")[ \t]*$', source, re.M))
@@ -56,10 +56,120 @@ def sdk_contract(header):
                 raise ValueError("SDK enum needs an explicit value: " + name.strip())
             enums[name.strip()] = declaration(expression)
     exports = {}
-    # Export macros also define the compatibility entry points. Examples in comments are not declarations.
+    # Only declarations in the export macros count. Examples in comments do not.
     for result, name, params in re.findall(r"\bHAILSTONE_API\s+(\w+)\s+(\w+)\s*\(([^)]*)\)", uncommented):
         exports[name] = declaration(f"{result}({params})")
     return dict(records=records, callbacks=callbacks, numbers=numbers, strings=strings, enums=enums, exports=exports)
+
+
+def loader_contract(source):
+    """Pin the names and function pointer types the client uses to call plugin exports."""
+    # Many optional callbacks such as OnPulse are only comments in the public SDK.
+    masked = docs.masked_cpp(source)
+    aliases = dict(re.findall(r"\busing\s+(\w+)\s*=\s*([^;]+);", masked))
+    entries = {}
+    for match in re.finditer(r'\bsymbol\s*<([^<>;]+)>\s*\(\s*\w+\.lib\s*,\s*"(\w+)"\s*\)', source):
+        if masked[match.start()] == " ":
+            continue
+        pointer, name = match.groups()
+        pointer = pointer.strip()
+        entries[name] = declaration(aliases.get(pointer, pointer))
+    return entries
+
+
+def mq_contract(header):
+    """Use the completion lists, checked against live Lua tables in mq_lua_test.cpp."""
+    clean = re.sub(r"/\*.*?\*/|//[^\n]*", "", header, flags=re.S)
+    members = {}
+    for array, prefix in (("kMqNames", ""), ("kMqWebNames", "web."), ("kMqImguiNames", "imgui."),
+                          ("kMqLinkNames", "LinkTypes.")):
+        table = re.search(rf"\b{array}\[\]\s*=\s*\{{([^}}]*)\}}", clean)
+        if not table:
+            raise ValueError("missing mq registration list " + array)
+        for item in table[1].rstrip(" \n\t,").split(","):
+            member = re.fullmatch(r'\s*"(\w+)"\s*', item)
+            if not member or prefix + member[1] in members:
+                raise ValueError(f"unexpected {array} entry {item}")
+            members[prefix + member[1]] = "member"
+    return members
+
+
+def service_contract(module, strings):
+    """Associate each Lua method list with the published name and exact version checked by find_service."""
+    masked = docs.masked_cpp(module)
+    start = masked.index("{", masked.index("find_service(lua_State* L)"))
+    end = docs.body_end(masked, start)
+    body = masked[start:end]
+    version = re.search(r"lua_tointeger\(L,\s*2\)\s*!=\s*(\d+)\b", body)
+    if not version:
+        raise ValueError("review Lua service version checks")
+    tables = {}
+    for table in re.compile(r"\bluaL_Reg\s+(\w+)\[\]\s*=\s*\{").finditer(masked, start, end):
+        stop = docs.body_end(masked, table.end() - 1)
+        # Read each key regardless of the C++ callback spelling (including template arguments).
+        # Reject unrecognized entries rather than silently omitting them from the frozen surface.
+        methods = []
+        sentinel = False
+        for entry in re.compile(r"\{").finditer(masked, table.end(), stop):
+            if sentinel:
+                raise ValueError("method after Lua service sentinel " + table[1])
+            if re.match(r"\{\s*nullptr\s*,\s*nullptr\s*\}", masked[entry.start():stop]):
+                sentinel = True
+                continue
+            key = re.match(r'\{\s*"(\w+)"\s*,', module[entry.start():stop])
+            if not key:
+                raise ValueError("unrecognized Lua service key in " + table[1])
+            methods.append(key[1])
+        if not sentinel or not methods or len(methods) != len(set(methods)) or table[1] in tables:
+            raise ValueError("unexpected Lua service table " + table[1])
+        tables[table[1]] = methods
+    services = {}
+    for macro, table in re.findall(r"if\s*\(name\s*==\s*(HAILSTONE_SERVICE_\w+)\)\s*return\s+(\w+);", body):
+        if macro not in strings or table not in tables:
+            raise ValueError("missing Lua service name or method list " + macro)
+        service = json.loads(strings[macro])
+        for method in tables.pop(table):
+            key = f"{service}.{version[1]}.{method}"
+            if key in services:
+                raise ValueError("duplicate Lua service method " + key)
+            services[key] = "function"
+    if tables or not services:
+        raise ValueError("review Lua service registrations")
+    return services
+
+
+def hailstone_contract(module, canvas):
+    """Read the script module separately from the UI packs' hs.UI catalog."""
+    members = {}
+
+    def add(name, kind):
+        if name in members:
+            raise ValueError("duplicate hailstone registration: " + name)
+        members[name] = kind
+
+    def registrations(source, function):
+        masked = docs.masked_cpp(source)
+        start = masked.index("{", masked.index("void " + function + "("))
+        end = docs.body_end(masked, start)
+        return lambda pattern: (m for m in pattern.finditer(source, start, end) if masked[m.start()] != " ")
+
+    root = registrations(module, "register_hailstone")
+    for match in root(docs.PAIR):
+        add(match[1], "function")
+    # The SDK constants are pinned separately. Check the Lua name maps to the right flag.
+    integer = re.compile(r'\bset_int\(\s*L\s*,\s*"(\w+)"\s*,\s*(\w+)\s*\)')
+    for match in root(integer):
+        add(match[1], "number " + match[2])
+    subtable = re.compile(r'\bpush_nameplate_canvas\([^;]+;\s*lua_setfield\(\s*L\s*,\s*-2\s*,\s*"(\w+)"\s*\)')
+    version = re.compile(r'\blua_pushinteger\(\s*L\s*,\s*(\w+)\s*\);\s*lua_setfield\(\s*L\s*,\s*-2\s*,\s*"(\w+)"\s*\)')
+    for table in root(subtable):
+        add(table[1], "table")
+        nested = registrations(canvas, "push_nameplate_canvas")
+        for match in nested(docs.PAIR):
+            add(table[1] + "." + match[1], "function")
+        for match in nested(version):
+            add(table[1] + "." + match[2], "number " + match[1])
+    return members
 
 
 def ui_contract(source, constants):
@@ -134,6 +244,12 @@ def contract(root):
     headers = re.findall(r'^#include "(hailstone_\w+\.h)"', plugin, re.M)
     headers.append("hailstone_upscaler.h")
     result = sdk_contract("\n".join([(root / "sdk" / h).read_text(encoding="utf-8") for h in headers] + [plugin]))
+    result["loader"] = loader_contract((root / "src/plugin/native_plugins.cpp").read_text(encoding="utf-8"))
+    result["mq"] = mq_contract((root / "src/mq/lua_mq.h").read_text(encoding="utf-8"))
+    module = (root / "src/mq/lua_hailstone.cpp").read_text(encoding="utf-8")
+    result["services"] = service_contract(module, result["strings"])
+    result["hailstone"] = hailstone_contract(module,
+                                             (root / "src/ui/lua/lua_nameplate_canvas.cpp").read_text(encoding="utf-8"))
     catalog = root / "src/app/lua_ui_api.inc"
     mapping = migrate_ui_api.catalog(catalog)
     bindings, constants = docs.implementation_index(root)
@@ -154,7 +270,8 @@ def contract(root):
 
 
 def changes(old, now):
-    for group in ("callbacks", "numbers", "strings", "enums", "exports", "ui", "widgets", "ui_stack", "ui_parameters"):
+    for group in ("callbacks", "numbers", "strings", "enums", "exports", "loader", "hailstone", "mq", "services",
+                  "ui", "widgets", "ui_stack", "ui_parameters"):
         for name, value in old.get(group, {}).items():
             if now.get(group, {}).get(name) != value:
                 yield f"{group}: removed or changed {name} (was {value})"
@@ -178,16 +295,27 @@ def changes(old, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", action="store_true", help="print current declarations for review")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot", action="store_true", help="print current declarations for review")
+    mode.add_argument("--update", action="store_true", help="add compatible declarations to the baseline")
     args = parser.parse_args()
     current = contract(ROOT)
     if args.snapshot:
         print(json.dumps(current, sort_keys=True, indent=2))
         return 0
-    errors = list(changes(json.loads(BASELINE.read_text(encoding="utf-8")), current))
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
+    errors = list(changes(baseline, current))
     for error in errors:
         print(error, file=sys.stderr)
-    return int(bool(errors))
+    if errors:
+        return 1
+    if baseline != current:
+        if not args.update:
+            print("Public API additions need a baseline update. Run python3 tools/check_public_api.py --update "
+                  "and review the diff.", file=sys.stderr)
+            return 1
+        BASELINE.write_text(json.dumps(current, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return 0
 
 
 if __name__ == "__main__":

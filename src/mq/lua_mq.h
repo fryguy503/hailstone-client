@@ -31,6 +31,7 @@
 #include "game/ability_book.h"
 #include "game/lua_social.h"
 #include "mq/tlo.h"
+#include "plugin/callback_profile.h"
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
 
@@ -184,6 +185,9 @@ public:
         bool kept = false; // the server's own under its hailstone.cfg: the player cannot stop or pause it
     };
     std::vector<Info> list() const;
+    // Developer window only. Capture starts disabled. Stopping holds the previous samples.
+    void profile_callbacks(bool enabled, bool reset = false);
+    plugin::CallbackProfile callback_profile(std::string_view name) const;
     bool running(std::string_view name) const;
     // The capabilities of the script named `name` (exactly) while it runs or is paused, else 0: list()'s caps without
     // building the list (asked at every switch to a script's code in the Lua UI).

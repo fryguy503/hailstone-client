@@ -1,4 +1,5 @@
 #include "plugin/hooks.h"
+#include "plugin/addon_bus.h"
 
 #include <algorithm>
 #include <cctype>
@@ -67,6 +68,7 @@ const char* hook_section(std::string_view owner, std::string_view what) {
 } // namespace
 
 struct Hooks::Impl {
+    AddonBus addons;
     std::vector<EntryPtr> lists[kKinds];
     std::vector<UcsRoute> routes;
     bool routes_dirty = false;
@@ -135,7 +137,10 @@ Hooks::Owner Hooks::new_guest(std::string name) {
     return o;
 }
 
+AddonBus& Hooks::addons() { return impl_->addons; }
+
 void Hooks::remove(Owner owner) {
+    addons().remove(owner);
     const auto& commands = impl_->lists[kCommand];
     if (std::any_of(commands.begin(), commands.end(), [owner](const auto& entry) {
         return entry->alive && entry->owner == owner;
@@ -269,6 +274,7 @@ Flow Hooks::packet(Stream stream, Direction dir, net::AppPacket& p) {
 }
 
 Flow Hooks::chat(ChatLine& line) {
+    if (!line.from_code) addons().emit("chat", line.kind, line.text);
     bool dropped = impl_->each(kChat, [&](Entry& e) {
         return std::get<std::function<Flow(ChatLine&)>>(e.fn)(line) == Flow::Drop;
     });
@@ -393,6 +399,7 @@ void Hooks::pulse() {
 }
 
 void Hooks::game_state(int state) {
+    addons().emit("state", state);
     impl_->each(kState, [&](Entry& e) {
         std::get<std::function<void(int)>>(e.fn)(state);
         return false;
@@ -400,6 +407,7 @@ void Hooks::game_state(int state) {
 }
 
 void Hooks::zone(ZonePhase phase) {
+    addons().emit("zone", static_cast<int>(phase));
     impl_->each(kZone, [&](Entry& e) {
         std::get<std::function<void(ZonePhase)>>(e.fn)(phase);
         return false;
@@ -407,6 +415,7 @@ void Hooks::zone(ZonePhase phase) {
 }
 
 void Hooks::spawn(std::uint32_t spawn_id, bool added) {
+    addons().emit(added ? "spawn.add" : "spawn.remove", spawn_id);
     impl_->each(kSpawn, [&](Entry& e) {
         std::get<std::function<void(std::uint32_t, bool)>>(e.fn)(spawn_id, added);
         return false;
@@ -414,6 +423,7 @@ void Hooks::spawn(std::uint32_t spawn_id, bool added) {
 }
 
 bool Hooks::has_spawn_hooks() const {
+    if (impl_->addons.watches_spawns()) return true;
     for (const auto& e : impl_->lists[kSpawn])
         if (e->alive) return true;
     return false;

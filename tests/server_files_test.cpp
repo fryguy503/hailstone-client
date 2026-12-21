@@ -860,6 +860,13 @@ TEST_CASE("server files: where each file goes; scripts and this platform's plugi
     CHECK(server_file_destination("plugins/" + plat + "/MQ2Hud/MQ2Hud" + lib) == "plugins/MQ2Hud/MQ2Hud" + lib);
     CHECK(server_file_destination("plugins/MQ2Hud/MQ2Hud.ini") == "plugins/MQ2Hud/MQ2Hud.ini");
     CHECK_FALSE(server_file_destination("plugins/setup.exe"));
+    for (const char* path : {"scripts/libdemo.so.1", "plugins/demo/libDemo.SO.2.10", "assets/a.so.data.so.0",
+                             "libdemo.so.01.0.1"}) {
+        CHECK_FALSE(net::is_safe_server_file_path(path));
+        CHECK_FALSE(server_file_destination(path));
+    }
+    CHECK_FALSE(server_file_destination("plugins/" + plat + "/demo/libdemo.so.1"));
+    CHECK(server_file_destination("scripts/libdemo.so.1.json") == "scripts/libdemo.so.1.json");
     // A plugin's Lua windows (plugins/<name>/ui/...), and no Lua elsewhere in plugins/.
     CHECK(server_file_destination("plugins/nms/ui/modern/nmsloot.lua") == "plugins/nms/ui/modern/nmsloot.lua");
     CHECK(server_file_destination("plugins/" + plat + "/nms/ui/gamepad/lib/x.lua") == "plugins/nms/ui/gamepad/lib/x.lua");

@@ -3,6 +3,7 @@
 // plugin's own code in the UI can neither read nor answer.
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -14,8 +15,10 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "app/plugin_consent_delay.h"
 #include "core/atomic_file.h"
 #include "core/sha256.h"
+#include "manual_clock.h"
 #include "plugin/consent.h"
 #include "plugin/policy.h"
 #include "scratch_dir.h"
@@ -24,6 +27,29 @@
 
 using namespace hailstone;
 namespace fs = std::filesystem;
+
+TEST_CASE("Native plugin consent: the same visible question must wait a second before either answer") {
+    using namespace std::chrono_literals;
+    test::ManualClock clock;
+    clock.hold();
+    const auto now = clock.source();
+    app::PluginConsentDelay delay;
+    CHECK_FALSE(delay.armed(7, 1, now()));
+    clock.advance(999ms);
+    CHECK_FALSE(delay.armed(7, 2, now()));
+    clock.advance(1ms);
+    CHECK(delay.armed(7, 3, now()));
+
+    CHECK_FALSE(delay.armed(8, 4, now())); // different bytes or server, same window
+    clock.advance(1000ms);
+    CHECK(delay.armed(8, 5, now()));
+    clock.advance(2000ms);
+    CHECK_FALSE(delay.armed(8, 7, now())); // the native prompt was hidden in frame 6
+    clock.advance(999ms);
+    CHECK_FALSE(delay.armed(8, 8, now()));
+    clock.advance(1ms);
+    CHECK(delay.armed(8, 9, now()));
+}
 
 TEST_CASE("Plugin approvals: kept by hash per server, one answer per plugin name, revoked and forgotten by name") {
     test::ScratchDir dir("plugin_approvals");

@@ -14,6 +14,7 @@
 #include "mq/lua_mq.h"
 #include "mq/map_filter.h"
 #include "mq_test_world.h"
+#include "manual_clock.h"
 #include "core/sha256.h"
 #include "plugin/policy.h"
 #include "plugin/ui_bridge.h"
@@ -762,4 +763,45 @@ TEST_CASE("Automation: an add-on waits for the one it requires, starts with it a
     std::string why;
     CHECK_FALSE(h.automation->scripts().run("app", {}, &why));
     CHECK(why == "app waits: it needs core 2.0.0 or later");
+}
+
+TEST_CASE("Automation: the callback profiler reports Lua memory and only counts recorded runs") {
+    AutomationHost h;
+    h.write("profiling.lua", "local mq = require('mq')\nwhile true do mq.delay(0) end");
+    h.automation->frame();
+    auto& scripts = h.automation->scripts();
+    REQUIRE(scripts.run("profiling", {}));
+    h.automation->frame();
+    CHECK(scripts.callback_profile("profiling").calls == 0);
+    CHECK(scripts.callback_profile("profiling").lua_bytes > 0);
+    scripts.profile_callbacks(true);
+    h.automation->frame();
+    const auto profile = scripts.callback_profile("profiling");
+    REQUIRE(profile.calls > 0);
+    CHECK(profile.total_us >= profile.peak_us);
+    scripts.profile_callbacks(false);
+    h.automation->frame();
+    CHECK(scripts.callback_profile("profiling").calls == profile.calls);
+    scripts.profile_callbacks(false, true);
+    CHECK(scripts.callback_profile("profiling").calls == 0);
+    CHECK(scripts.callback_profile("profiling").lua_bytes > 0);
+    scripts.stop("profiling");
+    CHECK(scripts.callback_profile("profiling").lua_bytes == 0);
+}
+
+TEST_CASE("Automation: callback profile separates peak and total elapsed time") {
+    test::ManualClock time;
+    time.hold();
+    const auto now = time.source();
+    plugin::CallbackProfile profile;
+    profile.begin(now());
+    time.advance(std::chrono::milliseconds(5));
+    profile.end(now());
+    time.advance(std::chrono::milliseconds(100));
+    profile.begin(now());
+    time.advance(std::chrono::milliseconds(2));
+    profile.end(now());
+    CHECK(profile.calls == 2);
+    CHECK(profile.total_us == doctest::Approx(7000));
+    CHECK(profile.peak_us == doctest::Approx(5000));
 }

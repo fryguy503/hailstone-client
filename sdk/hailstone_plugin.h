@@ -953,6 +953,67 @@ typedef struct HailstoneHooks {
 } HailstoneHooks;
 
 
+/* Fixed service tables for get_service. Pass the original host->host to every call.
+ * Each function has the same contract as its corresponding PluginHostApi entry. */
+/* Both services require READ and EVENTS. Tokens belong to the subscriber and die on unload.
+ * Poll consumes one matching event. dropped counts lost records since the previous poll. */
+#define HAILSTONE_SERVICE_EVENTS "events"
+#define HAILSTONE_EVENT_ANY INT64_MIN
+#define HAILSTONE_ADDON_TEXT_MAX 4096
+typedef struct HailstoneEventV1 {
+    int64_t value;
+    uint32_t dropped;
+    char text[HAILSTONE_ADDON_TEXT_MAX + 1];
+} HailstoneEventV1;
+
+typedef struct HailstoneEventsV1 {
+    uint32_t size;
+    uint64_t (*subscribe)(void* host, const char* topic, int64_t filter);
+    int (*poll)(void* host, uint64_t token, HailstoneEventV1* out);
+    int (*unsubscribe)(void* host, uint64_t token);
+} HailstoneEventsV1;
+
+/* Client-thread text requests. A handler writes a terminated reply and returns 1 on success.
+ * The handler owns user until withdrawal or unload. No pointers cross between add-ons. */
+#define HAILSTONE_SERVICE_SERVICES "services"
+typedef int (*HailstoneServiceFn)(void* user, const char* request, char* out, size_t capacity);
+typedef struct HailstoneServicesV1 {
+    uint32_t size;
+    int (*publish)(void* host, const char* name, uint32_t version, HailstoneServiceFn fn, void* user);
+    int (*withdraw)(void* host, const char* name, uint32_t version);
+    int (*provider)(void* host, const char* name, uint32_t version, char* out, size_t capacity);
+    int (*call)(void* host, const char* name, uint32_t version, const char* request, char* out, size_t capacity);
+} HailstoneServicesV1;
+
+#define HAILSTONE_SERVICE_SPAWNS "spawns"
+typedef struct HailstoneSpawnsV1 {
+    uint32_t size;
+    int (*get)(void* host, uint32_t spawn_id, HailstoneSpawn* out);
+    int (*next)(void* host, uint32_t after_id, HailstoneSpawn* out);
+    uint64_t (*page)(void* host, uint64_t generation, uint32_t after_id, HailstoneSpawnPosition* rows,
+                     size_t stride, size_t capacity, size_t* count, size_t* total);
+} HailstoneSpawnsV1;
+
+#define HAILSTONE_SERVICE_UCS "ucs"
+typedef struct HailstoneUcsV1 {
+    uint32_t size;
+    int (*status)(void* host, char* out, size_t out_size);
+    int (*send)(void* host, const char* topic, const char* payload, char* why, size_t why_size);
+    int (*subscribe)(void* host, const char* topic, HailstoneUcsFn fn, void* user);
+    int (*channel)(void* host, const char* name, int joined_only);
+} HailstoneUcsV1;
+
+/* Host-managed integer settings. Requires ui. Returns 1 on success, 0 on refusal.
+ * Declare a switch with min=0, max=1. Keys are local to the caller. Label and section are optional. */
+#define HAILSTONE_SERVICE_SETTINGS "settings"
+typedef struct HailstoneSettingsV1 {
+    uint32_t size;
+    int (*declare)(void* host, const char* name, const char* label, const char* section, int min, int max, int initial);
+    int (*get)(void* host, const char* name, int* value);
+    int (*set)(void* host, const char* name, int value);
+    int (*reset)(void* host, const char* name);
+} HailstoneSettingsV1;
+
 /* The client's functions a plugin calls (the host table): one per plugin, handed over by hailstone_plugin_set_host. */
 /* WARNING! ALWAYS APPEND: ORDER MATTERS IN PluginHostApi (see size below) */
 /* WARNING!  ALWAYS APPEND: ORDER MATTERS IN PluginHostApi (see size below) */
@@ -1458,6 +1519,10 @@ typedef struct PluginHostApi {
      * active. Pass 1..1000, or 0 to withdraw. Returns 1 if recorded, 0 if refused. The player's explicit
      * limit, Off or lock always wins. Server flood checks still apply. Test HAILSTONE_HOST_HAS first. */
     int (*set_addon_ucs_per_minute)(void* host, uint32_t value);
+    /* ABI 4 addition. Check HAILSTONE_HOST_HAS(host, get_service). Exact, case-sensitive name
+     * and version, or NULL if unsupported. Borrowed until unload. No capability is needed to
+     * discover a table. Each call through it still checks the caller's current permissions. */
+    const void* (*get_service)(void* host, const char* name, uint32_t version);
     /* READ: current received game popup, 1 available, 0 none/expired. Initialize out->size. */
     int (*get_large_dialog)(void* host, HailstoneLargeDialog* out);
     /* ACTIONS: answer this exact current popup once: button 0 OK, 1 Yes, 2 No, 3 close. Returns 1 consumed (and
@@ -1530,10 +1595,6 @@ enum HS_AbilityKinds {
  *   int  OnPacket(int stream, int direction, HailstonePacket* p);  (HAILSTONE_CAP_PACKETS; nonzero drops it)
  *   const HailstoneHooks* hailstone_plugin_hooks(void);
  *                                   (ABI 2, HAILSTONE_CAP_EXTEND; read once after InitializePlugin)
- *
- * Up to 0.6 the three hailstone_plugin_* exports were named nmsc_plugin_*. The client takes either name;
- * HAILSTONE_PLUGIN exports both, so the plugin also loads in those clients. A plugin with hooks that should work in
- * them exports nmsc_plugin_hooks too (returning the same table).
  */
 
 
@@ -1551,14 +1612,12 @@ extern const PluginHostApi* host;
                vertex == sizeof(ImDrawVert) && index == sizeof(ImDrawIdx) && character == sizeof(ImWchar);             \
     }
 
-/* In one source file of the plugin: the two required exports (under both names, see above) and the `host`
+/* In one source file of the plugin: the two required exports and the `host`
  * global. */
 #define HAILSTONE_PLUGIN                                                                                               \
     HAILSTONE_HOST_GLOBAL                                                                                              \
     HAILSTONE_API uint32_t hailstone_plugin_abi(void) { return HAILSTONE_PLUGIN_ABI; }                                 \
-    HAILSTONE_API void hailstone_plugin_set_host(const PluginHostApi* h) { host = h; }                                 \
-    HAILSTONE_API uint32_t nmsc_plugin_abi(void) { return HAILSTONE_PLUGIN_ABI; }                                      \
-    HAILSTONE_API void nmsc_plugin_set_host(const PluginHostApi* h) { host = h; }
+    HAILSTONE_API void hailstone_plugin_set_host(const PluginHostApi* h) { host = h; }
 
 /* MQ-style helpers over `host` (plain C). */
 #include <stdarg.h>

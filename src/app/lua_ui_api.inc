@@ -153,6 +153,7 @@ UI_METHOD("ItemExpTransfer", "evolving", "State", 0)
 
 // extensions
 UI_METHOD("ExtensionDrawSection", "extensions", "DrawSection", 0)
+UI_METHOD("ExtensionHasContent", "extensions", "HasContent", 0)
 UI_METHOD("ExtensionInvokeAction", "extensions", "InvokeAction", 0)
 UI_METHOD("ExtensionIsRegistered", "extensions", "IsRegistered", 0)
 UI_METHOD("ExtensionListActions", "extensions", "ListActions", 0)

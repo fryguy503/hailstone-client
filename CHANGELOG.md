@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.8-bastion.2
+
+- On Windows with AMD graphics, Hailstone identifies recognized overlay and capture tools at startup. You can dismiss the warning for that combination.
+- Modern and Gamepad support add-on settings in Options → Addons and add-on panels, actions and tooltips in item displays.
+- The native plugin prompt waits one second before accepting input to prevent accidental choices.
+- Lua and native add-ons can exchange local requests, subscribe to filtered game events and discover spawn and chat services. Ctrl+Shift+D → Plugins & Lua can show callback times and Lua memory usage.
+- Plugins that only export the old nmsc names need an update. Custom plugins using Bastion dialog slots from the previous SDK must be rebuilt or matched to a compatibility table.
+
 ## 0.7.8-bastion.1
 
 - Modern Combat Abilities now sorts by name, level, duration, reuse and timer. Select an ability to see which others share its cooldown.
@@ -79,6 +87,15 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- Lua and compiled add-ons can subscribe to filtered game events, publish versioned local services and declare controls under Options → Addons. Both packs support panels, menu actions and tooltips in item displays.
+- Ctrl+Shift+D → Plugins & Lua shows optional callback timings and Lua memory use. Authors can search the API and check requirements with `tools/addon_api.py`.
+- Lua and compiled add-ons can discover versioned spawn and UCS services. Lua scripts can read positions a page at a time and detect when a spawn ID was reused.
+- **Hailstone 0.8** removes the old `nmsc` headers and exports. Plugins with only those names must [migrate and rebuild](docs/plugins.md#migrating-plugins-from-06-and-earlier).
+- The Hailstone ABI 4 table layout remains compatible. Rebuild C++ plugins with the updated SDK to keep their commands and TLOs independent when another plugin unloads on Linux.
+- Native ImGui plugins without a compatibility export use only the original ABI 4 ImGui layout. Other plugin services remain available.
+- Missing Lua `hailstone` lookups now pass exactly one `nil` to callers, including when forwarded as function arguments.
+- The native plugin prompt waits one second before taking an answer. Both built-in packs reserve their prompt windows before the first draw. The client refuses versioned shared libraries in server file transfers.
+- On Windows with AMD graphics, Hailstone names recognized overlay and capture components loaded at startup. You can dismiss the warning for that combination.
 - The item window now shows the names of two-handed weapons, shields and augments in red when your class cannot use them.
 - Add-ons can draw icons above standard and custom nameplates while keeping the player's chosen layout and click area.
 - `/nav` walks (and add-ons that use them, such as Auto Combat) open a door every time they pass it. Before, a door passed more than twice in 2 minutes stayed shut and the walk ran into it. Only shutting a door to make way is still limited, to once in 2 minutes; a shut held back is now logged.

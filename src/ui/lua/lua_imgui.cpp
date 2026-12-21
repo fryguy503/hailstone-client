@@ -64,8 +64,17 @@ void guard(ImGuiWindow *w) {
 	guarded_frame();
 	if (std::find(g_guarded.begin(), g_guarded.end(), w->ID) == g_guarded.end()) g_guarded.push_back(w->ID);
 }
+// Reserve the client and shipped packs' ImGui IDs before the pack can ask for the question.
+// Modern's hud.Dialog appends its ID after the title. Gamepad's W.begin uses its name directly.
+bool consent_window_id(ImGuiID id) {
+	static const ImGuiID client = ImHashStr(kConsentWindowId);
+	static const ImGuiID modern = ImHashStr("###modern.PluginConsent");
+	static const ImGuiID gamepad = ImHashStr("Server Plugins");
+	return id == client || id == modern || id == gamepad;
+}
 bool guarded(const ImGuiWindow *w) {
 	if (!w || !g_guard) return false;
+	if (consent_window_id(w->ID)) return true;
 	guarded_frame();
 	auto has = [&](const std::vector<ImGuiID> &v) { return std::find(v.begin(), v.end(), w->ID) != v.end(); };
 	return has(g_guarded) || has(g_guardedBefore);
@@ -204,11 +213,6 @@ bool refused_to(lua_State *L, const ImGuiWindow *w) {
 	if (!w || !g_guard || pack_code(L)) return false;
 	return guarded(w) || (w->RootWindow && w->RootWindow != w && guarded(w->RootWindow));
 }
-// The client's own consent prompt (app/automation.cpp), refused by name too: before its first frame it is not
-// guarded yet, and a script drawing first would otherwise create it.
-bool consent_window_name(const char *name) {
-	return ImHashStr(name) == ImHashStr(kConsentWindowName);
-}
 
 ImGuiID profile_window_marker() {
 	static const ImGuiID key = ImHashStr("hailstone.LayoutProfile.PackWindowFrame");
@@ -232,7 +236,7 @@ int Begin(lua_State *L) {
 	bool open = B(L, 2, true);
 	const int flags = WindowFlags(L, 3);
 	const bool own_pack = pack_code(L);
-	if (g_guard && !own_pack && (consent_window_name(name) || refused_to(L, ImGui::FindWindowByName(name)))) {
+	if (g_guard && !own_pack && (consent_window_id(ImHashStr(name)) || refused_to(L, ImGui::FindWindowByName(name)))) {
 		refuse_begin(false);
 		lua_pushboolean(L, false);
 		lua_pushboolean(L, open);

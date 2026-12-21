@@ -29,6 +29,8 @@
 #include "net/addon_message_packets.h"
 #include "scratch_dir.h"
 #include "app/web_service.h"
+#include "plugin/addon_bus.h"
+#include "plugin/ui_bridge.h"
 #include "plugin/web_access.h"
 #include "web/browser_host.h"
 
@@ -66,7 +68,7 @@ struct Host {
 
     // old_scripts: the world's folder is scripts/ from before scripts/lua/ (lua_dir is its lua/), for the run's fallback.
     explicit Host(std::uint32_t unlisted_caps = plugin::kCapAll, plugin::WebAccess* web = nullptr,
-                  std::int64_t runaway_ms = 0, bool old_scripts = false) {
+                  std::int64_t runaway_ms = 0, bool old_scripts = false, plugin::UiBridge* ui = nullptr) {
         fs::create_directories(lua_dir);
         mq::register_game_tlos(reg);
         ctx.registry = &reg;
@@ -102,6 +104,7 @@ struct Host {
         se.config_dir = config_dir;
         se.now_ms = [this] { return clock; };
         se.web = web;
+        se.ui = ui;
         se.runaway_ms = runaway_ms;
         se.start_blocked = [this](std::string_view name, bool& fresh) {
             return blocked ? blocked(name, fresh) : std::string();
@@ -182,10 +185,27 @@ expect(mq, "string", "luaDir configDir")
 expect(mq.imgui, "function", "init destroy exists")
 expect(mq.web, "function", "available open navigate nav close eval post text messages state tabs view")
 expect(mq.LinkTypes, "number", "Item Player Spam Achievement Dialog Command Spell Faction Invalid")
+local hs = require("hailstone")
+assert(hs == hailstone)
+expect(hs, "function", [[supports service hooks map_policy map_visible set_active set_flag set_addon_ucs_per_minute
+    set_player_classes set_class_name register_class set_character_classes set_pet_list set_vitals
+    on_packet send_packet server_message on_server_message ucs_channel ucs_status ucs_send ucs_subscribe
+    ui_function option menu ui_contribution remove_ui_contribution player spawn spawns spell item buff
+    xtarget raid eqstr zone_name server chat chat_group server_dir server_rule hold_autoskill autoskill_list
+    alt_abilities train_aa use_ability character_dir right_click_item close_spell_book clear_spell_recovery
+    set_window_pet inspect_item max_camera_distance set_max_camera_distance]])
+expect(hs, "number", [[RAID_LEADER RAID_GROUP_LEADER RAID_MAIN_ASSIST RAID_MARKER RAID_WAYPOINTER
+    RAID_LOOTER RAID_PRESENT RAID_ME]])
+expect(hs, "table", "nameplates")
+expect(hs.nameplates, "function", "Register Unregister MeasureText SpellIcon")
+expect(hs.nameplates, "number", "version")
+expect(hs.service("spawns", 1), "function", "get page")
+expect(hs.service("ucs", 1), "function", "status send subscribe channel")
+expect(hs.service("settings", 1), "function", "declare get set reset")
 print("contract checked")
 )lua");
     REQUIRE(h.scripts->run("contract", {}));
-    h.pulses(1);
+    h.finish("contract");
     CHECK(h.printed_line("contract checked"));
 }
 
@@ -315,6 +335,293 @@ print('references restored')
     net::GameConnectionTestAccess::set_server_rules(*h.world.conn, std::nullopt);
     h.pulses(1, 10);
     CHECK(h.printed_line("references restored"));
+}
+
+TEST_CASE("MQ Lua: filtered events and published services follow pause, policy and unload") {
+    Host h;
+    h.write("provider.lua", R"lua(
+local api = hailstone.service('services', 1)
+assert(api.publish('example.echo', 1, function(q) return q .. '!' end))
+assert(not api.publish('example.echo', 1, function() end))
+print('published')
+)lua");
+    h.write("listener.lua", R"lua(
+local api = hailstone.service('services', 1)
+local e = hailstone.service('events', 1)
+local mq = require('mq')
+assert(api.provider('example.echo', 1) == 'lua:provider')
+assert(not api.withdraw('example.echo', 1))
+assert(api.call('example.echo', 1, 'test') == 'test!')
+assert(api.call('example.echo', 2, 'test') == nil)
+assert(api.call('example.echo', 1, 'a\0b') == nil)
+local id = assert(e.subscribe('zone', 2))
+assert(not e.poll(id))
+print('listening')
+mq.delay(10)
+local value, text, lost = e.poll(id)
+assert(value == 2 and text == '' and lost == 0 and not e.poll(id))
+assert(e.unsubscribe(id) and not e.unsubscribe(id))
+assert(not api.provider('example.echo', 1))
+assert(not api.call('example.echo', 1, 'test'))
+print('delivered')
+)lua");
+    REQUIRE(h.scripts->run("provider", {}));
+    h.pulses(2);
+    REQUIRE(h.printed_line("published"));
+    REQUIRE(h.scripts->run("listener", {}));
+    h.pulses(2);
+    REQUIRE(h.printed_line("listening"));
+    REQUIRE(h.scripts->pause("provider", true));
+    h.hooks.zone(plugin::ZonePhase::Begin);
+    h.hooks.zone(plugin::ZonePhase::Zoned);
+    h.pulses(3, 10);
+    REQUIRE(h.printed_line("delivered"));
+    REQUIRE(h.scripts->pause("provider", false));
+    CHECK(h.hooks.addons().call("example.echo", 1, "now") == "now!");
+    h.allow_unlisted(plugin::kCapRead);
+    h.scripts->policy_changed();
+    CHECK_FALSE(h.hooks.addons().provider("example.echo", 1));
+    h.allow_unlisted(plugin::kCapAll);
+    h.scripts->policy_changed();
+    CHECK_FALSE(h.hooks.addons().provider("example.echo", 1));
+    h.scripts->stop_all();
+    REQUIRE(h.scripts->run("provider", {}));
+    h.pulses(2);
+    REQUIRE(h.hooks.addons().provider("example.echo", 1));
+    h.scripts->stop_all();
+    CHECK_FALSE(h.hooks.addons().provider("example.echo", 1));
+}
+
+TEST_CASE("MQ Lua: service discovery checks the name and version and returns independent tables") {
+    Host h;
+    h.write("services.lua", R"lua(
+local hs = require('hailstone')
+local function unsupported(name, version)
+    assert(hs.supports(name, version) == false)
+    local result = table.pack(hs.service(name, version))
+    assert(result.n == 1 and result[1] == nil)
+end
+unsupported('missing', 1)
+unsupported('spawns\0suffix', 1)
+for _, name in ipairs({'spawns', 'ucs', 'events', 'services', 'settings'}) do
+    assert(hs.supports(name, 1) == true)
+    for _, version in ipairs({0, -1, 2, 1.5, '1', 4294967297}) do unsupported(name, version) end
+end
+local spawns = hs.service('spawns', 1)
+spawns.get = nil
+local fresh = hs.service('spawns', 1)
+assert(fresh ~= spawns and fresh.get(10).name == hs.spawn(10).name)
+assert(fresh.get(99999) == nil and select('#', fresh.get(99999)) == 1)
+local ucs = hs.service('ucs', 1)
+ucs.status = nil
+ucs = hs.service('ucs', 1)
+assert(ucs.status() == hs.ucs_status())
+assert(ucs.channel('Team1', true))
+assert(ucs.subscribe('test', function() end))
+assert(hs.ucs_subscribe('test', nil))
+local ok, why = ucs.send('test', 'hello')
+assert(ok == false and why == 'offline')
+print('services checked')
+)lua");
+    REQUIRE(h.scripts->run("services", {}));
+    h.finish("services");
+    CHECK(h.printed_line("services checked"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+}
+
+TEST_CASE("MQ Lua: discovering a service does not grant its permissions") {
+    Host h(plugin::kCapCommands);
+    h.write("permissions.lua", R"lua(
+local hs = require('hailstone')
+assert(hs.supports('spawns', 1) and hs.supports('ucs', 1))
+local spawns, ucs = hs.service('spawns', 1), hs.service('ucs', 1)
+assert(not pcall(spawns.get, 10))
+assert(not pcall(hs.service('events', 1).subscribe, 'chat'))
+assert(not pcall(hs.service('services', 1).publish, 'test', 1, function() end))
+assert(not pcall(hs.service('services', 1).call, 'test', 1, ''))
+local settings = hs.service('settings', 1)
+assert(not pcall(settings.declare, {name='demo'}))
+assert(not pcall(settings.get, 'demo'))
+assert(not pcall(settings.set, 'demo', 1))
+assert(not pcall(settings.reset, 'demo'))
+assert(not pcall(spawns.page))
+assert(ucs.status() == 'offline')
+assert(not pcall(ucs.channel, 'Team1'))
+assert(not pcall(ucs.subscribe, 'test', function() end))
+assert(not pcall(ucs.send, 'test', 'hello'))
+print('permissions checked')
+)lua");
+    REQUIRE(h.scripts->run("permissions", {}));
+    h.finish("permissions");
+    CHECK(h.printed_line("permissions checked"));
+    CHECK_FALSE(h.hooks.has_ucs_hooks());
+}
+
+TEST_CASE("MQ Lua: declared settings survive script reload and share live values with generated controls") {
+    plugin::UiBridge bridge;
+    Host h(plugin::kCapAll, nullptr, 0, false, &bridge);
+    h.write("settings.lua", R"lua(
+local cfg = hailstone.service('settings', 1)
+assert(cfg.declare{name="show",label="Show",section="Markers"})
+assert(cfg.declare{name="range",min=2,max=20,default=12})
+assert(not cfg.declare{name="range",min=10,max=9})
+assert(not cfg.declare{name="range",min=0,max=2,default=3})
+assert(not cfg.declare{name="range",max=4294967297})
+assert(not cfg.declare{name="range\0extra"})
+assert(not cfg.declare{name="UPPER"})
+assert(not cfg.set("range",21) and not cfg.set("range",4294967299))
+assert(cfg.get("range") == 12 and cfg.get("show") == 0)
+assert(select('#',cfg.get("unknown")) == 1 and cfg.get("unknown") == nil)
+assert(cfg.set("show",1) and cfg.set("range",4))
+assert(cfg.reset("range") and cfg.get("range") == 12)
+print("settings ready")
+)lua");
+    REQUIRE(h.scripts->run("settings", {}));
+    h.pulses(3);
+    REQUIRE(h.printed_line("settings ready"));
+    REQUIRE(bridge.options().size() == 2);
+    CHECK(bridge.options()[0].get() == 1);
+    CHECK(bridge.options()[0].section == "Markers");
+    bridge.options()[1].set(7);
+    REQUIRE(h.scripts->stop("settings"));
+    CHECK(bridge.options().empty());
+    h.write("settings.lua", R"lua(
+local cfg = hailstone.service("settings",1)
+assert(cfg.declare{name="range",min=2,max=20,default=12})
+assert(cfg.get("range") == 7)
+print("restored")
+)lua");
+    REQUIRE(h.scripts->run("settings", {}));
+    h.pulses(3);
+    CHECK(h.printed_line("restored"));
+    REQUIRE(bridge.options().size() == 1);
+    h.allow_unlisted(plugin::kCapCommands);
+    h.scripts->policy_changed();
+    CHECK(bridge.options().empty());
+}
+
+TEST_CASE("MQ Lua: spawn pages keep ID order, read live positions and reject stale generations") {
+    Host h(plugin::kCapRead);
+    h.write("pages.lua", R"lua(
+local mq = require('mq')
+local page = hailstone.service('spawns', 1).page
+local generation, rows, total = page(0, 0, 2)
+assert(math.type(generation) == 'integer' and generation ~= 0)
+assert(total == 5 and #rows == 2 and rows[1].id == 1 and rows[2].id == 10)
+print('first page')
+mq.delay(10)
+local function check(after, ids)
+    local g, nextRows, count = page(generation, after, 2)
+    assert(g == generation and count == total and #nextRows == #ids)
+    for i, id in ipairs(ids) do
+        local row, full = nextRows[i], hailstone.spawn(id)
+        assert(row.id == id and row.incarnation == full.incarnation)
+        assert(row.npc == full.npc and row.corpse == full.corpse)
+        assert(row.x == full.x and row.y == full.y and row.z == full.z and row.heading == full.heading)
+    end
+    return nextRows
+end
+local second = check(rows[2].id, {11, 12})
+assert(second[1].x == 999)
+check(second[2].id, {13})
+check(13, {})
+print('last page')
+mq.delay(10)
+local old, why = page(generation, 10)
+assert(old == nil and why == 'stale')
+local current, all, size = page()
+assert(current ~= generation and #all == size and all[3].incarnation ~= second[1].incarnation)
+print('replaced', size)
+mq.delay(10)
+old, why = page(current, 10)
+assert(old == nil and why == 'stale')
+local _, added, updated = page(0, 0, 1024)
+assert(#added == 6 and updated == 6 and added[6].id == 21)
+print('added')
+)lua");
+    REQUIRE(h.scripts->run("pages", {}));
+    h.pulses(4);
+    REQUIRE(h.printed_line("first page"));
+    auto& world = net::GameConnectionTestAccess::world(*h.world.conn);
+    world.spawns.at(11).position.x = 999;
+    h.pulses(1, 10);
+    h.pulses(4);
+    REQUIRE(h.printed_line("last page"));
+    world.spawns.erase(11);
+    h.world.add(11, "replacement", true, 20, {});
+    h.pulses(1, 10);
+    h.pulses(4);
+    REQUIRE(h.printed_line("replaced 5"));
+    h.world.add(21, "added", true, 1, {});
+    h.pulses(1, 10);
+    h.finish("pages");
+    CHECK(h.printed_line("added"));
+}
+
+TEST_CASE("MQ Lua: spawn page defaults, limits and no connection") {
+    Host h(plugin::kCapRead);
+    SUBCASE("page bounds") {
+        for (std::uint32_t id = 100; id < 225; ++id) h.world.add(id, "extra", true, 1, {});
+        h.write("bounds.lua", R"lua(
+local page = hailstone.service('spawns', 1).page
+local g, rows, count = page()
+assert(count == 130 and #rows == 128)
+local _, tail = page(g, rows[#rows].id, 1)
+assert(#tail == 1 and tail[1].id == 223)
+for _, bad in ipairs({0, -1, 1025, 1.5, 4294967297}) do assert(not pcall(page, 0, 0, bad)) end
+assert(not pcall(page, 0, -1))
+assert(not pcall(page, 0, 4294967296))
+print('bounds checked')
+)lua");
+    }
+    SUBCASE("no connection") {
+        h.ctx.conn = nullptr;
+        h.write("bounds.lua", R"lua(
+local spawns = hailstone.service('spawns', 1)
+local result = table.pack(spawns.page())
+assert(result.n == 2 and result[1] == nil and result[2] == 'unavailable')
+assert(spawns.get(10) == nil)
+print('bounds checked')
+)lua");
+    }
+    REQUIRE(h.scripts->run("bounds", {}));
+    h.finish("bounds");
+    CHECK(h.printed_line("bounds checked"));
+}
+
+TEST_CASE("MQ Lua: missing hailstone lookups return one nil even when forwarded") {
+    Host h;
+    std::string script = R"lua(
+local hs = require('hailstone')
+local function missing(name, ...)
+    assert(select('#', ...) == 1 and (...) == nil, name)
+end
+missing('spawn', hs.spawn(99999))
+missing('spell', hs.spell(45000))
+missing('item', hs.item(24, 1))
+missing('buff', hs.buff(2))
+missing('out of range buff', hs.buff(0))
+missing('xtarget', hs.xtarget(0))
+missing('eqstr', hs.eqstr(99999999))
+)lua";
+    SUBCASE("in game") {
+        script += R"lua(
+assert(hs.spawn(10).id == 10 and hs.spell(11).id == 11)
+assert(hs.item(24, 0).id == 5001 and hs.buff(1).spell_id == 11)
+)lua";
+    }
+    SUBCASE("without a connection") {
+        h.ctx.conn = nullptr;
+        script += R"lua(
+missing('player', hs.player())
+missing('raid', hs.raid())
+assert(#hs.spawns() == 0)
+)lua";
+    }
+    h.write("lookups.lua", script + "print('lookups checked')");
+    REQUIRE(h.scripts->run("lookups", {}));
+    h.finish("lookups");
+    CHECK(h.printed_line("lookups checked"));
 }
 
 TEST_CASE("MQ Lua: spell data exposes raw display fields") {

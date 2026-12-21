@@ -265,6 +265,7 @@ def call_parameters(flat, path, note):
 
 # Only publish types verified against the matching binding and its outer permission gate.
 EDITOR_TYPES = {
+    "ExtensionHasContent": (("string", "string"), ("boolean", "boolean", "boolean")),
     "ExtensionPoints": ((), ("table[]",)),
     "gamepad.request_drop_cursor": ((), ("'empty'|'refused'|'confirm'|'sent'|nil",)),
     "PluginHasFunction": (("string", "string"), ("boolean",)),

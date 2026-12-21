@@ -1368,6 +1368,11 @@ sliders, and Accept uses the selected color as the brush.
 
 #### `lua_ui_itemdisplay.cpp`
 
+Modern and Gamepad load `lib/item_extensions.lua` from their item displays.
+The [item add-on sections](ui-api.md#item-add-ons) combine custom controls from the UI registry
+and owner-labelled text and commands from the plugin bridge. The packs share registration metadata
+across open item displays for one frame. They read each displayed item separately when a section is in use.
+
 ItemDisplayWindow (.. #6) over `game/item_display.h`, pieces placed where the game places them (`hs.ChildRect`, relative to the parent).
 
 - **Show Item ID** adds the item's numeric ID to the end of its description. The option is on by default and updates

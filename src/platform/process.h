@@ -12,6 +12,9 @@
 
 namespace hailstone::platform {
 
+// Whether this process already has the named Windows DLL loaded. Always false elsewhere.
+bool loaded_dll(const wchar_t* name);
+
 // This process's id.
 unsigned long process_id();
 

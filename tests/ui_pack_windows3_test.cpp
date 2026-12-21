@@ -5377,3 +5377,96 @@ TEST_CASE("UI packs: socketed augment options open from the item display") {
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
 }
+
+TEST_CASE("UI packs: item panels, tooltips and context menus follow their add-on") {
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        test::ScratchDir scratch("ui_pack_item_extensions");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::create_directories(dir / "plug");
+        std::ofstream(dir / "plug" / "entry.lua") << "loaded=true\n";
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack,
+                 fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        plugin::UiBridge bridge;
+        REQUIRE(bridge.set_contribution({"gear", "info", "ItemDisplayWindow", "panel", "Panel", "", ""}));
+        REQUIRE(bridge.set_contribution({"gear", "note", "ItemDisplayWindow", "tooltip", "Note", "", ""}));
+        REQUIRE(bridge.set_contribution({"gear", "more", "ItemDisplayWindow", "context", "Menu", "Details", "/gear"}));
+        bool enabled = true;
+        std::vector<std::pair<std::string, std::string>> actions;
+        std::vector<net::Item> items(1);
+        items[0].id = 101;
+        items[0].name = "Test Helm";
+        std::vector<std::uint64_t> ids{1};
+        Session s(dir, pack);
+        s.host.item_displays = &items;
+        s.host.item_display_ids = &ids;
+        s.host.plugin_ui = &bridge;
+        s.host.plugin_caps = [&](std::string_view owner) {
+            return enabled && owner == "plugin:gear" ? plugin::kCapUi | plugin::kCapExtend | plugin::kCapRead : 0u;
+        };
+        s.host.submit_chat = [&](const std::string& line) { actions.emplace_back(plugin::caller_name(), line); };
+        s.lua.set_caller_scope([&](std::string_view tag) -> std::shared_ptr<void> {
+            return std::make_shared<plugin::CallerScope>(s.host.plugin_caps(tag), tag);
+        });
+        s.lua.set_entry_scripts({"itemdisplay.lua"});
+        s.lua.set_folders({{"plugin:gear", dir / "plug"}});
+        s.frames(2);
+        REQUIRE(s.lua.run_for_test("plugin:gear", R"lua(
+            local E = hs.UI.extensions
+            for _, slot in ipairs({"panel", "context", "tooltip"}) do
+              assert(E.RegisterSection("ItemDisplayWindow", slot, "after", "check",
+                function(window, section, placement, context)
+                  assert(window == "ItemDisplayWindow" and section == slot and placement == "after")
+                  assert(context.display == window and context.name == "Test Helm")
+                  drawn[section] = context.id
+                end))
+            end
+            drawn = {}
+            return true
+        )lua") == "true");
+        auto* L = s.lua.state();
+        REQUIRE(luaL_dostring(L, R"lua(
+            targets, seen = {}, {}
+            local button, text = ui.Button, ui.TextWrapped
+            ui.Button = function(label,...)
+              local result = button(label,...)
+              local key = label:match("^(.-)##")
+              if key then
+                local x0, y0, x1, y1 = ui.GetItemRect()
+                targets[key] = {(x0+x1)/2, (y0+y1)/2}
+              end
+              return result
+            end
+            ui.TextWrapped = function(t,...)
+              seen[t] = true
+              return text(t,...)
+            end
+        )lua") == LUA_OK);
+        s.frames(3);
+        CHECK(s.lua.run_for_test("plugin:gear", "return drawn.panel") == "101");
+        CHECK(s.lua.run_for_test("", "return seen['gear · Panel']") == "true");
+        const auto point = captured_control_center(s, "Item add-ons");
+        io.AddMousePosEvent(point.x, point.y);
+        s.frames(2);
+        CHECK(s.lua.run_for_test("plugin:gear", "return drawn.tooltip") == "101");
+        CHECK(s.lua.run_for_test("", "return seen['gear · Note']") == "true");
+        click_captured_control(s, "Item add-ons");
+        CHECK(s.lua.run_for_test("plugin:gear", "return drawn.context") == "101");
+        CHECK(s.lua.run_for_test("", "return seen['gear · Menu']") == "true");
+        CHECK(actions.empty());
+        click_captured_control(s, "Details");
+        CHECK(actions == std::vector<std::pair<std::string, std::string>>{{"plugin:gear", "/gear"}});
+        ++items[0].id;
+        s.frames(2);
+        CHECK(s.lua.run_for_test("plugin:gear", "return drawn.panel") == "102");
+        enabled = false;
+        REQUIRE(luaL_dostring(L, "targets, seen = {}, {}") == LUA_OK);
+        s.frames(2);
+        CHECK(s.lua.run_for_test("", "return not seen['gear · Panel'] and not targets['Item add-ons']") == "true");
+    }
+}

@@ -151,6 +151,7 @@ add_library(hailstone_engine STATIC
     src/core/binary_measurement.cpp
   src/core/shared_file_cache.cpp
   src/core/worker_pool.cpp
+  src/plugin/addon_bus.cpp
   src/plugin/hooks.cpp
   src/plugin/consent.cpp
   src/plugin/policy.cpp
@@ -962,13 +963,16 @@ set(HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 Bastion plugins with popup slots after paged spawn reads")
 set(HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 Bastion plugins with popup slots after UCS channel selection")
+set(HAILSTONE_LEGACY_POPUP_UCS_RATE_PLUGIN_SHA256 "" CACHE STRING
+    "SHA-256 digests of Windows x64 Bastion plugins with popup slots after the UCS rate request")
 set(HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256 "" CACHE STRING
     "SHA-256 digests of Windows x64 preview plugins with the earlier world placement API")
 foreach(legacy_sdk_option IN ITEMS HAILSTONE_LEGACY_POPUP_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UI_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_BULK_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPELL_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_REFRESH_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_HOSTED_PLUGIN_SHA256
                                  HAILSTONE_LEGACY_POPUP_OPTIONS_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_SPAWN_PAGE_PLUGIN_SHA256
-                                 HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
+                                 HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256 HAILSTONE_LEGACY_POPUP_UCS_RATE_PLUGIN_SHA256
+                                 HAILSTONE_LEGACY_PLACEMENT_PLUGIN_SHA256)
   if("${${legacy_sdk_option}}" STREQUAL "")
     continue()
   endif()
@@ -1447,6 +1451,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_manager_test.cpp
     tests/bug_report_test.cpp
     tests/bug_report_window_test.cpp
+    tests/overlay_warning_test.cpp
     tests/startup_error_test.cpp
     tests/login_launch_test.cpp
     tests/login_token_session_test.cpp
@@ -2003,8 +2008,11 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_options(hailstone_tests PRIVATE ${HAILSTONE_WARNINGS})
   add_dependencies(hailstone_tests hailstone_probe_shaders)
   target_link_libraries(hailstone_tests PRIVATE hailstone_engine hailstone_gpu_lab hailstone_texpack doctest::doctest)
-  # The server extension test plugin (tests/plugins/ExtendTest.c), the same as an ABI 1 plugin, and the same with its
-  # hook table under the export name after 0.6.
+  # Full and short tables, ABI 1, and a library with only retired entry points.
+  add_library(ExtendRetired MODULE tests/plugins/ExtendTest.c)
+  target_compile_definitions(ExtendRetired PRIVATE HAILSTONE_TEST_RETIRED)
+  set_property(SOURCE tests/native_extension_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+               HAILSTONE_RETIRED_PLUGIN="$<TARGET_FILE:ExtendRetired>")
   add_library(ExtendTest MODULE tests/plugins/ExtendTest.c)
   add_library(ExtendTestV1 MODULE tests/plugins/ExtendTest.c)
   target_compile_definitions(ExtendTestV1 PRIVATE HAILSTONE_TEST_ABI1)
@@ -2031,7 +2039,7 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_options(Sdk4Plugin PRIVATE ${HAILSTONE_WARNINGS})
   set_target_properties(Sdk4Plugin PROPERTIES PREFIX "")
   add_dependencies(hailstone_tests Sdk4Plugin)
-  foreach(p ExtendTest ExtendTestV1 ExtendTestNew HostProbe HostProbeThrow CppWrapper)
+  foreach(p ExtendTest ExtendTestV1 ExtendTestNew ExtendRetired HostProbe HostProbeThrow CppWrapper)
     target_include_directories(${p} PRIVATE sdk)
     set_target_properties(${p} PROPERTIES PREFIX "")
   endforeach()
@@ -2059,7 +2067,7 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_definitions(TestUpscaler_newer PRIVATE EXAMPLE_ABI=99)
   target_compile_definitions(TestUpscaler_nodevice PRIVATE EXAMPLE_REFUSE_DEVICE)
   target_compile_definitions(TestUpscaler_failing PRIVATE EXAMPLE_FAIL_EVALUATE)
-  add_dependencies(hailstone_tests MQ2Example ExtendTest ExtendTestV1 ExtendTestNew HostProbe HostProbeThrow CppWrapper
+  add_dependencies(hailstone_tests MQ2Example ExtendTest ExtendTestV1 ExtendTestNew ExtendRetired HostProbe HostProbeThrow CppWrapper
                    hailstone_mock_web_helper)
 
   target_compile_definitions(hailstone_tests PRIVATE

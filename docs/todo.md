@@ -18,11 +18,11 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [x] Review `hs.*` across both packs and the `mq` module. Keep existing names and add checked calls in
   UI API 1.27. See [UI compatibility](ui-api.md#compatibility), [plugins](plugins.md) and the
   [script reference](scripting-reference.md) for the published surfaces and their limits.
-- [ ] **Plugin ABI: declare `HAILSTONE_PLUGIN_ABI` stable.**
+- [x] **Plugin ABI: declare `HAILSTONE_PLUGIN_ABI` stable.**
   - Make the last breaking change, if any, first.
   - Write down how it grows after 1.0: new functions at the end of the tables, no changed layouts.
 - [ ] **Remove the `nmsc` compatibility layer.**
-  - `sdk/nmsc_*.h` and the `nmsc_*` exports.
+  - [x] Remove the old plugin headers, exports and loader fallback (docs/plugins.md).
   - The `NMSC_*` environment variables (`core/env.h`) and CMake settings.
   - The saved window names renamed at start (`core/old_ui_settings`).
   - The rule about them in AGENTS.md.
@@ -30,7 +30,7 @@ The steps are in `docs/plan.md` "Road to 1.0". This section maps items to steps;
 - [ ] **Remove the older builds' fallbacks.**
   - [x] Capture chat filters and colours once and read `chat.ini` over Hailstone's saved defaults.
   - Unsorted character folders adopted per world (docs/layout.md).
-- [ ] **Add-on safety** ("Add-ons" and "Code health").
+- [x] **Add-on safety** ("Add-ons" and "Code health").
   - Wrap the plugin functions and tables passed to pack functions.
   - The arming delay on the client's own consent prompt.
   - The pack's consent window guarded from before its first draw.
@@ -1222,13 +1222,13 @@ The lists below name only what is still missing (checked against the registered 
 - [ ] Session-long model caches (`ModelArchiveStore` libraries' models, `EqgCharacterStore`) never evict.
 - [ ] `tlo_index` makes a finalized userdata holding a `std::string` and a `Value` for every `.Member` step; it could keep the name as a Lua string.
 - [ ] Other `hs.*` functions still build `std::string` temporaries inside push expressions; move them to `plugin/lua_keep.h` as they are touched.
-- [ ] **The pack's consent window is guarded from its first draw only:** a script drawing before it on that first frame can still add to it once. Pre-register it as guarded.
-- [ ] The client's own plugin consent prompt (app/automation.cpp) has no arming delay; the packs' wait a second before Allow and Don't allow work.
+- [x] Reserve the built-in packs' consent windows before their first draw.
+- [x] The native prompt and both packs wait one second before accepting a plugin consent answer.
 - [ ] Plugin windows' memory: plugin code may use 3/4 of the UI state's limit (a reserve for the pack), not a budget per folder.
 - [ ] The Lua review fixes (vendored lstrlib match check, longjmp paths in lua_host/lua_imgui/lua_mq) have not been built with MSVC under Wine.
 - [ ] Windows: 279 `path::string()` and `generic_string()` calls (in 65 files) rely on `cmake/utf8.manifest` making UTF-8 the ANSI code page. Sweep them to `core/path_utf8.h`, or record that the manifest is required. `tools/check_path_strings.py` (CI's `layers` job) keeps each file's count from growing (`tools/data/path_string_counts.txt`).
 - [ ] Tests for /camera, /mousespeed and /copylayout through ClientApp itself (their helpers are tested), and for the gamepad pack's browser change.
-- [ ] `net::server_file_destination` still accepts versioned shared libraries (`.so.N`) in scripts and plugins as data, while `tools/make_addon.py` refuses them.
+- [x] Refuse versioned shared libraries (`.so.N`) as server data, as `tools/make_addon.py` does.
 - [ ] Updates: `kept-<time>/` folders left by a rollback are never cleaned up; offer to remove them.
 - [ ] Conversation journal texts over 0xffe characters still split on reload (the fgets limit), as in the original.
 

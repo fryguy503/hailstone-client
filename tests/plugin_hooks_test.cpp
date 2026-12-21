@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "plugin/addon_bus.h"
 #include "plugin/hooks.h"
 #include "core/frame_sections.h"
 
@@ -310,4 +311,77 @@ TEST_CASE("hooks: each owner's pulse and imgui hooks are timed into its performa
     CHECK(fsec::kind_of("Plugin alpha pulse") == fsec::Kind::Plugin);
     CHECK(fsec::kind_of("Script beta pulse") == fsec::Kind::Script);
     CHECK(fsec::kind_of("Hooks mq pulse") == fsec::Kind::Client);
+}
+
+TEST_CASE("hooks: bounded event subscriptions filter, isolate owners and discard paused traffic") {
+    Hooks h;
+    const auto a = h.new_guest("a"), b = h.new_guest("b");
+    auto& bus = h.addons();
+    using Bus = plugin::AddonBus;
+    CHECK_FALSE(bus.subscribe(a, "unknown", Bus::any));
+    const auto added = bus.subscribe(a, "spawn.add", 42);
+    REQUIRE(added);
+    CHECK(h.has_spawn_hooks());
+    h.spawn(41, true);
+    h.spawn(42, false);
+    CHECK_FALSE(bus.poll(a, added));
+    h.spawn(42, true);
+    CHECK_FALSE(bus.poll(b, added));
+    CHECK_FALSE(bus.unsubscribe(b, added));
+    auto event = bus.poll(a, added);
+    REQUIRE(event);
+    CHECK(event->value == 42);
+    CHECK(bus.unsubscribe(a, added));
+    CHECK_FALSE(h.has_spawn_hooks());
+
+    const auto chat = bus.subscribe(a, "chat", 2);
+    plugin::ChatLine line{"hello", 0, 2, true};
+    h.chat(line);
+    CHECK_FALSE(bus.poll(a, chat));
+    line.from_code = false;
+    h.chat(line);
+    event = bus.poll(a, chat);
+    REQUIRE(event);
+    CHECK(event->text == "hello");
+    auto state = bus.subscribe(a, "state", Bus::any);
+    for (int i = 0; i < 70; ++i) h.game_state(i);
+    event = bus.poll(a, state);
+    REQUIRE(event);
+    CHECK(event->value == 6);
+    CHECK(event->dropped == 6);
+    bus.suspend(a, true);
+    h.game_state(100);
+    bus.suspend(a, false);
+    CHECK_FALSE(bus.poll(a, state));
+    h.game_state(5);
+    h.remove(a);
+    CHECK_FALSE(bus.poll(a, state));
+}
+
+TEST_CASE("hooks: published services isolate versions, retire on unload and permit withdrawal inside calls") {
+    Hooks h;
+    const auto a = h.new_guest("a"), b = h.new_guest("b");
+    auto& bus = h.addons();
+    auto echo = [](std::string_view text) { return std::string(text); };
+    CHECK_FALSE(bus.publish(a, "bad name", 1, echo));
+    CHECK_FALSE(bus.publish(a, "echo", 0, echo));
+    REQUIRE(bus.publish(a, "echo", 1, echo));
+    CHECK_FALSE(bus.publish(b, "echo", 1, echo));
+    CHECK_FALSE(bus.withdraw(b, "echo", 1));
+    REQUIRE(bus.publish(b, "echo", 2, [&](std::string_view text) {
+        CHECK(bus.withdraw(b, "echo", 2));
+        return std::string(text);
+    }));
+    CHECK(bus.call("echo", 2, "test") == "test");
+    CHECK_FALSE(bus.call("echo", 2, "again"));
+    CHECK_FALSE(bus.call("echo", 1, std::string(4097, 'a')));
+    CHECK_FALSE(bus.call("echo", 1, std::string("x\0y", 3)));
+    CHECK(bus.call("echo", 1, "") == "");
+    h.remove(a);
+    CHECK_FALSE(bus.call("echo", 1, "test"));
+    CHECK(bus.publish(b, "echo", 1, echo));
+    CHECK(bus.provider("echo", 1) == b);
+    REQUIRE(bus.publish(b, "cycle", 1, [&](std::string_view text) { return bus.call("cycle", 1, text); }));
+    CHECK_FALSE(bus.call("cycle", 1, "loop"));
+    CHECK(bus.call("echo", 1, "after") == "after");
 }

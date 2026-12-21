@@ -32,6 +32,7 @@
 #include "app/model_viewer.h"
 #include "app/spell_bolts.h"
 #include "app/startup_error.h"
+#include "app/overlay_warning.h"
 #include "app/ui_demo.h"
 #include "app/zone_particles.h"
 #include "game/spells.h"
@@ -2270,7 +2271,10 @@ int main(int argc, char** argv) {
         return 0;
     } catch (const std::exception& e) {
         log::error("{}", e.what());
-        if (error_dialog) platform::show_error_box("Hailstone", app::startup_error_text(e.what(), log_written));
+        if (error_dialog) {
+            const auto overlays = app::loaded_overlays(platform::loaded_dll);
+            platform::show_error_box("Hailstone", app::startup_error_text(e.what(), log_written, overlays));
+        }
         return 1;
     }
 }

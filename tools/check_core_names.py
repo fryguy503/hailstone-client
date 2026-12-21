@@ -6,7 +6,7 @@ Usage: tools/check_core_names.py [repo root]
 A server's client changes are a plugin (plugins/<name>, docs/plugins.md), never
 code in the client. This scans src/, sdk/ and ui/ (C, C++, Objective-C++, Lua, and ini, JSON and text data) with the
 comments removed and reports every identifier or string that names NMS. The
-older `nmsc` / `NMSC_` names (the namespace, the targets, the SDK prefix) and
+old window IDs and `NMSC_` environment settings and
 `nms-client` (the project's old name, for moving an old install's files) are
 not the server and are allowed. CI runs it; it exits 1 when it finds any.
 
@@ -31,9 +31,8 @@ RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])(?:u8|u|U|L)?R"([^()\\\s"]{0,16})\(')
 # "nms" as a word or a word's start (encode_nms), or as a capitalised word inside a name, after a lower-case letter,
 # a digit or an upper-case one (kOpNms, HSNMS_OP, kHSNMSFlag)...
 NAME = re.compile(r"(?<![A-Za-z0-9])[Nn][Mm][Ss]|(?<=[A-Za-z0-9])(?:Nms|NMS)")
-# ...unless it is one of the old names in its own spelling: nmsc / nmsc_ / nmsc::, NMSC / NMSC_, the SDK's camel-case
-# Nmsc<Word> (NmscHook), or nms-client. Any other C after it is a word of its own: NMSChat, kNmsCombatOp, nmsCursor.
-OLD_NAME = re.compile(r"nmsc(?![a-z0-9])|NMSC(?![A-Za-z0-9])|Nmsc(?![a-z])|[Nn][Mm][Ss]-client")
+# Saved window IDs and environment settings still migrate. Old plugin identifiers do not.
+OLD_NAME = re.compile(r"nmsc(?![a-z0-9_])|NMSC(?![A-Za-z0-9])|[Nn][Mm][Ss]-client")
 
 # File -> pattern a whole (stripped) line must match to be let through. Keep this narrow: one table of data.
 ALLOWED = {

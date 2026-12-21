@@ -272,6 +272,8 @@ suspended.
 Only the display points the interfaces offer take actions and sections; any other is an error (`RegisterAction`,
 `RegisterSection`, `ListActions` and `DrawSection` alike). The offered points:
 
+- `ItemDisplayWindow` [item add-ons](#item-add-ons) in Modern and Gamepad, with `panel`, `context` and
+  `tooltip` sections for each displayed item.
 - `RaidWindow` `member_actions`;
 - `MapViewWnd` `controls`;
 - `MapViewWnd` `map.canvas`;
@@ -904,6 +906,111 @@ host feature still needs its own implementation and contract.
 A policy applies to its declared intent domain: a map ownership claim does not forbid targeting, spawn data, tracking
 or nameplates. Keep authorization out of display caches, never persist transient tokens as preferences, never use a
 display name as identity, and keep saved preferences so ordinary behaviour returns when a provider goes.
+
+## Item add-ons
+
+In UI API 1.31 both built-in packs offer three sections in `ItemDisplayWindow`.
+`any, drawing, contributions = hs.UI.extensions.HasContent(window, section)` checks any declared
+display point without building the full lists. The first boolean is true if either of the others
+is true. The second reports visible, permitted drawing registrations for that point across all frames.
+The third reports visible plugin or script contributions whose target matches the section.
+It excludes upscaler notices. Actions registered with `RegisterAction` are listed separately by
+`ListActions`. Use this hint only for layout and keep checking permissions when drawing or acting.
+Check `hs.UI.extensions.Points()` for these entries before registering with an older client.
+
+| Section | Where it appears |
+| --- | --- |
+| `panel` | Inline in the scrolling item details |
+| `context` | Open **Item add-ons** or right-click the item icon |
+| `tooltip` | Hover or focus **Item add-ons**. If only a tooltip is available, **Add-on notes** also opens it on click. |
+
+An add-on's UI file can register a drawing callback at `before` or `after`. Each callback receives
+`context.display` (the actual window name, including any `#2` through `#6` suffix), `context.id`
+(the item type's numeric ID) and `context.name`. The same item can appear in several displays.
+Treat these fields as presentation data. Recheck current game state before acting on an item.
+
+```lua
+local E = hs.UI.extensions
+for _, p in ipairs(E.Points()) do
+    if p.window == "ItemDisplayWindow" and p.section == "panel" then
+        E.RegisterSection(p.window, p.section, "after", "catalog", function(_, _, _, item)
+            ui.TextWrapped("Catalog entry " .. item.id .. " · " .. item.name)
+        end)
+    end
+end
+```
+
+A script or compiled plugin can supply a [UI contribution](#ui-contributions) without shipping UI files.
+Use `window = "ItemDisplayWindow"` and set `target` to one of the three sections. Both packs show the
+add-on name and text between the two groups of callbacks. A `panel` or `context` row can offer a command
+button. Tooltips show text only. The host resolves the command as its owner when clicked, and never
+substitutes item names into command text.
+
+```lua
+hailstone.ui_contribution{
+    id = "catalog", window = "ItemDisplayWindow", target = "context",
+    text = "Search saved gear", action_label = "Open catalog", command = "/catalog"
+}
+```
+
+## Declarative add-on settings
+
+From 0.8, choose **Options → Addons** in Modern or Gamepad to edit settings declared by an add-on.
+A script or compiled plugin with the `ui` capability can declare a control without a window, a file
+parser or getter and setter callbacks. A Lua social cannot use this service.
+
+```lua
+local hs = require("hailstone")
+local prefs = hs.service and hs.service("settings", 1)
+if prefs then
+    assert(prefs.declare{name="markers", label="Show markers", section="Map", default=1})
+    assert(prefs.declare{name="range", label="Range", section="Map", min=10, max=500, default=80})
+    if prefs.get("markers") == 1 then print("Range", prefs.get("range")) end
+end
+```
+
+Declare each key on load. Read it again when needed to pick up changes from either pack.
+The range 0 to 1 produces a switch. Other ranges produce an integer slider in Modern and
+left/right steps in Gamepad. A pack reads these rows through `hs.UI.plugins.Options()` and changes them
+through `hs.UI.plugins.SetOption(owner, name, value)`, just like callback-backed options.
+
+| Lua call | Result |
+| --- | --- |
+| `declare{name, label, section, min, max, default}` | True on success. Use named fields. Only `name` is required. |
+| `get(name)` | Current integer or one `nil` for an undeclared key. Use `== 1` for a switch since Lua treats zero as true. |
+| `set(name, value)` | True on success. Unknown keys and out-of-range values return false. |
+| `reset(name)` | Restore the declared default and forget any saved override. Returns false for an unknown key. |
+
+Names use 1–64 lowercase ASCII letters, digits, dots, hyphens or underscores. Labels default to
+the key and sections to **General**. Both accept up to 128 UTF-8 bytes of nonblank text without
+control characters. The bounds default to 0 and 1. Use integers from −1,000,000,000 to 1,000,000,000
+with `min < max`. The default must be in range and defaults to `min`. Invalid declarations return
+false and leave any previous control intact. Invalid argument types raise a Lua error.
+
+In C, check `HAILSTONE_HOST_HAS(host, get_service)` and request `HAILSTONE_SERVICE_SETTINGS`
+version 1. Check the returned pointer and table size before use.
+
+```c
+if (HAILSTONE_HOST_HAS(host, get_service)) {
+    const HailstoneSettingsV1* prefs = (const HailstoneSettingsV1*)
+        host->get_service(host->host, HAILSTONE_SERVICE_SETTINGS, 1);
+    if (prefs && prefs->size >= sizeof(*prefs)) {
+        int range;
+        if (prefs->declare(host->host, "range", "Range", "Map", 10, 500, 80) &&
+            prefs->get(host->host, "range", &range)) WriteChatf("Range %d", range);
+    }
+}
+```
+
+All four native calls take `host->host` first and return 1 on success or 0 on refusal. The
+`get` call writes its final output argument only on success. Pass NULL for an optional label or section.
+
+The 64-option limit and replacement rules are shared with [callback-backed options](plugins.md#sections-in-addons).
+The settings service can read or write only the caller's declared controls. Losing `ui` or unloading
+removes those controls. Hailstone queues changed values in `addon-settings.ini` under its data directory.
+Player-installed add-ons keep their choices across characters and servers. Scripts and compiled plugins
+have separate sections even with the same name. Server-supplied add-ons also have separate sections per
+server profile. Narrowing a range clamps a saved value when the add-on declares it again.
 
 ## UI contributions
 

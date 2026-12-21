@@ -30,12 +30,15 @@
 //   ok = hs.SetScriptAutorun(name, on)     the character's autorun list (false: no character yet)
 
 #include <cstddef>
+#include <string_view>
 
 struct lua_State;
 
 namespace hailstone::app {
 
 struct UiHost;
+// Like UiContributionList, but for add-on rows only, without materializing the records.
+bool has_addon_contribution(const UiHost& host, std::string_view window, std::string_view target);
 void register_plugins_api(lua_State* L, UiHost& host);
 // Runs the plugins' menu entry i (0-based; UiBridge::menu) with its owner's capabilities (UiHost::plugin_caps under a
 // plugin::CallerScope), not the player's: whoever chose it, the command is the plugin's. False: no such entry.

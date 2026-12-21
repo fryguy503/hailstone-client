@@ -1,5 +1,6 @@
 #include "app/lua_ui_extensions.h"
 #include "app/lua_ui.h"
+#include "app/lua_ui_plugins.h"
 
 #include <algorithm>
 #include <atomic>
@@ -76,6 +77,9 @@ constexpr Declared kDeclared[] = {
     {"UnitFrameManager", "addon.design", false, false},
     {"UnitFrameManager", "addon.preview", false, false},
     {"UnitFrameManager", "addon.draft", false, false},
+    {"ItemDisplayWindow", "panel", false, false},
+    {"ItemDisplayWindow", "context", false, false},
+    {"ItemDisplayWindow", "tooltip", false, false},
 };
 
 // hs.ExtensionPoints() lists host-declared display patterns and their built-in presenter modes.
@@ -262,6 +266,8 @@ int Register(lua_State* L, bool action) {
     std::string_view label, placement;
     if (action) label = text(L, 4, 256);
     else { placement = text(L, 3); if (placement != "before" && placement != "after" && placement != "replace") return luaL_error(L, "Expected before, after or replace"); }
+    if (window == "ItemDisplayWindow" && (action || placement == "replace"))
+        return luaL_error(L, "Item displays accept only before and after sections");
     if (managed_settings_point(window, section) && (action || placement != "after" || ui::lua::LuaUi::caller_tag().empty()))
         return luaL_error(L, "Unit Frame Manager settings require an add-on section with 'after' placement");
     luaL_checktype(L, callbackAt, LUA_TFUNCTION);
@@ -334,6 +340,30 @@ int RegisterAction(lua_State* L) { return Register(L, true); }
 // ExtensionRegisterSection(window, section, placement, id, callback [, options]) -> handle, or nil and a reason.
 // The callback receives window, section, placement and context. Placement is before, after or replace.
 int RegisterSection(lua_State* L) { return Register(L, false); }
+// ExtensionHasContent(window, section) -> any, drawing, contributions. Skip allocating empty lists on idle frames.
+int HasContent(lua_State* L) {
+    const auto window = text(L, 1), section = text(L, 2);
+    if (!point(window, section)) return luaL_error(L, "Not a display point an interface offers (docs/ui-api.md)");
+    auto& r = registry(L);
+    bool drawing = false, contributions = false;
+    plugin::cxx_guard(L, [&] {
+        prune(L, r);
+        for (const auto& e : r.entries) {
+            if (!e->action && e->window == window && e->section == section && visible(*e) &&
+                e->owner.ready_for_call(e->required)) {
+                drawing = true;
+                break;
+            }
+        }
+        if (!r.context.lifetime.expired() && r.host)
+            contributions = has_addon_contribution(*r.host, window, section);
+    });
+    lua_pushboolean(L, drawing || contributions);
+    lua_pushboolean(L, drawing);
+    lua_pushboolean(L, contributions);
+    return 3;
+}
+
 // ExtensionIsRegistered(handle) -> boolean indicating whether the registration is visible and still active.
 int IsRegistered(lua_State* L) {
     const auto handle = text(L, 1); auto& r = registry(L); plugin::cxx_guard(L, [&] { prune(L, r); });
@@ -480,7 +510,7 @@ void register_ui_extensions(lua_State* L, const UiCallbackContext& context, cons
     data->host = &host;
     const int state = lua_absindex(L, -1);
     for (const auto& binding : std::initializer_list<std::pair<const char*, lua_CFunction>>{
-            {"ExtensionPoints", &Points},
+            {"ExtensionPoints", &Points}, {"ExtensionHasContent", &HasContent},
             {"ExtensionDrawSection", &DrawSection}, {"ExtensionInvokeAction", &InvokeAction},
             {"ExtensionIsRegistered", &IsRegistered}, {"ExtensionListActions", &ListActions}, {"ExtensionRegisterAction", &RegisterAction},
             {"ExtensionRegisterSection", &RegisterSection}, {"ExtensionRemove", &Remove}}) {

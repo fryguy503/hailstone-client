@@ -326,10 +326,18 @@ TEST_CASE("plugin server extension: needs HAILSTONE_CAP_EXTEND; an ABI 1 plugin 
     h.plugins->unload("ExtendTestV1");
 }
 
-// The SDK's exports were nmsc_plugin_* up to 0.6 and are hailstone_plugin_* since: the client takes either.
-// ExtendTestV1 has only the old abi / set_host names and ExtendTest its hooks under the old name (above); ExtendTestNew
-// exports a shorter hook table under the new one, and HAILSTONE_PLUGIN gives it both names of the other two.
-TEST_CASE("plugin server extension: the hook table under its export name after 0.6") {
+TEST_CASE("plugin server extension: a binary with only retired entry points needs a rebuild") {
+    Host h;
+    h.approve(plugin::kCapAll);
+    const fs::path retired(HAILSTONE_RETIRED_PLUGIN);
+    fs::copy_file(retired, h.plugin_dir / retired.filename());
+    std::string why;
+    CHECK_FALSE(h.plugins->load("ExtendRetired", &why));
+    CHECK(why.find("rebuild with HAILSTONE_PLUGIN") != std::string::npos);
+    CHECK(h.chain.empty());
+}
+
+TEST_CASE("plugin server extension: the shorter hook table leaves later entries unset") {
     Host h;
     net::GameConnection& c = *h.world.conn;
     h.approve(plugin::kCapAll);

@@ -10,7 +10,7 @@ does not bypass a function's own caller, screen or server-state checks.
 `API.version`, `API.Supports(module[, member])` and `API.Describe([module[, member]])`
 provide contract version and structural discovery. They confer no permissions.
 
-Coverage: **433/433 method implementation links**, **433/433 adjacent binding comment excerpts**, and **6/6 constant implementation links**. Excerpts below are verbatim binding comments; they preserve any documented signatures and results, and do not invent omitted arguments or results. **See binding** marks an author documentation gap.
+Coverage: **434/434 method implementation links**, **434/434 adjacent binding comment excerpts**, and **6/6 constant implementation links**. Excerpts below are verbatim binding comments; they preserve any documented signatures and results, and do not invent omitted arguments or results. **See binding** marks an author documentation gap.
 
 Unresolved method implementations: none.
 Unresolved constant implementations: none.
@@ -199,6 +199,7 @@ Unresolved constant implementations: none.
 | Member | Documented signature / binding comment | Existing binding | Required capabilities | Hook policy |
 | --- | --- | --- | --- | --- |
 | `API.extensions.DrawSection` | `ExtensionDrawSection(window, section, placement, context) -> count for before or after, boolean for replace.`<br>`Managed add-on drafts can return 1, ok, message. Previews can return 1, width, height.` | `hs.ExtensionDrawSection` · [source](../src/app/lua_ui_extensions.cpp) | none (outer gate) | closed |
+| `API.extensions.HasContent` | `ExtensionHasContent(window, section) -> any, drawing, contributions. Skip allocating empty lists on idle frames.` | `hs.ExtensionHasContent` · [source](../src/app/lua_ui_extensions.cpp) | none (outer gate) | closed |
 | `API.extensions.InvokeAction` | `ExtensionInvokeAction(handle, phase, context [, token]) -> {ok, message, reviewToken?}.`<br>`Use invoke for a direct action. For review actions, pass the returned review token to confirm or cancel.` | `hs.ExtensionInvokeAction` · [source](../src/app/lua_ui_extensions.cpp) | none (outer gate) | closed |
 | `API.extensions.IsRegistered` | `ExtensionIsRegistered(handle) -> boolean indicating whether the registration is visible and still active.` | `hs.ExtensionIsRegistered` · [source](../src/app/lua_ui_extensions.cpp) | none (outer gate) | closed |
 | `API.extensions.ListActions` | `ExtensionListActions(window, section [, context]) -> ordered array of visible actions with a sections field.`<br>`For actions that require a selection, context.selection.name determines whether a member is selected.` | `hs.ExtensionListActions` · [source](../src/app/lua_ui_extensions.cpp) | none (outer gate) | closed |

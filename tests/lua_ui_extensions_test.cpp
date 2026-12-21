@@ -246,7 +246,15 @@ TEST_CASE("UI extensions: discovery follows the loaded presenter across a pack s
     ui.host.interface_status = [&] { return status; };
     CHECK(ui.run(R"(
       local list = hs.UI.extensions.Points()
-      assert(#list == 8 and list[1].actions and list[1].offered)
+      assert(#list == 11 and list[1].actions and list[1].offered)
+      for i,slot in ipairs({'panel','context','tooltip'}) do
+        local p=list[8+i]
+        assert(p.window=='ItemDisplayWindow' and p.section==slot and p.offered)
+        assert(p.before and p.after and not p.replace and not p.actions)
+        local e=hs.UI.extensions
+        assert(not pcall(e.RegisterAction,p.window,slot,'test','Test',{},function()end))
+        assert(not pcall(e.RegisterSection,p.window,slot,'replace','test',function()end))
+      end
       assert(list[3].replace and list[4].section == 'toolbar.*')
       for i=5,8 do
         assert(list[i].offered == false and list[i].after and not list[i].before and not list[i].replace)
@@ -530,4 +538,29 @@ TEST_CASE("UI extensions: idle maintenance releases retired captures and retains
     CHECK_FALSE(held()); // No List, Invoke, IsRegistered or Remove query caused cleanup.
     CHECK(ui.native_calls==0);
     luaL_unref(state,LUA_REGISTRYINDEX,weak);
+}
+
+TEST_CASE("UI extensions: content discovery follows registration ownership and current permissions") {
+    ExtensionUi ui;
+    const std::string query = R"(
+      local any, sections, rows = hs.UI.extensions.HasContent("ItemDisplayWindow", "panel")
+      return (any and 4 or 0) + (sections and 2 or 0) + (rows and 1 or 0)
+    )";
+    CHECK(ui.run(query) == "0");
+    REQUIRE(ui.bridge.set_contribution({"extension-a", "note", "ItemDisplayWindow", "panel", "Hello", "", ""}));
+    CHECK(ui.run(query) == "5");
+    CHECK(ui.run(query, kA) == "5");
+    CHECK(ui.run(query, kB) == "0");
+    REQUIRE(ui.run(R"(
+      return hs.UI.extensions.RegisterSection("ItemDisplayWindow", "panel", "before", "tag",
+        function() error("metadata must not draw") end)
+    )", kB).starts_with("extension:"));
+    CHECK(ui.run(query) == "7");
+    CHECK(ui.run(query, kA) == "5");
+    CHECK(ui.run(query, kB) == "6");
+    ui.caps[kA] &= ~plugin::kCapExtend;
+    CHECK(ui.run(query) == "6");
+    ui.caps[kB] &= ~plugin::kCapUi;
+    CHECK(ui.run(query) == "0");
+    CHECK(ui.run("return pcall(hs.UI.extensions.HasContent, 'ItemDisplayWindow', 'unknown')") == "false");
 }

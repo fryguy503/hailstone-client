@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <memory>
 
+#include "core/path_utf8.h"
 #include "core/ui_revision.h"
 #include "hailstone_ui_contribution.h"
 
@@ -184,6 +186,88 @@ bool UiBridge::valid_option_section(std::string_view section) {
 
 std::optional<std::string_view> UiBridge::option_section_from_sdk(const char* section) {
     return sdk_string(section, kMaxOptionSectionBytes);
+}
+
+void UiBridge::load_settings(const std::filesystem::path& path) {
+    settings_path_ = path;
+    settings_.load(path);
+}
+
+std::string UiBridge::setting_profile(const std::filesystem::path& file, const std::filesystem::path& server_dir) {
+    if (server_dir.empty()) return {};
+    const auto rel = file.lexically_relative(server_dir);
+    if (rel.empty() || *rel.begin() == "..") return {};
+    return path_utf8(server_dir.parent_path().filename());
+}
+
+bool UiBridge::declare_setting(Kind kind, const std::string& plugin, std::string_view name, std::string_view label,
+                               std::string_view section, int min, int max, int initial,
+                               std::string_view profile) {
+    // INI keys ignore case. Accept a single spelling, so two controls never share one saved key.
+    // Stay inside the half-range required by ImGui's signed integer slider.
+    constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyz0123456789_.-";
+    if (name.empty() || name.size() > 64 || name.find_first_not_of(allowed) != std::string_view::npos ||
+        !valid_option_section(label) || !valid_option_section(section) ||
+        min >= max || min < -1000000000 || max > 1000000000 || initial < min || initial > max) return false;
+    Option o;
+    o.kind = kind;
+    o.plugin = plugin;
+    o.name = name;
+    o.label = label.empty() ? name : label;
+    o.section = section;
+    o.min = min;
+    o.max = max;
+    o.initial = initial;
+    // Preserve the type prefix. Escape INI delimiters and whitespace even for unusual script filenames.
+    std::string owner;
+    const auto scope = profile.empty() ? o.owner() : "server:" + std::string(profile) + "/" + o.owner();
+    for (unsigned char c : scope) {
+        if (c <= 32 || c == '[' || c == ']' || c == '%') {
+            constexpr char hex[] = "0123456789ABCDEF";
+            owner += '%';
+            owner += hex[c >> 4];
+            owner += hex[c & 15];
+        } else {
+            owner += static_cast<char>(c);
+        }
+    }
+    // Option getters are copied before a pack reads them. Share the live value across those copies.
+    const auto value = std::make_shared<int>(std::clamp(settings_.get_int(owner, name, initial), min, max));
+    o.get = [value] { return *value; };
+    o.set = [this, value, owner = std::move(owner), key = o.name, min, max, initial](int v) {
+        v = std::clamp(v, min, max);
+        if (*value == v && v != initial) return;
+        if (v == initial) {
+            if (!settings_.get(owner, key)) return;
+            settings_.erase(owner, key);
+        } else {
+            settings_.set_int(owner, key, v);
+        }
+        *value = v;
+        if (!settings_path_.empty()) settings_.save_later(settings_path_);
+        core::ui_revision::bump(core::ui_revision::Source::Ui);
+    };
+    return add_option(std::move(o));
+}
+
+std::optional<int> UiBridge::get_setting(Kind kind, std::string_view plugin, std::string_view name) const {
+    for (const auto& o : options_)
+        if (o.initial && o.kind == kind && o.name == name && iequal(o.plugin, plugin)) return o.get();
+    return std::nullopt;
+}
+
+bool UiBridge::set_setting(Kind kind, std::string_view plugin, std::string_view name, std::optional<int> value) {
+    for (const auto& o : options_) {
+        if (!o.initial || o.kind != kind || o.name != name || !iequal(o.plugin, plugin)) continue;
+        if (value && (*value < o.min || *value > o.max)) return false;
+        o.set(value.value_or(*o.initial));
+        return true;
+    }
+    return false;
+}
+
+void UiBridge::remove_settings(Kind kind, std::string_view plugin) {
+    std::erase_if(options_, [&](const Option& o) { return o.initial && o.kind == kind && iequal(o.plugin, plugin); });
 }
 
 bool UiBridge::add_option(Option o) {

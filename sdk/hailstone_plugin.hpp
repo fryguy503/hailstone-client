@@ -76,6 +76,11 @@ struct Registry {
     std::uint64_t next_serial = 1;
 };
 // Freed when the plugin unloads, after the client has dropped every registration: it makes no host calls.
+// A default-visible inline static can be coalesced across shared objects by the loader.
+// Keep one registry across translation units within this plugin, private to this binary.
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("hidden")))
+#endif
 inline Registry& registry() {
     static Registry r;
     return r;

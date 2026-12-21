@@ -4,6 +4,7 @@
 -- the window's Modified switch (IDW_ModButton: the item's own values or as they apply to you), and an appearance
 -- socket's Buy Now when the game offers one.
 local API = hs.UI
+local extensions = dofile("lib/item_extensions.lua")
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
@@ -173,12 +174,14 @@ ui.window("Item Details", function()
     x1 = x0 + w
     -- the icon (the stock window's icon button)
     local tex, u0, v0, u1, v1 = API.windows.ChildArt(IDW, "IconButton", "decal")
+    local iconMenu = false
     local s = T.px(80)
     if type(tex) == "userdata" then
       T.rect(x0, y, x0 + s, y + s, C.raised, 1, T.px(12))
       T.icon(tex, u0, v0, u1, v1, x0 + T.px(6), y + T.px(6), x0 + s - T.px(6), y + s - T.px(6))
       ui.SetCursorScreenPos(x0, y)
       if ui.InvisibleButton("##linkicon", s, s) then API.windows.ClickChild(IDW, "IconButton", "left") end
+      iconMenu = ui.IsItemClicked(ui.Mouse.Right)
     end
     T.font(20)
     local _, lh = ui.CalcTextSize("Ag")
@@ -198,6 +201,9 @@ ui.window("Item Details", function()
       end
     end
     y = math.max(y + s, iy) + T.px(16)
+    ui.SetCursorScreenPos(x0, y)
+    extensions(IDW, T.px(50), iconMenu)
+    y = select(2, ui.GetCursorScreenPos())
     if API.evolving.CanTransferDisplayed(IDW) then
       ui.SetCursorScreenPos(x0, y)
       if T.button("##evolve-transfer-entry", "Transfer evolving experience", w, T.px(54), nil, pad) then

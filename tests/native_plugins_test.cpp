@@ -27,6 +27,8 @@
 #include "mq/parse.h"
 #include "platform/tcp_socket.h"
 #include "platform/websocket.h"
+#include "plugin/addon_bus.h"
+#include "plugin/imgui_compatibility.h"
 #include "plugin/native_nameplates.h"
 #include "plugin/native_plugins.h"
 #include "plugin/ui_bridge.h"
@@ -279,9 +281,10 @@ static_assert(sizeof(void*) != 8 ||
                offsetof(PluginHostApi, ucs_send) == 1168 &&
                offsetof(PluginHostApi, ucs_channel) == 1176 &&
                offsetof(PluginHostApi, set_addon_ucs_per_minute) == 1184 &&
-               offsetof(PluginHostApi, get_large_dialog) == 1192 &&
-               offsetof(PluginHostApi, answer_large_dialog) == 1200 &&
-               sizeof(PluginHostApi) == 1208));
+               offsetof(PluginHostApi, get_service) == 1192 &&
+               offsetof(PluginHostApi, get_large_dialog) == 1200 &&
+               offsetof(PluginHostApi, answer_large_dialog) == 1208 &&
+               sizeof(PluginHostApi) == 1216));
 
 namespace {
 net::AppPacket native_game_popup(bool buttons = true) {
@@ -361,7 +364,7 @@ TEST_CASE("native plugins: stale or expired game popup tokens never answer repla
     CHECK(h.printed_line("[Probe] dialog answer 0"));
     CHECK(h.world.conn->large_dialog().has_value());
     PluginHostApi old{};
-    old.size = offsetof(PluginHostApi, get_large_dialog);
+    old.size = offsetof(PluginHostApi, get_service);
     old.arg_node = [](void*, const HailstoneArgs*, size_t, const size_t*, size_t, HailstoneArgNode*) { return 0; };
     old.get_spawn_page = [](void*, uint64_t, uint32_t, HailstoneSpawnPosition*, size_t, size_t, size_t*, size_t*) {
         return uint64_t{0};
@@ -369,13 +372,20 @@ TEST_CASE("native plugins: stale or expired game popup tokens never answer repla
     old.ucs_status = [](void*, char*, size_t) { return 0; };
     old.ucs_channel = [](void*, const char*, int) { return 0; };
     old.set_addon_ucs_per_minute = [](void*, uint32_t) { return 1; };
+    old.get_service = [](void*, const char*, uint32_t) -> const void* { return nullptr; };
     old.get_large_dialog = [](void*, HailstoneLargeDialog*) { return 1; };
     CHECK(HAILSTONE_HOST_HAS(&old, arg_node));
     CHECK(HAILSTONE_HOST_HAS(&old, get_spawn_page));
     CHECK(HAILSTONE_HOST_HAS(&old, ucs_status));
     CHECK(HAILSTONE_HOST_HAS(&old, ucs_channel));
     CHECK(HAILSTONE_HOST_HAS(&old, set_addon_ucs_per_minute));
+    CHECK_FALSE(HAILSTONE_HOST_HAS(&old, get_service));
+    old.size = offsetof(PluginHostApi, get_large_dialog);
+    CHECK(HAILSTONE_HOST_HAS(&old, get_service));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, get_large_dialog));
+    CHECK_FALSE(HAILSTONE_HOST_HAS(&old, answer_large_dialog));
+    old.size = offsetof(PluginHostApi, answer_large_dialog);
+    CHECK(HAILSTONE_HOST_HAS(&old, get_large_dialog));
     CHECK_FALSE(HAILSTONE_HOST_HAS(&old, answer_large_dialog));
 }
 
@@ -1199,6 +1209,22 @@ TEST_CASE("native plugins: a plugin built against the 0.7.1 SDK loads and finds 
     CHECK(h.printed_line("[Sdk071] abi 4 table 1 name Sdk071Plugin xtarget 0")); // the host table's ABI, not its own
 }
 
+TEST_CASE("native plugins: the ImGui fallback is limited to the released ABI 4 layout") {
+    constexpr plugin::ImGuiLayout released{19300, 3016, 1328, 20, 2, 2};
+    CHECK(released.accepts_legacy_plugin(4) == (sizeof(void*) == 8));
+    CHECK_FALSE(released.accepts_legacy_plugin(3));
+    CHECK_FALSE(released.accepts_legacy_plugin(5));
+    auto newer = released;
+    ++newer.version;
+    CHECK_FALSE(newer.accepts_legacy_plugin(4));
+    using Layout = plugin::ImGuiLayout;
+    for (auto field : {&Layout::io, &Layout::style, &Layout::vertex, &Layout::index, &Layout::character}) {
+        auto changed = released;
+        ++(changed.*field);
+        CHECK_FALSE(changed.accepts_legacy_plugin(4));
+    }
+}
+
 TEST_CASE("native plugins: frozen ABI 4 keeps its host prefix when the ImGui build differs") {
     Host h(false, nullptr, HAILSTONE_SDK4_PLUGIN);
     h.approve(plugin::kCapAll);
@@ -1265,6 +1291,88 @@ TEST_CASE("native plugins: caller-sized output preserves prefix size and unknown
     REQUIRE(h.plugins->load("HostProbe"));
     h.run("/proberecords");
     CHECK(h.printed_line("[Probe] old 1 larger 1 short 1"));
+}
+
+TEST_CASE("native plugins: the settings service checks ui permission on every call") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands | plugin::kCapUi);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probesettings");
+    CHECK(h.printed_line("[Probe] settings 1 1 1 44 1"));
+    auto* option = h.bridge.find_option("plugin:HostProbe", "distance");
+    REQUIRE(option);
+    CHECK(option->get() == 30);
+    CHECK(option->section == "Map");
+    h.approve(plugin::kCapCommands);
+    h.plugins->policy_changed({"*"});
+    h.run("/probesettings");
+    CHECK(h.printed_line("[Probe] settings 0 0 0 -1 0"));
+}
+
+TEST_CASE("native plugins: versioned event polling and service calls retire with the provider") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    plugin::Rules rules;
+    rules.configured = true;
+    rules.player_script_caps = rules.player_plugin_caps = plugin::kCapAll;
+    h.policy.set(rules);
+    REQUIRE(h.plugins->load("HostProbe"));
+    auto& bus = h.hooks.addons();
+    h.run("/probebus start");
+    REQUIRE(h.printed_line("[Probe] bus 1 1"));
+    {
+        plugin::CallerScope restricted(plugin::kCapRead | plugin::kCapEvents, "limited");
+        CHECK_FALSE(bus.call("probe.echo", 1, "abc"));
+    }
+    const auto dir = h.world.dir / "scripts";
+    fs::create_directories(dir);
+    std::ofstream(dir / "consumer.lua") << R"lua(
+local api = require('hailstone').service('services', 1)
+assert(api.call('probe.echo', 1, 'abc') == 'reply-abc')
+assert(api.publish('external', 1, function(q)
+    assert(api.call('probe.echo', 1, 'recursive') == nil)
+    return q .. '.ok'
+end))
+)lua";
+    mq::ScriptEnv env;
+    env.hooks = &h.hooks;
+    env.policy = &h.policy;
+    env.registry = &h.reg;
+    env.context = [&]() -> const mq::Context& { return h.ctx; };
+    env.dirs = {dir};
+    env.config_dir = h.world.dir / "config";
+    mq::ScriptHost scripts(std::move(env));
+    REQUIRE(scripts.run("consumer", {}));
+    scripts.pulse();
+    REQUIRE(bus.provider("external", 1));
+    h.hooks.spawn(45, false);
+    h.hooks.spawn(44, false);
+    h.run("/probebus poll");
+    CHECK(h.printed_line("[Probe] bus 44 lua:consumer abc.ok"));
+    REQUIRE(h.plugins->unload("HostProbe"));
+    CHECK_FALSE(bus.provider("probe.echo", 1));
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probebus start");
+    REQUIRE(bus.provider("probe.echo", 1));
+    h.approve(plugin::kCapCommands);
+    h.plugins->policy_changed({"*"});
+    CHECK_FALSE(bus.provider("probe.echo", 1));
+    h.run("/probebus start");
+    CHECK(h.printed_line("[Probe] bus 0 0"));
+}
+
+TEST_CASE("native plugins: versioned services stay discoverable when read permission changes") {
+    Host h(false, nullptr, HAILSTONE_PROBE_PLUGIN);
+    h.approve(plugin::kCapCommands | plugin::kCapRead);
+    REQUIRE(h.plugins->load("HostProbe"));
+    h.run("/probegetservice");
+    CHECK(h.printed_line("[Probe] service page 1 1/5 id 1"));
+
+    h.approve(plugin::kCapCommands);
+    h.plugins->policy_changed({"*"});
+    REQUIRE(h.plugins->loaded("HostProbe"));
+    h.printed.clear();
+    h.run("/probegetservice");
+    CHECK(h.printed_line("[Probe] service page 0 0/0 id 0"));
 }
 
 TEST_CASE("native plugins: projected spawn pages pin membership but sample live positions") {
@@ -3737,6 +3845,28 @@ TEST_CASE("native plugins: get_scripts_config_dir gives the scripts' settings fo
     CHECK(fs::is_directory(dir));
 }
 
+TEST_CASE("native plugins: unloading one C++ wrapper keeps the other plugin's commands and TLOs") {
+    Host h(false, nullptr, HAILSTONE_CPP_PLUGIN);
+    h.approve(plugin::kCapAll);
+    fs::path peer = h.plugin_dir / "CppPeer";
+    peer.replace_extension(h.file.extension());
+    fs::copy_file(h.file, peer);
+    REQUIRE(h.plugins->load("CppWrapper"));
+    for (int pass = 0; pass < 2; ++pass) {
+        REQUIRE(h.plugins->load("CppPeer"));
+        CHECK(h.p("${PeerValue}") == "42");
+        CHECK(h.hooks.has_command("/peerhello"));
+        REQUIRE(h.plugins->unload("CppPeer"));
+        CHECK_FALSE(h.reg.has_tlo("PeerValue"));
+        CHECK_FALSE(h.hooks.has_command("/peerhello"));
+    }
+    // Check ownership through a plain C callback before invoking wrapper callbacks.
+    h.run("/cppcheckowner");
+    REQUIRE(h.printed_line("[Cpp] retained 1 1"));
+    h.run("/cpphello");
+    CHECK(h.printed_line("[Cpp] hi /cpphello '' 1"));
+}
+
 TEST_CASE("native plugins: the SDK's C++ wrapper, capturing lambdas as commands and TLOs") {
     Host h(false, nullptr, HAILSTONE_CPP_PLUGIN);
     h.approve(plugin::kCapAll);
@@ -3933,4 +4063,23 @@ TEST_CASE("native plugins: addon_version says which add-on runs, and its version
     CHECK(h.printed_line("[Probe] addon 0 '' 0 '' null 0"));
     h.run("/probeaddon " + std::string(40, 'a')); // longer than any add-on's name
     CHECK(h.printed_line("[Probe] addon 0 '' 0 '' null 0"));
+}
+
+TEST_CASE("native plugins: callback timings belong to the loaded instance") {
+    Host h;
+    h.approve(plugin::kCapAll);
+    REQUIRE(h.plugins->load("MQ2Example"));
+    h.hooks.pulse();
+    CHECK(h.plugins->callback_profile("MQ2Example").calls == 0);
+    h.plugins->profile_callbacks(true);
+    h.hooks.pulse();
+    const auto stats = h.plugins->callback_profile("MQ2Example");
+    REQUIRE(stats.calls > 0);
+    CHECK(stats.total_us >= stats.peak_us);
+    h.plugins->profile_callbacks(false);
+    h.hooks.pulse();
+    CHECK(h.plugins->callback_profile("MQ2Example").calls == stats.calls);
+    REQUIRE(h.plugins->unload("MQ2Example"));
+    REQUIRE(h.plugins->load("MQ2Example"));
+    CHECK(h.plugins->callback_profile("MQ2Example").calls == 0);
 }

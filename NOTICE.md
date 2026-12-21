@@ -13,7 +13,7 @@ Copyright (C) 2026 gennro and the Hailstone contributors.
 
 ## What is not under the GPL
 
-- **The plugin SDK** (the [sdk/](sdk/) folder: the `hailstone_*.h` headers, the older `nmsc_*.h` names and the
+- **The plugin SDK** (the [sdk/](sdk/) folder: the `hailstone_*.h` headers and the
   UI pack example in `sdk/ui/`) is under the MIT licence in [sdk/LICENSE](sdk/LICENSE), so a plugin may include it
   whatever its own licence.
 - **Third-party code** bundled with or fetched by the build keeps its own licence, listed in

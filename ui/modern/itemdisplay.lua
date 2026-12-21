@@ -8,6 +8,7 @@
 -- rows (UpdateAugmentSlots) with its buttons. Hailstone's item comparison (docs/item-compare.md) puts each stat's
 -- change for you beside the item's value, and the verdict and what it is compared with above the grid.
 local API = hs.UI
+local extensions = dofile("lib/item_extensions.lua")
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
 local stml = dofile("lib/stml.lua")
@@ -477,6 +478,7 @@ local function body(win, w, h, s)
   -- Always Chat Here)
   ui.SetCursorScreenPos(x, y)
   if ui.InvisibleButton("##linkicon", icon, icon) then API.windows.ClickChild(win, "IconButton", "left") end
+  local iconMenu = ui.IsItemClicked(ui.Mouse.Right)
   T.HoverFx(x, y, x + icon, y + icon, s, 7)
   if ui.IsItemHovered() then ui.SetTooltip("Click to link this item in chat") end
   local name = lines[1] or { API.windows.Title(win) or "", C.text }
@@ -503,6 +505,7 @@ local function body(win, w, h, s)
 
   -- the rest scrolls
   ui.BeginChild("##idbody", 0, 0, false)
+  extensions(win, 26 * s, iconMenu)
   local cw = ui.GetContentRegionAvail()
   local info = item.info
   if #info > 0 then

@@ -61,6 +61,20 @@ template <std::size_t N> std::string_view ext_in(std::string_view name, const st
     return {};
 }
 
+// Match the numeric .so versions recognized by tools/make_addon.py. Server files
+// have no bundled-library declaration, so these cannot travel as ordinary data.
+bool versioned_library(std::string_view name) {
+    const auto at = name.rfind(".so.");
+    if (at == std::string_view::npos || at == 0) return false;
+    bool digit = false;
+    for (char c : name.substr(at + 4)) {
+        if (c >= '0' && c <= '9') digit = true;
+        else if (c == '.' && digit) digit = false;
+        else return false;
+    }
+    return digit;
+}
+
 // The shape rules of is_safe_server_file_path, without the one on programs.
 bool is_safe_path_shape(std::string_view path) {
     if (path.empty() || path.size() > kServerFilesMaxPath) return false;
@@ -155,7 +169,8 @@ std::string megabytes(std::uint64_t bytes) {
 
 bool is_safe_server_file_path(std::string_view path) {
     if (!is_safe_path_shape(path)) return false;
-    return ext_in(lower(path.substr(path.rfind('/') == std::string_view::npos ? 0 : path.rfind('/') + 1)), kRefused).empty();
+    const auto name = lower(path.substr(path.rfind('/') == std::string_view::npos ? 0 : path.rfind('/') + 1));
+    return !versioned_library(name) && ext_in(name, kRefused).empty();
 }
 
 bool is_safe_file_path_shape(std::string_view path) { return is_safe_path_shape(path); }
@@ -167,6 +182,7 @@ std::optional<std::string> server_file_destination(std::string_view path, bool* 
     if (!is_safe_path_shape(path)) return std::nullopt;
     std::string low = lower(path);
     std::string name = low.substr(low.rfind('/') == std::string::npos ? 0 : low.rfind('/') + 1);
+    if (versioned_library(name)) return std::nullopt;
     std::string_view code = ext_in(name, kRefused);
     if (low == "hailstone.cfg") return std::string(path);
     if (low.starts_with("scripts/")) {

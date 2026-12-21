@@ -32,6 +32,15 @@
 
 namespace hailstone::platform {
 
+bool loaded_dll(const wchar_t* name) {
+#if defined(_WIN32)
+    return GetModuleHandleW(name) != nullptr;
+#else
+    (void)name;
+    return false;
+#endif
+}
+
 unsigned long process_id() {
 #if defined(_WIN32)
     return GetCurrentProcessId();

@@ -580,6 +580,16 @@ int AddonPolicyAction(lua_State* L) {
 
 } // namespace
 
+bool has_addon_contribution(const UiHost& h, std::string_view window, std::string_view target) {
+    if (!h.plugin_ui || !h.plugin_caps) return false;
+    for (const auto& entry : h.plugin_ui->contributions()) {
+        if (entry.window != window || entry.target != target || entry.kind == plugin::UiBridge::Kind::Upscaler) continue;
+        const auto owner = entry.owner();
+        if (may_reach_contribution(owner) && (h.plugin_caps(owner) & kContributionCaps) == kContributionCaps) return true;
+    }
+    return false;
+}
+
 bool run_plugin_menu(UiHost& h, std::size_t i) {
     if (!h.plugin_ui || i >= h.plugin_ui->menu().size() || !h.submit_chat) return false;
     const plugin::UiBridge::MenuEntry& e = h.plugin_ui->menu()[i];

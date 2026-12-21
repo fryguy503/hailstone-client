@@ -27,6 +27,7 @@
 #include "core/sha256.h"
 #include "plugin/ability_bulk.h"
 #include "plugin/consent.h"
+#include "plugin/callback_profile.h"
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
 #include "plugin/ui_icon.h"
@@ -152,6 +153,9 @@ public:
     };
     // The plugin files in the directories, with their hashes and what the policy says.
     std::vector<Info> list() const;
+    // Developer window only. Capture starts disabled. Stopping holds the previous samples.
+    void profile_callbacks(bool enabled, bool reset = false);
+    CallbackProfile callback_profile(std::string_view name) const;
     // list() in two steps, so the dev window lists on the reader thread (core/file_writer.h): the job lists the folders
     // and hashes the files (one whose size and time are those last hashed is not read again), touching nothing of
     // the host while it runs; list_from() applies the rules and the loaded state, on the frame.

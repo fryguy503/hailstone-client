@@ -37,6 +37,7 @@
 #include "game/slash_commands.h"
 #include "game/world_state.h"
 #include "mq/parse.h"
+#include "plugin/addon_bus.h"
 #include "plugin/lua_keep.h"
 #include "plugin/ui_bridge.h"
 #include "net/game_connection.h"
@@ -2517,6 +2518,7 @@ bool ScriptHost::pause(std::string_view name, std::optional<bool> paused) {
     if (impl_->refuse_control(*s)) return true;
     bool now_paused = paused ? *paused : s->status != Script::Status::Paused;
     s->status = now_paused ? Script::Status::Paused : Script::Status::Running;
+    if (impl_->env.hooks) impl_->env.hooks->addons().suspend(s->owner, now_paused);
     refresh_ucs_hook(*s);
     invalidate_plugin_lifecycle(*s);
     impl_->say(std::format("[Lua] {} {}", s->name, now_paused ? "paused" : "resumed"));
@@ -2542,6 +2544,20 @@ std::vector<ScriptHost::Info> ScriptHost::list() const {
         out.push_back(std::move(i));
     }
     return out;
+}
+
+void ScriptHost::profile_callbacks(bool enabled, bool reset) {
+    impl_->profiling = enabled;
+    if (reset)
+        for (const auto& s : impl_->scripts) s->profile = {};
+}
+
+plugin::CallbackProfile ScriptHost::callback_profile(std::string_view name) const {
+    const Script* s = impl_->find(name);
+    if (!s) return {};
+    auto profile = s->profile;
+    profile.lua_bytes = s->memory;
+    return profile;
 }
 
 std::uint32_t ScriptHost::caps_of(std::string_view name) const {
@@ -2820,8 +2836,16 @@ void ScriptHost::policy_changed(const std::vector<std::string>& autoload, bool z
         } else if (caps != s.caps) {
             s.caps = caps;
             if (!(caps & plugin::kCapEvents)) s.queued.clear();
+            constexpr auto bus_caps = plugin::kCapRead | plugin::kCapEvents;
+            if ((caps & bus_caps) != bus_caps && m.env.hooks) {
+                m.env.hooks->addons().remove(s.owner);
+                for (const auto& [key, ref] : s.service_refs) luaL_unref(s.L, LUA_REGISTRYINDEX, ref);
+                s.service_refs.clear();
+            }
             refresh_ucs_hook(s);
             constexpr std::uint32_t needed = plugin::kCapUi | plugin::kCapExtend;
+            if (!(caps & plugin::kCapUi) && m.env.ui)
+                m.env.ui->remove_settings(plugin::UiBridge::Kind::Script, s.name);
             if ((caps & needed) != needed && m.env.ui)
                 m.env.ui->remove_contributions(s.name, plugin::UiBridge::Kind::Script);
             if (!(caps & plugin::kCapExtend)) {

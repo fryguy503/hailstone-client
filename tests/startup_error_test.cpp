@@ -110,6 +110,13 @@ TEST_CASE("startup_error_text: headline, advice, the error and the log") {
     CHECK_FALSE(contains(other, "The log has more"));
 }
 
+TEST_CASE("Startup errors: mention loaded overlays only for Vulkan failures") {
+    CHECK(contains(app::startup_error_text("vkCreateInstance failed", {}, "Discord"), "Discord"));
+    CHECK(contains(app::startup_error_text("VkResult -4", {}, "Discord"), "Discord"));
+    CHECK_FALSE(contains(app::startup_error_text("cannot open shader", {}, "Discord"), "Discord"));
+    CHECK_FALSE(contains(app::startup_error_text("VkResult -4", {}), "Overlay"));
+}
+
 TEST_CASE("Vulkan instance extensions: the portability opt-in only where offered, a missing one named") {
     using render::choose_instance_extensions;
     const std::string kSurface = "VK_KHR_surface", kMetal = "VK_EXT_metal_surface",

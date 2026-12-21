@@ -12,7 +12,7 @@ Files named here are examples. Where this page disagrees with the code, fix the 
 | `src/` | The client: about 600 C++20 sources and their headers in layered folders (below). |
 | `ui/` | The Lua UI packs: `ui/modern/` (mouse and keyboard) and `ui/gamepad/`. One `.lua` per window, helpers in each pack's `lib/`. Copied beside the executable at build time (`cmake/SyncUiPacks.cmake`). |
 | `shaders/` | GLSL, compiled to SPIR-V at build time (`cmake/Shaders.cmake`), named after their renderer (`actor.*`, `sky.*`, `flora.*`, `post.frag`). |
-| `sdk/` | The compiled-plugin SDK: `hailstone_plugin.h` (the C ABI) and `hailstone_byte_io.h`. The `nmsc_*.h` files are the old names, kept for existing plugins. |
+| `sdk/` | The compiled-plugin SDK: `hailstone_plugin.h` (the C ABI) and `hailstone_byte_io.h`. |
 | `plugins/example/` | The SDK's example plugin, also a test fixture. Server plugins are cloned into `plugins/<name>/` from their own repositories and ignored by git. |
 | `server/` | The drop-in Lua quest script that gives an EQEmu server Hailstone support, its installer and `README.md`. |
 | `tests/` | The doctest suite (`hailstone_tests`), the mock EQEmu server (`tests/mock_server/`), fuzz targets and test plugins. |

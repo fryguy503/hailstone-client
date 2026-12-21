@@ -1,6 +1,9 @@
 // ClientApp: the main loop, and run_client.
 
 #include "app/client_app_internal.h"
+#include "app/overlay_warning.h"
+#include "platform/message_box.h"
+#include "platform/process.h"
 #include "app/ui_visibility.h"
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
@@ -85,6 +88,16 @@ void add_bench_gpu_passes(std::vector<BenchGpuPass>& totals, std::span<const ren
 
 int ClientApp::run() {
     if (quit_) return 0; // the asset-folder picker was quit: nothing else was set up
+    // Check after Vulkan has loaded its layers, before the first frame or any frame timers.
+    const auto overlays = loaded_overlays(platform::loaded_dll);
+    if (!overlays.empty()) {
+        log::info("Overlay or capture components loaded: {}", overlays);
+        if (warn_about_overlays(opts_, vk_.gpu_profile().vendor_id, overlays, config_.get_string(kDismissedOverlays))
+            && platform::show_overlay_warning(window_.sdl_window(), overlays)) {
+            config_.set(kDismissedOverlays, overlays);
+            config_.save(config_path_);
+        }
+    }
     login_view_.version = build_version();
     login_view_.display_version = display_version();
     start_updater();

@@ -48,11 +48,14 @@ struct ChatLine {
     std::uint32_t origin_caps = ~0u;
 };
 
+class AddonBus;
+
 class Hooks {
 public:
     using Owner = std::uint32_t;
     static constexpr Owner kClient = 0; // the client's own hooks
 
+    AddonBus& addons();
     Hooks();
     ~Hooks();
     Hooks(const Hooks&) = delete;

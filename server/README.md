@@ -217,7 +217,7 @@ two go in `Resources/`), so they match the database.
 - When a zone lists no files at all (the folder is missing, empty or cannot be read), its log says so once, until
   files are listed again.
 - The client refuses programs and scripts (`.exe`, `.dll`, `.lua` ...) outside `scripts/` (Lua) and `plugins/`
-  (each platform's libraries).
+  (each platform's libraries). Versioned libraries such as `libdemo.so.1.2` are refused everywhere in server files.
 
 #### Hashing and rescans
 
