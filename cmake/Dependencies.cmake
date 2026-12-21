@@ -222,15 +222,19 @@ imgui_vulkan_replace([=[        // Upload to Buffer:
 string(PREPEND imgui_vulkan_source "#include \"ui/imgui_draw_texture.h\"\n#include \"ui/imgui_vulkan_mapping.h\"\n")
 set(imgui_vulkan_backend "${CMAKE_CURRENT_BINARY_DIR}/imgui_impl_vulkan.cpp")
 file(CONFIGURE OUTPUT "${imgui_vulkan_backend}" CONTENT "${imgui_vulkan_source}" @ONLY)
-add_library(imgui STATIC
+add_library(imgui SHARED
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
   ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/imgui_demo.cpp
   ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  ${imgui_vulkan_backend})
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
+if(WIN32)
+  # imgui_internal.h refers to the current context through an exported data symbol.
+  target_compile_definitions(imgui PRIVATE "IMGUI_API=__declspec(dllexport)")
+  target_compile_definitions(imgui INTERFACE "IMGUI_API=__declspec(dllimport)" IMGUI_IMPL_API=)
+endif()
 target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp)
 target_include_directories(imgui PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK VK_NO_PROTOTYPES IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
@@ -326,7 +330,7 @@ FetchContent_MakeAvailable(cgltf)
 file(WRITE ${PROJECT_BINARY_DIR}/generated/cgltf_impl.c "#define CGLTF_IMPLEMENTATION\n#include <cgltf.h>\n")
 add_library(hailstone_cgltf STATIC ${PROJECT_BINARY_DIR}/generated/cgltf_impl.c)
 target_include_directories(hailstone_cgltf SYSTEM PUBLIC ${cgltf_SOURCE_DIR})
-set_target_properties(hailstone_cgltf PROPERTIES LINKER_LANGUAGE C)
+set_target_properties(hailstone_cgltf PROPERTIES LINKER_LANGUAGE C POSITION_INDEPENDENT_CODE ON)
 target_compile_options(hailstone_cgltf PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
 
 # Monocypher (BSD-2-Clause or CC0): Ed25519 (with SHA-512, RFC 8032) checks the update manifest's signature

@@ -8,25 +8,25 @@
 namespace hailstone::render {
 
 VkContext& Display::vulkan() const {
-    if (!full_) throw std::logic_error("A Vulkan pass was requested on a portable renderer");
-    return *full_;
+    if (!native_) throw std::logic_error("A Vulkan pass was requested on a portable renderer");
+    return *native_;
 }
 
 void Display::set_vsync(VkContext::Vsync mode) {
-    if (full_) full_->set_vsync(mode);
+    if (native_) native_->set_vsync(mode);
     else if ((mode == VkContext::Vsync::Off) != (vsync_ == VkContext::Vsync::Off)) reset_ = true;
     vsync_ = mode;
 }
 
 VkExtent2D Display::swapchain_extent() const {
-    if (full_) return full_->swapchain_extent();
+    if (native_) return native_->swapchain_extent();
     VkExtent2D extent{};
     window_.framebuffer_size(extent.width, extent.height);
     return extent;
 }
 
 bool Display::request_screenshot(std::filesystem::path path, std::uint32_t max_width, VkContext::ScreenshotMode mode) {
-    if (full_) return full_->request_screenshot(std::move(path), max_width, mode);
+    if (native_) return native_->request_screenshot(std::move(path), max_width, mode);
     screenshot_ = std::move(path);
     max_width_ = max_width;
     automatic_ = mode == VkContext::ScreenshotMode::Automatic;

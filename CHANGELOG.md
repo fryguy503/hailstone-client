@@ -1,8 +1,8 @@
 # Changelog
 
 ## Unreleased
-- Modern lighting on the experimental renderer modules now includes HDR shading, cascaded directional shadows, water reflections, distant terrain, grass, spell effects and post-processing. Rebuild the modules with the client for renderer API version 2.
-- Added experimental renderer modules for Direct3D 12 on Windows, OpenGL and Vulkan. Select one with `--renderer`. The full Vulkan renderer remains the default. See [graphics](docs/graphics.md#renderer-modules) for supported features and limitations.
+- Vulkan remains the default and now ships in `renderers/`. Keep the executable, renderer modules, shared libraries and shaders from the same build together. The old `rhi_vulkan` setting selects full Vulkan.
+- Try experimental Direct3D 12 on Windows with `--renderer dx12` or OpenGL with `--renderer opengl`. Both support modern HDR shading, directional shadows, water reflections, foliage and spell effects. Temporal upscaling, 3D item previews and other features still require Vulkan. See [renderer modules](docs/graphics.md#renderer-modules) for the full list.
 - Lua and compiled add-ons can subscribe to filtered game events, publish versioned local services and declare controls under Options → Addons. Both packs support panels, menu actions and tooltips in item displays.
 - Ctrl+Shift+D → Plugins & Lua shows optional callback timings and Lua memory use. Authors can search the API and check requirements with `tools/addon_api.py`.
 - Lua and compiled add-ons can discover versioned spawn and UCS services. Lua scripts can read positions a page at a time and detect when a spawn ID was reused.

@@ -561,7 +561,12 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Add a versioned renderer module interface and a shared classic scene path for Vulkan, Direct3D 12 and OpenGL.
 - [x] Share a modern HDR scene, sun shadows, water reflections, terrain, foliage, particle effects and post-processing across renderer modules.
-- [ ] Complete renderer independence and verify parity with full Vulkan (docs/unknowns.md, Experimental rendering).
+- [x] Move the full Vulkan scene passes, device, Volk, VMA and ImGui GPU backend into the shared Vulkan module.
+  Keep the portable renderer API in the same library for GPU tests.
+- [ ] Close the Direct3D 12 and OpenGL gaps in lighting, reflections, effects, temporal processing, 3D previews
+  and HUD caching. Compare captures and frame times with full Vulkan using `tools/renderer_parity.py`, then
+  check sustained play, zoning and recovery (docs/unknowns.md, Experimental rendering).
+- [ ] Remove the Linux and macOS startup dependency on the Vulkan module for OpenGL runs.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.
 - [x] Reuse synchronized character poses and stream nearby opaque HD character colours on demand.
 - [x] Offer immutable object, flora, sky, weather and particle textures to the Windows GPU broker.

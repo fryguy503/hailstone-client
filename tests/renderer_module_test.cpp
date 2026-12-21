@@ -57,24 +57,59 @@ TEST_CASE("Renderer module rejects paths and non-ASCII names before library look
     CHECK_THROWS_AS(RendererModule::load(directory.path(), std::string_view("a\0b", 3)), std::runtime_error);
 }
 
-TEST_CASE("Renderer module menu lists installed choices without loading unselected code") {
+TEST_CASE("Renderer module refuses a Vulkan table without the native scene interface") {
+    auto source = builtin;
+    source.name = "vulkan";
+    CHECK_THROWS_WITH(RendererModule::builtin(source, "vulkan"), doctest::Contains("hailstone_vulkan_scene_v1"));
+}
+
+TEST_CASE("Renderer module selection resolves the old Vulkan name and requires a matching module") {
+    CHECK(RendererChoice::canonical("vulkan") == "vulkan");
+    CHECK(RendererChoice::canonical("rhi_vulkan") == "vulkan");
+    for (const std::string_view name : {"dx12", "opengl", "fixture", "rhi_other"})
+        CHECK(RendererChoice::canonical(name) == name);
     test::ScratchDir install("renderer_menu");
     const auto dir = install.path() / "renderers";
     std::filesystem::create_directory(dir);
-    const RendererChoice only_default("vulkan", install.path());
-    REQUIRE(only_default.menu().size() == 1);
-    CHECK_FALSE(only_default.portable());
-    for (const auto* name : {"other", "vulkan", "opengl"}) {
+    const auto add = [&](const char* name) {
         const auto file = std::string("hailstone_") + name + std::string(platform::shared_library_suffix());
         std::filesystem::copy_file(HAILSTONE_RENDERER_FIXTURE, dir / file);
-    }
-    const RendererChoice choices("vulkan", install.path());
+    };
+    add("fixture");
+    add("rhi_vulkan");
+    for (const auto* name : {"vulkan", "rhi_vulkan"})
+        CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("Cannot load renderer"));
+    CHECK(RendererChoice("fixture", install.path()).menu().empty());
+
+    // These are deliberately mismatched libraries. Discover them for the menu,
+    // but only validate their tables when selected.
+    for (const auto* name : {"vulkan", "dx12", "opengl"}) add(name);
+    const RendererChoice choices("fixture", install.path());
+    CHECK(choices.portable());
+    CHECK(choices.window({}).surface == platform::WindowSurface::Native);
     REQUIRE(choices.menu().size() == 3);
     CHECK(choices.menu()[0].key == "vulkan");
-    CHECK(choices.menu()[1].key == "rhi_vulkan");
+    CHECK(choices.menu()[1].key == "dx12");
     CHECK(choices.menu()[2].key == "opengl");
-    CHECK_THROWS_AS(RendererChoice("rhi_vulkan", install.path()), std::runtime_error);
+    for (const auto* name : {"vulkan", "rhi_vulkan"})
+        CHECK_THROWS_WITH(RendererChoice(name, install.path()), doctest::Contains("hailstone_vulkan_scene_v1"));
 }
+
+#ifdef HAILSTONE_RENDERER_TREE
+TEST_CASE("Renderer module selection uses native Vulkan for both names without creating a device") {
+    for (const auto* name : {"vulkan", "rhi_vulkan"}) {
+        CAPTURE(name);
+        const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+        CHECK_FALSE(choice.portable());
+        platform::WindowDesc desc;
+        desc.surface = platform::WindowSurface::Native;
+        CHECK(choice.window(desc).surface == platform::WindowSurface::Vulkan);
+        REQUIRE_FALSE(choice.menu().empty());
+        CHECK(choice.menu().front().key == "vulkan");
+        for (const auto& item : choice.menu()) CHECK(item.key != "rhi_vulkan");
+    }
+}
+#endif
 
 TEST_CASE("Renderer module loads only the selected file and keeps it loaded across moves") {
     test::ScratchDir directory("renderer_module");

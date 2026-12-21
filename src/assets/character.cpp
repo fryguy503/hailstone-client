@@ -905,6 +905,14 @@ bool add_resource(Map& map, Levels& levels, const std::type_identity_t<Levels>* 
 
 constinit thread_local CharacterLookups* CharacterLookups::current_ = nullptr;
 
+CharacterLookups::CharacterLookups() : parent_(current_) { current_ = this; }
+
+bool CharacterLookups::active() { return current_ != nullptr; }
+
+void CharacterLookups::note(char table, std::string_view name) {
+    if (current_) current_->note_one(table, name);
+}
+
 CharacterLookups::~CharacterLookups() {
     current_ = parent_;
     if (parent_) parent_->names_.insert(names_.begin(), names_.end());

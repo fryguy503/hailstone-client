@@ -26,25 +26,28 @@ Hailstone does not disable overlays or change driver settings.
 
 ## Renderer modules
 
-The client starts with the full Vulkan renderer. Choose **Renderer on next start** in Graphics & Display
-or the gamepad pack’s Display settings. The list shows the installed first-party modules. An explicit `--renderer` overrides `display.renderer`
-in `hailstone.ini` for that run. Restart the client to switch. Use `--renderer vulkan` to override a bad setting.
+Vulkan remains the default. To try Direct3D 12 on Windows, start the client with `--renderer dx12`.
+For a persistent choice, set **Renderer on next start** in Graphics & Display or the gamepad pack's
+Display settings, then restart. The list shows installed first-party modules. The command line overrides
+`display.renderer` in `hailstone.ini` for one run. Use `--renderer vulkan` to recover from a bad setting.
 A missing module, incompatible interface or unavailable device produces a startup error.
 
 | Choice | Implementation | Availability |
 | --- | --- | --- |
-| `vulkan` | Full Vulkan rendering, built into the client | Default |
-| `rhi_vulkan` | Vulkan module using the same device and submission code | Experimental |
+| `vulkan` | Full native Vulkan scene in the Vulkan module | Default |
 | `dx12` | Native Direct3D 12 module | Experimental, Windows |
 | `opengl` | OpenGL 3.3 core module | Experimental |
 
-The three modules share scene construction, UI, material shading and post-processing. All three render
-textured zones and props, skinned actors, animated textures, cutouts, precipitation, zone and switch
-particles, spell sprites and ImGui draw lists. These include the font atlas, item and spell icons, Lua
-images and browser pages. Resize, recovery and screenshots use the selected device. The modules do
-not start a second device for the full renderer.
+The old experimental name `rhi_vulkan` is an alias for `vulkan`. Each run uses one graphics device.
+Direct3D 12 and OpenGL handle rendering, resize, recovery and screenshots without starting a Vulkan device.
 
-Choose Modern lighting or pass `--lighting modern` to enable the following on a module.
+### Direct3D 12 and OpenGL coverage
+
+Both use the portable scene path. It draws textured zones and props, skinned actors, animated textures,
+cutouts, precipitation, zone and switch particles, spell sprites and ImGui draw lists, including the font
+atlas, item and spell icons, Lua images and browser pages.
+
+Choose Modern lighting or pass `--lighting modern` to enable the following features.
 
 - Sun and moon lighting, local lights, baked lighting, directional shadows, atmospheric scattering,
   haze, underwater absorption, wet surfaces, snow, procedural fire, spell bolts and comets.
@@ -56,9 +59,9 @@ Choose Modern lighting or pass `--lighting modern` to enable the following on a 
   and colour grading. HDR here describes intermediate scene values. The output and screenshots are SDR.
   The UI is composited in display space after tone mapping.
 
-The modules remain experimental. Use the default for the full rendering feature set.
+Direct3D 12 and OpenGL remain experimental. Use `vulkan` for the full feature set.
 
-| Area | Module limits compared with full Vulkan |
+| Area | Direct3D 12 and OpenGL limits compared with full Vulkan |
 | --- | --- |
 | Lighting and shadows | Up to 13 nearby lights. Four filtered directional cascades up to 2048 each, redrawn every frame. No point-light shadow cubes, probe grid or ray queries. |
 | Surfaces | Simplified material shading, water edges and wetness. No copied underwater scene for refraction or screen-space reflection tracing. |
@@ -69,18 +72,33 @@ The modules remain experimental. Use the default for the full rendering feature 
 
 ### Building and extending the renderer API
 
-Build `hailstone` with shared SDL3. Modules go in `renderers/` next to the client.
-`HAILSTONE_RENDER_DX12` (Windows), `HAILSTONE_RENDER_OPENGL` and `HAILSTONE_RENDER_VULKAN`
-control which are built. A static SDL build uses the full renderer alone. The host still needs the Vulkan
-headers and shader toolchain at build time. A native or OpenGL run does not need a Vulkan device.
+Build and install the client, modules, shared libraries and shaders together. The build requires shared
+SDL3, Vulkan headers and the shader toolchain. All modules use the host's SDL3 library. The host and
+Vulkan module also share `imgui` and `hailstone_runtime` to keep one UI context and common engine state.
+The build always produces the shared Vulkan module. `HAILSTONE_RENDER_DX12` (Windows) and
+`HAILSTONE_RENDER_OPENGL` control the optional modules. Both options default to on where available.
 
-A renderer is trusted native code installed with the client. It is separate from the gameplay add-on SDK.
-The host loads just `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
-letters, digits and underscores. It validates the exported `hailstone_renderer_v2` table, name, size and
-ABI before creating the window with the requested surface type. The module stays loaded until after the
-device is destroyed. The window belongs to the host.
+Modules live under `renderers/` beside the executable. MSVC builds delay-load `renderers/hailstone_vulkan.dll`.
+On Linux and macOS the system loader needs the Vulkan module at startup even when OpenGL is selected.
+Keep the installed layout intact when copying a build.
 
-Build the host, modules and shaders together. A version 1 module cannot load into a version 2 client.
+Renderer modules are trusted native code shipped with the client, separate from the gameplay add-on SDK.
+The host opens `renderers/hailstone_<name>` with the platform library suffix. Names use lower-case ASCII
+letters, digits and underscores. The host checks the selected module's `hailstone_renderer_v2` table, name,
+size and ABI before creating the window with the requested surface type. It owns the window and keeps the
+module loaded until the device is destroyed.
+
+The Vulkan module exposes two interfaces in the same library.
+
+- The default client checks `hailstone_vulkan_scene_v1` and uses a private C++ interface for the full
+  scene. This requires a matching client and module from the same build and toolchain. The host coordinates
+  the scene in `src/app/client_app_vulkan.cpp`. The module owns the Vulkan commands, GPU passes, Volk,
+  VMA and the ImGui Vulkan backend. `VkContext` handles device creation, synchronization and presentation.
+- The portable GPU test uses `hailstone_renderer_v2` to exercise the same draw interface that Direct3D 12
+  and OpenGL implement. It creates a single Vulkan device through `VkContext` for that test.
+
+The portable client path starts in `src/app/client_app_portable.cpp`. Both scene paths receive the same
+scene time, camera environment and view. `tools/check_renderer_api.py` checks their dependencies.
 A new backend implements the tables in `src/render/rhi.h` and registers with `hailstone_renderer` in CMake.
 Keep window-system calls in `src/platform/`. Modules own shaders, pipeline state, upload synchronization,
 deferred release, swapchain and presentation. A draw uses a column-major transform, Y up, depth from
@@ -88,36 +106,50 @@ zero to one, a top-left scissor and a single RGBA texture. The header specifies 
 World materials use a shared chain of colour and coverage-preserving mip levels through the optional
 `mipped_texture` callback. UI textures, effect ramps and sprites stay single-level.
 The host owns the logical handles, validates indexed draw ranges, and replays live uploads once on device
-loss. Backend errors cross the boundary as a status and an error buffer. The Vulkan module uses an in-memory
-pipeline cache. Screenshots go back to the host, which writes them through the file worker.
+loss. Backend errors cross the boundary as a status and an error buffer. The portable Vulkan test uses an
+in-memory pipeline cache. Portable screenshots go back to the host, which writes them through the file worker.
 
 With `Frame::effects` set, the host in `src/app/portable_effects.cpp` orders a shadow prefix, a
 reflection prefix, the HDR scene and trailing overlays. Empty prefixes disable their inputs. Draws in the
 first two passes have their own clip transforms. Each backend owns and transitions the offscreen targets.
 The post pass reads scene depth in the sampler slot used for shadows during scene drawing. Sampled
 coordinates start at the top left. Scissors are in pixels of the current target. The four directional
-cascades share a 2×2 depth atlas and the full renderer’s frustum fitting and texel snapping. The material and post functions in `shaders/rhi_shared.glsl` compile
-to SPIR-V and are embedded as source for the Direct3D and OpenGL modules. A null effects pointer keeps
-the direct classic path.
-
-The full path records its passes in `src/app/client_app_vulkan.cpp`. The module path starts in
-`src/app/client_app_portable.cpp`. Both receive the same scene time, camera environment and view.
-`tools/check_renderer_api.py` checks dependencies in the shared code and module implementations.
+cascades share a 2×2 depth atlas and use the full renderer's frustum fitting and texel snapping. The material
+and post functions in `shaders/rhi_shared.glsl` compile to SPIR-V for Vulkan. The Direct3D and OpenGL
+modules embed them as source. A null effects pointer keeps the direct classic path.
 
 ### Comparing backends
 
-After building the client and tests, set `HAILSTONE_TEST_RENDERER` to a module choice and run
+After building the client and tests, set `HAILSTONE_TEST_RENDERER` to `dx12`, `opengl` or `vulkan` and run
 `hailstone_tests -tc="Portable renderer GPU*"`. The hidden-window test checks pixel values, depth, clips,
 sampling, minification, blending, HDR, shadow cutouts, reflections, procedural effects, UI, resize and
-device recreation. Set `HAILSTONE_TEST_RENDERER_VALIDATE=1` for device validation where installed. Unset the variable for the normal test suite.
+device recreation. Set `HAILSTONE_TEST_RENDERER_VALIDATE=1` for device validation where installed.
+Unset both variables for the normal test suite.
 For real scenes use an isolated `HAILSTONE_DATA_DIR` per run and point `EQ_GAME_DIR` at your game folder.
 
 ```sh
 hailstone --renderer dx12 --lighting modern --zone qeytoqrg --pos 0 0 300 --stand --look 35 -7 --time 8 --weather rain 6 --window-size 1280x720 --frame-dt 0.0166667 --frames 10 --screenshot hills.png
 ```
 
-Repeat with the other choices. Compare the three modules first to catch API differences, then compare
-against full Vulkan to identify missing passes. Measure frame times in a separate run without capture or VSync.
+For matched scenes, compare a reference executable using its default Vulkan path with a candidate using
+the selected renderer. Both paths can point to the same executable. Run on the same machine with a GPU,
+display and the same assets. Choose a new or empty output folder outside the game folder.
+
+```sh
+python3 tools/renderer_parity.py --reference build/hailstone/hailstone.exe \
+    --candidate build/hailstone/hailstone.exe --renderer dx12 --game-dir "$EQ_GAME_DIR" \
+    --out build/parity-dx12 --scene hills --scene crowd --bench 1600 --repeat 3
+```
+
+Omit the `--scene` options for the eight default 720p captures, including water, rain, spells, fire and UI.
+To compare Vulkan builds, point `--reference` to the earlier executable with its own shaders and libraries.
+Use `--renderer vulkan` and add `--scene taa --scene fsr3 --scene smaa --scene classic --scene plates`
+to check additional passes. `--scene crowd_still` disables dithering for a second crowd comparison.
+The asynchronous dressing step can change the dither phase even with a fixed simulation clock.
+`--bench 1600 --repeat 3` adds three pairs of 1,600-frame runs per scene, alternating launch order and
+timing separately from screenshots with VSync off. Open `build/parity-dx12/report.html` to inspect the
+captures, pixel differences and median timings. Completion alone does not establish parity. Keep the
+report, `summary.json` and scene folders together and private because the captures contain game art.
 
 ## Experimental rendering options
 

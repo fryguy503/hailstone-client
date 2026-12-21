@@ -31,6 +31,7 @@
 #include "render/point_shadows.h"
 #include "render/readback.h"
 #include "render/retire_queue.h"
+#include "render/scene_helpers.h"
 #include "render/shadows.h"
 #include "render/smaa.h"
 #include "render/swapchain_lifecycle.h"
@@ -97,10 +98,6 @@ struct DeviceCaps {
 
 // How the scene is drawn and shown. The scene renders in linear colour into a floating-point target (multisampled
 // when msaa > 1), which a full-screen pass tonemaps into the swapchain before the UI is drawn on top.
-// The tone curve (shaders/post.frag). Soft keeps display values to 0.8 as they are and rolls the rest off towards
-// white (shaders/classic_light.glsl soft_highlights): the smooth classic lighting's (LightingMode::SmoothClassic).
-enum class Tonemap : std::uint8_t { None, AgX, Aces, Soft };
-
 // The most MSAA samples the scene is drawn with: a request for more (display.msaa 8, --msaa 8) is drawn at this.
 inline constexpr std::uint32_t kMaxMsaa = 4;
 
@@ -242,9 +239,6 @@ struct SunShafts {
 // the sun on the screen and above the horizon, fading as it leaves the screen (by half a screen past the edge) or
 // sets; none behind the camera.
 SunShafts sun_shafts_for(const glm::mat4& view_proj, const glm::vec3& to_sun, const glm::vec3& light);
-
-// Parses display.tonemap's values (none, agx, aces, soft); unknown names give None.
-Tonemap parse_tonemap(std::string_view name);
 
 // One frame being recorded. Rendering into the scene target (colour + depth) is already begun.
 // What a scene pipeline's fragment shader writes besides the colour, under the temporal upscaler

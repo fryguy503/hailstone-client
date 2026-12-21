@@ -75,8 +75,9 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     }
     if (name == "renderer") {
         const auto& choices = choice_.menu();
-        const auto saved = config_.get_string("display.renderer", "vulkan");
-        if (choices.size() == 1 && saved == "vulkan") return std::nullopt;
+        const auto setting = config_.get_string("display.renderer", "vulkan");
+        const auto saved = render::RendererChoice::canonical(setting);
+        if (choices.size() == 1 && saved == "vulkan" && choices.front().key == saved) return std::nullopt;
         for (std::size_t i = 0; i < choices.size(); ++i)
             if (saved == choices[i].key) return static_cast<int>(i);
         return -1; // an explicit external renderer, or one removed since the last start
@@ -1046,8 +1047,8 @@ render::GpuProfile ClientApp::graphics_profile() const {
 }
 
 void ClientApp::detect_graphics_at_first_start() {
-    // Only the full renderer reports the device's memory and feature profile. Keep a first
-    // module launch from saving the lowest quality tier for a later Vulkan start.
+    // Only the Vulkan module reports the device's memory and feature profile. Keep a first
+    // portable launch from saving the lowest quality tier for a later Vulkan start.
     if (display_.portable() || config_.get(render::kGraphicsTierKey)) return;
     const render::GpuProfile gpu = graphics_profile();
     const std::optional<render::GraphicsTier> applied = render::first_start_graphics(config_, gpu);

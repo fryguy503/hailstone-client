@@ -14,6 +14,7 @@
 #include <glm/glm.hpp>
 
 #include "render/gpu.h"
+#include "render/scene_helpers.h"
 #include "render/vk_context.h"
 
 #include "assets/sky_weather.h"
@@ -59,11 +60,6 @@ struct SkyFrame {
     glm::vec3 eye{0.0f};
     float haze_length = 0.0f;
 };
-
-// The light multiplier for an outdoor zone at a sky hour: the sky light level
-// (assets::sky_light_level, 0 night .. 1 day) lifted to a floor of 0.3, because
-// zones are drawn full-bright here rather than lit (docs/unknowns.md).
-float outdoor_brightness(float hour);
 
 class SkyRenderer {
 public:

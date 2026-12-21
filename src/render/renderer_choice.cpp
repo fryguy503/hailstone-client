@@ -1,6 +1,6 @@
 #include "render/renderer_choice.h"
 
-#include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "core/log.h"
@@ -15,23 +15,22 @@ RendererChoice::RendererChoice(std::string_view name) : RendererChoice(name, pla
 }
 
 RendererChoice::RendererChoice(std::string_view name, const std::filesystem::path& install)
-    : shaders_(install / "shaders") {
+    : shaders_(install / "shaders"), module_(RendererModule::load(install / "renderers", canonical(name))),
+      portable_(canonical(name) != "vulkan") {
     const auto directory = install / "renderers";
     // Build the menu once. Looking for the three known files must never load unselected libraries.
-    const auto installed = [&](std::string_view file, Option option) {
+    const auto installed = [&](Option option) {
         std::error_code ec;
-        const auto library = "hailstone_" + std::string(file) + std::string(platform::shared_library_suffix());
+        const auto library = "hailstone_" + std::string(option.key) + std::string(platform::shared_library_suffix());
         if (std::filesystem::is_regular_file(directory / library, ec)) menu_.push_back(option);
     };
-    installed("vulkan", {"rhi_vulkan", "Vulkan module (experimental)"});
-    installed("dx12", {"dx12", "Direct3D 12 (experimental)"});
-    installed("opengl", {"opengl", "OpenGL (experimental)"});
-    if (name != "vulkan") module_ = RendererModule::load(directory, name == "rhi_vulkan" ? "vulkan" : name);
+    installed({"vulkan", "Vulkan (default)"});
+    installed({"dx12", "Direct3D 12 (experimental)"});
+    installed({"opengl", "OpenGL (experimental)"});
 }
 
 platform::WindowDesc RendererChoice::window(platform::WindowDesc desc) const {
-    if (!module_) return desc;
-    switch (module_->backend().surface) {
+    switch (module_.backend().surface) {
     case rhi::Surface::Vulkan: desc.surface = platform::WindowSurface::Vulkan; break;
     case rhi::Surface::OpenGL: desc.surface = platform::WindowSurface::OpenGL; break;
     case rhi::Surface::Native: desc.surface = platform::WindowSurface::Native; break;
@@ -40,7 +39,6 @@ platform::WindowDesc RendererChoice::window(platform::WindowDesc desc) const {
 }
 
 std::unique_ptr<Renderer> RendererChoice::start(platform::Window& window, bool vsync, bool validation) {
-    if (!module_) throw std::logic_error("No renderer module selected");
     const auto shaders = path_utf8(shaders_);
     rhi::DeviceOptions options{};
     options.log = [](std::uint32_t level, const char* bytes, std::uint64_t length) noexcept {
@@ -56,8 +54,8 @@ std::unique_ptr<Renderer> RendererChoice::start(platform::Window& window, bool v
     options.vsync = vsync ? 1 : 0;
     options.validation = validation ? 1 : 0;
     window.framebuffer_size(options.width, options.height);
-    log::info("Renderer: {} (portable rendering API v{}, experimental)", module_->backend().name, rhi::kAbi);
-    return std::make_unique<Renderer>(std::move(*module_), options);
+    log::info("Renderer: {} (portable rendering API v{}, experimental)", module_.backend().name, rhi::kAbi);
+    return std::make_unique<Renderer>(std::move(module_), options);
 }
 
 } // namespace hailstone::render

@@ -4,15 +4,27 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
+#include <imgui_impl_vulkan.h>
+
 #include "core/log.h"
+#include "render/vk_context.h"
 #include "ui/descriptor_pool_book.h"
 
 namespace hailstone::ui {
 
 namespace {
+
+thread_local bool vulkan_backend_failed = false;
+
+void check_vk(VkResult r) {
+    if (r == VK_SUCCESS) return;
+    vulkan_backend_failed = true;
+    log::error("imgui vulkan backend: VkResult {}", static_cast<int>(r));
+}
 
 // Sets per pool: the stock UI's art (ui/ui_textures.h), the item and spell icon sheets and the browser's tabs fit in a
 // few.
@@ -59,6 +71,59 @@ VkResult allocate(State& s, VkDescriptorPool pool, VkDescriptorSet& set) {
 }
 
 } // namespace
+
+void ImGuiVulkanBackend::attach(render::VkContext& vk) {
+    // The backend's own textures (the font atlas, made again as it grows).
+    // Client textures come from the separate, growing descriptor pools below.
+    constexpr std::uint32_t kBackendSets = 32;
+
+    // The UI draws in the frame's overlay pass (render::VkContext::begin_overlay):
+    // the swapchain image, one sample, no depth.
+    color_format_ = vk.color_format(); // the backend keeps a pointer to it
+    min_images_ = vk.min_image_count();
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = VK_API_VERSION_1_3;
+    info.Instance = vk.instance();
+    info.PhysicalDevice = vk.physical_device();
+    info.Device = vk.device();
+    info.QueueFamily = vk.queue_family();
+    info.Queue = vk.queue();
+    info.DescriptorPoolSize = kBackendSets;
+    info.PipelineCache = vk.pipeline_cache();
+    info.MinImageCount = min_images_;
+    // RenderDrawData rotates its buffers once per call. A cached frame can submit the HUD and both live lists.
+    info.ImageCount = std::max({vk.image_count(), 3 * render::VkContext::kFramesInFlight, min_images_});
+    info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    info.UseDynamicRendering = true;
+    info.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+    info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &color_format_;
+    info.CheckVkResultFn = check_vk;
+    if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("ImGui_ImplVulkan_Init failed");
+    init_imgui_textures(vk.device());
+}
+
+void ImGuiVulkanBackend::release(render::VkContext& vk) {
+    vk.wait_idle();
+    shutdown_imgui_textures();
+    // ImGui asks for the font atlas again once the replacement backend is up.
+    ImGui_ImplVulkan_Shutdown();
+}
+
+void ImGuiVulkanBackend::new_frame(render::VkContext& vk) {
+    const auto images = vk.min_image_count();
+    if (images != min_images_) {
+        min_images_ = images;
+        ImGui_ImplVulkan_SetMinImageCount(images);
+    }
+    ImGui_ImplVulkan_NewFrame();
+}
+
+bool ImGuiVulkanBackend::draw(ImDrawData& data, const render::FrameInfo& frame) {
+    vulkan_backend_failed = false;
+    ImGui_ImplVulkan_RenderDrawData(&data, frame.cmd);
+    return !vulkan_backend_failed;
+}
 
 void init_imgui_textures(VkDevice device) {
     State& s = state();

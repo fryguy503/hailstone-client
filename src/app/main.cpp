@@ -437,7 +437,7 @@ void usage() {
         "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
         "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
         "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
-        "  --renderer NAME   vulkan (default), rhi_vulkan, or an installed renderer module (dx12, opengl)\n"
+        "  --renderer NAME   vulkan (default), dx12 or opengl\n"
         "  --no-vsync         present without waiting for the display (measuring frame times; the client: for\n"
         "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"
@@ -1526,6 +1526,13 @@ int main(int argc, char** argv) {
             platform::show_error_box("Hailstone", problem);
             return 1;
         }
+        // A shared runtime's static destructors can run after Windows has stopped its worker
+        // threads. Drain the final screenshot, pipeline cache and settings while they can still run.
+        struct FinishWrites {
+            core::FileWriter& writer;
+            ~FinishWrites() { writer.stop(); }
+        } finish_writes{core::file_writer()};
+
         // The log goes to logs/<YYYYMMDD-HHMMSS>-<pid>-hailstone.log too (core/log.h), and from the character's
         // first zone-in to <...>_<character>_<server>.log (ClientApp); a viewer's to <...>-viewer.log.
         const bool viewer =
@@ -1573,12 +1580,14 @@ int main(int argc, char** argv) {
                 iequals(path_utf8(m2.filename()), "m2"))
                 opts.textures = path_utf8(m2.parent_path());
         }
+        std::optional<render::RendererChoice> viewer_renderer;
         if (viewer) {
             // The viewers' replacement textures: --textures, else hailstone.ini's (assets/texture_overrides.h).
             Config config;
             config.load(default_config_path());
             if (opts.renderer.empty()) opts.renderer = config.get_string("display.renderer", "vulkan");
-            if (opts.renderer != "vulkan" && (!opts.model.codes.empty() || !opts.batch.jobs.empty()))
+            viewer_renderer.emplace(opts.renderer);
+            if (viewer_renderer->portable() && (!opts.model.codes.empty() || !opts.batch.jobs.empty()))
                 throw std::runtime_error("Model tools currently require --renderer vulkan");
             assets::texture_overrides().set_folder(assets::texture_folder_setting(
                 opts.textures ? *opts.textures : config.get_string("display.texture_folder", ""),
@@ -1730,7 +1739,7 @@ int main(int argc, char** argv) {
             window_desc.width = opts.window_width;
             window_desc.height = opts.window_height;
         }
-        render::RendererChoice renderer(opts.renderer);
+        auto& renderer = *viewer_renderer;
         if (renderer.portable()) return run_portable_viewer(opts, renderer, zone, window_desc);
         platform::Window window(window_desc);
         app::apply_window_icon(window);

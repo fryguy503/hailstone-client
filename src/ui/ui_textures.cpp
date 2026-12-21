@@ -12,7 +12,6 @@
 #include <stdexcept>
 
 #include <imgui.h>
-#include <imgui_impl_vulkan.h>
 
 #include "assets/jpeg_read.h"
 #include "assets/png_read.h"
@@ -24,7 +23,7 @@
 #include "render/gpu.h"
 #include "render/renderer.h"
 #include "render/vk_context.h"
-#include "render/vk_util.h"
+#include "render/vulkan/ui_resources.h"
 #include "ui/imgui_vk_textures.h"
 #include "ui/item_windows.h"
 #include "ui/spell_windows.h"
@@ -299,15 +298,7 @@ struct UiTextures::Entry {
 UiTextures::UiTextures(render::Renderer& renderer, const GameDir& game) : renderer_(&renderer), game_(game) {}
 
 UiTextures::UiTextures(render::VkContext& vk, const GameDir& game) : vk_(&vk), game_(game) {
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = VK_FILTER_LINEAR;
-    si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.maxLod = 0.0f; // the base level: atlas cells must not bleed into each other
-    VkSampler sampler = VK_NULL_HANDLE;
-    render::vk_check(vkCreateSampler(vk_->device(), &si, nullptr, &sampler), "vkCreateSampler (UI art)");
-    sampler_ = sampler;
+    sampler_ = render::create_ui_sampler(vk, "UI art");
 }
 
 void UiTextures::collect() { retired_.clear(); }
@@ -322,7 +313,7 @@ UiTextures::~UiTextures() {
     };
     for (auto& [name, f] : files_) destroy(f.entry);
     for (auto& [name, e] : pictures_) destroy(e);
-    if (sampler_) vkDestroySampler(vk_->device(), static_cast<VkSampler>(sampler_), nullptr);
+    render::destroy_ui_sampler(*vk_, static_cast<VkSampler>(sampler_));
 }
 
 bool is_icon_file(std::string_view name) {

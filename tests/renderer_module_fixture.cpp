@@ -14,12 +14,17 @@ void destroy(Device*) {}
 const Backend fixture{kAbi, sizeof(Backend), "fixture", create, destroy, Surface::Native};
 } // namespace
 
-extern "C"
 #if defined(_WIN32)
-__declspec(dllexport)
+#define HAILSTONE_FIXTURE_EXPORT extern "C" __declspec(dllexport)
 #else
-__attribute__((visibility("default")))
+#define HAILSTONE_FIXTURE_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
-const hailstone::render::rhi::Backend* hailstone_renderer_v2() {
+
+HAILSTONE_FIXTURE_EXPORT const hailstone::render::rhi::Backend* hailstone_renderer_v2() noexcept {
     return &fixture;
+}
+
+// A mismatched native scene interface must only affect a Vulkan selection.
+HAILSTONE_FIXTURE_EXPORT std::uint32_t hailstone_vulkan_scene_v1() noexcept {
+    return 0;
 }

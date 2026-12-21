@@ -9,8 +9,8 @@
 
 namespace hailstone::render {
 
-// The client keeps one active graphics device. During migration the existing
-// Vulkan passes run only on the full path. A module never needs a second GPU API.
+// One active device. The Vulkan module provides the native scene interface
+// and the other modules consume the portable draw stream.
 class Display {
 public:
     template<class Create>
@@ -20,7 +20,7 @@ public:
             renderer_ = choice.start(window, true, validation);
             description_ = std::string(renderer_->name());
         } else {
-            full_.reset(new VkContext(create()));
+            native_.reset(new VkContext(create()));
         }
     }
 
@@ -29,28 +29,28 @@ public:
     template<class T, class... Args>
     std::unique_ptr<T> make(Args&&... args) {
         if (renderer_) return std::make_unique<T>(*renderer_, std::forward<Args>(args)...);
-        return std::make_unique<T>(*full_, std::forward<Args>(args)...);
+        return std::make_unique<T>(*native_, std::forward<Args>(args)...);
     }
 
-    bool device_lost() const { return full_ && full_->device_lost(); }
-    void wait_idle() { if (full_) full_->wait_idle(); }
+    bool device_lost() const { return native_ && native_->device_lost(); }
+    void wait_idle() { if (native_) native_->wait_idle(); }
     void simulate_device_lost() {
-        if (full_) full_->simulate_device_lost();
+        if (native_) native_->simulate_device_lost();
         else reset_ = true;
     }
     void set_vsync(VkContext::Vsync mode);
-    VkContext::Vsync vsync() const { return full_ ? full_->vsync() : vsync_; }
+    VkContext::Vsync vsync() const { return native_ ? native_->vsync() : vsync_; }
     void set_scene_options(const SceneOptions& options, const std::filesystem::path& shaders) {
-        if (full_) full_->set_scene_options(options, shaders);
+        if (native_) native_->set_scene_options(options, shaders);
         else options_ = options;
     }
-    const SceneOptions& scene_options() const { return full_ ? full_->scene_options() : options_; }
-    const UpscalerProvider* upscaler_provider() const { return full_ ? full_->upscaler_provider() : nullptr; }
-    const UpscalerProvider* active_upscaler_provider() const { return full_ ? full_->active_upscaler_provider() : nullptr; }
-    const std::string& gpu_description() const { return full_ ? full_->gpu_description() : description_; }
-    GpuProfile gpu_profile() const { return full_ ? full_->gpu_profile() : GpuProfile{}; }
+    const SceneOptions& scene_options() const { return native_ ? native_->scene_options() : options_; }
+    const UpscalerProvider* upscaler_provider() const { return native_ ? native_->upscaler_provider() : nullptr; }
+    const UpscalerProvider* active_upscaler_provider() const { return native_ ? native_->active_upscaler_provider() : nullptr; }
+    const std::string& gpu_description() const { return native_ ? native_->gpu_description() : description_; }
+    GpuProfile gpu_profile() const { return native_ ? native_->gpu_profile() : GpuProfile{}; }
     VkExtent2D swapchain_extent() const;
-    VkContext::PresentStamp last_present() const { return full_ ? full_->last_present() : last_; }
+    VkContext::PresentStamp last_present() const { return native_ ? native_->last_present() : last_; }
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
                             VkContext::ScreenshotMode mode = VkContext::ScreenshotMode::File);
     FrameOutcome present(std::span<const rhi::Draw> draws, const float (&clear)[4],
@@ -58,7 +58,7 @@ public:
 
 private:
     platform::Window& window_;
-    std::unique_ptr<VkContext> full_;
+    std::unique_ptr<VkContext> native_;
     std::unique_ptr<Renderer> renderer_;
     SceneOptions options_;
     VkContext::Vsync vsync_ = VkContext::Vsync::On;

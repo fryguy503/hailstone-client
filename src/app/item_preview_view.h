@@ -85,6 +85,8 @@ private:
     void destroy_images(Target& t);
     void create_resolve(const std::filesystem::path& shader_dir);
     void destroy_resolve();
+    void begin_target(VkCommandBuffer cmd, const Target& t);
+    void resolve_target(VkCommandBuffer cmd, Target& t);
     void reset_camera();
     std::pair<glm::vec3, glm::vec3> camera() const; // eye, target
 

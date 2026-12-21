@@ -192,14 +192,18 @@ Short entries stay on one line.
 
 ## Experimental rendering
 
-- **Renderer module coverage** `player`
-  - The modules now share a modern HDR path with directional shadows, water, atmospheric sky, distant terrain,
-    foliage, spell and fire effects. Full Vulkan still owns cached cascades, local shadow cubes, volumetric clouds,
-    refraction, temporal passes, specialized actor effects, previews and parts of the client. The module
-    approximations and their limits are listed in docs/graphics.md under Renderer modules.
-  - Compare matched cameras and clocks with every effect enabled. Exercise login, zoning, combat, device resets,
-    high DPI and sustained play on each supported platform. Check frame time, memory use and captures before
-    promoting any module. The feature list and test commands are in docs/graphics.md.
+- **Direct3D 12 and OpenGL coverage** `player`
+  - Both use the portable scene path. Full Vulkan still has cached shadows, point-light shadow maps, volumetric
+    clouds, refraction, temporal processing, specialized actor effects, 3D previews and HUD caching. The portable
+    path skins actors on the CPU. Its cost in crowded scenes and the visual differences across drivers remain open.
+  - Compare matched scenes and frame times with `tools/renderer_parity.py` (docs/graphics.md, Renderer modules).
+    Exercise login, zoning, combat, device resets, high DPI and sustained play on each supported platform.
+    Check memory use, frame pacing and moving views as well as still captures.
+- **Renderer loading** `player`
+  - The native Vulkan scene uses a same-build C++ interface. MSVC delay-loads the Vulkan module. On Linux and
+    macOS the executable still needs that library at startup for OpenGL, though only the selected device starts.
+    To settle independent loading, run the installed OpenGL client without the Vulkan module on both platforms,
+    including startup, zone changes, recovery and shutdown.
 
 - **GPU visibility, character streaming and enhanced lighting** `player`
   - The options in docs/graphics.md are off by default. Compare the same moving view with each option independently

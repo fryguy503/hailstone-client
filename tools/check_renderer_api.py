@@ -5,8 +5,8 @@ Usage: tools/check_renderer_api.py [repo root]
 
 Like check_layers, inspect literal includes even inside conditional compilation.
 Follow renderer headers from the portable paths so a shared helper cannot pull
-in a driver. Display still bridges to the original Vulkan rendering path.
-Also inspect direct CMake module registrations, source lists and links without evaluating CMake.
+in a driver. The native scene can use Vulkan types in the client, but GPU calls
+belong to the module. Inspect literal CMake targets and lists without evaluating CMake.
 """
 
 import posixpath
@@ -31,8 +31,17 @@ DRIVER = re.compile(
 )
 STL = re.compile(r"\bstd::(?:vector|array|span|(?:unordered_)?(?:map|set)|string(?:_view)?|"
                  r"(?:shared|unique|weak)_ptr|function|optional|filesystem)\b")
-CALL = re.compile(r"^\s*(hailstone_renderer|target_link_libraries|target_sources|add_library|set|list)\s*\(([^)]*)\)",
-                  re.I | re.M)
+CALL = re.compile(
+    r"^\s*(hailstone_renderer|hailstone_add_extension|target_link_libraries|target_sources|"
+    r"add_library|add_executable|set|list)\s*\(([^)]*)\)",
+    re.I | re.M,
+)
+CLIENT_TARGETS = {"hailstone", "hailstone_engine", "hailstone_runtime"}
+VULKAN_GLUE = {"app/item_preview_vulkan.cpp", "app/nameplate_vulkan.cpp", "ui/imgui_vk_textures.cpp"}
+VULKAN_CALL = re.compile(
+    r"\b(?:(?:vk|vma|volk)[A-Z]\w*|ImGui_ImplVulkan_\w+)(?=\s*\()|"
+    r"^[ \t]*#[ \t]*define\s+(?:VMA|VOLK)_IMPLEMENTATION\b", re.M
+)
 
 
 def project_header(src: Path, file: str, header: str) -> str:
@@ -45,8 +54,7 @@ def project_header(src: Path, file: str, header: str) -> str:
 def module_dependency(module: str, dep: str) -> bool:
     if dep == "render/rhi.h" or dep.startswith(("platform/", f"render/{module}/")):
         return True
-    # Vulkan recompiles the low-level renderer with its texture decoder and
-    # cache hash. Logging goes over the ABI instead of linking core/log.cpp.
+    # The Vulkan backend shares renderer helpers, texture decoding and cache hashing.
     return module == "vulkan" and (
         dep.startswith("render/") or dep in {"assets/texture.h", "assets/texture.cpp",
                                              "assets/png_read.cpp", "core/sha256.cpp"} or
@@ -54,14 +62,33 @@ def module_dependency(module: str, dep: str) -> bool:
     )
 
 
-def violations(root: Path) -> list[str]:
-    src = root / "src"
-    render = src / "render"
-    errors = []
+def source_path(arg: str) -> str:
+    source = re.search(r"(?:^|[/:])src/([\w./+-]+)", arg.replace("\\", "/"))
+    return posixpath.normpath(source[1]) if source else ""
+
+
+def cmake_calls(root: Path):
+    for path in [root / "CMakeLists.txt", *sorted((root / "cmake/extensions").glob("*.cmake"))]:
+        cmake = re.sub(r"#[^\n]*", "", path.read_text(encoding="utf-8"))
+        for cmd, body in CALL.findall(cmake):
+            args = body.replace('"', '').replace(';', ' ').split()
+            if cmd.lower() == "hailstone_add_extension":
+                # cmake/Extensions.cmake adds SOURCES to the engine, TESTS to hailstone_tests.
+                if "SOURCES" not in args:
+                    continue
+                sources = []
+                for arg in args[args.index("SOURCES") + 1:]:
+                    if arg in {"TESTS", "LIBRARIES", "TEST_LIBRARIES"}:
+                        break
+                    sources.append(arg)
+                yield "target_sources", ["hailstone_engine", *sources]
+            else:
+                yield cmd.lower(), args
+
+
+def check_targets(root: Path, modules: set[str], errors: list[str]) -> None:
     # Module names and implementation folders need not match (dx12 uses d3d12/).
-    cmake = re.sub(r"#[^\n]*", "", (root / "CMakeLists.txt").read_text(encoding="utf-8"))
-    calls = [(cmd.lower(), body.replace('"', '').split()) for cmd, body in CALL.findall(cmake)]
-    modules = {p.parent.name for p in render.glob("*/backend.*")} | {"vulkan"}
+    calls = list(cmake_calls(root))
     targets = {"hailstone_${name}": "", "hailstone_vulkan": "vulkan"}
     for cmd, args in calls:
         if cmd == "hailstone_renderer" and len(args) >= 2:
@@ -72,29 +99,75 @@ def violations(root: Path) -> list[str]:
                 arg.startswith("src/render/") for arg in args):
             targets.setdefault(args[0], args[0].removeprefix("hailstone_"))
     lists = {}
+    client = {}
+    vulkan = set(VULKAN_GLUE)
+
+    def expand(items):
+        # Resolve simple list aliases when they are defined, as CMake does.
+        for item in items:
+            variable = re.fullmatch(r"\$\{(\w+)\}", item)
+            if variable and variable[1] in lists:
+                yield from lists[variable[1]]
+            else:
+                yield item
+
     for cmd, args in calls:
         if not args:
             continue
         if cmd == "set":
-            lists[args[0]] = args[1:]
+            lists[args[0]] = list(expand(args[1:]))
             continue
         if cmd == "list":
-            if len(args) >= 2 and args[0].upper() == "APPEND":
-                lists.setdefault(args[1], []).extend(args[2:])
+            if len(args) >= 2 and args[0].upper() in {"APPEND", "PREPEND"}:
+                lists.setdefault(args[1], []).extend(list(expand(args[2:])))
             continue
         target = "hailstone_" + args[0] if cmd == "hailstone_renderer" else args[0]
-        if target not in targets:
+        if target not in targets and target not in CLIENT_TARGETS:
             continue
-        # A source list shared with hailstone_engine is part of the module too.
-        dependencies = []
-        for item in args[1:]:
-            variable = re.fullmatch(r"\$\{(\w+)\}", item)
-            dependencies.extend(lists.get(variable[1], [item]) if variable else [item])
-        for arg in dependencies:
-            source = re.search(r"(?:^|/)src/([\w./]+)", arg)
+        for arg in expand(args[1:]):
+            file = source_path(arg)
+            if target in CLIENT_TARGETS:
+                if cmd == "target_link_libraries":
+                    continue
+                if file:
+                    client.setdefault(file, set()).add(target)
+                if re.search(r"\$\{(?:HAILSTONE_VULKAN_SOURCES|imgui_vulkan_backend)\}|\bimgui_impl_vulkan\.cpp", arg):
+                    errors.append(f"CMakeLists.txt: {target} compiles Vulkan implementation {arg}")
+                continue
+            if target == "hailstone_vulkan" and file and cmd != "target_link_libraries":
+                vulkan.add(file)
+                if file in VULKAN_GLUE:
+                    continue
             if re.search(r"\bhailstone_(?:engine|game)\b", arg) or (
-                    source and not module_dependency(targets[target], posixpath.normpath(source.group(1)))):
+                    target != "hailstone_vulkan" and re.search(r"\bhailstone_runtime\b", arg)) or (
+                    file and not module_dependency(targets[target], file)):
                 errors.append(f"CMakeLists.txt: {cmd}({args[0]} ...) pulls client code into a renderer via {arg}")
+
+    # Inspect only the actual client translation units. The diagnostic GPU lab
+    # and test probes are separate executables and may issue their own calls.
+    vulkan.update(source_path(item) for item in lists.get("HAILSTONE_VULKAN_SOURCES", ()))
+    for file, owners in sorted(client.items()):
+        targets_text = ", ".join(sorted(owners))
+        if file in vulkan or file.startswith("render/vulkan/"):
+            errors.append(f"CMakeLists.txt: {targets_text} compiles Vulkan implementation src/{file}")
+            continue
+        path = root / "src" / file
+        if path.suffix.lower() not in {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"} or not path.is_file():
+            continue
+        code = path.read_text(encoding="utf-8", errors="replace")
+        if not any(word in code for word in ("vk", "vma", "volk", "ImGui_ImplVulkan_", "_IMPLEMENTATION")):
+            continue
+        tokens = STRING.sub("", strip_c(code))
+        for call in VULKAN_CALL.finditer(tokens):
+            errors.append(f"src/{file}: {targets_text} uses {call.group().strip()} outside the Vulkan module")
+
+
+def violations(root: Path) -> list[str]:
+    src = root / "src"
+    render = src / "render"
+    errors = []
+    modules = {p.parent.name for p in render.glob("*/backend.*")} | {"vulkan"}
+    check_targets(root, modules, errors)
 
     backend_paths = tuple(f"render/{name}/" for name in modules)
     seen = set()

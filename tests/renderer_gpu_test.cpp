@@ -1,4 +1,4 @@
-// Opt in with HAILSTONE_TEST_RENDERER=dx12, opengl or rhi_vulkan. No player assets.
+// Opt in with HAILSTONE_TEST_RENDERER=dx12, opengl or vulkan. No player assets.
 #include <doctest/doctest.h>
 
 #include <array>
@@ -62,7 +62,8 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
     if (!selected) return;
     const std::string_view name = selected;
     CAPTURE(name);
-    REQUIRE((name == "dx12" || name == "opengl" || name == "rhi_vulkan"));
+    const auto canonical = render::RendererChoice::canonical(name);
+    REQUIRE((canonical == "dx12" || canonical == "opengl" || canonical == "vulkan"));
     test::ScratchDir profile("renderer_gpu");
     struct RestorePaths {
         ~RestorePaths() {
@@ -72,14 +73,14 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
     } restore;
     platform::set_data_dir_for_tests(profile.path());
     render::RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
-    REQUIRE(choice.portable());
+    REQUIRE(choice.portable() == (canonical != "vulkan"));
     platform::WindowDesc desc;
     desc.width = 320;
     desc.height = 240;
     desc.hidden = true;
     platform::Window window(choice.window(desc));
     auto device = choice.start(window, false, std::getenv("HAILSTONE_TEST_RENDERER_VALIDATE") != nullptr);
-    REQUIRE(device->name() == (name == "rhi_vulkan" ? "vulkan" : name));
+    REQUIRE(device->name() == canonical);
 
     // One oversized triangle. The dummy vertex and first three indices make
     // ignoring either byte offset or base vertex fail the colour checks.

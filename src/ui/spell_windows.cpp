@@ -4,14 +4,13 @@
 #include <format>
 
 #include <imgui.h>
-#include <imgui_impl_vulkan.h>
 
 #include "assets/texture.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "render/gpu.h"
 #include "render/vk_context.h"
-#include "render/vk_util.h"
+#include "render/vulkan/ui_resources.h"
 #include "ui/imgui_vk_textures.h"
 #include "ui/ui_textures.h"
 
@@ -44,15 +43,7 @@ struct SpellIconCache::Sheet {
 SpellIconCache::SpellIconCache(render::Renderer& renderer, const GameDir& game) : renderer_(&renderer), game_(game) {}
 
 SpellIconCache::SpellIconCache(render::VkContext& vk, const GameDir& game) : vk_(&vk), game_(game) {
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = VK_FILTER_LINEAR;
-    si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.maxLod = 0.0f; // the base level only, so the cells do not bleed into each other
-    VkSampler sampler = VK_NULL_HANDLE;
-    render::vk_check(vkCreateSampler(vk_->device(), &si, nullptr, &sampler), "vkCreateSampler (spell icons)");
-    sampler_ = sampler;
+    sampler_ = render::create_ui_sampler(vk, "spell icons");
 }
 
 SpellIconCache::~SpellIconCache() {
@@ -63,7 +54,7 @@ SpellIconCache::~SpellIconCache() {
         if (s->set) ui::remove_imgui_texture(s->set);
         s->texture.destroy(vk_->device(), vk_->allocator());
     }
-    if (sampler_) vkDestroySampler(vk_->device(), static_cast<VkSampler>(sampler_), nullptr);
+    render::destroy_ui_sampler(*vk_, static_cast<VkSampler>(sampler_));
 }
 
 const SpellIconCache::Sheet* SpellIconCache::sheet(int number) {

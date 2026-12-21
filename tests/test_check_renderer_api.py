@@ -66,6 +66,103 @@ class RendererApiTest(unittest.TestCase):
                 self.write("src/render/renderer_choice.cpp", code)
                 self.assertIn("src/render/renderer_choice.cpp", self.errors())
 
+    def test_native_scene_glue_is_allowed_only_as_vulkan_sources(self):
+        cmake = """
+            hailstone_renderer(vulkan src/render/vulkan/module.cpp hailstone_runtime imgui)
+            hailstone_renderer(dx12 src/render/d3d12/backend.cpp)
+            set(GLUE src/app/item_preview_vulkan.cpp src/app/nameplate_vulkan.cpp src/ui/imgui_vk_textures.cpp)
+            target_sources(hailstone_vulkan PRIVATE ${GLUE})
+        """
+        self.write("CMakeLists.txt", cmake)
+        self.assertEqual(self.errors(), "")
+        for line in ("target_sources(hailstone_dx12 PRIVATE ${GLUE})",
+                     "target_link_libraries(hailstone_dx12 PRIVATE hailstone_runtime)",
+                     "target_sources(hailstone_vulkan PRIVATE src/app/client_app_vulkan.cpp)",
+                     "target_sources(hailstone_vulkan PRIVATE src/ui/new_vk_textures.cpp)"):
+            with self.subTest(line=line):
+                self.write("CMakeLists.txt", cmake + line)
+                self.assertIn("CMakeLists.txt", self.errors())
+        self.write("CMakeLists.txt", cmake)
+        self.write("src/render/vulkan/backend.cpp", '#include "ui/imgui_vk_textures.cpp"')
+        self.assertIn("ui/imgui_vk_textures.cpp", self.errors())
+
+    def test_client_cannot_compile_vulkan_sources_even_via_lists(self):
+        cmake = """
+            add_library(hailstone_runtime SHARED src/core/log.cpp)
+            set(HAILSTONE_VULKAN_SOURCES src/render/gpu.cpp)
+            list(APPEND HAILSTONE_VULKAN_SOURCES src/render/vma_impl.cpp ${imgui_vulkan_backend})
+            set(ALIAS "${HAILSTONE_VULKAN_SOURCES}")
+            add_library(hailstone_engine STATIC src/game/movement.cpp)
+            add_executable(hailstone src/app/main.cpp)
+            target_link_libraries(hailstone_engine PUBLIC hailstone_runtime hailstone_vulkan)
+        """
+        self.write("CMakeLists.txt", cmake)
+        self.assertEqual(self.errors(), "")
+        for line in ('target_sources(hailstone_engine PRIVATE ${ALIAS})',
+                     'target_sources(hailstone_runtime PRIVATE "${PROJECT_SOURCE_DIR}/src/render/../render/gpu.cpp")',
+                     'target_sources(hailstone PRIVATE ${HAILSTONE_VULKAN_SOURCES})',
+                     'target_sources(hailstone PRIVATE ${imgui_vulkan_backend})',
+                     'target_sources(hailstone_engine PRIVATE src/render/vulkan/module.cpp)',
+                     'target_sources(hailstone_engine PRIVATE ${CMAKE_BINARY_DIR}/imgui_impl_vulkan.cpp)'):
+            with self.subTest(line=line):
+                self.write("CMakeLists.txt", cmake + line)
+                self.assertIn("compiles Vulkan implementation", self.errors())
+        self.write("CMakeLists.txt", cmake.replace("src/core/log.cpp", "src/render/vma_impl.cpp"))
+        self.assertIn("hailstone_runtime compiles Vulkan implementation", self.errors())
+
+    def test_direct_calls_are_checked_by_build_target(self):
+        self.write("CMakeLists.txt", """
+            set(APP src/app/main.cpp)
+            add_executable(hailstone ${APP})
+            add_library(hailstone_engine STATIC src/ui/widget.cpp)
+            add_library(hailstone_runtime SHARED)
+            target_sources(hailstone_runtime PRIVATE src/render/scene.cpp)
+            add_library(hailstone_gpu_lab STATIC src/platform/gpu_external_memory_export.cpp)
+            add_executable(hailstone_tests src/render/visibility_probe.cpp)
+            target_sources(hailstone_vulkan PRIVATE src/render/zone_renderer.cpp)
+        """)
+        for file in ("src/platform/gpu_external_memory_export.cpp", "src/render/visibility_probe.cpp",
+                     "src/render/zone_renderer.cpp"):
+            self.write(file, "vkCreateDevice();")
+        self.write("src/app/main.cpp", 'VkDevice gpu; // vkCreateImage()\n/* vmaMapMemory() */\n'
+                                       'auto text = "vkCmdBindPipeline()"; auto raw = R"(vkDestroyDevice())";')
+        self.assertEqual(self.errors(), "")
+        self.write("src/app/main.cpp", "vkCmdDraw /* command */ \n (cmd);")
+        self.write("src/ui/widget.cpp", "if (ok) ::vmaCreateBuffer(a);")
+        self.write("src/render/scene.cpp", "#define VMA_IMPLEMENTATION\nvolkInitializeCustom(loader);")
+        errors = self.errors()
+        self.assertIn("src/app/main.cpp: hailstone uses vkCmdDraw", errors)
+        self.assertIn("src/ui/widget.cpp: hailstone_engine uses vmaCreateBuffer", errors)
+        self.assertIn("src/render/scene.cpp: hailstone_runtime uses volkInitializeCustom", errors)
+        self.assertIn("VMA_IMPLEMENTATION", errors)
+
+    def test_extension_implementations_follow_their_engine_or_runtime_target(self):
+        self.write("cmake/extensions/sample.cmake", """
+            target_sources(hailstone_runtime PRIVATE src/assets/sample.cpp)
+            hailstone_add_extension(sample SOURCES src/game/sample.cpp TESTS src/game/sample_probe.cpp)
+        """)
+        for file in ("src/assets/sample.cpp", "src/game/sample.cpp", "src/game/sample_probe.cpp"):
+            self.write(file, "vkDestroyBuffer();")
+        errors = self.errors()
+        self.assertIn("src/assets/sample.cpp: hailstone_runtime", errors)
+        self.assertIn("src/game/sample.cpp: hailstone_engine", errors)
+        self.assertNotIn("sample_probe.cpp", errors)
+
+    def test_imgui_vulkan_backend_calls_belong_to_the_module(self):
+        self.write("CMakeLists.txt", """
+            add_library(hailstone_engine STATIC src/ui/imgui_layer.cpp)
+            add_library(hailstone_runtime SHARED src/ui/texture_ids.cpp)
+            target_sources(hailstone_vulkan PRIVATE src/ui/imgui_vk_textures.cpp)
+        """)
+        self.write("src/ui/imgui_vk_textures.cpp", "ImGui_ImplVulkan_NewFrame();")
+        self.write("src/ui/imgui_layer.cpp", "ImGui_ImplSDL3_NewFrame(); // ImGui_ImplVulkan_NewFrame()")
+        self.assertEqual(self.errors(), "")
+        self.write("src/ui/imgui_layer.cpp", "ImGui_ImplVulkan_RenderDrawData(data, cmd);")
+        self.write("src/ui/texture_ids.cpp", "ImGui_ImplVulkan_Shutdown();")
+        errors = self.errors()
+        self.assertIn("hailstone_engine uses ImGui_ImplVulkan_RenderDrawData", errors)
+        self.assertIn("hailstone_runtime uses ImGui_ImplVulkan_Shutdown", errors)
+
     def test_contract_cannot_depend_on_host_headers_or_expose_stl_objects(self):
         self.write("src/render/rhi.h", '#include "platform/window.h"\nstruct Draw { std::vector<float> data; };')
         errors = self.errors()

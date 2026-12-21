@@ -8,22 +8,12 @@
 
 namespace hailstone::ui {
 
-inline std::unordered_set<const void*>& live_texture_ids() {
-    static std::unordered_set<const void*> ids;
-    return ids;
-}
-inline void texture_id_added(const void* id) {
-    if (id) live_texture_ids().insert(id);
-}
+std::unordered_set<const void*>& live_texture_ids();
+void texture_id_added(const void* id);
 // How many ids have been removed: a cached Lua window (ui/lua/window_replay.h) that drew one of these textures is not
 // kept once any id went, since a freed descriptor set's handle can come back for another image.
-inline std::uint64_t& texture_id_removals() {
-    static std::uint64_t removals = 0;
-    return removals;
-}
-inline void texture_id_removed(const void* id) {
-    if (live_texture_ids().erase(id)) ++texture_id_removals();
-}
-inline bool texture_id_live(const void* id) { return id && live_texture_ids().contains(id); }
+std::uint64_t& texture_id_removals();
+void texture_id_removed(const void* id);
+bool texture_id_live(const void* id);
 
 } // namespace hailstone::ui

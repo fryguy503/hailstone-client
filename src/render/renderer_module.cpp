@@ -6,6 +6,7 @@
 
 #include "core/path_utf8.h"
 #include "platform/shared_library.h"
+#include "render/scene_abi.h"
 
 namespace hailstone::render {
 namespace {
@@ -27,6 +28,15 @@ struct RendererModule::State {
         // Read only the header until we know the complete v2 table is present.
         if (!source || source->abi != rhi::kAbi || source->size < sizeof(rhi::Backend))
             throw std::runtime_error("Incompatible renderer ABI for " + name);
+        if (expected == "vulkan") {
+            const auto scene = library.loaded()
+                ? reinterpret_cast<VulkanSceneEntry>(library.symbol("hailstone_vulkan_scene_v1")) : nullptr;
+            if (!scene || scene() != kVulkanSceneV1)
+                throw std::runtime_error("Missing or incompatible hailstone_vulkan_scene_v1. "
+                                         "Install the Vulkan renderer that came with this client.");
+            if (source->surface != rhi::Surface::Vulkan)
+                throw std::runtime_error("Vulkan renderer requires a Vulkan window surface");
+        }
         if (!source->name || source->name != expected)
             throw std::runtime_error("Renderer name does not match " + name);
         if (!source->create || !source->destroy)

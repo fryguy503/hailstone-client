@@ -9,11 +9,30 @@
 // layout. Not ImGui_ImplVulkan_AddTexture: that allocated from one fixed pool and, once it was full, only logged the
 // error and wrote the descriptor into a null set (a crash in the driver), so the callers' "no descriptor left"
 // fallbacks never ran. The backend keeps its own pool for the font atlas.
-#include <imgui_impl_vulkan.h>
+#include <cstdint>
+#include <volk.h>
 
 #include "ui/texture_ids.h"
 
+struct ImDrawData;
+namespace hailstone::render { class VkContext; struct FrameInfo; }
+
 namespace hailstone::ui {
+
+// ImGuiLayer owns the storage across device recovery. The Vulkan module owns
+// the backend, including the pointer to the active attachment format.
+class ImGuiVulkanBackend {
+public:
+    void attach(render::VkContext& vk);
+    void release(render::VkContext& vk);
+    void new_frame(render::VkContext& vk);
+    // A failed capture must never be reused as a cached HUD.
+    static bool draw(ImDrawData& data, const render::FrameInfo& frame);
+
+private:
+    VkFormat color_format_ = VK_FORMAT_UNDEFINED;
+    std::uint32_t min_images_ = 0;
+};
 
 // Made by ImGuiLayer once the backend is up, and let go by it (after the device is idle).
 void init_imgui_textures(VkDevice device);

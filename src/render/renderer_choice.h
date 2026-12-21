@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -10,22 +9,26 @@
 
 namespace hailstone::render {
 
-// Select a backend before the window is opened. Vulkan remains the full renderer
-// until all passes have been converted. rhi_vulkan exercises the shared path.
+// Load only the selected module before the window is opened. Vulkan uses its
+// native scene passes, while the other backends use the portable draw list.
 class RendererChoice {
 public:
     explicit RendererChoice(std::string_view name);
     RendererChoice(std::string_view name, const std::filesystem::path& install);
+    static constexpr std::string_view canonical(std::string_view name) {
+        return name == "rhi_vulkan" ? "vulkan" : name;
+    }
     struct Option { std::string_view key, label; };
     const std::vector<Option>& menu() const { return menu_; }
-    bool portable() const { return module_.has_value(); }
+    bool portable() const { return portable_; }
     platform::WindowDesc window(platform::WindowDesc desc) const;
     std::unique_ptr<Renderer> start(platform::Window& window, bool vsync, bool validation);
 
 private:
     std::filesystem::path shaders_;
-    std::optional<RendererModule> module_;
-    std::vector<Option> menu_{{"vulkan", "Vulkan (default)"}};
+    RendererModule module_;
+    bool portable_;
+    std::vector<Option> menu_;
 };
 
 } // namespace hailstone::render
