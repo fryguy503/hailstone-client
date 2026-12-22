@@ -31,6 +31,19 @@ in a local Windows x64 build. Choose the setting for its layout:
 
 From 0.7.8-bastion.3, package the matching hailstone_runtime.dll and imgui.dll with both the client and any newly built Windows helper. The client also needs its Vulkan, Direct3D 12 and OpenGL modules in renderers/. The existing launcher helper remains compatible with the signed core package. The Windows SDK needs fxc to compile Direct3D 12 shaders.
 
+## Combined Production releases
+
+Build the Windows candidate and both macOS applications on the exact release commit. Verify each app on macOS with codesign, lipo and a startup check. Keep the app bundle at Hailstone.app/ in each ZIP with string keys HailstoneSourceRevision and HailstoneReleaseVersion in the XML Info.plist.
+
+Run Test-ProductionPackages.ps1 and then Join-ProductionCandidate.ps1 with -WindowsCandidate pointing to release/, -ExpectedTag, -ExpectedCommit, -AppleSiliconApp, -IntelApp, -AppleSiliconSha256 and -IntelSha256 from the verified Mac builds, and -OutputDirectory pointing to a new directory. Use its release-input.json digest for offline approval. Include both unmodified app ZIPs in the same draft as Setup, core and source. Sign the combined directory with Sign-WindowsRelease.ps1. This preserves the Windows records and signs both app sizes, names and digests before publication.
+
+The app records use the following order and exact filenames.
+
+    package macos-arm64 app <bytes> <sha256> Hailstone-<version>-macOS-Apple-Silicon-app.zip
+    package macos-x64 app <bytes> <sha256> Hailstone-<version>-macOS-Intel-app.zip
+
+Publish-GitHubProduction.ps1 checks all signed downloads before advancing the feed, and refuses to drop macOS support on the next release. Standalone portable archives remain separate.
+
 ## Configure the fork
 
 1. Push the `bastion-release` branch to `fryguy503/hailstone-client`. Tags must point to reviewed commits reachable from that branch. GitHub branch and tag rules can restrict who can publish or move release references.

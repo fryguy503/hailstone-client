@@ -66,6 +66,7 @@ display box_presents               the display's C++ fallbacks of the windows a 
 # Gaps: box windows read these and the box does not set them.
 display slot_colors                the display's QoL struct; the box reads the qol_color_* options it stands for (nullptr)
 gap web                            Lua Social
+gap guide_to_actor                 the Find current target and Bazaar trader paths need the display's actor guide
 gap item_preview_control           an item display's 3D preview (the renderer is the display's)
 gap item_preview_image             an item display's 3D preview (the renderer is the display's)
 gap model_player                   Set Appearance's 3D preview (the renderer is the display's)

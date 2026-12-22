@@ -22,8 +22,8 @@ function Read-BastionManifest([string]$Path, [switch]$Signed) {
         throw 'Invalid Bastion update manifest header or version.'
     }
     $version = Get-BastionReleaseVersion "bastion-v$($Matches[1])"
-    $packageLines = @($lines | Where-Object { $_ -clike 'package *' })
-    if ($packageLines.Count -ne 1 -or
+    $packageLines = @($lines | Where-Object { $_ -match '\A\s*package(?:\s|\z)' })
+    if ($packageLines.Count -notin 1,3 -or
         $packageLines[0] -cnotmatch '\Apackage windows-x64 core ([1-9][0-9]*) ([0-9a-f]{64}) ([a-z0-9.-]+\.zip)\z') {
         throw 'Expected one Windows x64 core package.'
     }
@@ -31,6 +31,17 @@ function Read-BastionManifest([string]$Path, [switch]$Signed) {
     $sha256 = $Matches[2]
     $file = $Matches[3]
     if ($file -cne "hailstone-$version-windows-x64.zip") { throw 'The package filename must match the release version.' }
+    $macApps = @()
+    if ($packageLines.Count -eq 3) {
+        foreach ($app in Get-BastionMacNames $version) {
+            $line = $packageLines[1 + $macApps.Count]
+            if ($line -cnotmatch '\Apackage (macos-arm64|macos-x64) app ([1-9][0-9]{0,9}) ([0-9a-f]{64}) ([a-zA-Z0-9.-]+\.zip)\z' -or
+                $Matches[1] -cne $app.Platform -or $Matches[4] -cne $app.File -or [long]$Matches[2] -gt 1GB) {
+                throw "Invalid $($app.Platform) app package."
+            }
+            $macApps += [pscustomobject]@{ Platform = $app.Platform; File = $app.File; Size = [long]$Matches[2]; Sha256 = $Matches[3] }
+        }
+    }
     $runtimeLines = @($lines | Where-Object { $_ -match '\A\s*bastion-runtime-sha256(?:\s|\z)' })
     $runtimeHash = ''
     if ($Signed) {
@@ -53,7 +64,12 @@ function Read-BastionManifest([string]$Path, [switch]$Signed) {
         $setup = [pscustomobject]@{ Size = [long]$Matches[1]; Sha256 = $Matches[2]; File = $Matches[3] }
         if ($setup.Size -gt 1GB) { throw 'Bastion Setup exceeds 1 GiB.' }
     }
-    return [pscustomobject]@{ Version = $version; Size = $bytes; Sha256 = $sha256; File = $file; RuntimeSha256 = $runtimeHash; Setup = $setup }
+    return [pscustomobject]@{ Version = $version; Size = $bytes; Sha256 = $sha256; File = $file; RuntimeSha256 = $runtimeHash; Setup = $setup; MacApps = $macApps }
+}
+
+function Get-BastionMacNames([string]$Version) {
+    [pscustomobject]@{ Platform = 'macos-arm64'; File = "Hailstone-$Version-macOS-Apple-Silicon-app.zip" }
+    [pscustomobject]@{ Platform = 'macos-x64'; File = "Hailstone-$Version-macOS-Intel-app.zip" }
 }
 
 function Assert-ReleaseAsset($Asset, [string]$Directory) {

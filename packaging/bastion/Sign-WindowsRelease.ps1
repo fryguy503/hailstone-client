@@ -39,7 +39,7 @@ foreach ($entry in $candidate.files.GetEnumerator()) {
 $manifestFile = Join-Path $candidateDirectory 'hailstone-update.txt'
 $inputLines = @(Get-Content -LiteralPath $manifestFile -Encoding utf8)
 $manifest = Read-BastionManifest $manifestFile
-if (!$candidate.files.Contains('hailstone-update.txt') -or $inputLines.Count -ne 4 -or
+if (!$candidate.files.Contains('hailstone-update.txt') -or $inputLines.Count -ne (4 + $manifest.MacApps.Count) -or
     $inputLines[2] -cne "notes https://github.com/fryguy503/hailstone-client/releases/tag/$ExpectedTag") {
     throw 'Expected the unsigned candidate manifest from Build-WindowsRelease.ps1.'
 }
@@ -47,6 +47,14 @@ if ($manifest.Version -cne $version -or !$candidate.files.Contains($manifest.Fil
     throw 'The manifest and candidate record describe different builds.'
 }
 Assert-ReleaseAsset $manifest $candidateDirectory
+$macFiles = @($candidate.files.Keys | Where-Object { $_ -like '*-macOS-*' })
+if ($macFiles.Count -ne $manifest.MacApps.Count) { throw 'macOS record count mismatch.' }
+foreach ($app in $manifest.MacApps) {
+    if ($candidate.files[$app.File] -cne $app.Sha256 -or $app.File -cnotin $macFiles) {
+        throw "The candidate must include the exact $($app.Platform) app."
+    }
+    Assert-ReleaseAsset $app $candidateDirectory
+}
 $runtimeHash = Get-ReleaseRuntimeHash (Join-Path $candidateDirectory $manifest.File)
 if ($runtimeHash -cne $candidate.runtimeSha256) { throw 'The staged executable hash does not match the candidate record.' }
 $setupFile = Get-BastionSetupFileName $version $ExpectedCommit
@@ -67,7 +75,8 @@ if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -F
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $signed = Join-Path $output 'hailstone-update.txt'
 $signedLines = @($inputLines[0], $inputLines[1], $inputLines[2], "bastion-channel $Channel",
-    "bastion-runtime-sha256 $runtimeHash", "bastion-setup $($setup.Size) $($setup.Sha256) $($setup.File)", $inputLines[3])
+    "bastion-runtime-sha256 $runtimeHash", "bastion-setup $($setup.Size) $($setup.Sha256) $($setup.File)") +
+    $inputLines[3..($inputLines.Count - 1)]
 [IO.File]::WriteAllText($signed, ($signedLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 & $signTool sign $signingKey $signed
 if ($LASTEXITCODE -ne 0) { throw 'Manifest signing failed.' }
@@ -81,7 +90,8 @@ if ($null -eq $signedManifest.Setup -or $signedManifest.Setup.File -cne $setup.F
     $signedManifest.Setup.Size -ne $setup.Size -or $signedManifest.Setup.Sha256 -cne $setup.Sha256) {
     throw 'The signed Setup record differs from the staged Setup.'
 }
-foreach ($asset in $signedManifest, $signedManifest.Setup) {
+if ($signedManifest.MacApps.Count -ne $manifest.MacApps.Count) { throw 'Missing signed macOS packages.' }
+foreach ($asset in (@($signedManifest, $signedManifest.Setup) + $signedManifest.MacApps)) {
     Copy-Item -LiteralPath (Join-Path $candidateDirectory $asset.File) -Destination $output
     Assert-ReleaseAsset $asset $output
 }
