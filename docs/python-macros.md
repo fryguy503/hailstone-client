@@ -8,14 +8,14 @@ mirror MQ2Python's `/mqpython`.
 The plugin is `MQ2Python.dll` (`.so` on Linux, `.dylib` on macOS) in `plugins/`. The build option
 `HAILSTONE_PYTHON_PLUGIN` is on by default and builds it when CMake finds Python 3.10 or newer with
 development headers (`Development.Embed`); otherwise the build says the plugin is skipped. On Windows
-the matching `python3xx.dll` is copied next to the plugin by the build. Build the client the way
+the matching `python3xx.dll` is copied beside `hailstone.exe` by the build (not into
+`plugins\`, which the client scans for plugins). Build the client the way
 `AGENTS.md` and `docs/agents/validation.md` describe (`-DCMAKE_BUILD_TYPE=RelWithDebInfo`); a Windows
 Debug build would need a Python install with its debug import library (`python3xx_d.lib`).
 
 ## Running a macro
 
-Put scripts in `scripts/lua/python/` in the Hailstone folder (inside `scripts/lua/`, where the client keeps
-all scripts). A bare name resolves to `<name>.py` there; a path is used as given.
+Put scripts in `scripts/python/` in the Hailstone folder beside `scripts/lua/`. A bare name resolves to `<name>.py` there; a path is used as given.
 
 | Command | What it does |
 |---|---|
@@ -25,7 +25,7 @@ all scripts). A bare name resolves to `<name>.py` there; a path is used as given
 | `/python version` | Print the embedded interpreter's version. |
 
 Only one instance of a script name runs at a time. The load banner is
-`MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/lua/python/)`.
+`MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)`.
 
 ## A macro
 

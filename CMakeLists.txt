@@ -1171,7 +1171,8 @@ set_target_properties(MQ2Example PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY $
 # MQ2Python for Hailstone (plugins/python): the MQ2Python port, a C++ plugin that embeds CPython so Python macros
 # can be run alongside Lua scripts (docs/python-macros.md). Built only when Python 3.10+ development files are found;
 # the plugin lands in build/hailstone/plugins beside MQ2Example, and on Windows the matching python3xx.dll is copied
-# next to it by the POST_BUILD step below.
+# beside hailstone.exe by the POST_BUILD step below (the client loads plugins from plugins/ and only lists DLLs there
+# as plugins, so the Python runtime must not go in plugins/).
 option(HAILSTONE_PYTHON_PLUGIN "Build the MQ2Python plugin (Python macros)" ON)
 if(HAILSTONE_PYTHON_PLUGIN)
   find_package(Python3 3.10 COMPONENTS Development.Embed QUIET)
@@ -1187,7 +1188,7 @@ if(HAILSTONE_PYTHON_PLUGIN)
                                                 RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>)
     if(WIN32)
       add_custom_command(TARGET MQ2Python POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:MQ2Python> $<TARGET_FILE_DIR:MQ2Python>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:MQ2Python> ${HAILSTONE_TREE_DIR}
         COMMAND_EXPAND_LISTS)
     endif()
   else()
@@ -1507,6 +1508,9 @@ endif()
 install(TARGETS MQ2Example LIBRARY DESTINATION plugins COMPONENT examples EXCLUDE_FROM_ALL) # a MODULE is a LIBRARY
 if(TARGET MQ2Python)
   install(TARGETS MQ2Python LIBRARY DESTINATION plugins COMPONENT examples EXCLUDE_FROM_ALL) # a MODULE is a LIBRARY
+  if(WIN32)
+    install(FILES $<TARGET_RUNTIME_DLLS:MQ2Python> DESTINATION . COMPONENT examples EXCLUDE_FROM_ALL)
+  endif()
 endif()
 install(TARGETS ExampleUpscaler LIBRARY DESTINATION upscalers/example COMPONENT examples EXCLUDE_FROM_ALL)
 
