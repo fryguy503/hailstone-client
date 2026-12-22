@@ -192,11 +192,18 @@ static void PythonCommand(void*, const char* args) {
     } else if (verb == "list") {
         ReapFinished();
         if (!g_rt) return;
-        std::lock_guard<std::mutex> lk(g_rt->mu);
-        if (g_rt->scripts.empty()) {
+        /* Copy what to print under the lock, then print with it released: WriteChatf reaches the
+         * client's chat hooks, which call our own OnIncomingPluginScriptChat -> PushEvent -> mu.
+         * Writing while holding mu re-enters it on this thread (and hangs or crashes the client). */
+        std::vector<std::pair<std::string, std::string>> out;
+        {
+            std::lock_guard<std::mutex> lk(g_rt->mu);
+            for (Script* s : g_rt->scripts) out.emplace_back(s->name, s->path);
+        }
+        if (out.empty()) {
             WriteChatf("HSPython: no Python scripts running");
         } else {
-            for (Script* s : g_rt->scripts) WriteChatf("HSPython: %s (%s)", s->name.c_str(), s->path.c_str());
+            for (const auto& [name, path] : out) WriteChatf("HSPython: %s (%s)", name.c_str(), path.c_str());
         }
     } else if (verb == "version") {
         WriteChatf("HSPython: Python %s", Interface::IsUp() ? Interface::Version() : "(not started)");

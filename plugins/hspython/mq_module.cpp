@@ -278,7 +278,11 @@ static PyObject* mq_spawns(PyObject*, PyObject*) {
 /* mq.delay(ms[, condition]): yield the tick, sleep ms milliseconds (5 ms slices so /python stop is seen), calling
  * condition() each slice if given and stopping early when it is true, then wait for the next tick. Raises SystemExit
  * when the plugin or the script is being stopped. Returns True when the delay elapsed, or the condition was met,
- * False when a condition was given and the time ran out first. */
+ * False when a condition was given and the time ran out first.
+ *
+ * The tick is given back BEFORE each sleep: holding it across the sleep makes the client's OnPulse wait out its
+ * lend timeout every frame (the game stutters at a few frames a second and ignores input). With a condition the
+ * script takes a fresh tick for each check, then drops it again before the next 5 ms slice. */
 static PyObject* mq_delay(PyObject*, PyObject* args, PyObject* kwds) {
     static const char* kwlist[] = {"ms", "condition", nullptr};
     double ms = 10.0;
@@ -286,21 +290,50 @@ static PyObject* mq_delay(PyObject*, PyObject* args, PyObject* kwds) {
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "d|O", const_cast<char**>(kwlist), &ms, &cond)) return nullptr;
     if (ms < 0) ms = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds((long long)ms);
+    const bool has_cond = (cond != Py_None);
     bool stop = false;
-    bool cond_met = (cond == Py_None);
+    bool cond_met = !has_cond;
+    bool in_tick = InTick();
+
+    auto enter = [&]() -> bool {
+        if (in_tick) return true;
+        bool ok;
+        Py_BEGIN_ALLOW_THREADS
+        ok = EnterTick();
+        Py_END_ALLOW_THREADS
+        if (!ok) return false;
+        in_tick = true;
+        return true;
+    };
+    auto leave = [&]() {
+        if (in_tick) {
+            if (InTick()) LeaveTick();
+            else tl_in_tick = false; /* stale grant: EnterTick had marked it */
+            in_tick = false;
+        }
+    };
 
     for (;;) {
-        if (!cond_met) {
+        if (has_cond && !cond_met) {
+            /* The condition may call the host (mq.parse and friends), so it runs inside a tick. */
+            if (!enter()) {
+                PyErr_SetNone(PyExc_SystemExit);
+                return nullptr;
+            }
             PyObject* r = PyObject_CallNoArgs(cond);
-            if (!r) return nullptr;
+            if (!r) {
+                leave();
+                return nullptr;
+            }
             int t = PyObject_IsTrue(r);
             Py_DECREF(r);
-            if (t < 0) return nullptr;
-            if (t) {
-                cond_met = true;
-                break;
+            if (t < 0) {
+                leave();
+                return nullptr;
             }
+            if (t) cond_met = true;
         }
+        if (has_cond && cond_met) break;
         if (StopRequested()) {
             stop = true;
             break;
@@ -309,20 +342,17 @@ static PyObject* mq_delay(PyObject*, PyObject* args, PyObject* kwds) {
         if (now >= deadline) break;
         auto slice = deadline - now;
         if (slice > std::chrono::milliseconds(5)) slice = std::chrono::milliseconds(5);
+        leave(); /* the client gets the lock while we sleep */
         Py_BEGIN_ALLOW_THREADS
         std::this_thread::sleep_for(slice);
         Py_END_ALLOW_THREADS
     }
     if (stop) {
+        leave();
         PyErr_SetNone(PyExc_SystemExit);
         return nullptr;
     }
-    if (InTick()) LeaveTick();
-    bool ok;
-    Py_BEGIN_ALLOW_THREADS
-    ok = EnterTick();
-    Py_END_ALLOW_THREADS
-    if (!ok) {
+    if (!enter()) {
         PyErr_SetNone(PyExc_SystemExit);
         return nullptr;
     }
