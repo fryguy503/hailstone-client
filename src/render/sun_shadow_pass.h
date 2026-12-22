@@ -23,7 +23,8 @@ struct SceneLighting;
 
 class SunShadows {
 public:
-    virtual ~SunShadows() = default;
+    // Keep destruction in the Vulkan module. An inline definition can pull its vtable into the host.
+    virtual ~SunShadows();
     // Plans this frame's copies and passes (work); puts every cascade's view in `lighting` and its scissor in `vk`.
     // After the characters are posed and the objects prepared. `distance`: how far from the camera shadows are drawn;
     // `wind`: this frame's (SceneLighting::wind).

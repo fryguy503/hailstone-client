@@ -28,6 +28,8 @@ std::string_view movers_setting() {
 
 } // namespace
 
+SunShadows::~SunShadows() = default;
+
 void SunShadows::plan(VkContext& vk, const ShadowCamera& camera, const glm::vec3& to_light, float distance,
                       const ZoneRenderer& zone, const ActorRenderer* actors, const ObjectRenderer* objects,
                       const glm::vec4& wind, SceneLighting& lighting) {
