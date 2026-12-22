@@ -1178,7 +1178,8 @@ if(HAILSTONE_PYTHON_PLUGIN)
   find_package(Python3 3.10 COMPONENTS Development.Embed QUIET)
   if(Python3_FOUND)
     add_library(MQ2Python MODULE plugins/python/PythonPlugin.cpp plugins/python/PythonInterface.cpp
-                               plugins/python/PythonThread.cpp plugins/python/mq_module.cpp)
+                               plugins/python/PythonThread.cpp plugins/python/PythonSandbox.cpp
+                               plugins/python/mq_module.cpp)
     target_include_directories(MQ2Python PRIVATE sdk plugins/python)
     target_link_libraries(MQ2Python PRIVATE Python3::Python)
     if(MSVC)

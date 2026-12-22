@@ -53,6 +53,7 @@ struct Event {
 struct Script {
     std::string name;
     std::string path;
+    std::string config_dir; /* this script's settings folder, scripts/config/<name>/ */
     std::string args;
     std::thread thread;
     std::atomic<bool> stop{false};

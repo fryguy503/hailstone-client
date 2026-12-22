@@ -19,6 +19,7 @@
  * thread is lent), as the SDK's Threads section requires.
  */
 #include "PythonCommon.h"
+#include "PythonSandbox.h"
 #include "PythonInterface.h"
 #include "PythonThread.h"
 
@@ -65,13 +66,21 @@ static bool FileExists(const std::string& p) {
     return f != nullptr;
 }
 
+/* Scripts live in scripts/python only: /python run takes a bare script name, never a
+ * path (the same rule the Lua loader enforces). A name runs <name>.py or
+ * <name>/__init__.py, inside the folder. */
+static std::string NormalizeScriptArg(const std::string& arg) {
+    if (!HasPyExt(arg)) return arg;
+    return arg.substr(0, arg.size() - 3);
+}
+
 static std::string ResolveScript(const std::string& arg) {
-    /* An explicit path (absolute, or relative to the working directory) is used as given. */
-    if (FileExists(arg)) return arg;
+    std::string name = NormalizeScriptArg(arg);
+    if (!IsValidScriptName(name)) return std::string();
     std::string dir = ScriptsDir();
-    std::string c = dir + "/" + arg + (HasPyExt(arg) ? "" : ".py");
+    std::string c = dir + "/" + name + ".py";
     if (FileExists(c)) return c;
-    c = dir + "/" + arg + "/__init__.py";
+    c = dir + "/" + name + "/__init__.py";
     if (FileExists(c)) return c;
     return std::string();
 }
@@ -99,6 +108,21 @@ static void ReapFinished() {
     }
 }
 
+/* Install the Lua-equivalent sandbox once, after the interpreter starts. Scripts
+ * get scripts/python and scripts/python_modules read-only plus their own
+ * scripts/config/<name>/ folder; network, subprocess and outside paths are refused. */
+static void EnsureSandbox() {
+    static bool installed = false;
+    if (installed) return;
+    std::string dir = ScriptsDir();
+    std::string modules;
+    size_t slash = dir.find_last_of("/\\");
+    if (slash != std::string::npos) modules = dir.substr(0, slash + 1) + "python_modules";
+    PyGILState_STATE gil = PyGILState_Ensure();
+    if (SandboxInstall(dir, modules)) installed = true;
+    PyGILState_Release(gil);
+}
+
 static bool StartScript(const std::string& arg, const std::string& args) {
     if (!g_rt) return false;
     ReapFinished();
@@ -111,13 +135,16 @@ static bool StartScript(const std::string& arg, const std::string& args) {
         WriteChatf("MQ2Python: Python is not available");
         return false;
     }
+    EnsureSandbox();
     Script* s = new Script();
     s->path = path;
     s->args = args;
-    size_t slash = path.find_last_of("/\\");
-    std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
-    if (HasPyExt(base)) base = base.substr(0, base.size() - 3);
-    s->name = base;
+    s->name = NormalizeScriptArg(arg);
+    if (!PrepareScript(s)) {
+        WriteChatf("MQ2Python: cannot create the config folder for %s", s->name.c_str());
+        delete s;
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lk(g_rt->mu);
         g_rt->scripts.push_back(s);

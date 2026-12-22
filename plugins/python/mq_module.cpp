@@ -443,6 +443,12 @@ static PyObject* mq_events(PyObject*, PyObject*) {
     return list;
 }
 
+/* mq.config_dir(): the running script's own settings folder, scripts/config/<name>/.
+ * Scripts may read and write only there (and read scripts/python, python_modules). */
+static PyObject* mq_config_dir(PyObject*, PyObject*) {
+    return PyUnicode_FromString(tl_script ? tl_script->config_dir.c_str() : "");
+}
+
 /* mq.script_name(): the running script's file stem. */
 static PyObject* mq_script_name(PyObject*, PyObject*) {
     return PyUnicode_FromString(tl_script ? tl_script->name.c_str() : "");
@@ -518,6 +524,8 @@ static PyMethodDef mq_methods[] = {
     {"unregister_event", (PyCFunction)mq_unregister_event, METH_VARARGS,
      "unregister_event(name) -> bool"},
     {"events", (PyCFunction)mq_events, METH_NOARGS, "events() -> list[str]\n-- registered event names"},
+    {"config_dir", (PyCFunction)mq_config_dir, METH_NOARGS,
+     "config_dir() -> str\n-- this script's settings folder (scripts/config/<name>/)"},
     {"script_name", (PyCFunction)mq_script_name, METH_NOARGS, "script_name() -> str"},
     {"script_args", (PyCFunction)mq_script_args, METH_NOARGS, "script_args() -> str"},
     {"get_args", (PyCFunction)mq_get_args, METH_NOARGS, "get_args() -> list[str]"},

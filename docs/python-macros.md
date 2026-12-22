@@ -86,6 +86,7 @@ Use `mq.stopping()` in long loops, or let `mq.delay` raise `SystemExit`, so `/py
 | `register_event(name, kind, pattern, callback)` | `None` | Call `callback(text)` for queued events of `kind` whose text matches the glob `pattern`. `kind` is `"chat"`, `"plugin_chat"` or `"zoned"` (alias `"zone"`). `pattern` `""` matches everything; `*` and `?` are globs. |
 | `unregister_event(name)` | `bool` | Remove a handler; `True` if one was removed. |
 | `events()` | `list[str]` | Registered event names. |
+| `config_dir()` | `str` | This script's own settings folder, `scripts/config/<script name>/`. The only folder a script may write to. |
 | `script_name()` | `str` | The running script's name. |
 | `script_args()` | `str` | The arguments after the script on `/python run`. |
 | `stopping()` | `bool` | `True` once `/python stop` was asked for or the macro is shutting down. |
@@ -103,4 +104,23 @@ callback.
 - Hailstone's plugin SDK exposes chat, commands, parsing, player/spawn and zone events; MacroQuest TLO
   bindings with no Hailstone equivalent are not present.
 - Files: `plugins/python/PythonPlugin.cpp` (plugin entry and `/python`), `PythonThread.cpp` (threads,
-  tick lending, events), `PythonInterface.cpp` (interpreter), `mq_module.cpp` (the `mq` module).
+  tick lending, events), `PythonInterface.cpp` (interpreter), `mq_module.cpp` (the `mq` module),
+  `PythonSandbox.cpp` (the script sandbox).
+
+## Script folders and sandbox
+
+Python scripts follow the same rules as Lua scripts:
+
+- `/python run` takes a bare script name, never a path: `<name>.py` or `<name>/__init__.py` inside
+  `scripts/python/`. Names are checked like Lua's: no separators, drive letters, `..`, leading/trailing
+  dots, or Windows device names.
+- Shared helper modules import from `scripts/python_modules/` (read-only), beside `scripts/lua_modules/`.
+- Each script can read and write only its own settings folder `scripts/config/<script name>/`, reached
+  with `mq.config_dir()`. Relative paths passed to `open()` or `pathlib` resolve there, as `mq.configDir`
+  does for Lua. Files are limited like Lua's settings: 8 MiB per file, 1000 files and 64 MiB per folder.
+- Everything else is refused with `PermissionError`, including paths reached through links or other
+  spellings, writes outside the script's folder, imports of `subprocess`, `socket`, `ctypes`, `msvcrt`,
+  `winreg`, `http`/`urllib`, and the matching `os` process/network calls. The sandbox is a CPython audit
+  hook installed for the life of the interpreter; the read-only Python runtime's own files are allowed
+  so the standard library can import.
+
