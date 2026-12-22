@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/box_ui_call.h"
 #include "app/nameplate_manager_settings.h"
 
 // The `hs` table of the Lua UI packs (ui/<pack>): the scripts are written against the original client's
@@ -37,6 +38,7 @@
 #include "game/pet_buttons.h"
 #include "game/spell_slot_colors.h"
 #include "mq/tlo.h"
+#include "net/box_stream.h"
 #include "net/market_packets.h"
 #include "plugin/consent.h"
 #include "ui/ui_packs.h"
@@ -116,6 +118,10 @@ struct UiHost {
     std::function<std::string(int bar, int button)> hot_button_label;
     // A quick right click on a hotbutton (0x54fc10: a social's stop or editor, an item's use, ...).
     std::function<void(int bar, int button)> hot_button_menu;
+    // While a window shows a headless box (step 4c): a key command (game::KeyCommand) its windows' clicks stand for,
+    // sent to the box instead of acting on the shown copy; true when a box is shown (sent, or refused with its
+    // message; -1 refuses an action the box takes no key for yet). Empty or false: no box, act as usual.
+    std::function<bool(int command)> box_key;
     // The hotbutton CCursorAttachment carries (dragged from the Actions or AA window or off a bar; a click on a
     // hotbutton puts it there), putting a button on bar 0..9, button 0..11 of the bar's current page (saved), and
     // the text a button shows wherever it is (its label, or the skill / spell / menu name).
@@ -123,6 +129,9 @@ struct UiHost {
     // A spell picked up in the spell book (CCursorAttachment type 1, its index the book slot): a click on a gem
     // memorizes it there. It goes when the memorize is sent or the book closes.
     std::optional<int> cursor_spell;
+    // A shown headless box's cursor (net::box::UiFrame::cursor: a hot button or book spell picked up in its windows),
+    // which the display draws at its mouse (hs.CursorAttachment); set while a box is shown, else none.
+    std::optional<net::box::UiCursor> box_cursor;
     int cursor_serial = 0; // counts what is put on the cursor
     std::function<void(int bar, int button, const game::HotButton& b)> set_hot_button;
     std::function<std::string(const game::HotButton& b)> button_label;
@@ -177,6 +186,25 @@ struct UiHost {
     bool pick_class_color(std::uint32_t class_id);
     std::function<void(const std::string& line)> submit_chat;    // a typed line (CEverQuest::InterpretCmd)
     std::function<void(const game::ItemLink& link)> click_link;  // an item link clicked in chat
+    // A box shown (the remote windows, docs/research/headless-boxes.md): it owns the chat settings, so a chat tab's
+    // menu opens in the box, and a chat link that asks the server (an item's 27, an achievement's) goes through it.
+    // True when sent there (nothing opens here). Unset: the window's own.
+    std::function<bool(int tab, bool modern, float x, float y)> box_chat_menu;
+    std::function<bool(int kind, const std::string& data)> box_chat_link;
+    // A box shown: a call of the display's own windows that acts on the character goes to the box (app/box_ui_call.h,
+    // forward_ui_call), and a target the map or the find window picked is the box's. True when sent there.
+    std::function<bool(const UiCall& call)> box_call;
+    // A box shown, its windows drawn here: whether `screen` is one the box draws (any but the display's own,
+    // app/box_windows.h kDisplayScreens), counted as presented so the display's C++ fallback of it is not drawn.
+    std::function<bool(std::string_view screen)> box_presents;
+    std::function<bool(std::uint32_t spawn)> box_target;
+    // A box drawing for a display: whether `screen` is one of the display's windows (app/box_windows.h
+    // kDisplayScreens), counted as drawn so the box's menus offer it; showing one there; and running a key of the
+    // display's (a display window's toggle, the EQ menu's Map row). Asked of the display (net::box::DisplayRequest).
+    // Unset: the window's own.
+    std::function<bool(std::string_view screen)> display_presents;
+    std::function<void(std::string_view screen)> display_show;
+    std::function<void(int command)> display_key;
     float heading = 0.0f;                   // the player's heading, 0..512 (the compass and the map)
     // The map (app/lua_ui_map.cpp): the zone the player is in, the player's feet in world coordinates
     // (game/coords.h) and the zone's box, the terrain's min / max (pinstSceneGraph +0x50, game/collision.h
@@ -651,9 +679,21 @@ public:
                      const std::filesystem::path& seed);
     // Writes the character's file when a window moved or was shown or hidden.
     bool save_layout();
+    // The character's UI.ini not written (ui::UiIni::set_read_only): a window showing a box, whose file it is.
+    void set_layout_read_only(bool on);
     std::string character_layout_settings() const;
     void reload_imported_layout();
     void reload_chat_colors();
+    // The chat windows' layout as the character's UI ini keeps it ([ChatManager] keys and values), and a revision that
+    // moves with every change: what a box sends its display. On the display, a box's layout taken in place of its own
+    // (kept apart, never saved: the box saves the character's).
+    std::uint64_t chat_layout_revision() const;
+    std::vector<std::pair<std::string, std::string>> chat_layout() const;
+    void take_chat_layout(const std::vector<std::pair<std::string, std::string>>& entries);
+    // In a box: a chat tab's menu opened at x, y, and a chat link acted on, as the display asked (net::box::CommandKind
+    // ChatMenu, ChatLink).
+    void open_chat_menu(int tab, bool modern, float x, float y);
+    void chat_link(int kind, const std::string& data);
     void clear_layout_profile_undo();
     // The character's UI ini load_layout read (empty before one).
     const std::filesystem::path& layout_file() const;
@@ -672,6 +712,10 @@ bool run_notify_command(UiHost& host, UiApi* api, std::string_view args);
 // MQ's window methods read in a line (mq::Context::window_act): LeftMouseUp / RightMouseUp go as /notify sends
 // them, DoOpen / DoClose show or hide the stock window. Held to the caller's 'actions' capability.
 bool run_window_act(UiHost& host, UiApi* api, std::string_view window, std::string_view child, std::string_view action);
+// What the mouse carries (MQ's Cursor reads), in hs.CursorAttachment's order (app/lua_ui.cpp): a held item, a hot
+// button, a spell from the book, then money. nullopt out of the world or with nothing held. UiHost's state alone: the
+// window and a box answer it the same way.
+std::optional<mq::CursorHold> cursor_hold(const UiHost& host);
 
 // The chat keys (game/chat_input.h; app/lua_ui_chat.cpp): the active chat window's input takes the keyboard with
 // `text` added (hs.ChatTakeFocus), and the chat buffer is cleared (slots 479 / 480).
@@ -727,5 +771,12 @@ bool use_ability(UiHost& h, mq::AbilityKind kind, std::string_view name);
 // /doability <name> (Hailstone's extension): the player's ability of that name, as use_ability finds it, trying a
 // skill first, then a discipline, then an activated AA. nullopt when none matches, else whether it was used.
 std::optional<bool> use_ability_named(UiHost& h, std::string_view name);
+
+// At the top of a call that may act on the character (app/box_ui_call.h): with the host's box_call set and the call
+// one box_forwarded_call names, its arguments (nil, booleans, numbers, strings) go to the box and it returns true,
+// with true on the Lua stack as its one result; otherwise false and the call runs here.
+bool forward_ui_call(lua_State* L, UiHost& h, std::string_view name);
+// In a box: the display's call run as its own windows would (hs.<name> with the arguments). False when it is not one.
+bool run_ui_call(lua_State* L, const UiCall& call);
 
 } // namespace hailstone::app

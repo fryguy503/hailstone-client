@@ -91,10 +91,6 @@ struct SkyResources {
     std::unique_ptr<CloudRenderer> clouds;
 };
 
-float outdoor_brightness(float hour) {
-    return 0.3f + 0.7f * assets::sky_light_level(assets::sky_level(hour));
-}
-
 SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::filesystem::path& shader_dir,
                          const GameDir* game, std::string_view zone, Cache* cache)
     : SkyRenderer(vk) {

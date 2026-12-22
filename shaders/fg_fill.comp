@@ -2,22 +2,51 @@
 
 // Frame generation, step 2: the motion at every place at the in-between time. A place step 1 marked takes its
 // winner's; a place none marked shows something this frame does not, because it is being covered between the frames
-// (or a surface stretched between its pixels): it takes the motion of the farthest mark near it (the background's),
-// flagged so step 3 takes it from the last frame alone.
+// (or a surface stretched between its pixels): a hole, whose depth is the farthest mark near it (the background's),
+// whose motion is the camera's at that depth (or far depth with no mark), flagged so step 3 takes it from the last
+// frame alone.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 2, r32ui) uniform readonly uimage2D key_img;
 layout(set = 0, binding = 3, r32ui) uniform readonly uimage2D field_img;
-layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D motion_t; // xy the motion, z 1 where filled (0.25 a
-                                                                          // crack), w the depth it is of (reverse Z;
-                                                                          // 0 the sky, or none in a hole)
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D motion_t; // xy the motion, z: 0 normal, 0.25 crack,
+                                                                          // 1 hole with a mark, 2 hole without one,
+                                                                          // 3 hole without one and no analytic motion;
+                                                                          // w the depth it is of (reverse Z; 0 valid
+                                                                          // sky/far)
 
 layout(push_constant) uniform Push {
     ivec2 size;
     float t;
     uint pass;
+    mat4 reproject; // this frame's clip space (unjittered) to the last frame's
+    vec2 jitter;    // this frame's jitter in NDC
 } pc;
+
+// Analytic camera motion at `uv` and reverse-Z depth `d`, from this frame back to the last, in UV (the convention
+// temporal_prep.frag's motion uses: current -> previous). False when the point was behind the last camera or the
+// result is not finite.
+bool camera_motion(vec2 uv, float d, out vec2 m) {
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - pc.jitter;
+    vec4 prev = pc.reproject * vec4(ndc, d, 1.0);
+    if (!(prev.w > 1e-6) || any(isnan(prev)) || any(isinf(prev))) return false;
+    vec2 moved = prev.xy / prev.w - ndc;
+    m = vec2(moved.x * 0.5, -moved.y * 0.5);
+    return !any(isnan(m)) && !any(isinf(m));
+}
+
+// The hole's motion at midpoint UV `uv`: step 3 samples this frame at uc = uv - 0.5 * m and the last at
+// up = uv + 0.5 * m, so the motion stored is the one at the current-frame point uc.
+bool hole_motion(vec2 uv, float d, out vec2 m) {
+    const int kIterations = 2;
+    vec2 uc = uv;
+    for (int i = 0; i < kIterations; ++i) {
+        if (!camera_motion(uc, d, m)) return false;
+        uc = uv - 0.5 * m;
+    }
+    return camera_motion(uc, d, m);
+}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -50,15 +79,15 @@ void main() {
         imageStore(motion_t, p, vec4(unpackHalf2x16(imageLoad(field_img, q).r), 0.25, max(d1, d2)));
         return;
     }
-    // The farthest (least key) of the marks bordering it, looked for in eight directions at growing distances: a hole is as wide
-    // as half of how far the background moves against what covers it (tens of pixels as the camera turns past a
-    // still character). None: no motion, still flagged (the last frame shows what is here; this one's pixel at the
-    // same place is what covers it).
+    // The farthest (least key) of the marks bordering it, looked for in eight directions out to 32 pixels: only its
+    // depth is taken, to pick the background's depth rather than whatever covers it. The hole is as wide as half of
+    // how far the background moves against what covers it (tens of pixels as the camera turns past a still
+    // character); its motion is the camera's at that depth, not that border pixel's constant motion.
     const int kRadii[10] = int[](1, 2, 3, 4, 6, 8, 12, 16, 24, 32);
     const ivec2 kDirs[8] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1),
                                    ivec2(1, -1), ivec2(-1, -1));
     uint best = 0xffffffffu;
-    vec2 m = vec2(0.0);
+    vec2 mark_m = vec2(0.0);
     // Of each direction's first mark (what borders the hole there), the farthest.
     for (int d = 0; d < 8; ++d)
         for (int r = 0; r < 10; ++r) {
@@ -68,9 +97,25 @@ void main() {
             if (k == 0u) continue;
             if (k < best) {
                 best = k;
-                m = unpackHalf2x16(imageLoad(field_img, q).r);
+                mark_m = unpackHalf2x16(imageLoad(field_img, q).r);
             }
             break;
         }
-    imageStore(motion_t, p, vec4(m, 1.0, best != 0xffffffffu ? uintBitsToFloat(best - 1u) : 0.0));
+    vec2 uv = (vec2(p) + 0.5) / vec2(pc.size);
+    if (best != 0xffffffffu) {
+        float d = uintBitsToFloat(best - 1u);
+        vec2 m;
+        if (!hole_motion(uv, d, m)) m = mark_m;
+        imageStore(motion_t, p, vec4(m, 1.0, d));
+    } else {
+        // No mark near: far depth 0 (sky) is still a real depth, and the camera still moves it. z = 2 says no mark
+        // was found, so depth 0 is not mistaken for a marked one.
+        vec2 m;
+        if (!hole_motion(uv, 0.0, m)) {
+            // z = 3 means no-mark hole with no analytic motion; never silent m=0.
+            imageStore(motion_t, p, vec4(0.0, 0.0, 3.0, 0.0));
+            return;
+        }
+        imageStore(motion_t, p, vec4(m, 2.0, 0.0));
+    }
 }

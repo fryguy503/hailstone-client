@@ -1639,6 +1639,36 @@ TEST_CASE("mock server: stationary position reports let the zone set AFK") {
     }));
 }
 
+TEST_CASE("mock server: the update that says the player stopped skips the multi-buffer's hold") {
+    // The same deliberate change: the zone's 150 ms hold would keep the stop from the server for that long too.
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.session.hold_time = 150ms; // the zone's, as the original's
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    clock.hold();
+    rig.step();
+    auto& updates = rig.server.client_updates;
+    glm::vec3 p(-90.0f, -270.0f, 4.0f);
+    auto run = [&](float speed_run) {
+        rig.conn.set_speed_run(speed_run);
+        p.x += 1.0f;
+        rig.conn.set_player_motion(p, 100.0f, glm::vec3(speed_run, 0.0f, 0.0f), true);
+    };
+    // A running update waits out the hold (the clock is held: it goes once the clock passes it).
+    run(1.0f);
+    clock.advance(1300ms);
+    rig.run_for(50ms);
+    clock.advance(200ms);
+    REQUIRE(rig.until([&] { return !updates.empty() && updates.back().motion.animation == 40; }));
+    const std::size_t sent = updates.size();
+    // The stop: on the wire with the clock still held.
+    run(0.0f);
+    REQUIRE(rig.until([&] { return updates.size() == sent + 1; }));
+    CHECK(updates.back().motion.animation == 0);
+}
+
 TEST_CASE("mock server: the update that says the player stopped goes out at once, not at the next 280 ms slot") {
     // A deliberate change (GameConnection::set_send_stop_at_once): other clients step the player on at its last
     // SpeedRun until an update says it stopped, so held for the interval they saw it run past where it stopped.
@@ -1857,6 +1887,55 @@ TEST_CASE("GameConnection: local chat groups validate together and filter their 
 }
 
 // ---------------------------------------------------------------- zoning
+
+TEST_CASE("game files: connections given one load share it; a reload is the connection's own") {
+    Rig rig; // (its game folder, and a connection that loaded its own)
+    const auto files = net::GameFiles::load(rig.game);
+    auto options = quick_options();
+    options.files = files;
+    net::GameConnection a(rig.game, options);
+    net::GameConnection b(rig.game, options);
+    CHECK(a.game_files() == files);
+    CHECK(b.game_files() == files);
+    CHECK(&a.strings() == &files->strings);
+    CHECK(&b.strings() == &files->strings);
+    CHECK(&a.spell_table() == files->spells.get());
+    CHECK(&b.character_property_sets() == &files->property_sets);
+    CHECK(a.world().height_tables == files->heights);
+    CHECK(rig.conn.game_files() != files); // given none: its own load
+    REQUIRE(rig.conn.game_files());
+    // The server's files came (ClientApp's reload): read again from the folder, for that connection alone.
+    a.reload_game_files();
+    CHECK(a.game_files() != files);
+    CHECK(b.game_files() == files);
+}
+
+TEST_CASE("mock server: a connection that presents nothing keeps no cue past its update") {
+    auto options = quick_options();
+    options.presentation = false;
+    Rig rig(MockConfig::standard(), std::move(options));
+    REQUIRE(rig.to_zone());
+    CHECK_FALSE(rig.conn.presentation());
+    CHECK(rig.conn.take_weather().empty()); // (a window has the zone's weather here)
+
+    // Switched on (a copy drawn): kept for the take, as a window's.
+    rig.conn.set_presentation(true);
+    rig.server.zone.send_reliable(encode(Weather{1, 7, 0}));
+    std::vector<Weather> got;
+    REQUIRE(rig.until([&] {
+        got = rig.conn.take_weather();
+        return !got.empty();
+    }));
+    CHECK(got.front().kind == 1);
+
+    // Off again: what is queued goes at once, and what comes later at the end of the update that brought it.
+    rig.conn.receive_zone_packet_for_test(encode(Weather{1, 7, 0}));
+    rig.conn.set_presentation(false);
+    CHECK(rig.conn.take_weather().empty());
+    rig.conn.receive_zone_packet_for_test(encode(Weather{1, 7, 0}));
+    rig.conn.update();
+    CHECK(rig.conn.take_weather().empty());
+}
 
 TEST_CASE("mock server: zoning discards queued weather from the departing zone") {
     Rig rig;
@@ -3055,6 +3134,7 @@ TEST_CASE("mock server: a rider keeps its mount buff while the next zone builds 
     std::filesystem::create_directories(rig.dir.path() / "Resources");
     std::ofstream(rig.dir.path() / "Resources" / "BaseData.txt") << "60^15^500^800^300^3^5^0.75^14^1.25\n";
     rig.game.rescan();
+    conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
     auto spells = std::make_shared<game::SpellTable>();
     REQUIRE(spells->parse(mq_test::spell_line({{0, std::to_string(summon_spell)}, {1, "Fixture Mount"},
                                              {86, "113"}, {16, "1"}, {17, "10"}})) == 1);
@@ -4543,4 +4623,72 @@ TEST_CASE("mock server: /time reports the advancing game hour and the local time
     CHECK(lines[0].text.ends_with("December 28, 3200 - 1 PM"));
     CHECK(lines[1].text.starts_with("LOCAL "));
     CHECK(lines[1].text.size() > std::strlen("LOCAL "));
+}
+
+TEST_CASE("mock server: an item preview request is answered with the held item; an unknown id gets nothing") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    const net::Item* sword = rig.conn.inventory().at(net::ItemSlot::possessions(net::kSlotPrimary));
+    REQUIRE(sword);
+    // Alt + right click (Send_OP_ItemPreviewRequest): the mock answers on the same opcode, as EQEmu's
+    // Handle_OP_ItemPreview, and the preview has the item.
+    rig.conn.preview_item(sword);
+    CHECK(rig.conn.item_preview().open);
+    REQUIRE(rig.until([&] { return rig.server.item_previews == 1; }));
+    REQUIRE(rig.until([&] { return rig.conn.item_preview().item.has_value(); }));
+    CHECK(rig.conn.item_preview().item->id == 1001);
+    CHECK(rig.conn.item_preview().item->name == "Short Sword");
+
+    // An id the character does not hold: no answer, the count stays.
+    rig.conn.preview_item_id(999999);
+    CHECK_FALSE(rig.until([&] { return rig.server.item_previews != 1; }, std::chrono::milliseconds(300)));
+}
+
+TEST_CASE("mock server: a character's spells fill its book and gems in order; a report's text is kept") {
+    MockConfig config = MockConfig::standard();
+    config.characters[0].spells = {200, 14};
+    std::vector<std::string> said;
+    config.on_report = [&](const std::string& text) { said.push_back(text); };
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.conn.profile());
+    const auto& p = *rig.conn.profile();
+    REQUIRE(p.mem_spells.size() >= 3);
+    CHECK(p.mem_spells[0] == 200);
+    CHECK(p.mem_spells[1] == 14); // (Strike: a nuke, which needs its target in sight)
+    CHECK(p.mem_spells[2] == 0xffffffffu);
+    REQUIRE(p.spell_book.size() >= 3);
+    CHECK(p.spell_book[0] == 200);
+    CHECK(p.spell_book[1] == 14);
+    CHECK(p.spell_book[2] == 0xffffffffu);
+
+    rig.conn.send_command("/report Guard_Bob");
+    REQUIRE(rig.until([&] { return rig.server.reports.size() == 1; }));
+    CHECK(rig.server.reports[0].starts_with("Guard_Bob|Gennro|"));
+    REQUIRE(said.size() == 1);
+    CHECK(said[0] == rig.server.reports[0]);
+}
+
+TEST_CASE("mock server: with xtarget_slots the extended target list is sent at zone-in and a slot request answered") {
+    MockConfig config = MockConfig::standard();
+    config.xtarget_slots = 5;
+    Rig rig(std::move(config));
+    REQUIRE(rig.to_zone());
+    REQUIRE(rig.until([&] { return rig.conn.xtargets().slots.size() == 5; }));
+    CHECK(rig.conn.xtargets().slots[0].spawn_id == 0);
+    // A specific NPC by name (as /xtarget set 1 Guard_Bob, or the window's "set current target"): its spawn.
+    std::uint32_t bob = 0;
+    for (const auto& [id, s] : rig.conn.world().spawns)
+        if (s.name == "Guard_Bob") bob = id;
+    REQUIRE(bob != 0);
+    rig.conn.xtarget_request(0, 3, "Guard_Bob");
+    REQUIRE(rig.until([&] { return rig.conn.xtargets().slots[0].spawn_id == bob; }));
+    CHECK(rig.conn.xtargets().slots[0].name == "Guard_Bob");
+    CHECK(rig.conn.xtargets().slots[0].status != 0);
+    // A name not in the zone: the slot comes back empty (and a specific NPC slot turns back into an auto hater).
+    const int before = rig.server.xtarget_requests;
+    rig.conn.xtarget_request(1, 3, "Nobody_Here");
+    REQUIRE(rig.until([&] { return rig.server.xtarget_requests == before + 1; }));
+    REQUIRE(rig.until([&] { return rig.conn.xtargets().slots[1].type == 1; }));
+    CHECK(rig.conn.xtargets().slots[1].spawn_id == 0);
 }

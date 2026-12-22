@@ -498,3 +498,43 @@ TEST_CASE("cursor attachment: coin on the cursor is reported with its type and c
     lua_close(L);
     ImGui::DestroyContext(ctx);
 }
+
+TEST_CASE("cursor attachment: a shown box's hot button or book spell is drawn from its frame's record, at this mouse") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    Rig rig(MockConfig::standard());
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    app::UiApi api(host);
+    lua_State* L = luaL_newstate();
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    for (int t = 0; t < 4; ++t)
+        if (conn.cursor_coins()[static_cast<std::size_t>(3 - t)]) conn.inventory_money_button(t, -1, nullptr);
+    REQUIRE(run(L, "return hs.CursorAttachment()") == "nil");
+
+    // The box's /hotbutton social: its face, with its label (no icon: a social's face is its label).
+    host.box_cursor = net::box::UiCursor{net::box::UiCursorKind::HotButton, net::box::UiCursorIcon::None, 0, "Pull"};
+    CHECK(run(L, "return hs.CursorAttachment().button") == "true");
+    CHECK(run(L, "return hs.CursorAttachment().text") == "Pull");
+    CHECK(run(L, "return hs.CursorAttachment().bgRect ~= nil") == "true");
+    CHECK(run(L, "return hs.CursorAttachment().spell") == "nil");
+    // A book spell: its name, not a button's face.
+    host.box_cursor = net::box::UiCursor{net::box::UiCursorKind::BookSpell, net::box::UiCursorIcon::Spell, 3, "Strike"};
+    CHECK(run(L, "return hs.CursorAttachment().spell") == "Strike");
+    CHECK(run(L, "return hs.CursorAttachment().button") == "nil");
+    // An item held (the copy's cursor) is drawn over it: the box holds one thing at a time, and the item is the
+    // server's.
+    CHECK(run(L, "return hs.ClickSlot(13, nil, 'left')") == "true"); // (the sword: one, so no quantity asked)
+    REQUIRE(conn.inventory().cursor() != nullptr);
+    CHECK(run(L, "return hs.CursorAttachment().spell") == "nil");
+    host.box_cursor.reset();
+
+    lua_close(L);
+    ImGui::DestroyContext(ctx);
+}

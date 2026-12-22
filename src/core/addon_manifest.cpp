@@ -110,16 +110,6 @@ std::nullopt_t fail(std::string* error, std::string why) {
 
 } // namespace
 
-bool addon_name_ok(std::string_view name) {
-    if (name.empty() || name.size() > 32) return false;
-    for (std::size_t i = 0; i < name.size(); ++i) {
-        const char c = name[i];
-        const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        if (!alnum && (i == 0 || (c != '-' && c != '_'))) return false;
-    }
-    return true;
-}
-
 std::optional<std::vector<std::string>> parse_addon_tlo_list(std::string_view text) {
     const auto first = text.find_first_not_of(" \t");
     if (first == std::string_view::npos) return std::nullopt;

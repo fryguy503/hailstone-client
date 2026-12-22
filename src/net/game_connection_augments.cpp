@@ -105,7 +105,7 @@ void GameConnection::run_augment_request(const game::AugmentRequest& r) {
         log::debug("augment: confirmation {:#x}, eqstr {}", r.dialog, r.eqstr);
         Confirmation c;
         c.id = r.dialog;
-        c.text = strings_.format(r.eqstr, r.args);
+        c.text = files_->strings.format(r.eqstr, r.args);
         c.offer = encode(r.packet);
         if (c.id == game::kConfirmAugRemove || c.id == game::kConfirmAugDestroy) {
             const Item* host = inventory_.at(r.packet.host);
@@ -186,8 +186,8 @@ void GameConnection::handle_augment_info(const AppPacket& p) {
     // 0x6a09e0 puts "<BR>" + text into that window's SolventText (0x69c020) and calls UpdateStrings.
     auto v = decode_augment_info(p);
     if (!v) return;
-    std::string text = v->unknown072 == game::kItemTypeSolvent ? strings_.format(13325, {})
-                                                                 : strings_.format(5881, std::vector<std::string>{v->name});
+    std::string text = v->unknown072 == game::kItemTypeSolvent ? files_->strings.format(13325, {})
+                                                                 : files_->strings.format(5881, std::vector<std::string>{v->name});
     auto window = augment_info_.find(v->window);
     if (window == augment_info_.end()) return; // no item display asked with that index
     window->second = "<BR>" + text;

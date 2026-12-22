@@ -49,6 +49,12 @@ std::optional<Endpoint> numeric_endpoint(const std::string& host, std::uint16_t 
 void resolve_async(std::string host, std::uint16_t port,
                    std::function<void(std::vector<Endpoint> endpoints, std::string error)> done);
 
+// Waits until a datagram is readable on `handle` (UdpSocket::native_handle, copied under the owner's lock) or the
+// timeout passes. For a thread that waits with that lock released, while another thread may close the socket: it
+// touches no UdpSocket, and a handle closed before or during the wait returns at once or at the timeout (the caller
+// then looks at the socket again under its lock).
+bool wait_socket_readable(std::intptr_t handle, std::chrono::milliseconds timeout);
+
 class UdpSocket {
 public:
     UdpSocket() = default;
@@ -83,6 +89,8 @@ public:
 
     // Waits until a datagram is readable or the timeout passes.
     bool wait_readable(std::chrono::milliseconds timeout) const;
+    // The handle, for wait_socket_readable on a thread that does not hold the socket's owner's lock (-1: closed).
+    std::intptr_t native_handle() const { return handle_; }
 
     // Why the last send_to or recv_from failed; empty when it did not (each call clears it, as open() does).
     const std::string& last_error() const { return error_; }

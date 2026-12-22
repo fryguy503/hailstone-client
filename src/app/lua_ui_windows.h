@@ -129,6 +129,10 @@ struct HotButtonInfo {
     std::string kind = "empty"; // "spell", "item", "button", "empty"
     std::string label;
     std::optional<ui::UiTextures::Cell> icon;
+    // Where the icon came from, by number (a headless box names it to its display: net::box::UiCursor): 1 a spell
+    // gem's (gem_icon), 2 an item's (item_icon); 0 none.
+    int icon_kind = 0;
+    std::uint32_t icon_number = 0;
     std::uint64_t stack_count = 0;
     // A social's: its text colour (CHotButtonWnd_UpdateButtonStates: GetSocialTextColor), and for a Lua social its
     // face (mq::ButtonFace; the label is the face's when it gives one) and whether its Lua runs.
@@ -500,6 +504,9 @@ void chat_open_tell(const std::string& name);
 // in the zone, through the same commands as /tell, /invite, /raidinvite, a click with nothing on the cursor and
 // /inspect, so each keeps their checks and messages.
 std::vector<UiHost::MenuRow> player_menu_rows(UiHost& host, std::uint32_t spawn_id);
+// Hailstone's own: "Attach to <name>" for a group or raid member a box plays, when this window can show that box now
+// (ui::box_attach_row); its click asks for the Box Set window's Attach, run at the next frame. nullopt otherwise.
+std::optional<UiHost::MenuRow> box_attach_menu_row(UiHost& host, const std::string& name);
 // Opens it at x, y. False when it did not open: not such a player, or context menus off (UiHost::context_menus).
 bool open_player_menu(UiHost& host, std::uint32_t spawn_id, float x, float y);
 // A right click on an item (CInvSlot::HandleRButtonUp): a bag opens or closes its container window, anything else

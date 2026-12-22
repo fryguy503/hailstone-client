@@ -125,10 +125,11 @@ public:
     // Auto Z, a client extension (the original has only the height filter above, which hides): lines, labels and
     // marks fade by their height from the player's feet. A thing above the feet is drawn whole within
     // `auto_z_above` of them, one below within `auto_z_below`; past its side's range it fades linearly to kAutoZFloor
-    // at three times that range. Kept as the UI ini's AutoZ / AutoZAbove / AutoZBelow (each 1..kAutoZMaxRange).
+    // at three times that range. AutoZHide hides the whole span as soon as it falls outside the range.
     static constexpr float kAutoZFloor = 0.15f;
     static constexpr int kAutoZMaxRange = 1000;
     bool auto_z = false;
+    bool auto_z_hide = false;
     int auto_z_above = 30;
     int auto_z_below = 30;
 
@@ -153,13 +154,15 @@ public:
     // A layer's file text (MapViewMap_SaveLayerFile @0x6cc710 / SaveEx): its lines then its labels, newest first.
     std::string layer_text(int layer) const;
 
-    // Lines and labels shown: the layer filter (layer < 4), and the height filter around `feet` when it is on.
+    // Fitting the map uses only the original layer and height filters. Drawing and picking also apply Auto Z.
     bool layer_shown(int layer) const { return layer >= 0 && layer < 4 && (layer_filter & (1 << layer)); }
+    bool passes_height_filter(float a, float b, std::optional<float> feet) const;
+    bool z_shown(float a, float b, std::optional<float> feet) const;
     bool line_shown(const MapLine& l, std::optional<float> feet) const;
     // Changes when lines are added, removed or moved. Layer visibility, colour and height fade stay live.
     std::uint64_t line_geometry_revision() const { return line_geometry_revision_; }
     bool label_shown(const MapLabel& l, std::optional<float> feet) const;
-    // Auto Z's opacity (kAutoZFloor..1) for a thing spanning heights a..b: 1 with Auto Z off or no feet, and while
+    // Auto Z's opacity (0 if hidden, otherwise kAutoZFloor..1) for heights a..b: 1 with Auto Z off or no feet, and while
     // the span is within its side's range of the feet (a ramp whose span holds the feet is whole).
     float z_fade(float a, float b, std::optional<float> feet) const;
     float z_fade(float z, std::optional<float> feet) const { return z_fade(z, z, feet); }

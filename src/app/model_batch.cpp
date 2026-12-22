@@ -8,9 +8,11 @@
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "app/model_batch_spells.h"
+#include "app/model_renderer.h"
 #include "app/window_icon.h"
 #include "assets/actor_model_hooks.h"
 #include "assets/character.h"
@@ -27,12 +29,10 @@
 #include "game/appearance.h"
 #include "game/coords.h"
 #include "game/view_distance.h"
-#include "platform/paths.h"
 #include "platform/window.h"
-#include "render/actor_renderer.h"
+#include "render/actor_draw.h"
 #include "render/camera.h"
-#include "render/temporal.h"
-#include "render/vk_context.h"
+#include "render/renderer_choice.h"
 
 namespace hailstone::app {
 
@@ -60,7 +60,7 @@ constexpr std::size_t kLooksBetweenTrims = 100;
 
 } // namespace
 
-int run_model_batch(const ModelBatchOptions& opts) {
+int run_model_batch(const ModelBatchOptions& opts, render::RendererChoice& choice) {
     if (opts.game_dir.empty()) throw std::runtime_error("--model-batch needs --game-dir or EQ_GAME_DIR");
     std::ifstream in(opts.jobs, std::ios::binary);
     if (!in) throw std::runtime_error("--model-batch: " + path_utf8(opts.jobs) + " cannot be read");
@@ -102,21 +102,16 @@ int run_model_batch(const ModelBatchOptions& opts) {
     desc.height = std::clamp(opts.size, 64, 4096);
     desc.width = spells ? std::min(desc.height * 3, 8192) : desc.height;
     desc.resizable = false;
-    platform::Window window(desc);
+    platform::Window window(choice.window(desc));
     apply_window_icon(window);
-    render::VkContext vk(window, opts.validation);
-    const std::filesystem::path shader_dir = platform::shaders_dir();
-    render::SceneOptions scene;
-    vk.set_scene_options(scene, shader_dir);
-    std::optional<render::ActorRenderer> actors;
-    actors.emplace(vk, library, shader_dir);
+    auto renderer = make_model_renderer(choice, {window, game, library, opts.validation});
     // The looks drawn since the renderer was made, kept until it goes: it knows a mesh by its address, which a look
     // freed sooner could hand to the next one's.
     std::vector<std::shared_ptr<const assets::CharacterModel>> kept_models;
     std::vector<std::shared_ptr<const assets::CharacterMesh>> kept_meshes;
     std::optional<SpellStrip> strip;
     if (spells) {
-        strip.emplace(vk, game, *library, shader_dir);
+        strip.emplace(game, *library);
         std::string why;
         if (!strip->has_figure(&why)) log::warn("--model-batch: spell pictures: no figure: {}", why);
     }
@@ -127,11 +122,9 @@ int run_model_batch(const ModelBatchOptions& opts) {
     for (std::size_t n = 0; n < jobs.size(); ++n) {
         const assets::LookJob& job = jobs[n];
         if (since_trim >= kLooksBetweenTrims) {
-            actors.reset(); // waits for the GPU, then frees every mesh and texture it put up
+            renderer->trim(); // release uploaded meshes before dropping the looks they refer to
             kept_meshes.clear();
             kept_models.clear();
-            actors.emplace(vk, library, shader_dir);
-            if (strip) strip->renew_renderer();
             assets::texture_overrides().set_folder(assets::texture_overrides().folder());
             since_trim = 0;
         }
@@ -229,10 +222,10 @@ int run_model_batch(const ModelBatchOptions& opts) {
             saved = false;
             for (int frame = 0; frame < kMaxFrames && taken < takes.size(); ++frame) {
                 if (!window.poll_events()) return 1;
-                if (spell) strip->prepare(); // the effects' layers, and their textures (read a frame or more later)
-                auto f = vk.begin_frame_commands();
-                if (!f) continue;
-                const int width = static_cast<int>(f->extent.width), height = static_cast<int>(f->extent.height);
+                const bool ready = settled >= (step == 0 ? 2 : 0) && frame + 1 >= settle;
+                const auto* particles = spell ? &strip->prepare() : nullptr;
+                int width = 0, height = 0;
+                if (!renderer->begin(particles, ready, width, height)) continue;
                 const auto fov = game::camera_fov(camera.view_fov_units(), width, height);
                 game::ViewDistance view;
                 view.fog_enabled = false;
@@ -247,35 +240,25 @@ int run_model_batch(const ModelBatchOptions& opts) {
                     view.far_plane = distance + radius * 2.0f;
                 }
                 view.fog_start = view.fog_end = view.far_plane;
-                // The first frame drawn for each step settles the dressing (step 0) and the temporal history.
-                const bool ready = settled >= (step == 0 ? 2 : 0) && frame + 1 >= settle;
+                ModelCapture capture;
                 if (ready) {
-                    bool asked = false;
                     if (takes[taken] == Take::Picture) {
-                        asked = vk.request_screenshot(folder / std::filesystem::path(job.file), 0, job.comment);
+                        capture.path = folder / std::filesystem::path(job.file);
+                        capture.comment = job.comment;
+                        capture.synchronous = true;
                     } else {
-                        asked = vk.request_frame([&](std::vector<std::byte> rgba, std::uint32_t w, std::uint32_t h) {
+                        capture.sink = [&](std::vector<std::byte> rgba, std::uint32_t w, std::uint32_t h) {
                             if (!encoder) encoder.emplace(w, h, kVideoQuality);
                             if (encoder->width() != w || encoder->height() != h) return; // the window changed size
                             bool key = false;
                             auto data = encoder->encode(rgba, &key);
                             if (!data.empty()) video.push_back(WebmFrame{std::move(data), key});
-                        });
-                    }
-                    if (!asked) {
-                        log::error("--model-batch: this display's frames cannot be saved: no pictures can be drawn");
-                        return 1;
+                        };
                     }
                 }
-                const glm::mat4 plain_proj = camera.projection(width, height, view.far_plane);
-                vk.set_temporal_view(camera.view(), plain_proj);
-                vk.begin_scene(*f, glm::vec4(kBackdrop, 1.0f));
-                const glm::mat4 vp = render::jittered(plain_proj, vk.projection_jitter()) * camera.view();
-                actors->set_time(spell ? static_cast<double>(t) : 0.0);
-                actors->draw(*f, vp, camera.position, view, draws);
-                if (spell) strip->draw(*f, vp, camera.view());
-                vk.end_frame(*f);
-                settled = actors->stats().undressed == 0 ? settled + 1 : 0;
+                if (!renderer->draw({camera, view, draws, spell ? static_cast<double>(t) : 0.0, particles},
+                                    std::move(capture))) continue;
+                settled = renderer->dressed() ? settled + 1 : 0;
                 if (ready) ++taken;
             }
             saved = taken == takes.size();

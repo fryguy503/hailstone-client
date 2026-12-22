@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -167,6 +168,13 @@ public:
     // state its draw renews every frame (the screens it replaces: app UiApi::window_painted). A kept window's state
     // stays; a live draw starts it again, so what that draw no longer asks for is dropped.
     void set_paint_listener(std::function<void(std::string_view window, bool kept)> listener);
+    // Which windows draw (a headless box: only those it shows on the display, app/box_windows.h): one the filter
+    // refuses (its name, and its folder's tag: "" the pack's own) is not drawn, kept or told to the paint listener.
+    // Unset: every window.
+    using WindowFilter = std::function<bool(std::string_view name, std::string_view tag)>;
+    void set_window_filter(WindowFilter filter);
+    // Every window the scripts registered, as the filter sees it: its name and its folder's tag ("" the pack's own).
+    std::vector<std::pair<std::string, std::string>> window_names() const;
     struct PaintStats {
         std::size_t live = 0, kept = 0; // windows drawn and kept on the last drawn frame
     };
@@ -305,6 +313,23 @@ public:
     // storage, saved to the character's layout or the shared file as that key asks). For the client's own menus.
     std::string setting(std::string_view key) const;
     bool set_setting(std::string_view key, std::string_view value);
+
+    // A headless box's settings on its display (docs/research/headless-boxes.md "Which windows are the box's"): the
+    // character's settings (character_setting keys) are the box's to keep. The box reads them to send them
+    // (character_settings). The display is fed them (feed_character_settings): from then on it takes the box's
+    // (take_character_settings: all of them, or what changed, an empty value a key gone), never reads or saves the
+    // character's file, and what its own windows set of them goes to `sink` (the box saves it, and sends it back).
+    // A null sink ends the feed: the character's file is read again.
+    std::vector<std::pair<std::string, std::string>> character_settings() const;
+    void feed_character_settings(std::function<void(std::string_view key, std::string_view value)> sink);
+    void take_character_settings(std::span<const std::pair<std::string, std::string>> entries, bool whole);
+    // A box's Lua UI: the shared settings file (the pack's, the display's) is read but never written. What a box
+    // window sets of it goes to `sink` (the box sends it to its display, which saves it: set_shared_setting); a sink
+    // that returns false (no display) keeps it for this run only, said once a key on the console.
+    void send_shared_settings(std::function<bool(std::string_view key, std::string_view value)> sink);
+    // A display: a box window's pack-wide setting, set and saved as one of this UI's own windows sets it. False for a
+    // key that is the character's (those come from the box: take_character_settings) or one that cannot be stored.
+    bool set_shared_setting(std::string_view key, std::string_view value);
 
     struct Impl; // lua_host.cpp
 

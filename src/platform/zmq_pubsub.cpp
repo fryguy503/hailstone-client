@@ -148,6 +148,27 @@ bool ZmqPubSub::publish(std::string_view topic, std::span<const std::byte> body)
     return zmq_send(pub, body.data(), body.size(), ZMQ_DONTWAIT) >= 0;
 }
 
+bool ZmqPubSub::publish(std::string_view topic, std::vector<std::byte>&& body) {
+    // A small body is copied as before (ZeroMQ keeps one that small inside the message anyway).
+    if (body.size() < kHandOverAt) return publish(topic, std::span<const std::byte>(body));
+    void* pub = impl_->pub;
+    if (!pub) return false;
+    if (zmq_send(pub, topic.data(), topic.size(), ZMQ_SNDMORE | ZMQ_DONTWAIT) < 0) return false;
+    // The buffer handed over: ZeroMQ frees it (on its own thread) once every subscriber has been sent it.
+    auto* owned = new std::vector<std::byte>(std::move(body));
+    zmq_msg_t msg;
+    if (zmq_msg_init_data(&msg, owned->data(), owned->size(),
+                          [](void*, void* hint) { delete static_cast<std::vector<std::byte>*>(hint); }, owned) != 0) {
+        delete owned;
+        return false;
+    }
+    if (zmq_msg_send(&msg, pub, ZMQ_DONTWAIT) < 0) {
+        zmq_msg_close(&msg); // (frees it)
+        return false;
+    }
+    return true;
+}
+
 std::vector<ZmqPubSub::Message> ZmqPubSub::receive(std::size_t max, int wait_ms) {
     std::vector<Message> out;
     void* sub = impl_->sub;
@@ -205,6 +226,7 @@ void ZmqPubSub::subscribe(std::string_view) {}
 bool ZmqPubSub::connect(const std::string&, std::uint16_t) { return false; }
 void ZmqPubSub::disconnect(const std::string&, std::uint16_t) {}
 bool ZmqPubSub::publish(std::string_view, std::span<const std::byte>) { return false; }
+bool ZmqPubSub::publish(std::string_view, std::vector<std::byte>&&) { return false; }
 std::vector<ZmqPubSub::Message> ZmqPubSub::receive(std::size_t, int) { return {}; }
 
 #endif

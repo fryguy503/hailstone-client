@@ -303,3 +303,33 @@ TEST_CASE("MPQ archive set: a real folder's models, skins and textures read with
         MESSAGE(std::string(k.extension) << ": " << checked << " of " << k.names.size() << " checked");
     }
 }
+
+TEST_CASE("MPQ archive set: the setting before stays open, and going back to it opens nothing") {
+    test::ScratchDir dir("mpq_setting_before");
+    const auto a = dir.path() / "a";
+    const auto b = dir.path() / "b";
+    const auto c = dir.path() / "c";
+    for (const auto& folder : {a, b, c})
+        write_file(folder / "common.MPQ", make_mpq({{"Readme.txt", mpq_bytes(path_utf8(folder.filename()))}}));
+    set_mpq_folder(a);
+    const auto set_a = mpq_archives();
+    REQUIRE(set_a);
+    set_mpq_folder(b);
+    const auto set_b = mpq_archives();
+    REQUIRE(set_b);
+    CHECK(set_b != set_a);
+    set_mpq_folder(a); // (a texture pack's character shown again: the same archives, still open)
+    CHECK(mpq_archives() == set_a);
+    set_mpq_folder(b);
+    CHECK(mpq_archives() == set_b);
+    // A third: the oldest is let go, and opened again when it comes back.
+    set_mpq_folder(c);
+    REQUIRE(mpq_archives());
+    set_mpq_folder(a);
+    const auto set_a2 = mpq_archives();
+    REQUIRE(set_a2);
+    CHECK(set_a2 != set_a);
+    set_mpq_folder({});
+    CHECK_FALSE(mpq_archives());
+    close_mpq_archives();
+}

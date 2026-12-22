@@ -26,7 +26,6 @@
 #include "assets/character.h"
 #include "game/effect_hooks.h"
 #include "game/particles.h"
-#include "render/particle_renderer.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::assets { struct AnimationClip; }
@@ -37,8 +36,11 @@ class ActorGlows {
 public:
     // Drawn: its renderer is made when the first glow shows.
     ActorGlows(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir);
+    // Drawn by the renderer module (Direct3D 12): append adds the glows to its draw list.
+    ActorGlows(render::Renderer& renderer, const GameDir& game);
     // Without a renderer (the tests).
-    ActorGlows() = default;
+    ActorGlows();
+    ~ActorGlows();
 
     // The clip an actor is drawn playing with its whole body, its time and loop, its drawn scale, and the M2 sequence
     // it blends out of (render::ActorRenderer::drawn_clip); false when not drawn.
@@ -59,6 +61,9 @@ public:
     void request_textures();
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
+    // The renderer module's: the glows as draws (render::PortableParticles::append). Submit them before the next.
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
+    void wait_idle(); // Tests only: the renderer module's texture loads.
     void clear();
 
     const game::ParticleSystem& simulation() const { return particles_; }
@@ -93,6 +98,8 @@ private:
     std::uint32_t next_key_ = 1;
     std::optional<glm::mat4> view_;
     std::unique_ptr<render::ParticleRenderer> renderer_;
+    render::Renderer* portable_renderer_ = nullptr;
+    std::unique_ptr<render::PortableParticles> portable_; // the renderer module's, in place of renderer_
     render::VkContext* vk_ = nullptr;
     const GameDir* game_ = nullptr;
     std::filesystem::path shader_dir_;

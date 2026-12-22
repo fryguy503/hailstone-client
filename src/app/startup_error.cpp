@@ -13,6 +13,8 @@ constexpr std::string_view kUpdateDriver =
 } // namespace
 
 StartupProblem classify_startup_error(std::string_view what) {
+    // First: the loader's own reason, quoted after it, may name anything.
+    if (what.starts_with("renderer module")) return StartupProblem::Renderer;
     // The texts thrown by render/vk_context.cpp, render/gpu_requirements.cpp and platform/window.cpp.
     if (has(what, "volkInitialize") || has(what, "vkCreateInstance")) return StartupProblem::NoVulkan;
     if (has(what, "Vulkan 1.3 is required")) return StartupProblem::OldVulkan;
@@ -57,6 +59,12 @@ std::string startup_error_text(std::string_view what, const std::filesystem::pat
         headline = "Hailstone could not open its window.";
         advice = "Start Hailstone from the desktop (not over a remote connection without a display), and make sure "
                  "the graphics driver is installed and current.";
+        break;
+    case StartupProblem::Renderer:
+        headline = "Hailstone's Vulkan renderer is missing or does not belong to this version.";
+        advice = "Unpack the whole download again into Hailstone's folder, replacing every file: the program, the "
+                 "libraries beside it and the renderers folder must all come from the same download. Your settings "
+                 "are kept.";
         break;
     case StartupProblem::MissingFiles:
         headline = "Some of Hailstone's own files are missing or damaged.";

@@ -225,6 +225,13 @@ public:
         ctl_.body.velocity = glm::vec3(0.0f);
         moved_by_hand();
     }
+    // A headless box whose display moves its body (step 4d): what the display's step left, which the box's report
+    // reads (the vehicle stood on, pTouchingSwitch, the air supply).
+    void set_contacts(std::uint32_t standing_on, std::int32_t touching_switch, std::int32_t air_supply) {
+        standing_on_ = standing_on;
+        touching_switch_ = touching_switch;
+        air_ = air_supply;
+    }
     // Discard motion and contact state tied to the old position while retaining the character's controls and air.
     void correct_position(const glm::vec3& feet) {
         place(feet);

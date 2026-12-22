@@ -40,10 +40,14 @@ struct GameConnectionTestAccess {
         if (!c.profile_) c.profile_.emplace();
         c.profile_->class_ = 4;
         c.profile_->skills.resize(100); c.profile_->skills[53] = 200;
-        c.tables();
+        // The game files are read-only and may be shared: this connection gets its own, with the caps it needs.
+        auto files = std::make_shared<GameFiles>(*c.files_);
+        auto tables = std::make_shared<game::mechanics::GameTables>(*files->tables);
         std::string caps;
         for (int level = 1; level <= 100; ++level) caps += "4^53^" + std::to_string(level) + "^250^1\n";
-        c.tables_->skill_caps.parse(caps);
+        tables->skill_caps.parse(caps);
+        files->tables = std::move(tables);
+        c.use_game_files(std::move(files));
     }
     static void enable_quest_discovery(GameConnection& c) { c.zone_ready_ = true; c.hailstone_script_ = true; }
     static bool quest_discovery_requested(const GameConnection& c) { return c.quest_npcs_asked_; }

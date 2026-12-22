@@ -39,7 +39,8 @@ local function rig(pack)
   end,
   ZoneShown=function()return"Shown zone",s.shownZone,s.own end,
   ShowZone=function(short)s.shownZone=short or s.zone;s.own=short==nil or short==s.zone;return mapAction("ShowZone",short)end,
-  AutoZ=function(value)if value~=nil then s.autoZ=value;mapAction("AutoZ",value)end;return s.autoZ end,
+  AutoZ=function(value)if value~=nil then s.autoZ=value;mapAction("AutoZ",value)end;return s.autoZ,30,30 end,
+  AutoZHide=function(value)if value~=nil then s.hide=value;mapAction("AutoZHide",value)end;return s.hide==true end,
   FindPathShown=function()return s.pathShown end,
   Vanilla=function()return false end,
   ZoneExits=function()return{}end, -- (the gamepad map draws them)
@@ -166,12 +167,17 @@ local function rig(pack)
  ui.IsWindowAppearing=function()return s.popupAppearing==true end
  ui.SetKeyboardFocusHere=function(offset)if offset==-1 then s.focusQueued=s.last else s.requestFocus=true end end
  ui.Button=function(label)return item(label,label:match("^(.-)###")or label)end
+ ui.Checkbox=function(label,value)
+  if item(label,label,true)then return not value,true end
+  return value,false
+ end
+ ui.SliderInt=function(_,value)return value,false end
  ui.SmallButton=ui.Button;ui.InvisibleButton=function(id)return item(id,id)end
  ui.PushID=function(id)s.ids[#s.ids+1]=tostring(id)end
  ui.PopID=function()check(#s.ids>0);table.remove(s.ids)end
  ui.PushStyleVar=function()s.styles=s.styles+1 end
  ui.PopStyleVar=function(count)s.styles=s.styles-(count or 1);check(s.styles>=0)end
- ui.BeginDisabled=function(value)s.disabled[#s.disabled+1]=value end
+ ui.BeginDisabled=function(value)s.disabled[#s.disabled+1]=value~=false end
  ui.EndDisabled=function()check(#s.disabled>0);table.remove(s.disabled)end
  ui.OpenPopup=function(id)s.popup=id;s.popupAppearing=true;s.nativeFocusInit=true end
  ui.IsPopupOpen=function(id)return s.popup==id end
@@ -231,7 +237,7 @@ local function rig(pack)
   area=function()return 0,0,1100,650 end,focused=function()return true end,
   pressed=function(key)return s.pad[key]or false end,
   finish=function()s.depth=s.depth-1;return s.beginOpts.close~=false and s.pad.b or false end}
- local hud={T=theme,AutoZControls=nop,Dialog=function(_,_,_,body)s.depth=s.depth+1;body(0,0,1100,650,1);s.depth=s.depth-1 end}
+ local hud={T=theme,Dialog=function(_,_,_,body)s.depth=s.depth+1;body(0,0,1100,650,1);s.depth=s.depth-1 end}
  local atlas={zoom=1,Opened=nop,ResetView=nop,Show=nop,DrawCrumbs=nop,DrawFinder=nop,DrawRouteBanner=nop,DrawExits=nop,
   DrawView=function(_,_,_,_,_,viewZone)
    draw()
@@ -260,11 +266,13 @@ local function rig(pack)
   if path=="lib/extensions.lua"then E=E or originalDofile(CLIENT_ROOT.."/ui/"..pack.."/"..path);return E end
   if path=="lib/map_controls.lua"then MC=MC or originalDofile(CLIENT_ROOT.."/ui/"..pack.."/"..path);return MC end
   local helpers={["lib/theme.lua"]=theme,["lib/hud.lua"]=hud,["lib/window.lua"]=window,["lib/pad.lua"]=pad,
+    ["lib/style.lua"]={},["lib/escape.lua"]={},["lib/snap.lua"]={},["lib/layout.lua"]={},
     ["lib/atlas.lua"]=atlas,["lib/find.lua"]=FL,["lib/frame_shared.lua"]=frameShared,["lib/widgets.lua"]={},
     ["lib/child.lua"]=childStub}
   return assert(helpers[path],"Unexpected helper "..path)
  end
  s.api=api;s.extensions=dofile("lib/extensions.lua");s.controls=dofile("lib/map_controls.lua")
+ if pack=="modern"then hud.AutoZControls=originalDofile(CLIENT_ROOT.."/ui/modern/lib/hud.lua").AutoZControls end
  originalDofile(CLIENT_ROOT.."/ui/"..pack.."/map.lua")
  function s.draw(input,click)
   s.frame=s.frame+1;s.time=s.time+.016;s.pad=input or{};s.click=click;s.buttons={};s.popupButtons={};s.texts={};s.x,s.y=0,0
@@ -532,6 +540,25 @@ do
  s.zone="beta";atlas.ResetView();atlas.Opened()
  equal(atlas.page,"Beta.xml")
  sameCamera(atlas,{zoom=1.6,cx=50,cy=80},"Opening World after zoning resets")
+ s.restore()
+end
+
+-- The same Auto Z preference is available from the Modern range popup and the Gamepad toolbar.
+do
+ local s=rig("modern")
+ s.draw({},"##autozrange");s.draw({},"Hide outside range")
+ check(s.hide and s.autoZ);equal(#s.mapActions,1)
+ s.draw({},"Hide outside range");check(not s.hide and s.autoZ)
+ s.restore()
+end
+do
+ local s=rig("gamepad")
+ s.draw();s.focus=s.button("Hide outside Auto Z range").id
+ s.draw({y=true});equal(#s.mapActions,0,"Recentring leaves Auto Z alone")
+ s.draw({a=true});check(s.hide and s.autoZ);equal(#s.mapActions,1,"A does not also start Find")
+ s.draw({rt=true});check(not s.autoZ and s.hide)
+ s.draw({a=true});equal(#s.mapActions,2,"The checkbox is disabled when Auto Z is off")
+ s.draw({rt=true});check(s.autoZ and s.hide)
  s.restore()
 end
 

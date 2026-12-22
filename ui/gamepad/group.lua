@@ -25,8 +25,19 @@ local BUTTONS = {
 local invited = false
 local HINTS = { { "a", "Select" }, { "y", "Roles" }, { "b", "Close" } }
 
+-- Attaches the display to the box that plays `name` when it can show it now (its "box_attachable" option).
+local function attachTo(name)
+  for i, n in ipairs(API.settings.OptionChoices("box_attachable") or {}) do
+    if n:lower() == name:lower() then
+      API.settings.SetOption("box_attachable", i - 1)
+      return
+    end
+  end
+end
+
 -- A member's row: name, role icons and health; A (or a click) targets them, Y (or a right click) opens their role
--- menu. `window` / `child` is the stock child both clicks go to (the Player window's own for the player's row).
+-- menu, whose first row attaches to a member a box plays (as a double click does). `window` / `child` is the stock
+-- child both clicks go to (the Player window's own for the player's row).
 local function memberRow(id, cw, name, frac, mask, window, child)
   local clicked, focused, bx0, by0, bx1, by1 = T.button(id, "", cw, T.px(64), {}, pad)
   local hovered = ui.IsItemHovered()
@@ -44,6 +55,7 @@ local function memberRow(id, cw, name, frac, mask, window, child)
   if hovered and not roleHovered then ui.SetTooltip(name .. "\nRight-click for group roles") end
   if hovered and ui.IsMouseClicked(ui.Mouse.Right) then API.windows.ClickChild(window, child, "right") end
   if clicked then API.windows.ClickChild(window, child, "left") end -- targets the member, as F1..F6
+  if hovered and ui.IsMouseDoubleClicked(ui.Mouse.Left) then attachTo(name:gsub("\n.*", "")) end
 end
 
 ui.window("Group", function()

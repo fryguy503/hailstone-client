@@ -17,7 +17,11 @@
 
 #include "game/light_list.h"
 #include "game/spell_projectiles.h"
-#include "render/spell_fx_renderer.h"
+#include "render/fx_geometry.h"
+#include "render/portable_fx.h"
+
+namespace hailstone { class GameDir; }
+namespace hailstone::render { class VkContext; class SpellFxRenderer; struct FrameInfo; struct SceneLighting; }
 
 namespace hailstone::net { class GameConnection; struct SpellEffectCue; }
 
@@ -32,6 +36,13 @@ std::vector<game::LightSource> projectile_lights(const game::SpellProjectiles& p
 class SpellBolts {
 public:
     SpellBolts(render::VkContext& vk, const std::filesystem::path& shader_dir);
+    SpellBolts(render::Renderer& renderer, const std::filesystem::path& shader_dir);
+    ~SpellBolts();
+
+    // --spell-bolt has no server missile. Throw the spell across the view every 2.5 seconds.
+    bool set_viewer_spell(const GameDir& game, int spell);
+    void update_viewer(const glm::vec3& eye, const glm::vec3& forward, double now);
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& camera);
 
     // The frame's cues, before the spell particles take them: sets the impact cues' delays.
     void take_cues(const net::GameConnection& conn, std::span<net::SpellEffectCue> cues, double now);
@@ -55,9 +66,15 @@ public:
     std::vector<game::LightSource> lights(std::size_t max, const glm::vec3& camera) const;
 
 private:
+    void step(double now, const game::ProjectileWorld& world);
     game::SpellProjectiles projectiles_;
     std::vector<render::SpellFxPiece> pieces_;
     std::unique_ptr<render::SpellFxRenderer> renderer_;
+    std::unique_ptr<render::PortableFx> portable_;
+    std::uint32_t viewer_spell_ = 0;
+    game::ProjectileStyle viewer_style_;
+    glm::vec3 viewer_from_{0.0f}, viewer_to_{0.0f};
+    double viewer_next_ = 0.0;
     bool was_casting_ = false;
     double now_ = 0.0;
 };

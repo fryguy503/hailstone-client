@@ -11,6 +11,7 @@
 #include <random>
 #include <string>
 
+#include "app/box_ui_call.h"
 #include "app/customization_actor.h"
 #include "app/lua_ui_windows.h"
 #include "assets/character.h"
@@ -128,6 +129,8 @@ public:
             // creation's character (no packet: Send_OP_CharacterCreate reads the model's), in game OP_FaceChange.
             if (create_) {
                 if (host.char_create_look) host.char_create_look->copy_appearance_from(accepted);
+            } else if (host.box_call && host.box_call(face_change_call(accepted))) {
+                // (a box shown: the features tried on the copy here, sent by the box; app/box_ui_call.h)
             } else if (host.conn) {
                 host.conn->accept_face_change();
             }

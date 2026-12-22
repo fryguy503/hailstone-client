@@ -281,6 +281,22 @@ TEST_CASE("UI packs (modern): the hidden Box Set window makes no garbage each fr
     CHECK(unchanged <= none + 256);
 }
 
+namespace {
+
+// The tab names of every tab bar drawn on the last frame, in their order.
+std::vector<std::string> drawn_tabs() {
+    std::vector<std::string> names;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    for (int i = 0; i < g.TabBars.GetMapSize(); ++i) {
+        ImGuiTabBar* bar = g.TabBars.TryGetMapData(i);
+        if (!bar || bar->PrevFrameVisible < g.FrameCount - 1) continue;
+        for (ImGuiTabItem& tab : bar->Tabs) names.emplace_back(ImGui::TabBarGetTabName(bar, &tab));
+    }
+    return names;
+}
+
+} // namespace
+
 TEST_CASE("UI packs: the Box Set window shows the server's sets with their ticks, and reads them only while shown") {
     for (const char* pack : {"modern", "gamepad"}) {
         CAPTURE(pack);
@@ -313,7 +329,23 @@ TEST_CASE("UI packs: the Box Set window shows the server's sets with their ticks
         launch.set = "Raid";
         launch.rows = {{"main", "Mainchar", "World", "", "inWorld", "", true, true, 1},
                        {"alt1", "Altone", "World", "", "loggingIn", "", false, true, 1}};
+        // (modern: the sets alone, one tab)
+        if (std::string_view(pack) == "modern")
+            CHECK(drawn_tabs() == std::vector<std::string>{"Start characters"});
         s.host.box_launch = &launch;
+        s.frames(3);
+        CHECK(no_errors());
+        // the logged in characters first, while there are any
+        if (std::string_view(pack) == "modern")
+            CHECK(drawn_tabs() == std::vector<std::string>{"Logged in characters", "Start characters"});
+        // a box in the world, from a normal login: its Attach greyed out
+        ui::BoxLaunchRow box{"alt2", "Alttwo", "World", "", "inWorld", "", false, true};
+        box.headless = true;
+        launch.rows.push_back(box);
+        launch.can_show = false;
+        s.frames(3);
+        CHECK(no_errors());
+        launch.can_show = true;
         s.frames(3);
         CHECK(no_errors());
         pick.rows.clear();
@@ -1595,6 +1627,83 @@ end
     }
 }
 
+TEST_CASE("UI packs: login settings preserve an unlisted renderer until the player picks one for next start") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        test::ScratchDir scratch("ui_pack_login_renderer");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack, fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        ui::LoginView login;
+        login.servers_dir = dir / "servers";
+        login.ui = login.default_ui = pack;
+        login.game_folders = {{"/games/rof2", false, true}};
+        std::optional<int> renderer;
+        std::vector<int> writes;
+        Session s(dir, pack, {}, false);
+        s.host.login = &login;
+        s.host.find_option = [&](std::string_view key) { return key == "renderer" ? renderer : std::nullopt; };
+        s.host.option_choices = [](std::string_view key) {
+            return key == "renderer" ? std::vector<std::string>{"Vulkan", "DX12", "OpenGL"} : std::vector<std::string>{};
+        };
+        s.host.set_option = [&](std::string_view key, int value) {
+            if (key != "renderer") return;
+            writes.push_back(value);
+            renderer = value;
+        };
+        lua_State* L = s.lua.state();
+        // Open the modern combo in place, or the gamepad field and its list on the next frame.
+        REQUIRE(luaL_dostring(L, R"lua(
+ui.SetSetting('test.login', 'more')
+local begin, finish, select = ui.BeginCombo, ui.EndCombo, ui.Selectable
+local button, text = ui.InvisibleButton, ui.DrawText
+local opened, row = false, 0
+ui.BeginCombo = function(id, preview, ...)
+  if id == "##renderer" then
+    rendererSeen, rendererLabel = true, preview
+    if pickRenderer then opened = true; return true end
+  end
+  return begin(id, preview, ...)
+end
+ui.EndCombo = function()
+  if opened then opened = false; return end
+  return finish()
+end
+ui.Selectable = function(label, ...)
+  return select(label, ...) or (opened and label == "DX12")
+end
+ui.InvisibleButton = function(id, ...)
+  local hit = button(id, ...)
+  if id == "##renderer" then rendererSeen = true; return hit or pickRenderer end
+  if pickRenderer and id == "##row" then row = row + 1; return hit or row == 2 end
+  return hit
+end
+ui.DrawText = function(x, y, r, g, b, a, label, ...)
+  if label == "Not listed" or label == "DX12" then rendererLabel = label end
+  return text(x, y, r, g, b, a, label, ...)
+end
+)lua") == LUA_OK);
+        s.frames(3);
+        CHECK(s.api.replaces("LoginScreen"));
+        CHECK(luaL_dostring(L, "assert(not rendererSeen)") == LUA_OK); // No renderer option supplied by the host.
+        renderer = -1; // the saved module is outside this install's list
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, "assert(rendererSeen and rendererLabel == 'Not listed')") == LUA_OK);
+        CHECK(writes.empty());
+        REQUIRE(luaL_dostring(L, "pickRenderer = true") == LUA_OK);
+        s.frames(std::string_view(pack) == "modern" ? 1 : 2);
+        REQUIRE(luaL_dostring(L, "pickRenderer = false; rendererLabel = nil") == LUA_OK);
+        s.frames(2);
+        CHECK(writes == std::vector<int>{1});
+        CHECK(luaL_dostring(L, "assert(rendererLabel == 'DX12')") == LUA_OK);
+        CHECK_FALSE(s.host.login_action);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+}
+
 TEST_CASE("UI packs: the login screen's More options pick the texture pack (hs.Option texture_pack)") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(pack);
@@ -1779,6 +1888,105 @@ clickPack = true
             CHECK(set == std::vector<int>{1});
             CHECK(chosen == 1);
             s.frames(2);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        }
+        ImGui::DestroyContext(ctx);
+    }
+}
+
+TEST_CASE("UI packs: the login screen's settings change the display mode and resolution (hs.Option window_mode)") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        hailstone::test::ScratchDir dir_scratch("ui_pack_login_window_mode_test");
+        fs::path dir = dir_scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(src, dir / pack, fs::copy_options::recursive);
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        {
+            Session s(dir, pack);
+            s.host.in_game = s.host.ui_ready = false;
+            REQUIRE(luaL_dostring(s.lua.state(), "hs.InGame = function() return false end") == LUA_OK);
+            ui::LoginView login;
+            login.servers_dir = dir / "servers";
+            login.ui_packs = {{"modern", "Modern", "", "mouse", false, {}}, {"gamepad", "Gamepad", "", "gamepad", false, {}}};
+            login.ui = login.default_ui = pack;
+            login.game_folders = {{"/games/rof2", false, true}};
+            s.host.login = &login;
+            int mode = 0, resolution = 1; // windowed, the second size
+            std::vector<std::pair<std::string, int>> set;
+            bool asked_mode = false, asked_resolution = false;
+            s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+                if (o == "window_mode") {
+                    asked_mode = true;
+                    return mode;
+                }
+                if (o == "resolution") {
+                    asked_resolution = true;
+                    return resolution;
+                }
+                return std::nullopt;
+            };
+            s.host.option_choices = [](std::string_view o) {
+                return o == "resolution" ? std::vector<std::string>{"1280 x 720", "1920 x 1080"} : std::vector<std::string>{};
+            };
+            s.host.set_option = [&](std::string_view o, int v) {
+                set.emplace_back(std::string(o), v);
+                if (o == "window_mode") mode = v;
+            };
+            lua_State* L = s.lua.state();
+            // The settings open from the first frame; then a click on Borderless: the modern pack's list entry, the
+            // gamepad pack's field and then the second row of its list.
+            REQUIRE(luaL_dostring(L, R"lua(
+ui.SetSetting('test.login', 'more')
+clickMode, rows = false, 0
+local selectable, invisible = ui.Selectable, ui.InvisibleButton
+ui.Selectable = function(label, ...)
+  local hit = selectable(label, ...)
+  return hit or (clickMode and label == "Borderless Fullscreen")
+end
+ui.InvisibleButton = function(id, ...)
+  local hit = invisible(id, ...)
+  if not clickMode then return hit end
+  if id == "##windowmode" then return true end
+  if id == "##row" then
+    rows = rows + 1
+    return hit or rows == 2
+  end
+  return hit
+end
+)lua") == LUA_OK);
+            s.frames(3);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            CHECK(asked_mode);
+            CHECK(asked_resolution);
+            CHECK(set.empty());
+            if (std::string(pack) == "modern") {
+                REQUIRE(luaL_dostring(L, R"lua(
+local begin, finish, faked = ui.BeginCombo, ui.EndCombo, false
+ui.BeginCombo = function(id, ...)
+  if id == "##window_mode" and clickMode then faked = true; return true end
+  return begin(id, ...)
+end
+ui.EndCombo = function()
+  if faked then faked = false; return end
+  return finish()
+end
+clickMode = true
+)lua") == LUA_OK);
+                s.frames(1);
+            } else {
+                REQUIRE(luaL_dostring(L, "clickMode = true") == LUA_OK);
+                s.frames(1); // the field opens the list
+                REQUIRE(luaL_dostring(L, "rows = 0") == LUA_OK);
+                s.frames(1); // its second row
+            }
+            REQUIRE(luaL_dostring(L, "clickMode = false") == LUA_OK);
+            CHECK(set == std::vector<std::pair<std::string, int>>{{"window_mode", 1}});
+            CHECK(mode == 1);
+            s.frames(2); // (borderless: the resolution shown as the desktop's)
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         }
         ImGui::DestroyContext(ctx);

@@ -257,7 +257,11 @@ struct BoxLaunchRow {
     std::string note;
     bool self = false;    // this window
     bool running = false; // its process runs (this window's: always)
+    bool headless = false; // a headless box (hailstone_box): Focus shows it in this window
+    bool shown = false;    // this window shows it now
     int launches = 0;
+    std::string set_character; // the set's entry's ("" stops at character select): what Enter enters
+    bool linked = false;   // a headless box this window reaches over the stream's link (Camp, Enter; Close at once)
     bool operator==(const BoxLaunchRow&) const = default;
 };
 
@@ -269,11 +273,13 @@ struct BoxLaunchView {
     int in_world = 0;
     int failed = 0;   // crashed or back at the login screen
     bool queued = false; // something still waits to start (Stop can go)
+    bool can_show = true; // this window can show (attach to) a box: a display login, not one playing its own character
     bool operator==(const BoxLaunchView&) const = default;
 };
 
 // What the launch's buttons ask (hs.BoxLaunchDo); the row is UiHost::box_launch_index.
-enum class BoxLaunchAction { None, Focus, Relaunch, Skip, Close, Stop, CloseAll, Clear };
+// Focus on a headless box's row shows it in this window (step 3d); Hide stops showing it.
+enum class BoxLaunchAction { None, Focus, Relaunch, Skip, Close, Stop, CloseAll, Clear, Hide, Camp, Enter };
 
 // The in-game Box Set window's sets (Hailstone's own, hs.BoxSets): the server's sets, the one picked, and its
 // characters, each ticked for the next Start or not. The ticks start from the set's own (BoxEntry::on, as the login
@@ -337,6 +343,9 @@ struct LoginView {
     std::string ui = "modern";
     // A test login's server (--host/--port): no profile is picked or saved, and the profile controls are hidden.
     bool transient = false;
+    // Installed renderers for the next client start. Independent of the server and account.
+    std::vector<std::string> renderer_choices;
+    int renderer = -1; // a missing module or a selection outside the built-in menu
     // The game files every server's own files go over: the folder in use first, then the ones used before.
     // Picking one returns UseGameFolder with game_choice set; Browse returns BrowseGameFolder (the picker).
     // game_folder_fixed: --game-dir / EQ_GAME_DIR set it, so the row only shows it.
@@ -449,6 +458,15 @@ bool box_ready(const LoginView& view);
 std::string box_add_account(LoginView& view);
 // The account's box window runs now (BoxSetsView::online).
 bool box_online(const LoginView& view, std::string_view username);
+// The launch's row (an index into view.rows) of `character`'s box when this window can attach to it now: a running
+// headless box in the world (or camping), not the one shown, from a display login (can_show); the character named
+// as the row shows it, ignoring case. -1 none. The group window's double click and its member menu's Attach use it.
+int box_attach_row(const BoxLaunchView& view, std::string_view character);
+// A name a launch row: the character of each row box_attach_row finds now, "" for the others. The display's
+// "box_attachable" option's choices, which a box's own windows (the group and raid windows a shown box draws) read
+// through the display's options; setting the option to a row's index attaches to it. By row (rows are only added),
+// so a list a box holds a little late still names the same row, which the display checks again.
+std::vector<std::string> box_attachable_names(const BoxLaunchView& view);
 // The picked server's address as the keyring knows it (platform::credential_server).
 std::string credential_server(const LoginView& view);
 // After a login the server took: keeps the typed password in the keyring when the account is to save it. False

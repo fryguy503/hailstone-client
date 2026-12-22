@@ -6,7 +6,6 @@
 
 #include "app/perf_ui.h"
 #include "platform/process.h"
-#include "render/vk_context.h"
 
 namespace hailstone::app {
 
@@ -40,13 +39,13 @@ BenchStats bench_stats(const std::vector<float>& frame_ms) {
     return s;
 }
 
-BenchMemory bench_memory(const render::VkContext& vk) {
+BenchMemory bench_memory(std::span<const render::HeapUse> heaps) {
     BenchMemory m;
     m.resident = platform::resident_memory();
     m.commit = platform::private_commit_memory();
     std::uint64_t gpu = 0;
     bool any = false;
-    for (const auto& heap : vk.heap_use())
+    for (const auto& heap : heaps)
         if (heap.device_local) {
             gpu += heap.allocated;
             any = true;

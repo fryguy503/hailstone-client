@@ -1,6 +1,7 @@
 // ClientApp: The player each frame: input, movement, camera.
 
 #include "app/client_app_internal.h"
+#include "app/box_view_input.h"
 
 #include "game/boats.h"
 #include "game/hit_landing.h"
@@ -202,86 +203,20 @@ void ClientApp::tilt_view(float delta) {
 // Riding (game/mounts.h): the link asks the models and the room; a change of the controlled spawn moves the
 // controls to the mount or back (the body keeps the spawn z: update_player's AvatarHeight follow-up).
 bool ClientApp::MountAnswers::mount_point(const game::Spawn& rider, const game::Spawn& mount) {
-    if (!app->actor_renderer_) return true;
-    auto r = app->actor_renderer_->choose_model(rider).model;
-    auto m = app->actor_renderer_->choose_model(mount).model;
+    if (!app->actor_renderer_ && !app->portable_actors_) return true;
+    auto model = [this](const game::Spawn& s) {
+        return app->actor_renderer_ ? app->actor_renderer_->choose_model(s).model : app->portable_actors_->inspect(s).model;
+    };
+    auto r = model(rider);
+    auto m = model(mount);
     return r && m && m->mount_point_bone(r->code) >= 0;
 }
 
-// do_stand's own CanIFitHere(+0x64, 0) at the player's position, then the room between +0x11b4 and +0x1070.
-bool ClientApp::MountAnswers::can_i_fit_here() {
-    ZoneMoveWorld world(app->collision_ ? &*app->collision_ : nullptr, app->world_objects_.get(),
-                        app->zone_ ? &app->zone_->regions : nullptr);
-    world.set_animated(app->animated_objects_ ? &*app->animated_objects_ : nullptr);
-    const game::Spawn* me = app->conn_->world().player();
-    auto now_ms = static_cast<std::uint32_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - app->start_time_).count() + 1);
-    PlayerMovement::RoomCheck r = app->movement_.can_i_fit_here_now(app->collision_ ? &world : nullptr,
-                                                                     app->floor_offset_,
-                                                                     me ? me->heights.length : 0.0f, now_ms);
-    room = r.room;
-    return r.fits;
-}
-
-double ClientApp::MountAnswers::room_above() { return room; }
-
-bool ClientApp::MountAnswers::ceiling_and_floor(float& ceiling, float& floor) {
-    auto c = app->movement_.player_ceiling();
-    auto f = app->movement_.floor_height();
-    if (!c || !f) return false;
-    ceiling = *c;
-    floor = *f;
-    return true;
-}
-
 bool ClientApp::touching_switch(std::uint8_t id) {
-    const game::Door* d = conn_ ? conn_->door(id) : nullptr;
-    if (!d) return true;
-    namespace mech = game::mechanics;
-    mech::TouchedSwitch sw;
-    sw.id = d->id;
-    sw.type = d->type;
-    sw.state = d->state;
-    sw.param = d->param;
-    sw.adventure_id = d->adventure_id;
-    sw.dyn_id = d->dyn_door_id;
-    sw.has_script = d->has_script;
-    sw.repop_ms = game::repop_frequency(*d);
-    sw.damage = static_cast<std::int32_t>(game::switch_damage(d->type));
-    mech::TouchSpawn me;
-    me.spawn_id = static_cast<std::uint16_t>(conn_->world().player_id);
-    me.last_touch_ms = touch_time_;
-    if (const net::Item* held = conn_->inventory().cursor()) me.cursor_item_id = static_cast<std::int32_t>(held->id);
-    mech::TouchHooks h;
-    h.random_percent = [this] { return 1 + static_cast<std::int32_t>(touch_rng_() % 100); };
-    h.zone_point_zone = [this](std::int32_t param) {
-        for (const auto& row : conn_->zone_point_rows())
-            if (row.number == param) return row.zone;
-        return -1;
-    };
-    // EQWorldData::GetGeometryNameFromIndex: indices above 1000 lose their instance bits; 1..1000 have a name.
-    auto zone_file = [this](std::int32_t zone, const char* ext) {
-        std::int32_t index = zone > 1000 ? (zone & 0x7fff) : zone;
-        if (index <= 0 || index > 1000) return false;
-        std::string name = game::zone_short_name(static_cast<std::uint32_t>(index));
-        return !name.empty() && game_.find(name + ext).has_value();
-    };
-    h.zone_s3d_exists = [zone_file](std::int32_t z) { return zone_file(z, ".s3d"); };
-    h.zone_eqg_exists = [zone_file](std::int32_t z) { return zone_file(z, ".eqg"); };
-    auto now = static_cast<std::uint32_t>(net::GameConnection::now_ms());
-    mech::TouchResult r = mech::touching_switch(sw, me, now, last_damage_switch_, h);
-    touch_time_ = me.last_touch_ms;
-    if (r.damage) {
-        log::debug("touching switch {} ({}, type {}): {} trap damage", d->id, d->name, d->type, *r.damage);
-        conn_->report_env_damage(static_cast<std::uint32_t>(*r.damage), mech::kTrapDamageType);
-    }
-    if (r.use) {
-        log::debug("touching switch {} ({}, type {}): used by {} with key {}", d->id, d->name, d->type, r.use->user,
-                   r.use->key);
-        conn_->use_switch(id, r.use->user, world_objects_ ? world_objects_->door_radius(id) : 0.0f, r.use->key);
-    }
-    if (r.close_now) conn_->set_door_state_now(id, game::kSwitchClosed);
-    return r.clear;
+    if (!conn_) return true;
+    // A shown box's body walked into it (step 4d): the box clicks it (the copy's click goes nowhere).
+    if (showing_box()) conn_->add_motion_event({net::box::MotionEventKind::TouchSwitch, id});
+    return player_step_.touching_switch(*conn_, game_, world_objects_.get(), id); // (app/player_step.h)
 }
 
 // The vehicle spawns near the player (PlayerClient_IsVehicleRace: ships, boats, launches) where they are drawn this
@@ -290,108 +225,181 @@ bool ClientApp::touching_switch(std::uint8_t id) {
 // already moved this frame. They are taken again a few times a second, so a model's own animation (whatever its
 // clip moves) is in its collision; between two takes the pose stands still.
 void ClientApp::update_vehicles() {
-    // Each fixed step asks again; a hull whose take and pose have not changed is the last step's, and the others
-    // reuse its triangle storage, so a boat at the dock costs no allocation and no transform per step.
-    vehicles_spare_.swap(vehicles_);
-    vehicles_.clear();
-    auto reuse = [&](std::uint32_t id) -> std::optional<ZoneMoveWorld::Vehicle> {
-        for (auto& v : vehicles_spare_)
-            if (v.id == id) {
-                v.id = 0;
-                return std::move(v);
-            }
-        return std::nullopt;
-    };
-    if (!actor_renderer_ || !conn_) return;
-    constexpr float kVehicleReach = 400.0f;
+    if (!conn_) return;
+    if (!actor_renderer_ && !portable_actors_) {
+        vehicles_.clear();
+        return;
+    }
+    // The window takes a hull from the model it drew, and again every kVehicleRefresh (app/vehicle_hulls.h).
     constexpr auto kVehicleRefresh = std::chrono::milliseconds(200);
     const auto now = Clock::now();
-    const auto& spawns = conn_->world().spawns;
-    std::erase_if(vehicle_models_, [&](const auto& kv) { return !spawns.contains(kv.first); });
-    for (const auto& [id, s] : spawns) {
-        if (id == conn_->world().player_id || !game::is_vehicle_race(s.race, s.gender)) continue;
-        const game::BoatPose pose = game::drawn_pose(s);
-        if (glm::distance(pose.position, feet_) > kVehicleReach) continue;
-        VehicleModel& m = vehicle_models_[id];
-        const void* drawn = actor_renderer_->drawn_model(id);
-        if (drawn && (drawn != m.model || now - m.taken >= kVehicleRefresh)) {
-            VehicleModel fresh;
-            if (actor_renderer_->spawn_local_triangles(id, fresh.triangles) && !fresh.triangles.empty()) {
-                fresh.model = drawn;
-                fresh.taken = now;
-                glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
-                for (const auto& p : fresh.triangles) {
-                    lo = glm::min(lo, p);
-                    hi = glm::max(hi, p);
-                }
-                fresh.center = (lo + hi) * 0.5f;
-                for (const auto& p : fresh.triangles) fresh.radius = std::max(fresh.radius, glm::length(p - fresh.center));
-                fresh.probes = game::hull_probes(fresh.triangles);
-                if (drawn != m.model)
-                    log::info("vehicle: {} ({}) has {} triangles, {:.1f} across", game::display_name(s.name), id,
-                              fresh.triangles.size() / 3, fresh.radius * 2.0f);
-                m = std::move(fresh);
-            }
-        }
-        if (m.triangles.empty()) continue;
-        auto last = reuse(id);
-        ZoneMoveWorld::Vehicle v = last ? std::move(*last) : ZoneMoveWorld::Vehicle{};
-        v.id = id;
-        if (!last || m.placed_taken != m.taken || m.placed_pose.position != pose.position ||
-            m.placed_pose.heading != pose.heading) {
-            v.center = game::boat_to_world(pose, m.center);
-            v.radius = m.radius;
-            v.triangles.clear();
-            v.triangles.reserve(m.triangles.size() / 3);
-            for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3)
-                v.triangles.push_back(game::CollisionTriangle::make(game::boat_to_world(pose, m.triangles[i]),
-                                                                    game::boat_to_world(pose, m.triangles[i + 1]),
-                                                                    game::boat_to_world(pose, m.triangles[i + 2]), 0));
-            m.placed_taken = m.taken;
-            m.placed_pose = pose;
-        }
-        vehicles_.push_back(std::move(v));
-    }
+    player_step_.vehicles.update(*conn_, feet_, [&](std::uint32_t id, const game::Spawn&, VehicleHull& m) {
+        const void* drawn = actor_renderer_ ? actor_renderer_->drawn_model(id) : portable_actors_->drawn_model(id);
+        if (!drawn || (drawn == m.model && now - m.taken < kVehicleRefresh)) return;
+        std::vector<glm::vec3> triangles;
+        const bool posed = actor_renderer_ ? actor_renderer_->spawn_local_triangles(id, triangles)
+                                            : portable_actors_->spawn_local_triangles(id, triangles);
+        if (!posed || triangles.empty()) return;
+        VehicleHull fresh;
+        fresh.set_triangles(std::move(triangles), now);
+        fresh.model = drawn;
+        m = std::move(fresh);
+    });
 }
 
 void ClientApp::update_npc_bodies() {
     npc_bodies_.clear();
     if (!conn_) return;
-    const auto& rules = conn_->server_rules();
-    if (rules && rules->configured && !rules->npc_collision) return;
-    // Farther than this an NPC cannot meet the player's sweep in one frame.
-    constexpr float kNpcReach = 100.0f;
-    const std::uint32_t controlled = conn_->controlled_id();
-    for (const auto& [id, s] : conn_->world().spawns) {
-        if (!game::npc_blocks_player(s, controlled)) continue;
-        // An NPC that is not drawn (invisible to the player, an unseen marker, past the clip plane) is no wall.
-        if (actor_renderer_ && !actor_renderer_->drawn_model(id)) continue;
-        const glm::vec3 at = s.display_valid ? s.display_position : s.position;
-        if (glm::distance(at, feet_) > kNpcReach) continue;
-        npc_bodies_.push_back(game::npc_body(s, at));
-    }
+    // An NPC that is not drawn (invisible to the player, an unseen marker, past the clip plane) is no wall.
+    player_step_.update_npc_bodies(*conn_, [this](std::uint32_t id, const game::Spawn&) {
+        return (!actor_renderer_ || actor_renderer_->drawn_model(id)) &&
+               (!portable_actors_ || portable_actors_->drawn_model(id));
+    });
 }
 
 void ClientApp::update_riding() {
+    // The mount answers' room test runs in the zone's collision, its doors and moving parts (app/player_step.h).
     mount_answers_.app = this;
-    conn_->set_mount_queries(&mount_answers_);
-    std::uint32_t cid = conn_->eye_id() ? 0 : conn_->controlled_id();
-    if (cid && cid == riding_id_ && Clock::now() - riding_logged_ > std::chrono::seconds(1)) {
-        riding_logged_ = Clock::now();
-        log::debug("riding: feet ({:.1f}, {:.1f}, {:.1f}) speed {:.3f}", feet_.x, feet_.y, feet_.z, last_speed_run_);
+    mount_answers_.step = &player_step_;
+    mount_answers_.conn = conn_.get();
+    mount_answers_.with_world = [this](const std::function<void(const MoveWorld*)>& fn) {
+        if (!collision_) return fn(nullptr);
+        ZoneMoveWorld world(&*collision_, world_objects_.get(), zone_ ? &zone_->regions : nullptr);
+        world.set_animated(animated_objects_ ? &*animated_objects_ : nullptr);
+        fn(&world);
+    };
+    mount_answers_.now_ms = [this] {
+        return static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start_time_).count() + 1);
+    };
+    player_step_.update_riding(*conn_, mount_answers_);
+}
+
+void ClientApp::follow_box_player(float dt) {
+    // A box shown (step 3d): view only. The body is the box's: where its own state puts the player's spawn and facing
+    // its heading, never stepped here. The camera and the mouse's look are this window's (docs/research/
+    // headless-boxes.md, "Commands"): the camera turns with the box and the mouse turns it further round. The keys
+    // that touch only this window act; those that act on the character go to the box by their kind (step 4c,
+    // box_key_home: docs/research/headless-boxes.md "Where a key acts"); a movement key makes this window move the
+    // body (step 4d: update_player then steps it), and the pad's and the scripts' presses are not taken.
+    script_keys_.clear();
+    script_key_release_.clear();
+    pad_events_.clear();
+    const game::Spawn* me = conn_->world().player();
+    if (!me) return;
+    floor_offset_ = me->heights.avatar_height;
+    feet_ = me->position - glm::vec3(0.0f, 0.0f, floor_offset_);
+    const float box_yaw = game::heading_to_yaw(me->heading);
+    yaw_ = box_yaw + box_look_yaw_;
+    const float yaw_before = yaw_;
+    update_mouse_look();
+    box_look_yaw_ = yaw_ - box_yaw;
+    // Mouse look turns the character, as in a window (HandleMouseLook): it takes the body (step 4d), keeping the turn.
+    if (mouse_look_.active && yaw_ != yaw_before && conn_->player_status().stand_state != net::kStandFreeze &&
+        !conn_->interface_locked()) {
+        const float turned = yaw_;
+        begin_box_drive(true);
+        if (box_drive_) {
+            yaw_ = turned;
+            movement_.reset(feet_, yaw_);
+        }
     }
-    if (cid == riding_id_) return;
-    if (cid) {
-        // do_stand: the mount took the player's physics block and spawn z; the player's speeds are 0.
-        log::debug("riding: mounted spawn {} (feet {:.2f} {:.2f} {:.2f})", cid, feet_.x, feet_.y, feet_.z);
-    } else {
-        // The dismount: the rider took the mount's position (AttachRiderToMount on its own mount).
-        log::debug("riding: dismounted spawn {}", riding_id_);
+    step_move_ = glm::vec3(0.0f);
+    step_turn_ = step_pitch_ = 0.0f;
+    // The walk animation from the box's last step (its own state), as from this window's own steps when it moves the
+    // body: /nav, /follow and the scripts' moves walk, run, turn and swim on screen.
+    {
+        const net::box::OwnState& own = conn_->last_own_state();
+        const render::PlayerMotion motion{true, conn_->player_velocity(), own.speed_run, own.feet_wet, own.body_wet,
+                                          own.speed_heading, conn_->auto_attack(),
+                                          camera_type_ == game::kCameraFirstPerson, own.colliding_type};
+        if (actor_renderer_) actor_renderer_->set_player_motion(motion);
+        if (portable_actors_) portable_actors_->set_player_motion(motion);
     }
-    riding_id_ = cid;
+    const bool keys = !ui_.wants_keyboard() && !zone_settling();
+    key_events_ = actions_ui_->process_keys(window_.input(), keys);
+    bool refused = false, acted = false;
+    for (const auto& e : key_events_) route_box_key(e, true, refused, acted);
+    key_events_.clear();
+    // As update_player: a key command may change what a window shows (a window toggled), so a cached HUD's kept
+    // windows draw again. Found live: without it the inventory came up late, or a second press hid it unseen.
+    if (acted) core::ui_revision::bump(core::ui_revision::Source::Ui);
+    if (refused) refuse_box_input();
+    // A left click in the world (a spawn targeted, the ground's drop) goes to the box here too: it was taken only once
+    // this window moved the body (update_player's own branch), so most clicks did nothing (found live).
+    box_world_click();
+    wheel_zoom(window_.input().wheel); // (the camera is this window's: its zoom too)
+    place_camera(dt, box_drive_ ? std::nullopt : std::optional(box_yaw));
+}
+
+void ClientApp::route_box_key(const game::KeyMap::Event& e, bool take_body, bool& refused, bool& acted) {
+    if (e.command == static_cast<int>(game::KeyCommand::DUCK)) {
+        // While this window moves the body it ducks here (key_command: the jump check and the room to stand are its
+        // steps'), and the box takes the stand state with the next motion; else the box ducks (BoxBody::duck).
+        if (!e.down || (conn_->interface_locked() && game::key_command_needs_control(e.command))) return;
+        if (box_drive_) {
+            const std::uint8_t was = conn_->player_status().stand_state;
+            key_command(e);
+            const std::uint8_t now = conn_->player_status().stand_state;
+            if (now != was)
+                conn_->add_motion_event({net::box::MotionEventKind::StandState, now, room_to_stand() ? 1 : 0});
+        } else {
+            refused |= !send_box_key({net::box::CommandKind::Key, {}, {e.command, 0, 0}});
+        }
+        return;
+    }
+    if (game::mechanics::is_movement_command(e.command)) {
+        // Step 4d: the first movement key takes the body, and goes to the movement as in a window. (While this window
+        // moves the body, update_player gave its keys to the movement already.)
+        if (!take_body) return;
+        if (!e.down) return;
+        if (conn_->player_status().stand_state == net::kStandFreeze || conn_->interface_locked()) return;
+        begin_box_drive(true);
+        movement_command(e.command, true, true);
+        return;
+    }
+    if (!e.down) return;
+    if (conn_->interface_locked() && game::key_command_needs_control(e.command)) return; // (as key_command)
+    using H = BoxKeyHome;
+    switch (box_key_home(e.command)) {
+    case H::Display:
+        // A key for one of the box's windows, while the display draws them, opens or closes the box's (piece 4 of
+        // the remote windows); the display's own of that name is hidden.
+        if (box_windows_hidden_in_ && box_window_key(e.command)) {
+            refused |= !send_box_key({net::box::CommandKind::Key, {}, {e.command, 0, 0}});
+            break;
+        }
+        key_command(e);
+        acted = true;
+        break;
+    case H::Character:
+        refused |= !send_box_key({net::box::CommandKind::Key, {}, {e.command, 0, 0}});
+        break;
+    case H::Target: {
+        // Picked here, from this window's view (on screen, in sight, the cycle's order), as key_command picks.
+        prepare_target_cycle();
+        if (conn_->player_status().stand_state == net::kStandFreeze) break;
+        if (auto id = game::target_key_command(target_manager_, e.command, conn_->world(), eye_position()))
+            refused |= !send_box_key({net::box::CommandKind::Target, {}, {static_cast<std::int32_t>(*id), 0, 0}});
+        else
+            log::debug("box: target key {} picked nothing here", e.command);
+        break;
+    }
+    case H::HotButton: {
+        const int i = e.command - static_cast<int>(game::KeyCommand::HOT1_1);
+        refused |= !send_box_hot_button(i / 12, i % 12);
+        break;
+    }
+    case H::Movement: // (is_movement_command above)
+    case H::Refused: refused = true; break;
+    }
 }
 
 void ClientApp::update_player(float dt) {
+    auto set_actor_motion = [this](const render::PlayerMotion& motion) {
+        if (actor_renderer_) actor_renderer_->set_player_motion(motion);
+        if (portable_actors_) portable_actors_->set_player_motion(motion);
+    };
     using platform::Key;
     // SendTeleportIndexRequestAndWait @0x506560: the original sleeps in a loop that only delivers the network's
     // packets until the server's 0xcadf ends the wait (+0x1f05), so nothing else of the game runs. Here the window
@@ -407,6 +415,27 @@ void ClientApp::update_player(float dt) {
         pad_events_.clear();
         movement_.apply_releases(released);
         return;
+    }
+    player_step_.motion_only = conn_ && showing_box(); // (the box reports the zone lines and the underworld)
+    if (conn_ && showing_box()) {
+        // A box shown: what the server places of the body is the box's to do (its body_resets tell this window).
+        (void)conn_->take_respawn_placement();
+        (void)conn_->take_server_motion_correction();
+        if (box_drive_ && conn_->box_body_resets() != box_resets_seen_) end_box_drive(false); // (the box took it)
+        box_resets_seen_ = conn_->box_body_resets();
+        // This window moves the body unless the box has a reason to (app/box_view_input.h display_moves_body).
+        if (!box_drive_ && display_moves_body({player_ready_ && conn_->world().player() != nullptr, zone_settling(),
+                                               conn_->player_status().dead, conn_->box_moves()}))
+            begin_box_drive(false);
+        if (!box_drive_) {
+            follow_box_player(dt);
+            return;
+        }
+        // Step 4d: this window moves the body: the window's own frame below, its steps' result to the box. The pad's
+        // and the scripts' presses are not taken, as when the box moves it.
+        script_keys_.clear();
+        script_key_release_.clear();
+        pad_events_.clear();
     }
     if (conn_ && driven_eye_ != conn_->eye_id()) {
         // An Eye takes only the controls and view. Keep the local physics body alive at its own position, with
@@ -455,9 +484,8 @@ void ClientApp::update_player(float dt) {
                 step_move_ = last_velocity_ = glm::vec3(0.0f);
                 step_turn_ = step_pitch_ = last_speed_run_ = 0.0f;
                 motion_ = {};
-                if (actor_renderer_)
-                    actor_renderer_->set_player_motion({true, glm::vec3(0.0f), 0.0f, 0, 0, 0.0f, false,
-                                                        camera_type_ == game::kCameraFirstPerson, 0});
+                set_actor_motion({true, glm::vec3(0.0f), 0.0f, 0, 0, 0.0f, false,
+                                  camera_type_ == game::kCameraFirstPerson, 0});
                 motion_body_wet_ = motion_head_wet_ = head_wet_ = 0;
                 listener_ceiling_.reset();
                 boat_hold_.reset();
@@ -648,7 +676,13 @@ void ClientApp::update_player(float dt) {
     }
     // The keys and clicks act once a drawn frame: the key map's own commands, placing, the item clicks, the test
     // drivers. (Before the movement, as they ran before; ahead of /follow and /nav now, since those run per step.)
-    if (keys) {
+    if (showing_box()) {
+        // (step 4d, this window moving the body: the movement keys went to the movement above; the rest by home)
+        bool refused = false, acted = false;
+        for (const auto& e : key_events_) route_box_key(e, false, refused, acted);
+        if (refused) refuse_box_input();
+        box_world_click();
+    } else if (keys) {
         update_combat_input();
     } else {
         // A window has the keyboard (typing in the chat): the scripts' /keypress and the pad are not the keyboard,
@@ -658,11 +692,13 @@ void ClientApp::update_player(float dt) {
                 key_command(key_events_[i]);
         update_placement();
     }
-    update_item_input();
-    update_iso_clicks(player_moved);
-    update_iso_hover();
+    if (!showing_box()) { // (a shown box's clicks in the world and on items are not taken yet)
+        update_item_input();
+        update_iso_clicks(player_moved);
+        update_iso_hover();
+    }
     // --auto-keys: one key command pressed and released every 2 s, 6 s after zoning in.
-    if (!opts_.auto_keys.empty() && std::chrono::duration<float>(Clock::now() - zone_entered_).count() > 6.0f &&
+    if (!showing_box() && !opts_.auto_keys.empty() && std::chrono::duration<float>(Clock::now() - zone_entered_).count() > 6.0f &&
         Clock::now() - auto_key_time_ > std::chrono::seconds(2)) {
         auto_key_time_ = Clock::now();
         std::size_t comma = opts_.auto_keys.find(',');
@@ -794,7 +830,7 @@ void ClientApp::update_player(float dt) {
             log::warn("auto key {}: no such command", name);
         }
     }
-    if (opts_.auto_target && conn_->world().target_id == 0) {
+    if (!showing_box() && opts_.auto_target && conn_->world().target_id == 0) {
         opts_.auto_target = false;
         auto id = game::nearest_npc(conn_->world(), feet_, yaw_, 1e6f, 0);
         if (!id) id = game::nearest_npc(conn_->world(), feet_, yaw_ + glm::pi<float>(), 1e6f, 0);
@@ -821,175 +857,17 @@ void ClientApp::update_player(float dt) {
         const double nav_now = std::chrono::duration<double>(start_time_.time_since_epoch()).count() +
                                static_cast<double>(st.ms) / 1000.0;
         // What the navigation steers by (app/navigator.h): last frame's place, water and breath.
-        Navigator::Frame nf;
-        {
-            std::uint8_t stand = conn_->player_status().stand_state;
-            nf.feet = feet_;
-            nf.now = nav_now;
-            nf.can_move = !conn_->interface_locked() && !conn_->player_status().dead &&
-                          (stand == net::kStandStanding || stand == net::kStandCrouching);
-            nf.sitting = !conn_->interface_locked() && !conn_->player_status().dead && stand == net::kStandSitting;
-            nf.player_input = player_moved;
-            nf.height = floor_offset_;
-            nf.swimming = motion_body_wet_ >= 5;
-            if (const game::Spawn* me = conn_->world().player())
-                nf.levitating = me->local_fly_mode == 2 || me->local_fly_mode == 5; // (its own movement's mode)
-            nf.head_under = assets::is_water_type(motion_head_wet_);
-            nf.velocity = last_velocity_;
-            nf.air = movement_.max_air_supply() > 0
-                         ? std::clamp(static_cast<float>(movement_.air_supply()) / static_cast<float>(movement_.max_air_supply()),
-                                      0.0f, 1.0f)
-                         : 1.0f;
-        }
-        follow_assist_strafed_ = false;
-        const bool was_enhanced = conn_->enhanced_follow_active();
-        auto enhanced_profile = conn_->active_follow_profile();
-        if (enhanced_profile && (enhanced_profile->flags & game::FollowCancelOnMove) &&
-            (player_moved || player_autorun_pressed)) {
-            conn_->stop_follow(true);
-            enhanced_profile.reset();
-        }
-        if ((was_enhanced || enhanced_follow_motion_) && !enhanced_profile) {
-            movement_.set_autorun(0);
-            follow_logged_ = 0;
-            follow_move_ = false;
-        }
-        enhanced_follow_motion_ = enhanced_profile.has_value();
-        // /follow: ProcessControls runs PlayerClient::FollowPlayerAI (game/follow.h) while the player can move
-        // (standing or ducking, not frozen); it turns the heading, sets autorun (0xddf720) and the run mode
-        // (0xddf670). Turn, strafe and back keys end it (TurnOffAutoFollow, after the movement update).
-        // ProcessControls does nothing while the interface is locked (/safelock).
-        // A Hailstone change, switchable (nav.follow, /nav option follow): the navigation mesh helps where the straight
-        // line fails (app/navigator.h assist_follow): round walls and corners, unstuck, and on up to the navigator's
-        // leash instead of the original's 200.
-        if (std::uint32_t follow = conn_->interface_locked() || conn_->eye_id() ? 0 : conn_->follow_target()) {
-            auto it = conn_->world().spawns.find(follow);
-            std::uint8_t stand = conn_->player_status().stand_state;
-            if (nav_ && nav_->status().active) nav_->stop(""); // a /follow replaces a /nav walk
-            if (it == conn_->world().spawns.end()) {
-                conn_->stop_follow(false);
-            } else if (stand == net::kStandStanding || stand == net::kStandCrouching) {
-                const game::Spawn& t = it->second;
-                const glm::vec3 body = feet_ + glm::vec3(0, 0, floor_offset_);
-                glm::vec3 me = game::world_to_server(body);
-                glm::vec3 to = game::world_to_server(t.position);
-                game::FollowInput fi;
-                fi.y = me.y;
-                fi.x = me.x;
-                fi.z = me.z;
-                fi.heading = game::yaw_to_heading(yaw_);
-                fi.height = floor_offset_;
-                fi.speed = last_speed_run_;
-                fi.target_y = to.y;
-                fi.target_x = to.x;
-                fi.target_z = to.z;
-                fi.target_height = t.heights.avatar_height;
-                fi.target_speed = t.speed_run;
-                fi.target_animation = t.is_corpse ? game::kFollowDeadAnimation : t.stand_state;
-                fi.distance = game::true_distance(me, to, 0.0f); // CDisplay::TrueDistance(..., 0): flat
-                // __CastRay(target, player): the line between them is clear.
-                fi.clear_line = !collision_ || collision_->line_of_sight(t.position, body);
-                const bool assist = !enhanced_profile && nav_ && nav_->follow_assist_on();
-                // At entry into the water the previous movement step can still report dry.
-                const bool swimming = !player_moved && zone_ && (zone_->regions.lookup(body).flags & 0xff) >= 5;
-                const bool target_wet = t.body_wet >= 5 || t.feet_wet >= 5;
-                const glm::vec3 target_feet = t.position - glm::vec3(0, 0, t.heights.avatar_height);
-                const float distance = fi.distance;
-                // With the mesh's help the follow keeps on past the original's 200, to the navigator's leash.
-                if (assist && fi.distance > game::kFollowTooFar && fi.distance <= Navigator::kFollowLeash)
-                    fi.distance = game::kFollowTooFar;
-                game::FollowStep step;
-                if (enhanced_profile) {
-                    const auto direct = game::profiled_follow_step(fi, *enhanced_profile,
-                        follow_logged_ == follow && follow_move_, pitch_ * 256.0f / glm::pi<float>(), dt_step);
-                    step.heading = direct.heading;
-                    step.move = direct.move;
-                    step.run = (enhanced_profile->flags & game::FollowPreserveRun) ? conn_->running() : game::follow_step(fi).run;
-                    if (enhanced_profile->flags & game::FollowLookPitch) {
-                        pitch_ = direct.pitch * glm::pi<float>() / 256.0f;
-                        wheel_follow_pitch_offset_ = 0.0f;
-                    }
-                } else {
-                    step = game::follow_step(fi);
-                }
-                if (step.stop_message) {
-                    conn_->stop_follow_with(*step.stop_message);
-                    if (nav_) nav_->end_follow();
-                } else {
-                    Navigator::FollowAssist help;
-                    if (assist) {
-                        // A clear route between swimmers can be taken directly at the leader's depth.
-                        if (swimming && target_wet && fi.clear_line) nav_->end_follow();
-                        else help = nav_->assist_follow(feet_, target_feet, fi.clear_line, nav_now);
-                    }
-                    if (help.detour) {
-                        // The original's bands (stop inside 15 + both heights, walk inside 30 + both when the target is
-                        // slower), measured along the path.
-                        yaw_ = help.steer.yaw;
-                        float heights = fi.target_height + fi.height;
-                        step.move = help.remaining >= 15.0f + heights;
-                        step.run = !(help.remaining < heights + 30.0f && (fi.target_speed < fi.speed || fi.speed == 0.0f));
-                        if (help.steer.jump) mk.jump = true;
-                        mk.strafe_left = help.steer.strafe < 0;
-                        mk.strafe_right = help.steer.strafe > 0;
-                        follow_assist_strafed_ = help.steer.strafe != 0;
-                    } else {
-                        yaw_ = game::heading_to_yaw(step.heading);
-                    }
-                    if (swimming) {
-                        auto swim_frame = nf;
-                        swim_frame.swimming = true;
-                        if (assist && (help.detour || !target_wet || Navigator::swim_needs_air(swim_frame))) {
-                            // The mesh still steers detours and keeps its shore and breathing rules.
-                            const glm::vec3 aim = help.detour ? help.aim : target_feet;
-                            const auto along = help.detour ? std::optional<glm::vec3>(help.along) : std::nullopt;
-                            if (step.move) {
-                                if (auto p = nav_->swim_pitch(swim_frame, aim, along, help.detour && help.shore)) {
-                                    pitch_ = *p;
-                                    wheel_follow_pitch_offset_ = 0.0f;
-                                    mk.follow_swim = game::mechanics::SwimSteering{*p * 256.0f / glm::pi<float>(), false};
-                                }
-                            }
-                        } else {
-                            const auto swim = game::follow_swim_step(fi, step.move);
-                            mk.follow_swim = game::mechanics::SwimSteering{swim.pitch, swim.vertical_only};
-                        }
-                    }
-                    if (follow_logged_ != follow || step.move != follow_move_ || (step.move && step.run != follow_run_) ||
-                        help.detour != follow_detour_)
-                        log::debug("follow: {} at distance {:.1f} (heading {:.1f}){}", step.move ? (step.run ? "run" : "walk") : "stop",
-                                   distance, step.heading, help.detour ? std::format(", round by the mesh ({:.0f} to go)", help.remaining) : "");
-                    follow_logged_ = follow;
-                    follow_move_ = step.move;
-                    follow_run_ = step.run;
-                    follow_detour_ = help.detour;
-                    movement_.set_autorun(step.move ? 1 : 0);
-                    if (step.move && conn_->running() != step.run) conn_->set_running(step.run);
-                }
-            }
-        } else if (nav_) {
-            nav_->end_follow();
-        }
+        const Navigator::Frame nf = player_step_.nav_frame(*conn_, nav_now, player_moved);
+        // /follow (app/player_step.h): the heading, autorun and run mode, with the mesh's help where it is on.
+        const auto followed = player_step_.follow(*conn_, nav_.get(), collision_ ? &*collision_ : nullptr,
+                                                  zone_ ? &zone_->regions : nullptr, nf, mk, player_moved,
+                                                  player_autorun_pressed, dt_step, nav_now);
+        if (followed.pitch_set) wheel_follow_pitch_offset_ = 0.0f;
+        const auto& enhanced_profile = followed.enhanced_profile;
         // Navigation (app/navigator.h): /nav and /moveto steer as /follow does, by the heading and the movement keys,
         // so the walk keeps the movement rules. The player's own turn, move or strafe keys end it, as they end /follow.
-        if (nav_ && !conn_->eye_id()) {
-            nav::SteerOutput steer = nav_->frame(nf);
-            if (steer.stand) conn_->sit_toggle(); // (only ever asked while sitting: it stands up)
-            if (steer.active) {
-                yaw_ = steer.yaw;
-                mk.forward = steer.forward;
-                mk.jump = mk.jump || steer.jump;
-                mk.strafe_left = steer.strafe < 0;
-                mk.strafe_right = steer.strafe > 0;
-                if (steer.pitch) {
-                    pitch_ = *steer.pitch;
-                    wheel_follow_pitch_offset_ = 0.0f;
-                }
-                if (steer.vertical_only && steer.pitch)
-                    mk.follow_swim = game::mechanics::SwimSteering{*steer.pitch * 256.0f / glm::pi<float>(), true};
-            }
-            if (steer.move_down) mk.move_down = true;
-        }
+        if (nav_ && !conn_->eye_id())
+            if (player_step_.apply_nav(*conn_, *nav_, nf, mk)) wheel_follow_pitch_offset_ = 0.0f;
         abilities_test(mk);
         melee_test(mk);
         // The isometric camera's mouse look turns the camera alone: to the controls it is the camera behind the
@@ -1028,38 +906,27 @@ void ClientApp::update_player(float dt) {
         // (app/player_movement.cpp).
         update_riding();
         if (const game::Spawn* me = game::controlled_spawn(conn_->world())) {
-            // AvatarHeight follows the spawn's heights (OP_ChangeSize, an illusion, CreatePlayerActor's fix-up): the
-            // spawn's z stays, so the feet move by the difference. The body is the controlled spawn: the player, or
-            // the mount it rides (whose z it took when mounting, and gives back when getting off).
-            if (me->heights.avatar_height != floor_offset_) {
-                movement_.lift(floor_offset_ - me->heights.avatar_height);
-                feet_.z += floor_offset_ - me->heights.avatar_height;
-                floor_offset_ = me->heights.avatar_height;
-            }
-            // The actor's sweep radius (game/mechanics/collision_movement.h: sweep_radius, a stand-in until the
-            // model definition's +0x38 is read).
-            float radius = game::mechanics::sweep_radius(game::mechanics::SweepRadiusSpawn{floor_offset_, me->race});
-            movement_.set_collision_radius(radius);
-            movement_.set_race(me->race);
+            // AvatarHeight, the sweep radius and the race follow the controlled spawn (app/player_step.h): the player,
+            // or the mount it rides.
+            player_step_.fit_body(*me);
             // 0x406740: the duck track's length (L08, or CRCH_BA_1 on an EQG skeleton: the actor's vtable +0xbc, as
             // the bone groups ask it) caps the jump's crouch window.
             const assets::AnimationClip* duck_clip = nullptr;
-            if (actor_renderer_)
-                if (auto model = actor_renderer_->model_for(*me))
-                    duck_clip = model->clip(game::mechanics::jump_duck_clip(model->eqg));
+            std::shared_ptr<const assets::CharacterModel> body_model;
+            if (actor_renderer_) body_model = actor_renderer_->model_for(*me);
+            else if (portable_actors_) {
+                if (auto choice = portable_actors_->request_model(*me, core::JobPriority::Highest))
+                    body_model = choice->model;
+            }
+            if (body_model) duck_clip = body_model->clip(game::mechanics::jump_duck_clip(body_model->eqg));
             movement_.set_crouch_window(game::mechanics::jump_crouch_window(duck_clip));
-            movement_.set_jump_animation(actor_renderer_ ? actor_renderer_->jump_animation_playing(me->id) : std::nullopt);
+            movement_.set_jump_animation(actor_renderer_ ? actor_renderer_->jump_animation_playing(me->id) :
+                                         portable_actors_ ? portable_actors_->jump_animation_playing(me->id) : std::nullopt);
             movement_.set_touch_context(me->heights.height, static_cast<std::int32_t>(conn_->zone_id()));
             movement_.set_touch_handler([this](std::uint8_t id) { return touching_switch(id); });
         }
-        // The player as a rider for the doors' next ProcessSwitches frame (net/game_connection: update_doors).
-        rider_spawns_[0] = movement_.rider();
-        door_riders_.spawns = rider_spawns_;
-        door_riders_.reset_collision_counter = [this](std::size_t) { movement_.reset_collision_counter(); };
-        door_riders_.actor_radius = [this](const game::Door& d) {
-            return world_objects_ ? static_cast<double>(world_objects_->door_radius(d.id)) : 0.0;
-        };
-        conn_->set_door_riders(&door_riders_);
+        // The player as a rider for the doors' next ProcessSwitches frame (app/player_step.h).
+        player_step_.set_door_riders(*conn_, world_objects_.get());
         // The find path's points go on the zone's floor (PlayerPath's floor probes).
         conn_->set_path_floor([this](const glm::vec3& p, float step_up) -> std::optional<float> {
             return collision_ ? collision_->floor_below(p, step_up) : std::nullopt;
@@ -1081,7 +948,7 @@ void ClientApp::update_player(float dt) {
             // Hailstone keeps combat active on a target change by default. The optional guard follows
             // DoPassageOfTime (0x45dc59): warn about a red-con target outside the group and stop combat.
             const auto& w = conn_->world();
-            if (w.target_id != frame_target_) {
+            if (w.target_id != frame_target_ && !showing_box()) { // (a shown box's guard is the box's)
                 frame_target_ = w.target_id;
                 const game::Spawn* me = w.player();
                 auto t = w.spawns.find(w.target_id);
@@ -1098,52 +965,21 @@ void ClientApp::update_player(float dt) {
                 }
             }
         }
-        // Melee (game/mechanics/melee.h): DoPassageOfTime's swing timers set the ready flags, ProcessControls (in the
-        // movement update) turns a set flag into DoAttack(13 / 14) while auto attack is on.
+        // Melee's swing timers before the movement update (app/player_step.h).
         const game::mechanics::Character* melee_ch = stats_ui_ ? stats_ui_->character() : nullptr;
-        const bool melee_on = actions_ui_ && player_ready_ && melee_ch;
-        AbilityView melee_view;
-        {
-            auto& cs = movement_.controls_state();
-            if (melee_on) {
-                melee_view = ability_view();
-                actions_ui_->melee_timers(*conn_, melee_ch, melee_view);
-                cs.primary_ready = actions_ui_->attack_state().primary_ready;
-                cs.secondary_ready = actions_ui_->attack_state().secondary_ready;
-            }
-            cs.attack_on = melee_on && conn_->auto_attack(); // __Attack
-            cs.local_null = conn_->world().player() == nullptr;
-        }
+        const auto melee = player_step_.melee_before(*conn_, actions_ui_.get(), melee_ch, player_ready_,
+                                                     [this] { return ability_view(); });
         // At the helm of a small boat (OP_ControlBoat, game/boats.h steer_boat): the movement keys sail it; the player
         // stands still on its deck and is carried.
-        const bool at_helm = !conn_->eye_id() && conn_->controlled_boat() && conn_->controlled_boat() == conn_->standing_on();
-        movement_.set_at_helm(at_helm);
-        if (at_helm && !conn_->server_frozen()) {
-            const auto& held = movement_.controller().held_keys();
-            const std::uint8_t autorun = movement_.controller().autorun();
-            const std::uint32_t boat = conn_->controlled_boat();
-            const auto model = vehicle_models_.find(boat);
-            conn_->steer_boat(mk.forward || held.forward || (autorun & 1) || mk.both_buttons, mk.back || held.backward,
-                              mk.turn_left || held.turn_left, mk.turn_right || held.turn_right, dt_step,
-                              [&](const game::BoatPose& from, const game::BoatPose& to) {
-                                  // In the water: the region a little under the boat's waterline.
-                                  if (zone_ && !zone_->regions.empty() &&
-                                      !zone_->regions.lookup(to.position - glm::vec3(0, 0, 1.0f)).is_water())
-                                      return false;
-                                  // Clear of docks, the zone's walls and other boats: the hull's probes swept along the
-                                  // step (game/boats.h hull_probes; without a model yet, only the water counts).
-                                  if (model == vehicle_models_.end()) return true;
-                                  return game::hull_clear(from, to, model->second.probes,
-                                                          [&](const glm::vec3& a, const glm::vec3& b, float r) {
-                                                              return world.hull_blocked(a, b, r, boat);
-                                                          });
-                              });
-        }
+        const bool at_helm =
+            player_step_.steer_at_helm(*conn_, mk, dt_step, zone_ ? &zone_->regions : nullptr, world);
         // The isometric camera: the movement keys point relative to the camera (game::iso_move).
         movement_.set_key_override(at_helm ? std::nullopt : iso_key_override());
+        conn_->capture_motion(showing_box()); // (step 4d: what the step tells the server goes to the box)
         PlayerMovement::Frame frame = movement_.update(mk, yaw_, pitch_, dt_step * 1000.0f, now_ms, *conn_,
                                                        zone_ ? &zone_->regions : nullptr, floor_offset_, &world, melee_ch,
                                                        st.elapsed_ms);
+        conn_->capture_motion(false);
         if (local_body_movement_) {
             local_body_pitch_ = movement_.controls_state().local.pitch * glm::pi<float>() / 256.0f;
             auto body = local_body_movement_->update({}, local_body_yaw_, local_body_pitch_, dt_step * 1000.0f,
@@ -1156,23 +992,33 @@ void ClientApp::update_player(float dt) {
             conn_->set_air_supply(local_body_movement_->air_supply());
             conn_->set_player_environment(body.feet_wet, body.body_wet, body.fly_mode);
             conn_->set_standing_on(local_body_movement_->standing_on());
-            if (actor_renderer_)
-                actor_renderer_->set_player_motion({true, body.velocity, body.speed_run, body.feet_wet, body.body_wet,
-                    body.speed_heading, conn_->auto_attack(), false, body.colliding_type});
+            set_actor_motion({true, body.velocity, body.speed_run, body.feet_wet, body.body_wet,
+                              body.speed_heading, conn_->auto_attack(), false, body.colliding_type});
         }
-        if (melee_on) {
-            const auto& cs = movement_.controls_state();
-            actions_ui_->attack_state().primary_ready = cs.primary_ready;
-            actions_ui_->attack_state().secondary_ready = cs.secondary_ready;
-            for (std::int32_t slot : frame.attacks) actions_ui_->melee_attack(*conn_, melee_ch, melee_view, slot);
+        if (showing_box()) {
+            // Step 4d: what the step asks of the character, the box does (its melee, its stand state, its loot).
+            using K = net::box::MotionEventKind;
+            for (const std::int32_t slot : frame.attacks) conn_->add_motion_event({K::Attack, slot});
+            if (frame.stand_state)
+                conn_->add_motion_event({K::StandState, static_cast<std::int32_t>(*frame.stand_state),
+                                         room_to_stand() ? 1 : 0});
+            if (frame.sit_toggle) conn_->add_motion_event({K::SitToggle});
+            if (frame.close_loot) conn_->add_motion_event({K::CloseLoot});
+            if (frame.stand_state) conn_->set_stand_state(*frame.stand_state, room_to_stand()); // (the copy's, at once)
+            box_drive_frame_ = {frame.speed_heading, frame.feet_wet, frame.fly_mode,
+                                static_cast<std::uint8_t>(frame.colliding_type), frame.moving};
+        } else {
+            if (actions_ui_) player_step_.melee_after(*conn_, *actions_ui_, melee_ch, melee, frame);
         }
         for (const auto& line : frame.messages) game_view_.chat.add(ui::ChatChannel::System, line);
         conn_->set_speed_run(frame.speed_run); // the spell book refuses to open while it is above 0
-        if (frame.stand_state && !local_body_movement_) conn_->set_stand_state(*frame.stand_state, room_to_stand());
-        // ProcessControls' forward key while unable to move, with AllowAutoStand: CEverQuest::Sit stands a sitting
-        // player up; a looting one has the loot window closed.
-        if (frame.sit_toggle) conn_->sit_toggle();
-        if (frame.close_loot) conn_->end_loot();
+        if (!showing_box()) {
+            if (frame.stand_state && !local_body_movement_) conn_->set_stand_state(*frame.stand_state, room_to_stand());
+            // ProcessControls' forward key while unable to move, with AllowAutoStand: CEverQuest::Sit stands a sitting
+            // player up; a looting one has the loot window closed.
+            if (frame.sit_toggle) conn_->sit_toggle();
+            if (frame.close_loot) conn_->end_loot();
+        }
         pitch_ = std::clamp(frame.pitch, -1.5f, 1.5f); // LookSpring, the look keys
         // The camera keys moved the active camera (cameras 1..5; the camera behind the player is this client's and
         // takes none: its pan and pitch keys do nothing here).
@@ -1186,92 +1032,48 @@ void ClientApp::update_player(float dt) {
         move_test_.observe(since_zone_in, frame, movement_, *conn_);
         const glm::vec3 feet_before = feet_;
         feet_ = frame.feet;
-        // Zoning onto a boat (game/boats.h): while a vehicle near where the player was put has no collision model yet
-        // (its model is drawn a frame or two after it spawns), the player is held there for up to kBoatHoldSeconds after
-        // the zone-in instead of dropping through its deck into the sea.
-        constexpr float kBoatHoldSeconds = 5.0f;
-        const bool hold = since_zone_in < kBoatHoldSeconds && !conn_->standing_on() &&
-                          std::any_of(conn_->world().spawns.begin(), conn_->world().spawns.end(), [&](const auto& kv) {
-                              const game::Spawn& s = kv.second;
-                              if (kv.first == conn_->world().player_id || !game::is_vehicle_race(s.race, s.gender))
-                                  return false;
-                              if (glm::length(glm::vec2(game::drawn_pose(s).position - feet_)) > 80.0f) return false;
-                              auto m = vehicle_models_.find(kv.first);
-                              return m == vehicle_models_.end() || m->second.triangles.empty();
-                          });
-        if (hold && !boat_hold_) {
-            boat_hold_ = feet_before; // where the zone-in put it, before this frame's fall
-            log::debug("vehicle: holding the player at ({:.1f} {:.1f} {:.1f}) until the boat near it is ready",
-                       boat_hold_->x, boat_hold_->y, boat_hold_->z);
-        }
-        if (!hold) boat_hold_.reset();
-        if (boat_hold_) {
-            feet_ = *boat_hold_;
-            movement_.place(feet_);
-        }
-        // Climbing aboard from the water (game/boats.h): swimming forward against a boat whose deck is at most
-        // kClimbAboardHeight above the feet, just past the hull, puts the player on that deck.
-        if (frame.wet && !boat_hold_ && !conn_->server_frozen() && !vehicles_.empty() &&
-            (mk.forward || movement_.moving_keys())) {
-            constexpr float kClimbAboardHeight = 30.0f;
-            const glm::vec3 ahead = feet_ + glm::vec3(std::cos(yaw_), std::sin(yaw_), 0.0f) *
-                                                (movement_.collision_radius() + 3.0f);
-            std::uint32_t boat = 0;
-            const float top = world.floor_sweep(ahead + glm::vec3(0, 0, kClimbAboardHeight + 1.0f), ahead, 0.5f, &boat) -
-                              0.5f;
-            if (boat && top > feet_.z && top - feet_.z <= kClimbAboardHeight) {
-                feet_ = glm::vec3(ahead.x, ahead.y, top + 0.1f);
-                movement_.place(feet_);
-                log::debug("vehicle: climbed aboard {} at ({:.1f} {:.1f} {:.1f})", boat, feet_.x, feet_.y, feet_.z);
-            }
-        }
-        last_velocity_ = frame.velocity;
-        last_speed_run_ = frame.speed_run;
+        // Boats (app/player_step.h): the deck hold after a zone-in, and climbing aboard from the water.
+        player_step_.hold_on_boat(*conn_, since_zone_in, feet_before);
+        player_step_.climb_aboard(*conn_, frame, mk, world);
         // EQPlayer::TurnOffAutoFollow; not for the strafe /follow's mesh help pressed itself (the player's own keys still).
         if (frame.follow_off && conn_->follow_target() && (!follow_assist_strafed_ || player_moved) &&
-            (!enhanced_profile || (enhanced_profile->flags & game::FollowCancelOnMove))) conn_->stop_follow(true);
-        motion_body_wet_ = frame.body_wet;
-        if (!local_body_movement_) conn_->set_player_environment(frame.feet_wet, frame.body_wet, frame.fly_mode);
-        if (actor_renderer_ && !local_body_movement_)
-            actor_renderer_->set_player_motion({true, frame.velocity, frame.speed_run, frame.feet_wet, frame.body_wet,
-                                                frame.speed_heading, conn_->auto_attack(),
-                                                camera_type_ == game::kCameraFirstPerson,
-                                                frame.colliding_type});
+            (!enhanced_profile || (enhanced_profile->flags & game::FollowCancelOnMove))) {
+            if (showing_box()) conn_->add_motion_event({net::box::MotionEventKind::FollowOff});
+            else conn_->stop_follow(true);
+        }
+        if (!local_body_movement_)
+            set_actor_motion({true, frame.velocity, frame.speed_run, frame.feet_wet, frame.body_wet,
+                              frame.speed_heading, conn_->auto_attack(), camera_type_ == game::kCameraFirstPerson,
+                              frame.colliding_type});
         motion_.moving = frame.moving;
         motion_.running = frame.running;
         motion_.wet = frame.wet;
-        motion_head_wet_ = frame.head_wet;
         motion_.flying = frame.flying;
         motion_.jumped = motion_.jumped || frame.jumped;
         motion_.land_sound = motion_.land_sound || frame.land_sound;
         motion_.water_sounds.insert(motion_.water_sounds.end(), frame.water_sounds.begin(), frame.water_sounds.end());
         if (frame.fall_damage && !motion_.fall_damage) motion_.fall_damage = frame.fall_damage;
-        yaw_ = frame.yaw;
-
-        // Riding: the body is the mount (pinstControlledPlayer), and the rider sits where it is (PhysicsObject::vf8);
-        // DoMainLoop sends the mount's physics under the rider's id (@0x53e28b), which set_player_motion does.
-        if (riding_id_ || conn_->eye_id())
-            conn_->set_controlled_motion(feet_ + glm::vec3(0, 0, floor_offset_), game::yaw_to_heading(yaw_),
-                                         frame.velocity, frame.speed_run, frame.body_wet, frame.feet_wet,
-                                         frame.colliding_type, frame.speed_heading);
-        // +0x150: the vehicle the floor test stood on; the position goes out in its frame
-        // (PackPlayerPositionUpdateOnVehicle).
-        if (!local_body_movement_ && movement_.standing_on() != conn_->standing_on())
-            log::debug("vehicle: standing on {} (was {})", movement_.standing_on(), conn_->standing_on());
-        if (!local_body_movement_) conn_->set_standing_on(movement_.standing_on());
-        // +0x2d4 (the movement's pTouchingSwitch, game/mechanics/touching_switch.h): the trader stall check reads it.
-        if (std::int32_t t = movement_.touching_switch(); t >= 0) conn_->set_touching_switch(static_cast<std::uint8_t>(t));
-        else conn_->set_touching_switch(std::nullopt);
         if (!local_body_movement_) {
-            conn_->set_player_motion(feet_ + glm::vec3(0, 0, floor_offset_), game::yaw_to_heading(yaw_), frame.velocity,
-                                     frame.moving);
-            if (const auto recovery = conn_->report_underworld_crossing())
-                teleport_b(*recovery, "underworld recovery");
-            conn_->set_air_supply(movement_.air_supply());
+            // The step's result to the connection, then underworld recovery and the zone lines (app/player_step.h).
+            player_step_.report(*conn_, frame, zone_ ? &zone_->regions : nullptr, collision_ ? &*collision_ : nullptr,
+                                riding_id_ || conn_->eye_id());
+        } else {
+            // An Eye has the controls: its motion goes out under the player's id; the player's own body reports
+            // itself (local_body_movement_ above).
+            last_velocity_ = frame.velocity;
+            last_speed_run_ = frame.speed_run;
+            motion_body_wet_ = frame.body_wet;
+            motion_head_wet_ = frame.head_wet;
+            yaw_ = frame.yaw;
+            if (riding_id_ || conn_->eye_id())
+                conn_->set_controlled_motion(feet_ + glm::vec3(0, 0, floor_offset_), game::yaw_to_heading(yaw_),
+                                             frame.velocity, frame.speed_run, frame.body_wet, frame.feet_wet,
+                                             frame.colliding_type, frame.speed_heading);
+            // +0x2d4 (the movement's pTouchingSwitch, game/mechanics/touching_switch.h): the trader stall check.
+            if (std::int32_t ts = movement_.touching_switch(); ts >= 0)
+                conn_->set_touching_switch(static_cast<std::uint8_t>(ts));
+            else conn_->set_touching_switch(std::nullopt);
         }
-        // Zone lines (game/zone_lines.h): CheckRegionChange -> DoTeleport (game/zoning.h).
-        if (zone_ && !local_body_movement_)
-            if (auto text = zone_line_.update(feet_, zone_->regions)) region_teleport(*text);
         // What this step moved and turned, for the drawing between it and the next (below).
         step_move_ = feet_ - step_from_feet;
         if (glm::length(step_move_) > 20.0f) step_move_ = glm::vec3(0.0f); // a placement or a teleport: not drawn across
@@ -1279,18 +1081,27 @@ void ClientApp::update_player(float dt) {
         step_pitch_ = pitch_ - step_from_pitch;
     };
     for (const auto& st : frame_steps_) run_step(st);
+    if (showing_box() && box_drive_) send_box_motion(player_moved); // (step 4d: the steps' result to the box)
+    iso_turn_keys(dt);
+    wheel_zoom(in.wheel);
+    place_camera(dt);
+}
+
+void ClientApp::wheel_zoom(float wheel) {
     // The wheel (CEverQuest::MouseWheelHandler) is __ProcessMouseEvents', which stops at a locked interface. It
     // zooms between first person and the camera behind the player; in the cameras 1..5 it does nothing.
-    iso_turn_keys(dt);
     const bool wheel_zooms = !conn_->placement().active() && !ui_.wants_mouse() && mouse_wheel_zoom_ &&
                              !conn_->interface_locked();
     if (wheel_zooms && iso()) {
-        game::iso_zoom(iso_camera_, in.wheel, iso_settings_);
+        game::iso_zoom(iso_camera_, wheel, iso_settings_);
     } else if (wheel_zooms && (camera_type_ == game::kCameraFirstPerson || camera_type_ == game::kCameraWheelFollow)) {
-        const float distance = std::clamp(camera_distance_ - in.wheel * 4.0f, 0.0f, max_camera_distance_);
+        const float distance = std::clamp(camera_distance_ - wheel * 4.0f, 0.0f, max_camera_distance_);
         apply_camera_selection({distance > 0.0f ? game::kCameraWheelFollow : game::kCameraFirstPerson,
                                 distance, pad_camera_distance_});
     }
+}
+
+void ClientApp::place_camera(float dt, std::optional<float> body_yaw) {
     // Drawn between the last two steps (core/step_clock.h): the camera is where the player was a share of a step ago
     // (1 - alpha of what the last step moved and turned); the mouse's turn since then is in yaw_ already. In
     // per-frame mode alpha is 1: where the step left it.
@@ -1299,7 +1110,7 @@ void ClientApp::update_player(float dt) {
     // The body (and the mount it rides) is drawn there too, not eased toward it as other spawns are: eased, it trailed
     // the camera by a twelfth of a second, which showed most when strafing in the camera behind the player.
     conn_->set_player_drawn(feet_ + glm::vec3(0.0f, 0.0f, floor_offset_) - behind * step_move_,
-                            game::yaw_to_heading(yaw_ - behind * step_turn_));
+                            game::yaw_to_heading(body_yaw.value_or(yaw_ - behind * step_turn_)));
     const bool wheel_follow = camera_type_ == game::kCameraWheelFollow;
     camera_.yaw = yaw_ - behind * step_turn_ + (wheel_follow ? chase_heading_ : 0.0f);
     const float orbit_pitch = wheel_follow ? wheel_follow_pitch_offset_ : 0.0f;

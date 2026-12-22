@@ -13,6 +13,7 @@
 #include <zlib.h>
 
 #include "assets/dds_mips.h"
+#include "assets/pack_kept.h"
 #include "assets/png_read.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
@@ -692,6 +693,57 @@ TEST_CASE("texture overrides: the folder changes while other threads look textur
     o.set_folder({});
     CHECK(found > 0);
     CHECK(wrong == 0);
+}
+
+TEST_CASE("texture overrides: a character's pack, and back to the one before, keeps what was read of each") {
+    // A window showing boxes whose characters use different packs goes back and forth between two: the one before
+    // comes back with its generation, so the M2 tables kept for it (PackKept) are used again, not read anew.
+    hailstone::test::ScratchDir dir_scratch("texture_overrides_use_folder");
+    const auto a = dir_scratch.path() / "a";
+    const auto b = dir_scratch.path() / "b";
+    write(a / "one.png", {});
+    write(b / "two.png", {});
+    TextureOverrides& o = texture_overrides();
+    o.set_folder(a);
+    const std::uint64_t ga = o.generation();
+    o.use_folder(a); // (the one in use: nothing)
+    CHECK(o.generation() == ga);
+    o.use_folder(b);
+    const std::uint64_t gb = o.generation();
+    CHECK(gb != ga);
+    CHECK(o.find("two.bmp"));
+    o.use_folder(a);
+    CHECK(o.generation() == ga);
+    CHECK(o.find("one.bmp"));
+    CHECK_FALSE(o.find("two.bmp"));
+    o.use_folder(b);
+    CHECK(o.generation() == gb);
+    // None, then a: b was the one before, so a is read again, with a new generation.
+    o.use_folder({});
+    o.use_folder(a);
+    CHECK(o.generation() != ga);
+    // set_folder reads the folder again, even the same one (a pack edited on disk).
+    const std::uint64_t again = o.generation();
+    o.set_folder(a);
+    CHECK(o.generation() != again);
+    o.set_folder({});
+
+    struct Tables {
+        std::uint64_t generation = 0;
+    };
+    PackKept<Tables> kept;
+    kept.keep(std::make_shared<Tables>(Tables{1}));
+    kept.keep(std::make_shared<Tables>(Tables{2}));
+    bool back = true;
+    CHECK(kept.find(2, &back));
+    CHECK_FALSE(back);
+    CHECK(kept.find(1, &back));
+    CHECK(back);                   // (the one before: now the newest again)
+    CHECK(kept.find(1, &back));
+    CHECK_FALSE(back);
+    kept.keep(std::make_shared<Tables>(Tables{3}));
+    CHECK(kept.find(1));
+    CHECK_FALSE(kept.find(2)); // (the oldest went)
 }
 
 TEST_CASE("zone streaming: prepare keeps only the small chain unless another draw needs the full image") {

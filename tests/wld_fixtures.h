@@ -2,6 +2,7 @@
 
 // Builders for small synthetic WLD files, shared by the WLD tests and the fuzz tests.
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
@@ -40,8 +41,10 @@ public:
 
     std::int32_t str(const std::string& s) {
         auto offset = static_cast<std::int32_t>(strings_.size());
-        strings_.insert(strings_.end(), s.begin(), s.end());
-        strings_.push_back(0);
+        // The name and its terminating zero in one step (an insert then a push_back trips GCC 16's
+        // -Wstringop-overflow where the builder is inlined).
+        strings_.resize(strings_.size() + s.size() + 1);
+        std::copy(s.begin(), s.end(), strings_.begin() + offset);
         return -offset;
     }
 

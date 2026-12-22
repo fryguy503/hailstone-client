@@ -61,6 +61,32 @@ TEST_CASE("file writer: close lets the file go once its lines are out, and a lat
     CHECK(read_file(path) == "a\nb\nc\n");
 }
 
+TEST_CASE("file writer: a read-only folder's files are not written, others are, and the folder written again after") {
+    // A window showing a headless box: the box's character's folder is the box's to write.
+    test::ScratchDir dir("file_writer_read_only");
+    core::FileWriter w;
+    const auto box = dir.path() / "characters" / "Rekka";
+    const auto own = dir.path() / "characters" / "Rekkan" / "UI.ini"; // (a name that starts the same, not under it)
+    w.set_read_only_folder(box);
+    w.replace(box / "UI.ini", "[GroupWindow]\nShow=1\n");
+    w.append(box / "chat_history.txt", "a line\n");
+    CHECK_FALSE(w.replace_now(box / "sub" / "hailstone.ini", "x=1\n"));
+    bool ran = false;
+    w.post(box / "hotbuttons.ini", [&] { ran = true; });
+    w.replace(own, "own\n");
+    w.flush();
+    CHECK_FALSE(std::filesystem::exists(box / "UI.ini"));
+    CHECK_FALSE(std::filesystem::exists(box / "chat_history.txt"));
+    CHECK_FALSE(std::filesystem::exists(box / "sub" / "hailstone.ini"));
+    CHECK_FALSE(ran);
+    CHECK(read_file(own) == "own\n");
+    // Its owner gone: written again.
+    w.set_read_only_folder({});
+    w.replace(box / "UI.ini", "[GroupWindow]\nShow=0\n");
+    w.flush();
+    CHECK(read_file(box / "UI.ini") == "[GroupWindow]\nShow=0\n");
+}
+
 TEST_CASE("file writer: replace saves the latest text, and does not save text the file already holds") {
     test::ScratchDir dir("hailstone_file_writer_replace");
     const std::filesystem::path path = dir.path() / "settings" / "a.ini";

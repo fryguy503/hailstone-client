@@ -2203,6 +2203,35 @@ TEST_CASE("TLO: the Skill TLO and Me.Skill, by number or the game's names") {
     CHECK(f.p("${Me.Skill[Bash]}") == f.p("${Me.Skill[11]}"));
 }
 
+TEST_CASE("TLO: Me.Skill and Skill.SkillCap read the game's skill caps") {
+    Fixture f;
+    // The skills' names (eqstr: 10 Bash, 30 Kick) and a cleric's Bash cap, one row per level 1..100.
+    std::ofstream(f.world.dir / "eqstr_us.txt", std::ios::app) << "13867 Bash\n13893 Kick\n";
+    std::filesystem::create_directories(f.world.dir / "Resources");
+    {
+        std::ofstream caps(f.world.dir / "Resources/SkillCaps.txt");
+        for (int level = 1; level <= 100; ++level) caps << "2^10^" << level << "^60^0\n";
+    }
+    f.world.game->rescan();
+    f.world.conn->reload_game_files();
+    using A = net::GameConnectionTestAccess;
+    A::profile(*f.world.conn)->skills.assign(100, 0);
+    A::profile(*f.world.conn)->skills[10] = 12;
+    // The connection's tables, not an empty GameTables: the trained value and the cap at the player's level.
+    CHECK(f.p("${Me.Skill[Bash]}") == "12");
+    CHECK(f.p("${Skill[Bash].SkillCap}") == "60");
+    // Kick: not trained, and no row in the file.
+    CHECK(f.p("${Me.Skill[Kick]}") == "0");
+    // A reloaded file with a lower cap is read again.
+    {
+        std::ofstream caps(f.world.dir / "Resources/SkillCaps.txt");
+        for (int level = 1; level <= 100; ++level) caps << "2^10^" << level << "^40^0\n";
+    }
+    f.world.conn->reload_game_files();
+    CHECK(f.p("${Skill[Bash].SkillCap}") == "40");
+    CHECK(f.p("${Me.Skill[Bash]}") == "12");
+}
+
 TEST_CASE("TLO: Target.AggroHolder is the target's current target, from the aggro meter") {
     Fixture f;
     using A = net::GameConnectionTestAccess;

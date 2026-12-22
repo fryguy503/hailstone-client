@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "app/box_ui_call.h"
 #include "app/lua_ui_windows.h"
 #include "net/game_connection.h"
 
@@ -139,7 +140,10 @@ public:
         } else if (id == "TINT_ResetBodytTint") {
             reset(host);
         } else if (id == "TINT_SaveTint") {
-            if (host.conn->dye_armor(draft_colors(host, *me))) reset(host);
+            // A box shown: the box dyes (its connection, its vials), the draft tried on the copy here.
+            if (host.box_call ? host.box_call(dye_armor_call(draft_colors(host, *me)))
+                              : host.conn->dye_armor(draft_colors(host, *me)))
+                reset(host);
         } else {
             return false;
         }

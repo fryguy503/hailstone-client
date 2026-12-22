@@ -2,6 +2,7 @@
 
 #include "app/actor_emitters.h"
 #include "app/actor_glows.h"
+#include "app/model_renderer.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 #include "assets/character.h"
 #include "assets/model_points.h"
@@ -31,16 +33,12 @@
 #include "game/spawn_heights.h"
 #include "game/view_distance.h"
 #include "app/window_icon.h"
-#include "platform/paths.h"
 #include "platform/window.h"
-#include "render/temporal.h"
-#include "render/actor_renderer.h"
+#include "render/actor_draw.h"
 #include "render/camera.h"
-#include "render/particle_renderer.h"
 #include "render/ambient_probe.h"
 #include "render/scene_lighting.h"
-#include "render/vk_context.h"
-#include "render/zone_renderer.h"
+#include "render/renderer_choice.h"
 
 namespace hailstone::app {
 
@@ -137,7 +135,7 @@ Entry resolve(const std::string& s, const std::string& default_look) {
 
 } // namespace
 
-int run_model_viewer(const ModelViewerOptions& opts) {
+int run_model_viewer(const ModelViewerOptions& opts, render::RendererChoice& choice) {
     if (opts.game_dir.empty()) throw std::runtime_error("--model needs --game-dir or EQ_GAME_DIR");
     GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
     auto t0 = std::chrono::steady_clock::now();
@@ -179,14 +177,9 @@ int run_model_viewer(const ModelViewerOptions& opts) {
     std::optional<assets::Zone> zone;
     if (!opts.zone.empty()) zone = assets::load_zone(game, opts.zone);
 
-    platform::Window window({});
+    platform::Window window(choice.window({}));
     apply_window_icon(window);
-    render::VkContext vk(window, opts.validation);
-    std::filesystem::path shader_dir = platform::shaders_dir();
-    vk.set_scene_options(opts.scene, shader_dir);
-    std::unique_ptr<render::ZoneRenderer> zone_renderer;
-    if (zone) zone_renderer = std::make_unique<render::ZoneRenderer>(vk, *zone, shader_dir);
-    render::ActorRenderer actors(vk, library, shader_dir);
+    auto renderer = make_model_renderer(choice, {window, game, library, opts.validation, &opts, zone ? &*zone : nullptr});
     render::Daylight sky = render::daylight(opts.hour, true);
     // The zone's baked light where the models stand (render/ambient_probe.h), as the client lights its characters.
     render::WorldDetail world_detail;
@@ -231,7 +224,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         render::ActorDraw a;
         a.model = &m;
         a.mesh = meshes[i].get();
-        a.position = origin + glm::vec3(0.0f, y, render::ActorRenderer::model_z_offset(m, scale, &heights_data));
+        a.position = origin + glm::vec3(0.0f, y, render::actor_model_z_offset(m, scale, &heights_data));
         a.yaw = game::heading_to_yaw(opts.heading);
         a.motion_key = i + 1; // its bones a frame ago (the temporal upscaler's and frame generation's motion)
         a.scale = scale;
@@ -276,7 +269,6 @@ int run_model_viewer(const ModelViewerOptions& opts) {
     // --spell-effect: the stage's emitters on every model's spell points for 2.5 s (a cast time), replayed every 3 s.
     std::vector<assets::SpellEffect> effects;
     game::ParticleSystem particles;
-    std::unique_ptr<render::ParticleRenderer> particle_renderer;
     IniFile sp_offsets;
     if (auto path = game.find("Resources/SPOffsets.ini")) sp_offsets.load(*path);
     assets::SpellPoints spell_points([&](std::string_view section, std::string_view key) {
@@ -288,7 +280,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         const auto& sp = spell_points.of(*draws[i].model);
         glm::mat4 bone;
         if (point < 0 || point >= 10 || !((sp.mask >> point) & 1u) ||
-            !render::ActorRenderer::bone_world(draws[i], sp.bone[static_cast<std::size_t>(point)], bone))
+            !render::actor_bone_world(draws[i], sp.bone[static_cast<std::size_t>(point)], bone))
             return std::nullopt;
         return bone * sp.local[static_cast<std::size_t>(point)];
     };
@@ -299,10 +291,6 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         particles = game::ParticleSystem(assets::parse_edd(*edd));
         effects = assets::parse_spell_effects(*eff);
         if (static_cast<std::size_t>(opts.spell_effect) >= effects.size()) throw std::runtime_error("no such spell effect");
-        particle_renderer = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
-        // An extension's effect textures (game/effect_hooks.h), its readers safe on any thread.
-        particle_renderer->set_texture_reader(
-            [](const std::string& name) { return game::read_extra_effect_texture(name); }, true);
         const auto& fx = effects[static_cast<std::size_t>(opts.spell_effect)];
         log::info("spell effect {} '{}', stage {}", opts.spell_effect, fx.name, opts.spell_stage);
         for (const auto& slot : fx.stages[static_cast<std::size_t>(std::clamp(opts.spell_stage, 0, 2))].slots)
@@ -329,13 +317,13 @@ int run_model_viewer(const ModelViewerOptions& opts) {
     std::vector<game::EffectLayer> extra_layers;
     std::uint32_t extra_serial = 0;
     auto feet = [&](std::size_t i) {
-        glm::mat4 m = render::ActorRenderer::draw_matrix(draws[i]);
+        glm::mat4 m = render::actor_draw_matrix(draws[i]);
         for (int c = 0; c < 3; ++c) m[c] = glm::vec4(glm::normalize(glm::vec3(m[c])), 0.0f);
         m[3] = glm::vec4(draws[i].position, 1.0f);
         return m;
     };
     // The models' and held items' own emitters (app/actor_emitters.h).
-    ActorEmitters actor_emitters(vk, game, shader_dir);
+    auto& actor_emitters = renderer->emitters();
     for (const auto& entry : entries)
         for (const auto hand : {game::kSlotPrimary, game::kSlotSecondary}) {
             const auto number = entry.look.material[static_cast<std::size_t>(hand)];
@@ -346,33 +334,19 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                       report.materials, report.triangles, report.missing_diffuse, report.missing_maps,
                       report.missing_points, report.invalid_emitters);
         }
-    actor_emitters.set_texture_reader([library](const std::string& name) { return library->read_file(name); }, true);
     std::vector<ActorEmitters::Actor> emitter_actors;
     // Held items' glows (app/actor_glows.h).
-    ActorGlows actor_glows(vk, game, shader_dir);
+    auto& actor_glows = renderer->glows();
     std::vector<ActorEmitters::Actor> glow_actors;
 
     auto start = std::chrono::steady_clock::now();
     auto last = start;
     for (int frame = 0; window.poll_events(); ++frame) {
         if (opts.frames && frame >= opts.frames) break;
-        if (opts.screenshot_generated && !opts.screenshot.empty() && opts.frames && frame == opts.frames - 2) {
-            std::filesystem::path prev = opts.screenshot; // the real frame before the in-between one
-            prev.replace_filename(prev.stem().string() + "_prev" + prev.extension().string());
-            vk.request_screenshot(prev);
-        }
-        // --record: this frame into the folder (each waits for the GPU, so the run is slower).
-        if (auto path = record_frame_path(std::filesystem::path(opts.record), frame, opts.record_every)) {
-            if (frame == 0) {
-                std::error_code ec;
-                std::filesystem::create_directories(path->parent_path(), ec);
-            }
-            vk.request_screenshot(*path, static_cast<std::uint32_t>(std::max(0, opts.record_width)),
-                                  render::VkContext::ScreenshotMode::Capture);
-        }
-        if (!opts.screenshot.empty() && opts.frames && frame == opts.frames - 1) {
-            vk.screenshot_generated(opts.screenshot_generated);
-            vk.request_screenshot(opts.screenshot);
+        auto capture = viewer_capture(opts, frame);
+        if (frame == 0 && !opts.record.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(opts.record, ec);
         }
         if (window.input().was_pressed(platform::Key::Escape)) break;
         auto now = std::chrono::steady_clock::now();
@@ -383,7 +357,6 @@ int run_model_viewer(const ModelViewerOptions& opts) {
             dt = opts.frame_dt;
             t = frame * static_cast<double>(opts.frame_dt);
         }
-        actors.set_time(t);
 
         const auto& in = window.input();
         // A timed run (--frames: a test, a screenshot) takes no input: whatever the person at the computer types or
@@ -414,7 +387,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
             for (auto& a : draws) a.yaw = game::heading_to_yaw(opts.heading) + glm::radians(opts.spin) * static_cast<float>(t);
         if (opts.ride)
             for (std::size_t i = 1; i < draws.size(); i += 2) {
-                bool seated = render::ActorRenderer::seat_rider(draws[i - 1], draws[i], &heights_data);
+                bool seated = render::actor_seat_rider(draws[i - 1], draws[i], &heights_data);
                 if (frame == 0) {
                     const auto& mm = *draws[i - 1].model;
                     int bone = mm.mount_point_bone(draws[i].model->code);
@@ -428,14 +401,14 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         for (std::size_t i = 0; i < draws.size(); ++i)
             if (draws[i].mesh && !draws[i].mesh->emitters.empty())
                 emitter_actors.push_back({static_cast<std::uint32_t>(i + 1), draws[i].mesh,
-                                          render::ActorRenderer::standing(draws[i]), draws[i].alpha});
+                                          render::actor_standing(draws[i]), draws[i].alpha});
         auto emitter_bone = [&](std::uint32_t id, int bone, glm::mat4& w) {
-            return id >= 1 && id <= draws.size() && render::ActorRenderer::bone_world(draws[id - 1], bone, w);
+            return id >= 1 && id <= draws.size() && render::actor_bone_world(draws[id - 1], bone, w);
         };
         actor_emitters.prepare();
         actor_emitters.update(dt, emitter_actors, emitter_bone, camera.position,
                               [&](std::uint32_t id, std::string_view code, float& time) {
-            return id >= 1 && id <= draws.size() && render::ActorRenderer::playing(draws[id - 1], code, time);
+            return id >= 1 && id <= draws.size() && render::actor_playing(draws[id - 1], code, time);
         });
         actor_emitters.simulate_async(dt, emitter_bone);
         glow_actors.clear();
@@ -446,7 +419,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
         actor_glows.update(dt, glow_actors, emitter_bone);
         actor_glows.request_textures();
         actor_glows.prepare();
-        if (particle_renderer) {
+        if (opts.spell_effect > 0) {
             if (t >= next_effect) {
                 next_effect = t + 3.0;
                 for (std::size_t i = 0; i < draws.size(); ++i) {
@@ -485,7 +458,7 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                 const auto& draw = draws[id - 1];
                 game::EmitterAttachment a;
                 a.particle_scale = heights_data.pes_factor(draw.model->code);
-                a.actor_axes = glm::mat3(render::ActorRenderer::draw_matrix(draw));
+                a.actor_axes = glm::mat3(render::actor_draw_matrix(draw));
                 if (auto m = point_world(id - 1, point)) {
                     a.position = glm::vec3((*m)[3]);
                     a.axes = glm::mat3(*m);
@@ -509,19 +482,25 @@ int run_model_viewer(const ModelViewerOptions& opts) {
                 x.layers = extra_stills.show(particles, x.key, extra_layers, x.layers, 16);
                 ++e;
             }
-            particle_renderer->prepare(particles);
         }
 
-        auto f = vk.begin_frame_commands();
-        if (!f) continue;
-        if (zone_renderer) zone_renderer->stream_textures(*f, camera.position);
-        int width = static_cast<int>(f->extent.width), height = static_cast<int>(f->extent.height);
+        const auto* spell = opts.spell_effect > 0 ? &particles : nullptr;
+        int width = 0, height = 0;
+        const bool requested = capture.requested();
+        if (!renderer->begin(spell, requested, width, height)) {
+            if (requested) throw std::runtime_error("No drawable surface for the model capture");
+            continue;
+        }
+        const bool report = frame == 1 || (opts.frames && frame == opts.frames - 1);
+        ModelFrame data{camera, view, draws, t, spell};
+        data.report = report;
+        bool presented;
         if (opts.modern) {
             // The models and the zone in the modern lighting, with the sun's shadows.
             std::vector<game::LightSource> effect_lights;
             auto add_actor_lights = [&](const game::ParticleSystem& sim, bool cloud) {
                 auto lights = game::particle_lights(sim, [&](const std::string& texture) {
-                    return actor_emitters.texture_color(texture, cloud);
+                    return renderer->texture_color(texture, cloud);
                 }, 4, camera.position);
                 effect_lights.insert(effect_lights.end(), lights.begin(), lights.end());
             };
@@ -530,67 +509,26 @@ int run_model_viewer(const ModelViewerOptions& opts) {
             auto lighting = render::make_scene_lighting(game::SceneLight{}, effect_lights, effect_lights.size(),
                                                         render::LightingMode::Modern, sky);
             lighting.params.w = 0.04f;
+            lighting.to_light.w = static_cast<float>(opts.armor_min_brightness) / 100.0f; // --armor-min-brightness
             lighting.probe = probe;
-            bool shadows = vk.shadows_enabled() && sky.light != glm::vec3(0.0f);
-            if (shadows)
+            const auto shadow_size = renderer->shadow_size();
+            if (shadow_size && sky.light != glm::vec3(0.0f))
                 render::set_shadows(lighting,
                                     render::fit_shadow_cascades(camera.shadow_camera(width, height), sky.to_light,
                                                                 std::min(render::kShadowDistance, view.far_plane),
-                                                                render::kShadowCasterReach, vk.shadow_size()),
-                                    vk.shadow_size(), camera.position, camera.forward());
+                                                                render::kShadowCasterReach, shadow_size),
+                                    shadow_size, camera.position, camera.forward());
             render::set_haze(lighting, camera.position, std::min(view.fog_end, view.far_plane), view.fog_color);
             world_detail.update(lighting, ambient, camera.position, opts.scene.quality, true, dt);
-            if (zone_renderer) {
-                zone_renderer->update_ray_light(*f, lighting);
-                zone_renderer->set_lighting(lighting);
-                zone_renderer->share_light_grid(*f);
-                zone_renderer->set_shadow_time(t);
-            }
-            actors.set_lighting(lighting);
-            actors.prepare(*f, draws);
-            if (shadows)
-                for (std::uint32_t c = 0; c < render::kShadowCascades; ++c) {
-                    vk.begin_shadow_cascade(*f, c);
-                    if (zone_renderer) zone_renderer->draw_shadow(*f, c);
-                    actors.draw_shadow(*f, c);
-                    vk.end_shadow_cascade(*f);
-                }
+            data.lighting = &lighting;
+            data.sky = &sky;
+            presented = renderer->draw(data, std::move(capture));
+        } else {
+            presented = renderer->draw(data, std::move(capture));
         }
-        // The plain camera first: begin_scene hands it to the scene's shaders for their own motion; the draws go
-        // through the temporal upscaler's jitter (none without it).
-        const glm::mat4 plain_proj = camera.projection(width, height, view.far_plane);
-        vk.set_temporal_view(camera.view(), plain_proj);
-        const glm::mat4 vp = render::jittered(plain_proj, vk.projection_jitter()) * camera.view();
-        if (zone_renderer && opts.modern)
-            zone_renderer->prepare_reflection(*f, vp, camera.position, {}, &actors);
-        vk.begin_scene(*f, glm::vec4(view.fog_color, 1.0f));
-        if (opts.modern) vk.set_ao_view(camera.ao_view(width, height, view.far_plane));
-        const bool mirror = zone_renderer && opts.modern && opts.scene.quality.reflections && zone_renderer->water_in_view(vp);
-        if (zone_renderer) {
-            if (opts.modern && opts.scene.depth_prepass) {
-                zone_renderer->draw_depth(*f, vp, camera.position, view, t);
-                if (zone_renderer->gpu_visibility()) zone_renderer->cull_opaque(*f);
-            }
-            zone_renderer->draw(*f, vp, camera.position, view, t,
-                                mirror ? render::ZonePhase::Opaque : render::ZonePhase::All);
-        }
-        if (opts.modern)
-            actors.draw_prepared(*f, vp, camera.position, view);
-        else
-            actors.draw(*f, vp, camera.position, view, draws);
-        if (mirror) {
-            vk.begin_translucent(*f, true);
-            zone_renderer->draw(*f, vp, camera.position, view, t, render::ZonePhase::Translucent);
-        }
-        actor_emitters.draw(*f, vp, camera.view(), opts.modern ? render::kParticleGlow : 1.0f);
-        actor_glows.draw(*f, vp, camera.view(), opts.modern ? render::kParticleGlow : 1.0f);
-        if (particle_renderer) particle_renderer->draw(*f, vp, camera.view(), particles, opts.modern ? render::kParticleGlow : 1.0f);
-        vk.end_frame(*f);
+        if (!presented && requested) throw std::runtime_error("The model capture was not presented");
         // The offline recorder can produce frames faster than PNG compression. Bound its queued pixels.
         if (!opts.record.empty()) core::file_writer().flush();
-        if (frame == 1 || (opts.frames && frame == opts.frames - 1))
-            log::info("actors: {} instances, {} draws, {} textures, {:.3f} ms CPU", actors.stats().instances,
-                      actors.stats().draws, actors.stats().textures, actors.stats().cpu_ms);
     }
     return 0;
 }

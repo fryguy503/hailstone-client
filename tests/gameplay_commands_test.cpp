@@ -291,16 +291,16 @@ TEST_CASE("mock server: a GM-only command follows the player spawn's GM flag, as
     rig.chat();
     // InterpretCmd: a command with a Restriction asks me->IsGm(); for anyone else it is not a command (eqstr 12380).
     conn.send_command("/goto");
-    CHECK(has_line(rig.chat(), "[12380]"));
+    CHECK(has_line(rig.chat(), "[12380] [/goto]"));
     // #gm on mid-session: EQEmu sends SpawnAppearance 20 = 1 for the player; the profile's flag stays as it was.
     const auto own = static_cast<std::uint16_t>(conn.world().player_id);
     conn.receive_zone_packet_for_test(encode(SpawnAppearance{own, 20, 1}));
     REQUIRE(conn.world().player()->gm);
     conn.send_command("/goto");
-    CHECK_FALSE(has_line(rig.chat(), "[12380]"));
+    CHECK_FALSE(has_line(rig.chat(), "[12380] [/goto]"));
     conn.receive_zone_packet_for_test(encode(SpawnAppearance{own, 20, 0}));
     conn.send_command("/goto");
-    CHECK(has_line(rig.chat(), "[12380]"));
+    CHECK(has_line(rig.chat(), "[12380] [/goto]"));
 }
 
 // The Group Mentor window's Accept (CGroupMentorWnd::WndNotification: sub_00674490, then Send_OP_GroupMentor) sends

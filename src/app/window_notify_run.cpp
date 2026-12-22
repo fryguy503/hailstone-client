@@ -1,5 +1,5 @@
 // /notify and MQ's window methods (MQ's WindowNotify and SendWndClick2): what a script, a plugin or the player
-// presses, run from the client's state with or without a UI. ClientApp::notify_command and window_act call these.
+// presses, run from the client's state with or without a UI. PlayerCommands::notify (app/player_commands.h) and window_act call these.
 
 #include <format>
 #include <string>
@@ -134,6 +134,35 @@ bool run_window_act(UiHost& host, UiApi* api, std::string_view window, std::stri
     // without anything drawn), which Window[...].Open then reads.
     if (action == "doopen" || action == "doclose") return api && api->show_window(window, action == "doopen");
     return false;
+}
+
+std::optional<mq::CursorHold> cursor_hold(const UiHost& host) {
+    const net::GameConnection* c = host.conn;
+    if (!c || !host.in_game) return std::nullopt;
+    mq::CursorHold h;
+    if (c->inventory().cursor()) return h; // Kind::Item
+    if (const auto& b = host.cursor_button) {
+        h.kind = mq::CursorHold::Kind::Button;
+        h.button_type = static_cast<std::uint8_t>(b->type);
+        h.button_slot = b->slot;
+        h.button_item_id = b->item_id;
+        h.button_guid = b->guid;
+        h.button_text = host.button_label ? host.button_label(*b) : b->label;
+        return h;
+    }
+    if (const auto& slot = host.cursor_spell; slot && *slot >= 0 && *slot < game::kSpellBookSize &&
+                    c->spell_state().book[static_cast<std::size_t>(*slot)] != game::kNoSpell) {
+        h.kind = mq::CursorHold::Kind::BookSpell;
+        h.book_slot = *slot;
+        return h;
+    }
+    for (int t = 3; t >= 0; --t) // by wire type, 0 copper .. 3 platinum: the first held from platinum
+        if (std::uint32_t n = c->cursor_coins()[static_cast<std::size_t>(t)]) {
+            h.kind = mq::CursorHold::Kind::Money;
+            h.coins = n;
+            return h;
+        }
+    return std::nullopt;
 }
 
 } // namespace hailstone::app

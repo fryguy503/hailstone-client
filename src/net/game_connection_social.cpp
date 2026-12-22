@@ -156,7 +156,7 @@ constexpr std::size_t kEmoteRelayMaxText = 512;
 // ---------------------------------------------------------------- helpers
 
 void GameConnection::system(std::uint32_t eqstr, std::vector<std::string> args, std::uint32_t color) {
-    chat(ChatEvent::Kind::System, fmt_eq(strings_, eqstr, std::move(args)), 0, color);
+    chat(ChatEvent::Kind::System, fmt_eq(files_->strings, eqstr, std::move(args)), 0, color);
 }
 
 std::string GameConnection::target_name_or(const std::string& args) const {
@@ -394,10 +394,10 @@ void GameConnection::send_command(const std::string& typed) {
         return;
     if (!zone_session_ || line.empty() || (state_ == ConnectionState::Camping && !in_zone_before_exit())) return;
     // InterpretCmd @0x51fce0: with the interface locked (/safelock) only /safelock gets through.
-    if (interface_locked() && !game::locked_line_allowed(line, fmt_eq(strings_, 14193))) return system(game::kStrInterfaceLocked);
+    if (interface_locked() && !game::locked_line_allowed(line, fmt_eq(files_->strings, 14193))) return system(game::kStrInterfaceLocked);
     // A command's Restriction asks for me->IsGm(): the player spawn's GM flag (PlayerBase +0x25c, vtable +0xdc),
     // which SpawnAppearance 20 changes mid-session (#gm on), not the profile's copy from the zone-in.
-    game::CommandLine cl = game::parse_command_line(line, player_is_gm(), &strings_);
+    game::CommandLine cl = game::parse_command_line(line, player_is_gm(), &files_->strings);
     if (server_rules_ && server_rules_->commands.enabled && plugin::known_extended_command(cl.word) &&
         !allow_server_command(cl.word)) return;
     switch (cl.kind) {
@@ -426,7 +426,7 @@ void GameConnection::send_command(const std::string& typed) {
             return;
         }
         if (can_use_petitions()) {
-            if (const auto staff = game::find_slash_command(cl.word, true, &strings_)) {
+            if (const auto staff = game::find_slash_command(cl.word, true, &files_->strings)) {
                 const auto& command = game::slash_commands()[*staff];
                 if (command.handler == std::string_view("Cmd_inquire") || command.handler == std::string_view("Cmd_praise") ||
                     command.handler == std::string_view("Cmd_warn")) {
@@ -453,7 +453,8 @@ void GameConnection::send_command(const std::string& typed) {
         if ((word == "/finditem" || word == "/advi") && client_commands_ &&
             client_commands_("Hailstone_finditem", std::string(rest)))
             return;
-        system(12380); // That is not a valid command.  Please use /help.
+        // That is not a valid command.  Please use /help. (Hailstone: with the line typed in it, to tell which.)
+        chat(ChatEvent::Kind::System, game::invalid_command_text(fmt_eq(files_->strings, 12380, {}), line), 0, 0);
         return;
     }
     case game::CommandLine::Kind::Text:
@@ -668,7 +669,7 @@ bool GameConnection::run_slash_command(std::size_t index, const std::string& arg
     if (h == "Cmd_attack") { attack_command(args); return true; }
     if (h == "Cmd_sit") {
         // Cmd_sit @0x4e8620: "off" stands a sitting player; anything else sits.
-        if (args == fmt_eq(strings_, 12946, {})) { if (sitting()) set_sitting(false); }
+        if (args == fmt_eq(files_->strings, 12946, {})) { if (sitting()) set_sitting(false); }
         else set_sitting(true);
         return true;
     }
@@ -730,7 +731,7 @@ bool GameConnection::run_slash_command(std::size_t index, const std::string& arg
 std::string GameConnection::expand_chat_text(std::string_view text, bool sending) const {
     const auto target = world_.spawns.find(world_.target_id);
     const auto pet = world_.spawns.find(pets_.focused);
-    return game::expand_chat_variables(text, strings_, target == world_.spawns.end() ? nullptr : &target->second,
+    return game::expand_chat_variables(text, files_->strings, target == world_.spawns.end() ? nullptr : &target->second,
                                        pet == world_.spawns.end() ? nullptr : &pet->second, sending);
 }
 
@@ -825,7 +826,7 @@ void GameConnection::say_to_channel(std::uint32_t channel, const std::string& te
     std::uint32_t c = color_of_channel(channel);
     std::uint32_t echo_color = c == 256 ? 307 : c >= 258 && c <= 262 ? c + 51 : c;
     if (std::uint32_t echo = game::own_chat_echo(channel))
-        echo_channel_chat(kind_of_channel(channel), fmt_eq(strings_, echo, {said}), echo_color,
+        echo_channel_chat(kind_of_channel(channel), fmt_eq(files_->strings, echo, {said}), echo_color,
                           static_cast<int>(channel), {}, said);
 }
 
@@ -850,7 +851,7 @@ void GameConnection::say_command(const std::string& text) {
     send_channel(8, t->second.name, said);
     std::int32_t graft = 0;
     with_character([&](game::mechanics::Character& ch) { graft = ch.total_effect(0x4b, true, 0, true, true); });
-    if (graft == 0) echo_channel_chat(ChatEvent::Kind::Say, fmt_eq(strings_, 13086, {said}), 0x133, 8, {}, said);
+    if (graft == 0) echo_channel_chat(ChatEvent::Kind::Say, fmt_eq(files_->strings, 13086, {said}), 0x133, 8, {}, said);
 }
 
 void GameConnection::send_tell(const std::string& name, const std::string& text) {
@@ -869,7 +870,7 @@ void GameConnection::reply_command(const std::string& args) {
     if (to[0] == ';' || to[0] == '[') {
         // "%c%s %s %s": the prefix, "tell" (eqstr 13974 past its slash), the name as kept, the text; straight to
         // the chat server
-        std::string word = fmt_eq(strings_, 13974, {});
+        std::string word = fmt_eq(files_->strings, 13974, {});
         if (!word.empty() && word[0] == '/') word.erase(0, 1);
         const auto text = expand_chat_text(std::format("{}{} {} {}", to[0], word, to.substr(1), args));
         send_chat_server_message(game::encode_chat_percents(text, kChannelMessageMaxText), false);
@@ -883,7 +884,7 @@ void GameConnection::emote_command(const std::string& args) {
     // contain "says" (eqstr 13066) or doubled whitespace (13067, 13068).
     std::string lower = args;
     for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (args.empty() || args.size() > 0x1ff || lower.find(fmt_eq(strings_, 13066, {})) != std::string::npos ||
+    if (args.empty() || args.size() > 0x1ff || lower.find(fmt_eq(files_->strings, 13066, {})) != std::string::npos ||
         args.find("  ") != std::string::npos) {
         system(13067);
         system(13068);
@@ -911,7 +912,7 @@ void GameConnection::social_emote(const game::SocialEmote& e, const std::string&
     std::string word = game::next_cmd_arg(rest);
     while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
     const game::Spawn* target = nullptr;
-    if (!word.empty() && !iequals(word, fmt_eq(strings_, 12295))) {
+    if (!word.empty() && !iequals(word, fmt_eq(files_->strings, 12295))) {
         // PlayerManagerClient::GetPlayerFromPartialName over the spawn list (game/social.h).
         std::vector<std::string> names;
         std::vector<const game::Spawn*> spawns;
@@ -928,7 +929,7 @@ void GameConnection::social_emote(const game::SocialEmote& e, const std::string&
     if (target && target->id == world_.player_id) target = nullptr;
     if (target && glm::distance(target->position, position_) > 100.0f) return system(12321);
     std::string target_name = target ? game::display_name(target->name) : std::string();
-    auto text = game::build_social(strings_, e, target ? &target_name : nullptr, me ? me->gender : 0,
+    auto text = game::build_social(files_->strings, e, target ? &target_name : nullptr, me ? me->gender : 0,
                                    target ? target->gender : 0, std::string(rest));
     // send_social converts the codes of the whole line it sends, after its period (@0x528cf2); the echo is a shown
     // line.
@@ -964,20 +965,20 @@ void GameConnection::handle_special_message(const SpecialMessage& m) {
     bool garbled = false;
     if (language != 0) {
         std::uint8_t skill = profile_ && language < profile_->languages.size() ? profile_->languages[language] : 0;
-        lang = skill < 25 ? fmt_eq(strings_, 1412, {}) : fmt_eq(strings_, 1411, {fmt_eq(strings_, language_eqstr(language), {})});
+        lang = skill < 25 ? fmt_eq(files_->strings, 1412, {}) : fmt_eq(files_->strings, 1411, {fmt_eq(files_->strings, language_eqstr(language), {})});
         text = game::garble_by_language_skill(m.message, skill, garbling_on_, chat_random_, &garbled);
     }
     std::string line;
     switch (m.speak_mode) {
     case 0: line = text; break;
-    case 2: line = language == 0 ? fmt_eq(strings_, 1034, {m.sayer, text}) : fmt_eq(strings_, 1420, {m.sayer, lang, text}); break;
-    case 3: line = fmt_eq(strings_, 1035, {m.sayer, text}); break;
+    case 2: line = language == 0 ? fmt_eq(files_->strings, 1034, {m.sayer, text}) : fmt_eq(files_->strings, 1420, {m.sayer, lang, text}); break;
+    case 3: line = fmt_eq(files_->strings, 1035, {m.sayer, text}); break;
     case 4:
-        line = !text.empty() && (text[0] == '\'' || text[0] == '@') ? fmt_eq(strings_, 7580, {m.sayer, text})
-                                                                    : fmt_eq(strings_, 1036, {m.sayer, text});
+        line = !text.empty() && (text[0] == '\'' || text[0] == '@') ? fmt_eq(files_->strings, 7580, {m.sayer, text})
+                                                                    : fmt_eq(files_->strings, 1036, {m.sayer, text});
         break;
-    case 5: line = fmt_eq(strings_, 1414, {m.sayer, lang, text}); break;
-    default: line = language == 0 ? fmt_eq(strings_, 1032, {m.sayer, text}) : fmt_eq(strings_, 1410, {m.sayer, lang, text}); break;
+    case 5: line = fmt_eq(files_->strings, 1414, {m.sayer, lang, text}); break;
+    default: line = language == 0 ? fmt_eq(files_->strings, 1032, {m.sayer, text}) : fmt_eq(files_->strings, 1410, {m.sayer, lang, text}); break;
     }
     const game::Spawn* me = world_.player();
     bool at_me = me && m.target_spawn_id == me->id;
@@ -1031,7 +1032,7 @@ bool GameConnection::handle_zone_chat_notice(const AppPacket& p) {
         break;
     case kOpMultilineChat:
         if (auto message = decode_multiline_chat(p)) {
-            auto text = strings_.format(message->string_id, message->args);
+            auto text = files_->strings.format(message->string_id, message->args);
             std::replace(text.begin(), text.end(), '@', '\'');
             std::string_view rest = text;
             while (!rest.empty()) {
@@ -1054,7 +1055,7 @@ bool GameConnection::handle_zone_chat_notice(const AppPacket& p) {
         if (p.opcode == kOpPartyChatText) {
             if (chat_filters_.mode(game::kFilterGroup) == 0) {
                 auto name = game::display_name(actor.name);
-                auto line = fmt_eq(strings_, 1451, {name, message->text});
+                auto line = fmt_eq(files_->strings, 1451, {name, message->text});
                 auto presentation = chat_presentation(2, actor.name, name, message->text, &actor);
                 presentation.body = message->text;
                 chat(ChatEvent::Kind::Group, std::move(line), 0, 0x102, std::move(name), std::nullopt, true, false, 0,
@@ -1159,7 +1160,7 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
             std::string to = digit ? game::display_name(m.target) : m.target;
             auto presentation = chat_presentation(7, character_, {}, {}, world_.player());
             const std::string body = digit ? game::display_name(m.message) : m.message;
-            chat(ChatEvent::Kind::Tell, fmt_eq(strings_, 1400, {to, body}),
+            chat(ChatEvent::Kind::Tell, fmt_eq(files_->strings, 1400, {to, body}),
                  0, 308, digit ? std::string() : to, std::nullopt, true, false, 0, std::move(presentation),
                  make_chat_speech(world_.player(), ChatEvent::Kind::Tell, body));
         }
@@ -1217,8 +1218,8 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
     std::string language;
     if (m.language != 0) {
         std::uint32_t id = game::language_prefix_eqstr(m.channel, listener_skill(), f.sender_gm);
-        language = id == 1411 ? fmt_eq(strings_, 1411, {fmt_eq(strings_, language_eqstr(m.language), {})})
-                              : fmt_eq(strings_, 1412, {});
+        language = id == 1411 ? fmt_eq(files_->strings, 1411, {fmt_eq(files_->strings, language_eqstr(m.language), {})})
+                              : fmt_eq(files_->strings, 1412, {});
     }
     std::string sender_name = game::display_name(m.sender);
     if (m.channel == 7 || m.channel == 0xe) {
@@ -1228,8 +1229,8 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
     }
     send_chat_copy(m, text);
     auto fmt = game::channel_format(m.channel);
-    std::string line = fmt.has_language_slot ? fmt_eq(strings_, fmt.eqstr, {sender_name, language, text})
-                                             : fmt_eq(strings_, fmt.eqstr, {sender_name, text});
+    std::string line = fmt.has_language_slot ? fmt_eq(files_->strings, fmt.eqstr, {sender_name, language, text})
+                                             : fmt_eq(files_->strings, fmt.eqstr, {sender_name, text});
     auto presentation = chat_presentation(static_cast<int>(m.channel), m.sender, sender_name, text, sender);
     const auto kind = kind_of_channel(m.channel);
     const bool shares_body = language.empty() && (game::own_chat_echo(m.channel) != 0 || m.channel == 7 || m.channel == 14 || m.channel == 17);
@@ -1247,12 +1248,12 @@ void GameConnection::away_reply(const ChannelMessage& m) {
     // (it starts with eqstr 1417 "Sorry, I am A.F.K." or 1418 "AFK Message: "), a tell back to its sender (channel 7,
     // the chat window's language, our skill in it, 100 for a GM): 1418 and the /afk message (0xde0884) when there
     // is one, else 1419.
-    std::string sorry = fmt_eq(strings_, 1417, {}), prefix = fmt_eq(strings_, 1418, {});
+    std::string sorry = fmt_eq(files_->strings, 1417, {}), prefix = fmt_eq(files_->strings, 1418, {});
     if (m.message.compare(0, sorry.size(), sorry) == 0 || m.message.compare(0, prefix.size(), prefix) == 0) return;
     ChannelMessage r;
     r.sender = character_;
     r.target = m.sender;
-    const auto text = afk_message_.empty() ? fmt_eq(strings_, 1419, {}) : prefix + afk_message_;
+    const auto text = afk_message_.empty() ? fmt_eq(files_->strings, 1419, {}) : prefix + afk_message_;
     r.message = game::encode_chat_percents(text, kChannelMessageMaxText);
     r.channel = 7;
     r.language = chat_language_ < 32 ? chat_language_ : 0;
@@ -1273,7 +1274,7 @@ void GameConnection::who_command(const std::string& args) {
             if (iequals(game::zone_short_name(id), n)) return true;
         return false;
     };
-    auto w = game::parse_who_args(args, ctx, strings_);
+    auto w = game::parse_who_args(args, ctx, files_->strings);
     if (w.error) return system(*w.error);
     if (w.friends) {
         // Who_BuildAndSendRequest runs the friends branch only while the chat service exists ([ebp+0x2a4] != 0
@@ -1318,7 +1319,7 @@ void GameConnection::location_command() {
 void GameConnection::time_command() {
     // @0x5207a0: the game time (eqstr 6706), then the local time (12389, "%#c").
     if (const auto time = current_time_of_day()) {
-        chat(ChatEvent::Kind::System, game::format_game_time(strings_, static_cast<int>(time->year), time->month,
+        chat(ChatEvent::Kind::System, game::format_game_time(files_->strings, static_cast<int>(time->year), time->month,
                                                             time->day, time->hour));
     }
     std::time_t now = std::time(nullptr);
@@ -1344,15 +1345,15 @@ void GameConnection::played_command() {
 #endif
     system(12968, {character_, game::long_date_time(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
                                                     tm.tm_sec)});
-    system(12975, {character_, game::format_duration(strings_, std::uint64_t{profile_->time_played_min} * 60)});
+    system(12975, {character_, game::format_duration(files_->strings, std::uint64_t{profile_->time_played_min} * 60)});
     std::int64_t session = social_.session_start_ms ? (steady_ms() - social_.session_start_ms) / 1000 : 0;
-    system(6683, {game::format_duration(strings_, static_cast<std::uint64_t>(std::max<std::int64_t>(session, 0)))});
+    system(6683, {game::format_duration(files_->strings, static_cast<std::uint64_t>(std::max<std::int64_t>(session, 0)))});
 }
 
 void GameConnection::anonymous_command(const std::string& args, bool roleplay) {
     // Cmd_anonymous @0x4f60e0 / Cmd_roleplay @0x4e83d0 on the player's flags (+0x2b8): the line (0x111), then the
     // spawn appearance 0x15 and the save, which writes the flags as Options/Anonymous (the Options window's boxes).
-    const std::string off = fmt_eq(strings_, 12946, {}), on = fmt_eq(strings_, 12947, {});
+    const std::string off = fmt_eq(files_->strings, 12946, {}), on = fmt_eq(files_->strings, 12947, {});
     int flags = anon_flags();
     game::AnonChange c = roleplay ? game::roleplay_command(flags, args, off, on) : game::anonymous_command(flags, args, off, on);
     system(c.eqstr, {}, 0x111);
@@ -1386,7 +1387,7 @@ void GameConnection::set_anon_flags(int flags) {
 void GameConnection::afk_command(const std::string& args) {
     // Cmd_afk @0x4e7690: "off" clears, a message sets away and keeps it, no
     // argument toggles. Told to the chat server and the zone (appearance 24).
-    if (args == fmt_eq(strings_, 12946, {})) social_.afk = false;
+    if (args == fmt_eq(files_->strings, 12946, {})) social_.afk = false;
     else if (!args.empty()) {
         social_.afk = true;
         if (args.size() < 0x100) afk_message_ = args;
@@ -1429,8 +1430,8 @@ void GameConnection::lfg_command(const std::string& args) {
     // Cmd_lfgroup @0x4e52e0: "on" / "off" say 13134 / 13135 and send {on, levels 0..100, no comments}; then the
     // group finder posts its own fields (0x678df0, checked) or takes its post back (0x678250). Anything
     // else shows the group finder.
-    const bool on = args == fmt_eq(strings_, 12947, {});
-    if (!on && args != fmt_eq(strings_, 12946, {})) {
+    const bool on = args == fmt_eq(files_->strings, 12947, {});
+    if (!on && args != fmt_eq(files_->strings, 12946, {})) {
         group_search_.window_open = true;
         return;
     }
@@ -1445,17 +1446,17 @@ void GameConnection::lfg_command(const std::string& args) {
 
 void GameConnection::assist_command(const std::string& args) {
     // Cmd_assist @0x4e9230.
-    const std::string on = fmt_eq(strings_, 12947, {}), off = fmt_eq(strings_, 12946, {});
+    const std::string on = fmt_eq(files_->strings, 12947, {}), off = fmt_eq(files_->strings, 12946, {});
     if (args == on || args == off) {
         social_.attack_on_assist = args == on;
         return system(social_.attack_on_assist ? 13263 : 13264);
     }
     if (!args.empty() && has_gates_of_discord()) {
         std::uint32_t target = 0;
-        if (iequals(args, strings_.has(8786) ? fmt_eq(strings_, 8786) : "group")) {
+        if (iequals(args, files_->strings.has(8786) ? fmt_eq(files_->strings, 8786) : "group")) {
             const auto id = leadership_.assist_targets[0];
             if (world_.spawns.contains(id)) target = id;
-        } else if (iequals(args, strings_.has(8787) ? fmt_eq(strings_, 8787) : "raid")) {
+        } else if (iequals(args, files_->strings.has(8787) ? fmt_eq(files_->strings, 8787) : "raid")) {
             target = nearest_raid_assist_target(world_, leadership_.assist_targets);
         }
         // Both modes send the assist's target to the zone for validation, then the normal OP_Assist reply selects it.
@@ -1859,14 +1860,14 @@ void GameConnection::apply_client_option(game::ClientOption id, int old_value) {
 void GameConnection::fastdrop_command(const std::string& args) {
     // Cmd_fastdrop @0x4e5200: "on" 1, "off" 0, "never" -1 (game::fastdrop_choice), said (13116 / 13117 / 13118) and
     // saved to NoSafeDrop; anything else 13119. The Options window's Fast Drop combo shows the same setting.
-    auto v = game::fastdrop_choice(args, fmt_eq(strings_, 12947), fmt_eq(strings_, 12946), fmt_eq(strings_, 12989));
+    auto v = game::fastdrop_choice(args, fmt_eq(files_->strings, 12947), fmt_eq(files_->strings, 12946), fmt_eq(files_->strings, 12989));
     if (!v) return system(game::kStrFastDropUsage, {}, 0x111);
     if (client_options_.get(game::ClientOption::FastDrop) == *v) system(game::fastdrop_message(*v), {}, 0x111);
     else change_client_option(game::ClientOption::FastDrop, *v); // saved, then said (apply_client_option)
 }
 
 void GameConnection::say_lootnodrop_setting(std::int32_t value) {
-    chat(ChatEvent::Kind::System, fmt_eq(strings_, game::kStrLootNoDropNew) + fmt_eq(strings_, game::lootnodrop_set_name(value)),
+    chat(ChatEvent::Kind::System, fmt_eq(files_->strings, game::kStrLootNoDropNew) + fmt_eq(files_->strings, game::lootnodrop_set_name(value)),
          0, 0x111);
 }
 
@@ -1877,13 +1878,13 @@ void GameConnection::lootnodrop_command(const std::string& args) {
     // Options window's Loot No Drop combo shows the same setting.
     const int mode = client_options_.get(game::ClientOption::LootNoDrop);
     if (args.empty()) {
-        system(game::kStrLootNoDropUsage, {fmt_eq(strings_, 12987), fmt_eq(strings_, 13925), fmt_eq(strings_, 12989)}, 0x111);
+        system(game::kStrLootNoDropUsage, {fmt_eq(files_->strings, 12987), fmt_eq(files_->strings, 13925), fmt_eq(files_->strings, 12989)}, 0x111);
         chat(ChatEvent::Kind::System,
-             fmt_eq(strings_, game::kStrLootNoDropCurrent) + fmt_eq(strings_, game::lootnodrop_shown_name(mode)), 0, 0x111);
+             fmt_eq(files_->strings, game::kStrLootNoDropCurrent) + fmt_eq(files_->strings, game::lootnodrop_shown_name(mode)), 0, 0x111);
         return;
     }
-    auto v = game::lootnodrop_choice(args, fmt_eq(strings_, 12989), fmt_eq(strings_, 12988), fmt_eq(strings_, 13925),
-                                     fmt_eq(strings_, 12987));
+    auto v = game::lootnodrop_choice(args, fmt_eq(files_->strings, 12989), fmt_eq(files_->strings, 12988), fmt_eq(files_->strings, 13925),
+                                     fmt_eq(files_->strings, 12987));
     if (!v) return; // (the original writes the unchanged setting back)
     if (mode == *v) say_lootnodrop_setting(*v);
     else change_client_option(game::ClientOption::LootNoDrop, *v); // saved, then said (apply_client_option)
@@ -2170,7 +2171,7 @@ void GameConnection::guild_command(std::string_view h, const std::string& args) 
         // CEverQuest_ConfirmGuildDelete @0x523ee0: only the leader (rank 1; 9059 otherwise); confirmation dialog
         // 0x6d with 9060, whose yes sends OP_GuildDelete and shows 9061.
         if (guild_.rank != 1) return system(9059);
-        ask(Confirmation{kConfirmGuildDelete, strings_.format(9060, std::vector<std::string>{}), {}});
+        ask(Confirmation{kConfirmGuildDelete, files_->strings.format(9060, std::vector<std::string>{}), {}});
         return;
     }
     if (h == "Cmd_guildstatus") {
@@ -2606,7 +2607,7 @@ void GameConnection::send_chat_server_message(const std::string& text, bool via_
 void GameConnection::chat_server_command(const std::string& text) {
     // ChatServer_SendCommandText @0x4dfa50 (';' and '[' lines, /chat, /join): nothing: eqstr 13065; the text with a
     // '[' in front unless it has one, through the zone.
-    if (text.empty()) return chat(ChatEvent::Kind::System, fmt_eq(strings_, 13065, {}), 0, 0x111);
+    if (text.empty()) return chat(ChatEvent::Kind::System, fmt_eq(files_->strings, 13065, {}), 0, 0x111);
     send_chat_server_message(expand_chat_text(text[0] == '[' ? text : "[" + text), true);
 }
 
@@ -2923,18 +2924,18 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
                 game::add_last_tell(social_, "[" + sender); // LastTell_Add
                 social_.last_tell_from = "[" + sender;
                 color = 0x101;
-                line = fmt_eq(strings_, 6721, {sender, text});
+                line = fmt_eq(files_->strings, 6721, {sender, text});
             } else if (me) { // -3
                 color = 0x134;
-                line = fmt_eq(strings_, 6719, {to, text});
+                line = fmt_eq(files_->strings, 6719, {to, text});
             } else {
-                line = fmt_eq(strings_, 6720, {sender, to, text});
+                line = fmt_eq(files_->strings, 6720, {sender, to, text});
             }
         } else {
             std::string name = after_last_dot(e.channel);
             auto it = std::find_if(chans.begin(), chans.end(), [&](const std::string& c) { return iequals(c, name); });
             if (it == chans.end()) { // -2
-                line = fmt_eq(strings_, 6723, {sender, "#" + name, text});
+                line = fmt_eq(files_->strings, 6723, {sender, "#" + name, text});
             } else {
                 int n = static_cast<int>(it - chans.begin());
                 std::string label = std::format("{}:{}", name, n + 1);
@@ -2943,9 +2944,9 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
                 else if (is_ignored(sender)) break;
                 else if (me) {
                     color = 0x13b + static_cast<std::uint32_t>(n);
-                    line = fmt_eq(strings_, 6722, {label, text});
+                    line = fmt_eq(files_->strings, 6722, {label, text});
                 } else {
-                    line = fmt_eq(strings_, 6723, {sender, label, text});
+                    line = fmt_eq(files_->strings, 6723, {sender, label, text});
                 }
             }
         }
@@ -3031,6 +3032,9 @@ void GameConnection::handle_world_social(Op op, const AppPacket& p) {
     case Op::SetChatServer2: {
         // Handle_OP_SetChatServer2 @0x4b82b0.
         if (auto info = decode_chat_server(p)) {
+            // An observer (a headless box's copy on its display) connects nowhere: the box keeps the character's one
+            // chat session (the server allows one a character, and two dropped each other every few seconds).
+            if (observing_) break;
             if (character_.empty() || iequals(info->character, character_)) chat_server_info_ = std::move(*info);
         } else {
             log::warn("could not read OP_SetChatServer2 ({} bytes)", p.data.size());
@@ -3140,7 +3144,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                     chat(ChatEvent::Kind::System, std::move(line), 0, 281); // the Who filter
             } else {
                 std::vector<std::optional<WhoClassSpan>> class_spans;
-                auto lines = game::format_who_response(*r, strings_, false, &class_spans);
+                auto lines = game::format_who_response(*r, files_->strings, false, &class_spans);
                 for (std::size_t i = 0; i < lines.size(); ++i) {
                     ChatPresentation presentation;
                     presentation.who_class = class_spans[i];
@@ -3216,7 +3220,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
             if (war) args.push_back(std::to_string(offer->days));
             Confirmation c;
             c.id = war ? kConfirmGuildWar : kConfirmGuildPeace;
-            c.text = strings_.format(war ? 9048 : 9049, args);
+            c.text = files_->strings.format(war ? 9048 : 9049, args);
             c.offer = p;
             c.timeout_ms = 10000;
             c.plain_text = true;
@@ -3480,7 +3484,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
                     // kept (flags 2) without CRaid_HandleInvite's checks, 0x2c4 with the inviter (colour 0xd) and
                     // CRaid's confirmation dialog with the same line (100 s); its answer is SendInviteResponse's.
                     raid_.inviter = g.leader_name;
-                    std::string text = fmt_eq(strings_, 708, {g.leader_name});
+                    std::string text = fmt_eq(files_->strings, 708, {g.leader_name});
                     system(708, {g.leader_name}, 0xd);
                     if (confirmation_ && confirmation_->id == kConfirmRaidInvite && confirmation_->value == g.leader_name)
                         break;

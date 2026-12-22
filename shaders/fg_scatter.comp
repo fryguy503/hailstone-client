@@ -17,6 +17,8 @@ layout(push_constant) uniform Push {
     ivec2 size; // the scene's, in pixels
     float t;    // the in-between time (0 last frame .. 1 this one)
     uint pass;  // 0: the depths; 1: the winners' motion
+    mat4 reproject; // this frame's clip space (unjittered) to the last frame's (fg_fill.comp's holes)
+    vec2 jitter;    // this frame's jitter in NDC (fg_fill.comp's holes)
 } pc;
 
 void main() {

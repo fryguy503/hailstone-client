@@ -1,0 +1,72 @@
+# UiHost fields the window (ClientApp) sets and a headless box's (BoxLogin) does not: tools/check_box_ui.py.
+# A box window that reads one of these finds it unset (an empty std::function, a null pointer, false) and does
+# nothing or draws nothing, without an error: the Chat Window Manager drew nothing for want of `chat`.
+#
+# A new UiHost field the window sets fails the check until it is set in src/app/box_app.cpp
+# (BoxLogin::update_ui_host or set_ui_host_hooks), or listed here:
+#   display <field>  <why>   only the display's own screens and windows read it (never a box window)
+#   gap <field>      <why>   a box window reads it and the box does not set it yet (docs/todo.md)
+# A row whose field the box now sets, or the window no longer sets, fails too: take it off.
+
+# The display's own: the screens before the world, its add-on and server screens, reports.
+display addon_policy               the add-on manager on the login screen
+display answer_plugin_consent      the plugin consent screen at login
+display plugin_consent             the plugin consent screen at login
+display box_launch                 the box launch panel
+display box_pick                   the box picker
+display box_pick_asked             the box picker
+display bug_report_capture         the bug report window
+display bug_report_now             the bug report window
+display save_bug_report            the bug report window
+display char_create_cancel         character creation
+display char_create_look           character creation
+display char_create_open           character creation
+display char_create_submit         character creation
+display char_create_view           character creation
+display char_library               character select
+display char_select                character select
+display crash_report               the crash report window
+display crash_report_close         the crash report window
+display crash_report_note          the crash report window
+display last_server                server select
+display login                      the login screen
+display login_server               the login screen
+display server_select              server select
+display server_dir                 server select
+display retry_required_addons      the add-on manager on the login screen
+display close_server_management    the server management window
+display open_server_management     the server management window
+display save_server_management     the server management window
+display server_management          the server management window
+display server_management_addon_tlos the server management window
+display server_management_available the server management window
+display collect_upscaler_ui_contributions the video options
+display real_fps                   the frame rate readout (the display's frames)
+display real_frame_ms              the frame rate readout (the display's frames)
+display model_for                  the display's 3D models (no UI reader)
+# The display's views of the world (Map, Zone Guide, Find): app/box_windows.h kDisplayPackWindows.
+display maps_dir                   the map
+display global_maps_dir            the map
+display game_hour                  the map's clock
+display zone_box_valid             the map
+display zone_exits_zone            the map
+display find_open                  the find window
+display end_guide                  the zone guide
+display guide_line                 the zone guide
+display guide_to                   the zone guide
+# The display's hooks for a shown box (the box's own are its connection's).
+display box_call                   the display's calls sent to a shown box
+display box_cursor                 the cursor the display draws for a shown box (its hot button or book spell)
+display box_chat_link              the display's chat links sent to a shown box
+display box_chat_menu              the display's chat tab menus opened in a shown box
+display box_key                    the display's window keys sent to a shown box
+display box_target                 the display's map and find targets sent to a shown box
+display box_presents               the display's C++ fallbacks of the windows a shown box draws
+
+# Gaps: box windows read these and the box does not set them.
+display slot_colors                the display's QoL struct; the box reads the qol_color_* options it stands for (nullptr)
+gap web                            Lua Social
+gap item_preview_control           an item display's 3D preview (the renderer is the display's)
+gap item_preview_image             an item display's 3D preview (the renderer is the display's)
+gap model_player                   Set Appearance's 3D preview (the renderer is the display's)
+gap player_model                   Set Appearance's 3D preview (the renderer is the display's)

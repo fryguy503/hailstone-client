@@ -56,6 +56,11 @@ public:
     // stopped) it saves there and then, so a job can compute a file's text and save it in one step. Not retried.
     bool replace_now(const std::filesystem::path& path, std::string text);
 
+    // Hailstone: a folder another process owns (a window showing a headless box: its character's folder, every file
+    // in it the box's to write). append, replace, replace_now and post(path) of a file under it do nothing, the first
+    // of each file logged, so nothing of this process's copy goes over the owner's. Empty: none.
+    void set_read_only_folder(const std::filesystem::path& folder);
+
     // Runs `job` on the file thread, after everything handed over before it. An exception it throws is logged.
     void post(std::function<void()> job) { post({}, std::move(job)); }
     // The same for a job that writes or removes `path`: settle(path) waits for it.
@@ -179,6 +184,10 @@ private:
 
     const std::chrono::milliseconds append_interval_;
     mutable std::mutex mutex_;
+    // set_read_only_folder's, normalised (empty: none), and the files under it already logged; guarded by mutex_.
+    std::filesystem::path read_only_folder_;
+    std::vector<std::filesystem::path> refused_logged_;
+    bool refused_locked(const std::filesystem::path& path); // a write of `path` refused (mutex_ held)
     std::condition_variable wake_;
     std::condition_variable done_cv_;
     std::vector<Job> queue_;

@@ -2,6 +2,11 @@
 // the grid the windows are laid out in.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <filesystem>
+#include <string>
+#include <vector>
+
 #include "app/box_launcher.h"
 
 using namespace hailstone;
@@ -148,4 +153,63 @@ TEST_CASE("Box launcher: added from a window already playing, its own row by acc
     CHECK(solo.add(set, {0}, "elsewhere") == 1);
     REQUIRE(solo.windows().size() == 1);
     CHECK_FALSE(solo.windows()[0].self);
+}
+
+TEST_CASE("Box launcher: an entry starts as a window, or with headless as a box with the same arguments") {
+    BoxSet set;
+    set.background_fps = 5;
+    BoxEntry e{"alpha", "Server One", "Alf", "", true, true};
+    BoxStartArgs a;
+    a.install_dir = "inst";
+    a.exe_suffix = ".exe";
+    a.server_id = "srv";
+    a.game_dir = "eq";
+    const auto window = box_start_args(e, set, a);
+    REQUIRE_FALSE(window.empty());
+    CHECK(std::filesystem::path(window[0]).filename() == "hailstone.exe");
+    const std::vector<std::string> rest{"--server", "srv", "--account", "alpha", "--box-child", "--character", "Alf",
+                                        "--world", "Server One", "--minimized", "--background-fps", "5",
+                                        "--game-dir", "eq"};
+    CHECK(std::vector<std::string>(window.begin() + 1, window.end()) == rest);
+    e.headless = true;
+    const auto box = box_start_args(e, set, a);
+    CHECK(std::filesystem::path(box[0]).filename() == "hailstone_box.exe");
+    CHECK(std::vector<std::string>(box.begin() + 1, box.end()) == rest);
+    // No character: it stops at character select.
+    e.character.clear();
+    a.exe_suffix.clear();
+    const auto select = box_start_args(e, set, a);
+    CHECK(std::filesystem::path(select[0]).filename() == "hailstone_box");
+    CHECK(std::find(select.begin(), select.end(), "--no-enter") != select.end());
+}
+
+TEST_CASE("Box launcher: this window plays the first entry that is not a box; a set of boxes alone leaves it the launcher") {
+    // acct0 a box, acct1 a window, acct2 a box: this window plays acct1, first in the launch; the boxes start on their
+    // own, in the set's order.
+    BoxSet set = set_of(3, BoxPacing::Delay, 5);
+    set.entries[0].headless = true;
+    set.entries[2].headless = true;
+    BoxLauncher l;
+    CHECK(l.start(set, true, t0));
+    REQUIRE(l.windows().size() == 3);
+    CHECK(l.windows()[0].self);
+    CHECK(l.windows()[0].entry.username == "acct1");
+    CHECK(l.windows()[1].entry.username == "acct0");
+    CHECK(l.windows()[2].entry.username == "acct2");
+    CHECK_FALSE(l.windows()[1].self);
+    CHECK_FALSE(l.windows()[2].self);
+
+    // Boxes alone: nobody is this window's (it shows them), whatever the set says.
+    set.entries[1].headless = true;
+    BoxLauncher boxes;
+    CHECK_FALSE(boxes.start(set, true, t0));
+    REQUIRE(boxes.windows().size() == 3);
+    CHECK(std::ranges::none_of(boxes.windows(), [](const BoxLauncher::Window& w) { return w.self; }));
+    CHECK(boxes.windows()[0].entry.username == "acct0");
+
+    // A set kept as the launcher: nobody plays here, a window entry included.
+    set.entries[1].headless = false;
+    BoxLauncher kept;
+    CHECK_FALSE(kept.start(set, false, t0));
+    CHECK(std::ranges::none_of(kept.windows(), [](const BoxLauncher::Window& w) { return w.self; }));
 }

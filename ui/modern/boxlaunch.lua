@@ -1,7 +1,9 @@
--- Box Set: Hailstone's own window (BoxLaunchWnd), the EQ menu's Box Set row. At the top, the server's box sets
--- (hs.BoxSets): pick one, tick its characters (the ticks start from the set's own and are not saved; one already
--- online, or this window's, is greyed out) and Start them, each in a window of its own. Below, the launch from this
--- window (hs.BoxLaunch, app/box_launcher.h): each window's state, Focus, Close, Start again, and Stop / Close all.
+-- Box Set: Hailstone's own window (BoxLaunchWnd), the EQ menu's Box Set row. Two tabs:
+--   Logged in characters: the launch from this window (hs.BoxLaunch, app/box_launcher.h): each window's state, Focus or
+--     Attach, Close, Start again, and Stop / Close all. First, and shown while the launch has any.
+--   Start characters: the server's box sets (hs.BoxSets): pick one, tick its characters (the ticks start from the set's
+--     own and are not saved; one already online, or this window's, is greyed out) and Start them, each in a window of
+--     its own. Start moves to the first tab.
 -- It opens by itself once in the world while windows still wait to start.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
@@ -11,6 +13,7 @@ local C = T.color
 local WINDOW = "BoxLaunchWnd"
 
 local opened = nil -- the launch it opened by itself for
+local selectTab = nil -- "playing" or "start": selected on the next frame (Start moves to the logged in characters)
 
 -- hs.BoxLaunch with the last view's revision answers true while nothing changed: the view is built anew only when
 -- the launch changes, not each frame (this runs each frame in the world, shown or not).
@@ -57,7 +60,7 @@ local function drawSets(p, s, height)
   if ui.SmallButton("None") then setsDo("all", false) end
   ui.SameLine()
   ui.BeginDisabled(p.ticked == 0 or #p.missing > 0)
-  if ui.Button(string.format("Start (%d)", p.ticked)) then setsDo("start") end
+  if ui.Button(string.format("Start (%d)", p.ticked)) and setsDo("start") then selectTab = "playing" end
   ui.EndDisabled()
   if ui.IsItemHovered(ui.HoveredFlags.AllowWhenDisabled) then
     ui.SetTooltip(#p.missing > 0 and ("No saved password for " .. table.concat(p.missing, ", ")
@@ -92,20 +95,32 @@ local function drawSets(p, s, height)
   ui.EndChild()
 end
 
+local function tabFlags(name)
+  return selectTab == name and ui.TabItemFlags.SetSelected or 0
+end
+
 local function drawWindow(x, y, w, h, s)
   local p = sets()
   local v = launch()
-  if p then drawSets(p, s, v and 160 * s or -1) end
-  if not v then
-    if not p then
-      ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1, "No box set was started from this window.")
-    end
+  if not (p or v) then
+    ui.TextColored(C.muted[1], C.muted[2], C.muted[3], 1, "No box set was started from this window.")
     return
   end
-  ui.Separator()
-  BL.Summary(v, s)
-  BL.Buttons(v, s)
-  BL.Table(v, s, -1)
+  if ui.BeginTabBar("##boxsetTabs") then
+    -- (the launch's tab only while there is one: Clear puts it away, and Start brings it back)
+    if v and ui.BeginTabItem("Logged in characters", tabFlags("playing")) then
+      BL.Summary(v, s)
+      BL.Buttons(v, s)
+      BL.Table(v, s, -1)
+      ui.EndTabItem()
+    end
+    if p and ui.BeginTabItem("Start characters", tabFlags("start")) then
+      drawSets(p, s, -1)
+      ui.EndTabItem()
+    end
+    ui.EndTabBar()
+  end
+  if selectTab ~= "playing" or v then selectTab = nil end -- (kept until Start's launch shows)
 end
 
 ui.window("Box Set", function()

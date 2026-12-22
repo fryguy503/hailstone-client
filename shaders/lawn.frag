@@ -80,7 +80,7 @@ void main() {
     roots = mix(roots, 0.88, distant);
     albedo = mix(albedo, ground, 0.55 * distant);
     if (frame.classic.w < 0.5) {
-        o_color = vec4(albedo * roots * v_light, 1.0);
+        o_color = vec4(classic_output(albedo * roots * v_light), 1.0);
         return;
     }
     // A blade's light is soft: its face's normal turned most of the way up (the lawn is lit as the ground under it,

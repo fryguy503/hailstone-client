@@ -15,7 +15,10 @@ struct ComputePush {
     std::int32_t width = 0, height = 0;
     float t = 0.5f;
     std::uint32_t pass = 0;
+    glm::mat4 reproject{1.0f}; // this frame's clip space (unjittered) to the last frame's
+    glm::vec2 jitter{0.0f};    // this frame's jitter in NDC
 };
+static_assert(sizeof(ComputePush) <= 128);
 
 // The set's bindings (shaders/fg_*.comp, fg_synth.frag): 0 the depth, 1 the motion, 2 the keys, 3 the winners'
 // motion, 4 the in-between motion as the fill writes it, 5 the last picture, 6 this one, 7 the reactive mask, 8 the
@@ -209,7 +212,7 @@ void FrameGen::bind(const Views& v) {
     vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
-void FrameGen::record_motion(VkCommandBuffer cmd, float t) {
+void FrameGen::record_motion(VkCommandBuffer cmd, float t, const glm::mat4& reproject, const glm::vec2& jitter) {
     if (fresh_) {
         for (VkImage image : {key_.image, prev_key_.image, field_.image, motion_t_.image})
             image_barrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -238,6 +241,8 @@ void FrameGen::record_motion(VkCommandBuffer cmd, float t) {
     push.width = static_cast<std::int32_t>(scene_.width);
     push.height = static_cast<std::int32_t>(scene_.height);
     push.t = t;
+    push.reproject = reproject;
+    push.jitter = jitter;
     const std::uint32_t gx = (scene_.width + 7) / 8, gy = (scene_.height + 7) / 8;
     auto step = [&](VkPipeline pipeline, std::uint32_t pass) {
         push.pass = pass;

@@ -560,6 +560,47 @@ CONTRIBUTING.md link here. With the HUD cached, a window is kept between its inp
 Reviewers check these numbers before approving. A blocked measurement stays open for the maintainer to settle before
 merge.
 
+### Windows and headless boxes
+
+While a headless box is shown (docs/research/headless-boxes.md, "Which windows are the box's"), the box owns every
+window of the modern pack but the display's few: the map and minimap with their parts, the compass and the zone
+guide, chat, Video Modes and Load Skin, the windows that need its renderer or screen, and the screens before the
+world (`kDisplayPackWindows` in `src/app/box_windows.h`). A box window opens one of those by asking the display
+(`net::box::DisplayRequest`: the box's EQ menu's Map or Box Set row): the box counts the display's windows
+(`kDisplayScreens`) as drawn, so its menus offer them, and `UiApi::show`, `hs.ShowWindow` and a display key run from
+the box go to the display. The box runs its windows against the character's real state with the same `hs.*` API, and
+the display draws them from the box's frames. Most window work needs nothing for this: a new window is the box's and
+just works. What does need a thought:
+
+- **A new UiHost field.** The box fills its own UiHost (`BoxLogin::update_ui_host` and `set_ui_host_hooks` in
+  `src/app/box_app.cpp`). A field the window sets is set there too, or listed in `tools/data/box_ui_host.txt`
+  (`display`: only the display's own windows read it; `gap`: a box window reads it and the box lacks it, with a
+  docs/todo.md item). A box window reading an unset field does nothing, without an error (the Chat Window Manager drew
+  nothing for want of `chat`). `tools/check_box_ui.py` (CI) fails on an unlisted one.
+- **A window that should be the display's** (rare: a view of the world, or one that needs the renderer): list its
+  `ui.window` name, not its title, in `kDisplayPackWindows`, and its stock screen in `kDisplayScreens`. Every
+  name listed must be a window of the pack (`tests/box_windows_test.cpp`: the network bar was once listed by its title
+  and so ran in the box). An action of such a window on the character reaches the box through a UiHost hook the
+  display sets while a box is shown (`run_command`, `submit_chat`, `box_target`, `walk_to`).
+- **A menu built as a plain window.** ImGui's popups, menus and tooltips from a box window are drawn over the
+  display's windows. A pack menu that is a plain window (Game Menus' `##gamemenu<n>`) is named in `box_top_window`, or
+  it is drawn under the display's windows it opens over.
+- **Options.** `hs.Option`, `hs.SetOption` and `hs.OptionChoices` work in a box window: the character's options
+  are the box's, the machine's the display's, mirrored for the box (`app/box_options.h`). A new option needs nothing
+  more; a new hook that plays, draws or saves something on the display (as the sound test does) is a request
+  (`DisplayRequestKind`).
+- **Settings.** The character's settings (`LuaUi::character_setting`: window places, item marks, tracked tasks) are
+  the box's. A pack-wide setting a box window sets goes to the display, which owns the pack's file and saves it
+  (`LuaUi::send_shared_settings`, `DisplayRequestKind::SetPackSetting`). With no display to send it to, it is kept
+  for the run only, and the box says so once per key on its console (`box: a window set the pack-wide setting ...`).
+- **Pictures and the renderer.** A box names the pictures it draws and the display loads them (`ui/texture_names.h`):
+  game files, UI files and picture paths. A new kind of picture source needs a name the display can resolve.
+- **Other packs.** The lists are the modern pack's. With another pack the display draws all of its own windows while
+  a box is shown.
+
+To try a window with a box: the mock server program (tests/mock_server/README.md) and a box set of one, the box shown
+on the display; the box's console says which of its windows open and close.
+
 ### Modern look and palettes
 
 `ui/modern` is a modern HUD over the same `hs.*` answers and clicks, with no game UI art (`game_art=icons`): translucent rounded panels, eased bars with a trail for lost health, icon tiles. Colours and drawing pieces are in `lib/theme.lua`; `lib/style.lua` restyles ImGui's own pieces through `ui.Col` / `ui.StyleVar`, skipping names the client lacks.
@@ -1501,10 +1542,12 @@ Clicking empty map space clears the selection. Dragging still pans the map.
 
 **Auto Z** is a client extension beside the original's height filter (which hides).
 
-- Lines, labels and plugin marks more than `AutoZAbove` above or `AutoZBelow` below the feet (each 1..1000, default 30) fade, to 15% at three times that range. A line spanning the feet stays whole.
+- Lines, labels and marks more than `AutoZAbove` above or `AutoZBelow` below the feet (each 1..1000, default 30) fade to 15% at three times that range by default.
+- **Hide outside range** hides them as soon as they leave the range, including their hover and click targets. Lines that touch or cross the range stay whole. Changing floors keeps the same map scale. A label edit or line colour change skips marks that became hidden while the dialog was open.
 - It applies to MapViewWnd, `hs.DrawMinimap` and `hs.DrawZoneMap`.
 - `on, above, below = hs.MapAutoZ([on [, above [, below]]])` (`above` alone sets both). Kept as `AutoZ` / `AutoZAbove` / `AutoZBelow` in `[MapViewWnd]`; an older single `AutoZRange` is read as both.
-- The stock layout has no button for it; the modern map (arrow beside Auto Z) and minimap (frame menu) have range sliders.
+- `hide = hs.MapAutoZHide([hide])` saves the choice as `AutoZHide` in the same section. Turning Auto Z off shows every height allowed by the original filter and keeps the choice for next time.
+- Modern has the checkbox and range sliders under the arrow beside Auto Z and in the minimap's Alt+right-click menu. Gamepad has the checkbox beside Map Pack. The stock layout has no Auto Z button.
 
 **Map overlays.** `hs.UI.map.RegisterOverlay` (`app/lua_ui_map_overlay.cpp`) is the client-owned drawing layer of
 `hs.DrawZoneMap` and `hs.DrawMinimap`: the callbacks run at the end of each drawn view, after the client's own lines,
@@ -1573,7 +1616,8 @@ when they arrive. The player can type a name while waiting. Create requires 4 to
   - **Box set** (both packs; `view.boxSets`, `hs.LoginDo("box...")`, docs/layout.md "Box sets"): a server keeps named
     sets, picked from a combo (New, rename, copy, export to the clipboard, import, delete). Modern's card has four tabs:
     - *Characters*: the set's accounts in order with what each plays (a character, or character select), a tag, whether
-      it is on and starts minimized. Search, a tag filter, a selection that turns several rows on or off, tags or
+      it is on and starts minimized, and whether it starts as a box (no window: `hailstone_box`, from the row's
+      right click; its pill says "box"). Search, a tag filter, a selection that turns several rows on or off, tags or
       minimizes them, a right click moves a row, and which ones are online already (another Hailstone window
       plays them on this computer). *New account* (`hs.LoginDo("boxAccountNew", ...)`, `ui::box_add_account`) adds
       an account and the character it plays without logging in: the username, the password (kept in the keyring;
@@ -1587,7 +1631,8 @@ when they arrive. The player can type a name while waiting. Create requires 4 to
       characters out. The Gamepad pack has it as a page under the Box set page.
     - *Options*: start spacing, either *Wait until ready* (start the next window once fewer than `max_loading` are
       still logging in or entering the world; a window slower than three minutes stops holding the queue) or a fixed
-      delay in seconds; whether this window plays the first account;
+      delay in seconds; whether this window plays the first account that is not a box (an entry ticked Box always
+      starts as one; with only boxes ticked this window stays the launcher and shows them);
       the started windows' background frame rate; start a crashed window again (three times at most); and open the
       in-game Box Set window.
     - *Copy settings*: one character's window layout, hot buttons and socials, chat, options, client settings and Lua
@@ -1608,6 +1653,8 @@ when they arrive. The player can type a name while waiting. Create requires 4 to
     entering the world, in the world, at the login screen, closed, crashed), Focus, Close, Skip and Start again, with
     Stop (start no more) and Close all. It shows on the Playing tab and in BoxLaunchWnd (the EQ menu's Box Set row),
     which opens by itself in the world while windows still wait. Started windows open without taking the focus.
+    BoxLaunchWnd has two tabs (two pages, LB / RB, on the Gamepad interface): **Logged in characters**, the launch,
+    first while there is one, and **Start characters**, the sets below; Start moves to the first.
   - **Starting from the world** (`hs.BoxSets`, `hs.BoxSetsDo`): BoxLaunchWnd also lists the server's box sets. Pick
     one (it opens on the set holding this window's account) and tick its characters, then Start launches the ticked
     ones, each in a window of its own, with the set's pacing, grid, background frame rate and relaunch. The ticks

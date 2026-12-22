@@ -2,7 +2,7 @@
 
 // /itemnotify (MacroQuest's ItemNotify, which E3 uses for its bag, loot, sell and trade moves): which slot or item a
 // line names and which mouse notification to give it. A Hailstone addition: the original client has no such command.
-// The app runs the click (ClientApp::itemnotify_command).
+// The app runs the click (PlayerCommands::itemnotify, app/player_commands.h).
 //
 //   /itemnotify <slot|#> <notification>              a slot by number (0..33) or name: the worn slots' names,
 //                                                    pack1..10, cursor, loot1.., bank1.., sharedbank1..2, trade1..,

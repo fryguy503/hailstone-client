@@ -7,6 +7,7 @@
 #include <future>
 #include <exception>
 
+#include "app/chat_channel.h"
 #include "app/updater.h"
 #include "app/frame_pace.h"
 #include "app/config_save_debounce.h"
@@ -29,7 +30,13 @@
 #include "app/server_finder.h"
 #include "app/ability_bulk.h"
 #include "app/window_icon.h"
+#include "app/box_copies.h"
+#include "app/box_options.h"
+#include "app/box_remote_draw.h"
+#include "app/box_remote_input.h"
+#include "app/box_frame_cost.h"
 #include "app/box_launcher.h"
+#include "app/box_view.h"
 #include "app/window_desc.h"
 #include "app/automation.h"
 #include "app/progress_ui.h"
@@ -159,11 +166,22 @@
 #include "render/sky_renderer.h"
 #include "render/smaa.h"
 #include "render/spawn_renderer.h"
-#include "render/vk_context.h"
+#include "render/display.h"
+#include "render/scene_bindings.h"
+#include "render/portable_effects.h"
+#include "render/portable_flora.h"
+#include "render/portable_fx.h"
+#include "render/portable_horizon.h"
+#include "render/portable_zone.h"
+#include "render/portable_sky.h"
+#include "core/frame_sections.h"
+#include "render/portable_weather.h"
+#include "render/portable_actors.h"
 #include "render/weather_renderer.h"
 #include "render/zone_renderer.h"
 #include "app/movement_test.h"
 #include "app/player_movement.h"
+#include "app/player_step.h"
 #include "app/spell_ui.h"
 #include "app/item_ui.h"
 #include "app/item_preview_view.h"
@@ -180,6 +198,7 @@
 #include "app/sound_events.h"
 #include "app/actor_emitters.h"
 #include "app/actor_glows.h"
+#include "app/drawn_actors.h"
 #include "app/spell_bolts.h"
 #include "app/spell_particles.h"
 #include "app/zone_particles.h"
@@ -209,11 +228,13 @@
 #include "app/web_service.h"
 #include "app/guide_path.h"
 #include "app/navigator.h"
+#include "app/navigator_env.h"
 #include "ui/asset_picker.h"
 #include "core/asset_folder_choice.h"
 #include "mq/chat_text_filter.h"
 #include "mq/popup.h"
 #include "mq/typed_escapes.h"
+#include "app/player_commands.h"
 
 namespace hailstone::app {
 
@@ -246,30 +267,11 @@ inline float ui_scale_setting(const ClientOptions& o, const Config& c) {
 
 // The upscaler provider is loaded before the Vulkan instance takes its requirements.
 // Read --upscaler here without applying run overrides to the saved config before first-start detection.
-inline std::unique_ptr<render::UpscalerProvider> start_upscaler_provider(const ClientOptions& o, const Config& c) {
+inline std::string start_upscaler_setting(const ClientOptions& o, const Config& c) {
     auto setting = c.get_string("display.upscaler", "off");
     for (const auto& [key, value] : o.display_settings)
         if (key == "display.upscaler") setting = value;
-    return render::load_upscaler_setting(setting, platform::upscalers_dir(), platform::cache_dir() / "upscalers");
-}
-
-inline ui::ChatChannel chat_channel(net::ChatEvent::Kind k) {
-    using K = net::ChatEvent::Kind;
-    using C = ui::ChatChannel;
-    switch (k) {
-    case K::Say: return C::Say;
-    case K::Tell: return C::Tell;
-    case K::Group: return C::Group;
-    case K::Guild: return C::Guild;
-    case K::Raid: return C::Raid;
-    case K::Shout: return C::Shout;
-    case K::Auction: return C::Auction;
-    case K::OOC: return C::OOC;
-    case K::Emote: return C::Emote;
-    case K::Combat: return C::Combat;
-    case K::Spell: return C::Spell;
-    default: return C::System;
-    }
+    return setting;
 }
 
 enum class Screen { Login, Servers, Characters, Create, Loading, InGame };
@@ -290,7 +292,8 @@ public:
             line(std::format("memory checkpoint: {}: resident {:.2f} MiB", phase, double(*rss) / mib));
         if (auto commit = platform::private_commit_memory())
             line(std::format("memory checkpoint: {}: private commit {:.2f} MiB", phase, double(*commit) / mib));
-        const auto heaps = vk_.heap_use();
+        if (display_.portable()) return;
+        const auto heaps = display_.heap_use();
         for (std::size_t i = 0; i < heaps.size(); ++i)
             line(std::format("memory GPU: {}: heap {} ({}), allocation bytes {:.2f} MiB, {} allocations", phase, i,
                              heaps[i].device_local ? "device-local" : "host", double(heaps[i].allocated) / mib,
@@ -315,22 +318,23 @@ public:
     }
     ClientApp(const ClientApp&) = delete;
     ClientApp& operator=(const ClientApp&) = delete;
+    ui::ImGuiLayer make_ui(const ClientOptions& options) {
+        ui::ImGuiLayerDesc desc{.scale_override = ui_scale_setting(options, config_),
+                                .ini_path = platform::imgui_ini(),
+                                .bundled_fonts_dir = platform::fonts_dir()};
+        return display_.bind([&](auto& device) { return ui::ImGuiLayer(window_, device, desc); });
+    }
+
     explicit ClientApp(ClientOptions& options)
         : opts_(options), config_path_(default_config_path()), config_(startup_config(config_path_)),
           device_options_{.ray_light = config_.get_bool("display.ray_light", false)},
-          window_(window_desc(options, &config_)),
-          vk_(render::make_with_provider_fallback(start_upscaler_provider(options, config_),
-                                                  [&](std::unique_ptr<render::UpscalerProvider> p) {
-                                                      return render::VkContext(window_, options.validation,
-                                                                               std::move(p), device_options_);
-                                                  })),
-          ui_(window_, vk_,
-              ui::ImGuiLayerDesc{.scale_override = ui_scale_setting(options, config_),
-                                 .ini_path = platform::imgui_ini(),
-                                 .bundled_fonts_dir = platform::fonts_dir()}) {
+          choice_(options.renderer.empty() ? config_.get_string("display.renderer", "vulkan") : options.renderer),
+          window_(choice_.open(window_desc(options, &config_))),
+          display_(choice_, window_, options.validation, device_options_, start_upscaler_setting(options, config_)),
+          ui_(make_ui(options)) {
         core::wipe(options.login_launch.ticket); // opts_ owns the only application copy now
-        log_memory("startup: window, Vulkan, fonts");
-        vk_.screenshot_generated(options.screenshot_generated);
+        log_memory("startup: window, renderer, fonts");
+        if (!display_.portable()) display_.screenshot_generated(options.screenshot_generated);
         apply_window_icon(window_);
         shader_dir_ = platform::shaders_dir();
         // A box set's other windows keep their window's mode, size and place per character, never in hailstone.ini
@@ -417,12 +421,14 @@ public:
                 } catch (...) { token_login_worker.error = std::current_exception(); }
             });
         }
-        spawn_renderer_ = std::make_unique<render::SpawnRenderer>(vk_, shader_dir_);
-        world_objects_ = std::make_unique<WorldObjects>(vk_, game_, shader_dir_);
-        make_target_ring_renderer();
+        world_objects_ = display_.make<WorldObjects>(game_, shader_dir_);
+        if (!display_.portable()) {
+            spawn_renderer_ = display_.make_resource<render::SpawnRenderer>(shader_dir_);
+            make_target_ring_renderer();
+        }
         log_memory("startup: world objects");
-        spell_ui_ = std::make_unique<SpellUi>(vk_, game_);
-        item_ui_ = std::make_unique<ItemUi>(vk_, game_);
+        spell_ui_ = display_.make<SpellUi>(game_);
+        item_ui_ = display_.make<ItemUi>(game_);
         stats_ui_ = std::make_unique<StatsUi>(game_);
         log_memory("startup: icons and stat tables");
         // The user interface (ui/ui_packs.h): the picked server's (ServerProfile::ui), else hailstone.ini ui.name, a
@@ -442,8 +448,11 @@ public:
                                                    pack ? pack->base_dirs : std::vector<std::filesystem::path>{},
                                                    ui_data_roots(pack));
         login_view_.ui_packs = ui_packs_; // the login screen picks one per server (use_ui_pack at the login)
+        if (video_option("renderer")) login_view_.renderer_choices = option_choices("renderer");
+        if (const auto& notice = opts_.renderer_notice.empty() ? choice_.notice() : opts_.renderer_notice; !notice.empty())
+            login_view_.status = {notice, true};
         refresh_game_folders();
-        ui_textures_ = std::make_unique<ui::UiTextures>(vk_, game_);
+        ui_textures_ = display_.make<ui::UiTextures>(game_);
         ui_textures_->set_all_art(pack && pack->game_art);
         log_memory("startup: Lua and UI textures");
         ui_host_.textures = ui_textures_.get();
@@ -482,59 +491,17 @@ public:
                 return rules ? rules->web_allow : std::vector<std::string>{};
             },
             [this] { web_text_input_ = true; }});
-        Navigator::Env nenv;
-        nenv.spawn = [this](std::uint32_t id) -> const game::Spawn* {
-            if (!conn_) return nullptr;
-            auto it = conn_->world().spawns.find(id);
-            return it == conn_->world().spawns.end() ? nullptr : &it->second;
+        // The navigator's environment, as a box builds it too (app/navigator_env.h).
+        NavigatorSources nsrc;
+        nsrc.connection = [this] { return conn_.get(); };
+        nsrc.collision = [this]() -> const game::CollisionMesh* { return collision_ ? &*collision_ : nullptr; };
+        nsrc.objects = [this]() -> const WorldObjects* { return world_objects_.get(); };
+        nsrc.character = [this]() -> const game::mechanics::Character* {
+            return stats_ui_ ? stats_ui_->character() : nullptr;
         };
-        nenv.melee_range = [this](std::uint32_t id) { return conn_ ? melee_range_to(id) : std::nullopt; };
-        nenv.line_of_sight = [this](const glm::vec3& a, const glm::vec3& b) {
-            return collision_ && collision_->line_of_sight(a, b);
-        };
-        nenv.door = [this](std::uint8_t id) -> const game::Door* { return conn_ ? conn_->door(id) : nullptr; };
-        nenv.doors = [this] {
-            std::vector<const game::Door*> v;
-            if (conn_)
-                for (const game::Door& d : conn_->doors()) v.push_back(&d);
-            return v;
-        };
-        nenv.use_door = [this](std::uint8_t id) { return use_door(id); };
-        nenv.door_reachable = [this](std::uint8_t id) { return door_reachable(id); };
-        nenv.door_in_way = [this](const glm::vec3& from, const glm::vec3& to) -> std::optional<std::uint8_t> {
-            if (!world_objects_) return std::nullopt;
-            game::SphereSweep s = game::SphereSweep::make(from, to, 2.0f);
-            if (!s.valid()) return std::nullopt;
-            std::vector<WorldObjects::DoorHit> hits;
-            world_objects_->sweep_sphere(s, &hits);
-            // Passing the doors not shut (Navigator::passes_open_doors): the first shut one, behind any open leaf.
-            const bool pass = nav_ && nav_->options().pass_open_doors && conn_;
-            std::erase_if(hits, [&](const WorldObjects::DoorHit& h) {
-                const game::Door* d = pass ? conn_->door(h.id) : nullptr;
-                return d && d->state != game::kSwitchClosed;
-            });
-            if (hits.empty()) return std::nullopt;
-            auto first = std::min_element(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
-            return first->id;
-        };
-        // The same way as MQ's own lines (/nav's), so they reach the chat and the log alike.
-        nenv.chat = [this](const std::string& t) {
-            if (conn_) conn_->ui_message(t);
-            else game_view_.chat.add(ui::ChatChannel::System, t);
-        };
-        nenv.request_server_path = [this](std::uint32_t id, game::ServerPathOrigin origin) {
-            return conn_ ? conn_->request_quiet_path(id, origin) : game::ServerPathLease{};
-        };
-        nenv.server_path = [this](const game::ServerPathLease& lease) { return conn_ ? conn_->take_quiet_path(lease) : std::nullopt; };
-        nenv.cancel_server_path = [this](const game::ServerPathLease& lease) { if (conn_) conn_->cancel_server_path(lease); };
-        nenv.interaction_context = [this] { return conn_ ? conn_->interaction_context() : 0; };
-        nenv.started = [this] {
-            if (conn_ && conn_->follow_target()) conn_->stop_follow(false);
-        };
-        nenv.threads = std::clamp(config_.get_int("nav.threads", 2), 1, 8);
-        // On by default: a zone with no cached mesh starts building it at the zone-in, so it is there when first wanted.
-        nenv.prebuild = config_.get_bool("nav.prebuild", true);
-        nenv.assist_follow = config_.get_bool("nav.follow", true);
+        nsrc.navigator = [this] { return nav_.get(); };
+        nsrc.chat_without_connection = [this](const std::string& t) { game_view_.chat.add(ui::ChatChannel::System, t); };
+        Navigator::Env nenv = navigator_env(std::move(nsrc), config_);
         nav_ = std::make_unique<Navigator>(std::move(nenv));
         AutomationEnv aenv;
         aenv.nav = [this]() -> nav::NavControl* { return nav_.get(); };
@@ -569,36 +536,7 @@ public:
         aenv.window_act = [this](std::string_view w, std::string_view c, std::string_view action) {
             return window_act(w, c, action);
         };
-        // What the mouse carries, in hs.CursorAttachment's order (app/lua_ui.cpp): a held item, a hot button, a spell
-        // from the book, then money.
-        aenv.cursor_attachment = [this]() -> std::optional<mq::CursorHold> {
-            net::GameConnection* c = ui_host_.conn;
-            if (!c || !ui_host_.in_game) return std::nullopt;
-            mq::CursorHold h;
-            if (c->inventory().cursor()) return h; // Kind::Item
-            if (const auto& b = ui_host_.cursor_button) {
-                h.kind = mq::CursorHold::Kind::Button;
-                h.button_type = static_cast<std::uint8_t>(b->type);
-                h.button_slot = b->slot;
-                h.button_item_id = b->item_id;
-                h.button_guid = b->guid;
-                h.button_text = ui_host_.button_label ? ui_host_.button_label(*b) : b->label;
-                return h;
-            }
-            if (const auto& slot = ui_host_.cursor_spell; slot && *slot >= 0 && *slot < game::kSpellBookSize &&
-                                                          c->spell_state().book[static_cast<std::size_t>(*slot)] != game::kNoSpell) {
-                h.kind = mq::CursorHold::Kind::BookSpell;
-                h.book_slot = *slot;
-                return h;
-            }
-            for (int t = 3; t >= 0; --t) // by wire type, 0 copper .. 3 platinum: the first held from platinum
-                if (std::uint32_t n = c->cursor_coins()[static_cast<std::size_t>(t)]) {
-                    h.kind = mq::CursorHold::Kind::Money;
-                    h.coins = n;
-                    return h;
-                }
-            return std::nullopt;
-        };
+        aenv.cursor_attachment = [this] { return cursor_hold(ui_host_); };
         aenv.world_placement_scene = [this] { return world_placement_scene(); };
         aenv.world_placement_input_allowed = [this] { return world_placement_input_allowed(); };
         aenv.face = [this](double degrees, bool) { face_degrees(degrees); };
@@ -676,23 +614,16 @@ public:
         lua_ui_->add_ui_api([this](lua_State* L) { register_ui_api(L); });
         automation_->hooks().add_command(plugin::Hooks::kClient, "/lighting",
                                          [this](std::string_view args) { lighting_command(args); });
-        // MacroQuest's commands that act for the player (docs/commands.md), registered as the client's so they come
-        // before the game's abbreviations (/click is /clickthrough there, /memspell /memspellset).
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/makemevisible", [this](std::string_view) {
-            if (conn_) conn_->make_me_visible(false); // CharacterZoneClient::MakeMeVisible(0, false), as MQ calls it
-        }, plugin::kCapActions);
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/removelev", [this](std::string_view) {
-            if (conn_) conn_->removelev_command();
-        }, plugin::kCapActions);
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/removeaura", [this](std::string_view args) {
-            if (conn_) conn_->removeaura_command(args);
-        }, plugin::kCapActions);
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/removebuff", [this](std::string_view args) {
-            if (conn_) conn_->removebuff_command(args);
-        }, plugin::kCapActions);
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/removepetbuff", [this](std::string_view args) {
-            if (conn_) conn_->removepetbuff_command(args);
-        }, plugin::kCapActions);
+        // MacroQuest's commands that act for the player (app/player_commands.h), shared with a headless box.
+        player_commands_ = std::make_unique<PlayerCommands>(PlayerCommandEnv{
+            [this] { return conn_.get(); }, [this] { return ui_api_.get(); }, &ui_host_,
+            [] {
+                const ImGuiIO& io = ImGui::GetIO();
+                return net::SlotClickKeys{io.KeyShift, io.KeyCtrl, io.KeyAlt};
+            },
+            [this](std::uint32_t id) { left_click_spawn(id); },
+            [this](std::uint32_t id) { right_click_spawn(id); }, [this] { return actions_ui_.get(); }});
+        player_commands_->add_to(automation_->hooks());
         // MQ's /beep: a sound only, as /echo writes only (beep_command).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/beep", [this](std::string_view args) {
             beep_command(args);
@@ -702,81 +633,14 @@ public:
         automation_->hooks().add_command(plugin::Hooks::kClient, "/foreground", [this](std::string_view) {
             window_.raise_focused();
         });
-        // MQ's popups on the game's centre-screen text (mq/popup.h); display only, as /echo.
-        static constexpr std::pair<const char*, mq::PopupKind> kPopups[] = {
-            {"/popup", mq::PopupKind::Plain},
-            {"/popcustom", mq::PopupKind::Custom},
-            {"/popupecho", mq::PopupKind::Echo}};
-        for (const auto& entry : kPopups) {
-            const mq::PopupKind kind = entry.second; // (not a structured binding: Apple Clang will not capture one)
-            automation_->hooks().add_command(plugin::Hooks::kClient, entry.first, [this, kind](std::string_view args) {
-                if (!conn_) return;
-                mq::Popup p = mq::parse_popup(args, kind);
-                if (!p.usage.empty()) {
-                    conn_->client_message(p.usage); // the client's own codes
-                    return;
-                }
-                // The player's escapes as codes, the BEL a ${...} brought in out (mq/typed_escapes.h), as /echo.
-                p.text = mq::typed_line(p.text, !plugin::caller_name().empty());
-                mq::show_popup(conn_->text_overlay(), p, static_cast<std::uint32_t>(net::GameConnection::now_ms()));
-                if (kind == mq::PopupKind::Echo) conn_->client_message(mq::popup_echo_line(p));
-            });
-        }
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/memspell", [this](std::string_view args) {
-            if (conn_) conn_->memspell_command(args);
-        }, plugin::kCapActions);
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/itemnotify", [this](std::string_view args) {
-            itemnotify_command(args);
-        }, plugin::kCapActions);
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/notify", [this](std::string_view args) {
-            notify_command(args);
-        }, plugin::kCapActions);
-        // MQ's /nomodkey, /shiftkey and /ctrlkey: the command after them runs with those keys forced for its clicks
-        // (E3 sends "/nomodkey /itemnotify ..." so a key the player holds changes nothing). The line itself is checked
-        // as any line is, the caller's permissions held.
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/nomodkey", [this](std::string_view args) {
-            run_with_keys(args, {});
-        });
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/shiftkey", [this](std::string_view args) {
-            run_with_keys(args, {true, false, false});
-        });
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/ctrlkey", [this](std::string_view args) {
-            run_with_keys(args, {false, true, false});
-        });
-        // MQ's /click left|right target: the left or right click on the target the mouse would give it
-        // (LeftClickedOnPlayer: with an item on the cursor, the item is given; RightClickedOnPlayer: loot, talk ...).
-        // MQ's other places (center, item, a screen point) are not here.
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/click", [this](std::string_view args) {
-            if (!conn_) return;
-            std::string button, where;
-            {
-                std::string_view rest = args;
-                auto next = [&rest] {
-                    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-                    const std::size_t end = std::min(rest.find(' '), rest.size());
-                    std::string w(rest.substr(0, end));
-                    rest.remove_prefix(end);
-                    for (char& c : w) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    return w;
-                };
-                button = next();
-                where = next();
-            }
-            if ((button != "left" && button != "right") || where != "target") {
-                conn_->ui_message("[MQ] /click: only /click left target and /click right target are supported.");
-                return;
-            }
-            const std::uint32_t id = conn_->world().target_id;
-            if (!id || !conn_->world().spawns.contains(id)) return;
-            if (button == "left") left_click_spawn(id);
-            else right_click_spawn(id);
-        }, plugin::kCapActions);
         stats_ui_->set_open(opts_.show_stats);
         // The performance window (app/perf_ui.h): Ctrl+Shift+P, /perf, or ui.perf_window=1.
         perf_ui_.set_open(config_.get_bool("ui.perf_window", false));
         perf_ui_.set_log_hitches(config_.get_bool("ui.perf_log_hitches", false));
         automation_->hooks().add_command(plugin::Hooks::kClient, "/perf", [this](std::string_view) { perf_ui_.toggle(); });
         automation_->hooks().add_command(plugin::Hooks::kClient, "/screenshot", [this](std::string_view) { take_screenshot(); });
+        // /hsbox attach | detach | camp | close | close-all: the box set's windows from the chat line (app/hsbox_command.h).
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/hsbox", [this](std::string_view args) { hsbox_command(args); });
         // /debug_weather_show <kind> [1-10] | off: a weather forced on this client alone, through the same path as
         // OP_Weather (game::Weather::force); `off` or `clear` plays the server's last weather again. A zone change
         // ends it.
@@ -980,7 +844,7 @@ public:
             }
             log::info("/debug_gpulost: the GPU device is taken as lost at the next frame");
             if (conn_) conn_->ui_message("[debug_gpulost] The GPU device is taken as lost; the renderer is made again.");
-            vk_.simulate_device_lost();
+            display_.simulate_device_lost();
         });
         // /debug_hide: doors or ground objects of a type taken out of the world and put back (app/debug_hide.h), to
         // find which one causes a problem in a zone. The player's alone.
@@ -1424,10 +1288,6 @@ public:
             }
             if (!open_web_page(url) && conn_) conn_->ui_message("Opening " + url + " in your web browser.");
         });
-        // /luasocial [n | new]: the Lua social editor on social n (1..120), or on the first empty social.
-        automation_->hooks().add_command(plugin::Hooks::kClient, "/luasocial", [this](std::string_view args) {
-            lua_social_command(args);
-        });
         automation_->hooks().add_command(plugin::Hooks::kClient, "/servermanagement", [this](std::string_view args) {
             if (!conn_ || !plugin::caller_name().empty()) return;
             if (!args.empty()) return conn_->ui_message("Usage: /servermanagement");
@@ -1443,7 +1303,7 @@ public:
         if (!opts_.input_script.empty())
             input_script_ = std::make_unique<InputScript>(
                 opts_.input_script, window_,
-                InputScript::Hooks{[this](const std::string& path) { vk_.request_screenshot(path); },
+                InputScript::Hooks{[this](const std::string& path) { display_.request_screenshot(path); },
                                    [this] {
                                        return std::string("pad ") + (gamepad_->active() ? "active" : "inactive") +
                                               ", mode " + pad_mode_name(gamepad_->mode()) + ", " + ui_.debug_state();
@@ -1474,7 +1334,11 @@ public:
         make_effect_renderers();
         log_memory("startup: spell particles");
         apply_particle_densities();
-        weather_renderer_ = std::make_unique<render::WeatherRenderer>(vk_, shader_dir_);
+        if (!display_.portable()) {
+            weather_renderer_ = display_.make_resource<render::WeatherRenderer>(shader_dir_);
+        } else {
+            portable_weather_ = std::make_unique<render::PortableWeather>(*display_.portable());
+        }
         load_precipitation();
         view_ = game::compute_view_distance({}, opts_.clip_plane);
         camera_distance_ = opts_.camera_distance;
@@ -1533,8 +1397,76 @@ private:
     // Once a frame: the launch's windows (their processes, their status files), the next start, the panel's view
     // and its buttons; on the login screen, which accounts' windows run.
     void update_box_launch();
+    void update_box_display();
+    void close_box_display();
+    // Showing a headless box (step 3d, docs/research/headless-boxes.md "Attaching"; client_app_box.cpp): a launcher
+    // window (one that plays no character of its own) draws the attached box's copy as its own game, view only.
+    // show_box asks for the copy (the loading screen until it comes); once a frame update_box_shown takes it into
+    // conn_ when it arrives or is built again, and leaves when its box goes; hide_box lets go of it and returns to the
+    // login screen. cannot_show_box says why this window cannot show one (nullopt: it can).
+    void show_box(const net::box::Epoch& epoch);
+    void hide_box();
+    void update_box_shown();
+    // The shown box's windows (step 5, piece 3): the display's UI told to the box, its textures made, its frame drawn,
+    // and the display's own windows of the same names hidden while the box's are shown.
+    void update_box_windows(Clock::time_point now);
+    void draw_box_windows();
+    void show_own_box_windows();
+    net::box::UiSetup box_ui_setup() const;
+    std::optional<std::string> cannot_show_box() const;
+    // This window plays a character of its own (a normal login): it neither shows a box nor holds the display.
+    bool plays_own_character() const;
+    // The set the windows' view shows (app/box_view.h), and its server's id: this window's launch's, else the Box Set
+    // window's in the world, else the login screen's. nullopt: none.
+    std::optional<BoxSet> box_view_set(std::string& server_id) const;
+    bool showing_box() const { return box_shown_.has_value(); }
+    // The box's character follows its own state: the window's body is not stepped, the camera placed behind it.
+    void follow_box_player(float dt);
+    // The mouse wheel's zoom of the camera (update_player, and a shown box's follow_box_player).
+    void wheel_zoom(float wheel);
+    // update_player's end: the camera from feet_, yaw_ and pitch_ (shared with follow_box_player); the body drawn at
+    // `body_yaw` when given (a box's own heading), else at the camera's.
+    void place_camera(float dt, std::optional<float> body_yaw = std::nullopt);
+    // "This character is played by its box." in the chat, once a second at most (step 4 routes input to the box).
+    void refuse_box_input();
+    // A line typed while a box is shown (step 4a, app/box_view_input.h box_line_home): the display's own commands run
+    // here, on the shown copy (their replies kept in box_local_chat_: the copy's own chat is let go of); any other
+    // line goes to the box, whose chat lines say what came of it.
+    void box_world_click(); // a world left click while a box is shown, sent to the box (4e)
+    void box_world_right_click(); // a world right click on a spawn while a box is shown, sent to the box
+    void submit_box_line(const std::string& line);
+    // A key (step 4c, app/box_view_input.h box_key_home) or a hot button sent to the shown box; false when it could
+    // not be (no copy yet).
+    bool send_box_key(net::box::Command command);
+    bool send_box_hot_button(int bar, int button);
+    // A shown box's key presses by their home (box_key_home): the display's act here, the character's, a target
+    // cycle's and a hot button's go to the box; a movement key takes the body (step 4d) when `take_body`, else it
+    // was the movement's already. `refused` / `acted` gather what the frame did.
+    void route_box_key(const game::KeyMap::Event& e, bool take_body, bool& refused, bool& acted);
+    // Step 4d: this window takes the shown box's body (the box's place and heading, at rest), and gives it back.
+    // `by_player`: the player's own key, mouse look or click took it (the box's movers end: Motion::player_moved).
+    void begin_box_drive(bool by_player);
+    void end_box_drive(bool tell_box);
+    // After this frame's steps while it moves the body: their result to the box (Motion), then the give-back check.
+    void send_box_motion(bool player_moved);
+    // A management command (step 4b) to the set's headless box of `account` over the stream's link: false when this
+    // window does not reach it (no display, or its status names no link yet).
+    bool box_management(std::string_view account, net::box::Command command);
+    void log_box_shown_time(std::int64_t total_ms); // step 3e, when the loading screen goes
+    void log_box_frame_cost();                      // step 3e, when the box is hidden
+    // The shown box's connection let go of (before its copy goes back to the display's worker, which would otherwise
+    // call this window's callbacks from its own thread): every callback the window gave it cleared, and what the
+    // window keeps per spawn of it (boats, NPC walls, missiles, effects). The zone stays loaded for the next box.
+    void let_go_of_box_connection();
+    // A shown box's zone is the one loaded already (the last box's): the new connection takes it as it is, with what
+    // load_zone gives a connection, instead of a load.
+    void reuse_zone_for_box();
     void start_box_window(std::size_t i, Clock::time_point now);
     void box_launch_action(ui::BoxLaunchAction action, int index);
+    void hsbox_command(std::string_view args); // /hsbox (app/hsbox_command.h)
+    // /hsbox's actions, run at the next update_box_launch as the Box Set window's buttons are: the command runs inside a
+    // line's handling on conn_, which attaching to another box (or detaching) replaces.
+    std::vector<std::pair<ui::BoxLaunchAction, int>> hsbox_actions_;
     // The in-game Box Set window's sets (ui::BoxPickView): the picked set's characters, ticked for this run only, and
     // Start, which adds the ticked ones to this window's launch (BoxLauncher::add) while this window plays.
     void update_box_pick(Clock::time_point now);
@@ -1685,7 +1617,6 @@ private:
     bool has_character_import_restore() const;
     void refresh_imported_settings(std::span<const std::string> ids);
     std::string character_import_market_error(std::string_view id) const;
-    void xtarget_command(const std::string& args); // /xtarget (client_app_commands.cpp)
     // /channel, /url, /www and /outputfile (app/client_app_info.cpp).
     bool client_info_command(std::string_view handler, const std::string& args);
     void outputfile_command(const std::string& args);
@@ -1698,7 +1629,8 @@ private:
     // the loading screen. The connection, the game and the UI's state carry on. Throws when it gives up.
     // A new member that owns GPU objects (and is not per zone) must be reset and made again there.
     void recover_device();
-    void rebuild_device(const std::string& zone_name, bool all_art, render::VkContext::Vsync saved_vsync,
+    void release_scene_resources();
+    void rebuild_device(const std::string& zone_name, bool all_art, render::Vsync saved_vsync,
                         DeviceLossAction action);
     // The spell effects, bolts, emitters and glows (made at start, again when the game files change and after a lost
     // device).
@@ -1786,8 +1718,11 @@ private:
     // The floor game::WorldState::ground_npcs measures a spawn against: the zone's and the doors', the higher.
     std::optional<float> grounding_floor(const glm::vec3& p) const;
     void draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                         VkExtent2D extent, float far_plane, float dt, double seconds);
+                         render::Extent extent, float far_plane, float dt, double seconds);
     glm::vec3 actor_nameplate_head(const game::Spawn& spawn, glm::vec3 base) const;
+    // The characters as this frame's renderer drew them (app/drawn_actors.h): Vulkan's actor renderer or Direct3D 12's
+    // portable actors; null while neither exists (no zone, no character select). Valid while that renderer is.
+    const DrawnActors* drawn_actors() const;
     void receive_chat_bubble(const net::ChatEvent& event);
     void draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now);
     void clear_chat_bubbles();
@@ -1797,6 +1732,13 @@ private:
     void add_target_rings(render::TargetRingBatch& batch, double seconds);
     void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
                           double seconds);
+    // Direct3D 12's: this frame's rings for the module (rhi::Rings) into portable_rings_, or null when none show.
+    // The world's depth is copied before draw `world_end` and the rings drawn before draw `draw_at` (indices into the
+    // frame's draws as submitted).
+    const render::rhi::Rings* portable_target_rings(bool in_game, const glm::mat4& view_proj, float far_plane,
+                                                    const glm::vec4& haze, double seconds, std::uint32_t world_end,
+                                                    std::uint32_t draw_at);
+    render::rhi::Rings portable_rings_;
     bool target_rings_shown() const; // the option on and a personal or raid assist target in the world
     std::array<std::uint32_t, 3> raid_assist_ring_targets() const;
     mutable std::optional<game::TargetIndicatorSettings> target_indicator_; // TargetIndicator.ini, read on first use
@@ -1851,12 +1793,6 @@ private:
     render::SceneLighting scene_lighting(const game::SceneLight& scene, const render::Daylight& sky,
                                          render::DynamicShadowLights* moving = nullptr) const;
     void lighting_command(std::string_view args);
-    // /itemnotify (game/item_notify.h): the mouse notification on the slot or item the line names, with command_keys()
-    // (client_app_items.cpp).
-    void itemnotify_command(std::string_view args);
-    // /notify (game/window_notify.h): a window child's click, list or tab selection. The buttons notify_action()
-    // knows run the connection's call, UI or none; anything else goes to the stock window.
-    void notify_command(std::string_view args);
     // MQ's window methods read in a line (mq::Context::window_act): a click goes as /notify sends it, DoOpen and
     // DoClose show or hide the stock window.
     bool window_act(std::string_view window, std::string_view child, std::string_view action);
@@ -1880,13 +1816,8 @@ private:
     mutable const audio::AudioSystem* beep_choices_for_ = nullptr;
     static constexpr double kBeepToneHz = 1280.0;    // MQ's Beep(0x500, 250)
     static constexpr std::uint32_t kBeepToneMs = 250;
-    // The modifier keys a command's click uses: those /nomodkey, /shiftkey or /ctrlkey forced while their line runs,
-    // else the keyboard's (MacroQuest's clicks read the keyboard too).
-    net::SlotClickKeys command_keys() const;
-    // /nomodkey, /shiftkey, /ctrlkey: `line` run through the command interpreter with these keys forced.
-    void run_with_keys(std::string_view line, net::SlotClickKeys keys);
-    std::optional<net::SlotClickKeys> forced_keys_;
-    void lua_social_command(std::string_view args); // /luasocial (app/client_app_draw.cpp)
+    // MacroQuest's player commands (/itemnotify, /notify, /nomodkey ...: app/player_commands.h), made with automation_.
+    std::unique_ptr<PlayerCommands> player_commands_;
     bool server_management_ui() const { return lua_ui_ && ui_host_.trusted_ui && ui_name_ == "modern"; }
     // Config::get_float: NaN and the infinities are the fallback, so a bad hailstone.ini value never reaches a
     // matrix or a clamp that lets NaN through.
@@ -2021,7 +1952,7 @@ private:
         scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
         scene.upscaler = graphics_at_start_->upscaler;
         // Frame generation (render/frame_gen.h): applied at once (the swapchain is made again); only with a temporal
-        // upscaler, which VkContext checks.
+        // upscaler, which the device checks.
         scene.frame_gen = config_.get_bool("display.frame_gen", false);
         std::string tonemap = config_.get_string("display.tonemap", "auto");
         scene.tonemap = tonemap != "auto" ? render::parse_tonemap(tonemap) : render::automatic_tonemap(lighting_mode_);
@@ -2046,7 +1977,7 @@ private:
         scene.contrast = config_float("display.contrast", 1.0f);
         scene.gamma = config_float("display.gamma", 1.0f);
         scene.render_scale = static_cast<float>(std::clamp(config_.get_int("display.render_scale", 100), render::kMinRenderScalePercent, 100)) / 100.0f;
-        if (scale_edit_.pending()) scene.render_scale = vk_.scene_options().render_scale;
+        if (scale_edit_.pending()) scene.render_scale = display_.scene_options().render_scale;
         scene.sharpness = std::clamp(config_float("display.sharpness", 0.5f), 0.0f, 1.0f);
         // Upscaling off (render/temporal.h upscaling_off): full size and no frame generation, at once; a temporal
         // upscaler the client started with stays on as anti-aliasing until the next start.
@@ -2055,7 +1986,7 @@ private:
             scene.frame_gen = false;
         }
         if (safe_graphics_) scene.limit_after_device_loss();
-        vk_.set_scene_options(scene, shader_dir_);
+        display_.set_scene_options(scene, shader_dir_);
     }
     // hailstone.ini a moment after the Options window's last change (app/config_save_debounce.h): the settings
     // apply at once, the file is written from the frame loop once the changes stop, and at once before anything that
@@ -2180,13 +2111,39 @@ private:
     Config config_;
     render::DeviceOptions device_options_;
     std::filesystem::path shader_dir_;
+    render::RendererChoice choice_;
     platform::Window window_;
     std::string window_title_; // what update_window_title() set last
     // The frame's worker threads (core/worker_pool.h; display.worker_threads), made in run(). Declared before every
     // renderer and actor_emitters_, so it outlives the work they hand it.
     std::unique_ptr<core::WorkerPool> workers_;
-    render::VkContext vk_;
-    // Declared after vk_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
+    render::Display display_;
+    std::unique_ptr<render::PortableZone> portable_zone_;
+    std::unique_ptr<render::PortableSky> portable_sky_;
+    std::unique_ptr<render::PortableWeather> portable_weather_;
+    std::unique_ptr<render::PortableActors> portable_actors_;
+    // drawn_actors' view of actor_renderer_ or portable_actors_ (a reference only), made again for a new renderer.
+    mutable std::optional<VulkanDrawnActors> vulkan_drawn_;
+    mutable std::optional<PortableDrawnActors> portable_drawn_;
+    render::PortableEffects portable_effects_;
+    std::unique_ptr<render::PortableFlora> portable_flora_; // the flora for the renderer module (Direct3D 12)
+    std::unique_ptr<render::PortableHorizon> portable_horizon_;
+    std::unique_ptr<render::PortableFx> portable_fire_;
+    void set_pick_camera(int width, int height, const glm::mat4& plain_proj, const game::IsoReveal& reveal);
+    // The same clock, view and environment feed both paths. Backends own recording and presentation.
+    struct SceneFrame {
+        Clock::time_point now;
+        double seconds;
+        float dt, sky_hour, brightness, haze_scale;
+        bool in_game, pre_game, outdoor, modern, show_sky;
+        game::ViewDistance view;
+        render::HazeTarget haze;
+        game::SceneLight light;
+    };
+    void draw_portable(const SceneFrame& input, render::FrameTarget& target);
+    void record_scene(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap);
+
+    // Declared after display_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
     nameplates::Renderer native_nameplates_;
@@ -2194,20 +2151,21 @@ private:
     game::NameplateCanvasOwner native_nameplate_owner_ = 0;
     ChatBubbleFeed chat_bubbles_;
     ChatBubbleRenderer chat_bubble_renderer_;
-    struct ChatBubbleSight {
+    struct OverlaySight {
         std::uint64_t incarnation = 0, checked_ms = 0;
         std::uint32_t revision = 0;
         glm::vec3 camera{0.0f}, head{0.0f};
         bool visible = false;
     };
-    std::array<ChatBubbleSight, ChatBubbleFeed::capacity> chat_bubble_sight_{};
+    std::array<OverlaySight, ChatBubbleFeed::capacity> chat_bubble_sight_{};
+    std::array<OverlaySight, 512> plate_sight_{};
+    bool visible_head(OverlaySight& sight, const game::Spawn& spawn, glm::vec3 head, std::uint64_t time) const;
     bool chat_bubble_press_ = false;
     // The scene's draws recorded on the worker threads (render/scene_recorder.h; display.parallel_record), made in
-    // run(); after vk_, so it goes before the device.
+    // run(); after display_, so it goes before the device.
     std::unique_ptr<render::SceneRecorder> scene_recorder_;
     // The shadow layers' draws recorded the same way (display.parallel_record), with buffers of their own.
     std::unique_ptr<render::SceneRecorder> shadow_recorder_;
-    std::vector<std::uint32_t> shadow_layers_; // this frame's shadow layers, kept for its capacity
     bool parallel_record_ = true;
     // draw_nameplates' lists, kept for their capacity (and the plates' strings for theirs): the first plate_count_.
     struct PlateEntry {
@@ -2236,6 +2194,17 @@ private:
     glm::vec3 plate_camera_{0.0f}, plate_forward_{1, 0, 0};
     glm::vec4 plate_hit_view_{0.0f};
     NameplateGesture plate_gesture_;
+    // The shown box's windows (step 5): before ui_, so it goes after it (the renderer destroys its textures).
+    BoxRemoteDraw box_remote_draw_;
+    BoxInputRouter box_input_; // the display's mouse and keys for the shown box's windows (step 4)
+    // A call of the display's own windows that acts on the character, sent to the shown box (app/box_ui_call.h); false
+    // when it is not one, or the box's windows have not come yet (it runs here).
+    DisplayOptionsFeed box_options_feed_; // the shown box's windows' options (app/box_options.h)
+    Clock::time_point box_option_choices_at_{};
+    void run_display_line(const std::string& line); // one of the display's own, the box sent back
+    void run_display_request(const net::box::DisplayRequest& request); // the box's windows ask this display
+    bool send_box_call(const UiCall& call);
+    std::uint64_t box_chat_layouts_ = 0; // the box's chat layouts taken (BoxCopy::chat_layouts)
     ui::ImGuiLayer ui_;
     bool quit_ = false;
     bool close_pending_ = false; // a window close request held through a loading screen
@@ -2291,6 +2260,61 @@ private:
     // screen's running accounts, and the in-game box set window's.
     BoxStatusWatch box_launch_watch_, box_online_watch_, box_pick_watch_;
     ui::BoxLaunchView box_launch_view_;
+    std::vector<BoxViewRow> box_view_; // its rows (app/box_view.h): box_launch_view_.rows and the actions index both
+    // The display's end for the set's headless boxes (app/box_copies.h, docs/research/headless-boxes.md step 2e),
+    // while one of them runs: display.lock held in its folder, display.stream written, and every box's own state and
+    // the kept copy gathered on a worker. Which box's copy is kept is the attach's (step 3): none yet.
+    std::unique_ptr<BoxCopies> box_copies_;
+    platform::HeldLock box_display_lock_;
+    std::filesystem::path box_display_dir_;
+    std::vector<BoxCopies::Box> box_display_boxes_;
+    bool box_display_failed_ = false; // (said once in the log, not tried again until the set ends)
+    std::set<std::string> box_display_refused_; // the box runs (epochs) whose other build was said
+    // Why a running box cannot be shown, by account (another build): the launch panel's row says it (its note).
+    std::map<std::string, std::string> box_display_refusals_;
+    // The box shown (show_box), its character and world (its status's), and whether its copy is in conn_ yet.
+    std::optional<net::box::Epoch> box_shown_;
+    std::string box_shown_character_, box_shown_world_;
+    bool box_shown_taken_ = false;
+    // What the box's UI setup was last built from (box_ui_setup): built again when one changes.
+    struct BoxUiKey {
+        std::string pack;
+        std::uint32_t fonts = 0;
+        float width = 0.0f, height = 0.0f;
+        bool operator==(const BoxUiKey&) const = default;
+    };
+    std::optional<BoxUiKey> box_ui_key_;
+    const void* box_windows_hidden_in_ = nullptr; // the Lua UI whose box windows are hidden (none: shown)
+    float box_look_yaw_ = 0.0f; // the mouse's turn of the camera from the box's heading
+    // Step 4d: this window moves the shown box's body (docs/research/headless-boxes.md "Who moves the body"): by
+    // default (display_moves_body), let go when the box takes it (its body_resets change: a mover started, the
+    // server placed it) and while its movers run.
+    bool box_drive_ = false;
+    bool box_drive_announce_ = false; // the first motion says the player's keys moved it (they end the box's movers)
+    std::uint32_t box_resets_seen_ = 0;
+    // A motion goes out when it differs from the last sent (or carries events); unchanged, only every
+    // kBoxDriveKeepAlive, which keeps the box's hold (BoxBody::kDisplayQuiet).
+    std::optional<net::box::Motion> box_motion_sent_;
+    Clock::time_point box_motion_sent_at_{};
+    static constexpr std::chrono::milliseconds kBoxDriveKeepAlive{100};
+    // What the last step left that the motion carries and the copy's report does not keep.
+    struct BoxDriveFrame {
+        float speed_heading = 0.0f;
+        std::uint8_t feet_wet = 0, fly_mode = 0, colliding_type = 0;
+        bool moving = false;
+    } box_drive_frame_;
+    Clock::time_point box_refused_said_{};
+    // Step 3e's measurements (docs/research/headless-boxes.md): when Show was asked, when the copy came (ms after it,
+    // -1 not yet), whether the zone loaded was kept for it (reuse_zone_for_box), logged when the loading screen
+    // goes; and what applying its stream cost the frame, logged when it is hidden.
+    Clock::time_point box_show_at_{};
+    std::int64_t box_handed_ms_ = -1;
+    bool box_zone_kept_ = false;
+    BoxFrameCost box_frame_cost_;
+    std::vector<net::ChatEvent> box_local_chat_; // what the display's own commands said, for the chat windows
+    // When the mouse was last pressed on a shown box's windows (a merchant's Buy): the box's next chat line after it
+    // is logged with the time between (the merchant timing; the box's own log has the request and the answer).
+    std::optional<Clock::time_point> box_click_at_;
     ui::BoxPickView box_pick_view_;
     std::string box_pick_set_; // the set the in-game window shows ("" not picked yet)
     // The in-game window's ticks that differ from the set's own, by "<set>\n<account>" (lower case); this run only.
@@ -2363,7 +2387,9 @@ private:
     Screen picture_screen_ = Screen::InGame;
     bool picture_behind_ = false; // picture_ goes beneath this frame's screen
     std::mt19937 picture_rng_{std::random_device{}()};
-    std::unique_ptr<net::GameConnection> conn_;
+    // The window's connection: its own login's, or (step 3d) an attached box's copy (BoxCopies::shown), shared with the
+    // copy that feeds it; let go of before the copy goes back to the display's worker.
+    std::shared_ptr<net::GameConnection> conn_;
     bool creating_ = false;
     bool auto_enter_sent_ = false;
 
@@ -2482,13 +2508,17 @@ private:
     std::vector<game::KeyMap::Event> script_keys_, script_key_release_;
     render::LightingMode lighting_mode_ = render::LightingMode::Classic;
     float view_distance_ = 2.5f; // display.view_distance
-    glm::vec3 last_velocity_{0.0f};               // the last frame's SpeedX/Y/Z (hide checks)
-    bool follow_detour_ = false;          // /follow's last step went round by the mesh (for the log)
-    bool follow_assist_strafed_ = false;  // this frame's strafe was /follow's mesh help, not the player's
-    float last_speed_run_ = 0.0f;                 // the last frame's SpeedRun (+0x7c, /follow's bands)
-    bool follow_move_ = false, follow_run_ = false; // the last follow step (for the log)
-    bool enhanced_follow_motion_ = false; // only this controller owns the generated autorun bit
-    std::uint32_t follow_logged_ = 0;
+    // The player's body and its per-step rules, shared with a box (app/player_step.h). The members below that name
+    // its parts (movement_, feet_, yaw_ ...) are references into it, so it must come first.
+    PlayerStep player_step_;
+    glm::vec3& last_velocity_ = player_step_.last_velocity; // the last frame's SpeedX/Y/Z (hide checks)
+    bool& follow_detour_ = player_step_.follow_detour; // /follow's last step went round by the mesh (for the log)
+    bool& follow_assist_strafed_ = player_step_.follow_assist_strafed; // this frame's strafe was /follow's mesh help
+    float& last_speed_run_ = player_step_.last_speed_run; // the last frame's SpeedRun (+0x7c, /follow's bands)
+    bool& follow_move_ = player_step_.follow_move; // the last follow step (for the log)
+    bool& follow_run_ = player_step_.follow_run;
+    bool& enhanced_follow_motion_ = player_step_.enhanced_follow_motion; // it owns the generated autorun bit
+    std::uint32_t& follow_logged_ = player_step_.follow_logged;
     std::size_t abilities_test_step_ = 0;         // --abilities-test
     Clock::time_point abilities_test_at_{};
     int melee_test_phase_ = 0;                   // --melee-test
@@ -2619,6 +2649,11 @@ private:
     // How many lights the characters' own effects give, each of the EDD's and the clouds' (display.character_effect_lights,
     // 0..game::kMaxCharacterEffectLights; scene_lighting).
     int character_effect_lights_ = game::kDefaultCharacterEffectLights;
+    // Hailstone's own, for dark dyes (docs/graphics.md "Armor minimum brightness and dye boost"), percent, 0 off: how
+    // dark worn armour may be shown, a share of white (display.armor_min_brightness, 0..50; SceneLighting::to_light.w),
+    // and how far the darkest armour tints are raised (display.dye_boost; render::boosted_dye).
+    int armor_min_brightness_ = 0;
+    int dye_boost_ = 0;
     // The fog bank past an outdoor zone's edge (render/zone_fog.h); display.zone_fog. The land's build its field was
     // last made from (the zone renderer's; a new one, or none, uploads it again).
     bool edge_fog_ = true;
@@ -2640,8 +2675,8 @@ private:
     // The global music selections made (EqSoundManager::SetMusicSelection's callers).
     bool music_attack_ = false, music_bank_ = false, music_merchant_ = false, music_trainer_ = false, music_loot_ = false;
     bool music_dead_ = false, music_select_ = false;
-    std::uint8_t motion_head_wet_ = 0; // this frame's HeadWet (PlayerMovement)
-    std::uint8_t motion_body_wet_ = 0; // this frame's BodyWet (+0xa2)
+    std::uint8_t& motion_head_wet_ = player_step_.head_wet; // this frame's HeadWet (PlayerMovement)
+    std::uint8_t& motion_body_wet_ = player_step_.body_wet; // this frame's BodyWet (+0xa2)
     std::unique_ptr<ZoneParticles> zone_particles_;         // the zone's torch and lantern flames (app/zone_particles.h)
     std::unique_ptr<SwitchParticles> switch_particles_;     // server-placed legacy particle switches
     // The modern lighting's flames in place of the zone's own (render/fire_renderer.h): the zone's, found when it
@@ -2665,6 +2700,11 @@ private:
     std::vector<assets::ZoneFire> moving_fires_;             // the doors' and objects' this frame (capacity kept)
     std::vector<std::pair<float, glm::vec4>> flora_near_;    // the spawns standing in the grass (capacity kept)
     std::vector<glm::vec4> flora_pushers_;
+    // The grass bends away from the spawns standing in it: flora_pushers_ for this frame (either renderer's flora).
+    void update_flora_pushers(bool in_game);
+    // Mist and world interactions: the steps of the player and the spawns near the camera, into lighting's marks
+    // (the grass pressed down, ripples, impressions). In the game only.
+    void write_world_marks(render::SceneLighting& lighting);
     // What covers the grass besides the zone's files (FloraRenderer::set_cover): the doors and objects
     // (WorldObjects::flora_cover) and the campfire spawns standing now (assets::campfire_cover), kept by
     // update_flora_cover, which grows again the grass where any came or went.
@@ -2772,7 +2812,7 @@ private:
     int shadow_clip_plane_ = game::kDefaultShadowClipPlane;
     // The 3D view's rectangle (/viewport, display.viewport; the original keeps it in the UI ini's ViewPort section):
     // kept as typed, and where it falls this frame in window coordinates (the whole window without one, or out of the
-    // game). The scene is drawn there (render::VkContext::set_scene_rect); the windows stay over the whole window.
+    // game). The scene is drawn there (render::set_scene_rect); the windows stay over the whole window.
     std::optional<game::Viewport> viewport_;
     render::WindowView view_area_;
     render::Extent logical_window_;
@@ -2847,7 +2887,7 @@ private:
     void update_scene_particles(float dt, bool in_game, bool pre_game, const glm::vec3& eye);
     // The server's level-up effects (OP_LevelAppearance): started on the spawns' spell points.
     void update_level_effects(net::GameConnection& conn);
-    game::ZoneLineTrigger zone_line_;
+    game::ZoneLineTrigger& zone_line_ = player_step_.zone_line;
     game::ViewDistance view_;
     // The per-frame fog and scene light (CDisplay_UpdateSkyWeatherAndFog and SetFog), the player's light level
     // (CActor::GetScaledAmbient) and the region type at the camera (0xd1f3c0).
@@ -2856,65 +2896,52 @@ private:
     std::uint8_t camera_region_ = 0;
 
     bool player_ready_ = false;
-    glm::vec3 feet_{0.0f};
-    float yaw_ = 0.0f, pitch_ = 0.0f;
+    glm::vec3& feet_ = player_step_.feet;
+    float& yaw_ = player_step_.yaw;
+    float& pitch_ = player_step_.pitch;
     // The game clock (core/step_clock.h, game.fixed_step): this drawn frame's steps, and what the last step moved and
     // turned the player by (the camera is drawn between the last two steps).
     core::StepClock step_clock_;
     std::span<const core::StepClock::Step> frame_steps_;
     glm::vec3 step_move_{0.0f};
     float step_turn_ = 0.0f, step_pitch_ = 0.0f;
-    std::array<game::mechanics::SwitchSpawn, 1> rider_spawns_{};
-    game::DoorRiders door_riders_;
+    std::array<game::mechanics::SwitchSpawn, 1>& rider_spawns_ = player_step_.rider_spawns;
+    game::DoorRiders& door_riders_ = player_step_.door_riders;
     game::DoorParticles door_particles_;
-    PlayerMovement movement_;
+    PlayerMovement& movement_ = player_step_.movement;
     std::optional<PlayerMovement> local_body_movement_; // the passive body while an Eye has the controls
     std::uint32_t driven_eye_ = 0;
     float local_body_height_ = 0.0f, local_body_yaw_ = 0.0f, local_body_pitch_ = 0.0f;
     float local_body_wheel_pitch_offset_ = 0.0f;
     // Riding (game/mounts.h): the link's questions answered from the models and the movement's room test
     // (client_app_player.cpp), and the mount the controls moved last frame (0: the player itself).
-    struct MountAnswers final : game::MountQueries {
+    // The mount answers are the body's (app/player_step.h), but for the mount point: a bone of the drawn models.
+    struct MountAnswers final : BodyMountAnswers {
         ClientApp* app = nullptr;
         bool mount_point(const game::Spawn& rider, const game::Spawn& mount) override;
-        bool can_i_fit_here() override;
-        double room_above() override;
-        bool ceiling_and_floor(float& ceiling, float& floor) override;
-        double room = 1e30; // the room do_stand's CanIFitHere left (+0x11b4 - +0x1070)
     };
     MountAnswers mount_answers_;
-    std::uint32_t riding_id_ = 0;
-    Clock::time_point riding_logged_{};
+    std::uint32_t& riding_id_ = player_step_.riding_id;
+    Clock::time_point& riding_logged_ = player_step_.riding_logged;
     void update_riding();
-    // The vehicle spawns' models for the floor test and the walls (ZoneMoveWorld::Vehicle), placed each frame at the
-    // pose they are drawn at from their triangles in the vehicle's frame, taken from the drawn model and taken again
-    // every kVehicleRefreshSeconds, so a model's own animation moves its collision too (game/boats.h).
-    std::vector<ZoneMoveWorld::Vehicle> vehicles_;
-    struct VehicleModel {
-        const void* model = nullptr; // the drawn model they came from (an illusion takes them again)
-        std::vector<glm::vec3> triangles;
-        glm::vec3 center{0.0f};
-        float radius = 0.0f;
-        std::vector<glm::vec3> probes; // the helm's (game::hull_probes)
-        Clock::time_point taken{};
-        // The take and pose its vehicles_ entry was last placed with: the same again reuses it as it is.
-        Clock::time_point placed_taken{};
-        game::BoatPose placed_pose{};
-    };
-    std::vector<ZoneMoveWorld::Vehicle> vehicles_spare_; // the last step's vehicles_, their storage reused
-    std::unordered_map<std::uint32_t, VehicleModel> vehicle_models_;
-    std::optional<glm::vec3> boat_hold_; // where a zone-in onto a boat holds the player until the boat is ready
+    // The vehicle spawns' hulls for the floor test and the walls, shared with a box (app/vehicle_hulls.h): the
+    // window takes them from the drawn model, and again every 200 ms, so a model's own animation moves its collision
+    // too (game/boats.h).
+    std::vector<ZoneMoveWorld::Vehicle>& vehicles_ = player_step_.vehicles.placed;
+    std::vector<ZoneMoveWorld::Vehicle>& vehicles_spare_ = player_step_.vehicles.spare;
+    std::unordered_map<std::uint32_t, VehicleHull>& vehicle_models_ = player_step_.vehicles.hulls;
+    std::optional<glm::vec3>& boat_hold_ = player_step_.boat_hold; // a zone-in onto a boat holds the player here
     void update_vehicles();
     // Hailstone: the live NPCs near the player as the movement sweep's walls (game/npc_collision.h), unless the
     // server's hailstone.cfg turns them off ([movement] npc_collision).
-    std::vector<game::NpcBody> npc_bodies_;
+    std::vector<game::NpcBody>& npc_bodies_ = player_step_.npc_bodies;
     void update_npc_bodies();
     // PlayerClient::TouchingSwitch for the local player on door `id` (game/mechanics/touching_switch.h); returns
     // whether pTouchingSwitch is cleared afterwards.
     bool touching_switch(std::uint8_t id);
-    std::uint32_t touch_time_ = 0;                     // PlayerClient +0x3d8
-    std::optional<std::uint8_t> last_damage_switch_;   // 0xe6418c
-    std::minstd_rand touch_rng_{std::random_device{}()};
+    std::uint32_t& touch_time_ = player_step_.touch_time;                     // PlayerClient +0x3d8
+    std::optional<std::uint8_t>& last_damage_switch_ = player_step_.last_damage_switch; // 0xe6418c
+    std::minstd_rand& touch_rng_ = player_step_.touch_rng;
     MovementTest move_test_{opts_.move_test};
     Clock::time_point start_time_ = Clock::now();
     Clock::time_point zone_entered_{};
@@ -2937,7 +2964,7 @@ private:
     // When the link death's disconnected screen appeared (update_link_death; the input script's "d<seconds>" clock).
     std::optional<Clock::time_point> link_death_since_;
     // The player's AvatarHeight (+0x138, its spawn's heights): its z is feet_ + this.
-    float floor_offset_ = 0.0f;
+    float& floor_offset_ = player_step_.floor_offset;
     float camera_distance_ = 0.0f; // the camera behind the player's (6) distance; 0 outside it (the mouse wheel's)
     // CDisplay::cameraType (game/cameras.h): 0 first person, 1..5 the original's other cameras (cameras_), 6 the
     // camera behind the player (camera_distance_ > 0), 7 the isometric camera (iso_camera_).

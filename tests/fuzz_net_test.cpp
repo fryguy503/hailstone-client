@@ -119,8 +119,9 @@ const std::vector<ByteParser>& login_parsers() {
     };
     return list;
 }
-// Byte parsers fuzzed by a test of their own: parse_session_response in feed_all ("fuzz: SOE framing ...").
-const std::set<std::string> kOtherByteParsers = {"parse_session_response"};
+// Byte parsers fuzzed by a test of their own: parse_session_response in feed_all ("fuzz: SOE framing ..."),
+// parse_box_message in box_stream_test.cpp ("Box stream: ... mangled ...").
+const std::set<std::string> kOtherByteParsers = {"parse_session_response", "parse_box_message"};
 
 } // namespace
 

@@ -604,7 +604,9 @@ void register_spawn() {
         auto list = spawn_buffs(c, s);
         if (mine) {
             const std::uint32_t self = c.conn ? c.conn->world().player_id : 0;
-            std::erase_if(list, [&](const SpawnBuff& b) { return b.buff->caster_id != self; });
+            const std::string_view player_name =
+                c.conn ? std::string_view(c.conn->character_name()) : std::string_view{};
+            std::erase_if(list, [&](const SpawnBuff& b) { return !game::buff_is_mine(*b.buff, self, player_name); });
         }
         std::int64_t n = 0;
         if (parse_int(index, n)) {

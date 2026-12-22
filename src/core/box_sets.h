@@ -6,6 +6,7 @@
 //   [Boxsets]     last=<the set picked last>
 //   [Set:<name>]  pacing (delay or ready), delay, max_loading, launcher, background_fps, relaunch, and
 //                 entry1, entry2 ... = <username>|<world>|<character>|<tag>|<flags>
+//                 (flags, comma separated: off, min, box)
 // The entries are characters, not accounts: one account plays one character at a time, so a set holds an account at
 // most once. No password is ever written here (they are in the system keyring, platform/credentials.h).
 // A set's export is the same text, a [Set:<name>] section, so a set moves between computers by copy and paste.
@@ -27,6 +28,8 @@ struct BoxEntry {
     std::string tag;       // the player's group for it ("tanks", "healers"); "" none
     bool on = true;        // logs in when the set plays (off: kept in the set, left out this time)
     bool minimized = false; // its window starts minimized
+    // Starts as a headless box (hailstone_box: no window, GPU or render assets) instead of a window; flag "box".
+    bool headless = false;
 };
 
 // How the set's windows are spaced out as they start: a fixed number of seconds between each, or (Ready) the next

@@ -527,8 +527,8 @@ void GameConnection::handle_leadership_inspect_npc(const LeadershipInspectNpc& r
     if (report.level > 0 && report.class_id > 0)
         system(0x2256, {std::to_string(report.level), class_desc(report.class_id)}, kColor);
     if (report.property_set > 0)
-        system(0x223e, {character_property_sets_.body_description(static_cast<std::uint32_t>(report.property_set),
-                                                                  strings_)}, kColor);
+        system(0x223e, {files_->property_sets.body_description(static_cast<std::uint32_t>(report.property_set),
+                                                                  files_->strings)}, kColor);
     if (leadership_ability_active(7, 3) || leadership_ability_active(22, 3)) {
         std::string enchantments;
         for (const auto id : report.spells) {
@@ -542,7 +542,7 @@ void GameConnection::handle_leadership_inspect_npc(const LeadershipInspectNpc& r
     auto resistance_list = [&](std::uint32_t mask, std::span<const std::uint32_t> labels) {
         std::string names;
         for (std::size_t i = 0; i < labels.size(); ++i)
-            if (mask & (1u << i)) append(names, strings_.format(labels[i], {}));
+            if (mask & (1u << i)) append(names, files_->strings.format(labels[i], {}));
         return names;
     };
     constexpr std::uint32_t kResistances[] = {0x21e2, 0x21e3, 0x21e5, 0x21e4, 0x21e6, 0x172};
@@ -560,7 +560,7 @@ void GameConnection::handle_leadership_inspect_npc(const LeadershipInspectNpc& r
 
 void GameConnection::handle_group(Op op, const AppPacket& p) {
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     const std::string me = character_;
     switch (op) {
@@ -640,7 +640,7 @@ void GameConnection::handle_group(Op op, const AppPacket& p) {
             static constexpr std::uint32_t kReasons[5] = {12264, 12265, 12266, 5086, 5088};
             std::uint32_t reason = c->reason & 0xff; // read as a byte
             if (reason >= 1 && reason <= 5)
-                chat(ChatEvent::Kind::System, strings_.format(kReasons[reason - 1], std::vector<std::string>{c->invitee}),
+                chat(ChatEvent::Kind::System, files_->strings.format(kReasons[reason - 1], std::vector<std::string>{c->invitee}),
                      0, 0x111);
         }
         break;
@@ -818,7 +818,7 @@ void GameConnection::group_invite(const std::string& name) {
     }
     // DoGroupInvite @0x524ee0.
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     const std::string me = character_;
     if (group_.active && !group_.is_leader(me)) return say(12267); // only your leader may invite
@@ -846,7 +846,7 @@ void GameConnection::group_invite(const std::string& name) {
 void GameConnection::accept_group_invite() {
     if (!in_zone_before_exit() || group_.inviter.empty()) return;
     // Send_OP_GroupFollow2 @0x525690.
-    chat(ChatEvent::Kind::System, strings_.format(12283, std::vector<std::string>{group_.inviter})); // You notify %1 that you agree to join the group.
+    chat(ChatEvent::Kind::System, files_->strings.format(12283, std::vector<std::string>{group_.inviter})); // You notify %1 that you agree to join the group.
     GroupFollow f;
     f.inviter = group_.inviter;
     f.invitee = character_;
@@ -861,7 +861,7 @@ void GameConnection::accept_group_invite() {
 void GameConnection::decline_group_invite() {
     if (!in_zone_before_exit() || group_.inviter.empty()) return;
     // Cmd_disband @0x4e8c50, the invited branch.
-    chat(ChatEvent::Kind::System, strings_.format(12289, std::vector<std::string>{group_.inviter})); // You cancel the invitation to join %1's group.
+    chat(ChatEvent::Kind::System, files_->strings.format(12289, std::vector<std::string>{group_.inviter})); // You cancel the invitation to join %1's group.
     GroupCancel c;
     c.inviter = group_.inviter;
     c.invitee = character_;
@@ -885,7 +885,7 @@ void GameConnection::group_disband() {
         if (m.name.empty()) return;
         std::string member = m.name;
         send_zone(encode_group_generic(Op::GroupDisband, GroupGeneric{member, group_.leader}));
-        chat(ChatEvent::Kind::System, strings_.format(12287, std::vector<std::string>{member})); // You remove %1 from the party.
+        chat(ChatEvent::Kind::System, files_->strings.format(12287, std::vector<std::string>{member})); // You remove %1 from the party.
         group_member_targeted_ = -1;
         return;
     }
@@ -956,7 +956,7 @@ void GameConnection::group_make_leader(const std::string& name) {
     if (!in_zone_before_exit()) return;
     // Cmd_makeleader @0x4ef340.
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     const std::string me = character_;
     if (!group_.active) return say(3292);           // You must be in a group to perform this action.
@@ -984,12 +984,12 @@ void GameConnection::pet_command(std::uint32_t command, std::uint32_t target) {
     if (command == kPetTarget) {
         for (const auto& [id, s] : world_.spawns) {
             if (world_.player_id && s.pet_owner_id == world_.player_id && id != world_.player_id && !s.is_corpse) {
-                chat(ChatEvent::Kind::System, strings_.format(13104, {})); // Targeting your pet.
+                chat(ChatEvent::Kind::System, files_->strings.format(13104, {})); // Targeting your pet.
                 set_target(pets_.focused ? pets_.focused : id);
                 return;
             }
         }
-        chat(ChatEvent::Kind::System, strings_.format(13091, {})); // You don't have a pet to command!
+        chat(ChatEvent::Kind::System, files_->strings.format(13091, {})); // You don't have a pet to command!
         return;
     }
     PetCommandPacket c;
@@ -1147,7 +1147,7 @@ void GameConnection::grouproles_command(const std::string& args) {
     if (!group_.active) return system(0xcdc, {}, 0xd);
     if (args.empty()) {
         // DisplayChatWithLineBreaks: one line per "\n" or newline.
-        std::string text = strings_.format(0x1dae, {});
+        std::string text = files_->strings.format(0x1dae, {});
         std::size_t at = 0;
         while (at <= text.size()) {
             std::size_t nl = std::min(text.find('\n', at), text.find("\\n", at));
@@ -1257,7 +1257,7 @@ void GameConnection::groupleader_command() {
     // Cmd_groupleader @0x4ef690: "the leader is" (0x1db3) with the leader's name, or string 0x4c0 when there is
     // none, colour 0xf; no group: 0xcdc (colour 0xd).
     if (!group_.active) return system(0xcdc, {}, 0xd);
-    system(0x1db3, {group_.leader.empty() ? strings_.format(0x4c0, {}) : group_.leader}, 0xf);
+    system(0x1db3, {group_.leader.empty() ? files_->strings.format(0x4c0, {}) : group_.leader}, 0xf);
 }
 
 bool GameConnection::leadership_command(std::string_view h, const std::string& args) {
@@ -1744,7 +1744,7 @@ std::string GameConnection::leadership_hot_button_label(int ability, int n) cons
     for (std::size_t i = 0; i < def.words.size(); ++i) {
         if (def.words[i] == 0) continue;
         if (i > 0) text += ' ';
-        text += strings_.format(def.words[i], {});
+        text += files_->strings.format(def.words[i], {});
     }
     if (n == 1) {
         if (def.count > 1) text += " 1";
@@ -1768,7 +1768,7 @@ void GameConnection::leadership_purchase_button(std::uint32_t ability) {
     auto cost = static_cast<std::int32_t>(game::leadership_next_cost(index, leadership_.ranks[ability]));
     Confirmation c;
     c.id = kConfirmLeadership;
-    c.text = strings_.format(game::leadership_buy_question(index < game::kFirstRaidAbility, cost),
+    c.text = files_->strings.format(game::leadership_buy_question(index < game::kFirstRaidAbility, cost),
                              std::vector<std::string>{std::to_string(cost), std::string(game::leadership_ability(index).name)});
     c.timeout_ms = game::kPurchaseConfirmMs;
     c.data = ability;

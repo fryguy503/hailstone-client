@@ -7,7 +7,6 @@
 // and zooming it); here an orbit camera fits the model's bounds and the buttons, drags and wheel move it (their steps
 // are this client's; docs/unknowns.md).
 
-#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -17,14 +16,23 @@
 #include <glm/glm.hpp>
 
 #include "assets/character.h"
-#include "render/vk_context.h"
 
-namespace hailstone::render { class ActorRenderer; }
+namespace hailstone::render { class ActorRenderer; class VkContext; struct FrameInfo; }
 
 namespace hailstone::app {
 
 class ActorEmitters;
 class SpellParticles;
+
+// The scene module keeps each image alive while the UI references its ID.
+class ItemPreviewTargets {
+public:
+    virtual ~ItemPreviewTargets() = default;
+    virtual void* image(std::uint32_t slot, int width, int height) = 0;
+    // On a deferred resize, return the actual dimensions of the retained target.
+    virtual bool begin(const render::FrameInfo& frame, int& width, int& height) = 0;
+    virtual void resolve(const render::FrameInfo& frame) = 0;
+};
 
 class ItemPreviewView {
 public:
@@ -68,23 +76,6 @@ public:
     void record(const render::FrameInfo& frame);
 
 private:
-    struct Target {
-        int width = 0, height = 0;
-        VkImage msaa = VK_NULL_HANDLE, resolve = VK_NULL_HANDLE, depth = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
-        VmaAllocation msaa_alloc = VK_NULL_HANDLE, resolve_alloc = VK_NULL_HANDLE, depth_alloc = VK_NULL_HANDLE,
-                      out_alloc = VK_NULL_HANDLE;
-        VkImageView msaa_view = VK_NULL_HANDLE, resolve_view = VK_NULL_HANDLE, depth_view = VK_NULL_HANDLE,
-                    out_view = VK_NULL_HANDLE, out_attachment_view = VK_NULL_HANDLE;
-        VkDescriptorSet set = VK_NULL_HANDLE; // ImGui's
-        VkDescriptorSet resolve_set = VK_NULL_HANDLE;
-        bool drawn = false; // the out image has been through a frame (shader-read layout)
-        std::uint64_t retry_frame = 0;
-    };
-    void make_target(Target& t, int width, int height);
-    void create_target_images(Target& t, int width, int height);
-    void destroy_images(Target& t);
-    void create_resolve(const std::filesystem::path& shader_dir);
-    void destroy_resolve();
     void reset_camera();
     std::pair<glm::vec3, glm::vec3> camera() const; // eye, target
 
@@ -97,12 +88,7 @@ private:
     std::unique_ptr<SpellParticles> spell_effects_;
     std::uint32_t effect_pending_ = 0;
     float effect_height_ = 0.0f;
-    VkSampler sampler_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout resolve_set_layout_ = VK_NULL_HANDLE;
-    VkDescriptorPool resolve_pool_ = VK_NULL_HANDLE;
-    VkPipelineLayout resolve_layout_ = VK_NULL_HANDLE;
-    VkPipeline resolve_pipeline_ = VK_NULL_HANDLE;
-    std::array<Target, render::VkContext::kFramesInFlight> targets_{};
+    std::unique_ptr<ItemPreviewTargets> targets_;
     int want_width_ = 0, want_height_ = 0; // asked for this frame (0: not asked)
     std::uint32_t want_slot_ = 0;
 

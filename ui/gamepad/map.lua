@@ -1,7 +1,7 @@
 -- Map (gamepad pack): stands in for MapViewWnd, the large map the minimap opens. The zone's map fitted to a large
 -- window, north up (hs.DrawZoneMap: the stock map's lines, labels, group, /find path, compass points and player),
 -- following the player until it is panned. A stick pans, LB / RB zoom out / in, Y centres on the player again,
--- X shows / hides the labels, RT turns Auto Z (hs.MapAutoZ: what is well above or below the player fades) on or off;
+-- X shows / hides the labels, RT turns Auto Z on or off. The checkbox beside Map Pack hides other floors.
 -- the Map Pack dropdown is reached with the D-pad. With the mouse, dragging pans and the wheel zooms.
 -- Under the map (D-pad down from it), as the Modern map has them: your own markers, kept per zone in the pack's
 -- settings (map.markers.<zone>, Modern's format): Mark the centre puts one at the map's centre, Markers lists them
@@ -659,7 +659,7 @@ ui.window("Map", function()
   if M.editing then hasControls = false end
   local packWasOpen = M.packOpen
   M.packOpen = false
-  local hints
+  local hints, autoZ
   if world then
     hints = worldHints(hasControls)
   elseif M.editing then
@@ -667,9 +667,10 @@ ui.window("Map", function()
       { "x", M.labels and "Pick lines" or "Pick labels" }, { "a", M.labels and "Select label" or "Mark line" },
       { "b", "Done editing" } }
   else
+    autoZ = API.map.AutoZ()
     hints = { { "lb", "Zoom out" }, { "rb", "Zoom in" }, { "y", own and "Centre" or "Your zone" },
-      { "x", M.labels and "Hide labels" or "Labels" }, { "rt", API.map.AutoZ() and "Auto Z off" or "Auto Z" },
-      { "a", packWasOpen and "Select" or M.packFocused and "Map pack" or not own and "Select"
+      { "x", M.labels and "Hide labels" or "Labels" }, { "rt", autoZ and "Auto Z off" or "Auto Z" },
+      { "a", packWasOpen and "Select" or M.packFocused and "Map pack" or M.hideFocused and "Toggle" or not own and "Select"
         or API.map.FindPathShown() and "End find" or "Find path to centre" }, { "b", packWasOpen and "Back" or "Close" } }
     if hasControls then table.insert(hints,1,{ "lt", "Map controls" }) end
   end
@@ -694,9 +695,18 @@ ui.window("Map", function()
       local context = E.MapContext("zone")
       local controlsWasOpen = MC.Open()
       local packOpen, packFocused = false, false
+      M.hideFocused = false
       if hasPack then
         ui.SetCursorScreenPos(x0, y0)
         packOpen, packFocused = mapPack(packs, selected)
+        if own then
+          ui.SameLine()
+          ui.BeginDisabled(not autoZ or pad.yActivated(true))
+          local hide, changed = ui.Checkbox("Hide outside Auto Z range", API.map.AutoZHide())
+          M.hideFocused = ui.IsItemFocused()
+          if changed then API.map.AutoZHide(hide) end
+          ui.EndDisabled()
+        end
       end
       M.packFocused = packFocused -- (the next frame's A and B hints)
       -- Native ImGui navigation handles the combo. A dismiss frame still belongs to the dropdown.
@@ -770,7 +780,7 @@ ui.window("Map", function()
         if own then M.follow = true else viewZone(nil) end
       end
       -- the find path (the stock map's right click) to the point in the middle, or ending the shown one
-      if own and not M.editing and mapInput and mapFocused and not packFocused and W.pressed("a") then
+      if own and not M.editing and mapInput and mapFocused and not packFocused and not M.hideFocused and W.pressed("a") then
         if API.map.FindPathShown() then API.find.End() elseif M.cx then API.find.MapLocation(M.cx, M.cy) end
       end
       if mapInput and W.pressed("rt") then API.map.AutoZ(not API.map.AutoZ()) end

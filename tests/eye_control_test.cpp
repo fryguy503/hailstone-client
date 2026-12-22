@@ -41,6 +41,7 @@ struct EyeRig : test::Rig {
         std::filesystem::create_directories(dir.path() / "Resources");
         std::ofstream(dir.path() / "Resources" / "BaseData.txt") << "60^2^500^800^300^3^5^0.75^14^1.25\n";
         game.rescan();
+        conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
         REQUIRE(to_zone());
         auto profile = *conn.profile();
         profile.class_ = 2;

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -16,7 +17,7 @@
 #include "render/gpu.h"
 #include "web/browser_protocol.h"
 
-namespace hailstone::render { class VkContext; struct FrameInfo; }
+namespace hailstone::render { class Renderer; class VkContext; struct FrameInfo; }
 namespace hailstone::web { class BrowserHost; }
 
 namespace hailstone::ui {
@@ -31,6 +32,7 @@ inline bool web_image_fits(std::uint32_t width, std::uint32_t height, std::uint3
 class WebTextures {
 public:
     explicit WebTextures(render::VkContext& vk);
+    explicit WebTextures(render::Renderer& renderer);
     ~WebTextures();
     WebTextures(const WebTextures&) = delete;
     WebTextures& operator=(const WebTextures&) = delete;
@@ -44,6 +46,8 @@ public:
     // Uploads what changed in each tab since the last frame and retires the textures of tabs that are gone. Between
     // VkContext::begin_frame_commands and begin_scene.
     void record(const render::FrameInfo& frame, web::BrowserHost& host);
+    // The portable path replaces immutable textures before the UI takes this frame's IDs.
+    void record(web::BrowserHost& host);
 
     // Destroys the retired textures whose frames are done (record does this too). Called each frame record is not,
     // so a texture retired before the tabs stopped being recorded does not stay until shutdown.
@@ -68,7 +72,9 @@ private:
     void upload(VkCommandBuffer cmd, std::uint32_t slot, Entry& e, const std::vector<std::byte>& bgra,
                 const std::vector<VkBufferImageCopy>& regions, std::size_t bytes);
 
-    render::VkContext& vk_;
+    render::VkContext* vk_ = nullptr;
+    struct Portable;
+    std::unique_ptr<Portable> portable_;
     VkSampler sampler_ = VK_NULL_HANDLE;
     std::map<Key, Entry> entries_;
     std::vector<std::pair<std::uint64_t, Entry>> retired_; // with the frame (VkContext::frames_begun) they may go at

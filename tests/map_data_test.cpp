@@ -356,6 +356,31 @@ TEST_CASE("Map Auto Z: the ranges above and below the feet are set apart") {
     CHECK(m.z_fade(-20.0f, 20.0f, 0.0f) == 1.0f); // a span holding the feet
 }
 
+TEST_CASE("Map Auto Z: hide only spans entirely outside the chosen ranges") {
+    MapView m;
+    m.auto_z = m.auto_z_hide = true;
+    m.auto_z_above = 10;
+    m.auto_z_below = 50;
+    constexpr float feet = 100.0f;
+    MapLine line{glm::vec3(0, 0, 150), glm::vec3(10, 0, 110), 0xff000000, 0};
+    CHECK(m.line_shown(line, feet)); // the lower end touches the upper limit
+    line.end.z = 111;
+    CHECK_FALSE(m.line_shown(line, feet));
+    CHECK(m.line_shown(line, std::nullopt));
+    line.end.z = 0;
+    CHECK(m.line_shown(line, feet)); // a ramp crossing both limits
+    MapLabel label;
+    label.layer = 0;
+    label.pos.z = 50;
+    CHECK(m.label_shown(label, feet));
+    label.pos.z = 49;
+    CHECK_FALSE(m.label_shown(label, feet));
+    m.auto_z = false;
+    CHECK(m.label_shown(label, feet));
+    m.z_filter = true;
+    CHECK_FALSE(m.label_shown(label, feet)); // the original height filter is independent
+}
+
 TEST_CASE("Map zoom to fit: the selected label's box") {
     MapView m;
     m.set_zone_extents(-1000, 1000, -1000, 1000);

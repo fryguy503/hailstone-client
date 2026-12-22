@@ -139,7 +139,7 @@ bool GameConnection::handle_optional_ui_packet(const AppPacket& p) {
         const auto alert = first_use_alerts_.find(*id);
         if (alert == first_use_alerts_.end()) return true;
         std::string text = alert->second.string_id >= 0
-            ? strings_.db_string(static_cast<std::uint32_t>(alert->second.string_id), 33)
+            ? files_->strings.db_string(static_cast<std::uint32_t>(alert->second.string_id), 33)
             : std::string{};
         if (text.empty()) text = alert->second.text;
         if (text.empty()) return true;
@@ -199,7 +199,7 @@ bool GameConnection::handle_optional_ui_packet(const AppPacket& p) {
             text += title.empty() ? std::format("Poll {}", poll.id) : std::format("({}) {}", poll.id, title);
         }
         if (text.empty()) {
-            if (strings_.has(7650)) system(7650, {}, 0xf);
+            if (files_->strings.has(7650)) system(7650, {}, 0xf);
             else ui_message("There are no active polls to vote on.", 0, 0xf);
             return true;
         }
@@ -213,7 +213,7 @@ bool GameConnection::handle_optional_ui_packet(const AppPacket& p) {
     case kOpPvpPrompt: {
         if (!active) return true;
         discard_questions([](const Confirmation& c) { return c.id == kConfirmPvp; });
-        Confirmation c{kConfirmPvp, strings_.has(533) ? strings_.format(533, std::vector<std::string>{})
+        Confirmation c{kConfirmPvp, files_->strings.has(533) ? files_->strings.format(533, std::vector<std::string>{})
                                                      : "Enable player-versus-player combat for this character?",
                        {}, ItemSlot::invalid(), AppPacket(kOpPvpPrompt)};
         c.timeout_ms = 20000;
@@ -223,7 +223,7 @@ bool GameConnection::handle_optional_ui_packet(const AppPacket& p) {
     }
     case kOpTestCopySimulation:
         if (active) {
-            if (strings_.has(7585)) system(7585, {}, 0xd);
+            if (files_->strings.has(7585)) system(7585, {}, 0xd);
             else ui_message("Test copy simulation succeeded.", 0, 0xd);
         }
         return true;
@@ -328,10 +328,10 @@ void GameConnection::duel() {
     auto out = game::duel_command(duel_, t ? t->id : 0, pc, t && t->id == world_.player_id);
     using K = game::DuelCommandOutcome::Kind;
     if (out.kind == K::Message) {
-        chat(ChatEvent::Kind::System, strings_.format(out.eqstr, std::vector<std::string>{}));
+        chat(ChatEvent::Kind::System, files_->strings.format(out.eqstr, std::vector<std::string>{}));
         return;
     }
-    chat(ChatEvent::Kind::System, strings_.format(out.eqstr, std::vector<std::string>{t->name}));
+    chat(ChatEvent::Kind::System, files_->strings.format(out.eqstr, std::vector<std::string>{t->name}));
     send_zone(encode(DuelRequest{t->id, world_.player_id}));
     if (out.kind == K::Accept) send_zone(encode_duel_accept(t->id, world_.player_id));
 }
@@ -504,8 +504,8 @@ void GameConnection::update_inspect() {
 
 void GameConnection::toggle_inspect_command(const std::string& args) {
     // Cmd_toggleinspect @0x4e7f20.
-    const bool on = iequals(args, strings_.format(12947, std::vector<std::string>{}));
-    if (on || iequals(args, strings_.format(12946, std::vector<std::string>{}))) {
+    const bool on = iequals(args, files_->strings.format(12947, std::vector<std::string>{}));
+    if (on || iequals(args, files_->strings.format(12946, std::vector<std::string>{}))) {
         const auto option = game::ClientOption::InspectOthers;
         client_options_.set(option, on ? 1 : 0);
         save_client_option(option);
@@ -548,7 +548,7 @@ void GameConnection::surname_command(const std::string& args) {
     }
     if (args.empty()) {
         if (profile_ && !profile_->last_name.empty())
-            ask(Confirmation{kConfirmClearSurname, strings_.format(5155, std::vector<std::string>{}), {}});
+            ask(Confirmation{kConfirmClearSurname, files_->strings.format(5155, std::vector<std::string>{}), {}});
         else
             system(12941);
         return;
@@ -560,7 +560,7 @@ void GameConnection::surname_command(const std::string& args) {
     std::string_view rest = args;
     std::string word = game::next_cmd_arg(rest).substr(0, 19);
     // Cmd_surname_ShowConfirm @0x517b60: "Your last name will be %1 is this correct?"
-    ask(Confirmation{kConfirmSurname, strings_.format(9050, std::vector<std::string>{word}), word});
+    ask(Confirmation{kConfirmSurname, files_->strings.format(9050, std::vector<std::string>{word}), word});
 }
 
 void GameConnection::ask(Confirmation c) {
@@ -880,8 +880,8 @@ void GameConnection::autosplit_command(const std::string& args) {
     // Cmd_autosplit @0x4e75b0: "off" / "on" (first 3 / 2 letters), else toggles;
     // prints the state and sends OP_SpawnAppearance type 28 (AutoSplit).
     std::string a = lower(args);
-    std::string off = lower(strings_.format(12946, std::vector<std::string>{}));
-    std::string on = lower(strings_.format(12947, std::vector<std::string>{}));
+    std::string off = lower(files_->strings.format(12946, std::vector<std::string>{}));
+    std::string on = lower(files_->strings.format(12947, std::vector<std::string>{}));
     bool checked = !autosplit_;
     if (a.compare(0, 3, off, 0, 3) == 0 && !a.empty()) checked = false;
     else if (a.compare(0, 2, on, 0, 2) == 0 && !a.empty()) checked = true;
@@ -1120,7 +1120,7 @@ void GameConnection::bandolier_command(const std::string& args) {
     std::string verb = game::next_cmd_arg(rest);
     std::string name = game::next_cmd_arg(rest);
     int number = std::atoi(name.c_str());
-    auto is = [&](std::uint32_t id) { return iequals(verb, strings_.format(id, std::vector<std::string>{})); };
+    auto is = [&](std::uint32_t id) { return iequals(verb, files_->strings.format(id, std::vector<std::string>{})); };
     if (is(9306)) {
         bandolier_save(name);
     } else if (is(9309)) {
@@ -1226,7 +1226,7 @@ void GameConnection::book_command(const std::string& args) {
         window_toggle_ = "spellbook";
         return;
     }
-    if (!args.empty() && iequals(args, strings_.format(8883, std::vector<std::string>{}))) {
+    if (!args.empty() && iequals(args, files_->strings.format(8883, std::vector<std::string>{}))) {
         if (spellbook_open_) {
             spellbook_open_ = false;
             window_toggle_ = "spellbook";
@@ -1403,11 +1403,11 @@ void GameConnection::handle_player(Op op, const AppPacket& p) {
         ByteReader r(p.data);
         const std::string name = r.fixed_string(std::min<std::size_t>(p.data.size(), 64));
         if (name.empty() || !iequals(name, character_)) break;
-        show_chat(strings_.format(1391, std::vector<std::string>{name}), 10);
+        show_chat(files_->strings.format(1391, std::vector<std::string>{name}), 10);
         SoundCue cue;
         cue.kind = SoundCue::Kind::Wave;
         cue.spell = game::kSoundStruckDown;
-        sound_cues_.push_back(cue);
+        presentation_.sound_cues.push_back(cue);
         // Then the case's own kill, with nothing sent to the server (0x4c8ab0..0x4c8aec): 0x45ffa0 sets the local
         // PC's profile HP (PcProfile +0x3394, our pstatus_.hp) to -10000, 0x4423b0 sets the local player spawn's
         // HPCurrent (+0x2e4) to -10000, and the spawn's RespawnTimer (+0x2bc, the time of death PlayerZoneClient::IDied
@@ -1454,7 +1454,7 @@ void GameConnection::set_chat_language(std::uint32_t language) {
     // CChatWindow_SetLanguage @0x655fe0 (announced): "You are now speaking %1." style eqstr 3133.
     if (language > 31) return;
     chat_language_ = language;
-    system(3133, {strings_.format(game::language_eqstr(language), std::vector<std::string>{})});
+    system(3133, {files_->strings.format(game::language_eqstr(language), std::vector<std::string>{})});
 }
 
 void GameConnection::language_command(const std::string& args) {
@@ -1463,15 +1463,15 @@ void GameConnection::language_command(const std::string& args) {
     if (profile_)
         for (std::uint32_t i = 0; i < profile_->languages.size() && i < 32; ++i)
             if (profile_->languages[i] != 0) known.push_back(i);
-    if (iequals(args, strings_.format(13300, std::vector<std::string>{}))) {
+    if (iequals(args, files_->strings.format(13300, std::vector<std::string>{}))) {
         system(13260);
         for (std::size_t i = 0; i < known.size(); ++i)
             chat(ChatEvent::Kind::System,
-                 std::format("{} - {}", i + 1, strings_.format(game::language_eqstr(known[i]), std::vector<std::string>{})));
+                 std::format("{} - {}", i + 1, files_->strings.format(game::language_eqstr(known[i]), std::vector<std::string>{})));
         return;
     }
     if (args.empty()) {
-        system(13262, {strings_.format(game::language_eqstr(chat_language_), std::vector<std::string>{}),
+        system(13262, {files_->strings.format(game::language_eqstr(chat_language_), std::vector<std::string>{}),
                        std::to_string(chat_language_)});
         return;
     }
@@ -1543,8 +1543,9 @@ bool GameConnection::player_command(std::string_view h, const std::string& args)
         // Cmd_survey @0x478b70 opens the survey page in an HTML window (SurveyWebWnd): the URL with "&custom1=" and
         // the SHA-1 of the login's account id (EQLogin +0x40c) in lower-case hex. Here the browser window, as
         // OP_Weblink's pages (docs/browser.md).
-        web_links_.push_back("http://www.questionpro.com/akira/TakeSurvey?id=1069785&custom1=" +
-                             to_hex(sha1(std::to_string(ticket_.account_id))));
+        if (web_links_.size() < kWebLinksKept)
+            web_links_.push_back("http://www.questionpro.com/akira/TakeSurvey?id=1069785&custom1=" +
+                                 to_hex(sha1(std::to_string(ticket_.account_id))));
         return true;
     }
     if (h == "Cmd_autosplit") { autosplit_command(args); return true; }

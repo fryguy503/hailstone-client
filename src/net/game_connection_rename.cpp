@@ -48,11 +48,11 @@ void GameConnection::apply_level_appearance(const LevelAppearance& r) {
     for (const auto& g : r.groups) {
         if (!level_appearance_group_used(g)) continue;
         log::debug("level appearance: spawn {} effect {} slot {} flag {}", r.spawn_id, g.effect_id, g.slot, g.flag);
-        level_effect_cues_.push_back({r.spawn_id, g.effect_id, g.slot, g.flag != 0});
+        presentation_.level_effect_cues.push_back({r.spawn_id, g.effect_id, g.slot, g.flag != 0});
     }
-    if (level_effect_cues_.size() > kLevelEffectCuesKept)
-        level_effect_cues_.erase(level_effect_cues_.begin(),
-                                 level_effect_cues_.end() - static_cast<std::ptrdiff_t>(kLevelEffectCuesKept));
+    if (presentation_.level_effect_cues.size() > kLevelEffectCuesKept)
+        presentation_.level_effect_cues.erase(presentation_.level_effect_cues.begin(),
+                                 presentation_.level_effect_cues.end() - static_cast<std::ptrdiff_t>(kLevelEffectCuesKept));
 }
 
 } // namespace hailstone::net

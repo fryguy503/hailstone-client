@@ -143,7 +143,11 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
             if (ui_host_.login_action) action = static_cast<ui::LoginAction>(*ui_host_.login_action);
             ui_host_.login_action.reset();
         } else {
+            // A command-line override affects this run only. Show the same saved choice as the Lua packs.
+            const int saved = video_option("renderer").value_or(-1);
+            login_view_.renderer = saved;
             action = ui::login_screen(login_view_);
+            if (login_view_.renderer != saved) set_video_option("renderer", login_view_.renderer);
         }
         switch (action) {
         case ui::LoginAction::Submit: start_login(); break;
@@ -428,7 +432,7 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
         group_ui_.draw(*conn_, ui_host_.class_colors);
         social_ui_.draw(*conn_, ui_host_.class_colors);
         if (spell_ui_) {
-            spell_ui_->draw(*conn_, stats_ui_ ? stats_ui_->character() : nullptr);
+            spell_ui_->draw(*conn_, stats_ui_ ? stats_ui_->character() : nullptr, &ui_host_.box_key);
             if (opts_.auto_cast != 0 && player_ready_) {
                 // Testing: 6 s after zoning in cast gem N (or, for -1, open the
                 // book); with --screenshot and no --frames, save the screen
@@ -450,7 +454,7 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 }
                 if (auto_cast_done_ && !opts_.screenshot.empty() && opts_.frames == 0) {
                     if (now - in_zone_since_ > std::chrono::milliseconds(6800) && !auto_shot_) {
-                        vk_.request_screenshot(opts_.screenshot);
+                        display_.request_screenshot(opts_.screenshot);
                         auto_shot_ = true;
                     }
                     if (now - in_zone_since_ > std::chrono::milliseconds(7600)) quit_ = true;

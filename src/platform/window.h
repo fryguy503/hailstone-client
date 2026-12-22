@@ -10,8 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include <volk.h>
-
 #include "platform/gamepad.h"
 #include "platform/mouse_capture.h"
 
@@ -21,6 +19,9 @@ struct SDL_Gamepad;
 union SDL_Event;
 
 namespace hailstone::platform {
+
+// What will draw in a window. Native: anything that needs only the system's handle (Direct3D).
+enum class WindowSurface : std::uint8_t { Vulkan, OpenGL, Native };
 
 struct WindowDesc {
     std::string title = "Hailstone";
@@ -40,6 +41,7 @@ struct WindowDesc {
     // minimized.
     bool activate = true;
     bool minimized = false;
+    WindowSurface surface = WindowSurface::Vulkan;
 };
 
 // How the window fills the screen: a normal window, a borderless window the size of its display, or exclusive
@@ -112,7 +114,7 @@ struct InputState {
     bool was_pressed(Key k) const { return pressed[static_cast<std::size_t>(k)]; }
 };
 
-// SDL3 window with a Vulkan surface. One per process.
+// SDL3 window, for a Vulkan surface (platform/window_vulkan.h) or another renderer's own. One at a time.
 class Window {
 public:
     explicit Window(const WindowDesc& desc);
@@ -237,12 +239,7 @@ public:
     float pixel_density() const;
     SDL_Window* sdl_window() const { return window_; }
 
-    std::vector<const char*> required_instance_extensions() const;
-    VkSurfaceKHR create_surface(VkInstance instance) const;
-    // vkGetInstanceProcAddr of the Vulkan library the window loaded when it is the one shipped beside the binary
-    // (platform/paths.h bundled_vulkan_library: MoltenVK on macOS), for volkInitializeCustom; volk's own search does
-    // not look beside the binary. Null otherwise: volk finds the system's Vulkan itself.
-    PFN_vkGetInstanceProcAddr bundled_vulkan_loader() const;
+    bool uses_bundled_vulkan() const { return bundled_vulkan_; }
 
 private:
     static bool on_a_display(int x, int y);

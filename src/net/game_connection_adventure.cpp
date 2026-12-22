@@ -107,14 +107,14 @@ std::uint32_t GameConnection::adventure_request_refusal() const {
 }
 
 std::string GameConnection::adventure_leave_question() const {
-    return strings_.format(8511, {}); // Are you sure you want to leave the adventure?
+    return files_->strings.format(8511, {}); // Are you sure you want to leave the adventure?
 }
 
 void GameConnection::adventure_request(std::uint32_t risk, std::uint32_t type) {
     if (!adventure_request_ready() || risk < 1 || risk > 2 || type > 4) return;
     if (const std::uint32_t refusal = adventure_request_refusal()) {
         // 0x4209f0 refuses locally: the line becomes the window's text (0x420230, state 5) and nothing is sent.
-        adventure_.npc_text = strings_.format(refusal, {});
+        adventure_.npc_text = files_->strings.format(refusal, {});
         return;
     }
     const auto now = session_now_ms();
@@ -293,7 +293,7 @@ bool GameConnection::handle_adventure_status(const AppPacket& p) {
         return true;
     case kOpAdventureNotice:
         if (auto message = decode_adventure_notice(p)) {
-            a.notice = strings_.format(*message, {});
+            a.notice = files_->strings.format(*message, {});
             a.offer.clear();
             a.window_open = true;
             adventure_requested_recruiter_ = 0;
@@ -411,7 +411,7 @@ void GameConnection::handle_adventure(Op op, const AppPacket& p) {
             SoundCue cue;
             cue.kind = SoundCue::Kind::Wave;
             cue.spell = v->won ? game::kSoundEndQuest : game::kSoundAdventureFailed;
-            sound_cues_.push_back(cue);
+            presentation_.sound_cues.push_back(cue);
         }
         break;
     case Op::AdventurePointsUpdate:

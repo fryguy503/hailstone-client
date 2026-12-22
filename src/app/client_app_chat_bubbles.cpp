@@ -61,6 +61,16 @@ void ClientApp::receive_chat_bubble(const net::ChatEvent& event) {
                           bubble_time(Clock::now()), options.stack == ChatBubbleOptions::Stack::Stack);
 }
 
+bool ClientApp::visible_head(OverlaySight& sight, const game::Spawn& spawn, glm::vec3 head, std::uint64_t time) const {
+    const auto moved = [](glm::vec3 a, glm::vec3 b) { const auto delta = a - b; return glm::dot(delta, delta) > 0.0625f; };
+    if (sight.incarnation != spawn.incarnation || sight.revision != world_collision_revision_ ||
+        time < sight.checked_ms || time - sight.checked_ms >= 100 || moved(sight.camera, camera_.position) || moved(sight.head, head)) {
+        sight = {spawn.incarnation, time, world_collision_revision_, camera_.position, head,
+                 world_line_of_sight(camera_.position, head)};
+    }
+    return sight.visible;
+}
+
 void ClientApp::draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now) {
     const auto& options = ui_host_.chat_bubble_settings.options();
     if (!options.enabled || !conn_) {
@@ -98,13 +108,7 @@ void ClientApp::draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point 
             std::abs(projected.x) > 1.0f || std::abs(projected.y) > 1.0f || projected.z < 0.0f || projected.z > 1.0f) continue;
         if (options.los) {
             auto& sight = chat_bubble_sight_[spawn.id % chat_bubble_sight_.size()];
-            const auto moved = [](glm::vec3 a, glm::vec3 b) { const auto delta = a - b; return glm::dot(delta, delta) > 0.0625f; };
-            if (sight.incarnation != spawn.incarnation || sight.revision != world_collision_revision_ ||
-                time < sight.checked_ms || time - sight.checked_ms >= 100 || moved(sight.camera, camera_.position) || moved(sight.head, head)) {
-                sight = {spawn.incarnation, time, world_collision_revision_, camera_.position, head,
-                         world_line_of_sight(camera_.position, head)};
-            }
-            if (!sight.visible) continue;
+            if (!visible_head(sight, spawn, head, time)) continue;
         }
         const ImVec2 anchor{view_area_.x + (projected.x * 0.5f + 0.5f) * view_area_.w,
                             view_area_.y + (0.5f - projected.y * 0.5f) * view_area_.h - 17.0f * scale};

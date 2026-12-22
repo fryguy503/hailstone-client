@@ -240,6 +240,7 @@ struct LinkedReuse {
     std::uint32_t start_time = 0;
 };
 std::optional<LinkedReuse> decode_linked_reuse(const AppPacket& p);
+AppPacket encode(const LinkedReuse& v); // server direction (the headless box's catch-up, tests)
 
 // OP_DisciplineTimer, zone → client (12 bytes, EQEmu DisciplineTimer_Struct): u32 timer id, u32 seconds left, u32.
 struct DisciplineTimer {
@@ -247,6 +248,7 @@ struct DisciplineTimer {
     std::uint32_t seconds = 0;
 };
 std::optional<DisciplineTimer> decode_discipline_timer(const AppPacket& p);
+AppPacket encode(const DisciplineTimer& v); // server direction (the headless box's catch-up, tests)
 
 // OP_BlockedBuffs / OP_RemoveBlockedBuffs, both ways (128 bytes, RoF2 BlockedBuffs_Struct): 30 × i32 spell ids
 // (-1 none), u32 count, u8 pet, u8 initialise, u16 flags. To the server: initialise 1 replaces the list (sent at

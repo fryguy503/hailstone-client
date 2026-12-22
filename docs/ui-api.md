@@ -358,6 +358,12 @@ centre of the canvas on the visible active layer. The toolbar must be open on th
 on, this picks a saved label by its text or dot. With labels off, this adds the nearest line within reach to
 the selection. An empty press clears the selection. The centre takes precedence over a pointer release.
 
+## Auto Z
+
+UI API 1.32 adds `hide = hs.UI.map.AutoZHide([hide])` (flat `hs.MapAutoZHide`, commands capability).
+Pass true to hide off-floor lines, labels and marks on the map and minimap, or false to fade them (the default).
+The call returns the saved choice even when Auto Z is off. `hs.UI.map.AutoZ()` still returns `on, above, below`.
+
 ## Map overlays
 
 API 1.13 gives `hs.UI.map.DrawZone` (flat `hs.DrawZoneMap`) a ninth argument, `hovered`: true while the pointer

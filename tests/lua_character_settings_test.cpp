@@ -6,11 +6,15 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <imgui.h>
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "core/file_writer.h"
+#include "core/log.h"
 #include "game/eq_names.h"
 #include "ui/lua/lua_host.h"
 #include "scratch_dir.h"
@@ -286,4 +290,99 @@ TEST_CASE("Lua UI: tracked objectives and journal sections are per character and
     CHECK(text.find("tasks.category=shared") != std::string::npos);
     CHECK(text.find("achievements.tracked") == std::string::npos);
     CHECK(text.find("achievements.collapsed.101") == std::string::npos);
+}
+
+TEST_CASE("Lua UI: a box's display is fed the character's settings, sends its own to the box and saves none") {
+    using hailstone::ui::lua::LuaUi;
+    hailstone::test::ScratchDir scratch("lua_fed_settings");
+    const auto shared = scratch.path() / "pack.txt";
+    const auto character = scratch.path() / "character" / "ui-pack.txt";
+    std::filesystem::create_directories(character.parent_path());
+    std::ofstream(shared) << "palette=Midnight\n";
+    std::ofstream(character) << "hud.pos.GroupWindow=10,10\n";
+    auto* ctx = ImGui::CreateContext();
+    {
+        LuaUi lua(scratch.path(), shared);
+        std::vector<std::pair<std::string, std::string>> sent;
+        lua.feed_character_settings([&](std::string_view k, std::string_view v) { sent.emplace_back(k, v); });
+        lua.set_character_settings(character); // (fed: the box's stand, the file is not read)
+        CHECK(lua.setting("hud.pos.GroupWindow").empty());
+        // The box's, whole, then a change and a key gone.
+        const std::vector<std::pair<std::string, std::string>> whole = {{"hud.pos.GroupWindow", "300,40"},
+                                                                         {"hud.pos.TargetWindow", "5,5"}};
+        lua.take_character_settings(whole, true);
+        CHECK(lua.setting("hud.pos.GroupWindow") == "300,40");
+        const std::vector<std::pair<std::string, std::string>> changes = {{"hud.pos.TargetWindow", ""},
+                                                                           {"items.lock.5", "1"}};
+        lua.take_character_settings(changes, false);
+        CHECK(lua.setting("hud.pos.TargetWindow").empty());
+        CHECK(lua.setting("items.lock.5") == "1");
+        // A HUD window moved here: shown at once, sent to the box, never saved; a shared key stays the display's.
+        REQUIRE(lua.set_setting("hud.pos.GroupWindow", "320,40"));
+        CHECK(lua.setting("hud.pos.GroupWindow") == "320,40");
+        REQUIRE(sent.size() == 1);
+        CHECK(sent[0] == std::pair<std::string, std::string>{"hud.pos.GroupWindow", "320,40"});
+        REQUIRE(lua.set_setting("palette", "Ember"));
+        CHECK(sent.size() == 1);
+        CHECK(lua.character_settings().size() == 2);
+        // The feed ends: the character's file again, untouched.
+        lua.feed_character_settings(nullptr);
+        CHECK(lua.setting("hud.pos.GroupWindow") == "10,10");
+    }
+    ImGui::DestroyContext(ctx);
+    CHECK(read(character) == "hud.pos.GroupWindow=10,10\n");
+}
+
+TEST_CASE("Lua UI: a box sends a pack-wide setting its windows set to its display, which saves it") {
+    using hailstone::ui::lua::LuaUi;
+    hailstone::test::ScratchDir scratch("lua_box_shared_settings");
+    const auto shared = scratch.path() / "pack.txt";
+    std::ofstream(shared) << "palette=Midnight\n";
+    const auto told = [] {
+        std::string lines(std::size_t{1} << 16, '\0');
+        lines.resize(hailstone::log::copy_recent_lines(lines.data(), lines.size()));
+        std::size_t n = 0;
+        for (auto at = lines.find("pack-wide setting aa.test.columns"); at != std::string::npos;
+             at = lines.find("pack-wide setting aa.test.columns", at + 1))
+            ++n;
+        return n;
+    };
+    const std::size_t before = told();
+    std::vector<std::pair<std::string, std::string>> sent;
+    bool display = true;
+    auto* ctx = ImGui::CreateContext();
+    {
+        LuaUi lua(scratch.path(), shared);
+        lua.send_shared_settings([&](std::string_view key, std::string_view value) {
+            if (display) sent.emplace_back(key, value);
+            return display;
+        });
+        REQUIRE(lua.set_setting("aa.test.columns", "3"));
+        CHECK(lua.setting("aa.test.columns") == "3");
+        REQUIRE(sent.size() == 1);
+        CHECK(sent[0] == std::pair<std::string, std::string>{"aa.test.columns", "3"});
+        CHECK(told() == before); // (sent: nothing to say)
+        // No display to keep it: for this run only, said once.
+        display = false;
+        REQUIRE(lua.set_setting("aa.test.columns", "4"));
+        REQUIRE(lua.set_setting("aa.test.columns", "5"));
+        CHECK(lua.setting("aa.test.columns") == "5");
+        CHECK(told() == before + 1);
+        // A character's setting is not the pack's: never sent (it is the box's own).
+        REQUIRE(lua.set_setting("hud.pos.GroupWindow", "10,10"));
+        CHECK(sent.size() == 1);
+    }
+    ImGui::DestroyContext(ctx);
+    CHECK(read(shared) == "palette=Midnight\n"); // (the box never writes the display's file)
+    // The display's side: set and saved as its own windows set it; a character's key refused.
+    ctx = ImGui::CreateContext();
+    {
+        LuaUi display_ui(scratch.path(), shared);
+        CHECK(display_ui.set_shared_setting("aa.test.columns", "3"));
+        CHECK(display_ui.setting("aa.test.columns") == "3");
+        CHECK_FALSE(display_ui.set_shared_setting("hud.pos.GroupWindow", "10,10"));
+    }
+    ImGui::DestroyContext(ctx);
+    hailstone::core::file_writer().flush();
+    CHECK(read(shared).find("aa.test.columns=3") != std::string::npos);
 }

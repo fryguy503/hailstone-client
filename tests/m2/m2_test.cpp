@@ -581,7 +581,7 @@ TEST_CASE("M2: models in a zone: replacements from the pack and the archives, ad
     CHECK(apply_model_overrides(zone) == 2);
     m2_zone_hook(zone);
     texture_overrides().set_folder({});
-    set_mpq_folder({});
+    close_mpq_archives(); // (both settings let go: the scratch folder is removed next)
 
     REQUIRE(zone.draw_objects.contains("TREE1_ACTORDEF"));
     CHECK(zone.draw_objects["TREE1_ACTORDEF"].indices.size() == 6);
@@ -1291,7 +1291,7 @@ TEST_CASE("M2: itemdbc from Mists of Pandaria's archives: Item.db2 for Item.dbc,
     CHECK(held[0].look.m2model == "Item\\ObjectComponents\\Weapon\\Sword_Test.m2");
     CHECK(held[0].item_visual == 156);
     CHECK(held[0].look.effects[0].m2model == "Spells\\Glow.m2");
-    set_mpq_folder({});
+    close_mpq_archives(); // (both settings let go: the scratch folder is removed next)
 }
 
 TEST_CASE("M2: attachments and their id lookup; a table's .mdx name as the .m2") {
@@ -1469,7 +1469,7 @@ TEST_CASE("M2: itemdbc: the archive folder's Item, ItemDisplayInfo and item visu
     CHECK(item->glows.size() == 2);
 
     texture_overrides().set_folder({});
-    set_mpq_folder({});
+    close_mpq_archives(); // (both settings let go: the scratch folder is removed next)
     CHECK(extra_item_glows(1000000000u).empty());
 }
 
@@ -3738,7 +3738,7 @@ TEST_CASE("M2 items: an item's emitters play as its own effect, placed and turne
     CHECK_FALSE(whole->mesh.materials[whole->mesh.parts[1].material].additive_by_alpha);
 
     texture_overrides().set_folder({});
-    set_mpq_folder({});
+    close_mpq_archives(); // (both settings let go: the scratch folder is removed next)
 }
 
 TEST_CASE("M2 items: an item whose parts move is held with its own bones to pose; one whose every part moves draws") {
@@ -3808,7 +3808,7 @@ TEST_CASE("M2 items: an item whose parts move is held with its own bones to pose
     CHECK(still->mesh.parts.size() == 2);
 
     texture_overrides().set_folder({});
-    set_mpq_folder({});
+    close_mpq_archives(); // (both settings let go: the scratch folder is removed next)
 }
 
 TEST_CASE("M2: the texture pack's m2/assets.txt names the archive folder") {

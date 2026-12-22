@@ -17,10 +17,7 @@ namespace hailstone::core::frame_sections {
 
 using Entry = std::pair<const char*, float>; // a name with static storage, milliseconds
 
-inline std::vector<Entry>& current() {
-    static std::vector<Entry> entries;
-    return entries;
-}
+std::vector<Entry>& current();
 
 // Adds `ms` to the section `name` (the same name twice in a frame adds up).
 inline void add(const char* name, float ms) {
@@ -33,12 +30,7 @@ inline void add(const char* name, float ms) {
 }
 
 // A lasting copy of `name`, for a section named at run time (a Lua window's).
-inline const char* intern(std::string_view name) {
-    static std::set<std::string, std::less<>> names;
-    auto it = names.find(name);
-    if (it == names.end()) it = names.emplace(name).first;
-    return it->c_str();
-}
+const char* intern(std::string_view name);
 
 // The frame's sections, emptied for the next frame.
 inline std::vector<Entry> take() {
@@ -58,10 +50,7 @@ inline void take_into(std::vector<Entry>& out) {
 // the collector takes later), kept beside the times under the same names.
 using Bytes = std::pair<const char*, std::size_t>;
 
-inline std::vector<Bytes>& current_bytes() {
-    static std::vector<Bytes> entries;
-    return entries;
-}
+std::vector<Bytes>& current_bytes();
 
 inline void add_bytes(const char* name, std::size_t bytes) {
     for (auto& e : current_bytes())

@@ -82,7 +82,7 @@ bool GameConnection::open_trader_window() {
         trader_.selected = -1;
         trader_.selected_instance = false;
         trader_.entered_price = 0;
-        bazaar_text(10, eq(strings_, 6750)); // Welcome to your Bazaar Manager Window.
+        bazaar_text(10, eq(files_->strings, 6750)); // Welcome to your Bazaar Manager Window.
         load_trader_slots();
         if (trader_.start_pending) {
             trader_.start_pending = false;
@@ -121,10 +121,10 @@ void GameConnection::load_trader_slots(bool report) {
     trader_.slots = std::move(load.slots);
     if (report) {
         if (!trader_.slots.empty()) {
-            bazaar_text(10, eq(strings_, 6746, {std::to_string(trader_.slots.size())}));
-            bazaar_text(10, eq(strings_, 6747));
+            bazaar_text(10, eq(files_->strings, 6746, {std::to_string(trader_.slots.size())}));
+            bazaar_text(10, eq(files_->strings, 6747));
         } else {
-            bazaar_text(10, eq(strings_, load.has_satchel ? 6748 : 6749));
+            bazaar_text(10, eq(files_->strings, load.has_satchel ? 6748 : 6749));
         }
     }
     if (!previous) return;
@@ -226,7 +226,7 @@ bool GameConnection::store_trader_price(std::uint32_t price) {
             return false;
         }
         picked->price = price;
-        bazaar_text(10, eq(strings_, 6751, {sel_item->name, game::coin_compact(price)}));
+        bazaar_text(10, eq(files_->strings, 6751, {sel_item->name, game::coin_compact(price)}));
         return true;
     }
     bool any = false;
@@ -242,7 +242,7 @@ bool GameConnection::store_trader_price(std::uint32_t price) {
     if (!any) return false;
     trader_prices_.set(*sel_item, price);
     trader_prices_.save();
-    bazaar_text(10, eq(strings_, 6751, {sel_item->name, game::coin_compact(price)}));
+    bazaar_text(10, eq(files_->strings, 6751, {sel_item->name, game::coin_compact(price)}));
     return true;
 }
 
@@ -319,11 +319,11 @@ void GameConnection::trader_set_price() {
     if (!slot || (slot->active && trader_.trader && trader_.selected_instance && !can_mutate_trader_copy(*slot)) ||
         !store_trader_price(price) || !trader_.trader) return;
     if (!slot->active) {
-        bazaar_text(15, eq(strings_, 6753)); // Click Add to add this item to your bazaar list.
+        bazaar_text(15, eq(files_->strings, 6753)); // Click Add to add this item to your bazaar list.
         return;
     }
     send_trader_price(*slot, price);
-    bazaar_text(15, eq(strings_, 6752));
+    bazaar_text(15, eq(files_->strings, 6752));
 }
 
 void GameConnection::trader_add() {
@@ -382,7 +382,7 @@ int GameConnection::trader_start() {
         return result;
     };
     if (trader_.end_pending) return blocked(-1, "Wait for Trader mode to end before starting it again.");
-    if (!game::is_bazaar_zone(zone_id()) || !stall_under_player()) return blocked(-1, eq(strings_, 6743));
+    if (!game::is_bazaar_zone(zone_id()) || !stall_under_player()) return blocked(-1, eq(files_->strings, 6743));
     TraderBegin b;
     int n = 0;
     for (std::size_t i = 0; i < trader_.slots.size(); ++i) {
@@ -399,7 +399,7 @@ int GameConnection::trader_start() {
         s.active = true;
         ++n;
     }
-    if (n == 0) return blocked(-2, eq(strings_, 6754));
+    if (n == 0) return blocked(-2, eq(files_->strings, 6754));
     if (!send_zone(encode(b))) {
         for (auto& s : trader_.slots) s.active = false;
         return blocked(0, "Could not send Begin Trader to the server.");
@@ -430,7 +430,7 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
     // CBazaarWnd::HandleTraderMsg @0x63c450 (HandleWorldMessage_Bazaar; action 21 there).
     switch (m.action) {
     case kTraderEnd:
-        bazaar_text(13, eq(strings_, 6741));
+        bazaar_text(13, eq(files_->strings, 6741));
         system(6741);
         trader_.trader = false;
         trader_.start_pending = false;
@@ -451,10 +451,10 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
                                        [&](const auto& item) { return item.serial == request.update.serial; });
         if (slot != trader_.slots.end()) {
             switch (m.word1) {
-            case 0: slot->active = false; bazaar_text(15, eq(strings_, 6733)); break;
-            case 1: slot->active = true; bazaar_text(15, eq(strings_, 6736, {slot->name})); break;
-            case 2: slot->active = false; bazaar_text(15, eq(strings_, 6735, {slot->name})); break;
-            case 3: slot->active = true; bazaar_text(15, eq(strings_, 6734, {slot->name})); break;
+            case 0: slot->active = false; bazaar_text(15, eq(files_->strings, 6733)); break;
+            case 1: slot->active = true; bazaar_text(15, eq(files_->strings, 6736, {slot->name})); break;
+            case 2: slot->active = false; bazaar_text(15, eq(files_->strings, 6735, {slot->name})); break;
+            case 3: slot->active = true; bazaar_text(15, eq(files_->strings, 6734, {slot->name})); break;
             default: break;
             }
         }
@@ -466,12 +466,12 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
         if (m.sale && m.sale->sub_action == 0) {
             // "%1 purchased %2 %3 for (%4)." and the cash register (wave 0x8a).
             std::int64_t total = static_cast<std::int64_t>(m.sale->price) * m.sale->quantity;
-            bazaar_text(15, eq(strings_, 6744, {m.sale->buyer_name, std::to_string(m.sale->quantity), m.sale->item_name,
+            bazaar_text(15, eq(files_->strings, 6744, {m.sale->buyer_name, std::to_string(m.sale->quantity), m.sale->item_name,
                                                 game::coin_compact(total)}));
             SoundCue c;
             c.kind = SoundCue::Kind::Wave;
             c.spell = 0x8a;
-            sound_cues_.push_back(c);
+            presentation_.sound_cues.push_back(c);
         }
         trader_reconcile();
         break;
@@ -480,7 +480,7 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
         if (trader_lists_pending_ > 0) --trader_lists_pending_;
         const bool recovered = trader_price_barrier_ != 0 && --trader_price_barrier_ == 0;
         if (recovered) trader_price_requests_.pop_front();
-        bazaar_text(15, eq(strings_, 6737));
+        bazaar_text(15, eq(files_->strings, 6737));
         for (auto& slot : trader_.slots) slot.active = false;
         int found = 1;
         for (std::size_t i = 0; i < m.listing.size(); ++i) {
@@ -488,14 +488,14 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
             if (serial.empty() || serial.find_first_not_of('0') == std::string::npos) continue;
             auto it = std::find_if(trader_.slots.begin(), trader_.slots.end(), [&, &ser = serial](const auto& s) { return s.serial == ser; });
             if (it == trader_.slots.end()) {
-                bazaar_text(10, eq(strings_, 6739, {std::to_string(i + 1)}));
+                bazaar_text(10, eq(files_->strings, 6739, {std::to_string(i + 1)}));
             } else {
                 it->active = true;
                 if (!trader_price_pending(serial)) it->price = price;
-                bazaar_text(10, eq(strings_, 6738, {std::to_string(found++), it->name, game::coin_compact(price)}));
+                bazaar_text(10, eq(files_->strings, 6738, {std::to_string(found++), it->name, game::coin_compact(price)}));
             }
         }
-        bazaar_text(10, eq(strings_, 6740));
+        bazaar_text(10, eq(files_->strings, 6740));
         if (recovered) {
             bazaar_text(15, "Live Trader listings refreshed. Price updates can continue.");
             dispatch_trader_price();
@@ -505,7 +505,7 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
     case kTraderCustomerBrowsing: {
         auto it = world_.spawns.find(m.word1);
         if (it != world_.spawns.end()) {
-            bazaar_text(15, eq(strings_, 6745, {it->second.name}));
+            bazaar_text(15, eq(files_->strings, 6745, {it->second.name}));
             trader_.customers.push_back(it->second.name);
         }
         break;
@@ -513,18 +513,18 @@ void GameConnection::handle_trader_message(const TraderMessage& m) {
     case kTraderAck2:
         trader_.start_pending = false;
         if (m.word1 == 0) {
-            bazaar_text(13, eq(strings_, 6742));
+            bazaar_text(13, eq(files_->strings, 6742));
             trader_.trader = true;
             trader_list();
         } else if (m.word1 == 12) {
-            bazaar_text(13, eq(strings_, 6743));
+            bazaar_text(13, eq(files_->strings, 6743));
         } else {
             system(m.word1 == 10 ? 784 : m.word1 == 5 ? 786 : 785);
         }
         break;
     case kTraderItemMessage:
-        if (m.code21 == 1) bazaar_text(15, eq(strings_, 6735, {m.name}));
-        else if (m.code21 == 2) bazaar_text(15, eq(strings_, 6736, {m.name}));
+        if (m.code21 == 1) bazaar_text(15, eq(files_->strings, 6735, {m.name}));
+        else if (m.code21 == 2) bazaar_text(15, eq(files_->strings, 6736, {m.name}));
         break;
     default:
         break;
@@ -611,7 +611,7 @@ void GameConnection::handle_trader_purchase(const TraderBuy& in) {
                 SoundCue c;
                 c.kind = SoundCue::Kind::Wave;
                 c.spell = kCashRegisterSound;
-                sound_cues_.push_back(c);
+                presentation_.sound_cues.push_back(c);
             }
             system(1437, {game::money_words(total), merchant_ ? merchant_->name : b.seller_name}, kMerchantsColour);
         }
@@ -955,7 +955,7 @@ void GameConnection::barter_item_search(const std::string& text) {
     barter_reset_editor();
     w.item_results.clear();
     send_zone(encode_buyer_item_search(text.substr(0, 63)));
-    barter_status(15, eq(strings_, 6057, {text}));
+    barter_status(15, eq(files_->strings, 6057, {text}));
     w.last_search = fast_time();
 }
 
@@ -1092,7 +1092,7 @@ void GameConnection::barter_create_line() {
     else if (w.editor.trade_items.empty() && w.editor.cost == 0) refused = 6123;
     else if (w.free_slot() < 0) refused = 6124;
     if (refused) {
-        barter_status(15, eq(strings_, refused), false);
+        barter_status(15, eq(files_->strings, refused), false);
         return;
     }
     int slot = w.free_slot();
@@ -1110,7 +1110,7 @@ void GameConnection::barter_modify_line() {
     if (w.editor.quantity < 1) refused = 6122;
     else if (w.editor.trade_items.empty() && w.editor.cost == 0) refused = 6123;
     if (refused) {
-        barter_status(15, eq(strings_, refused), false);
+        barter_status(15, eq(files_->strings, refused), false);
         return;
     }
     barter_send_line(w.editor);
@@ -1152,7 +1152,7 @@ void GameConnection::barter_list_lines() {
     barter_status(0, "Listing Active Lines:");
     for (const auto& l : barter_window_.lines)
         if (l.enabled && l.toggle)
-            barter_status(0, eq(strings_, 6066, {std::to_string(l.quantity), l.item_name, game::buy_line_price_text(l)}));
+            barter_status(0, eq(files_->strings, 6066, {std::to_string(l.quantity), l.item_name, game::buy_line_price_text(l)}));
 }
 
 void GameConnection::barter_start_stop() {
@@ -1175,7 +1175,7 @@ void GameConnection::barter_update_welcome(const std::string& text) {
     w.welcome_changed = false;
     w.welcome = text.substr(0, 255);
     if (w.buyer_mode && in_zone_before_exit()) send_zone(encode_buyer_welcome(w.welcome));
-    barter_status(0, eq(strings_, 6069, {w.welcome}));
+    barter_status(0, eq(files_->strings, 6069, {w.welcome}));
     auto path = own_files().barter_lines();
     if (path.empty()) return;
     IniFile ini;
@@ -1510,7 +1510,7 @@ void GameConnection::handle_barter(const AppPacket& p) {
                         barter_start_stop();
                         return;
                     }
-        barter_status(0, eq(strings_, 6058));
+        barter_status(0, eq(files_->strings, 6058));
         send_zone(encode_buyer_welcome(w.welcome));
         std::vector<BuyLine> lines;
         for (const auto& l : w.lines)
@@ -1519,7 +1519,7 @@ void GameConnection::handle_barter(const AppPacket& p) {
         break;
     }
     case kBuyerModeOff:
-        barter_status(0, eq(strings_, 6059));
+        barter_status(0, eq(files_->strings, 6059));
         w.buyer_mode = false;
         break;
     case kBuyerRemoveItem:
@@ -1551,7 +1551,7 @@ void GameConnection::handle_barter(const AppPacket& p) {
         }
         break;
     case kBuyerBrowsingBuyLine:
-        if (auto name = decode_buyer_browsing(p)) barter_status(0, eq(strings_, 6060, {*name}));
+        if (auto name = decode_buyer_browsing(p)) barter_status(0, eq(files_->strings, 6060, {*name}));
         break;
     case kBuyerGreeting:
         // 6070 "%1 greets you, '%2'" with a text, else 788 "%1 greets you warmly." (colour 0x111).
@@ -1618,7 +1618,7 @@ void GameConnection::handle_buyer_items(const AppPacket& p) {
             SoundCue c;
             c.kind = SoundCue::Kind::Wave;
             c.spell = kCashRegisterSound;
-            sound_cues_.push_back(c);
+            presentation_.sound_cues.push_back(c);
             chat(ChatEvent::Kind::System, game::barter_report("You've sold ", " to ", sale.line, sale.buyer_name, count), 0, 0x114);
         } else if (sale.result != kBarterNoResult) {
             std::string text;
@@ -1666,7 +1666,7 @@ void GameConnection::handle_buyer_items(const AppPacket& p) {
         SoundCue c;
         c.kind = SoundCue::Kind::Wave;
         c.spell = kCashRegisterSound;
-        sound_cues_.push_back(c);
+        presentation_.sound_cues.push_back(c);
         barter_status(0, game::barter_report("You've bought ", " from ", sale.line, sale.seller_name, count));
         if (w.open) w.inventory = game::barter_window_inventory(inventory_);
         break;

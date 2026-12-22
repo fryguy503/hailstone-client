@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/actor_emitters.h"
 
 #include <algorithm>
@@ -13,8 +14,11 @@
 #include "core/log.h"
 #include "core/worker_pool.h"
 #include "game/mechanics/anim_select.h"
+#include "render/particle_renderer.h"
 
 namespace hailstone::app {
+
+ActorEmitters::~ActorEmitters() = default;
 
 namespace {
 // eqgame's animation table (0xaae3d8): the standing and idle animations.
@@ -32,9 +36,8 @@ ActorEmitters::ActorEmitters(std::vector<assets::EmitterDefinition> definitions,
                              bool async)
     : particles_(std::move(definitions)), heights_(std::move(heights)), async_(async) {}
 
-ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
-                             bool scene)
-    : vk_(&vk), game_(&game), shader_dir_(shader_dir), scene_(scene), async_(scene) {
+ActorEmitters::ActorEmitters(const GameDir& game, bool scene)
+    : game_(&game), scene_(scene), async_(scene) {
     try {
         if (auto data = game.read("actoremittersnew.edd")) particles_ = game::ParticleSystem(assets::parse_edd(*data));
     } catch (const std::exception& e) {
@@ -50,18 +53,33 @@ ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const s
     initial_density_ = settings_.density;
     if (auto moddat = game.read("Resources/moddat.ini"))
         heights_ = game::parse_height_tables({}, std::string_view(reinterpret_cast<const char*>(moddat->data()), moddat->size()));
-    // The scene's renderer is made now, so the first emitter in the world costs no hitch; an item preview's only when
-    // its item has an emitter: each renderer maps its own vertex ring (about 17 MB), and most items have none.
-    if (!particles_.empty() && scene) renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir, scene);
 }
 
-void ActorEmitters::set_texture_reader(render::ParticleRenderer::TextureReader reader, bool any_thread) {
+ActorEmitters::ActorEmitters(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
+                             bool scene)
+    : ActorEmitters(game, scene) {
+    vk_ = &vk;
+    shader_dir_ = shader_dir;
+    // The scene's renderer is made now, so the first emitter in the world costs no hitch; an item preview's only when
+    // its item has an emitter: each renderer maps its own vertex ring (about 17 MB), and most items have none.
+    if (!particles_.empty() && scene) renderer_ = render::make_scene_resource<render::ParticleRenderer>(vk, game, shader_dir, scene);
+}
+
+ActorEmitters::ActorEmitters(render::Renderer& renderer, const GameDir& game) : ActorEmitters(game, true) {
+    portable_renderer_ = &renderer;
+    if (!particles_.empty()) portable_ = std::make_unique<render::PortableParticles>(renderer, game);
+}
+
+void ActorEmitters::set_texture_reader(TextureReader reader, bool any_thread) {
     texture_reader_ = std::move(reader);
     texture_reader_any_thread_ = any_thread;
     if (cloud_renderer_) cloud_renderer_->set_texture_reader(texture_reader_, texture_reader_any_thread_);
+    // Made again with the new reader at the next prepare; its loader runs on its own thread, so any reader is fine.
+    cloud_portable_.reset();
 }
 
 std::optional<glm::vec3> ActorEmitters::texture_color(const std::string& name, bool cloud) const {
+    if (const auto* portable = cloud ? cloud_portable_.get() : portable_.get()) return portable->texture_color(name);
     const auto* renderer = cloud ? cloud_renderer_.get() : renderer_.get();
     return renderer ? renderer->texture_color(name) : std::nullopt;
 }
@@ -402,6 +420,8 @@ void ActorEmitters::update(float dt, std::span<const Actor> actors, const BoneWo
     }
     if (renderer_) renderer_->request_textures(particles_);
     if (cloud_renderer_) cloud_renderer_->request_textures(clouds_);
+    if (portable_) portable_->request_textures(particles_);
+    if (cloud_portable_) cloud_portable_->request_textures(clouds_);
     if (!async_) prepare();
 }
 
@@ -409,14 +429,24 @@ void ActorEmitters::prepare() {
     finish();
     if (renderer_) renderer_->upload_textures();
     else if (!particles_.emitters().empty() && vk_ && game_) {
-        renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
+        renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
         renderer_->request_textures(particles_);
     }
     if (cloud_renderer_) cloud_renderer_->upload_textures();
     else if (!clouds_.emitters().empty() && vk_ && game_) {
-        cloud_renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
+        cloud_renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_, scene_);
         cloud_renderer_->set_texture_reader(texture_reader_, texture_reader_any_thread_);
         cloud_renderer_->request_textures(clouds_);
+    }
+    if (portable_) portable_->upload_textures();
+    else if (!particles_.emitters().empty() && portable_renderer_ && game_) {
+        portable_ = std::make_unique<render::PortableParticles>(*portable_renderer_, *game_);
+        portable_->request_textures(particles_);
+    }
+    if (cloud_portable_) cloud_portable_->upload_textures();
+    else if (!clouds_.emitters().empty() && portable_renderer_ && game_) {
+        cloud_portable_ = std::make_unique<render::PortableParticles>(*portable_renderer_, *game_, texture_reader_);
+        cloud_portable_->request_textures(clouds_);
     }
 }
 
@@ -456,6 +486,18 @@ void ActorEmitters::draw(const render::FrameInfo& frame, const glm::mat4& view_p
     finish();
     if (renderer_) renderer_->draw(frame, view_proj, view, particles_, glow, {}, modern);
     if (cloud_renderer_) cloud_renderer_->draw(frame, view_proj, view, clouds_, glow, {}, modern);
+}
+
+void ActorEmitters::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
+                           bool modern) {
+    finish();
+    if (portable_) portable_->append(draws, view_proj, view, particles_, modern);
+    if (cloud_portable_) cloud_portable_->append(draws, view_proj, view, clouds_, modern);
+}
+
+void ActorEmitters::wait_idle() {
+    if (portable_) portable_->wait_idle();
+    if (cloud_portable_) cloud_portable_->wait_idle();
 }
 
 void ActorEmitters::set_density(float density) {

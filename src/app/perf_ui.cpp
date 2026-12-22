@@ -24,7 +24,7 @@
 #include "platform/process.h"
 #include "render/actor_renderer.h"
 #include "render/object_renderer.h"
-#include "render/vk_context.h"
+#include "render/display.h"
 #include "render/zone_renderer.h"
 
 namespace hailstone::app {
@@ -451,8 +451,7 @@ void PerfUi::draw(const PerfInputs& in) {
         ms[i] = frame_ms_[(head_ + kFrames - count_ + i) % kFrames];
         outcomes[i] = outcomes_[(head_ + kFrames - count_ + i) % kFrames];
     }
-    const std::optional<render::FrameGenStats> fg =
-        in.gpu ? std::optional<render::FrameGenStats>(in.gpu->frame_gen_stats()) : std::nullopt;
+    const auto fg = in.gpu ? in.gpu->frame_gen_stats() : render::FrameGenStats{};
     const FrameRates rates = frame_rates(ms, outcomes);
 
     if (!ms.empty()) {
@@ -468,7 +467,7 @@ void PerfUi::draw(const PerfInputs& in) {
                           static_cast<float>(worst);
         float last = ms.back();
 
-        if ((fg && fg->active) || rates.displayed_fps != rates.rendered_fps)
+        if (fg.active || rates.displayed_fps != rates.rendered_fps)
             ImGui::Text("%.1f FPS rendered, %.1f displayed  (%.2f ms/update)", rates.rendered_fps,
                         rates.displayed_fps, avg);
         else
@@ -495,11 +494,11 @@ void PerfUi::draw(const PerfInputs& in) {
                           "to the log with where its time went.",
                           static_cast<double>(std::max(20.0f, baseline_.typical_ms * 2.5f)));
 
-    if (fg && (fg->requested || fg->active) &&
+    if ((fg.requested || fg.active) &&
         ImGui::CollapsingHeader("Frame generation", ImGuiTreeNodeFlags_DefaultOpen) &&
         ImGui::BeginTable("framegen", 2, kTable)) {
-        if (!fg->active) {
-            row("State", "%s", fg->no_motion ? "off: the upscaler running is FSR 1, which has no motion to follow\n(a new upscaler, Temporal or AMD FSR 3.1, takes effect at the next start)"
+        if (!fg.active) {
+            row("State", "%s", fg.no_motion ? "off: the upscaler running is FSR 1, which has no motion to follow\n(a new upscaler, Temporal or AMD FSR 3.1, takes effect at the next start)"
                                              : "asked for, not running (no 3D scene yet)");
         } else {
             row("State", "on");
@@ -512,24 +511,24 @@ void PerfUi::draw(const PerfInputs& in) {
                     rates.submitted);
                 row("Presented", "%.1f real, %.1f repeated per second", rates.real_fps, rates.repeated_fps);
             }
-            row("  total", "%llu generated, %llu real frames", static_cast<unsigned long long>(fg->generated),
-                static_cast<unsigned long long>(fg->real));
+            row("  total", "%llu generated, %llu real frames", static_cast<unsigned long long>(fg.generated),
+                static_cast<unsigned long long>(fg.real));
             row("  repeated", "%llu at cuts and camera snaps; %llu skipped, no free image",
-                static_cast<unsigned long long>(fg->skipped_cut),
-                static_cast<unsigned long long>(fg->skipped_no_image));
-            row("Pacing", "%s, %u images (min %u), %s", fg->present_mode, fg->images, fg->min_images,
-                fg->waits ? "paced" : "unpaced: too few images");
-            row("  vsync wait", "%.2f ms last frame (in Present)", static_cast<double>(fg->pacing_wait_ms));
-            if (fg->gpu_ms >= 0.0f)
+                static_cast<unsigned long long>(fg.skipped_cut),
+                static_cast<unsigned long long>(fg.skipped_no_image));
+            row("Pacing", "%s, %u images (min %u), %s", fg.present_mode, fg.images, fg.min_images,
+                fg.waits ? "paced" : "unpaced: too few images");
+            row("  vsync wait", "%.2f ms last frame (in Present)", static_cast<double>(fg.pacing_wait_ms));
+            if (fg.gpu_ms >= 0.0f)
                 row("GPU", "%.3f ms (motion, in-between, 2 composites)",
-                    static_cast<double>(fg->gpu_ms));
+                    static_cast<double>(fg.gpu_ms));
             else
                 row("GPU", "not measured yet (or no timestamps)");
-            if (fg->gpu_real_ms >= 0.0f)
-                row("  real alone", "%.3f ms (its composite)", static_cast<double>(fg->gpu_real_ms));
+            if (fg.gpu_real_ms >= 0.0f)
+                row("  real alone", "%.3f ms (its composite)", static_cast<double>(fg.gpu_real_ms));
         }
         ImGui::EndTable();
-        if (fg->active)
+        if (fg.active)
             ImGui::TextDisabled("The graph and phases are updates; the vsync wait for the in-between frame's\n"
                                 "image is in Present.");
     }
@@ -740,11 +739,11 @@ void PerfUi::draw(const PerfInputs& in) {
             row("GPU", "%s", in.gpu->gpu_name().c_str());
             const auto heaps = in.gpu->heap_use();
             for (std::size_t h = 0; h < heaps.size(); ++h) {
-                const render::VkContext::HeapUse& b = heaps[h];
+                const render::HeapUse& b = heaps[h];
                 if (b.usage == 0 && b.allocated == 0) continue;
                 char label[48];
                 std::snprintf(label, sizeof label, "Heap %zu (%s%s)", h, b.device_local ? "VRAM" : "system",
-                              in.gpu->caps().memory_budget ? "" : ", estimated");
+                              in.gpu->memory_budget() ? "" : ", estimated");
                 row(label, "%s of %s budget; %s in %u allocations", bytes_text(static_cast<double>(b.usage)).c_str(),
                     bytes_text(static_cast<double>(b.budget)).c_str(),
                     bytes_text(static_cast<double>(b.allocated)).c_str(), b.allocations);

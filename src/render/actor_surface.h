@@ -120,6 +120,43 @@ inline float actor_surface_token(std::uint32_t index, bool lit, bool fog) {
     return static_cast<float>(index | (lit ? 0u : kActorMaterialUnlit) | (fog ? 0u : kActorMaterialNoFog));
 }
 
+// ActorPush::material.w: bit 0 the part takes the view's fog range (shaders/actor_view.glsl), bit 1 an armour piece
+// (assets::Material::armor; shaders/actor.frag's Armor Minimum Brightness).
+constexpr std::uint32_t kActorPartFog = 1;
+constexpr std::uint32_t kActorPartArmor = 2;
+inline float actor_part_flags(bool fog, bool armor) {
+    return static_cast<float>((fog ? kActorPartFog : 0u) | (armor ? kActorPartArmor : 0u));
+}
+
+// Armor Minimum Brightness's gain (display.armor_min_brightness; shaders/actor.frag armor_brightness_gain, line for
+// line): how many times the light on armour grows for `shown`, its blurred colour times its light, to reach `level` in
+// luminance. 1 when it already does; at most kArmorBrightnessMaxGain, so a nearly black piece is not blown up.
+constexpr float kArmorBrightnessMaxGain = 32.0f;
+constexpr int kMaxArmorMinBrightness = 50; // display.armor_min_brightness, percent
+inline float armor_brightness_gain(const glm::vec3& shown, float level) {
+    const float luminance = glm::dot(shown, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    return glm::clamp(level / glm::max(luminance, 1e-4f), 1.0f, kArmorBrightnessMaxGain);
+}
+
+// Dye Boost (display.dye_boost, Hailstone's own; the modern look): an armour tint `argb` (0xAARRGGBB, high byte 0 =
+// none) darker than `percent` % of mid grey (128) in luminance is scaled up to it, its hue kept: the original's
+// darkest dyes read nearly black under the modern lighting's darker places. At most 4 times, and no channel past
+// 255. 0 leaves every tint as it is.
+inline std::uint32_t boosted_dye(std::uint32_t argb, int percent) {
+    if (percent <= 0 || (argb >> 24) == 0) return argb;
+    const float r = static_cast<float>((argb >> 16) & 0xffu), g = static_cast<float>((argb >> 8) & 0xffu),
+                b = static_cast<float>(argb & 0xffu);
+    const float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    const float target = 1.28f * static_cast<float>(std::min(percent, 100));
+    const float brightest = std::max({r, g, b});
+    if (!(luminance > 0.0f) || luminance >= target) return argb;
+    const float scale = std::min({target / luminance, 4.0f, 255.0f / brightest});
+    const auto channel = [scale](float c) {
+        return static_cast<std::uint32_t>(std::clamp(std::lround(c * scale), 0L, 255L));
+    };
+    return (argb & 0xff000000u) | channel(r) << 16 | channel(g) << 8 | channel(b);
+}
+
 inline bool has_actor_surface(const assets::EffectParams& effect) {
     return !effect.normal_map.empty() || !effect.coverage_map.empty() || effect.specular || effect.reflective;
 }

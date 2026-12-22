@@ -43,6 +43,10 @@ public:
     // while textures load on other threads (a character's own settings change the pack at zone-in): the new index
     // is built aside and swapped in, and a lookup keeps the index it started with.
     void set_folder(const std::filesystem::path& folder);
+    // The pack a setting names (a character's own settings, a box shown): nothing when it is the one in use; the one
+    // before again, with its generation, when it is that one, so what was read of it (m2/, the archives) is used
+    // again instead of read anew; else set_folder.
+    void use_folder(const std::filesystem::path& folder);
     std::filesystem::path folder() const { return index()->folder; }
     std::size_t size() const { return index()->files.size(); }
     // Goes up at every set_folder, the same folder again included: what reads more of the pack (m2/, an
@@ -79,6 +83,7 @@ private:
     std::uint64_t generations_ = 0; // guarded by mutex_
 
     std::shared_ptr<const Index> index_ = std::make_shared<const Index>();
+    std::shared_ptr<const Index> before_; // the index before set_folder's last, for use_folder; guarded by mutex_
     std::atomic<bool> material_maps_{true};
     std::atomic<std::size_t> applied_{0};
 };

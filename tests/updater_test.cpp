@@ -848,7 +848,7 @@ TEST_CASE("update install: Windows replaces the running program and loaded DLLs 
     fs::copy_file(build / "hailstone_update_probe.exe", client);
     // The same program runs each stage, including the first start after the rollback.
     std::map<std::string, std::string> files{{"hailstone.exe", get(client)}, {"shaders/test.spv", "updated"}};
-    for (const auto* name : {"SDL3.dll", "zlib1.dll"}) {
+    for (const auto* name : {"hailstone_runtime.dll", "SDL3.dll", "zlib1.dll"}) {
         if (!fs::exists(build / name)) continue; // A statically linked dependency has no DLL.
         fs::copy_file(build / name, inst / name);
         files.emplace(name, get(inst / name));

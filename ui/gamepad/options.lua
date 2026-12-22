@@ -944,6 +944,7 @@ local PAGES = {
     local list = table.pack(
       optionRow("Display mode", "window_mode", { "Windowed", "Borderless", "Fullscreen" }),
       resolutionRow(),
+      optionRow("Renderer on next start", "renderer", API.settings.OptionChoices("renderer")),
       optionRow("Vertical sync", "vsync", { "Off", "On", "Adaptive" }),
       optionRow("Frame rate limit", "max_fps", FPS_NAMES, FPS),
       optionRow("Background frame rate", "background_fps", BG_FPS_NAMES, BG_FPS),
@@ -1004,6 +1005,8 @@ local PAGES = {
       optionRow("Carried light reach", "carried_light_reach", { 25, 200, 25, " %" }),
       optionRow("Carried light stacking", "carried_light_stacking", { 0, 100, 10, " %" }),
       optionRow("Character effect lights", "character_effect_lights", { 0, 32, 4, "" }),
+      optionRow("Armor min brightness", "armor_min_brightness", { 0, 50, 5, " %" }),
+      optionRow("Dye boost", "dye_boost", { 0, 100, 10, " %" }),
       optionRow("Infravision strength", "infravision_strength", { 0, 100, 10, " %" }),
       optionRow("Ultravision strength", "ultravision_strength", { 0, 100, 10, " %" }),
       optionRow("Max camera zoom", "max_camera_distance", { 10, 150, 10, " units" }),

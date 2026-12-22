@@ -322,6 +322,11 @@ struct Automation::Impl {
     }
 };
 
+void* Automation::plugin_imgui_context() const {
+    const Impl& m = *impl_;
+    return m.env.imgui_context ? m.env.imgui_context() : static_cast<void*>(ImGui::GetCurrentContext());
+}
+
 Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     Impl& m = *impl_;
     m.env = std::move(env);
@@ -424,6 +429,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
     if (m.env.actors_network && !m.env.data_dir.empty()) {
         net::actors::MeshOptions mesh;
         mesh.dir = m.env.data_dir / "actors";
+        mesh.wake = m.env.wake;
         std::string why;
         actor_network = net::actors::MeshNetwork::open(std::move(mesh), why);
         if (!actor_network) log::warn("actors: scripts reach only this client: {}", why);
@@ -499,7 +505,7 @@ Automation::Automation(AutomationEnv env) : impl_(std::make_unique<Impl>()) {
             else c->send_zone_packet(p);
         }
     };
-    ne.imgui_context = [] { return static_cast<void*>(ImGui::GetCurrentContext()); };
+    ne.imgui_context = [this] { return plugin_imgui_context(); };
     ne.extensions = m.extensions.get();
     ne.ui = &m.plugin_ui;
     ne.nameplates = &m.nameplates;

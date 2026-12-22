@@ -10,6 +10,7 @@
 #include "app/actions_ui.h"
 #include "app/group_ui.h"
 #include "core/config.h"
+#include "core/file_writer.h"
 #include "game/spells.h"
 #include "game/world_state.h"
 #include "scratch_dir.h"
@@ -115,6 +116,28 @@ TEST_CASE("Socials: a running social stops when another character enters the wor
     CHECK(actions.current_social() == 4);
     actions.enter_zone(scratch.path() / "second.ini");
     CHECK(actions.current_social() == -1);
+}
+
+TEST_CASE("Hot buttons: read only (a box shown) keeps a change unsaved, and never writes the character's file") {
+    test::ScratchDir scratch("actions_read_only");
+    const std::filesystem::path file = scratch.path() / "hotbuttons.ini";
+    Config config;
+    {
+        app::ActionsUi actions(config, scratch.path() / "hailstone.ini");
+        actions.set_read_only(true);
+        actions.enter_zone(file);
+        game::HotButton b;
+        b.type = game::HotButtonType::Social;
+        b.slot = 2;
+        actions.set_hot_button(0, 1, b);
+        CHECK_FALSE(actions.save_if_due(10'000));
+        CHECK_FALSE(actions.save_if_due(10'000 + app::ActionsUi::kSaveDelayMs)); // (dropped, not saved)
+        actions.enter_zone(file);
+        actions.save_character();
+        actions.set_hot_button(0, 2, b); // (and at the end: the destructor)
+    }
+    core::file_writer().flush();
+    CHECK_FALSE(std::filesystem::exists(file));
 }
 
 TEST_CASE("Hot buttons: changes are saved once they have waited, at once on zoning and at the end; not a page flip") {

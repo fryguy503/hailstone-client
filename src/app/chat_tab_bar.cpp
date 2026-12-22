@@ -255,6 +255,14 @@ int ChatTabMenu(lua_State* L) {
     auto* host = modern_chat_host(L, slot);
     if (!host || !host->context_menus()) return 0;
     const auto group = tabs::group(slot);
+    // A box shown: its menu, opened in the box where this popup is (the chat settings are the box's); this one closes.
+    if (group.selected && host->box_chat_menu) {
+        const ImVec2 at = ImGui::GetWindowPos();
+        if (host->box_chat_menu(group.selected, true, at.x, at.y)) {
+            ImGui::CloseCurrentPopup();
+            return 0;
+        }
+    }
     if (group.selected) draw_menu_rows(chat_context_rows(group.selected, ChatMenuStyle::Shortcuts));
     return 0;
 }

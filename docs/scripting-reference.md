@@ -205,7 +205,7 @@ the clean name.
 | `BuffsPopulated` | bool | its buffs are known: always for the player, and for the target once the server sent OP_TargetBuffs |
 | `BuffCount` | int | |
 | `Buff[n\|name]` | `buff` | the nth buff, or one by name (exact first, else a part of it; `=name` exact only). With no index, the count |
-| `MyBuff[n\|name]` | `buff` | the same, counting only buffs the player cast |
+| `MyBuff[n\|name]` | `buff` | the same, counting only buffs the player cast: by the caster's spawn id when known, otherwise by the caster's name (ignoring case) as the target and pet buff windows give it; a buff with no caster is not the player's |
 | `BuffDuration[n\|name]`, `MyBuffDuration[n\|name]` | `timestamp` | time left on that buff |
 | `Mezzed`, `Charmed`, `Feared`, `Rooted`, `Snared`, `Slowed`, `Silenced`, `Poisoned`, `Diseased`, `Cursed`, `Corrupted` | `buff` | the buff that puts it in that state; NULL when none does (below) |
 | `Aggressive` | bool | its PlayerState has 4 or 8, as MQ tests it |
@@ -1011,7 +1011,7 @@ there are no entries. Missing the required permission still raises an error.
 | `spawns()` | every spawn in the zone as such tables, in an array sorted by id |
 | `spell(id)` | `{id, name, class_level (16 entries, 255 cannot use), timer_id, cast_time, recovery_time, recast_time (ms), mana, target_type, skill, is_skill, gem_icon, range, ae_range, push_back, duration_formula, duration_cap (ticks), spell_type, resist, resist_adj, spell_icon, category, subcategory, cast_on_you, cast_on_other, wear_off, effects}`. `effects` has 12 1-based `{effect, base, base2, max, formula}` entries; all raw record values |
 | `item(slot [, sub])` or `item{type, slot, sub, aug}` | `{id, name, type, item_class, classes, races, icon, stack, charges, req_level, bag_slots, click_spell, scroll_spell}`. An item with a click effect adds `click_type, click_level, click_cast_time (ms), click_recast (s), click_recast_type, click_max_charges (-1 unlimited), click_ready_in (s, 0 ready)`. `sub` is the place in a bag, from 0 |
-| `buff(i)` | `{spell_id, tics, level, caster_id}` for buff slot i (1-based), or nil when the slot is empty; `tics` is as the server last sent it, negative for a permanent buff |
+| `buff(i)` | `{spell_id, tics, level, caster_id}` for buff slot i (1-based), or nil when the slot is empty; `tics` is as the server last sent it, negative for a permanent buff; `caster_id` 0 means the caster is not known |
 | `xtarget(i)` | `{type, status, spawn_id, name}` for extended target slot i (1-based) |
 | `raid()` | the raid roster as columnar tables: `active, locked, loot_type, count, leader, target, spawn_id[], name[], group[], flags[], level[], class[], pct_hp[], pct_mana[], pct_endurance[], pet_spawn_id[], pet_pct_hp[], x[], y[], z[], distance[]` (1-based; `leader`/`target` 0 for none; `-1` an unknown percentage). `flags` are the `HS_BULK_RAID_*` bits, also `hailstone.RAID_LEADER`, `RAID_GROUP_LEADER`, `RAID_MAIN_ASSIST`, `RAID_MARKER`, `RAID_WAYPOINTER`, `RAID_LOOTER`, `RAID_PRESENT` and `RAID_ME` |
 | `eqstr(id, ...)` | a game string (eqstr_us.txt) with `%1`, `%2`, ... filled; nil when there is none |
@@ -1827,6 +1827,7 @@ achievement and reward-selection APIs.
 | ZoneName | ([with_entry]) → long, short [, entry] | Current zone. Pass `true` for the zone entry counter, which is nil outside the world. | — |
 | GameTime | () → hour, minute \| nothing | Game clock | — |
 | MapAutoZ | ([on [, above [, below]]]) → on, above, below | Auto Z setting (get or set) | commands |
+| MapAutoZHide | ([hide]) → hide | Hide what Auto Z would fade (get or set, default false) | commands |
 | AtlasIndex | () → {pages={{file,title,parent}}, zones={{zone,name,page,x0,y0,x1,y1,id,expansion,allowed}}} | Atlas index | — |
 | AtlasPageData | (file) → {width, height, background, bgw, bgh, images, labels, links, errors} \| nil | One atlas page | — |
 | AtlasTexture | (file) → tex, w, h \| nil | Atlas picture | — |

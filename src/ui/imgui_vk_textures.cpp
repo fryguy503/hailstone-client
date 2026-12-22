@@ -4,15 +4,44 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include <imgui_impl_vulkan.h>
+
 #include "core/log.h"
+#include "render/gpu.h"
+#include "render/vk_context.h"
+#include "render/vulkan/ui_resources.h"
+#include "ui/scene_services.h"
 #include "ui/descriptor_pool_book.h"
 
 namespace hailstone::ui {
 
 namespace {
+
+// The attachment format must outlive ImGui's backend initialization.
+class ImGuiVulkanBackend final : public SceneImGui {
+public:
+    void attach(render::VkContext& vk) override;
+    void release(render::VkContext& vk) override;
+    void new_frame(render::VkContext& vk) override;
+    bool draw(ImDrawData& data, const render::FrameInfo& frame) override;
+
+private:
+    VkFormat color_format_ = VK_FORMAT_UNDEFINED;
+    std::uint32_t min_images_ = 0;
+};
+
+thread_local bool vulkan_backend_failed = false;
+
+void check_vk(VkResult r) {
+    if (r == VK_SUCCESS) return;
+    vulkan_backend_failed = true;
+    log::error("imgui vulkan backend: VkResult {}", static_cast<int>(r));
+}
 
 // Sets per pool: the stock UI's art (ui/ui_textures.h), the item and spell icon sheets and the browser's tabs fit in a
 // few.
@@ -59,6 +88,59 @@ VkResult allocate(State& s, VkDescriptorPool pool, VkDescriptorSet& set) {
 }
 
 } // namespace
+
+void ImGuiVulkanBackend::attach(render::VkContext& vk) {
+    // The backend's own textures (the font atlas, made again as it grows).
+    // Client textures come from the separate, growing descriptor pools below.
+    constexpr std::uint32_t kBackendSets = 32;
+
+    // The UI draws in the frame's overlay pass (render::VkContext::begin_overlay):
+    // the swapchain image, one sample, no depth.
+    color_format_ = vk.color_format(); // the backend keeps a pointer to it
+    min_images_ = vk.min_image_count();
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = VK_API_VERSION_1_3;
+    info.Instance = vk.instance();
+    info.PhysicalDevice = vk.physical_device();
+    info.Device = vk.device();
+    info.QueueFamily = vk.queue_family();
+    info.Queue = vk.queue();
+    info.DescriptorPoolSize = kBackendSets;
+    info.PipelineCache = vk.pipeline_cache();
+    info.MinImageCount = min_images_;
+    // RenderDrawData rotates its buffers once per call. A cached frame can submit the HUD and both live lists.
+    info.ImageCount = std::max({vk.image_count(), 3 * render::VkContext::kFramesInFlight, min_images_});
+    info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    info.UseDynamicRendering = true;
+    info.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+    info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &color_format_;
+    info.CheckVkResultFn = check_vk;
+    if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("ImGui_ImplVulkan_Init failed");
+    init_imgui_textures(vk.device());
+}
+
+void ImGuiVulkanBackend::release(render::VkContext& vk) {
+    vk.wait_idle();
+    shutdown_imgui_textures();
+    // ImGui asks for the font atlas again once the replacement backend is up.
+    ImGui_ImplVulkan_Shutdown();
+}
+
+void ImGuiVulkanBackend::new_frame(render::VkContext& vk) {
+    const auto images = vk.min_image_count();
+    if (images != min_images_) {
+        min_images_ = images;
+        ImGui_ImplVulkan_SetMinImageCount(images);
+    }
+    ImGui_ImplVulkan_NewFrame();
+}
+
+bool ImGuiVulkanBackend::draw(ImDrawData& data, const render::FrameInfo& frame) {
+    vulkan_backend_failed = false;
+    ImGui_ImplVulkan_RenderDrawData(&data, frame.cmd);
+    return !vulkan_backend_failed;
+}
 
 void init_imgui_textures(VkDevice device) {
     State& s = state();
@@ -165,6 +247,54 @@ void remove_imgui_texture(VkDescriptorSet set) {
         vkDestroyDescriptorPool(s.device, *empty, nullptr);
         s.all.erase(std::find(s.all.begin(), s.all.end(), *empty));
     }
+}
+
+namespace {
+
+void retire_texture(render::VkContext& vk, VkDescriptorSet set, render::Texture texture, std::uint32_t frames_ahead) {
+    vk.retire([set, texture = std::move(texture), device = vk.device(), allocator = vk.allocator()]() mutable {
+        if (set) remove_imgui_texture(set);
+        texture.destroy(device, allocator);
+    }, frames_ahead);
+}
+
+VkDescriptorSet upload_texture(render::VkContext& vk, const assets::Image& image, render::Texture& texture) {
+    render::UploadBatch batch(vk);
+    texture = batch.texture(image);
+    try {
+        batch.submit();
+        return add_imgui_texture(texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    } catch (...) {
+        retire_texture(vk, VK_NULL_HANDLE, std::move(texture), 0);
+        throw;
+    }
+}
+
+} // namespace
+
+const SceneServices& scene_services() {
+    static constexpr SceneServices services{
+        .imgui = []() -> std::unique_ptr<SceneImGui> { return std::make_unique<ImGuiVulkanBackend>(); },
+        .nameplates = make_nameplates,
+        .preview = make_preview_targets,
+        .create_sampler = render::create_ui_sampler,
+        .destroy_sampler = render::destroy_ui_sampler,
+        .upload = upload_texture,
+        .destroy = [](render::VkContext& vk, VkDescriptorSet set, render::Texture& texture) {
+            if (set) remove_imgui_texture(set);
+            texture.destroy(vk.device(), vk.allocator());
+        },
+        .retire = retire_texture,
+        .add_texture = add_imgui_texture,
+        .remove_texture = remove_imgui_texture,
+        .create_web_image = render::create_web_image,
+        .destroy_web_image = render::destroy_web_image,
+        .ensure_web_staging = render::ensure_web_staging,
+        .flush_web_staging = render::flush_web_staging,
+        .destroy_web_staging = [](render::VkContext& vk, render::Buffer& buffer) { buffer.destroy(vk.allocator()); },
+        .copy_web_pixels = render::copy_web_pixels
+    };
+    return services;
 }
 
 } // namespace hailstone::ui

@@ -70,8 +70,11 @@ model's own scale. `spell_scale` changes the 10 for the pack (1: as stored). A s
 EQ's units already and is not scaled. Not measured either (docs/unknowns.md "M2 spell sizes").
 
 A pack without the file, or without `mpq`, reads no archives: its models come from loose files in `m2/` and
-`models/<zone>/` alone. The file is read each time the pack is set, with the pack's other files. Naming it opens
-nothing: the archives open the first time a model asks for them, so a client without models from them starts as
+`models/<zone>/` alone. The file is read each time the pack is set, with the pack's other files, except when a
+character's settings go back to the pack before: the last two packs stay loaded, their `m2/` tables and their
+archives or CASC install, so a window showing boxes whose characters use different packs (`display.texture_folder` in
+a character's settings) reads neither again (opening a CASC install takes seconds). A third pack lets the oldest go.
+Naming it opens nothing: the archives open the first time a model asks for them, so a client without models from them starts as
 before. An absolute folder is one machine's, so a pack given to someone else needs its `mpq` changed, unless both
 keep the archives at the same place relative to the pack.
 

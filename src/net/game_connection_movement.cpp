@@ -8,7 +8,22 @@
 
 namespace hailstone::net {
 
+bool GameConnection::keep_motion_event(box::MotionEventKind kind, std::int32_t a, std::int32_t b, const glm::vec3* at) {
+    if (!capturing_motion_) return false;
+    if (motion_events_.size() < box::kMaxMotionEvents) {
+        box::MotionEvent e{kind, a, b};
+        if (at) {
+            e.x = at->x;
+            e.y = at->y;
+            e.z = at->z;
+        }
+        motion_events_.push_back(e);
+    }
+    return true;
+}
+
 void GameConnection::report_jump(std::int32_t endurance_cost) {
+    if (keep_motion_event(box::MotionEventKind::Jump, endurance_cost)) return;
     if (!in_zone_before_exit()) return;
     send_zone(encode_jump());
     std::int64_t left = static_cast<std::int64_t>(pstatus_.endurance) - endurance_cost;
@@ -16,6 +31,8 @@ void GameConnection::report_jump(std::int32_t endurance_cost) {
 }
 
 void GameConnection::report_env_damage(std::uint32_t damage, std::uint8_t type) {
+    if (damage != 0 && keep_motion_event(box::MotionEventKind::EnvDamage, static_cast<std::int32_t>(damage), type))
+        return;
     if (!in_zone_before_exit() || world_.player_id == 0 || damage == 0) return;
     send_zone(encode(EnvDamage{world_.player_id, damage, type}));
     pstatus_.hp -= damage;
@@ -38,10 +55,12 @@ void GameConnection::report_env_damage(std::uint32_t damage, std::uint8_t type) 
 }
 
 void GameConnection::report_safe_fall() {
+    if (keep_motion_event(box::MotionEventKind::SafeFall)) return;
     if (in_zone_before_exit()) send_zone(encode_safe_fall_success());
 }
 
 void GameConnection::report_fling_landing() {
+    if (keep_motion_event(box::MotionEventKind::FlingLanding)) return;
     if (in_zone_before_exit() && world_.player_id != 0 && !pstatus_.dead && !zone_change_pending_)
         send_zone(AppPacket(kOpFlingLanding));
 }

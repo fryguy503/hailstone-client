@@ -285,7 +285,7 @@ void GameConnection::play_wave(std::uint32_t id) {
     SoundCue c;
     c.kind = SoundCue::Kind::Wave;
     c.spell = id;
-    sound_cues_.push_back(c);
+    presentation_.sound_cues.push_back(c);
 }
 
 void GameConnection::send_find(const game::FindRequest& r, bool found, bool silent) {

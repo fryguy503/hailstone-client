@@ -29,6 +29,8 @@ in a local Windows x64 build. Choose the setting for its layout:
 - `HAILSTONE_LEGACY_POPUP_UCS_PLUGIN_SHA256` for dialog slots after UCS channel selection, as in 0.7.7-bastion.3 and .4.
 - `HAILSTONE_LEGACY_POPUP_UCS_RATE_PLUGIN_SHA256` for dialog slots after the UCS rate request, as in 0.7.7-bastion.5 through 0.7.8-bastion.1.
 
+From 0.7.8-bastion.3, package the matching hailstone_runtime.dll and imgui.dll with both the client and any newly built Windows helper. The client also needs its Vulkan, Direct3D 12 and OpenGL modules in renderers/. The existing launcher helper remains compatible with the signed core package. The Windows SDK needs fxc to compile Direct3D 12 shaders.
+
 ## Configure the fork
 
 1. Push the `bastion-release` branch to `fryguy503/hailstone-client`. Tags must point to reviewed commits reachable from that branch. GitHub branch and tag rules can restrict who can publish or move release references.

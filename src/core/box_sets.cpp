@@ -64,6 +64,7 @@ void write_set(IniFile& ini, const BoxSet& set) {
         std::string flags;
         if (!e.on) flags += "off";
         if (e.minimized) flags += flags.empty() ? "min" : ",min";
+        if (e.headless) flags += flags.empty() ? "box" : ",box";
         ini.set(section, "entry" + std::to_string(i + 1),
                 field(e.username) + "|" + field(e.world) + "|" + field(e.character) + "|" + clean_box_tag(e.tag) +
                     "|" + flags);
@@ -95,6 +96,7 @@ std::optional<BoxSet> read_set(const IniFile& ini, const std::string& section) {
             for (const auto flag : split(parts[4], ',')) {
                 if (iequals(trim(flag), "off")) e.on = false;
                 if (iequals(trim(flag), "min")) e.minimized = true;
+                if (iequals(trim(flag), "box")) e.headless = true;
             }
         if (e.username.empty()) continue;
         const bool twice = std::any_of(set.entries.begin(), set.entries.end(),

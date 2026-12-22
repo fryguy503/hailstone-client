@@ -40,7 +40,7 @@ struct WorldGeometryBatchResult {
 class WorldGeometryRenderer {
 public:
     WorldGeometryRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~WorldGeometryRenderer();
+    virtual ~WorldGeometryRenderer();
     WorldGeometryRenderer(const WorldGeometryRenderer&) = delete;
     WorldGeometryRenderer& operator=(const WorldGeometryRenderer&) = delete;
 
@@ -54,8 +54,8 @@ public:
     // Recorded means vkCmdDraw was recorded for exactly this owner/tag/revision,
     // with no omitted vertices. It does not mean submitted, GPU-complete,
     // visible (geometry may be clipped/occluded/transparent), or presented.
-    WorldGeometryBatchResult record(const FrameInfo& frame, const glm::mat4& view_proj,
-                                    const game::WorldGeometryBatch& batch);
+    virtual WorldGeometryBatchResult record(const FrameInfo& frame, const glm::mat4& view_proj,
+                                            const game::WorldGeometryBatch& batch);
 
 private:
     void create_pipelines(const std::filesystem::path& shader_dir);

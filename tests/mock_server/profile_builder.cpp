@@ -59,8 +59,9 @@ AppPacket build_player_profile(const ProfileSpec& spec) {
     u32(20); for (auto t : spec.combat_ability_timers) u32(t);
     u32(20); for (auto t : spec.linked_timers) u32(t);
     u32(100); for (auto t : spec.item_recast_timers) u32(t);
-    u32(720); for (int r = 0; r < 720; ++r) u32(r == 0 ? 200 : 0xffffffffu);
-    u32(16); for (int r = 0; r < 12; ++r) u32(r == 0 ? 200 : 0xffffffffu); for (int r = 0; r < 4; ++r) u32(0xffffffffu);
+    const auto spell = [&](std::size_t r) { return r < spec.spells.size() ? spec.spells[r] : 0xffffffffu; };
+    u32(720); for (std::size_t r = 0; r < 720; ++r) u32(spell(r));
+    u32(16); for (std::size_t r = 0; r < 12; ++r) u32(spell(r)); for (int r = 0; r < 4; ++r) u32(0xffffffffu);
     u32(13); zeros32(13);
     u8(0);
     u32(42);

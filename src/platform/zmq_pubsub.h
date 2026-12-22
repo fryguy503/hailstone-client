@@ -55,6 +55,10 @@ public:
 
     // False when it was dropped (not open, or no room).
     bool publish(std::string_view topic, std::span<const std::byte> body);
+    // The same, the body handed over rather than copied when it is at least kHandOverAt bytes (ZeroMQ frees it once
+    // sent, on its own thread). The caller's vector is not to be read after.
+    static constexpr std::size_t kHandOverAt = 256;
+    bool publish(std::string_view topic, std::vector<std::byte>&& body);
     // Up to `max` messages that arrived, waiting at most wait_ms for the first or for a wake() (0: not at all).
     std::vector<Message> receive(std::size_t max, int wait_ms = 0);
 

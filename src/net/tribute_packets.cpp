@@ -85,6 +85,12 @@ std::optional<std::uint32_t> decode_tribute_timer(const AppPacket& p) {
     return decode_with(p, [](ByteReader& r) { return r.le<std::uint32_t>(); });
 }
 
+AppPacket encode_tribute_timer(std::uint32_t ms) {
+    ByteWriter w;
+    w.le(ms);
+    return make_packet(Op::TributeTimer, std::move(w));
+}
+
 std::optional<TributePoints> decode_tribute_points(const AppPacket& p) {
     if (p.data.size() < 16) return std::nullopt;
     return decode_with(p, [](ByteReader& r) {

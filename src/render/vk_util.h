@@ -1,5 +1,7 @@
 #pragma once
 
+#include "render/device_status.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
@@ -36,13 +38,6 @@ inline constexpr bool screenshot_format_supported(VkFormat f) {
     return f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_R8G8B8A8_UNORM ||
            f == VK_FORMAT_R8G8B8A8_SRGB;
 }
-
-// The GPU device was lost (VK_ERROR_DEVICE_LOST: a GPU reset, a driver crash or update). VkContext catches it where
-// its own calls can return it. Renderer construction also reports a loss through build_for_device.
-class DeviceLost : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
 
 // vkCreatePipelineCache may leave arbitrary output on failure, even with no initial data.
 template <class Create>

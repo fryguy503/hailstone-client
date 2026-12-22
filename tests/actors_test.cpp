@@ -13,6 +13,7 @@
 
 #include <lua.hpp>
 
+#include "core/loop_wake.h"
 #include "mq/actor_value.h"
 #include "mq/lua_mq.h"
 #include "mq_test_world.h"
@@ -552,9 +553,12 @@ TEST_CASE("Actors: the mesh finds the clients by their presence files and carrie
         return o;
     };
     std::string error;
+    core::LoopWake wake_b; // b's owner's loop (a box's), told when a message is queued
     auto a = actors::MeshNetwork::open(options(), error);
     REQUIRE_MESSAGE(a, error);
-    auto b = actors::MeshNetwork::open(options(), error);
+    actors::MeshOptions ob = options();
+    ob.wake = &wake_b;
+    auto b = actors::MeshNetwork::open(std::move(ob), error);
     REQUIRE_MESSAGE(b, error);
     const actors::Identity ida{actors::new_uuid(), 1, "acct", "Server", "Alice"};
     const actors::Identity idb{actors::new_uuid(), 2, "acct", "Server", "Bob"};
@@ -588,6 +592,7 @@ TEST_CASE("Actors: the mesh finds the clients by their presence files and carrie
         return false;
     };
     CHECK(deliver(*a, *b, idb.uuid));
+    CHECK(wake_b.notifies() > 0);
     CHECK(deliver(*b, *a, {}));
 
     // A new character is written to the file, and the others read it at their next scan.

@@ -72,6 +72,13 @@ public:
     // DeleteUIINIKey: the key out of the character's file.
     void erase(std::string_view section, std::string_view key);
     bool dirty() const { return dirty_; }
+    // Read only: nothing written (save, save_now, save_if_due), and the changes made meanwhile dropped when it ends. A
+    // window showing a headless box has the box's character's file, which is the box's to write.
+    void set_read_only(bool on) {
+        if (read_only_ && !on) dirty_ = false;
+        read_only_ = on;
+    }
+    bool read_only() const { return read_only_; }
     // Hands the changes to the file thread (core/file_writer.h); false when there were none.
     bool save();
     // save(), then waits for the file: true once it holds the changes (a flush that must report, an exit).
@@ -94,7 +101,7 @@ private:
 
     IniFile defaults_, file_;
     std::filesystem::path path_;
-    bool loaded_ = false, dirty_ = false;
+    bool loaded_ = false, dirty_ = false, read_only_ = false;
     int generation_ = 0;
     std::optional<std::chrono::steady_clock::time_point> last_save_;
 };

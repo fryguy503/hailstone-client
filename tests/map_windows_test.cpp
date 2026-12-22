@@ -415,6 +415,8 @@ TEST_CASE("Map windows: Auto Z is set over hs.MapAutoZ and kept in the UI ini") 
         MapLua lua(dir / "maps", dir / "UI.ini");
         lua.api.begin_frame();
         CHECK(lua(get) == "false,30,30");
+        CHECK(lua("return tostring(hs.UI.map.AutoZHide())") == "false");
+        CHECK(lua("return tostring(hs.UI.map.AutoZHide(true))") == "true");
         CHECK(lua("local on, a, b = hs.MapAutoZ(true, 45) return tostring(on) .. ',' .. a .. ',' .. b") == "true,45,45");
         CHECK(lua("local _, a, b = hs.MapAutoZ(true, 99999, 0) return a .. ',' .. b") == "1000,1"); // clamped
         CHECK(lua("local _, a, b = hs.MapAutoZ(true, 45, 80) return a .. ',' .. b") == "45,80");
@@ -422,11 +424,15 @@ TEST_CASE("Map windows: Auto Z is set over hs.MapAutoZ and kept in the UI ini") 
     }
     std::string ini = slurp(dir / "UI.ini");
     CHECK(ini.find("AutoZ=true") != std::string::npos);
+    CHECK(ini.find("AutoZHide=true") != std::string::npos);
     CHECK(ini.find("AutoZAbove=45") != std::string::npos);
     CHECK(ini.find("AutoZBelow=80") != std::string::npos);
     {
         MapLua lua(dir / "maps", dir / "UI.ini");
         lua.api.begin_frame();
+        CHECK(lua(get) == "true,45,80");
+        CHECK(lua("return tostring(hs.MapAutoZHide())") == "true");
+        CHECK(lua("return tostring(hs.MapAutoZHide(false))") == "false");
         CHECK(lua(get) == "true,45,80");
     }
     ImGui::DestroyContext(ctx);
@@ -445,6 +451,7 @@ TEST_CASE("Map windows: an earlier version's AutoZRange sets both Auto Z ranges"
         MapLua lua(dir / "maps", dir / "UI.ini");
         lua.api.begin_frame();
         CHECK(lua("local on, a, b = hs.MapAutoZ() return tostring(on) .. ',' .. a .. ',' .. b") == "true,60,60");
+        CHECK(lua("return tostring(hs.MapAutoZHide())") == "false");
     }
     ImGui::DestroyContext(ctx);
 }

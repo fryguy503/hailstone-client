@@ -34,11 +34,30 @@ inline constexpr Source kGameAreas[] = {Source::Game, Source::Chat, Source::Anim
 namespace detail {
 inline std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(Source::Count)> g_revisions{};
 inline std::atomic<std::int64_t> g_refresh_by{std::numeric_limits<std::int64_t>::max()}; // steady clock ticks
+inline thread_local int t_muted = 0;
 }
 
 inline void bump(Source source) {
+    if (detail::t_muted) return;
     detail::g_revisions[static_cast<std::size_t>(source)].fetch_add(1, std::memory_order_relaxed);
 }
+
+// While one is held, bumps on this thread do nothing: a game state the HUD does not show changes (the display's copy
+// of a headless box it is not drawing, docs/research/headless-boxes.md "The display's copies"). Nests.
+class Mute {
+public:
+    explicit Mute(bool on = true) : on_(on) {
+        if (on_) ++detail::t_muted;
+    }
+    ~Mute() {
+        if (on_) --detail::t_muted;
+    }
+    Mute(const Mute&) = delete;
+    Mute& operator=(const Mute&) = delete;
+
+private:
+    bool on_;
+};
 
 inline std::uint64_t get(Source source) {
     return detail::g_revisions[static_cast<std::size_t>(source)].load(std::memory_order_relaxed);

@@ -22,7 +22,16 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
     vec4 pushers[8];
 } frame;
 
+#ifdef HAILSTONE_FLORA_TEXTURES
+// The Direct3D 12 module (render/d3d12/flora_pipelines.inc): a fixed number of pictures and one sampler, as shader
+// model 5.1 takes them.
+layout(set = 0, binding = 2) uniform texture2D flora_images[HAILSTONE_FLORA_TEXTURES];
+layout(set = 0, binding = 3) uniform sampler flora_sampler;
+#define FLORA_TEXTURE(slot, uv) texture(sampler2D(flora_images[nonuniformEXT(slot)], flora_sampler), uv)
+#else
 layout(set = 0, binding = 2) uniform sampler2D textures[];
+#define FLORA_TEXTURE(slot, uv) texture(textures[nonuniformEXT(slot)], uv)
+#endif
 
 layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
 
@@ -67,7 +76,7 @@ void main() {
     if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))
         discard;
-    vec4 c = texture(textures[nonuniformEXT(v_texture)], v_uv);
+    vec4 c = FLORA_TEXTURE(v_texture, v_uv);
     // Thin silhouettes get fractional coverage rather than flickering between
     // fully opaque and absent as the wind moves a blade across a pixel.
     gl_SampleMask[0] = -1;
@@ -76,7 +85,7 @@ void main() {
     } else if (c.a < 0.5) discard;
     vec3 albedo = to_linear(c.rgb) * v_tint;
     if (frame.classic.w < 0.5) {
-        o_color = vec4(albedo * v_light, 1.0);
+        o_color = vec4(classic_output(albedo * v_light), 1.0);
         return;
     }
     // Lit from above and through the blade: the alpha-tested plants' wrapped light (object.frag).

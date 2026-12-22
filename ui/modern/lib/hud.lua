@@ -492,14 +492,16 @@ end
 -- Open from the frame, after ending any popup that offered its window options.
 function hud.OpenFrameMenu() ui.OpenPopup("##hudmenu") end
 
--- Auto Z's switch and its two ranges (hs.MapAutoZ), for a menu or popup: how far above (+) and below (-) the
--- player's feet the map's lines and labels stay whole before they fade. Shared by the map and the minimap.
+-- The map and minimap share the Auto Z ranges and the choice to fade or hide other floors.
 local AUTOZ_MAX = 300
 function hud.AutoZControls(s)
   local on, above, below = API.map.AutoZ()
   if ui.MenuItem("Auto Z", on) then API.map.AutoZ(not on) end
-  if ui.IsItemHovered() then ui.SetTooltip("Fade what is well above or below you") end
+  if ui.IsItemHovered() then ui.SetTooltip("Filter the map by your height") end
   if not on then ui.BeginDisabled() end
+  local hide, changed = ui.Checkbox("Hide outside range", API.map.AutoZHide())
+  if changed then API.map.AutoZHide(hide) end
+  if ui.IsItemHovered() then ui.SetTooltip("Uncheck to keep other floors faintly visible") end
   ui.SetNextItemWidth(180 * (s or 1))
   local a, ca = ui.SliderInt("##autozabove", above, 1, AUTOZ_MAX, string.format("+%d above you", above))
   ui.SetNextItemWidth(180 * (s or 1))

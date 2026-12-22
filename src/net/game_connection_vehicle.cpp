@@ -25,7 +25,7 @@ void GameConnection::handle_control_boat(const AppPacket& p) {
     if (take != 1 || !world_.spawns.count(id)) return;
     controlled_boat_ = world_.driven_id = id;
     helm_ = {};
-    chat(ChatEvent::Kind::System, strings_.format(kStrHaveTheHelm, {}));
+    chat(ChatEvent::Kind::System, files_->strings.format(kStrHaveTheHelm, {}));
     log::debug("controlling boat {}", id);
 }
 

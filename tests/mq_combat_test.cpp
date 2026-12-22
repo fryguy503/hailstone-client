@@ -19,6 +19,7 @@
 #include "mq/parse.h"
 #include "mq/tlo.h"
 #include "mq_test_world.h"
+#include "net/spell_packets.h"
 
 using namespace hailstone;
 using namespace hailstone::test;
@@ -281,6 +282,53 @@ TEST_CASE("TLO: Target.Buff and the rest from OP_TargetBuffs, the states by spel
     CHECK(p("${Me.Poisoned}") == "NULL");
     CHECK(p("${Me.Silenced}") == "NULL");
     CHECK(p("${Me.MyBuff[Holy Armor]}") == "NULL"); // no caster recorded
+    sp.buffs[0].caster_name = "Tester";
+    CHECK(p("${Me.MyBuff[Holy Armor]}") == "Holy Armor");
+    sp.buffs[0].caster_id = 12; // a known foreign id takes precedence over a stale name
+    CHECK(p("${Me.MyBuff[Holy Armor]}") == "NULL");
+    CHECK(p("${Me.MyBuffDuration[Holy Armor]}") == "NULL");
+}
+
+TEST_CASE("TLO: MyBuff and MyBuffDuration match OP_TargetBuffs by caster name, where caster_id is 0") {
+    mq_test::World world{"hailstone_mq_target_mybuff_test"};
+    mq::Registry reg;
+    mq::register_game_tlos(reg);
+    mq::Context ctx;
+    ctx.registry = &reg;
+    ctx.conn = world.conn.get();
+    auto p = [&](std::string_view text) { return mq::parse_macro_data(ctx, text); };
+
+    // Slots: 0 another's Test Mesmerize, 1 the player's Test Mesmerize, 2 the player's Test Slow in other case,
+    // 3 Test Silence with an empty caster, 4 another's Test Plague.
+    net::BuffIcons icons;
+    icons.entity_id = 10;
+    icons.all_buffs = 1;
+    icons.type = 7; // NPC target
+    icons.entries = {{0, 3001, 10, 0, "Groupie"}, {1, 3001, 3, 0, "Tester"}, {2, 3002, 10, 0, "tEsTeR"},
+                     {3, 3005, 5, 0, ""}, {4, 3004, 10, 0, "Groupie"}};
+    world.conn->receive_zone_packet_for_test(net::encode(icons, true));
+
+    CHECK(p("${Target.BuffsPopulated}") == "TRUE");
+    CHECK(p("${Target.BuffCount}") == "5");
+    CHECK(p("${Target.Buff[1].Caster}") == "Groupie");
+    CHECK(p("${Target.Buff[2].Caster}") == "Tester");
+    CHECK(p("${Target.Buff[Test Mesmerize].Caster}") == "Groupie"); // Buff finds both, the first one first
+    CHECK(p("${Target.Buff[5]}") == "Test Plague");
+    // MyBuff skips another's buff of the same spell, and matches the player's name in any case.
+    CHECK(p("${Target.MyBuff[Test Mesmerize].Caster}") == "Tester");
+    CHECK(p("${Target.MyBuff[Test Mesmerize].ID}") == "2");
+    CHECK(p("${Target.MyBuff[Test Slow]}") == "Test Slow");
+    CHECK(p("${Target.MyBuff[Test Silence]}") == "NULL");
+    CHECK(p("${Target.MyBuff[Test Plague]}") == "NULL");
+    CHECK(p("${Target.MyBuff[1]}") == "Test Mesmerize");
+    CHECK(p("${Target.MyBuff[2]}") == "Test Slow");
+    CHECK(p("${Target.MyBuff[3]}") == "NULL");
+    auto secs = std::stoi(p("${Target.MyBuffDuration[Test Mesmerize].TotalSeconds}"));
+    CHECK(secs >= 17);
+    CHECK(secs <= 18);
+    CHECK(std::stoi(p("${Target.MyBuffDuration[Test Slow].TotalSeconds}")) >= 59);
+    CHECK(p("${Target.MyBuffDuration[Test Silence]}") == "NULL");
+    CHECK(p("${Target.MyBuffDuration[Test Plague]}") == "NULL");
 }
 
 TEST_CASE("TLO: Debuff and Debuff[pet] sum the counters on the player's and the pet's buffs") {

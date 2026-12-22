@@ -188,7 +188,8 @@ void ClientApp::update_iso_hover() {
         h.shown = true;
         h.spawn = hit.id;
         h.feet = base - glm::vec3(0.0f, 0.0f, s.heights.avatar_height);
-        const bool has_actor = actor_renderer_ && actor_renderer_->ready_model(s);
+        const DrawnActors* actors = drawn_actors();
+        const bool has_actor = actors && actors->ready_model(s);
         h.radius = game::cap_ring_radius(
             game::target_ring_radius(s.heights.avatar_height, s.heights.model_scale, has_actor), ring_max_size_);
     } else if (hit.kind == PickTarget::Kind::Door || hit.kind == PickTarget::Kind::Object) {

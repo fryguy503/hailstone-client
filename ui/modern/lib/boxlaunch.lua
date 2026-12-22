@@ -1,6 +1,6 @@
--- A box set's launch (hs.BoxLaunch, app/box_launcher.h): its windows, each one's state and its buttons. Drawn by the
--- login screen's Box set card (its Launch tab) and by the in-game Box Set window (boxlaunch.lua), from the window
--- that started the set.
+-- A box set's windows (hs.BoxLaunch, app/box_view.h): this window's launch's and the set's others that run, each
+-- one's state and its buttons. Drawn by the login screen's Box set card (its Launch tab) and by the in-game Box Set
+-- window (boxlaunch.lua), in any window.
 --
 --   local BL = dofile("lib/boxlaunch.lua")
 --   BL.Summary(view, s)         -- "12 in the world, 4 loading, 56 waiting"
@@ -14,16 +14,32 @@ local BL = {}
 BL.STATE = {
   waiting = "Waiting", starting = "Starting", loggingIn = "Logging in", retrying = "Trying again",
   serverSelect = "Picking the world", characterSelect = "Character select", entering = "Entering the world",
-  inWorld = "In the world", atLogin = "At the login screen", exited = "Closed", crashed = "Crashed",
+  inWorld = "In the world", camping = "Camping", atLogin = "At the login screen", exited = "Closed", crashed = "Crashed",
 }
 local STATE_COLOR = {
   waiting = "faint", starting = "muted", loggingIn = "accent", retrying = "gold", serverSelect = "accent",
-  characterSelect = "good", entering = "accent", inWorld = "good", atLogin = "gold", exited = "faint", crashed = "danger",
+  characterSelect = "good", entering = "accent", inWorld = "good", camping = "gold", atLogin = "gold", exited = "faint", crashed = "danger",
 }
 
 local function do_(action, i) return hs.UI.pregame.BoxLaunchDo(action, i) end
 
 function BL.StateText(state) return BL.STATE[state] or state end
+
+-- Attaches the display to the box that plays `name` (a group or raid member's double click), when it can show it now
+-- (a running box in the world, not shown, from a display login). Through the display's "box_attachable" option, so
+-- it works in a shown box's own windows too (the group and raid windows are the box's): the box passes it on.
+-- True when it asked.
+function BL.AttachTo(name)
+  if not name or name == "" then return false end
+  local settings = hs.UI.settings
+  for i, n in ipairs(settings.OptionChoices("box_attachable") or {}) do
+    if n:lower() == name:lower() then
+      settings.SetOption("box_attachable", i - 1)
+      return true
+    end
+  end
+  return false
+end
 function BL.StateColor(state) return C[STATE_COLOR[state] or "muted"] or C.muted end
 
 function BL.Summary(v, s)
@@ -51,7 +67,7 @@ function BL.Buttons(v, s)
   ui.BeginDisabled(not anyRunning(v))
   if ui.Button("Close all") then do_("closeAll") end
   ui.EndDisabled()
-  if ui.IsItemHovered() then ui.SetTooltip("Close every other window: in the world they camp to the desktop") end
+  if ui.IsItemHovered() then ui.SetTooltip("Close every other window: in the world a window camps to the desktop, a box exits") end
   if not v.queued and not anyRunning(v) then
     ui.SameLine()
     if ui.Button("Clear") then do_("clear") end
@@ -68,7 +84,7 @@ function BL.Table(v, s, height)
   ui.TableSetupColumn("Character", ui.TableColumnFlags.WidthStretch)
   ui.TableSetupColumn("State", ui.TableColumnFlags.WidthFixed, 130 * s)
   ui.TableSetupColumn("##note", ui.TableColumnFlags.WidthStretch)
-  ui.TableSetupColumn("##buttons", ui.TableColumnFlags.WidthFixed, 150 * s)
+  ui.TableSetupColumn("##buttons", ui.TableColumnFlags.WidthFixed, 250 * s)
   ui.TableHeadersRow()
   for i, r in ipairs(v.rows) do
     ui.PushID(i)
@@ -91,10 +107,40 @@ function BL.Table(v, s, height)
     end
     ui.TableNextColumn()
     if r.running then
-      if ui.SmallButton("Focus") then do_("focus", i) end
+      -- A headless box has no window of its own: this window attaches to it (shows it), and Detach stops. Only one
+      -- in the world has a world to show.
+      if r.headless and r.shown then
+        if ui.SmallButton("Detach") then do_("hide") end
+        if ui.IsItemHovered() then ui.SetTooltip("Stop showing this box here (it plays on)") end
+      elseif r.headless then
+        -- Only a display login (a window that plays no character of its own) shows a box.
+        local inWorld = r.state == "inWorld" or r.state == "camping"
+        ui.BeginDisabled(not (inWorld and v.canAttach))
+        if ui.SmallButton("Attach") then do_("focus", i) end
+        ui.EndDisabled()
+        if ui.IsItemHovered(ui.HoveredFlags.AllowWhenDisabled) then
+          ui.SetTooltip(not v.canAttach and "Needs a display login: this window plays a character of its own.\n"
+            .. "Start another window and attach from its login screen."
+            or inWorld and "Show this box in this window" or "Not in the world: nothing to show")
+        end
+      elseif ui.SmallButton("Focus") then
+        do_("focus", i)
+      end
+      -- Camp a box to character select, or have it enter its set's character (step 4b): at once over the link when
+      -- this window reaches it (linked), else through its command file.
+      if r.headless and r.state == "inWorld" then
+        ui.SameLine()
+        if ui.SmallButton("Camp") then do_("camp", i) end
+        if ui.IsItemHovered() then ui.SetTooltip("Camp to character select (it stays there)") end
+      elseif r.headless and r.state == "characterSelect" and r.setCharacter ~= "" then
+        ui.SameLine()
+        if ui.SmallButton("Enter world") then do_("enter", i) end
+        if ui.IsItemHovered() then ui.SetTooltip("Enter " .. r.setCharacter) end
+      end
       if not r.self then
         ui.SameLine()
         if ui.SmallButton("Close") then do_("close", i) end
+        if r.headless and ui.IsItemHovered() then ui.SetTooltip("End this box (in the world it exits at once)") end
       end
     elseif r.state == "waiting" and r.note == "" then
       if ui.SmallButton("Skip") then do_("skip", i) end

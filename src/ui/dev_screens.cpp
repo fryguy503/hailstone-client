@@ -900,6 +900,24 @@ LoginAction login_screen(LoginView& view) {
     };
     constexpr ImGuiInputTextFlags kEnter = ImGuiInputTextFlags_EnterReturnsTrue;
     const bool picked = view.selected >= 0 && view.selected < static_cast<int>(view.profiles.size());
+    if (!view.renderer_choices.empty()) {
+        label("Renderer");
+        const auto& choices = view.renderer_choices;
+        const bool known = view.renderer >= 0 && view.renderer < static_cast<int>(choices.size());
+        const char* preview = known ? choices[static_cast<std::size_t>(view.renderer)].c_str() : "Other or unavailable";
+        const char* hint = "On next start";
+        ImGui::SetNextItemWidth(field_w - ImGui::CalcTextSize(hint).x - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::BeginCombo("##renderer", preview)) {
+            for (int i = 0; i < static_cast<int>(choices.size()); ++i) {
+                const bool selected = i == view.renderer;
+                if (ImGui::Selectable(choices[static_cast<std::size_t>(i)].c_str(), selected)) view.renderer = i;
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(kDimColor, "%s", hint);
+    }
     // The game files (the asset folder): RoF2 or live, for every server.
     if (!view.game_folders.empty()) {
         label("Game files");
@@ -1582,6 +1600,25 @@ bool box_ready(const LoginView& view) {
     if (!set || view.box_launching || selected_profile_id(view).empty()) return false;
     const bool any = std::any_of(set->entries.begin(), set->entries.end(), [](const BoxEntry& e) { return e.on; });
     return any && box_missing_passwords(view).empty();
+}
+
+int box_attach_row(const BoxLaunchView& view, std::string_view character) {
+    if (!view.can_show || character.empty()) return -1;
+    for (std::size_t i = 0; i < view.rows.size(); ++i) {
+        const BoxLaunchRow& r = view.rows[i];
+        if (r.self || !r.headless || !r.running || r.shown || !iequals(r.character, character)) continue;
+        if (r.state != "inWorld" && r.state != "camping") continue;
+        return static_cast<int>(i);
+    }
+    return -1;
+}
+
+std::vector<std::string> box_attachable_names(const BoxLaunchView& view) {
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < view.rows.size(); ++i)
+        out.push_back(box_attach_row(view, view.rows[i].character) == static_cast<int>(i) ? view.rows[i].character
+                                                                                          : std::string());
+    return out;
 }
 
 bool box_online(const LoginView& view, std::string_view username) {

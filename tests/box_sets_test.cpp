@@ -37,6 +37,7 @@ TEST_CASE("Box sets: the file keeps every set, its options and its entries") {
     BoxSet group;
     group.name = "Group A";
     group.entries.push_back({"alpha", "", "Alf", "", true, false});
+    group.entries.push_back({"beta", "", "Bee", "", true, true, true}); // minimized, and as a box
     sets.sets.push_back(group);
     sets.last = "Group A";
 
@@ -66,6 +67,11 @@ TEST_CASE("Box sets: the file keeps every set, its options and its entries") {
     CHECK(g.delay == 3);
     CHECK(g.max_loading == 4);
     CHECK_FALSE(g.launcher);
+    REQUIRE(g.entries.size() == 2);
+    CHECK_FALSE(g.entries[0].headless);
+    CHECK(g.entries[1].minimized);
+    CHECK(g.entries[1].headless);
+    CHECK(box_sets_text(back).find("beta||Bee||min,box") != std::string::npos);
 }
 
 TEST_CASE("Box sets: what cannot be read is dropped, and the values are kept in range") {

@@ -1922,8 +1922,9 @@ The local player's body loses them the same way, and loses SpeedRun when a stun 
 A deliberate change (hailstone.ini `game.send_stop_at_once`, on by default): the position update that says the player
 stopped (its SpeedRun back to 0 from a moving one) goes out at once, not at the next 280 ms slot the original keeps to
 (DoMainLoop @0x53e0c1). Other clients step the player on at its last SpeedRun until an update says otherwise, so they
-saw it run up to 280 ms past where it stopped and then put it back (seen in game with `/afollow`). The glide to a stop
-after it keeps the interval. Off, the stop waits for its slot as the original's does. It only helps for a player on
+saw it run up to 280 ms past where it stopped and then put it back (seen in game with `/afollow`). The update also
+skips the session's multi-buffer hold (up to 150 ms in the zone, docs/protocol/session.md): it is sent with whatever
+small packets wait there, as one datagram, at once. The glide to a stop after it keeps the interval. Off, the stop waits for its slot as the original's does. It only helps for a player on
 Hailstone; one on the original client still runs past its stop when seen from here.
 
 #### Short movements by other players

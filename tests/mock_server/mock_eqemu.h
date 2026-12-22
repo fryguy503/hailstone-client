@@ -10,18 +10,22 @@
 // triggers (chat, spawns, HP, items, zone changes) for the test to fire. The test drives it with poll().
 //
 // Not scripted, because the layout is not documented or the client does not use it (docs/unknowns.md): the
-// membership packets, tributes, OP_XTargetResponse, doors and objects, the NMS character sets, character creation,
-// and the chat server's own protocol (the UCS socket only records what arrives).
+// membership packets, tributes, objects, the NMS character sets, character creation, and the
+// chat server's own protocol (the UCS socket only records what arrives).
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "mock_server/soe_endpoint.h"
+#include "net/group_packets.h"
+#include "net/door_packets.h"
 #include "net/item_packets.h"
 #include "net/login.h"
 #include "net/opcodes.h"
@@ -50,6 +54,7 @@ struct MockCharacter {
     std::uint32_t hp = 4321, max_hp = 5000, mana = 1234, endurance = 777;
     std::vector<net::Item> inventory; // sent as OP_CharInventory
     std::array<std::uint32_t, 4> crystals{}; // current and career counts for radiant, then ebon
+    std::vector<std::uint32_t> spells{200};  // the book's first spells and the gems, in order (ProfileSpec::spells)
 };
 
 struct MockZone {
@@ -59,6 +64,7 @@ struct MockZone {
     float start_x = -285.0f, start_y = -148.0f, start_z = 3.5f, start_heading = 128.0f; // server coordinates
     std::vector<net::Spawn> spawns;          // everyone else; sent during zone-in
     std::vector<net::ZonePoint> zone_points; // OP_SendZonepoints
+    std::vector<net::DoorRecord> doors;       // OP_SpawnDoor at OP_ReqClientSpawn; a click opens or closes one
 };
 
 struct MockConfig {
@@ -94,6 +100,25 @@ struct MockConfig {
     soe::SessionParams zone_params = SoeEndpoint::default_params();
     std::uint32_t own_spawn_id = 7;
     std::int32_t server_status = 0; // login-list flags: 1 down, 4 locked; admission still uses play_error
+    // The program (mock_server_main.cpp): the login server at a port of its own (0: any), every account and password
+    // let in, and none of the logs below kept (it runs for hours).
+    std::uint16_t login_port = 0;
+    std::uint16_t world_port = 0; // the client connects to world at net::kWorldPort (9000), whatever the login says
+    bool any_login = false;
+    bool keep_logs = true;
+    // A cast (OP_CastSpell) of a spell is answered this long after as EQEmu's Mob::CastedSpellFinished answers it
+    // (the program: the spell's cast time): the spell lands (SpellOnTarget: OP_Action, type 231, from the caster to
+    // its target, once with effect flag 0, which plays the casting animation, and again with 4, its success), then
+    // OP_ManaChange ends the cast (SendSpellBarEnable). Unset, or nullopt for the spell: never (the client lets the
+    // cast go after its own wait).
+    std::function<std::optional<std::chrono::milliseconds>(std::uint32_t spell)> cast_reply;
+    // The extended target list's size, sent at zone-in (OP_XTargetResponse with every slot empty, after the inventory,
+    // as the zone-in order lists it); a slot request (OP_XTargetRequest) is then answered with the slot: a player or
+    // NPC named in the zone with its spawn id, anything else (a role, an auto hater slot, a name not here) empty. 0:
+    // no list sent and requests not answered (the tests' default).
+    std::uint32_t xtarget_slots = 0;
+    // Each OP_Report's text as it comes (the program prints it); MockEqServer::reports keeps them too.
+    std::function<void(const std::string& text)> on_report;
 
     // One character (Gennro, a human warrior in qeynos2 with two NPCs, a guard and a zone line into qeynos) and
     // two zones.
@@ -125,11 +150,25 @@ public:
     std::vector<net::AppPacket> ucs_log;
     std::vector<net::LoginInfo> login_infos; // OP_SendLoginInfo of each world session
     std::vector<net::ClientPositionUpdate> client_updates; // decoded OP_ClientUpdate, in order
+    std::optional<net::ClientPositionUpdate> last_client_update; // the latest, kept whatever keep_logs says
     int zone_entries = 0;                    // OP_ZoneEntry received
+    bool client_ready = false;               // OP_ClientReady received since the last OP_ZoneEntry (in the zone)
     int camp_requests = 0;                   // OP_Camp received
     int logouts = 0;                         // OP_Logout received
     int kick_requests = 0;                   // the login server's kick request (0x16) received
     int own_delete_spawns = 0;               // OP_DeleteSpawn received (the zone then drops the link)
+    int spell_landings = 0;                  // casts answered with their landing's OP_Actions (cast_reply)
+    int animations = 0;                      // OP_Animation received (echoed back, as EQEmu's DoAnim does)
+    int who_requests = 0;                    // OP_WhoAllRequest received (answered with the character alone)
+    std::vector<net::ClickDoor> door_clicks; // OP_ClickDoor received (a known door answered with OP_MoveDoor)
+    int ground_drops = 0;                    // the cursor's item dropped (an empty OP_GroundSpawn), put on the ground
+    int ground_pickups = 0;                  // a dropped item clicked (OP_ClickObject) and given back on the cursor
+    int item_previews = 0;                   // OP_ItemPreviewRequest answered with the item (one the character holds)
+    int xtarget_requests = 0;                // OP_XTargetRequest received (answered when MockConfig::xtarget_slots)
+    std::vector<std::string> reports;        // OP_Report's text received ("player|reporter|the chat windows' lines")
+    // The zone character's items as the client moved them since its zone-in (OP_MoveItem): what a drop takes from the
+    // cursor. Possessions only (worn, general, the cursor and the bags in them).
+    const std::vector<net::Item>& held_items() const { return held_; }
     bool drop_on_logout = true;              // EQEmu drops the link on OP_Logout
     // The names of the opcodes in a log, for assertions on order.
     static std::vector<net::Op> ops(const std::vector<net::AppPacket>& log);
@@ -176,8 +215,24 @@ private:
     void enter_world(const std::string& name);
 
     std::uint16_t current_zone_ = 0;
+    std::map<std::uint8_t, bool> door_open_; // the zone's doors opened by a click (ClickDoor)
+    std::vector<net::Item> held_;               // held_items()
+    std::map<std::uint32_t, net::Item> ground_; // the items dropped on the ground, by drop id
+    std::uint32_t next_drop_id_ = 5000;
+    std::optional<net::Item> take_held(const net::ItemSlot& at);
+    void put_held(const net::ItemSlot& at, net::Item item);
+    const net::Item* find_held(std::uint32_t item_id) const;
+    static net::AppPacket xtarget_response(std::uint32_t max, const std::vector<net::XTargetEntry>& slots);
+    void move_held(const net::MoveItem& m);
     std::string entering_;      // the character the world is sending into a zone
     std::string zone_char_;     // the character in the zone session
+    struct CastReply {
+        std::chrono::steady_clock::time_point due;
+        std::uint32_t spell = 0;
+        std::int32_t slot = -1;
+        std::uint32_t target = 0; // the cast's (the caster when none)
+    };
+    std::vector<CastReply> cast_replies_; // config.cast_reply's, due in order
     bool zoning_ = false;
 };
 

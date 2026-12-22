@@ -532,8 +532,14 @@ TEST_CASE("dressing classic, Luclin and EQG models from the game files" * doctes
     // ... tinted, while the bare head stays untinted.
     for (std::size_t i = 0; i < m->materials.size(); ++i) {
         const auto& fr = m->materials[i].frames.front();
-        if (fr.starts_with("HUMCH03")) CHECK(m->tints[i] == 0xffff0000u);
-        if (fr.starts_with("HUMHE00")) CHECK(m->tints[i] == 0u);
+        if (fr.starts_with("HUMCH03")) {
+            CHECK(m->tints[i] == 0xffff0000u);
+            CHECK(m->materials[i].armor);
+        }
+        if (fr.starts_with("HUMHE00")) {
+            CHECK(m->tints[i] == 0u);
+            CHECK_FALSE(m->materials[i].armor);
+        }
     }
     // The same appearance is cached.
     CHECK(lib.dress(*hum, plate) == m);
@@ -557,6 +563,9 @@ TEST_CASE("dressing classic, Luclin and EQG models from the game files" * doctes
     REQUIRE(w);
     auto plain = lib.dress(*hum, game::Appearance{});
     CHECK(w->vertices.size() > plain->vertices.size());
+    REQUIRE(w->materials.size() > plain->materials.size());
+    for (std::size_t i = plain->materials.size(); i < w->materials.size(); ++i)
+        CHECK_FALSE(w->materials[i].armor);
     int hand = hum->find_bone("R_POINT_TRACK");
     CHECK(hand >= 0);
     CHECK(w->vertices.back().bones[0] == hand);
@@ -594,6 +603,7 @@ TEST_CASE("dressing classic, Luclin and EQG models from the game files" * doctes
         if (ld->materials[i].name == "HUMCH0301_MDF") {
             chest = true;
             CHECK_FALSE(ld->materials[i].tint_layer.empty());
+            CHECK(ld->materials[i].armor);
             CHECK(ld->tints[i] == 0xffff0000u);
         }
     CHECK(chest);
@@ -1121,6 +1131,27 @@ TEST_CASE("SwapFace names the Luclin head materials by face variant and index") 
     ActorLook e = luclin_look(5, 0, "ELM");
     swap_face(e, elf, 42, 0, 1);
     CHECK(elf.palette[0] == "ELMHE0021_MDF");
+}
+
+TEST_CASE("Luclin hair and beards attach as features, never as armour (Armor Minimum Brightness)") {
+    using namespace hailstone::game;
+    // The classic Luclin hair and beards are IT<n> models like armour; attach_feature keeps them out of
+    // assets::Material::armor.
+    struct FeatureEnv : FaceEnv {
+        std::vector<std::string> features;
+        bool attach_feature(std::int32_t dag, const std::string& name, const NewArmorAdjustment* adjustment) override {
+            features.push_back(name);
+            return FaceEnv::attach(dag, name, adjustment);
+        }
+    };
+    FeatureEnv env;
+    ActorLook look = luclin_look(1, 0, "HUM"); // a human man: hair and a beard of the first kind
+    CHECK(set_fheb(look, env, 2, 2, 0) == 1);
+    CHECK(set_fheb(look, env, 1, 4, 0) == 1);
+    REQUIRE(env.features.size() == 2);
+    CHECK(env.features[0].starts_with("IT1"));
+    CHECK(env.features[1].starts_with("IT2"));
+    CHECK(env.armor_attachments == 0);
 }
 
 TEST_CASE("Luclin eyes: CHR_EYE<colour + race offset> on the eye palette entries, eye patches") {

@@ -37,9 +37,12 @@
 #include "core/worker_pool.h"
 #include "game/particles.h"
 #include "game/spawn_heights.h"
-#include "render/particle_renderer.h"
+#include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render {
+class VkContext; class ParticleRenderer; class Renderer; struct FrameInfo; struct SceneLighting;
+}
 namespace hailstone::assets { struct ObjectAnimation; }
 
 namespace hailstone::app {
@@ -48,15 +51,21 @@ class ActorEmitters {
 public:
     ActorEmitters(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                   bool scene = true);
+    // Portable renderers consume the same simulations and load their own textures.
+    explicit ActorEmitters(const GameDir& game, bool scene = true);
+    // Drawn by the renderer module (Direct3D 12): append adds the particles to its draw list.
+    ActorEmitters(render::Renderer& renderer, const GameDir& game);
     // Without a renderer (the tests). `async`: stepped by simulate_async as the scene's are, not by update.
     explicit ActorEmitters(std::vector<assets::EmitterDefinition> definitions, game::HeightTables heights = {},
                            bool async = false);
+    ~ActorEmitters();
     // The simulations as of the last step (waiting for a step still running on a worker).
     const game::ParticleSystem& simulation() const { finish(); return particles_; }
     const game::ParticleSystem& cloud_simulation() const { finish(); return clouds_; }
     // The loaded character/equipment archives supply WLD cloud sprites (outside the EDD effect folders).
     // `any_thread`: render::ParticleRenderer::set_texture_reader.
-    void set_texture_reader(render::ParticleRenderer::TextureReader reader, bool any_thread = false);
+    using TextureReader = render::PortableParticles::TextureReader;
+    void set_texture_reader(TextureReader reader, bool any_thread = false);
     std::optional<glm::vec3> texture_color(const std::string& name, bool cloud = false) const;
 
     // An actor drawn this frame and the mesh it was drawn with.
@@ -90,6 +99,9 @@ public:
     // `modern`: render::ParticleRenderer::draw's.
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
+    // The renderer module's: the particles as draws (render::PortableParticles::append). Submit them before the next.
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
+    void wait_idle(); // Tests only: the renderer module's texture loads.
     void clear();
 
     // A model's spell point on a spawn as drawn: its world matrix (assets::SpellPoints; false: not drawn or no such
@@ -187,7 +199,12 @@ private:
     float initial_density_ = 1.0f;
     std::unique_ptr<render::ParticleRenderer> renderer_;
     std::unique_ptr<render::ParticleRenderer> cloud_renderer_;
-    render::ParticleRenderer::TextureReader texture_reader_;
+    // The renderer module's (Direct3D 12) in place of the two above. The clouds' is made again when the texture
+    // reader changes: PortableParticles takes its reader when it is made.
+    render::Renderer* portable_renderer_ = nullptr;
+    std::unique_ptr<render::PortableParticles> portable_;
+    std::unique_ptr<render::PortableParticles> cloud_portable_;
+    TextureReader texture_reader_;
     bool texture_reader_any_thread_ = false;
     render::VkContext* vk_ = nullptr;
     const GameDir* game_ = nullptr;

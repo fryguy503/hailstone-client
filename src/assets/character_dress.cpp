@@ -659,6 +659,7 @@ CharacterMesh CharacterLibrary::dress_wld(const CharacterModel& model, const gam
             }
             if (!replacement.empty()) frame = upper(replacement) + ext;
         }
+        mat.armor = material_slot >= 0 && tintable;
         if (material_slot >= 0 && tintable) {
             std::uint32_t t = a.tint[static_cast<std::size_t>(material_slot)];
             if (tint_visible(t)) out.tints[mi] = t | 0xff000000u;
@@ -678,7 +679,10 @@ CharacterMesh CharacterLibrary::dress_wld(const CharacterModel& model, const gam
             const bool helm = race == 2 ? upper_name.starts_with("BAMHE0003") || upper_name.starts_with("BAMHE0004") ||
                                               upper_name.starts_with("CHAIN01")
                                         : upper_name.starts_with("HELM") || upper_name.starts_with("CHAIN");
-            if (helm) out.tints[mi] = tint_visible(t) ? (t | 0xff000000u) : 0u;
+            if (helm) {
+                out.tints[mi] = tint_visible(t) ? (t | 0xff000000u) : 0u;
+                out.materials[mi].armor = true;
+            }
         }
     }
     return out;
@@ -971,6 +975,7 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
             slot == game::kSlotHead && (head_tint & 0xffffffu) != 0 ? (head_tint | 0xff000000u) : 0u;
         for (const auto& m : item->materials) {
             mesh.materials.push_back(m);
+            mesh.materials.back().armor = slot == game::kSlotHead; // a helm item is armour; held weapons are not
             mesh.tints.push_back(item_tint);
         }
         // The renderer turns the front face for EQG models, so an item wound the other way round from the body

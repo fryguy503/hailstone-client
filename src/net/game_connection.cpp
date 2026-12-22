@@ -1,5 +1,6 @@
 #include "net/game_connection.h"
 
+#include "net/box_stream.h"
 #include "net/notice_packets.h"
 #include "net/player_packets.h"
 #include "net/select_message_packets.h"
@@ -139,10 +140,11 @@ const char* to_string(ConnectionState s) {
 }
 
 GameConnection::GameConnection(const GameDir& game, ConnectionOptions options) : game_(game), options_(std::move(options)) {
+    presenting_ = options_.presentation;
     if (options_.plugins) ext_chain_.add(options_.plugins);
     load_chat_filters();
     load_client_options();
-    reload_game_files();
+    use_game_files(options_.files ? options_.files : GameFiles::load(game_));
 }
 
 namespace {
@@ -170,50 +172,73 @@ void GameConnection::set_own_hp_items(std::int64_t cur, std::int64_t max) {
     if (pstatus_.max_hp > 0) set_own_spawn_hp();
 }
 
+std::shared_ptr<const GameFiles> GameFiles::load(const GameDir& game) {
+    auto f = std::make_shared<GameFiles>();
+    f->strings.load(game);
+    auto spells = std::make_shared<game::SpellTable>();
+    if (!spells->load(game)) log::warn("spells_us.txt not found; spell names and rules are unavailable");
+    f->spells = std::move(spells);
+    // SkillCaps and BaseData: the training, the character's rules. (A connection loaded them on first use; they are
+    // made here with the rest, as the connection did whenever SkillCaps.txt was there.)
+    auto tables = std::make_shared<game::mechanics::GameTables>();
+    if (!tables->load(game) && game.exists("Resources/SkillCaps.txt"))
+        log::warn("training: SkillCaps / BaseData not found in the game directory");
+    f->tables = std::move(tables);
+    auto text = [&](std::string_view file) {
+        auto bytes = game.read(file);
+        return bytes ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string();
+    };
+    f->npc_tint_count = game::ColorTable::parse(text("Resources/npct.ini")).values.size();
+    // SetHeights' data: racedata.txt's default heights and moddat.ini's ROffsets (game/spawn_heights.h).
+    const std::string racedata = text("racedata.txt");
+    if (racedata.empty()) log::warn("racedata.txt not found; spawn heights use the defaults");
+    f->heights =
+        std::make_shared<const game::HeightTables>(game::parse_height_tables(racedata, text("Resources/moddat.ini")));
+    f->property_sets = game::CharacterPropertySets::parse(text("Resources/CharacterPropertySets.txt"));
+    // CDisplay's UseLuclinElementals (game/world_state.h luclin_elementals), read once as the display starts.
+    const auto& ini = game.client_defaults();
+    f->luclin_elementals = eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
+    return f;
+}
+
 void GameConnection::reload_game_files() {
-    // With the content feed the files are read anew, so a row they no longer have does not stay under the server's.
-    // Without it (a stock server) a reload reads over what is held, as it always did: a server's string file of its
-    // own lines alone still shows the game folder's other lines in the session it was fetched in.
-    if (content_feed_) strings_.clear_files();
-    strings_.load(game_);
-    // Read again in place: the object stays the connection's one (stat_tables(), which the stats window's player
-    // holds), and the server's rows go over the new file rows below.
-    content_file_tables_.reset();
-    if (tables_) {
-        *tables_ = game::mechanics::GameTables{};
-        if (!tables_->load(game_)) log::warn("training: SkillCaps / BaseData not found in the game directory");
+    // With the content feed the files are read anew, so a row they no longer have does not stay under the server's
+    // (its rows are laid over them again: use_game_files). Without it (a stock server) a reload reads over what is
+    // held, as it always did: a server's string file of its own lines alone still shows the game folder's other lines
+    // in the session it was fetched in. That copy is this connection's own (the shared files are only ever read).
+    std::unique_ptr<game::EqStrings> held;
+    if (!content_feed_) held = std::make_unique<game::EqStrings>(strings());
+    use_game_files(GameFiles::load(game_));
+    if (held) {
+        held->load(game_);
+        own_strings_ = std::move(held);
     }
-    // Load skill caps before inventory clicks can need them.
-    if (game_.exists("Resources/SkillCaps.txt")) (void)tables();
-    auto table = std::make_shared<game::SpellTable>();
-    if (!table->load(game_)) log::warn("spells_us.txt not found; spell names and rules are unavailable");
+}
+
+void GameConnection::use_game_files(std::shared_ptr<const GameFiles> files) {
+    files_ = std::move(files);
+    own_strings_.reset(); // (the content feed's string rows were over the last files': laid again below)
+    // The stat tables are read again in place: the object stays the connection's one (stat_tables(), which the stats
+    // window's player holds), and the server's rows go over the new file rows below.
+    content_file_tables_.reset();
+    if (tables_) *tables_ = *files_->tables;
     invalidate_character();
-    if (spell_table_ != file_spell_table_) {
-        file_spell_table_ = std::make_shared<game::SpellTable>(*table);
+    // A server's spell definitions live in a copy of the file's table, made again over the new one.
+    if (spell_table_ && spell_table_ != file_spell_table_) {
+        auto table = std::make_shared<game::SpellTable>(*files_->spells);
         table->copy_definitions_from(*spell_table_);
+        file_spell_table_ = files_->spells;
         spell_table_ = std::move(table);
     } else {
-        spell_table_ = file_spell_table_ = std::move(table);
+        spell_table_ = file_spell_table_ = files_->spells;
     }
     ++content_revision_;
     // What the server fed is not the files': it is laid over the tables just read (net/game_connection_content.cpp).
     if (content_applied_) apply_content_all();
     if (spell_id_limit_ > game::kRof2StockMaxSpellId && !spell_data_ready())
         log::warn("Reloaded spells_us.txt does not support the current zone's spell ID limit {}", spell_id_limit_);
-    // SetHeights' data: racedata.txt's default heights and moddat.ini's ROffsets (game/spawn_heights.h).
-    auto text = [&](std::string_view file) {
-        auto bytes = game_.read(file);
-        return bytes ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string();
-    };
-    npc_tint_count_ = game::ColorTable::parse(text("Resources/npct.ini")).values.size();
-    std::string racedata = text("racedata.txt");
-    if (racedata.empty()) log::warn("racedata.txt not found; spawn heights use the defaults");
-    world_.height_tables =
-        std::make_shared<const game::HeightTables>(game::parse_height_tables(racedata, text("Resources/moddat.ini")));
-    character_property_sets_ = game::CharacterPropertySets::parse(text("Resources/CharacterPropertySets.txt"));
-    // CDisplay's UseLuclinElementals (game/world_state.h luclin_elementals), read once as the display starts.
-    const auto& ini = game_.client_defaults();
-    world_.luclin_elementals = game::eqclient_ini_bool(ini.get("Defaults", "UseLuclinElementals"), true);
+    world_.height_tables = files_->heights;
+    world_.luclin_elementals = files_->luclin_elementals;
 }
 
 GameConnection::~GameConnection() {
@@ -512,6 +537,8 @@ void GameConnection::update() {
         ~UpdateScope() {
             c.in_update_ = was;
             c.invalidate_character();
+            // With no one drawing it, what only drawing takes goes as it came (ConnectionOptions::presentation).
+            if (!was && !c.presenting_) c.let_presentation_go();
         }
     } update_scope(*this);
     if (confirmation_ && confirmation_->expires_at != Clock::time_point{} &&
@@ -1097,7 +1124,7 @@ bool GameConnection::handle_world_admission(const AppPacket& p) {
         if (p.data.empty()) {
             const bool level = p.opcode == kOpEntryLevelTooHigh;
             const std::uint32_t id = level ? 5122 : 5981;
-            reject_zone_admission(strings_.has(id) ? strings_.format(id, std::vector<std::string>{})
+            reject_zone_admission(files_->strings.has(id) ? files_->strings.format(id, std::vector<std::string>{})
                                   : level        ? std::string("Your character's level is too high to enter the world.")
                                                  : std::string("That character is inaccessible."));
         }
@@ -1105,7 +1132,7 @@ bool GameConnection::handle_world_admission(const AppPacket& p) {
     case kOpEntryRaceUnavailable:
         if (auto remaining = decode_selected_zone_unavailable(p)) {
             if (*remaining == 0)
-                reject_zone_admission(strings_.has(5118) ? strings_.format(5118, std::vector<std::string>{})
+                reject_zone_admission(files_->strings.has(5118) ? files_->strings.format(5118, std::vector<std::string>{})
                                                          : std::string("That character's race needs an expansion."));
             else if (state_ == ConnectionState::EnteringWorld) status_ = "Waiting for the selected zone";
         }
@@ -1273,6 +1300,7 @@ void GameConnection::session_control_tick() {
 }
 
 void GameConnection::handle_world(const AppPacket& p) {
+    if (options_.world_packet_tap) options_.world_packet_tap(p);
     if (select_message_granted_ && p.opcode == kOpHailstoneSelectMessage) {
         handle_select_message(p);
         return;
@@ -1368,7 +1396,7 @@ void GameConnection::handle_world(const AppPacket& p) {
                 std::uint32_t id = r == 2 ? 1591 : r == 3 ? 5502 : r == 4 ? 6862 : r == 5 ? 6863 : r == -1 ? 1576 : 1581;
                 Confirmation c;
                 c.id = kConfirmNameResult;
-                c.text = strings_.format(id, std::vector<std::string>{});
+                c.text = files_->strings.format(id, std::vector<std::string>{});
                 c.timeout_ms = 45000;
                 c.ok_only = true;
                 ask(std::move(c));
@@ -1412,159 +1440,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         // closes it on OP_WorldComplete). The fresh zone connection replaces any old one.
         zone_session_.reset();
         leave_resume_zone_in();
-        reset_staff_tools();
-        reset_item_transactions();
-        reset_inventory_reconcile();
-        idle_status_sent_ = false;
-        invalidate_interaction_context();
-        server_management_offered_ = false;
-        // OP_HailstoneSession's status holds for the session (the zone sends it again at the zone-in); the settings
-        // reply's is the zone's and is asked for again.
-        if (!server_policy_) command_account_status_.reset();
-        settings_requested_at_ = {};
-        command_account_status_received_at_ = {};
-        if (!server_management_waiting_for_zone_) close_server_management();
-        send_world(make_empty(Op::WorldComplete));
-        world_drop_pending_ = true;
-        world_drop_deadline_ = Clock::now() + kWorldDropWait;
-        world_.spawns.clear();
-        ++world_.spawn_set_serial;
-        debug_model_saved_.reset(); // /debug_model ends with the zone: the next spawn is the server's
-        findable_npcs_.clear(); // the old zone's ids
-        reset_find_locations();
-        ++findable_npcs_revision_;
-        quest_npcs_.clear();    // and quest NPCs: the next zone's are asked for when wanted
-        quest_npcs_asked_ = false;
-        world_.player_id = 0;
-        world_.controlled_id = 0;
-        if (world_.eye_id) speed_run_ = 0.0f;
-        world_.eye_id = world_.view_id = 0;
-        eye_motion_dirty_ = false;
-        last_eye_position_send_ = {};
-        // No target into the new zone: its spawn ids are the new zone's, so the old one would name another NPC.
-        world_.target_id = 0;
-        target_of_target_ = 0;
-        clear_zone_environment();
-        own_spawn_seen_ = weather_seen_ = client_spawn_requested_ = zone_ready_ = false;
-        reset_server_movement();
-        instrument_published_ = false;
-        // The new local EQPlayer (its constructor @0x596ac0): Send_OP_FloatListThing(1) for it, then the samples
-        // are forgotten. MoveToZone sent the last zone's already; here they are only forgotten.
-        position_tracker_.flush();
-        save_ticks_ = save_tick_ms_ = 0; // SavePCForce on the way out (MoveToZone)
-        motion_known_ = false;
-        new_zone_.reset();
-        spells_.zone_suspends_buffs = false;
-        profile_.reset();
-        pending_armor_dye_.reset();
-        drunkenness_ = 0;
-        invis_state_ = 0;
-        zone_points_.clear();
-        zone_change_pending_ = false;
-        auto_attack_ = sent_auto_attack_ = false;
-        auto_fire_ = sent_auto_fire_ = false;
-        clear_bard_twist(); // the new zone's PlayerClient
-        attack_locked_ = false; // CEverQuest_ResetClientStateForZone
-        safelock_.clear();      // CDisplay::StartWorldDisplay: each zone-in unlocks the interface (/safelock)
-        // The last zone's auras, aggro meter and stun: the new zone's server sends its own (EQEmu keeps none of them
-        // across a zone; a stun is a timer on the old zone's Client). The meter window keeps its shown state.
-        auras_.clear();
-        aggro_.lock_id = aggro_.target_id = aggro_.secondary_id = 0;
-        aggro_.pct = {};
-        aggro_.received = {};
-        stun_timer_ms_ = 0;
-        stun_state_ = false;
-        // The helm goes with the zone: the new zone may reuse the boat's id for another vehicle, which must smooth.
-        controlled_boat_ = standing_on_ = world_.driven_id = 0;
-        reset_vehicle_session();
-        cancel_local_fling();
-        spell_book_open_ = false; // MoveToZone closes the book
-        respawn_.reset();
-        clear_hover_rez();
-        respawn_spawn_deadline_ms_.reset();
-        respawn_placement_.reset();
-        pstatus_.dead = false;
-        pstatus_.max_mana = 0;
-        reported_max_mana_.reset();
-        invalidate_interaction_context();
-        pstatus_.owner_status = 0;
-        pstatus_.stand_state = 100;
-        spells_.casting = {};
-        spells_.pending = 0;
-        cast_reply_.reset();
-        late_cast_reply_.reset();
-        item_verifications_.clear();
-        item_preview_ = {}; // CObjectPreviewWnd::OnPreZone: hidden, its preview actor gone
-        poison_started_ms_ = 0; // CEverQuest_ResetClientStateForZone
-        poison_slot_ = 0;
-        poison_interacting_ = false;
-        spells_.memorizing.reset();
-        spells_.others.clear();
-        cast_stage_shown_.clear();
-        effect_packets_.clear();
-        // Cues not yet taken name the old zone's spawn ids, which the new zone reuses for others.
-        effect_cues_.clear();
-        local_animation_offers_.clear();
-        level_effect_cues_.clear();
-        // The same for the sound cues tied to a spawn or a place in the old zone (a hit, a cast, a door). A 2D
-        // wave, the level-up sound and the new-mail sound name neither and would have played already in the
-        // original, which plays a sound as its packet arrives: they stay.
-        std::erase_if(sound_cues_, [](const SoundCue& c) {
-            return c.kind != SoundCue::Kind::Wave && c.kind != SoundCue::Kind::LevelUp &&
-                   c.kind != SoundCue::Kind::NewMail;
-        });
-        blood_spurts_.clear();
-        spells_.target_buffs.clear();
-        spells_.target_buffs_entity = 0;
-        loot_.reset();
-        loot_popup_pending_ = false; // the corpse's question goes with reset_player_for_zone below
-        doors_.clear();
-        door_target_.reset();
-        ground_objects_.clear();
-        loose_coins_.clear();
-        named_scene_objects_.clear();
-        replace_spline_paths({});
-        world_container_.reset();
-        world_container_requested_.reset();
-        close_tradeskill();
-        switch_clock_ = {};
-        reset_group_for_zone();
-        reset_social_for_zone();
-        reset_fellowship(true);
-        reset_guild_banner();
-        reset_commerce_for_zone();
-        reset_tribute_donations();
-        reset_tribute_bonuses();
-        // The guild's confirmed rank permissions and names stay: the membership has not changed, and EQEmu's
-        // zone-in sends every rank's permissions and the names again (SendGuildRanks / SendGuildRankNames). A
-        // staged table for a guild the GuildID appearance never confirmed is dropped; the next zone resends it.
-        pending_guild_permissions_.reset();
-        reset_progress_for_zone();
-        reset_achievements();
-        reset_rewards();
-        reset_player_for_zone();
-        reset_market_for_zone();
-        path_.stop();
-        // Finds asked in the old zone and never answered there: the new zone's first /find reply is not theirs.
-        find_requests_.clear();
-        npc_find_identity_.reset();
-        expedition_find_identity_.reset();
-        quiet_path_.reset();
-        shown_find_lease_ = {};
-        shown_find_silent_ = false;
-        ++shown_find_generation_;
-        retire_tracking();
-        tracking_request_.reset(); tracking_data_.reset(); tracking_actors_.clear();
-        tracking_request_retired_ = false;
-        expedition_.compass.clear();
-        ++expedition_assignment_revision_;
-        // NPC windows close with the zone (a guild bank deposit outside the guild hall would lose the item).
-        reset_real_estate_for_zone();
-        guild_bank_.banker = 0;
-        guild_bank_.pending = 0;
-        guild_bank_.selected = -1;
-        reset_adventure_for_zone();
-        guild_tribute_.master_id = 0;
+        reset_for_zone_change(true);
         state_ = ConnectionState::ZoneConnecting;
         status_ = "Connecting to the zone server";
         break;
@@ -1594,6 +1470,286 @@ void GameConnection::handle_world(const AppPacket& p) {
         log::debug("world: {} ({} bytes)", op_name(op), p.data.size());
         break;
     }
+}
+
+void GameConnection::reset_for_zone_change(bool hand_off) {
+    reset_staff_tools();
+    reset_item_transactions();
+    reset_inventory_reconcile();
+    idle_status_sent_ = false;
+    invalidate_interaction_context();
+    server_management_offered_ = false;
+    // OP_HailstoneSession's status holds for the session (the zone sends it again at the zone-in); the settings
+    // reply's is the zone's and is asked for again.
+    if (!server_policy_) command_account_status_.reset();
+    settings_requested_at_ = {};
+    command_account_status_received_at_ = {};
+    if (!server_management_waiting_for_zone_) close_server_management();
+    if (hand_off) {
+        send_world(make_empty(Op::WorldComplete));
+        world_drop_pending_ = true;
+        world_drop_deadline_ = Clock::now() + kWorldDropWait;
+    }
+    world_.spawns.clear();
+    ++world_.spawn_set_serial;
+    debug_model_saved_.reset(); // /debug_model ends with the zone: the next spawn is the server's
+    findable_npcs_.clear(); // the old zone's ids
+    reset_find_locations();
+    ++findable_npcs_revision_;
+    quest_npcs_.clear();    // and quest NPCs: the next zone's are asked for when wanted
+    quest_npcs_asked_ = false;
+    world_.player_id = 0;
+    world_.controlled_id = 0;
+    if (world_.eye_id) speed_run_ = 0.0f;
+    world_.eye_id = world_.view_id = 0;
+    eye_motion_dirty_ = false;
+    last_eye_position_send_ = {};
+    // No target into the new zone: its spawn ids are the new zone's, so the old one would name another NPC.
+    world_.target_id = 0;
+    target_of_target_ = 0;
+    clear_zone_environment();
+    own_spawn_seen_ = weather_seen_ = client_spawn_requested_ = zone_ready_ = false;
+    reset_server_movement();
+    instrument_published_ = false;
+    // The new local EQPlayer (its constructor @0x596ac0): Send_OP_FloatListThing(1) for it, then the samples
+    // are forgotten. MoveToZone sent the last zone's already; here they are only forgotten.
+    position_tracker_.flush();
+    save_ticks_ = save_tick_ms_ = 0; // SavePCForce on the way out (MoveToZone)
+    motion_known_ = false;
+    new_zone_.reset();
+    spells_.zone_suspends_buffs = false;
+    profile_.reset();
+    pending_armor_dye_.reset();
+    drunkenness_ = 0;
+    invis_state_ = 0;
+    zone_points_.clear();
+    zone_change_pending_ = false;
+    auto_attack_ = sent_auto_attack_ = false;
+    auto_fire_ = sent_auto_fire_ = false;
+    clear_bard_twist(); // the new zone's PlayerClient
+    attack_locked_ = false; // CEverQuest_ResetClientStateForZone
+    safelock_.clear();      // CDisplay::StartWorldDisplay: each zone-in unlocks the interface (/safelock)
+    // The last zone's auras, aggro meter and stun: the new zone's server sends its own (EQEmu keeps none of them
+    // across a zone; a stun is a timer on the old zone's Client). The meter window keeps its shown state.
+    auras_.clear();
+    aggro_.lock_id = aggro_.target_id = aggro_.secondary_id = 0;
+    aggro_.pct = {};
+    aggro_.received = {};
+    stun_timer_ms_ = 0;
+    stun_state_ = false;
+    // The helm goes with the zone: the new zone may reuse the boat's id for another vehicle, which must smooth.
+    controlled_boat_ = standing_on_ = world_.driven_id = 0;
+    reset_vehicle_session();
+    cancel_local_fling();
+    spell_book_open_ = false; // MoveToZone closes the book
+    respawn_.reset();
+    clear_hover_rez();
+    respawn_spawn_deadline_ms_.reset();
+    respawn_placement_.reset();
+    pstatus_.dead = false;
+    pstatus_.max_mana = 0;
+    reported_max_mana_.reset();
+    invalidate_interaction_context();
+    pstatus_.owner_status = 0;
+    pstatus_.stand_state = 100;
+    spells_.casting = {};
+    spells_.pending = 0;
+    cast_reply_.reset();
+    late_cast_reply_.reset();
+    item_verifications_.clear();
+    item_preview_ = {}; // CObjectPreviewWnd::OnPreZone: hidden, its preview actor gone
+    poison_started_ms_ = 0; // CEverQuest_ResetClientStateForZone
+    poison_slot_ = 0;
+    poison_interacting_ = false;
+    spells_.memorizing.reset();
+    spells_.others.clear();
+    cast_stage_shown_.clear();
+    presentation_.effect_packets.clear();
+    // Cues not yet taken name the old zone's spawn ids, which the new zone reuses for others.
+    presentation_.effect_cues.clear();
+    presentation_.local_animation_offers.clear();
+    presentation_.level_effect_cues.clear();
+    // The same for the sound cues tied to a spawn or a place in the old zone (a hit, a cast, a door). A 2D
+    // wave, the level-up sound and the new-mail sound name neither and would have played already in the
+    // original, which plays a sound as its packet arrives: they stay.
+    std::erase_if(presentation_.sound_cues, [](const SoundCue& c) {
+        return c.kind != SoundCue::Kind::Wave && c.kind != SoundCue::Kind::LevelUp &&
+               c.kind != SoundCue::Kind::NewMail;
+    });
+    presentation_.blood_spurts.clear();
+    spells_.target_buffs.clear();
+    spells_.target_buffs_entity = 0;
+    loot_.reset();
+    loot_popup_pending_ = false; // the corpse's question goes with reset_player_for_zone below
+    doors_.clear();
+    door_target_.reset();
+    ground_objects_.clear();
+    loose_coins_.clear();
+    named_scene_objects_.clear();
+    replace_spline_paths({});
+    world_container_.reset();
+    world_container_requested_.reset();
+    close_tradeskill();
+    switch_clock_ = {};
+    reset_group_for_zone();
+    reset_social_for_zone();
+    reset_fellowship(true);
+    reset_guild_banner();
+    reset_commerce_for_zone();
+    reset_tribute_donations();
+    reset_tribute_bonuses();
+    // The guild's confirmed rank permissions and names stay: the membership has not changed, and EQEmu's
+    // zone-in sends every rank's permissions and the names again (SendGuildRanks / SendGuildRankNames). A
+    // staged table for a guild the GuildID appearance never confirmed is dropped; the next zone resends it.
+    pending_guild_permissions_.reset();
+    reset_progress_for_zone();
+    reset_achievements();
+    reset_rewards();
+    reset_player_for_zone();
+    reset_market_for_zone();
+    path_.stop();
+    // Finds asked in the old zone and never answered there: the new zone's first /find reply is not theirs.
+    find_requests_.clear();
+    npc_find_identity_.reset();
+    expedition_find_identity_.reset();
+    quiet_path_.reset();
+    shown_find_lease_ = {};
+    shown_find_silent_ = false;
+    ++shown_find_generation_;
+    retire_tracking();
+    tracking_request_.reset(); tracking_data_.reset(); tracking_actors_.clear();
+    tracking_request_retired_ = false;
+    expedition_.compass.clear();
+    ++expedition_assignment_revision_;
+    // NPC windows close with the zone (a guild bank deposit outside the guild hall would lose the item).
+    reset_real_estate_for_zone();
+    guild_bank_.banker = 0;
+    guild_bank_.pending = 0;
+    guild_bank_.selected = -1;
+    reset_adventure_for_zone();
+    guild_tribute_.master_id = 0;
+}
+
+void GameConnection::start_observe(std::unique_ptr<Session> world, std::unique_ptr<Session> zone,
+                                   std::string character) {
+    observing_ = true;
+    character_ = std::move(character);
+    world_session_ = std::move(world);
+    zone_session_ = std::move(zone);
+    world_login_sent_ = true; // (the box logged in)
+    // As after OP_ZoneEntry: the catch-up's zone-in burst (OP_NewZone ... OP_WorldObjectsSent) completes the zone-in
+    // through the same handlers as with a server.
+    select_zone_spell_limit();
+    state_ = ConnectionState::ZoneEntering;
+    status_ = "Entering the zone";
+}
+
+void GameConnection::observe_zone_change() {
+    if (!observing_) return;
+    reset_for_zone_change(false);
+    select_zone_spell_limit();
+    state_ = ConnectionState::ZoneEntering;
+    status_ = "Entering the zone";
+}
+
+void GameConnection::observe_show() {
+    if (!observing_ || state_ != ConnectionState::InZone || world_.zone_short_name.empty()) return;
+    zone_to_load_ = world_.zone_short_name;
+}
+
+void GameConnection::set_display_moves(bool on) {
+    const bool was = display_moves_;
+    display_moves_ = observing_ && on;
+    if (!was || display_moves_ || pstatus_.dead) return;
+    position_ = {last_own_.x, last_own_.y, last_own_.z};
+    heading_ = last_own_.heading;
+    velocity_ = {last_own_.velocity_x, last_own_.velocity_y, last_own_.velocity_z};
+    moving_ = last_own_.moving;
+    if (auto it = world_.spawns.find(world_.player_id); it != world_.spawns.end()) {
+        it->second.position = position_;
+        it->second.heading = heading_;
+    }
+}
+
+void GameConnection::apply_own_state(const box::OwnState& own) {
+    if (!observing_) return;
+    invalidate_character(); // (the MQ TLOs' cached character reads what changes here)
+    if (!own.character.empty()) character_ = own.character;
+    // Recorded, not acted on: the box made the target's requests (set_target's OP_TargetMouse and the buff
+    // window's), and their answers come in its stream.
+    world_.target_id = own.target;
+    pstatus_.dead = own.dead;
+    pstatus_.owner_status = own.owner_status;
+    pstatus_.stand_state = own.stand_state;
+    pstatus_.hp = own.hp;
+    pstatus_.max_hp = own.max_hp;
+    pstatus_.mana = own.mana;
+    pstatus_.max_mana = own.max_mana;
+    pstatus_.endurance = own.endurance;
+    pstatus_.max_endurance = own.max_endurance;
+    // (sent_* too: the copy has nothing to tell the server)
+    auto_attack_ = sent_auto_attack_ = own.auto_attack;
+    auto_fire_ = sent_auto_fire_ = own.auto_fire;
+    running_ = own.running;
+    auto it = world_.spawns.find(world_.player_id);
+    if (it != world_.spawns.end()) it->second.stand_state = own.stand_state;
+    // The player's spawn's HP percent is left to what sets it in the box too: the server's HP packets (forwarded) and a
+    // change in the worn items' HP (the box's character sheet's; a copy has none). The 1 s and 6 s ticks change the
+    // HP without it, so a percent worked out here from the own state's HP would differ from the box's.
+    set_own_hp_items(own.hp_items, own.max_hp_items);
+    // The box's cast and spell timers (its CastSpell's, which no packet carries): the cast bar and the gems. The gems'
+    // spells are the stream's (OP_MemorizeSpell and the profile).
+    static_assert(box::kOwnGems == game::kSpellGems);
+    // (Sent as time left, a time comes back a millisecond or two off: only a real change redraws.)
+    const auto moved = [](std::int64_t a, std::int64_t b) { return a > b + 5 || b > a + 5; };
+    bool spells_changed = moved(own.recovery_ready, spells_.recovery_ready);
+    for (std::size_t g = 0; g < own.gem_ready.size(); ++g) spells_changed |= moved(own.gem_ready[g], spells_.gems[g].ready);
+    if (own.cast_spell != spells_.casting.spell || moved(own.cast_eta_ms, spells_.casting.eta_ms)) {
+        spells_changed = true;
+        if (own.cast_spell == game::kNoSpell) {
+            spells_.casting = {};
+        } else {
+            spells_.casting.spell = own.cast_spell;
+            spells_.casting.slot = own.cast_slot;
+            spells_.casting.target = own.cast_target;
+            spells_.casting.cast_time = own.cast_time;
+            spells_.casting.eta_ms = own.cast_eta_ms;
+        }
+    }
+    for (std::size_t g = 0; g < own.gem_ready.size(); ++g) spells_.gems[g].ready = own.gem_ready[g];
+    spells_.recovery_ready = own.recovery_ready;
+    if (spells_changed) core::ui_revision::bump(core::ui_revision::Source::Game); // (the cast bar and gems redraw)
+    box_moves_ = own.box_moves;
+    box_body_resets_ = own.body_resets;
+    last_own_ = own;
+    // As set_player_motion: a dead player's spawn is its corpse, which the server places. While the display moves
+    // the body its steps place it (set_display_moves).
+    if (pstatus_.dead || display_moves_) return;
+    position_ = {own.x, own.y, own.z};
+    heading_ = own.heading;
+    velocity_ = {own.velocity_x, own.velocity_y, own.velocity_z};
+    moving_ = own.moving;
+    if (it != world_.spawns.end()) {
+        it->second.position = position_;
+        it->second.heading = heading_;
+    }
+}
+
+void GameConnection::apply_own_possessions(const box::Possessions& possessions) {
+    if (!observing_) return;
+    invalidate_character();
+    handle_zone(AppPacket(to_wire(Op::CharInventory), possessions.inventory));
+    // The model shows what the box wears now: a server tells no client of its own gear (OP_WearChange goes to the
+    // others), and the box changes its model's look itself after each move (refresh_worn_slot, do_item_slot), so the
+    // copy does the same from the possessions. What it would send goes nowhere (an observer's).
+    for (int slot = 0; slot < kEquipmentSlots; ++slot) refresh_worn_slot(slot);
+    do_item_slot(kSlotPrimary);
+    coins_ = {possessions.carried[0], possessions.carried[1], possessions.carried[2], possessions.carried[3]};
+    // cursor_coins_ is by wire coin type, 0 copper .. 3 platinum.
+    for (std::size_t type = 0; type < cursor_coins_.size(); ++type) cursor_coins_[type] = possessions.cursor[3 - type];
+    bank_coins_ = {possessions.bank[0], possessions.bank[1], possessions.bank[2], possessions.bank[3],
+                   possessions.shared_platinum};
+    invalidate_character();
 }
 
 std::uint32_t GameConnection::classes_mask(const std::string& name) const {
@@ -1654,6 +1810,8 @@ void GameConnection::delete_character(const std::string& name) {
 }
 
 CharacterFiles GameConnection::own_files() const {
+    // The display's copy of a headless box: the box keeps the character's files; a copy writes none of them twice.
+    if (observing_) return {};
     std::string profile = options_.profile_id.empty() ? profile_id_for_world(ticket_.server_name) : options_.profile_id;
     return options_.servers_dir.empty() ? character_files(profile, ticket_.server_name, character_)
                                         : character_files(profile, ticket_.server_name, character_, options_.servers_dir);
@@ -1937,7 +2095,7 @@ bool GameConnection::handle_movement_packet(const AppPacket& p) {
     case kOpPlayerControlRestored:
         if (active && world_.player() && !pstatus_.dead) {
             set_server_control_frozen(false);
-            if (strings_.has(1394)) system(1394, {}, 4);
+            if (files_->strings.has(1394)) system(1394, {}, 4);
             else chat(ChatEvent::Kind::System, "You have control of yourself again.", 0, 4);
         }
         return true;
@@ -2458,13 +2616,13 @@ bool GameConnection::handle_spawn_presentation(const AppPacket& p) {
     case kOpSpawnSpellVisualBatch:
         if (auto visuals = decode_spawn_spell_visuals(p)) {
             for (const auto& visual : *visuals) {
-                if (effect_cues_.size() >= 1024) break;
+                if (presentation_.effect_cues.size() >= 1024) break;
                 const auto* at = find(visual.spawn_id);
                 if (!at || !spell_table_->get(visual.spell_id)) continue;
                 // Installed effect records end at the impact stage. Use that stage for direct spell visuals.
                 SpellEffectCue cue{2, at->id, at->id, visual.spell_id, 0, at->id};
                 cue.spawn_visual_incarnation = at->incarnation;
-                effect_cues_.push_back(cue);
+                presentation_.effect_cues.push_back(cue);
             }
         }
         return true;
@@ -2549,8 +2707,8 @@ bool GameConnection::handle_spawn_presentation(const AppPacket& p) {
     case kOpLocalAnimation:
         if (in_zone_before_exit() && !zone_change_pending_) {
             if (auto cmd = decode_local_animation_command(p)) {
-                if (auto* local = find(world_.player_id); local && local_animation_offers_.size() < 64)
-                    local_animation_offers_.push_back({*cmd, local->incarnation});
+                if (auto* local = find(world_.player_id); local && presentation_.local_animation_offers.size() < 64)
+                    presentation_.local_animation_offers.push_back({*cmd, local->incarnation});
             }
         }
         return true;
@@ -2581,10 +2739,10 @@ void GameConnection::handle_zone(const AppPacket& p) {
         return;
     case kNamedEnvironmentEmitter:
         if (auto update = decode_named_environment_emitter(p)) {
-            auto prior = std::find_if(environment_emitters_.begin(), environment_emitters_.end(),
+            auto prior = std::find_if(presentation_.environment_emitters.begin(), presentation_.environment_emitters.end(),
                                       [&](const auto& emitter) { return iequals(emitter.name, update->name); });
-            if (prior != environment_emitters_.end()) *prior = std::move(*update);
-            else if (environment_emitters_.size() < 256) environment_emitters_.push_back(std::move(*update));
+            if (prior != presentation_.environment_emitters.end()) *prior = std::move(*update);
+            else if (presentation_.environment_emitters.size() < 256) presentation_.environment_emitters.push_back(std::move(*update));
         }
         return;
     case kZonePostEffect:
@@ -2597,7 +2755,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             cue.kind = SoundCue::Kind::PositionalWave;
             cue.target = sound->spawn_id;
             cue.spell = static_cast<std::uint32_t>(sound->wave);
-            sound_cues_.push_back(cue);
+            presentation_.sound_cues.push_back(cue);
         }
         return;
     case kWelcomeScreenUrl:
@@ -2949,7 +3107,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::Weather:
         if (auto w = decode_weather(p)) {
             log::info("weather: OP_Weather kind {:#x} intensity {}", w->kind, w->intensity);
-            weather_messages_.push_back(*w);
+            presentation_.weather.push_back(*w);
             zone_weather_ = *w;
         }
         weather_seen_ = true;
@@ -3017,9 +3175,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
             // HandleWorldMessage @0x4c5747 (8 bytes: spawn ID, set ID) -> 0x59fb20 -> 0x8cfd90: the spawn's property
             // list is cleared, then filled with the set's members; an unknown set leaves it empty.
             // Hailstone: without the file (not a RoF2 install) the set ID is kept as the single property instead.
-            const auto members = character_property_sets_.find(update->set_id);
+            const auto members = files_->property_sets.find(update->set_id);
             if (!members.empty()) spawn.properties.assign(members.begin(), members.end());
-            else if (character_property_sets_.empty()) spawn.properties = {update->set_id};
+            else if (files_->property_sets.empty()) spawn.properties = {update->set_id};
             else spawn.properties.clear();
             // As for a spawn record, body_type is the list's first entry (0 for an empty list).
             spawn.body_type = spawn.properties.empty() ? 0 : spawn.properties.front();
@@ -3413,7 +3571,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
         break;
     case Op::Weblink:
         // The case @0x4c5b5d hands the address to WebManager_CreateHtmlWnd (an in-game HTML window); the app opens it.
-        if (auto url = decode_weblink(p)) web_links_.push_back(std::move(*url));
+        // (at most kWebLinksKept between two takes: a headless box takes none)
+        if (auto url = decode_weblink(p); url && web_links_.size() < kWebLinksKept)
+            web_links_.push_back(std::move(*url));
         break;
     case Op::Marquee:
         // The case @0x4cb7f7: CTextOverlay::DisplayText(text, colour, priority, alpha, fade-in, fade-out, hold) and a
@@ -3451,7 +3611,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         // CTaskManager_HandleSharedTaskInvite @0x4803b0: the invitation id kept (+0x19c64c AddPlayerID), eqstr 8934
         // with the inviter (+0x48) and the task (+8), Yes / No without a time limit.
         if (auto i = decode_shared_task_invite(p))
-            ask(Confirmation{kConfirmSharedTask, strings_.format(8934, std::vector<std::string>{i->inviter, i->task}), {},
+            ask(Confirmation{kConfirmSharedTask, files_->strings.format(8934, std::vector<std::string>{i->inviter, i->task}), {},
                              ItemSlot::invalid(), p});
         break;
     case Op::Translocate: {
@@ -3480,7 +3640,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         // check of its range or of the resurrection SPA). The text is quoted when the game folder lacks the string.
         const auto rezzer = game::display_name(offer->rezzer);
         const auto eq = [&](std::uint32_t id, std::string fallback, std::vector<std::string> args) {
-            return strings_.has(id) ? strings_.format(id, args) : std::move(fallback);
+            return files_->strings.has(id) ? files_->strings.format(id, args) : std::move(fallback);
         };
         std::string text;
         const auto* spell = spell_table_->get(offer->spell);
@@ -3596,12 +3756,12 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto m = decode_special_message(p)) handle_special_message(*m);
         break;
     case Op::SimpleMessage:
-        if (auto m = decode_simple_message(p)) chat(ChatEvent::Kind::System, strings_.format(m->string_id, {}), 0, m->color);
+        if (auto m = decode_simple_message(p)) chat(ChatEvent::Kind::System, files_->strings.format(m->string_id, {}), 0, m->color);
         break;
     case Op::FormattedMessage:
         if (auto m = decode_formatted_message(p)) {
             if (m->string_id == 1383) duel_decline_message(m->args); // EQEmu's DUEL_DECLINE
-            auto full = strings_.format(m->string_id, m->args);
+            auto full = files_->strings.format(m->string_id, m->args);
             std::optional<std::string> display;
             auto line = game::spell_message_hit_report(m->string_id, m->args);
             if (!line && m->string_id == 6688 && m->args.size() == 1)
@@ -3741,7 +3901,7 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
     if (d.type == 231) {
         // A spell hit: ReportSuccessfulHit's spell branch.
         if (const auto* sp = spell_table_->get(d.spell_id))
-            if (auto full = game::spell_hit_message(strings_, world_, *sp, d.target, d.damage)) {
+            if (auto full = game::spell_hit_message(files_->strings, world_, *sp, d.target, d.damage)) {
                 std::optional<std::string> display;
                 if (auto line = game::spell_damage_hit_report(world_, *sp, d.target, d.damage)) {
                     auto mode = spell_hit_modes_[static_cast<std::size_t>(line->kind)];
@@ -3762,13 +3922,13 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
             in.zone_id = static_cast<std::int32_t>(zone_id());
             in.filter_mode = chat_filters_.mode(0x11);
             in.show_damage = environment_damage_amounts_;
-            game::EnvHit e = game::environment_hit(strings_, in);
+            game::EnvHit e = game::environment_hit(files_->strings, in);
             if (e.fall_hit_sound) {
                 SoundCue c;
                 c.kind = SoundCue::Kind::SpawnWave;
                 c.target = d.target;
                 c.spell = game::kSoundFallHurt;
-                sound_cues_.push_back(c);
+                presentation_.sound_cues.push_back(c);
             }
             if (reported && !e.text.empty()) chat(ChatEvent::Kind::Combat, e.text, 0, e.color);
             if (d.damage > 0 && !t->is_corpse) {
@@ -3778,11 +3938,11 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
                 c.source = d.source;
                 c.damage = d.damage;
                 c.environment = true;
-                sound_cues_.push_back(c);
+                presentation_.sound_cues.push_back(c);
             }
         }
     } else {
-        if (auto r = game::damage_report(strings_, world_, d.target, d.source, d.type, d.damage, d.special)) {
+        if (auto r = game::damage_report(files_->strings, world_, d.target, d.source, d.type, d.damage, d.special)) {
             report_hit(*r, d.source, reported);
             last_hit_ = {d.target, d.source, d.damage, Clock::now()};
         }
@@ -3829,8 +3989,8 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
             // ReportSuccessfulHit's blood branch: only the local attacker's sharp-weapon skills. The renderer
             // checks the target's BLD_DAG attachment and sprite; other hits never invent an attachment.
             if (d.source == me && (d.type <= 3 || d.type == 8 || d.type == 10 || d.type == 36 || d.type == 77) &&
-                blood_spurts_.size() < 128)
-                blood_spurts_.push_back(d.target);
+                presentation_.blood_spurts.size() < 128)
+                presentation_.blood_spurts.push_back(d.target);
             if (d.target == me) {
                 // The spell book closes (its Deactivate: OnShow stands a player it sat down), then a kneeling or
                 // sitting player stands, and a mounted one too (unk_SetStandState(100)).
@@ -3848,7 +4008,7 @@ void GameConnection::report_successful_hit(const CombatDamage& d, bool reported)
                 c.source = d.source;
                 c.damage = d.damage;
                 c.environment = true;
-                sound_cues_.push_back(c);
+                presentation_.sound_cues.push_back(c);
             }
         }
     }
@@ -3861,7 +4021,27 @@ void GameConnection::melee_sound(std::uint32_t target, std::uint32_t source, std
     c.target = target;
     c.source = source;
     c.damage = damage;
-    sound_cues_.push_back(c);
+    presentation_.sound_cues.push_back(c);
+}
+
+void GameConnection::let_presentation_go() {
+    // Cleared, not freed: a box in a fight queues cues every update, and the capacity is used again.
+    Presentation& p = presentation_;
+    p.sound_cues.clear();
+    p.effect_cues.clear();
+    p.level_effect_cues.clear();
+    p.weather.clear();
+    p.environment_emitters.clear();
+    p.local_animation_offers.clear();
+    p.effect_packets.clear();
+    p.blood_spurts.clear();
+    p.missiles.clear();
+    for (auto& d : doors_) d.sound_states.clear();
+}
+
+void GameConnection::set_presentation(bool on) {
+    presenting_ = on;
+    if (!on) let_presentation_go();
 }
 
 std::vector<SoundCue> GameConnection::take_sound_cues() {
@@ -3872,12 +4052,12 @@ std::vector<SoundCue> GameConnection::take_sound_cues() {
             c.door_type = d.type;
             c.door_state = st;
             c.position = d.world_position();
-            sound_cues_.push_back(c);
+            presentation_.sound_cues.push_back(c);
         }
         d.sound_states.clear();
     }
     std::vector<SoundCue> out;
-    out.swap(sound_cues_);
+    out.swap(presentation_.sound_cues);
     return out;
 }
 
@@ -3970,6 +4150,9 @@ void GameConnection::send_position(bool force, glm::vec3 position, bool reliable
     u.motion.delta_z = v.z;
     u.motion.animation = animation;
     send_zone(encode(u), reliable);
+    // The same deliberate change: the stop leaves now, not after the multi-buffer's 150 ms hold, or other clients
+    // still see the player run on past it for that long.
+    if (stopped && zone_session_) zone_session_->flush_held();
     last_sent_animation_ = animation;
     last_position_send_ = now;
     last_sent_position_ = position;
@@ -4187,7 +4370,7 @@ void GameConnection::disconnect() {
     reset_tribute_bonuses();
     reset_guild_permissions(kTributeNone);
     release_eye_control();
-    blood_spurts_.clear();
+    presentation_.blood_spurts.clear();
     world_drop_pending_ = false;
     pending_zone_assignment_.reset();
     world_entry_request_.reset();
@@ -4214,14 +4397,14 @@ void GameConnection::disconnect() {
 }
 
 void GameConnection::clear_zone_environment() {
-    weather_messages_.clear();
+    presentation_.weather.clear();
     zone_weather_.reset();
     environment_overrides_.reset();
-    environment_emitters_.clear();
+    presentation_.environment_emitters.clear();
     zone_mp3_.reset();
     zone_post_effects_ = {};
     welcome_screen_url_.clear();
-    std::erase_if(sound_cues_, [](const SoundCue& cue) { return cue.kind == SoundCue::Kind::PositionalWave; });
+    std::erase_if(presentation_.sound_cues, [](const SoundCue& cue) { return cue.kind == SoundCue::Kind::PositionalWave; });
 }
 
 // ---------------------------------------------------------------- combat
@@ -4361,7 +4544,7 @@ bool GameConnection::allowed_to_attack(std::uint32_t target, std::int32_t spell)
 
 bool GameConnection::toggle_auto_attack() {
     if (!in_zone_before_exit() || pstatus_.dead) return false;
-    auto say = [&](std::uint32_t id) { chat(ChatEvent::Kind::System, strings_.format(id, {})); };
+    auto say = [&](std::uint32_t id) { chat(ChatEvent::Kind::System, files_->strings.format(id, {})); };
     // __ExecuteCmd case 10 (AUTOPRIM).
     if (pstatus_.stand_state == 100) {
         if (!auto_attack_ && world_.target_id == world_.player_id && world_.player_id) {
@@ -4393,7 +4576,7 @@ void GameConnection::attack_command(const std::string& args) {
         return;
     }
     if (world_.target_id == world_.player_id && world_.player_id) {
-        chat(ChatEvent::Kind::System, strings_.format(12696, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(12696, {}));
         return;
     }
     set_auto_attack(true);
@@ -4409,14 +4592,14 @@ void GameConnection::consider(std::uint32_t spawn_id) {
     // Cmd_consider @0x4df830 prints its lines with dsp_chat_2 (colour 0x111, the default). With no target it is
     // 13063 "Consider whom?"; 12240 "Consider who?" is the reply handler's (CEverQuest::Consider @0x5239a0).
     if (it == world_.spawns.end()) {
-        chat(ChatEvent::Kind::System, strings_.format(13063, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(13063, {}));
         return;
     }
     // A living target (spawn type below 2) whose PlayerClient vftable slot +0x50 (PlayerClient_IsVehicleRace
     // @0x59e530: the race table's vehicle flag, ships and boats) is set gets 13064 "You can't consider that." and
     // no packet.
     if (!it->second.is_corpse && game::is_vehicle_race(it->second.race, it->second.gender)) {
-        chat(ChatEvent::Kind::System, strings_.format(13064, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(13064, {}));
         return;
     }
     Consider c;
@@ -4441,7 +4624,7 @@ void GameConnection::report_hit(const game::HitLine& line, std::uint32_t source,
     // their user colours: 265 your hits, 267 your misses, 266 / 268 you hit / missed, 279 / 280 others, 328 the pet's
     static constexpr std::uint32_t kColors[] = {265, 267, 266, 268, 279, 280};
     const bool others = line.kind == game::HitReport::OthersHits || line.kind == game::HitReport::OthersMisses;
-    if (auto text = game::report_hit_line(strings_, line, mode))
+    if (auto text = game::report_hit_line(files_->strings, line, mode))
         chat(ChatEvent::Kind::Combat, line.text, 0,
              others && by_my_pet ? 0x148u : kColors[static_cast<std::size_t>(line.kind)], {}, std::move(*text));
 }
@@ -4500,7 +4683,7 @@ void GameConnection::sit_toggle() {
     for (const auto& b : spells_.buffs) {
         if (b.empty()) continue;
         if (const auto* s = spell_table_->get(b.spell); s && s->has_effect(31)) {
-            chat(ChatEvent::Kind::System, strings_.format(12368, {}));
+            chat(ChatEvent::Kind::System, files_->strings.format(12368, {}));
             return;
         }
     }
@@ -4642,7 +4825,7 @@ bool GameConnection::handle_alternate_combat(const AppPacket& p) {
         const std::string name = caster == world_.spawns.end() ? "Someone" : caster->second.name;
         Confirmation prompt;
         prompt.id = kConfirmSacrifice;
-        prompt.text = strings_.has(9054) ? strings_.format(9054, std::array{name})
+        prompt.text = files_->strings.has(9054) ? files_->strings.format(9054, std::array{name})
             : std::format("{} offers to sacrifice you. Accepting will kill you and permanently cost experience. Accept?",
                           name);
         prompt.timeout_ms = 3600000;
@@ -4725,7 +4908,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             level_before_snapshot_.reset();
             handle_level_update(previous, l->level, last_level_gain_notice_ != l->level);
             if (l->level == 10) context_tip(0x18); // Handle_OP_LevelUpdate: the level ten tip
-            if (l->level > previous && previous != 0) sound_cues_.push_back({SoundCue::Kind::LevelUp});
+            if (l->level > previous && previous != 0) presentation_.sound_cues.push_back({SoundCue::Kind::LevelUp});
             if (l->level != previous) pstatus_.exp = l->exp;
             apply_profile_level(static_cast<std::uint8_t>(l->level));
         }
@@ -4736,13 +4919,13 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
             // up. /consider sends OP_ConsiderCorpse for a corpse, so stock EQEmu never answers one here.
             const game::Spawn* t = spawn(c->target_id);
             if (!t) {
-                chat(ChatEvent::Kind::System, strings_.format(12240, {}));
+                chat(ChatEvent::Kind::System, files_->strings.format(12240, {}));
             } else if (t->is_corpse) {
-                chat(ChatEvent::Kind::System, strings_.format(12241, {}));
+                chat(ChatEvent::Kind::System, files_->strings.format(12241, {}));
             } else {
                 // BuildConsiderMessage colours by the client's own con level.
                 game::Con con = game::con_level(*t, pstatus_.level, pvp_rules_);
-                chat(ChatEvent::Kind::System, game::consider_message(strings_, *t, pstatus_.level, c->faction, 0, pvp_rules_),
+                chat(ChatEvent::Kind::System, game::consider_message(files_->strings, *t, pstatus_.level, c->faction, 0, pvp_rules_),
                      game::con_rgb(con));
             }
         }
@@ -4770,7 +4953,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
         if (auto d = decode_death(p)) handle_death(*d); // net/game_connection_death.cpp
         break;
     case Op::SomeItemPacketMaybe: // HandleWorldMessage -> the EQMissile constructor (game/missiles.h)
-        if (auto m = game::decode_missile_packet(p.data)) missiles_.push_back(std::move(*m));
+        if (auto m = game::decode_missile_packet(p.data)) presentation_.missiles.push_back(std::move(*m));
         break;
     case Op::Animation:
         if (auto a = decode_animation(p))
@@ -4902,7 +5085,7 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 // is what the dress is rebuilt from, so an index the original would not
                 // apply is not stored: the tint on screen stays the same as in the original.
                 case 39:
-                    if (a->parameter != 0 && a->parameter <= npc_tint_count_ && game::is_new_style_model_race(s->race))
+                    if (a->parameter != 0 && a->parameter <= files_->npc_tint_count && game::is_new_style_model_race(s->race))
                         s->appearance.npc_tint = a->parameter;
                     break;
                 case 43: s->appearance.show_helm = a->parameter != 0; break;

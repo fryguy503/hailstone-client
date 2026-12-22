@@ -1,25 +1,30 @@
 #pragma once
 
-// Dear ImGui context and SDL3/Vulkan backends for the client and Lua interfaces. See docs/dev-ui.md.
+// Dear ImGui context, SDL3 input and drawing for the client and Lua interfaces. See docs/dev-ui.md.
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include <volk.h>
+#include "render/rhi.h"
 
 struct ImFont;
 struct ImFontAtlas;
 struct ImFontConfig;
 struct ImDrawList;
+union SDL_Event;
 
 namespace hailstone::platform { class Window; }
-namespace hailstone::render { class VkContext; struct FrameInfo; }
+namespace hailstone::render { class Renderer; class VkContext; struct FrameInfo; }
 
 namespace hailstone::ui {
+
+class ImGuiRenderer;
 
 // Changes when the UI fonts are rebuilt, including a new face at the same size.
 std::uint32_t ui_font_revision();
@@ -112,10 +117,35 @@ struct ChatFaceFiles {
     bool operator==(const ChatFaceFiles&) const = default;
 };
 
-// One per process. Construct after the VkContext; destroy before it.
+// What the UI's fonts are built from (build_ui_fonts): ImGuiLayer's settings, or a headless box's, which builds the
+// display's for the windows it draws there (docs/research/headless-boxes.md "Which windows are the box's").
+struct UiFontSetup {
+    float font_size = 15.0f;                       // in points at 100% display scale
+    float scale = 1.0f;                            // the display scale
+    std::filesystem::path font_path;               // ImGuiLayerDesc::font_path
+    std::filesystem::path face, face_bold;         // ImGuiLayer::set_font_face
+    std::filesystem::path bundled_fonts_dir;       // ImGuiLayerDesc::bundled_fonts_dir
+    std::vector<ChatFaceFiles> chat_faces;         // ImGuiLayer::set_chat_faces
+    std::filesystem::path plate_face, plate_face_bold; // ImGuiLayer::set_plate_font
+    float plate_size = 15.0f;
+    bool plate_bold = false;
+    float min_text_points = 0.0f;                  // ImGuiLayer::set_min_text_size
+    bool operator==(const UiFontSetup&) const = default;
+};
+// The current ImGui context's font atlas built from `setup`, outside a frame, with the UI, chat and name plate fonts
+// (ui_font, chat_font, plate_font) and the minimum text size pointing into it. Needs no renderer: the atlas's texture
+// is made by whatever renders the context (ImGuiBackendFlags_RendererHasTextures).
+void build_ui_fonts(const UiFontSetup& setup);
+// The fonts' handles let go (they point into the context's atlas): before the context that built them is destroyed.
+void clear_ui_fonts();
+// A new context's style (scaled), error recovery and keys, as the client's UI has them.
+void configure_ui_context(float scale);
+
+// One per process. Construct after the renderer and destroy before it.
 class ImGuiLayer {
 public:
     ImGuiLayer(platform::Window& window, render::VkContext& vk, const ImGuiLayerDesc& desc = {});
+    ImGuiLayer(platform::Window& window, render::Renderer& renderer, const ImGuiLayerDesc& desc = {});
     ~ImGuiLayer();
     ImGuiLayer(const ImGuiLayer&) = delete;
     ImGuiLayer& operator=(const ImGuiLayer&) = delete;
@@ -138,6 +168,8 @@ public:
     // Call before VkContext::end_frame. If the frame was skipped, call
     // end_frame_without_render() instead so ImGui's frame is closed.
     void render(const render::FrameInfo& frame, bool cached = false);
+    // Append UI after the scene. Present these draws before starting another UI frame.
+    void render(std::vector<render::rhi::Draw>& draws);
     void end_frame_without_render();
     // The Vulkan backend on the context's device: let go before a lost device is torn down, made again on the new one
     // (ClientApp::recover_device). The ImGui context, its windows and settings stay; render must not be called while
@@ -152,8 +184,25 @@ public:
     // keyboard_for_ui.
     bool wants_mouse() const;
     bool wants_keyboard() const;
+    // A shown box's windows have the mouse or the keys (app/box_remote_input.h): the game ignores them as for the
+    // display's own windows, while the UI is visible.
+    void set_box_input(bool mouse, bool keyboard) {
+        box_mouse_ = mouse;
+        box_keyboard_ = keyboard;
+    }
+    // The window's key events (as ImGuiKey values, ImGui's SDL backend's mapping) and typed characters, offered first to
+    // these as they come: one they take never reaches the display's ImGui (app/box_remote_input.h: a shown box's
+    // field). None set: all are the display's.
+    using KeyTaker = std::function<bool(int key, bool down)>;
+    using TextTaker = std::function<bool(std::uint32_t character)>;
+    void set_key_takers(KeyTaker key, TextTaker text) {
+        take_key_ = std::move(key);
+        take_text_ = std::move(text);
+    }
 
     float scale() const { return scale_; }
+    // What the fonts are built from now (a headless box builds the same: app/box_app.h BoxUi).
+    UiFontSetup font_setup() const;
     // The UI font's face (/fontface, ui.font_face; ui/font_faces.h): its regular and bold files (empty: the
     // Arial-class font found), for every font from the next frame.
     void set_font_face(const std::filesystem::path& regular, const std::filesystem::path& bold);
@@ -193,23 +242,24 @@ public:
     std::string debug_state() const;
 
 private:
+    void init(const ImGuiLayerDesc& desc);
     void apply_pad_navigation();
     void feed_pad_pointer();
     platform::Window& window_;
-    render::VkContext& vk_;
+    struct Vulkan;
+    std::unique_ptr<Vulkan> vulkan_;
+    render::Renderer* renderer_ = nullptr;
+    std::unique_ptr<ImGuiRenderer> portable_;
     std::string ini_path_; // io.IniFilename points into it
     std::optional<std::string> pending_ini_; // set_ini_path's, switched to before the next frame
     float last_w_ = 0.0f, last_h_ = 0.0f; // the display size of the last frame not minimized
     bool backend_ready_ = false; // attach_device ran, release_device not since
-    VkFormat color_format_ = VK_FORMAT_UNDEFINED;
-    std::uint32_t min_image_count_ = 0;
     float scale_ = 1.0f;
     void build_fonts();
     float font_size_ = 15.0f;
     std::filesystem::path font_path_, face_, face_bold_;
     std::filesystem::path bundled_fonts_dir_;
     std::vector<ChatFaceFiles> chat_faces_;
-    void add_chat_faces();
     std::filesystem::path plate_face_, plate_face_bold_; // set_plate_font's
     float plate_size_ = 15.0f;
     bool plate_bold_ = false;
@@ -219,6 +269,10 @@ private:
     bool frame_open_ = false;
     detail::ImGuiVisibility visibility_;
     int keyboard_request_ = -1; // the last frame's SetNextFrameWantCaptureKeyboard (-1: none), read before NewFrame
+    bool box_mouse_ = false, box_keyboard_ = false; // set_box_input
+    KeyTaker take_key_;
+    TextTaker take_text_;
+    bool offered_to_takers(const SDL_Event& ev); // true: taken, not the display's ImGui's
     bool pad_nav_ = false;
     bool mouse_locked_ = false;
     std::vector<std::string> pad_windows_; // request_window_focus's windows, newest last
@@ -239,6 +293,10 @@ private:
 // the pad, and a frame that asked for the keys (`requested` == 1: the last frame's SetNextFrameWantCaptureKeyboard,
 // ui.CaptureKeyboard) keep them.
 bool keyboard_for_ui(int requested);
+
+// Between frames: whether one of the current ImGui context's windows drawn on the last frame is under (x, y) (as
+// ImGui's own hover test finds it, its resize borders included). What the display's windows cover of a box's.
+bool window_under(float x, float y);
 
 // Called before ImGui::NewFrame: a Tab pressed while no item is active does not move ImGui's focus into a window's
 // first field (the chat input), so it stays the game's. Tab still moves between fields while one is typed in.

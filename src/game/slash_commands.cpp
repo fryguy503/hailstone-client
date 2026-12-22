@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cctype>
+#include <string>
 
 #include "core/msvc_atoi.h"
 #include "game/eq_strings.h"
@@ -109,6 +110,25 @@ CommandLine parse_command_line(std::string_view line, bool gm, const EqStrings* 
     }
     out.kind = CommandLine::Kind::Text;
     out.text = std::string(line);
+    return out;
+}
+
+std::string invalid_command_text(std::string_view message, std::string_view line) {
+    const std::string shown = "[" + std::string(line) + "]";
+    const std::size_t at = message.find("command.");
+    if (at == std::string_view::npos) return std::string(message) + " " + shown;
+    const std::size_t dot = at + std::string_view("command").size();
+    // The original's two spaces after the full stop become one, as the line now has a bracket before it.
+    std::string_view after = message.substr(dot + 1);
+    while (after.starts_with(' ')) after.remove_prefix(1);
+    std::string out(message.substr(0, dot));
+    out += ' ';
+    out += shown;
+    out += '.';
+    if (!after.empty()) {
+        out += ' ';
+        out += after;
+    }
     return out;
 }
 

@@ -12,6 +12,7 @@
 // picked by its height: entry = 16 - floor(z * 128), clamped to 0..16.
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -91,6 +92,9 @@ float sky_hour_ambient(int channel, int index);
 // The heading (0..512 per turn) of the sky's day-cycle sweep: 448 at 9:00,
 // 512 at noon, a full turn per day (CDisplay_UpdateSkyTimeOfDay's sweeps of 128
 // over each 6-hour block). The moon is half a turn ahead.
-float sky_sweep_heading(float hour);
+inline float sky_sweep_heading(float hour) {
+    const float value = std::fmod(448.0f + (hour * 60.0f - 540.0f) * 128.0f / 360.0f, 512.0f);
+    return value < 0.0f ? value + 512.0f : value;
+}
 
 } // namespace hailstone::assets

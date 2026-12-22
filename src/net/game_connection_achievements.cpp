@@ -300,7 +300,7 @@ bool GameConnection::handle_achievements(const AppPacket& p) {
                 }
                 if (decoded->sound_id) {
                     SoundCue cue; cue.kind = SoundCue::Kind::SpawnWave;
-                    cue.target = decoded->spawn_id; cue.spell = decoded->sound_id; sound_cues_.push_back(cue);
+                    cue.target = decoded->spawn_id; cue.spell = decoded->sound_id; presentation_.sound_cues.push_back(cue);
                 }
                 achievements_.receive_earned(std::move(*decoded));
             }

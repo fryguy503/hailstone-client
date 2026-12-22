@@ -9,7 +9,8 @@
 // layout. Not ImGui_ImplVulkan_AddTexture: that allocated from one fixed pool and, once it was full, only logged the
 // error and wrote the descriptor into a null set (a crash in the driver), so the callers' "no descriptor left"
 // fallbacks never ran. The backend keeps its own pool for the font atlas.
-#include <imgui_impl_vulkan.h>
+#include <cstdint>
+#include <volk.h>
 
 #include "ui/texture_ids.h"
 

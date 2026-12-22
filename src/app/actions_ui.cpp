@@ -257,6 +257,7 @@ bool ActionsUi::set_hot_button_spec(int bar, int page, int button, const std::st
 }
 
 bool ActionsUi::save_if_due(std::int64_t now_ms) {
+    if (read_only_) dirty_ = false; // (nothing of it is written: set_read_only)
     if (!dirty_) {
         dirty_seen_ms_.reset();
         return false;
@@ -269,6 +270,7 @@ bool ActionsUi::save_if_due(std::int64_t now_ms) {
 
 void ActionsUi::save_character() {
     dirty_seen_ms_.reset();
+    if (read_only_) dirty_ = false;
     if (!dirty_ || char_ini_path_.empty()) return;
     store_.save(char_ini_);
     sets_.save(char_ini_);

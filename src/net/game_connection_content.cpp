@@ -302,7 +302,7 @@ void GameConnection::discard_content() {
 }
 
 void GameConnection::revert_content_stores() {
-    strings_.clear_db_overrides();
+    if (own_strings_) own_strings_->clear_db_overrides();
     revert_content_tables();
     clear_content_zone_names();
     // Back to the file's categories: the window sees the serial move and reads campsitecategories.txt again.
@@ -366,8 +366,11 @@ bool GameConnection::apply_content_row(std::uint8_t domain, std::uint8_t op, std
     case ContentDomain::Strings: {
         const auto id = content_key_pair(key); // <type>:<id>
         if (!id) return false;
-        if (erase) strings_.erase_db(id->second, id->first);
-        else strings_.set_db(id->second, id->first, std::string(payload));
+        if (erase) {
+            if (own_strings_) own_strings_->erase_db(id->second, id->first); // (none held: nothing of the server's)
+        } else {
+            writable_strings().set_db(id->second, id->first, std::string(payload));
+        }
         return true;
     }
     case ContentDomain::Spells: {

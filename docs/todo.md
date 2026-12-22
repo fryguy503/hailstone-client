@@ -279,7 +279,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] `AltAttack` and the attack lock match the original; the rank swap's limit and GM check ported (never swaps on EQEmu's gold membership).
 - [x] Ranged attacks do not turn the player in the original either.
 - [x] Held buffs seen live (a SPA 436 buff freezes Courage's countdown). Melee checked by hand.
-- [ ] Distance-scaled spell effects live (needs a spell with a distance modifier cast at range). Buff caster ids are in unknowns.md.
+- [ ] Distance-scaled spell effects live (needs a spell with a distance modifier cast at range). Check same-spell recasts from absent casters against packet recordings (buff caster ids in unknowns.md).
 - [x] Commands: `/discipline`, `/doability`, `/stopdisc`, `/memspellset`, `/spellscribe`, `/targetgroupbuff` / `/tgb`, `/autofire`, `/melody`, `/dismount`, `/aggrometer`, `/buyer`, `/claim` (f3c5c5d).
 - [x] Leave `/gems` to the optional Gemfall plugin.
 - [x] **`/discipline` after `/stopdisc`** (358bf04, checked live).
@@ -561,6 +561,16 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   - Open: matching ground shadows to the sky density field and measuring the cost on an integrated GPU.
 - [x] **EQG surfaces** (look-surfaces): water reflects the drawn sky and noswap environment maps; modern lava (crust, LavaH walls), blood/coloured falls, foam only on rising floors; animated texture sidecars; the one unpainted heightmap tile (scorchedwoods).
 - [x] Avoid reloading the diffuse file for each pack map. Distinguish missing, invalid and capacity-limited textures.
+- [x] Move the Vulkan renderer into a module the client loads at start, with a build check and a fallback to it
+  (docs/graphics.md "Renderer modules").
+- [x] An experimental Direct3D 12 renderer for Windows, chosen in the settings, with a fallback to Vulkan when its device
+  cannot start (docs/graphics.md "Direct3D 12").
+- [ ] Direct3D 12: play it on real Windows machines, then close the gaps in its table that matter (docs/unknowns.md
+  "Experimental rendering").
+- [x] An experimental OpenGL renderer for Windows and Linux, with the same fallback (docs/graphics.md "OpenGL").
+- [ ] OpenGL: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`). It lost its grass when the plants moved from
+  the draw list into the module; the shared shaders read storage buffers, which OpenGL 3.3 does not have.
+- [ ] A Metal renderer (pull request #513), once macOS has a maintainer.
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.
@@ -672,7 +682,19 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
 - [x] **Box sets started from the world** (both packs): BoxLaunchWnd lists the server's sets, ticks for this run only, characters already online greyed out, and Start adds the ticked ones to this window's launch (`hs.BoxSets`, `BoxLauncher::add`). The window that started a set writes its own status file while it plays in it. Unit, Lua bridge and UI pack tests. Open: not built or run yet; not tried live (a solo login starting a set, a box window starting the rest, the grid in game).
-- [ ] **Headless boxes with one display** (docs/research/headless-boxes.md): box processes with no window, GPU or render assets stream their packets to one display client, which keeps a read-only copy of each box's state, attaches to any of them and sends the box commands. Design only; nothing built.
+- [ ] **Headless boxes with one display** (docs/research/headless-boxes.md): box processes with no window, GPU or render assets stream their packets to one display client, which keeps a read-only copy of each box's state, attaches to any of them and sends the box commands. Built: the box (`hailstone_box`, steps 1a and 1b) and the forwarding table (1c); the stream, the display's copies and attaching are not.
+  - [ ] What a box window reads and the box does not set (`gap` rows of `tools/data/box_ui_host.txt`): the forced modifier keys of a
+    script's clicks, Lua Social's web, the item and appearance 3D previews (the display's renderer); the Options
+    window's interface page (`interface_list`, `interface_status`: the pack list's details).
+  - [ ] World clicks while a box is shown on a placed item are not sent to the box yet (`ClientApp::box_world_click`:
+    spawns, doors, ground objects and the ground's drop are, and a ladder is climbed by the display, which moves the
+    body by default). A placeable item on the cursor dropped on the ground is asked to drop, not to be placed (the
+    window's `re_place_cursor_item`). Ladders not tried live (the mock has none).
+  - [x] The connection's own switches (`cast_put_down`, `emu_stacking`, `pack_stacks_first` and the rest,
+    `app/connection_settings.h`) apply to the box's connection: from hailstone.ini as it is made, and as the display
+    reports one its Options window set (kept for the run). The plugins' EQ menu entries in the box's menu are the box's
+    plugins'. A pack-wide setting a box window sets goes to the display, which saves it (`SetPackSetting`). Box tests.
+  - [ ] The forwarding table's opcodes still `unknown` (`tools/data/forwarding_rof2.txt`, 288 of 589): check each one's handler and make it `state`, `presentation`, `local` or `sent`. Unknown is forwarded and kept for the whole login, so each costs bandwidth and catch-up size, not correctness.
 - [ ] A lock between Hailstone windows the client did not start (two copies opened by hand): each still has its own updater and add-on manager on the same `download/` and `addons/` files.
 - [ ] A release job in CI (packages, manifest, signature, upload).
 - [x] **Crash reports of release builds name functions:** release and nightly builds keep their debug information aside (`HAILSTONE_SEPARATE_SYMBOLS`, `release-symbols/<version>/<platform>/`), Linux reports carry the build ID, and `tools/symbolize_crash.py` names their frames (docs/hardening.md "Crash reports from release builds").
@@ -738,7 +760,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] `Window[name].Open` from the connection's state for the windows that mirror it (casting, spell book, loot, merchant, bank, trade, give, dialogs, `pack1`..`pack10`), with no UI needed. Unit tests only.
 - [x] **E3's /notify, UI-independent.** `/notify` (leftmouseup, rightmouseup, listselect, tabselect, newvalue) with MQ's child names (game/window_notify.h). What E3 presses runs from the client's state, UI or none, and the stock windows read the same state: the confirmation's question (`answer_confirmation_question`), the task offer and respawn option picked (`TaskOffers::selected`, `respawn_selected_option`), the merchant's item and Show All (`MerchantSession::considered`, `merchant_show_all`), the Alt. Currency pick and Display Missing, the quantity dialog's slider and box (`UiHost::quantity_entry`). Unit tests only; not tried with E3 or in game.
 - [x] **E3's window reads, UI-independent.** `Window.Child[name]` (`Text`, `Enabled`, `Value`, `List`, `Open`, `Name`) from the stock windows' own state (`UiApi::window_child`: the answers they draw with, nothing drawn needed), the methods `DoOpen`, `DoClose`, `LeftMouseUp` and `RightMouseUp` acting as they are read (a click as `/notify` sends it), and `/invoke`. Unit tests with no ImGui context or Lua; not tried with E3 or in game.
-- [ ] **A headless client's UiHost.** /notify's state and the scripts' Window reads live in UiHost and the stock windows (UiApi), which need no drawing: `update_ui_host` now runs every frame whether or not a Lua UI is loaded, and the windows' key, mouse, frame and screen reads answer "none" without an ImGui context (app/ui_input.h). Left for a client that draws nothing: create UiApi without the Lua UI and renderer (it is made in the same start-up block today), and skip UiApi::begin_frame's cursor handling, which reads the mouse.
+- [x] **A headless client's UiHost.** /notify's state and the scripts' Window reads live in UiHost and the stock windows (UiApi), which need no drawing: `update_ui_host` runs every frame whether or not a Lua UI is loaded, and the windows' key, mouse, frame and screen reads answer "none" without an ImGui context (app/ui_input.h). The headless box (`hailstone_box`) makes UiApi over its own UiHost with no Lua UI or renderer and runs `begin_frame` with no UI frame, so the cursor's mouse handling is skipped (docs/research/headless-boxes.md, 1a-4). Mock server only.
 - [x] MQ's `Raid` and `Corpse` TLOs, and `Me.Invulnerable`, `Mount`, `CurrentFavor`, `TributeActive`, `SpellShieldBonus`, `SpellDamageBonus`, `PetBuff`, and the spells' `CounterType` and `CounterNumber`. Unit tests only.
 - [x] **Spawn searches follow MacroQuest's words and matching rules** (`mq/spawn_search.h`): spawn types, pets, 3D radius, named test, group, raid, guild, xtarget, light, player state.
 - [x] **The alerts key** (CMD_HISTORIC_ALERTS, __ExecuteCmd case 168) toggles AlertHistoryWnd in both packs; listed with its Shift+H default. Seen live in the Modern pack.

@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <imgui.h>
@@ -197,6 +198,28 @@ TEST_CASE("Paint tracking: the ImGui bindings, os and math.random") {
     CHECK(paint::classify_ui_binding("GetFrameCount") == paint::kFrame);
     CHECK(paint::classify_ui_binding("DisableWindow") == paint::kEffect);
     CHECK(paint::classify_ui_binding("SomethingNew") == paint::kVolatile); // not classified: every refresh
+}
+
+TEST_CASE("Kept windows: bumps under a Mute change nothing, on its thread alone") {
+    namespace rev = core::ui_revision;
+    const auto before = rev::get(Source::Game);
+    {
+        rev::Mute outer;
+        {
+            rev::Mute inner;
+            rev::bump_game();
+        }
+        rev::bump(Source::Game); // (still under the outer one)
+        CHECK(rev::get(Source::Game) == before);
+        std::thread other([] { rev::bump(Source::Game); }); // another thread is not muted
+        other.join();
+        CHECK(rev::get(Source::Game) == before + 1);
+        rev::Mute off(false);
+        rev::bump(Source::Game);
+        CHECK(rev::get(Source::Game) == before + 1);
+    }
+    rev::bump(Source::Game);
+    CHECK(rev::get(Source::Game) == before + 2);
 }
 
 TEST_CASE("Kept windows: what a window's inputs say") {

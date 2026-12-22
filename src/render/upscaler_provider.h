@@ -73,9 +73,6 @@ bool upscaler_provider_name_ok(std::string_view name);
 std::filesystem::path upscaler_provider_library(const std::filesystem::path& upscalers_dir, std::string_view name);
 // The providers installed in `upscalers_dir`: each folder with a library of its name, sorted by name.
 std::vector<std::string> installed_upscaler_providers(const std::filesystem::path& upscalers_dir);
-// display.upscaler's value as the scene's upscaler: parse_upscaler's (render/temporal.h), but External for a name an
-// upscaler provider may have (installed or not: VkContext falls back from one that is not running).
-Upscaler upscaler_from_setting(std::string_view name);
 
 // The folder a provider is loaded from when `copies_dir` is given: a copy of upscalers_dir/<name>/ in
 // copies_dir/<name>-<key>/, the key taken from its files' names, sizes and times, so the add-on manager can replace
@@ -99,7 +96,7 @@ public:
     // is for a newer ABI.
     static std::unique_ptr<UpscalerProvider> load(const std::filesystem::path& upscalers_dir, std::string_view name,
                                                   std::string& error, const std::filesystem::path& load_from = {});
-    ~UpscalerProvider();
+    virtual ~UpscalerProvider();
     UpscalerProvider(const UpscalerProvider&) = delete;
     UpscalerProvider& operator=(const UpscalerProvider&) = delete;
 
@@ -110,7 +107,7 @@ public:
     const std::filesystem::path& loaded_folder() const { return loaded_folder_; }
     bool sharpens() const { return (flags_ & HAILSTONE_UPSCALER_SHARPENS) != 0; }
     // Borrowed until the next call into the provider.
-    std::span<const HailstoneUiContribution* const> ui_contributions() const;
+    virtual std::span<const HailstoneUiContribution* const> ui_contributions() const;
 
     // Each false means the provider is out (logged); the caller drops it.
     bool instance_requirements(std::vector<std::string>& extensions, std::uint32_t& min_api_version);

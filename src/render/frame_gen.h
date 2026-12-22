@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 
+#include <glm/glm.hpp>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
@@ -43,8 +44,11 @@ public:
     void bind(const Views& views);
 
     // Records step 1 and 2 (the in-between motion, from this frame's motion and depth, both readable by fragment
-    // shaders as the frame left them) into `cmd`, outside rendering, at time `t`.
-    void record_motion(VkCommandBuffer cmd, float t);
+    // shaders as the frame left them) into `cmd`, outside rendering, at time `t`. `reproject`: this frame's
+    // unjittered clip space to the last frame's (render/temporal.h); `jitter`: this frame's jitter in NDC. Both
+    // place the holes' analytic camera motion.
+    void record_motion(VkCommandBuffer cmd, float t, const glm::mat4& reproject = glm::mat4{1.0f},
+                       const glm::vec2& jitter = glm::vec2{0.0f});
 
     // The synthesis' layout and set (picture `slot` is this frame's) and the composite's: the set for picture `slot`
     // (a real frame) or, with `generated`, the in-between frame.

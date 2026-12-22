@@ -27,9 +27,10 @@ soe::SessionParams SoeEndpoint::default_params() {
     return params;
 }
 
-SoeEndpoint::SoeEndpoint(soe::SessionParams params, int opcode_bytes) : params_(params), opcode_bytes_(opcode_bytes) {
+SoeEndpoint::SoeEndpoint(soe::SessionParams params, int opcode_bytes, std::uint16_t port)
+    : params_(params), opcode_bytes_(opcode_bytes) {
     std::string error;
-    auto local = platform::Endpoint::v4(127, 0, 0, 1, 0);
+    auto local = platform::Endpoint::v4(127, 0, 0, 1, port);
     if (!socket_.open(platform::Endpoint::Family::V4, error, &local)) throw std::runtime_error("mock server: " + error);
 }
 

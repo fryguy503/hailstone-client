@@ -14,6 +14,7 @@
 #include <glm/glm.hpp>
 
 #include "render/gpu.h"
+#include "render/scene_helpers.h"
 #include "render/vk_context.h"
 
 #include "assets/sky_weather.h"
@@ -60,11 +61,6 @@ struct SkyFrame {
     float haze_length = 0.0f;
 };
 
-// The light multiplier for an outdoor zone at a sky hour: the sky light level
-// (assets::sky_light_level, 0 night .. 1 day) lifted to a floor of 0.3, because
-// zones are drawn full-bright here rather than lit (docs/unknowns.md).
-float outdoor_brightness(float hour);
-
 class SkyRenderer {
 public:
     static constexpr std::uint32_t kMaxTextures = 12; // sky.frag's texture array
@@ -76,7 +72,7 @@ public:
     using Cache = std::shared_ptr<SkyResources>;
     SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::filesystem::path& shader_dir,
                 const GameDir* game = nullptr, std::string_view zone = {}, Cache* cache = nullptr);
-    ~SkyRenderer();
+    virtual ~SkyRenderer();
     SkyRenderer(const SkyRenderer&) = delete;
     SkyRenderer& operator=(const SkyRenderer&) = delete;
 
@@ -90,16 +86,17 @@ public:
     // Records the volumetric clouds' march for this frame (SkyFrame::volumetric_clouds over the atmosphere; nothing
     // otherwise): outside rendering, before VkContext::begin_scene, with the frame's projection and view as draw
     // takes them. Without it draw shows no volumetric clouds that frame.
-    void prepare(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view, const SkyFrame& sky);
+    virtual void prepare(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view,
+                         const SkyFrame& sky);
     // Forgets the volumetric clouds' history (their accumulated frames and wind), as a new sky does: the next prepare
     // starts them afresh. The zone viewer's --crowd, after its wait, so every run's clouds start alike.
-    void reset_cloud_history();
+    virtual void reset_cloud_history();
     // Whether the volumetric clouds were prepared for the frame being drawn.
-    VkDescriptorImageInfo cloud_shade() const;
+    virtual VkDescriptorImageInfo cloud_shade() const;
     bool volumetric_ready() const { return volumetric_ready_; }
 
     // `view` is the camera's view matrix; its translation is ignored.
-    void draw(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view, const SkyFrame& sky);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view, const SkyFrame& sky);
 
 private:
     explicit SkyRenderer(VkContext& vk) : vk_(vk) {}

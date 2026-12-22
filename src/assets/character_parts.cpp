@@ -64,6 +64,14 @@ int material_slot(std::string_view code, std::string_view name) {
     return part_slot(n.substr(3, 2));
 }
 
+// Material::armor for a Luclin material `m` of the model `code` as it stands (assets::luclin_armor_piece): false off
+// the body slots.
+bool luclin_material_armor(std::string_view code, const Material& m) {
+    const int slot = material_slot(code, m.name);
+    if (slot < 0) return false;
+    return luclin_armor_piece(slot == game::kSlotHead, !m.tint_layer.empty(), upper(m.name).substr(5, 2) != "00");
+}
+
 // SetTint (palette SetTint1 @0x10016e90): RGB 0 is untinted; the shader's
 // Tint alpha is not used here, so the stored colour is opaque.
 std::uint32_t render_tint(std::uint32_t color) { return (color & 0xffffffu) == 0 ? 0u : (color | 0xff000000u); }
@@ -126,6 +134,7 @@ public:
         std::string overlay;
         std::map<std::int32_t, std::string> materials; // part +0x108
         bool hero_forge = false;
+        bool armor = false; // its materials are Material::armor (attach_part)
     };
 
     DressEnv(const CharacterLibrary& lib, const CharacterModel& model, CharacterMesh& mesh, bool eqg)
@@ -158,14 +167,19 @@ public:
         return hidden.contains({slot, 0}) || hidden.contains({slot, 1});
     }
     bool attach(std::int32_t dag, const std::string& name, const game::NewArmorAdjustment* adjustment) override {
-        return attach_part(dag, name, adjustment, false);
+        return attach_part(dag, name, adjustment, false, armor_attachment(upper(name)));
     }
     bool armor_part_available(const std::string& name) override { return exists(name, true); }
     bool attach_armor(std::int32_t dag, const std::string& name, const game::NewArmorAdjustment* adjustment) override {
-        return attach_part(dag, name, adjustment, true);
+        return attach_part(dag, name, adjustment, true, true);
     }
+    bool attach_feature(std::int32_t dag, const std::string& name,
+                        const game::NewArmorAdjustment* adjustment) override {
+        return attach_part(dag, name, adjustment, false, false);
+    }
+    // `armor`: the part's materials are Material::armor (Armor Minimum Brightness, Dye Boost).
     bool attach_part(std::int32_t dag, const std::string& name, const game::NewArmorAdjustment* adjustment,
-                     bool hero_forge) {
+                     bool hero_forge, bool armor) {
         if (!eqg_) {
             const auto bit = dag_mask(dag);
             // Remember missing assets as well as parts that reached the build. A zero in the tag is an empty side.
@@ -178,6 +192,7 @@ public:
         Attached a;
         a.name = upper(name);
         a.hero_forge = hero_forge;
+        a.armor = armor;
         if (adjustment) a.adjust = adjustment->matrix;
         parts.emplace(dag, std::move(a));
         return true;
@@ -200,6 +215,7 @@ public:
             m.name = to;
             m.frames = {layers[0]};
             m.tint_layer = layers.size() > 1 ? layers[1] : std::string();
+            m.armor = luclin_material_armor(model_.code, m);
             mesh_.tints[mi] = render_tint(color);
             return true;
         }
@@ -216,6 +232,7 @@ public:
             m.name = to;
             m.frames = {layers[0]};
             m.tint_layer = layers.size() > 1 ? layers[1] : std::string();
+            m.armor = luclin_material_armor(model_.code, m);
             mesh_.tints[mi] = render_tint(color);
             return true;
         }
@@ -340,6 +357,7 @@ public:
             // its geometry and UVs without the underlying armor's layer or tint.
             if (slot == game::kSlotChest && material.name.compare(7, 2, "01") == 0) {
                 material.tint_layer.clear();
+                material.armor = false;
                 mesh_.tints[p.material] = 0;
                 return false;
             }
@@ -373,7 +391,7 @@ private:
         return {lib_.eqg_->part_mesh(name), false};
     }
 
-    void append(CharacterMesh& piece, std::uint32_t tint) {
+    void append(CharacterMesh& piece, std::uint32_t tint, bool armor) {
         auto vbase = static_cast<std::uint32_t>(mesh_.vertices.size());
         auto mbase = static_cast<std::uint32_t>(mesh_.materials.size());
         const auto body_bones = model_.bone_names.size();
@@ -389,6 +407,7 @@ private:
         mesh_.skin_bindings.insert(mesh_.skin_bindings.end(), piece.skin_bindings.begin(), piece.skin_bindings.end());
         for (const auto& m : piece.materials) {
             mesh_.materials.push_back(m);
+            mesh_.materials.back().armor = armor;
             mesh_.tints.push_back(render_tint(tint));
         }
         for (auto p : piece.parts) {
@@ -494,7 +513,7 @@ private:
             }
         }
         if (piece.indices.empty()) return false;
-        append(piece, a.tint);
+        append(piece, a.tint, a.armor);
         return true;
     }
 
@@ -540,7 +559,7 @@ private:
                 v.bones[k] = b < remap.size() ? remap[b] : static_cast<std::uint16_t>(anchor);
             }
         if (piece.indices.empty()) return false;
-        append(piece, a.tint);
+        append(piece, a.tint, a.armor);
         return true;
     }
 };
@@ -606,6 +625,7 @@ void CharacterLibrary::dress_luclin(const CharacterModel& model, const game::App
         mat.name = want;
         mat.frames = {layers[0]};
         mat.tint_layer = layers.size() > 1 ? layers[1] : std::string();
+        mat.armor = luclin_material_armor(code, mat);
         mesh.tints[mi] = 0;
     }
     DressEnv env(*this, model, mesh, false);

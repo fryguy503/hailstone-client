@@ -47,7 +47,8 @@ public:
     // compression ("Network:CompressZoneStream"): set passes = {Compression, Xor} to cover both passes.
     static soe::SessionParams default_params();
 
-    explicit SoeEndpoint(soe::SessionParams params = default_params(), int opcode_bytes = 2);
+    // On 127.0.0.1, at `port` (0: one the system picks).
+    explicit SoeEndpoint(soe::SessionParams params = default_params(), int opcode_bytes = 2, std::uint16_t port = 0);
 
     std::uint16_t port() const { return socket_.local_endpoint()->port; }
     // Receives and handles every datagram that is waiting.

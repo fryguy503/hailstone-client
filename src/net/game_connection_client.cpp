@@ -80,7 +80,7 @@ bool GameConnection::client_info_command(std::string_view h, const std::string& 
         // Cmd_veteranReward @0x4e5c90: dialog 0x7e with 3599 (60 s); answer_confirmation answers it.
         Confirmation c;
         c.id = kConfirmVeteranReward;
-        c.text = strings_.format(3599, {});
+        c.text = files_->strings.format(3599, {});
         c.timeout_ms = 60000;
         ask(std::move(c));
         return true;
@@ -127,7 +127,7 @@ void GameConnection::help_command(const std::string& args) {
     static constexpr HelpTopic kTopics[] = {{13120, 1}, {13121, 2}, {13122, 3}, {13123, 4}, {13124, 6}};
     const HelpTopic* topic = nullptr;
     for (const HelpTopic& t : kTopics) {
-        if (!game::same_no_case(args, strings_.format(t.eqstr, {}))) continue;
+        if (!game::same_no_case(args, files_->strings.format(t.eqstr, {}))) continue;
         topic = &t;
         break;
     }
@@ -142,7 +142,7 @@ void GameConnection::help_command(const std::string& args) {
         std::string name = c.name;
         if (c.eqstr >= 0) {
             // LoadStringTables @0x51f14d: the entry's localised name.
-            std::string s = strings_.format(static_cast<std::uint32_t>(c.eqstr), {});
+            std::string s = files_->strings.format(static_cast<std::uint32_t>(c.eqstr), {});
             if (!s.empty() && s[0] != '[') name = s;
         }
         show_chat("  " + name, 0x111);

@@ -112,12 +112,12 @@ void GameConnection::handle_death(const Death& d) {
         SoundCue cue;
         cue.kind = SoundCue::Kind::Death;
         cue.target = d.spawn_id;
-        sound_cues_.push_back(cue);
+        presentation_.sound_cues.push_back(cue);
     }
     if (in.dead_is_local) send_position_history(true); // PlayerZoneClient::IDied @0x5a3d91
     using F = game::DeathCall::Fn;
     auto text = [&](const game::DeathChat& c) {
-        return c.built ? strings_.format(c.eqstr, std::vector<std::string>{c.p1, c.p2}) : strings_.format(c.eqstr, {});
+        return c.built ? files_->strings.format(c.eqstr, std::vector<std::string>{c.p1, c.p2}) : files_->strings.format(c.eqstr, {});
     };
     std::size_t chat_at = 0;
     auto say_next = [&](ChatEvent::Kind kind) {
@@ -188,7 +188,7 @@ void GameConnection::handle_death(const Death& d) {
     forget_auto_target_attacker(d.spawn_id);
     // ReportSuccessfulHit: the killing blow, shown when reported (OP_Death's 50 units, or combat.report_range).
     if (r.hit)
-        if (auto line = game::damage_report(strings_, world_, d.spawn_id, d.killer_id, r.hit_type, r.hit_damage, 0))
+        if (auto line = game::damage_report(files_->strings, world_, d.spawn_id, d.killer_id, r.hit_type, r.hit_damage, 0))
             report_hit(*line, d.killer_id, r.hit_report);
     if (d.damage > 0 && d.attack_skill < 231) melee_sound(d.spawn_id, d.killer_id, static_cast<std::int32_t>(d.damage));
     if (r.local_died) {
@@ -429,6 +429,9 @@ void GameConnection::send_teleport_index_request(std::int32_t zone_point) {
 // ---------------------------------------------------------------- the position history
 
 void GameConnection::record_position_sample(std::uint32_t reason, const glm::vec3* world) {
+    if (keep_motion_event(box::MotionEventKind::PositionSample, static_cast<std::int32_t>(reason), 0,
+                          world ? world : &position_))
+        return;
     game::PositionTracker::Gate g;
     g.in_game = zone_ready_ && (state_ == ConnectionState::InZone || state_ == ConnectionState::Camping);
     g.zone_connected = zone_session_ != nullptr;
@@ -441,6 +444,7 @@ void GameConnection::record_position_sample(std::uint32_t reason, const glm::vec
 }
 
 void GameConnection::send_position_history(bool force) {
+    if (keep_motion_event(box::MotionEventKind::PositionHistory, force ? 1 : 0)) return;
     // IsSpawnInfoPlayerSpawn on the local player; nothing recorded, nothing sent.
     if (!world_.player() || position_tracker_.empty() || !zone_session_) return;
     auto now = static_cast<std::uint32_t>(now_ms());
@@ -468,7 +472,7 @@ void GameConnection::camp_command(const std::string& args) {
     if (!can_use_command_now()) return;
     // Utf8StrNICmp(argument, eqstr, 4) == 0: the first four letters, case ignored.
     auto starts = [&](std::uint32_t eqstr) {
-        std::string word = strings_.format(eqstr, {});
+        std::string word = files_->strings.format(eqstr, {});
         if (word.starts_with('[')) word = eqstr == 13258 ? "desk" : "server"; // not loaded: eqstr_us.txt's texts
         for (std::size_t i = 0; i < 4; ++i) {
             char a = i < args.size() ? args[i] : '\0', b = i < word.size() ? word[i] : '\0';

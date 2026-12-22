@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "net/packet.h"
 
@@ -37,6 +38,8 @@ struct ProfileSpec {
     std::array<std::uint32_t, 20> combat_ability_timers{}; // EQEmu sends zeros
     std::array<std::uint32_t, 20> linked_timers{};         // EQEmu's recastTimers
     std::array<std::uint32_t, 100> item_recast_timers{};   // EQEmu sends zeros
+    // The spell book's first pages and the gems, in order (at most 12 gems; the rest of the book empty).
+    std::vector<std::uint32_t> spells{200}; // Minor Healing
     std::uint32_t first_buff_spell = 278;
     std::uint32_t first_buff_counters = 0;
 };

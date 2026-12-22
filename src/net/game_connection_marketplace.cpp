@@ -435,7 +435,7 @@ void GameConnection::marketplace_result(const MarketplacePurchaseResult& r, bool
                 entry = &e;
                 break;
             }
-    std::string text = game::marketplace_purchase_text(strings_, r, entry);
+    std::string text = game::marketplace_purchase_text(files_->strings, r, entry);
     m.busy = true;
     if (!m.open) set_marketplace_open(true); // AboutToShow's UpdateButtonStates enables it again
     Confirmation c;

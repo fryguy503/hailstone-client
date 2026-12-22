@@ -23,7 +23,7 @@ struct PointLightGpu {
     vec4 direction;                                                                                                    \
     vec4 bounce;                                                                                                       \
     vec4 params; /* x: 1 modern, y: light count, z: dynamic lights, w: the light floor */                              \
-    vec4 to_light; /* the modern mode's daylight */                                                                    \
+    vec4 to_light; /* the modern mode's daylight; w: Armor Minimum Brightness (actor.frag), 0 off */                   \
     vec4 light;                                                                                                        \
     vec4 sky; /* w: the share of the zone's baked colour kept (render::Daylight::baked) */                             \
     vec4 ground; /* w: the share of the baked colour's lamp light kept (render::Daylight::baked_lamps) */              \
@@ -127,6 +127,17 @@ vec3 to_linear(vec3 c) {
     c = max(c, vec3(0.0));
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
 }
+
+// What a classic result is written as. The Direct3D 12 module's classic scene (HAILSTONE_DISPLAY_CLASSIC) holds
+// display values with no linear stage after it, so there a linear result is turned back into display values.
+#ifdef HAILSTONE_DISPLAY_CLASSIC
+vec3 classic_output(vec3 c) {
+    c = max(c, vec3(0.0));
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
+}
+#else
+#define classic_output(c) (c)
+#endif
 
 // The zones' baked light (vertex colours, the special ambient, the MPL term) to linear. Its builders tinted it on a
 // display, in display values; converted channel by channel a tinted light grows far more saturated (befallen's

@@ -17,7 +17,8 @@
 --                     Servers       My servers: the saved servers, each one's name, address, interface and files;
 --                                   Save, Delete. Find servers: Hailstone's list of servers (docs/server-index.md),
 --                                   each with Add and the add-ons it needs
---                     Settings      the music, the interface, the game files, the texture pack
+--                     Settings      the music, interface, renderer, game files, display mode and resolution,
+--                                   texture and animation packs
 --                     Box set       the accounts that log in together, each in a window of its own, and what each
 --                                   plays
 --                     Add-ons       the store and the add-ons installed (docs/addons.md)
@@ -304,6 +305,17 @@ local function characterLine(c)
   return who
 end
 
+-- The launch's row that plays this character's account as a headless box (step 3d): its index and row, else nil. Such
+-- a character is attached to, not played: a login here would take the account from its box.
+local function boxRowFor(q)
+  local launch = API.pregame.BoxLaunch()
+  if not (launch and q) then return nil end
+  for i, r in ipairs(launch.rows) do
+    if r.headless and r.running and r.username:lower() == q.account:lower() then return i, r end
+  end
+  return nil
+end
+
 local function characterList(view, s)
   local _, lh = ui.CalcTextSize("Ag")
   local rowH = lh * 2 + 14 * s
@@ -317,8 +329,13 @@ local function characterList(view, s)
       API.pregame.LoginSet("quick", i)
       st.focusPass = not c.passwordSaved
     end
-    if double and c.passwordSaved then API.pregame.LoginDo("play", i) end
-    if ui.IsItemHovered() then
+    local boxI = boxRowFor(c)
+    if double and boxI then API.pregame.BoxLaunchDo("focus", boxI)
+    elseif double and c.passwordSaved then API.pregame.LoginDo("play", i) end
+    if ui.IsItemHovered() and boxI then
+      ui.SetTooltip(string.format("%s on %s\nAccount %s\nPlayed by a box: double-click to attach", c.name, c.world,
+        c.account))
+    elseif ui.IsItemHovered() then
       ui.SetTooltip(string.format("%s on %s\nAccount %s%s", c.name, c.world, c.account,
         c.passwordSaved and "\nDouble-click to play" or "\nNo saved password: type it below, then Play."))
     end
@@ -326,7 +343,7 @@ local function characterList(view, s)
     T.Text(tx, y0 + 6 * s, c.name, C.text)
     T.Text(tx, y0 + 7 * s + lh, characterLine(c), C.muted, T.font.small)
     local right = x1 - 10 * s
-    local pill = not c.passwordSaved and "needs password" or c.last and "last played" or nil
+    local pill = boxI and "box" or not c.passwordSaved and "needs password" or c.last and "last played" or nil
     if pill then
       ui.PushFont(T.font.tiny)
       local pw = ui.CalcTextSize(pill) + 12 * s
@@ -346,7 +363,10 @@ local function charactersCard(view, s, bh)
   characterList(view, s)
   local q = view.characters[view.quick]
   local submit = false
-  if q and not q.passwordSaved then
+  -- A character its box plays is attached to (the launch's Attach), never logged in here: no password, and the button
+  -- (and Enter) attaches, while the box is in the world.
+  local boxI, boxR = boxRowFor(q)
+  if not boxI and q and not q.passwordSaved then
     ui.Dummy(0, 2 * s)
     P.Muted("Password for " .. q.account)
     if st.focusPass then
@@ -357,8 +377,19 @@ local function charactersCard(view, s, bh)
     submit = field(view, "##pass", "password", "Password", ui.InputTextFlags.Password)
   end
   ui.Dummy(0, 4 * s)
-  local canPlay = q ~= nil and not view.busy and (q.passwordSaved or view.password ~= "")
-  if P.Primary(q and ("Play " .. q.name) or "Pick a character", -1, bh * 1.2, canPlay) then submit = true end
+  local canPlay, label
+  local attachable = true
+  if boxI then
+    attachable = API.pregame.BoxLaunch().canAttach
+    canPlay = not view.busy and attachable and (boxR.state == "inWorld" or boxR.state == "camping")
+    label = "Attach to " .. (boxR.character ~= "" and boxR.character or q.name)
+  else
+    canPlay = q ~= nil and not view.busy and (q.passwordSaved or view.password ~= "")
+    label = q and ("Play " .. q.name) or "Pick a character"
+  end
+  if P.Primary(label .. "###play", -1, bh * 1.2, canPlay) then submit = true end
+  if boxI and not attachable then P.Tip("Needs a display login: this window plays a character of its own")
+  elseif boxI and not canPlay then P.Tip("Its box is not in the world: Enter world from the Box sets panel first") end
   -- Enter plays the picked character (the arrows pick another) while nothing is typed in
   local io = ui.GetIO()
   if not io.typing and ui.IsWindowFocused() then
@@ -367,7 +398,9 @@ local function charactersCard(view, s, bh)
     if n > 0 and ui.IsKeyPressed(ui.Key.DownArrow) then API.pregame.LoginSet("quick", view.quick % n + 1) end
     if n > 0 and ui.IsKeyPressed(ui.Key.UpArrow) then API.pregame.LoginSet("quick", (view.quick - 2) % n + 1) end
   end
-  if submit and canPlay then API.pregame.LoginDo("play") end
+  if submit and canPlay then
+    if boxI then API.pregame.BoxLaunchDo("focus", boxI) else API.pregame.LoginDo("play") end
+  end
   ui.EndDisabled()
   statusLine(view, s)
   sessionButton(view, bh)
@@ -910,6 +943,40 @@ local function animationPack(s)
   end)
 end
 
+-- The window's mode and size (hs.Option "window_mode" and "resolution", display.window_mode and display.resolution;
+-- the Options window's Display rows too): applied at once.
+local WINDOW_MODES = { "Windowed", "Borderless Fullscreen", "Fullscreen" }
+local function windowRows(s)
+  local mode = API.settings.Option("window_mode")
+  if mode == nil then return end
+  detail("Display mode", s, function()
+    if ui.BeginCombo("##window_mode", WINDOW_MODES[mode + 1] or "") then
+      for i, name in ipairs(WINDOW_MODES) do
+        if ui.Selectable(name, i == mode + 1) and i ~= mode + 1 then API.settings.SetOption("window_mode", i - 1) end
+      end
+      ui.EndCombo()
+    end
+    P.Tip("Windowed: a normal window. Borderless: a window covering the whole screen at the desktop's resolution "
+      .. "(quick to switch away from). Fullscreen: exclusive, at the resolution below.")
+  end)
+  local res = API.settings.Option("resolution")
+  if res == nil then return end
+  detail("Resolution", s, function()
+    local choices = API.settings.OptionChoices("resolution")
+    ui.BeginDisabled(mode == 1)
+    if ui.BeginCombo("##resolution", mode == 1 and "The desktop's" or (choices[res + 1] or "Custom"),
+        ui.ComboFlags.HeightLarge) then
+      for i, c in ipairs(choices) do
+        if ui.Selectable(c .. "##r" .. i, i - 1 == res) then API.settings.SetOption("resolution", i - 1) end
+      end
+      ui.EndCombo()
+    end
+    ui.EndDisabled()
+    P.Tip(mode == 1 and "Borderless fullscreen always uses the desktop's resolution."
+      or "The window's size (windowed) or the screen mode (fullscreen).")
+  end)
+end
+
 local function settingsCard(view, s, bh)
   P.Title("Settings", "This computer's, for every server", s)
   ui.BeginDisabled(view.busy)
@@ -924,6 +991,23 @@ local function settingsCard(view, s, bh)
       detail("Interface", s, function()
         interfaceCombo(view)
         P.Faint("Kept with " .. serverName(view))
+      end)
+    end
+    local renderer = API.settings.Option("renderer")
+    if renderer ~= nil then
+      detail("Renderer", s, function()
+        local choices = API.settings.OptionChoices("renderer")
+        ui.BeginDisabled(#choices == 0)
+        if ui.BeginCombo("##renderer", choices[renderer + 1] or "Not listed") then
+          for i, name in ipairs(choices) do
+            if ui.Selectable(name, i == renderer + 1) and i ~= renderer + 1 then
+              API.settings.SetOption("renderer", i - 1)
+            end
+          end
+          ui.EndCombo()
+        end
+        ui.EndDisabled()
+        P.Faint("Restart Hailstone to apply")
       end)
     end
     if view.gameFolders[1] then
@@ -950,6 +1034,7 @@ local function settingsCard(view, s, bh)
         P.Tip("Your game files are in " .. current.path .. "\nYour server can provide additional files.")
       end)
     end
+    windowRows(s)
     texturePack(s)
     animationPack(s)
     ui.EndTable()
@@ -1290,6 +1375,19 @@ local function boxCharacters(view, set, s, bh)
     end
   end
 
+  -- every entry as a box (hailstone_box: no window) or as a window; each entry keeps its own (boxsets.ini's flag)
+  if #set.entries > 0 then
+    local all = {}
+    for i = 1, #set.entries do all[#all + 1] = i end
+    ui.BeginDisabled(view.boxLaunching)
+    if ui.SmallButton("All as boxes") then API.pregame.LoginDo("boxEntriesSet", all, "headless", true) end
+    P.Tip("Every character starts as a box: no window, shown in this window from the launch's Show")
+    ui.SameLine()
+    if ui.SmallButton("All as windows") then API.pregame.LoginDo("boxEntriesSet", all, "headless", false) end
+    P.Tip("Every character starts in a window of its own")
+    ui.EndDisabled()
+  end
+
   -- what the selection gets
   local sel = selectedList(set)
   if #sel > 0 then
@@ -1304,6 +1402,10 @@ local function boxCharacters(view, set, s, bh)
     if ui.SmallButton("Minimized") then API.pregame.LoginDo("boxEntriesSet", sel, "minimized", true) end
     ui.SameLine()
     if ui.SmallButton("Not minimized") then API.pregame.LoginDo("boxEntriesSet", sel, "minimized", false) end
+    ui.SameLine()
+    if ui.SmallButton("As boxes") then API.pregame.LoginDo("boxEntriesSet", sel, "headless", true) end
+    ui.SameLine()
+    if ui.SmallButton("As windows") then API.pregame.LoginDo("boxEntriesSet", sel, "headless", false) end
     ui.SameLine()
     ui.SetNextItemWidth(90 * s)
     box.newTag = ui.InputTextWithHint("##newtag", "Tag", box.newTag, 32)
@@ -1327,18 +1429,21 @@ local function boxCharacters(view, set, s, bh)
   if #set.entries == 0 then
     ui.Dummy(0, 6 * s)
     wrapped("No characters yet: add the accounts that play together.", C.muted)
-  elseif ui.BeginTable("##boxentries", 5, flags, 0, height) then
+  elseif ui.BeginTable("##boxentries", 6, flags, 0, height) then
     ui.TableSetupScrollFreeze(0, 1)
     ui.TableSetupColumn("##sel", ui.TableColumnFlags.WidthFixed, 22 * s)
     ui.TableSetupColumn("Plays", ui.TableColumnFlags.WidthStretch)
+    ui.TableSetupColumn("Box", ui.TableColumnFlags.WidthFixed, 34 * s)
     ui.TableSetupColumn("Account", ui.TableColumnFlags.WidthFixed, 120 * s)
     ui.TableSetupColumn("Tag", ui.TableColumnFlags.WidthFixed, 80 * s)
     ui.TableSetupColumn("##state", ui.TableColumnFlags.WidthFixed, 150 * s)
     ui.TableHeadersRow()
-    local first = true -- the first entry that is on plays in this window (unless this window is the launcher)
+    -- the first entry that is on and not a box plays in this window (unless this window is the launcher; a set of
+    -- boxes alone leaves it the launcher: BoxLauncher::start)
+    local first = true
     for i, e in ipairs(set.entries) do
-      local plays = e.on and first and not set.launcher
-      if e.on then first = false end
+      local plays = e.on and not e.headless and first and not set.launcher
+      if plays then first = false end
       if matches(e) then
         ui.PushID(i)
         ui.TableNextRow()
@@ -1353,6 +1458,11 @@ local function boxCharacters(view, set, s, bh)
         ui.SameLine()
         playsPicker(view, i, e, -1)
         ui.TableNextColumn()
+        local headless, headlessChanged = ui.Checkbox("##box", e.headless)
+        if headlessChanged then API.pregame.LoginDo("boxEntrySet", i, "headless", headless) end
+        P.Tip(e.headless and "Starts as a box: no window; Show (in the launch) shows it in this window"
+          or "Starts in a window of its own. Tick: as a box, with no window")
+        ui.TableNextColumn()
         ui.Text(e.username)
         if ui.BeginPopupContextItem("##row") then
           if ui.MenuItem("Move up", false, i > 1) then API.pregame.LoginDo("boxEntryMove", i, i - 1) end
@@ -1361,12 +1471,15 @@ local function boxCharacters(view, set, s, bh)
           if ui.MenuItem("Start minimized", e.minimized) then
             API.pregame.LoginDo("boxEntrySet", i, "minimized", not e.minimized)
           end
+          if ui.MenuItem("Start as a box (no window)", e.headless) then
+            API.pregame.LoginDo("boxEntrySet", i, "headless", not e.headless)
+          end
           ui.Separator()
           if ui.MenuItem("Take out of the set") then API.pregame.LoginDo("boxEntryRemove", i) end
           if ui.MenuItem("Forget the account...") then forget = e.username end
           ui.EndPopup()
         end
-        P.Tip("Right click: move, minimized, take out, forget")
+        P.Tip("Right click: move, minimized, as a box, take out, forget")
         ui.TableNextColumn()
         ui.SetNextItemWidth(-1)
         local tag, tagEnter = ui.InputTextWithHint("##tag", "", e.tag, 32, ENTER)
@@ -1384,6 +1497,7 @@ local function boxCharacters(view, set, s, bh)
         elseif unchecked and not e.online then pill, col = "not checked yet", C.muted
         elseif e.online then pill, col = "playing now", C.good
         elseif plays then pill, col = "this window", C.accent
+        elseif e.on and e.headless then pill, col = "box", C.muted
         elseif e.on and e.minimized then pill, col = "minimized", C.muted end
         if pill then
           local x, y = ui.GetCursorScreenPos()
@@ -1438,6 +1552,8 @@ local function boxOptions(view, set, s)
       if ui.Selectable("Plays the first character", not set.launcher) then
         API.pregame.LoginDo("boxSetOption", "launcher", false)
       end
+      P.Tip("This window plays the first ticked character not ticked Box; the others start on their own. "
+        .. "With only boxes ticked, it stays here and shows them")
       if ui.Selectable("Stays here and starts the others", set.launcher) then
         API.pregame.LoginDo("boxSetOption", "launcher", true)
       end
@@ -1626,7 +1742,14 @@ local function boxSetCard(view, s, bh)
       or string.format("Play %s (%d)", set.name, view.boxCount)
     if P.Primary(playLabel .. "###loginbox", -1, bh * 1.2, view.boxReady and not view.busy) then
       API.pregame.LoginDo("boxPlay")
-      if not set.launcher then st.panel = nil else box.tab = "launch" end
+      -- this window plays the first ticked entry that is not a box; none (or the set keeps it the launcher): the launch
+      local plays = false
+      if not set.launcher then
+        for _, e in ipairs(set.entries) do
+          if e.on and not e.headless then plays = true break end
+        end
+      end
+      if plays then st.panel = nil else box.tab = "launch" end
     end
     if not view.boxReady and not view.boxLaunching and #view.boxMissing > 0 then
       P.Tip("Save the passwords above first")
@@ -2267,6 +2390,11 @@ local function appear(view)
   st.panel = nil
   st.setup = view.firstStart and { step = 1 } or nil
   st.mode = #view.characters > 0 and "characters" or "account"
+  -- A box set playing (back from a box shown, or after a launch from this window): its Playing tab, not the login.
+  if API.pregame.BoxLaunch() and canBox(view) and not view.firstStart then
+    st.panel = "boxset"
+    box.tab = "launch"
+  end
   -- testing: test.login = addons, boxset (boxoptions, boxcopy: its tabs; boxplay plays the set; boxcopygo copies
   -- the first character's settings to the rest, test.boxcopyparts the parts, 63 all; boxundo undoes the last copy), servers,
   -- find (the servers card's Find servers tab), settings, notes, account or setup (and setup2, setup3) in

@@ -13,8 +13,10 @@
 layout(set = 0, binding = 0) uniform sampler2D scene;
 layout(set = 0, binding = 1) uniform usampler2D ao_map; // shaders/ao.frag: the term and its depth (ao_pack.glsl)
 layout(set = 0, binding = 2) uniform sampler2D depth_map;
+#ifndef HAILSTONE_CAMERA_MOTION
 layout(set = 0, binding = 4) uniform sampler2D object_motion; // kMotionUnset where no draw wrote one
 layout(set = 0, binding = 5) uniform sampler2D reactive_map;
+#endif
 
 layout(push_constant) uniform Push {
     mat4 reproject; // this frame's clip space (unjittered) to the last frame's
@@ -25,7 +27,9 @@ layout(push_constant) uniform Push {
 } pc;
 
 layout(location = 0) out vec4 o_color;
+#ifndef HAILSTONE_CAMERA_MOTION
 layout(location = 1) out vec4 o_motion; // blue: a see-through part's depth there (render/vk_context.h kMotionFormat)
+#endif
 
 #include "ao_blur.glsl"
 
@@ -43,6 +47,10 @@ void main() {
     }
     // Rotate a shorter kernel. The resolve filters it with the same motion, rejection and clamp as AO.
     if (pc.offset.x > 0.0 && d > 0.0) c = indirect_light(p, c, pc.offset.x, pc.offset.y * 2.39996, 5);
+#ifdef HAILSTONE_CAMERA_MOTION
+    // Camera-only resolve reconstructs motion from depth itself.
+    o_color = vec4(c, 0.0);
+#else
     bool drawn = pc.jitter.z > 0.5;
     float response = drawn ? texelFetch(reactive_map, p, 0).r : 0.0;
     if (drawn && pc.jitter.w > 0.5) {
@@ -72,4 +80,5 @@ void main() {
     }
     vec2 moved = prev.xy / prev.w - ndc;
     o_motion = vec4(moved.x * 0.5, -moved.y * 0.5, 0.0, 0.0);
+#endif
 }

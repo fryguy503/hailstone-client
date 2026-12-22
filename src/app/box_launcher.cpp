@@ -2,11 +2,28 @@
 
 #include <algorithm>
 
+#include "app/updater.h"
 #include "core/ascii_case.h"
+#include "core/path_utf8.h"
 
 namespace hailstone::app {
 
-void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now) {
+std::vector<std::string> box_start_args(const BoxEntry& e, const BoxSet& set, const BoxStartArgs& a) {
+    const std::filesystem::path exe = a.install_dir / ((e.headless ? "hailstone_box" : "hailstone") + a.exe_suffix);
+    // --box-child: only the first window updates the folder and its add-ons (app/updater.h kBoxChildArg)
+    std::vector<std::string> args{path_utf8(exe), "--server", a.server_id, "--account", e.username,
+                                  std::string(kBoxChildArg)};
+    if (!e.character.empty()) args.insert(args.end(), {"--character", e.character});
+    else args.push_back("--no-enter");
+    if (!e.world.empty()) args.insert(args.end(), {"--world", e.world});
+    if (e.minimized) args.push_back("--minimized");
+    if (set.background_fps != 0) args.insert(args.end(), {"--background-fps", std::to_string(set.background_fps)});
+    if (!a.game_dir.empty()) args.insert(args.end(), {"--game-dir", a.game_dir});
+    if (!a.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", a.classic_dir});
+    return args;
+}
+
+bool BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now) {
     set_ = set;
     windows_.clear();
     any_started_ = false;
@@ -16,7 +33,11 @@ void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
         w.entry = e;
         windows_.push_back(std::move(w));
     }
-    if (self_plays && !windows_.empty()) {
+    // This window plays the first entry that is not a box (an entry ticked Box always starts as one), moved to the
+    // front; none: it stays the launcher.
+    const auto mine = std::find_if(windows_.begin(), windows_.end(), [](const Window& w) { return !w.entry.headless; });
+    if (self_plays && mine != windows_.end()) {
+        std::rotate(windows_.begin(), mine, mine + 1);
         Window& w = windows_.front();
         w.self = true;
         w.state = BoxWindowState::LoggingIn;
@@ -24,7 +45,9 @@ void BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
         w.started = now;
         last_start_ = now;
         any_started_ = true;
+        return true;
     }
+    return false;
 }
 
 std::size_t BoxLauncher::add(const BoxSet& set, const std::vector<std::size_t>& entries,
@@ -161,7 +184,7 @@ bool BoxLauncher::relaunch(std::size_t i) {
     Window& w = windows_[i];
     const bool ended = w.state == BoxWindowState::Exited || w.state == BoxWindowState::Crashed ||
                        (w.state == BoxWindowState::Waiting && w.skipped);
-    if (!ended || w.process >= 0) return false;
+    if (!ended || w.running()) return false;
     w.state = BoxWindowState::Waiting;
     w.skipped = false;
     w.note.clear();

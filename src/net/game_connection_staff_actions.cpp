@@ -33,7 +33,7 @@ bool GameConnection::handle_staff_action(const AppPacket& packet) {
     case Op::GMKick: {
         const auto kick = decode_staff_kick(packet);
         if (kick && in_zone() && hailstone::iequals(character_, kick->target))
-            fail(strings_.has(1392) ? strings_.format(1392, {}) : "You have been disconnected by staff.");
+            fail(files_->strings.has(1392) ? files_->strings.format(1392, {}) : "You have been disconnected by staff.");
         return true;
     }
     case Op::GMBecomeNPC: {
@@ -43,7 +43,7 @@ bool GameConnection::handle_staff_action(const AppPacket& packet) {
             const auto player = world_.spawns.find(mode->spawn);
             if (player == world_.spawns.end() || player->second.is_corpse) return true;
             player->second.npc_combat_level_cap = static_cast<std::uint8_t>(mode->max_level);
-            if (strings_.has(1382)) system(1382);
+            if (files_->strings.has(1382)) system(1382);
             else chat(ChatEvent::Kind::System, "Staff placed you in NPC combat mode.");
         }
         return true;
@@ -78,7 +78,7 @@ bool GameConnection::handle_staff_action(const AppPacket& packet) {
             staff_goto_pending_.reset();
         } else {
             if (!hailstone::iequals(move->names.target, character_)) return true;
-            if (strings_.has(1393)) system(1393);
+            if (files_->strings.has(1393)) system(1393);
             else chat(ChatEvent::Kind::System, "You have been summoned.");
         }
         const auto zone = move->zone == 0xffffffffu ? current_zone_dword() : move->zone;

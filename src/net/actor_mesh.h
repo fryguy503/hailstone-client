@@ -28,12 +28,17 @@
 
 #include "net/actor_bus.h"
 
+namespace hailstone::core { class LoopWake; }
+
 namespace hailstone::net::actors {
 
 struct MeshOptions {
     std::filesystem::path dir;                     // the presence files (platform::data_dir() / "actors")
     std::string host = "127.0.0.1";                // where the publisher binds and the others are reached
     std::chrono::milliseconds scan_every{1000};    // how often the others' files are read
+    // Hailstone's: notified (from the network thread) when messages are queued for receive(), so the owner's loop can
+    // wait on it (core/loop_wake.h; the headless box). Null: none. It must outlive the network.
+    core::LoopWake* wake = nullptr;
 };
 
 // What a presence file says.

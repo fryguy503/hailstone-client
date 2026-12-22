@@ -10,6 +10,9 @@
 //                      a note (the login's error, the retry's wait), the time
 //   <account>.cmd      written by the launcher, taken (read and deleted) by the box window: "focus" (raise the
 //                      window), "quit" (close it: in the world it camps to the desktop)
+//   display.lock       held by the display (the window that keeps the headless boxes' copies) while it runs
+//   display.stream     written by the display: the port its stream link publishes on (net/box_link.h). A headless
+//                      box's status says its own port and epoch; each connects to the other's.
 // A status whose lock no process holds is a window that is gone: the settings copy then takes the character as
 // logged out. (A hung window still holds it, and counts as running.) The windows write these files on the file
 // thread and read them on its reader thread (core/file_writer.h), never on the frame.
@@ -34,6 +37,7 @@ enum class BoxWindowState {
     CharacterSelect, // at character select (its character not entered, or none set)
     Entering,        // entering the world or zoning
     InWorld,
+    Camping,         // in the world, camping out (to character select or the desktop)
     AtLogin,         // back at the login screen (disconnected, camped to it, or the login failed: note says why)
     Exited,          // the window closed itself (the launcher saw its process end; never written by a window)
     Crashed,         // its process ended with an error (never written by a window)
@@ -49,6 +53,16 @@ struct BoxStatus {
     std::string character; // the character it plays ("" none yet)
     std::string note;
     std::int64_t beat = 0; // seconds since 1970 (UTC) when it was written
+    // A headless box's stream link (net/box_link.h): the port it publishes on and its epoch's 32 hexadecimal digits;
+    // 0 and "" for a box window or a box without one.
+    std::uint16_t stream_port = 0;
+    std::string epoch;
+    // The build it runs (core/build_info.h build_version), with the port: a display attaches only to a box of its own
+    // build, since both decode the same packets.
+    std::string build;
+    // The world it plays (its login's), with the port: a display showing the box finds the character's folder by it
+    // (core/character_files.h).
+    std::string world;
 };
 
 std::int64_t box_now_seconds(); // the time a status is written with
@@ -68,6 +82,16 @@ std::filesystem::path box_lock_file(const std::filesystem::path& dir, std::strin
 bool box_window_running(const std::filesystem::path& dir, std::string_view username);
 // The status of the account's running window: nullopt when no window holds its lock (or it wrote none).
 std::optional<BoxStatus> read_running_box_status(const std::filesystem::path& dir, std::string_view username);
+
+// The display's files: its lock, and the port in display.stream, which read_display_stream gives only while a display
+// holds the lock (nullopt: none runs, or it wrote no port).
+std::filesystem::path display_lock_file(const std::filesystem::path& dir);
+bool write_display_stream(const std::filesystem::path& dir, std::uint16_t port);
+std::optional<std::uint16_t> read_display_stream(const std::filesystem::path& dir);
+void remove_display_stream(const std::filesystem::path& dir);
+// The same two on the file thread, for the frame.
+void save_display_stream_later(const std::filesystem::path& dir, std::uint16_t port);
+void remove_display_stream_later(const std::filesystem::path& dir);
 
 bool write_box_command(const std::filesystem::path& dir, std::string_view username, std::string_view command);
 

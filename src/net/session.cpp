@@ -16,6 +16,7 @@
 
 #include "core/byte_io.h"
 #include "core/log.h"
+#include "core/loop_wake.h"
 #include "net/reliable_channel.h"
 #include "net/session_codec.h"
 #include "platform/crash_log.h"
@@ -150,6 +151,13 @@ public:
     void send(const AppPacket& packet, bool reliable) override {
         std::lock_guard lock(mutex_);
         send_locked(packet, reliable);
+        // Event driven: the reliable channel sends it now, not at the next pass. Small packets still wait in the
+        // multi-buffer for its hold, as the protocol has them (with no hold, they go now too).
+        if (opt_.event_driven && state_ == SessionState::Connected) {
+            const auto now = now_();
+            pump_reliable(now);
+            if (!multi_.empty() && (no_hold_ || now - multi_started_ >= opt_.hold_time)) flush_multi();
+        }
     }
 
     std::optional<AppPacket> receive() override {
@@ -231,6 +239,11 @@ public:
         no_hold_ = on;
     }
 
+    void flush_held() override {
+        std::lock_guard lock(mutex_);
+        if (state_ == SessionState::Connected || state_ == SessionState::Disconnecting) flush_multi();
+    }
+
     void disconnect() override {
         bool join = false;
         {
@@ -295,7 +308,16 @@ private:
         std::unique_lock lock(mutex_);
         while (!stop_ && state_ != SessionState::Disconnected) {
             service();
-            wake_.wait_for(lock, opt_.service_interval, [this] { return stop_.load(); });
+            const std::intptr_t handle = opt_.event_driven ? socket_.native_handle() : -1;
+            if (handle == -1) {
+                wake_.wait_for(lock, opt_.service_interval, [this] { return stop_.load(); });
+                continue;
+            }
+            // Event driven: until a datagram comes, or the timers' next step. The lock is let go meanwhile (the owner
+            // sends, receives and may close the socket); the socket is looked at again under it.
+            lock.unlock();
+            platform::wait_socket_readable(handle, opt_.service_interval);
+            lock.lock();
         }
     }
 
@@ -303,7 +325,26 @@ private:
         if (!thread_.joinable()) return;
         stop_ = true;
         wake_.notify_all();
+        if (opt_.event_driven) end_socket_wait();
         thread_.join();
+    }
+
+    // Event driven: the service thread may be waiting on the socket; a datagram to itself ends the wait at once
+    // (without it, the stop waits out the service interval). The thread then sees stop_ and ends without reading it.
+    void end_socket_wait() {
+        std::lock_guard lock(mutex_);
+        auto to = socket_.local_endpoint();
+        if (!to) return;
+        to->address = {};
+        if (to->family == platform::Endpoint::Family::V4) {
+            to->address[0] = 127;
+            to->address[3] = 1;
+        } else {
+            to->address[15] = 1; // ::1
+        }
+        to->scope_id = 0;
+        const std::array<std::byte, 1> nudge{};
+        socket_.send_to(*to, nudge);
     }
 
     // One pass over the connection (UdpConnection_InternalGiveTime): receive, time out, ack, resend, flush.
@@ -920,6 +961,8 @@ private:
         }
         received_bytes_ += size;
         received_.push_back(std::move(app));
+        // One wake a batch: the owner drains the whole queue when it reads.
+        if (opt_.wake && received_.size() == 1) opt_.wake->notify();
     }
 
     Bytes make_stat_request(Clock::time_point now) {

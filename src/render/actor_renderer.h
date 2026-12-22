@@ -30,10 +30,13 @@
 #include "core/latest_jobs.h"
 #include "game/spawn_animation.h"
 #include "game/world_state.h"
+#include "render/actor_packs.h"
 #include "render/actor_constants.h"
+#include "render/actor_draw.h"
 #include "render/actor_dress_queue.h"
 #include "render/actor_lamps.h"
 #include "render/actor_layers.h"
+#include "render/actor_model.h"
 #include "render/actor_surface.h"
 #include "render/bone_history.h"
 #include "render/culling.h"
@@ -42,93 +45,13 @@
 #include "render/scene_lighting.h"
 #include "render/texture_claims.h"
 #include "render/vk_context.h"
+#include "render/vulkan/frame_buffers.h"
 
 namespace hailstone::game {
 struct ViewDistance;
 }
 
 namespace hailstone::render {
-
-// One model to draw.
-struct ActorDraw {
-    const assets::CharacterModel* model = nullptr;
-    // Geometry to draw (an appearance from CharacterLibrary::dress), or
-    // nullptr for the model's default geometry.
-    const assets::CharacterMesh* mesh = nullptr;
-    glm::vec3 position{0.0f}; // model origin, world coordinates
-    float yaw = 0.0f;         // radians, counterclockwise from +X (the model's front)
-    float scale = 1.0f;
-    // Current clip and time; when blend < 1, the pose is mixed from
-    // previous_clip at previous_time (weight 1 - blend).
-    const assets::AnimationClip* clip = nullptr;
-    float time = 0.0f;
-    bool loop = true;
-    bool holding = false; // game::holds_item: the clips are the model's holding variants (CharacterModel::clip)
-    assets::PackState pack; // what an animation pack's rules read (style, combat): CharacterModel::clip
-    std::shared_ptr<const assets::PackChooser> pack_plays; // keeps pack.chooser alive while the draw is kept
-    const assets::AnimationClip* previous_clip = nullptr;
-    float previous_time = 0.0f;
-    bool previous_loop = true; // the previous clip's loop flag: a played-out one-shot holds its last frame
-    float blend = 1.0f;
-    // The upper body's own animation (render/actor_layers.h: an action over the legs): when `upper_clip` is set,
-    // the bones `bone_groups` puts in game::kUpperBones are posed from it (blended the same way), the others from
-    // `clip`. Unset: the whole body plays `clip`.
-    const assets::AnimationClip* upper_clip = nullptr;
-    float upper_time = 0.0f;
-    bool upper_loop = true;
-    const assets::AnimationClip* upper_previous_clip = nullptr;
-    float upper_previous_time = 0.0f;
-    bool upper_previous_loop = true;
-    float upper_blend = 1.0f;
-    const std::vector<std::uint8_t>* bone_groups = nullptr; // per bone of the model (game/anim_layers.h)
-    // A rider hangs from its mount's dag 0xe (PlayerClient_AttachRiderToMount, the actor vtable +0x1b8): its
-    // model's world matrix is the bone's world matrix (`parent`, the mount's scale included; ActorRenderer::seat_rider);
-    // its own scale, position and yaw are unused.
-    bool attached = false;
-    glm::mat4 parent{1.0f};
-    float alpha = 1.0f; // actor visibility supplied by its owner, independent of material opacity
-    // An M2 creature's live bones (assets::LiveBone): the scene's clock its global sequences keep, and the camera's
-    // view (the world to the eye) its billboards face; unset, they are not turned.
-    std::uint32_t global_ms = 0;
-    std::optional<glm::mat4> camera_view;
-    // Who this is from frame to frame (a spawn's id + 1), for its motion under the temporal upscaler: its bones a frame
-    // ago are drawn beside this frame's (ActorRenderer::prepare). 0: none kept, it moves with the camera only.
-    std::uint64_t motion_key = 0;
-};
-
-// A race/gender is resolved once per renderer. No spawn or renderer references cross to the worker.
-class ActorModelQueue {
-public:
-    struct Choice {
-        std::shared_ptr<const assets::CharacterModel> model;
-        bool actor = false;
-        bool human_fallback = false;
-    };
-    struct Stats {
-        std::size_t resolved = 0, synchronous = 0, pending = 0;
-        double worker_ms = 0.0, synchronous_ms = 0.0;
-    };
-    static core::JobPriority priority(const game::WorldState& world, std::uint32_t id, bool hidden,
-                                      float distance, float clip);
-    // nullopt means not ready. A completed lookup (even a missing model) always has a Choice.
-    std::optional<Choice> lookup(const std::shared_ptr<const assets::CharacterLibrary>& library,
-                                 const std::shared_ptr<const game::HeightTables>& tables,
-                                 std::uint16_t race, std::uint8_t gender, bool defer,
-                                 core::JobPriority urgency = core::JobPriority::Normal);
-    void poll();
-    Stats stats() const;
-    void stop();
-    void wait_idle() { if (jobs_) jobs_->wait_idle(); } // tests
-
-private:
-    struct Result {
-        Choice choice;
-        double ms = 0.0;
-    };
-    Stats stats_;
-    std::unordered_map<std::uint32_t, Choice> choices_;
-    std::unique_ptr<core::LatestJobs<std::uint32_t, Result>> jobs_;
-};
 
 struct ActorRenderStats {
     ActorModelQueue::Stats model_lookups;
@@ -177,7 +100,7 @@ public:
     // scene's (VkContext::scene_rendering).
     ActorRenderer(VkContext& vk, std::shared_ptr<const assets::CharacterLibrary> library,
                   const std::filesystem::path& shader_dir, std::unique_ptr<Kept> kept = nullptr, bool scene = true);
-    ~ActorRenderer();
+    virtual ~ActorRenderer();
     ActorRenderer(const ActorRenderer&) = delete;
     ActorRenderer& operator=(const ActorRenderer&) = delete;
 
@@ -191,7 +114,7 @@ public:
     // Immediate for a caller that needs an answer now (mount linking, animation lengths, previews).
     ModelChoice choose_model(const game::Spawn& spawn) { return *lookup_model(spawn, false); }
     // Ordinary world updates, draws and picking retry on a later frame while the model is built.
-    void poll_models(const std::shared_ptr<const game::HeightTables>& tables);
+    virtual void poll_models(const std::shared_ptr<const game::HeightTables>& tables);
     std::optional<ModelChoice> request_model(const game::Spawn& spawn,
                                              core::JobPriority urgency = core::JobPriority::Normal) {
         return lookup_model(spawn, true, urgency);
@@ -202,11 +125,11 @@ public:
     }
     // A model drawn for one spawn in place of what choose_model would give (/debug_m2_creature_change), until the zone
     // changes; null puts the spawn's own back.
-    void set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model);
+    virtual void set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model);
     // Every spawn holding item model IT<from> (primary or secondary) drawn holding IT<to> instead
     // (/debug_m2_item_change: a look tried in game, assets::try_extra_item_look), until the zone changes; `to` 0 puts
     // IT<from> back, and clear_item_swaps puts every one back.
-    void set_item_swap(std::uint32_t from, std::uint32_t to);
+    virtual void set_item_swap(std::uint32_t from, std::uint32_t to);
     void clear_item_swaps() { item_swaps_.clear(); }
     const std::unordered_map<std::uint32_t, std::uint32_t>& item_swaps() const { return item_swaps_; }
     // `look` with its held items swapped (set_item_swap).
@@ -214,7 +137,9 @@ public:
     std::shared_ptr<const assets::CharacterModel> model_for(const game::Spawn& spawn) { return choose_model(spawn).model; }
     // The model origin's height above the spawn's z at the actor scale `scale` (SetHeights' +0x31c, a spawn's
     // heights.model_scale): 0 for WLD models, the ROOT_BONE drop for EQG ones (game/spawn_heights.h).
-    static float model_z_offset(const assets::CharacterModel& model, float scale, const game::HeightTables* tables);
+    static float model_z_offset(const assets::CharacterModel& model, float scale, const game::HeightTables* tables) {
+        return actor_model_z_offset(model, scale, tables);
+    }
     // New appearances are built on a worker thread (dressing, reading their textures and building their mips: 10 to
     // 30 ms each in a busy zone); the main thread applies the finished ones in prepare_spawns, putting their meshes
     // and textures up for the GPU. The time a frame may spend applying them, in milliseconds; the rest wait for the
@@ -224,6 +149,8 @@ public:
     // The camera's actor clip distance (game::actor_clip_distance): spawns farther from the camera are not drawn,
     // and draw_spawns / draw_prepared still count them as the actor renderer's. 0 (the default): no clip.
     void set_actor_clip(float distance) { actor_clip_ = distance; }
+    // Dye Boost (display.dye_boost, percent; render::boosted_dye on armour parts' tints as they are drawn). 0: none.
+    void set_dye_boost(int percent) { dye_boost_ = std::clamp(percent, 0, 100); }
     // Spawns the game hides (PlayerZoneClient::IsInvisible: the bazaar's Hide Traders, the barter hall's Hide
     // Buyers): not drawn, and not handed to the placeholder boxes either. Null: none.
     void set_hidden_spawns(const std::unordered_set<std::uint32_t>* ids) { hidden_ = ids; }
@@ -245,25 +172,26 @@ public:
         float heading;
     };
     // Age the animation clock without visiting the spawns or touching GPU resources on a skipped update.
-    void skip_spawn_frame(float dt);
+    virtual void skip_spawn_frame(float dt);
     void prepare_spawns(const FrameInfo& frame, const glm::vec3& camera_pos, const game::WorldState& world,
                         std::uint32_t hide_id, float dt, bool defer_lighting = false,
                         const SpawnPreview* preview = nullptr);
     // The same in two steps for the client. Between them drawn_bone can already pose attachments for
     // the lights, so set_pose_view can use this frame's light positions before committing the GPU bones.
-    void animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos, const game::WorldState& world,
-                        std::uint32_t hide_id, float dt, const SpawnPreview* preview);
-    void pose_spawns(const FrameInfo& frame, UploadBatch& upload, bool defer_lighting);
+    virtual void animate_spawns(UploadBatch& upload, const glm::vec3& camera_pos, const game::WorldState& world,
+                                std::uint32_t hide_id, float dt, const SpawnPreview* preview);
+    virtual void pose_spawns(const FrameInfo& frame, UploadBatch& upload, bool defer_lighting);
     // `phase` splits it round the grass (ActorPhase); Translucent returns the ids the Opaque call found.
-    const std::unordered_set<std::uint32_t>& draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj,
-                                                           const glm::vec3& camera_pos, const game::ViewDistance& view,
-                                                           ActorPhase phase = ActorPhase::All);
+    virtual const std::unordered_set<std::uint32_t>& draw_prepared(const FrameInfo& frame, const glm::mat4& view_proj,
+                                                                   const glm::vec3& camera_pos,
+                                                                   const game::ViewDistance& view,
+                                                                   ActorPhase phase = ActorPhase::All);
     // The isometric camera's silhouette (shaders/actor_silhouette.frag): the prepared instances of the spawns `ids`
     // (the player, and its mount) as a flat colour where they are behind what is drawn already. Before
     // draw_prepared, after the zone and its objects, so the actors drawn after cover it where they are in sight.
     // `color` is linear, its alpha the strength.
-    void draw_silhouette(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-                         std::span<const std::uint32_t> ids, const glm::vec4& color);
+    virtual void draw_silhouette(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                                 std::span<const std::uint32_t> ids, const glm::vec4& color);
     // The prepared instances' opaque and alpha-tested parts into shadow cascade `cascade` (the cascades from the
     // last set_lighting), between VkContext::begin_shadow_cascade and end_shadow_cascade.
     void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
@@ -295,42 +223,21 @@ public:
     }
 
     // Draws explicit instances (the model viewer).
-    void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-              const game::ViewDistance& view, std::span<const ActorDraw> actors);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                      const game::ViewDistance& view, std::span<const ActorDraw> actors);
     // An offscreen preview can drop a mesh it has replaced while older frames still draw it.
-    void forget_preview_mesh(const assets::CharacterMesh& mesh);
+    virtual void forget_preview_mesh(const assets::CharacterMesh& mesh);
     // Poses explicit instances into this frame's bone buffer, for draw_shadow and draw_prepared (draw in two halves).
-    void prepare(const FrameInfo& frame, std::span<const ActorDraw> actors);
+    virtual void prepare(const FrameInfo& frame, std::span<const ActorDraw> actors);
 
-    // The local player's motion as its controller knows it (the world's spawn
-    // has no speeds or water levels for it): drives its animation.
-    struct PlayerMotion {
-        bool valid = false;
-        glm::vec3 velocity{0.0f}; // units per tick
-        float speed_run = 0.0f;
-        std::uint8_t feet_wet = 0, body_wet = 0;
-        float speed_heading = 0.0f; // +0x8c
-        bool attacking = false;     // __Attack (auto attack on)
-        bool first_person = false;  // CDisplay::cameraType 0
-        std::int32_t colliding_type = 0; // CollidingType +0x24 (6: on a ladder)
-    };
+    using PlayerMotion = render::PlayerMotion;
     void set_player_motion(const PlayerMotion& m) { player_motion_ = m; }
     // The animation object's vf24 on a spawn drawn with a model (game::mechanics::is_jump_animation on its +0x10c0
     // as last chosen); nothing for a spawn not drawn yet.
-    std::optional<bool> jump_animation_playing(std::uint32_t id) const;
+    virtual std::optional<bool> jump_animation_playing(std::uint32_t id) const;
 
-    // The pose a spawn was last drawn in (read-only), for the mouse pick
-    // (game/picking.h): its triangles in world space, each wound so that
-    // normalize((v0 - v1) x (v2 - v1)) faces out of the front face (the zone
-    // records' rule), and each bone that has a parent as (parent, bone) world
-    // positions. False when the spawn was not drawn with a model last frame.
-    struct SpawnPose {
-        std::vector<glm::vec3> triangles; // 3 vertices each
-        std::vector<std::pair<glm::vec3, glm::vec3>> bones;
-        glm::vec3 center{0.0f}; // bounding sphere of the triangles
-        float radius = 0.0f;
-    };
-    bool spawn_pose(std::uint32_t id, SpawnPose& out) const;
+    using SpawnPose = render::SpawnPose;
+    virtual bool spawn_pose(std::uint32_t id, SpawnPose& out) const;
     // The radius about the model origin, at the model's scale, used for the frustum, the shadows' reach and the
     // picking pre-selection: the model's own or its dressed items' reach
     // (CharacterMesh::held_reach) when that is farther.
@@ -348,17 +255,17 @@ public:
                                    float inside, bool skip_around);
     // The same triangles in the spawn's own frame (about its position, unturned): a rigid model, such as a vehicle's
     // hull and deck, re-placed at another pose without posing it again (game/boats.h).
-    bool spawn_local_triangles(std::uint32_t id, std::vector<glm::vec3>& out) const;
+    virtual bool spawn_local_triangles(std::uint32_t id, std::vector<glm::vec3>& out) const;
     // Where it was last drawn: the model origin and a generous radius (draw_radius), without posing it.
-    bool spawn_bounds(std::uint32_t id, glm::vec3& origin, float& radius) const;
+    virtual bool spawn_bounds(std::uint32_t id, glm::vec3& origin, float& radius) const;
     // The model a spawn was last drawn with (nullptr when it was not), and a bone's world matrix in that pose
     // (the bone's frame: the matrix a held item or a model point hangs from); false when the spawn was not
     // drawn with a model or the bone is out of range.
-    const assets::CharacterModel* drawn_model(std::uint32_t id) const;
-    float drawn_alpha(std::uint32_t id) const; // 0 without a drawn actor
+    virtual const assets::CharacterModel* drawn_model(std::uint32_t id) const;
+    virtual float drawn_alpha(std::uint32_t id) const; // 0 without a drawn actor
     // The model a spawn wears whether or not it was drawn (drawn_model's, else the one kept for a spawn hidden on
     // purpose, such as the player in first person); nullptr when it has none yet.
-    const assets::CharacterModel* spawn_model(std::uint32_t id) const;
+    virtual const assets::CharacterModel* spawn_model(std::uint32_t id) const;
     // The model spawn `id`'s state holds (built, perhaps not drawn yet), or null.
     std::shared_ptr<const assets::CharacterModel> spawn_model_ptr(std::uint32_t id) const {
         auto it = spawns_.find(id);
@@ -367,13 +274,13 @@ public:
     // /debug_anipack_play (Hailstone's debugging aid): spawn `id` plays `clip` on its whole body, looping, in place of
     // what it would play, while it is drawn with `model` and alive; a new action does not start meanwhile. A null clip
     // ends it. Every clip given is kept until the renderer goes: a layer may still be fading out of it.
-    void set_debug_clip(std::uint32_t id, std::shared_ptr<const assets::AnimationClip> clip,
-                        const assets::CharacterModel* model);
+    virtual void set_debug_clip(std::uint32_t id, std::shared_ptr<const assets::AnimationClip> clip,
+                                const assets::CharacterModel* model);
     // The dressed mesh it was drawn with (nullptr: none, or the model's default geometry).
-    const assets::CharacterMesh* drawn_mesh(std::uint32_t id) const;
+    virtual const assets::CharacterMesh* drawn_mesh(std::uint32_t id) const;
     // A bone's world matrix as last drawn. The skeleton is posed once per spawn per frame and kept (bone_cache_):
     // an actor's effects, its nameplate and spells on it each ask for bones of the same pose. Main thread only.
-    bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
+    virtual bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     // First person keeps a local hand pose for attached effects only. It never joins drawing, shadows or picking.
     static bool keep_hand_pose(const game::WorldState& world, const game::Spawn& spawn, std::uint32_t hide_id,
                                bool first_person, bool otherwise_hidden);
@@ -382,13 +289,13 @@ public:
     const ActorDraw* hand_pose(std::uint32_t id) const {
         return id == player_id_ && hand_pose_ ? &*hand_pose_ : nullptr;
     }
-    bool effect_bone(std::uint32_t id, int bone, glm::mat4& world) const;
+    virtual bool effect_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     // The actor's own world matrix as last drawn (its place, turn and scale; the actor's vtable +0x2c4 matrix that
     // spell emitters on it take their axes from); false when it was not drawn.
-    bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
+    virtual bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     // This render attempt's model pose, also for intentionally hidden/clipped actors; not visibility evidence.
-    bool current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const;
-    bool pending_render_transform(std::uint32_t id, std::uint64_t frame) const;
+    virtual bool current_render_transform(std::uint32_t id, std::uint64_t frame, glm::mat4& world) const;
+    virtual bool pending_render_transform(std::uint32_t id, std::uint64_t frame) const;
     // current_render_transform's answer from one render attempt's poses: none unless `frame` is the attempt's
     // (prepared_frame) and the device's current frame (frames_begun); then a spawn's drawn pose (`drawn`, the
     // attempt's last_draws_), else the pose kept for a modeled spawn it did not draw (`undrawn`: hidden on purpose,
@@ -463,31 +370,33 @@ public:
                                   const game::HeightTables* tables, glm::mat4& world);
     // Actor vfFC(0): the authored head/name role's posed world translation.
     // Missing role metadata leaves the output alone and returns false.
-    bool drawn_name_position(std::uint32_t id, glm::vec3& position) const;
+    virtual bool drawn_name_position(std::uint32_t id, glm::vec3& position) const;
     static bool name_position(const ActorDraw& actor, glm::vec3& position);
     // A bone's world matrix for an instance in its pose (the model viewer's draws).
-    static bool bone_world(const ActorDraw& a, int bone, glm::mat4& world);
+    static bool bone_world(const ActorDraw& a, int bone, glm::mat4& world) { return actor_bone_world(a, bone, world); }
     // An instance's own world matrix (drawn_transform's, for the model viewer's draws).
-    static glm::mat4 draw_matrix(const ActorDraw& a) { return instance_matrix(a); }
+    static glm::mat4 draw_matrix(const ActorDraw& a) { return actor_draw_matrix(a); }
     // Seats `rider` on `mount` as it is posed (PlayerClient_AttachRiderToMount): on the mount's dag 0xe
     // (CharacterModel::mount_point_bone). False, leaving the rider as it is, when the mount has no such dag.
-    static bool seat_rider(const ActorDraw& mount, ActorDraw& rider, const game::HeightTables* tables);
+    static bool seat_rider(const ActorDraw& mount, ActorDraw& rider, const game::HeightTables* tables) {
+        return actor_seat_rider(mount, rider, tables);
+    }
     // The top of a seated rider (attached by seat_rider): its model's rest-pose top in the mount's bone frame it is
     // drawn in, where a standing actor's is its spawn's place plus that top. False when `a` is not seated.
     static bool rider_top(const ActorDraw& a, glm::vec3& top);
     // The same for a spawn as it was last drawn; false when it was not drawn seated on a mount.
-    bool drawn_rider_top(std::uint32_t id, glm::vec3& top) const;
+    virtual bool drawn_rider_top(std::uint32_t id, glm::vec3& top) const;
     // The bone frames of an instance before skinning (its clip blended with the previous one; the upper body's
     // bones from upper_clip when it has one), model space.
     static void pose_bones(const ActorDraw& a, std::vector<assets::BonePose>& local,
                            std::vector<assets::BonePose>& previous, std::vector<glm::mat4>& world);
-    static PoseInput pose_input(const ActorDraw& a); // what pose_bones poses
+    static PoseInput pose_input(const ActorDraw& a) { return actor_pose_input(a); }
     // /debug_animinfo: describe_pose of the spawn as last drawn (render/actor_layers.h), empty when it was not drawn.
     // Main thread only.
-    std::vector<std::string> describe_animation(std::uint32_t id) const;
+    virtual std::vector<std::string> describe_animation(std::uint32_t id) const;
     // /debug_animtrace: one line of the spawn as last drawn (describe_clips, its position and heading), empty when it
     // was not drawn.
-    std::string trace_animation(std::uint32_t id) const;
+    virtual std::string trace_animation(std::uint32_t id) const;
     // drawn_bone's pose of one spawn: model-space bones and the instance matrix, posed as bone_world poses them
     // when not valid, then read until marked stale. local/previous: pose_bones' scratch.
     struct BonePoseCache {
@@ -526,11 +435,11 @@ public:
     static void pose_instances(std::span<const ActorDraw> actors, std::span<PoseJob> jobs, std::span<glm::mat4> bones);
     // Whether it stands: drawn in its stand (P01) or idle (O01) clip, or the rest pose; eqgame's STND and IDLE
     // animations (app/actor_emitters.h: the model emitters those start). False when it was not drawn.
-    static bool standing(const ActorDraw& a);
-    bool drawn_standing(std::uint32_t id) const;
+    static bool standing(const ActorDraw& a) { return actor_standing(a); }
+    virtual bool drawn_standing(std::uint32_t id) const;
     // Whether the actor drawn last was playing the clip `code` (its whole body or its upper body), and how far in.
-    bool drawn_playing(std::uint32_t id, std::string_view code, float& time) const;
-    static bool playing(const ActorDraw& a, std::string_view code, float& time);
+    virtual bool drawn_playing(std::uint32_t id, std::string_view code, float& time) const;
+    static bool playing(const ActorDraw& a, std::string_view code, float& time) { return actor_playing(a, code, time); }
     // The clip the actor drawn last played with its whole body, its time and loop, and its drawn scale; false when it
     // was not drawn or had no clip.
     // Whether an instance's parts take their look from its clips (an M2 creature's: AnimationClip::part_looks): its
@@ -540,18 +449,18 @@ public:
     // then drawn on the clip's M2 sequence, blended from the one it leaves.
     static bool clip_names_part(const ActorDraw& a, const assets::MaterialAnimation* animation);
     // `from`: the M2 sequence it blends out of (assets::clip_blend_from), or nullopt.
-    bool drawn_clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop, float& scale,
-                    std::optional<assets::SequenceBlend>& from) const;
+    virtual bool drawn_clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop, float& scale,
+                            std::optional<assets::SequenceBlend>& from) const;
 
     // Before the renderer goes with its zone (ClientApp::unload_zone): what the next zone's may keep (see Kept).
     // Waits for the GPU to go idle; the renderer draws no characters afterwards.
-    std::unique_ptr<Kept> release_kept();
+    virtual std::unique_ptr<Kept> release_kept();
 
     const ActorRenderStats& stats() const { return stats_; }
     // The scene light and point lights (render/scene_lighting.h), classic or modern; classic_full_bright until set.
     void set_lighting(const SceneLighting& l) { lighting_ = l; }
     // Uploads the lighting with the material table built by prepare_spawns for this frame.
-    void upload_lighting(const FrameInfo& frame);
+    virtual void upload_lighting(const FrameInfo& frame);
     // Shared scene clock for animated material textures, including held items and preview models.
     void set_time(double seconds) { texture_time_ms_ = static_cast<std::uint64_t>(std::max(0.0, seconds) * 1000.0); }
     const assets::CharacterLibrary& library() const { return *library_; }
@@ -586,6 +495,7 @@ private:
         bool two_sided = false;
         bool fog = true;
         bool lit = true;
+        bool armor = false; // assets::Material::armor: Armor Minimum Brightness and Dye Boost apply
     };
     struct GpuModel {
         Buffer vertices;
@@ -610,24 +520,6 @@ private:
         assets::CharacterLookups::Names lookups;
         bool capacity_blocked = false;
         std::shared_ptr<const assets::PackMipSource> source{};
-    };
-    // A spawn's plays of the slots an animation pack gives sets (docs/research/animation-packs.md "Variety"): one
-    // play per OP_Animation the spawn receives (Spawn::action_seq), the choice the same however often it is asked
-    // during that play. Each slot keeps its own count; a Hailstone extension, look-only.
-    class SpawnPackPlays final : public assets::PackChooser {
-    public:
-        explicit SpawnPackPlays(std::minstd_rand& rng) : rng_(&rng) {}
-        void set_play(std::uint32_t seq) { seq_ = seq; }
-        const std::string* choose(std::string_view slot, const assets::PackSet& set) const override;
-    private:
-        struct Slot {
-            bool started = false;
-            std::uint32_t seq = 0, singles = 0, next_combo = 0, sequence = 0;
-            std::string chosen;
-        };
-        std::minstd_rand* rng_;
-        std::uint32_t seq_ = 0;
-        mutable std::map<std::string, Slot, std::less<>> slots_;
     };
     struct DebugClip {
         std::shared_ptr<const assets::AnimationClip> clip;
@@ -663,7 +555,7 @@ private:
     std::unordered_map<const assets::CharacterModel*, std::vector<std::uint8_t>> bone_groups_;
 
     // An instance's placement.
-    static glm::mat4 instance_matrix(const ActorDraw& a);
+    static glm::mat4 instance_matrix(const ActorDraw& a) { return actor_draw_matrix(a); }
 
     // A texture a part draws with, and how it is read (a colour texture, or a texture pack's map of `name`).
     struct TextureRef {
@@ -833,17 +725,15 @@ private:
     std::unordered_map<const assets::CharacterModel*, std::shared_ptr<const assets::CharacterMesh>> default_meshes_;
     double build_budget_ms_ = kBuildBudgetMs;
     ActorModelQueue model_queue_;
-    std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer,
-                                            core::JobPriority urgency = core::JobPriority::Normal);
-    // choose_model's extension models by race, gender and texture (race << 16 | gender << 8 | texture); a choice with
-    // no model: the game's.
-    std::unordered_map<std::uint32_t, ModelChoice> by_look_;
+    virtual std::optional<ModelChoice> lookup_model(const game::Spawn& spawn, bool defer,
+                                                    core::JobPriority urgency = core::JobPriority::Normal);
     // set_spawn_model's models, by spawn id.
     std::unordered_map<std::uint32_t, ModelChoice> by_spawn_;
     std::unordered_map<std::uint32_t, std::uint32_t> item_swaps_; // set_item_swap's: IT<from> -> IT<to>
     // prepare_spawns' spawns whose actor draws nothing: empty, or past the actor clip (no box either).
     std::vector<std::uint32_t> empty_ids_;
     float actor_clip_ = 0.0f; // set_actor_clip
+    int dye_boost_ = 0;       // set_dye_boost
     const std::unordered_set<std::uint32_t>* hidden_ = nullptr; // set_hidden_spawns
     std::unordered_map<std::uint32_t, SpawnState> spawns_;
     std::unordered_set<std::uint32_t> drawn_;
@@ -966,7 +856,7 @@ public:
         Kept() = default;
         Kept(const Kept&) = delete;
         Kept& operator=(const Kept&) = delete;
-        ~Kept();
+        virtual ~Kept();
     };
 };
 

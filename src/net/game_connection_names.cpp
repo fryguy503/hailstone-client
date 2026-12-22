@@ -59,7 +59,7 @@ void GameConnection::show_character_fallback_notice() {
     character_fallback_pending_ = false;
     Confirmation c;
     c.id = kConfirmCharacterFallback;
-    c.text = strings_.format(5119, {});
+    c.text = files_->strings.format(5119, {});
     c.timeout_ms = 6000;
     c.ok_only = true;
     ask(std::move(c));
@@ -86,9 +86,9 @@ bool GameConnection::handle_identity_packet(const AppPacket& p, bool world) {
             const bool rename = p.opcode == kOpNameChangeApprovalRequest;
             Confirmation c;
             c.id = rename ? kConfirmNameChangeApproval : kConfirmCharacterNameApproval;
-            c.text = rename ? strings_.format(5974, std::vector<std::string>{request->handle, request->name, request->proposed})
-                            : strings_.format(2167, std::vector<std::string>{request->handle, request->proposed});
-            c.text += '\n' + strings_.format(2168, std::vector<std::string>{race_desc(request->race),
+            c.text = rename ? files_->strings.format(5974, std::vector<std::string>{request->handle, request->name, request->proposed})
+                            : files_->strings.format(2167, std::vector<std::string>{request->handle, request->proposed});
+            c.text += '\n' + files_->strings.format(2168, std::vector<std::string>{race_desc(request->race),
                                                                            class_desc(static_cast<std::int32_t>(request->class_id))});
             c.plain_text = true;
             c.timeout_ms = 25000;
@@ -226,7 +226,7 @@ void GameConnection::request_race_change_confirmation() {
     c.id = kConfirmRaceChange;
     c.data = static_cast<std::uint32_t>(choice);
     c.value = character_;
-    c.text = strings_.format(6407, std::vector<std::string>{race_desc(race_change_.choices[choice].race)});
+    c.text = files_->strings.format(6407, std::vector<std::string>{race_desc(race_change_.choices[choice].race)});
     c.timeout_ms = 20000;
     ask(std::move(c));
 }
@@ -237,7 +237,7 @@ void GameConnection::ask_disable_race_reminder() {
     Confirmation c;
     c.id = kConfirmRaceReminderOff;
     c.value = character_;
-    c.text = strings_.format(6838, {});
+    c.text = files_->strings.format(6838, {});
     c.timeout_ms = 20000;
     ask(std::move(c));
 }
@@ -399,7 +399,7 @@ bool GameConnection::handle_name_change(const AppPacket& p) {
     if (id) {
         Confirmation c;
         c.id = kConfirmNameResult;
-        c.text = strings_.format(id, std::vector<std::string>{});
+        c.text = files_->strings.format(id, std::vector<std::string>{});
         c.timeout_ms = 10000;
         c.ok_only = true;
         ask(std::move(c));
@@ -428,7 +428,7 @@ void GameConnection::name_change_command(int kind, const std::string& args) {
     std::string name = game::next_cmd_arg(rest).substr(0, 0x13);
     Confirmation c;
     c.id = kNames[kind].dialog;
-    c.text = strings_.format(kNames[kind].confirm, std::vector<std::string>{name});
+    c.text = files_->strings.format(kNames[kind].confirm, std::vector<std::string>{name});
     c.value = name;
     c.timeout_ms = 10000;
     ask(std::move(c));
@@ -438,7 +438,7 @@ void GameConnection::ask_disable_name_reminder(int kind) {
     // CNameChangeWnd::WndNotification's Disable Reminder: ConfirmationDialog(window, 100, string, Yes / No, 20 s).
     Confirmation c;
     c.id = kConfirmNameReminderOff;
-    c.text = strings_.format(kNames[kind].disable, std::vector<std::string>{});
+    c.text = files_->strings.format(kNames[kind].disable, std::vector<std::string>{});
     c.timeout_ms = 20000;
     c.data = static_cast<std::uint32_t>(kind);
     ask(std::move(c));

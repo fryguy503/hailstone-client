@@ -16,6 +16,8 @@
 
 #include <glm/glm.hpp>
 
+namespace hailstone::render { class RendererChoice; }
+
 namespace hailstone::app {
 
 struct ModelBatchOptions {
@@ -71,6 +73,6 @@ inline glm::vec3 batch_view_direction(float facing) {
     return {std::cos(kAbove) * std::cos(a), std::cos(kAbove) * std::sin(a), std::sin(kAbove)};
 }
 
-int run_model_batch(const ModelBatchOptions& options);
+int run_model_batch(const ModelBatchOptions& options, render::RendererChoice& renderer);
 
 } // namespace hailstone::app

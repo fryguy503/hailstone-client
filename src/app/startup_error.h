@@ -17,6 +17,7 @@ enum class StartupProblem {
     OldVulkan,     // the loader or the driver is older than 1.3
     NoUsableGpu,   // no GPU has what Hailstone needs (render/gpu_requirements.h)
     Window,        // SDL could not start video or make the window or its surface
+    Renderer,      // the renderer module is missing, damaged or another build's (render/renderer_module.h)
     MissingFiles,  // Hailstone's own files (shaders) are missing or damaged
     GraphicsError, // another failed Vulkan call
     Other,

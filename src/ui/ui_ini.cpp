@@ -214,7 +214,7 @@ void UiIni::store_shown(const WindowIniInfo& info, bool shown) {
 }
 
 bool UiIni::save() {
-    if (!dirty_ || path_.empty()) return false;
+    if (!dirty_ || path_.empty() || read_only_) return false;
     // On the file thread (core/file_writer.h): the frame hands over the text and goes on; a failure is logged and
     // tried again there, and text the file already holds is not written.
     file_.save_later(path_);
@@ -223,6 +223,7 @@ bool UiIni::save() {
 }
 
 bool UiIni::save_now() {
+    if (read_only_) return true; // (nothing of its own to write)
     if (path_.empty()) return !dirty_;
     save();
     return core::file_writer().flush(path_);

@@ -651,3 +651,22 @@ TEST_CASE("mock login: EQEmu's 111 (account already online) is a plain refusal, 
     CHECK(rig.client.error_id() == 111);
     CHECK(rig.server.kick_requests == 0);
 }
+
+TEST_CASE("mock login: the program's mock lets every account in, at the login port it is given") {
+    // A port free a moment ago (the program's is fixed, 15998 unless told).
+    std::uint16_t port = 0;
+    {
+        SoeEndpoint probe;
+        port = probe.port();
+    }
+    MockConfig config = MockConfig::standard();
+    config.login_port = port;
+    config.any_login = true;
+    config.keep_logs = false;
+    LoginRig rig(std::move(config));
+    CHECK(rig.server.login.port() == port);
+    rig.start("anyone", "anything");
+    REQUIRE(rig.until_state(LoginState::LoggedIn));
+    CHECK(rig.client.login_result().account_id == 77);
+    rig.client.close();
+}

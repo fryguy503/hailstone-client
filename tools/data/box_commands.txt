@@ -1,0 +1,3 @@
+# Client commands the window registers that a headless box does not yet, and that are not the display's own
+# (tools/check_box_commands.py). `/<command> <why>`; remove a row once the box has it.
+/servermanagement  Modern's Server Management window on the window's session: not checked on a box yet

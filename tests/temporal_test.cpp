@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "render/camera.h"
+#include "render/frame_gen_logic.h"
 #include "render/object_renderer.h"
 #include "render/temporal.h"
 
@@ -191,6 +192,25 @@ TEST_CASE("temporal: camera cuts drop the history") {
     glm::mat4 bad = a.view();
     bad[3][0] = std::nanf("");
     CHECK(camera_cut(a.view(), bad));
+}
+
+TEST_CASE("temporal: frame generation drops only past a 12 degree camera turn a frame") {
+    constexpr float kFastTurnDegrees = 5.0f;     // a fast normal pan still generates
+    constexpr float kBelowGuardDegrees = 11.0f;
+    constexpr float kPastGuardDegrees = 13.0f;
+    const FlyCamera a = camera_at({1000.0f, 2000.0f, 50.0f}, 0.3f, 0.0f);
+    const auto turned = [&](float degrees) {
+        return camera_at({1000.0f, 2000.0f, 50.0f}, 0.3f + glm::radians(degrees), 0.0f).view();
+    };
+    CHECK(glm::degrees(kFrameGenMaxTurn) == doctest::Approx(12.0f));
+    CHECK_FALSE(camera_cut(a.view(), turned(kFastTurnDegrees), kFrameGenMaxStep, kFrameGenMaxTurn));
+    CHECK_FALSE(camera_cut(a.view(), turned(kBelowGuardDegrees), kFrameGenMaxStep, kFrameGenMaxTurn));
+    CHECK(camera_cut(a.view(), turned(kPastGuardDegrees), kFrameGenMaxStep, kFrameGenMaxTurn));
+    // The temporal history stays across that turn; only the generated frame is dropped.
+    CHECK_FALSE(camera_cut(a.view(), turned(kPastGuardDegrees)));
+    // The translation guard still applies at the frame-generation limit.
+    const FlyCamera stepped = camera_at({1009.0f, 2000.0f, 50.0f}, 0.3f, 0.0f);
+    CHECK(camera_cut(a.view(), stepped.view(), kFrameGenMaxStep, kFrameGenMaxTurn));
 }
 
 TEST_CASE("temporal: scene pipelines' blend states for the motion and reactive attachments") {

@@ -37,7 +37,6 @@ std::optional<GameConnection::TrackingAdmission> GameConnection::tracking_admiss
     const auto lifecycle = server_ext().lifecycle_revision(*this);
     bool allowed = false;
     with_character([&](game::mechanics::Character& character) {
-        // with_character's effect-only helper intentionally has empty tables. Tracking uses real skill caps.
         game::mechanics::Character tracker(character.sheet(), tables(), character.spells());
         allowed = server_ext().tracking_allowed(*this, character.sheet().class_id, player_class_mask(),
             static_cast<std::uint32_t>(std::max(0, tracker.adjusted_skill(game::mechanics::skill::kTracking))));

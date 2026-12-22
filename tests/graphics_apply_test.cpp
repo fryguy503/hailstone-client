@@ -8,6 +8,7 @@
 
 #include "app/graphics_apply.h"
 #include "core/config.h"
+#include "scratch_dir.h"
 
 using namespace hailstone;
 using app::GraphicsApply;
@@ -32,6 +33,33 @@ TEST_CASE("graphics apply: the settings the renderer is made with, from the conf
     // Off and FSR 1 draw the same way: switching between them is nothing to apply.
     CHECK(app::restart_graphics(config("display.upscaler=off\n"), 4) ==
           app::restart_graphics(config("display.upscaler=fsr1\n"), 4));
+}
+
+TEST_CASE("graphics apply: a character's own rendering quality differs from what the renderer was made with") {
+    // The renderer is made at the login screen with hailstone.ini's settings; the rendering quality keys are the
+    // character's (the upscaler and MSAA are shared). ClientApp::use_character_settings makes it again with the
+    // character's when this says Ready, so Options' Apply is not left waiting for a change the player never made.
+    test::ScratchDir tmp("graphics_apply_character");
+    const auto char_path = tmp.path() / "character" / "hailstone.ini";
+    Config shared = config("display.msaa=4\ndisplay.upscaler=off\ndisplay.animation_lod=1\n");
+    const auto at_login = app::restart_graphics(shared, 4);
+    Config character;
+    character.set_int("display.animation_lod", 2);
+    character.set("display.upscaler", "fsr3"); // (shared: not the character's to set)
+    REQUIRE(character.save(char_path));
+    REQUIRE(shared.attach_character(char_path));
+    const auto in_world = app::restart_graphics(shared, 4);
+    CHECK(in_world.upscaler == at_login.upscaler);
+    CHECK(in_world.msaa == at_login.msaa);
+    CHECK(in_world.quality.animation_lod != at_login.quality.animation_lod);
+    CHECK(app::graphics_apply_state(at_login, in_world, false) == GraphicsApply::Ready);
+    // A character with hailstone.ini's quality: nothing to make again.
+    Config same = config("display.animation_lod=1\n");
+    Config plain;
+    REQUIRE(plain.save(tmp.path() / "plain" / "hailstone.ini"));
+    const auto before = app::restart_graphics(same, 4);
+    REQUIRE(same.attach_character(tmp.path() / "plain" / "hailstone.ini"));
+    CHECK(app::graphics_apply_state(before, app::restart_graphics(same, 4), false) == GraphicsApply::None);
 }
 
 TEST_CASE("graphics apply: what Apply can do") {

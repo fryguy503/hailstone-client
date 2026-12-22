@@ -4,6 +4,7 @@
 // player carries and the glowing spell effects, then the zone's own lights nearest the camera. None of this is the original client's: it draws
 // characters and objects with the scene's ambient only. The classic mode does not use it.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <span>
 #include <vector>
 
+#include <glm/geometric.hpp>
 #include <glm/vec3.hpp>
 
 namespace hailstone::assets {
@@ -92,7 +94,11 @@ LightSource char_select_key_light(const glm::vec3& feet, float height, const glm
 bool particle_glows(const assets::EmitterDefinition& definition);
 
 // Brightness and reach near the camera, including sources outside the view that can light what is in it.
-float effect_light_score(const LightSource& light, const glm::vec3& camera);
+inline float effect_light_score(const LightSource& light, const glm::vec3& camera) {
+    const float luma = glm::dot(light.color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    const float gap = std::max(glm::distance(light.position, camera) - light.radius, 0.0f);
+    return luma * light.radius / (gap + 40.0f); // same falloff as the point shadow picker
+}
 
 // The renderer supplies the colour of each sprite, nullopt when unavailable. Without a callback use white.
 using ParticleTextureColor = std::function<std::optional<glm::vec3>(const std::string& texture)>;

@@ -1,6 +1,7 @@
 #include "assets/texture_overrides.h"
 
 #include <algorithm>
+#include <utility>
 #include <array>
 #include <fstream>
 #include <cctype>
@@ -180,7 +181,19 @@ void TextureOverrides::set_folder(const std::filesystem::path& folder) {
     }
     std::lock_guard lock(mutex_);
     index->generation = ++generations_;
-    index_ = std::move(index);
+    before_ = std::exchange(index_, std::move(index));
+}
+
+void TextureOverrides::use_folder(const std::filesystem::path& folder) {
+    {
+        std::lock_guard lock(mutex_);
+        if (index_->folder == folder) return;
+        if (before_ && before_->folder == folder) {
+            std::swap(index_, before_);
+            return;
+        }
+    }
+    set_folder(folder);
 }
 
 

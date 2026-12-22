@@ -61,6 +61,7 @@ std::optional<TributeSettings> decode_tribute_settings(const AppPacket& p);
 // OP_TributeTimer (u32: the active time left in ms, or the full duration when inactive) and OP_TributePointUpdate
 // (16 bytes: i32 favour, u32, i32 career favour, u32).
 std::optional<std::uint32_t> decode_tribute_timer(const AppPacket& p);
+AppPacket encode_tribute_timer(std::uint32_t ms); // server direction (the headless box's catch-up, tests)
 struct TributePoints {
     std::int32_t points = 0, career = 0;
 };

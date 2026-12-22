@@ -20,6 +20,7 @@ local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
 local S = dofile("lib/social.lua")
 local E = dofile("lib/extensions.lua")
+local BL = dofile("lib/boxlaunch.lua") -- (a member a box plays: a double click attaches)
 local T = hud.T
 local C = T.color
 local WINDOW = "RaidWindow"
@@ -232,6 +233,8 @@ local function memberLine(m, x, y, w, s, raid, needle, drags)
 
   -- a click selects the row in the game's list; right-click is the list's own; a drag carries the member
   if hit and not drag then API.windows.ListClick(WINDOW, m.list, m.row, "left") end
+  -- a double click on a member a box plays attaches to it (the first click selected them)
+  if hovered and not drag and ui.IsMouseDoubleClicked(ui.Mouse.Left) then BL.AttachTo(m.name) end
   if not drag and ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
     API.windows.ListClick(WINDOW, m.list, m.row, "right")
     T.TakeRightClick()

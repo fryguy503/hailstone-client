@@ -324,12 +324,21 @@ std::vector<std::string> MpqArchiveSet::listed_names() const {
 namespace {
 
 struct GlobalSet {
+    struct Setting {
+        std::filesystem::path folder;
+        std::string locale;
+        CascFolder casc;
+        std::shared_ptr<const MpqArchiveSet> set;
+        bool tried = false;
+        bool same(const std::filesystem::path& f, std::string_view l, const CascFolder& c) const {
+            return f == folder && l == locale && c == casc;
+        }
+    };
     std::mutex mutex;
-    std::filesystem::path folder;
-    std::string locale;
-    CascFolder casc;
-    std::shared_ptr<const MpqArchiveSet> set;
-    bool tried = false;
+    Setting now;
+    // The setting before, its archives kept open: a window showing boxes whose characters use different texture
+    // packs goes back and forth, and opening a CASC install takes seconds.
+    Setting before;
 };
 
 GlobalSet& global_set() {
@@ -342,27 +351,32 @@ GlobalSet& global_set() {
 void set_mpq_folder(const std::filesystem::path& folder, std::string_view locale, const CascFolder& casc) {
     GlobalSet& g = global_set();
     std::lock_guard lock(g.mutex);
-    if (folder == g.folder && locale == g.locale && casc == g.casc) return;
-    g.folder = folder;
-    g.locale = locale;
-    g.casc = casc;
-    g.set.reset();
-    g.tried = false;
+    if (g.now.same(folder, locale, casc)) return;
+    std::swap(g.now, g.before);
+    if (g.now.same(folder, locale, casc)) return; // (back to the one before: still open)
+    g.now = GlobalSet::Setting{folder, std::string(locale), casc, nullptr, false};
+}
+
+void close_mpq_archives() {
+    GlobalSet& g = global_set();
+    std::lock_guard lock(g.mutex);
+    g.now = {};
+    g.before = {};
 }
 
 std::shared_ptr<const MpqArchiveSet> mpq_archives() {
     GlobalSet& g = global_set();
     std::lock_guard lock(g.mutex);
-    if (g.folder.empty() && g.casc.folder.empty()) return nullptr;
-    if (!g.tried) {
-        g.tried = true;
+    if (g.now.folder.empty() && g.now.casc.folder.empty()) return nullptr;
+    if (!g.now.tried) {
+        g.now.tried = true;
         try {
-            g.set = MpqArchiveSet::open(g.folder, g.locale, g.casc);
+            g.now.set = MpqArchiveSet::open(g.now.folder, g.now.locale, g.now.casc);
         } catch (const std::exception& e) {
             log::warn("MPQ archives (m2/assets.txt): {}", e.what());
         }
     }
-    return g.set;
+    return g.now.set;
 }
 
 } // namespace hailstone::assets

@@ -592,6 +592,9 @@ is black or white count as none.
 Held items (slots 7, 8): the material is the item's model number `IT<n>` (IDFile). Static items (0x2d meshes) are in
 grip space; skeletal ones are baked in their rest pose.
 
+- The torch used by Smoldering Brand has an identity rest transform on `IT36_TRACK` (RoF2 graphics library
+  @0x1003ee70). The match is exact and case-sensitive, using the node name if the track is unnamed. The mesh,
+  flame and smoke keep their own child transforms.
 - Classic and Luclin models carry them on `<code>R_POINT_TRACK` / `<code>L_POINT_TRACK`.
 - A secondary goes on `SHIELD_POINT` when its model number is a shield to `CDisplay::IsShield` @0x489d70
   (`game::is_shield_model`). It asks `Resources\ActorTagInfo.txt` (below) when that file loaded; a model the file does

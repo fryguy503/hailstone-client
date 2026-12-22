@@ -32,6 +32,9 @@ struct MerchantSession {
     // takes what the window shows, or what /notify listselect picked with no UI).
     std::optional<std::uint32_t> considered;
     int pending = 0;             // EverQuestinfo::IsItemPending: a buy or sell awaiting its answer
+    // When the last buy or sell went (steady clock, ms): its answer's wait is logged (merchant timing, both a window's
+    // and a headless box's log), 0 none.
+    std::int64_t sent_ms = 0;
     // EQEmu's parcels waiting at a parcel merchant (tabs & 4), by parcel slot; `claiming`: the slots Claim all is still
     // to take (one request out at a time, `parcel_pending`).
     struct Parcel {

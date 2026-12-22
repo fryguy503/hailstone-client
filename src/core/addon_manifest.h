@@ -118,7 +118,15 @@ struct AddonManifest {
 std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::string* error = nullptr);
 
 // Whether `name` can be an add-on's: 1 to 32 letters, digits, '-' and '_', starting with a letter or digit.
-bool addon_name_ok(std::string_view name);
+inline bool addon_name_ok(std::string_view name) {
+    if (name.empty() || name.size() > 32) return false;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!alnum && (i == 0 || (c != '-' && c != '_'))) return false;
+    }
+    return true;
+}
 
 // The declarations in a manifest or installed record. An invalid list returns nullopt.
 std::optional<std::vector<std::string>> parse_addon_tlo_list(std::string_view text);

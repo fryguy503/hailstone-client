@@ -12,9 +12,10 @@
 
 #include "game/doors.h"
 #include "game/particles.h"
-#include "render/particle_renderer.h"
+#include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render { class VkContext; class ParticleRenderer; struct FrameInfo; struct SceneLighting; }
 namespace hailstone::assets { class PfsArchive; }
 
 namespace hailstone::app {
@@ -26,6 +27,9 @@ public:
     explicit SwitchParticles(std::vector<Effect> effects);
     explicit SwitchParticles(const GameDir& game);
     SwitchParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir);
+    SwitchParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path& shader_dir);
+    ~SwitchParticles();
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
 
     bool start(const game::Door& door, std::int32_t effect, std::uint8_t level = 255);
     bool active(const game::Door& door) const;
@@ -51,6 +55,7 @@ private:
     float density_ = 1.0f;
     std::shared_ptr<const assets::PfsArchive> archive_;
     std::unique_ptr<render::ParticleRenderer> renderer_;
+    std::unique_ptr<render::PortableParticles> portable_;
     render::VkContext* vk_ = nullptr;
     const GameDir* game_ = nullptr;
     std::filesystem::path shader_dir_;

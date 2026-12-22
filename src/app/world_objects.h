@@ -27,8 +27,10 @@
 #include "game/object_collision.h"
 #include "game/picking.h"
 #include "render/object_renderer.h"
+#include "render/rhi.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render { class Renderer; class PortableObjects; }
 namespace hailstone::assets {
 class PfsArchive;
 struct Zone;
@@ -45,6 +47,11 @@ class HiddenObjectTypes;
 class WorldObjects {
 public:
     WorldObjects(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir);
+    WorldObjects(render::Renderer& renderer, const GameDir& game, const std::filesystem::path& shader_dir);
+    // Without a renderer (a box, app/box_app.h): the doors and objects collide, pick and stand as with one, but
+    // their models are read as geometry only (no textures, emitters or grass cover), nothing is uploaded, and the
+    // drawing calls do nothing. Every model counts as drawn.
+    explicit WorldObjects(const GameDir& game);
     ~WorldObjects();
 
     // A new zone: forgets every model (they come from the zone's archives).
@@ -88,6 +95,11 @@ public:
     // render::plan_point_shadows and draw_point_shadows). The opaque draw prepares if needed.
     // The translucent draw follows it, sharing its matrices and lighting.
     bool has_instances() const { return !instances_.empty(); }
+    std::size_t visible_pending() const;
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_projection, const glm::vec3& eye,
+                double seconds, bool modern = false);
+    // Appends flames on this frame's prepared doors, dropped items and placement ghosts.
+    void prepared_fires(std::vector<assets::ZoneFire>& out) const;
     void prepare(const render::FrameInfo& frame, const glm::mat4* view_proj = nullptr);
     void draw_shadow(const render::FrameInfo& frame, std::uint32_t cascade);
     render::ObjectRenderer* renderer() { return renderer_.get(); }
@@ -246,6 +258,8 @@ private:
     void resolve_model(const std::string& base, ModelSource& out, bool geometry_only);
     const Model* model_for(const std::string& name);
     void add_object_emitters(Placed& placed);
+    bool drawable(int handle) const;
+    void publish_emitters();
     // Resources/OnDemandResources.txt EQGM/EQGS entries: "<NAME>_ACTORDEF" ->
     // (archive, member), e.g. IT10804 -> tradeskill_objects.eqg it10804.mod.
     void load_on_demand_index();
@@ -272,6 +286,7 @@ private:
     bool zone_assets_loaded_ = false;
     std::unordered_map<std::string, std::shared_ptr<const assets::PfsArchive>> archives_;
     std::unique_ptr<render::ObjectRenderer> renderer_;
+    std::unique_ptr<render::PortableObjects> portable_;
     const assets::Zone* zone_ = nullptr;
     std::shared_ptr<const assets::CharacterLibrary> items_;
     std::unordered_map<std::string, std::unique_ptr<Model>> models_; // upper-case name -> model (null: none)

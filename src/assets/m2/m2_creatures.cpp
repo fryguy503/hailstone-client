@@ -19,6 +19,7 @@
 #include "assets/m2/m2_models.h"
 #include "assets/m2/override_text.h"
 #include "assets/mpq/mpq_archive_set.h"
+#include "assets/pack_kept.h"
 #include "assets/texture_overrides.h"
 #include "core/game_dir.h"
 #include "core/log.h"
@@ -1333,12 +1334,12 @@ struct RaceIndex {
 };
 
 std::mutex race_index_mutex;
-std::shared_ptr<const RaceIndex> race_index_now;
+PackKept<const RaceIndex> race_index_kept;
 
 std::shared_ptr<const RaceIndex> race_index() {
     const std::uint64_t generation = texture_overrides().generation();
     std::lock_guard lock(race_index_mutex);
-    if (race_index_now && race_index_now->generation == generation) return race_index_now;
+    if (auto kept = race_index_kept.find(generation)) return kept;
     auto index = std::make_shared<RaceIndex>();
     index->generation = generation;
     const std::filesystem::path pack = texture_overrides().folder();
@@ -1378,7 +1379,7 @@ std::shared_ptr<const RaceIndex> race_index() {
             break;
         }
     }
-    race_index_now = index;
+    race_index_kept.keep(index);
     return index;
 }
 

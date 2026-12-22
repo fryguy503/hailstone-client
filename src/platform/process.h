@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace hailstone::platform {
 
@@ -68,6 +69,24 @@ std::FILE* open_c_file(const std::filesystem::path& path, const char* mode);
 // now on (a tool's command-line mode). True when it did; elsewhere, where the streams already go to the terminal,
 // it does nothing and returns true.
 bool attach_parent_console();
+
+// Windows: a console program started with its standard output and error sent to NUL (the box set's launcher starts
+// every program so, platform/child_processes.h) still gets a console window of its own, which then stays black. Sends
+// both to that console instead. A stream redirected to a file or a pipe, or already the console, is left as it is;
+// without a console window, and elsewhere, nothing is done.
+void use_own_console_for_output();
+
+// The title of the console this process writes to (a headless box's window: its character): SetConsoleTitleW on
+// Windows; elsewhere the terminal's title escape, written only when stdout is a terminal. Nothing without a console.
+void set_console_title(std::string_view title);
+
+// The console stdout writes to, in characters (its window, not its scrollback), with VT sequences on (Windows:
+// ENABLE_VIRTUAL_TERMINAL_PROCESSING, Windows 10 1809 and later): for a line kept on its last row (log::
+// console_status). Nullopt when stdout is no console (redirected to a file or a pipe) or VT cannot be switched on.
+struct ConsoleSize {
+    int columns = 0, rows = 0;
+};
+std::optional<ConsoleSize> console_size();
 
 // Reads the environment variable `name` and removes it from this process's environment, so that the processes it
 // starts afterwards do not inherit it (a launcher's ticket: --ticket-env). Nullopt when it is not set. The copy is the

@@ -1494,6 +1494,17 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
     CHECK(ui("local v = hs.BoxLaunch() return v.set .. ' ' .. #v.rows .. ' ' .. v.rows[2].state .. ' ' .. v.inWorld") ==
           "Raid 2 crashed 1");
     CHECK(ui("local v = hs.BoxLaunch() return tostring(hs.BoxLaunch(v.revision))") == "true");
+    CHECK(ui("return tostring(hs.BoxLaunch().canAttach)") == "true");
+    // (this window's own row is never attachable, whatever else it says)
+    CHECK(ui("return tostring(hs.BoxLaunch().rows[1].attachable)") == "false");
+    launch.rows[1].headless = launch.rows[1].running = true;
+    launch.rows[1].state = "inWorld";
+    CHECK(ui("return tostring(hs.BoxLaunch().rows[2].attachable)") == "true");
+    launch.rows[1].headless = launch.rows[1].running = false;
+    launch.rows[1].state = "crashed";
+    launch.can_show = false; // (a normal login: attaching needs a display login)
+    CHECK(ui("return tostring(hs.BoxLaunch().canAttach)") == "false");
+    launch.can_show = true;
     CHECK(ui("return hs.BoxLaunchDo('relaunch', 2)") == "true");
     REQUIRE(ui.host.box_launch_action);
     CHECK(ui.host.box_launch_action->first == static_cast<int>(ui::BoxLaunchAction::Relaunch));

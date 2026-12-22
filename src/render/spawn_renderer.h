@@ -24,15 +24,15 @@ namespace hailstone::render {
 class SpawnRenderer {
 public:
     SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~SpawnRenderer();
+    virtual ~SpawnRenderer();
     SpawnRenderer(const SpawnRenderer&) = delete;
     SpawnRenderer& operator=(const SpawnRenderer&) = delete;
 
     // hide_id: a spawn not to draw (the local player in first person), or 0.
     // skip: spawns already drawn another way (as character models), or null.
-    void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
-              const game::ViewDistance& view, const game::WorldState& world, std::uint32_t hide_id,
-              const std::unordered_set<std::uint32_t>* skip = nullptr);
+    virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
+                      const game::ViewDistance& view, const game::WorldState& world, std::uint32_t hide_id,
+                      const std::unordered_set<std::uint32_t>* skip = nullptr);
 
 private:
     struct Instance {

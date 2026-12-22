@@ -120,10 +120,7 @@ bool GameConnection::handle_rewards(const AppPacket& p) {
         log::warn("could not decode {} ({} bytes)", op_name(op), p.data.size());
         return true;
     }
-    if (auto item = rewards_.receive(std::move(*decoded))) {
-        item_displays_.push_back(std::move(*item));
-        if (item_displays_.size() > 16) item_displays_.pop_front();
-    }
+    if (auto item = rewards_.receive(std::move(*decoded))) queue_item_display(std::move(*item));
     return true;
 }
 

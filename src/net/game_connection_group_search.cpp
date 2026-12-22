@@ -50,7 +50,7 @@ void GameConnection::group_search_error(int code) {
     if (!id) return;
     Confirmation c;
     c.id = kConfirmNotice;
-    c.text = strings_.format(id, std::vector<std::string>{});
+    c.text = files_->strings.format(id, std::vector<std::string>{});
     c.timeout_ms = 15000;
     c.ok_only = true;
     ask(std::move(c));

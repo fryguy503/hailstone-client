@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,17 @@
 #include "core/box_status.h"
 
 namespace hailstone::app {
+
+// The command line that starts an entry's process: its window (`hailstone`), or with BoxEntry::headless a box
+// (`hailstone_box`, app/box_app.h), which takes the same arguments (--minimized and --background-fps it ignores).
+// `exe_suffix`: ".exe" on Windows, else "". Element 0 is the executable's path in `install_dir`.
+struct BoxStartArgs {
+    std::filesystem::path install_dir;
+    std::string exe_suffix;
+    std::string server_id;
+    std::string game_dir, classic_dir; // the launching window's --game-dir / --classic-dir; "" none
+};
+std::vector<std::string> box_start_args(const BoxEntry& e, const BoxSet& set, const BoxStartArgs& a);
 
 class BoxLauncher {
 public:
@@ -38,11 +50,13 @@ public:
         bool quit_sent = false;
         bool skipped = false; // left out of this launch (Skip, Stop)
         Clock::time_point started{};
+        bool running() const { return process >= 0; }
     };
 
-    // A new launch of `set`'s entries that are on. With `self_plays`, the first is this window's (already logging
-    // in: the caller does it).
-    void start(const BoxSet& set, bool self_plays, Clock::time_point now);
+    // A new launch of `set`'s entries that are on. With `self_plays`, the first that is not a box (headless) is this
+    // window's, first in windows() (already logging in: the caller does it); the others keep the set's order. True
+    // when this window plays one: a set of boxes alone leaves this window the launcher (it shows them).
+    bool start(const BoxSet& set, bool self_plays, Clock::time_point now);
     // Adds the entries of `set` at `entries` (indices into set.entries) from a window already playing (the in-game
     // Box Set window). The entry whose account is `self_account` is this window's: shown, never started. With no
     // launch yet this becomes one of `set`; an entry already in the launch waits to start again (as relaunch()). The

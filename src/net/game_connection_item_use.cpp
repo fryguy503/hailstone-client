@@ -207,7 +207,7 @@ void GameConnection::handle_item_verify_reply(const ItemVerifyReply& r) {
         SoundCue cue;
         cue.kind = SoundCue::Kind::Wave;
         cue.spell = id;
-        sound_cues_.push_back(cue);
+        presentation_.sound_cues.push_back(cue);
     };
     switch (item->item_type) {
     case kItemTypePoison:
@@ -509,6 +509,7 @@ Item* GameConnection::valid_cast_item() {
 
 void GameConnection::preview_item(const Item* item) {
     if (!in_zone_before_exit()) return;
+    ++item_preview_.requests;
     item_preview_.open = true; // vtable +0xd8 (1, 1, 1)
     item_preview_.requested = item ? item->id : 0;
     if (!item) { // 0x6ff980(0, 1): the view and its buttons hidden, the label shown
@@ -529,6 +530,7 @@ void GameConnection::preview_item_id(std::uint32_t item_id) {
         preview_item(nullptr);
         return;
     }
+    ++item_preview_.requests;
     item_preview_.open = true;
     item_preview_.requested = item_id;
     send_zone(encode_item_preview_request(item_id));

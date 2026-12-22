@@ -46,6 +46,24 @@ net::ItemLinkClick ItemLink::click_request() const {
     return c;
 }
 
+std::string item_tags_as_text(std::string_view text) {
+    std::string clean;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t a = text.find('\x12', at);
+        const std::size_t b = a == std::string_view::npos ? std::string_view::npos : text.find('\x12', a + 1);
+        if (b == std::string_view::npos) {
+            clean += text.substr(at);
+            break;
+        }
+        clean += text.substr(at, a - at);
+        const std::string_view tag = text.substr(a + 1, b - a - 1);
+        const auto link = parse_item_link(tag);
+        clean += link ? std::string_view(link->text) : tag;
+        at = b + 1;
+    }
+    return clean;
+}
+
 std::optional<ItemLink> parse_item_link(std::string_view tag) {
     if (tag.empty() || tag[0] != '0') return std::nullopt;
     std::string_view body = tag.substr(1);

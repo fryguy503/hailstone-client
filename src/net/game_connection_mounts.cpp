@@ -136,6 +136,7 @@ void GameConnection::set_controlled_motion(const glm::vec3& position, float head
 }
 
 void GameConnection::report_mount_jump() {
+    if (keep_motion_event(box::MotionEventKind::MountJump)) return;
     if (!in_zone_before_exit() || world_.controlled_id == 0) return;
     // The controlled spawn's PlayerAnimation vf +0xc(0x14, 1, 0, 1.0, 1, 0xff, 0), then the packet.
     play_animation(world_.controlled_id, kMountJumpAction);

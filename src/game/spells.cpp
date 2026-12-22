@@ -1,5 +1,6 @@
 #include "game/spells.h"
 
+#include "core/ascii_case.h"
 #include "core/byte_io.h"
 #include "game/mechanics/spell_gems.h"
 
@@ -950,6 +951,11 @@ std::uint64_t buff_ms_left(const BuffSlot& b, const SpellData* spell, bool timer
     if (buff_countdown_held(spell, timers_on_hold, zone_suspends_buffs))
         return static_cast<std::uint64_t>(std::max<std::int32_t>(b.tics, 0)) * kBuffTickMs;
     return buff_ms_left(b.tics, b.received_ms, now_ms);
+}
+
+bool buff_is_mine(const BuffSlot& buff, std::uint32_t player_id, std::string_view player_name) {
+    if (buff.caster_id != 0) return buff.caster_id == player_id;
+    return !player_name.empty() && iequals(buff.caster_name, player_name);
 }
 
 bool scribe_countdown(Scribing& scribing, std::uint32_t& last, std::uint32_t now) {

@@ -5,9 +5,13 @@
 #include <stdexcept>
 
 #include "core/byte_io.h"
+#include "game/augments.h"
+#include "game/inventory.h"
 #include "mock_server/profile_builder.h"
 #include "net/des.h"
 #include "net/packet_io.h"
+#include "net/social_packets.h"
+#include "net/spell_packets.h"
 
 namespace hailstone::test {
 
@@ -66,6 +70,7 @@ Spawn make_spawn(const std::string& name, std::uint32_t id, std::uint8_t npc, st
     s.gender = 0;
     s.show_helm = true;
     s.targetable = true;
+    s.targetable_with_hotkey = true; // EQEmu: on unless the NPC is flagged no_target_hotkey (Tab skips it then)
     s.show_name = true;
     s.body_type = 1;
     s.hp_percent = 100;
@@ -181,8 +186,8 @@ MockConfig MockConfig::standard() {
 // ---------------------------------------------------------------- the server
 
 MockEqServer::MockEqServer(MockConfig cfg)
-    : login(SoeEndpoint::default_params()),
-      world(SoeEndpoint::default_params()),
+    : login(SoeEndpoint::default_params(), 2, cfg.login_port),
+      world(SoeEndpoint::default_params(), 2, cfg.world_port),
       zone(cfg.zone_params),
       ucs(SoeEndpoint::default_params(), 1),
       config(std::move(cfg)) {
@@ -223,16 +228,43 @@ void MockEqServer::poll() {
     while (auto p = login.take()) on_login_packet(*p);
     world.poll();
     while (auto p = world.take()) {
-        world_log.push_back(*p);
+        if (config.keep_logs) world_log.push_back(*p);
         on_world_packet(*p);
     }
     zone.poll();
     while (auto p = zone.take()) {
-        zone_log.push_back(*p);
+        if (config.keep_logs) zone_log.push_back(*p);
         on_zone_packet(*p);
     }
     ucs.poll();
-    while (auto p = ucs.take()) ucs_log.push_back(*p);
+    while (auto p = ucs.take())
+        if (config.keep_logs) ucs_log.push_back(*p);
+    const auto now = std::chrono::steady_clock::now();
+    while (!cast_replies_.empty() && cast_replies_.front().due <= now) {
+        const CastReply r = cast_replies_.front();
+        cast_replies_.erase(cast_replies_.begin());
+        const MockCharacter* c = character(zone_char_);
+        // SpellOnTarget's two actions: the casting animation and particles (flag 0), then the success (flag 4).
+        Action a;
+        a.source = static_cast<std::uint16_t>(config.own_spawn_id);
+        a.target = static_cast<std::uint16_t>(r.target ? r.target : config.own_spawn_id);
+        const std::uint8_t level = c ? c->level : std::uint8_t{1};
+        a.level = level;
+        a.spell_level = level;
+        a.type = 231;
+        a.spell_id = r.spell;
+        for (const std::uint8_t flag : {std::uint8_t{0}, std::uint8_t{4}}) {
+            a.effect_flag = flag;
+            zone.send_reliable(encode(a));
+        }
+        ++spell_landings;
+        ManaChange m;
+        m.mana = c ? c->mana : 0;
+        m.endurance = c ? c->endurance : 0;
+        m.spell_id = r.spell;
+        m.slot = r.slot;
+        zone.send_reliable(encode(m));
+    }
 }
 
 // ---------------------------------------------------------------- login server
@@ -281,7 +313,7 @@ void MockEqServer::on_login_packet(const AppPacket& p) {
         login_token_mode = token_mode;
         const bool ok = valid && (token_mode
             ? user.empty() && password.empty() && !config.login_token.empty() && token == config.login_token
-            : token.empty() && user == config.account && password == config.password);
+            : token.empty() && (config.any_login || (user == config.account && password == config.password)));
         if (!config.reply_to_login) break;
         // EQEmu's PlayerLoginReply, 58 bytes, encrypted into an 80-byte body.
         ByteWriter r;
@@ -451,7 +483,7 @@ void MockEqServer::on_world_packet(const AppPacket& p) {
     case Op::SendLoginInfo: {
         auto info = decode_login_info(p);
         if (!info) break;
-        login_infos.push_back(*info);
+        if (config.keep_logs) login_infos.push_back(*info);
         // CheckAuth(account id, key): a mismatch gets the connection dropped.
         if (info->account_id != std::to_string(config.account_id) || info->session_key != config.session_key) {
             world.send_disconnect();
@@ -512,15 +544,36 @@ void MockEqServer::send_zone_in(const MockCharacter& c, const MockZone& z) {
     spec.z = z.start_z;
     spec.heading = z.start_heading;
     spec.crystals = c.crystals;
+    spec.spells = c.spells;
     zone.send_reliable(build_player_profile(spec));
 
     Spawn own = make_spawn(c.name, config.own_spawn_id, 0, c.race, z.start_x, z.start_y, z.start_z, z.start_heading);
     own.class_ = c.class_;
     own.level = c.level;
+    // What it wears shows on its model: the worn items' looks in the spawn, as a server fills a client's spawn from
+    // its worn items (EQEmu's Client::FillSpawnStruct).
+    for (const Item& it : c.inventory) {
+        if (it.slot.type != 0 || it.slot.sub >= 0) continue;
+        const int ms = game::material_slot(it.slot.slot);
+        if (ms < 0 || static_cast<std::size_t>(ms) >= own.equipment.size()) continue;
+        const game::WornLook look = game::worn_look(it, ms);
+        own.equipment[static_cast<std::size_t>(ms)].material = look.material;
+        own.equipment[static_cast<std::size_t>(ms)].elite_material = look.elite_material;
+        own.equipment[static_cast<std::size_t>(ms)].hero_forge_model = look.hero_forge;
+        own.equipment_tint[static_cast<std::size_t>(ms)] = look.tint;
+    }
     zone.send_reliable(encode(own));
     for (const auto& s : z.spawns) zone.send_reliable(encode(s));
     zone.send_reliable(encode(TimeOfDay{12, 30, 5, 6, 3200}));
     zone.send_reliable(encode_char_inventory(c.inventory));
+    if (config.xtarget_slots) {
+        // Every slot empty, as a list a zone-in starts with.
+        std::vector<XTargetEntry> slots(config.xtarget_slots);
+        for (std::size_t i = 0; i < slots.size(); ++i) slots[i].slot = static_cast<std::int32_t>(i);
+        zone.send_reliable(xtarget_response(config.xtarget_slots, slots));
+    }
+    held_ = c.inventory;
+    ground_.clear();
     zone.send_reliable(encode(Weather{0xff, 0, 0}));
     zone.send_reliable(build_new_zone(z, c.name));
 }
@@ -529,6 +582,7 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
     switch (from_wire(p.opcode)) {
     case Op::ZoneEntry: {
         ++zone_entries;
+        client_ready = false;
         auto req = decode_zone_entry_request(p);
         const MockCharacter* c = req ? character(req->name) : nullptr;
         if (!c) {
@@ -541,8 +595,10 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
     }
     case Op::ReqClientSpawn: {
         // Handle_Connect_OP_ReqClientSpawn: doors, objects, zone points, OP_SendAAStats, OP_SendExpZonein,
-        // OP_ClientReady, OP_WorldObjectsSent (the last four empty).
+        // OP_ClientReady, OP_WorldObjectsSent (the last four empty). The zone's doors, all closed (no objects).
         const MockZone& z = config.zones.at(current_zone_);
+        door_open_.clear();
+        if (!z.doors.empty()) zone.send_reliable(net::encode_spawn_doors(z.doors));
         zone.send_reliable(build_zone_points(z.zone_points));
         zone.send_reliable(empty(Op::SendAAStats));
         zone.send_reliable(empty(Op::SendExpZonein));
@@ -556,6 +612,7 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
         break;
     }
     case Op::ClientReady: {
+        client_ready = true;
         // CompleteConnect finishes with an HP update.
         if (const MockCharacter* c = character(zone_char_))
             zone.send_reliable(encode(HpUpdate{static_cast<std::int16_t>(config.own_spawn_id), c->hp,
@@ -564,7 +621,8 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
     }
     case Op::ClientUpdate: {
         if (auto u = decode_client_position_update(p)) {
-            client_updates.push_back(*u);
+            if (config.keep_logs) client_updates.push_back(*u);
+            last_client_update = *u;
             if (echo_client_updates_as) {
                 SpawnPositionUpdate s;
                 s.spawn_id = *echo_client_updates_as;
@@ -595,6 +653,154 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
         ++logouts;
         if (drop_on_logout) zone.send_disconnect(); // Handle_OP_Logout: Disconnect()
         break;
+    case Op::CastSpell:
+        if (config.cast_reply)
+            if (auto c = decode_cast_spell(p))
+                if (auto after = config.cast_reply(c->spell_id)) {
+                    cast_replies_.push_back({std::chrono::steady_clock::now() + *after, c->spell_id,
+                                             static_cast<std::int32_t>(c->slot), c->target_id});
+                    std::stable_sort(cast_replies_.begin(), cast_replies_.end(),
+                                     [](const CastReply& a, const CastReply& b) { return a.due < b.due; });
+                }
+        break;
+    case Op::Animation:
+        // EQEmu's Handle_OP_Animation -> Mob::DoAnim: the animation goes to the clients close by, the sender too
+        // (QueueCloseClients with ignore_sender false): a client plays its own emotes (/wave) from that echo.
+        ++animations;
+        if (auto a = decode_animation(p)) zone.send_reliable(encode(*a));
+        break;
+    case Op::WhoAllRequest: {
+        // A zone /who (EQEmu's EntityList::ZoneWho): the one player in the zone, the character, answered at once.
+        // The strings are the who window's (title, "[level class] name (race) ZONE:" line, count footer).
+        ++who_requests;
+        const MockCharacter* c = character(zone_char_);
+        if (!c) break;
+        WhoResponse r;
+        r.title_string = 5001;
+        r.line = "---------------------------";
+        r.footer_string = 5036;
+        r.footer_count = 1;
+        WhoEntry e;
+        e.format = 5025;
+        e.name = c->name;
+        e.zone_string = 5006;
+        e.zone_id = current_zone_;
+        e.class_ = c->class_;
+        e.level = c->level;
+        e.race = c->race;
+        r.entries = {e};
+        zone.send_reliable(encode(r));
+        break;
+    }
+    case Op::ClickDoor: {
+        // Handle_OP_ClickDoor -> Doors::HandleClick, for a plain door (no lock, key or script): it opens, or closes
+        // when open, for everyone (OP_MoveDoor: 2 open, 3 close; doors.cpp OPEN_DOOR / CLOSE_DOOR).
+        const auto click = net::decode_click_door(p);
+        if (!click) break;
+        door_clicks.push_back(*click);
+        const auto& doors = config.zones.at(current_zone_).doors;
+        if (std::ranges::none_of(doors, [&](const net::DoorRecord& d) { return d.door_id == click->door_id; })) break;
+        bool& open = door_open_[click->door_id];
+        open = !open;
+        zone.send_reliable(net::encode(net::MoveDoor{click->door_id, static_cast<std::uint8_t>(open ? 2 : 3)}));
+        break;
+    }
+    case Op::MoveItem:
+        if (const auto m = decode_move_item(p)) move_held(*m);
+        break;
+    case Op::GroundSpawn: {
+        // Client::DropItem for the empty OP_GroundSpawn: the cursor's item, at the character's feet, as a temporary
+        // object (type 1) everyone sees (an Object's CreateSpawnPacket). Nothing on the cursor: nothing.
+        auto item = take_held(ItemSlot::possessions(kSlotCursor));
+        if (!item) break;
+        const MockZone& z = config.zones.at(current_zone_);
+        GroundObject g;
+        g.drop_id = g.drop_id2 = next_drop_id_++;
+        g.name = (item->id_file.empty() ? std::string("IT63") : item->id_file) + "_ACTORDEF";
+        g.zone_id = z.id;
+        g.x = last_client_update ? last_client_update->motion.x : z.start_x;
+        g.y = last_client_update ? last_client_update->motion.y : z.start_y;
+        g.z = last_client_update ? last_client_update->motion.z : z.start_z;
+        g.object_type = 1;
+        ground_[g.drop_id] = std::move(*item);
+        ++ground_drops;
+        zone.send_reliable(encode(g));
+        break;
+    }
+    case Op::ClickObject: {
+        // Object::HandleClick for a dropped item: gone for everyone (OP_ClickObject back), and on the clicker's cursor
+        // (an item packet of type 0x67, as EQEmu sends a ground item picked up).
+        const auto click = decode_click_object(p);
+        if (!click) break;
+        const auto it = ground_.find(click->drop_id);
+        if (it == ground_.end()) break;
+        Item item = std::move(it->second);
+        ground_.erase(it);
+        ++ground_pickups;
+        zone.send_reliable(encode(ClickObject{click->drop_id, 0}));
+        item.slot = ItemSlot::possessions(kSlotCursor);
+        put_held(item.slot, item);
+        zone.send_reliable(encode_item_packet(false, ItemPacket{kItemPacketTrade, std::move(item), 0, {}, {}}));
+        break;
+    }
+    case Op::ItemPreviewRequest: {
+        // Client::Handle_OP_ItemPreview: the item looked up by its id (the request's first u32; EQEmu reads nothing
+        // else) and sent back serialized on the same opcode. EQEmu takes it from its item table; the mock has none,
+        // so the items the character holds stand in for it. An id it does not know gets no answer, as EQEmu's.
+        if (p.data.size() < 4) break;
+        ByteReader r(p.data);
+        const auto* item = find_held(r.le<std::uint32_t>());
+        if (!item) break;
+        ItemPreviewReply reply;
+        reply.item = *item;
+        reply.item.slot = {};
+        ++item_previews;
+        zone.send_reliable(encode(reply));
+        break;
+    }
+    case Op::XTargetRequest: {
+        // EQEmu's Client::Handle_OP_XTargetRequest, enough for the mock: {u32 1, u32 slot, u32 type, name}. A player
+        // or NPC slot (2, 3) by name takes that spawn of the zone; any other answer is the slot empty. Answered with
+        // the one slot (OP_XTargetResponse: the list's size, then the slot).
+        if (!config.xtarget_slots || p.data.size() < 12) break;
+        ByteReader r(p.data);
+        (void)r.le<std::uint32_t>();
+        const auto slot = r.le<std::uint32_t>();
+        const auto type = r.le<std::uint32_t>();
+        std::string name;
+        while (!r.empty()) {
+            const auto ch = r.le<std::uint8_t>();
+            if (ch == 0) break;
+            name.push_back(static_cast<char>(ch));
+        }
+        ++xtarget_requests;
+        if (slot >= config.xtarget_slots) break;
+        XTargetEntry e;
+        e.slot = static_cast<std::int32_t>(slot);
+        if (type == 2 || type == 3) {
+            const MockZone& z = config.zones.at(current_zone_);
+            for (const auto& sp : z.spawns)
+                if (sp.name == name) {
+                    e.spawn_id = sp.spawn_id;
+                    e.status = 1;
+                    e.name = name;
+                    break;
+                }
+        }
+        zone.send_reliable(xtarget_response(config.xtarget_slots, {e}));
+        break;
+    }
+    case Op::Report: {
+        // EQEmu's Client::Handle_OP_Report keeps the report (a GM reads it); the mock keeps its text, and says it.
+        std::string text;
+        for (const std::byte b : p.data) {
+            if (b == std::byte{0}) break;
+            text.push_back(static_cast<char>(b));
+        }
+        if (config.on_report) config.on_report(text);
+        reports.push_back(std::move(text));
+        break;
+    }
     case Op::DeleteSpawn:
         ++own_delete_spawns;
         zone.send_disconnect(); // Handle_OP_DeleteSpawn: Disconnect()
@@ -602,6 +808,91 @@ void MockEqServer::on_zone_packet(const AppPacket& p) {
     default:
         break;
     }
+}
+
+// OP_XTargetResponse as the client reads it (net::decode_xtarget_response): u32 the list's size, u32 count, then per
+// slot i32 slot, u8 status, u32 spawn id, the name NUL-terminated.
+AppPacket MockEqServer::xtarget_response(std::uint32_t max, const std::vector<XTargetEntry>& slots) {
+    ByteWriter w;
+    w.le(max);
+    w.le(static_cast<std::uint32_t>(slots.size()));
+    for (const auto& e : slots) {
+        w.le(e.slot);
+        w.le(e.status);
+        w.le(e.spawn_id);
+        for (const char ch : e.name) w.le(static_cast<std::uint8_t>(ch));
+        w.le(std::uint8_t{0});
+    }
+    return AppPacket(to_wire(Op::XTargetResponse), w.take());
+}
+
+// ---------------------------------------------------------------- the character's items
+
+std::optional<Item> MockEqServer::take_held(const ItemSlot& at) {
+    if (at.type != kInvPossessions) return std::nullopt;
+    for (auto it = held_.begin(); it != held_.end(); ++it) {
+        if (it->slot.type != kInvPossessions || it->slot.slot != at.slot) continue;
+        if (at.sub < 0) {
+            Item out = std::move(*it);
+            held_.erase(it);
+            return out;
+        }
+        for (auto b = it->contents.begin(); b != it->contents.end(); ++b) {
+            if (static_cast<std::int16_t>(b->index) != at.sub) continue;
+            Item out = std::move(b->item);
+            it->contents.erase(b);
+            return out;
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+void MockEqServer::put_held(const ItemSlot& at, Item item) {
+    if (at.type != kInvPossessions) return;
+    item.slot = at;
+    if (at.sub < 0) {
+        held_.push_back(std::move(item));
+        return;
+    }
+    for (auto& bag : held_)
+        if (bag.slot.type == kInvPossessions && bag.slot.slot == at.slot && bag.slot.sub < 0) {
+            bag.contents.push_back({static_cast<std::uint32_t>(at.sub), std::move(item)});
+            return;
+        }
+}
+
+const Item* MockEqServer::find_held(std::uint32_t item_id) const {
+    for (const auto& it : held_) {
+        if (it.id == item_id) return &it;
+        for (const auto& b : it.contents)
+            if (b.item.id == item_id) return &b.item;
+    }
+    for (const auto& [drop, it] : ground_)
+        if (it.id == item_id) return &it;
+    return nullptr;
+}
+
+void MockEqServer::move_held(const MoveItem& m) {
+    // Client::SwapItem, enough for the mock: a whole item moved (swapped with what was there), part of a stack split
+    // off, a stack put on the same item merged, an item moved to nowhere destroyed. EQEmu answers none of it.
+    auto item = take_held(m.from);
+    if (!item) return;
+    if (!m.to.valid()) return; // destroyed
+    if (m.count > 0 && item->stackable() && m.count < item->stack_count) {
+        Item rest = *item;
+        rest.stack_count -= m.count;
+        item->stack_count = m.count;
+        put_held(m.from, std::move(rest));
+    }
+    auto there = take_held(m.to);
+    if (there && there->id == item->id && item->stackable()) {
+        there->stack_count += item->stack_count;
+        put_held(m.to, std::move(*there));
+        return;
+    }
+    put_held(m.to, std::move(*item));
+    if (there) put_held(m.from, std::move(*there));
 }
 
 // ---------------------------------------------------------------- gameplay

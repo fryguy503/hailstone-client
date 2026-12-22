@@ -339,6 +339,11 @@ struct BuffSlot {
     bool empty() const { return spell == kNoSpell || spell == 0; }
 };
 
+// Whether a buff is the player's own (MQ's Spawn.MyBuff): its caster id is the player's spawn when known, or its
+// caster name is the player's name ignoring case (the target and pet buff windows carry only the name). A buff with
+// an unknown or empty caster is not the player's.
+bool buff_is_mine(const BuffSlot& buff, std::uint32_t player_id, std::string_view player_name);
+
 // The cast in progress (LaunchSpellData, PlayerZoneClient+0x444).
 struct CastingData {
     std::int64_t eta_ms = 0;             // 0 when the bar is not running

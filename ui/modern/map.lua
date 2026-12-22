@@ -8,8 +8,8 @@
 --     hs.MapWalkTo);
 --   * markers of your own, kept per zone (ui/settings/modern.txt, map.markers.<zone>): right-click the map to put
 --     one there, or "Mark my spot"; the list at the right centres on one, renames or removes it;
---   * Auto Z (hs.MapAutoZ): lines and labels well above or below you fade, here and on the minimap; the arrow
---     beside its button sets how far above (+) and below (-) you they stay whole;
+--   * Auto Z (hs.MapAutoZ): the arrow sets the ranges above and below you and whether other floors fade or hide,
+--     here and on the minimap;
 --   * Map Pack switches which folder supplies the map, minimap and zone map;
 --   * the cursor's location (as /loc gives it) and its distance from you, under the map;
 --   * your zone's exits (hs.ZoneExits: where each zone line leads), and a route followed (lib/atlas.lua) as a banner
@@ -562,9 +562,9 @@ local function body(x, y, w, h, s)
     tx = tx + 64 * s
   end
   local autoZ = API.map.AutoZ()
-  if toolButton("##autoz", tx, y, 64 * s, s, "Auto Z", autoZ, "Fade what is above or below you") then API.map.AutoZ(not autoZ) end
+  if toolButton("##autoz", tx, y, 64 * s, s, "Auto Z", autoZ, "Filter the map by your height") then API.map.AutoZ(not autoZ) end
   tx = tx + 66 * s
-  if toolButton("##autozrange", tx, y, 22 * s, s, "v", false, "How far above and below you") then ui.OpenPopup("##autozmenu") end
+  if toolButton("##autozrange", tx, y, 22 * s, s, "v", false, "Set the ranges and fade or hide other floors") then ui.OpenPopup("##autozmenu") end
   if ui.BeginPopup("##autozmenu") then
     hud.AutoZControls(s)
     ui.EndPopup()

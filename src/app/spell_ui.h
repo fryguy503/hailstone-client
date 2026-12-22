@@ -14,7 +14,7 @@
 #include "ui/spell_windows.h"
 
 namespace hailstone { class GameDir; }
-namespace hailstone::render { class VkContext; }
+namespace hailstone::render { class Renderer; class VkContext; }
 namespace hailstone::net { class GameConnection; }
 namespace hailstone::game { struct SpellData; struct SpellDisplay; struct SpellGem; struct SpellState; class EqStrings; }
 namespace hailstone::game::mechanics { class Character; }
@@ -24,6 +24,7 @@ namespace hailstone::app {
 class SpellUi {
 public:
     SpellUi(render::VkContext& vk, const GameDir& game);
+    SpellUi(render::Renderer& renderer, const GameDir& game);
     ~SpellUi();
 
     // Apply a pending book toggle even when the HUD reuses its last image. Returns whether one was consumed.
@@ -31,8 +32,10 @@ public:
     // update's toggle: opens the book when it is closed and closes it when open (the connection's rules may refuse
     // the opening). Returns `toggle`.
     static bool apply_book_toggle(net::GameConnection& conn, bool toggle);
-    // `character` (the stats port) gives the descriptions CalcAffectChange and SpellDuration.
-    void draw(net::GameConnection& conn, const game::mechanics::Character* character = nullptr);
+    // `character` (the stats port) gives the descriptions CalcAffectChange and SpellDuration. `box_key`
+    // (UiHost::box_key): while a headless box is shown, a gem's cast goes to it as the gem's key.
+    void draw(net::GameConnection& conn, const game::mechanics::Character* character = nullptr,
+              const std::function<bool(int command)>* box_key = nullptr);
     // Asks the connection to open or close the book on the next update
     // (GameConnection::open_spell_book / close_spell_book).
     void toggle_book() { toggle_ = !toggle_; }

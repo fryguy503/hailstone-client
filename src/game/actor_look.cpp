@@ -188,7 +188,7 @@ bool attach_helm_it(ActorLook& look, ActorEnv& env, std::int32_t id) {
         look.beard = 0xff;
         id = 0;
     }
-    return env.attach(dag, format("IT%d", id), nullptr);
+    return env.attach_feature(dag, format("IT%d", id), nullptr);
 }
 
 std::uint32_t set_fheb(ActorLook& look, ActorEnv& env, std::uint32_t id, std::uint32_t type, std::uint32_t arg) {
@@ -795,7 +795,7 @@ std::uint8_t swap_face(ActorLook& look, ActorEnv& env, std::int32_t to, std::int
                         look.hair_style = 0;
                         item = format("IT%d", race_sex_it_offset(look.race, look.gender) + 1000);
                     }
-                    env.attach(8, item, nullptr);
+                    env.attach_feature(8, item, nullptr);
                 }
             } else if (beard_kind(look.race, look.gender) == 2 && new_variant != 0 && look.beard_color < 0x18) {
                 tint = kLuclinHairColors[look.beard_color]; // the beard is painted on the face variant

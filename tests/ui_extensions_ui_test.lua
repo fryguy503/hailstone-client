@@ -117,6 +117,7 @@ local function rig(pack)
     if path=="lib/pad.lua"then return pad end
     if path=="lib/window.lua"or path=="lib/widgets.lua"then return W end
     if path=="lib/keyboard.lua"then return K end
+    if path=="lib/boxlaunch.lua"then return {AttachTo=function()return false end}end
     if path=="lib/hud.lua"then return {T=T,Dialog=function(_,_,_,body)if S.shown then body(0,0,900,700,1)end end}end
     if path=="lib/social.lua"then return {
       Rows=function(_,list)local rows={};for row,data in ipairs(S.rows[list])do rows[#rows+1]={row=row-1,texts=data}end;return rows,list==S.selectedList and S.selected or -1 end,

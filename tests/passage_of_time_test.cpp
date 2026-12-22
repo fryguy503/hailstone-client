@@ -354,6 +354,7 @@ TEST_CASE("The connection runs the ticks: the buffs and regen move the pools bet
         for (int level = 1; level <= 100; ++level) base << level << "^2^500^800^300^3^5^0.75^14^1.25\n";
     }
     rig.game.rescan(); // the folder's index was made with the rig
+    rig.conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
     REQUIRE(rig.to_zone());
     net::PlayerProfile pp = *conn.profile();
     pp.class_ = 2;
@@ -420,6 +421,7 @@ TEST_CASE("Mana ticks use the local maximum until the server reports its own") {
         std::ofstream(rig.dir.path() / "Resources" / "BaseData.txt") << kBaseData;
     }
     rig.game.rescan();
+    rig.conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
     auto& conn = rig.conn;
     conn.set_game_steps(std::vector<std::int64_t>{});
     REQUIRE(rig.to_zone());
@@ -494,6 +496,7 @@ TEST_CASE("The connection's endurance tick follows actual running, walking and s
         std::ofstream(rig.dir.path() / "Resources" / "BaseData.txt") << kBaseData;
     }
     rig.game.rescan();
+    rig.conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
     REQUIRE(rig.to_zone());
     auto& conn = rig.conn;
     net::PlayerProfile pp = *conn.profile();
@@ -615,6 +618,7 @@ TEST_CASE("The live unconscious status feeds bleeding regen and recovery waits f
         std::ofstream(rig.dir.path() / "Resources" / "BaseData.txt") << kBaseData;
     }
     rig.game.rescan();
+    rig.conn.reload_game_files(); // (its game files were read with the rig, as the client reads them again)
     REQUIRE(rig.to_zone());
     auto& c = rig.conn;
     net::PlayerProfile pp = *c.profile();

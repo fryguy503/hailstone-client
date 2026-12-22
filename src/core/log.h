@@ -5,6 +5,7 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,21 @@ void write(Level level, std::string_view message);
 // and the recent lines a crash report copies, are written either way. hailstone_tests turns it off, so a run's
 // thousands of expected warnings do not bury its report (tests/test_main.cpp).
 void set_console(bool on);
+// A line for the console alone (stdout, as write's info lines look, when the console is on): never the file nor the
+// recent lines a crash or bug report copies. For what has no place in a log, as other players' words (a headless
+// box's chat, app/box_console.h).
+void console_line(std::string_view message);
+// Lines kept on the console's last rows while the log scrolls above them (a headless box's status, app/
+// box_console_stats.h), in a console of `columns` x `rows` characters (platform::console_size: VT sequences on). The
+// scrolling region is every row above them (DECSTBM), set again when `rows` or their count changes; each is cut to
+// the width, its colour codes (SGR) kept and other control characters left out. None takes them and the region away (at exit). Nothing while the console
+// is off (set_console).
+void console_status(std::span<const std::string> lines, int columns, int rows);
+// What console_status writes (tests): `region` is what the region was last set for (rows 0: none), updated.
+struct ConsoleStatusRegion {
+    int rows = 0, lines = 0;
+};
+std::string console_status_text(std::span<const std::string> lines, int columns, int rows, ConsoleStatusRegion& region);
 // Also writes every line to `path` itself from now on (started empty), as well as to stdout and stderr; for tests
 // and tools. A file stops at a size limit (100 MiB), with a last line saying so; the lines after it go to stdout and
 // stderr only. False when the file cannot be created: the log then goes to stdout and stderr only.

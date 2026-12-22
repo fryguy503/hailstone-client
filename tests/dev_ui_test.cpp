@@ -1048,6 +1048,35 @@ TEST_CASE("Character creation: race and class stay among the options; a deity ke
     CHECK_FALSE(create_ready(v));
 }
 
+TEST_CASE("Login: the native renderer selector works before picking a server") {
+    using namespace hailstone;
+    TempServers servers;
+    VisibilityUi gui;
+    ui::LoginView view;
+    view.servers_dir = servers.path;
+    view.renderer_choices = {"Vulkan", "Direct3D 12"};
+    const auto frame = [&] {
+        gui.begin();
+        CHECK(ui::login_screen(view) == ui::LoginAction::None);
+        ImGui::Render();
+    };
+    frame();
+    frame();
+    CHECK(view.renderer == -1); // An unlisted saved renderer stays unselected until the player chooses.
+    auto* login = ImGui::FindWindowByName("Login##hailstone");
+    REQUIRE(login);
+    ImGui::ActivateItemByID(login->GetID("##renderer"));
+    frame();
+    frame();
+    REQUIRE(GImGui->OpenPopupStack.Size == 1);
+    auto* list = GImGui->OpenPopupStack[0].Window;
+    REQUIRE(list);
+    ImGui::ActivateItemByID(list->GetID("Direct3D 12"));
+    frame();
+    CHECK(view.renderer == 1);
+    CHECK(view.selected == -1);
+}
+
 TEST_CASE("Login: the client's own screen draws the corner, What's new's button and the add-on store") {
     using namespace hailstone;
     TempServers servers;

@@ -22,6 +22,8 @@
 
 #include "net/packet.h"
 
+namespace hailstone::core { class LoopWake; }
+
 namespace hailstone::net {
 
 enum class SessionState : std::uint8_t {
@@ -72,6 +74,11 @@ struct SessionOptions {
     // The service thread's sleep between passes (UdpManagerThread, Params
     // +0x88 = 20 ms); 0 runs no thread, update() alone services the session.
     std::chrono::milliseconds service_interval{20};
+    // Hailstone's (the headless box): the service thread waits on its socket instead of sleeping, so a datagram is
+    // read (and `wake` notified) as it arrives, and a send goes out from send() at once rather than at the next pass.
+    // service_interval is then only the longest wait: the timers (resends, the multi-buffer's hold, the keepalive,
+    // the link timeout) keep its 20 ms step. Off: the original's timing.
+    bool event_driven = false;
     // SessionStatRequest interval (Params 0x1a): 30 s for world and zone, 0 (never) for login.
     std::chrono::milliseconds stat_interval{30000};
     // The reliable channel's resend adjust (Params 0x31; T = min(1.25 rtt + adjust, 8000) ms): 300, or 2000
@@ -88,6 +95,10 @@ struct SessionOptions {
     // sends, is a few MiB; 64 MiB is eight of the largest fragmented payloads (soe::kMaxFragmentedPayload). Not the
     // original's (it has no such queue); docs/protocol/session.md.
     std::size_t max_received_bytes = 64u << 20;
+    // Hailstone's: notified (from the service thread) when a received application packet is queued for receive() and
+    // none was waiting, so the owner's loop can wait on it (core/loop_wake.h; the headless box). Null: none. It
+    // must outlive the session.
+    core::LoopWake* wake = nullptr;
     // Tests: the session's clock (connect and idle timeouts, the hold, resends, stat requests) instead of the
     // steady clock, so a timing test does not depend on how promptly a loaded machine schedules it. The service
     // thread still wakes every service_interval of real time.
@@ -171,6 +182,9 @@ public:
     // instead of waiting out the multi-buffer's hold_time, so the server's pieces are asked for and acknowledged
     // at once. Off: the original's hold.
     virtual void set_no_hold(bool) {}
+    // Sends what waits in the multi-buffer now, without waiting out its hold (Hailstone's: the stop's position
+    // update, GameConnection::set_send_stop_at_once).
+    virtual void flush_held() {}
 
     // Testing (app/input_script.h's droplink): from now on nothing goes out or comes in, as when the network goes
     // away, so the link dies by the idle timeout as a real link death would.

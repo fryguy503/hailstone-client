@@ -24,6 +24,128 @@ If you see flicker, freezes or crashes, disable one overlay or capture feature a
 restart Hailstone and repeat the same steps. Include the log and which change helped when reporting the issue.
 Hailstone does not disable overlays or change driver settings.
 
+## Renderer modules
+
+The Vulkan renderer is a shared library, `renderers/hailstone_vulkan`, which the client loads before it opens its window.
+The client itself links no Vulkan code. Three more libraries go with it: `hailstone_runtime` (the asset readers and other
+services both sides use, so there is one copy of their state) and `imgui`, beside the program, and SDL3.
+
+- **One build.** The client and the module share C++ classes, so they must come from the same build. Each carries the
+  version line it was compiled with (`cmake/BuildInfo.cmake`: the version, the commit and `-dirty`), and
+  `render::load_renderer` refuses a module, or a runtime library, whose line differs. Two builds of one commit with
+  different uncommitted changes have the same line; a build always makes both, so mix nothing by hand.
+- **Choosing.** `--renderer NAME`, else `display.renderer` in `hailstone.ini` (shared by all characters), else `vulkan`.
+  The setting is under Settings on the login screen (More options on the gamepad pack) and in the display options, and
+  applies at the next start. It lists the modules that are installed, and is hidden while that is Vulkan alone.
+- **Falling back.** When another renderer is asked for and its module is missing or refused, or its window or device cannot start
+  (`render::RendererStartError`), the client uses Vulkan, logs why and says so on the login screen. The setting is left
+  as it is. When the Vulkan module cannot be used, the start
+  fails with a message that says to unpack the whole download again.
+- **Staying loaded.** An accepted module is never unloaded: an exception it threw can still be on its way to `main`.
+
+Two kinds of renderer:
+
+| | Exports | Draws |
+| --- | --- | --- |
+| `vulkan` (default) | `hailstone_scene`, `src/render/scene_abi.h` | The whole scene: its passes are C++ classes the client shares |
+| `dx12` (Windows, experimental) | `hailstone_draws`, `src/render/rhi.h` | One list of draws a frame, behind a C interface |
+| `opengl` (experimental) | the same | The same list |
+
+The parts:
+
+- `src/render/scene_abi.h`: the table the module exports as `hailstone_scene`. Raise `kSceneVersion` when it changes.
+- `src/render/renderer_module.*` and `renderer_choice.*`: loading, the checks and the fallback.
+- `src/render/scene_services.h` and `src/ui/scene_services.h`: the module's factories. The client makes GPU objects with
+  `render::make_scene_resource<T>` or `Display::make_resource<T>`, never with `new` or `make_unique`: their constructors
+  are in the module, and the client does not link without the factory.
+- `src/render/display.*`: the device for the window's lifetime, and each frame's acquire, record and submit.
+- `src/app/*_vulkan.cpp`: what the client and the viewers record each frame, as jobs. `src/render/vulkan/module.cpp` runs
+  them in order: the sky, the depth pre-pass, colour, water's copy of the scene, blended draws.
+- `HAILSTONE_VULKAN_SOURCES` in `CMakeLists.txt`: what goes in the module. A new `.cpp` that calls Vulkan goes there. A
+  CPU source that both sides need goes in `hailstone_runtime`.
+
+The tests and the GPU lab link the module directly.
+
+### Direct3D 12
+
+`renderers/hailstone_dx12.dll` is for Windows machines whose Vulkan driver is bad or missing. It is experimental, and
+Vulkan is what to compare it with. It never starts a Vulkan device.
+
+The client builds the frame as a list of `rhi::Draw` (`src/app/client_app_portable.cpp` and `src/render/portable_*`):
+textured zones and props, actors skinned on the CPU, particles, weather, the horizon and the UI. What the client
+reads of the characters as drawn (a model, a bone, where a name hangs, a rider's seat, the effects' meshes and clips) it
+asks through `app/drawn_actors.h`, which either renderer's actors answer: the portable actors or the Vulkan actor
+renderer. Nameplates, missiles, the camera on a mount or sitting, `/facepick`, the ring's size and the effects on
+characters work the same with both. With modern
+lighting, `portable_effects.cpp` puts the shadow and reflection draws first and fills in `rhi::Effects`. The module
+(`src/render/d3d12/`) owns the device, the targets, the passes and presenting. It has sun shadows in four cascades, planar
+reflections, water that refracts the scene, the Vulkan renderer's sky, volumetric clouds, ambient occlusion, bloom, SMAA,
+FSR 1 and a temporal resolve that follows the camera, and hardware MSAA.
+
+What it leaves out or does more simply:
+
+| Area | With Direct3D 12 |
+| --- | --- |
+| Light | The 13 nearest lamps. No shadows from lamps, no probe grid, no ray-traced light |
+| Surfaces | Simpler materials, wetness and reflections. The armour dye sliders have no effect |
+| Motion | TAA follows the camera, not each character. FSR 3 becomes TAA at the same scale. No frame generation |
+| Effects | No marks on the ground or add-on geometry. In first person, the player's own items show no particles or glows (no hand pose is kept) |
+| UI | No cached HUD, no 3D item previews. Nameplates are hidden by the cached line of sight, not by depth |
+| Cost | Characters are skinned on the CPU, so a crowd costs more. Textures are kept in memory for a lost device |
+
+A lost device is replaced between frames: `render::Renderer` keeps every buffer and texture and uploads them again
+(docs/research/device-loss.md).
+
+**Building it.** `HAILSTONE_RENDER_DX12` (on for Windows when `fxc` is found; `tools/docker/msvc_build.sh` insists on it). `cmake/D3D12Shaders.cmake` translates the compiled GLSL to HLSL
+with SPIRV-Cross (built for the host when `HAILSTONE_SPIRV_CROSS` names none) and compiles that with the Windows SDK's
+`fxc` (`HAILSTONE_FXC`; `tools/docker/fxc.sh` runs it under Wine). The shaders end up inside the module. FXC takes less than
+glslang does, so a change to a shared shader can pass on Linux and fail there: build the module after one. The register
+layout in `src/render/d3d12/post_pipelines.inc` follows the GLSL bindings. The target ring is drawn the same way, from
+`shaders/target_ring.vert` and `target_ring.frag` (built again with `HAILSTONE_CONVENTIONAL_DEPTH`, since the module's
+depth is conventional, 1 far): the client hands the module the rings with the frame (`rhi::Rings`) and two places in the
+draw list, and the module copies the world's depth before the first character (with `rhi_reverse.frag`, as reverse Z from
+sample zero) and draws the rings after the opaque characters (`src/render/d3d12/ring_passes.inc`). The flora and the lawn are drawn the same
+way, from `shaders/flora.*` and `lawn.*` at shader model 5.1 (`HAILSTONE_FLORA_TEXTURES` gives the pictures a fixed
+array and one sampler, `HAILSTONE_DISPLAY_CLASSIC` writes the classic scene's display values): the client chooses the
+plants with the Vulkan renderer's own code (`render::FloraSelection`, `render/portable_flora.h`) and hands the module
+the instances, the frame's `SceneLighting` and the pictures (`rhi::Flora`); the module draws them after the rings. Its
+shadow atlas is read as a one-slice array, the cascade matrices the client gives landing in its quarters
+(`PortableEffects::atlas_shadows`), so `blade_shadow` needs no change (`src/render/d3d12/flora_passes.inc`). The scene's own shaders are in
+`src/render/d3d12/surface.hlsl`, which includes the shared `shaders/rhi_*.glsl`. Nothing is compiled on the player's
+machine but the driver's own pipelines.
+
+**Testing it.** `HAILSTONE_TEST_RENDERER=dx12 hailstone_tests -tc="Portable renderer GPU*"` draws in a hidden window and
+checks pixels, depth, clipping, blending, the effects, resizing and a new device; it is skipped when the variable is
+unset. `HAILSTONE_TEST_RENDERER_VALIDATE=1` adds Direct3D's debug layer. `tools/renderer_parity.py` draws the same
+scenes with two clients or renderers and reports the differences and frame times. Its pictures hold game art: keep them
+private.
+
+A new `rhi` field or call raises `rhi::kVersion`.
+
+### OpenGL
+
+`renderers/hailstone_opengl` (Windows and Linux) needs OpenGL 3.3 Core only, so it is the one to try on an old graphics
+card with neither a usable Vulkan nor Direct3D 12 driver. It is experimental. It draws the same list as Direct3D 12, so
+everything in that table holds, and it leaves out more:
+
+| Area | With OpenGL |
+| --- | --- |
+| Edges | One sample and an edge filter, on when MSAA or SMAA is chosen. No MSAA, SMAA or TAA |
+| Scale | Always drawn at full size: no FSR |
+| Sky and clouds | The shared shader's simpler ones, without the cloud march |
+| Water | Reflections and waves, but nothing of the scene behind it |
+| Ground | No grass, flowers or lawn, and no ring under the target: the module does not draw `rhi::Flora` or `rhi::Rings` yet |
+| Post | A small bloom, and a simple darkening where surfaces meet in place of ambient occlusion. No dither |
+
+The module (`src/render/opengl/backend.cpp`) draws in a buffer of its own and copies that to the window. It links no
+OpenGL library: `src/platform/opengl.h` makes the context on the host's window and looks every function up. That window
+has to be opened for OpenGL (`rhi::Surface`), so `RendererChoice::open` makes it, and a machine without OpenGL gets
+Vulkan. The shared shaders are compiled by the player's driver: `cmake/OpenGLShaders.cmake` puts their text in the module.
+Where the driver can report a reset, a lost context is replaced as a lost Direct3D device is.
+
+**Building it.** `HAILSTONE_RENDER_OPENGL`, on except on macOS. **Testing it.** As above, with
+`HAILSTONE_TEST_RENDERER=opengl`; it runs on Linux as well.
+
 ## Experimental rendering options
 
 Both UI packs offer a rendering preset and individual overrides in Display. Restart to apply changes.
@@ -671,6 +793,10 @@ A loss during its rebuild, or within 20 seconds after, puts the settings back as
 `hailstone.ini` too, so the next start does not lose the device the same way) and is then counted as usual.
 An upscaler add-on is unloaded with the old device and loaded again for the new one, from its first call, so Apply
 can switch to, from or between add-ons. Apply checks the proposed upscaler against the current server rules first.
+The Advanced rendering quality set is the character's own (the sample count, the upscaler and ray-traced lighting are
+shared). The renderer is made at the login screen with `hailstone.ini`'s, so entering the world as a character whose
+set differs makes it again with the character's, as an Apply, behind the world entry's loading screen; leaving for
+the login screen makes it again with `hailstone.ini`'s. Apply is then left for the player's own changes.
 If creating the device exhausts its retries, the client retries with the previous settings. A driver reset on its
 own uses the last applied provider, even if the player has selected another one for later. The safe settings after
 a second lost device still wait for a restart. The texture pack, UI scale and shared memory are not the renderer's and
@@ -932,9 +1058,16 @@ its depth, so step 4 can tell a last-frame sample that was hidden behind somethi
 
 #### Frame generation: holes and cracks
 
-A place nothing landed on is being covered. It takes the motion and depth of the farthest mark bordering it, searched
-in eight directions out to 32 pixels, and is flagged, so the synthesis takes it from the last frame alone; with no mark
-near, it is flagged with no motion.
+A place nothing landed on is being covered. A small search in eight directions out to 32 pixels finds the farthest
+mark bordering it, only to choose the hole's depth (the background's, not whatever covers it). The hole's motion is
+worked out analytically from the camera's turn between the two frames (`render::reprojection`, the same matrix the
+temporal upscaler's motion comes from) at that depth, by fixed-point steps back from the hole's midpoint to the
+current-frame source point the synthesis samples (`uc = uv - 0.5 * motion(uc, d)`); a camera turn moves nearly every
+depth alike, where copying a border pixel's constant motion across the hole stretched it. The hole is flagged so the synthesis takes it from the last frame alone. With no mark near, it
+uses far depth 0 (sky) and the same analytic motion, flagged separately from a marked hole so depth 0 stays a real
+depth rather than "no mark". If that analytic reprojection fails there (the point lands behind the previous camera
+or is non-finite), the no-mark hole is flagged on its own (z = 3, no analytic motion) and the synthesis uses the
+neutral previous-picture-at-`uv` fallback directly, skipping the hidden check and search.
 
 A crack is not a hole: same-surface marks (depths within 5 %) up to four pixels away on two opposite sides mean a
 surface whose pixels spread apart (a character turning or nearing the camera). A crack takes the nearer side's motion
@@ -945,22 +1078,29 @@ thin figure, a hole after all. Treating cracks as holes sprinkles characters wit
 
 Each pixel samples this frame (back along the motion) and the last one (forward). Of the 3 x 3 motion texels round the
 pixel it takes the one along which the frames agree best, nearer ones favoured (the background's motion would cut out
-a thin figure such as a sword). Then:
+a thin figure such as a sword). Each neighbour's crack flag is checked against this frame's depth before its motion is
+used, so a neighbour that is really background behind a thin figure is treated as a hole and skipped. Then:
 
 - **Frames agree:** blend by the time.
-- **Flagged:** the last frame; where the last frame had something nearer there, this frame along the motion when
-  nothing nearer covers it.
+- **Flagged hole:** the last frame; where the last frame had something nearer there, this frame along the motion when
+  nothing nearer covers it. Depth 0 is sky or far, a real depth; the previous frame's keys alone say whether there was
+  anything there.
 - **In neither frame** (background between a character's legs; behind a thin sword): the nearest background sample of
-  either frame, out to 64 pixels in eight directions. A smaller, one-frame search draws a second leg.
+  either frame, searched in eight directions out to a radius scaled by the full motion length (next power of two from
+  64 up to 512 pixels). A "clear" sample must have no nearer current-depth neighbour in its 3 x 3 texels, so an
+  upscaled character's outline is not taken as background. If no clear sample is found, the last picture at the
+  output pixel is used, never a sample known to be hidden or a known coverer. A smaller, one-frame search draws a
+  second leg.
 - **Seen through a glass shield:** counts as covered, or a second shield appears beside it.
 - **Came out from behind:** a last-frame sample landing where something nearer was then takes this frame, however
   alike the colours.
-- **At an edge:** a this-frame sample at the edge of something nearer takes the last frame, or the anti-aliased
-  outline draws a second one beside it.
+- **At an edge:** a this-frame sample at the edge of something nearer (including in the 3 x 3 current depth round
+  it) takes the last frame, or the anti-aliased outline draws a second one beside it.
 - **Other disagreement** was uncovered: this frame.
 - **Off screen:** the other frame.
-- **Reactive mask** (particles, spells, rain: no motion of their own): this frame along the motion, not two copies. Its
-  pull is left out in a hole, where this frame shows what covers the place.
+- **Reactive mask** (particles, spells, rain: no motion of their own): this frame along the motion, not two copies. The
+  mask is read at the current frame's source point (`uc`, where this frame is sampled), and its pull is left out in a
+  hole, where this frame shows what covers the place.
 
 #### Frame generation: presenting
 
@@ -973,7 +1113,9 @@ free.
 
 - a cut, reset or resize, or the first frame after one;
 - a camera snap over 8 units (`kFrameGenMaxStep`: the chase camera pushed in by a tree, or zoomed); running moves it a
-  unit or two a frame.
+  unit or two a frame;
+- a camera turn over 12 degrees a frame (`kFrameGenMaxTurn`): fast normal pans (about 5 degrees a frame) still
+  generate; this backstops extreme spins where a generated frame's holes and edges are not worth showing.
 
 The real frame is then shown twice (`frame_gen_repeat`), keeping two images a frame, so the cut adds no hitch.
 
@@ -1524,6 +1666,9 @@ within `kFloraReach` (400 units) of the camera. Each is one quad or two crossed 
 - **Modern lighting**, as the zone around them, shadows included.
 - **Classic lighting**: the scene's ambient and half its sun.
 
+Direct3D 12 draws the same plants with the same shaders ("Direct3D 12" above). With no motion target there, the
+plants give the temporal resolve no motion of their own.
+
 They take the terrain's colour with `*INHERITVERTEXCOLOR`, write depth in the scene's opaque part, shrink into the
 ground over the reach's last fifth, and cast no shadows.
 
@@ -1770,7 +1915,9 @@ Hailstone's own (the original turns four UV-animated circles).
 #### Target ring: drawing on the ground
 
 The ring shares the world decals' depth snapshot (`VkContext::begin_depth_projectors`), taken after the zone
-depth and opaque objects, before characters and spawn boxes. A surface less than 60 degrees from level within
+depth and opaque objects, before characters and spawn boxes. Direct3D 12 takes its own copy at the same place and
+draws the ring with the same shaders ("Direct3D 12" above); there it goes after every solid draw, before anything
+blended. A surface less than 60 degrees from level within
 1 + 0.6 radii above or below the feet takes the ring, so it follows slopes and steps.
 
 After opaque characters and spawn boxes, the ring tests its projected depth against the live depth buffer.
@@ -2771,6 +2918,40 @@ stand out bright against the walls.
 
 One probe serves every character and door in view (the player's place). At character select and creation it is the
 model's place.
+
+#### Modern lighting: armor minimum brightness and dye boost
+
+Hailstone's own, both off by default (Options → Graphics, Lighting: Armor Minimum Brightness, Dye
+Boost).
+
+- **Why:** the original lit characters with their own ambient, sun and up to three lights, clamped to 1, without the
+  zone's vertex colours (`RenderEffects/SPL/SkinMesh*.fxo`). The source of the ambient is unknown. Hailstone lights
+  them with the baked light where they stand (the ambient probe, above), a quarter of full light in the Bazaar's
+  market hall. In linear light that leaves bright skin readable, but a dark dye (50, 25, 25) falls nearly to black,
+  and the haze's faint grey then outweighs it.
+- **Armor Minimum Brightness** (`display.armor_min_brightness`, 0 .. 50 % of white): how dark worn armour may be
+  shown. The shader blurs the armour's colour (a mip three levels above the smallest, 4 x 4 texels across the texture,
+  times the dye) and multiplies it by the light; where that is darker in luminance than the level, the light grows
+  just enough to reach it (`armor_brightness_gain` in `shaders/actor.frag`, `render::armor_brightness_gain`), at most
+  32 times. The blur keeps the piece's pattern and lets its darkest lines stay darker; a dark piece next to a light one
+  gets more help. Modern lighting compares in linear light, before haze and tone mapping, the level converted from
+  sRGB; classic in its own sRGB values. Where light already shows the armour brighter, as in daylight, nothing
+  changes; in shade under the level the armour sits at it, so its shading flattens there.
+  `assets::Material::armor` marks the pieces: a classic model's armour-slot material with an armour variant on, its
+  helm and robe. On a Luclin model (`assets::luclin_armor_piece`, set as each material is swapped in): a piece with an
+  armour variant on, whole when it has no tint layer (plate and Velious armour on a Luclin body are one texture), a
+  helm included; and a variant-00 body piece with a tint layer, whose alpha says how much of each texel is clothing.
+  At partially transparent edges only the clothing contributes extra light, in proportion to its coverage.
+  Attached armour models are marked whole (`assets::armor_attachment`: the `IT<number>` pieces, such as a Luclin body's
+  plate and chain breastplate, shoulder pads and bracers, and helms; hero's forge pieces too), and so is a classic
+  model's helm item. The classic Luclin hair and beards are `IT<number>` models too, but come through
+  `game::ActorEnv::attach_feature`, which never marks armour. Bare skin, faces, hair, beards, facial attachments and
+  held weapons are left as they are. EQG body models' own materials are not marked.
+- **Dye Boost** (`display.dye_boost`, `render::boosted_dye`): an armour tint darker than this share of mid grey
+  (128) in luminance is scaled up to it, its hue kept, at most four times and no channel past 255.
+- The push block's `material.w` carries the part's flags (`render::actor_part_flags`): bit 0 the fog range, bit 1
+  armour. The level travels in `SceneLighting::to_light.w`. The model viewer takes both options in its default
+  classic lighting and with `--lighting modern`.
 
 #### Modern lighting: indoor follow-up
 
@@ -3957,6 +4138,8 @@ labels.
 | `display.carried_light` | 0 .. 300 | 100 | how bright carried lights are, the player's and every carrier's, percent (Carried Light); 0 none; modern only |
 | `display.carried_light_reach` | 25 .. 200 | 100 | how far carried lights reach, percent of their radius (Carried Light Reach); modern only |
 | `display.carried_light_stacking` | 0 .. 100 | 0 | where carried lights overlap, how much the others add to the brightest, percent (Carried Light Stacking); 0 the brightest alone, 100 they all add; modern only |
+| `display.armor_min_brightness` | 0 .. 50 | 0 | how dark worn armour may be shown, percent of white: its blurred colour times its light (Armor Minimum Brightness; Modern lighting: armor minimum brightness and dye boost); skin and faces as they are; 0 off; every lighting mode; viewer `--armor-min-brightness` |
+| `display.dye_boost` | 0 .. 100 | 0 | the darkest armour tints raised to this percent of mid grey in luminance, hue kept (Dye Boost); 0 off; viewer `--dye-boost` |
 | `display.character_effect_lights` | 0 .. 32 | 32 | how many lights the effects on characters and their held items give, each of the EDD's and the WLD clouds', the strongest near the camera (Character Effect Lights); 0 none; modern only |
 | `display.lamp_light_distance` | 100 .. 1500 | 600 | Lamp Light Distance in units from the camera to a light's sphere for characters, objects and plants. Modern terrain uses the grid at any distance. |
 | `display.baked_lamp_light` | 0 .. 300 | 100 | how strong the zone's lamps are, percent (Baked Lamp Light): the baked colour's lamps' part indoors and by night, and their real light on characters and in their pools; modern only |

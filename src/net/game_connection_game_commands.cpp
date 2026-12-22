@@ -294,7 +294,7 @@ void GameConnection::hidecorpses_command(const std::string& args) {
         return;
     }
     auto is = [&](std::string_view word, std::uint32_t id) {
-        return iequals(args, word) || iequals(args, strings_.format(id, {}));
+        return iequals(args, word) || iequals(args, files_->strings.format(id, {}));
     };
     Mode mode = Mode::None;
     std::uint32_t answer = 13209;
@@ -443,8 +443,8 @@ void GameConnection::target_group_buff_command(const std::string& args) {
     // the state (EQEmu answers TGB_ON / TGB_OFF when its Character:EnableTGB rule is on). No line of its own.
     if (!in_zone_before_exit()) return;
     std::uint32_t setting = 2;
-    if (same_first(args, strings_.format(12946, {}), 3)) setting = 0;
-    else if (same_first(args, strings_.format(12947, {}), 2)) setting = 1;
+    if (same_first(args, files_->strings.format(12946, {}), 3)) setting = 0;
+    else if (same_first(args, files_->strings.format(12947, {}), 2)) setting = 1;
     auto tgb = [&](std::uint32_t v) {
         ByteWriter w;
         w.le(v);
@@ -503,7 +503,7 @@ void GameConnection::offlinemode_command() {
     if (client_option(game::ClientOption::OfflineModeConfirm)) {
         Confirmation c;
         c.id = kConfirmOfflineMode;
-        c.text = strings_.format(13345, {});
+        c.text = files_->strings.format(13345, {});
         c.timeout_ms = 60000;
         ask(std::move(c));
         return;

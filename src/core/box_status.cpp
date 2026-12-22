@@ -15,9 +15,9 @@ namespace hailstone {
 
 namespace {
 
-constexpr std::array<const char*, 11> kNames{"waiting",    "starting", "loggingIn", "retrying", "serverSelect",
-                                             "characterSelect", "entering", "inWorld", "atLogin", "exited",
-                                             "crashed"};
+constexpr std::array<const char*, 12> kNames{"waiting",    "starting", "loggingIn", "retrying", "serverSelect",
+                                             "characterSelect", "entering", "inWorld", "camping", "atLogin",
+                                             "exited", "crashed"};
 
 // An account's file name: the username made safe, lower case (accounts compare without case).
 std::filesystem::path file_for(const std::filesystem::path& dir, std::string_view username, const char* ext) {
@@ -30,6 +30,18 @@ std::string one_line(std::string_view s) {
     std::string out;
     for (const char c : s) out += (c == '\n' || c == '\r') ? ' ' : c;
     return out;
+}
+
+// A port's decimal digits, 1..65535; nullopt for anything else.
+std::optional<std::uint16_t> port_number(std::string_view text) {
+    if (text.empty() || text.size() > 5) return std::nullopt;
+    std::uint32_t v = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        v = v * 10 + static_cast<std::uint32_t>(c - '0');
+    }
+    if (v == 0 || v > 65535) return std::nullopt;
+    return static_cast<std::uint16_t>(v);
 }
 
 } // namespace
@@ -77,6 +89,12 @@ std::string box_status_text(const BoxStatus& status) {
     ini.set("Box", "character", one_line(status.character));
     ini.set("Box", "note", one_line(status.note));
     ini.set("Box", "beat", std::to_string(status.beat));
+    if (status.stream_port != 0) {
+        ini.set("Box", "stream_port", std::to_string(status.stream_port));
+        ini.set("Box", "epoch", one_line(status.epoch));
+        ini.set("Box", "build", one_line(status.build));
+        ini.set("Box", "world", one_line(status.world));
+    }
     return ini.to_string();
 }
 
@@ -94,6 +112,12 @@ std::optional<BoxStatus> parse_box_status(std::string_view text) {
     for (const char c : beat) {
         if (c < '0' || c > '9' || s.beat > 1'000'000'000'000) break;
         s.beat = s.beat * 10 + (c - '0');
+    }
+    if (const auto port = port_number(ini.get_string("Box", "stream_port"))) {
+        s.stream_port = *port;
+        s.epoch = ini.get_string("Box", "epoch");
+        s.build = ini.get_string("Box", "build");
+        s.world = ini.get_string("Box", "world");
     }
     return s;
 }
@@ -124,6 +148,48 @@ bool box_window_running(const std::filesystem::path& dir, std::string_view usern
 std::optional<BoxStatus> read_running_box_status(const std::filesystem::path& dir, std::string_view username) {
     if (!box_window_running(dir, username)) return std::nullopt;
     return read_box_status(dir, username);
+}
+
+std::filesystem::path display_lock_file(const std::filesystem::path& dir) { return dir / "display.lock"; }
+
+namespace {
+
+std::string display_stream_text(std::uint16_t port) {
+    IniFile ini;
+    ini.set("Display", "port", std::to_string(port));
+    return ini.to_string();
+}
+
+} // namespace
+
+bool write_display_stream(const std::filesystem::path& dir, std::uint16_t port) {
+    return write_file_atomic(dir / "display.stream", display_stream_text(port));
+}
+
+void save_display_stream_later(const std::filesystem::path& dir, std::uint16_t port) {
+    core::file_writer().replace(dir / "display.stream", display_stream_text(port));
+}
+
+void remove_display_stream_later(const std::filesystem::path& dir) {
+    const auto file = dir / "display.stream";
+    core::file_writer().post(file, [file] {
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+    });
+}
+
+std::optional<std::uint16_t> read_display_stream(const std::filesystem::path& dir) {
+    if (!platform::lock_file_held(display_lock_file(dir))) return std::nullopt;
+    const auto text = read_text_file(dir / "display.stream");
+    if (!text) return std::nullopt;
+    IniFile ini;
+    ini.parse(*text);
+    return port_number(ini.get_string("Display", "port"));
+}
+
+void remove_display_stream(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::remove(dir / "display.stream", ec);
 }
 
 bool write_box_command(const std::filesystem::path& dir, std::string_view username, std::string_view command) {

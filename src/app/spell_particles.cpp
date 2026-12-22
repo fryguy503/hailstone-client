@@ -1,7 +1,7 @@
+#include "render/scene_services.h"
 #include "app/spell_particles.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -27,8 +27,12 @@
 #include "game/missiles.h"
 #include "net/game_connection.h"
 #include "render/actor_renderer.h"
+#include "render/particle_renderer.h"
+#include "render/portable_actors.h"
 
 namespace hailstone::app {
+
+SpellParticles::~SpellParticles() = default;
 
 namespace {
 // This is a separate named actor role, not one of the ten spell points.
@@ -102,6 +106,20 @@ SpellParticles::SpellParticles(std::vector<assets::EmitterDefinition> definition
 SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                                CollisionSource collision, bool scene) {
     bind_collision(std::move(collision));
+    auto reader = load_effects(game, scene);
+    if (particles_.empty()) return;
+    renderer_ = render::make_scene_resource<render::ParticleRenderer>(vk, game, shader_dir, scene);
+    if (reader) renderer_->set_texture_reader(std::move(reader), true);
+}
+
+SpellParticles::SpellParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path&,
+                               CollisionSource collision) {
+    bind_collision(std::move(collision));
+    auto reader = load_effects(game, true);
+    if (!particles_.empty()) portable_ = std::make_unique<render::PortableParticles>(renderer, game, std::move(reader));
+}
+
+render::PortableParticles::TextureReader SpellParticles::load_effects(const GameDir& game, bool scene) {
     try {
         if (auto data = game.read("spellsnew.edd")) particles_ = game::ParticleSystem(assets::parse_edd(*data));
         if (auto data = game.read("spellsnew.eff")) effects_ = assets::parse_spell_effects(*data);
@@ -125,31 +143,23 @@ SpellParticles::SpellParticles(render::VkContext& vk, const GameDir& game, const
         if (auto text = sp_offsets_.get(section, key)) v = std::strtof(text->c_str(), nullptr);
         return v;
     });
-    if (!scene) {
-        if (!particles_.empty()) renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir, false);
-        return;
-    }
+    if (!scene) return {};
     // The original resolves I_BLOODSPRITE from the global equipment resources; without a supported sprite chain
     // there is no blood.
     std::optional<BloodSprite> blood = load_blood_sprite(game);
     if (blood) set_blood_sprite(blood->definition);
-    if (!particles_.empty()) {
-        renderer_ = std::make_unique<render::ParticleRenderer>(vk, game, shader_dir);
-        // The extensions' effect textures first (game/effect_hooks.h; their readers are safe on any thread), then the
-        // blood sprite's own shared, immutable copy.
-        std::string blood_name = blood ? blood->texture : std::string();
-        auto blood_bytes = blood ? blood->bytes : nullptr;
-        renderer_->set_texture_reader(
-            [blood_name, blood_bytes](const std::string& wanted) -> std::optional<std::vector<std::byte>> {
-                if (game::effect_source_count() != 0)
-                    if (auto bytes = game::read_extra_effect_texture(wanted)) return bytes;
-                if (blood_bytes && GameDir::normalize(wanted) == blood_name) return *blood_bytes;
-                return std::nullopt;
-            },
-            true);
-        log::info("spell particles: {} emitter definitions, {} effects, density {:.2f}, opacity {:.2f}",
-                  particles_.definitions().size(), effects_.size(), settings_.density, settings_.opacity);
-    }
+    if (particles_.empty()) return {};
+    log::info("spell particles: {} emitter definitions, {} effects, density {:.2f}, opacity {:.2f}",
+              particles_.definitions().size(), effects_.size(), settings_.density, settings_.opacity);
+    // The extensions' readers are safe on the loader thread, as is this immutable blood sprite.
+    std::string blood_name = blood ? blood->texture : std::string();
+    auto blood_bytes = blood ? blood->bytes : nullptr;
+    return [blood_name, blood_bytes](const std::string& wanted) -> std::optional<std::vector<std::byte>> {
+        if (game::effect_source_count() != 0)
+            if (auto bytes = game::read_extra_effect_texture(wanted)) return bytes;
+        if (blood_bytes && GameDir::normalize(wanted) == blood_name) return *blood_bytes;
+        return std::nullopt;
+    };
 }
 
 void SpellParticles::bind_collision(CollisionSource collision) {
@@ -173,11 +183,10 @@ void SpellParticles::set_blood_sprite(assets::EmitterDefinition definition) {
 std::optional<glm::mat4> SpellParticles::blood_point_world(const render::ActorRenderer* actors,
                                                          std::uint32_t id) const {
     if (blood_point_) return blood_point_(id);
-    if (!actors) return std::nullopt;
-    const auto* model = actors->drawn_model(id);
+    const auto* model = model_for(actors, id, true);
     if (!model || model->blood_bone < 0) return std::nullopt;
     glm::mat4 point;
-    return actors->drawn_bone(id, model->blood_bone, point) ? std::optional(point) : std::nullopt;
+    return bone_for(actors, id, model->blood_bone, point) ? std::optional(point) : std::nullopt;
 }
 
 void SpellParticles::update_blood(net::GameConnection& conn, const render::ActorRenderer* actors) {
@@ -416,13 +425,24 @@ std::vector<std::uint32_t> SpellParticles::update_projectiles(const net::GameCon
     return hide;
 }
 
-std::optional<glm::mat4> SpellParticles::point_world(const render::ActorRenderer& actors, std::uint32_t id, int point) {
-    const assets::CharacterModel* model = actors.drawn_model(id);
+const assets::CharacterModel* SpellParticles::model_for(const render::ActorRenderer* actors, std::uint32_t id,
+                                                         bool drawn) const {
+    if (actors) return drawn ? actors->drawn_model(id) : actors->spawn_model(id);
+    return portable_actors_ ? portable_actors_->drawn_model(id) : nullptr;
+}
+
+bool SpellParticles::bone_for(const render::ActorRenderer* actors, std::uint32_t id, int bone, glm::mat4& pose) const {
+    if (actors) return actors->drawn_bone(id, bone, pose);
+    return portable_actors_ && portable_actors_->drawn_bone(id, bone, pose);
+}
+
+std::optional<glm::mat4> SpellParticles::point_world(const render::ActorRenderer* actors, std::uint32_t id, int point) {
+    const assets::CharacterModel* model = model_for(actors, id, true);
     if (!model || point < 0 || point >= 10) return std::nullopt;
     const assets::SpellPoints::Model& sp = spell_points_.of(*model);
     if (!((sp.mask >> point) & 1u)) return std::nullopt;
     glm::mat4 bone(1.0f);
-    if (!actors.drawn_bone(id, sp.bone[static_cast<std::size_t>(point)], bone)) return std::nullopt;
+    if (!bone_for(actors, id, sp.bone[static_cast<std::size_t>(point)], bone)) return std::nullopt;
     return bone * sp.local[static_cast<std::size_t>(point)];
 }
 
@@ -549,17 +569,17 @@ void SpellParticles::update(net::GameConnection& conn, std::span<const net::Spel
         game::EmitterAttachment a;
         // The actor's root GetScaleFactor (its model scale) and GetParticleScaleFactor (moddat.ini PESFactor).
         if (it->second.heights.model_scale > 0.0f) a.actor_scale = it->second.heights.model_scale;
-        if (actors) {
-            if (const assets::CharacterModel* model = actors->spawn_model(id)) a.particle_scale = particle_scale(*model);
+        if (actors || portable_actors_) {
+            if (const assets::CharacterModel* model = model_for(actors, id, false)) a.particle_scale = particle_scale(*model);
             if (pt >= 0 && pt < kBloodPoint)
-                if (auto m = point_world(*actors, id, pt)) {
+                if (auto m = point_world(actors, id, pt)) {
                     a.position = glm::vec3((*m)[3]);
                     a.axes = glm::mat3(*m);
                 }
             glm::mat4 t;
-            if (actors->drawn_transform(id, t)) {
+            if (actors ? actors->drawn_transform(id, t) : portable_actors_->drawn_transform(id, t)) {
                 a.actor_axes = glm::mat3(t);
-                a.alpha = actors->drawn_alpha(id);
+                if (actors) a.alpha = actors->drawn_alpha(id);
             }
         }
         if (pt == kBloodPoint)
@@ -569,8 +589,8 @@ void SpellParticles::update(net::GameConnection& conn, std::span<const net::Spel
             }
         // A point the model turned out not to have (asked for before it loaded): point 0, as the slot's own fallback
         // would have chosen. Without its model drawn, a pointed emitter keeps to the spawn's place.
-        if (pt > 0 && pt < kBloodPoint && !a.position && actors)
-            if (auto m = point_world(*actors, id, 0)) {
+        if (pt > 0 && pt < kBloodPoint && !a.position && (actors || portable_actors_))
+            if (auto m = point_world(actors, id, 0)) {
                 a.position = glm::vec3((*m)[3]);
                 a.axes = glm::mat3(*m);
             }
@@ -733,13 +753,12 @@ std::optional<game::StageActor> SpellParticles::stage_actor(const net::GameConne
     // The points are the model's, drawn or not: a spawn not drawn this frame (the player in first person, one out of
     // view) still has them in the original, and an emitter made without a point would stay where it was made.
     a.model_known = false;
-    if (actors)
-        if (const assets::CharacterModel* model = actors->spawn_model(id)) {
-            a.model_known = true;
-            a.points = spell_points_.of(*model).mask;
-            if (auto chest = point_world(*actors, id, 1)) a.chest = glm::vec3((*chest)[3]);
-            a.particle_scale = particle_scale(*model);
-        }
+    if (const assets::CharacterModel* model = model_for(actors, id, false)) {
+        a.model_known = true;
+        a.points = spell_points_.of(*model).mask;
+        if (auto chest = point_world(actors, id, 1)) a.chest = glm::vec3((*chest)[3]);
+        a.particle_scale = particle_scale(*model);
+    }
     if (floor_) {
         // Attach 12's z: GetPlayerFloorHeight at the chest's x and y (the spawn's without a chest), from 0.1 above
         // the spawn.
@@ -880,9 +899,9 @@ void SpellParticles::update_extra(const net::GameConnection& conn, const render:
             const auto& s = it->second;
             e.world = glm::rotate(glm::translate(glm::mat4(1.0f), s.display_valid ? s.display_position : s.position),
                                   game::heading_to_yaw(s.heading), glm::vec3(0, 0, 1));
-            if (actors)
+            if (actors || portable_actors_)
                 for (std::size_t p = 0; p < points.size(); ++p)
-                    if (auto m = point_world(*actors, e.actor, static_cast<int>(p))) points[p] = glm::vec3((*m)[3]);
+                    if (auto m = point_world(actors, e.actor, static_cast<int>(p))) points[p] = glm::vec3((*m)[3]);
         }
         e.run->set_points(points);
         if (!step_extra(e, dt)) {
@@ -902,15 +921,7 @@ void SpellParticles::update_states(const net::GameConnection& conn) {
     const auto& world = conn.world();
     const game::SpellState& spells = conn.spell_state();
     const std::string& my_name = conn.character_name();
-    auto same_name = [](std::string_view a, std::string_view b) {
-        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-                   return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-               });
-    };
-    auto mine = [&](const game::BuffSlot& b) {
-        return (b.caster_id != 0 && b.caster_id == world.player_id) ||
-               (!b.caster_name.empty() && !my_name.empty() && same_name(b.caster_name, my_name));
-    };
+    auto mine = [&](const game::BuffSlot& b) { return game::buff_is_mine(b, world.player_id, my_name); };
     std::set<std::pair<std::uint32_t, std::uint32_t>> want;
     // The Options window's density for the player's spells on that spawn: none at 0.
     auto debuff = [&](const game::BuffSlot& b) {
@@ -974,10 +985,12 @@ bool SpellParticles::step_extra(ExtraEffect& e, float dt) {
 
 void SpellParticles::prepare() {
     if (renderer_) renderer_->upload_textures();
+    if (portable_) portable_->upload_textures();
 }
 
 void SpellParticles::request_textures() {
     if (renderer_) renderer_->request_textures(particles_);
+    if (portable_) portable_->request_textures(particles_);
 }
 
 void SpellParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
@@ -985,7 +998,30 @@ void SpellParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_
     if (renderer_) renderer_->draw(frame, view_proj, view, particles_, glow, {}, modern);
 }
 
+void SpellParticles::update_viewer(int effect, const glm::vec3& position, double seconds, float dt) {
+    if (effect <= 0 || particles_.empty() || static_cast<std::size_t>(effect) >= effects_.size()) return;
+    if (seconds >= viewer_next_) {
+        viewer_next_ = seconds + 4.0;
+        const game::StageActor at{1, position, 100, 6.0f};
+        const auto& fx = effects_[static_cast<std::size_t>(effect)];
+        for (int stage : {0, 2})
+            for (const auto& request : game::spawn_stage_emitters(fx, stage, 1, &at, &at, position, 3000, settings_))
+                particles_.create(request);
+        log::info("spell effect {} ({}): {} emitters", effect, fx.name, particles_.emitters().size());
+    }
+    particles_.update(dt, {});
+    prepare();
+    request_textures();
+}
+
+void SpellParticles::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj,
+                            const glm::mat4& view, bool modern) {
+    if (portable_) portable_->append(draws, view_proj, view, particles_, modern);
+}
+
 void SpellParticles::clear() {
+    portable_actors_ = nullptr;
+    viewer_next_ = 0.0;
     particles_.clear();
     extra_.clear();
     asked_projectiles_.clear();
@@ -998,7 +1034,10 @@ void SpellParticles::clear() {
 
 std::vector<game::LightSource> SpellParticles::lights(std::size_t max, const glm::vec3& camera) const {
     return game::particle_lights(
-        particles_, [this](const std::string& t) { return renderer_ ? renderer_->texture_color(t) : std::nullopt; },
+        particles_, [this](const std::string& t) {
+            if (portable_) return portable_->texture_color(t);
+            return renderer_ ? renderer_->texture_color(t) : std::nullopt;
+        },
         max, camera);
 }
 

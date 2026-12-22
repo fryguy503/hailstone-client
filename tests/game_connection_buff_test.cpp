@@ -497,6 +497,120 @@ TEST_CASE("OP_Buff with a zeroed slot_data does not wipe counters the client alr
     CHECK(spells.buffs[kSlot].empty());
 }
 
+TEST_CASE("a partial OP_BuffCreate replacing the slot's spell clears the old caster") {
+    mq_test::World w("game_connection_buff_stale_caster");
+    auto& conn = *w.conn;
+    conn.set_spell_table_for_test(curse_and_cure());
+    auto& buffs = A::spells(conn).buffs;
+    buffs.fill({});
+    const std::uint32_t me = A::world(conn).player_id;
+    constexpr std::uint32_t kSlot = 3;
+
+    // OP_Buff puts the player's own buff in the slot.
+    BuffPacket own = curse_buff(me, kSlot, 7001, 0);
+    own.buff.caster_id = me;
+    conn.receive_zone_packet_for_test(encode(own));
+    REQUIRE(buffs[kSlot].spell == 7001);
+    REQUIRE(buffs[kSlot].caster_id == me);
+
+    // A partial OP_BuffCreate (no all_buffs) puts another spell, from another caster, in the same slot.
+    BuffIcons partial;
+    partial.entity_id = me;
+    partial.all_buffs = 0;
+    partial.entries = {{kSlot, 7004, 599, 0, "Someone Else"}};
+    conn.receive_zone_packet_for_test(encode(partial, false));
+    REQUIRE(buffs[kSlot].spell == 7004);
+    CHECK(buffs[kSlot].caster_id == 0);
+    CHECK(buffs[kSlot].caster_name == "Someone Else");
+
+    // OP_Buff names the new caster; a partial OP_BuffCreate refresh of the same spell keeps its id.
+    BuffPacket known = curse_buff(me, kSlot, 7004, 0);
+    known.buff.caster_id = 42;
+    conn.receive_zone_packet_for_test(encode(known));
+    REQUIRE(buffs[kSlot].caster_id == 42);
+    partial.entries = {{kSlot, 7004, 598, 0, "Someone Else"}};
+    conn.receive_zone_packet_for_test(encode(partial, false));
+    CHECK(buffs[kSlot].spell == 7004);
+    CHECK(buffs[kSlot].caster_id == 42);
+}
+
+TEST_CASE("a same-spell refresh can change caster in either packet order") {
+    mq_test::World w("game_connection_buff_recast");
+    auto& conn = *w.conn;
+    conn.set_spell_table_for_test(curse_and_cure());
+    const auto me = A::world(conn).player_id;
+    constexpr std::uint32_t kSlot = 3;
+    auto& slot = A::spells(conn).buffs[kSlot];
+    auto packet = curse_buff(me, kSlot, 7001, 0);
+    packet.buff.caster_id = me;
+    BuffIcons partial;
+    partial.entity_id = me;
+    partial.all_buffs = 0;
+    auto refresh = [&](const char* name) {
+        partial.entries = {{kSlot, 7001, 599, 0, name}};
+        conn.receive_zone_packet_for_test(encode(partial, false));
+    };
+    conn.receive_zone_packet_for_test(encode(packet));
+    REQUIRE(slot.caster_id == me);
+    refresh("Groupie");
+    CHECK(slot.caster_id == 0);
+    CHECK(slot.caster_name == "Groupie");
+    packet.buff.caster_id = 42;
+    conn.receive_zone_packet_for_test(encode(packet));
+    refresh("gRoUpIe");
+    CHECK(slot.caster_id == 42);
+    refresh("Tester");
+    CHECK(slot.caster_id == 0);
+    CHECK(slot.caster_name == "Tester");
+    conn.receive_zone_packet_for_test(encode(packet));
+    CHECK(slot.caster_name.empty());
+    CHECK(slot.caster_id == 42);
+    refresh("Groupie");
+    refresh("Another");
+    CHECK(slot.caster_id == 0);
+    CHECK(slot.caster_name == "Another");
+
+    // OP_Buff supplies its own id field even when zero. The name is still available.
+    packet.buff.caster_id = 43;
+    conn.receive_zone_packet_for_test(encode(packet));
+    REQUIRE(slot.caster_id == 43);
+    packet.buff.caster_id = 0;
+    conn.receive_zone_packet_for_test(encode(packet));
+    CHECK(slot.caster_id == 0);
+    CHECK(slot.caster_name == "Another");
+}
+
+TEST_CASE("same-spell refreshes distinguish two other players by their spawn names") {
+    mq_test::World w("game_connection_buff_other_casters");
+    w.add(43, "Another", false, 48, {});
+    auto& conn = *w.conn;
+    conn.set_spell_table_for_test(curse_and_cure());
+    const auto me = A::world(conn).player_id;
+    constexpr std::uint32_t kSlot = 3;
+    auto& slot = A::spells(conn).buffs[kSlot];
+    auto packet = curse_buff(me, kSlot, 7001, 0);
+    packet.buff.caster_id = 12; // Groupie
+    conn.receive_zone_packet_for_test(encode(packet));
+    BuffIcons partial;
+    partial.entity_id = me;
+    partial.all_buffs = 0;
+    partial.entries = {{kSlot, 7001, 599, 0, "Another"}};
+    conn.receive_zone_packet_for_test(encode(partial, false));
+    CHECK(slot.caster_id == 0);
+    packet.buff.caster_id = 43;
+    conn.receive_zone_packet_for_test(encode(packet));
+    CHECK(slot.caster_id == 43);
+    CHECK(slot.caster_name == "Another");
+
+    slot = {};
+    conn.receive_zone_packet_for_test(encode(partial, false));
+    REQUIRE(slot.caster_name == "Another");
+    packet.buff.caster_id = 12;
+    conn.receive_zone_packet_for_test(encode(packet));
+    CHECK(slot.caster_id == 12);
+    CHECK(slot.caster_name.empty());
+}
+
 TEST_CASE("OP_BuffCreate full list preserves counters only for unchanged buff slots") {
     mq_test::World w("game_connection_buff_full_list");
     auto& conn = *w.conn;

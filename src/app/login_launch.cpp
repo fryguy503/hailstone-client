@@ -148,4 +148,18 @@ const net::ServerInfo* saved_character_world(std::span<const net::ServerInfo> se
     return match;
 }
 
+AutoPlayWorld auto_play_world(std::span<const net::ServerInfo> servers, std::string_view launcher_world_name,
+                              std::string_view saved_world, std::string_view last_played, bool box) {
+    if (!launcher_world_name.empty()) return {false, launcher_world(servers, launcher_world_name)};
+    if (box && !saved_world.empty()) return {false, saved_character_world(servers, saved_world)};
+    if (servers.empty()) return {true, nullptr};
+    const net::ServerInfo* world = box ? saved_character_world(servers, last_played) : nullptr;
+    return {false, world ? world : &servers.front()};
+}
+
+std::string box_login_character(std::string_view saved_character, std::string_view named, bool no_enter) {
+    if (no_enter) return {};
+    return std::string(named.empty() ? saved_character : named);
+}
+
 } // namespace hailstone::app

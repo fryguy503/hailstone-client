@@ -17,7 +17,7 @@
 
 struct SDL_Window;
 namespace hailstone::platform { class Window; }
-namespace hailstone::render { class VkContext; }
+namespace hailstone::render { class Renderer; class VkContext; }
 
 namespace hailstone::ui {
 
@@ -88,11 +88,14 @@ void set_picker_folder(AssetPickerView& view, std::string folder);
 // `dialog_open` disables Browse while the folder dialog is up.
 AssetPickerAction asset_picker_screen(AssetPickerView& view, bool dialog_open);
 
-// The picker's own frame loop, with the client's window and Vulkan context and no game: until the player
+// The picker's own frame loop, with the client's window and renderer and no game: until the player
 // continues with a usable folder (returned) or quits, cancels or closes the window (nullopt; view.window_closed
 // tells the last apart). `max_frames` > 0 gives up after that many frames,
 // saving the last one as PNG to `screenshot` when given (test runs).
 std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, render::VkContext& vk,
+                                                      ImGuiLayer& imgui, AssetPickerView& view, int max_frames = 0,
+                                                      const std::string& screenshot = {});
+std::optional<std::filesystem::path> run_asset_picker(platform::Window& window, render::Renderer& renderer,
                                                       ImGuiLayer& imgui, AssetPickerView& view, int max_frames = 0,
                                                       const std::string& screenshot = {});
 

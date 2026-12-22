@@ -16,6 +16,10 @@ settings from the game folder again, use [character settings import](#character-
 ```
 hailstone/
   hailstone(.exe)            the binary
+  hailstone_runtime, imgui   shipped: the shared libraries the program and its renderer both use (.dll, or lib*.so and
+                             lib*.dylib), with SDL3's; replaced by an update
+  renderers/                 shipped: the renderer modules, hailstone_vulkan, hailstone_opengl and on Windows
+                             hailstone_dx12 (docs/graphics.md "Renderer modules"); they only run with the program of the same build; replaced by an update
   shaders/                   shipped; an update replaces it
   icons/                     shipped: hailstone.png, the window and taskbar icon (hailstone-crest.png, the full crest;
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
@@ -136,7 +140,8 @@ hailstone/
                              YYYYMMDD-HHMMSS in the player's time zone, and <pid> its process id, so a run's files
                              sit together (this one first: '-' sorts before '_') and the runs come in the order they
                              started. Two runs of one process id in the same second are not told apart. The viewers
-                             write <start>-<pid>-viewer.log
+                             write <start>-<pid>-viewer.log, and a headless box (hailstone_box) starts in
+                             <start>-<pid>-box.log and moves to its character's file below, as a window does
   logs/<start>-<pid>_<character>_<server>.log
                              the run's log from its character's first zone-in on: the character's name and the
                              server's short name as the chat log's (eqlog_<character>_<server>.txt), made safe for a
@@ -144,9 +149,9 @@ hailstone/
                              of the start-up file are copied in, so it holds the whole run; the start-up file gets
                              a last line naming it. A second character or server in the same run gets a file of its
                              own (nothing copied: each file names the other); back to the first, its file is
-                             written on. Of each name (hailstone, viewer, each character's) a start keeps the newest
+                             written on. Of each name (hailstone, viewer, box, each character's) a start keeps the newest
                              5 and any written in the last day, and removes the rest. Cleanup and reports only
-                             match the run prefix with -hailstone, -viewer or _<character>_<server> before .log.
+                             match the run prefix with -hailstone, -viewer, -box or _<character>_<server> before .log.
                              Each file stops at 100 MiB with a last line saying so. Switching back preserves that
                              limit, including the lines naming the other files. The console still gets every line. Each line
                              starts with its time in the player's time zone, to the millisecond, then the level:
@@ -346,7 +351,7 @@ Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
   `ui.skip_unchanged_refreshes`;
 - the player's accessibility options: `accessibility.*` (colour vision, con labels, minimum text size, screen effects;
   docs/dev-ui.md "Accessibility");
-- what is taken only at start: `display.msaa`, `display.upscaler`, `display.ray_light`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
+- what is taken only at start: `display.renderer`, `display.msaa`, `display.upscaler`, `display.ray_light`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
   `ui.dev_windows`, `ui.perf_*`, `game.fixed_step`, `audio.enabled`, `audio.soundfont`, `audio.mix_ahead`,
   `nav.threads`, `nav.prebuild`.
 
@@ -813,7 +818,8 @@ out of the list.
 A server keeps any number of box sets in `servers/<profile>/boxsets.ini` (`core/box_sets.h`): `[Boxsets] last=` the
 set the screen shows, and a `[Set:<name>]` section per set with `pacing` (`ready` or `delay`), `delay` (seconds, at most
 600), `max_loading` (1 to 64), `launcher`, `background_fps` (0 the window's own setting, -1 paused) and
-`relaunch`, then `entryN=account|world|character|tag|flags` in order (`flags` holds `off` and `min`). A set has at
+`relaunch`, then `entryN=account|world|character|tag|flags` in order (`flags` holds `off`, `min` and `box`, the last
+starting the entry as a headless box, `hailstone_box`, instead of a window). A set has at
 most 512 entries. No password is ever in the file or in an export: each account's password stays in the system
 keyring. Until the file is first written, the accounts ticked for the old single box set (each account's `box` in `server.ini`) show
 as one set called "Box set".
@@ -827,6 +833,12 @@ While a set plays, the window that started it and each window it started talk th
 - `<account>.status`: `[Box] state, character, note, beat`, written by the started window when its state changes, and
   only then (`core/box_status.h`). The starting window writes its own too while it plays a character of the set, so
   another window's Box Set counts that character as online.
+  A headless box (`hailstone_box`) adds `stream_port`, `epoch` and `build`: where its stream link to the display
+  publishes, its run's 32 hexadecimal digits (`net/box_link.h`), and the build it runs (a display attaches only to a
+  box of its own build).
+- `display.lock` and `display.stream`: held and written by the display, the window that keeps the headless boxes'
+  copies; `display.stream` is `[Display] port`, where its stream link publishes. A box reads it only while the lock
+  is held.
 - `<account>.cmd` holds the latest `focus` or `quit` from the starting window. The child renames it to
   `<account>.cmd.reading` before reading it, so a new command can arrive while it handles the first.
   A failed read is retried. A fresh launch clears both files.
@@ -948,10 +960,12 @@ social added to an imported slot) does not stop it. Changes made after the previ
 
 ## Builds and installs
 
-A build makes the same folder at `build/hailstone/`: the binary, `shaders/`, `ui/`, `icons/`, `pictures/`, `fonts/`,
-`CHANGELOG.md`, `browser/` (with `HAILSTONE_BROWSER`), the runtime DLLs on Windows, `libMoltenVK.dylib` on macOS, and
+A build makes the same folder at `build/hailstone/`: the binary, `renderers/`, `shaders/`, `ui/`, `icons/`, `pictures/`,
+`fonts/`, `CHANGELOG.md`, `browser/` (with `HAILSTONE_BROWSER`), the runtime DLLs on Windows, `libMoltenVK.dylib` on macOS, and
 the example plugin in `plugins/`. Run it as `build/hailstone/hailstone`; it keeps its `hailstone.ini`, logs and
-servers beside the binary. The tools (`pfsdump`, `hailstone_check` ...) and the tests stay in `build/`.
+servers beside the binary. `hailstone_box` (a character played without a window; docs/research/headless-boxes.md, in
+progress) is built beside it and shares that folder. The tools (`pfsdump`, `hailstone_check` ...) and the tests stay
+in `build/`.
 
 The server plugins (projecthailstone/hailstone-nms; Project Triune's, private) are add-ons (docs/addons.md). Cloned
 into `plugins/nms/` or `plugins/projecttriune/`, each builds into `build/hailstone/plugins/` and its tests join
@@ -961,9 +975,9 @@ into `plugins/nms/` or `plugins/projecttriune/`, each builds into `build/hailsto
 
 `cmake --install build --prefix <dir>` writes the shipped parts only:
 
-- `<dir>/hailstone(.exe)`, `shaders/`, `ui/`, `icons/`, `pictures/`, `fonts/`, `CHANGELOG.md`;
+- `<dir>/hailstone(.exe)`, `renderers/`, `shaders/`, `ui/`, `icons/`, `pictures/`, `fonts/`, `CHANGELOG.md`;
 - `browser/` (about 390 MB on Linux with `libcef.so` stripped);
-- the shared libraries the build made (SDL3 when fetched), found through an rpath of the binary's folder;
+- the shared libraries the build made (`hailstone_runtime`, `imgui`, and SDL3 when fetched), found through an rpath of the binary's folder;
 - on macOS, `libMoltenVK.dylib` and its `MoltenVK-LICENSE.txt`, loaded from beside the binary
   (`platform::bundled_vulkan_library`).
 

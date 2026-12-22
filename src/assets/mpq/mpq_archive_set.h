@@ -107,8 +107,11 @@ private:
 // The process's archive folder, its locale (empty: as open() picks) and CASC install: the texture pack's
 // m2/assets.txt, set when the pack changes (assets/m2/m2_models.h pack_archives). Setting it opens nothing:
 // mpq_archives() opens the archives the first time something asks, on that thread, and keeps them until the setting
-// changes. Null when neither a folder nor an install is set, or they do not open (logged once per setting).
+// changes; the setting before stays open too, so going back to it opens nothing again. Null when neither a folder
+// nor an install is set, or they do not open (logged once per setting).
 void set_mpq_folder(const std::filesystem::path& folder, std::string_view locale = {}, const CascFolder& casc = {});
 std::shared_ptr<const MpqArchiveSet> mpq_archives();
+// No setting, and neither setting's archives kept (a test's, before its folder goes: they stay mapped while kept).
+void close_mpq_archives();
 
 } // namespace hailstone::assets

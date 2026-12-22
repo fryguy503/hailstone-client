@@ -240,6 +240,7 @@ std::string escape(std::string_view text) {
 constexpr int kNameLink = 1001;
 constexpr int kAchievementLink = 1002;
 constexpr int kChatGroupLink = 1003;
+void link_clicked(UiHost& h, int kind, std::string_view data); // (below)
 
 // STML's attribute parser does not decode entities. Hex keeps the exact received
 // metadata out of markup syntax, including quotes and literal entity-like text.
@@ -2965,6 +2966,8 @@ int ChatMenu(lua_State* L) {
     const int tab = modern ? manager_int(L, 1, 1, kMaxChatWindows).value_or(0) : up_window(L, 1) + 1;
     if (!valid_slot(tab) || !used(tab - 1)) return 0;
     const ImVec2 mp = ui_mouse_pos();
+    // A box shown: its menu, opened in the box (it owns the chat settings the menu changes).
+    if (h.box_chat_menu && h.box_chat_menu(tab, modern, mp.x, mp.y)) return 0;
     h.open_menu(mp.x, mp.y, chat_context_rows(tab, modern ? ChatMenuStyle::Shortcuts : ChatMenuStyle::Full));
     return 0;
 }
@@ -3363,20 +3366,17 @@ int ChatLink(lua_State* L) {
         if (it != rows.end() && it->line->seq == seq) h.chat->toggle_chat_group(*it->line);
         return 0;
     }
-    if (luaL_checkinteger(L, 2) == kAchievementLink) {
-        std::size_t length = 0;
-        const char* data = luaL_checklstring(L, 3, &length);
-        if (const auto metadata = achievement_link_metadata(std::string_view(data, length)); metadata && h.conn)
-            h.conn->inspect_achievement_link(*metadata, ImGui::GetIO().KeyShift); // the request's u8 (0x656640)
-        return 0;
-    }
     if (luaL_checkinteger(L, 2) == kNameLink) {
-        open_tell(luaL_checkstring(L, 3));
+        open_tell(luaL_checkstring(L, 3)); // (the chat input's: the display's)
         return 0;
     }
-    if (luaL_checkinteger(L, 2) != 27) return 0;
-    if (auto link = game::parse_item_link(game::stml_link_tag(luaL_checkstring(L, 3))); link && h.click_link)
-        h.click_link(*link);
+    const int kind = static_cast<int>(luaL_checkinteger(L, 2));
+    if (kind != kAchievementLink && kind != 27) return 0;
+    std::size_t length = 0;
+    const char* data = luaL_checklstring(L, 3, &length);
+    // A box shown: the link asks the server through the box, whose windows show the answer.
+    if (h.box_chat_link && h.box_chat_link(kind, std::string(data, length))) return 0;
+    link_clicked(h, kind, std::string_view(data, length));
     return 0;
 }
 
@@ -3962,11 +3962,11 @@ void capture_chat_layout(const ui::UiIni& active, ui::UiIni& snapshot) {
     if (manager().ini == &active) save_manager(snapshot);
 }
 
-void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::path& user_dir, bool profile_change) {
-    state().host = &host; // the host the layout is for (the Lua functions may not be registered yet)
-    // The user colours are the character's: read again from its chat.ini.
-    state().chat_ini = CharacterFiles{user_dir}.chat_ini();
-    state().colors_loaded = false;
+namespace {
+
+// The chat windows' layout read from `ini` ([ChatManager]); the chat history restored from `history` when given (a
+// character's layout, not a box's: the display keeps the lines it has).
+void load_manager(ui::UiIni& ini, UiHost& host, bool profile_change, const std::filesystem::path* history) {
     ChatManager& m = manager();
     std::unordered_map<std::uint32_t, std::uint64_t> old_windows;
     if (profile_change && host.chat)
@@ -4109,7 +4109,7 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
         int mode = num(std::format("SpellHitMode{}", i), 0);
         if (mode >= 0 && mode < 3) m.spell_hit_modes[i] = mode;
     }
-    restore_chat_history(host, CharacterFiles{user_dir}.chat_history());
+    if (history) restore_chat_history(host, *history);
     if (host.chat) {
         if (profile_change) {
             // The new tabs have new serials. Move visible scrollback to their current routes and leave lines
@@ -4128,6 +4128,69 @@ void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::pat
     ++m.serial;
     sync_font_faces(true); // (a new character: the client loads its tabs' faces)
 }
+
+// A chat link that asks the server (an item's, an achievement's) acted on: the window's, or a box's sent to it.
+void link_clicked(UiHost& h, int kind, std::string_view data) {
+    if (kind == kAchievementLink) {
+        if (const auto metadata = achievement_link_metadata(data); metadata && h.conn)
+            h.conn->inspect_achievement_link(*metadata, ImGui::GetIO().KeyShift); // the request's u8 (0x656640)
+        return;
+    }
+    if (kind != 27) return;
+    if (auto link = game::parse_item_link(game::stml_link_tag(std::string(data))); link && h.click_link)
+        h.click_link(*link);
+}
+
+} // namespace
+
+void chat_layout_loaded(ui::UiIni& ini, UiHost& host, const std::filesystem::path& user_dir, bool profile_change) {
+    state().host = &host; // the host the layout is for (the Lua functions may not be registered yet)
+    // The user colours are the character's: read again from its chat.ini.
+    state().chat_ini = CharacterFiles{user_dir}.chat_ini();
+    state().colors_loaded = false;
+    const std::filesystem::path history = CharacterFiles{user_dir}.chat_history();
+    load_manager(ini, host, profile_change, &history);
+}
+
+std::uint64_t UiApi::chat_layout_revision() const { return manager().settings_revision; }
+
+std::vector<std::pair<std::string, std::string>> UiApi::chat_layout() const {
+    ui::UiIni ini;
+    save_manager(ini);
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const std::string& key : ini.file().keys("ChatManager"))
+        out.emplace_back(key, ini.file().get("ChatManager", key).value_or(""));
+    return out;
+}
+
+void take_chat_layout(UiHost& host, const std::vector<std::pair<std::string, std::string>>& entries) {
+    // Kept in an ini of its own, never saved: the box saves the character's (what the display changes here meanwhile
+    // goes nowhere, and the box's next layout replaces it).
+    static ui::UiIni fed;
+    fed = ui::UiIni();
+    for (const auto& [key, value] : entries) fed.put("ChatManager", key, value);
+    state().host = &host;
+    load_manager(fed, host, true, nullptr);
+    // The lines held already (the box's backlog, sent as it attached, before its layout came) were routed by the
+    // display's own windows: routed again by the box's, so each is in the tab the box's layout gives it (a tab that
+    // takes only the plugins' and scripts' output among them).
+    if (host.chat && !host.chat->lines.empty()) {
+        std::vector<ui::ChatLine> held(host.chat->lines.begin(), host.chat->lines.end());
+        host.chat->lines.clear();
+        for (auto& line : held) {
+            line.window = 0;
+            host.chat->lines.append(std::move(line), host.chat->max_lines);
+        }
+        sync_lines(*host.chat);
+    }
+    core::ui_revision::bump(core::ui_revision::Source::Chat);
+}
+
+void open_chat_menu(UiHost& host, int tab, bool modern, float x, float y) {
+    host.open_menu(x, y, chat_context_rows(tab, modern ? ChatMenuStyle::Shortcuts : ChatMenuStyle::Full));
+}
+
+void chat_link(UiHost& host, int kind, const std::string& data) { link_clicked(host, kind, data); }
 
 void request_chat_link_all(std::vector<std::string> tags) {
     if (tags.empty()) return;

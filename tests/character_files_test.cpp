@@ -11,6 +11,7 @@
 
 #include "seed_defaults.h"
 #include "core/character_files.h"
+#include "core/file_writer.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
 #include "ui/ui_ini.h"
@@ -136,6 +137,40 @@ TEST_CASE("Character files: the UI ini is seeded from the asset folder and saved
     CHECK(saved.get_int("ActionsWindow", "Show", -1) == 0);
     CHECK(saved.get_int("PlayerWindow", "XPosWindowed", -1) == 12);
     CHECK(snapshot(game_root.path) == before);
+}
+
+TEST_CASE("Character files: a read-only UI ini writes nothing, and its changes are dropped when it ends") {
+    // A window showing a headless box has the box's character's UI.ini: the box writes it (at its exit and camp),
+    // and the window's copy wrote the window's idea of the box's windows over it.
+    TempDir game_root("game"), data("data");
+    fake_asset_folder(game_root.path);
+    GameDir game(game_root.path);
+    CharacterFiles files = character_files("nms-dev-server", "NMS Dev Server", "Gennro", data.path / "servers");
+    ui::UiIni ini;
+    ini.load(*game.find("defaults.ini"), files.ui_ini(), *game.find("UI_Gennro_NMS Dev Server.ini"));
+    ini.store_shown(ui::window_ini_info("ActionsWindow"), true);
+    REQUIRE(ini.save());
+    REQUIRE(core::file_writer().flush(files.ui_ini()));
+    // The box saves the window hidden.
+    {
+        IniFile box;
+        REQUIRE(box.load(files.ui_ini()));
+        box.set("ActionsWindow", "Show", "0");
+        REQUIRE(box.save(files.ui_ini()));
+    }
+    ini.set_read_only(true);
+    ini.store_shown(ui::window_ini_info("ActionsWindow"), false);
+    ini.store_shown(ui::window_ini_info("ActionsWindow"), true); // (the window's copy: shown)
+    CHECK_FALSE(ini.save());
+    CHECK_FALSE(ini.save_if_due(std::chrono::steady_clock::now() + std::chrono::hours(1)));
+    CHECK(ini.save_now());
+    // Writable again (the window's own character): what it changed meanwhile is not written.
+    ini.set_read_only(false);
+    CHECK_FALSE(ini.dirty());
+    CHECK_FALSE(ini.save());
+    IniFile saved;
+    REQUIRE(saved.load(files.ui_ini()));
+    CHECK(saved.get_int("ActionsWindow", "Show", -1) == 0);
 }
 
 TEST_CASE("Character files: a test login never writes into a saved profile of another server") {

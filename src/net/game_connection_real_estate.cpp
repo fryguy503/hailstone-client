@@ -274,7 +274,7 @@ bool GameConnection::handle_real_estate(const AppPacket& p) {
         // ItemClient::CreateItemClient then CItemDisplayManager::ShowItem.
         auto v = decode_re_inspect(p);
         if (!v) return bad();
-        item_displays_.push_back(std::move(*v));
+        queue_item_display(std::move(*v));
         return true;
     }
     case kOpReOffer: {
@@ -288,7 +288,7 @@ bool GameConnection::handle_real_estate(const AppPacket& p) {
         Confirmation c;
         c.id = kConfirmRealEstateOffer;
         std::vector<std::string> args{what, v->text0c};
-        c.text = strings_.format(0x1dd4, args);
+        c.text = files_->strings.format(0x1dd4, args);
         c.offer = p;
         c.timeout_ms = 300000;
         ask(std::move(c));
@@ -805,7 +805,7 @@ void GameConnection::placement_set_mode(int mode) {
     if (placement_.set_mode(mode)) {
         system(game::place_mode_name(placement_.mode()));
     } else if (mode >= 0) {
-        system(5270, {strings_.format(game::place_mode_name(mode), std::vector<std::string>{})});
+        system(5270, {files_->strings.format(game::place_mode_name(mode), std::vector<std::string>{})});
     }
 }
 

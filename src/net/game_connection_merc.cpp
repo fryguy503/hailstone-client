@@ -85,7 +85,7 @@ struct GameConnection::MercLink : game::MercHooks {
         const auto entry = c.alt_currencies_.find(id);
         const auto name_id = entry != c.alt_currencies_.end() && entry->second.entry.sub_id == 1 && entry->second.entry.name_id
                                  ? entry->second.entry.name_id : id;
-        return c.strings_.db_string(name_id, plural ? 0x12 : 0x11);
+        return c.files_->strings.db_string(name_id, plural ? 0x12 : 0x11);
     }
     void report_upkeep_charged(std::uint8_t alt) override {
         chat(game::merc_upkeep_charged_text(c.merc_, alt != 0, currency(c.merc_.active.alt_upkeep_cost >= 2)), -1);
@@ -99,7 +99,7 @@ struct GameConnection::MercLink : game::MercHooks {
     void confirm(std::uint32_t eqstr, std::int32_t, std::int32_t) override {
         Confirmation q;
         q.id = kConfirmMercDismiss;
-        q.text = c.strings_.format(eqstr, std::vector<std::string>{});
+        q.text = c.files_->strings.format(eqstr, std::vector<std::string>{});
         c.ask(std::move(q)); // queued behind an open question, as every other one is
     }
 };
@@ -348,7 +348,7 @@ bool GameConnection::merc_command(std::string_view handler, const std::string& a
         return true;
     }
     if (handler == "Cmd_stance") {
-        game::merc_stance_command(merc_, args, [&](std::uint32_t stance) { return strings_.db_string(stance, 24); }, link);
+        game::merc_stance_command(merc_, args, [&](std::uint32_t stance) { return files_->strings.db_string(stance, 24); }, link);
         return true;
     }
     if (handler == "Cmd_mercassist") {

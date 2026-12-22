@@ -234,6 +234,7 @@ try {
         '-S', $source, '-B', $build, '-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$ninja", '-DCMAKE_BUILD_TYPE=Release'
         '-U', 'HAILSTONE_*', '-U', 'FETCHCONTENT_SOURCE_DIR_*'
         '-DHAILSTONE_BROWSER=ON', '-DHAILSTONE_BUILD_TESTS=ON', '-DHAILSTONE_MANAGED_UPDATES=ON'
+        '-DHAILSTONE_RENDER_DX12=ON', '-DHAILSTONE_RENDER_OPENGL=ON'
         '-DHAILSTONE_ALLOW_IN_EQ_FOLDER=OFF', '-DHAILSTONE_SANITIZE=OFF'
         '-DHAILSTONE_UPDATE_FEED=', '-DHAILSTONE_PROJECT_PAGE=https://github.com/fryguy503/hailstone-client'
         "-DHAILSTONE_RELEASE_VERSION_OVERRIDE=$version", "-DHAILSTONE_UPDATE_KEY=$PublicKey"
@@ -289,7 +290,8 @@ foreach ($entry in Get-ChildItem -LiteralPath $stage -Recurse -Force) {
         throw "The runtime stage contains an unexpected link or hidden package entry at $($entry.FullName)."
     }
 }
-foreach ($binary in 'hailstone.exe', 'SDL3.dll', 'zlib1.dll', 'browser/hailstone-web.exe', 'browser/libcef.dll') {
+foreach ($binary in 'hailstone.exe', 'hailstone_runtime.dll', 'imgui.dll', 'renderers/hailstone_vulkan.dll',
+        'renderers/hailstone_dx12.dll', 'renderers/hailstone_opengl.dll', 'SDL3.dll', 'zlib1.dll', 'browser/hailstone-web.exe', 'browser/libcef.dll') {
     Assert-X64Binary (Join-Path $stage $binary)
 }
 $binaryText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $stage 'hailstone.exe')))
@@ -318,7 +320,8 @@ if ($TestInstaller) {
 }
 
 $helperStage = (New-Item -ItemType Directory -Path (Join-Path $output 'helper')).FullName
-$helperFiles = @($bootstrapHelper, (Join-Path $stage 'SDL3.dll'), (Join-Path $stage 'zlib1.dll'))
+$helperFiles = @($bootstrapHelper, (Join-Path $stage 'hailstone_runtime.dll'), (Join-Path $stage 'imgui.dll'),
+    (Join-Path $stage 'SDL3.dll'), (Join-Path $stage 'zlib1.dll'))
 $helperFiles += @('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll' | ForEach-Object {
     Join-Path $crt[0].FullName $_
 })

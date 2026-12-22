@@ -482,7 +482,7 @@ struct PackSet {
 };
 
 // Chooses which animation of a set a spawn's current play of a slot is: one per play, the same however often it
-// is asked during that play (render/actor_renderer.cpp keeps each spawn's counts).
+// is asked during that play (render/actor_packs.h SpawnPackPlays keeps each spawn's counts, for either renderer).
 class PackChooser {
 public:
     virtual ~PackChooser() = default;
@@ -751,21 +751,19 @@ class SharedCharacterCache;
 class CharacterLookups {
 public:
     using Names = std::shared_ptr<const std::vector<std::string>>;
-    CharacterLookups() : parent_(current_) { current_ = this; }
+    CharacterLookups();
     ~CharacterLookups();
     CharacterLookups(const CharacterLookups&) = delete;
     CharacterLookups& operator=(const CharacterLookups&) = delete;
     // The names so far, sorted.
     Names names() const;
-    static bool active() { return current_ != nullptr; }
-    static void note(char table, std::string_view name) {
-        if (current_) current_->note_one(table, name);
-    }
+    static bool active();
+    static void note(char table, std::string_view name);
     static void note(const Names& names);
 
 private:
     void note_one(char table, std::string_view name);
-    // Visible here so other translation units need no dynamic TLS initialization wrapper.
+    // Lookups by the host and the scene module share the same per-thread chain.
     static constinit thread_local CharacterLookups* current_;
     CharacterLookups* parent_;
     std::unordered_set<std::string> names_;

@@ -29,7 +29,8 @@ tools=$(cd "$(dirname "$0")" && pwd -P)
 launcher=$tools/msvc_launcher.sh
 release+=("-DCMAKE_C_COMPILER_LAUNCHER=$launcher" "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher"
           "-DCMAKE_C_LINKER_LAUNCHER=$launcher" "-DCMAKE_CXX_LINKER_LAUNCHER=$launcher"
-          "-DCMAKE_PROJECT_hailstone_INCLUDE=$tools/msvc_archiver.cmake")
+          "-DCMAKE_PROJECT_hailstone_INCLUDE=$tools/msvc_archiver.cmake" "-DHAILSTONE_FXC=$tools/fxc.sh"
+          -DHAILSTONE_RENDER_DX12=ON)
 if [ ! -f "$build/CMakeCache.txt" ]; then
     CC=cl CXX=cl cmake -S "$src" -B "$build" -G Ninja -DCMAKE_SYSTEM_NAME=Windows "${release[@]}" "$@"
 else

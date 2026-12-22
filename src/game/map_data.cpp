@@ -379,17 +379,21 @@ std::string MapView::layer_text(int layer) const {
     return out;
 }
 
-bool MapView::line_shown(const MapLine& l, std::optional<float> feet) const {
-    if (!layer_shown(l.layer)) return false;
+bool MapView::passes_height_filter(float a, float b, std::optional<float> feet) const {
     if (!z_filter || !feet) return true;
-    float lo = *feet - static_cast<float>(min_z), hi = *feet + static_cast<float>(max_z);
-    return !((l.start.z < lo && l.end.z < lo) || (hi < l.start.z && hi < l.end.z));
+    return std::max(a, b) >= *feet - static_cast<float>(min_z) && std::min(a, b) <= *feet + static_cast<float>(max_z);
+}
+
+bool MapView::z_shown(float a, float b, std::optional<float> feet) const {
+    return passes_height_filter(a, b, feet) && (!auto_z_hide || z_fade(a, b, feet) > 0.0f);
+}
+
+bool MapView::line_shown(const MapLine& l, std::optional<float> feet) const {
+    return layer_shown(l.layer) && z_shown(l.start.z, l.end.z, feet);
 }
 
 bool MapView::label_shown(const MapLabel& l, std::optional<float> feet) const {
-    if (!layer_shown(l.layer)) return false;
-    if (!z_filter || !feet) return true;
-    return *feet - static_cast<float>(min_z) <= l.pos.z && l.pos.z <= *feet + static_cast<float>(max_z);
+    return layer_shown(l.layer) && z_shown(l.pos.z, l.pos.z, feet);
 }
 
 float MapView::z_fade(float a, float b, std::optional<float> feet) const {
@@ -399,6 +403,7 @@ float MapView::z_fade(float a, float b, std::optional<float> feet) const {
     const float d = above ? lo - *feet : hi < *feet ? *feet - hi : 0.0f;
     const float r = static_cast<float>(std::max(above ? auto_z_above : auto_z_below, 1));
     if (d <= r) return 1.0f;
+    if (auto_z_hide) return 0.0f;
     return std::max(kAutoZFloor, 1.0f - (1.0f - kAutoZFloor) * (d - r) / (2.0f * r));
 }
 

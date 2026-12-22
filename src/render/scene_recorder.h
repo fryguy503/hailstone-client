@@ -33,7 +33,7 @@ namespace hailstone::render {
 class SceneRecorder {
 public:
     explicit SceneRecorder(VkContext& vk, bool scene = true);
-    ~SceneRecorder();
+    virtual ~SceneRecorder();
     SceneRecorder(const SceneRecorder&) = delete;
     SceneRecorder& operator=(const SceneRecorder&) = delete;
 
@@ -41,7 +41,7 @@ public:
     // jobs are recorded into secondary command buffers (the scene's recorder tells the VkContext so). The frame slot's
     // buffers from kFramesInFlight frames ago are done with (its fence was waited for) and are reset. Each recorder
     // has buffers of its own, so two recorders may both be used in one frame.
-    bool begin_frame(const FrameInfo& frame, bool enabled);
+    virtual bool begin_frame(const FrameInfo& frame, bool enabled);
     bool active() const { return active_; }
 
     // A rendering the jobs draw into: its attachments for the secondary buffers' inheritance (asked when they are
@@ -57,14 +57,14 @@ public:
     using Job = std::function<void(const FrameInfo& frame)>;
     // Queues `job` in `lane`, to be recorded with a FrameInfo whose cmd is a secondary command buffer inside the
     // current target's rendering; inactive, runs it now on `frame`.
-    void add(const FrameInfo& frame, const void* lane, Job job);
+    virtual void add(const FrameInfo& frame, const void* lane, Job job);
     // Names the jobs queued since the last call (nullptr leaves them unnamed): each is recorded inside a capture
     // tool's label of that name (render/debug_labels.h), in its own buffer, as a label may not span buffers.
     // `name` has static storage. Inactive, nothing is queued and this does nothing.
-    void label(const char* name);
+    virtual void label(const char* name);
     // Records the queued jobs and executes them into frame.cmd, in the order they came. Call before the scene's
     // rendering ends (VkContext::begin_translucent, begin_overlay) and before anything the jobs read changes.
-    void flush(const FrameInfo& frame);
+    virtual void flush(const FrameInfo& frame);
 
     // For several renderings: record() records every queued job (on the workers), execute() puts the buffers of one
     // target into frame.cmd in the order their jobs came (inside that target's rendering, begun with secondary

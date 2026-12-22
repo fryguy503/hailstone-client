@@ -421,6 +421,22 @@ std::optional<DisciplineTimer> decode_discipline_timer(const AppPacket& p) {
     });
 }
 
+AppPacket encode(const LinkedReuse& v) {
+    ByteWriter w;
+    w.le(v.timer_id);
+    w.le(v.end_time);
+    w.le(v.start_time);
+    return make_packet(Op::LinkedReuse, std::move(w));
+}
+
+AppPacket encode(const DisciplineTimer& v) {
+    ByteWriter w;
+    w.le(v.timer_id);
+    w.le(v.seconds);
+    w.le<std::uint32_t>(0);
+    return make_packet(Op::DisciplineTimer, std::move(w));
+}
+
 AppPacket encode(const BlockedBuffs& v, bool remove) {
     ByteWriter w;
     for (int k = 0; k < kBlockedBuffSlots; ++k)

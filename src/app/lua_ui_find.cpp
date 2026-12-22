@@ -252,7 +252,9 @@ int FindCategories(lua_State* L) {
 int FindNpcTarget(lua_State* L) {
     UiHost& h = host_up(L);
     const auto observation = observed_actor(L, h);
-    plugin::cxx_guard(L, [&] { if (observation) h.conn->set_target(observation->actor.id); });
+    plugin::cxx_guard(L, [&] {
+        if (observation && (!h.box_target || !h.box_target(observation->actor.id))) h.conn->set_target(observation->actor.id);
+    });
     lua_pushboolean(L, observation.has_value());
     return 1;
 }

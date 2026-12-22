@@ -448,6 +448,7 @@ void emit_box_sets(Out& o, const ui::LoginView& v) {
             o.str("tag", e.tag);
             o.boolean("on", e.on);
             o.boolean("minimized", e.minimized);
+            o.boolean("headless", e.headless);
             o.boolean("saved", a != nullptr);
             o.boolean("passwordSaved", a && a->save_password && keyring);
             o.boolean("online", ui::box_online(v, e.username));
@@ -767,6 +768,7 @@ std::vector<int> index_list(lua_State* L, int arg, std::size_t n) {
 bool set_box_entry(lua_State* L, ui::LoginView& v, BoxEntry& e, std::string_view key, int arg) {
     if (key == "on") e.on = lua_toboolean(L, arg) != 0;
     else if (key == "minimized") e.minimized = lua_toboolean(L, arg) != 0;
+    else if (key == "headless") e.headless = lua_toboolean(L, arg) != 0;
     else if (key == "tag") e.tag = clean_box_tag(luaL_optstring(L, arg, ""));
     else if (key == "world") {
         e.world = luaL_optstring(L, arg, "");
@@ -871,7 +873,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
         BoxEntry* e = entry_at(2);
         if (!e || !set_box_entry(L, v, *e, luaL_checkstring(L, 3), 4)) return false;
     } else if (what == "boxEntriesSet") {
-        // several at once: on, minimized, tag, or "remove"
+        // several at once: on, minimized, headless, tag, or "remove"
         if (!set) return false;
         auto list = index_list(L, 2, set->entries.size());
         const std::string_view key = luaL_checkstring(L, 3);
@@ -880,7 +882,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
             std::sort(list.rbegin(), list.rend());
             for (const int i : list) set->entries.erase(set->entries.begin() + i);
             b.copy_to.clear();
-        } else if (key == "on" || key == "minimized" || key == "tag") {
+        } else if (key == "on" || key == "minimized" || key == "headless" || key == "tag") {
             for (const int i : list) set_box_entry(L, v, set->entries[static_cast<std::size_t>(i)], key, 4);
         } else {
             return false;
@@ -974,8 +976,9 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //                      launcher, backgroundFps (0 the windows' own, -1 draw nothing), relaunch
 //   "boxEntryAdd", account [, character]  add a saved account (playing what it played last, or that character);
 //                      "boxEntryRemove", i; "boxEntryMove", i, to
-//   "boxEntrySet", i, key, value  entry i's on, minimized, tag, world, or character ("" stop at character select)
-//   "boxEntriesSet", {i...}, key, value  several entries' on, minimized or tag; key "remove" takes them out
+//   "boxEntrySet", i, key, value  entry i's on, minimized, headless, tag, world, or character ("" stop at character
+//                                 select)
+//   "boxEntriesSet", {i...}, key, value  several entries' on, minimized, headless or tag; key "remove" takes them out
 //   "boxImport", text  add the sets in pasted text (an export: boxExport)
 //   "boxPlay"          play the picked set (boxReady)
 //   "boxCopy", from, {to...}, parts  copy entry from's character's settings to the others' (core/character_copy.h
@@ -1280,11 +1283,15 @@ int LoginDo(lua_State* L) {
 
 // ---------------------------------------------------------------- box set launch
 
-// view = hs.BoxLaunch([revision])   -- the box set launched from this window (app/box_launcher.h), on any screen;
-// nil when there is none. revision: as hs.LoginScreen's.
-// view: revision, set (its name), queued (windows still wait: Stop can go), waiting, loading, inWorld, failed,
+// view = hs.BoxLaunch([revision])   -- the box set's windows (app/box_view.h): this window's launch's, then the
+// set's others that run, whichever window started them; on any screen; nil when there are none. revision: as hs.LoginScreen's.
+// view: revision, set (its name), queued (windows still wait: Stop can go), canAttach (this window can show a box:
+//   a display login, not a window playing a character of its own), waiting, loading, inWorld, failed,
 //   rows {username, character, world, tag, state ("waiting", "starting", "loggingIn", "retrying", "serverSelect",
-//   "characterSelect", "entering", "inWorld", "atLogin", "exited", "crashed"), note, self (this window), running,
+//   "characterSelect", "entering", "inWorld", "camping", "atLogin", "exited", "crashed"), note, self (this window), running,
+//   headless (a headless box: "focus" shows it here), shown (this window shows it), linked (a headless box this
+//   window reaches: "camp" and "enter" work), attachable ("focus" attaches to it now: a running box in the world,
+//   not shown, from a display login; ui::box_attach_row), setCharacter (the set's entry's character, "" none),
 //   launches}.
 int BoxLaunch(lua_State* L) {
     UiHost& h = host_of(L);
@@ -1296,6 +1303,7 @@ int BoxLaunch(lua_State* L) {
     return push_view(L, 1, [&v](auto& o) {
         o.str("set", v.set);
         o.boolean("queued", v.queued);
+        o.boolean("canAttach", v.can_show);
         o.integer("waiting", v.waiting);
         o.integer("loading", v.loading);
         o.integer("inWorld", v.in_world);
@@ -1312,6 +1320,11 @@ int BoxLaunch(lua_State* L) {
             o.str("note", r.note);
             o.boolean("self", r.self);
             o.boolean("running", r.running);
+            o.boolean("headless", r.headless);
+            o.boolean("shown", r.shown);
+            o.boolean("linked", r.linked);
+            o.boolean("attachable", ui::box_attach_row(v, r.character) == static_cast<int>(i));
+            o.str("setCharacter", r.set_character);
             o.integer("launches", r.launches);
             o.close(i);
         }
@@ -1319,10 +1332,12 @@ int BoxLaunch(lua_State* L) {
     });
 }
 
-// ok = hs.BoxLaunchDo(action [, i]): the launch's buttons. "focus", i brings window i to the front; "relaunch", i
+// ok = hs.BoxLaunchDo(action [, i]): the launch's buttons. "focus", i brings window i to the front (a headless box's
+// row: this window shows it, step 3d; "hide" shows it no more); "relaunch", i
 // starts a window that ended (or was left out) again; "skip", i leaves a waiting one out; "close", i closes one (in
-// the world it camps to the desktop); "stop" starts no more; "closeAll" closes every window but this one; "clear"
-// puts away a launch that has ended. False when there is no launch or no such row.
+// the world a window camps to the desktop, a box exits); "stop" starts no more; "closeAll" closes every window but this one; "clear"
+// puts away a launch that has ended; "camp", i camps a linked box to character select; "enter", i has a linked box
+// enter its set's character (camping out first when it plays another). False when there is no launch or no such row.
 int BoxLaunchDo(lua_State* L) {
     UiHost& h = host_of(L);
     if (!h.box_launch || plugin_window() || !h.trusted_ui) {
@@ -1340,8 +1355,12 @@ int BoxLaunchDo(lua_State* L) {
     else if (what == "stop") action = A::Stop;
     else if (what == "closeAll") action = A::CloseAll;
     else if (what == "clear") action = A::Clear;
+    else if (what == "hide") action = A::Hide;
+    else if (what == "camp") action = A::Camp;
+    else if (what == "enter") action = A::Enter;
     else return luaL_error(L, "hs.BoxLaunchDo: no action %s", lua_tostring(L, 1));
-    const bool needs_row = *action == A::Focus || *action == A::Relaunch || *action == A::Skip || *action == A::Close;
+    const bool needs_row = *action == A::Focus || *action == A::Relaunch || *action == A::Skip || *action == A::Close ||
+                           *action == A::Camp || *action == A::Enter;
     const bool ok = !needs_row || i >= 0;
     if (ok) h.box_launch_action = {static_cast<int>(*action), i};
     lua_pushboolean(L, ok);

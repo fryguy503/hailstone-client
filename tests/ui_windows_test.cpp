@@ -21,6 +21,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "ui/dev_screens.h"
 #include "seed_defaults.h"
 #include "game/accessibility.h"
 #include "lua_ui_api_mock.h"
@@ -419,6 +420,60 @@ TEST_CASE("Group role menus: self, member rows, permissions and confirmed role c
     CHECK_FALSE(t.host.menus[0].rows[3].enabled);
     CHECK_FALSE(t.api->menu_click(0, 1));
 
+    // A member a box plays, which the display can show now: Attach first, under the heading (Hailstone's own). The
+    // menu reads the display's "box_attachable" option (its own in a window, sent to a shown box's windows) and sets
+    // it to attach: here the host answers it from a launch as ClientApp::option_choices does.
+    ui::BoxLaunchView launch;
+    launch.set = "Raid";
+    ui::BoxLaunchRow box;
+    box.username = "acct1";
+    box.character = "member"; // (any case)
+    box.state = "inWorld";
+    box.running = box.headless = true;
+    launch.rows = {ui::BoxLaunchRow{}, box};
+    std::optional<std::pair<std::string, int>> set;
+    t.host.option_choices = [&](std::string_view o) {
+        return o == "box_attachable" ? ui::box_attachable_names(launch) : std::vector<std::string>{};
+    };
+    t.host.set_option = [&](std::string_view o, int v) { set = {std::string(o), v}; };
+    CHECK(ui::box_attachable_names(launch) == std::vector<std::string>{"", "member"}); // (by row)
+    REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "right"));
+    REQUIRE(t.host.menus.size() == 1);
+    REQUIRE(t.host.menus[0].rows.size() == 6);
+    CHECK(t.host.menus[0].rows[0].text == "Member");
+    CHECK(t.host.menus[0].rows[1].text == "Attach to Member");
+    CHECK(t.host.menus[0].rows[1].enabled);
+    t.host.menus[0].rows[1].act();
+    REQUIRE(set);
+    CHECK(set->first == "box_attachable");
+    CHECK(set->second == 1); // its launch row
+    // Not when it cannot be attached to now: shown already, a window rather than a box, out of the world, this
+    // window's own row, or the display a normal login.
+    const auto attach_offered = [&] {
+        REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "right"));
+        return t.host.menus[0].rows[1].text.starts_with("Attach");
+    };
+    launch.rows[1].shown = true;
+    CHECK_FALSE(attach_offered());
+    launch.rows[1].shown = false;
+    launch.rows[1].headless = false;
+    CHECK_FALSE(attach_offered());
+    launch.rows[1].headless = true;
+    launch.rows[1].state = "characterSelect";
+    CHECK_FALSE(attach_offered());
+    launch.rows[1].state = "camping";
+    CHECK(attach_offered());
+    launch.rows[1].self = true;
+    CHECK_FALSE(attach_offered());
+    launch.rows[1].self = false;
+    launch.can_show = false;
+    CHECK_FALSE(attach_offered());
+    t.host.option_choices = nullptr; // (no options: no Attach)
+    t.host.set_option = nullptr;
+    launch.can_show = true;
+    REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "right"));
+    CHECK(t.host.menus[0].rows.size() == 5);
+
     t.host.menus.clear();
     t.conn.set_client_option_for_session(game::ClientOption::ContextMenus, 0);
     CHECK_FALSE(t.api->context_menu("GroupWindow", 20, 30));
@@ -495,6 +550,35 @@ TEST_CASE("Raid member menus: clicked identities, grouped and ungrouped rows, an
         open("RAID_PlayerList", "Member2");
         REQUIRE(host.menus.size() == 1);
         CHECK(host.menus[0].rows.front().text == "Member2");
+        CHECK(host.menus[0].rows[1].text == "Main Assist"); // (no box plays Member2: no Attach)
+        {
+            // A member a box plays, which the display can show now: Attach first, under the heading.
+            ui::BoxLaunchView launch;
+            ui::BoxLaunchRow box;
+            box.character = "Member2";
+            box.state = "inWorld";
+            box.running = box.headless = true;
+            launch.rows = {box};
+            std::optional<int> set;
+            host.option_choices = [&](std::string_view o) {
+                return o == "box_attachable" ? ui::box_attachable_names(launch) : std::vector<std::string>{};
+            };
+            host.set_option = [&](std::string_view o, int v) {
+                if (o == "box_attachable") set = v;
+            };
+            open("RAID_PlayerList", "Member2");
+            REQUIRE(host.menus.size() == 1);
+            CHECK(host.menus[0].rows[0].text == "Member2");
+            REQUIRE(host.menus[0].rows[1].text == "Attach to Member2");
+            host.menus[0].rows[1].act();
+            CHECK(set == 0);
+            launch.can_show = false; // a normal login: none
+            open("RAID_PlayerList", "Member2");
+            CHECK(host.menus[0].rows[1].text == "Main Assist");
+            host.option_choices = nullptr;
+            host.set_option = nullptr;
+            open("RAID_PlayerList", "Member2");
+        }
         auto assist = action("Main Assist");
         REQUIRE(assist.enabled);
         CHECK_FALSE(assist.check);

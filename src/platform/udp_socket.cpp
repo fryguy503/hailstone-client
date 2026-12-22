@@ -484,16 +484,18 @@ std::optional<std::size_t> UdpSocket::recv_from(std::span<std::byte> buffer, End
     return std::nullopt;
 }
 
-bool UdpSocket::wait_readable(std::chrono::milliseconds timeout) const {
-    if (!is_open()) return false;
+bool UdpSocket::wait_readable(std::chrono::milliseconds timeout) const { return wait_socket_readable(handle_, timeout); }
+
+bool wait_socket_readable(std::intptr_t handle, std::chrono::milliseconds timeout) {
+    if (!valid(handle)) return false;
 #ifdef _WIN32
     WSAPOLLFD pfd{};
-    pfd.fd = native(handle_);
+    pfd.fd = native(handle);
     pfd.events = POLLRDNORM;
     return WSAPoll(&pfd, 1, static_cast<INT>(timeout.count())) > 0;
 #else
     pollfd pfd{};
-    pfd.fd = native(handle_);
+    pfd.fd = native(handle);
     pfd.events = POLLIN;
     return ::poll(&pfd, 1, static_cast<int>(timeout.count())) > 0;
 #endif

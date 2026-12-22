@@ -2,7 +2,7 @@
 
 // /notify (MacroQuest's, which E3 uses to press a window's buttons): which window and child a line names, and the
 // notification. A Hailstone addition: the original client has no such command. The app runs it
-// (ClientApp::notify_command): the buttons notify_action() knows run the connection's call the window's own handler
+// (PlayerCommands::notify, app/player_commands.h): the buttons notify_action() knows run the connection's call the window's own handler
 // makes, UI or none; anything else goes to the stock window as a click would.
 //
 //   /notify <window> <child> <notification> [value]

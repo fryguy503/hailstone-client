@@ -8,6 +8,7 @@ local roles = dofile("lib/role_icons.lua")
 local vitals = dofile("lib/vitals.lua")
 local UF = dofile("lib/unit_frames.lua")
 local social = dofile("lib/social.lua")
+local BL = dofile("lib/boxlaunch.lua") -- (a member a box plays: a double click attaches)
 local T = hud.T
 local C = T.color
 local WINDOW = "GroupWindow"
@@ -382,6 +383,8 @@ local function drawCustomCard(cfg, card, x, y, w, s)
     if hovered and not ui.GetIO().alt and ui.IsMouseClicked(ui.Mouse.Right) then
       if API.windows.ClickChild(window, slot.gauge, "right") then T.TakeRightClick() end
     end
+    -- a double click on a member a box plays attaches to it (the first click targeted them)
+    if hovered and not own and ui.IsMouseDoubleClicked(ui.Mouse.Left) then BL.AttachTo(m.name) end
   end
 
   local fade = m.faded and cfg.rangeOpacity / 100 or 1
@@ -503,6 +506,8 @@ local function body(x0, y, w0, h, s)
     if hovered and not ui.GetIO().alt and ui.IsMouseClicked(ui.Mouse.Right) then
       if API.windows.ClickChild(WINDOW, slot.gauge, "right") then T.TakeRightClick() end
     end
+    -- a double click on a member a box plays attaches to it (the first click targeted them)
+    if hovered and ui.IsMouseDoubleClicked(ui.Mouse.Left) then BL.AttachTo(m.name) end
     ui.DrawRectFilled(x, cy, x + w, cy + ch, C.ink[1], C.ink[2], C.ink[3], hovered and 0.07 or 0.035, 6 * s)
     if hovered then ui.DrawRect(x, cy, x + w, cy + ch, C.accent[1], C.accent[2], C.accent[3], 0.6, 6 * s, 1.5 * s) end
     local pad = 8 * s

@@ -111,6 +111,12 @@ public:
     virtual bool attach_armor(std::int32_t dag, const std::string& name, const NewArmorAdjustment* adjustment) {
         return attach(dag, name, adjustment);
     }
+    // A hair or beard part attached as an item model (the classic Luclin IT<n> hair and beards, the Vah Shir hair):
+    // the same call, but never armour for Hailstone's Armor Minimum Brightness (assets::Material::armor), which
+    // otherwise takes every IT<n> attachment as armour.
+    virtual bool attach_feature(std::int32_t dag, const std::string& name, const NewArmorAdjustment* adjustment) {
+        return attach(dag, name, adjustment);
+    }
     // Environments with an asset inventory can fall back when a tagged model is unavailable.
     virtual bool armor_part_available(const std::string& /*name*/) { return true; }
     // The dag's part's SetTint (part virtual +0x114, children 0).

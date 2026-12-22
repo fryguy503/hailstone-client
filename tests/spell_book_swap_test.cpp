@@ -16,6 +16,7 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "game/keymap.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/social_packets.h"
@@ -302,6 +303,23 @@ TEST_CASE("hs.SpellBookMemorize: with replace_gem_spell on, a spell memorizes ov
         REQUIRE(conn.spell_state().memorizing.has_value());
         CHECK(conn.spell_state().memorizing->gem == 0);
         CHECK(conn.spell_state().memorizing->spell == 200);
+        // While a window shows a headless box (step 4c) a gem's left click is its key, sent to the box (CAST1 + gem);
+        // a right click or a book spell on the cursor is refused (-1). Neither touches the shown copy.
+        std::vector<int> sent_keys;
+        host.box_key = [&](int command) {
+            sent_keys.push_back(command);
+            return true;
+        };
+        host.cursor_spell.reset();
+        const auto gem0 = conn.spell_state().gems[0];
+        REQUIRE(luaL_dostring(L, "hs.SpellGemClick('CSPW_Spell2', 'left')") == LUA_OK);
+        REQUIRE(luaL_dostring(L, "hs.SpellGemClick('CSPW_Spell0', 'right')") == LUA_OK);
+        host.cursor_spell = 0;
+        REQUIRE(luaL_dostring(L, "hs.SpellGemClick('CSPW_Spell0', 'left')") == LUA_OK);
+        CHECK(sent_keys == std::vector<int>{static_cast<int>(game::KeyCommand::CAST1) + 2, -1, -1});
+        CHECK(conn.spell_state().gems[0].spell == gem0.spell);
+        CHECK_FALSE(conn.spell_state().casting.casting());
+        host.box_key = nullptr;
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);

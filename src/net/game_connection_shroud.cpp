@@ -225,8 +225,7 @@ void GameConnection::receive_shroud_item(std::optional<ShroudItemReply> reply) {
     if (!reply || !shroud_stats_ || shroud_requested_item_ == 0 ||
         (reply->selection_id != 0 && reply->selection_id != shroud_stats_->selection_id) ||
         reply->item_id != shroud_requested_item_) return;
-    item_displays_.push_back(std::move(reply->item));
-    if (item_displays_.size() > 16) item_displays_.pop_front();
+    queue_item_display(std::move(reply->item));
     shroud_requested_item_ = 0;
 }
 

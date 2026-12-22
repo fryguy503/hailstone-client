@@ -1,6 +1,7 @@
 // ClientApp: Text overlay, nameplates and the Lua UI host glue.
 
 #include "app/client_app_internal.h"
+#include "ui/scene_services.h"
 #include "app/nameplate_layer.h"
 #include "app/nameplate_canvas_context.h"
 #include "app/nameplate_manager_observation.h"
@@ -8,7 +9,6 @@
 #include "core/ascii_case.h"
 #include "core/ini_file.h"
 #include "core/ui_revision.h"
-#include "render/vk_util.h"
 #include "ui/lua/lua_host.h"
 #include "ui/texture_ids.h"
 
@@ -98,17 +98,17 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
     // Rider poses must be read after the actor draw. The eye height also covers a meshless skeleton.
     std::optional<float> body_top;
     std::optional<glm::vec3> seat;
-    if (actor_renderer_) {
-        if (auto model = actor_renderer_->ready_model(spawn); model && model->bounds_max.z > model->bounds_min.z)
+    if (const DrawnActors* actors = drawn_actors()) {
+        if (auto model = actors->ready_model(spawn); model && model->bounds_max.z > model->bounds_min.z)
             body_top = model->standing_top() * spawn.heights.model_scale +
-                       render::ActorRenderer::model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
-        if (glm::vec3 seated; actor_renderer_->drawn_rider_top(spawn.id, seated)) seat = seated;
+                       render::actor_model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
+        if (glm::vec3 seated; actors->rider_top(spawn.id, seated)) seat = seated;
     }
     return nameplate_head(base, body_top, spawn.heights.view_height - spawn.heights.avatar_height, seat);
 }
 
 void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
-                                VkExtent2D extent, float far_plane, float dt, double seconds) {
+                                render::Extent extent, float far_plane, float dt, double seconds) {
     plate_hits_.clear();
     if (!conn_) return;
     ImDrawList* dl = ui_.world_draw_list();
@@ -116,6 +116,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     float sx = view_area_.w / static_cast<float>(extent.width), sy = view_area_.h / static_cast<float>(extent.height);
     dl->PushClipRect(ImVec2(view_area_.x, view_area_.y), ImVec2(view_area_.x + view_area_.w, view_area_.y + view_area_.h));
     const auto& world = conn_->world();
+    const auto sight_time = display_.portable() ? static_cast<std::uint64_t>(net::GameConnection::now_ms()) : 0;
     // The leadership marks (game::name_sprite_with_marks).
     game::NameSpriteMarks marks;
     {
@@ -132,7 +133,13 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // Hailstone (docs/graphics.md "Name plates"), a deliberate difference: each plate's text is hidden wherever the
     // scene is nearer, pixel by pixel (app/nameplate_layer.h); without the pipeline (a missing shader) it is drawn
     // plain.
-    if (!plate_layer_) plate_layer_ = std::make_unique<NameplateLayer>(vk_, shader_dir_);
+    if (!plate_layer_) {
+        if (display_.portable()) plate_layer_ = std::make_unique<NameplateLayer>();
+        else {
+            auto& ctx = render::SceneBindings::context(display_);
+            plate_layer_ = ctx.services().ui().nameplates(ctx, shader_dir_);
+        }
+    }
     plate_layer_->begin(frame, dl, glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h), camera_.near_plane,
                         far_plane, seconds);
     auto* canvas_registry = automation_ ? &automation_->nameplates() : nullptr;
@@ -196,6 +203,9 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         if (!std::isfinite(clip.w) || clip.w <= 0.1f) continue;
         glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
         if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) || std::abs(ndc.x) > 1.0f || std::abs(ndc.y) > 1.0f) continue;
+        // UI-only nameplates do not have access to the depth buffer.
+        if (display_.portable() && game::plate_hidden_by_scene(id == world.target_id, target_plate_through_walls_) &&
+            !visible_head(plate_sight_[id % plate_sight_.size()], s, head, sight_time)) continue;
         float px = view_area_.x + (ndc.x * 0.5f + 0.5f) * static_cast<float>(extent.width) * sx;
         float py = view_area_.y + (0.5f - ndc.y * 0.5f) * static_cast<float>(extent.height) * sy;
         if (plate_count_ == plates_.size()) plates_.emplace_back();
@@ -455,16 +465,16 @@ void ClientApp::sync_item_preview() {
 
 bool ClientApp::ensure_preview_view(PreviewSlot& slot) {
     if (slot.view) return true;
-    if (!actor_library_ || vk_.frames_begun() < slot.retry_frame) return false;
+    if (display_.portable() || !actor_library_ || display_.frames_begun() < slot.retry_frame) return false;
     try {
-        slot.view = std::make_unique<ItemPreviewView>(vk_, game_, actor_library_, shader_dir_);
+        slot.view = display_.make_scene<ItemPreviewView>(game_, actor_library_, shader_dir_);
         slot.retry_frame = 0;
         return true;
     } catch (const render::DeviceLost& e) {
-        vk_.note_device_lost(e.what());
+        display_.note_device_lost(e.what());
         return false;
     } catch (const std::exception& e) {
-        slot.retry_frame = vk_.frames_begun() + 60;
+        slot.retry_frame = display_.frames_begun() + 60;
         log::warn("3D preview unavailable: {}", e.what());
         return false;
     }
@@ -555,11 +565,11 @@ void ClientApp::update_ui_host() {
     h.conn = conn_.get();
     h.real_fps = perf_ui_.real_fps();
     h.real_frame_ms = perf_ui_.real_frame_ms();
-    const bool active_upscaler = vk_.active_upscaler_provider() != nullptr;
+    const bool active_upscaler = display_.active_upscaler_provider() != nullptr;
     if (active_upscaler != static_cast<bool>(h.collect_upscaler_ui_contributions)) {
         if (active_upscaler) {
             h.collect_upscaler_ui_contributions = [this](plugin::UiBridge& snapshot) {
-                if (const auto* provider = vk_.active_upscaler_provider())
+                if (const auto* provider = display_.active_upscaler_provider())
                     for (const auto* entry : provider->ui_contributions())
                         snapshot.set_contribution_from_sdk(provider->name(), entry, plugin::UiBridge::Kind::Upscaler);
             };
@@ -724,10 +734,16 @@ void ClientApp::update_ui_host() {
                         : std::string();
     h.character = stats_ui_ ? stats_ui_->character() : nullptr;
     // The player customization window's model (app/lua_ui_customization.cpp).
-    h.char_library = actor_renderer_ ? &actor_renderer_->library() : nullptr;
+    h.char_library = actor_renderer_ ? &actor_renderer_->library() : actor_library_.get();
     h.player_model.reset();
-    if (actor_renderer_ && h.in_game)
-        if (const game::Spawn* me = conn_->world().player()) h.player_model = actor_renderer_->ready_model(*me);
+    if (h.in_game) {
+        if (const auto* me = conn_->world().player()) {
+            if (actor_renderer_) h.player_model = actor_renderer_->ready_model(*me);
+            else if (portable_actors_) {
+                if (auto choice = portable_actors_->request_model(*me)) h.player_model = choice->model;
+            }
+        }
+    }
     h.hot_buttons = actions_ui_ ? &actions_ui_->hot_buttons() : nullptr;
     h.actions = actions_ui_.get();
     h.layout_setting = [this](std::string_view key) { return lua_ui_ ? lua_ui_->setting(key) : std::string(); };
@@ -766,12 +782,20 @@ void ClientApp::update_ui_host() {
         };
         h.end_guide = [this] { guide_.stop(); };
         h.walk_to = [this](std::uint32_t id) -> std::string {
+            // A box shown: its navigator walks its body (the walk worked out here, from this window's map or find).
+            if (showing_box() && send_box_call({"WalkTo", {{UiCallArg::Kind::Number, static_cast<double>(id), {}}}}))
+                return {};
             if (!nav_ || !ui_host_.guide_to || !ui_host_.guide_to(id)) return "no such NPC";
             // Close enough to talk to (within the guide path's arrival, so it says "You have reached").
             return nav_->go_to_spawn_guarded(id, 10.0f,
                 find_walk_eligibility([this] { return conn_.get(); }, *conn_, id));
         };
         h.walk_to_point = [this](const glm::vec3& world) -> std::string {
+            if (showing_box() &&
+                send_box_call({"WalkToPoint",
+                               {{UiCallArg::Kind::Number, world.x, {}}, {UiCallArg::Kind::Number, world.y, {}},
+                                {UiCallArg::Kind::Number, world.z, {}}}}))
+                return {};
             if (!nav_) return "walking is not available";
             // A map click knows no height (the player's is given): arrival ignores it (`flat`).
             return nav_->go_to_point(world, 4.0f, "the spot on the map", false, true);
@@ -789,11 +813,22 @@ void ClientApp::update_ui_host() {
     h.item_display_ids = item_ui_ ? &item_ui_->item_display_ids() : nullptr;
     if (!h.press_hot_button) {
         h.press_hot_button = [this](int bar, int button, bool mouse) {
+            // A box shown: its button pressed there (step 4c); the copy's would act on nothing.
+            if (showing_box()) {
+                if (!send_box_hot_button(bar, button)) refuse_box_input();
+                return;
+            }
             if (conn_ && actions_ui_) actions_ui_->hot_button(*conn_, stats_ui_ ? stats_ui_->character() : nullptr,
                                                               ability_view(), bar, button, mouse);
         };
         h.hot_button_menu = [this](int bar, int button) {
+            if (showing_box()) return refuse_box_input(); // (a right click: not sent yet)
             if (conn_ && actions_ui_) actions_ui_->hot_button_right_click(*conn_, bar, button);
+        };
+        h.box_key = [this](int command) {
+            if (!showing_box()) return false;
+            if (command < 0 || !send_box_key({net::box::CommandKind::Key, {}, {command, 0, 0}})) refuse_box_input();
+            return true;
         };
         {
             // DoHotButton's reach outside the actions code (game/hot_button_press.h).
@@ -886,7 +921,9 @@ void ClientApp::update_ui_host() {
         h.game = &game_;
         h.chat = &game_view_.chat;
         h.submit_chat = [this](const std::string& line) {
-            if (conn_) conn_->send_command(line);
+            // A box shown: to the box, or the display's own commands here (step 4a, submit_box_line).
+            if (showing_box()) submit_box_line(line);
+            else if (conn_) conn_->send_command(line);
         };
         h.click_link = [this](const game::ItemLink& link) {
             if (conn_ && item_ui_) item_ui_->link_clicked(*conn_, link);
@@ -911,36 +948,23 @@ void ClientApp::update_ui_host() {
         };
         h.play_sound_test = [this](std::string_view o) { return play_sound_test(o); };
         h.run_command = [this](int command) {
-            if (conn_) key_command({command, true});
+            if (!conn_) return;
+            // A box shown: as its key would (the EQ menu's Inventory opens the box's, a character's command runs
+            // there, the display's own windows open here: route_box_key).
+            if (showing_box() && box_shown_taken_) {
+                bool refused = false, acted = false;
+                route_box_key({command, true}, false, refused, acted);
+                if (acted) core::ui_revision::bump(core::ui_revision::Source::Ui);
+                if (refused) refuse_box_input();
+                return;
+            }
+            key_command({command, true});
         };
         h.close_item_display = [this](int index) {
             if (item_ui_) item_ui_->close_item_display(index);
         };
     }
     wire_bug_reports(h);
-}
-
-// /luasocial [n | new]: opens the Lua social editor (the UI pack's window takes UiHost::lua_social_edit).
-void ClientApp::lua_social_command(std::string_view args) {
-    while (!args.empty() && args.front() == ' ') args.remove_prefix(1);
-    auto say = [this](const std::string& text) {
-        if (conn_) conn_->ui_message(text);
-    };
-    if (!actions_ui_) return;
-    game::HotButtonStore& store = actions_ui_->hot_buttons();
-    constexpr int kSocials = game::kSocialPages * game::kSocialButtons;
-    int social = -1;
-    if (args.empty() || args == "new") {
-        for (int i = 0; i < kSocials && social < 0; ++i)
-            if (store.social(i).empty()) social = i;
-        if (social < 0) return say("[Lua] every social is in use");
-    } else {
-        int n = 0;
-        auto [p, ec] = std::from_chars(args.data(), args.data() + args.size(), n);
-        if (ec != std::errc() || n < 1 || n > kSocials) return say("[Lua] usage: /luasocial [1..120 | new]");
-        social = n - 1;
-    }
-    ui_host_.lua_social_edit = social;
 }
 
 } // namespace hailstone::app::client_internal

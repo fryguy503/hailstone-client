@@ -108,7 +108,7 @@ bool GameConnection::handle_petitions(const AppPacket& packet) {
     case kOpPetitionReminder:
         if (current_zone && in_zone_before_exit()) {
             if (const auto text = decode_petition_reminder(packet)) {
-                if (strings_.has(5058)) system(5058, {*text}, 0x111);
+                if (files_->strings.has(5058)) system(5058, {*text}, 0x111);
                 else show_chat("Your petition text is: " + *text, 0x111);
             }
         }
@@ -161,7 +161,7 @@ bool GameConnection::handle_petitions(const AppPacket& packet) {
             petitions_.requested.reset();
             petitions_.reply_deadline_ms = 0;
             petitions_.status = "The petition could not be checked out.";
-            if (strings_.has(1372)) system(1372, {}, 0x12);
+            if (files_->strings.has(1372)) system(1372, {}, 0x12);
             else show_chat("The petition was already checked out or has been deleted.", 0x12);
             return true;
         }

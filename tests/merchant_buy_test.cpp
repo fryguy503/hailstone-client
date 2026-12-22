@@ -52,6 +52,17 @@ TEST_CASE("merchant_buy: a price times quantity past 2^31 copper is not taken as
     c.receive_zone_packet_for_test(net::encode_item_packet(false, ip));
     c.merchant_buy(2, 1);
     CHECK(c.merchant()->pending == 1);
+    // The round trip is timed (the merchant timing in the log): from the request to the answer, then cleared.
+    CHECK(c.merchant()->sent_ms != 0);
+    net::MerchantBuy answer;
+    answer.npc_id = m.id;
+    answer.player_id = world.player_id;
+    answer.item_slot = 2;
+    answer.quantity = 1;
+    answer.price = 10;
+    c.receive_zone_packet_for_test(net::encode(answer));
+    CHECK(c.merchant()->pending == 0);
+    CHECK(c.merchant()->sent_ms == 0);
 }
 
 TEST_CASE("merchant buy and sell: the cash register plays and the line is the Merchants colour") {

@@ -174,6 +174,14 @@ TEST_CASE("slash commands: GetNextCmdArg and line kinds") {
     CHECK(game::parse_command_line("   ", false).kind == K::Empty);
 }
 
+TEST_CASE("slash commands: the invalid command line names what was typed") {
+    CHECK(game::invalid_command_text("That is not a valid command.  Please use /help.", "/foo bar") ==
+          "That is not a valid command [/foo bar]. Please use /help.");
+    CHECK(game::invalid_command_text("That is not a valid command.", "/foo") == "That is not a valid command [/foo].");
+    // No strings file (the id alone) or another wording: the line at the end.
+    CHECK(game::invalid_command_text("[12380]", "/foo") == "[12380] [/foo]");
+}
+
 TEST_CASE("who: OP_WhoAllRequest is 156 bytes, filters at the RoF2 offsets") {
     WhoRequest r;
     r.name = "Bob";

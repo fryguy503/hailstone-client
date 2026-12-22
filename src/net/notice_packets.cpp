@@ -47,6 +47,15 @@ std::optional<ItemRecastDelay> decode_item_recast_delay(const AppPacket& p) {
     });
 }
 
+AppPacket encode(const ItemRecastDelay& v) {
+    ByteWriter w;
+    w.le(v.delay_s);
+    w.le(v.type);
+    w.le<std::uint8_t>(v.ignore_casting ? 1 : 0);
+    w.zeros(3);
+    return make_packet(Op::ItemRecastDelay, std::move(w));
+}
+
 std::optional<Charm> decode_charm(const AppPacket& p) {
     return decode_with(p, [](ByteReader& r) {
         Charm v;

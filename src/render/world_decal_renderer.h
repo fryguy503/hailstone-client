@@ -18,13 +18,13 @@ namespace hailstone::render {
 class WorldDecalRenderer {
 public:
     WorldDecalRenderer(VkContext& vk, const std::filesystem::path& shader_dir);
-    ~WorldDecalRenderer();
+    virtual ~WorldDecalRenderer();
     WorldDecalRenderer(const WorldDecalRenderer&) = delete;
     WorldDecalRenderer& operator=(const WorldDecalRenderer&) = delete;
 
     // A unique slot within this frame is required for each draw's instance data.
-    bool draw(const FrameInfo& frame, const glm::mat4& view_projection, const HailstoneWorldDecal& decal,
-              std::size_t slot);
+    virtual bool draw(const FrameInfo& frame, const glm::mat4& view_projection, const HailstoneWorldDecal& decal,
+                      std::size_t slot);
 
 private:
     void create_pipeline(const std::filesystem::path& shader_dir);

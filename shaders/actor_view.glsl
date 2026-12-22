@@ -16,7 +16,8 @@ layout(std140, set = 3, binding = 0) uniform ActorView {
     vec4 camera_pos; // point shadows: the face scale, the near distance
 } actor_view;
 
-// The fog start and end a draw takes: the view's, or none (kNoFogStart, kNoFogEnd) for a part drawn without fog.
+// The fog start and end a draw takes: the view's, or none (kNoFogStart, kNoFogEnd) for a part drawn without fog
+// (render::actor_part_flags bit 0).
 vec2 actor_fog_range() {
-    return pc.material.w != 0.0 ? actor_view.fog.xy : actor_view.fog.zw;
+    return (uint(pc.material.w) & 1u) != 0u ? actor_view.fog.xy : actor_view.fog.zw;
 }

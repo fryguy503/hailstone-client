@@ -23,7 +23,7 @@ bool GameConnection::open_spell_book() {
         using K = game::SpellBookCall::Kind;
         switch (c.kind) {
         case K::Chat:
-        case K::Chat2: chat(ChatEvent::Kind::System, strings_.format(c.value, {}), 0, c.color); break;
+        case K::Chat2: chat(ChatEvent::Kind::System, files_->strings.format(c.value, {}), 0, c.color); break;
         case K::ChangePosition: set_stand_state(c.value); break;
         case K::SetAutoAttack: set_auto_attack(false); break;
         case K::SetAutoFire: set_auto_fire(false); break;
@@ -43,10 +43,10 @@ void GameConnection::spell_book_closed_by_game(bool stand) {
     // unk_CSpellBookWnd_HideWorker: a memorization in progress is aborted (12045), else a scribe whose request is
     // not yet sent (ScribeBookSlot +0x240, cleared when GetSpellScribeTicksLeft sends it) is aborted (12044).
     if (spells_.memorizing) {
-        chat(ChatEvent::Kind::System, strings_.format(12045, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(12045, {}));
         spells_.memorizing.reset();
     } else if (spells_.scribing && !spells_.scribing->sent) {
-        chat(ChatEvent::Kind::System, strings_.format(12044, {}));
+        chat(ChatEvent::Kind::System, files_->strings.format(12044, {}));
         spells_.scribing.reset();
     }
     set_mem_ = {}; // A queued gem must not start when the book next opens.

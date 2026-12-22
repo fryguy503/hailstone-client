@@ -1214,6 +1214,100 @@ bool global_true(lua_State* L, const char* name) {
 
 } // namespace
 
+TEST_CASE("Map Auto Z: hidden floors lose their lines, labels, marks and NPC clicks on every view") {
+    auto filter = std::make_shared<MarkerFilter>();
+    filter->marks = true;
+    MarkerRig r(filter, true, true);
+    r.host.feet[2] = 45.0f; // the map and its NPCs are just beyond the lower range
+    r.filters.set_enabled(mq::MapFilter::Npc, true);
+    r.filters.set_enabled(mq::MapFilter::Vector, true);
+    r.filters.set_enabled(mq::MapFilter::Target, true);
+    r.filters.set_radius(mq::MapFilter::TargetRadius, 30.0f);
+
+    auto check_floor = [&](bool shown) {
+        CAPTURE(shown);
+        // Count each colour at any alpha so a faint mark cannot pass as hidden.
+        constexpr ImU32 kLine = IM_COL32(0, 255, 0, 0), kLabel = IM_COL32(255, 255, 0, 0);
+        constexpr ImU32 kNpc = IM_COL32(64, 64, 64, 0), kRadius = IM_COL32(128, 128, 128, 0);
+        for (const auto& draw : kMapDraws) {
+            CAPTURE(draw);
+            for (const auto rgb : {kLine, kNpc, kRadius, kMark & 0x00ffffffu}) {
+                CAPTURE(rgb);
+                CHECK((marked_vertices(r.L, draw, rgb) > 0) == shown);
+            }
+            if (draw != kMapDraws[2]) CHECK((marked_vertices(r.L, draw, kLabel) > 0) == shown);
+        }
+        // Only the rat is within 15 pixels of the minimap centre.
+        map_frame(r.L, kMapDraws[2] + "; npc = hs.MapNpcAt(300, 250, true, 15)");
+        CHECK(global_number(r.L, "npc") == (shown ? 10 : -1));
+    };
+    REQUIRE(luaL_dostring(r.L, "hs.MapAutoZ(true, 30, 30)") == LUA_OK);
+    check_floor(true);
+    map_frame(r.L, "scale = " + kMapDraws[1]);
+    const auto scale = global_number(r.L, "scale");
+    CHECK(marked_vertices(r.L, kMapDraws[2]) == 0); // no fully opaque rat mark while faded
+    REQUIRE(luaL_dostring(r.L, "hs.MapAutoZHide(true)") == LUA_OK);
+    check_floor(false);
+    map_frame(r.L, "scale = " + kMapDraws[1]);
+    CHECK(global_number(r.L, "scale") == scale); // hiding the only line must not zoom out
+    REQUIRE(luaL_dostring(r.L, "hs.MapAutoZ(false)") == LUA_OK);
+    check_floor(true);
+    REQUIRE(luaL_dostring(r.L, "hs.MapAutoZ(true)") == LUA_OK);
+    check_floor(false);
+    r.host.feet[2] = 0.0f;
+    check_floor(true); // back on the same floor
+}
+
+TEST_CASE("Map Auto Z: changing floors protects a hidden selection from the editing toolbar") {
+    MarkerRig r({}, true, true);
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_ToolbarButton"));
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_Layer0ActiveButton"));
+    REQUIRE(luaL_dostring(r.L, "hs.MapAutoZ(true); hs.MapAutoZHide(true)") == LUA_OK);
+    for (const bool label : {true, false}) {
+        CAPTURE(label);
+        const auto pick = label ? "hs.DrawZoneMap(0,0,600,500,1,0,0,true,false,false,true)"
+                                : "hs.DrawZoneMap(0,0,600,500,1,0,0,false,false,false,true)";
+        const auto remove = label ? "MTW_RemoveLabelButton" : "MTW_RemoveLineButton";
+        const auto rgb = label ? IM_COL32(255, 255, 0, 0) : IM_COL32(0, 255, 0, 0);
+        map_frame(r.L, pick);
+        r.host.feet[2] = 50;
+        REQUIRE(r.api->click_child("MapToolbarWnd", remove));
+        r.host.feet[2] = 0;
+        CHECK(marked_vertices(r.L, kMapDraws[1], rgb) > 0);
+        map_frame(r.L, pick);
+        REQUIRE(r.api->click_child("MapToolbarWnd", remove));
+        CHECK(marked_vertices(r.L, kMapDraws[1], rgb) == 0);
+    }
+}
+
+TEST_CASE("Map Auto Z: accepting an open editor cannot change a floor that became hidden") {
+    MarkerRig r({}, true, true);
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_ToolbarButton"));
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_Layer0ActiveButton"));
+    REQUIRE(luaL_dostring(r.L, "hs.MapAutoZ(true, 30); hs.MapAutoZHide(true)") == LUA_OK);
+    for (const bool hidden : {true, false}) {
+        CAPTURE(hidden);
+        r.host.feet[2] = 0;
+        map_frame(r.L, "hs.DrawZoneMap(0,0,600,500,1,0,0,true,false,false,true)");
+        REQUIRE(r.api->click_child("MapToolbarWnd", "MTW_EditLabelButton"));
+        REQUIRE(r.api->shown("EditLabelWnd"));
+        REQUIRE(r.api->set_child_text("EditLabelWnd", "ELW_LabelTextEditbox", ""));
+        r.host.feet[2] = hidden ? 50.0f : 0.0f;
+        REQUIRE(r.api->click_child("EditLabelWnd", "ELW_DoneButton"));
+        r.host.feet[2] = 0;
+        CHECK((marked_vertices(r.L, kMapDraws[1], IM_COL32(255, 255, 0, 0)) > 0) == hidden);
+
+        map_frame(r.L, "hs.DrawZoneMap(0,0,600,500,1,0,0,false,false,false,true)");
+        REQUIRE(r.api->click_child("MapToolbarWnd", "MTW_ChangeLineColorButton"));
+        REQUIRE(r.host.color_pick.has_value());
+        r.host.feet[2] = hidden ? 50.0f : 0.0f;
+        r.host.color_pick->done(0xffcc3311u);
+        r.host.color_pick.reset();
+        r.host.feet[2] = 0;
+        CHECK((marked_vertices(r.L, kMapDraws[1], IM_COL32(0, 255, 0, 0)) > 0) == hidden);
+    }
+}
+
 TEST_CASE("Map clicks: the QoL tab's click targets the NPC under it, Shift + click walks there") {
     MarkerRig r;
     r.filters.set_enabled(mq::MapFilter::Npc, true);

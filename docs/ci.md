@@ -15,6 +15,8 @@ into `tools/checks.sh`, not into the workflow alone.
     (`plugins/nms`, `HAILSTONE_NMS_*`), to build and test it beside the client.
   - The one exception, let through by file and exact line shape: the updater's table of files old releases shipped
     under `plugins/nms/` (`retired_release_files()` in `src/app/update_install.cpp`).
+  - `tools/gen_forwarding.py --check`: `src/net/forwarding_rof2.inc` is what `tools/data/forwarding_rof2.txt` gives,
+    and that file decides every RoF2 opcode (a headless box's forwarding table, docs/research/headless-boxes.md).
 - `layers`: two debts whose lists only shrink, and `tests/test_debt_checks.py`, the tests of both scripts.
   - `tools/check_layers.py`: no source under `src/` includes a header from a higher row of the layers
     (docs/plan.md "Architecture"). Comments do not count. The upward includes made before the check are listed in
@@ -59,6 +61,8 @@ into `tools/checks.sh`, not into the workflow alone.
     `tools/make_update.py`).
   - `tests/test_perf_track.py`: `tools/perf_track.py` reads the client's `bench:` line and flags a rise against the
     last nights only past both of its thresholds ("Nightly performance").
+  - `tests/test_renderer_parity.py`: `tools/renderer_parity.py` compares two renderers' pictures and frame times
+    correctly, with made-up clients (docs/graphics.md "Direct3D 12").
 
 One workflow builds: `.github/workflows/macos.yml` ("macOS arm64" below), for the platform Linux cannot build,
 started by hand or by a push to a `macos/**` branch.

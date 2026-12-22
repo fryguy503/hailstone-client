@@ -68,5 +68,9 @@ CommandLine parse_command_line(std::string_view line, bool gm, const EqStrings* 
 // Hailstone (server command rules): whether a Kind::Text line, which is said, is held to the /say rule. EQEmu's #
 // commands travel as said text but are the server's own (docs/plugins.md "Command policy"), so they are not.
 inline bool said_text_follows_say_rule(std::string_view text) { return !text.starts_with('#'); }
+// Hailstone (a change from RoF2, to tell what was refused): eqstr 12380, "That is not a valid command.  Please use
+// /help.", with the line typed after "command" in brackets ("That is not a valid command [/foo bar]. Please use
+// /help."). Without "command." in the text (another language's file, or none), the line goes at the end.
+std::string invalid_command_text(std::string_view message, std::string_view line);
 
 } // namespace hailstone::game

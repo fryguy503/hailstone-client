@@ -49,6 +49,8 @@
 #include "game/bazaar.h"
 #include "game/chat_text.h"
 #include "core/chat_presentation.h"
+#include "net/chat_event.h"
+#include "net/box_stream.h"
 #include "game/client_options.h"
 #include "game/character_property_sets.h"
 #include "game/combat.h"
@@ -151,6 +153,9 @@ namespace hailstone::game { struct FacialFeatures; }
 namespace hailstone::game { struct ShadowStepWorld; }
 
 namespace hailstone::plugin { class Hooks; }
+
+namespace hailstone::game { struct HeightTables; }
+namespace hailstone::game::mechanics { struct GameTables; }
 
 namespace hailstone::net {
 
@@ -281,39 +286,6 @@ enum class ConnectionState : std::uint8_t {
 
 const char* to_string(ConnectionState state);
 
-inline constexpr std::size_t kChatGroupMaxTitleBytes = 80;
-inline constexpr std::size_t kChatGroupMaxRows = 32;
-inline constexpr std::size_t kChatGroupMaxRowBytes = 1024;
-
-struct ChatEvent {
-    enum class Kind : std::uint8_t { System, Say, Tell, Group, Guild, Raid, Shout, Auction, OOC, Emote, Combat, Spell, Other };
-    Kind kind = Kind::System;
-    std::string text;
-    std::uint32_t rgb = 0; // 0xRRGGBB when the line has its own colour (consider), else 0
-    // The original's colour index of the line (dsp_chat's colour: the basic colours below 256, the user colours
-    // 256.. that the chat windows' filters route by, eqlib USERCOLOR_*; the server's Chat::*), 0 when not known.
-    std::uint32_t color = 0;
-    std::string peer; // the player the line is from: a tell's other player (the sender, or whom we told), a channel's
-                      // speaker (Hailstone: the modern chat's name links)
-    std::vector<std::string> group; // the group's plain text rows. When nonempty, text is its title.
-    // Hailstone: the chat windows route a plugin's or script's own output to game::kChatChannelCode.
-    bool from_code = false;
-    // The string id of a line from OP_FormattedMessage (0 for any other), which the chat windows route a few by
-    // (game::chat_channel_of_message).
-    std::uint32_t string_id = 0;
-    // Hailstone: never hidden by /filter name's texts (its own replies, as MacroQuest's never go through its filter).
-    bool unfiltered = false;
-    ChatPresentation presentation;
-    // Carried only to the live UI. Chat history and formatters do not retain bubble speech.
-    struct Speech {
-        std::uint32_t speaker = 0;
-        Kind channel = Kind::System;
-        std::string body;
-        bool use_line = false;
-        std::uint64_t incarnation = 0;
-    } speech{};
-};
-
 // Something the client plays a sound for (audio/; the wave each gets is
 // game/sound_rules.h). Taken once a frame with take_sound_cues().
 struct SoundCue {
@@ -402,12 +374,45 @@ struct PlayerStatus {
     bool berserk = false;
 };
 
+// The game folder's tables a GameConnection reads and never changes: the string tables (eqstr, dbstr), the spell
+// table as spells_us.txt has it, SkillCaps and BaseData, the race heights (racedata.txt, moddat.ini), the character
+// property sets, npct.ini's tint count and eqclient.ini's UseLuclinElementals.
+//
+// Loaded once (load) and shared, read-only, by every connection given them (ConnectionOptions::files): the display's
+// own and its copies of the headless boxes (app/box_copies.h), which would otherwise each hold the same tables, some
+// 60 MB with a full game folder (docs/research/headless-boxes.md, step 2f). Nothing here is written after load, and
+// no const member keeps a cache, so connections on different threads read them at once. A server's spell definitions
+// (a Hailstone extension) go into a connection's own copy of the spell table, never into this one.
+//
+// Shared within one process only: across processes (each box) they need a flat form in the shared cache (step 7).
+struct GameFiles {
+    game::EqStrings strings;
+    std::shared_ptr<const game::SpellTable> spells;               // never null after load
+    std::shared_ptr<const game::mechanics::GameTables> tables;    // never null after load (empty without the files)
+    std::shared_ptr<const game::HeightTables> heights;            // never null after load
+    game::CharacterPropertySets property_sets;
+    std::size_t npc_tint_count = 0;
+    bool luclin_elementals = true;
+
+    // Reads them from `game` as it is now (its overlay included), with the warnings a connection's load gives.
+    static std::shared_ptr<const GameFiles> load(const GameDir& game);
+};
+
 struct ConnectionOptions {
     // The plugins' extensions (game/server_ext_chain.h, plugin/native_plugins.h): asked first, each member while it
     // says it is active. Null: none.
     std::shared_ptr<game::ServerExtension> plugins;
-    // Called with every zone packet before it is handled (tools: packet captures).
+    // Called with every zone packet before it is handled (tools: packet captures; the headless box's stream).
     std::function<void(const AppPacket&)> zone_packet_tap;
+    // The game folder's tables, loaded once and shared read-only (GameFiles, net/game_connection.h): the display's copies of the
+    // headless boxes share one load. Null: the connection loads its own from the GameDir it is given.
+    std::shared_ptr<const GameFiles> files;
+    // Whether the sound, effect, weather, missile and other cues only a drawn client takes are kept for it (the
+    // take_*() calls). Off for a connection no one draws (the headless box, the display's copies): they are let go at
+    // the end of every update().
+    bool presentation = true;
+    // The same for the world session's packets (the headless box's stream: the world's state packets).
+    std::function<void(const AppPacket&)> world_packet_tap;
     // The plugin hook bus (plugin/hooks.h): packets both ways, chat lines, commands, game state, zoning and spawns
     // pass it. Null: no plugins.
     plugin::Hooks* hooks = nullptr;
@@ -473,6 +478,48 @@ public:
     // Connects to the world server named in the ticket.
     void start(const WorldTicket& ticket);
     void update();
+
+    // ---- the display's copy of a headless box (docs/research/headless-boxes.md, "The display's copies") ----
+    // Instead of start(): this connection becomes a read-only copy of a box's game state. Its sessions are mirror
+    // sessions (net/mirror_session.h) fed from the box's stream, so update() and every handler run as with a server,
+    // and whatever it sends goes nowhere. It waits in the zone-in, as after OP_ZoneEntry, for the catch-up's zone-in
+    // burst to complete it. `character` is the box's: the zone-in finds the player's spawn by it, before the box's
+    // own state has come. An observer saves no files (own_files() is empty) and connects nowhere.
+    void start_observe(std::unique_ptr<Session> world, std::unique_ptr<Session> zone, std::string character);
+    bool observing() const { return observing_; }
+    // The box changed zone (its messages' zone generation went up). The box's hand-off is its own business and not in
+    // the stream, so the copy forgets the old zone here as the hand-off would (OP_ZoneServerInfo) and waits in the
+    // zone-in again for the next zone's burst. Only while observing.
+    void observe_zone_change();
+    // The copy is drawn from now on (a window shows the attached box, step 3d): its zone is the one to load again
+    // (take_zone_to_load), as after its zone-in. Its zone-in was applied where nothing was drawn, which let the zone to
+    // load go. Only while observing, and only in a zone.
+    void observe_show();
+    // The state the box sets itself and the server does not echo (its position, target, stand state ...), over the
+    // copy. Only while observing.
+    void apply_own_state(const box::OwnState& own);
+    // While the display moves the body of the box it shows (step 4d): the own state's position, heading and velocity
+    // are left alone (the display's steps set them). Only while observing.
+    // Off again: the box's last place (its own state's, held back while the display moved the body) is the copy's.
+    void set_display_moves(bool on);
+    bool display_moves() const { return display_moves_; }
+    // Around the display's movement update (PlayerMovement::update) while it moves the body: what the step would tell
+    // the server (a jump, fall damage, drowning, a position sample ...) is kept as motion events for the display to
+    // send the box, which tells the server. The copy's own handlers (the stream's packets) are left out: the box runs
+    // them too. Only while observing.
+    void capture_motion(bool on) { capturing_motion_ = observing_ && on; }
+    void add_motion_event(const box::MotionEvent& e) {
+        if (observing_ && motion_events_.size() < box::kMaxMotionEvents) motion_events_.push_back(e);
+    }
+    std::vector<box::MotionEvent> take_motion_events() { return std::exchange(motion_events_, {}); }
+    // The own state's word on who moves the body (box::OwnState::box_moves, body_resets).
+    bool box_moves() const { return box_moves_; }
+    // The last own state applied (its motion fields: the walk animation of a box's character, step 4d).
+    const box::OwnState& last_own_state() const { return last_own_; }
+    std::uint32_t box_body_resets() const { return box_body_resets_; }
+    // The box's items and coin, which it moves itself (net/box_stream.h, Possessions): the inventory as the
+    // OP_CharInventory it carries, and the carried, cursor and bank coins. Only while observing.
+    void apply_own_possessions(const box::Possessions& possessions);
     // The ticket start() was given: a camp's end authenticates with world again on it (ProcessGame's
     // WorldAuthenticate with zoning 0 after exit reason 0x1e6).
     const WorldTicket& ticket() const { return ticket_; }
@@ -795,7 +842,7 @@ public:
     }
     const std::optional<PlayerProfile>& profile() const { return profile_; }
     // The level-up effects to show (OP_LevelAppearance), once a frame; at most kLevelEffectCuesKept.
-    std::vector<LevelEffectCue> take_level_effect_cues() { return std::exchange(level_effect_cues_, {}); }
+    std::vector<LevelEffectCue> take_level_effect_cues() { return std::exchange(presentation_.level_effect_cues, {}); }
     // The character we play (as the server names it).
     const std::string& character_name() const { return character_; }
     // The game state last given to the plugin hooks (plugin::kGameState*; 0 none yet).
@@ -805,9 +852,9 @@ public:
     const std::optional<TimeOfDay>& time_of_day() const { return time_; }
     std::optional<TimeOfDay> current_time_of_day() const;
     // The OP_Weather messages since the last call (game::Weather::handle_message takes them).
-    std::vector<Weather> take_weather() { return std::exchange(weather_messages_, {}); }
+    std::vector<Weather> take_weather() { return std::exchange(presentation_.weather, {}); }
     const std::optional<ZoneEnvironmentOverrides>& environment_overrides() const { return environment_overrides_; }
-    std::vector<NamedEnvironmentEmitter> take_environment_emitters() { return std::exchange(environment_emitters_, {}); }
+    std::vector<NamedEnvironmentEmitter> take_environment_emitters() { return std::exchange(presentation_.environment_emitters, {}); }
     std::optional<std::string> take_zone_mp3() { return std::exchange(zone_mp3_, {}); }
     auto take_zone_post_effects() { return std::exchange(zone_post_effects_, {}); }
     const std::string& welcome_screen_url() const { return welcome_screen_url_; }
@@ -824,7 +871,7 @@ public:
     // the GameDir it gave the connection, then calls reload_game_files().
     bool take_server_files_changed() { return std::exchange(server_files_changed_, false); }
     // Reads the connection's own game files again (the constructor's: strings, spells, race data; the stat tables).
-    void reload_game_files();
+    void reload_game_files(); // (always from the folder: never the shared ones it was given)
     std::optional<ChatEvent> poll_chat();
     void set_chat_speech_enabled(bool enabled) { chat_speech_enabled_ = enabled; }
     // A line the UI prints (CEverQuest::dsp_chat): `rgb` 0 for the system colour, or a chat colour index (`color`, as
@@ -856,14 +903,14 @@ public:
     std::vector<ZoneClientMessage> take_zone_client_messages();
     // The spell effect stages queued since the last call, in order (cast stages from OP_BeginCast and procs, impact
     // stages from OP_Action 231); a zone change drops those not yet taken.
-    std::vector<SpellEffectCue> take_spell_effect_cues() { return std::exchange(effect_cues_, {}); }
-    std::vector<LocalAnimationOffer> take_local_animation_offers() { return std::exchange(local_animation_offers_, {}); }
+    std::vector<SpellEffectCue> take_spell_effect_cues() { return std::exchange(presentation_.effect_cues, {}); }
+    std::vector<LocalAnimationOffer> take_local_animation_offers() { return std::exchange(presentation_.local_animation_offers, {}); }
     void answer_local_animation(const LocalAnimationOffer& offer, std::uint32_t duration_ms);
     // The effect packets since the last call, in order (app/spell_particles.h plays them).
-    std::vector<EffectPacketCue> take_effect_packets() { return std::exchange(effect_packets_, {}); }
-    std::vector<std::uint32_t> take_blood_spurts() { return std::exchange(blood_spurts_, {}); }
+    std::vector<EffectPacketCue> take_effect_packets() { return std::exchange(presentation_.effect_packets, {}); }
+    std::vector<std::uint32_t> take_blood_spurts() { return std::exchange(presentation_.blood_spurts, {}); }
     // The missiles the server launched since the last call (OP_SomeItemPacketMaybe, game/missiles.h), in order.
-    std::vector<game::MissilePacket> take_missiles() { return std::exchange(missiles_, {}); }
+    std::vector<game::MissilePacket> take_missiles() { return std::exchange(presentation_.missiles, {}); }
     // Spell 859 local presentation; no packet is encoded or sent.
     void spell_missile_hit(const game::Missile& missile);
     // Hailstone (/debug_m2_spell_play): the cues a spell's cast stage (`landing` false: OP_BeginCast's, `cast_ms` its
@@ -874,6 +921,10 @@ public:
                                   std::int32_t cast_ms = 0);
     // The sound events since the last call (doors included).
     std::vector<SoundCue> take_sound_cues();
+    // Whether the connection keeps what only a drawn client shows or plays (ConnectionOptions::presentation): off, it
+    // is let go at the end of every update(). A display's copy turns it on when it is drawn (attached, step 3).
+    void set_presentation(bool on);
+    bool presentation() const { return presenting_; }
     // CContainerMgr::OpenContainer / CloseContainer's sound for a bag of `bag_type`: a 2D wave cue
     // (game/sound_rules.h container_sound). The windows and the bag keys call it; nothing is sent.
     // `in_bank`: the bag sits in a bank slot (Hailstone: its opening has its own volume).
@@ -894,7 +945,8 @@ public:
     void set_player_drawn(const glm::vec3& position, float heading) {
         if (!pstatus_.dead) world_.set_local_drawn(position, heading);
     }
-    // What set_player_motion last gave: whether the player is moving, and the heading (0..512).
+    // What set_player_motion last gave: the position, whether the player is moving, and the heading (0..512).
+    const glm::vec3& player_position() const { return position_; }
     bool player_moving() const { return moving_; }
     // ... and the velocity, world units per tick (the movement's 50 ms step; MQ2Nav's SpeedX/Y/Z).
     const glm::vec3& player_velocity() const { return velocity_; }
@@ -966,6 +1018,7 @@ public:
     }
     // Also sets the player's own spawn's HP percent again (SetSpawnHP's, from own_hp()) when the items' HP changed.
     void set_own_hp_items(std::int64_t cur, std::int64_t max);
+    const OwnHp& own_hp_items() const { return own_hp_items_; }
     std::uint32_t target() const { return world_.target_id; }
     std::uint64_t target_revision() const { return target_revision_; }
     // The distance to the target as the client's range checks measure it (distance_to: CDisplay::PlayerDistance from
@@ -2029,8 +2082,10 @@ public:
         return world_.player_id != 0 && spells_.target_buffs_entity == world_.player_id;
     }
     // eqstr_us.txt / dbstr_us.txt (spell descriptions are dbstr type 6).
-    const game::EqStrings& strings() const { return strings_; }
-    const game::CharacterPropertySets& character_property_sets() const { return character_property_sets_; }
+    const game::EqStrings& strings() const { return own_strings_ ? *own_strings_ : files_->strings; }
+    const game::CharacterPropertySets& character_property_sets() const { return files_->property_sets; }
+    // The game folder's tables this connection reads (shared with others given the same, ConnectionOptions::files).
+    const std::shared_ptr<const GameFiles>& game_files() const { return files_; }
     // The player's classes as a bit mask: server_class_mask(), else the profile's class; with a new class's stock
     // class added (game::rules_class_mask).
     std::uint32_t player_class_mask() const;
@@ -2873,6 +2928,7 @@ public:
         std::optional<Item> item;   // the reply's item
         std::uint32_t serial = 0;   // counts the replies (and the requests without an item)
         std::uint32_t requested = 0;
+        std::uint32_t requests = 0; // counts the requests (a headless box asks its display to show each)
         std::optional<game::Spawn> actor;
         std::uint32_t effect = 0;
     };
@@ -4020,6 +4076,9 @@ private:
     void grouproles_command(const std::string& args);
     void groupleader_command();
     void reset_group_for_zone();
+    // Everything the old zone leaves behind, at the hand-off (OP_ZoneServerInfo) or an observer's zone change;
+    // `hand_off` also ends the world link (OP_WorldComplete) so the zone can be connected.
+    void reset_for_zone_change(bool hand_off);
     void handle_group_vitals(const AppPacket& p);
     void clear_group_vitals();
     void forget_group_vital(std::uint32_t spawn_id);
@@ -4430,15 +4489,23 @@ private:
     game::WorldState world_;
     bool own_spawn_seen_ = false;
     bool weather_seen_ = false;
-    std::vector<Weather> weather_messages_;
     std::optional<Weather> zone_weather_;
     std::optional<ZoneEnvironmentOverrides> environment_overrides_;
-    std::vector<NamedEnvironmentEmitter> environment_emitters_;
     std::optional<std::string> zone_mp3_;
     std::array<std::optional<ZonePostEffect>, kZonePostEffectCount> zone_post_effects_;
     std::string welcome_screen_url_;
     bool client_spawn_requested_ = false;
     bool zone_ready_ = false;
+    bool observing_ = false; // start_observe: a copy of a headless box
+    bool display_moves_ = false;     // set_display_moves
+    bool capturing_motion_ = false;  // capture_motion
+    bool box_moves_ = false;
+    std::uint32_t box_body_resets_ = 0;
+    box::OwnState last_own_;
+    std::vector<box::MotionEvent> motion_events_;
+    // While the display moves the body: the event kept for the box instead of sent (true), else false.
+    bool keep_motion_event(box::MotionEventKind kind, std::int32_t a = 0, std::int32_t b = 0,
+                           const glm::vec3* at = nullptr);
     // The instrument bit as last published to the zone (OP_PlayerStateAdd / Remove). The local bit may be set before
     // OP_ClientReady, when the server would ignore the packet; it is published once the zone is ready.
     bool instrument_published_ = false;
@@ -4460,9 +4527,20 @@ private:
     bool zone_change_pending_ = false;
     ZoneChange zone_change_request_; // the pending request, for "not ready" retries
     std::chrono::steady_clock::time_point zone_change_started_{}, zone_change_sent_{}, zone_change_retry_at_{};
-    game::EqStrings strings_;
-    std::size_t npc_tint_count_ = 0;
-    game::CharacterPropertySets character_property_sets_;
+    // The game folder's tables (GameFiles, net/game_connection.h): loaded here, or the ones ConnectionOptions::files shares.
+    std::shared_ptr<const GameFiles> files_;
+    void use_game_files(std::shared_ptr<const GameFiles> files);
+    // This connection's own strings when they are not the shared files' alone (strings()): the content feed's string
+    // rows (set_db), or a stock server's reload read over what was held (reload_game_files). Null: files_->strings.
+    std::unique_ptr<game::EqStrings> own_strings_;
+    game::EqStrings& writable_strings() {
+        if (!own_strings_) own_strings_ = std::make_unique<game::EqStrings>(files_->strings);
+        return *own_strings_;
+    }
+    // SkillCaps / BaseData as the character rules read them (stat_tables()): this connection's copy of the files',
+    // made at the first read, with the content feed's rows over it; one object for the connection's life, changed in
+    // place (a reload copies the new files' into it).
+    mutable std::unique_ptr<game::mechanics::GameTables> tables_;
 
     // Movement sending.
     glm::vec3 position_{0.0f};
@@ -4663,6 +4741,8 @@ private:
     bool loot_asks_no_drop(const Item& item) const;
     bool can_use_item_class(const Item& item) const; // CanUseItem(item, 0, 0)
     std::deque<Item> item_displays_;
+    // An item for the display windows (take_item_display), the last 16 kept; none on a box's copy (the box shows it).
+    void queue_item_display(Item item);
     std::deque<Item> item_refreshes_;                     // for take_item_refresh()
     std::map<std::uint32_t, std::string> augment_info_;   // SolventText by display window (OP_AugmentInfo)
     EvolvingTransfer evolving_transfer_;
@@ -4754,18 +4834,30 @@ private:
     std::optional<game::WorldContainer> world_container_;
     std::optional<std::uint32_t> world_container_requested_;
     std::uint32_t door_moves_seen_ = 0;
-    std::vector<SoundCue> sound_cues_;
-    std::vector<SpellEffectCue> effect_cues_;
-    std::vector<LocalAnimationOffer> local_animation_offers_;
-    std::vector<EffectPacketCue> effect_packets_;
-    std::vector<std::uint32_t> blood_spurts_; // local player landed sharp-weapon hit target IDs
+    // What only a drawn client shows or plays, as the packets bring it: taken once a frame by the take_*() calls.
+    // With ConnectionOptions::presentation off (a headless box, the display's copy of one) it is let go at the end of
+    // every update(), with the doors' sound states, so nothing piles up. The zone's music and post-effects are the
+    // zone's state, not cues, and stay outside it. A new member is cleared in let_presentation_go too.
+    struct Presentation {
+        std::vector<SoundCue> sound_cues;
+        std::vector<SpellEffectCue> effect_cues;
+        std::vector<LevelEffectCue> level_effect_cues;
+        std::vector<Weather> weather;
+        std::vector<NamedEnvironmentEmitter> environment_emitters;
+        std::vector<LocalAnimationOffer> local_animation_offers;
+        std::vector<EffectPacketCue> effect_packets;
+        std::vector<std::uint32_t> blood_spurts; // local player landed sharp-weapon hit target IDs
+        std::vector<game::MissilePacket> missiles;
+    };
+    Presentation presentation_;
+    bool presenting_ = true;
+    void let_presentation_go();
     // Per caster, the spell whose cast stage has played (its OP_BeginCast, or the one added for a proc) and until when
     // (now_ms) an OP_Action of it counts as that cast's landing rather than a proc.
     // Pruned once past its window, with the spawn (apply_spawn, OP_DeleteSpawn) and at the zone change; at most
     // kCastStagesKept casters (a cast time near 2^32 ms would otherwise keep an unknown caster's entry for weeks).
     static constexpr std::size_t kCastStagesKept = 4096;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::int64_t>> cast_stage_shown_;
-    std::vector<game::MissilePacket> missiles_;
     LandingEffects landing_;
     std::int32_t drunkenness_ = 0; // PcBase's drunkenness as HitBySpell's SPA 160 sets it
     std::uint32_t drunkenness_updates_ = 0;
@@ -4774,6 +4866,8 @@ private:
     std::chrono::steady_clock::time_point last_eye_position_send_{};
     bool eye_motion_dirty_ = false;
     std::optional<MerchantSession> merchant_;
+    static std::int64_t merchant_now_ms();
+    void log_merchant_answer(const char* what); // the answer's wait since merchant_->sent_ms, logged
     std::uint64_t npc_session_serial_ = 0;
     std::int64_t merchant_check_ms_ = 0; // CMerchantWnd::NextRefreshTime: the range check every 500 ms
     // The other service windows' range checks (update_npc_interactions), each on its window's own 500 ms timer:
@@ -5028,7 +5122,6 @@ private:
     game::CameraShake camera_shake_{[] { return std::rand() & game::kCameraShakeRandMax; }};
     bool aa_requested_ = false;
     std::uint32_t aa_buy_all_ = 0; // the rank a client-side "buy all ranks" is waiting on (0: none)
-    mutable std::unique_ptr<game::mechanics::GameTables> tables_; // SkillCaps / BaseData, shared by character rules
     std::int64_t sat_down_ms_ = 0;  // the spawn's +0x374: when the player sat down (0 standing)
     bool was_sitting_ = false;
     std::uint32_t tick_rand_ = 0;   // the buff tick's rand() state
@@ -5320,6 +5413,7 @@ private:
     std::vector<JournalLine> journal_lines_;
     std::optional<std::string> random_name_;
     std::vector<int> context_tips_;
+    static constexpr std::size_t kWebLinksKept = 64; // (the window takes them every frame)
     std::vector<std::string> web_links_;
     void context_tip(int tip) {
         context_tips_.push_back(tip);
@@ -5335,7 +5429,6 @@ private:
     void apply_gm_last_name(const GMLastName& r);
     void apply_level_appearance(const LevelAppearance& r);
     std::uint32_t find_spawn_by_name(std::string_view name) const; // 0 = none (GetSpawnByName @0x599b40)
-    std::vector<LevelEffectCue> level_effect_cues_;
     bool handle_group_search(const AppPacket& p);
     bool handle_marketplace(const AppPacket& p);
     void marketplace_build();                     // the constructor's tail (0x6e18eb): 0x5bd5, 0x5148, 0x76c3, 0x356f

@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <string>
 #include <tuple>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -757,6 +758,60 @@ void armor_fixture_folder(const std::filesystem::path& dir, bool maps = true, bo
 }
 
 } // namespace
+
+TEST_CASE("WLD torches reset only the exact IT36_TRACK rest transform") {
+    using namespace test::wld_fixtures;
+    struct Root { std::string track; std::string dag; bool reset; };
+    for (const auto& root : std::array{
+            Root{"IT36_TRACK", "IT36_DAG", true}, Root{"", "IT36_TRACK", true},
+            Root{"IT36_TRACK2", "IT36_TRACK", false}, Root{"it36_track", "IT36_DAG", false}}) {
+        CAPTURE(root.track);
+        CAPTURE(root.dag);
+        WldBuilder b;
+        auto reference = [](std::int32_t to) {
+            ByteWriter w;
+            w.le(to);
+            w.le<std::uint32_t>(0);
+            return w;
+        };
+        const auto mat = b.add(kMaterialDef, b.str("A_MDF"), material(kOpaqueRenderMethod, 0));
+        const auto palette = b.add(kMaterialPalette, 0, refs({mat, mat, mat}));
+        const auto geometry = b.add(kMeshDef, b.str("IT36_O_DMSPRITEDEF"), mesh(palette, false));
+        const auto body = b.add(kMeshRef, 0, reference(geometry));
+
+        // The two tracks share a key: half scale, half turn around Z, then +1 along X.
+        ByteWriter key;
+        key.le<std::uint32_t>(0);
+        key.le<std::uint32_t>(1);
+        for (float v : {0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}) key.f32(v);
+        const auto def = b.add(0x12, 0, key);
+        const auto track = b.add(kTrackRef, root.track.empty() ? 0 : b.str(root.track), reference(def));
+        const auto child = b.add(kTrackRef, b.str("IT36_O_TRACK"), reference(def));
+        ByteWriter skeleton;
+        for (std::int32_t v : {0, 2, 0}) skeleton.le(v);
+        for (std::int32_t v : {b.str(root.dag), 0, track, 0, 1, 1}) skeleton.le(v);
+        for (std::int32_t v : {b.str("IT36_O_DAG"), 0, child, body, 0}) skeleton.le(v);
+        const auto sk = b.add(kSkeletonDef, b.str("IT36_HS_DEF"), skeleton);
+        const auto sprite = b.add(kSkeletonRef, 0, reference(sk));
+        ByteWriter actor;
+        for (std::int32_t v : {0, 0, 0, 1, 0, sprite}) actor.le(v);
+        b.add(kActorDef, b.str("IT36_ACTORDEF"), actor);
+        auto archive = std::make_shared<CharacterArchive>();
+        archive->archive = std::make_shared<PfsArchive>(PfsArchive::from_memory(
+            test::pfs_fixtures::make_pfs({{"fixture.wld", b.build()}}), "torch_fixture.s3d"));
+        archive->wlds.push_back(wld::WldFile::parse(*archive->archive->read("fixture.wld"), "fixture.wld"));
+        CharacterLibrary library({archive});
+        const auto item = library.item_mesh(36);
+        REQUIRE(item);
+        REQUIRE_FALSE(item->mesh.vertices.empty());
+        // The fixture's first vertex (100, 200, 300) takes the child's transform in every case.
+        const auto expected = root.reset ? glm::vec3(-49, -100, 150) : glm::vec3(25.5f, 50, 75);
+        const auto& position = item->mesh.vertices.front().position;
+        CHECK(position.x == expected.x);
+        CHECK(position.y == expected.y);
+        CHECK(position.z == expected.z);
+    }
+}
 
 TEST_CASE("a held item with a 0x2d mesh keeps it when its skeleton has no mesh of its own") {
     using namespace test::wld_fixtures;
@@ -2511,6 +2566,22 @@ TEST_CASE("RoF2 evil-tree held items retain packed glow surfaces and valid alway
         CHECK_FALSE(definition.texture.empty());
         CHECK((dir.exists("SpellEffects/" + definition.texture) || dir.exists("ActorEffects/" + definition.texture) ||
                dir.exists("EnvEmitterEffects/" + definition.texture)));
+    }
+}
+
+TEST_CASE("The IT36 torch reaches past the grip with fire and smoke beyond its tip" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    if (!test::game_file("gequip.s3d")) return;
+    CharacterLibrary lib(CharacterLibrary::open_archives(*test::game_dir(), {"gequip.s3d"}));
+    const auto torch = lib.item_mesh(36);
+    REQUIRE(torch);
+    float tip = 0.0f;
+    for (const auto& v : torch->mesh.vertices) tip = std::max(tip, v.position.x);
+    CHECK(tip == doctest::Approx(1.18f).epsilon(0.01));
+    REQUIRE(torch->mesh.emitters.size() == 2);
+    for (const auto& e : torch->mesh.emitters) {
+        CHECK(e.local[3].x > tip);
+        CHECK(e.local[3].x < tip + 0.5f);
     }
 }
 

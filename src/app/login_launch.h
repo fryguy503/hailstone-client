@@ -99,4 +99,20 @@ const net::ServerInfo* launcher_world(std::span<const net::ServerInfo> servers, 
 // world may have been cleaned for use as an INI key. Never pick the first of two possible matches.
 const net::ServerInfo* saved_character_world(std::span<const net::ServerInfo> servers, std::string_view name);
 
+// The world an automatic Play picks from the login server's list (the window's test and box logins, and a box,
+// app/box_app.h): the launcher's world when one is named, else for a box login its account's saved world when it
+// has one, else (a box login) the world played last on this server, else the first. `wait` while the list is empty
+// and nothing is named. A null world with `wait` false is a named world that is missing or ambiguous: the caller
+// stays at server select and enters no character.
+struct AutoPlayWorld {
+    bool wait = false;
+    const net::ServerInfo* world = nullptr;
+};
+AutoPlayWorld auto_play_world(std::span<const net::ServerInfo> servers, std::string_view launcher_world_name,
+                              std::string_view saved_world, std::string_view last_played, bool box);
+
+// The character a box login enters at character select: none with --no-enter, else --character, else the one the
+// account entered last. Empty stays at character select.
+std::string box_login_character(std::string_view saved_character, std::string_view named, bool no_enter);
+
 } // namespace hailstone::app

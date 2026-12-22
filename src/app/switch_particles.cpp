@@ -1,3 +1,4 @@
+#include "render/scene_services.h"
 #include "app/switch_particles.h"
 
 #include <algorithm>
@@ -12,8 +13,11 @@
 #include "assets/wld_particles.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "render/particle_renderer.h"
 
 namespace hailstone::app {
+
+SwitchParticles::~SwitchParticles() = default;
 
 namespace {
 constexpr std::int32_t kSwitchDurationMs = 43'200'000; // ProcessSwitches, 0x48d530: twelve hours
@@ -128,6 +132,13 @@ SwitchParticles::SwitchParticles(render::VkContext& vk, const GameDir& game,
     shader_dir_ = shader_dir;
 }
 
+SwitchParticles::SwitchParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path&)
+    : SwitchParticles(game) {
+    if (archive_)
+        portable_ = std::make_unique<render::PortableParticles>(renderer, game,
+            [archive = archive_](const std::string& name) { return archive->read(name); });
+}
+
 bool SwitchParticles::start(const game::Door& door, std::int32_t effect, std::uint8_t level) {
     if (door.type != 0x35 || density_ <= 0.0f || effect < 1 || static_cast<std::size_t>(effect) >= effects_.size() ||
         !positioned(door)) return false;
@@ -194,13 +205,22 @@ void SwitchParticles::update(float dt, const glm::vec3& viewer) {
     // Most zones have no particle switches. Allocate the GPU buffers only once
     // an effect actually starts, outside the network callback and draw frame.
     if (!renderer_ && vk_ && !particles_.emitters().empty()) {
-        renderer_ = std::make_unique<render::ParticleRenderer>(*vk_, *game_, shader_dir_);
+        renderer_ = render::make_scene_resource<render::ParticleRenderer>(*vk_, *game_, shader_dir_);
         // Safe on the loader's thread: the archive is shared and immutable, and PfsArchive::read is const with scratch
         // of its own (a mapped file's guard is per thread).
         renderer_->set_texture_reader([archive = archive_](const std::string& name) { return archive->read(name); },
                                       true);
     }
     if (renderer_) renderer_->prepare(particles_);
+    if (portable_) {
+        portable_->upload_textures();
+        portable_->request_textures(particles_);
+    }
+}
+
+void SwitchParticles::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj,
+                             const glm::mat4& view, bool modern) {
+    if (portable_) portable_->append(draws, view_proj, view, particles_, modern);
 }
 
 void SwitchParticles::set_density(float density) {

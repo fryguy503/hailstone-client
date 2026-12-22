@@ -25,9 +25,10 @@
 
 #include "assets/zone_fires.h"
 #include "game/particles.h"
-#include "render/particle_renderer.h"
+#include "render/portable_particles.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::render { class VkContext; class ParticleRenderer; struct FrameInfo; struct SceneLighting; }
 namespace hailstone::assets { struct Zone; }
 
 namespace hailstone::app {
@@ -43,11 +44,15 @@ assets::ZoneFire measure_flame_cloud(game::ParticleSystem& sim, std::uint32_t de
 
 class ZoneParticles {
 public:
-    // The simulation is independent of the device. Only the second constructor draws it.
+    // The simulation is independent of the device. The first constructor needs no renderer.
     explicit ZoneParticles(const assets::Zone& zone);
     // `zone` must outlive this (its archives supply the textures).
     ZoneParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir,
                   const assets::Zone& zone);
+    ZoneParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path& shader_dir,
+                  const assets::Zone& zone);
+    ~ZoneParticles();
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
 
     bool empty() const { return particles_.emitters().empty(); }
     std::size_t emitters() const { return particles_.emitters().size(); }
@@ -89,6 +94,7 @@ private:
     Replacements replaced_;
     std::map<std::uint32_t, assets::ZoneFire> measured_; // named flames relative to their original node
     std::unique_ptr<render::ParticleRenderer> renderer_;
+    std::unique_ptr<render::PortableParticles> portable_;
 };
 
 } // namespace hailstone::app

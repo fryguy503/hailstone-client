@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -122,6 +123,26 @@ public:
     }
 };
 
+// Whether a Luclin model's body-slot material is an armour piece (Material::armor). An armour variant on (its name's
+// material digits not 00: plate, Velious armour, a helm) is one, with or without a tint layer: without one the piece
+// is a single armour texture, which shaders/actor.frag takes whole. Variant 00 is one only off the head and with a tint
+// layer, whose alpha marks the clothing over the skin; without one it is bare skin, and the head's layers are the face.
+inline bool luclin_armor_piece(bool head, bool has_tint_layer, bool armor_variant) {
+    return armor_variant || (!head && has_tint_layer);
+}
+
+// Whether a part attached to a character (a helm, a Luclin body's plate and chain pieces, shoulder pads, bracers: the
+// IT<number> models apply_armor_texture and the helms attach) is armour for Material::armor; hair, beards and facial
+// attachments (<code>_HAIR_.., _FACIALHAIR_.., _FACIALATT_..) are not. The classic Luclin hair and beards are
+// IT<number> models too: they come through game::ActorEnv::attach_feature, which never marks armour. `name` in upper
+// case.
+inline bool armor_attachment(std::string_view name) {
+    if (name.size() < 3 || name.substr(0, 2) != "IT") return false;
+    for (char c : name.substr(2))
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
 struct Material {
     std::string name;
     BlendMode blend = BlendMode::Opaque;
@@ -132,6 +153,11 @@ struct Material {
     // Luclin character materials (SkinMeshLuclin): the second texture, whose
     // alpha selects where its tinted colour replaces frames[0]; or empty.
     std::string tint_layer;
+    // A worn armour piece (Hailstone's own, for Armor Minimum Brightness and Dye Boost): a classic model's
+    // armour-slot material with an armour variant on, a helm, a robe; a Luclin model's body-slot material as
+    // luclin_armor_piece says (with a tint layer, its alpha marks the armour within it); an attached armour model's
+    // (armor_attachment) and a classic helm item's. Not set on an EQG body's own materials.
+    bool armor = false;
     std::uint32_t raw_render_method = 0; // as stored, for debugging and later shader work
     // Drawn without back-face culling: WLD 0x30 flags bit 0, which
     // CMaterial::ResolveTransparency @0x100138d0 copies to the material's

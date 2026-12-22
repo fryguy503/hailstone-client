@@ -15,8 +15,8 @@
 --                   picks it when it is saved already, gives a saved one the list's new address, installs one of
 --                   its add-ons (or all of them; the install cards show on this page) or opens its Discord or
 --                   website. Search servers (Y) narrows the list on the on-screen keys
---   More (Y)        the box set, the game files, the texture pack, the add-ons, About Hailstone (What's new, its
---                   GitHub page), the music and Quit
+--   More (Y)        box sets, game files, renderer, texture and animation packs, add-ons, About Hailstone
+--                   (What's new, its GitHub page), music and Quit
 --   Box sets        the server's box sets (core/box_sets.h): the set played (made, renamed, copied, exported to and
 --                   imported from the clipboard, deleted), each character in it on or left out, what it plays, its
 --                   tag (four a page), how the windows start, whether this window plays too, one password saved
@@ -298,8 +298,28 @@ end
 -- The characters as a row of tiles, three at a time; the D-pad past the last shown one moves the row on.
 local TILE_H = 104
 
+-- The launch's row that plays this character's account as a headless box (step 3d): its index and row, else nil. Such
+-- a character is attached to, not played: a login here would take the account from its box.
+local function boxRowFor(q)
+  local launch = API.pregame.BoxLaunch()
+  if not (launch and q) then return nil end
+  for i, r in ipairs(launch.rows) do
+    if r.headless and r.running and r.username:lower() == q.account:lower() then return i, r end
+  end
+  return nil
+end
+
 local function playTile(v, i)
   local q = v.characters[i]
+  -- A character its box plays is attached to (the launch's Attach), never logged in here; only one in the world.
+  local boxI, boxR = boxRowFor(q)
+  if boxI then
+    -- (only a display login shows a box: not a window playing a character of its own)
+    if API.pregame.BoxLaunch().canAttach and (boxR.state == "inWorld" or boxR.state == "camping") then
+      API.pregame.BoxLaunchDo("focus", boxI)
+    end
+    return
+  end
   if q.passwordSaved then
     API.pregame.LoginDo("play", i)
     return
@@ -337,7 +357,8 @@ local function drawTiles(v, x0, y, x1)
     local ix0, ix1 = tx0 + px(20), tx1 - px(16)
     -- the badge: the password to type wins over "Last played"
     local badgeW = 0
-    if not q.passwordSaved then badgeW = P.pill(ix1, ty0 + px(26), "Needs password", C.endurance, 1)
+    if boxRowFor(q) then badgeW = P.pill(ix1, ty0 + px(26), "Box: attach", C.accent, 1)
+    elseif not q.passwordSaved then badgeW = P.pill(ix1, ty0 + px(26), "Needs password", C.endurance, 1)
     elseif q.last then badgeW = P.pill(ix1, ty0 + px(26), "Last played", C.accent, 1) end
     T.font(27)
     local _, nh = ui.CalcTextSize("Ag")
@@ -1025,7 +1046,7 @@ local function boxPlaysList(v, i, e, back)
     items[#items + 1] = { label = "Character select", sub = "On " .. wname, current = e.character == "" and e.world == wname,
       fn = function() API.pregame.LoginDo("boxEntrySet", i, "world", wname) end }
   end
-  -- the entry itself: its tag (Modern's Tag column), starting minimized, its place in the set, or out of it
+  -- the entry itself: its tag (Modern's Tag column), starting minimized or as a box, its place in the set, or out of it
   items[#items + 1] = { label = e.tag ~= "" and ("Tag: " .. e.tag) or "Tag...",
     sub = "Tags pick who settings are copied to, and who Several at once picks", fn = function()
       openEdit({ title = "Tag for " .. e.username .. " (empty: none)", text = e.tag, max = 32, back = back,
@@ -1034,6 +1055,10 @@ local function boxPlaysList(v, i, e, back)
   items[#items + 1] = { label = e.minimized and "Start minimized: on" or "Start minimized: off",
     sub = "Its window starts minimized", fn = function()
       API.pregame.LoginDo("boxEntrySet", i, "minimized", not e.minimized)
+    end }
+  items[#items + 1] = { label = e.headless and "Start as a box: on" or "Start as a box: off",
+    sub = "It plays with no window (hailstone_box)", fn = function()
+      API.pregame.LoginDo("boxEntrySet", i, "headless", not e.headless)
     end }
   local n = #(v.boxSets[v.boxSet] or { entries = {} }).entries
   if i > 1 then
@@ -1157,7 +1182,7 @@ local BOX_ROWS = 4
 local BOX_STATE = {
   waiting = "Waiting", starting = "Starting", loggingIn = "Logging in", retrying = "Trying again",
   serverSelect = "Picking the world", characterSelect = "Character select", entering = "Entering the world",
-  inWorld = "In the world", atLogin = "At the login screen", exited = "Closed", crashed = "Crashed",
+  inWorld = "In the world", camping = "Camping", atLogin = "At the login screen", exited = "Closed", crashed = "Crashed",
 }
 
 -- The entries picked on Several at once (st.boxSel, by account in lower case, Modern's selection): their indexes.
@@ -1247,7 +1272,8 @@ local function boxPage(v, x0, y, x1, w)
     local e = set.entries[i]
     P.at(x0, y)
     local note = not e.passwordSaved and "No saved password" or e.online and "Playing now" or (e.on and "Plays" or "Left out")
-    if e.on and e.minimized then note = note .. ", minimized" end
+    if e.on and e.headless then note = note .. ", as a box"
+    elseif e.on and e.minimized then note = note .. ", minimized" end
     if e.tag ~= "" then note = note .. "  ·  " .. e.tag end
     if P.toggle(F, "##box" .. k, e.username, e.on, fw, rh, { disabled = busy, note = note }) then
       API.pregame.LoginDo("boxEntrySet", i, "on", not e.on)
@@ -1317,7 +1343,8 @@ local function boxPage(v, x0, y, x1, w)
   end
   ui.SameLine(0, gap)
   if P.toggle(F, "##boxlauncher", "This window plays too", not set.launcher, hw, rh,
-        { disabled = busy, note = set.launcher and "It stays here and starts the others" or "It plays the first" }) then
+        { disabled = busy, note = set.launcher and "It stays here and starts the others"
+            or "It plays the first that is not a box" }) then
     API.pregame.LoginDo("boxSetOption", "launcher", not set.launcher)
   end
   y = y + rh + gap
@@ -1737,7 +1764,17 @@ local function boxCopyPage(v, x0, y, x1, w)
   return y + px(72)
 end
 
--- The launch's windows (hs.BoxLaunch): A brings one to the front, or starts one that ended again.
+-- RT's command on a launch row (step 4b): Camp on a box in the world, Enter world on one at character select whose
+-- entry names a character; nil when it has none (a window, a box this window does not reach).
+local function rowCommand(r)
+  if not (r and r.headless and r.running) then return nil end
+  if r.state == "inWorld" then return "camp", "Camp" end
+  if r.state == "characterSelect" and r.setCharacter ~= "" then return "enter", "Enter world" end
+  return nil
+end
+
+-- The launch's windows (hs.BoxLaunch): A brings one to the front (attaches to a box), or starts one that ended again;
+-- RT camps a box or has it enter the world (rowCommand).
 local function boxLaunchPage(v, x0, y, x1, w)
   local rh, gap = px(ROW_H), px(GAP)
   local launch = API.pregame.BoxLaunch()
@@ -1752,11 +1789,21 @@ local function boxLaunchPage(v, x0, y, x1, w)
     local i = st.boxLaunchFirst + k
     local r = launch.rows[i]
     P.at(x0, y)
-    if P.field(F, "##bl" .. k, r.character ~= "" and r.character or r.username, BOX_STATE[r.state] or r.state, w, rh,
-          { labelW = 300, note = r.note ~= "" and r.note or nil }) then
-      if r.running then API.pregame.BoxLaunchDo("focus", i)
+    local cmd, cmdLabel = rowCommand(r)
+    local note = r.note ~= "" and r.note or nil
+    if cmdLabel then note = (note and (note .. "  ·  ") or "") .. "RT: " .. cmdLabel end
+    if r.running and r.headless and not r.shown and not launch.canAttach then
+      note = (note and (note .. "  ·  ") or "") .. "Attach needs a display login"
+    end
+    local clicked, focused = P.field(F, "##bl" .. k, r.character ~= "" and r.character or r.username,
+      BOX_STATE[r.state] or r.state, w, rh, { labelW = 300, note = note })
+    if clicked then
+      if r.running and r.headless and not launch.canAttach then
+        -- (attaching needs a display login: this window plays a character of its own)
+      elseif r.running then API.pregame.BoxLaunchDo("focus", i)
       elseif not r.self then API.pregame.BoxLaunchDo("relaunch", i) end
     end
+    if focused and cmd and P.press("rt") then API.pregame.BoxLaunchDo(cmd, i) end
     y = y + rh + gap
   end
   local bw = (w - 3 * gap) / 4
@@ -1774,7 +1821,7 @@ local function boxLaunchPage(v, x0, y, x1, w)
   end
   ui.SameLine(0, gap)
   if P.button(F, "##blclose", "Close all", bw, rh, { align = 0.5 }) then
-    st.confirm = { "Close every other window? In the world they camp to the desktop.", function()
+    st.confirm = { "Close every other window? In the world a window camps to the desktop, a box exits.", function()
       API.pregame.BoxLaunchDo("closeAll")
     end }
   end
@@ -1803,16 +1850,67 @@ local function morePage(v, x0, y, x1, w)
     y = y + px(76) + gap + px(12)
   end
 
-  y = heading("Game files", x0, y, w)
+  -- Share a row so the Back button stays above the pad hints on this fixed-height page.
+  local renderer = API.settings.Option("renderer")
+  local fileW = renderer ~= nil and (w - gap) / 2 or w
+  local labelW = renderer ~= nil and 148 or 210
+  y = heading(renderer ~= nil and "Game files and graphics" or "Game files", x0, y, w)
   P.at(x0, y)
   local cur = v.gameFolders[1]
   local label = cur and cur.label or "None found"
   local note = v.gameFolderFixed and "Set by --game-dir or EQ_GAME_DIR" or (cur and cur.path) or ""
-  if P.field(F, "##game", "Playing with", label, w, px(76), { chevron = not v.gameFolderFixed, note = fitStart(note, w - px(260)),
-        disabled = busy or v.gameFolderFixed }) then
+  if P.field(F, "##game", "Playing with", label, fileW, px(76), { chevron = not v.gameFolderFixed,
+        labelW = labelW, note = fitStart(note, fileW - px(labelW + 50)), disabled = busy or v.gameFolderFixed }) then
     openGameFolders(v)
   end
+  if renderer ~= nil then
+    local choices = API.settings.OptionChoices("renderer")
+    ui.SameLine(0, gap)
+    if P.field(F, "##renderer", "Renderer", choices[renderer + 1] or "Not listed", fileW, px(76),
+          { labelW = 128, chevron = #choices > 0, note = "Restart Hailstone to apply", disabled = busy or #choices == 0 }) then
+      local items = {}
+      for i, name in ipairs(choices) do
+        items[i] = { label = name, current = i == renderer + 1,
+          fn = function() if i ~= renderer + 1 then API.settings.SetOption("renderer", i - 1) end end }
+      end
+      openPick("Renderer on next start", items, "##renderer", "Chosen")
+    end
+  end
   y = y + px(76) + gap
+
+  -- the window's mode and size (hs.Option "window_mode" and "resolution"; the Options page's rows too), at once
+  local mode = API.settings.Option("window_mode")
+  if mode ~= nil then
+    local MODES = { "Windowed", "Borderless", "Fullscreen" }
+    local SUBS = { "A normal window", "The whole screen at the desktop's resolution", "Exclusive, at the resolution below" }
+    P.at(x0, y)
+    if P.field(F, "##windowmode", "Display mode", MODES[mode + 1] or "", w, px(76),
+          { chevron = true, note = SUBS[mode + 1], disabled = busy }) then
+      local items = {}
+      for i, name in ipairs(MODES) do
+        items[#items + 1] = { label = name, sub = SUBS[i], current = i == mode + 1,
+          fn = function() if i ~= mode + 1 then API.settings.SetOption("window_mode", i - 1) end end }
+      end
+      openPick("Display mode", items, "##windowmode", "Chosen")
+    end
+    y = y + px(76) + gap
+    local res = API.settings.Option("resolution")
+    if res ~= nil then
+      local choices = API.settings.OptionChoices("resolution") or {}
+      P.at(x0, y)
+      if P.field(F, "##resolution", "Resolution", mode == 1 and "The desktop's" or (choices[res + 1] or "Custom"), w,
+            px(76), { chevron = mode ~= 1, note = mode == 1 and "Borderless always uses the desktop's resolution"
+              or "The window's size, or the screen mode in fullscreen", disabled = busy or mode == 1 }) then
+        local items = {}
+        for i, c in ipairs(choices) do
+          items[#items + 1] = { label = c, current = i - 1 == res,
+            fn = function() if i - 1 ~= res then API.settings.SetOption("resolution", i - 1) end end }
+        end
+        openPick("Resolution", items, "##resolution", "Chosen")
+      end
+      y = y + px(76) + gap
+    end
+  end
 
   -- the texture pack (hs.Option "texture_pack", display.texture_folder; the Options page's row too): Off, then each
   -- folder of Hailstone's textures/, such as a pack Hailstone Texture Studio built. Read at the next start.
@@ -2424,6 +2522,8 @@ ui.window(NAME, function()
   if appearing then
     st.page, st.edit, st.pick, st.confirm = "main", nil, nil, nil
     firstFocus(v)
+    -- A box set playing (back from a box shown, or after a launch from this window): its launch page, not the login.
+    if API.pregame.BoxLaunch() and canBox(v) and not v.firstStart then st.page = "boxlaunch" end
     if v.firstStart then
       st.page, st.setupStep = "setup", 1
       F:want("##setupnext")

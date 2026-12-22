@@ -44,6 +44,9 @@ struct ItemLink {
 
 // Parses what lies between the two \x12 of an item tag (code included).
 std::optional<ItemLink> parse_item_link(std::string_view tag);
+// A chat line's text with each item tag as its visible name (__CleanItemTags, as the original writes its log); a
+// tag that does not parse is its own text, an unclosed \x12 left as it is.
+std::string item_tags_as_text(std::string_view text);
 
 // An item tag as the data of an STML link (<a WndNotify="27,data">): 'x' and
 // the tag's bytes as hex. The tag's visible text is whatever the sender

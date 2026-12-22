@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "core/log.h"
+#include "core/loop_wake.h"
 #include "core/path_utf8.h"
 #include "platform/private_file.h"
 #include "platform/process.h"
@@ -259,6 +260,7 @@ void MeshNetwork::State::run(std::promise<std::string> started) {
                 while (incoming.size() > kMaxQueued) incoming.pop_front();
             }
             changed.notify_all();
+            if (options.wake) options.wake->notify();
         }
     } catch (const std::exception& e) {
         log::warn("actors: the network thread stopped: {}", e.what());

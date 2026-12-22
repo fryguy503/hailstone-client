@@ -29,6 +29,14 @@ layout(location = 0) out vec4 o_color;
 
 bool inside(vec2 uv) { return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))); }
 
+// motion_t's flags (fg_fill.comp): cracks are in (kCrackLow, kCrackHigh), holes above kCrackHigh (1: with a mark,
+// 2: without one, 3: without one and without analytic motion).
+const float kCrackLow = 0.1;
+const float kCrackHigh = 0.5;
+const float kHoleNoMark = 2.0;
+const int kHiddenSearchMin = 64;
+const int kHiddenSearchMax = 512;
+
 float max3(vec3 d) { return max(d.r, max(d.g, d.b)); }
 
 // fg_scatter.comp's keys are a reverse-Z depth's bits + 1 (0: nothing there).
@@ -63,13 +71,19 @@ bool edge_now(float depth, vec2 uc, ivec2 size) {
 }
 
 // This frame's sample at `uc` shows what is at `depth` or beyond: nothing nearer covers it, opaque or see-through.
+// The 3 x 3 check matches edge_now: upscaled outline texels beside `uc` are not background either.
 bool clear_now(vec2 uc, float depth, ivec2 size) {
-    return depth_now(ivec2(uc * vec2(size)), size) <= depth * 1.05 + 1e-6;
+    float d = depth * 1.05 + 1e-6;
+    ivec2 q = ivec2(uc * vec2(size));
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            if (depth_now(q + ivec2(x, y), size) > d) return false;
+    return true;
 }
 
-// The last frame's sample at `up` is of something nearer than `depth` (reverse Z; 0 unknown: no).
+// The last frame's sample at `up` is of something nearer than `depth` (reverse Z; depth 0 is valid far/sky: only a
+// missing key means nothing was there).
 bool hidden_from(vec2 up, float depth, ivec2 size) {
-    if (depth <= 0.0) return false;
     uint k0 = prev_key_round(up, size);
     return k0 != 0u && key_depth(k0) > depth * 1.05 + 1e-6;
 }
@@ -90,7 +104,7 @@ void main() {
     vec2 uc = uv - (1.0 - pc.t) * f.xy;
     // A crack (fg_fill.comp) shows the surface round it unless this frame has something nearer along its motion: then
     // it is being covered after all (the background behind a thin figure).
-    if (f.z > 0.1 && f.z < 0.5)
+    if (f.z > kCrackLow && f.z < kCrackHigh)
         f.z = depth_now(ivec2(uc * vec2(size)), size) > f.w * 1.05 + 1e-6 ? 1.0 : 0.0;
     vec2 up = uv + pc.t * f.xy;
     vec3 c = textureLod(cur_img, uc, 0.0).rgb;
@@ -103,7 +117,7 @@ void main() {
     // background's motion also agrees through a figure thinner than it moves (a sword), with background on both
     // sides, and taking it would cut the figure out. A hole (being covered) keeps its own: this frame shows what
     // covers it there.
-    if (f.z < 0.5 && in_c && in_p) {
+    if (f.z < kCrackHigh && in_c && in_p) {
         vec2 texel = 1.0 / vec2(textureSize(motion_t, 0));
         float best = max3(abs(c - p));
         float d_centre = f.w;
@@ -111,9 +125,12 @@ void main() {
             for (int x = -1; x <= 1; ++x) {
                 if (x == 0 && y == 0) continue;
                 vec4 g = textureLod(motion_t, uv + vec2(x, y) * texel, 0.0);
-                if (g.z > 0.5) continue;
                 vec2 gc = uv - (1.0 - pc.t) * g.xy, gp = uv + pc.t * g.xy;
-                if (!inside(gc) || !inside(gp)) continue;
+                // Resolve a neighbour's crack the same way as the centre's before deciding to skip it: a crack that
+                // is being covered now is a hole and must not supply the background's motion.
+                if (g.z > kCrackLow && g.z < kCrackHigh)
+                    g.z = depth_now(ivec2(gc * vec2(size)), size) > g.w * 1.05 + 1e-6 ? 1.0 : 0.0;
+                if (g.z > kCrackHigh || !inside(gc) || !inside(gp)) continue;
                 vec3 cc = textureLod(cur_img, gc, 0.0).rgb, pp = textureLod(prev_img, gp, 0.0).rgb;
                 float cost = max3(abs(cc - pp)) + 0.02;
                 if (g.w > d_centre * 1.05 + 1e-6) cost -= 0.04;              // nearer: a figure's edge
@@ -133,7 +150,7 @@ void main() {
         result = c;
     } else if (!in_c) {
         result = p;
-    } else if (f.z > 0.5) {
+    } else if (f.z > kCrackHigh) {
         // Being covered: only the last frame shows it. Where the last frame had something nearer at that place (the
         // background between a character's legs, which the other leg covered then), this frame may show it still,
         // along the motion. Where neither frame shows it, the nearest sample of either that shows background stands
@@ -141,7 +158,10 @@ void main() {
         // shield counts as covered: its colour is the shield's too, and taking it would lay a second shield beside
         // the first.
         result = p;
-        if (hidden_from(up, f.w, size)) {
+        if (f.z > kHoleNoMark) {
+            // No analytic motion to trust for this hole: skip the hidden/search and use the neutral fallback.
+            result = textureLod(prev_img, uv, 0.0).rgb;
+        } else if (hidden_from(up, f.w, size)) {
             if (clear_now(uc, f.w, size)) {
                 result = c;
             } else {
@@ -149,8 +169,13 @@ void main() {
                 const vec2 kDirs[8] = vec2[](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
                                              vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071), vec2(0.7071, -0.7071),
                                              vec2(-0.7071, -0.7071));
+                // A hole with longer motion can hide more of the last frame: widen the search with the full motion
+                // length, up to the bounded maximum.
+                float motion = max(abs(f.x) * size.x, abs(f.y) * size.y);
+                int rmax = kHiddenSearchMin;
+                while (float(rmax) < motion && rmax < kHiddenSearchMax) rmax *= 2;
                 bool found = false;
-                for (int r = 1; r <= 64 && !found; r *= 2)
+                for (int r = 1; r <= rmax && !found; r *= 2)
                     for (int d = 0; d < 8 && !found; ++d) {
                         vec2 o = kDirs[d] * float(r) * texel;
                         if (inside(up + o) && !hidden_from(up + o, f.w, size)) {
@@ -161,6 +186,9 @@ void main() {
                             found = true;
                         }
                     }
+                // Neither sample is known clear: use the last picture at the output position, a defined neutral
+                // choice rather than either known-hidden p@up or the covering c@uc.
+                if (!found) result = textureLod(prev_img, uv, 0.0).rgb;
             }
         }
     } else if (hidden_then(f.w, up, size)) {
@@ -172,9 +200,9 @@ void main() {
         float disagree = smoothstep(0.08, 0.25, max(d.r, max(d.g, d.b)));
         result = mix(mix(p, c, pc.t), c, disagree);
     }
-    float reactive = pc.reactive > 0.5 ? textureLod(reactive_map, uv, 0.0).r : 0.0;
+    float reactive = pc.reactive > 0.5 ? textureLod(reactive_map, uc, 0.0).r : 0.0;
     // Not in a hole: there this frame's sample is what covers the place (a character), and taking some of it would
     // lay a see-through copy of the character over water, rain or a spell beside it.
-    if (in_c && f.z < 0.5) result = mix(result, c, clamp(reactive / 0.9, 0.0, 1.0));
+    if (in_c && f.z < kCrackHigh) result = mix(result, c, clamp(reactive / 0.9, 0.0, 1.0));
     o_color = vec4(result, 1.0);
 }

@@ -152,6 +152,8 @@ public:
     // within 200), so clicks to get an open leaf out of the way swung doors the wrong way and left walks stuck
     // against them.
     bool passes_open_doors() const { return options_.pass_open_doors && (goal_.kind != GoalKind::None || stick_); }
+    // A walk, a stick or an /afollow moves the player (a headless box leaves its body to them: step 4d).
+    bool steering() const { return goal_.kind != GoalKind::None || stick_.has_value() || afollow_.has_value(); }
 
     // The mesh and the path over the 3D view (/nav ui), around the player.
     void draw_overlay(ImDrawList* dl, const glm::mat4& view_proj, const glm::vec4& area) const;

@@ -15,6 +15,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/pack_kept.h"
 #include "assets/file_ids.h"
 #include "assets/m2/m2_models.h"
 #include "assets/m2/m2_particles.h"
@@ -572,7 +573,7 @@ struct Index {
 };
 
 std::mutex index_mutex;
-std::shared_ptr<Index> index_now;
+assets::PackKept<Index> index_kept;
 
 std::string_view as_text(const std::vector<std::byte>& bytes) {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
@@ -581,7 +582,7 @@ std::string_view as_text(const std::vector<std::byte>& bytes) {
 std::shared_ptr<Index> index() {
     const std::uint64_t generation = assets::texture_overrides().generation();
     std::lock_guard lock(index_mutex);
-    if (index_now && index_now->generation == generation) return index_now;
+    if (auto kept = index_kept.find(generation)) return kept;
     auto index = std::make_shared<Index>();
     index->generation = generation;
     const std::filesystem::path pack = assets::texture_overrides().folder();
@@ -617,7 +618,7 @@ std::shared_ptr<Index> index() {
         log::info("m2/: {} spells and {} effects in eqspell_overrides.txt, {} looks in spell_visuals.txt",
                   index->overrides.spells.size(), index->overrides.effects.size(), index->visuals.size());
     }
-    index_now = index;
+    index_kept.keep(index);
     return index;
 }
 

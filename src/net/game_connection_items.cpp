@@ -107,9 +107,9 @@ void GameConnection::process_cursor_queue() {
         SoundCue cue;
         cue.kind = SoundCue::Kind::Wave;
         cue.spell = 0x8a;
-        sound_cues_.push_back(cue);
+        presentation_.sound_cues.push_back(cue);
         std::vector<std::string> args{game::coin_amounts_text(split.platinum, split.gold, split.silver, split.copper)};
-        chat(ChatEvent::Kind::System, strings_.format(0x2f27, args), 0, 285); // the Money Splits filter
+        chat(ChatEvent::Kind::System, files_->strings.format(0x2f27, args), 0, 285); // the Money Splits filter
         split = {};
     }
     if (inventory_.at(cursor_slot())) return;
@@ -137,7 +137,7 @@ void GameConnection::process_cursor_queue() {
 
 void GameConnection::handle_item(Op op, const AppPacket& p) {
     auto say = [&](std::uint32_t id, std::vector<std::string> args = {}) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     switch (op) {
     case Op::EvolveItem: {
@@ -229,8 +229,7 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
         }
         Item& item = ip->item;
         if (op == Op::ItemLinkResponse || ip->type == kItemPacketViewLink) {
-            item_displays_.push_back(std::move(item));
-            if (item_displays_.size() > 16) item_displays_.pop_front();
+            queue_item_display(std::move(item));
             break;
         }
         // CEverQuest_HandleItemPacket @004c2570.
@@ -361,7 +360,7 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
                     SoundCue cue;
                     cue.kind = SoundCue::Kind::Wave;
                     cue.spell = 0x8a;
-                    sound_cues_.push_back(cue);
+                    presentation_.sound_cues.push_back(cue);
                     // With /autosplit on (the profile's +0x46c) "You receive %1 as your split.", else
                     // "You receive %1 from the corpse." (colour 0x11d).
                     system(autosplit_ ? 12071 : 12072,
@@ -443,7 +442,7 @@ void GameConnection::handle_item(Op op, const AppPacket& p) {
             cue.kind = SoundCue::Kind::Wave;
             cue.spell = game::kSoundEndQuest;
             if (!r->target_id) cue.context = SoundCue::Context::AAGain;
-            sound_cues_.push_back(cue);
+            presentation_.sound_cues.push_back(cue);
         }
         break;
     }
@@ -624,7 +623,7 @@ void GameConnection::item_moved_sound(SoundCue::Context context) {
     cue.kind = SoundCue::Kind::Wave;
     cue.spell = game::kSoundItemMoved;
     cue.context = context;
-    sound_cues_.push_back(cue);
+    presentation_.sound_cues.push_back(cue);
 }
 
 SoundCue::Context GameConnection::worn_context(const ItemSlot& from, const ItemSlot& to) const {
@@ -686,7 +685,7 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
     Item* held = inventory_.at(cursor);
     Item* there = inventory_.at(slot);
     auto say = [&](std::uint32_t id, std::vector<std::string> args) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     if (!held) {
         // Pick up (step 4).
@@ -739,7 +738,7 @@ void GameConnection::click_slot(const ItemSlot& slot, bool shift, bool ctrl) {
         // A worn slot and an Attuneable item whose NoDrop flag is clear: ConfirmationDialog type 0x7a with eqstr
         // 5912 "Are you sure you wish to Attune your %1 to your character?"; nothing moves until the answer.
         if (held->attuneable && held->attuned == 0) {
-            ask(Confirmation{kConfirmAttune, strings_.format(5912, std::vector<std::string>{held->name}),
+            ask(Confirmation{kConfirmAttune, files_->strings.format(5912, std::vector<std::string>{held->name}),
                              cursor_selection(slot), slot});
             return;
         }
@@ -896,8 +895,8 @@ void GameConnection::destroy_held(bool always_ask) {
         Confirmation c;
         c.id = kConfirmDestroy;
         c.value = cursor_selection(c.slot);
-        c.text = r.eqstr == game::kStrDestroyMoney ? strings_.format(r.eqstr, std::vector<std::string>{})
-                                                   : strings_.format(r.eqstr, std::vector<std::string>{held->name});
+        c.text = r.eqstr == game::kStrDestroyMoney ? files_->strings.format(r.eqstr, std::vector<std::string>{})
+                                                   : files_->strings.format(r.eqstr, std::vector<std::string>{held->name});
         c.timeout_ms = game::kDestroyConfirmMs;
         ask(std::move(c));
         return;
@@ -1076,7 +1075,7 @@ void GameConnection::container_sound(std::uint32_t bag_type, bool open, bool in_
     cue.kind = SoundCue::Kind::Wave;
     cue.spell = static_cast<std::uint32_t>(game::container_sound(bag_type, open));
     cue.context = in_bank ? SoundCue::Context::BankBag : SoundCue::Context::Bag;
-    sound_cues_.push_back(cue);
+    presentation_.sound_cues.push_back(cue);
 }
 
 bool GameConnection::move_into_bag(const ItemSlot& to, bool force_bag) {
@@ -1090,7 +1089,7 @@ bool GameConnection::move_into_bag(const ItemSlot& to, bool force_bag) {
     const Item* bag = inventory_.at(to);
     if (!held || !bag || !bag->is_bag()) return false;
     auto say = [&](std::uint32_t id, std::vector<std::string> args) {
-        chat(ChatEvent::Kind::System, strings_.format(id, args));
+        chat(ChatEvent::Kind::System, files_->strings.format(id, args));
     };
     if (bag->placeable_flags() != 0 || (held->is_bag() && held->placeable_flags() != 0)) {
         say(5311, {bag->placeable ? bag->name : held->name});
@@ -1211,7 +1210,7 @@ void GameConnection::apply_server_move(const MoveItem& m) {
         // the cursor (a merge, a swap) is not known.
         mark_cursor_origin(m.from.type == kInvLimbo ? CursorOrigin::Server : CursorOrigin::Unknown);
     }
-    if (!ok) chat(ChatEvent::Kind::System, strings_.format(game::kEqstrMoveItemFailed, std::vector<std::string>{}));
+    if (!ok) chat(ChatEvent::Kind::System, files_->strings.format(game::kEqstrMoveItemFailed, std::vector<std::string>{}));
     if (from.location == kInvPossessions && is_worn(m.from)) refresh_worn_slot(m.from.slot);
     if (to.location == kInvPossessions && game::global_index_valid(to) && is_worn(m.to)) refresh_worn_slot(m.to.slot);
 }
@@ -1509,7 +1508,7 @@ void GameConnection::loot_all() {
         return;
     Confirmation c;
     c.id = kConfirmLootAll;
-    c.text = strings_.format(game::kStrLootAllConfirm, std::vector<std::string>{});
+    c.text = files_->strings.format(game::kStrLootAllConfirm, std::vector<std::string>{});
     c.timeout_ms = game::kLootConfirmMs;
     ask(std::move(c));
 }
@@ -1610,10 +1609,15 @@ void GameConnection::request_item_link(std::uint32_t item_id, const std::string&
 }
 
 void GameConnection::inspect_received_item(const Item& item) {
-    if (in_zone_before_exit() && item.id) {
-        item_displays_.push_back(item);
-        if (item_displays_.size() > 16) item_displays_.pop_front();
-    }
+    if (in_zone_before_exit() && item.id) queue_item_display(item);
+}
+
+void GameConnection::queue_item_display(Item item) {
+    // A box's copy shows none: the box shows it in its own item windows, which the display draws (the display's
+    // own would have opened a second window), and a catch-up's replayed answer opens nothing again.
+    if (observing_) return;
+    item_displays_.push_back(std::move(item));
+    if (item_displays_.size() > 16) item_displays_.pop_front();
 }
 
 std::optional<Item> GameConnection::take_item_display() {

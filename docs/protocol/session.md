@@ -138,6 +138,8 @@ Every protocol packet sent after the handshake (acks, new and resent reliable pa
 
 Hold time is UdpManager Params 0x15 (`SessionOptions::hold_time`): **150 ms** for world and zone, **0** for login. Hold size is min(max packet, Params 0x16); 0x16 defaults to −1, meaning the max packet size, so 512.
 
+Hailstone's exception (docs/mechanics.md, `game.send_stop_at_once`): the position update that says the player stopped flushes the multi-buffer at once (`Session::flush_held`), with whatever waits there.
+
 #### Server resends
 
 EQEmu resends every unacknowledged packet as soon as *any* ack arrives (`m_acked_since_last_resend`), so duplicates are normal; they are answered with an Ack and dropped.
@@ -149,6 +151,7 @@ As in the RoF2 client, the session runs on its own thread (receive, acknowledge,
 #### How Hailstone runs it
 
 - Each `Session` starts a service thread on `connect()`, running a pass every `SessionOptions::service_interval` (20 ms) until closed.
+- Hailstone's, for the headless box (`SessionOptions::event_driven`): the service thread waits on its socket instead of sleeping, so a datagram is read as it arrives, and `send()` gives a reliable packet to the channel at once. The 20 ms stays the timers' step, and the multi-buffer's hold is kept. The window uses the original's timing.
 - The owner's `update()` runs a pass too; `receive()` takes the queued packets.
 - Everything the session owns is behind one mutex.
 

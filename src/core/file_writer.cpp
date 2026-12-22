@@ -135,10 +135,34 @@ bool FileWriter::queued_replace_locked(const std::filesystem::path& path) const 
                        [&](const Job& j) { return j.kind == Kind::Replace && j.path == path; });
 }
 
+void FileWriter::set_read_only_folder(const std::filesystem::path& folder) {
+    std::lock_guard lock(mutex_);
+    read_only_folder_ = folder.empty() ? std::filesystem::path() : folder.lexically_normal();
+    refused_logged_.clear();
+    if (!folder.empty()) log::info("file: {} is read only here (another process writes it)", path_utf8(folder));
+}
+
+bool FileWriter::refused_locked(const std::filesystem::path& path) {
+    if (read_only_folder_.empty()) return false;
+    const std::filesystem::path file = path.lexically_normal();
+    // Under the folder: every part of the folder's path is the file's first parts.
+    auto f = file.begin();
+    for (auto r = read_only_folder_.begin(); r != read_only_folder_.end(); ++r, ++f) {
+        if (r->empty()) continue; // (a trailing separator's empty part)
+        if (f == file.end() || *f != *r) return false;
+    }
+    if (std::find(refused_logged_.begin(), refused_logged_.end(), file) == refused_logged_.end()) {
+        refused_logged_.push_back(file);
+        log::info("file: {} not written: its folder is another process's (set_read_only_folder)", path_utf8(file));
+    }
+    return true;
+}
+
 void FileWriter::append(const std::filesystem::path& path, std::string text) {
     if (text.empty()) return;
     {
         std::unique_lock lock(mutex_);
+        if (refused_locked(path)) return;
         if (stopped_) {
             stats_.appended += text.size();
             lock.unlock();
@@ -178,6 +202,7 @@ void FileWriter::close(const std::filesystem::path& path) {
 void FileWriter::replace(const std::filesystem::path& path, std::string text) {
     {
         std::unique_lock lock(mutex_);
+        if (refused_locked(path)) return;
         // A newer text supersedes one waiting for a retry.
         std::erase_if(failed_, [&](const Failed& f) { return f.path == path; });
         if (stopped_) {
@@ -211,6 +236,7 @@ void FileWriter::replace(const std::filesystem::path& path, std::string text) {
 bool FileWriter::replace_now(const std::filesystem::path& path, std::string text) {
     {
         std::unique_lock lock(mutex_);
+        if (refused_locked(path)) return false;
         if (!stopped_ && std::this_thread::get_id() != thread_id_) {
             lock.unlock();
             replace(path, std::move(text));
@@ -233,6 +259,7 @@ bool FileWriter::replace_now(const std::filesystem::path& path, std::string text
 void FileWriter::post(const std::filesystem::path& path, std::function<void()> job) {
     {
         std::unique_lock lock(mutex_);
+        if (!path.empty() && refused_locked(path)) return;
         ++stats_.jobs;
         if (stopped_) {
             lock.unlock();

@@ -18,6 +18,9 @@ ItemUi::ItemUi(render::VkContext& vk, const GameDir& game) {
     }
 }
 
+ItemUi::ItemUi(render::Renderer& renderer, const GameDir& game)
+    : icons_(std::make_unique<ui::ItemIconCache>(renderer, game)) {}
+
 ItemUi::~ItemUi() = default;
 
 void ItemUi::inspect(const net::Item& item) { ui::show_item_info(state_, item); }

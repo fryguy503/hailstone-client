@@ -1273,6 +1273,8 @@ private:
         heading.text = selected;
         heading.enabled = false;
         rows.push_back(std::move(heading));
+        // Hailstone's own, first: a member a box plays that this window can show is attached to.
+        if (auto attach = box_attach_menu_row(host, selected)) rows.push_back(std::move(*attach));
         auto add = [&](const char* text, MemberAction action, bool check = false) {
             UiHost::MenuRow row;
             row.text = text;

@@ -275,6 +275,9 @@ public:
     // kSaveDelayMs (save_if_due): a drag, the social editor or a plugin's edits do not rewrite the file (and the Lua
     // socials folder) each frame. Zoning (enter_zone), leaving the character and the end save at once.
     void save_character();
+    // Read only (a box shown, step 3d: the character's hot buttons and socials are its box's to write): a change is
+    // kept until the character is left, never saved.
+    void set_read_only(bool on) { read_only_ = on; }
     static constexpr std::int64_t kSaveDelayMs = 3000;
     // Saves when a change has waited kSaveDelayMs (on GameConnection::now_ms()'s clock); whether it saved.
     bool save_if_due(std::int64_t now_ms);
@@ -332,6 +335,7 @@ private:
     std::filesystem::path char_ini_path_;
     std::string loaded_for_;
     bool dirty_ = false;
+    bool read_only_ = false;
     std::optional<std::int64_t> dirty_seen_ms_; // when save_if_due first saw the change waiting
     // What rebind_item_links last looked at (the inventory, its revision and each bar's page).
     const game::Inventory* links_inv_ = nullptr;

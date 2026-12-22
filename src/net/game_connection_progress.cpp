@@ -132,7 +132,7 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
         if (auto c = decode_gm_train_skill_confirm(p)) {
             if (!game::take_money(coins_, c->cost)) coins_ = {};
             if (profile_ && profile_->points > 0) --profile_->points;
-            std::string what = c->skill > 99 ? strings_.format(game::language_eqstr(c->skill - 100), {})
+            std::string what = c->skill > 99 ? files_->strings.format(game::language_eqstr(c->skill - 100), {})
                                              : skill_name(c->skill);
             std::uint32_t id = c->new_skill ? 12066 : (c->skill > 99 ? 12067 : 12068);
             system(id, {c->trainer, what}, 0x111);
@@ -238,12 +238,12 @@ void GameConnection::handle_progress(Op op, const AppPacket& p) {
             game::TaskCompleteText t = game::task_complete_text(c->stage_complete != 0, c->completed != 0);
             std::string text;
             if (!t.with_title) {
-                text = strings_.format(t.eqstr, std::vector<std::string>{});
+                text = files_->strings.format(t.eqstr, std::vector<std::string>{});
             } else {
                 if (!game::task_slot_valid(c->type, c->index)) break; // the original reads a null slot
                 const game::Task* task = tasks_.find(c->type, c->index);
                 if (!task || task->task_id != c->task_id) break;
-                text = strings_.format(t.eqstr, std::vector<std::string>{task->title});
+                text = files_->strings.format(t.eqstr, std::vector<std::string>{task->title});
             }
             if (text.empty()) break;
             text_overlay_.display(std::move(text), t.colour, t.priority, game::kTaskTextAlpha, game::kTaskTextFadeInMs,
@@ -497,7 +497,7 @@ void GameConnection::handle_skill_update(const AppPacket& p) {
         if (profile_->languages.size() <= lang) profile_->languages.resize(lang + 1);
         profile_->languages[lang] = static_cast<std::uint8_t>(u->value);
         value = profile_->languages[lang];
-        name = strings_.format(game::language_eqstr(lang), {});
+        name = files_->strings.format(game::language_eqstr(lang), {});
     } else {
         if (u->skill >= profile_->skills.size()) return;
         profile_->skills[u->skill] = u->value;
@@ -529,14 +529,14 @@ std::int32_t GameConnection::skill_value(std::uint32_t skill) const {
 
 std::string GameConnection::skill_name(std::uint32_t skill) const {
     // CSkillMgr::GetNameToken → StringTable::getString.
-    return strings_.format(game::mechanics::skill_name_eqstr(skill), {});
+    return files_->strings.format(game::mechanics::skill_name_eqstr(skill), {});
 }
 
 // ---------------------------------------------------------------- alternate advancement
 
 std::string GameConnection::aa_name(const game::AltAbility& a) const {
     if (auto text = server_ext().aa_string(*this, static_cast<std::uint32_t>(a.title_sid), 1)) return *text;
-    return strings_.db_string(static_cast<std::uint32_t>(a.title_sid), 1);
+    return files_->strings.db_string(static_cast<std::uint32_t>(a.title_sid), 1);
 }
 
 std::string GameConnection::aa_display_name(const game::AltAbility& a) const {
@@ -549,12 +549,12 @@ std::string GameConnection::aa_display_name(const game::AltAbility& a) const {
 
 std::string GameConnection::aa_description(const game::AltAbility& a) const {
     if (auto text = server_ext().aa_string(*this, static_cast<std::uint32_t>(a.desc_sid), 4)) return *text;
-    return strings_.db_string(static_cast<std::uint32_t>(a.desc_sid), 4);
+    return files_->strings.db_string(static_cast<std::uint32_t>(a.desc_sid), 4);
 }
 
 std::string GameConnection::aa_category(const game::AltAbility& a) const {
-    if (a.category > 0) return strings_.db_string(static_cast<std::uint32_t>(a.category), 0x13);
-    if (a.expansion != 0) return strings_.db_string(static_cast<std::uint32_t>(a.expansion), 0x14);
+    if (a.category > 0) return files_->strings.db_string(static_cast<std::uint32_t>(a.category), 0x13);
+    if (a.expansion != 0) return files_->strings.db_string(static_cast<std::uint32_t>(a.expansion), 0x14);
     return {};
 }
 
@@ -675,7 +675,7 @@ void GameConnection::aa_train_button(std::uint32_t rank_id, bool train_all) {
     if (!a) return;
     Confirmation c;
     c.id = kConfirmAATrain;
-    c.text = strings_.format(game::aa_train_question(a->cost), std::vector<std::string>{std::to_string(a->cost), aa_display_name(*a)});
+    c.text = files_->strings.format(game::aa_train_question(a->cost), std::vector<std::string>{std::to_string(a->cost), aa_display_name(*a)});
     c.timeout_ms = game::kPurchaseConfirmMs;
     c.data = rank_id;
     c.data2 = train_all ? 1 : 0;
@@ -708,10 +708,7 @@ void GameConnection::set_aa_percent(std::uint32_t percent) {
 // ---------------------------------------------------------------- training
 
 const game::mechanics::GameTables& GameConnection::tables() const {
-    if (!tables_) {
-        tables_ = std::make_unique<game::mechanics::GameTables>();
-        if (!tables_->load(game_)) log::warn("training: SkillCaps / BaseData not found in the game directory");
-    }
+    if (!tables_) tables_ = std::make_unique<game::mechanics::GameTables>(*files_->tables);
     return *tables_;
 }
 
@@ -806,7 +803,7 @@ bool GameConnection::train(std::size_t row) {
         std::vector<std::string> args;
         if (refusal->trainer) args.push_back(training_->trainer_name);
         if (refusal->named)
-            args.push_back(r.language() ? strings_.format(game::language_eqstr(static_cast<std::uint32_t>(r.id())), {})
+            args.push_back(r.language() ? files_->strings.format(game::language_eqstr(static_cast<std::uint32_t>(r.id())), {})
                                         : skill_name(static_cast<std::uint32_t>(r.id())));
         system(refusal->id, args);
         return false;
@@ -930,7 +927,7 @@ bool GameConnection::send_combine(const ItemSlot& container_slot, std::uint32_t 
     // CContainerWnd::HandleCombine @0x65f7b0 reserves the combine while the mold warning is open.
     if (container_type == 0x37 || container_type == 0x38) {
         q.id = kConfirmMoldCombine;
-        q.text = strings_.format(container_type == 0x37 ? 6328 : 6339, std::vector<std::string>{});
+        q.text = files_->strings.format(container_type == 0x37 ? 6328 : 6339, std::vector<std::string>{});
         ask(std::move(q));
         return true;
     }
@@ -987,11 +984,11 @@ bool GameConnection::container_opens_tradeskill(const ItemSlot& bag_slot, bool c
         const auto trained = skill_value(skill);
         // Keep trained skills granted by a server even when the stock skill caps lack them.
         if (trained != 0) return trained > 0;
-        if (!tables_ || tables_->skill_caps.empty()) return false;
+        if (files_->tables->skill_caps.empty()) return false;
 
         bool has_skill = false;
         with_character([&](game::mechanics::Character& character) {
-            game::mechanics::Character with_caps(character.sheet(), *tables_, character.spells());
+            game::mechanics::Character with_caps(character.sheet(), *files_->tables, character.spells());
             has_skill = with_caps.adjusted_skill(skill) > 0;
         });
         return has_skill;
@@ -1238,7 +1235,7 @@ void GameConnection::ask_abandon_task(std::uint32_t type, std::uint32_t sequence
     const game::Task* t = tasks_.find(type, sequence);
     Confirmation c;
     c.id = kConfirmAbandonTask;
-    c.text = strings_.format(game::task_abandon_eqstr(type), std::vector<std::string>{t ? t->title : std::string()});
+    c.text = files_->strings.format(game::task_abandon_eqstr(type), std::vector<std::string>{t ? t->title : std::string()});
     c.timeout_ms = game::kTaskAbandonTimeoutMs;
     c.data = t ? t->task_id : 0;
     ask(std::move(c));
@@ -1284,7 +1281,7 @@ void GameConnection::request_task_history(std::uint32_t index) {
 }
 
 std::string GameConnection::task_element_text(const game::TaskElement& e) const {
-    return game::element_description(e, strings_, [this](std::uint32_t id) {
+    return game::element_description(e, files_->strings, [this](std::uint32_t id) {
         const game::SpellData* s = spell_table_->get(id);
         return s ? s->name : std::string();
     });
@@ -1301,7 +1298,7 @@ bool GameConnection::progress_command(std::string_view h, const std::string& arg
         std::string first = game::next_cmd_arg(rest);
         std::string second = game::next_cmd_arg(rest);
         auto starts = [&](std::uint32_t id, std::size_t n) {
-            std::string word = strings_.format(id, {});
+            std::string word = files_->strings.format(id, {});
             if (first.size() < n || word.size() < n) return false;
             for (std::size_t i = 0; i < n; ++i)
                 if (std::tolower(static_cast<unsigned char>(first[i])) != std::tolower(static_cast<unsigned char>(word[i])))

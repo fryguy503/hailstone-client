@@ -170,9 +170,9 @@ bool GameConnection::handle_inventory_reconcile(const AppPacket& p) {
                 SoundCue cue;
                 cue.kind = SoundCue::Kind::Wave;
                 cue.spell = 0x8a;
-                sound_cues_.push_back(cue);
+                presentation_.sound_cues.push_back(cue);
                 const std::array args{game::coin_amounts_text(gain->platinum, gain->gold, gain->silver, gain->copper)};
-                chat(ChatEvent::Kind::System, strings_.format(0x1735, args), 0, 0x11d);
+                chat(ChatEvent::Kind::System, files_->strings.format(0x1735, args), 0, 0x11d);
             }
         }
         return true;

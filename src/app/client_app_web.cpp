@@ -32,7 +32,7 @@ web::BrowserHost* ClientApp::browser() {
     browser_ = std::make_unique<web::BrowserHost>([helper, data, sandbox] {
         return web::process_transport({path_utf8(helper), "--data=" + path_utf8(data), "--sandbox=" + sandbox});
     });
-    web_textures_ = std::make_unique<ui::WebTextures>(vk_);
+    web_textures_ = display_.make<ui::WebTextures>();
     return browser_.get();
 }
 

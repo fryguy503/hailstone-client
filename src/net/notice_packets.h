@@ -30,6 +30,7 @@ struct ItemRecastDelay {
     bool ignore_casting = false;
 };
 std::optional<ItemRecastDelay> decode_item_recast_delay(const AppPacket& p);
+AppPacket encode(const ItemRecastDelay& v); // server direction (the headless box's catch-up, tests)
 
 // OP_Charm (12 bytes, Charm_Struct): u32 owner, u32 pet, u32 command (1 the charm lands, 0 it breaks).
 struct Charm {

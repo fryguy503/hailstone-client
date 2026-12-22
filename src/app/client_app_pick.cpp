@@ -1,6 +1,7 @@
 // ClientApp: Mouse picking, clicks on spawns, doors and ground objects, zone-line teleports.
 
 #include "app/client_app_internal.h"
+#include "app/world_click.h"
 
 namespace hailstone::app::client_internal {
 
@@ -8,12 +9,15 @@ SpawnPickSource ClientApp::spawn_pick_source(std::uint32_t id, const game::Spawn
     SpawnPickSource source;
     source.position = spawn.display_valid ? spawn.display_position : spawn.position;
     source.size = spawn.size;
-    if (!actor_renderer_) return source;
+    if (!actor_renderer_ && !portable_actors_) return source;
     // A body-less skeleton (race 127's IVM): its model, drawn or past the actor clip.
-    const auto choice = actor_renderer_->request_model(spawn);
+    const auto choice = actor_renderer_ ? actor_renderer_->request_model(spawn) : portable_actors_->request_model(spawn);
     // Until the model is known, don't turn a potentially meshless actor into a clickable box.
     source.bodiless = !choice || (choice->model && assets::bodiless_skeleton(*choice->model));
-    source.bounds = [this, id](glm::vec3& origin, float& radius) { return actor_renderer_->spawn_bounds(id, origin, radius); };
+    source.bounds = [this, id](glm::vec3& origin, float& radius) {
+        return actor_renderer_ ? actor_renderer_->spawn_bounds(id, origin, radius)
+                               : portable_actors_->spawn_bounds(id, origin, radius);
+    };
     return source;
 }
 
@@ -52,8 +56,9 @@ std::optional<float> ClientApp::nameplate_pixel_depth(glm::vec2 at) const {
         if (id == hidden || conn_->spawn_invisible(spawn, see_invisible)) continue;
         SpawnPickSource source = spawn_pick_source(id, spawn);
         source.posed = [this, id](game::PickActor& actor, const glm::vec3& origin) {
-            render::ActorRenderer::SpawnPose pose;
-            if (!actor_renderer_->spawn_pose(id, pose)) return false;
+            render::SpawnPose pose;
+            if (!(actor_renderer_ ? actor_renderer_->spawn_pose(id, pose)
+                                  : portable_actors_ && portable_actors_->spawn_pose(id, pose))) return false;
             actor.position = origin;
             actor.bound_center = pose.center;
             actor.bound_radius = pose.radius;
@@ -124,13 +129,12 @@ bool ClientApp::click_world(const PickTarget& hit) {
     // CEverQuest::LMouseUp without a spawn: an item on the cursor is a key for ClickedSwitch when it is a key
     // or a lockpick (game/clicks.h cursor_item_is_switch_key), else it goes to the ground; with an empty cursor, a
     // ground item under the cursor is picked up (within 20), anything else goes to ClickedSwitch (doors).
-    if (const net::Item* held = conn_->inventory().cursor()) {
-        if (!game::cursor_item_is_switch_key(held->item_type)) return false;
-        // The click is the key's whether or not a switch is under it, or uses it: it is never dropped.
-        if (hit.kind == PickTarget::Kind::Door) use_door(static_cast<std::uint8_t>(hit.id), hit.point);
-        return true;
-    }
-    if (hit.kind == PickTarget::Kind::Door) return use_door(static_cast<std::uint8_t>(hit.id), hit.point);
+    // (app/world_click.h: a headless box clicks a door or object its display picked the same way)
+    if (hit.kind == PickTarget::Kind::Door)
+        return app::left_click_door(*conn_, *world_objects_, stats_ui_ ? stats_ui_->character() : nullptr,
+                                    static_cast<std::uint8_t>(hit.id), hit.point);
+    // A key or lockpick on the cursor is the click's whether or not a switch is under it: it is never dropped.
+    if (const net::Item* held = conn_->inventory().cursor()) return game::cursor_item_is_switch_key(held->item_type);
     // CDisplay::GetClickedActor with climb: a ladder (actor type 6) is climbed (Ladder_MountClickedLadder).
     if (hit.kind == PickTarget::Kind::Ladder) {
         if (hit.id >= zone_ladders_.size()) return false;
@@ -149,7 +153,7 @@ bool ClientApp::click_world(const PickTarget& hit) {
         climb_ladder(*ladder);
         return true;
     }
-    return conn_->click_object(hit.id);
+    return app::left_click_object(*conn_, hit.id);
 }
 
 void ClientApp::climb_ladder(const game::mechanics::LadderSwitch& ladder) {
@@ -167,25 +171,12 @@ void ClientApp::climb_ladder(const game::mechanics::LadderSwitch& ladder) {
 
 bool ClientApp::use_door(std::uint8_t id, std::optional<glm::vec3> hit) {
     if (!conn_ || !world_objects_) return false;
-    const game::Door* d = conn_->door(id);
-    if (!d) return false;
-    game::SwitchClickInput in;
-    in.switch_damage = game::switch_damage(d->type);
-    if (const net::Item* held = conn_->inventory().cursor()) {
-        in.item_on_cursor = true;
-        in.item_base_type = held->item_class;
-        in.item_type = held->item_type;
-        in.item_id = static_cast<std::int32_t>(held->id);
-    }
-    const game::mechanics::Character* ch = stats_ui_ ? stats_ui_->character() : nullptr;
-    auto use = game::clicked_switch(in, [&](std::int32_t skill) {
-        return ch ? ch->adjusted_skill(static_cast<std::uint32_t>(skill)) : conn_->skill_value(static_cast<std::uint32_t>(skill));
-    });
-    return conn_->click_door(id, world_objects_->door_radius(id), use.key, use.skill, hit);
+    // (app/navigator_env.h: a box clicks its doors the same way)
+    return app::use_door(*conn_, *world_objects_, stats_ui_ ? stats_ui_->character() : nullptr, id, hit);
 }
 
 bool ClientApp::door_reachable(std::uint8_t id, std::optional<glm::vec3> hit) const {
-    return conn_ && world_objects_ && conn_->door_in_reach(id, world_objects_->door_radius(id), hit);
+    return conn_ && world_objects_ && app::door_reachable(*conn_, *world_objects_, id, hit);
 }
 
 ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t required, std::uint32_t skip, const char* why) {
@@ -238,8 +229,9 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
         a.invisible = conn_->spawn_invisible(s, see_invisible); // IsInvisible (slot 2 skips it)
         SpawnPickSource source = spawn_pick_source(id, s);
         source.posed = [this, id](game::PickActor& actor, const glm::vec3& origin) {
-            render::ActorRenderer::SpawnPose pose;
-            if (!actor_renderer_->spawn_pose(id, pose)) return false;
+            render::SpawnPose pose;
+            if (!(actor_renderer_ ? actor_renderer_->spawn_pose(id, pose)
+                                  : portable_actors_ && portable_actors_->spawn_pose(id, pose))) return false;
             actor.position = origin;
             actor.bound_center = pose.center;
             actor.bound_radius = pose.radius;
@@ -515,51 +507,7 @@ void ClientApp::update_placement() {
 }
 
 void ClientApp::region_teleport(const std::string& text) {
-    glm::vec3 pos = feet_ + glm::vec3(0, 0, floor_offset_); // the player's +0x64.. (world x, y, z)
-    const auto rows = conn_->zone_point_rows();
-    const std::uint32_t zone = conn_->current_zone_dword();
-    game::DoTeleportInput in;
-    in.index = -1;
-    in.point[0] = pos.x;
-    in.point[1] = pos.y;
-    in.point[2] = pos.z;
-    in.waiting_for_port = conn_->waiting_for_port() ? 1 : 0;
-    game::DoTeleportHooks h;
-    h.resolve = [&](std::int32_t index, bool& has_description) {
-        has_description = true;
-        float loc[3] = {pos.x, pos.y, pos.z};
-        auto t = game::resolve_teleport_index(text, index, static_cast<std::int32_t>(zone), loc, rows);
-        // A few zone pairs (34 <-> 10, 3 -> 4) translate the position into the destination's coordinates; it goes
-        // to the server in the OP_ClientUpdate before the zone change. Change to a RoF2 rule: the original writes the
-        // offset into the player's own position (+0x64), so a refused request left the player displaced in the old
-        // zone (1044 units on 10 <-> 34); here the player stays where it crossed.
-        pos = glm::vec3(loc[0], loc[1], loc[2]);
-        log::info("zone line {}: {} zone {:#x} zone point {} index request {} ({:.1f}, {:.1f}, {:.1f}) heading {:.1f}", text,
-                  t.ok ? "to" : "unresolved", t.found, t.zone_point, t.index_request, t.x, t.y, t.z, t.heading);
-        return t;
-    };
-    h.teleport_b = [&](std::int32_t to_zone, std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t heading) {
-        game::TeleportBArgs a;
-        a.zone = to_zone;
-        a.x = std::bit_cast<float>(x);
-        a.y = std::bit_cast<float>(y);
-        a.z = std::bit_cast<float>(z);
-        a.heading = std::bit_cast<float>(heading);
-        a.reason = 0;
-        a.arg8 = -1;
-        a.arg9 = 0;
-        return teleport_b(a, ("zone line " + text).c_str(), pos);
-    };
-    h.send_index_request = [&](std::int32_t zp) { conn_->send_teleport_index_request(zp); };
-    h.position_sample = [&](int kind, const float* point) {
-        const glm::vec3 at = point ? glm::vec3(point[0], point[1], point[2]) : pos;
-        conn_->record_position_sample(static_cast<std::uint32_t>(kind), &at);
-    };
-    h.free_description = [] {};
-    h.get_spell_affect = [](std::int32_t) { return 0; };
-    h.remove_affect = [](std::int32_t, std::int32_t) {};
-    game::do_teleport(in, h);
-    if (in.waiting_for_port == 0 && conn_->waiting_for_port()) conn_->clear_waiting_for_port();
+    player_step_.region_teleport(*conn_, collision_ ? &*collision_ : nullptr, text); // (app/player_step.h)
 }
 
 // --pick-test: turns to each of the nearest NPCs and picks at the screen centre (is each hit, or a wall in the
@@ -613,7 +561,7 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
         if (k == 0 && !opts_.screenshot.empty()) {
             std::string shot = opts_.screenshot;
             auto dot = shot.rfind('.');
-            vk_.request_screenshot(dot == std::string::npos ? shot + "-first" : shot.substr(0, dot) + "-first" + shot.substr(dot));
+            display_.request_screenshot(dot == std::string::npos ? shot + "-first" : shot.substr(0, dot) + "-first" + shot.substr(dot));
         }
         log::info("pick-test: from ({:.1f} {:.1f} {:.1f}) yon {:.0f}", pick_camera_.position.x, pick_camera_.position.y,
                   pick_camera_.position.z, pick_camera_.yon);
@@ -624,7 +572,7 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
             pick_test_clicked_ = true;
             left_click_spawn(hit.id);
             log::info("pick-test: left click on {}: target now {}", hit.id, conn_->world().target_id);
-            if (!opts_.screenshot.empty()) vk_.request_screenshot(opts_.screenshot);
+            if (!opts_.screenshot.empty()) display_.request_screenshot(opts_.screenshot);
         }
         return;
     }
@@ -682,48 +630,14 @@ void ClientApp::drive_pick_test(MovementKeys& mk) {
         if (!opts_.screenshot.empty()) {
             std::string shot = opts_.screenshot;
             auto dot = shot.rfind('.');
-            vk_.request_screenshot(dot == std::string::npos ? shot + "-door" : shot.substr(0, dot) + "-door" + shot.substr(dot));
+            display_.request_screenshot(dot == std::string::npos ? shot + "-door" : shot.substr(0, dot) + "-door" + shot.substr(dot));
         }
         pick_test_step_ = 4;
     }
 }
 
 void ClientApp::left_click_spawn(std::uint32_t id) {
-    const auto& world = conn_->world();
-    auto it = world.spawns.find(id);
-    if (it == world.spawns.end()) return;
-    const game::Spawn& s = it->second;
-    game::LeftClickInput in;
-    in.click_lines = conn_->client_option(game::ClientOption::LeftClickTargetHelp); // 0xde0d52
-    std::uint32_t old = world.target_id;
-    in.has_old_target = old != 0 && world.spawns.contains(old);
-    in.old_target_is_clicked = old == id;
-    in.spawn.is_local_player = id == world.player_id;
-    in.spawn.type = s.is_corpse ? 2 : (s.is_npc ? 1 : 0);
-    in.spawn.class_id = s.class_id;
-    in.spawn.eb9 = s.gender;
-    in.spawn.race = s.race;
-    in.spawn.targetable = game::is_targetable(s);
-    // Spawn virtual +0x58: PlayerClient_IsSmallBoatRace (race flag 0x01 without 0x02).
-    in.spawn.virtual_58 = game::is_small_boat_race(s.race, s.gender);
-    // PcClient_IsGuildmasterForMyClass: the spawn's class minus 19 is the player's.
-    const game::Spawn* me = world.player();
-    in.spawn.guildmaster_for_my_class = me && static_cast<int>(s.class_id) - 19 == static_cast<int>(me->class_id);
-    in.cursor_holds_something = conn_->inventory().cursor() || conn_->held_coin();
-    game::LeftClickResult r = game::left_clicked_on_player(in, game::guildmaster_string_id(s.class_id));
-    if (!r.handled) return;
-    if (r.save_old_target) target_manager_.previous = old; // CTargetManager +0x168
-    if (r.target_is_clicked) conn_->set_target(id);
-    if (r.show_tip && ui_api_) ui_api_->activate_tip(0x22); // the interactive object's context tip (class 62)
-    if (r.lines) {
-        const auto& strings = conn_->strings();
-        std::vector<std::string> kind{strings.format(r.kind, {})};
-        std::string first = r.named ? strings.format(0x1a7c, std::vector<std::string>{kind[0], game::display_name(s.name)})
-                                    : strings.format(0x1a87, kind);
-        conn_->ui_message(first);
-        conn_->ui_message(strings.format(r.what, kind));
-    }
-    if (r.drop) conn_->give_to(id); // CEverQuest::DropItemOrMoneyOnPlayer
+    if (conn_) app::left_click_spawn(*conn_, ui_api_.get(), id, &target_manager_.previous); // (app/world_click.h)
 }
 
 // The USE key (__ExecuteCmd 16, default U): what is under the mouse cursor,
@@ -800,6 +714,9 @@ void ClientApp::draw_world_container() {
 
 bool ClientApp::teleport_b(const game::TeleportBArgs& a, const char* what,
                            std::optional<glm::vec3> zone_line_position) {
+    // The player's own body: the rule is the box's too (app/player_step.h). An Eye's passive body is moved below.
+    if (!local_body_movement_)
+        return player_step_.teleport_b(*conn_, collision_ ? &*collision_ : nullptr, a, what, zone_line_position);
     const glm::vec3 pos = zone_line_position.value_or(local_body_movement_
         ? local_body_movement_->controller().body.feet + glm::vec3(0, 0, local_body_height_)
         : feet_ + glm::vec3(0, 0, floor_offset_)); // the player's +0x64.. (world x, y, z)

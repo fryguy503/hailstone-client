@@ -21,8 +21,8 @@ struct ActorPush {
     // SkinMeshLuclin's second texture, 0xffffffff = none. In the colour pass the high 16 bits carry a texture pack's
     // normal map slot (0 = none; 0xffff in the low bits = no second texture).
     std::uint32_t texture2 = 0;
-    // x: alpha_ref; y: opacity; z: actor_surface_token (surface index and material flags); w: 1 the part takes the
-    // view's fog range (ActorView::fog.xy), 0 none (fog.zw).
+    // x: alpha_ref; y: opacity; z: actor_surface_token (surface index and material flags); w: actor_part_flags, bit 0
+    // the part takes the view's fog range (ActorView::fog.xy, else fog.zw), bit 1 an armour piece.
     glm::vec4 material{0.0f};
 };
 static_assert(sizeof(ActorPush) == 32);

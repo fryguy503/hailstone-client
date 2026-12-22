@@ -269,7 +269,7 @@ void GameConnection::handle_mail_event(const ChatServerEvent& e) {
         if (client_option(game::ClientOption::NewMailSound)) {
             SoundCue cue;
             cue.kind = SoundCue::Kind::NewMail;
-            sound_cues_.push_back(cue);
+            presentation_.sound_cues.push_back(cue);
         }
         if (!is_ignored(game::mail_short_name(h.from))) mail_.store(std::move(h));
         break;
@@ -300,12 +300,12 @@ void GameConnection::handle_mail_event(const ChatServerEvent& e) {
         if (f.size() < 4) break;
         if (f[3] == "1") {
             system(4530);
-            mail_.delivery.push_back(strings_.format(4530, std::vector<std::string>{}));
+            mail_.delivery.push_back(files_->strings.format(4530, std::vector<std::string>{}));
         } else {
             std::string to = f[1];
             to.erase(0, to.find_first_not_of(' '));
             system(4531, {to, f[2]});
-            mail_.delivery.push_back(strings_.format(4531, std::vector<std::string>{to, f[2]}));
+            mail_.delivery.push_back(files_->strings.format(4531, std::vector<std::string>{to, f[2]}));
         }
         if (mail_.delivery.size() > 20) mail_.delivery.erase(mail_.delivery.begin());
         break;

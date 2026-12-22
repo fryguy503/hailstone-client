@@ -14,6 +14,7 @@
 
 #include "core/byte_io.h"
 #include "core/log.h"
+#include "core/loop_wake.h"
 #include "manual_clock.h"
 #include "net/session.h"
 #include "net/session_codec.h"
@@ -1125,6 +1126,52 @@ TEST_CASE("session loopback: the service thread acks while the owner is busy; sm
     }
     CHECK(session->state() == SessionState::Disconnected);
     CHECK(quick->state() == SessionState::Disconnected);
+}
+
+TEST_CASE("session loopback: event driven, a datagram is read as it arrives and a send leaves at once") {
+    FakeServer server;
+    core::LoopWake wake;
+    SessionOptions opt;
+    opt.event_driven = true;
+    opt.wake = &wake;
+    opt.hold_time = std::chrono::milliseconds(0);
+    // The timers' step, far past the test: in time, only the socket can wake the service thread.
+    opt.service_interval = std::chrono::seconds(60);
+    auto session = Session::create(opt);
+    session->connect("127.0.0.1", server.port());
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    auto alive = [&] { return std::chrono::steady_clock::now() < deadline; };
+    while (session->state() == SessionState::Connecting && alive()) {
+        session->update();
+        server.poll(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(session->state() == SessionState::Connected);
+    (void)wake.wait_until(std::chrono::steady_clock::now()); // (a notify left from the handshake taken)
+
+    // Nothing calls update(): the service thread, waiting on its socket, reads the packet and notifies.
+    std::uint16_t seq = 0;
+    for (auto& p : soe::make_reliable(soe::encode_app(AppPacket(0x0100, str("hello"))), seq, server.params))
+        server.send(p);
+    REQUIRE(wake.wait_until(std::chrono::steady_clock::now() + std::chrono::seconds(20)));
+    auto got = session->receive();
+    REQUIRE(got);
+    CHECK(got->opcode == 0x0100);
+
+    // A reliable send leaves from send() itself, not at a service pass.
+    const std::size_t first = server.received.size();
+    session->send(AppPacket(0x4242, str("now")), true);
+    while (server.received.size() == first && alive()) {
+        server.poll(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(server.received.size() == first + 1);
+    CHECK(server.received[first].opcode == 0x4242);
+
+    // The session's end does not wait out the 60 s: a datagram to itself ends the thread's wait.
+    const auto ending = std::chrono::steady_clock::now();
+    session.reset();
+    CHECK(std::chrono::steady_clock::now() - ending < std::chrono::seconds(20));
 }
 
 TEST_CASE("platform::resolve_async: a numeric address on the lookup thread, several lookups one after another") {

@@ -20,6 +20,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | doctest | MIT | tests only |
 | libzmq (github.com/zeromq/libzmq, v4.3.5), built static without CURVE, libsodium or drafts | MPL-2.0 | the scripts' actors between the clients on one machine (`src/platform/zmq_pubsub.cpp`); `-DHAILSTONE_ACTORS_ZMQ=OFF` builds without it |
 | Dear ImGui (github.com/ocornut/imgui, v1.93.0, with its SDL3 and Vulkan backends) | MIT | the immediate-mode UI the Lua UI packs and the developer screens draw with |
+| netImgui (github.com/sammyfreg/netImgui, v1.13 at 264e5f4a), copyright 2021 Sammy Fatnassi | MIT | its draw frame command (`NetImgui_CmdPackets_DrawFrame.cpp`, built from a patched build-local copy, cmake/Dependencies.cmake): a headless box's windows sent to the display; `src/ui/remote_frame.cpp` reads its packed frames after its `DecompressData` and its server's `ProcessCmdDrawFrame`, with bounds checks of its own |
 | Crest nameplate presentation and settings code (Fryguy, 2026, revision `5eaf9e1`) | MIT ([license](licenses/nameplate-manager.txt)) | world-nameplate styles, layout, eye, dove and sleep icons, profile format and archived Lua profile migration |
 | dr_wav, dr_mp3 (github.com/mackron/dr_libs, tag wav-0.14.6, with mp3-0.7.4) | public domain or MIT No Attribution (licenses/dr_libs.txt in the installed client) | WAV and MP3 decoding (`src/audio/pcm.cpp`) |
 | Roboto 3.016 (github.com/googlefonts/roboto-3-classic, release v3.016, `unhinted/static/Roboto-Regular.ttf` and `Roboto-Bold.ttf`), copyright 2011 The Roboto Project Authors | SIL Open Font License 1.1 (`fonts/Roboto-OFL.txt`) | `fonts/Roboto-Regular.ttf` and `fonts/Roboto-Bold.ttf`, unchanged: MacroQuest's "RobotoRegular" fonts for plugins and scripts (`src/ui/imgui_layer.cpp`), and a face in the UI, name plate and chat tab font lists |
@@ -70,6 +71,12 @@ Notes on the table:
 `tools/texpack/upscale.py` runs outside the build on the player's machine. It uses PyTorch (BSD-3-Clause) and spandrel (MIT)
 from PyPI, and the PBRify models (github.com/Kim2091/PBRify_Remix, CC0-1.0), which the player downloads. None of
 these is shipped, and neither are the packs they build.
+
+## Build tools
+
+- [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (Apache-2.0) translates Hailstone's own shaders to HLSL while
+  the Direct3D 12 renderer builds (`cmake/D3D12Shaders.cmake`). It is run as a program of its own: none of it is linked
+  into Hailstone or shipped.
 
 ## Project art
 

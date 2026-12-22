@@ -574,7 +574,7 @@ TEST_CASE("Settings files: a command-line flag's value holds for the run and is 
 
 TEST_CASE("Settings files: the keys a character's settings leave in hailstone.ini") {
     for (const char* key : {"assets.path", "addons.index", "update.skip", "login.profile", "login.last_world.x",
-                            "window.x", "display.window_mode", "display.resolution", "display.msaa",
+                            "window.x", "display.window_mode", "display.resolution", "display.renderer", "display.msaa",
                             "display.smaa", "display.upscaler", "display.ray_light", "ui.name",
                             "ui.scale", "audio.pregame_music", "plugins.autoload", "scripts.autoload", "news.last_read"})
         CHECK_MESSAGE(Config::is_shared_key(key), key);
@@ -608,6 +608,23 @@ TEST_CASE("Settings files: ray lighting is opt-in and shared across character sw
     REQUIRE(off.load(shared));
     CHECK_FALSE(off.get_bool("display.ray_light", true));
     CHECK(off.get_int("display.render_preset", 0) == 3);
+}
+
+TEST_CASE("Settings files: the next renderer is shared by login and every character") {
+    test::ScratchDir tmp("next_renderer");
+    const auto shared = tmp.path() / "hailstone.ini";
+    Config config;
+    config.set("display.renderer", "dx12");
+    REQUIRE(config.save_now(shared));
+    REQUIRE(config.attach_character(tmp.path() / "One" / "hailstone.ini"));
+    CHECK(config.get_string("display.renderer") == "dx12");
+    config.set("display.renderer", "opengl");
+    REQUIRE(config.save_now(shared));
+    REQUIRE(config.attach_character(tmp.path() / "Two" / "hailstone.ini"));
+    CHECK(config.get_string("display.renderer") == "opengl");
+    Config next;
+    REQUIRE(next.load(shared));
+    CHECK(next.get_string("display.renderer") == "opengl");
 }
 
 TEST_CASE("Settings files: Find trail choice is restored independently for each character") {
@@ -828,7 +845,7 @@ TEST_CASE("Settings files: of each log name the newest runs stay, and the recent
     make("20261210-100000-200_Ann_srv.log", 1);
     for (int i = 0; i < 7; ++i) {
         const auto prefix = "20261201-100000-" + std::to_string(400 + i);
-        for (const char* suffix : {"-backup.log", "_Ann.log", "_Ann_.log", "-viewer.log"})
+        for (const char* suffix : {"-backup.log", "_Ann.log", "_Ann_.log", "-viewer.log", "-box.log"})
             make(prefix + suffix, 24 * (2 + i));
     }
     for (int i = 0; i < 7; ++i) make("20261201-100000-" + std::to_string(300 + i) + "-hailstone.log", 24 * (2 + i));
@@ -844,6 +861,7 @@ TEST_CASE("Settings files: of each log name the newest runs stay, and the recent
         for (const char* suffix : {"-backup.log", "_Ann.log", "_Ann_.log"})
             CHECK(fs::exists(logs / (prefix + suffix)));
         CHECK(fs::exists(logs / (prefix + "-viewer.log")) == (i < 5));
+        CHECK(fs::exists(logs / (prefix + "-box.log")) == (i < 5));
     }
     for (int i = 0; i < 8; ++i)
         CHECK_MESSAGE(fs::exists(logs / ("20261201-100000-" + std::to_string(100 + i) + "_Ann_srv.log")) == (i < 4), i);

@@ -34,6 +34,15 @@ layout(location = 2) out float o_reactive; // the temporal upscaler's reactive m
 
 const float kTau = 6.28318530718;
 
+// The depth it writes is reverse Z, as the scene's. The portable scene (Direct3D 12, HAILSTONE_CONVENTIONAL_DEPTH)
+// clears to 1 and tests less or equal: there it writes 1 - that. scene_depth is reverse Z in both (the Direct3D 12
+// module's copy is rhi_reverse.frag's).
+#ifdef HAILSTONE_CONVENTIONAL_DEPTH
+#define RING_DEPTH(d) (1.0 - (d))
+#else
+#define RING_DEPTH(d) (d)
+#endif
+
 vec3 to_linear(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
@@ -92,13 +101,13 @@ void main() {
     float shown = pc.forward.w > 0.0 ? v_cues.z : 1.0;
     if (has_scene && abs(p.z - v_feet.z) < range && level > 0.5) {
         at = p;
-        gl_FragDepth = min(sd + bias, 1.0);
+        gl_FragDepth = RING_DEPTH(min(sd + bias, 1.0));
     } else {
         if (abs(ray.z) < 1e-5) discard;
         float k = (v_feet.z - cam.z) / ray.z;
         if (k <= 0.0) discard;
         at = cam + ray * k;
-        gl_FragDepth = clamp(pc.screen.y / (k * ray_d) - pc.screen.x, 0.0, 1.0);
+        gl_FragDepth = RING_DEPTH(clamp(pc.screen.y / (k * ray_d) - pc.screen.x, 0.0, 1.0));
     }
     if (shown <= 0.0) discard;
 

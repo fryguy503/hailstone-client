@@ -1,5 +1,6 @@
 // ClientApp: Key commands, chat keys, combat input and the remaining test drivers.
 
+#include "app/character_keys.h"
 #include "app/client_app_internal.h"
 #include "app/lua_ui_menu.h"
 #include "game/mechanics/abilities.h"
@@ -103,31 +104,25 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
         ui_api_->toggle(screen);
         return;
     }
-    if (cmd >= static_cast<int>(C::TARGET_XTARGET_1) && cmd <= static_cast<int>(C::TARGET_XTARGET_20)) {
-        conn_->target_xtarget(cmd - static_cast<int>(C::TARGET_XTARGET_1)); // ExtendedTargetList_TargetSlot
+    if (cmd == static_cast<int>(C::AUTOPRIM)) {
+        bool was = conn_->auto_attack();
+        // __ExecuteCmd AUTOPRIM (0x4d8d91): turning auto attack on, standing, against another spawn: the red con
+        // context tip (game/targeting.h); while the tip window shows it, attack stays off. (The tip and the turn to
+        // the target are this window's; a headless box toggles alone: app/character_keys.h.)
+        if (!was && conn_->player_status().stand_state == net::kStandStanding)
+            if (const game::Spawn* me = world.player())
+                if (auto t = world.spawns.find(world.target_id); t != world.spawns.end() && t->first != world.player_id)
+                    if (game::red_con_tip_due(target_manager_, t->first, me->level, t->second.level) && ui_api_ &&
+                        ui_api_->activate_tip(0x20))
+                        return;
+        if (conn_->toggle_auto_attack()) face_target();
         return;
     }
-    // __ExecuteCmd cases 0x89..0x8c: the extended target keys.
-    if (cmd == static_cast<int>(C::ADD_XTARGET)) return conn_->add_xtarget();
-    if (cmd == static_cast<int>(C::REMOVE_XTARGET)) return conn_->remove_last_xtarget();
-    if (cmd == static_cast<int>(C::CYCLE_XTARGET)) return conn_->target_next_xtarget();
-    if (cmd == static_cast<int>(C::REMOVE_XTARGET_BY_SLOT)) return conn_->remove_target_xtargets();
-    if (cmd >= static_cast<int>(C::CMD_OPENING_ATTACK1) && cmd <= static_cast<int>(C::CMD_OPENING_ATTACK8)) {
-        // __ExecuteCmd case 103: the combat ability window's button n (0x659c80).
-        actions_ui_->use_combat_ability_button(*conn_, cmd - static_cast<int>(C::CMD_OPENING_ATTACK1));
-        return;
-    }
-    if (cmd >= static_cast<int>(C::CAST1) && cmd <= static_cast<int>(C::CAST12)) {
-        conn_->cast_gem(cmd - static_cast<int>(C::CAST1));
-        return;
-    }
+    // The keys that act on the character alone (targeting yourself or the group, the extended target keys, spell gems,
+    // combat abilities, sit, consider, hail ...): shared with a headless box, which runs them as its display sends
+    // them (app/character_keys.h).
+    if (character_key_command(*conn_, *actions_ui_, cmd)) return;
     switch (static_cast<C>(cmd)) {
-    case C::TARGETME: conn_->target_group_member(0); break; // LocalPlayer_TargetSelfOrPet(0)
-    case C::PARTY1:
-    case C::PARTY2:
-    case C::PARTY3:
-    case C::PARTY4:
-    case C::PARTY5: conn_->target_group_member(cmd - static_cast<int>(C::PARTY1) + 1); break;
     case C::TARGETPC:
     case C::CYCLEPCTARGETS:
     case C::TARGETNPC:
@@ -149,11 +144,6 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
         if (!actions_ui_->close_top_window()) ui_host_.close_top_window = true;
         break;
     case C::REPLY: reply_to_last_tell(); break; // __ExecuteCmd case 0x23 (default key R)
-    case C::CLEAR_TARGET:
-        // Escape while placing ends the placement (this client's: the original's cancel paths are not traced).
-        if (conn_->placement().active()) conn_->placement_cancel();
-        else conn_->set_target(0);
-        break;
     // The item placement keys (__ExecuteCmd 146..157: ItemPlacement_SetMode, ResetRotation, ResetScale, the
     // 90-degree turns of 0x558820 by 128).
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_TOGGLE_MODE: conn_->placement_set_mode(-1); break;
@@ -168,16 +158,7 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_MOUSE_X_ROTATION_90_DEGREES: conn_->placement_rotate(0, 128.0f, 0); break;
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_MOUSE_Y_ROTATION_90_DEGREES: conn_->placement_rotate(0, 0, 128.0f); break;
     case C::CMD_REAL_ESTATE_ITEM_PLACEMENT_ROTATE_ITEM_WHEEL_ROTATION_90_DEGREES: conn_->placement_rotate(128.0f, 0, 0); break;
-    case C::CMD_LOCK_AGGRO: conn_->aggro_lock_toggle(); break;
-    case C::CONSIDER: conn_->consider(); break;
-    case C::HAIL:
-        if (auto it = world.spawns.find(world.target_id); it != world.spawns.end() && it->first != world.player_id)
-            conn_->say("Hail, " + game::display_name(it->second.name));
-        else
-            conn_->say("Hail");
-        break;
     case C::USE: use_key(); break;
-    case C::SIT_STAND: conn_->sit_toggle(); break;
     case C::DUCK:
         // __ExecuteCmd case 12: standing crouches, crouching stands (unk_SetStandState), when no jump is pending.
         if (!movement_.controller().jump_pending()) {
@@ -186,7 +167,6 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
                 conn_->set_stand_state(net::kStandStanding, room_to_stand());
         }
         break;
-    case C::RUN_WALK: conn_->set_running(!conn_->running()); break;
     case C::MOUSELOOK: conn_->toggle_mouse_look_option(); break;
     case C::MOUSELOOK_ENGAGE:
         // __ExecuteCmd case 9: __MouseLook flips (the cursor hides or comes back with it), unless frozen.
@@ -206,30 +186,11 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
         if (conn_->player_status().stand_state != net::kStandFreeze)
             set_camera_type(cmd - static_cast<int>(C::FIRST_PERSON_CAMERA));
         break;
-    case C::CAMP: conn_->camp(); break;
     case C::CMD_MERCENARIES: conn_->merc_windows_command(); break; // __ExecuteCmd case 131: Cmd_mercwindows
     case C::TOGGLE_GUILDMGMTWIN: social_ui_.toggle_guild(); break;
     case C::TOGGLE_RAIDWIN: social_ui_.toggle_raid(); break;
     case C::TOGGLE_FRIENDSWIN: social_ui_.toggle_friends(); break;
     case C::TOGGLE_POTION_BELT: conn_->set_potion_belt_open(!conn_->potion_belt_open()); break;
-    case C::POTION_SLOT_1: conn_->potion_belt_use(0); break;
-    case C::POTION_SLOT_2: conn_->potion_belt_use(1); break;
-    case C::POTION_SLOT_3: conn_->potion_belt_use(2); break;
-    case C::POTION_SLOT_4: conn_->potion_belt_use(3); break;
-    case C::POTION_SLOT_5: conn_->potion_belt_use(4); break;
-    case C::AUTOPRIM: {
-        bool was = conn_->auto_attack();
-        // __ExecuteCmd AUTOPRIM (0x4d8d91): turning auto attack on, standing, against another spawn: the red con
-        // context tip (game/targeting.h); while the tip window shows it, attack stays off.
-        if (!was && conn_->player_status().stand_state == net::kStandStanding)
-            if (const game::Spawn* me = world.player())
-                if (auto t = world.spawns.find(world.target_id); t != world.spawns.end() && t->first != world.player_id)
-                    if (game::red_con_tip_due(target_manager_, t->first, me->level, t->second.level) && ui_api_ &&
-                        ui_api_->activate_tip(0x20))
-                        break;
-        if (conn_->toggle_auto_attack()) face_target();
-        break;
-    }
     case C::INVENTORY:
         if (ui_api_ && ui_api_->replaces("InventoryWindow")) ui_api_->toggle("InventoryWindow");
         else if (item_ui_) item_ui_->toggle_inventory();
@@ -248,7 +209,6 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
         else if (item_ui_) item_ui_->toggle_all_bags(*conn_);
         break;
     case C::SPELLBOOK: if (spell_ui_) spell_ui_->toggle_book(); break;
-    case C::CMD_STOP_CAST: conn_->stop_cast(); break;
     case C::MAIN:
         if (ui_api_ && ui_api_->replaces("ActionsWindow")) ui_api_->actions_key(0);
         else actions_ui_->toggle_actions(0);
@@ -284,11 +244,6 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
     // Case 36 acts only while the chat input has the keys: there the input's Tab / Shift+Tab (hs.ChatCycleReply).
     case C::CYCLEREPLY:
     case C::CYCLEREPLY_BACK: break;
-    // __ExecuteCmd cases 44..46: Who_BuildAndSendRequest (as the Actions window's Who button), the invite or follow
-    // of Cmd_invite (GameConnection::group_invite: follows while invited), CEverQuest::Disband.
-    case C::WHO: conn_->send_command("/who"); break;
-    case C::INVITE_FOLLOW: conn_->group_invite(); break;
-    case C::DISBAND: conn_->group_disband(); break;
     // __ExecuteCmd cases 50 / 51: ClipPlane one step nearer / farther (0..20), saved, the view distance at once.
     case C::CLIP_IN: set_option_value("clip_plane", opts_.clip_plane - 1); break;
     case C::CLIP_OUT: set_option_value("clip_plane", opts_.clip_plane + 1); break;
@@ -296,12 +251,6 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
     case C::TOGGLE_CONTEXTMENUS:
         conn_->change_client_option(game::ClientOption::ContextMenus,
                                     conn_->client_option(game::ClientOption::ContextMenus) ? 0 : 1);
-        break;
-    // __ExecuteCmd case 161: Cmd_stopcast, Cmd_stopsong and Social_Stop(-1, 0) (the queued social).
-    case C::CMD_STOP_ACTION:
-        conn_->stop_cast();
-        conn_->stop_song();
-        actions_ui_->stop_social();
         break;
     // __ExecuteCmd case 163 (0x698d60): the bank's and the shared bank's bags open or close.
     case C::CMD_TOGGLE_BANK_BAGS:
@@ -455,7 +404,7 @@ void ClientApp::set_view(bool behind) {
 void ClientApp::take_screenshot() {
     if (screenshot_this_frame_) return;
     screenshot_this_frame_ = true;
-    if (!vk_.request_screenshot(platform::screenshots_dir(), 0, render::VkContext::ScreenshotMode::Automatic) && conn_)
+    if (!display_.request_screenshot(platform::screenshots_dir(), 0, render::ScreenshotMode::Automatic) && conn_)
         conn_->ui_message("Screenshots are not available: the graphics driver does not let the screen be copied.");
 }
 
@@ -498,16 +447,18 @@ game::CameraTarget ClientApp::camera_target(const glm::vec3& feet) const {
         // 0x58c8a0(mount, 0xe): the mount's seat as drawn (eye_position's).
         t.riding = true;
         auto it = conn_->world().spawns.find(me->mount_id);
-        auto rider = actor_renderer_ ? actor_renderer_->choose_model(*me).model : nullptr;
-        if (actor_renderer_ && it != conn_->world().spawns.end() && rider) {
-            const auto* mm = actor_renderer_->drawn_model(it->first);
+        const DrawnActors* actors = drawn_actors();
+        auto rider = actors ? actors->choose_model(*me).model : nullptr;
+        if (actors && it != conn_->world().spawns.end() && rider) {
+            const auto* mm = actors->drawn_model(it->first);
             int bone = mm ? mm->mount_point_bone(rider->code) : -1;
             glm::mat4 w;
-            if (bone >= 0 && actor_renderer_->drawn_bone(it->first, bone, w)) t.mount_seat_z = w[3].z;
+            if (bone >= 0 && actors->drawn_bone(it->first, bone, w)) t.mount_seat_z = w[3].z;
         }
     }
     glm::mat4 root;
-    if (t.sitting && actor_renderer_ && actor_renderer_->drawn_bone(me->id, 0, root)) t.root_bone_z = root[3].z;
+    if (const DrawnActors* actors = t.sitting ? drawn_actors() : nullptr; actors && actors->drawn_bone(me->id, 0, root))
+        t.root_bone_z = root[3].z;
     return t;
 }
 
@@ -550,12 +501,13 @@ glm::vec3 ClientApp::eye_position(bool first_person_view) const {
         if (auto it = conn_->world().spawns.find(me->mount_id); it != conn_->world().spawns.end()) m = &it->second;
         glm::vec3 at = m ? (m->display_valid ? m->display_position : m->position) : feet_ + glm::vec3(0, 0, floor_offset_);
         float seat = at.z + 3.5f;
-        auto rider = actor_renderer_ ? actor_renderer_->choose_model(*me).model : nullptr;
-        if (actor_renderer_ && m) {
-            const auto* mm = actor_renderer_->drawn_model(m->id);
+        const DrawnActors* actors = drawn_actors();
+        auto rider = actors ? actors->choose_model(*me).model : nullptr;
+        if (actors && m) {
+            const auto* mm = actors->drawn_model(m->id);
             int bone = mm && rider ? mm->mount_point_bone(rider->code) : -1;
             glm::mat4 w;
-            if (bone >= 0 && actor_renderer_->drawn_bone(m->id, bone, w)) seat = w[3].z;
+            if (bone >= 0 && actors->drawn_bone(m->id, bone, w)) seat = w[3].z;
         }
         const auto& tables = conn_->world().height_tables;
         float forward = rider && tables ? tables->fpc_offset(rider->code) : 0.0f;
@@ -571,7 +523,8 @@ glm::vec3 ClientApp::eye_position(bool first_person_view) const {
 
 std::optional<glm::vec3> ClientApp::first_person_sit_position(float dt) {
     const game::Spawn* actor = camera_type_ == game::kCameraFirstPerson ? view_actor() : nullptr;
-    if (!actor || actor->mount_id || !actor_renderer_) {
+    const DrawnActors* actors = drawn_actors();
+    if (!actor || actor->mount_id || !actors) {
         sit_camera_animation_ = {};
         return std::nullopt;
     }
@@ -581,19 +534,19 @@ std::optional<glm::vec3> ClientApp::first_person_sit_position(float dt) {
 
     // EQCamera_FirstPerson_UpdateFromActor @0x797931 follows dag 0 during the classic sit/stand animation (0x21).
     // The first-person actor is hidden, so sample P02 from this frame's interpolated transform before rendering.
-    const auto choice = actor_renderer_->choose_model(*actor);
+    const auto choice = actors->choose_model(*actor);
     const auto* model = choice.model.get();
     const bool classic = model && !(model->eqg && game::is_new_style_model_race(actor->race));
     const auto* clip = classic && !choice.human_fallback ? model->clip("P02", game::holds_item(actor->appearance)) : nullptr;
     const auto time = sit_camera_animation_.sample_time(clip ? clip->duration_seconds() : 0.0f);
     if (!clip || !time) return std::nullopt;
 
-    auto pose = render::ActorRenderer::render_pose(*actor, *model, conn_->world().height_tables.get());
+    auto pose = render::actor_spawn_draw(*actor, *model, conn_->world().height_tables.get());
     pose.clip = clip;
     pose.time = *time;
     pose.loop = false;
     glm::mat4 root;
-    if (!render::ActorRenderer::bone_world(pose, 0, root)) return std::nullopt;
+    if (!render::actor_bone_world(pose, 0, root)) return std::nullopt;
     return glm::vec3(root[3]);
 }
 
@@ -612,19 +565,7 @@ AbilityView ClientApp::ability_view() const {
 // The player's melee range of a spawn (__get_melee_range over both spawns' MeleeRadius, model scale and
 // AvatarHeight), for /stick's default distance; nullopt without such a spawn.
 std::optional<float> ClientApp::melee_range_to(std::uint32_t id) const {
-    const auto& world = conn_->world();
-    const game::Spawn* me = world.player();
-    auto it = world.spawns.find(id);
-    if (!me || it == world.spawns.end()) return std::nullopt;
-    auto actor = [](const game::Spawn& s) {
-        game::mechanics::SkillActor a;
-        a.melee_radius = s.melee_radius;
-        a.scale = s.heights.model_scale;
-        a.avatar_height = s.heights.avatar_height;
-        return a;
-    };
-    const auto a = actor(*me), b = actor(it->second);
-    return game::mechanics::melee_range(&a, &b);
+    return app::melee_range_to(*conn_, id); // (app/navigator_env.h)
 }
 
 // The player's eyes to a point 1 over the spawn's (shown) position, through the zone's collision; nullopt without
@@ -727,9 +668,10 @@ void ClientApp::player_customization_key() {
     // the Luclin or Planes of Power expansion (bits 0x4 / 0x8; a PcClient vtable +0x8c answer and a non-English
     // client pass too, docs/unknowns.md); a model neither Luclin nor new-style gets 12377 (colour 0xd), else the
     // player customization window shows (vtable +0x90: shown, never toggled off, as 0xde0a2c is always 1).
-    if (!conn_ || !ui_api_ || !actor_renderer_) return;
+    const DrawnActors* actors = drawn_actors();
+    if (!conn_ || !ui_api_ || !actors) return;
     const game::Spawn* me = conn_->world().player();
-    auto model = me ? actor_renderer_->model_for(*me) : nullptr;
+    auto model = me ? actors->choose_model(*me).model : nullptr;
     if (!model) return;
     const std::uint32_t expansions = conn_->profile() ? conn_->profile()->expansions : 0;
     if (!(expansions & 0xc)) return;

@@ -49,13 +49,13 @@ bool GameConnection::handle_commerce_compat(const AppPacket& p) {
         Confirmation notice;
         notice.id = kConfirmNotice;
         notice.ok_only = true;
-        notice.text = strings_.has(5472) ? strings_.format(5472, {})
+        notice.text = files_->strings.has(5472) ? files_->strings.format(5472, {})
             : "Adding and removing augments no longer requires an Augmentation Sealer.";
         ask(std::move(notice));
         return true;
     }
     case kOpNoRentExpiryNotice:
-        if (strings_.has(8881)) system(8881, {}, kCommerceNoticeColor);
+        if (files_->strings.has(8881)) system(8881, {}, kCommerceNoticeColor);
         else chat(ChatEvent::Kind::System, "Temporary items have expired.", 0, kCommerceNoticeColor);
         return true;
     case kOpParcelLimitNotice: {
@@ -69,7 +69,7 @@ bool GameConnection::handle_commerce_compat(const AppPacket& p) {
         Confirmation notice;
         notice.id = kConfirmNotice;
         notice.ok_only = true;
-        notice.text = strings_.has(message_id) ? strings_.format(message_id, args)
+        notice.text = files_->strings.has(message_id) ? files_->strings.format(message_id, args)
             : std::format("You have {} parcels. Retrieve {} to return to the limit of {}.", *count, excess, kParcelLimit);
         ask(std::move(notice));
         return true;
@@ -79,7 +79,7 @@ bool GameConnection::handle_commerce_compat(const AppPacket& p) {
         const auto v = decode_point_purchase_notice(p);
         if (!v || !point_merchant_.npc || point_merchant_.list.currency == 0) return true;
         const auto currency_id = point_merchant_.list.currency;
-        auto currency = strings_.db_string(currency_id, v->cost == 1 ? 0x11 : 0x12);
+        auto currency = files_->strings.db_string(currency_id, v->cost == 1 ? 0x11 : 0x12);
         if (currency.empty()) currency = std::format("currency {}", currency_id);
         chat(ChatEvent::Kind::System, std::format("Purchased {} × {} for {} {}.", v->quantity, v->item_name, v->cost,
                                                  currency), 0, kPointMerchantNoticeColor);
