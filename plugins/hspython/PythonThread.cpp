@@ -146,25 +146,71 @@ void LeaveTick() {
 
 /* ---- diagnostics ---- */
 
+/* Format an exception with file/line context when the stdlib traceback module is usable;
+ * fall back to the bare exception text when it is not. */
+static std::string FormatException(PyObject* type, PyObject* value, PyObject* tb) {
+    std::string out;
+    PyObject* mod = PyImport_ImportModule("traceback");
+    if (mod) {
+        PyObject* fn = PyObject_GetAttrString(mod, "format_exception");
+        if (fn) {
+            PyObject* res = PyObject_CallFunctionObjArgs(fn, type ? type : Py_None,
+                value ? value : Py_None, tb ? tb : Py_None, nullptr);
+            if (res && PyList_Check(res)) {
+                Py_ssize_t n = PyList_GET_SIZE(res);
+                for (Py_ssize_t i = 0; i < n; i++) {
+                    PyObject* item = PyList_GET_ITEM(res, i);
+                    const char* part = PyUnicode_Check(item) ? PyUnicode_AsUTF8(item) : nullptr;
+                    if (part) out += part;
+                }
+            }
+            Py_XDECREF(res);
+            Py_DECREF(fn);
+        }
+        Py_DECREF(mod);
+    }
+    if (PyErr_Occurred()) PyErr_Clear();
+    if (out.empty()) {
+        PyObject* s = value ? PyObject_Str(value) : nullptr;
+        const char* msg = s ? PyUnicode_AsUTF8(s) : "(error)";
+        out = msg ? msg : "(error)";
+        Py_XDECREF(s);
+    }
+    return out;
+}
+
 void LogPythonError(const char* where) {
     PyObject *type = nullptr, *value = nullptr, *tb = nullptr;
     PyErr_Fetch(&type, &value, &tb);
     PyErr_NormalizeException(&type, &value, &tb);
-    PyObject* s = value ? PyObject_Str(value) : nullptr;
-    const char* msg = s ? PyUnicode_AsUTF8(s) : "(error)";
-    char line[1024];
-    std::snprintf(line, sizeof(line), "HSPython: error in %s: %.900s", where ? where : "script", msg ? msg : "");
-    std::fprintf(stderr, "%s\n", line);
+    std::string text = FormatException(type, value, tb);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+
+    char header[512];
+    std::snprintf(header, sizeof(header), "HSPython: error in %s:", where ? where : "script");
+    std::fprintf(stderr, "%s\n%s\n", header, text.c_str());
+
     bool entered = false;
     if (!InTick()) {
         PyThreadState* save = PyEval_SaveThread();
         entered = EnterTick();
         PyEval_RestoreThread(save);
     }
-    if (g_host && g_host->log && g_host->host && InTick())
-        g_host->log(g_host->host, 3, line);
+    bool can_log = g_host && g_host->log && g_host->host && InTick();
+    if (can_log) g_host->log(g_host->host, 3, header);
+    size_t start = 0;
+    int lines = 0;
+    while (can_log && start <= text.size() && lines < 80) {
+        size_t end = text.find('\n', start);
+        std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        std::string out = "HSPython:   " + line;
+        g_host->log(g_host->host, 3, out.c_str());
+        lines++;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
     if (entered && InTick()) LeaveTick();
-    Py_XDECREF(s);
     Py_XDECREF(type);
     Py_XDECREF(value);
     Py_XDECREF(tb);

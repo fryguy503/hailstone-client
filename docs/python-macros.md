@@ -15,7 +15,7 @@ Debug build would need a Python install with its debug import library (`python3x
 
 ## Running a macro
 
-Put scripts in `scripts/python/` in the Hailstone folder beside `scripts/lua/`. A bare name resolves to `<name>.py` there; a path is used as given.
+Put scripts in `scripts/python/` in the Hailstone folder beside `scripts/lua/`. `/python run` takes a bare name, which resolves to `<name>.py` or `<name>/__init__.py` there; paths are refused (see the sandbox rules below).
 
 | Command | What it does |
 |---|---|
@@ -94,6 +94,15 @@ Use `mq.stopping()` in long loops, or let `mq.delay` raise `SystemExit`, so `/py
 Events are queued by the client's chat and zone callbacks (`OnIncomingChat`, `OnIncomingPluginScriptChat`,
 `OnZoned`) and drained only by `mq.doevents()`, so a macro never runs its handlers inside a client
 callback.
+
+## Debugging a macro
+
+An uncaught exception is written to the client log (and stderr) as `HSPython: error in <where>:` followed
+by the full Python traceback, one `HSPython:   ` line per line, so a failure in an event handler or a
+callback names the script file, line and failing call. A sandbox refusal appears the same way as a
+`PermissionError` with the refused path or action. `mq.log(text)` writes a `HSPython: <text>` line to the
+client's log (the run's `logs/<start>-<pid>_<character>_<server>.log`), and `print(...)` goes to stderr;
+both are useful for tracing which condition a macro reached.
 
 ## How it differs from MacroQuest's MQ2Python
 
