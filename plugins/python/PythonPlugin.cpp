@@ -9,7 +9,8 @@
  *   /python stop [name|all]          ask a running script to stop
  *   /python list                     running scripts
  *   /python version                  interpreter version
- * Scripts live in `scripts/python/` in Hailstone's folder (beside `scripts/lua/`);
+ * Scripts live in `scripts/lua/python/` in Hailstone's folder (inside `scripts/lua/`, where
+ * the client keeps scripts);
  * a bare name resolves to `<name>.py` there. See docs/python-macros.md.
  *
  * Threads: each macro runs on its own thread (PythonThread.cpp). OnPulse lends the
@@ -37,10 +38,10 @@ using namespace pyhost;
 
 static std::atomic<int> g_running{0};
 
-/* <Hailstone folder>/scripts/python, from the scripts' settings folder the client gives
- * us (scripts/config/); falls back to scripts/python under the working directory. */
+/* <Hailstone folder>/scripts/lua/python, from the scripts' settings folder the client gives
+ * us (scripts/config/); falls back to scripts/lua/python under the working directory. */
 static std::string ScriptsDir() {
-    if (!g_host || !g_host->host) return "scripts/python";
+    if (!g_host || !g_host->host) return "scripts/lua/python";
     if (HAILSTONE_HOST_HAS(g_host, get_scripts_config_dir) && g_host->get_scripts_config_dir) {
         char buf[1024];
         buf[0] = 0;
@@ -49,10 +50,10 @@ static std::string ScriptsDir() {
             while (!cfg.empty() && (cfg.back() == '/' || cfg.back() == '\\')) cfg.pop_back();
             size_t slash = cfg.find_last_of("/\\");
             std::string base = slash == std::string::npos ? std::string() : cfg.substr(0, slash + 1);
-            return base + "python";
+            return base + "lua/python";
         }
     }
-    return "scripts/python";
+    return "scripts/lua/python";
 }
 
 static bool HasPyExt(const std::string& p) {
@@ -185,7 +186,7 @@ HAILSTONE_EXPORT void InitializePlugin(void) {
     if (!g_rt) g_rt = new Runtime();
     g_stopping.store(false);
     AddCommand("/python", PythonCommand, nullptr);
-    WriteChatf("MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)");
+    WriteChatf("MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/lua/python/)");
 }
 
 HAILSTONE_EXPORT void ShutdownPlugin(void) {

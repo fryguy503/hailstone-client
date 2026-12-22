@@ -13,7 +13,7 @@ lines, typed commands, game state, zoning, spawns and each frame.
 | **Compiled plugins**: shared libraries with MQ-style callbacks (`sdk/hailstone_plugin.h`) | the server's `plugins/`, then `plugins/` or `plugins/<name>/` (then the install's) | the server's `hailstone.cfg` |
 
 Python macros use the same compiled-plugin path through `MQ2Python.dll`: `/python run <name>` runs a script from
-`scripts/python/` (docs/python-macros.md).
+`scripts/lua/python/` (docs/python-macros.md).
 
 Players install them with the add-on manager on the login screen (docs/addons.md), or by hand. An add-on gets no
 more than the capabilities its manifest declares. docs/scripting-reference.md lists every TLO, member, function, hook

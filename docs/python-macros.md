@@ -2,8 +2,8 @@
 
 Hailstone can run macros written in Python through **MQ2Python**, the Hailstone port of MacroQuest's
 MQ2Python plugin. Python macros sit beside Lua scripts: each runs on its own thread, owns an embedded
-CPython interpreter, and talks to the client through a built-in `mq` module. Commands follow
-MQ2Python's `/mqpython` style.
+CPython interpreter, and talks to the client through a built-in `mq` module. The `/python` commands
+mirror MQ2Python's `/mqpython`.
 
 The plugin is `MQ2Python.dll` (`.so` on Linux, `.dylib` on macOS) in `plugins/`. The build option
 `HAILSTONE_PYTHON_PLUGIN` is on by default and builds it when CMake finds Python 3.10 or newer with
@@ -14,8 +14,8 @@ Debug build would need a Python install with its debug import library (`python3x
 
 ## Running a macro
 
-Put scripts in `scripts/python/` in the Hailstone folder (beside `scripts/lua/`). A bare name resolves
-to `<name>.py` there; a path is used as given.
+Put scripts in `scripts/lua/python/` in the Hailstone folder (inside `scripts/lua/`, where the client keeps
+all scripts). A bare name resolves to `<name>.py` there; a path is used as given.
 
 | Command | What it does |
 |---|---|
@@ -25,7 +25,7 @@ to `<name>.py` there; a path is used as given.
 | `/python version` | Print the embedded interpreter's version. |
 
 Only one instance of a script name runs at a time. The load banner is
-`MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)`.
+`MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/lua/python/)`.
 
 ## A macro
 
