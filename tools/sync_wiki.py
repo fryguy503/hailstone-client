@@ -47,6 +47,7 @@ PAGES = [
     ]),
     ("Scripting and UI", [
         ("docs/plugins.md", "Plugins-and-Scripts"),
+        ("docs/python-macros.md", "Python-Macros"),
         ("docs/scripting-reference.md", "Scripting-Reference"),
         ("docs/autoexec.md", "Startup-Command-Files"),
         ("docs/dev-ui.md", "Developer-UI"),

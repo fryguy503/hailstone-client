@@ -8,6 +8,8 @@ A portable, open-source client for EQEmu servers, written in C++20 with Vulkan 1
 
 > **Beta.** Expect rough edges and missing features. Bug reports are welcome.
 
+> **This fork adds Python macros to the Hailstone client.** It ports MacroQuest's MQ2Python plugin (`MQ2Python.dll`) to Hailstone's plugin SDK, so Python automation can run beside the existing Lua scripts. Python macros live in `scripts/python/`, are started with `/python run <script>`, and import an `mq` module for chat, commands, parsing, delays, events and game state. See [Python macros](docs/python-macros.md).
+
 Hailstone is an independent, educational project: a study of how a game client of its era works (network protocol, file formats, rendering, game rules) by writing one from scratch. It contains no code or assets from proprietary software. You supply your own RoF2-compatible game folder, which Hailstone only reads and never modifies or redistributes.
 
 **Please subscribe to EverQuest.** Hailstone plays on files from an EverQuest installation (RoF2 or current live), which are Daybreak Game Company's work. If you use them, we highly encourage you to subscribe to [EverQuest](https://www.everquest.com). Hailstone is not affiliated with or endorsed by Daybreak Game Company; EverQuest is its trademark.
@@ -22,6 +24,7 @@ Hailstone is an independent, educational project: a study of how a game client o
 - Zone sound and music
 - Lua UI packs (`modern`, `gamepad`) with full gamepad support
 - MacroQuest-style Lua scripting and compiled plugins ([Plugins and Scripts](https://github.com/projecthailstone/hailstone-client/wiki/Plugins-and-Scripts)), with `/nav` and `/stick` on a navigation mesh ([Navigation](https://github.com/projecthailstone/hailstone-client/wiki/Navigation))
+- Python macros in Hailstone's MacroQuest-style `mq` module (`/python run`, [Python macros](https://github.com/projecthailstone/hailstone-client/wiki/Python-Macros))
 - Add-ons from GitHub, with a store on the login screen that shows what each one asks to do ([Add-ons](https://github.com/projecthailstone/hailstone-client/wiki/Add-ons))
 - Automatic, signed updates, with release notes on the login screen ([Updater](https://github.com/projecthailstone/hailstone-client/wiki/Updater))
 - An in-game browser for the pages a server sends, on Linux and Windows ([Browser](https://github.com/projecthailstone/hailstone-client/wiki/Browser))
@@ -93,6 +96,7 @@ The documentation is on the [wiki](https://github.com/projecthailstone/hailstone
 | [Gamepad](https://github.com/projecthailstone/hailstone-client/wiki/Gamepad) | Gamepad support and the gamepad UI |
 | [Add-ons](https://github.com/projecthailstone/hailstone-client/wiki/Add-ons) | Installing add-ons, and publishing one |
 | [Plugins and Scripts](https://github.com/projecthailstone/hailstone-client/wiki/Plugins-and-Scripts) | Lua scripts, compiled plugins and their API |
+| [Python macros](https://github.com/projecthailstone/hailstone-client/wiki/Python-Macros) | Python scripts for Hailstone (`/python run`) |
 | [Developer UI](https://github.com/projecthailstone/hailstone-client/wiki/Developer-UI) | Writing UI packs |
 | [Mechanics](https://github.com/projecthailstone/hailstone-client/wiki/Mechanics) | Game rules and where they were checked |
 | [Graphics](https://github.com/projecthailstone/hailstone-client/wiki/Graphics) | The renderer |
