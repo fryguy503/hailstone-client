@@ -210,7 +210,7 @@ files in MacroQuest's repository.
   and `src/plugins/lua/LuaActor.cpp` (the Lua API, `ParseHeader`, `Sender`). `src/mq/actor_value.cpp` follows
   `SerializeProto` and `DeserializeProto` there for what a value carries. Hailstone has no launcher: the clients reach
   each other peer to peer (`src/net/actor_mesh.cpp`), and the wire formats are Hailstone's own, not MQ's protobuf.
-- `plugins/python/`: the MQ2Python plugin for Hailstone, ported from MacroQuest's MQ2Python
+- `plugins/hspython/`: the HSPython plugin for Hailstone, ported from MacroQuest's MQ2Python
   (`src/plugins/python/MQ2Python.cpp`, `PythonThread.cpp`, `PythonEvent.cpp`, `PythonInterface.cpp`,
   `bindings/python_Bindings.cpp` and their headers). It runs Python macros on the client's plugin API:
   the `/python` command, one thread per macro, tick lending, the event queue and an `mq` module built on

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from MacroQuest's MQ2Python (GPL-2.0-only), Copyright (C) 2002-present MacroQuest Authors.
-/* MQ2Python for Hailstone — shared declarations.
+/* HSPython for Hailstone — shared declarations.
  *
  * The Hailstone port of MacroQuest's MQ2Python (src/plugins/python in the MacroQuest
  * tree, branch mq2python). It is rebuilt on sdk/hailstone_plugin.h (plugin ABI 4): the
@@ -15,8 +15,8 @@
  * while the tick is lent), and script threads may call host functions while inside
  * that lent tick. mq.doevents() takes a tick; mq.delay() gives it back and sleeps.
  */
-#ifndef MQ2PYTHON_COMMON_H
-#define MQ2PYTHON_COMMON_H
+#ifndef HSPYTHON_COMMON_H
+#define HSPYTHON_COMMON_H
 
 #include "hailstone_plugin.h"
 
@@ -31,7 +31,7 @@
 #include <thread>
 #include <vector>
 
-#define MQ2PYTHON_VERSION "0.1.0"
+#define HSPYTHON_VERSION "0.1.0"
 
 /* The client's host API table, captured in InitializePlugin. */
 extern const PluginHostApi* g_host;
@@ -122,4 +122,4 @@ int DispatchEventsFor(Script* s); /* mq_module.cpp */
 /* Defined in mq_module.cpp; registered with PyImport_AppendInittab("mq", ...). */
 PyObject* CreateMqModule();
 
-#endif /* MQ2PYTHON_COMMON_H */
+#endif /* HSPYTHON_COMMON_H */

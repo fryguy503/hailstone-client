@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from MacroQuest's MQ2Python (GPL-2.0-only), Copyright (C) 2002-present MacroQuest Authors.
-/* MQ2Python for Hailstone — the compiled plugin entry (the role MacroQuest's
+/* HSPython for Hailstone — the compiled plugin entry (the role MacroQuest's
  * src/plugins/python/MQ2Python.cpp plays in MQ2Python).
  *
  * Exports InitializePlugin/ShutdownPlugin and the client callbacks Hailstone looks for
@@ -128,11 +128,11 @@ static bool StartScript(const std::string& arg, const std::string& args) {
     ReapFinished();
     std::string path = ResolveScript(arg);
     if (path.empty()) {
-        WriteChatf("MQ2Python: no such script: %s (looked in %s)", arg.c_str(), ScriptsDir().c_str());
+        WriteChatf("HSPython: no such script: %s (looked in %s)", arg.c_str(), ScriptsDir().c_str());
         return false;
     }
     if (!Interface::IsUp() && !Interface::Start()) {
-        WriteChatf("MQ2Python: Python is not available");
+        WriteChatf("HSPython: Python is not available");
         return false;
     }
     EnsureSandbox();
@@ -141,7 +141,7 @@ static bool StartScript(const std::string& arg, const std::string& args) {
     s->args = args;
     s->name = NormalizeScriptArg(arg);
     if (!PrepareScript(s)) {
-        WriteChatf("MQ2Python: cannot create the config folder for %s", s->name.c_str());
+        WriteChatf("HSPython: cannot create the config folder for %s", s->name.c_str());
         delete s;
         return false;
     }
@@ -154,7 +154,7 @@ static bool StartScript(const std::string& arg, const std::string& args) {
         RunScriptThread(self);
         self->finished.store(true);
     }, s);
-    WriteChatf("MQ2Python: started %s", path.c_str());
+    WriteChatf("HSPython: started %s", path.c_str());
     return true;
 }
 
@@ -188,20 +188,20 @@ static void PythonCommand(void*, const char* args) {
     } else if (verb == "stop" || verb == "end") {
         ReapFinished();
         RequestStop(rest);
-        WriteChatf("MQ2Python: stop requested");
+        WriteChatf("HSPython: stop requested");
     } else if (verb == "list") {
         ReapFinished();
         if (!g_rt) return;
         std::lock_guard<std::mutex> lk(g_rt->mu);
         if (g_rt->scripts.empty()) {
-            WriteChatf("MQ2Python: no Python scripts running");
+            WriteChatf("HSPython: no Python scripts running");
         } else {
-            for (Script* s : g_rt->scripts) WriteChatf("MQ2Python: %s (%s)", s->name.c_str(), s->path.c_str());
+            for (Script* s : g_rt->scripts) WriteChatf("HSPython: %s (%s)", s->name.c_str(), s->path.c_str());
         }
     } else if (verb == "version") {
-        WriteChatf("MQ2Python: Python %s", Interface::IsUp() ? Interface::Version() : "(not started)");
+        WriteChatf("HSPython: Python %s", Interface::IsUp() ? Interface::Version() : "(not started)");
     } else {
-        WriteChatf("MQ2Python for Hailstone: /python run <file|name> [args] | stop [name|all] | list | version");
+        WriteChatf("HSPython for Hailstone: /python run <file|name> [args] | stop [name|all] | list | version");
     }
 }
 
@@ -212,7 +212,7 @@ HAILSTONE_EXPORT void InitializePlugin(void) {
     if (!g_rt) g_rt = new Runtime();
     g_stopping.store(false);
     AddCommand("/python", PythonCommand, nullptr);
-    WriteChatf("MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)");
+    WriteChatf("HSPython loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)");
 }
 
 HAILSTONE_EXPORT void ShutdownPlugin(void) {

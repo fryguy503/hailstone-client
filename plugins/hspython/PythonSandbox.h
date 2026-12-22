@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MQ2Python for Hailstone — the script filesystem sandbox (the Lua plugin's rules).
+// HSPython for Hailstone — the script filesystem sandbox (the Lua plugin's rules).
 /* Python scripts are sandboxed like Lua scripts (docs/plugins.md, "Scripts"): by default
  * they can read only the script and module folders (scripts/python/ and
  * scripts/python_modules/, read only) plus their own settings folder
@@ -10,8 +10,8 @@
  * interpreter; relative paths in open()/pathlib resolve to the script's config folder,
  * mirroring Lua's mq.configDir handling.
  */
-#ifndef MQ2PYTHON_SANDBOX_H
-#define MQ2PYTHON_SANDBOX_H
+#ifndef HSPYTHON_SANDBOX_H
+#define HSPYTHON_SANDBOX_H
 
 #include "PythonCommon.h"
 
@@ -42,4 +42,4 @@ const std::string& ModulesDirPath();
 
 } // namespace pyhost
 
-#endif /* MQ2PYTHON_SANDBOX_H */
+#endif /* HSPYTHON_SANDBOX_H */

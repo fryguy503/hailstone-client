@@ -1,11 +1,11 @@
 # Python macros
 
-Hailstone can run macros written in Python through **MQ2Python**, the Hailstone port of MacroQuest's
+Hailstone can run macros written in Python through **HSPython**, the Hailstone port of MacroQuest's
 MQ2Python plugin. Python macros sit beside Lua scripts: each runs on its own thread, owns an embedded
 CPython interpreter, and talks to the client through a built-in `mq` module. The `/python` commands
 mirror MQ2Python's `/mqpython`.
 
-The plugin is `MQ2Python.dll` (`.so` on Linux, `.dylib` on macOS) in `plugins/`. The build option
+The plugin is `HSPython.dll` (`.so` on Linux, `.dylib` on macOS) in `plugins/`. The build option
 `HAILSTONE_PYTHON_PLUGIN` is on by default and builds it when CMake finds Python 3.10 or newer with
 development headers (`Development.Embed`); otherwise the build says the plugin is skipped. On Windows
 the matching `python3xx.dll` is copied beside `hailstone.exe` by the build (not into
@@ -25,11 +25,11 @@ Put scripts in `scripts/python/` in the Hailstone folder beside `scripts/lua/`. 
 | `/python version` | Print the embedded interpreter's version. |
 
 Only one instance of a script name runs at a time. The load banner is
-`MQ2Python loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)`.
+`HSPython loaded: Python macros are supported (/python run <script>, scripts in scripts/python/)`.
 
 ## A macro
 
-`plugins/python/examples/hello.py` is a complete example:
+`plugins/hspython/examples/hello.py` is a complete example:
 
 ```python
 import mq
@@ -74,7 +74,7 @@ Use `mq.stopping()` in long loops, or let `mq.delay` raise `SystemExit`, so `/py
 | Function | Returns | Notes |
 |---|---|---|
 | `echo(text, color=0)` / `write(text, color=0)` | `None` | Write a line to the client's chat. |
-| `log(text)` | `None` | Write a line to the client's log, prefixed `MQ2Python: `. |
+| `log(text)` | `None` | Write a line to the client's log, prefixed `HSPython: `. |
 | `cmd(text)` | `None` | Run one client command, without the leading `/` or with it. |
 | `parse(text)` | `str` or `None` | Expand `${...}` through the client's parser. |
 | `gamestate()` | `int` | The client's `GAMESTATE_*` value. |
@@ -103,7 +103,7 @@ callback.
   with `__builtins__`, `__name__ = "__main__"` and `__file__` set.
 - Hailstone's plugin SDK exposes chat, commands, parsing, player/spawn and zone events; MacroQuest TLO
   bindings with no Hailstone equivalent are not present.
-- Files: `plugins/python/PythonPlugin.cpp` (plugin entry and `/python`), `PythonThread.cpp` (threads,
+- Files: `plugins/hspython/PythonPlugin.cpp` (plugin entry and `/python`), `PythonThread.cpp` (threads,
   tick lending, events), `PythonInterface.cpp` (interpreter), `mq_module.cpp` (the `mq` module),
   `PythonSandbox.cpp` (the script sandbox).
 

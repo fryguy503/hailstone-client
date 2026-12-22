@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from MacroQuest's MQ2Python (GPL-2.0-only), Copyright (C) 2002-present MacroQuest Authors.
-/* MQ2Python for Hailstone — script threads, tick lending, events (port of MacroQuest's
- * src/plugins/python/PythonThread.cpp and PythonEvent.cpp onto sdk/hailstone_plugin.h).
+/* HSPython for Hailstone — script threads, tick lending, events (port of MacroQuest's
+ * src/plugins/hspython/PythonThread.cpp and PythonEvent.cpp onto sdk/hailstone_plugin.h).
  *
  * The handshake, in one place:
  *   - OnPulse (client's thread) calls host->lend_thread(host->host, 1) and then
@@ -153,7 +153,7 @@ void LogPythonError(const char* where) {
     PyObject* s = value ? PyObject_Str(value) : nullptr;
     const char* msg = s ? PyUnicode_AsUTF8(s) : "(error)";
     char line[1024];
-    std::snprintf(line, sizeof(line), "MQ2Python: error in %s: %.900s", where ? where : "script", msg ? msg : "");
+    std::snprintf(line, sizeof(line), "HSPython: error in %s: %.900s", where ? where : "script", msg ? msg : "");
     std::fprintf(stderr, "%s\n", line);
     bool entered = false;
     if (!InTick()) {
@@ -268,7 +268,7 @@ void RunScriptThread(Script* s) {
         }
     } else {
         char line[512];
-        std::snprintf(line, sizeof(line), "MQ2Python: cannot open %s", s->path.c_str());
+        std::snprintf(line, sizeof(line), "HSPython: cannot open %s", s->path.c_str());
         std::fprintf(stderr, "%s\n", line);
         if (g_host && g_host->log && g_host->host && InTick()) g_host->log(g_host->host, 2, line);
     }

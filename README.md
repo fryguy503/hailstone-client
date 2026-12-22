@@ -8,7 +8,7 @@ A portable, open-source client for EQEmu servers, written in C++20 with Vulkan 1
 
 > **Beta.** Expect rough edges and missing features. Bug reports are welcome.
 
-> **This fork adds Python macros to the Hailstone client.** It ports MacroQuest's MQ2Python plugin (`MQ2Python.dll`) to Hailstone's plugin SDK, so Python automation can run beside the existing Lua scripts. Python macros live in `scripts/python/`, are started with `/python run <script>`, and import an `mq` module for chat, commands, parsing, delays, events and game state. See [Python macros](docs/python-macros.md).
+> **This fork adds Python macros to the Hailstone client.** It ports MacroQuest's MQ2Python plugin to Hailstone's plugin SDK as `HSPython.dll`, so Python automation can run beside the existing Lua scripts. Python macros live in `scripts/python/`, are started with `/python run <script>`, and import an `mq` module for chat, commands, parsing, delays, events and game state. See [Python macros](docs/python-macros.md).
 
 Hailstone is an independent, educational project: a study of how a game client of its era works (network protocol, file formats, rendering, game rules) by writing one from scratch. It contains no code or assets from proprietary software. You supply your own RoF2-compatible game folder, which Hailstone only reads and never modifies or redistributes.
 

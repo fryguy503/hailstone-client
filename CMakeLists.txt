@@ -1168,32 +1168,32 @@ target_include_directories(MQ2Example PRIVATE sdk)
 set_target_properties(MQ2Example PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>
                                             RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>)
 
-# MQ2Python for Hailstone (plugins/python): the MQ2Python port, a C++ plugin that embeds CPython so Python macros
+# HSPython for Hailstone (plugins/hspython): the MQ2Python port. A C++ plugin that embeds CPython so Python macros
 # can be run alongside Lua scripts (docs/python-macros.md). Built only when Python 3.10+ development files are found;
 # the plugin lands in build/hailstone/plugins beside MQ2Example, and on Windows the matching python3xx.dll is copied
 # beside hailstone.exe by the POST_BUILD step below (the client loads plugins from plugins/ and only lists DLLs there
 # as plugins, so the Python runtime must not go in plugins/).
-option(HAILSTONE_PYTHON_PLUGIN "Build the MQ2Python plugin (Python macros)" ON)
+option(HAILSTONE_PYTHON_PLUGIN "Build the HSPython plugin (Python macros)" ON)
 if(HAILSTONE_PYTHON_PLUGIN)
   find_package(Python3 3.10 COMPONENTS Development.Embed QUIET)
   if(Python3_FOUND)
-    add_library(MQ2Python MODULE plugins/python/PythonPlugin.cpp plugins/python/PythonInterface.cpp
-                               plugins/python/PythonThread.cpp plugins/python/PythonSandbox.cpp
-                               plugins/python/mq_module.cpp)
-    target_include_directories(MQ2Python PRIVATE sdk plugins/python)
-    target_link_libraries(MQ2Python PRIVATE Python3::Python)
+    add_library(HSPython MODULE plugins/hspython/PythonPlugin.cpp plugins/hspython/PythonInterface.cpp
+                               plugins/hspython/PythonThread.cpp plugins/hspython/PythonSandbox.cpp
+                               plugins/hspython/mq_module.cpp)
+    target_include_directories(HSPython PRIVATE sdk plugins/hspython)
+    target_link_libraries(HSPython PRIVATE Python3::Python)
     if(MSVC)
-      target_compile_definitions(MQ2Python PRIVATE _CRT_SECURE_NO_WARNINGS) # fopen is fine as used, as for hailstone_engine
+      target_compile_definitions(HSPython PRIVATE _CRT_SECURE_NO_WARNINGS) # fopen is fine as used, as for hailstone_engine
     endif()
-    set_target_properties(MQ2Python PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>
+    set_target_properties(HSPython PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>
                                                 RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>)
     if(WIN32)
-      add_custom_command(TARGET MQ2Python POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:MQ2Python> ${HAILSTONE_TREE_DIR}
+      add_custom_command(TARGET HSPython POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:HSPython> ${HAILSTONE_TREE_DIR}
         COMMAND_EXPAND_LISTS)
     endif()
   else()
-    message(STATUS "MQ2Python: Python 3.10+ development files not found; the Python plugin is not built")
+    message(STATUS "HSPython: Python 3.10+ development files not found; the Python plugin is not built")
   endif()
 endif()
 
@@ -1507,10 +1507,10 @@ if(TARGET SDL3-shared)
   endif()
 endif()
 install(TARGETS MQ2Example LIBRARY DESTINATION plugins COMPONENT examples EXCLUDE_FROM_ALL) # a MODULE is a LIBRARY
-if(TARGET MQ2Python)
-  install(TARGETS MQ2Python LIBRARY DESTINATION plugins COMPONENT examples EXCLUDE_FROM_ALL) # a MODULE is a LIBRARY
+if(TARGET HSPython)
+  install(TARGETS HSPython LIBRARY DESTINATION plugins COMPONENT examples EXCLUDE_FROM_ALL) # a MODULE is a LIBRARY
   if(WIN32)
-    install(FILES $<TARGET_RUNTIME_DLLS:MQ2Python> DESTINATION . COMPONENT examples EXCLUDE_FROM_ALL)
+    install(FILES $<TARGET_RUNTIME_DLLS:HSPython> DESTINATION . COMPONENT examples EXCLUDE_FROM_ALL)
   endif()
 endif()
 install(TARGETS ExampleUpscaler LIBRARY DESTINATION upscalers/example COMPONENT examples EXCLUDE_FROM_ALL)

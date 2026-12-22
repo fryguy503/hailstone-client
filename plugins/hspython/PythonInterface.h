@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from MacroQuest's MQ2Python (GPL-2.0-only), Copyright (C) 2002-present MacroQuest Authors.
-/* MQ2Python for Hailstone — the embedded CPython interpreter (MQ2Python's PythonInterface).
+/* HSPython for Hailstone — the embedded CPython interpreter (MQ2Python's PythonInterface).
  *
  * Unlike MacroQuest, Hailstone has no loader that hands a plugin its own copy of
  * Python: this plugin links the embedding library (Python3::Python, see CMakeLists.txt)
@@ -10,8 +10,8 @@
  * The main thread releases the GIL after starting the interpreter; every script thread
  * takes it with PyGILState_Ensure() and gives it back when it leaves (PythonThread.cpp).
  */
-#ifndef MQ2PYTHON_INTERFACE_H
-#define MQ2PYTHON_INTERFACE_H
+#ifndef HSPYTHON_INTERFACE_H
+#define HSPYTHON_INTERFACE_H
 
 #include "PythonCommon.h"
 
@@ -27,4 +27,4 @@ public:
 
 } // namespace pyhost
 
-#endif /* MQ2PYTHON_INTERFACE_H */
+#endif /* HSPYTHON_INTERFACE_H */

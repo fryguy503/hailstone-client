@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from MacroQuest's MQ2Python (GPL-2.0-only), Copyright (C) 2002-present MacroQuest Authors.
-/* MQ2Python for Hailstone — interpreter lifecycle (port of MacroQuest's
- * src/plugins/python/PythonInterface.cpp).
+/* HSPython for Hailstone — interpreter lifecycle (port of MacroQuest's
+ * src/plugins/hspython/PythonInterface.cpp).
  *
  * Differences from MQ2Python, both forced by the host:
  *   - MacroQuest loads its own python312.dll and pybind11 ext from NuGet; Hailstone
@@ -48,7 +48,7 @@ bool Interface::Start() {
     if (g_up) return true;
     if (!Py_IsInitialized()) {
         if (PyImport_AppendInittab("mq", CreateMqModule) != 0) {
-            std::fprintf(stderr, "MQ2Python: PyImport_AppendInittab(mq) failed\n");
+            std::fprintf(stderr, "HSPython: PyImport_AppendInittab(mq) failed\n");
             return false;
         }
         PyConfig config;
@@ -76,7 +76,7 @@ bool Interface::Start() {
         if (!PyStatus_Exception(st)) st = Py_InitializeFromConfig(&config);
         PyConfig_Clear(&config);
         if (PyStatus_Exception(st)) {
-            std::fprintf(stderr, "MQ2Python: cannot start Python: %s\n",
+            std::fprintf(stderr, "HSPython: cannot start Python: %s\n",
                          st.err_msg ? st.err_msg : "unknown error");
             return false;
         }

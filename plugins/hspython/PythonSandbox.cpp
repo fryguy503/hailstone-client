@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MQ2Python for Hailstone — the script filesystem sandbox. See PythonSandbox.h.
+// HSPython for Hailstone — the script filesystem sandbox. See PythonSandbox.h.
 #include "PythonSandbox.h"
 
 #include <algorithm>
@@ -236,7 +236,7 @@ static bool CheckEventPath(const char* event, PyObject* args) {
         if (!PtToString(o, p)) return Deny("path must be a string");
         std::string why;
         if (!CheckPath(s, p, write, why)) {
-            std::string msg = std::string("MQ2Python sandbox: ") + event + " refused: " + why;
+            std::string msg = std::string("HSPython sandbox: ") + event + " refused: " + why;
             PyErr_SetString(PyExc_PermissionError, msg.c_str());
             return false;
         }
@@ -248,17 +248,17 @@ static bool CheckEventPath(const char* event, PyObject* args) {
         PyObject* p = PyTuple_GET_ITEM(args, 0);
         if (ArgIsInt(p) || p == Py_None) return true;
         std::string path;
-        if (!PtToString(p, path)) return Deny("MQ2Python sandbox: open refused: path must be a string");
+        if (!PtToString(p, path)) return Deny("HSPython sandbox: open refused: path must be a string");
         const bool write = IsWriteMode(n > 1 ? PyTuple_GET_ITEM(args, 1) : nullptr,
                                        n > 2 ? PyTuple_GET_ITEM(args, 2) : nullptr);
         std::string resolved;
         if (fs::path(std::string(path)).is_relative()) {
             // The wrappers resolve relative names; anything else should not get here.
-            return Deny("MQ2Python sandbox: open refused: relative path");
+            return Deny("HSPython sandbox: open refused: relative path");
         }
         std::string why;
         if (!CheckPath(s, path, write, why)) {
-            std::string msg = std::string("MQ2Python sandbox: open refused: ") + why;
+            std::string msg = std::string("HSPython sandbox: open refused: ") + why;
             PyErr_SetString(PyExc_PermissionError, msg.c_str());
             return false;
         }
@@ -284,7 +284,7 @@ static bool CheckEventPath(const char* event, PyObject* args) {
     if (std::strcmp(event, "os.rename") == 0 || std::strcmp(event, "os.link") == 0 ||
         std::strcmp(event, "os.symlink") == 0)
         return check(0, true) && check(1, true);
-    if (std::strcmp(event, "os.chdir") == 0) return Deny("MQ2Python sandbox: os.chdir is not allowed; use mq.config_dir()");
+    if (std::strcmp(event, "os.chdir") == 0) return Deny("HSPython sandbox: os.chdir is not allowed; use mq.config_dir()");
     (void)path_arg;
     return true;
 }
@@ -327,14 +327,14 @@ static bool IsBlockedEvent(const char* event) {
 static int AuditHook(const char* event, PyObject* args, void*) {
     if (!event || !tl_script) return 0;
     if (IsBlockedEvent(event)) {
-        std::string msg = std::string("MQ2Python sandbox: ") + event + " is not allowed for scripts";
+        std::string msg = std::string("HSPython sandbox: ") + event + " is not allowed for scripts";
         PyErr_SetString(PyExc_PermissionError, msg.c_str());
         return -1;
     }
     if (std::strcmp(event, "import") == 0 && args && PyTuple_GET_SIZE(args) > 0) {
         std::string mod;
         if (PtToString(PyTuple_GET_ITEM(args, 0), mod) && IsBlockedModule(mod.c_str())) {
-            std::string msg = "MQ2Python sandbox: import of '" + mod + "' is not allowed";
+            std::string msg = "HSPython sandbox: import of '" + mod + "' is not allowed";
             PyErr_SetString(PyExc_PermissionError, msg.c_str());
             return -1;
         }
@@ -360,7 +360,7 @@ static const char* const kSandboxBootstrap =
     "        import mq\n"
     "        base = mq.config_dir()\n"
     "        if not base:\n"
-    "            raise PermissionError('MQ2Python sandbox: no config folder for this script')\n"
+    "            raise PermissionError('HSPython sandbox: no config folder for this script')\n"
     "        p = os.path.join(base, p)\n"
     "    return p\n"
     "_mq_orig_open = io.open\n"

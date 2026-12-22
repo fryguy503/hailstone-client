@@ -3119,7 +3119,7 @@ std::vector<std::string> move_old_scripts(const fs::path& scripts_dir, std::stri
     for (const fs::path& from : entries) {
         const std::string name = path_utf8(from.filename());
         const std::string key = windows_file_key(name);
-        // python/ holds Python macros (plugins/python, docs/python-macros.md), not old Lua scripts: leave it be.
+        // python/ holds Python macros (plugins/hspython, docs/python-macros.md), not old Lua scripts: leave it be.
         if (name.empty() || name.front() == '.' || key == "lua" || key == "lua_modules" || key == "config" || key == "python") continue;
         if (!want.empty() && lower(name) != want && lower(name) != want + ".lua") continue;
         std::error_code mec;

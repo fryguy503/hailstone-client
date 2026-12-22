@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from MacroQuest's MQ2Python (GPL-2.0-only), Copyright (C) 2002-present MacroQuest Authors.
-/* The `mq` built-in module of MQ2Python for Hailstone: what a Python macro imports to talk to the client.
+/* The `mq` built-in module of HSPython for Hailstone: what a Python macro imports to talk to the client.
  *
  * Ported from MQ2Python's bindings (src/plugins/python/bindings/python_Bindings.cpp), which exposed MacroQuest's
  * API as `mq` through pybind11. Hailstone's plugin SDK is a plain C function-pointer table, so this module is a
@@ -493,7 +493,7 @@ static PyObject* mq_log(PyObject*, PyObject* args) {
     if (!PyArg_ParseTuple(args, "s", &text)) return nullptr;
     HostCall tick;
     if (!tick.ok()) return nullptr;
-    if (HailstonePluginHost(g_host) && g_host->log) { std::string line = std::string("MQ2Python: ") + text; g_host->log(g_host->host, 2, line.c_str()); }
+    if (HailstonePluginHost(g_host) && g_host->log) { std::string line = std::string("HSPython: ") + text; g_host->log(g_host->host, 2, line.c_str()); }
     Py_RETURN_NONE;
 }
 
@@ -538,7 +538,7 @@ static PyMethodDef mq_methods[] = {
 static struct PyModuleDef mq_module_def = {
     PyModuleDef_HEAD_INIT,
     "mq", /* name */
-    "MQ2Python for Hailstone: the client API for Python macros.\n"
+    "HSPython for Hailstone: the client API for Python macros.\n"
     "\n"
     "A macro runs on its own thread. Its loop calls mq.doevents() to take a tick from the client's\n"
     "pulse (the client's OnPulse blocks while the tick is lent), does its work with the client's\n"
@@ -554,7 +554,7 @@ static struct PyModuleDef mq_module_def = {
 PyObject* CreateMqModule() {
     PyObject* m = PyModule_Create(&mq_module_def);
     if (!m) return nullptr;
-    PyModule_AddStringConstant(m, "__version__", MQ2PYTHON_VERSION);
+    PyModule_AddStringConstant(m, "__version__", HSPYTHON_VERSION);
     return m;
 }
 
