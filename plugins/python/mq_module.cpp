@@ -208,7 +208,9 @@ static PyObject* mq_cmd(PyObject*, PyObject* args) {
 static PyObject* mq_parse(PyObject*, PyObject* args) {
     const char* text = nullptr;
     if (!PyArg_ParseTuple(args, "s", &text)) return nullptr;
-    if (!g_host || !g_host->host || !g_host->parse) Py_RETURN_NONE; /* answered without the game lock */
+    HostCall tick;
+    if (!tick.ok()) return nullptr;
+    if (!HailstonePluginHost(g_host) || !g_host->parse) Py_RETURN_NONE;
     char out[8192];
     if (!g_host->parse(g_host->host, text, out, sizeof(out))) Py_RETURN_NONE;
     return PyUnicode_FromString(out);
@@ -357,9 +359,25 @@ static int KindFromString(const char* s) {
  * "plugin_chat" or "zoned") whose text matches pattern ("*" and "?" wildcards; "" or "*" matches all; for "zoned"
  * the text is "zoned"). Re-registering a name replaces it. */
 static PyObject* mq_register_event(PyObject*, PyObject* args) {
-    const char *name = nullptr, *kind = nullptr, *pattern = nullptr;
+    const char *name = nullptr, *kind = "chat", *pattern = nullptr;
     PyObject* fn = nullptr;
-    if (!PyArg_ParseTuple(args, "sssO", &name, &kind, &pattern, &fn)) return nullptr;
+    /* Accepted forms, matching the .macpy ports and MQ2Python's usual style:
+     *   register_event(pattern, callback)                  chat event, pattern is its name
+     *   register_event(name, pattern, callback)            named chat event
+     *   register_event(name, kind, pattern, callback)      explicit kind
+     */
+    Py_ssize_t n = PyTuple_GET_SIZE(args);
+    if (n == 2) {
+        if (!PyArg_ParseTuple(args, "sO", &pattern, &fn)) return nullptr;
+        name = pattern;
+    } else if (n == 3) {
+        if (!PyArg_ParseTuple(args, "ssO", &name, &pattern, &fn)) return nullptr;
+    } else if (n == 4) {
+        if (!PyArg_ParseTuple(args, "sssO", &name, &kind, &pattern, &fn)) return nullptr;
+    } else {
+        PyErr_SetString(PyExc_TypeError, "register_event(name, kind, pattern, callback)");
+        return nullptr;
+    }
     if (!PyCallable_Check(fn)) {
         PyErr_SetString(PyExc_TypeError, "callback must be callable");
         return nullptr;
@@ -440,6 +458,29 @@ static PyObject* mq_stopping(PyObject*, PyObject*) {
     return PyBool_FromLong(StopRequested() || (tl_script && tl_script->stop.load()) ? 1 : 0);
 }
 
+/* Aliases used by the .macpy ports: parse_tlo, do_events, get_args and exit. */
+static PyObject* mq_parse_tlo(PyObject* self, PyObject* args) { return mq_parse(self, args); }
+static PyObject* mq_do_events(PyObject* self, PyObject* args) { return mq_doevents(self, args); }
+
+/* mq.exit([code]): end this script by raising SystemExit, like MQ2Python's mq.exit(). */
+static PyObject* mq_exit(PyObject*, PyObject* args) {
+    PyObject* code = Py_None;
+    if (!PyArg_ParseTuple(args, "|O", &code)) return nullptr;
+    Py_INCREF(code);
+    PyErr_SetObject(PyExc_SystemExit, code);
+    Py_DECREF(code);
+    return nullptr;
+}
+
+/* mq.get_args(): the arguments after the script name, split on whitespace. */
+static PyObject* mq_get_args(PyObject*, PyObject*) {
+    PyObject* s = PyUnicode_FromString(tl_script ? tl_script->args.c_str() : "");
+    if (!s) return nullptr;
+    PyObject* list = PyUnicode_Split(s, nullptr, -1);
+    Py_DECREF(s);
+    return list;
+}
+
 /* mq.log(text): write a line to the client's log at level 2 (warnings). */
 static PyObject* mq_log(PyObject*, PyObject* args) {
     const char* text = nullptr;
@@ -458,6 +499,8 @@ static PyMethodDef mq_methods[] = {
     {"cmd", (PyCFunction)mq_cmd, METH_VARARGS, "cmd(text) -> None\n-- run a client command"},
     {"parse", (PyCFunction)mq_parse, METH_VARARGS,
      "parse(text) -> str | None\n-- expand ${...} with the client's parser"},
+    {"parse_tlo", (PyCFunction)mq_parse_tlo, METH_VARARGS,
+     "parse_tlo(text) -> str | None\n-- alias of parse()"},
     {"gamestate", (PyCFunction)mq_gamestate, METH_NOARGS, "gamestate() -> int\n-- the client's GAMESTATE_* value"},
     {"get_player", (PyCFunction)mq_get_player, METH_NOARGS,
      "get_player() -> dict | None\n-- the player's fields (see HailstonePlayer)"},
@@ -468,6 +511,8 @@ static PyMethodDef mq_methods[] = {
      "delay(ms=10, condition=None) -> bool\n-- yield the tick and sleep; raises SystemExit when stopping"},
     {"doevents", (PyCFunction)mq_doevents, METH_NOARGS,
      "doevents() -> int\n-- take a tick and run the registered event handlers"},
+    {"do_events", (PyCFunction)mq_do_events, METH_NOARGS,
+     "do_events() -> int\n-- alias of doevents()"},
     {"register_event", (PyCFunction)mq_register_event, METH_VARARGS,
      "register_event(name, kind, pattern, callback)\n-- kind: 'chat', 'plugin_chat' or 'zoned'"},
     {"unregister_event", (PyCFunction)mq_unregister_event, METH_VARARGS,
@@ -475,6 +520,8 @@ static PyMethodDef mq_methods[] = {
     {"events", (PyCFunction)mq_events, METH_NOARGS, "events() -> list[str]\n-- registered event names"},
     {"script_name", (PyCFunction)mq_script_name, METH_NOARGS, "script_name() -> str"},
     {"script_args", (PyCFunction)mq_script_args, METH_NOARGS, "script_args() -> str"},
+    {"get_args", (PyCFunction)mq_get_args, METH_NOARGS, "get_args() -> list[str]"},
+    {"exit", (PyCFunction)mq_exit, METH_VARARGS, "exit(code=None) -> raises SystemExit"},
     {"stopping", (PyCFunction)mq_stopping, METH_NOARGS, "stopping() -> bool"},
     {"log", (PyCFunction)mq_log, METH_VARARGS, "log(text)\n-- write a line to the client's log"},
     {nullptr, nullptr, 0, nullptr},

@@ -56,6 +56,7 @@ bool Interface::Start() {
         config.parse_argv = 0;
         config.install_signal_handlers = 0;
         config.write_bytecode = 0;
+        config.pathconfig_warnings = 0; /* no "Could not find platform independent libraries" when the runtime is beside the exe */
 
         /* An embeddable Python beside hailstone (python/Lib/os.py next to the exe) wins,
          * mirroring MQ2Python's zipped runtime; otherwise the interpreter's own default
