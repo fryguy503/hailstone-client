@@ -12,6 +12,7 @@
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
 #include "assets/zone_flora.h"
+#include "core/frame_sections.h"
 #include "core/log.h"
 #include "render/culling.h"
 #include "render/scene_lighting.h"
@@ -27,6 +28,10 @@ glm::vec3 to_linear(const glm::vec3& c) {
     return {one(c.r), one(c.g), one(c.b)};
 }
 } // namespace
+
+bool lawn_needs_cut(const SceneLighting& lighting) {
+    return lighting.reveal_origin.w > 0.0f || lighting.reveal_roof.w > 0.0f;
+}
 
 std::vector<std::uint32_t> FloraSelection::texture_slots(const assets::Zone& zone, std::uint32_t max_textures,
                                                          const std::function<void(const assets::Image&)>& add) {
@@ -135,13 +140,15 @@ void FloraSelection::regrow(glm::vec2 lo, glm::vec2 hi) {
 }
 
 FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, const glm::vec3& camera, bool coverage,
-                                                bool lawn, std::span<FloraPlant> out_span) {
+                                                bool lawn, std::span<FloraPlant> out_span, bool sections) {
     Selected selected;
     const auto& flora = zone_.flora;
     if (flora.empty()) return selected;
+    std::optional<core::frame_sections::Lap> lap;
+    if (sections) lap.emplace();
     const std::uint32_t capacity = static_cast<std::uint32_t>(std::min<std::size_t>(out_span.size(), kMaxPlants));
     FloraPlant* out = out_span.data();
-    for (auto& level : lawn_) level.clear();
+    for (auto& step : lawn_) step.clear();
     std::size_t lawn_count = 0;
     std::uint32_t count = 0;
     const float reach = reach_;
@@ -160,6 +167,7 @@ FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, cons
     }
     std::sort(near_tiles_.begin(), near_tiles_.end());
     if (flora.grower) grow_tiles(camera);
+    if (lap) lap->mark("grass tiles");
     for (const auto& [tile_d2, t] : near_tiles_) {
         const auto& tile = flora.tiles[t];
         if (count + lawn_count >= capacity) break;
@@ -206,7 +214,7 @@ FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, cons
                 g.size = glm::vec4(side, p.height * fade * thin, p.slope.x, p.slope.y);
                 g.color = p.color;
                 g.flags = static_cast<std::uint32_t>(std::lround(std::clamp(p.cover, 0.0f, 1.0f) * 255.0f));
-                lawn_[lawn_lod(dist)].push_back(g);
+                lawn_[lawn_step(dist)].push_back(g);
                 ++lawn_count;
                 continue;
             }
@@ -239,7 +247,7 @@ FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, cons
             out[count++] = g;
         }
     }
-    // The lawn after the pictured plants, by level.
+    // The lawn after the pictured plants, by step.
     std::uint32_t total = count;
     for (std::size_t k = 0; k < lawn_.size(); ++k) {
         selected.lawn_first[k] = total;
@@ -249,6 +257,7 @@ FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, cons
     }
     selected.plants = count;
     selected.total = total;
+    if (lap) lap->mark("grass plants");
     return selected;
 }
 
@@ -276,8 +285,8 @@ FloraPush FloraSelection::push(const glm::mat4& view_proj, double seconds, doubl
                                static_cast<float>(lawn_lod_blades(2, density_)), 0.0f)};
 }
 
-LawnLod FloraSelection::lawn_lod_of(std::size_t level) const {
-    return {lawn_lod_blades(level, density_), kLawnLods[level].segments};
+LawnLod FloraSelection::lawn_draw_of(std::size_t step, bool same_eye) const {
+    return {lawn_draw_blades(step, density_, same_eye), kLawnLods[lawn_lod(lawn_step_start(step))].segments};
 }
 
 } // namespace hailstone::render

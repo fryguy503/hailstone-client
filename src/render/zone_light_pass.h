@@ -129,22 +129,31 @@ inline float zone_light_work(float lamp_share, float dynamic_share) {
     return lamp_share + kZoneLightDynamicWeight * dynamic_share;
 }
 
-// Whether the pass pays for itself this frame, by zone_light_work. The pass costs 0.1 to 0.55 ms by the zone's
-// triangles and saves three quarters of the lamp loop at 2 x 2. Measured (docs/graphics.md "The zone's light pass"):
-// Umbral Plains' forest weighs 0.56 (1.16 with 4 carried lights) and the pass loses 0.51 to 0.55 ms there; the Bazaar
-// without its crowd weighs 3.5 and gains 0.2 ms; West Commonlands weighs 5.6 and loses 0.03 ms; East Freeport at night
-// weighs 10 and gains 0.37 ms. Between the two thresholds the last frame's choice holds, so a view on the edge does not
-// switch every frame. And a choice holds for at least kZoneLightHoldSeconds: the sum can jump by a whole lamp in one
-// frame (a sphere that reaches the camera's plane counts as the whole screen), more than the gap between the
-// thresholds, so a camera rocking across such an edge could otherwise switch the pass as often as it rocks.
-inline constexpr float kZoneLightWorkOn = 2.0f;
-inline constexpr float kZoneLightWorkOff = 1.5f;
+// Whether the pass pays for itself this frame. It saves three quarters of the lamp loop at 2 x 2, about 0.045 ms for
+// each lamp a pixel at 4K, and it draws the zone's lit triangles once more, about 0.25 ns each (RX 7900 GRE). So the
+// zone_light_work it needs has a fixed part and one for each triangle a pixel: 44 by those two figures, 60 here, since
+// a wrong "on" costs more than a wrong "off". Measured (docs/graphics.md "The zone's light pass"): the Bazaar without
+// its crowd weighs 3.5 with next to no triangles and gains 0.2 ms; Jaggedpine weighs 8.6 with 0.42 triangles a pixel
+// and loses 0.7 ms. Running, it stays down to kZoneLightStay of the threshold, so a view on the edge does not switch
+// every frame. And a choice holds for at least kZoneLightHoldSeconds: the sum can jump by a whole lamp in one frame (a
+// sphere that reaches the camera's plane counts as the whole screen), more than that gap, so a camera rocking across
+// such an edge could otherwise switch the pass as often as it rocks.
+inline constexpr float kZoneLightWorkOn = 2.5f;
+inline constexpr float kZoneLightWorkPerTriangle = 60.0f;
+inline constexpr float kZoneLightStay = 0.75f;
 inline constexpr float kZoneLightHoldSeconds = 1.0f;
 
+// The zone_light_work the pass needs where it draws `triangles_per_pixel` (negative or NaN: none).
+inline float zone_light_needed(float triangles_per_pixel, bool running) {
+    const float needed = kZoneLightWorkOn + kZoneLightWorkPerTriangle * std::max(0.0f, triangles_per_pixel);
+    return running ? needed * kZoneLightStay : needed;
+}
+
 // `since_switch`: the seconds since the choice last changed.
-inline bool zone_light_pays(float light_work, bool running, float since_switch = kZoneLightHoldSeconds) {
+inline bool zone_light_pays(float light_work, bool running, float triangles_per_pixel,
+                            float since_switch = kZoneLightHoldSeconds) {
     if (since_switch < kZoneLightHoldSeconds) return running;
-    return light_work >= (running ? kZoneLightWorkOff : kZoneLightWorkOn);
+    return light_work >= zone_light_needed(triangles_per_pixel, running);
 }
 
 } // namespace hailstone::render

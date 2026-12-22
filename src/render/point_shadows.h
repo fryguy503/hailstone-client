@@ -127,6 +127,14 @@ inline std::uint32_t point_shadow_cubes(std::uint32_t slots) {
     return 2 * slots - moving.carried - moving.spells;
 }
 
+// Units a light's sphere is grown by before the view test below, for rounding at the view's edges.
+inline constexpr float kPointShadowViewPad = 1.0f;
+// Whether a pixel of the image drawn through `view_proj` (the image's own: camera shake and temporal jitter included)
+// can be lit by the light at `light` reaching `radius`, and so read its cube: false only when its sphere lies wholly
+// outside one side of the view or past its near plane. The far plane is left out. Only the main view reads the cubes,
+// so a moving light's cube is not drawn when this is false. True for a view or light that is not finite.
+bool point_shadow_in_view(const glm::mat4& view_proj, const glm::vec3& light, float radius);
+
 // The lights that move this frame, exactly as the scene's light list was given them (the shaders match by position).
 struct DynamicShadowLights {
     std::optional<game::LightSource> carried; // the player's torch or lightstone

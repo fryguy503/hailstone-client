@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <span>
+#include "core/frame_sections.h"
 #include "render/device_status.h"
 
 namespace hailstone::app {
@@ -81,6 +82,22 @@ public:
 private:
     std::optional<std::uint64_t> count_;
     std::chrono::steady_clock::time_point at_{};
+};
+
+// The main thread's frame sections (core/frame_sections.h) over --bench's timed frames: one log line per section,
+// largest mean first, "bench-section: mean_ms=... name=..." (a section missing in a frame counts 0 there).
+class BenchSections {
+public:
+    void add(std::span<const core::frame_sections::Entry> sections);
+    std::vector<std::string> lines() const;
+
+private:
+    struct Total {
+        std::string name;
+        double ms = 0.0;
+    };
+    std::vector<Total> totals_;
+    int frames_ = 0;
 };
 
 class FrameBench {

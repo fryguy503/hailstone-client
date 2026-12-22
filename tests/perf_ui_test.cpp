@@ -2,11 +2,15 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "app/perf_ui.h"
 #include "core/frame_sections.h"
+#include "core/log.h"
+#include "manual_clock.h"
 #include "render/gpu_timer.h"
 
 using namespace hailstone::app;
@@ -252,6 +256,35 @@ TEST_CASE("perf: the frame sections table is worked out again twice a second") {
     CHECK_FALSE(refresh_due(at, at + milliseconds(499), kSectionsRefresh));
     CHECK(refresh_due(at, at + milliseconds(500), kSectionsRefresh));
     CHECK(refresh_due(at, at + milliseconds(5000), kSectionsRefresh)); // the header was closed a while
+}
+
+TEST_CASE("perf: a phase marked twice in a frame adds up, as Prepare does before and after Wait") {
+    hailstone::test::ManualClock clock;
+    clock.hold();
+    PerfUi ui;
+    ui.set_clock(clock.source());
+    ui.set_log_hitches(true);
+    ui.begin_frame();
+    for (int i = 0; i < 2; ++i) { // 1 ms baseline frames: a typical time of 0 never counts as a hitch
+        clock.advance(std::chrono::milliseconds(1));
+        ui.begin_frame();
+    }
+    clock.advance(std::chrono::milliseconds(15));
+    ui.mark(FramePhase::Prepare);
+    clock.advance(std::chrono::milliseconds(15));
+    ui.mark(FramePhase::Prepare); // the second mark adds to the first, not overwrites it
+    ui.begin_frame();
+    char recent[4096];
+    const std::size_t n = hailstone::log::copy_recent_lines(recent, sizeof recent);
+    const std::string_view text(recent, n);
+    const auto line = text.find("perf: hitch");
+    REQUIRE(line != std::string_view::npos);
+    constexpr std::string_view kPrepare = "Prepare ";
+    const auto at = text.find(kPrepare, line);
+    REQUIRE(at != std::string_view::npos);
+    float ms = 0.0f;
+    REQUIRE(std::sscanf(recent + at + kPrepare.size(), "%f", &ms) == 1);
+    CHECK(ms == doctest::Approx(30.0f)); // both 15 ms marks: an overwrite would show 15 ms
 }
 
 TEST_CASE("perf: a section's kind is its name's prefix, and a timed run is charged to it") {

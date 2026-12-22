@@ -2,10 +2,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <set>
 #include <tuple>
 #include <string>
@@ -14,11 +16,14 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/flora.h"
+#include "assets/ground_refine.h"
 #include "assets/zone.h"
 #include "assets/zone_flora.h"
 #include "core/game_dir.h"
+#include "core/log.h"
 #include "render/culling.h"
 #include "render/flora_renderer.h"
+#include "render/scene_lighting.h"
 #include "game_files.h"
 #include "scratch_dir.h"
 
@@ -971,6 +976,57 @@ TEST_CASE("lawn: Grass Density scales each draw's blades, which keep their width
     CHECK(render::grass_density_percent(1000) == 300);
 }
 
+TEST_CASE("lawn: each step draws every blade that stands in it, within its level") {
+    CHECK(render::lawn_step(0.0f) == 0);
+    for (std::size_t k = 0; k < render::kLawnSteps.size(); ++k) {
+        CHECK(render::lawn_step(std::nextafter(render::kLawnSteps[k], 0.0f)) == k);
+        CHECK(render::lawn_step(render::kLawnSteps[k]) == k + 1);
+    }
+    CHECK(render::lawn_step(5000.0f) == render::kLawnStepCount - 1);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(render::lawn_step(nan) == render::kLawnStepCount - 1);
+    CHECK(render::lawn_lod(nan) == render::lawn_lod(render::kLawnSteps.back()));
+    CHECK(render::lawn_step_blades(render::kLawnStepCount) == 0);
+    CHECK(render::lawn_draw_blades(render::kLawnStepCount, 1.0f, false) == 0);
+    for (float density : {0.25f, 1.0f, 3.0f}) {
+        for (int i = 0; i <= 800; ++i) {
+            const float d = 0.5f * static_cast<float>(i);
+            const std::size_t step = render::lawn_step(d);
+            const std::uint32_t drawn = render::lawn_step_blades(step, density);
+            const std::uint32_t level = render::lawn_lod_blades(render::lawn_lod(d), density);
+            CHECK(static_cast<float>(drawn) >= render::lawn_blades(d, density));
+            CHECK(drawn <= level);
+            CHECK(render::lawn_draw_blades(step, density, true) == drawn);
+            CHECK(render::lawn_draw_blades(step, density, false) == level);
+        }
+    }
+}
+
+TEST_CASE("lawn: the steps run fewer vertices than the levels over an even ring of patches") {
+    double levels = 0.0, steps = 0.0;
+    for (int i = 0; i < 800; ++i) {
+        const float d = 0.5f * static_cast<float>(i) + 0.25f; // a ring's patches grow with its radius
+        const std::size_t lod = render::lawn_lod(d);
+        const std::uint32_t per_blade = render::kLawnLods[lod].vertices() / render::kLawnLods[lod].blades;
+        levels += static_cast<double>(d) * render::lawn_lod_blades(lod) * per_blade;
+        steps += static_cast<double>(d) * render::lawn_step_blades(render::lawn_step(d)) * per_blade;
+    }
+    CHECK(steps < 0.86 * levels);
+}
+
+TEST_CASE("lawn: the vertex shader takes a patch's blades from its distance, not from the draw") {
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/shaders/lawn.vert", std::ios::binary);
+    REQUIRE(in);
+    std::string line;
+    bool reads_segments = false;
+    while (std::getline(in, line)) {
+        const std::string code = line.substr(0, line.find("//"));
+        CHECK(code.find("lod.x") == std::string::npos);
+        if (code.find("pc.lod.y") != std::string::npos) reads_segments = true;
+    }
+    CHECK(reads_segments);
+}
+
 TEST_CASE("lawn: levels of detail and the far patches' stride") {
     CHECK(render::lawn_lod(0.0f) == 0);
     CHECK(render::lawn_lod(render::kLawnNear + 1.0f) == 1);
@@ -1226,4 +1282,239 @@ TEST_CASE("zone flora: every density fits three shoots in the near draw and one 
         CHECK(lawn_shoot_scale(size, 0) > lawn_shoot_scale(size, 0.5f));
         CHECK(lawn_shoot_scale(size, 1) == 0);
     }
+}
+
+namespace {
+
+constexpr float kLevelSide = 128.0f; // a tile
+
+// `n` x `n` squares of level ground from `origin`, kLevelSide across, at `height` over it, added to `mesh`'s vertices;
+// their indices to `indices`.
+template <class Height>
+void add_grid(Mesh& mesh, std::vector<std::uint32_t>& indices, glm::vec2 origin, int n, Height height) {
+    const float cell = kLevelSide / static_cast<float>(n);
+    const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
+    for (int y = 0; y <= n; ++y)
+        for (int x = 0; x <= n; ++x) {
+            Vertex v;
+            const glm::vec2 local(static_cast<float>(x) * cell, static_cast<float>(y) * cell);
+            v.position = glm::vec3(origin + local, height(local));
+            v.normal = {0, 0, 1};
+            mesh.vertices.push_back(v);
+        }
+    const auto row = static_cast<std::uint32_t>(n + 1);
+    for (std::uint32_t y = 0; y < static_cast<std::uint32_t>(n); ++y)
+        for (std::uint32_t x = 0; x < static_cast<std::uint32_t>(n); ++x) {
+            const std::uint32_t a = first + y * row + x;
+            indices.insert(indices.end(), {a, a + 1, a + row + 1, a, a + row + 1, a + row});
+        }
+}
+
+// A ground with coarser levels made by hand: level 0 is 32 x 32 squares at `height`, level 1 16 x 16 `off1` over it
+// and level 2 8 x 8 `off2` over it (under it when negative), measured 0.4 and 0.9 off.
+template <class Height>
+void add_levelled(Zone& zone, glm::vec2 origin, Height height, float off1, float off2) {
+    Mesh m = square("grass.bmp", 1.0f); // for its material
+    m.vertices.clear();
+    m.indices.clear();
+    add_grid(m, m.indices, origin, 32, height);
+    m.parts = {{0, static_cast<std::uint32_t>(m.indices.size()), 0, true}};
+    zone.terrain.push_back(m);
+    std::array<Zone::GroundLevel, Zone::kCoarseGround> levels;
+    for (std::size_t l = 0; l < Zone::kCoarseGround; ++l) {
+        const float off = l == 0 ? off1 : off2;
+        add_grid(m, levels[l].indices, origin, 16 >> l, [&](glm::vec2 p) { return height(p) + off; });
+        levels[l].source.assign(levels[l].indices.size() / 3, 0);
+        levels[l].parts = {{0, static_cast<std::uint32_t>(levels[l].indices.size()), 0, true}};
+    }
+    std::vector<std::array<float, Zone::kCoarseGround>> error(m.indices.size() / 3, {0.4f, 0.9f});
+    zone.draw_terrain.push_back(std::move(m));
+    zone.draw_terrain_levels.push_back(std::move(levels));
+    zone.draw_terrain_error.push_back(std::move(error));
+}
+
+constexpr std::size_t kLevel0 = 2048, kLevel1 = 512, kLevel2 = 128; // add_levelled's triangles
+
+// Every tile's plants, by where they stand on the plane.
+std::map<std::pair<long, long>, FloraInstance> grow_all(const ZoneFloraGrower& grower) {
+    std::map<std::pair<long, long>, FloraInstance> out;
+    for (std::size_t t = 0; t < grower.tiles().size(); ++t) {
+        std::vector<FloraInstance> plants;
+        grower.grow(t, plants);
+        for (const auto& p : plants)
+            out[{std::lround(p.position.x / kLawnCell - 0.5f), std::lround(p.position.y / kLawnCell - 0.5f)}] = p;
+    }
+    return out;
+}
+
+ZoneFloraRules lawn_rules() { return parse_zone_flora_rules("ground grass* 0 lawn\n"); }
+
+// The plants on a coarser level of `zone` (the finest that fits `pieces`) are those on its drawn ground.
+void check_stands_as_drawn(const Zone& zone, std::size_t pieces, std::size_t level) {
+    const ZoneFloraGrower drawn(zone, lawn_rules(), {}, {});
+    const ZoneFloraGrower coarse(zone, lawn_rules(), {}, {}, nullptr, {.pieces = pieces});
+    REQUIRE(drawn.level() == 0);
+    REQUIRE(coarse.level() == level);
+    const auto want = grow_all(drawn), got = grow_all(coarse);
+    REQUIRE(!want.empty());
+    CHECK(got.size() == want.size());
+    float off = 0.0f;
+    for (const auto& [at, p] : want) {
+        const auto found = got.find(at);
+        if (found == got.end()) continue;
+        off = std::max(off, std::abs(found->second.position.z - p.position.z));
+    }
+    CHECK(off < 1e-3f);
+    CHECK(coarse.ground_tally().tried > 0);
+    CHECK(coarse.ground_tally().missed == 0);
+    CHECK(drawn.ground_tally().tried == 0);
+}
+
+} // namespace
+
+TEST_CASE("zone flora: on a coarser level the plants stand on the drawn ground, over a bulge and a hollow") {
+    for (const float rise : {1.0f, -1.0f}) {
+        CAPTURE(rise);
+        const auto height = [rise](glm::vec2 p) {
+            const float k = std::numbers::pi_v<float> / kLevelSide;
+            return rise * std::sin(p.x * k) * std::sin(p.y * k);
+        };
+        // A coarser level cuts under a bulge and over a hollow.
+        Zone zone;
+        add_levelled(zone, {0, 0}, height, -0.4f * rise, -0.9f * rise);
+        check_stands_as_drawn(zone, kLevel0 - 1, 1);
+        check_stands_as_drawn(zone, kLevel1 - 1, 2);
+    }
+}
+
+TEST_CASE("zone flora: a coarser level's plants on a border of the cover grid's cells") {
+    // The ground starts at a square's centre, so a cell border (every 64 units from there) runs through centres.
+    Zone zone;
+    add_levelled(zone, glm::vec2(kLawnCell * 0.5f), [](glm::vec2) { return 0.0f; }, -0.4f, -0.9f);
+    check_stands_as_drawn(zone, kLevel0 - 1, 1);
+    check_stands_as_drawn(zone, kLevel1 - 1, 2);
+}
+
+TEST_CASE("zone flora: a coarser level's plants keep to their own floor, closer than the level's error") {
+    // Two floors 0.6 apart, the level's pieces 0.2 toward each other; the lower floor is under the upper's cover.
+    Zone zone;
+    add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.0f; }, 0.2f, 0.2f);
+    add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.6f; }, -0.2f, -0.2f);
+    check_stands_as_drawn(zone, 2 * kLevel0 - 1, 1);
+}
+
+TEST_CASE("zone flora: no drawn ground within a piece's margin grows nothing, and is counted") {
+    Zone zone;
+    add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.0f; }, 2.0f, 2.0f); // farther off than its error says
+    const ZoneFloraGrower grower(zone, lawn_rules(), {}, {}, nullptr, {.pieces = kLevel0 - 1});
+    CHECK(grow_all(grower).empty());
+    CHECK(grower.ground_tally().tried > 0);
+    CHECK(grower.ground_tally().missed == grower.ground_tally().tried);
+}
+
+TEST_CASE("zone flora: a smoothed hill takes the finest level that fits, with the same lawn") {
+    Zone zone;
+    Mesh m = square("grass.bmp", 1.0f);
+    m.vertices.clear();
+    m.indices.clear();
+    add_grid(m, m.indices, {0, 0}, 8, [](glm::vec2 p) {
+        const glm::vec2 d = p - glm::vec2(64.0f);
+        return 24.0f * std::exp(-glm::dot(d, d) / (2.0f * 30.0f * 30.0f));
+    });
+    m.parts = {{0, static_cast<std::uint32_t>(m.indices.size()), 0, true}};
+    zone.terrain.push_back(m);
+    refine_ground(zone);
+    const ZoneFloraGrower full(zone, lawn_rules(), {}, {});
+    REQUIRE(full.level() == 0);
+    const auto want = grow_all(full);
+    REQUIRE(want.size() > 1500);
+
+    const ZoneFloraGrower fits(zone, lawn_rules(), {}, {}, nullptr, {.pieces = full.triangles()});
+    CHECK(fits.level() == 0);
+    const auto same = grow_all(fits);
+    REQUIRE(same.size() == want.size());
+    for (const auto& [at, p] : want) CHECK(same.at(at).position == p.position);
+
+    const Mesh& drawn = zone.draw_terrain[0];
+    const auto height_at = [&drawn](glm::vec2 q) {
+        for (std::size_t i = 0; i + 3 <= drawn.indices.size(); i += 3) {
+            const glm::vec3 &a = drawn.vertices[drawn.indices[i]].position,
+                            &b = drawn.vertices[drawn.indices[i + 1]].position,
+                            &c = drawn.vertices[drawn.indices[i + 2]].position;
+            if (covers_from_above(a, b, c, glm::vec3(q, -1000.0f), 0.0f, 2000.0f)) {
+                const float d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+                const float u = ((q.x - a.x) * (c.y - a.y) - (c.x - a.x) * (q.y - a.y)) / d;
+                const float v = ((b.x - a.x) * (q.y - a.y) - (q.x - a.x) * (b.y - a.y)) / d;
+                return a.z + (b.z - a.z) * u + (c.z - a.z) * v;
+            }
+        }
+        return std::numeric_limits<float>::quiet_NaN();
+    };
+    std::size_t level1 = 0;
+    for (const std::size_t level : {std::size_t{1}, std::size_t{2}}) {
+        CAPTURE(level);
+        const std::size_t pieces = level == 1 ? full.triangles() - 1 : level1 - 1;
+        const ZoneFloraGrower grower(zone, lawn_rules(), {}, {}, nullptr, {.pieces = pieces});
+        REQUIRE(grower.level() == level);
+        if (level == 1) level1 = grower.triangles();
+        CHECK(grower.tiles() == full.tiles());
+        const auto got = grow_all(grower);
+        CHECK(got.size() > want.size() * 97 / 100);
+        CHECK(got.size() < want.size() * 103 / 100);
+        std::size_t off = 0;
+        for (const auto& [at, p] : got) {
+            const float z = height_at(glm::vec2(p.position));
+            if (!std::isnan(z) && std::abs(p.position.z - z) > 1e-2f) ++off;
+        }
+        CHECK(off == 0);
+        const FloraGroundTally tally = grower.ground_tally();
+        CHECK(tally.tried > 0);
+        CHECK(tally.missed * 200 <= tally.tried); // half a percent
+    }
+}
+
+TEST_CASE("zone flora: more ground than even the coarsest level fits grows thinner all over, with a warning") {
+    Zone zone;
+    const auto flat = [](glm::vec2) { return 0.0f; };
+    add_levelled(zone, {0, 0}, flat, 0.0f, 0.0f);
+    add_levelled(zone, {512, 0}, flat, 0.0f, 0.0f);
+    const std::size_t room = kLevel2; // half of level 2's two meshes
+    const ZoneFloraGrower grower(zone, lawn_rules(), {}, {}, nullptr, {.pieces = room});
+    CHECK(grower.level() == 2);
+    CHECK(grower.triangles() <= room);
+    CHECK(grower.triangles() + 1 >= room);
+    char lines[4096] = {};
+    log::copy_recent_lines(lines, sizeof(lines));
+    CHECK(std::string_view(lines).find("grows thinner") != std::string_view::npos);
+    std::size_t first = 0, last = 0;
+    for (const auto& [at, p] : grow_all(grower)) (p.position.x < 256.0f ? first : last) += 1;
+    CHECK(first > 100);
+    CHECK(last > 100);
+}
+
+TEST_CASE("zone flora: the land keeps its share when the zone's ground fills the rest") {
+    Zone zone;
+    add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.0f; }, 0.0f, 0.0f);
+    FloraExtraGround extra;
+    extra.texture = "grass.bmp";
+    extra.density = 0.01f;
+    extra.triangles = {{256, 0, 0}, {384, 0, 0}, {384, 128, 0}, {256, 0, 0}, {384, 128, 0}, {256, 128, 0}};
+    constexpr std::size_t kLand = 8; // each of its two triangles in four
+    const ZoneFloraGrower grower(zone, lawn_rules(), {}, {}, &extra, {.pieces = kLevel1 + kLand, .land = 2 * kLand});
+    CHECK(grower.level() == 1);
+    CHECK(grower.triangles() == kLevel1 + kLand);
+    std::size_t land = 0;
+    for (const auto& [at, p] : grow_all(grower))
+        if (p.position.x >= 256.0f) ++land;
+    CHECK(land > 1200);
+}
+
+TEST_CASE("lawn: only the isometric camera's cut needs the shader that discards") {
+    render::SceneLighting lighting{};
+    CHECK_FALSE(render::lawn_needs_cut(lighting));
+    lighting.reveal_origin.w = 1.0f;
+    CHECK(render::lawn_needs_cut(lighting));
+    lighting.reveal_origin.w = 0.0f;
+    lighting.reveal_roof.w = 1.0f;
+    CHECK(render::lawn_needs_cut(lighting));
 }

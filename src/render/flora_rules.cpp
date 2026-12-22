@@ -49,6 +49,28 @@ float lawn_blade_width(float d, float density) {
 
 std::size_t lawn_lod(float d) { return d < kLawnNear ? 0 : d < kLawnMid ? 1 : 2; }
 
+std::size_t lawn_step(float d) {
+    std::size_t step = 0;
+    while (step < kLawnSteps.size() && !(d < kLawnSteps[step])) ++step;
+    return step;
+}
+
+float lawn_step_start(std::size_t step) { return step == 0 ? 0.0f : kLawnSteps[step - 1]; }
+
+std::uint32_t lawn_step_blades(std::size_t step, float density) {
+    if (step >= kLawnStepCount) return 0;
+    const float start = lawn_step_start(step);
+    // A hundredth of a blade to spare: the shader's sum of the same distance may differ in the last bit.
+    constexpr float kSpare = 0.01f;
+    const auto standing = static_cast<std::uint32_t>(std::ceil(lawn_blades(start, density) + kSpare));
+    return std::min(lawn_lod_blades(lawn_lod(start), density), standing);
+}
+
+std::uint32_t lawn_draw_blades(std::size_t step, float density, bool same_eye) {
+    if (step >= kLawnStepCount) return 0;
+    return same_eye ? lawn_step_blades(step, density) : lawn_lod_blades(lawn_lod(lawn_step_start(step)), density);
+}
+
 float lawn_patch_fade(std::uint32_t patch_stride, float d) {
     const float gone = patch_stride >= 4 ? -1.0f : patch_stride >= 2 ? kFloraReach * 2.0f : kFloraReach;
     if (gone < 0.0f) return 1.0f;

@@ -1,10 +1,22 @@
 #version 450
 
-// The modern sky (render/sky_renderer.h SkyFrame::atmosphere): single scattering in an Earth-like atmosphere,
-// Rayleigh and Mie, marched along the view ray with the sunlight marched in to each step (after Nishita et al. 1993;
-// the constants are Bruneton and Neyret's). By night a dark sky and stars turning with the sun's path. Near and
-// below the horizon it goes into the haze, as the classic layers do (shaders/sky.frag). The volumetric clouds
-// (shaders/clouds.comp, marched before the scene) are blended over it; without them their image is clear.
+// The modern sky (render/sky_renderer.h SkyFrame::atmosphere): the scattering of shaders/sky_scatter.glsl, read from
+// this frame's table (shaders/sky_lut.comp; kMarch: marched at each pixel instead). By night a dark sky and stars
+// turning with the sun's path. Near and below the horizon it goes into the haze, as the classic layers do
+// (shaders/sky.frag). The volumetric clouds (shaders/clouds.comp, marched before the scene or after the zone's depth
+// pre-pass) are blended over it; without them their image is clear.
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "sky_scatter.glsl"
+
+// True: march at each pixel, without the table (SkyFrame::march, or no table). HAILSTONE_SKY_MARCH_ONLY: the build for a
+// renderer that makes no table (cmake/D3D12Shaders.cmake).
+#ifdef HAILSTONE_SKY_MARCH_ONLY
+const bool kMarch = true;
+#else
+layout(constant_id = 0) const bool kMarch = false;
+#endif
 
 layout(push_constant) uniform Push {
     mat4 inverse_view_proj; // clip to the sky's directions (view rotation only)
@@ -16,78 +28,21 @@ layout(push_constant) uniform Push {
 
 // The volumetric clouds at half the scene's size: rgb their light, a how much of the sky behind shows (1 clear).
 layout(set = 0, binding = 2) uniform sampler2D u_clouds;
+#ifndef HAILSTONE_SKY_MARCH_ONLY
+// The table's two sums without their phase functions (render/sky_lut.h).
+layout(set = 0, binding = 3) uniform sampler2D u_sky_rayleigh;
+layout(set = 0, binding = 4) uniform sampler2D u_sky_mie;
+#endif
 
 layout(location = 0) in vec2 v_ndc;
+#ifndef HAILSTONE_SKY_MARCH_ONLY
+layout(location = 1) flat in vec3 v_sun_light;  // sun_transmittance towards the sun
+layout(location = 2) flat in vec3 v_moon_light; // and towards the moon
+#endif
 layout(location = 0) out vec4 o_color;
 
-const float kPi = 3.14159265;
-const float kPlanet = 6360e3;
-const float kTop = 6420e3;
-const vec3 kRayleigh = vec3(5.8e-6, 13.5e-6, 33.1e-6);
-// Ozone's absorption, carried with the Rayleigh density (render/atmosphere.cpp kOzone): without it single scattering
-// leaves the horizon and the twilight sky green-yellow.
-const vec3 kOzone = vec3(2.0e-6, 5.6e-6, 0.25e-6);
 // The pole the sun, moon and stars turn about (render::sky_pole: 35 degrees over the northern horizon, +X).
 const vec3 kPole = vec3(0.819152, 0.0, 0.573576);
-const float kRayleighHeight = 8000.0;
-const float kMie = 21e-6;
-const float kMieHeight = 1200.0;
-const float kMieG = 0.76;
-// The sun's strength, scaled so the midday sky overhead is about the modern light's sky ambient
-// (render/scene_lighting.cpp daylight).
-const float kSun = 12.0;
-
-// Distance along the ray (from inside the sphere) to where it leaves a sphere about the planet's centre.
-float exit_sphere(vec3 o, vec3 d, float r) {
-    float b = dot(o, d);
-    float c = dot(o, o) - r * r;
-    return -b + sqrt(max(b * b - c, 0.0));
-}
-
-// Whether the ray meets the planet in front of it.
-bool hits_planet(vec3 o, vec3 d) {
-    float b = dot(o, d);
-    float c = dot(o, o) - kPlanet * kPlanet;
-    return b < 0.0 && b * b - c > 0.0;
-}
-
-vec3 scatter(vec3 dir, vec3 sun, float mie_scale) {
-    vec3 o = vec3(0.0, 0.0, kPlanet + 50.0);
-    float len = exit_sphere(o, dir, kTop);
-    const int kSteps = 16;
-    const int kLightSteps = 6;
-    float seg = len / float(kSteps);
-    float mu = dot(dir, sun);
-    float phase_r = 3.0 / (16.0 * kPi) * (1.0 + mu * mu);
-    float g2 = kMieG * kMieG;
-    float phase_m = 3.0 / (8.0 * kPi) * ((1.0 - g2) * (1.0 + mu * mu)) /
-                    ((2.0 + g2) * pow(abs(1.0 + g2 - 2.0 * kMieG * mu), 1.5));
-    vec3 sum_r = vec3(0.0), sum_m = vec3(0.0);
-    float depth_r = 0.0, depth_m = 0.0;
-    for (int i = 0; i < kSteps; ++i) {
-        vec3 p = o + dir * (seg * (float(i) + 0.5));
-        float h = length(p) - kPlanet;
-        float hr = exp(-h / kRayleighHeight) * seg;
-        float hm = exp(-h / kMieHeight) * seg;
-        depth_r += hr;
-        depth_m += hm;
-        if (hits_planet(p, sun)) continue; // in the planet's shadow
-        float light_len = exit_sphere(p, sun, kTop);
-        float lseg = light_len / float(kLightSteps);
-        float light_r = 0.0, light_m = 0.0;
-        for (int j = 0; j < kLightSteps; ++j) {
-            vec3 q = p + sun * (lseg * (float(j) + 0.5));
-            float hq = max(length(q) - kPlanet, 0.0);
-            light_r += exp(-hq / kRayleighHeight) * lseg;
-            light_m += exp(-hq / kMieHeight) * lseg;
-        }
-        vec3 tau = (kRayleigh + kOzone) * (depth_r + light_r) + kMie * mie_scale * 1.1 * (depth_m + light_m);
-        vec3 att = exp(-tau);
-        sum_r += att * hr;
-        sum_m += att * hm;
-    }
-    return kSun * (sum_r * kRayleigh * phase_r + sum_m * kMie * mie_scale * phase_m);
-}
 
 float hash13(vec3 p) {
     p = fract(p * 0.1031);
@@ -197,22 +152,6 @@ vec3 shooting_stars(vec3 dir, float pixel, float t) {
     return sum;
 }
 
-// The sunlight left after the air between here and space along `sun` (0 below the horizon): the sun disc's colour.
-vec3 sun_transmittance(vec3 sun, float mie_scale) {
-    vec3 o = vec3(0.0, 0.0, kPlanet + 50.0);
-    if (hits_planet(o, sun)) return vec3(0.0);
-    float len = exit_sphere(o, sun, kTop);
-    const int kSteps = 8;
-    float seg = len / float(kSteps);
-    float depth_r = 0.0, depth_m = 0.0;
-    for (int i = 0; i < kSteps; ++i) {
-        float h = length(o + sun * (seg * (float(i) + 0.5))) - kPlanet;
-        depth_r += exp(-h / kRayleighHeight) * seg;
-        depth_m += exp(-h / kMieHeight) * seg;
-    }
-    return exp(-((kRayleigh + kOzone) * depth_r + kMie * mie_scale * 1.1 * depth_m));
-}
-
 // A disc of angular radius `radius` round `centre`, antialiased over a pixel: 1 inside, 0 outside; `r` the
 // distance from the centre in radii.
 float disc(vec3 dir, vec3 centre, float radius, float pixel, out float r) {
@@ -237,7 +176,7 @@ vec3 sun_disc(vec3 dir, vec3 sun, float pixel, vec3 transmit) {
 // earthshine; reddened by the air near the horizon like the sun, and a faint halo round it as bright as it is lit.
 // `cover` is how much of the pixel it covers (the stars behind it are hidden). The blood moon (`blood`) is a deep
 // red, its halo wider and red.
-vec3 moon_disc(vec3 dir, vec3 moon, vec3 sun, float pixel, float mie_scale, float blood, out float cover) {
+vec3 moon_disc(vec3 dir, vec3 moon, vec3 sun, float pixel, vec3 transmit, float blood, out float cover) {
     float r;
     cover = disc(dir, moon, 0.014, pixel, r);
     float lit = 0.5 * (1.0 - dot(moon, sun));
@@ -255,7 +194,7 @@ vec3 moon_disc(vec3 dir, vec3 moon, vec3 sun, float pixel, float mie_scale, floa
     float smooth_seas = smoothstep(0.15, 0.4, seas);
     vec3 surface = mix(vec3(0.85, 0.86, 0.9), vec3(0.85, 0.16, 0.07), blood) * (1.0 - 0.35 * smooth_seas) *
                    (0.75 + 0.25 * mu);
-    vec3 air = mix(vec3(1.0), min(sun_transmittance(moon, mie_scale) * 1.15, vec3(1.0)), 0.7);
+    vec3 air = mix(vec3(1.0), min(transmit * 1.15, vec3(1.0)), 0.7);
     return surface * 0.5 * (day_side + 0.012) * air * cover + halo;
 }
 
@@ -412,16 +351,34 @@ void main() {
     vec3 sun = normalize(pc.to_sun.xyz);
 
     // The sky above the horizon; below it, the horizon's colour going darker (it is mostly hidden by the land).
-    vec3 up_dir = normalize(vec3(dir.xy, max(dir.z, 0.002)));
-    vec3 color = scatter(up_dir, sun, pc.to_sun.w);
+    vec3 up_dir = normalize(vec3(dir.xy, max(dir.z, kSkyMinZ)));
+    vec3 rayleigh, mie;
+    if (kMarch) {
+        sky_sums(up_dir, sun, pc.to_sun.w, rayleigh, mie);
+    }
+#ifndef HAILSTONE_SKY_MARCH_ONLY
+    else {
+        vec2 at = sky_lut_coord(up_dir, sun);
+        rayleigh = textureLod(u_sky_rayleigh, at, 0.0).rgb;
+        mie = textureLod(u_sky_mie, at, 0.0).rgb;
+    }
+#endif
+    vec3 color = sky_phases(rayleigh, mie, dot(up_dir, sun));
     if (dir.z < 0.0) color *= exp(dir.z * 6.0);
+
+#ifdef HAILSTONE_SKY_MARCH_ONLY
+    vec3 sun_light = sun_transmittance(sun, pc.to_sun.w);
+    vec3 moon_light = sun_transmittance(normalize(pc.to_moon.xyz), pc.to_sun.w);
+#else
+    vec3 sun_light = v_sun_light, moon_light = v_moon_light;
+#endif
 
     // The moon, in front of the stars and behind the air (so by day it is a pale ghost).
     vec3 moon_dir = normalize(pc.to_moon.xyz);
     float cover = 0.0;
     vec3 moon = vec3(0.0);
     if (dir.z > -0.02) {
-        moon = moon_disc(dir, moon_dir, sun, pixel, pc.to_sun.w, pc.to_moon.w, cover);
+        moon = moon_disc(dir, moon_dir, sun, pixel, moon_light, pc.to_moon.w, cover);
         float moon_up = smoothstep(-0.02, 0.03, moon_dir.z);
         moon *= moon_up;
         cover *= moon_up;
@@ -443,7 +400,7 @@ void main() {
 
     vec3 air = color;
     // The sun and moon.
-    if (dir.z > -0.02) color += sun_disc(dir, sun, pixel, sun_transmittance(sun, pc.to_sun.w)) * (1.0 - cover) + moon;
+    if (dir.z > -0.02) color += sun_disc(dir, sun, pixel, sun_light) * (1.0 - cover) + moon;
 
     // A storm greys the sky over; the lightning lights it.
     float storm = pc.params.z;

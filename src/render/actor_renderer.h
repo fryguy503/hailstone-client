@@ -194,9 +194,16 @@ public:
                                  std::span<const std::uint32_t> ids, const glm::vec4& color);
     // The prepared instances' opaque and alpha-tested parts into shadow cascade `cascade` (the cascades from the
     // last set_lighting), between VkContext::begin_shadow_cascade and end_shadow_cascade.
-    void draw_shadow(const FrameInfo& frame, std::uint32_t cascade);
+    // `apart`: each instance inside its own rectangle of the map (render::shadow_touch_rect of the sphere list_casters
+    // gives), as characters are drawn over a kept map.
+    void draw_shadow(const FrameInfo& frame, std::uint32_t cascade, bool apart = false);
+    // Appends the spheres (centre, radius) of what draw_shadow draws into a cascade with view volume `view`.
+    void list_casters(const Frustum& view, std::vector<glm::vec4>& out) const;
+    // Whether draw_shadow draws a prepared instance into a cascade with view volume `view`.
+    bool casts_in(const Frustum& view) const;
     void draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height);
-    void draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height);
+    void draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height,
+                    bool apart = false);
     // Whether a prepared instance stands within `radius` of `light`; and those that do into face `face` of the
     // light's shadow cube (render/point_shadows.h), between VkContext::begin_point_shadow and end_point_shadow, but
     // spawn `skip_spawn` (prepare_spawns' ids; 0 none) and, with `skip_around`, those whose bounds hold the light: a

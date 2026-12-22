@@ -7,6 +7,7 @@
 // nothing, but nothing that shows is ever dropped.
 
 #include <array>
+#include <cstdint>
 
 #include <glm/glm.hpp>
 
@@ -35,5 +36,13 @@ inline Box sphere_box(const glm::vec3& center, float radius) { return {center - 
 
 // Whether two axis-aligned boxes share any point (touching counts).
 bool boxes_overlap(const Box& a, const Box& b);
+
+// Two-round occlusion culling (ZoneRenderer::draw_depth, draw_depth_late): the depth pre-pass draws first the blocks
+// the last read culling result kept, or one at most kEarlyHold frames before it. `last_seen` and `result` are frame
+// numbers; last_seen 0: never.
+inline constexpr std::uint64_t kEarlyHold = 8;
+inline bool early_block(std::uint64_t last_seen, std::uint64_t result) {
+    return last_seen != 0 && result <= last_seen + kEarlyHold;
+}
 
 } // namespace hailstone::render

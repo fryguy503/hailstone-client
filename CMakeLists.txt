@@ -141,6 +141,7 @@ add_library(hailstone_runtime SHARED
   src/assets/eqg_zone.cpp
   src/assets/flora.cpp
   src/assets/gltf_mesh.cpp
+  src/assets/ground_refine.cpp
   src/assets/item_model_hooks.cpp
   src/assets/item_stand_in.cpp
   src/assets/mesh_tangents.cpp
@@ -264,6 +265,7 @@ add_library(hailstone_runtime SHARED
   src/render/readback.cpp
   src/render/scene_helpers.cpp
   src/render/scene_lighting.cpp
+  src/render/shadows.cpp
   src/render/shadow_chunks.cpp
   src/render/spirv_file.cpp
   src/render/smaa.cpp
@@ -286,6 +288,7 @@ set(HAILSTONE_VULKAN_SOURCES
   src/platform/window_vulkan.cpp
   src/render/actor_renderer.cpp
   src/render/cloud_renderer.cpp
+  src/render/sky_lut.cpp
   src/render/debug_labels.cpp
   src/render/fire_renderer.cpp
   src/render/flora_renderer.cpp
@@ -304,6 +307,7 @@ set(HAILSTONE_VULKAN_SOURCES
   src/render/sky_renderer.cpp
   src/render/spawn_renderer.cpp
   src/render/spell_fx_renderer.cpp
+  src/render/sun_shadow_pass.cpp
   src/render/target_ring_renderer.cpp
   src/render/upscaler_provider.cpp
   src/render/vk_context.cpp
@@ -385,7 +389,6 @@ add_library(hailstone_engine STATIC
   src/plugin/lua_value.cpp
   src/game/conversation_journal.cpp
   src/render/ambient_probe.cpp
-  src/render/shadows.cpp
   src/platform/udp_socket.cpp
   src/platform/tcp_socket.cpp
   src/platform/zmq_pubsub.cpp
@@ -611,6 +614,7 @@ add_library(hailstone_engine STATIC
   src/app/qol_policy.cpp
   src/app/frame_bench.cpp
   src/app/viewer_crowd.cpp
+  src/app/view_tour.cpp
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
   src/app/character_keys.cpp
@@ -637,7 +641,6 @@ add_library(hailstone_engine STATIC
   src/assets/jpeg_read.cpp
   src/assets/look_jobs.cpp
   src/assets/gltf_character.cpp
-  src/assets/ground_refine.cpp
   src/assets/legacy_particles.cpp
   src/platform/window.cpp
   src/platform/mouse_capture.cpp
@@ -1147,6 +1150,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/sky.frag
   shaders/atmosphere.vert
   shaders/atmosphere.frag
+  shaders/sky_lut.comp
   shaders/precipitation.vert
   shaders/precipitation.frag
   shaders/particle.vert
@@ -1181,6 +1185,8 @@ hailstone_add_shaders(hailstone_shaders
   shaders/object_point_shadow.frag
   shaders/post.vert
   shaders/post.frag
+  shaders/sky_cover.frag
+  shaders/sun_shafts.frag
   shaders/item_preview.frag
   shaders/ao.frag
   shaders/ao_depth_mips.frag
@@ -1199,6 +1205,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/ray_lighting.comp
   shaders/cloud_noise.comp
   shaders/clouds.comp
+  shaders/cloud_mask.comp
   shaders/fg_synth.frag
   shaders/fg_composite.frag
   shaders/hud_cache.frag
@@ -1700,6 +1707,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/file_time_test.cpp
     tests/screen_pictures_test.cpp
     tests/window_icon_test.cpp
+    tests/window_mode_test.cpp
     tests/jpeg_write_test.cpp
     tests/vp8_encode_test.cpp
     tests/webm_write_test.cpp
@@ -1789,6 +1797,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/shadows_test.cpp
     tests/bone_history_test.cpp
     tests/culling_test.cpp
+    tests/ground_levels_test.cpp
     tests/shadow_chunks_test.cpp
     tests/wrap_math_test.cpp
     tests/wipe_test.cpp
@@ -1963,6 +1972,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/app_frame_work_test.cpp
     tests/frame_bench_test.cpp
     tests/viewer_crowd_test.cpp
+    tests/view_tour_test.cpp
     tests/frame_pace_test.cpp
     tests/config_save_debounce_test.cpp
     tests/device_loss_test.cpp
@@ -2112,6 +2122,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/mock_placement_test.cpp
     tests/sky_test.cpp
     tests/clouds_test.cpp
+    tests/sky_lut_test.cpp
     tests/particles_test.cpp
     tests/spell_effect_timers_test.cpp
     tests/wld_particles_test.cpp
@@ -2225,6 +2236,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zoning_vectors_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
+    tests/detail_reach_test.cpp
+    tests/cull_choice_test.cpp
     tests/actor_constants_test.cpp
     tests/armor_light_test.cpp
     tests/gpu_limits_test.cpp

@@ -155,6 +155,7 @@ CollisionMesh CollisionMesh::build_scene(const assets::Zone& zone, bool visual) 
             }
         }
     };
+    if (visual) assets::require_drawn_ground(zone);
     const bool refined = visual && zone.draw_terrain.size() == zone.terrain.size() &&
                          zone.draw_terrain_source.size() == zone.terrain.size();
     for (const auto& mesh : refined ? zone.draw_terrain : zone.terrain)

@@ -1,6 +1,7 @@
 #include "assets/zone_flora.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include <unordered_set>
 
 #include "assets/flora.h"
+#include "assets/ground_refine.h"
 #include "assets/pfs.h"
 #include "assets/texture.h"
 #include "assets/zone.h"
@@ -81,9 +83,46 @@ bool sane_position(const glm::vec3& p) {
 
 // The terrain as drawn: the smoothed ground's (assets/ground_refine.h) when the zone has it.
 const std::vector<Mesh>& drawn_terrain(const Zone& zone) {
+    require_drawn_ground(zone);
     return zone.draw_terrain.size() == zone.terrain.size() ? zone.draw_terrain : zone.terrain;
 }
 
+// Whether plants may grow on a surface of this blend: solid ground, opaque or cut out. Not on one that is never drawn
+// (the invisible collision floors and ceilings), nor on a translucent one (the classic water and its falls).
+bool grows_on(BlendMode blend) { return blend == BlendMode::Opaque || blend == BlendMode::Masked; }
+
+// The unit normal of the triangle a b c, on the side its vertex normals name (the lit side), whatever the winding, and
+// twice its area in `len`; nullopt for a triangle that has no area or is steeper than `min_up` (the cosine).
+std::optional<glm::vec3> level_normal(const Vertex& a, const Vertex& b, const Vertex& c, float min_up, float& len) {
+    if (!sane_position(a.position) || !sane_position(b.position) || !sane_position(c.position)) return std::nullopt;
+    glm::vec3 n = glm::cross(b.position - a.position, c.position - a.position);
+    len = glm::length(n);
+    if (!(len > 1e-6f)) return std::nullopt;
+    n /= len;
+    if (glm::dot(n, a.normal + b.normal + c.normal) < 0.0f) n = -n;
+    if (n.z < min_up) return std::nullopt;
+    return n;
+}
+
+// Appends a part's triangles (3 corners each), through `transform` when given; one with an index out of range is left
+// out.
+void part_triangles(const Mesh& mesh, const MeshPart& part, const glm::mat4* transform, std::vector<glm::vec3>& out) {
+    const std::size_t end = std::min<std::size_t>(std::size_t{part.first_index} + part.index_count, mesh.indices.size());
+    for (std::size_t i = part.first_index; i + 3 <= end; i += 3) {
+        const std::uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+        if (a >= mesh.vertices.size() || b >= mesh.vertices.size() || c >= mesh.vertices.size()) continue;
+        for (const std::uint32_t v : {a, b, c}) {
+            const glm::vec3& at = mesh.vertices[v].position;
+            out.push_back(transform ? glm::vec3(*transform * glm::vec4(at, 1.0f)) : at);
+        }
+    }
+}
+
+// The drawn ground at a spot: its height and its rise per unit east and north.
+struct GroundHit {
+    float z = 0.0f;
+    glm::vec2 slope{0.0f};
+};
 
 class CoverGrid {
 public:
@@ -91,7 +130,7 @@ public:
         glm::vec2 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
         // A triangle that covers up to `reach` units over a point; `object` a placed object's.
         auto push = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, float clearance, float reach,
-                        bool object) {
+                        bool object, bool ground = false) {
             if (!sane_position(a) || !sane_position(b) || !sane_position(c)) return; // NaN too
             const float area2 = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
             if (std::abs(area2) < 1e-4f) return; // a wall seen from above covers nothing
@@ -102,6 +141,7 @@ public:
             t.clearance = clearance;
             t.reach = reach;
             t.object = object;
+            t.ground = ground;
             tris_.push_back(t);
             for (const auto& q : t.p) {
                 lo = glm::min(lo, glm::vec2(q));
@@ -112,10 +152,15 @@ public:
         // Within `terrain_reach` over a spot (ZoneFloraRules::terrain_cover).
         std::vector<glm::vec3> drawn, surfaces, cover;
         for (const auto& mesh : drawn_terrain(zone)) {
-            drawn.clear();
-            cover_triangles(mesh, nullptr, false, drawn);
-            for (std::size_t i = 0; i + 3 <= drawn.size(); i += 3)
-                push(drawn[i], drawn[i + 1], drawn[i + 2], kClearance, terrain_reach, false);
+            for (const auto& part : mesh.parts) {
+                if (part.material >= mesh.materials.size()) continue;
+                const Material& m = mesh.materials[part.material];
+                if (!casts_cover(m)) continue;
+                drawn.clear();
+                part_triangles(mesh, part, nullptr, drawn);
+                for (std::size_t i = 0; i + 3 <= drawn.size(); i += 3)
+                    push(drawn[i], drawn[i + 1], drawn[i + 2], kClearance, terrain_reach, false, grows_on(m.blend));
+            }
         }
         // The placed objects as drawn (append_object_cover): a small, low fire its whole footprint, anything else its
         // opaque surfaces within kObjectReach over the ground, so a tree's canopy and its cut-out leaves leave the
@@ -164,11 +209,12 @@ public:
         };
         // A triangle over more than kBigCells cells (a sea floor across the zone) is kept apart and tested at every
         // point, as collision.cpp's big_; the cells hold at most kMaxRefs references in all. A triangle past either
-        // bound (only a damaged mesh has so many) is no cover: plants may grow under it, nothing worse.
+        // bound (a damaged mesh's, or a zone far larger than any yet) is no cover, so plants may grow under it; nor
+        // does a coarser level's plant find it as its ground (ground_at), which is why dropped ground warns.
         std::vector<std::uint32_t> counts(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) + 1, 0);
         std::vector<std::uint8_t> where(tris_.size(), 0); // 0 the grid, 1 big_, 2 dropped
         std::uint64_t total = 0;
-        std::size_t dropped = 0;
+        std::size_t dropped = 0, dropped_ground = 0;
         for (std::size_t i = 0; i < tris_.size(); ++i) {
             const Span s = span_of(tris_[i]);
             const std::uint64_t cells = std::uint64_t(s.x1 - s.x0 + 1) * std::uint64_t(s.y1 - s.y0 + 1);
@@ -179,12 +225,14 @@ public:
                 } else {
                     where[i] = 2;
                     ++dropped;
+                    if (tris_[i].ground) ++dropped_ground;
                 }
                 continue;
             }
             if (total + cells > kMaxRefs) {
                 where[i] = 2;
                 ++dropped;
+                if (tris_[i].ground) ++dropped_ground;
                 continue;
             }
             total += cells;
@@ -192,6 +240,9 @@ public:
                 for (std::int32_t x = s.x0; x <= s.x1; ++x) ++counts[index_of(x, y) + 1];
         }
         if (dropped > 0) log::debug("{}: zone flora: {} triangles too large to tell cover by", zone.name, dropped);
+        if (dropped_ground > 0)
+            log::warn("{}: zone flora: {} triangles of the ground too many to look up: grass may be missing there",
+                      zone.name, dropped_ground);
         for (std::size_t c = 1; c < counts.size(); ++c) counts[c] += counts[c - 1]; // at most kMaxRefs: no wrap
         start_ = counts;
         index_.resize(counts.back());
@@ -220,8 +271,38 @@ public:
         return false;
     }
 
+    // The drawn ground that grows plants at `p`'s spot, no more than `margin` above or below `p`, and of several the
+    // nearest its height: not a bridge, a cave's floor or an overhang farther off. `min_up`: the cosine of the steepest
+    // ground that grows plants (either side up: told here, for the few triangles hit, not for all at load).
+    std::optional<GroundHit> ground_at(const glm::vec3& p, float margin, float min_up) const {
+        std::optional<GroundHit> best;
+        if (tris_.empty()) return best;
+        float gap = margin;
+        const auto test = [&](const Tri& t) {
+            if (!t.ground) return;
+            const glm::vec3 &a = t.p[0], &b = t.p[1], &c = t.p[2];
+            if (std::min({a.z, b.z, c.z}) - p.z > gap || p.z - std::max({a.z, b.z, c.z}) > gap) return;
+            const float d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+            const float u = ((p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)) / d;
+            const float v = ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) / d;
+            // A spot on an edge two triangles share is in one of them at least, whatever the rounding.
+            if (u < -kOnEdge || v < -kOnEdge || u + v > 1.0f + kOnEdge) return;
+            const float z = a.z + (b.z - a.z) * u + (c.z - a.z) * v;
+            if (std::abs(z - p.z) > gap) return;
+            const glm::vec3 n = glm::cross(b - a, c - a);
+            if (std::abs(n.z) < min_up * glm::length(n)) return;
+            gap = std::abs(z - p.z);
+            best = GroundHit{z, std::abs(n.z) > 1e-6f ? glm::vec2(-n.x / n.z, -n.y / n.z) : glm::vec2(0.0f)};
+        };
+        const std::size_t cell_at = index_of(cell(p.x - origin_.x, nx_), cell(p.y - origin_.y, ny_));
+        for (std::uint32_t k = start_[cell_at]; k < start_[cell_at + 1]; ++k) test(tris_[index_[k]]);
+        for (std::uint32_t t : big_) test(tris_[t]);
+        return best;
+    }
+
 private:
     static constexpr float kCell = 64.0f;
+    static constexpr float kOnEdge = 1e-3f; // of a triangle's side (barycentric)
     // The ground's own triangle, and a decal on it, are not cover; a floor laid a unit over the grass (Plane of
     // Knowledge's brick tiles over its KATTAGRASSBLUR) is.
     static constexpr float kClearance = 0.25f;
@@ -234,6 +315,7 @@ private:
         float clearance = 0.0f; // how far over a point it must lie to cover it: kClearance, an object's less
         float reach = 0.0f;     // how far over a point it covers it: the terrain terrain_reach, an object kObjectReach
         bool object = false;    // a placed object's (or its footprint's)
+        bool ground = false;    // the drawn ground's, of a surface that grows plants (ground_at)
     };
     // The cell of offset `d` along an axis of `n` cells, clamped; a NaN is cell 0. Clamped as a float first: a float
     // out of int32's range cast to it is undefined.
@@ -388,6 +470,9 @@ struct ZoneFloraGrower::Data {
     std::vector<std::string> textures;
     std::vector<Ground> grounds; // by texture
     std::vector<Tri> tris;
+    std::size_t level = 0;
+    float min_up = 0.0f; // the cosine of rules.max_slope
+    mutable std::atomic<std::size_t> snapped{0}, missed{0}; // FloraGroundTally
     std::size_t zone_pieces = 0; // the land's pieces follow the zone's, in the bins too
     std::vector<glm::vec2> tiles;
     std::vector<std::uint32_t> tile_start, tile_tris; // tile t's triangles: tile_tris[tile_start[t] .. tile_start[t+1])
@@ -401,20 +486,25 @@ namespace {
 // then walks only the plants of the ground near it, not every plant of a sea floor's one triangle across the zone.
 constexpr float kMaxGrowArea = kZoneFloraTile * kZoneFloraTile / 4.0f;
 constexpr int kMaxSplits = 10; // 4^10 pieces at most, for a damaged mesh's triangle across the world
-// The most pieces a zone's ground is cut into. A split piece is over a quarter of kMaxGrowArea, so ground of 20,000
-// units a side makes some 400,000 (plus the triangles too small to split, a few hundred thousand in the densest
-// zone); only a damaged mesh asks for more, and its ground past this grows nothing.
-constexpr std::size_t kMaxPieces = std::size_t{1} << 21;
-
 // The most tiles one piece is binned into (its bounds with the lawn's margin): a piece is at most kMaxGrowArea, so
 // only a sliver comes near (a diagonal one 2,000 units long touches some 256); past this, only a damaged mesh's.
 constexpr std::uint64_t kMaxPieceTiles = 1024;
-// The most references the grower's tiles hold in all: 64 MB, some ten times the densest zone's pieces (kMaxPieces at
-// a few tiles each).
+// The most references the grower's tiles hold in all: 64 MB, some ten times the densest zone's pieces (kMaxFloraPieces
+// at a few tiles each).
 constexpr std::uint64_t kMaxBinRefs = std::uint64_t{1} << 24;
 
-void add_split(std::vector<ZoneFloraGrower::Piece>& out, const ZoneFloraGrower::Piece& t, int depth) {
-    if (out.size() >= kMaxPieces) return;
+// How many pieces add_split makes of a triangle of `area`.
+std::size_t split_count(float area) {
+    std::size_t n = 1;
+    for (int depth = 0; area > kMaxGrowArea && depth < kMaxSplits; ++depth) {
+        area *= 0.25f;
+        n *= 4;
+    }
+    return n;
+}
+
+void add_split(std::vector<ZoneFloraGrower::Piece>& out, const ZoneFloraGrower::Piece& t, int depth, std::size_t limit) {
+    if (out.size() >= limit) return;
     if (t.area <= kMaxGrowArea || depth >= kMaxSplits) {
         out.push_back(t);
         return;
@@ -437,8 +527,68 @@ void add_split(std::vector<ZoneFloraGrower::Piece>& out, const ZoneFloraGrower::
         }
         q.area = t.area * 0.25f;
         q.seed = (t.seed ^ 0x9e3779b9u) * 2654435761u + c * 40503u + 1u;
-        add_split(out, q, depth + 1);
+        add_split(out, q, depth + 1, limit);
     }
+}
+
+// A steeper drawn ground than this widens a piece's margin no further (max_slope may ask for walls).
+constexpr float kMinMarginUp = 0.5f;
+
+// Calls `each(mesh number, triangle number, piece, rule and texture)` for every triangle of `level` of the drawn
+// terrain that may grow plants, in mesh order, until it returns false: level 0 is the ground as drawn, 1 and 2 the
+// smoothed ground's coarser levels (which the zone must then have). The piece has no seed yet. `ground_of` gives a
+// texture's rule and index when its ground may grow plants.
+template <class GroundOf, class Each>
+void for_each_ground(const Zone& zone, std::size_t level, float min_up, GroundOf&& ground_of, Each&& each) {
+    const std::vector<Mesh>& drawn = drawn_terrain(zone);
+    const float tolerance = GroundRefineOptions{}.tolerance;
+    for (std::size_t mi = 0; mi < drawn.size(); ++mi) {
+        const Mesh& mesh = drawn[mi];
+        const Zone::GroundLevel* coarse = level ? &zone.draw_terrain_levels[mi][level - 1] : nullptr;
+        const std::vector<std::uint32_t>& indices = coarse ? coarse->indices : mesh.indices;
+        for (const auto& part : coarse ? coarse->parts : mesh.parts) {
+            if (part.material >= mesh.materials.size() || !grows_on(mesh.materials[part.material].blend)) continue;
+            const auto growing = ground_of(lower(texture_of(mesh.materials[part.material])));
+            if (!growing) continue;
+            const std::uint32_t end = std::min<std::uint32_t>(part.first_index + part.index_count,
+                                                              static_cast<std::uint32_t>(indices.size()));
+            for (std::uint32_t i = part.first_index; i + 3 <= end; i += 3) {
+                const std::uint32_t ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+                if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() || ic >= mesh.vertices.size()) continue;
+                const Vertex &a = mesh.vertices[ia], &b = mesh.vertices[ib], &c = mesh.vertices[ic];
+                float len = 0.0f;
+                const std::optional<glm::vec3> n = level_normal(a, b, c, min_up, len);
+                if (!n) continue;
+                ZoneFloraGrower::Piece t;
+                t.p[0] = a.position;
+                t.p[1] = b.position;
+                t.p[2] = c.position;
+                t.uv[0] = a.uv;
+                t.uv[1] = b.uv;
+                t.uv[2] = c.uv;
+                t.rule = growing->first;
+                t.texture = growing->second;
+                t.area = len * 0.5f;
+                if (coarse) {
+                    // The level's error is a distance; the margin is up and down.
+                    float error = 0.0f;
+                    const std::size_t k = i / 3;
+                    if (k < coarse->source.size() && coarse->source[k] < zone.draw_terrain_error[mi].size())
+                        error = zone.draw_terrain_error[mi][coarse->source[k]][level - 1];
+                    t.margin = (error + tolerance) / std::max(n->z, kMinMarginUp);
+                }
+                if (!each(mi, std::size_t{i / 3}, t)) return;
+            }
+        }
+    }
+}
+
+// The coarser levels the zone's ground has.
+std::size_t coarse_levels(const Zone& zone) {
+    const bool all = zone.draw_terrain.size() == zone.terrain.size() &&
+                     zone.draw_terrain_levels.size() == zone.terrain.size() &&
+                     zone.draw_terrain_error.size() == zone.terrain.size();
+    return all ? Zone::kCoarseGround : 0;
 }
 
 } // namespace
@@ -448,16 +598,7 @@ void cover_triangles(const Mesh& mesh, const glm::mat4* transform, bool opaque_o
         if (part.material >= mesh.materials.size()) continue;
         const Material& m = mesh.materials[part.material];
         if (!casts_cover(m) || (opaque_only && m.blend != BlendMode::Opaque)) continue;
-        const std::size_t end =
-            std::min<std::size_t>(std::size_t{part.first_index} + part.index_count, mesh.indices.size());
-        for (std::size_t i = part.first_index; i + 3 <= end; i += 3) {
-            const std::uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-            if (a >= mesh.vertices.size() || b >= mesh.vertices.size() || c >= mesh.vertices.size()) continue;
-            for (const std::uint32_t v : {a, b, c}) {
-                const glm::vec3& at = mesh.vertices[v].position;
-                out.push_back(transform ? glm::vec3(*transform * glm::vec4(at, 1.0f)) : at);
-            }
-        }
+        part_triangles(mesh, part, transform, out);
     }
 }
 
@@ -610,7 +751,7 @@ bool ObjectCoverTris::covered(const glm::vec3& at) const {
 
 ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
                                  std::vector<eqg::FloraDefinition> definitions, const GroundTextures& textures,
-                                 const FloraExtraGround* extra)
+                                 const FloraExtraGround* extra, FloraLimits limits)
     : d_(std::make_unique<Data>()) {
     Data& d = *d_;
     d.rules = rules;
@@ -632,6 +773,7 @@ ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
 
     // The triangles that may grow plants: their texture's rule grows some, level enough, on a drawn surface.
     const float min_up = std::cos(glm::radians(rules.max_slope));
+    d.min_up = min_up;
     std::unordered_map<std::string, int> rule_by_texture; // lower-case texture -> ground rule (-1 none)
     std::unordered_map<std::string, std::uint32_t> texture_index;
     std::vector<bool> barren; // by texture: +green finds (almost) no grass in it, so its ground grows nothing
@@ -685,55 +827,10 @@ ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
         if (barren[ti->second]) return std::nullopt;
         return std::pair<std::uint32_t, std::uint32_t>(rule, ti->second);
     };
-    // On the ground as drawn: the smoothed ground's (assets/ground_refine.h) when the zone has it, so the plants stand
-    // on its curves rather than in or over them.
-    const std::vector<Mesh>& drawn = drawn_terrain(zone);
-    for (std::size_t mi = 0; mi < drawn.size(); ++mi) {
-        const Mesh& mesh = drawn[mi];
-        for (const auto& part : mesh.parts) {
-            if (part.material >= mesh.materials.size()) continue;
-            // Plants grow on solid ground: an opaque or cut-out surface. Not on one that is never drawn (the invisible
-            // collision floors and ceilings), nor on a translucent one (the classic water and its falls).
-            if (const BlendMode blend = mesh.materials[part.material].blend;
-                blend != BlendMode::Opaque && blend != BlendMode::Masked)
-                continue;
-            const auto growing = ground_of(lower(texture_of(mesh.materials[part.material])));
-            if (!growing) continue;
-            const auto [rule, texture] = *growing;
-            const std::uint32_t end = std::min<std::uint32_t>(part.first_index + part.index_count,
-                                                              static_cast<std::uint32_t>(mesh.indices.size()));
-            for (std::uint32_t i = part.first_index; i + 3 <= end; i += 3) {
-                const std::uint32_t ia = mesh.indices[i], ib = mesh.indices[i + 1], ic = mesh.indices[i + 2];
-                if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() || ic >= mesh.vertices.size()) continue;
-                const Vertex &a = mesh.vertices[ia], &b = mesh.vertices[ib], &c = mesh.vertices[ic];
-                if (!sane_position(a.position) || !sane_position(b.position) || !sane_position(c.position)) continue;
-                glm::vec3 n = glm::cross(b.position - a.position, c.position - a.position);
-                const float len = glm::length(n);
-                if (!(len > 1e-6f)) continue;
-                n /= len;
-                // The face's side from its vertex normals (the lit side), whatever the winding.
-                if (glm::dot(n, a.normal + b.normal + c.normal) < 0.0f) n = -n;
-                if (n.z < min_up) continue;
-                Data::Tri t;
-                t.p[0] = a.position;
-                t.p[1] = b.position;
-                t.p[2] = c.position;
-                t.uv[0] = a.uv;
-                t.uv[1] = b.uv;
-                t.uv[2] = c.uv;
-                t.seed = triangle_seed(mi, i / 3);
-                t.texture = texture;
-                t.rule = rule;
-                t.area = len * 0.5f;
-                add_split(d.tris, t, 0);
-            }
-        }
-    }
-    // Only extend an existing lawn. A zone with no eligible ground stays bare.
-    if (d.tris.empty()) return;
-    d.zone_pieces = d.tris.size();
     // The extra ground (the land near the zone's edge), as the zone's own of its texture; seeded as a mesh past the
-    // zone's last.
+    // zone's last. Cut up first: its share is held back from the zone's.
+    const std::vector<Mesh>& drawn = drawn_terrain(zone);
+    std::vector<Data::Tri> land;
     if (extra && !extra->empty())
         if (const auto growing = ground_of(lower(extra->texture))) {
             const auto [rule, texture] = *growing;
@@ -753,9 +850,56 @@ ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
                 t.texture = texture;
                 t.rule = rule;
                 t.area = len * 0.5f;
-                add_split(d.tris, t, 0);
+                add_split(land, t, 0, limits.pieces);
             }
         }
+    // The zone's own, on the ground as drawn (the smoothed ground's, assets/ground_refine.h, when the zone has it) or,
+    // when that makes too many pieces, on the finest of its coarser levels that fits.
+    const std::size_t room = limits.pieces - std::min({land.size(), limits.land, limits.pieces});
+    const std::size_t coarsest = coarse_levels(zone);
+    // Each level is built as if it fits, and given up at the first triangle past the room: a zone that fits, most of
+    // them, is walked once.
+    bool fits = false;
+    for (std::size_t level = 0; level <= coarsest && !fits; ++level) {
+        d.level = level;
+        d.tris.clear();
+        fits = true;
+        for_each_ground(zone, level, min_up, ground_of, [&](std::size_t mi, std::size_t triangle, Data::Tri t) {
+            fits = d.tris.size() + split_count(t.area) <= room;
+            if (!fits) return false;
+            t.seed = triangle_seed(mi, triangle);
+            add_split(d.tris, t, 0, room);
+            return true;
+        });
+    }
+    // Even the coarsest is too many: every mesh gives its share of triangles, so the grass is thinner all over instead
+    // of ending at a line.
+    if (!fits) {
+        std::size_t count = 0;
+        for_each_ground(zone, d.level, min_up, ground_of, [&](std::size_t, std::size_t, const Data::Tri& t) {
+            count += split_count(t.area);
+            return true;
+        });
+        log::warn("{}: zone flora: {} pieces of ground at level {}, room for {}: the grass grows thinner", zone.name,
+                  count, d.level, room);
+        const double share = static_cast<double>(room) / static_cast<double>(count);
+        double quota = 0.0, taken = 0.0;
+        d.tris.clear();
+        for_each_ground(zone, d.level, min_up, ground_of, [&](std::size_t mi, std::size_t triangle, Data::Tri t) {
+            const auto n = static_cast<double>(split_count(t.area));
+            quota += n * share;
+            if (taken >= quota) return true;
+            taken += n;
+            t.seed = triangle_seed(mi, triangle);
+            add_split(d.tris, t, 0, room);
+            return true;
+        });
+    }
+    // Only extend an existing lawn. A zone with no eligible ground stays bare.
+    if (d.tris.empty()) return;
+    d.zone_pieces = d.tris.size();
+    d.tris.insert(d.tris.end(), land.begin(),
+                  land.begin() + static_cast<std::ptrdiff_t>(std::min(land.size(), limits.pieces - d.tris.size())));
     // Binned by the tiles their bounds touch (a plant belongs to the tile its foot is in). The pieces' corners are
     // within kMaxFloraCoord, so the tile numbers fit an int32.
     // The split bounds a piece's area, not its extent: a long sliver (a damaged mesh's, kMaxFloraCoord long) would
@@ -773,7 +917,10 @@ ZoneFloraGrower::ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules,
         const std::int32_t x0 = tile_of(lo.x), x1 = tile_of(hi.x), y0 = tile_of(lo.y), y1 = tile_of(hi.y);
         const std::uint64_t cells = std::uint64_t(x1 - x0 + 1) * std::uint64_t(y1 - y0 + 1);
         if (cells > kMaxPieceTiles) continue;
-        if (refs + cells > kMaxBinRefs) break;
+        if (refs + cells > kMaxBinRefs) {
+            log::warn("{}: zone flora: the tiles are full, {} pieces of ground grow nothing", zone.name, d.tris.size() - i);
+            break;
+        }
         refs += cells;
         for (std::int32_t y = y0; y <= y1; ++y)
             for (std::int32_t x = x0; x <= x1; ++x) bins[{x, y}].push_back(i);
@@ -793,6 +940,8 @@ ZoneFloraGrower::~ZoneFloraGrower() = default;
 const std::vector<eqg::FloraDefinition>& ZoneFloraGrower::definitions() const { return d_->definitions; }
 const std::vector<glm::vec2>& ZoneFloraGrower::tiles() const { return d_->tiles; }
 std::size_t ZoneFloraGrower::triangles() const { return d_->tris.size(); }
+std::size_t ZoneFloraGrower::level() const { return d_->level; }
+FloraGroundTally ZoneFloraGrower::ground_tally() const { return {d_->snapped.load(), d_->missed.load()}; }
 
 bool ZoneFloraGrower::has_land(std::size_t tile) const {
     // Bins are nonempty, in piece order. Only the last one need be checked.
@@ -840,13 +989,30 @@ bool inside_from_above(glm::vec2 a, glm::vec2 b, glm::vec2 c, glm::vec2 q) {
     return side(a, b, c, q) && side(b, c, a, q) && side(c, a, b, q);
 }
 
+// Puts a plant of a coarser level's piece at `p` on the drawn ground there, with the ground's slope; false when there
+// is none within the piece's margin (counted). A piece of the drawn ground keeps its own height and slope.
+bool stand_on_ground(const ZoneFloraGrower::Data& d, const ZoneFloraGrower::Piece& t, glm::vec3& p, glm::vec2& slope,
+                     FloraGroundTally& tally) {
+    if (!(t.margin > 0.0f)) return true;
+    ++tally.tried;
+    const std::optional<GroundHit> hit =
+        d.cover ? d.cover->ground_at(p, t.margin, d.min_up) : std::nullopt;
+    if (!hit) {
+        ++tally.missed;
+        return false;
+    }
+    p.z = hit->z;
+    slope = hit->slope;
+    return true;
+}
+
 // The lawn's patches of piece `t` within the tile [lo, hi) and a margin of kLawnEdgeCells squares round it (soften_lawn_edges looks at
 // them, then drops them): one per kLawnCell square whose centre lies over the piece (seen from above), at the piece's
 // height there, so the squares of neighbouring pieces meet without gaps or overlaps. A patch takes the ground's colour
 // at its centre (a grey-green where the texture cannot be read). `by_texture` counts those within the tile.
 void grow_lawn(const ZoneFloraGrower::Data& d, const ZoneFloraGrower::Piece& t, glm::vec2 tile_lo, glm::vec2 tile_hi,
                std::vector<FloraInstance>& out, std::unordered_map<std::string, std::size_t>* by_texture,
-               const FloraCover& extra) {
+               const FloraCover& extra, FloraGroundTally& tally) {
     const glm::vec2 margin(kLawnCell * static_cast<float>(kLawnEdgeCells));
     const glm::vec2 lo = tile_lo - margin, hi = tile_hi + margin;
     const auto& ground = d.rules.ground[t.rule];
@@ -872,7 +1038,7 @@ void grow_lawn(const ZoneFloraGrower::Data& d, const ZoneFloraGrower::Piece& t, 
             const float u = ((q.x - a.x) * (c.y - a.y) - (c.x - a.x) * (q.y - a.y)) / det;
             const float v = ((b.x - a.x) * (q.y - a.y) - (q.x - a.x) * (b.y - a.y)) / det;
             const float w = 1.0f - u - v;
-            const glm::vec3 p = t.p[0] * w + t.p[1] * u + t.p[2] * v;
+            glm::vec3 p = t.p[0] * w + t.p[1] * u + t.p[2] * v;
             const std::optional<std::uint32_t> under = texels.at(t.uv[0] * w + t.uv[1] * u + t.uv[2] * v);
             // +green by the square's majority: its centre and four spots half a square out (the piece's texture
             // mapping carried past its edges), so a texture blending grass into dirt texel by texel does not grow a
@@ -888,13 +1054,15 @@ void grow_lawn(const ZoneFloraGrower::Data& d, const ZoneFloraGrower::Piece& t, 
                 }
                 if (green < 3) continue;
             }
+            glm::vec2 lie = slope;
+            if (!stand_on_ground(d, t, p, lie, tally)) continue;
             if (!may_grow(d, ground, under, p, extra, false, false)) continue;
             if (d.cover) {
                 // Under the terrain by a spot off the centre (lawn_cover_offset), on the piece's plane there and a
                 // little over it (half the offset: the ground may rise beyond the piece), so the bare ground under a
                 // platform does not trace its outline.
                 const glm::vec2 off = lawn_cover_offset(q);
-                const glm::vec3 at(glm::vec2(p) + off, p.z + glm::dot(off, slope) + 0.5f * glm::length(off));
+                const glm::vec3 at(glm::vec2(p) + off, p.z + glm::dot(off, lie) + 0.5f * glm::length(off));
                 if (d.cover->covered(at, true, false)) continue;
                 // A floor laid over the ground lower than the blades are tall (a path's tiles over the grass): they
                 // would show through it, so the square's centre asks, without the offset.
@@ -910,7 +1078,7 @@ void grow_lawn(const ZoneFloraGrower::Data& d, const ZoneFloraGrower::Piece& t, 
             patch.height = d.rules.lawn_min + (d.rules.lawn_max - d.rules.lawn_min) * lawn_height_noise(q);
             patch.color = under ? 0xff000000u | (*under & 0xffffffu) : 0xff3f6b3au;
             patch.definition = kLawnDefinition;
-            patch.slope = slope;
+            patch.slope = lie;
             out.push_back(patch);
             if (by_texture && own) ++(*by_texture)[d.textures[t.texture]];
         }
@@ -974,7 +1142,8 @@ float lawn_edge_cover(float squares, glm::vec2 p) {
 namespace {
 
 void grow_tile(const ZoneFloraGrower::Data& d, std::size_t tile, std::vector<FloraInstance>& out,
-               std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra, bool with_land) {
+               std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra, bool with_land,
+               FloraGroundTally& tally) {
     if (tile >= d.tiles.size()) return;
     const glm::vec2 lo = d.tiles[tile], hi = lo + glm::vec2(kZoneFloraTile);
     const std::size_t first = out.size();
@@ -986,7 +1155,7 @@ void grow_tile(const ZoneFloraGrower::Data& d, std::size_t tile, std::vector<Flo
         const std::string& tex = d.textures[t.texture];
         const ZoneFloraGrower::Data::Ground& texels = d.grounds[t.texture];
         if (ground.lawn) {
-            grow_lawn(d, t, lo, hi, out, by_texture, extra);
+            grow_lawn(d, t, lo, hi, out, by_texture, extra, tally);
             if (out.size() - first >= kMaxTileFlora) {
                 out.resize(first + kMaxTileFlora);
                 return;
@@ -1009,12 +1178,15 @@ void grow_tile(const ZoneFloraGrower::Data& d, std::size_t tile, std::vector<Flo
                 v = 1.0f - v;
             }
             const float w = 1.0f - u - v;
-            const glm::vec3 p = t.p[0] * w + t.p[1] * u + t.p[2] * v;
+            glm::vec3 p = t.p[0] * w + t.p[1] * u + t.p[2] * v;
             if (p.x < lo.x || p.x >= hi.x || p.y < lo.y || p.y >= hi.y) continue; // another tile's
             // The ground's colour under the plant: the classic zones' outdoor vertices carry no colour (black), so the
             // plant takes its ground texel's for *INHERITVERTEXCOLOR, 0x80 a neutral grey.
             const std::optional<std::uint32_t> under = texels.at(t.uv[0] * w + t.uv[1] * u + t.uv[2] * v);
-            if (!may_grow(d, ground, under, p, extra)) continue;
+            if (ground.green_only && !green_enough(ground, under)) continue;
+            glm::vec2 lie{0.0f}; // a scattered plant stands upright
+            if (!stand_on_ground(d, t, p, lie, tally)) continue;
+            if (!may_grow(d, ground, under, p, extra, false)) continue;
             std::uint32_t def = pick.cumulative.back().second;
             for (const auto& [upto, index] : pick.cumulative)
                 if (choose <= upto) {
@@ -1098,7 +1270,12 @@ void ZoneFloraGrower::grow(std::size_t tile, std::vector<FloraInstance>& out,
                            std::unordered_map<std::string, std::size_t>* by_texture, const FloraCover& extra,
                            bool with_land) const {
     const std::size_t first = out.size();
-    grow_tile(*d_, tile, out, by_texture, extra, with_land);
+    FloraGroundTally tally;
+    grow_tile(*d_, tile, out, by_texture, extra, with_land, tally);
+    d_->snapped += tally.tried;
+    d_->missed += tally.missed;
+    if (tally.missed > 0)
+        log::debug("zone flora: tile {}: {} of {} plants have no drawn ground under them", tile, tally.missed, tally.tried);
     if (tile < d_->tiles.size())
         soften_lawn_edges(out, first, d_->tiles[tile], d_->tiles[tile] + glm::vec2(kZoneFloraTile));
 }
@@ -1248,8 +1425,10 @@ std::size_t add_zone_flora(const GameDir& game, Zone& zone, const std::filesyste
         return 0;
     }
     zone.flora.grower = std::move(grower);
-    log::info("{}: zone flora: {} tiles ({} pieces of ground) may grow plants by flora/{}.txt ({}, {} donor archives); {} ms",
-              zone.name, tiles, zone.flora.grower->triangles(), source, lawn ? "a lawn" : "no lawn", donor.archives.size(), ms);
+    log::info("{}: zone flora: {} tiles ({} pieces of ground, level {}) may grow plants by flora/{}.txt ({}, {} donor "
+              "archives); {} ms",
+              zone.name, tiles, zone.flora.grower->triangles(), zone.flora.grower->level(), source,
+              lawn ? "a lawn" : "no lawn", donor.archives.size(), ms);
     return tiles;
 }
 

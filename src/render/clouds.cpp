@@ -38,6 +38,21 @@ bool cloud_history_stale(const CloudHistoryKey& last, const CloudHistoryKey& now
     return !(glm::dot(moved, moved) <= kCloudResetWind * kCloudResetWind);
 }
 
+bool cloud_mask_usable(bool prepass, std::uint32_t samples, bool atmosphere) {
+    return prepass && samples == 1u && !atmosphere;
+}
+
+void CloudMaskChoice::counted(float marked_share) {
+    if (marked_share > kCloudMaskOffShare) pays = false;
+    else if (marked_share < kCloudMaskOnShare) pays = true;
+}
+
+bool CloudMaskChoice::take() {
+    if (!pays && ++idle < kCloudMaskProbeFrames) return false;
+    idle = 0;
+    return true;
+}
+
 glm::vec2 cloud_wind_step(float dt_seconds, float storm) {
     if (!(dt_seconds > 0.0f)) return glm::vec2(0.0f);
     // From the west-south-west: towards the east (-Y) and a little north (+X); game/coords.h.

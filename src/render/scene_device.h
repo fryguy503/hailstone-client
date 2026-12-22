@@ -10,9 +10,12 @@ class SceneRecorder;
 class ZoneRenderer;
 class ActorRenderer;
 class ObjectRenderer;
+struct ShadowMoverPlan;
 
+// The sun cascades' copies and passes of `sun` (render/shadows.h ShadowMovers; null: none), then the cover and water
+// maps when they are drawn.
 void record_shadow_maps(VkContext& vk, const FrameInfo& frame, SceneRecorder* recorder, bool parallel,
-                        ZoneRenderer* zone, ActorRenderer* actors, ObjectRenderer* objects, std::uint32_t mask,
+                        ZoneRenderer* zone, ActorRenderer* actors, ObjectRenderer* objects, const ShadowMoverPlan* sun,
                         bool draw_cover, bool draw_water, core::frame_sections::Lap* lap);
 
 // Private, same-build interface between Display and the scene module.

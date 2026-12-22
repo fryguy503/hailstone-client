@@ -45,7 +45,8 @@ void apply_point_shadows(PointShadows& shadows, const VkContext& vk, std::span<c
 
 void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& shadows,
                         std::span<const assets::PointLight> lights, std::span<const std::uint32_t> builds,
-                        ZoneRenderer& zone, ActorRenderer* actors, ObjectRenderer* objects) {
+                        ZoneRenderer& zone, ActorRenderer* actors, ObjectRenderer* objects,
+                        const std::optional<glm::mat4>& view_proj) {
     // The cache read back in an earlier frame, now done: its slot's occluder, unless that cache was redrawn since.
     if (auto read = vk.take_point_shadow_read())
         shadows.set_occluder(read->tag, point_shadow_occluder(read->texels, vk.point_shadow_size(),
@@ -76,11 +77,13 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
     // A whole number of occluder cells a face, or the read would make none and be asked for again each frame.
     if (vk.point_shadow_size() % kPointShadowOccluderCells == 0)
         if (auto slot = shadows.unread_slot()) vk.read_point_shadow(frame, *slot, shadows.slots()[*slot].build);
-    // The lights that move (PointShadows::set_dynamic): their whole cube each frame, the zone, the placed objects and
-    // the characters but the ones they sit inside.
+    // The lights that move (PointShadows::set_dynamic): their whole cube each frame they are in view, the zone, the
+    // placed objects and the characters but the ones they sit inside.
     for (std::uint32_t k = 0; k < shadows.dynamic_slots().size(); ++k) {
         const PointShadows::DynamicSlot& d = shadows.dynamic_slots()[k];
         if (!d.used) continue;
+        // Out of view: its cube keeps old depths until a pixel can read it again, when it is drawn that frame.
+        if (view_proj && !point_shadow_in_view(*view_proj, d.position, d.radius)) continue;
         const std::uint32_t cube = shadows.dynamic_cube(k);
         zone.point_reach(d.position, d.radius, reach);
         const DebugLabel label(frame.cmd, "light cube (moving light)");

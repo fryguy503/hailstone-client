@@ -22,6 +22,10 @@ unsigned long process_id();
 // The process's resident memory (the working set on Windows) in bytes; nullopt where it cannot be read.
 std::optional<std::uint64_t> resident_memory();
 
+// Hands the heap's free pages back to the system: glibc keeps what many small blocks leave behind. For after a load
+// frees a lot at once; some 40 ms for 1 GB. Does nothing elsewhere.
+void return_free_memory();
+
 // Windows PROCESS_MEMORY_COUNTERS_EX::PrivateUsage (private committed bytes, not working set). Returns nullopt
 // on other systems, when the query fails or when it reports 0 (Wine); virtual size and RSS are not substitutes for
 // private commit.

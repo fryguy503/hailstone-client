@@ -2,9 +2,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <regex>
+#include <string>
 #include <vector>
 
 #include "render/shadow_chunks.h"
+#include "render/zone_renderer.h"
 
 using namespace hailstone::render;
 
@@ -60,4 +66,27 @@ TEST_CASE("merge_cell_chunks: every triangle once, empty chunks skipped") {
     std::sort(sorted.begin(), sorted.end());
     CHECK(sorted == std::vector<std::uint32_t>{1, 2, 3, 4, 5, 6});
     CHECK(merge_cell_chunks({}, indices).empty());
+}
+
+TEST_CASE("shadow_is_solid: only a caster without an alpha test") {
+    CHECK(ZoneRenderer::shadow_is_solid(0.0f));
+    CHECK(ZoneRenderer::shadow_is_solid(-1.0f));
+    CHECK(ZoneRenderer::shadow_is_solid(std::numeric_limits<float>::quiet_NaN()));
+    CHECK_FALSE(ZoneRenderer::shadow_is_solid(0.5f));
+    CHECK_FALSE(ZoneRenderer::shadow_is_solid(0.001f));
+}
+
+// A new way for zone_shadow.frag to drop a texel or move its depth must fail here: then shadow_is_solid needs a look,
+// as the solid casters are drawn without that shader.
+TEST_CASE("shadow_is_solid: the shadow shader's only discard is the alpha test's") {
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/shaders/zone_shadow.frag", std::ios::binary);
+    REQUIRE(in);
+    const std::string source{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const std::string code = std::regex_replace(source, std::regex(R"(//[^\n]*)"), "");
+    const auto first = code.find("discard");
+    REQUIRE(first != std::string::npos);
+    CHECK(code.find("discard", first + 1) == std::string::npos);
+    CHECK(code.find("if (pc.params.x > 0.0 && ") < first);
+    CHECK(code.find("gl_FragDepth") == std::string::npos);
+    CHECK(code.find("gl_SampleMask") == std::string::npos);
 }

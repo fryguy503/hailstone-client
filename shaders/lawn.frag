@@ -5,8 +5,13 @@
 // from), shaded down there, brighter and a touch warmer towards the tip. Modern: lit from above and through the
 // blade (the sun or moon through its shadow, a little more when the light is behind it), the vertex's other light,
 // into the haze. Classic: the scene's one light.
+// Only the isometric camera's cut throws pixels away; the plain pipeline has no discard at all, since a shader that may
+// discard writes its depth late and blades then hide each other less well.
 
 #include "lighting.glsl"
+
+// The isometric camera's cut acts (render::lawn_needs_cut). The Direct3D 12 module's build keeps the default.
+layout(constant_id = 0) const bool kCut = true;
 
 // render/scene_lighting.h SceneLighting.
 layout(std430, set = 0, binding = 0) readonly buffer Lighting {
@@ -63,7 +68,7 @@ void main() {
     float side = v_blade.x / max(v_blade.y, 0.01);
     float resolved = 1.0 - smoothstep(0.12, 0.65, fwidth(side));
     // The isometric camera's cut (game/iso_occlusion.h).
-    if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
+    if (kCut && reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))
         discard;
     float up = clamp(v_up, 0.0, 1.0);

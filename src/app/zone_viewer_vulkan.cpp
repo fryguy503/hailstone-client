@@ -16,6 +16,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
+#include <vector>
 
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
@@ -38,6 +40,7 @@
 #include "core/path_utf8.h"
 #include "core/config.h"
 #include "core/extensions.h"
+#include "core/frame_sections.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "game/scene_fog.h"
@@ -50,6 +53,7 @@
 #include "render/fire_renderer.h"
 #include "render/spell_fx_renderer.h"
 #include "render/point_shadow_pass.h"
+#include "render/sun_shadow_pass.h"
 #include "render/flora_renderer.h"
 #include "render/scene_lighting.h"
 #include "render/ambient_probe.h"
@@ -66,6 +70,8 @@
 #include "render/debug_labels.h"
 #include "render/scene_device.h"
 #include "render/sky_renderer.h"
+#include "render/temporal.h"
+#include "render/zone_light_pass.h"
 #include "render/zone_renderer.h"
 #include "render/particle_renderer.h"
 #include "render/atmosphere.h"
@@ -177,7 +183,8 @@ struct SceneCrowd : CrowdScene {
     }
 };
 
-int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone, platform::WindowDesc window_desc) {
+int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone,
+                     platform::WindowDesc window_desc, const std::vector<app::TourStop>& tour) {
     platform::Window window(window_desc);
     app::apply_window_icon(window);
     const auto& api = pipeline.services();
@@ -195,8 +202,11 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     GameDir zone_fx_game = open_game_dir(opts.game_dir, opts.classic_dir);
     std::unique_ptr<app::ZoneParticles> zone_particles;
     std::unique_ptr<render::FireRenderer> fire_renderer;
-    if (zone) {
+    const auto make_particles = [&] {
         zone_particles = std::make_unique<app::ZoneParticles>(vk, zone_fx_game, shader_dir, *zone);
+    };
+    if (zone) {
+        make_particles();
         auto fires = assets::merge_fires(assets::placement_fires(*zone), zone_particles->fires());
         std::size_t lights = assets::add_fire_lights(*zone, fires);
         for (const auto& fire : fires) render::add_fire_sources(fire, opts.fires);
@@ -216,9 +226,18 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     render::ZoneFogField zone_fog_field;                        // that field
     render::PointShadows point_shadows;
     render::CoverMapState cover_state, water_state; // what the cover and water maps last showed
-    render::ShadowCascadeCache shadow_cache;         // the far sun cascades kept between frames
-    std::uint32_t shadow_cascades_drawn = 0;
+    // The sun cascades kept between frames.
+    auto sun_shadows = render::make_scene_resource<render::SunShadows>(vk);
     render::FlyCamera camera;
+    const auto make_flora = [&] {
+        flora_renderer = render::make_scene_resource<render::FloraRenderer>(vk, *zone, shader_dir);
+        flora_renderer->set_reach(opts.flora_distance);
+        flora_renderer->set_density(opts.grass_density / 100.0f);
+        if (opts.flora_push) {
+            const glm::vec4 push(*opts.flora_push, 6.0f);
+            flora_renderer->set_pushers(std::span<const glm::vec4>(&push, 1));
+        }
+    };
     if (zone) {
         const GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
         auto options = pipeline.services().zone_render_options(game);
@@ -234,16 +253,9 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             const auto& land = zone_renderer->horizon_build();
             assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5,
                                    land ? &land->lawn : nullptr);
-            if (!zone->flora.empty()) {
-                flora_renderer = render::make_scene_resource<render::FloraRenderer>(vk, *zone, shader_dir);
-                flora_renderer->set_reach(opts.flora_distance);
-                flora_renderer->set_density(opts.grass_density / 100.0f);
-                if (opts.flora_push) {
-                    const glm::vec4 push(*opts.flora_push, 6.0f);
-                    flora_renderer->set_pushers(std::span<const glm::vec4>(&push, 1));
-                }
-            }
+            if (!zone->flora.empty()) make_flora();
         }
+        assets::release_drawn_ground(*zone); // the renderer and the flora have read it
         const auto& s = zone_renderer->stats();
         log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                   s.draws, s.chunks, s.textures, s.missing_textures);
@@ -277,13 +289,15 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     std::unique_ptr<render::SkyRenderer> sky_renderer;
     GameDir sky_game = open_game_dir(opts.game_dir, opts.classic_dir);
     auto sky_clock = viewer_clock(opts);
-    if (zone && opts.sky > 0) {
+    const auto make_sky = [&] {
+        sky_renderer.reset();
         if (auto sky = assets::load_sky(open_game_dir(opts.game_dir, opts.classic_dir), opts.sky))
             sky_renderer = render::make_scene_resource<render::SkyRenderer>(vk, *sky, shader_dir, &sky_game, opts.zone);
         if (sky_renderer) sky_renderer->set_time_scale(opts.sky_timescale);
         else
             log::warn("sky {} not found in sky.s3d", opts.sky);
-    }
+    };
+    if (zone && opts.sky > 0) make_sky();
     app::ViewerWeather weather;
     const auto& weather_look = weather.look();
     render::HazeBlend haze_blend;
@@ -396,8 +410,8 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     double title_timer = 0.0;
     int frames_since_title = 0;
     // With --frames, the mean frame time over all but the first quarter of the frames (loading, the pipeline
-    // cache and the swapchain settle in those).
-    const int timed_from = opts.frames / 4;
+    // cache and the swapchain settle in those). A --tour sets both at each stop.
+    int timed_from = opts.frames / 4;
     auto timed_start = start;
     render::ZoneDrawn drawn; // the last frame's
     int generated_frames = 0; // frame generation's in-between frames presented in the timed frames
@@ -406,8 +420,110 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     std::uint64_t gpu_serial = vk.gpu_sections_serial(), gpu_frames = 0;
     app::FrameBench bench(opts.bench_frames, opts.bench_settle < 0.0 ? 2.0 : opts.bench_settle);
     app::PresentInterval bench_present;
+    app::BenchSections bench_sections; // --bench: the timed frames' main-thread frame sections
+    std::vector<core::frame_sections::Entry> section_entries;
     bool crowd_waited = false; // the last frame was one of --crowd's wait
+
+    // --tour (app/view_tour.h): the stop drawn or held for, and what the hold before it goes by.
+    std::size_t stop_index = 0;
+    bool tour_holding = !tour.empty();
+    std::uint32_t tour_held = app::kTourMinHeld; // the first stop begins at once
+    std::uint64_t tour_first_frame = vk.frames_begun();
+    std::optional<game::CollisionMesh> tour_ground; // for the stops that stand
+    if (std::ranges::any_of(tour, &app::TourStop::stand)) tour_ground = game::CollisionMesh::build(*zone);
+    // The zone's light pass as last seen: ZoneRenderer holds its choice for a while after a change.
+    bool light_ran = false;
+    std::optional<std::chrono::steady_clock::time_point> light_changed;
+    auto tour_hold_start = std::chrono::steady_clock::now();
+    if (!tour.empty() && vk.caps().ray_light)
+        throw std::runtime_error("--tour does not go with ray lighting: it keeps its own history.");
+    if (!tour.empty() && !assets::texture_overrides().folder().empty())
+        log::warn("tour: a texture pack's streamed detail mips stay from stop to stop; time and picture such stops "
+                  "one a run");
+
+    // Everything a frame takes from the frames before it, as in a new run, and `stop`'s camera, hour and length.
+    // What is not here holds nothing of earlier frames, or only what is the zone's (its geometry, its fog field, the
+    // ambient probe) or what --tour refuses (weather, spell effects, a crowd, the UI, ray lighting). One thing does
+    // carry over: a texture pack's streamed detail mips stay resident (warned of above).
+    const auto restart_view = [&](const app::TourStop& stop, bool first) {
+        opts.frames = stop.frames;
+        timed_from = stop.frames / 4;
+        opts.pan = stop.pan;
+        opts.fly = stop.fly;
+        opts.time_hour = stop.hour;
+        sky_clock = viewer_clock(opts);
+        if (audio) audio->set_hour(static_cast<int>(stop.hour <= 0.0f ? stop.hour + 24.0f : stop.hour));
+        camera.position = stop.position;
+        if (stop.stand) {
+            if (auto floor = tour_ground->ground_below(camera.position)) camera.position.z = *floor + 6.0f;
+            else log::warn("tour: {}: no floor under ({:.0f} {:.0f})", stop.tag, stop.position.x, stop.position.y);
+        }
+        camera.yaw = glm::radians(stop.yaw_deg);
+        camera.pitch = glm::radians(stop.pitch_deg);
+        render::SceneOptions scene = opts.scene;
+        scene.dither = opts.scene.dither && !stop.shot;
+        vk.set_scene_options(scene, shader_dir);
+        // Nothing has been drawn before the first stop. After it: the renderers that keep clocks, particles, grown
+        // plants or cloud history are made again.
+        if (!first && vk.wait_idle()) {
+            if (sky_renderer) make_sky();
+            if (zone_particles) make_particles();
+            if (flora_renderer) make_flora();
+        }
+        sun_shadows = render::make_scene_resource<render::SunShadows>(vk);
+        point_shadows = render::PointShadows{};
+        cover_state = water_state = render::CoverMapState{};
+        vk.reset_history();
+        haze_blend.reset();
+        ambient_blend.reset();
+        world_detail = render::WorldDetail{};
+        scene_fog = game::SceneFog{};
+        scene_fog.set_zone(viewer_fog, opts.sky > 0);
+        view = game::compute_view_distance(viewer_fog, opts.clip_plane);
+        camera_region = 0;
+        if (zone_renderer) {
+            // The zone's light pass starts from off: asked without a pre-pass it cannot run. Its hold after a
+            // change is by the wall clock, so that must be over too.
+            if (light_changed) {
+                constexpr std::chrono::duration<float> kPast(render::kZoneLightHoldSeconds + 0.05f);
+                std::this_thread::sleep_until(
+                    *light_changed + std::chrono::duration_cast<std::chrono::steady_clock::duration>(kPast));
+            }
+            zone_renderer->set_depth_prepass(false);
+            zone_renderer->draw_light(render::FrameInfo{}, glm::mat4(1.0f), camera.position, view, 0.0);
+            zone_renderer->set_depth_prepass(vk.scene_options().depth_prepass);
+            zone_renderer->restart_choices();
+            light_ran = false;
+            light_changed.reset();
+            zone_renderer->take_drawn();
+        }
+        drawn = {};
+        flora_drawn = 0;
+        light_pass_frames = 0;
+        generated_frames = 0;
+        gpu_totals.clear();
+        gpu_frames = 0;
+        gpu_serial = vk.gpu_sections_serial();
+    };
+
     for (int frame = 0; window.poll_events(); ++frame) {
+        // --tour: between two stops the frame count stays at 0 and the clock still, until the last stop's GPU times
+        // are read back and the frame patterns stand as at a new run's start.
+        if (tour_holding) {
+            frame = 0;
+            // The held frames stand at the origin, as before a new run's first: the sun shadows of a stop's first
+            // frame choose their levels of detail by the eye of the frame before.
+            camera.position = glm::vec3(0.0f);
+            const std::chrono::duration<double> held_for = std::chrono::steady_clock::now() - tour_hold_start;
+            if (vk.device_lost() || held_for.count() > app::kTourHoldSeconds)
+                throw std::runtime_error("--tour: no frames can be drawn (a lost GPU or a hidden window).");
+            const float scale = std::clamp(opts.scene.render_scale, render::kMinRenderScale, 1.0f);
+            if (app::tour_can_begin(tour_held++, vk.frames_begun() - tour_first_frame, render::jitter_phases(scale))) {
+                restart_view(tour[stop_index], stop_index == 0);
+                tour_holding = false;
+                log::info("tour: {} begins", tour[stop_index].tag);
+            }
+        }
         // --crowd: the frames count from when it is dressed, so --frames, --bench and the timing see it whole.
         if (crowd && crowd->dressing) frame = 0;
         // While it dresses, the scene stands still too (the clock and dt held at 0, below), so the first timed
@@ -415,7 +531,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         // over once the wait is done: the kept sun cascades, the clouds' history, the temporal upscaler's.
         const bool crowd_waiting = crowd && crowd->dressing;
         if (crowd_waited && !crowd_waiting) {
-            shadow_cache = render::ShadowCascadeCache{};
+            sun_shadows = render::make_scene_resource<render::SunShadows>(vk);
             if (sky_renderer) sky_renderer->reset_cloud_history();
             vk.reset_history();
         }
@@ -428,7 +544,9 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                           "triangles in {} calls, {} into shadows in {} calls",
                           ms / (frame - timed_from), timed_from, frame - 1, 1000.0 * (frame - timed_from) / ms,
                           drawn.triangles, drawn.calls, drawn.shadow_triangles, drawn.shadow_calls);
-            if (const std::string fsr3 = vk.fsr3_timing(); !fsr3.empty()) log::info("FSR 3.1 GPU time: {}", fsr3);
+            // Its sums run from the start of the run: a tour's stops cannot each have their own.
+            if (const std::string fsr3 = vk.fsr3_timing(); !fsr3.empty() && tour.empty())
+                log::info("FSR 3.1 GPU time: {}", fsr3);
             if (gpu_frames > 0) {
                 double total = 0.0;
                 for (const auto& [name, sum] : gpu_totals) {
@@ -448,7 +566,16 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                 log::info("zone light pass: ran in {} of frames {}..{}; the last weighing {:.2f} lamps a pixel",
                           light_pass_frames, timed_from, frame - 1, zone_renderer->light_work_weighed());
             if (crowd) crowd->log_time();
-            break;
+            if (zone_renderer) sun_shadows->log_redraws();
+            if (tour.empty()) break;
+            if (vk.device_lost()) throw std::runtime_error("--tour: the GPU was lost.");
+            log::info("tour: {} ends", tour[stop_index].tag);
+            if (++stop_index == tour.size()) break;
+            tour_holding = true;
+            tour_held = 0;
+            tour_hold_start = std::chrono::steady_clock::now();
+            frame = -1; // the next one is held
+            continue;
         }
         if (opts.screenshot_generated && !opts.screenshot.empty() && opts.frames && frame == opts.frames - 2) {
             // The real frame before the in-between one (FILE_prev; the last frame saves FILE and FILE_real).
@@ -463,6 +590,10 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             vk.screenshot_generated(opts.screenshot_generated);
             vk.request_screenshot(opts.screenshot);
         }
+        if (!tour.empty() && !tour_holding)
+            if (const auto name = app::tour_shot_name(tour[stop_index], frame))
+                if (!vk.request_screenshot(platform::screenshot_path(*name)))
+                    log::warn("tour: {} not saved", *name);
         bool ui_keys = ui_layer && ui_layer->wants_keyboard();
         bool ui_mouse = ui_layer && ui_layer->wants_mouse();
         if (window.input().was_pressed(platform::Key::Escape) && !ui_keys) break;
@@ -474,20 +605,30 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         double t = std::chrono::duration<double>(now - start).count();
         // The viewer's zone is loaded before the loop: ready from the first frame (whose time is the load's).
         const auto presented = vk.last_present();
-        if (bench.add(frame > 0, t, bench_present.update(presented.count, presented.at))) {
+        const std::size_t timed_before = bench.times().size();
+        const bool bench_done = bench.add(frame > 0, t, bench_present.update(presented.count, presented.at));
+        if (opts.bench_frames > 0) {
+            core::frame_sections::take_into(section_entries);
+            if (bench.times().size() > timed_before) bench_sections.add(section_entries);
+        }
+        if (bench_done) {
             log::info("{}", app::bench_line(opts.zone, app::bench_stats(bench.times()), app::bench_memory(vk.heap_use())));
+            for (const auto& line : bench_sections.lines()) log::info("{}", line);
             if (crowd) crowd->log_time();
+            if (zone_renderer) sun_shadows->log_redraws();
             break;
         }
         if (opts.frame_dt > 0.0f) {
             dt = opts.frame_dt;
             t = frame * static_cast<double>(opts.frame_dt);
         }
-        if (crowd_waiting) dt = 0.0f; // nothing animates, moves, fades or flies while the crowd dresses
+        if (tour_holding) t = 0.0;
+        // Nothing animates, moves, fades or flies while the crowd dresses or a tour holds.
+        if (crowd_waiting || tour_holding) dt = 0.0f;
         // While the camera is being dragged the UI must not take the mouse.
         // A timed run (--frames: a test, a screenshot) takes no input: what the person at the computer types or
         // moves while the window has the focus would move the camera.
-        if (!opts.frames && !opts.bench_frames)
+        if (!opts.frames && !opts.bench_frames && tour.empty())
             update_camera(camera, window, dt, !ui_mouse || window.input().right_button, !ui_keys);
         camera.position += opts.fly * dt;
         camera.yaw += glm::radians(opts.pan) * dt;
@@ -589,6 +730,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         std::optional<glm::vec3> water_color; // under water (render::set_underwater)
         std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge (render/zone_fog.h)
         render::SkyFrame sky_frame{};
+        bool clouds_after_depth = false; // as the client
         const auto prepare_lighting = [&] {
             if (zone_renderer) {
                 // The lighting and the shadow cascades come before the scene.
@@ -597,7 +739,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                 zone_renderer->stream_textures(*f, camera.position);
                 // The zone objects that play their own animation, on the viewer's clock (from its start).
                 zone_renderer->set_animation_time(static_cast<std::uint64_t>(std::max(t, 0.0) * 1000.0));
-                if (zone_renderer->set_shadow_time(t)) shadow_cache.invalidate();
+                if (zone_renderer->set_shadow_time(t)) sun_shadows->invalidate();
                 if (opts.modern) {
                     // The capture tools' label of each timed pass (VkContext::gpu_pass), closed by its mark.
                     vk.gpu_pass(*f, "frame start, uploads");
@@ -618,20 +760,6 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     auto lighting = viewer_lighting(*zone, crowd.get(), scene_light, camera.position, glows, sky,
                                                     render::kMaxSceneLights);
                     bool shadows = vk.shadows_enabled() && sky.light != glm::vec3(0.0f);
-                    if (shadows) {
-                        shadow_cache.set_enabled(vk.scene_options().shadow_keep);
-                        render::ShadowCamera shadow_view = camera.shadow_camera(width, height);
-                        shadow_view.jitter_ndc = vk.projection_jitter();
-                        auto cascades = render::fit_shadow_cascades(shadow_view, sky.to_light,
-                                                                    std::min(render::kShadowDistance, draw_view.far_plane),
-                                                                    render::kShadowCasterReach, vk.shadow_size(),
-                                                                    shadow_cache.padding());
-                        shadow_cascades_drawn = shadow_cache.plan(
-                            cascades, sky.to_light, vk.shadow_size(),
-                            render::cover_contents(zone_renderer->id(), vk.shadow_generation(), 0));
-                        render::set_shadows(lighting, cascades, vk.shadow_size(), camera.position, camera.forward());
-                        vk.set_shadow_scissors(cascades.scissor);
-                    }
                     if (assets::is_water_type(camera_region)) {
                         water_color = render::underwater_color(sky);
                         render::set_underwater(lighting, camera.position, *water_color);
@@ -658,7 +786,6 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     render::set_weather(lighting, weather_look);
                     if (opts.scene.quality.world_light)
                         lighting.probe = ambient_blend.update(ambient.sample(camera.position), dt);
-                    world_detail.update(lighting, ambient, camera.position, opts.scene.quality, outdoor, dt);
                     lighting.wind = render::wind_at(t, weather_look.storm);
                     covering = vk.shadows_enabled() && weather_renderer != nullptr;
                     const bool watering = vk.shadows_enabled() && zone_renderer->has_water();
@@ -693,6 +820,16 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                                                         crowd->actors.get(), lighting, nullptr,
                                                         zone_renderer->shadow_texture_ms());
                     }
+                    if (shadows) {
+                        // Below the crowd's posing: a character in a cascade has it drawn (render/sun_shadow_pass.h).
+                        render::ShadowCamera shadow_view = camera.shadow_camera(width, height);
+                        shadow_view.jitter_ndc = vk.projection_jitter();
+                        sun_shadows->plan(
+                            vk, shadow_view, sky.to_light, std::min(render::kShadowDistance, draw_view.far_plane),
+                            *zone_renderer, crowd ? crowd->actors.get() : nullptr, nullptr, lighting.wind, lighting);
+                    }
+                    // After the sun shadows, whose set_shadows would drop the soft edges it asks for.
+                    world_detail.update(lighting, ambient, camera.position, opts.scene.quality, outdoor, dt);
                     zone_renderer->update_ray_light(*f, lighting);
                     zone_renderer->set_lighting(lighting);
                     zone_renderer->share_light_grid(*f);
@@ -705,9 +842,12 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     vk.gpu_pass(*f, "light shadows");
                     if (vk.point_shadow_slots() > 0)
                         pipeline.services().draw_point_shadows(vk, *f, point_shadows, zone->lights, point_builds, *zone_renderer,
-                                                   crowd ? crowd->actors.get() : nullptr, nullptr);
+                                                   crowd ? crowd->actors.get() : nullptr, nullptr,
+                                                   hailstone::render::jittered(
+                                                       camera.projection(width, height, draw_view.far_plane),
+                                                       vk.projection_jitter()) * camera.view());
                     vk.gpu_mark(*f, "light shadows");
-                    if (!shadows) shadow_cache.invalidate();
+                    if (!shadows) sun_shadows->invalidate();
                     // Each map only when what it shows has changed (render/cover_map.h).
                     const std::uint64_t contents =
                         render::cover_contents(zone_renderer->id(), vk.shadow_generation(), 0);
@@ -719,12 +859,12 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                         watering && zone_renderer->map_moves(render::kWaterLayer));
                     pipeline.services().record_shadow_maps(vk, *f, nullptr, false, zone_renderer.get(),
                                                crowd ? crowd->actors.get() : nullptr, nullptr,
-                                               shadows ? shadow_cascades_drawn : 0, draw_cover, draw_water, nullptr);
+                                               shadows ? &sun_shadows->work() : nullptr, draw_cover, draw_water, nullptr);
                 }
             }
         };
         const auto prepare_clouds = [&] {
-            // The sky this frame; its volumetric clouds are marched before the scene begins (as the client).
+            // The sky this frame; its volumetric clouds are marched as in the client.
             sky_frame = render::SkyFrame{sky_hour, t, horizon_haze};
             vk.gpu_pass(*f, "sky prepare (clouds)");
             if (zone_renderer && opts.modern) {
@@ -745,18 +885,24 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                 sky_frame.storm = weather_look.storm;
                 sky_frame.flash = weather_look.flash;
                 sky_frame.volumetric_clouds = !opts.no_clouds;
+                sky_frame.march = opts.sky_march;
                 sky_frame.to_light = day.to_light;
                 sky_frame.light = day.light;
                 sky_frame.sky_light = day.sky;
-                if (sky_renderer && fog_frame.sky)
+                if (sky_renderer && fog_frame.sky) {
+                    clouds_after_depth = render::cloud_mask_usable(
+                        zone_renderer->colour_after_opaque() || zone_renderer->background_after_prepass(),
+                        static_cast<std::uint32_t>(vk.scene_samples()), vk.scene_options().quality.atmosphere);
                     sky_renderer->prepare(*f, camera.projection(width, height, draw_view.far_plane), camera.view(),
-                                          sky_frame);
+                                          sky_frame, clouds_after_depth);
+                }
             }
             vk.gpu_mark(*f, "sky prepare (clouds)");
         };
         const auto reflection = [&] {
             // The plain camera first: begin_scene hands it to the scene's shaders for their own motion.
             if (zone_renderer) vk.set_temporal_view(camera.view(), camera.projection(width, height, draw_view.far_plane));
+            if (opts.frame_dt > 0.0f) vk.set_temporal_frame_seconds(opts.frame_dt);
             if (zone_renderer && opts.modern) {
                 const auto projection = camera.projection(width, height, draw_view.far_plane);
                 zone_renderer->prepare_reflection(*f, render::jittered(projection, vk.projection_jitter()) * camera.view(),
@@ -825,6 +971,14 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                 zone_renderer->draw_depth(*f, vp, camera.position, draw_view, t);
                 vk.gpu_mark(*f, "zone depth prepass");
                 if (zone_renderer->gpu_visibility()) zone_renderer->cull_opaque(*f);
+                if (zone_renderer->depth_late_pending()) {
+                    vk.gpu_pass(*f, "zone depth late");
+                    zone_renderer->draw_depth_late(*f, vp, camera.position, draw_view, t);
+                    vk.gpu_mark(*f, "zone depth late");
+                }
+                if (clouds_after_depth && sky_renderer->clouds_waiting())
+                    vk.after_zone_depth(
+                        *f, [&](VkDescriptorImageInfo scene_depth) { sky_renderer->march_clouds(*f, scene_depth); });
             };
             const auto draw_zone = [&] {
                 if (!opts.modern) {
@@ -832,8 +986,10 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     return;
                 }
                 // The zone's light first where it has a pass of its own (--zone-light).
-                if (zone_renderer->draw_light(*f, vp, camera.position, draw_view, t) && frame >= timed_from)
-                    ++light_pass_frames;
+                const bool lit = zone_renderer->draw_light(*f, vp, camera.position, draw_view, t);
+                if (lit && frame >= timed_from) ++light_pass_frames;
+                if (lit != light_ran) light_changed = std::chrono::steady_clock::now();
+                light_ran = lit;
                 vk.gpu_pass(*f, "zone");
                 zone_renderer->draw(*f, vp, camera.position, draw_view, t, render::ZonePhase::Opaque);
                 vk.gpu_mark(*f, "zone");

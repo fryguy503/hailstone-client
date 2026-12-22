@@ -102,6 +102,28 @@ std::optional<float> PresentInterval::update(std::uint64_t count, std::chrono::s
     return std::chrono::duration<float, std::milli>(since).count();
 }
 
+void BenchSections::add(std::span<const core::frame_sections::Entry> sections) {
+    ++frames_;
+    for (const auto& [name, ms] : sections) {
+        auto it = std::find_if(totals_.begin(), totals_.end(), [&](const Total& t) { return t.name == name; });
+        if (it == totals_.end()) totals_.push_back({name, ms});
+        else it->ms += ms;
+    }
+}
+
+std::vector<std::string> BenchSections::lines() const {
+    std::vector<const Total*> order;
+    order.reserve(totals_.size());
+    for (const auto& total : totals_) order.push_back(&total);
+    std::stable_sort(order.begin(), order.end(), [](const Total* a, const Total* b) { return a->ms > b->ms; });
+    const double count = static_cast<double>(std::max(frames_, 1));
+    std::vector<std::string> out;
+    out.reserve(order.size());
+    for (const Total* total : order)
+        out.push_back(std::format("bench-section: mean_ms={:.4f} name={}", total->ms / count, total->name));
+    return out;
+}
+
 bool FrameBench::add(bool ready, double now_seconds, std::optional<float> frame_ms) {
     if (wanted_ <= 0) return false;
     if (done()) return true;

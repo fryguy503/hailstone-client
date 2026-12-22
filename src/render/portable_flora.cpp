@@ -13,6 +13,8 @@
 
 namespace hailstone::render {
 
+static_assert(rhi::Flora::kMaxDraws >= 1 + kLawnStepCount, "the pictured plants and every lawn step");
+
 PortableFlora::PortableFlora(Renderer& renderer, const assets::Zone& zone)
     : renderer_(renderer), zone_(zone), selection_(zone) {
     if (zone_.flora.empty()) return;
@@ -36,7 +38,7 @@ void PortableFlora::prewarm(const glm::mat4& view_proj, const glm::vec3& camera)
     if (plants_.size() != FloraSelection::kMaxPlants) plants_.resize(FloraSelection::kMaxPlants);
     // Each selection queues the next few tiles nearest first; take them until none is left growing.
     for (;;) {
-        selection_.select(view_proj, camera, false, true, plants_);
+        selection_.select(view_proj, camera, false, true, plants_, false);
         if (!selection_.growing()) break;
         selection_.wait_idle();
     }
@@ -67,9 +69,10 @@ const rhi::Flora* PortableFlora::build(const glm::mat4& view_proj, const glm::ve
     flora_.texture_count = static_cast<std::uint32_t>(std::min<std::size_t>(textures_.size(), rhi::Flora::kMaxTextures));
     std::copy_n(textures_.begin(), flora_.texture_count, flora_.textures);
     if (picked.plants) flora_.draws[flora_.draw_count++] = {0, 12, 0, picked.plants, {}};
-    for (std::size_t k = 0; k < kLawnLods.size(); ++k) {
+    const bool same_eye = glm::vec3(lighting.camera) == camera;
+    for (std::size_t k = 0; k < kLawnStepCount; ++k) {
         if (!picked.lawn_count[k]) continue;
-        const LawnLod lod = selection_.lawn_lod_of(k); // at Grass Density
+        const LawnLod lod = selection_.lawn_draw_of(k, same_eye);
         auto& d = flora_.draws[flora_.draw_count++];
         d = {1, lod.vertices(), picked.lawn_first[k], picked.lawn_count[k], {}};
         d.lod[0] = static_cast<float>(lod.blades);

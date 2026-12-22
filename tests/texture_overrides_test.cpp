@@ -477,6 +477,7 @@ TEST_CASE("zone texture preparation skips unused pack maps and separates missing
     CHECK(count(8, false).tangents == 3); // native maps are independent of the pack setting
     auto plain = mesh;
     plain.materials.front().effect.normal_map.clear();
+    for (auto& v : plain.vertices) v.position.x += 1.0f; // apart, or the two triangles share their vertices
     zone.terrain.push_back(std::move(plain));
     CHECK(count(8, false).tangents == 3);
     CHECK(count().tangents == 6);

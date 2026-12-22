@@ -8,6 +8,8 @@
 
 #include <glm/glm.hpp>
 
+#include "render/ground_levels.h"
+
 namespace hailstone::render {
 
 struct ZoneGpuVertex {
@@ -30,6 +32,10 @@ static_assert(sizeof(ZoneGpuVertex) == 60);
 bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin);
 void extend_willow_base(std::span<ZoneGpuVertex> vertices, float origin_z);
 
+// For each vertex, the lowest-numbered vertex with the same bytes (itself when there is none before it). Bytes, so
+// -0.0 and 0.0 stay two vertices and nothing on screen can change.
+std::vector<std::uint32_t> first_equal_vertex(std::span<const ZoneGpuVertex> vertices);
+
 // Reuse the local numbering across chunks. A chunk may reference a handful of vertices spread across the zone.
 class ZoneVertexOrder {
 public:
@@ -40,5 +46,10 @@ public:
 private:
     std::vector<unsigned int> remap_, local_, original_;
 };
+
+// optimize_opaque on each range of `indices`, on up to 4 threads. The ranges must not overlap; the result is that of
+// one thread.
+void optimize_opaque_ranges(std::span<std::uint32_t> indices, std::span<const IndexRange> ranges,
+                            std::size_t vertex_count);
 
 } // namespace hailstone::render

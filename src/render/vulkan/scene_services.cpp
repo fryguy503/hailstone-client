@@ -8,6 +8,7 @@
 #include "render/scene_recorder.h"
 #include "render/spawn_renderer.h"
 #include "render/spell_fx_renderer.h"
+#include "render/sun_shadow_pass.h"
 #include "render/target_ring_renderer.h"
 #include "render/weather_renderer.h"
 #include "render/world_decal_renderer.h"
@@ -71,6 +72,9 @@ public:
     }
     std::unique_ptr<SceneRecorder> create(std::type_identity<SceneRecorder>, VkContext& vk, bool scene) const override {
         return std::make_unique<SceneRecorder>(vk, scene);
+    }
+    std::unique_ptr<SunShadows> create(std::type_identity<SunShadows>, VkContext&) const override {
+        return std::make_unique<SunShadows>();
     }
     std::unique_ptr<ActorRenderer> create(std::type_identity<ActorRenderer>, VkContext& vk,
         std::shared_ptr<const assets::CharacterLibrary> library, const Path& shaders,

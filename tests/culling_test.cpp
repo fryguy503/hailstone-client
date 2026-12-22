@@ -554,3 +554,12 @@ TEST_CASE("the water reflection fixes the surface and reverses height about it")
     CHECK(mirror * point == glm::vec4(1, 3, -29, 1));
     CHECK(mirror * mirror * point == point);
 }
+
+TEST_CASE("culling: a block is in the first pre-pass round while the last result saw it, or lately did") {
+    using hailstone::render::early_block;
+    using hailstone::render::kEarlyHold;
+    CHECK_FALSE(early_block(0, 3));                    // never seen
+    CHECK(early_block(100, 100));                      // seen by this result
+    CHECK(early_block(100, 100 + kEarlyHold));         // held
+    CHECK_FALSE(early_block(100, 101 + kEarlyHold));   // dropped
+}

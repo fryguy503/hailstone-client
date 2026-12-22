@@ -25,6 +25,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     const float brightness = input.brightness, haze_scale = input.haze_scale;
     glm::vec4 horizon_haze(0.0f); // the sky's blend into the haze (render::SkyFrame)
     std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge this frame (render/zone_fog.h)
+    // The last of Prepare after Wait (PerfUi::mark adds up): recording starts here.
     perf_ui_.mark(FramePhase::Prepare);
     if (!in_game && automation_) automation_->world_unavailable();
     const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's clz
@@ -72,7 +73,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     const auto animation_time=zone_animation_ms(static_cast<std::uint64_t>(
                         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start_time_).count()));
                     zone_renderer_->set_animation_time(animation_time);
-                    if (zone_renderer_->set_shadow_time(t)) shadow_cache_.invalidate();
+                    if (zone_renderer_->set_shadow_time(t)) sun_shadows_->invalidate();
                     if(animated_objects_)animated_objects_->set_visual_time(animation_time);
                 }
                 render::Daylight sky;
@@ -151,19 +152,13 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                         shadow_view.near_plane = game::iso_shadow_near(iso_focus_distance_, shadow_view.near_plane);
                         shadow_distance += iso_focus_distance_;
                     }
-                    shadow_cache_.set_enabled(vk_.scene_options().shadow_keep);
-                    auto cascades = render::fit_shadow_cascades(
-                        shadow_view, glm::vec3(lighting.to_light), std::min(shadow_distance, lit.far_plane),
-                        render::kShadowCasterReach, vk_.shadow_size(), shadow_cache_.padding());
-                    // The far cascades every few frames (render/shadows.h ShadowCascadeCache).
-                    shadow_cascades_drawn_ = shadow_cache_.plan(
-                        cascades, glm::vec3(lighting.to_light), vk_.shadow_size(),
-                        render::cover_contents(zone_renderer_->id(), vk_.shadow_generation(), 0));
-                    render::set_shadows(lighting, cascades, vk_.shadow_size(), camera_.position, camera_.forward());
-                    vk_.set_shadow_scissors(cascades.scissor);
+                    // The cascades that changed (render/sun_shadow_pass.h).
+                    sun_shadows_->plan(
+                        vk_, shadow_view, glm::vec3(lighting.to_light), std::min(shadow_distance, lit.far_plane),
+                        *zone_renderer_, actor_renderer_.get(), objects, render::wind_at(t, weather_look_.storm),
+                        lighting);
                 } else {
-                    shadow_cache_.invalidate();
-                    shadow_cascades_drawn_ = 0;
+                    sun_shadows_->invalidate();
                 }
                 // Under the rain or snow, the zone seen from above: what is covered stays dry (render/cover_map.h).
                 const bool covering = modern && outdoor && vk_.shadows_enabled() && zone_renderer_ &&
@@ -294,13 +289,14 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     render::cover_contents(watering ? zone_renderer_->id() : 0, vk_.shadow_generation(), 0),
                     watering && zone_renderer_->map_moves(render::kWaterLayer));
                 vk_.services().record_shadow_maps(vk_, *f, shadow_recorder_.get(), parallel_record_, zone_renderer_.get(),
-                                           actor_renderer_.get(), objects, shadows ? shadow_cascades_drawn_ : 0,
+                                           actor_renderer_.get(), objects, shadows ? &sun_shadows_->work() : nullptr,
                                            draw_cover, draw_water, &lap);
                 cover_drawn_ = covering;
                 vk_.gpu_pass(*f, "light shadows");
                 if (light_shadows)
                     vk_.services().draw_point_shadows(vk_, *f, point_shadows_, zone_->lights, point_builds, *zone_renderer_,
-                                               actor_renderer_.get(), objects);
+                                               actor_renderer_.get(), objects,
+                                               render::jittered(plain_proj, vk_.projection_jitter()) * camera_.view());
                 lap.mark("draw point shadows");
                 vk_.gpu_mark(*f, "light shadows");
             }
@@ -318,6 +314,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         vk_.gpu_mark(*f, "item previews, browser");
     };
     render::SkyFrame sky_frame{};
+    bool clouds_after_depth = false; // marched after the zone's pre-pass, where it leaves sky
     const bool sky_drawn = scene && sky_renderer_ && input.show_sky;
     render::SceneRecorder& rec = *scene_recorder_;
     const auto prepare_sky = [&] {
@@ -348,8 +345,16 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             sky_frame.to_light = sky_day.to_light;
             sky_frame.light = sky_day.light;
             sky_frame.sky_light = sky_day.sky;
-            // Its volumetric clouds are marched before the scene begins (a compute pass), through the plain view.
-            sky_renderer_->prepare(*f, camera_.projection(width, height, lit.far_plane), camera_.view(), sky_frame);
+            // Its volumetric clouds are marched through the plain view (a compute pass): after the zone's pre-pass
+            // where that can tell where sky shows, else before the scene begins.
+            // The renderer's own answer on the pre-pass: one of the two holds exactly when it draws.
+            const bool prepass_drawn = zone_renderer_ && (zone_renderer_->colour_after_opaque() ||
+                                                          zone_renderer_->background_after_prepass());
+            clouds_after_depth = render::cloud_mask_usable(
+                prepass_drawn && !iso(), static_cast<std::uint32_t>(vk_.scene_samples()),
+                vk_.scene_options().quality.atmosphere);
+            sky_renderer_->prepare(*f, camera_.projection(width, height, lit.far_plane), camera_.view(), sky_frame,
+                                   clouds_after_depth);
         }
         vk_.gpu_mark(*f, "sky prepare (clouds)"); // as the zone viewer's
     };
@@ -499,6 +504,20 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 if (prepass && zone_renderer_->gpu_visibility()) {
                     rec.flush(*f);
                     zone_renderer_->cull_opaque(*f);
+                    // Before anything else reads the depth. Queued: the resumed rendering may hold only secondary
+                    // buffers.
+                    if (zone_renderer_->depth_late_pending()) {
+                        scene_pass(*f, "zone depth late");
+                        rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                            zone_renderer_->draw_depth_late(fr, vp, camera_.position, lit, t);
+                        });
+                        scene_mark(*f, "zone depth late");
+                    }
+                }
+                if (clouds_after_depth && sky_renderer_->clouds_waiting()) {
+                    rec.flush(*f);
+                    vk_.after_zone_depth(
+                        *f, [&](VkDescriptorImageInfo scene_depth) { sky_renderer_->march_clouds(*f, scene_depth); });
                 }
             }
         };
@@ -583,10 +602,13 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         };
         const auto foliage = [&] {
             scene_pass(*f, "depth copy, flora");
-            if (flora_renderer_ && grass_)
-                rec.add(*f, flora_renderer_.get(), [&](const render::FrameInfo& fr) {
-                    flora_renderer_->draw(fr, vp, camera_.position, t, frame_lighting_, modern);
+            if (flora_renderer_ && grass_) {
+                // frame_sections is the main thread's: a worker job records the grass without them.
+                const bool sections = !rec.active();
+                rec.add(*f, flora_renderer_.get(), [&, sections](const render::FrameInfo& fr) {
+                    flora_renderer_->draw(fr, vp, camera_.position, t, frame_lighting_, modern, sections);
                 });
+            }
             lap.mark(rec.active() ? "flora queued" : "flora draw");
             scene_mark(*f, "depth copy, flora");
         };

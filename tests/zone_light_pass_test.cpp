@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -129,10 +130,10 @@ TEST_CASE("zone light pass: a sphere's share under an orthographic projection") 
 
 TEST_CASE("zone light pass: a choice holds for a while after it changed") {
     const float soon = kZoneLightHoldSeconds * 0.5f;
-    CHECK_FALSE(zone_light_pays(kZoneLightWorkOn * 4.0f, false, soon));
-    CHECK(zone_light_pays(0.0f, true, soon));
-    CHECK(zone_light_pays(kZoneLightWorkOn * 4.0f, false, kZoneLightHoldSeconds));
-    CHECK_FALSE(zone_light_pays(0.0f, true, kZoneLightHoldSeconds));
+    CHECK_FALSE(zone_light_pays(kZoneLightWorkOn * 4.0f, false, 0.0f, soon));
+    CHECK(zone_light_pays(0.0f, true, 0.0f, soon));
+    CHECK(zone_light_pays(kZoneLightWorkOn * 4.0f, false, 0.0f, kZoneLightHoldSeconds));
+    CHECK_FALSE(zone_light_pays(0.0f, true, 0.0f, kZoneLightHoldSeconds));
 }
 
 TEST_CASE("zone light pass: a dynamic light weighs less than a zone lamp") {
@@ -141,23 +142,46 @@ TEST_CASE("zone light pass: a dynamic light weighs less than a zone lamp") {
     CHECK(zone_light_work(0.0f, 1.0f) == doctest::Approx(kZoneLightDynamicWeight));
     CHECK(zone_light_work(1.0f, 1.0f) < zone_light_work(2.0f, 0.0f));
     // Umbral Plains' forest with its carried lights stays off; the Bazaar's lamps alone turn it on.
-    CHECK_FALSE(zone_light_pays(zone_light_work(0.56f, 5.0f), false));
-    CHECK_FALSE(zone_light_pays(zone_light_work(0.56f, 5.0f), true));
-    CHECK(zone_light_pays(zone_light_work(3.5f, 0.0f), false));
+    CHECK_FALSE(zone_light_pays(zone_light_work(0.56f, 5.0f), false, 0.0f));
+    CHECK_FALSE(zone_light_pays(zone_light_work(0.56f, 5.0f), true, 0.0f));
+    CHECK(zone_light_pays(zone_light_work(3.5f, 0.0f), false, 0.0f));
 }
 
-TEST_CASE("zone light pass: pays above a threshold, and holds between the two") {
-    static_assert(kZoneLightWorkOff < kZoneLightWorkOn);
-    const float between = (kZoneLightWorkOn + kZoneLightWorkOff) * 0.5f;
-    CHECK_FALSE(zone_light_pays(0.0f, false));
-    CHECK_FALSE(zone_light_pays(between, false));
-    CHECK(zone_light_pays(kZoneLightWorkOn, false));
-    CHECK(zone_light_pays(kZoneLightWorkOn * 4.0f, false));
+TEST_CASE("zone light pass: pays above a threshold, and holds down to a share of it") {
+    static_assert(kZoneLightStay < 1.0f);
+    const float stay = kZoneLightWorkOn * kZoneLightStay;
+    const float between = (kZoneLightWorkOn + stay) * 0.5f;
+    CHECK(zone_light_needed(0.0f, false) == kZoneLightWorkOn);
+    CHECK(zone_light_needed(0.0f, true) == doctest::Approx(stay));
+    CHECK_FALSE(zone_light_pays(0.0f, false, 0.0f));
+    CHECK_FALSE(zone_light_pays(between, false, 0.0f));
+    CHECK(zone_light_pays(kZoneLightWorkOn, false, 0.0f));
+    CHECK(zone_light_pays(kZoneLightWorkOn * 4.0f, false, 0.0f));
     // Once running, it stops only below the lower threshold.
-    CHECK(zone_light_pays(between, true));
-    CHECK(zone_light_pays(kZoneLightWorkOff, true));
-    CHECK_FALSE(zone_light_pays(kZoneLightWorkOff * 0.5f, true));
-    CHECK_FALSE(zone_light_pays(0.0f, true));
+    CHECK(zone_light_pays(between, true, 0.0f));
+    CHECK(zone_light_pays(stay, true, 0.0f));
+    CHECK_FALSE(zone_light_pays(stay * 0.5f, true, 0.0f));
+    CHECK_FALSE(zone_light_pays(0.0f, true, 0.0f));
+}
+
+TEST_CASE("zone light pass: the triangles it draws count against it") {
+    constexpr float kPixels4k = 3840.0f * 2053.0f, kPixels1080 = 1920.0f * 1026.0f;
+    // Jaggedpine's live view, all its triangles, then those the GPU kept; the Bazaar; Umbral's forest.
+    CHECK(zone_light_needed(3286341.0f / kPixels4k, false) == doctest::Approx(27.5f).epsilon(0.01));
+    CHECK_FALSE(zone_light_pays(8.57f, false, 3286341.0f / kPixels4k));
+    CHECK(zone_light_pays(8.57f, false, 548418.0f / kPixels4k));
+    CHECK(zone_light_pays(3.5f, false, 60000.0f / kPixels4k));
+    CHECK_FALSE(zone_light_pays(0.56f, false, 0.0f));
+    // At a quarter of the pixels a lamp saves a quarter and the triangles cost the same.
+    CHECK(zone_light_needed(548418.0f / kPixels1080, false) == doctest::Approx(19.2f).epsilon(0.01));
+    CHECK_FALSE(zone_light_pays(8.57f, false, 548418.0f / kPixels1080));
+    // More triangles never turn it on, more pixels never turn it off.
+    for (float triangles = 1.0e5f; triangles < 1.0e7f; triangles *= 2.0f) {
+        CHECK(zone_light_needed(triangles * 2.0f / kPixels4k, false) >= zone_light_needed(triangles / kPixels4k, false));
+        CHECK(zone_light_needed(triangles / (kPixels4k * 2.0f), false) <= zone_light_needed(triangles / kPixels4k, false));
+    }
+    CHECK(zone_light_needed(-1.0f, false) == kZoneLightWorkOn);
+    CHECK(zone_light_needed(std::numeric_limits<float>::quiet_NaN(), false) == kZoneLightWorkOn);
 }
 
 TEST_CASE("zone light pass: both UI packs' Options windows offer the choice") {

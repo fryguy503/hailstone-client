@@ -1577,6 +1577,21 @@ TEST_CASE("sun shafts: on screen, off screen, behind and set") {
     CHECK(behind.strength == 0.0f);
     auto set = render::sun_shafts_for(vp, glm::normalize(glm::vec3(1.0f, 0.0f, -0.2f)), glm::vec3(1.0f));
     CHECK(set.strength == 0.0f);
+    // The shafts' passes run only for a sun that gives some: none behind the camera, far to the side or set.
+    CHECK(render::sun_shafts_run(ahead.strength));
+    CHECK_FALSE(render::sun_shafts_run(0.0f));
+    CHECK_FALSE(render::sun_shafts_run(far_side.strength));
+    CHECK_FALSE(render::sun_shafts_run(behind.strength));
+    CHECK_FALSE(render::sun_shafts_run(set.strength));
+}
+
+TEST_CASE("sun shafts: a quarter of the scene's size on each side, at least one texel") {
+    const VkExtent2D big = render::shafts_extent({3840, 2053});
+    CHECK(big.width == 960);
+    CHECK(big.height == 513);
+    const VkExtent2D tiny = render::shafts_extent({3, 1});
+    CHECK(tiny.width == 1);
+    CHECK(tiny.height == 1);
 }
 
 TEST_CASE("render scale: the scene targets' size for the 3D view, kept in 50..100 percent") {

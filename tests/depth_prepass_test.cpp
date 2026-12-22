@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <regex>
 #include <set>
 #include <string>
@@ -281,5 +282,36 @@ TEST_CASE("depth pre-pass: both UI packs' Options windows offer the switch") {
         const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
         INFO(pack);
         CHECK(text.find("\"depth_prepass\"") != std::string::npos);
+    }
+}
+
+TEST_CASE("depth pre-pass: only a draw whose pixel shader decides nothing goes without one") {
+    using R = render::ZoneRenderer;
+    CHECK(R::depth_is_solid(0.0f, false, false));
+    CHECK(R::depth_is_solid(-1.0f, false, false));
+    CHECK(R::depth_is_solid(std::numeric_limits<float>::quiet_NaN(), false, false));
+    CHECK_FALSE(R::depth_is_solid(0.5f, false, false));
+    CHECK_FALSE(R::depth_is_solid(0.0f, true, false));
+    CHECK_FALSE(R::depth_is_solid(0.0f, false, true));
+}
+
+// A new way for zone_depth.frag to drop or mask a pixel must also be weighed in ZoneRenderer::depth_is_solid.
+TEST_CASE("depth pre-pass: the ways the depth shader drops or masks a pixel are the known three") {
+    const std::string source = read_shader("zone_depth.frag");
+    CHECK(discard_helpers(source) == std::set<std::string>{"reveal_discard", "lod_fade_samples", "alpha_test"});
+    const std::string code = strip_comments(source);
+    std::size_t discards = 0;
+    for (auto at = code.find("discard;"); at != std::string::npos; at = code.find("discard;", at + 1)) ++discards;
+    CHECK(discards == 3);
+    CHECK(sample_mask_writes(source).size() == 1);
+}
+
+TEST_CASE("depth pre-pass: a solid draw's sample mask is every sample, as with no pixel shader") {
+    for (int count : {1, 2, 4, 8}) {
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x) {
+                const glm::vec2 frag(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
+                CHECK(sample_coverage_test::coverage_sample_mask(1.0f, frag, count) == (1 << count) - 1);
+            }
     }
 }

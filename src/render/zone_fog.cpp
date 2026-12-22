@@ -26,7 +26,89 @@ float sample(const ZoneFogField& f, glm::vec2 p, int shift) {
     return a + (b - a) * ty;
 }
 
+// A squared distance no square of any grid reaches: "no fog square along this line".
+constexpr double kNoFog = 1e18;
+
+// The squared distance transform of one line: out[q] = min over p of (q - p)^2 + in[p], the lower envelope of those
+// parabolas. `hull` holds the parabolas on it, `from` where each begins; both are scratch space of in's size (+ 1).
+void distance_line(const std::vector<double>& in, std::vector<double>& out, std::vector<int>& hull,
+                   std::vector<double>& from) {
+    const int n = static_cast<int>(in.size());
+    int top = -1;
+    for (int q = 0; q < n; ++q) {
+        if (in[static_cast<std::size_t>(q)] >= kNoFog) continue;
+        double start = -kNoFog;
+        while (top >= 0) {
+            const int p = hull[static_cast<std::size_t>(top)];
+            start = ((in[static_cast<std::size_t>(q)] + static_cast<double>(q) * q) -
+                     (in[static_cast<std::size_t>(p)] + static_cast<double>(p) * p)) /
+                    (2.0 * (q - p));
+            if (start > from[static_cast<std::size_t>(top)]) break;
+            --top;
+            start = -kNoFog;
+        }
+        ++top;
+        hull[static_cast<std::size_t>(top)] = q;
+        from[static_cast<std::size_t>(top)] = start;
+    }
+    int k = 0;
+    for (int q = 0; q < n; ++q) {
+        if (top < 0) {
+            out[static_cast<std::size_t>(q)] = kNoFog;
+            continue;
+        }
+        while (k < top && from[static_cast<std::size_t>(k) + 1] < q) ++k;
+        const int p = hull[static_cast<std::size_t>(k)];
+        out[static_cast<std::size_t>(q)] = static_cast<double>(q - p) * (q - p) + in[static_cast<std::size_t>(p)];
+    }
+}
+
 } // namespace
+
+float ZoneFogClear::at(glm::vec2 p) const {
+    if (clear.empty()) return 0.0f;
+    const glm::vec2 hi = lo + glm::vec2(static_cast<float>(nx), static_cast<float>(ny)) * cell;
+    const float border = std::min({p.x - lo.x, p.y - lo.y, hi.x - p.x, hi.y - p.y});
+    if (!(border > 0.0f)) return 0.0f;
+    const int x = std::min(static_cast<int>((p.x - lo.x) / cell), nx - 1);
+    const int y = std::min(static_cast<int>((p.y - lo.y) / cell), ny - 1);
+    const glm::vec2 centre = lo + (glm::vec2(static_cast<float>(x), static_cast<float>(y)) + 0.5f) * cell;
+    const auto row = static_cast<std::size_t>(y) * static_cast<std::size_t>(nx);
+    const std::size_t at_square = row + static_cast<std::size_t>(x);
+    const float square = clear[at_square];
+    const float free = square - glm::distance(p, centre) - cell * std::sqrt(2.0f);
+    return std::max(std::min(free, border), 0.0f);
+}
+
+ZoneFogClear zone_fog_clear(const ZoneFogField& field) {
+    ZoneFogClear out;
+    if (!field.valid()) return out;
+    out.lo = field.lo;
+    out.cell = field.cell;
+    out.nx = field.nx;
+    out.ny = field.ny;
+    const auto nx = static_cast<std::size_t>(field.nx), ny = static_cast<std::size_t>(field.ny);
+    const std::size_t longest = std::max(nx, ny);
+    std::vector<double> squared(nx * ny);
+    for (std::size_t i = 0; i < squared.size(); ++i) squared[i] = (field.texels[i] & 0xffu) != 0 ? 0.0 : kNoFog;
+    std::vector<double> line, done, from(longest + 1);
+    std::vector<int> hull(longest + 1);
+    auto transform = [&](std::size_t lines, std::size_t length, std::size_t line_step, std::size_t step) {
+        line.resize(length);
+        done.resize(length);
+        for (std::size_t l = 0; l < lines; ++l) {
+            for (std::size_t i = 0; i < length; ++i) line[i] = squared[l * line_step + i * step];
+            distance_line(line, done, hull, from);
+            for (std::size_t i = 0; i < length; ++i) squared[l * line_step + i * step] = done[i];
+        }
+    };
+    transform(nx, ny, 1, nx); // the columns
+    transform(ny, nx, nx, 1); // the rows
+    out.clear.resize(squared.size());
+    for (std::size_t i = 0; i < squared.size(); ++i)
+        out.clear[i] = static_cast<float>(std::sqrt(squared[i])) * field.cell;
+    return out;
+}
 
 float ZoneFogField::distance_at(glm::vec2 p) const {
     if (!valid()) return 0.0f;

@@ -162,6 +162,7 @@
 #include "render/flora_renderer.h"
 #include "render/target_ring_renderer.h"
 #include "render/point_shadow_pass.h"
+#include "render/sun_shadow_pass.h"
 #include "render/actor_renderer.h"
 #include "render/sky_renderer.h"
 #include "render/smaa.h"
@@ -1933,7 +1934,7 @@ private:
     // display.depth_prepass (the zone's depth pre-pass, the modern lighting only; switched from the next frame),
     // display.zone_light (off | 1x1 | 2x1 | 2x2: the zone's light in a pass of its own, render/zone_light_pass.h),
     // display.actor_lamps (exact | fast: Character Lamp Light, render/actor_lamps.h),
-    // display.shadow_keep (the far sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
+    // display.shadow_keep (the sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
     // display.bloom (0 off .. 1), display.brightness / contrast / gamma (the grade after the
     // tonemap), display.render_scale (percent, 33..100: below 100 the upscaler upscales), display.sharpness (0..1) and
     // display.upscaler (off, the default | fsr1 | taa | fsr3, read at start-up: render/temporal.h). The Options window's Display page sets them
@@ -2751,8 +2752,7 @@ private:
     render::CoverMap cover_;                                // this frame's cover map (render/cover_map.h)
     bool cover_drawn_ = false;
     render::CoverMapState cover_state_, water_state_; // what the cover and water maps last showed
-    render::ShadowCascadeCache shadow_cache_;              // the far sun cascades kept between frames
-    std::uint32_t shadow_cascades_drawn_ = 0;              // this frame's cascades to draw, a bit each (shadow_cache_)
+    std::unique_ptr<render::SunShadows> sun_shadows_;      // the sun cascades kept between frames (Vulkan)
     render::PointShadows point_shadows_;                    // the zone lights' shadow cubes (render/point_shadows.h)
     float moon_phase_ = 0.5f;                               // game::SkyClock::moon_phase (or --moon)
     float blood_moon_ = 0.0f;                               // game::SkyClock::blood_moon (or --blood-moon)

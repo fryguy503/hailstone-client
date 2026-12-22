@@ -8,6 +8,7 @@
 
 #include "assets/model.h"
 #include "assets/texture.h"
+#include "render/culling.h"
 #include "render/material_state.h"
 #include "render/scene_lighting.h"
 
@@ -52,6 +53,20 @@ PointShadowTexel point_shadow_face(const glm::vec3& d) {
     }
     out.ndc *= kPointShadowFaceScale;
     return out;
+}
+
+bool point_shadow_in_view(const glm::mat4& view_proj, const glm::vec3& light, float radius) {
+    const Frustum view = frustum_from(view_proj);
+    // Reverse Z (FlyCamera::projection): plane 4 (z >= 0) is the far plane.
+    constexpr std::size_t kFarPlane = 4;
+    for (std::size_t i = 0; i < view.planes.size(); ++i) {
+        if (i == kFarPlane) continue;
+        const glm::vec3 normal(view.planes[i]);
+        const float outside = -(glm::dot(normal, light) + view.planes[i].w);
+        const float reach = (radius + kPointShadowViewPad) * glm::length(normal);
+        if (std::isfinite(outside) && outside > reach) return false;
+    }
+    return true;
 }
 
 std::uint32_t point_shadow_faces(const glm::vec3& light, const glm::vec3& box_min, const glm::vec3& box_max) {

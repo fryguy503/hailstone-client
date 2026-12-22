@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app/frame_bench.h"
+#include "core/frame_sections.h"
 
 using namespace hailstone;
 
@@ -93,6 +94,23 @@ TEST_CASE("Frame bench: frames are timed from one present to the next") {
     CHECK(*after == doctest::Approx(7.0f));
     CHECK_FALSE(p.update(1, t0 + milliseconds(50))); // a new device counts from 1 again
     CHECK(p.update(2, t0 + milliseconds(57)));
+}
+
+TEST_CASE("Frame bench: the viewer's sections average over the timed frames, largest mean first") {
+    app::BenchSections sections;
+    static const char* const tiles = "grass tiles";
+    static const char* const draw = "grass draw";
+    static const char* const upload = "grass upload";
+    const core::frame_sections::Entry first[] = {{tiles, 0.25f}, {upload, 0.05f}};
+    const core::frame_sections::Entry second[] = {{tiles, 0.75f}, {draw, 0.50f}, {upload, 0.15f}};
+    sections.add(first);
+    sections.add(second);
+    const auto lines = sections.lines();
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0] == "bench-section: mean_ms=0.5000 name=grass tiles");
+    CHECK(lines[1] == "bench-section: mean_ms=0.2500 name=grass draw"); // missing first frame counts 0
+    CHECK(lines[2] == "bench-section: mean_ms=0.1000 name=grass upload");
+    CHECK(app::BenchSections{}.lines().empty());
 }
 
 TEST_CASE("Frame bench: the log line is key=value pairs, memory only where known") {

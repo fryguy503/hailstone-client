@@ -12,6 +12,7 @@
 
 #include <glm/gtc/type_ptr.hpp>
 
+#include "assets/ground_refine.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
 #include "assets/zone_fires.h"
@@ -208,6 +209,7 @@ PortableZone::PortableZone(Renderer& renderer, const assets::Zone& zone) : data_
         }
     };
     const auto liquids = classic_liquid_triangles(zone);
+    assets::require_drawn_ground(zone); // never the flat terrain in place of a freed smoothed one
     const bool refined = !zone.draw_terrain.empty();
     const auto& terrain = refined ? zone.draw_terrain : zone.terrain;
     for (std::size_t i = 0; i < terrain.size(); ++i) {

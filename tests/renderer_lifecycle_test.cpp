@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include "app/item_preview_view.h"
@@ -31,7 +32,7 @@ using namespace hailstone;
 TEST_CASE("Quality presets preserve defaults, allow overrides and bound the UI keys") {
     using namespace render;
     const auto original = render_quality({});
-    CHECK(original.culling == CullMode::Cpu);
+    CHECK(original.culling == CullMode::Adaptive);
     CHECK_FALSE(original.streaming);
     CHECK_FALSE(original.indirect);
     const auto economy = render_quality({1});
@@ -61,26 +62,60 @@ TEST_CASE("Quality presets preserve defaults, allow overrides and bound the UI k
     CHECK(quality_limit("unknown") == -1);
 }
 
+TEST_CASE("No rendering preset changes GPU culling") {
+    using namespace render;
+    for (int preset = 0; preset <= quality_limit("render_preset"); ++preset) {
+        CHECK(render_quality({preset}).culling == CullMode::Adaptive);
+        CHECK(render_quality({preset, 1}).culling == CullMode::Cpu);
+        CHECK(render_quality({preset, 2}).culling == CullMode::Adaptive);
+        CHECK(render_quality({preset, 3}).culling == CullMode::Gpu);
+    }
+    CHECK(shown_quality_choice("gpu_culling", 0) == 2);
+    CHECK(shown_quality_choice("gpu_culling", 1) == 1);
+    CHECK(shown_quality_choice("gpu_culling", 3) == 3);
+    CHECK(shown_quality_choice("render_preset", 0) == 0);
+    // A lost device still falls back to the CPU's path.
+    SceneOptions options;
+    options.quality.culling = CullMode::Gpu;
+    options.limit_after_device_loss();
+    CHECK(options.quality.culling == CullMode::Cpu);
+}
+
+TEST_CASE("The viewer culls as the game does unless HAILSTONE_GPU_CULL says otherwise") {
+    using namespace render;
+    constexpr const char* kName = "HAILSTONE_GPU_CULL";
+    constexpr const char* kOldName = "NMSC_GPU_CULL"; // core::env still reads it
+    // An empty value is read as CPU, so unsetting has to remove the variable.
+    const auto set = [](const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const auto get = [](const char* name) -> std::optional<std::string> {
+        if (const char* value = std::getenv(name)) return value;
+        return std::nullopt;
+    };
+    const auto before = get(kName), old_before = get(kOldName);
+    set(kName, nullptr);
+    set(kOldName, nullptr);
+    CHECK(viewer_quality().culling == CullMode::Adaptive);
+    CHECK_FALSE(viewer_quality().streaming);
+    CHECK_FALSE(viewer_quality().materials);
+    for (const auto& [value, mode] : {std::pair{"0", CullMode::Cpu}, std::pair{"1", CullMode::Gpu},
+                                      std::pair{"auto", CullMode::Adaptive}}) {
+        set(kName, value);
+        CHECK(viewer_quality().culling == mode);
+    }
+    set(kName, before ? before->c_str() : nullptr);
+    set(kOldName, old_before ? old_before->c_str() : nullptr);
+}
+
 TEST_CASE("Ray lighting is a separate opt-in at device creation") {
     CHECK_FALSE(render::DeviceOptions{}.ray_light);
     CHECK(render::quality_limit("ray_light") == -1);
-}
-
-TEST_CASE("Adaptive culling ignores warmup and needs a sustained GPU win") {
-    auto winner = [](double gpu) {
-        render::CullTrial trial;
-        bool active = false;
-        for (int i = 0; i < 240; ++i)
-            active = trial.sample(i % 60 < 12 ? 80.0 : active ? gpu : 2.0);
-        CHECK(trial.decided());
-        for (int i = 0; i < 1800; ++i) CHECK(trial.sample(4) == active);
-        CHECK_FALSE(trial.sample(2));
-        return active;
-    };
-    CHECK(winner(1.8));
-    CHECK_FALSE(winner(1.96));
-    CHECK_FALSE(winner(2.1));
-    CHECK_FALSE(winner(120));
 }
 
 TEST_CASE("Character and zone texture detail share heap headroom") {

@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -53,6 +54,24 @@ struct DisplayMode {
     int width = 0, height = 0;
     float refresh = 0.0f; // Hz, 0 unknown
 };
+
+// Whether `size` is all of a desktop's pixels: its size `desktop` in points times `density`, its pixels per point. The
+// system rounds the points to whole ones, so up to a point's worth of pixels may be missing (2844 x 1.35 is 3839.4 of
+// 3840).
+bool is_desktop_pixels(DisplayMode size, DisplayMode desktop, float density);
+
+// Whether Fullscreen at `size` names no display mode and takes the desktop's, as Borderless does: on a scaled Wayland
+// desktop (`density` above 1), with no size chosen (0 x 0) or all of its pixels. SDL draws a named mode there at one
+// pixel per point:
+// - the desktop's own mode, in points, came out small and blurred;
+// - one of all its pixels made text and windows small, and Borderless after it kept the mode's pointer scale (SDL sets
+//   that only when the picture's size changes), so clicks landed beside what they pointed at.
+// Elsewhere (`video_driver` is SDL's name for it) naming the desktop's mode gives all its pixels.
+bool fullscreen_at_desktop_mode(std::string_view video_driver, DisplayMode desktop, float density, DisplayMode size);
+
+// The mode a window is in: `named_mode`, it has a display mode of its own; `asked_fullscreen`, Fullscreen was asked for
+// and named none (else a window over the whole screen without one is Borderless).
+WindowMode window_mode_of(bool fills_screen, bool named_mode, bool asked_fullscreen);
 
 // The window on the desktop: its normal (not maximized) place and size, and whether it is maximized.
 struct WindowGeometry {
@@ -164,13 +183,17 @@ public:
     void raise_focused();
 
     // Fullscreen: the window's mode, and switching it (Fullscreen uses the display mode closest to `size`, or the
-    // desktop's when it is 0 x 0). In Windowed mode a non-zero size resizes the window (and un-maximizes it).
+    // desktop's when it is 0 x 0; see fullscreen_at_desktop_mode). In Windowed mode a non-zero size resizes the window
+    // (and un-maximizes it).
     WindowMode mode() const;
     void set_mode(WindowMode mode, DisplayMode size = {});
     // The fullscreen resolutions of the window's display, largest first, each once (at its highest refresh rate).
     std::vector<DisplayMode> display_modes() const;
     // The window's display's desktop resolution.
     DisplayMode desktop_mode() const;
+    // Whether `size`, one of display_modes(), is what the desktop's mode draws: all its pixels on Wayland, where that
+    // mode's own size is in points; elsewhere the desktop's mode itself.
+    bool is_desktop_resolution(DisplayMode size) const;
 
     // Called with every SDL event before the window handles it (e.g. by the UI layer).
     using EventListener = std::function<void(const SDL_Event&)>;
@@ -246,8 +269,10 @@ private:
     void open_gamepad(std::uint32_t id);
     void close_gamepad();
     void read_gamepad();
+    float desktop_density() const; // the desktop's pixels per point (above 1 when it is scaled)
     SDL_Window* window_ = nullptr;
     bool bundled_vulkan_ = false; // SDL was pointed at bundled_vulkan_library()
+    bool asked_fullscreen_ = false; // set_mode's last mode was Fullscreen, which may name no display mode
     bool text_input_ = false; // set_text_input turned it on
     mutable WindowGeometry normal_; // the last normal place and size (kept while it is maximized)
     InputState input_;

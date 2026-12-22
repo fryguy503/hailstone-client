@@ -27,6 +27,7 @@
 #include "platform/window.h"
 #include "render/camera.h"
 #include "render/cover_map.h"
+#include "render/culling.h"
 #include "render/sky_renderer.h"
 #include "render/target_ring_renderer.h"
 #include "render/zone_renderer.h"
@@ -730,7 +731,15 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
             c.draw = {3, 2, 0, 1};
         }
         // Force multiple workgroups for one material. Keep just the first and last chunks visible.
-        for (std::size_t i = 5; i + 1 < chunks.size(); ++i) chunks[i].origin.w = 1.0f;
+        for (std::size_t i = 6; i + 1 < chunks.size(); ++i) chunks[i].origin.w = 1.0f;
+        // Three ground blocks at levels 1, 2 and 0: the chunks' own 3 indices count only at level 0.
+        chunks.front().coarse = {0, 6, 0, 9};
+        chunks.front().more.x = 0;
+        chunks.back().coarse = {0, 12, 0, 15};
+        chunks.back().more.x = 1;
+        chunks[5].coarse = {0, 18, 0, 21};
+        chunks[5].more.x = 2;
+        const std::array<std::uint8_t, 3> levels{1, 2, 0};
         chunks[1].lo.z = 0.1f;
         chunks[1].hi.z = 0.2f;
         chunks[2].lo.x = 2.0f;
@@ -740,8 +749,25 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         chunks[4].origin.x = 4.0f;
         render::ZoneVisibility visibility(vk);
         const std::array ranges{glm::uvec2{0, 3}, glm::uvec2{3, 1027}};
-        visibility.create(chunks, shaders, ranges);
-        render::VisibilityCounts counts{};
+        visibility.create(chunks, shaders, ranges, levels.size());
+        render::VisibilityResult last{};
+        std::uint64_t first_frame = 0;
+        // The commands of the last frame, copied out to check both lists.
+        const std::size_t command_count = 2 * std::size_t{visibility.list_size()};
+        VkBufferCreateInfo copy_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        copy_info.size = command_count * sizeof(VkDrawIndexedIndirectCommand);
+        copy_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo copy_alloc{};
+        copy_alloc.usage = VMA_MEMORY_USAGE_AUTO;
+        copy_alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VkBuffer copy = VK_NULL_HANDLE;
+        VmaAllocation copy_memory{};
+        VmaAllocationInfo copied{};
+        REQUIRE(vmaCreateBuffer(vk.allocator(), &copy_info, &copy_alloc, &copy, &copy_memory, &copied) == VK_SUCCESS);
+        // The pre-pass drew chunks 0 (shows) and 1 (hidden): of the three that show, 5 and the last are late.
+        std::vector<std::uint32_t> early(visibility.bit_words(), 0);
+        early[0] = 0b11u;
+        REQUIRE(visibility.can_draw_late());
         for (unsigned i = 0; i <= render::VkContext::kFramesInFlight; ++i) {
             REQUIRE(window.poll_events());
             auto frame = vk.begin_frame_commands();
@@ -753,13 +779,138 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
             const VkClearRect rect{{{0, 0}, frame->extent}, 0, 1};
             vkCmdClearAttachments(frame->cmd, 1, &attachment, 1, &rect);
             REQUIRE(vk.after_zone_depth(*frame, [&](VkDescriptorImageInfo depth) {
-                counts = visibility.dispatch(*frame, depth, glm::mat4(1), glm::vec3(0), 1.0f, 1);
+                if (i == 0) first_frame = vk.frames_begun();
+                last = visibility.dispatch(*frame, depth, glm::mat4(1), glm::vec3(0), 1.0f, 1, 100 + i,
+                                           vk.frames_begun(), levels, early);
+                VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+                VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dependency.memoryBarrierCount = 1;
+                dependency.pMemoryBarriers = &barrier;
+                vkCmdPipelineBarrier2(frame->cmd, &dependency);
+                const VkBufferCopy region{0, 0, copy_info.size};
+                vkCmdCopyBuffer(frame->cmd, visibility.command_buffer(frame->frame_slot), copy, 1, &region);
             }));
             REQUIRE(vk.end_frame(*frame).submitted);
         }
-        CHECK(counts.visible == 2);
-        CHECK(counts.hidden == 1);
-        CHECK(counts.triangles == 4);
+        REQUIRE(vk.wait_idle());
+        REQUIRE(vmaInvalidateAllocation(vk.allocator(), copy_memory, 0, VK_WHOLE_SIZE) == VK_SUCCESS);
+        const std::span commands(static_cast<const VkDrawIndexedIndirectCommand*>(copied.pMappedData), command_count);
+        // Three groups (chunks 0 to 2, 3 to 1026, 1027 to 1029): each list packs a group at its first chunk and
+        // counts it in its header, after the 1,030 chunks. The late list: chunk 5, then the last at level 2.
+        const std::size_t late = visibility.list_size();
+        CHECK(commands[0].indexCount == 6);
+        CHECK(commands[late + 1030].indexCount == 0);
+        CHECK(commands[late + 1031].indexCount == 1);
+        CHECK(commands[late + 1032].indexCount == 1);
+        CHECK(commands[late + 3].indexCount == 3);
+        CHECK(commands[late + 1027].indexCount == 15);
+        CHECK(commands[late + 1027].instanceCount == 2);
+        vmaDestroyBuffer(vk.allocator(), copy, copy_memory);
+        CHECK(last.counts.visible == 3);
+        CHECK(last.counts.late == 2);
+        // The bit per chunk that shows.
+        std::vector<std::uint32_t> shown(visibility.bit_words(), 0);
+        shown[0] = 1u | 1u << 5;
+        shown[1029 / 32] |= 1u << (1029 % 32);
+        CHECK(std::vector<std::uint32_t>(visibility.seen().begin(), visibility.seen().end()) == shown);
+        CHECK(last.counts.hidden == 1);
+        CHECK(last.counts.triangles == (6 / 3 + 15 / 3 + 3 / 3) * 2);
+        // The counts come with what the slot's previous use was made with.
+        CHECK(last.sent == 100);
+        CHECK(last.frame == first_frame);
+    }
+    SUBCASE("Two-round culling misses nothing: first frames, a camera jump, a frame without its test") {
+        options.msaa = 1;
+        options.modern_lighting = true;
+        options.depth_prepass = true;
+        options.dither = false;
+        assets::Zone zone;
+        const auto panel = [&](const char* actor, const char* file, float half, float depth) {
+            auto& mesh = zone.objects[actor];
+            mesh.vertices = {{{-half, -half, 0}}, {{half, -half, 0}}, {{half, half, 0}}, {{-half, half, 0}}};
+            mesh.indices = {0, 1, 2, 0, 2, 3};
+            mesh.parts.push_back({0, 6, 0});
+            auto& mat = mesh.materials.emplace_back();
+            mat.frames = {file};
+            mat.two_sided = true;
+            std::array<std::byte, 4> pixel{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+            const auto png = encode_png_rgba(pixel, 1, 1);
+            const auto bytes = std::as_bytes(std::span(png));
+            zone.generated_files[file].assign(bytes.begin(), bytes.end());
+            auto& p = zone.placements.emplace_back();
+            p.actor = actor;
+            p.transform[3].z = depth;
+        };
+        // Reverse Z: the wide panel at 0.75 hides the small one at 0.5.
+        panel("wall", "wall.png", 0.6f, 0.75f);
+        panel("behind", "behind.png", 0.2f, 0.5f);
+        const glm::mat4 front(1.0f);
+        // The jump: x moves with the depth, so the wall leaves the view and the small panel stands in the middle.
+        glm::mat4 aside(1.0f);
+        aside[2][0] = 8.0f;
+        aside[3][0] = -4.0f;
+        game::ViewDistance view;
+        view.fog_start = 100.0f;
+        view.fog_end = 500.0f;
+        const glm::vec3 eye(0, 0, 2);
+        const auto lighting = [] {
+            auto l = render::classic_full_bright();
+            l.params.x = 1.0f; // the modern lighting, which has the pre-pass
+            return l;
+        }();
+        std::vector<std::byte> pixels;
+        std::size_t centre = 0; // of the last frame read
+        bool left_out = false;
+        const auto draw = [&](render::ZoneRenderer& renderer, const glm::mat4& vp, bool test) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            // Green where nothing is drawn: a block missing from the depth fails the colour pass's equal test.
+            vk.begin_scene(*frame, glm::vec4(0, 1, 0, 1));
+            renderer.draw_depth(*frame, vp, eye, view, 0);
+            if (test && renderer.gpu_visibility()) renderer.cull_opaque(*frame);
+            left_out = renderer.depth_late_pending();
+            renderer.draw_depth_late(*frame, vp, eye, view, 0);
+            renderer.draw(*frame, vp, eye, view, 0);
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> read, std::uint32_t w, std::uint32_t h) {
+                centre = (std::size_t{h / 2} * w + w / 2) * 4;
+                pixels = std::move(read);
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return pixels;
+        };
+        const auto reference = [&](const glm::mat4& vp) {
+            options.quality.culling = render::CullMode::Cpu;
+            vk.set_scene_options(options, shaders);
+            render::ZoneRenderer renderer(vk, zone, shaders);
+            renderer.set_lighting(lighting);
+            return draw(renderer, vp, true);
+        };
+        const auto front_reference = reference(front), aside_reference = reference(aside);
+        REQUIRE(front_reference != aside_reference);
+        // The small panel shows after the jump: the centre pixel is not the clear's green.
+        REQUIRE(aside_reference.size() > centre + 2);
+        REQUIRE(std::to_integer<unsigned>(aside_reference[centre + 1]) < 128u);
+        options.quality.culling = render::CullMode::Gpu;
+        vk.set_scene_options(options, shaders);
+        render::ZoneRenderer renderer(vk, zone, shaders);
+        renderer.set_lighting(lighting);
+        constexpr unsigned kFrames = 2 * render::VkContext::kFramesInFlight + 2;
+        for (unsigned i = 0; i < kFrames; ++i) CHECK(draw(renderer, front, true) == front_reference);
+        if (!renderer.gpu_visibility()) return; // no indirect draws on this card
+        const bool two_rounds = left_out;
+        CHECK(two_rounds);
+        for (unsigned i = 0; i < kFrames; ++i) CHECK(draw(renderer, aside, true) == aside_reference);
+        // Long enough that the small panel is no longer held as early.
+        constexpr auto kForgotten = render::kEarlyHold + render::VkContext::kFramesInFlight + 2;
+        for (unsigned i = 0; i < kForgotten; ++i) CHECK(draw(renderer, front, true) == front_reference);
+        // A wrong list and no test this frame: the blocks left out are drawn all the same.
+        CHECK(draw(renderer, aside, false) == aside_reference);
+        CHECK(left_out);
     }
     SUBCASE("Zone glass follows the camera across materials and repeated placements") {
         options.dither = false;
@@ -1079,7 +1230,8 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         {
             test::ScratchDir temporary("sky_shaders");
             directory = temporary.path();
-            for (const char* name : {"sky.vert.spv", "sky.frag.spv", "atmosphere.vert.spv", "clouds.comp.spv"})
+            for (const char* name : {"sky.vert.spv", "sky.frag.spv", "atmosphere.vert.spv", "clouds.comp.spv",
+                                     "cloud_mask.comp.spv", "sky_lut.comp.spv"})
                 std::filesystem::copy_file(shaders / name, directory / name);
             // The last stage fails. No half-initialised cache should reach the next attempt.
             CHECK_THROWS_AS(render::SkyRenderer(vk, sky, directory, nullptr, {}, &cache), std::runtime_error);

@@ -121,6 +121,7 @@ int ClientApp::run() {
         if (!display_.portable()) {
             scene_recorder_ = display_.make_resource<render::SceneRecorder>();
             shadow_recorder_ = display_.make_resource<render::SceneRecorder>(false);
+            sun_shadows_ = display_.make_resource<render::SunShadows>();
         }
     }
     // --bench (app/frame_bench.h): frames timed in the settled zone, one log line, then the client leaves as a
@@ -651,6 +652,7 @@ int ClientApp::run() {
                 sky_time_seen_ = tod;
             }
         }
+        lap.mark("sky clock");
         bool in_world = screen_ == Screen::InGame && player_ready_;
         // Character select and creation: clz with the model player at noon (app/client_app_pregame.cpp).
         update_pre_game(dt);
@@ -659,6 +661,7 @@ int ClientApp::run() {
             continue;
         }
         const bool pre_game = pre_game_scene();
+        lap.mark("pre-game");
         const float world_hour = pre_game ? 12.0f : sky_clock_.hour(t);
         float sky_hour = world_hour;
         if (in_world) {
@@ -675,6 +678,7 @@ int ClientApp::run() {
                 conn_->show_chat("The moon turns the color of blood.");
             blood_moon_ = blood;
         }
+        lap.mark("sky hour, environment");
         // Run weather before the mixer even when no frame will be drawn. The destination can send its initial
         // weather before scenery loads, so wait until the game is ready to consume it.
         const bool outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
@@ -701,6 +705,7 @@ int ClientApp::run() {
             weather_look_.update(weather_, dt, zone_id);
             weather_look_.flash *= game::screen_effect_scale(accessibility_.screen_effects);
         }
+        lap.mark("weather");
         if (audio_) {
             auto now_ms = static_cast<std::uint32_t>(t * 1000.0) + 1;
             if (in_world && conn_) {
@@ -716,6 +721,7 @@ int ClientApp::run() {
             audio_->set_focused(window_.focused());
             audio_->update(now_ms);
         }
+        lap.mark("audio");
         if (zone_particles_ && (in_world || pre_game)) {
             fire_lights_dirty_ |= zone_particles_->update(dt, camera_.position);
             if (fire_lights_dirty_ && zone_ && (zone_renderer_ || portable_zone_)) {
@@ -734,6 +740,7 @@ int ClientApp::run() {
                 fire_lights_dirty_ = false;
             }
         }
+        lap.mark("fire lights");
         if (switch_particles_ && in_world && conn_) {
             if (hidden_objects_.empty()) {
                 switch_particles_->reconcile(conn_->doors());
@@ -746,6 +753,7 @@ int ClientApp::run() {
             switch_particles_->update(dt, camera_.position);
         }
         if (spell_particles_ && in_world && conn_) spell_particles_->prepare();
+        lap.mark("particles");
         if (actor_emitters_ && (actor_renderer_ || portable_actors_) && ((in_world && conn_) || pre_game)) {
             // The reader is set when the zone's library changes, not every frame; it reads in the texture loader's job.
             if (emitter_reader_library_ != actor_library_) {
@@ -758,6 +766,7 @@ int ClientApp::run() {
             actor_emitters_->prepare();
             if (actor_glows_) actor_glows_->prepare();
         }
+        lap.mark("actor emitters");
         float brightness = (in_world || pre_game) && outdoor_light_ ? render::outdoor_brightness(sky_hour) : 1.0f;
         std::optional<game::SceneFogFrame> fog_frame;
         if (in_world || pre_game) {
@@ -767,6 +776,7 @@ int ClientApp::run() {
             // player (game::iso_view), so as much of the zone shows round them as in the other cameras.
             if (iso()) view_ = game::iso_view(view_, iso_focus_distance_);
         }
+        lap.mark("fog, view");
         const auto frame_light = [&] {
             game::SceneLightInput light;
             light.time_type = time_type_;
@@ -798,6 +808,7 @@ int ClientApp::run() {
                                       dt);
             modern_view = render::modern_view(view_, view_distance_, haze.extend);
         }
+        lap.mark("scene light, haze");
         const game::ViewDistance& lit = modern_view.view;
         const SceneFrame scene_frame{now, t, dt, sky_hour, brightness, haze_scale, in_world, pre_game, outdoor, modern,
                                      !fog_frame || fog_frame->sky, lit, haze, frame_light()};
@@ -805,6 +816,7 @@ int ClientApp::run() {
         update_view_area();
         for (auto& slot : previews_)
             if (slot.view) slot.view->prepare(dt);
+        lap.mark("view area, previews");
         // A frame not drawn (the background frame rate, or a minimised window) runs as one the GPU had no image for.
         const bool screenshot_frame = !opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1;
         const bool in_game = screen_ == Screen::InGame && player_ready_;
@@ -871,6 +883,7 @@ int ClientApp::run() {
             lap.mark("ImGui render");
             perf_ui_.mark(FramePhase::Record);
         };
+        perf_ui_.mark(FramePhase::Prepare);
         std::optional<render::FrameOutcome> outcome;
         try {
             outcome = display_.frame(cadence.due(pace, now) || screenshot_frame,

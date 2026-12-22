@@ -78,9 +78,10 @@ asks through `app/drawn_actors.h`, which either renderer's actors answer: the po
 renderer. Nameplates, missiles, the camera on a mount or sitting, `/facepick`, the ring's size and the effects on
 characters work the same with both. With modern
 lighting, `portable_effects.cpp` puts the shadow and reflection draws first and fills in `rhi::Effects`. The module
-(`src/render/d3d12/`) owns the device, the targets, the passes and presenting. It has sun shadows in four cascades, planar
-reflections, water that refracts the scene, the Vulkan renderer's sky, volumetric clouds, ambient occlusion, bloom, SMAA,
-FSR 1 and a temporal resolve that follows the camera, and hardware MSAA.
+(`src/render/d3d12/`) owns the device, the targets, the passes and presenting. It has sun shadows in four cascades,
+planar reflections, water that refracts the scene, the Vulkan renderer's sky (its atmosphere marched at each pixel,
+without the table), volumetric clouds (marched over the whole image), ambient occlusion, bloom, SMAA, FSR 1 and a
+temporal resolve that follows the camera, and hardware MSAA.
 
 What it leaves out or does more simply:
 
@@ -152,21 +153,24 @@ Both UI packs offer a rendering preset and individual overrides in Display. Rest
 The original preset keeps the experiments off. Presets leave the existing lighting mode, MSAA, depth prepass,
 ambient occlusion, clouds and upscaler choices alone.
 
-| Preset | Culling | Character detail | Modern lighting additions |
-| --- | --- | --- | --- |
-| Original | CPU | Full | None |
-| Economy | Adaptive | Stream textures, reduce distant animation rate | None |
-| Balanced | Adaptive | As Economy | Horizon AO and surface detail |
-| Cinematic | CPU | Stream textures, full animation rate | All except ray lighting |
+| Preset | Character detail | Modern lighting additions |
+| --- | --- | --- |
+| Original | Full | None |
+| Economy | Stream textures, reduce distant animation rate | None |
+| Balanced | As Economy | Horizon AO and surface detail |
+| Cinematic | Stream textures, full animation rate | All except ray lighting |
 
-In the configuration, `display.render_preset` accepts 0 through 3 in that order. `display.gpu_culling` takes
-0 for preset, 1 for CPU, 2 for adaptive and 3 for GPU. The other `display.` keys take 0 for preset, 1 for off
+In the configuration, `display.render_preset` accepts 0 through 3 in that order. No preset changes GPU culling:
+`display.gpu_culling` takes 1 for CPU, 2 for Adaptive (the default; 0 also means it) and 3 for GPU. It needs modern
+lighting, the depth prepass and single-sample depth; without one of them the CPU path runs. The other `display.` keys take 0 for preset, 1 for off
 and 2 for on. They are `actor_stream`, `animation_lod`, `horizon_ao`, `indirect_light`, `planar_water`,
 `light_shafts` (including cloud shadows), `surface_detail` (including plants and characters), `world_light`
 and `world_fx`. Only Cinematic enables the last two by default.
 The broker requires a separate process and session credentials. No preset starts it.
 
-Environment settings override those choices. The standalone viewer uses just the environment settings.
+Environment settings override those choices. The standalone viewer takes none of them from the configuration, only
+from the environment; without `HAILSTONE_GPU_CULL` it culls as the game does by default, Adaptive (`0` CPU, `1` GPU,
+`auto` Adaptive). Set `0` to repeat the measurements below that name CPU culling.
 For a comparison on Linux with a local game folder, use the same camera and time for each run.
 
 ```sh
@@ -179,9 +183,18 @@ HAILSTONE_GPU_CULL=1 HAILSTONE_LIGHTING_PLUS=1 HAILSTONE_ACTOR_STREAM=1 \
 
 `HAILSTONE_GPU_CULL=1` moves opaque zone colour draw selection to compute. It needs modern lighting, the depth
 prepass, single-sample depth, multi-draw indirect and indirect first instances. Other configurations keep CPU draws.
-The prepass, transparent surfaces, water and shadows still use the CPU path.
+Transparent surfaces, water and shadows still use the CPU path.
 
-The prepass supplies this frame's depth, including cutouts. The two reductions store the minimum reverse depth in
+**Two rounds** (with indirect draw counts). The pre-pass draws first only the blocks the last read result showed, or
+one at most 8 frames before it (`early_block`). The selection tests every block against that depth; what shows goes
+to the light and colour passes, and what shows and was not drawn also into a late list, which `draw_depth_late`
+draws into the depth right after ("zone depth late"). The first round's depth is never nearer than the final one,
+so it hides nothing that shows: a wrong first list (a turn, a jump) costs time, not pixels. The selection's result
+is 2 frames old. Without a result of the last 3 frames (a zone's or a try's first frames), without GPU culling, with
+MSAA or classic lighting, the pre-pass draws everything at once as before. `HAILSTONE_EARLY_CULL=off` turns the
+first round off; `stale` keeps the first result for ever, to test a wrong list.
+
+The pre-pass supplies this frame's depth, including cutouts. The two reductions store the minimum reverse depth in
 8 by 8 and 64 by 64 pixel tiles. A clear pixel prevents that tile from hiding geometry. Each chunk tests the view
 planes, its placement's distance band including the fade, and the tiles under its projected bounds. Near-plane
 intersections and very large rectangles skip occlusion. With indirect draw counts, the renderer splits each material into
@@ -189,9 +202,21 @@ consecutive runs of at most 1,024 chunks or the device's indirect draw limit, wh
 packs each run in order. Submitting the runs in that order preserves depth ties. Without indirect counts or with
 more than 65,535 runs, rejected draws have zero instances and calls split at the device's limit. The CPU skips materials that drew nothing in the prepass.
 
-With `HAILSTONE_GPU_CULL=auto`, four alternating 60-frame CPU and GPU windows skip the first 12 frames each.
-GPU selection must beat CPU selection by over 3% in mean frame time with at least 80 valid samples per path.
-The renderer holds the result for 1,800 frames before sampling again. VSync and frame caps can mask a speedup.
+**Adaptive** (`HAILSTONE_GPU_CULL=auto`, `render/cull_choice.h`) picks the CPU or the GPU each frame from triangle
+counts, not frame times, so it works at a frame cap and with VSync. The selection's cost, in triangles of one pass, is
+`0.018 x pixels + 5.8 x chunks`, from Umbral at 4K on an RX 7900 GRE (0.122 ms with 40,803 chunks, 0.32 ns a hidden
+triangle; on other cards the constants are a guess). The triangles saved are the hidden ones times the passes that draw
+them: 2 where the zone's light pass ran, else 1. With two rounds the pre-pass saves them too, weighed 0.6 of a pass,
+and the second round adds `3.1 x chunks` to the cost.
+
+- While off, nothing is tried until the pre-pass's triangles times the passes reach twice the cost.
+- A try uses the GPU until its first counts arrive, about 3 frames. It stays on if what was hidden reaches twice the
+  cost. A try with no counts after 8 frames has failed.
+- After a failed try or turning off, the next try waits 2 seconds, or 0.25 seconds once the load is 1.25 times that of the failed one.
+- While on, 30 results in a row under 1.25 times the cost turn it off.
+- A zone too small to ever pay (its whole pre-pass at 1280 x 720) makes no visibility buffers.
+
+Switching changes no pixel. The log names each change at info level, with the triangles sent and kept.
 The triangle counter comes from the previous use of the same frame slot, so it lags a moving camera.
 
 ### Character detail
@@ -414,7 +439,7 @@ population and did not exercise a dense group of players.
 | GPU, split runs with animation LOD and character streaming | 3.383 | 3.762 | 5.615 | 757.3 |
 
 Splitting the work cut the selection pass from 0.080 to 0.033 ms. CPU culling still gave the lowest
-mean frame time and GPU allocation here, so it remains the default.
+mean frame time and GPU allocation here, so it was the default until Adaptive took its place.
 
 ## Shared GPU textures (experimental, Windows and Linux)
 
@@ -559,8 +584,9 @@ Physical collision and camera sweeps still use the full set.
      with `display.ao_half` ("Modern lighting: ambient occlusion", Half size);
    - the bloom (`draw_bloom`): six half-size RGBA16F levels, 13-tap `shaders/bloom_down.frag` down (Karis-weighted on
      the first), `shaders/bloom_up.frag`'s 3 x 3 tent back up;
-   - `shaders/post.frag` over the swapchain image: AO, bloom (at `display.bloom` x 8 %), exposure, tonemap, sRGB
-     encode, grade, dither; with SMAA into a picture of its own first, which SMAA's passes then smooth into the
+   - the sun shafts, when the frame has them ("Sky: god rays and the cloud layer" below);
+   - `shaders/post.frag` over the swapchain image: AO, bloom (at `display.bloom` x 8 %), shafts, exposure, tonemap,
+     sRGB encode, grade, dither; with SMAA into a picture of its own first, which SMAA's passes then smooth into the
      swapchain (SMAA, below).
 
    Rendering stays open on the swapchain image for the UI (`ui::ImGuiLayer::render`).
@@ -705,6 +731,30 @@ every label and name call does nothing.
 The labels are on whenever the extension is. They are constant strings, so recording them formats and allocates
 nothing; a frame records a few dozen, or one per job when recorded on the workers. They change neither the picture
 nor what the validation layer reports.
+
+### Zone viewer: a tour of many stops
+
+`--tour FILE` draws many stops in one zone viewer run, so the zone is loaded once for all of them. It needs `--zone`,
+`--frame-dt` and the Vulkan renderer. One stop a line, `#` starts a comment:
+
+```
+TAG  X Y Z  YAW PITCH  HOUR  FRAMES  MODE  [stand] [pan=D] [fly=X,Y,Z] [shots=20,40,80]
+```
+
+- `MODE` `time` logs the stop as `--frames FRAMES` does (add `--gpu-timing` for the passes), between `tour: TAG begins`
+  and `tour: TAG ends`.
+- `MODE` `shot` saves `TAG.png` at the last frame, or `TAG-n.png` for each `n` in `shots=`, without dither. It is the
+  picture `--frames n` saves.
+- `stand`, `pan` and `fly` work as `--stand`, `--pan` and `--fly`. Everything else (size, shadows, upscaler) is one
+  choice for the run.
+
+Each stop starts as a new run does: the viewer makes the sky, particle and flora renderers again, drops the kept
+shadows and every history, and holds the clock until the temporal jitter and the 8-frame patterns are at their start.
+Plants still grow on worker threads, so a picture with grass can differ by whole plants from run to run, a still one
+too among trees at 40 frames; a tour and a single run do not reach the same plants (compare with `--no-grass`). Adaptive
+GPU culling and the zone's light pass choose anew at each stop. Two things carry from stop to stop or are missing: a
+texture pack's streamed detail mips stay, and `HAILSTONE_FSR3_TIMING` logs no FSR 3.1 passes. Time and picture such
+stops one a run. Ray lighting is refused.
 
 ### Zone viewer: a crowd
 
@@ -1237,6 +1287,8 @@ pixel is shaded once.
 
 - The pre-pass uses the colour pass's alpha test and discards every pixel `zone.frag` does (the isometric cut-away
   included); `zone.vert`'s position is `invariant`. Otherwise depths and edges would disagree between passes.
+- A draw for which that shader would decide nothing (no alpha test, no fading level of detail, no isometric cut this
+  frame; `ZoneRenderer::depth_is_solid`) is drawn with no pixel shader, and all such draws go first.
 - Zone geometry only: water stays out; objects, flora and characters keep their single pass.
 - The colour pass comes after the opaque objects, characters and spawn boxes (`ZoneRenderer::colour_after_opaque`):
   where they cover the zone, its equal test fails and the zone is not shaded there. Not where WLD details blend over
@@ -1278,9 +1330,12 @@ Lamp Light (either UI pack) switches it at once (the scene targets are made agai
   (`sphere_screen_share`, the rectangle its points can project to), a dynamic light at 0.15 of a lamp
   (`zone_light_work`): in the single pass a lamp costs the zone row 0.05 to 0.08 ms for each screen it covers (the
   light grid's loop and its shadow look-ups), a carried or spell light 0.005 to 0.01 ms. The sum is about the lamps an
-  average pixel loops over. The pass starts at 2 and stops below 1.5; between them it keeps the last frame's choice, so
-  a view on the edge does not switch back and forth, and a choice holds for at least a second (the sum can jump by a
-  whole lamp when a lamp's sphere reaches the camera's plane). Where it is skipped the light is exactly the single
+  average pixel loops over. The pass draws the zone's lit triangles once more (about 0.25 ns each), so the sum it
+  needs grows with them: 2.5 plus 60 for each triangle a pixel, the triangles being what the GPU kept where it chose
+  the frame's chunks, else the pre-pass's. Running, it stays down to three quarters of that; between the two it keeps
+  the last frame's choice, so a view on the edge does not switch back and forth, and a choice holds for at least a
+  second (the sum can jump by a whole lamp when a lamp's sphere reaches the camera's plane). A zone's first frame,
+  before any pre-pass, leaves it off. Where it is skipped the light is exactly the single
   pass's; the frame it switches, the picture steps by what the coarse rate changes (below). The log says when it
   switches, with the sum, and the viewer's `--frames` run ends with how many timed frames ran it. Coarse Lamp Light is
   the switch for the whole of it: there is no setting of its own.
@@ -1288,8 +1343,9 @@ Lamp Light (either UI pack) switches it at once (the scene targets are made agai
   it, RX 7900 GRE): Umbral Plains' forest weighs 0.56 (1.16 with 4 carried lights) and the pass costs 0.51 to 0.55 ms
   more than it saves; West Commonlands 5.6, 0.03 ms more; the Bazaar without its crowd 3.5, 0.20 ms less, with 40
   carried lights 9.5, 0.43 ms less; East Freeport at night 10, 0.37 ms less (with a crowd of 60, 0.19 ms); the Plane
-  of Knowledge at night 17.6, 0.05 ms less; Greater Faydark at night 25.9, 0.21 ms less. The sum does not say how much
-  the pass costs, which grows with the zone's triangles (0.09 ms in the Bazaar, 0.55 ms in the forest).
+  of Knowledge at night 17.6, 0.05 ms less; Greater Faydark at night 25.9, 0.21 ms less. What the pass costs grows with
+  the zone's triangles (0.09 ms in the Bazaar, 0.55 ms in the forest): in Jaggedpine's village, 8.6 lamps a pixel over
+  3.3 million triangles, it loses 0.71 ms, and there the sum it needs is 27.5.
 - The upscaler does not matter. Under FSR 1, TAA, FSR 3.1 or an add-on upscaler the pass runs at the render size
   (the target is made again with the scene targets when the render scale or the window changes), with the frame's
   jittered projection, so the colour pass reads light shaded under its own jitter. The motion vectors and the reactive
@@ -1670,7 +1726,11 @@ Direct3D 12 draws the same plants with the same shaders ("Direct3D 12" above). W
 plants give the temporal resolve no motion of their own.
 
 They take the terrain's colour with `*INHERITVERTEXCOLOR`, write depth in the scene's opaque part, shrink into the
-ground over the reach's last fifth, and cast no shadows.
+ground over the reach's last fifth, and cast no shadows. Drawn on the main thread (in the viewer, or inline in the
+client without `display.parallel_record`), the work is timed as frame sections: Vulkan's grass tiles, grass plants,
+grass upload and grass draw; Direct3D 12 and OpenGL time grass tiles and grass plants, their upload and draw being
+in the renderer module. With `display.parallel_record` the client records Vulkan grass on a worker and adds no grass
+sections.
 
 **Bending** (Hailstone's own): a plant's top bends out and down from the feet of spawns in it, more the nearer: the
 eight spawns nearest the camera within 150 units, each round itself by 0.7 of its size, 3 to 12 units. A spawn more
@@ -1684,7 +1744,7 @@ Both are Hailstone's, on the Options window's sliders and the gamepad pack's Gra
   share of plants is kept by the square of the distance (`render::flora_keep`: a quarter at 800, a ninth at 1,200),
   the same ones each frame, so the far ring costs about what the near circle does.
 - **Grass Density** (`display.grass_density`): 25 to 300 %, 100 by default. It scales the tufts each of the lawn's
-  three draws gives a patch (`render::lawn_lod_blades`: 49, 16 and 9 at 100 %, 147, 48 and 27 at 300 %; at least
+  three levels gives a patch (`render::lawn_lod_blades`: 49, 16 and 9 at 100 %, 147, 48 and 27 at 300 %; at least
   one). Blades keep their width: less is sparser and cheaper, more thicker and dearer. Other plants are not thinned.
 
 Blades are made in the vertex shader: memory is the same at any density; GPU time roughly doubles from 100 to 300 %.
@@ -1773,12 +1833,20 @@ just beside it. This keeps the tufts visible even at 25% density. They sway with
 rib and lights the two sides of the fold differently. The rib and fold fade as the blade narrows on screen.
 Light comes through the blade against the sun. Blades cast no shadow.
 
+Only the isometric camera's cut throws blade pixels away, so the lawn has two pipelines (`render::lawn_needs_cut`):
+without the cut its shader has no `discard`, and the card can hide blades behind blades before shading them. The
+Direct3D 12 renderer keeps the one with the `discard`.
+
 #### Zone flora: the lawn's distance levels
 
 No lawn change happens at a line as the camera moves (`render::kLawnLods`, `lawn_blades`).
 
 - A patch's tufts come in a fixed low-discrepancy order, so any first few cover its square evenly. At 100% density
   all 49 stand within 40 units, thinning to 16 at 90 units and 9 at 250. The survivors widen to keep the cover.
+- The patches are drawn in nine steps by distance (`render::kLawnSteps`: ends at 40, 52, 64, 76, 90, 130, 180 and
+  250 units, and beyond). A step draws only the tufts that can stand at its near end (`lawn_step_blades`), so far less
+  vertex work goes to tufts that have already shrunk away. Under classic lighting with Vulkan the shader does not have
+  the camera for its distance, so each step draws all of its level's tufts.
 - The draw and the shader use the same distance to the patch centre. Only the last tuft shrinks as the count
   falls between whole numbers. At each switch the surviving tufts stand at full height, subject to the usual
   thinning at a path or the edge of the view.
@@ -1791,6 +1859,15 @@ No lawn change happens at a line as the camera moves (`render::kLawnLods`, `lawn
 The lawn costs about 0.4 ms a frame at the default reach (South Karana, a mid-range AMD card).
 
 #### Zone flora: where it grows
+
+**Large zones.** A grower keeps at most `kMaxFloraPieces` (2 million) triangles or parts of them, and holds up to
+`kLandFloraPieces` of those for the land past the edge. Smooth Ground can make more than that of a zone's grass
+textures, so the pieces are then taken from the finest of its coarser levels that fits (`Zone::draw_terrain_levels`;
+the log says the level). Every plant still stands on the full ground (level 0): on a coarser level it takes the height
+and slope of the level 0 ground under it, no farther up or down than the level's measured error there. A plant that
+finds no ground within that is dropped (counted at debug). Far ground may be drawn up to about a rendered pixel off
+level 0 ("Far Smooth Ground is drawn coarser"). Where even the coarsest level is too large, every mesh gives its
+share of triangles and the log warns: the grass is thinner all over rather than missing from part of the zone.
 
 It grows on level ground (45 degrees by default) of a drawn, opaque or cut-out surface, not in or on water or lava.
 
@@ -2057,10 +2134,14 @@ Plants keep the foot, bend and flutter in the same four floats that other vertic
 detail batch's bounds or an animation node. Negative w marks the latter uses. Positions, both UVs and these
 shared values stay full precision.
 
-Meshoptimizer reorders triangles for vertex cache reuse within each opaque chunk of at least 32 triangles, or
-once per opaque instanced draw. It leaves blended and additive triangles in order. After the merged shadow
-indices are appended, one remap puts vertices in first-use order and drops unused vertices. The zone's source
-meshes, collision and picking are unchanged.
+Meshoptimizer reorders triangles for vertex cache reuse within each opaque chunk of at least 32 triangles, or once
+per opaque instanced draw, the ranges spread over up to 4 threads. It leaves blended and additive triangles in
+order. After the merged shadow indices are appended, one remap puts vertices in first-use order and drops unused
+vertices. The zone's source meshes, collision and picking are unchanged.
+
+Before the chunks are built, vertices with the same 60 bytes become one (`first_equal_vertex`, on up to 4 threads
+split by the bytes' hash): Smooth Ground gives every source triangle vertices of its own. Sorted alpha draws keep
+theirs, as their chunks are cut by vertex number. The zone log gives the count before and after.
 
 Sharing adds draws per material. The batching estimate keeps the original 80-byte vertex weight so the smaller
 GPU layout does not expand previously shared meshes. To keep small props in the merged batches, a model needs at least four copies
@@ -2076,11 +2157,29 @@ effects still see every placement.
 Each pass draws only chunks whose box can reach its view (`render/culling.h`); a run of kept chunks is one
 `vkCmdDrawIndexed`. Draw order and push constants are unchanged.
 
-- **The scene:** the camera's frustum.
-- **The sun's cascades:** each cascade's clip volume (its box already reaches `kShadowCasterReach` towards the light,
-  and there is no depth clamp, so the volume is exactly what can land in the layer).
+- **The scene:** the camera's frustum. A classic region's detail layer is also left out past its reach
+  (`render/detail_reach.h`): `zone.vert` gives it alpha 0 at every vertex once the camera is 600 units, or
+  `FogEnd x 1.414` where that is less, outside its batch's box (x plus y). The CPU makes the same test on the box
+  round a chunk's batches, with 1 unit of margin.
+- **The sun's cascades:** each cascade's clip volume, cut down to its scissor ("Modern lighting: shadows"). Its box
+  already reaches `kShadowCasterReach` towards the light, and there is no depth clamp, so the volume is exactly what
+  can land in the scissor.
 - **The cover and water maps**: their square of the zone round the camera, through their depth range.
 - **The lights' cubes:** the opaque chunks in the light's sphere, on the face's side of it.
+
+#### Far Smooth Ground is drawn coarser
+
+`render/ground_levels.h`. Vulkan only: the Direct3D 12 and OpenGL renderers draw level 0. Each 128-unit block with
+refined ground carries its indices three times: Smooth Ground's full mesh (level 0) and two coarser levels of it
+(`assets::Zone::draw_terrain_levels`). Each frame a block takes the coarsest level that lies off level 0 by at most
+one rendered pixel (`HAILSTONE_GROUND_PIXELS`; 0 draws level 0 everywhere), going coarser only at 0.9 of that. With
+the eye in the block's box it is level 0, and a block under a detail layer stays at level 0 as long as the layer can
+show (by the distance over the ground, as the layer fades), as the layer repeats level 0's triangles.
+
+The pre-pass, light, colour and mirror passes and the sun's cascades take the block's level, on the CPU
+(`draw_chunks`) and in the GPU culling (`zone_visibility.comp`, a level a block in binding 5). The cover map and the
+lights' cubes take level 0, as they outlive the frame. A far cascade kept from earlier frames can hold a level up to
+4 frames old. Water, cut-outs, detail layers and placed models have no levels.
 
 #### Culling: cover and water map redraws
 
@@ -2101,20 +2200,51 @@ of submission order or additions to the model catalog.
 
 #### Culling: kept sun cascades
 
-With `display.shadow_keep` (on by default; the Options window's Keep Far Shadows in either UI pack switches it from the next frame, and the viewer's `--no-shadow-keep` turns it off), the two far sun cascades are
-not drawn every frame (`render::ShadowCascadeCache`, render/shadows.h):
+With `display.shadow_keep` (on by default; the Options window's Keep Sun Shadows in either UI pack switches it from the
+next frame, and the viewer's `--no-shadow-keep` turns it off), a sun cascade is drawn only when its picture changes
+(`render::SunShadows`, render/sun_shadow_pass.h; `render::ShadowCascadeCache`, render/shadows.h). In between it keeps its
+map and the view it was drawn with, and the shaders read it with that view. A map is drawn again:
 
-- Cascades 0 and 1 are drawn every frame, cascade 2 every second frame and cascade 3 every fourth, never both in one
-  frame. In between, a far cascade keeps its map and the view it was drawn with, and the shaders read it with that
-  view.
-- A kept cascade is drawn early when what the camera now reads of it falls outside the scissor its map was drawn in
-  (less the read margin, "Modern lighting: shadows"), the light has turned more than about a quarter of a degree, or
-  the zone, the shadow map or its size changed. A frame without shadows draws them all next time.
-- The far cascades' views are 8 % wider than their slices (`kShadowCascadePadding`), and their scissors as much wider
-  than what the view reads, so walking or turning slowly does not draw them early (a full turn a second draws them
-  sooner than the whole map would need). Their texels are that much larger.
-- Moving casters (characters, swinging doors) in the far cascades move in steps: at 144 frames a second, the farthest
-  cascade's shadows change 36 times a second.
+- When what the camera now reads of it falls outside the scissor its map was drawn in (less the read margin, "Modern
+  lighting: shadows"). Cascades 2 and 3 have views 8 % wider than their slices (`kShadowCascadePadding`) and scissors as
+  much wider; their texels are that much larger. Cascades 0 and 1 keep their texels and get the room in the scissor
+  alone (`kShadowKeepRoom`, 3.7 % of the map at each edge).
+- When the zone, the shadow map or its size changed, after a frame that was recorded and never run, or when an animated
+  cut-out of the zone shows its next frame (all four). A frame without shadows draws them all next time.
+- When what stands in it changes: the placed objects in the view the map was drawn with (their models, places and
+  cut-out frames). From a change on, the cascade counts as busy for 60 frames (`kShadowSettleFrames`).
+- While something in it moves (busy: a character where they are not drawn apart, an object that changed, a plant swaying in the wind, a part of an
+  animated object): cascades 0 and 1 every frame, cascade 2 every second and cascade 3 every fourth, never both far ones
+  on their turn in one frame; and once more when it has stopped or left. A busy cascade 0 or 1 has no room in its
+  scissor. Moving casters far off so move in steps (at 144 frames a second, the farthest 36 times a second).
+- When the light has turned more than about a quarter of a degree (all of them, as when the moon takes over).
+- Cascade 3, whenever the light has turned at all, every fourth frame as when busy: its texels are so coarse that a
+  redraw after a longer wait changes many shadow edges at once, which shows as a pulse.
+- Cascades 0 to 2 otherwise when the light has turned far enough to move the shadow of a 100 unit caster by a quarter
+  texel (`shadow_sun_step`; with the sun 45 degrees high and 144 frames a second, every 5th, 10th and 26th frame). Only
+  the map that is most over its limit is drawn in a frame, so a shadow's edge lags the sun by about a quarter texel,
+  more when several wait. It waits a frame more while cascade 3 is drawn for the sun.
+- Any cascade after `kShadowKeepFrames` (240), in that same one-a-frame turn.
+
+The viewer logs at its end how often each cascade was drawn and why ("sun shadows: cascade ..."), and what the
+characters cost: passes a frame by kind and texels saved and put back.
+
+#### Culling: characters over the kept maps
+
+A character moves every frame, so it would keep its cascade busy. Instead the world is kept in the map and the
+characters are drawn over it (`render::ShadowMovers`, render/shadows.h):
+
+- Each character's sphere (the one it is culled by, `kPointShadowOccluderPad` added) gives a rectangle of the map on a
+  16 texel grid (`shadow_touch_rect`). Its draws are scissored to it, so nothing is written that is not saved.
+- Under each rectangle the world's depth is saved in one more layer of the shadow map (`kUnderLayer`, a quarter a
+  cascade) and put back before the characters are drawn again: every frame in cascades 0 and 1, every second in cascade
+  2, every fourth in cascade 3, and after each drawing of the world. Characters that stand still are not saved again.
+- A frame's order: put back, draw the worlds that are due (without characters), save, draw the characters over them.
+- When the rectangles of a cascade do not fit its quarter or cover more than a sixteenth of the map (a crowd at the
+  camera), it counts as busy and is drawn whole, for 30 frames on. Maps under 512 texels a side always do.
+
+`HAILSTONE_SHADOW_MOVERS` in the environment, to compare pictures against: `0` makes characters busy again; `redraw`
+draws the world again on each turn instead of putting it back, so a still camera must give the same picture.
 
 #### Culling: merged shadow chunks
 
@@ -2182,9 +2312,22 @@ Where the stack is drawn:
 In the modern lighting the plain skies (sky 1 normal, 2 desert, 4 cottony; `SkyRenderer::has_atmosphere`) draw an
 atmosphere instead of their painted dome (`shaders/atmosphere.frag`):
 
-- single Rayleigh and Mie scattering, 16 steps along the view ray and 6 towards the sun; more haze in the desert;
+- single Rayleigh and Mie scattering, 16 steps along the view ray and 6 towards the sun; more haze in the desert
+  (`shaders/sky_scatter.glsl`);
 - ozone absorption (`kOzone`), without which a green-yellow band shows at the horizon and in twilight;
 - by night a dark blue floor and twinkling stars turning about the sky's pole.
+
+**The table** (`render/sky_lut.h`, `shaders/sky_lut.comp`; after Hillaire 2020): the march is not run at every pixel.
+Each frame 64 x 128 texels are worked out for the sun where it stands, and the sky reads them once a pixel.
+
+- Across is the cosine of the view's bearing from the sun's, down the square root of its height (more rows near the
+  horizon).
+- It keeps the Rayleigh and Mie sums apart, without their phase functions, which are applied at each pixel: the glow
+  round the sun stays as sharp as before.
+- The light left along the sun's and the moon's directions is the same for the whole screen (`atmosphere.vert`).
+- Against the march at each pixel the table is within 0.6 % by day (`tests/sky_lut_test.cpp`, on the CPU).
+- Without the table (it could not be made) the sky marches at each pixel; the viewer's `--sky-march` forces that, to
+  compare.
 
 **The sky's path** (this client's own; the original's is not traced): sun, moon and stars turn about a pole 35 degrees
 over the northern horizon (`render::sky_pole`, world +X is north, -Y east; `game/coords.h`). The sun rises due east at
@@ -2230,8 +2373,17 @@ The atmosphere draws its own sun and moon instead of the sky's sprites:
 
 #### Sky: god rays and the cloud layer
 
-God rays: `VkContext::set_sun_shafts` lets `shaders/post.frag` march 40 steps from each pixel toward the sun over the
-depth. They fade over half a screen past the screen's edge and go with a storm.
+God rays: with `VkContext::set_sun_shafts`, two passes at a quarter of the scene's size on each side run before
+post, and only in frames whose shafts have some strength (GPU row "sun shafts"). `shaders/sky_cover.frag` keeps the
+share of sky in each 4 x 4 block of the depth; `shaders/sun_shafts.frag` marches 40 steps over that from each texel
+toward the sun, and `shaders/post.frag` adds the result in the sun's colour. They fade over half a screen past the
+screen's edge and go with a storm.
+
+The Direct3D 12 renderer has no such passes: its post pass is `post.frag` built with `HAILSTONE_SHAFT_MARCH`
+(`cmake/D3D12Shaders.cmake`), which marches over the full-size depth.
+
+Marching in post.frag over the full-size depth cost 0.7 to 0.96 ms at 3840 x 2053 on an RX 7900 GRE with the sun in
+view (scattered reads that miss the cache); the two passes' own row is 0.06 to 0.08 ms there.
 
 The painted cloud layer, keyed by its red channel, and the cloud patches are lit by `render::cloud_light`; the sun and
 moon sprites stay. The other skies (the planes', Luclin's, red, grey) keep their painted layers.
@@ -2267,6 +2419,15 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
     reprojected from last frame. A fresh pixel blends in at a fifth (jitter averages out over about a second).
   - The history is thrown away (`render::cloud_history_stale`) when the sun or moon jumps more than 0.02 radians, the
     storm by more than 0.1, or the wind by more than 0.5 km.
+- **Only where sky shows** (after Schneider, "The Real-time Volumetric Superstorms of Horizon Forbidden West", GDC
+  2022): the march waits for the zone's depth pre-pass, and `shaders/cloud_mask.comp` marks the 8x8 tiles of the cloud
+  image (16x16 scene pixels) under which any pixel is still sky, and the tiles round them. The others are not marched,
+  and a history read that would weigh a texel of a tile unmarked last frame is marched anew. Not with MSAA, without the
+  pre-pass, in the isometric camera or with the clouds' ground shadow (`RenderQuality::atmosphere`): there every tile
+  is marched, before the scene, as `render::cloud_mask_usable` says.
+  Where it would not pay it is left out too (`render::CloudMaskChoice`): the mask pass counts its marked tiles, read
+  back two frames later without a wait, and above 45 % of them the march goes back before the scene until a count under
+  40 %, masking every 32nd frame to count again.
 - **Into the sky:** `shaders/atmosphere.frag` puts the clouds in front of the sky, stars, sun and moon. Far clouds
   thin out (exp(-distance / 45 km)); lightning lights them twice as much as clear air.
 - **Measured:** about 0.5 ms a frame over the painted clouds at 1280x720 on a mid-range GPU. The viewer's `--pan D`
@@ -2581,7 +2742,11 @@ The player's carried light and the spells' brightest have slots of their own (`r
 - They match the scene's light list exactly (the shaders match by position): the carried light at chest height, then
   the spells in range scored as the zone's lights are.
 
-With no cache, their live cube is drawn whole every frame (zone chunks in reach and characters): they cost the most.
+With no cache, their live cube is drawn whole (zone chunks in reach and characters) every frame the light's sphere
+touches the view, so they cost the most. Outside the view it is not drawn (`render::point_shadow_in_view`, with the
+image's own camera shake and jitter): only the main view reads the cubes, and no pixel of it is in the light's reach.
+The cube is drawn again in the first frame the sphere touches the view, before the scene reads it, so the picture is
+the same.
 
 The player is left out of its own light's cube. A spell's caster is unknown where the light is made, so a spell's cube
 leaves out every character whose bounds hold the light. Characters and objects read them like any shadowed light.
@@ -3004,6 +3169,10 @@ Sampled with a 1.5-texel normal offset and a 3 x 3 filtered comparison (taken as
 `shaders/shadow_filter.glsl`, after Castaño 2013), fading over the last 15 %, it multiplies the sun term. The light
 cubes use the same filter.
 
+A zone caster without an alpha test (`ZoneRenderer::shadow_is_solid`) is drawn into the cascades, the cover map and the
+water map with no pixel shader: `zone_shadow.frag` would keep every texel, and without it the card writes depth without
+launching a wave. The lights' cubes keep one pipeline, as their shader writes the depth.
+
 Each cascade's casters are drawn only inside a scissor (`ShadowCascades::scissor`, `VkContext::set_shadow_scissors`):
 the rectangle of the cascade's map that the view can read. It is the rectangle round the slice's eight corners (the
 view's edges widened by the temporal upscaler's jitter; the first cascade also from the camera on, for the air's
@@ -3013,7 +3182,9 @@ away, and the 1.5 texels a bilinear lookup reaches. The map round the slice's bo
 is not, so the scissor holds about half of the texels (in a forest the casters' shader runs fall to 48 %); the rest
 keep the clear value, and no shader reads them: only the zone, characters, objects, plants and lawn look the sun's
 shadow up, each at a point of the view (the water's mirror reads no shadow). The fit, the texel snapping and the
-views are unchanged, so the texels read hold the same depths. The cover and water maps take their whole layers.
+views are unchanged, so the texels read hold the same depths. The casters are also culled by the view cut down to
+that rectangle (`shadow_rect_view`), so a chunk, character or object whose texels would all be thrown away is not
+drawn. The cover and water maps take their whole layers.
 
 #### Modern lighting: ambient occlusion
 
@@ -3476,15 +3647,19 @@ bloom and upscalers, so they all see the fogged picture.
 - `shaders/zone_fog_up.frag` then blends it over the scene at full size. Each pixel takes its four nearest texels by
   their bilinear weights over (0.02 + the depth difference as a share of its own depth)^2 (`zone_fog_up_weights`,
   `kZoneFogUpTolerance`). A near trunk's edge therefore keeps its own fog, not the far land's behind it. A pixel of a
-  thin near shape that none of the four texels landed on, such as a leaf tip against the sky, takes the fog of the
-  nearest of them. Against a full-size march (same build, 1600 x 900), a few hundred pixels per frame like that
-  differed by more than 24 / 255; 99 % differed by at most 1.
-- Nothing within `kZoneFogClear` (300 units) of the camera is fogged, so a pixel whose line of sight ends inside it is
-  skipped, and a longer one starts at the first step that can reach past it. Neither changes the picture.
+  thin near shape past the clear distance that none of the four texels landed on, such as a leaf tip against the sky,
+  takes the fog of the nearest of them. Against a full-size march (same build, 1600 x 900), a few hundred pixels per
+  frame like that differed by more than 24 / 255; 99 % differed by at most 1.
+- Each line of sight is marched only over the stretch that can hold fog (`shaders/zone_fog_span.glsl`): past
+  `kZoneFogClear` (300 units), which is never fogged; past the clear distance across the ground, how far round the
+  camera the field has no fog (`ZoneFogClear`, worked out once per zone by a distance transform); and under the bank's
+  highest top (the highest floor + 450). The steps' places stay, so the picture does not change. The blend skips pixels
+  nearer than the clear distance; there the one difference is a thin near shape none of its texels landed on, which
+  took the far land's fog before and takes none now.
 - The colour is the haze's 1.35 times as bright (`kZoneFogLift`), with its sun glow (as `apply_haze`).
 - The field is uploaded with each new zone's land.
 
-At 2560 x 1440 (RX 9060 XT, zone viewer, 2026-12) the march costs 0.25 ms in qeytoqrg and 0.39 ms in qeynos2, and the blend over the scene 0.05 to 0.07 ms. The full-size march it replaced cost 0.97 and 1.54 ms. The performance window shows them as "zone fog (half size)" and "zone fog (over the scene)".
+At 2560 x 1440 (RX 9060 XT, zone viewer, 2026-12, before the march was limited to where the fog can be) the march costs 0.25 ms in qeytoqrg and 0.39 ms in qeynos2, and the blend over the scene 0.05 to 0.07 ms. The full-size march it replaced cost 0.97 and 1.54 ms. The performance window shows them as "zone fog (half size)" and "zone fog (over the scene)".
 
 `display.zone_fog` (Options, Zone Edge Fog) turns it off; the viewer takes `--no-zone-fog`, and logs the field and the
 distance past the zone's terrain at the camera.
@@ -3496,8 +3671,9 @@ facets (`assets/ground_refine.h`): a deliberate difference from the original, th
 
 `Zone::terrain` stays as loaded for collision and everything else that must agree with the server's geometry. The
 refined copy goes into `Zone::draw_terrain` (with
-`draw_terrain_source`, the terrain triangle each drawn one was cut from), used by the zone renderer and the zone
-flora.
+`draw_terrain_source`, the terrain triangle each drawn one was cut from), used by the zone renderer, the visual
+collision mesh and the zone flora. Each keeps copies of its own, so the load frees the refined copy once they have
+read it (`release_drawn_ground`); a later reader fails rather than use the coarse ground.
 
 - **Ground:** the solid, opaque triangles of the classic (WLD) terrain meshes. Not cut-outs, translucent or invisible
   surfaces, passable ones (water), heightmap tiles or EQG meshes.
@@ -3526,6 +3702,24 @@ flora.
   least 1/S form a regular inner grid; each edge's samples are stitched to the grid's side along it.
 - An edge's samples are counted and evaluated from its lower welded corner, so both triangles on it make the same
   points bit for bit and no crack opens.
+
+#### Smoothed ground: levels
+
+The same ground is also kept in two coarser index lists over the same vertices (`Zone::draw_terrain_levels`), for
+drawing it far away ("Far Smooth Ground is drawn coarser" above).
+
+| Level | What |
+|---|---|
+| 0 | as above |
+| 1 | every edge in half as many segments |
+| 2 | the file's own triangles |
+
+- A source triangle belongs to the 128-unit cell of its flat centroid, from its corners as the file has them
+  (`assets/zone_cell.h`); a cell is drawn at one level.
+- An edge between two cells keeps level 0's segments at every level, so neighbours fit whatever their levels.
+- Vertex attributes are linear over the source triangle, so a coarser level moves the shape, not the shading.
+- `Zone::draw_terrain_error` holds how far level 0 lies off each level over each terrain triangle, measured as the
+  zone loads: the largest distance from a level 0 vertex to the level's surface there.
 
 ## Mesh tangents
 
@@ -4126,7 +4320,7 @@ labels.
 | `display.depth_prepass` | 0, 1 | 0 | zone's opaque geometry depth-only first, then coloured with depth test equal (Depth Pre-pass); from the next frame; modern only; viewer `--depth-prepass` |
 | `display.zone_light` | off, 1x1, 2x1, 2x2 | off | zone's own light in a pass of its own at this shading rate, the sun and textures at full rate (Coarse Lamp Light; 1x1 for comparing, not offered); applied at once; needs the depth pre-pass, MSAA off and a GPU with fragment shading rate; any upscaler; modern only; viewer `--zone-light` |
 | `display.actor_lamps` | exact, fast | fast | zone lamps on characters: every lamp at every pixel, or the far lamps without a shadow summed once per character and frame, the near and shadowed ones per pixel (Character Lamp Light); applied at once; modern only; viewer `--actor-lamps` |
-| `display.shadow_keep` | 0, 1 | 1 | the far sun cascades kept between frames, drawn every second and fourth frame ("Culling: kept sun cascades"; Keep Far Shadows); from the next frame; viewer `--no-shadow-keep` |
+| `display.shadow_keep` | 0, 1 | 1 | the sun cascades kept between frames, drawn when their picture changes ("Culling: kept sun cascades"; Keep Sun Shadows); from the next frame; viewer `--no-shadow-keep` |
 | `display.distance_blur` | 0, 1 | 1 | far distance's slight blur; modern only |
 | `display.horizon_hills` | 0, 1 | 1 | land round an outdoor zone past its edges (Horizon hills); modern only; viewer `--no-horizon` |
 | `display.relief` | 0, 1 | 1 | a texture pack's height maps drawn in relief (Ground Relief, "Relief"); modern only; switched at once; viewer `--no-relief` |
@@ -4162,7 +4356,7 @@ labels.
 | `display.color_grade` | 0, 1 | 1 | modern lighting's colour grade by time of day, weather and zone (Colour grade); viewer `--no-grade` |
 | `display.lighting` | classic, smooth, modern | modern | low to high (Smooth classic lighting); `render/scene_lighting.h`; `/lighting` switches; `enhanced` read as modern |
 | `display.window_mode` | windowed, borderless, fullscreen | windowed | borderless: a window over the whole display at the desktop's mode; fullscreen: exclusive at `display.resolution` |
-| `display.resolution` | WxH | the desktop's | fullscreen mode (the display's closest); in a window, the Options window's Resolution sets the window's size |
+| `display.resolution` | WxH | the desktop's | fullscreen mode (the display's closest; with none chosen, or a scaled Wayland desktop's own pixels, the desktop's mode as borderless); in a window, the Options window's Resolution sets the window's size |
 | `display.vsync` | off, on, adaptive | on | present mode: immediate (else mailbox), FIFO, FIFO relaxed; FIFO when the surface lacks one |
 | `display.max_fps` | -1, 0, 10 .. 1000 | 0 | frame cap; 0 none, -1 Auto (note 3) |
 | `display.background_fps` | -1, 0, 1 .. 1000 | 30 | frame cap while another window has the focus (note 4) |

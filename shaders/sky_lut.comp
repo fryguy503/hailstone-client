@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// This frame's table of the modern sky's scattering (render/sky_lut.h), for the sun where it now stands.
+
+#include "sky_scatter.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in; // render/sky_lut.cpp kGroupSize
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D u_rayleigh;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_mie;
+
+layout(push_constant) uniform Push {
+    vec4 to_sun; // w: haze in the air (Mie scale)
+} pc;
+
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    vec3 sun = sky_lut_sun(normalize(pc.to_sun.xyz));
+    vec3 rayleigh, mie;
+    sky_sums(sky_lut_direction(texel), sun, pc.to_sun.w, rayleigh, mie);
+    imageStore(u_rayleigh, texel, vec4(rayleigh, 0.0));
+    imageStore(u_mie, texel, vec4(mie, 0.0));
+}

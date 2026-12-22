@@ -27,9 +27,10 @@ std::uint64_t handle_bits(Handle handle) {
 }
 
 constexpr std::array<const char*, kShadowLayers> kShadowLayerLabels{
-    "sun cascade 0", "sun cascade 1", "sun cascade 2", "sun cascade 3", "cover map", "water map",
+    "sun cascade 0", "sun cascade 1", "sun cascade 2", "sun cascade 3", "cover map", "water map", "under the characters",
 };
-static_assert(kShadowCascades == 4 && kCoverLayer == 4 && kWaterLayer == 5, "kShadowLayerLabels names each layer");
+static_assert(kShadowCascades == 4 && kCoverLayer == 4 && kWaterLayer == 5 && kUnderLayer == 6,
+              "kShadowLayerLabels names each layer");
 
 } // namespace
 

@@ -1041,8 +1041,8 @@ local function graphicsTab()
       "Sun and moon shadows (modern lighting). Higher is sharper and slower.")
     combo("light_shadows", "Point Light Shadows", { "Off", "1", "2", "3", "4", "5", "6", "7", "8" },
       "How many nearby lights can cast shadows at once in Modern lighting, including carried lights and spells.")
-    check("shadow_keep", "Keep Far Shadows",
-      "Redraws the sun's two farthest shadow ranges every second and fourth frame instead of every frame, and at once when the view turns or moves past them (modern lighting). Faster; moving shadows far off update in small steps. Applies at once.")
+    check("shadow_keep", "Keep Sun Shadows",
+      "The sun's shadows are redrawn when something in them changes (modern lighting). Applies at once.")
     slider("shadow_clip_plane", "Shadow Clip Plane", 0, 100,
       function(v) return string.format("%d (%d units)", v, v * 5 + 10) end,
       "How far from the camera characters cast shadows (the original's advanced display setting; /shadows on <n>).")
@@ -1109,7 +1109,7 @@ local function graphicsTab()
       "Works out the contact shadows at half size: faster at high resolutions, and a little softer (modern lighting).")
     check("distance_blur", "Distance Blur", "Softens the far distance a little (modern lighting).")
     combo("render_preset", "Rendering preset", { "Original", "Economy", "Balanced", "Cinematic" }, "Applies with Apply or at the next start. Individual choices override the preset.")
-    combo("gpu_culling", "GPU culling", { "Preset", "CPU", "Adaptive", "GPU" }, "Applies with Apply or at the next start. GPU culling needs modern lighting, the depth pre-pass and single-sample depth.")
+    combo("gpu_culling", "GPU culling", { "Adaptive", "CPU", "GPU" }, "Adaptive: the GPU skips scenery hidden behind other scenery, where that saves time. It needs modern lighting, the depth pre-pass and single-sample depth; without them the CPU draws as usual. Applies with Apply or at the next start.", { 2, 1, 3 })
     combo("actor_stream", "Character streaming", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
     combo("animation_lod", "Distant animation LOD", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")
     combo("horizon_ao", "Horizon AO", { "Preset", "Off", "On" }, "Applies with Apply or at the next start. Individual choices override the preset.")

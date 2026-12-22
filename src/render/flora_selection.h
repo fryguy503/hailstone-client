@@ -53,6 +53,10 @@ struct FloraPush {
 };
 static_assert(sizeof(FloraPush) == 128);
 
+// Whether the isometric camera's cut acts this frame (lighting.glsl reveal_discard): only then does the lawn's shader
+// need its discard.
+bool lawn_needs_cut(const SceneLighting& lighting);
+
 class FloraSelection {
 public:
     static constexpr std::uint32_t kMaxPlants = 262144; // a frame's, nearest first (10 MB of instances a frame)
@@ -86,20 +90,22 @@ public:
     void set_pushers(std::span<const glm::vec4> pushers);
 
     // This frame's plants within reach() of `camera` into `out`: the pictured ones first, then the lawn's patches by
-    // level (kLawnLods). `coverage`: past kFloraReach a kept plant shrinks by its share (the modern lighting's
+    // step (lawn_step). `coverage`: past kFloraReach a kept plant shrinks by its share (the modern lighting's
     // materials); `lawn`: the lawn is drawn at all.
     struct Selected {
         std::uint32_t plants = 0; // the pictured ones, from 0
-        std::array<std::uint32_t, kLawnLods.size()> lawn_first{}, lawn_count{};
+        std::array<std::uint32_t, kLawnStepCount> lawn_first{}, lawn_count{};
         std::uint32_t total = 0;
     };
+    // `sections`: time the parts in the main thread's frame sections (off where a recording worker calls it).
     Selected select(const glm::mat4& view_proj, const glm::vec3& camera, bool coverage, bool lawn,
-                    std::span<FloraPlant> out);
+                    std::span<FloraPlant> out, bool sections = true);
     // The frame buffer: the classic lighting's one light, the pushers and the cutout's sample count (0: a hard cut).
     FloraFrame frame(const SceneLighting& lighting, bool modern, std::uint32_t samples) const;
-    // The push block at `seconds` (and the last frame's), lod for the lawn's draw `level` (unset for the plants).
+    // The push block at `seconds` (and the last frame's); a lawn step's draw sets its lod (unset for the plants).
     FloraPush push(const glm::mat4& view_proj, double seconds, double seconds_before) const;
-    LawnLod lawn_lod_of(std::size_t level) const;
+    // The blades and segments of the lawn's draw of `step` (lawn_draw_blades, at Grass Density).
+    LawnLod lawn_draw_of(std::size_t step, bool same_eye) const;
     void wait_idle() { growth_.wait_idle(); } // tests and still captures: the tiles growing now
     std::size_t growing() const { return growth_.growing_count(); }
 
@@ -121,7 +127,7 @@ private:
     std::vector<glm::vec4> pushers_;
     CoverSource cover_;
     std::vector<std::pair<float, std::uint32_t>> near_tiles_;
-    std::array<std::vector<FloraPlant>, kLawnLods.size()> lawn_;
+    std::array<std::vector<FloraPlant>, kLawnStepCount> lawn_;
     // Last: stopped and joined first as this goes.
     FloraGrowth<Grown> growth_{kGrowInFlight};
 };

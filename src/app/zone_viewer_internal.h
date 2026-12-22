@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/view_tour.h"
 #include "app/zone_viewer.h"
 #include "app/viewer_crowd.h"
 #include "assets/zone.h"
@@ -129,6 +130,8 @@ hailstone::game::SceneFogFrame viewer_environment(hailstone::game::SceneFog& sce
 hailstone::game::SceneLight viewer_light(const hailstone::game::ZoneFogInput& viewer_fog, float sky_hour,
         const hailstone::assets::Zone& zone, const hailstone::game::SceneFogFrame& fog_frame);
 
-int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone, platform::WindowDesc desc);
+// `tour`: --tour's stops, empty without it.
+int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone,
+                     platform::WindowDesc desc, const std::vector<app::TourStop>& tour);
 
 } // namespace hailstone::app::viewer

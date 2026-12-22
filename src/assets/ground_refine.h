@@ -16,7 +16,11 @@
 //   seam with a wall or a cut-out) it stays the file's straight edge and is not cut, so the refined ground meets the
 //   rest of the zone without cracks. The curve's offset from the flat triangle is held within `max_offset`, so feet
 //   and the server's spawn heights (measured on the flat ground) stay where they meet the drawn ground.
+// - Levels: the same ground again in two coarser index lists over the same vertices (Zone::draw_terrain_levels): every
+//   edge in half as many segments, and the file's own triangles. An edge between two cells (assets/zone_cell.h) keeps
+//   level 0's segments at every level, so neighbouring cells fit whatever levels they are drawn at.
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +40,7 @@ struct GroundRefineOptions {
     float tolerance = 0.05f;         // units: the most a segment may cut through the curve
     float max_offset = 1.0f;         // units: the most the drawn ground leaves the flat triangle
     std::uint32_t max_segments = 8;  // a side, a power of two
+    bool levels = true;              // make the coarser levels too
 };
 
 struct GroundRefineStats {
@@ -43,10 +48,19 @@ struct GroundRefineStats {
     std::size_t curved_edges = 0;
     std::size_t triangles = 0;        // drawn in their place
     float max_offset = 0.0f;          // the most a drawn vertex leaves its flat triangle
+    std::array<std::size_t, Zone::kCoarseGround> coarse_triangles{}; // drawn in their place at levels 1 and 2
 };
 
-// Fills zone.draw_terrain and zone.draw_terrain_source from zone.terrain (cleared first). Leaves both empty when the
-// zone has no ground to refine.
+// Fills zone.draw_terrain, zone.draw_terrain_source, zone.draw_terrain_levels and zone.draw_terrain_error from
+// zone.terrain (all cleared first). Leaves them empty when the zone has no ground to refine.
 GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options = {});
+
+// Gives back the memory of the smoothed ground. Call once everything that reads it has: the zone renderer, the
+// visual collision mesh (game::CollisionMesh::build_visual) and the zone flora (add_zone_flora), which all keep
+// copies of their own. A zone loaded again is refined again.
+void release_drawn_ground(Zone& zone);
+
+// For those readers: throws std::logic_error after release_drawn_ground freed a smoothed ground.
+void require_drawn_ground(const Zone& zone);
 
 } // namespace hailstone::assets

@@ -17,6 +17,7 @@
 #include "render/temporal.h"
 #include "render/scene_abi.h"
 #include "render/scene_device.h"
+#include "render/shadows.h"
 #include "render/zone_renderer.h"
 
 namespace hailstone::app {
@@ -106,9 +107,12 @@ public:
             }
             actors_->set_lighting(lighting);
             actors_->prepare(*frame_, draws);
-            if (lighting.shadow_params.x > 0.0f)
+            if (lighting.shadow_params.x > 0.0f) {
+                render::ShadowMoverPlan every_cascade;
+                render::ShadowMovers{}.plan_whole((1u << render::kShadowCascades) - 1u, every_cascade);
                 pipeline_.services().record_shadow_maps(vk_, *frame_, nullptr, false, zone_.get(), actors_.get(), nullptr,
-                                           (1u << render::kShadowCascades) - 1u, false, false, nullptr);
+                                           &every_cascade, false, false, nullptr);
+            }
         };
         const auto reflection = [&] {
             vk_.set_temporal_view(camera.view(), plain_proj);
@@ -124,6 +128,7 @@ public:
             if (!zone_ || !modern || !scene_.viewer->scene.depth_prepass) return;
             zone_->draw_depth(*frame_, vp, camera.position, view, t);
             if (zone_->gpu_visibility()) zone_->cull_opaque(*frame_);
+            zone_->draw_depth_late(*frame_, vp, camera.position, view, t);
         };
         const auto colour = [&] {
             if (zone_) zone_->draw(*frame_, vp, camera.position, view, t,

@@ -273,6 +273,8 @@ void usage() {
         "                     (no higher than its z)\n"
         "  --no-clouds        viewer: the painted clouds, not the volumetric ones (--lighting modern;\n"
         "                     display.volumetric_clouds)\n"
+        "  --sky-march        viewer: the atmosphere marched at each pixel, not read from its table (--lighting\n"
+        "                     modern)\n"
         "  --no-zone-fog      viewer: no fog bank past the zone's edge (--lighting modern; display.zone_fog)\n"
         "  --tree-detail PCT  viewer: replacement models' levels of detail reach PCT %% as far (display.tree_detail)\n"
         "  --view-distance X  with --lighting modern: draw X times further than the original, into haze (2.5)\n"
@@ -333,6 +335,10 @@ void usage() {
         "                     save); with --frame-dt and --frames, a clip to make a video of (ffmpeg)\n"
         "  --fly X Y Z        viewer: the camera flies X Y Z units a second (with --frame-dt, frame N of one run\n"
         "                     and N+1 of another are two frames of the flight: flicker in motion)\n"
+        "  --tour FILE        zone viewer (Vulkan) with --frame-dt: many stops in one run, one a line (\"#\" comments):\n"
+        "                     TAG X Y Z YAW PITCH HOUR FRAMES time|shot [stand] [pan=D] [fly=X,Y,Z]\n"
+        "                     [shots=20,40]; a time stop logs as --frames (add --gpu-timing), a shot stop saves\n"
+        "                     TAG.png (or TAG-N.png) without dither\n"
         "  --pan D            viewer: the camera turns D degrees a second (positive to the left; with --frame-dt,\n"
         "                     the sky's clouds carried over from frame to frame as the view turns)\n"
         "  --crowd N          viewer, --lighting modern: N NPCs (at most 1000) in rows in front of the camera, drawn\n"
@@ -524,6 +530,8 @@ Options parse_args(int argc, char** argv) {
             o.stand = true;
         } else if (arg("--no-clouds")) {
             o.no_clouds = true;
+        } else if (arg("--sky-march")) {
+            o.sky_march = true;
         } else if (arg("--no-zone-fog")) {
             o.no_zone_fog = true;
         } else if (arg("--tree-detail")) {
@@ -740,6 +748,9 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--pan")) {
                 need(1);
                 o.pan = std::strtof(argv[++i], nullptr);
+            } else if (arg("--tour")) {
+                need(1);
+                o.tour = argv[++i];
             } else if (arg("--crowd")) {
                 need(1);
                 o.crowd = std::clamp(std::atoi(argv[++i]), 0, hailstone::app::kMaxCrowd);
@@ -876,7 +887,10 @@ int main(int argc, char** argv) {
     std::filesystem::path log_written;
     try {
         Options opts = parse_args(argc, argv);
-        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty() && opts.batch.jobs.empty();
+        error_dialog = opts.frames == 0 && opts.bench_frames == 0 && opts.screenshot.empty() && opts.batch.jobs.empty() &&
+                       opts.tour.empty();
+        if (!opts.tour.empty() && (opts.zone.empty() || !opts.model.codes.empty() || !opts.batch.jobs.empty()))
+            throw std::runtime_error("--tour needs --zone and does not go with a model viewer.");
         // The data folder (platform/paths.h) is the Hailstone folder itself. One that cannot hold the settings (a
         // read-only folder, an EverQuest folder) stops the start with a message: nothing is ever written elsewhere.
         if (std::string problem = platform::data_dir_problem(); !problem.empty()) {
@@ -962,7 +976,7 @@ int main(int argc, char** argv) {
             b.heading = opts.model.heading;
             return app::run_model_batch(b, *viewer_renderer);
         }
-        opts.scene.quality = render::quality_from_environment();
+        opts.scene.quality = render::viewer_quality();
         if (!opts.model.codes.empty()) {
             auto m = opts.model;
             m.game_dir = opts.game_dir;

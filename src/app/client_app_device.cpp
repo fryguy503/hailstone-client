@@ -209,6 +209,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
             if (browser_) web_textures_ = display_.make_scene<ui::WebTextures>();
             scene_recorder_ = display_.make_resource<render::SceneRecorder>();
             shadow_recorder_ = display_.make_resource<render::SceneRecorder>(false);
+            sun_shadows_ = display_.make_resource<render::SunShadows>();
         })) return;
 
     // The scene. Character select loads its own again on its next frame (pre_game_loaded_ is false); a zone is
@@ -248,6 +249,7 @@ void ClientApp::release_scene_resources() {
     spawn_renderer_.reset();
     scene_recorder_.reset();
     shadow_recorder_.reset();
+    sun_shadows_.reset();
     zone_fog_build_.reset();
     zone_fog_field_ = {};
     ui_.release_device();

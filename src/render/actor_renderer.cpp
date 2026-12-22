@@ -1802,15 +1802,16 @@ void ActorRenderer::upload_lighting(const FrameInfo& frame) {
     lamp_records_frame_ = write_lamp_records(frame) ? std::optional(vk_.frames_begun()) : std::nullopt;
 }
 
-void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
-    draw_layer(frame, cascade, nullptr, 0);
+void ActorRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade, bool apart) {
+    draw_layer(frame, cascade, nullptr, 0, apart);
 }
 
 void ActorRenderer::draw_reflection(const FrameInfo& frame, const glm::mat4& vp, float height) {
     if (mirror_pipeline_) draw_layer(frame, 0, &vp, height);
 }
 
-void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height) {
+void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, const glm::mat4* mirror, float height,
+                               bool apart) {
     if (!shadow_pipeline_ || prepared_.empty()) return;
     VkCommandBuffer cmd = frame.cmd;
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
@@ -1827,12 +1828,23 @@ void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, co
     if (!bind_view(frame, view)) return;
     ActorPush pc{};
     pc.material.y = 1.0f; // opacity
-    // Only the spawns that can reach the cascade (its clip volume, as the zone's chunks), with the sphere the lights'
-    // cubes test them by.
-    const Frustum frustum = frustum_from(view.view_proj);
+    // Only the spawns that can reach the cascade (its clip volume cut down to its scissor, as the zone's chunks), with
+    // the sphere the lights' cubes test them by.
+    const Frustum frustum = frustum_from(
+        mirror ? view.view_proj
+               : shadow_rect_view(view.view_proj, vk_.shadow_scissor(cascade), vk_.shadow_size()));
     for (const auto& p : prepared_) {
         if (!p.gpu || (shadow_reach_ > 0.0f && glm::length(p.center - shadow_from_) - p.radius > shadow_reach_)) continue;
         if (!box_in_frustum(frustum, sphere_box(p.center, p.radius))) continue;
+        if (apart) {
+            // Nothing outside the rectangle that is saved under this instance: it could not be put back.
+            const ShadowRect r = shadow_touch_rect(view.view_proj, p.center, p.radius + kPointShadowOccluderPad,
+                                                   vk_.shadow_scissor(cascade), vk_.shadow_size());
+            if (!r.width || !r.height) continue;
+            const VkRect2D scissor{{static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y)},
+                                   {r.width, r.height}};
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+        }
         bool bound = false;
         // A part's index range [first, first + count), pushed with its texture and alpha test.
         const auto draw_range = [&](std::size_t part_index, std::uint32_t first, std::uint32_t count) {
@@ -1864,6 +1876,21 @@ void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, co
             draw_range(part_index, part.first_index, part.index_count);
         }
     }
+}
+
+bool ActorRenderer::casts_in(const Frustum& view) const {
+    return shadow_pipeline_ && std::any_of(prepared_.begin(), prepared_.end(), [&](const Prepared& p) {
+        return p.gpu && (shadow_reach_ <= 0.0f || glm::length(p.center - shadow_from_) - p.radius <= shadow_reach_) &&
+               box_in_frustum(view, sphere_box(p.center, p.radius));
+    });
+}
+
+void ActorRenderer::list_casters(const Frustum& view, std::vector<glm::vec4>& out) const {
+    if (!shadow_pipeline_) return;
+    for (const Prepared& p : prepared_)
+        if (p.gpu && (shadow_reach_ <= 0.0f || glm::length(p.center - shadow_from_) - p.radius <= shadow_reach_) &&
+            box_in_frustum(view, sphere_box(p.center, p.radius)))
+            out.emplace_back(p.center, p.radius + kPointShadowOccluderPad);
 }
 
 bool ActorRenderer::any_in_reach(const glm::vec3& light, float radius, std::span<const float> occluder) const {

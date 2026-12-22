@@ -59,6 +59,7 @@ struct Options {
     bool stand = false;           // --stand: the camera at eye height on the highest floor under --pos
     bool no_zone_fog = false; // --no-zone-fog: no fog past the zone's edge (render/zone_fog.h)
     bool no_clouds = false; // --no-clouds: the painted cloud layer, not the volumetric clouds (render/cloud_renderer.h)
+    bool sky_march = false; // --sky-march: the atmosphere marched at each pixel (render::SkyFrame::march)
     float tree_detail = 1.0f;                     // --tree-detail PCT: display.tree_detail, as a scale
     float flora_distance = 400.0f;                // --flora-distance: how far the viewer draws the flora
     float grass_density = 100.0f;                 // --grass-density: how thick the lawn is, percent
@@ -85,6 +86,7 @@ struct Options {
     float frame_dt = 0.0f; // > 0: the clock moves this many seconds a frame, not with the wall clock
     glm::vec3 fly{0.0f};   // viewer: the camera moves this many units a second (--fly)
     float pan = 0.0f;      // viewer: the camera turns this many degrees a second to its left (--pan)
+    std::string tour;      // viewer: a file of stops, drawn one after the other (--tour, app/view_tour.h)
     int crowd = 0;         // viewer: --crowd N, N NPCs drawn by the client's spawn path (app/viewer_crowd.h); 0 none
     int crowd_lights = 0;  // viewer: --crowd-lights N, the first N of them carry a light; 0 none
 };

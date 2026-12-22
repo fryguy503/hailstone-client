@@ -23,6 +23,7 @@ class ParticleRenderer;
 class SceneRecorder;
 class SpawnRenderer;
 class SpellFxRenderer;
+class SunShadows;
 class TargetRingRenderer;
 class WeatherRenderer;
 class WorldDecalRenderer;
@@ -57,6 +58,7 @@ struct SceneServices {
     virtual std::unique_ptr<ObjectRenderer> create(std::type_identity<ObjectRenderer>, VkContext& vk, const Path& shaders) const = 0;
     virtual std::unique_ptr<UploadBatch> create(std::type_identity<UploadBatch>, VkContext& vk) const = 0;
     virtual std::unique_ptr<SceneRecorder> create(std::type_identity<SceneRecorder>, VkContext& vk, bool scene = true) const = 0;
+    virtual std::unique_ptr<SunShadows> create(std::type_identity<SunShadows>, VkContext& vk) const = 0;
     virtual std::unique_ptr<ActorRenderer> create(std::type_identity<ActorRenderer>, VkContext& vk,
         std::shared_ptr<const assets::CharacterLibrary> library, const Path& shaders,
         std::unique_ptr<ActorRenderer::Kept> kept = nullptr, bool scene = true) const = 0;

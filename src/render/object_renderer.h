@@ -40,6 +40,8 @@ namespace hailstone::game { struct ViewDistance; }
 
 namespace hailstone::render {
 
+struct Frustum;
+
 // The first pass writes depth (including cutouts). Glass and glows must
 // blend after every opaque occluder, including characters and grass.
 enum class ObjectPhase { All, Opaque, Translucent };
@@ -116,6 +118,9 @@ public:
     // What draw_shadow draws into the cover map, as a number that changes when it does: the casters in the map's box
     // (from the last set_lighting), their models and where they stand.
     virtual std::uint64_t cover_signature() const;
+    // The same for what draw_shadow draws into a cascade with view volume `view`: the casters in it, their models,
+    // where they stand and the frames their animated cut-outs show.
+    std::uint64_t shadow_signature(const Frustum& view) const;
     // Whether a prepared instance reaches within `radius` of `light`; and those that do into face `face` of the
     // light's shadow cube (render/point_shadows.h), between VkContext::begin_point_shadow and end_point_shadow.
     bool any_in_reach(const glm::vec3& light, float radius) const;

@@ -1,17 +1,31 @@
 // render/zone_fog.h: the fog bank past the zone's edge, from the land's field.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <vector>
 
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+
 #include "render/horizon.h"
 #include "render/zone_fog.h"
 
 using namespace hailstone;
 using render::HorizonTriangle;
+
+// The march's span (shaders/zone_fog_span.glsl), compiled here with GLM.
+namespace fog_span {
+using glm::length;
+using glm::max;
+using glm::min;
+using glm::vec2;
+using glm::vec3;
+#include "../shaders/zone_fog_span.glsl"
+} // namespace fog_span
 
 namespace {
 
@@ -170,4 +184,99 @@ TEST_CASE("zone fog: the upsample shader's tolerance is render::kZoneFogUpTolera
     const auto at = text.find("const float kTolerance = ");
     REQUIRE(at != std::string::npos);
     CHECK(std::stof(text.substr(at + 25)) == doctest::Approx(render::kZoneFogUpTolerance));
+}
+
+namespace {
+
+// A level zone with a bay cut into its east side.
+render::ZoneFogField bay_zone() {
+    std::vector<HorizonTriangle> tris;
+    add_ground(tris, 0.0f, 0.0f, 2000.0f, 2000.0f, 20.0f,
+               [](float x, float y) { return x >= 900.0f && y >= 700.0f && y < 1300.0f; });
+    return fog_of(tris);
+}
+
+} // namespace
+
+TEST_CASE("zone fog: the clear distance holds no fog, and reaches far in the middle of a zone") {
+    CHECK(level_zone(20.0f).valid());
+    const auto level = render::zone_fog_clear(level_zone(20.0f));
+    CHECK(level.at({1000.0f, 1000.0f}) >= 700.0f);
+    for (const auto& fog : {level_zone(20.0f), bay_zone()}) {
+        REQUIRE(fog.valid());
+        const auto clear = render::zone_fog_clear(fog);
+        int reaching = 0;
+        bool none_inside = true;
+        for (int i = 0; i < 500; ++i) { // 25 x 20 points over the zone
+            const glm::vec2 p(static_cast<float>(i % 25) * 81.3f + 3.0f, static_cast<float>(i / 25) * 101.7f + 7.0f);
+            const float free = clear.at(p);
+            if (free <= 0.0f) continue; // 0 promises nothing: by the edge the point itself may have fog
+            ++reaching;
+            for (int k = 0; k < 16; ++k) {
+                const float angle = static_cast<float>(k) * 0.3926991f;
+                for (float share : {0.25f, 0.5f, 0.75f, 0.999f}) {
+                    const glm::vec2 q = p + glm::vec2(std::cos(angle), std::sin(angle)) * (free * share);
+                    if (render::zone_fog_density(fog, {q.x, q.y, fog.floor_at(q)}) != 0.0f) none_inside = false;
+                }
+            }
+        }
+        CHECK(none_inside);
+        CHECK(reaching > 200);
+    }
+}
+
+TEST_CASE("zone fog: no clear distance past the zone's terrain, outside the field or without one") {
+    const auto fog = level_zone(20.0f);
+    REQUIRE(fog.valid());
+    const auto clear = render::zone_fog_clear(fog);
+    CHECK(clear.at({2400.0f, 1000.0f}) == 0.0f);
+    CHECK(clear.at({fog.lo.x - 100.0f, 1000.0f}) == 0.0f);
+    CHECK(render::zone_fog_clear(render::ZoneFogField{}).at({1000.0f, 1000.0f}) == 0.0f);
+}
+
+TEST_CASE("zone fog: the march over its span alone lets as much through as the whole march") {
+    const auto fog = bay_zone();
+    REQUIRE(fog.valid());
+    const auto clear = render::zone_fog_clear(fog);
+    CHECK(fog_span::kClear == render::kZoneFogClear);
+    // (The CPU's density has no swell: this bank's top is lower than the shader's, which needs kZoneFogSwell.)
+    const float z_top = fog.floor_lo + fog.floor_range + render::kZoneFogTop + render::kZoneFogSwell +
+                        render::kZoneFogSoft;
+    // In the zone, at its edge, past it, and over the bank.
+    const glm::vec3 eyes[] = {{500.0f, 1000.0f, 26.0f}, {1990.0f, 300.0f, 26.0f}, {2400.0f, 1000.0f, 26.0f},
+                              {1000.0f, 1000.0f, z_top + 500.0f}};
+    const glm::vec3 dirs[] = {{1.0f, 0.0f, 0.0f},   {1.0f, 0.3f, 0.2f},  {-1.0f, 1.0f, -0.1f}, {1.0f, 0.0f, -0.6f},
+                              {0.0f, -1.0f, 0.02f}, {0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, -1.0f}};
+    for (const glm::vec3& eye : eyes)
+        for (const glm::vec3& toward : dirs) {
+            const glm::vec3 dir = glm::normalize(toward);
+            const float past = fog.distance_at(glm::vec2(eye));
+            const float free = past > 0.0f ? 0.0f : clear.at(glm::vec2(eye));
+            const float reach = render::kZoneFogReach;
+            const glm::vec2 span = fog_span::zone_fog_span(dir, eye.z, z_top, free, reach);
+            REQUIRE_FALSE(std::isnan(span.x));
+            REQUIRE_FALSE(std::isnan(span.y));
+            const float n = static_cast<float>(render::kZoneFogSteps);
+            const int first = static_cast<int>(std::sqrt(span.x / reach) * n);
+            const int past_last = static_cast<int>(std::ceil(std::sqrt(span.y / reach) * n));
+            const int last = std::min(render::kZoneFogSteps, past_last);
+            float tau = 0.0f;
+            if (span.x < span.y)
+                for (int i = first; i < last; ++i) {
+                    const float s0 = static_cast<float>(i) / n, s1 = static_cast<float>(i + 1) / n;
+                    const float sm = (s0 + s1) * 0.5f;
+                    tau += render::zone_fog_density(fog, eye + dir * (reach * sm * sm), eye, past) * reach *
+                           (s1 * s1 - s0 * s0);
+                }
+            CHECK(std::exp(-tau) ==
+                  doctest::Approx(render::zone_fog_transmittance(fog, eye, eye + dir * reach)).epsilon(1e-5));
+            // Nothing is left out: no density before the span or after it.
+            bool outside_clear = true;
+            for (int i = 0; i <= 400; ++i) {
+                const float t = reach * static_cast<float>(i) / 400.0f;
+                if (span.x < span.y && t >= span.x && t <= span.y) continue;
+                if (render::zone_fog_density(fog, eye + dir * t, eye, past) != 0.0f) outside_clear = false;
+            }
+            CHECK(outside_clear);
+        }
 }

@@ -6,12 +6,14 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
 #include "assets/zone_flora.h"
+#include "core/frame_sections.h"
 #include "core/log.h"
 #include "render/lighting_plus.h"
 #include "render/scene_lighting.h"
@@ -153,6 +155,7 @@ FloraRenderer::~FloraRenderer() {
     vk_.wait_idle();
     if (pipeline_) vkDestroyPipeline(d, pipeline_, nullptr);
     if (lawn_pipeline_) vkDestroyPipeline(d, lawn_pipeline_, nullptr);
+    if (lawn_cut_pipeline_) vkDestroyPipeline(d, lawn_cut_pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
     if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
     if (set_layout_) vkDestroyDescriptorSetLayout(d, set_layout_, nullptr);
@@ -166,7 +169,7 @@ void FloraRenderer::set_distant(bool show) { selection_.set_distant(show); }
 void FloraRenderer::regrow(glm::vec2 lo, glm::vec2 hi) { selection_.regrow(lo, hi); }
 
 std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
-                                  double seconds, const SceneLighting& lighting, bool modern) {
+                                  double seconds, const SceneLighting& lighting, bool modern, bool sections) {
     const auto& flora = zone_.flora;
     if (flora.empty() || !pipeline_) return 0;
     if (seconds_frame_ != vk_.frames_begun()) {
@@ -178,16 +181,19 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
     auto* out = static_cast<GpuPlant*>(mapped_[frame.frame_slot]);
     const bool materials = modern && vk_.scene_options().quality.materials;
     const auto picked = selection_.select(view_proj, camera, materials, lawn_pipeline_ != VK_NULL_HANDLE,
-                                          std::span<GpuPlant>(out, kMaxPlants));
+                                          std::span<GpuPlant>(out, kMaxPlants), sections);
     const std::uint32_t count = picked.plants, total = picked.total;
     if (total == 0) return 0;
+    std::optional<core::frame_sections::Lap> lap;
+    if (sections) lap.emplace();
     vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuPlant) * total),
              "flush flora instances");
     lighting_buffers_->write(frame.frame_slot, &lighting, sizeof(SceneLighting));
     const FloraFrame ff = selection_.frame(lighting, modern, materials ? static_cast<std::uint32_t>(vk_.scene_samples()) : 0u);
     frame_buffers_->write(frame.frame_slot, &ff, sizeof(ff));
-    VkCommandBuffer cmd = frame.cmd;
     Push pc = selection_.push(view_proj, seconds, seconds_before_);
+    if (lap) lap->mark("grass upload");
+    VkCommandBuffer cmd = frame.cmd;
     VkDeviceSize offset = 0;
     VkDescriptorSet sets[2] = {sets_[frame.frame_slot], vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
@@ -198,16 +204,19 @@ std::uint32_t FloraRenderer::draw(const FrameInfo& frame, const glm::mat4& view_
         vkCmdDraw(cmd, 12, count, 0, 0);
     }
     if (total > count) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lawn_pipeline_);
-        for (std::size_t k = 0; k < kLawnLods.size(); ++k) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          lawn_needs_cut(lighting) ? lawn_cut_pipeline_ : lawn_pipeline_);
+        const bool same_eye = glm::vec3(lighting.camera) == camera;
+        for (std::size_t k = 0; k < kLawnStepCount; ++k) {
             if (!picked.lawn_count[k]) continue;
-            const LawnLod lod = selection_.lawn_lod_of(k); // at Grass Density
+            const LawnLod lod = selection_.lawn_draw_of(k, same_eye);
             pc.lod = glm::vec4(static_cast<float>(lod.blades), static_cast<float>(lod.segments), assets::kLawnCell,
                                kLawnBladeWidth);
             vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
             vkCmdDraw(cmd, lod.vertices(), picked.lawn_count[k], 0, picked.lawn_first[k]);
         }
     }
+    if (lap) lap->mark("grass draw");
     return total;
 }
 
@@ -226,8 +235,13 @@ void FloraRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     // The lawn only where the zone grows one (Hailstone's zone flora); without its shaders the lawn is left out.
     if (zone_.flora.grower) {
         try {
-            lawn_pipeline_ = create_pipeline(scene_shader(vk_, shader_dir, "lawn.vert.spv"),
-                                             scene_shader(vk_, shader_dir, "lawn.frag.spv"));
+            const auto lawn = [&](VkBool32 cut) {
+                return create_pipeline(scene_shader(vk_, shader_dir, "lawn.vert.spv"),
+                                       scene_shader(vk_, shader_dir, "lawn.frag.spv"), &cut);
+            };
+            // The plain one last: it alone says whether there is a lawn.
+            lawn_cut_pipeline_ = lawn(VK_TRUE);
+            lawn_pipeline_ = lawn(VK_FALSE);
         } catch (const DeviceLost&) {
             throw;
         } catch (const std::exception& e) {
@@ -236,7 +250,8 @@ void FloraRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     }
 }
 
-VkPipeline FloraRenderer::create_pipeline(const std::filesystem::path& vert, const std::filesystem::path& frag) {
+VkPipeline FloraRenderer::create_pipeline(const std::filesystem::path& vert, const std::filesystem::path& frag,
+                                          const VkBool32* cut) {
     VkDevice d = vk_.device();
     VkShaderModule vs = load_shader(d, vert);
     VkShaderModule fs = VK_NULL_HANDLE;
@@ -250,6 +265,9 @@ VkPipeline FloraRenderer::create_pipeline(const std::filesystem::path& vert, con
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr},
     };
+    const VkSpecializationMapEntry constant{0, 0, sizeof(VkBool32)};
+    const VkSpecializationInfo specialization{1, &constant, sizeof(VkBool32), cut};
+    if (cut) stages[1].pSpecializationInfo = &specialization;
     VkVertexInputBindingDescription binding{0, sizeof(GpuPlant), VK_VERTEX_INPUT_RATE_INSTANCE};
     VkVertexInputAttributeDescription attrs[] = {
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuPlant, position_turn)},

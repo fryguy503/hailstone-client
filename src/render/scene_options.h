@@ -58,7 +58,7 @@ struct SceneOptions {
     // Draw the opaque geometry depth-only first, then colour it with the depth test equal and no depth write
     // (render/zone_renderer.cpp draw_depth): a pixel covered by several surfaces is shaded once.
     bool depth_prepass = false;
-    // Keep the far sun cascades between frames (render/shadows.h ShadowCascadeCache), drawing them every few frames.
+    // Keep the sun cascades between frames (render/shadows.h ShadowCascadeCache), drawing them when they change.
     bool shadow_keep = true;
     // Bright light spreading into its surroundings (0 off .. 1 strong), with the AO's frames: a chain of
     // half-size levels of the scene (shaders/bloom_down.frag, bloom_up.frag) mixed in before the tonemap.

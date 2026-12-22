@@ -9,7 +9,7 @@ layout(set = 0, binding = 0) uniform sampler2D depth_map; // the scene's depth (
 layout(set = 0, binding = 1) uniform sampler2D fog;       // zone_fog.frag's: texel q along scene pixel 2q's line
 
 layout(push_constant) uniform Push {
-    vec4 depth; // x, y: view depth = y / (d + x)
+    vec4 depth; // x, y: view depth = y / (d + x); z: the view depth up to which nothing is fogged
 } pc;
 
 layout(location = 0) out vec4 o_color;
@@ -25,6 +25,7 @@ void main() {
     ivec2 full = textureSize(depth_map, 0);
     ivec2 top = textureSize(fog, 0) - 1;
     float z = view_depth(texelFetch(depth_map, p, 0).r);
+    if (z <= pc.depth.z) discard; // inside the clear distance: nothing to add, and no texel to read
     // Texel q stands at scene pixel 2q: p lies at p / 2 among them.
     ivec2 base = p >> 1;
     vec2 f = vec2(p & 1) * 0.5;

@@ -13,7 +13,8 @@
 namespace hailstone::render {
 
 // The most marks a frame keeps (and one more timestamp, the frame's start); later marks in the frame are dropped.
-inline constexpr std::uint32_t kMaxGpuMarks = 31;
+// 40: with the sun shafts' row the fullest frame takes 31.
+inline constexpr std::uint32_t kMaxGpuMarks = 40;
 
 // Vulkan only defines the queue family's low timestampValidBits. Subtract in that same ring, including for
 // measurements outside the main GPU pass timer (frame generation and FSR 3).

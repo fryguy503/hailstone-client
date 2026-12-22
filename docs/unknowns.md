@@ -229,8 +229,9 @@ Short entries stay on one line.
     with actual Hailstone materials, including frame time, resident memory and quality on other drivers.
 - **Adaptive culling and texture budgets** `player`
   - The live Plane of Knowledge measurement averaged 22 actor instances despite 401 zone spawns. Compare fixed
-    and adaptive selection in dense player crowds and on more drivers. Movement and frame caps affect the trial.
-    Check the combined texture budget and distant poses while zoning.
+    and adaptive selection in dense player crowds and on more drivers. Adaptive GPU culling weighs the triangles it
+    saves against two cost constants (`render/cull_choice.h`) measured on one card (RX 7900 GRE); other GPUs would
+    settle them. Check the combined texture budget and distant poses while zoning.
 - **Temporal lighting and reflections** `player`
   - Temporal lighting relies on the selected resolve. Check disocclusion, ghosting and reflected moving characters
     during play, including a renderer restart. The water view covers one height and only draws prepared actors.

@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
@@ -40,9 +41,11 @@
 #include "assets/zone.h"
 #include "audio/audio_system.h"
 #include "core/ascii_case.h"
+#include "core/atomic_file.h"
 #include "core/path_utf8.h"
 #include "core/config.h"
 #include "core/extensions.h"
+#include "core/frame_sections.h"
 #include "core/game_dir.h"
 #include "core/log.h"
 #include "game/scene_fog.h"
@@ -242,6 +245,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 foliage->set_density(opts.grass_density / 100.0f);
             }
         }
+        assets::release_drawn_ground(*zone); // the scene and the flora have read it
         if (opts.modern && outdoor && !opts.no_horizon)
             horizon = std::make_unique<render::PortableHorizon>(*renderer, *zone, !opts.no_land_trees);
         if (opts.sky > 0) {
@@ -300,15 +304,24 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
     auto timed_start = start;
     app::FrameBench bench(opts.bench_frames, opts.bench_settle < 0.0 ? 2.0 : opts.bench_settle);
     app::PresentInterval bench_present;
+    app::BenchSections bench_sections; // --bench: the timed frames' main-thread frame sections
+    std::vector<core::frame_sections::Entry> section_entries;
     Clock::time_point presented{};
     while (window.poll_events() && (!limit || frame < limit)) {
         const auto now = Clock::now();
         const bool waiting = crowd && crowd->dressing;
         if (waiting) start = now;
         if (!waiting && frame == timed_from) timed_start = now;
-        if (bench.add(frame > 0, std::chrono::duration<double>(now - start).count(),
-                      bench_present.update(static_cast<std::uint64_t>(frame), presented))) {
+        const std::size_t timed_before = bench.times().size();
+        const bool bench_done = bench.add(frame > 0, std::chrono::duration<double>(now - start).count(),
+                                          bench_present.update(static_cast<std::uint64_t>(frame), presented));
+        if (opts.bench_frames > 0) {
+            core::frame_sections::take_into(section_entries);
+            if (bench.times().size() > timed_before) bench_sections.add(section_entries);
+        }
+        if (bench_done) {
             log::info("{}", app::bench_line(opts.zone, app::bench_stats(bench.times()), {}));
+            for (const auto& line : bench_sections.lines()) log::info("{}", line);
             break;
         }
         if (window.input().was_pressed(platform::Key::Escape) && (!layer || !layer->wants_keyboard())) break;
@@ -465,7 +478,28 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
     return 0;
 }
 
+namespace {
+
+// --tour's stops, or none without --tour. Throws for options it cannot go with and for a file it cannot read.
+std::vector<app::TourStop> read_tour(const Options& o) {
+    if (o.tour.empty()) return {};
+    if (o.zone.empty() || !(o.frame_dt > 0.0f)) throw std::runtime_error("--tour needs --zone and --frame-dt.");
+    if (o.frames || o.bench_frames || !o.screenshot.empty() || o.screenshot_generated || o.crowd || o.plate_test ||
+        o.ui_demo || o.weather || o.spell_effect > 0 || o.spell_bolt > 0)
+        throw std::runtime_error("--tour does not go with --frames, --screenshot, --bench, --crowd, --weather, "
+                                 "--spell-effect, --spell-bolt, --plate-test or --ui-demo.");
+    const auto text = read_text_file(o.tour);
+    if (!text) throw std::runtime_error("--tour: cannot read " + o.tour);
+    auto tour = app::parse_view_tour(*text);
+    if (!tour.error.empty()) throw std::runtime_error("--tour " + o.tour + ", " + tour.error);
+    return std::move(tour.stops);
+}
+
+} // namespace
+
 int run_zone(Options& opts, render::RendererChoice& choice) {
+    const std::vector<app::TourStop> tour = read_tour(opts); // before the zone's load: a bad file fails at once
+    if (!tour.empty() && choice.portable()) throw std::runtime_error("--tour needs the Vulkan renderer.");
     std::optional<assets::Zone> zone;
     if (!opts.zone.empty()) {
         if (opts.game_dir.empty()) throw std::runtime_error("--zone needs --game-dir or EQ_GAME_DIR");
@@ -493,7 +527,7 @@ int run_zone(Options& opts, render::RendererChoice& choice) {
     if (!opts.tonemap_given) opts.scene.tonemap = render::automatic_tonemap(lighting_mode(opts));
     opts.scene.modern_lighting = opts.modern;
     if (choice.portable()) return run_portable_viewer(opts, choice, zone, window_desc);
-    return run_scene_viewer(choice.scene(), opts, zone, choice.window(window_desc));
+    return run_scene_viewer(choice.scene(), opts, zone, choice.window(window_desc), tour);
 }
 
 } // namespace hailstone::app::viewer

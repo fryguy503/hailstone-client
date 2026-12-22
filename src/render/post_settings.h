@@ -47,6 +47,9 @@ inline SunShafts sun_shafts_for(const glm::mat4& view_proj, const glm::vec3& to_
     return out;
 }
 
+// Whether shafts of this strength are drawn: Vulkan's two passes run, and post.frag adds them.
+inline bool sun_shafts_run(float strength) { return strength > 0.0f; }
+
 inline glm::uvec4 pack_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint_rgb) {
     auto byte = [&](std::size_t i) { return static_cast<std::uint32_t>(std::lround(levels[i] * 255)); };
     return {byte(1) | (byte(2) << 8) | (byte(3) << 16) | (byte(4) << 24),

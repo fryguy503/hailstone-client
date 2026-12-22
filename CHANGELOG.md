@@ -2,6 +2,9 @@
 
 ## 0.7.8-bastion.3
 
+- Improved Vulkan performance in older zones and reduced memory use with Smooth Ground. Fixed missing grass in large zones such as Jaggedpine.
+- Adaptive culling is the new default. Keep Sun Shadows reuses unchanged scenery shadows. Clouds, lighting, fog and grass take less work to draw.
+- Performance now separates frame preparation and grass timings. Fixed fullscreen scaling, text size and click positions on Linux Wayland.
 - Login settings now offer display mode and resolution. Characters use their own advanced graphics settings as soon as they enter the world.
 - Windows adds experimental Direct3D 12 and OpenGL renderers. Vulkan remains the default. Keep the renderer files with the matching client build.
 - Adjust Armor Minimum Brightness and Dye Boost under Graphics → Lighting. Torches now appear at full size, and frame generation is steadier during fast turns.
@@ -96,6 +99,16 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- Old-format zones draw faster where much is hidden behind other scenery, with Vulkan and GPU culling: the Depth Pre-pass draws what was seen last first, then only what has come into view. The picture is the same.
+- The zone flora's lawn takes about a third less GPU time under modern lighting with Vulkan, except in the isometric camera. It looks the same.
+- Old-format zones draw faster with Smooth Ground and Vulkan: ground far off is drawn with fewer triangles, less than a pixel from its full shape.
+- Fixed: with Smooth Ground on, grass was missing in parts of very large zones. It costs the grass's usual GPU time there; Grass Density and Flora Distance set it.
+- The zone flora's lawn takes less GPU time under modern lighting: it skips most grass blades that have already shrunk away with distance. It looks the same.
+- Shadows from a carried light or a spell's light that is out of view are no longer drawn. A little less GPU time; the picture is the same.
+- Performance window and `--bench`: the grass work now shows as its own frame sections (grass tiles and grass plants for Direct3D 12 and OpenGL; grass upload and grass draw too with Vulkan on the main thread: the viewer, or the client with `display.parallel_record=0`), and the zone viewer's `--bench` logs each main-thread section's mean after its bench line, largest first.
+- Performance window: the work before each frame (sky clock, pre-game, environment, weather, audio, particles, fog and light, haze, previews) now shows under Prepare instead of Wait, and as its own sections in the Frame sections table and the hitch log.
+- Linux (Wayland): on a scaled desktop (125 %, 175 % and so on), Fullscreen at the screen's own resolution, chosen or not, is now sharp with text and windows at their usual size. Before, with none chosen the game drew a smaller picture that was stretched and blurred; with it chosen everything became small, and after going on to Borderless clicks missed what they pointed at. It now costs the graphics card as much as Borderless; choose a lower Resolution to draw less.
+- Options: Resolution shows the screen's own resolution in Fullscreen when none is chosen (before: Custom), and on a scaled Wayland desktop in Borderless (before: a smaller size).
 - Direct3D 12 (experimental): the grass, flowers and lawn are now drawn as with Vulkan, by the same shaders: blades with their rib and fold, bending away from whoever walks through them, pressed down by steps with Mist and world interactions, the same density and distance, and the sun's shadow on them. They also show with classic lighting, where Direct3D 12 drew no grass before.
 - Direct3D 12 (experimental): the target ring now shows, as with Vulkan: under your target and the raid's assist targets, the isometric camera's move and hover markers, lying on slopes and steps and hidden behind characters and walls (**Target Ring Through Models** shows the hidden part). Before, Direct3D 12 drew no ring.
 - Direct3D 12 (experimental): nameplates and chat bubbles now sit at a character's height and on a rider's head, as with Vulkan; arrows and thrown weapons leave the hand at the shot's time and from the character; the camera rides at the mount's saddle and follows you sitting down in first person; `/facepick` opens the customization window; and the hover and target rings take the model's size. Before, these fell back to rough heights or did nothing.
@@ -137,6 +150,21 @@
 - Fixed: `Target.MyBuff`, `Target.MyBuffDuration` and their `Spawn` and pet forms now find the player's buffs when the server sends the caster's name without a caster id (as the target and pet buff windows do), ignoring case. A known caster id takes priority over a name.
 - Fixed: buffs no longer keep the previous caster’s identity when a slot changes spells or a refresh identifies a different caster.
 - Options → Graphics (Lighting) has two new sliders for dark armour dyes, both off by default. Armor Minimum Brightness sets how dark worn armour may look, keeping its colour and pattern, so a dark red dye no longer reads black in dim places; skin and faces stay as they are. Dye Boost brightens the darkest dyes, keeping their colour.
+- The sun's shadows are redrawn only when something in them changes, or the sun has moved them enough to see; before, the near ranges were redrawn every frame. Less graphics card work, most where nothing moves. The option is now called Keep Sun Shadows.
+- Characters' sun shadows are drawn over the kept shadow of the scenery, so people standing about no longer make the game draw the scenery's shadows again every frame.
+- Old-format zones use less video memory with Smooth Ground on.
+- Linux: old-format zones use less memory once loaded with Smooth Ground on: about 1.3 GB less in Jaggedpine, 0.2 GB in Umbral Plains.
+- Sun shadows of solid scenery are drawn faster. The picture is the same.
+- Sun shadows are a little faster: scenery, characters and objects that cannot reach the part of the shadow map in use are no longer drawn into it.
+- With Depth Pre-pass on, solid zone geometry is drawn a little faster. The picture is the same.
+- Coarse Lamp Light now stays off in views where it would cost more than it saves, such as very detailed zones. Lamp light there is sharper.
+- Adaptive GPU culling is now the default, whatever the rendering preset. Options offers Adaptive, CPU and GPU; a choice you made earlier is kept.
+- Adaptive GPU culling now decides from how much scenery is hidden instead of from frame times, so it also works with a frame limit or VSync, and follows you as you move.
+- Old-format zones draw faster: ground detail textures too far away to show are no longer drawn. The picture is the same; with TAA or FSR 3.1 far ground also keeps its history and is steadier.
+- The volumetric clouds take less GPU time where walls, hills or trees hide part of the sky: they are worked out only where sky shows.
+- The modern sky takes less GPU time: its colour is read from a small table made each frame instead of being worked out at every pixel.
+- The sun's light shafts (modern lighting, Vulkan renderer) are far cheaper on the graphics card: around dawn and dusk, with the sun in view, a frame at 4K takes about 0.6 to 0.9 ms less GPU time on an RX 7900 GRE. They look about the same, and steadier.
+- The fog past the zone's edge costs about half as much graphics time (modern lighting), and looks the same.
 - Lua and compiled add-ons can subscribe to filtered game events, publish versioned local services and declare controls under Options → Addons. Both packs support panels, menu actions and tooltips in item displays.
 - Ctrl+Shift+D → Plugins & Lua shows optional callback timings and Lua memory use. Authors can search the API and check requirements with `tools/addon_api.py`.
 - Lua and compiled add-ons can discover versioned spawn and UCS services. Lua scripts can read positions a page at a time and detect when a spawn ID was reused.

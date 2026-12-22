@@ -1,4 +1,5 @@
-// The atmosphere and both compute stages consume the same SPIR-V as Vulkan.
+// The atmosphere and both compute stages are built from the GLSL Vulkan uses; the atmosphere in its march-only variant
+// and the cloud march in its unmasked one (cmake/D3D12Shaders.cmake).
 #include "dx12/atmosphere.h"
 #include "dx12/atmosphere_vs.h"
 #include "dx12/cloud_noise.h"

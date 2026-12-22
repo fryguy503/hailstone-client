@@ -9,7 +9,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kVersion = 8; // raised when a table or struct here changes shape
+inline constexpr std::uint32_t kVersion = 9; // raised when a table or struct here changes shape
 inline constexpr const char* kSymbol = "hailstone_draws";
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
@@ -133,13 +133,13 @@ static_assert(sizeof(Ring) == 64 && std::is_trivially_copyable_v<Rings>);
 // lawn.frag, as the Vulkan renderer draws them (render/flora_renderer.h): opaque, writing depth, after the opaque
 // characters and the rings at the same place. The host chooses the plants (render::FloraSelection); the module draws.
 struct FloraDraw {
-    std::uint32_t lawn = 0;     // 0: the pictured plants (flora.vert); 1: a lawn level (lawn.vert)
+    std::uint32_t lawn = 0;     // 0: the pictured plants (flora.vert); 1: a lawn step (lawn.vert)
     std::uint32_t vertices = 0; // each instance's
     std::uint32_t first = 0, count = 0; // instances
     float lod[4]{};             // the push block's lod for a lawn level (render::FloraPush)
 };
 struct Flora {
-    static constexpr std::uint32_t kMaxTextures = 64, kMaxDraws = 4, kPlantBytes = 40;
+    static constexpr std::uint32_t kMaxTextures = 64, kMaxDraws = 10, kPlantBytes = 40;
     const void* lighting = nullptr; // render::SceneLighting (shaders/lighting.glsl's std430 layout)
     std::uint32_t lighting_bytes = 0;
     const void* frame = nullptr;    // render::FloraFrame; with `coverage`, the module puts its scene's sample count

@@ -26,6 +26,9 @@
 #include <sys/ioctl.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #elif defined(__linux__)
@@ -50,6 +53,12 @@ unsigned long process_id() {
     return GetCurrentProcessId();
 #else
     return static_cast<unsigned long>(::getpid());
+#endif
+}
+
+void return_free_memory() {
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
 #endif
 }
 

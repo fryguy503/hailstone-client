@@ -917,8 +917,11 @@ void ObjectRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, c
     }
     pc.fog = glm::vec4(kNoFogStart, kNoFogEnd, 0.0f, 1.0f);
     // Only the casters that can reach the layer, as the zone's chunks (ZoneRenderer::draw_shadow): the cascade's clip
-    // volume, or the cover map's box.
-    const Frustum frustum = cover ? Frustum{} : frustum_from(pc.view_proj);
+    // volume cut down to its scissor, or the cover map's box.
+    const Frustum frustum =
+        cover ? Frustum{}
+              : frustum_from(mirror ? pc.view_proj
+                                    : shadow_rect_view(pc.view_proj, vk_.shadow_scissor(cascade), vk_.shadow_size()));
     const Box area = cover ? cover_box(lighting_.cover, lighting_.cover_params) : Box{};
     for (const Prepared& p : prepared_) {
         if (!p.casts(cover)) continue;
@@ -928,23 +931,43 @@ void ObjectRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, c
     }
 }
 
+namespace {
+
+// `seed` (what the instance is) with where it stands, mixed so that signatures can be added up: submission order is
+// immaterial, but duplicates must still count and exchanging transforms between models must change the result.
+std::uint64_t placement_hash(std::uint64_t seed, const glm::mat4& transform) {
+    std::uint64_t h = seed;
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &transform[c][r], sizeof(bits));
+            h = (h ^ bits) * 1099511628211ull;
+        }
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+    return h ^ (h >> 31);
+}
+
+} // namespace
+
+std::uint64_t ObjectRenderer::shadow_signature(const Frustum& view) const {
+    std::uint64_t signature = 0;
+    for (const Prepared& p : prepared_) {
+        if (!p.casts() || !box_in_frustum(view, sphere_box(p.bounds.center, p.bounds.radius))) continue;
+        std::uint64_t h = reinterpret_cast<std::uintptr_t>(p.gpu);
+        for (const auto& part : p.gpu->parts)
+            if (part.casts(false) && part.alpha_ref > 0.0f) h = (h ^ frame_texture(part)) * 1099511628211ull;
+        signature += placement_hash(h, p.transform);
+    }
+    return signature;
+}
+
 std::uint64_t ObjectRenderer::cover_signature() const {
     const Box area = cover_box(lighting_.cover, lighting_.cover_params);
     std::uint64_t signature = 0;
     for (const Prepared& p : prepared_) {
         if (!p.casts(true) || !boxes_overlap(sphere_box(p.bounds.center, p.bounds.radius), area)) continue;
-        std::uint64_t h = p.gpu->cover_id;
-        for (int c = 0; c < 4; ++c)
-            for (int r = 0; r < 4; ++r) {
-                std::uint32_t bits = 0;
-                std::memcpy(&bits, &p.transform[c][r], sizeof(bits));
-                h = (h ^ bits) * 1099511628211ull;
-            }
-        // Mix each placement before adding. Submission order is immaterial, but duplicates
-        // must still count and exchanging transforms between models must change the result.
-        h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
-        h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
-        signature += h ^ (h >> 31);
+        signature += placement_hash(p.gpu->cover_id, p.transform);
     }
     return signature;
 }

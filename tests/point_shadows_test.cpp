@@ -5,13 +5,17 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <random>
 #include <span>
 #include <vector>
 
 #include "assets/model.h"
 #include "assets/texture.h"
+#include "render/camera.h"
 #include "render/point_shadows.h"
 #include "render/scene_lighting.h"
+#include "render/temporal.h"
 
 using namespace hailstone;
 using namespace hailstone::render;
@@ -730,4 +734,50 @@ TEST_CASE("Point shadows: what a live cube's drawing touched") {
     shadows.set_touched(0, PointShadowTouched::none(256));
     shadows.forget_touched();
     CHECK(shadows.slots()[0].touched.whole);
+}
+
+namespace {
+// The client's own camera (reverse Z) at `position`, looking along `yaw` degrees, 16:9.
+glm::mat4 view_at(glm::vec3 position, float yaw, glm::vec2 jitter = glm::vec2(0.0f)) {
+    FlyCamera camera;
+    camera.position = position;
+    camera.yaw = glm::radians(yaw);
+    camera.pitch = 0.0f;
+    return jittered(camera.projection(1920, 1080, 1000.0f), jitter) * camera.view();
+}
+} // namespace
+
+TEST_CASE("point shadows in view: a lamp behind or beside the view is not read, one reaching into it is") {
+    const glm::mat4 view = view_at({100, 200, 30}, 0.0f); // looks along +X
+    CHECK(point_shadow_in_view(view, {200, 200, 30}, 40.0f));
+    CHECK_FALSE(point_shadow_in_view(view, {0, 200, 30}, 40.0f));    // behind
+    CHECK_FALSE(point_shadow_in_view(view, {120, 600, 30}, 40.0f));  // left
+    CHECK_FALSE(point_shadow_in_view(view, {120, -200, 30}, 40.0f)); // right
+    CHECK_FALSE(point_shadow_in_view(view, {120, 200, 430}, 40.0f)); // above
+    CHECK(point_shadow_in_view(view, {80, 200, 30}, 40.0f));         // the camera inside the lamp's sphere
+    CHECK(point_shadow_in_view(view, {120, 600, 30}, 500.0f));       // far to the side, reaching in
+    CHECK(point_shadow_in_view(view, {5000, 200, 30}, 40.0f));       // past the far plane, left out of the test
+    // Turning the camera brings the lamp behind it into view at once.
+    CHECK(point_shadow_in_view(view_at({100, 200, 30}, 180.0f), {0, 200, 30}, 40.0f));
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(point_shadow_in_view(view, {nan, 200, 30}, 40.0f));
+    CHECK(point_shadow_in_view(glm::mat4(nan), {0, 200, 30}, 40.0f));
+}
+
+TEST_CASE("point shadows in view: no lamp that lights a point of the image is called out of view") {
+    std::mt19937 random(1);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    for (int i = 0; i < 10000; ++i) {
+        const glm::vec2 jitter(unit(random) / 1920.0f, unit(random) / 1080.0f);
+        const glm::mat4 view = view_at({1000, -2000, 50}, unit(random) * 180.0f, jitter);
+        // A point of the image: any NDC place, any depth up to the near plane (reverse Z: 1).
+        const glm::vec4 clip(unit(random), unit(random), std::abs(unit(random)) * 0.999f + 0.001f, 1.0f);
+        const glm::vec4 world = glm::inverse(view) * clip;
+        const glm::vec3 point = glm::vec3(world) / world.w;
+        // A lamp that reaches it.
+        const float radius = 10.0f + std::abs(unit(random)) * 90.0f;
+        glm::vec3 away(unit(random), unit(random), unit(random));
+        away /= std::max(glm::length(away), 1.0f);
+        CHECK(point_shadow_in_view(view, point + away * radius, radius));
+    }
 }

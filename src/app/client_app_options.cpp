@@ -61,18 +61,22 @@ platform::DisplayMode parse_resolution(const std::string& s) {
 std::optional<int> ClientApp::video_option(std::string_view name) const {
     if (name == "window_mode") return static_cast<int>(window_.mode());
     if (name == "resolution") {
-        // The display mode the window is at: the fullscreen mode, or the windowed size when it is one of them
-        // (-1: a size of its own, or borderless at the desktop's).
+        // The display mode the window is at: the fullscreen mode (the desktop's when none is chosen, as borderless),
+        // or the windowed size when it is one of them (-1: a size of its own).
         auto modes = window_.display_modes();
         platform::DisplayMode at = parse_resolution(config_.get_string("display.resolution", ""));
         if (window_.mode() == platform::WindowMode::Windowed) {
             platform::WindowGeometry g = window_.geometry();
             at = {g.width, g.height, 0.0f};
         } else if (window_.mode() == platform::WindowMode::Borderless) {
-            at = window_.desktop_mode();
+            at = {};
         }
-        for (std::size_t i = 0; i < modes.size(); ++i)
-            if (modes[i].width == at.width && modes[i].height == at.height) return static_cast<int>(i);
+        const bool desktop = at.width <= 0 || at.height <= 0;
+        for (std::size_t i = 0; i < modes.size(); ++i) {
+            if (desktop ? window_.is_desktop_resolution(modes[i])
+                        : modes[i].width == at.width && modes[i].height == at.height)
+                return static_cast<int>(i);
+        }
         return -1;
     }
     if (name == "renderer") { // display.renderer, for the next start; no row while Vulkan is all there is

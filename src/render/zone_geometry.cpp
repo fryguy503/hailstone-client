@@ -1,19 +1,62 @@
 #include "render/zone_geometry.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <thread>
 #include <utility>
 
 #include <meshoptimizer.h>
 
 #include "assets/texture.h"
 #include "core/ascii_case.h"
+#include "core/worker_pool.h"
 
 namespace hailstone::render {
 namespace {
 constexpr auto kUnused = std::numeric_limits<unsigned int>::max();
+// first_equal_vertex: a share takes the hashes' top bits, a table slot the low ones.
+constexpr unsigned kWeldShareBits = 2, kWeldShares = 1u << kWeldShareBits;
+constexpr std::size_t kWeldGrain = 1u << 16;
+// optimize_opaque_ranges: each thread holds a remap of 4 bytes a vertex, 68 MB on 17 million.
+constexpr unsigned kOrderThreads = 4;
+
+std::uint32_t vertex_hash(const ZoneGpuVertex& vertex) {
+    std::array<std::uint32_t, sizeof(ZoneGpuVertex) / sizeof(std::uint32_t)> words{};
+    std::memcpy(words.data(), &vertex, sizeof(vertex));
+    std::uint32_t hash = 0x811c9dc5u; // FNV-1a a word at a time, then murmur3's finish to spread every bit
+    for (const std::uint32_t word : words) {
+        hash = (hash ^ word) * 0x01000193u;
+        hash ^= hash >> 15; // a multiply only carries upwards: two flipped signs would cancel
+    }
+    hash = (hash ^ (hash >> 16)) * 0x85ebca6bu;
+    hash = (hash ^ (hash >> 13)) * 0xc2b2ae35u;
+    return hash ^ (hash >> 16);
+}
+
+// first_equal_vertex for the vertices of one share: an open-addressed table of the first of each, filled from the
+// front, so the one kept is the lowest.
+void weld_share(std::span<const ZoneGpuVertex> vertices, std::span<const std::uint32_t> hashes, std::uint32_t share,
+                std::span<std::uint32_t> result) {
+    const auto mine = [&](std::size_t i) { return hashes[i] >> (32 - kWeldShareBits) == share; };
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < hashes.size(); ++i) count += mine(i);
+    std::vector<std::uint32_t> table(std::bit_ceil(count * 2 + 1), kUnused); // at most half full
+    const std::size_t mask = table.size() - 1;
+    for (std::size_t i = 0; i < hashes.size(); ++i) {
+        if (!mine(i)) continue;
+        std::size_t slot = hashes[i] & mask;
+        while (table[slot] != kUnused && std::memcmp(&vertices[table[slot]], &vertices[i], sizeof(ZoneGpuVertex)) != 0)
+            slot = (slot + 1) & mask;
+        if (table[slot] == kUnused) table[slot] = static_cast<std::uint32_t>(i);
+        result[i] = table[slot];
+    }
+}
 } // namespace
 
 bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin) {
@@ -45,6 +88,23 @@ glm::vec3 ZoneGpuVertex::unpack_normal() const {
     return assets::octahedral_direction(glm::vec2(normal) * (0.5f / 32767.0f) + 0.5f);
 }
 
+std::vector<std::uint32_t> first_equal_vertex(std::span<const ZoneGpuVertex> vertices) {
+    std::vector<std::uint32_t> result(vertices.size());
+    if (vertices.empty()) return result;
+    // One thread took 1.3 s over Jaggedpine's 17 million, so the zone is split by hash: equal vertices hash alike, so
+    // each share finds its own, and the answer does not depend on the threads.
+    core::WorkerPool pool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, kWeldShares) - 1);
+    std::vector<std::uint32_t> hashes(vertices.size());
+    pool.parallel_for(vertices.size(), kWeldGrain, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) hashes[i] = vertex_hash(vertices[i]);
+    });
+    pool.parallel_for(kWeldShares, 1, [&](std::size_t begin, std::size_t end) {
+        for (auto share = static_cast<std::uint32_t>(begin); share < end; ++share)
+            weld_share(vertices, hashes, share, result);
+    });
+    return result;
+}
+
 ZoneVertexOrder::ZoneVertexOrder(std::size_t vertex_count) : remap_(vertex_count, kUnused) {}
 
 void ZoneVertexOrder::optimize_opaque(std::span<std::uint32_t> indices) {
@@ -65,6 +125,23 @@ void ZoneVertexOrder::optimize_opaque(std::span<std::uint32_t> indices) {
         for (auto& index : indices) index = original_[index];
     }
     for (const auto index : original_) remap_[index] = kUnused;
+}
+
+void optimize_opaque_ranges(std::span<std::uint32_t> indices, std::span<const IndexRange> ranges,
+                            std::size_t vertex_count) {
+    if (ranges.empty()) return;
+    // meshoptimizer's pass over 23 million triangles is seconds of one thread; a range shares nothing with another.
+    const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, kOrderThreads);
+    core::WorkerPool pool(threads - 1);
+    std::atomic<std::size_t> next{0};
+    pool.parallel_for(threads, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t share = begin; share < end; ++share) {
+            ZoneVertexOrder order(vertex_count);
+            // One at a time: ranges differ a hundredfold in size.
+            for (std::size_t i = next++; i < ranges.size(); i = next++)
+                order.optimize_opaque(indices.subspan(ranges[i].first, ranges[i].count));
+        }
+    });
 }
 
 void ZoneVertexOrder::optimize_fetch(std::vector<ZoneGpuVertex>& vertices, std::span<std::uint32_t> indices) {

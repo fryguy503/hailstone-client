@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -30,7 +31,7 @@ enum class FramePhase : std::uint8_t {
     Sleep,   // the --max-fps wait
     Update,  // login, connection, player movement, spawn smoothing
     Ui,      // ImGui and Lua windows
-    Prepare, // sky clock, audio, particles, fog
+    Prepare, // setup before a frame: sky clock, pre-game, environment, weather, audio, particles, fog, haze
     Wait,    // VkContext::begin_frame: the frame-in-flight fence and the swapchain image (GPU-bound or vsync)
     Record,  // drawing the zone, actors and UI into the command buffer
     Present, // VkContext::end_frame: submit and present
@@ -145,8 +146,11 @@ struct PerfInputs {
 
 class PerfUi {
 public:
+    using Clock = std::chrono::steady_clock;
     // At the top of each main-loop iteration; the time since the last call is the previous frame's time.
     void begin_frame();
+    // The time source begin_frame and mark read (the steady clock; tests hold and advance a ManualClock).
+    void set_clock(std::function<Clock::time_point()> clock) { clock_ = std::move(clock); }
     // At the end of `phase`: the time since the last mark (or begin_frame) is charged to it.
     void mark(FramePhase phase);
     void set_outcome(const render::FrameOutcome& outcome) { current_outcome_ = outcome; }
@@ -162,7 +166,6 @@ public:
     bool log_hitches() const { return log_hitches_; }
 
 private:
-    using Clock = std::chrono::steady_clock;
     static constexpr std::size_t kFrames = 300; // history kept for the graph and percentiles
 
     struct NetRate {
@@ -176,6 +179,7 @@ private:
     bool paused_ = false;
     bool log_hitches_ = false;
     HitchBaseline baseline_;
+    std::function<Clock::time_point()> clock_ = Clock::now;
     Clock::time_point frame_start_{}, last_mark_{};
     std::uint64_t frames_ = 0;
     Clock::time_point started_ = Clock::now();

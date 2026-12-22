@@ -1,5 +1,5 @@
 // Included by backend.cpp after the common pipeline and target definitions.
-// These arrays come from the same SPIR-V as the Vulkan passes.
+// These arrays come from the same GLSL as the Vulkan passes; post as its HAILSTONE_SHAFT_MARCH variant.
 #include "dx12/ao.h"
 #include "dx12/post.h"
 #include "dx12/rhi_reverse.h"

@@ -254,6 +254,9 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
                       b.tag, b.region, b.box_lo_z, b.box_hi_z, b.ground_lo, b.ground_hi, b.covered, b.samples, b.top_z);
         // --load-stall: a slow disk or a busy machine; the network must ride it out.
         if (opts_.load_stall_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(opts_.load_stall_ms));
+        // The renderer, the visual collision mesh and the flora have read the smoothed ground; nothing reads it
+        // after this. Here, at the end of the load, as handing its memory back takes some milliseconds.
+        assets::release_drawn_ground(*zone_);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
         log::info("zone {} loaded from {}.{} in {} ms ({} triangles)", short_name, zone_->name,
                   zone_->from_eqg ? "eqg" : "s3d", ms, zone_renderer_ ? zone_renderer_->stats().triangles : 0);
@@ -1151,7 +1154,7 @@ void ClientApp::apply_particle_densities() {
 
 std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (const int limit = render::quality_limit(name); limit >= 0)
-        return std::clamp(config_.get_int("display." + std::string(name), 0), 0, limit);
+        return render::shown_quality_choice(name, std::clamp(config_.get_int("display." + std::string(name), 0), 0, limit));
     // The advanced display window's shadow clip plane slider (0..100) and Radial Flora box (ShowGrass).
     if (name == "shadow_clip_plane") return shadow_clip_plane_;
     if (name == "grass") return grass_ ? 1 : 0;
@@ -1218,7 +1221,7 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
         return render::actor_lamp_choice(
             render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))
                 .value_or(render::ActorLampLight::Fast));
-    // Hailstone: the far sun cascades kept between frames (render/shadows.h ShadowCascadeCache), on by default.
+    // Hailstone: the sun cascades kept between frames (render/shadows.h ShadowCascadeCache), on by default.
     if (name == "shadow_keep") return config_.get_bool("display.shadow_keep", true) ? 1 : 0;
     if (name == "color_grade") return config_.get_bool("display.color_grade", true) ? 1 : 0;
     if (name == "horizon_hills") return horizon_hills_ ? 1 : 0;

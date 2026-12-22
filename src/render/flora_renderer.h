@@ -11,8 +11,9 @@
 // Hailstone's lawn (assets/zone_flora.h, kLawnDefinition) is drawn by a pipeline of its own (shaders/lawn.vert,
 // lawn.frag): each patch's blades are built in the vertex shader, no texture, and nothing about it changes at a line
 // as the camera moves: a patch's blades come in a fixed order, any first few of them spread evenly over it, and with
-// distance the last of them shrink away one by one while the rest widen (lawn_blades, lawn_blade_width), so the three
-// draws by distance (lawn_lod, kLawnLods: each the first blades of the one before) switch only blades already gone.
+// distance the last of them shrink away one by one while the rest widen (lawn_blades, lawn_blade_width). It is drawn
+// in steps by distance (lawn_step), each with the first blades that can stand in it (lawn_step_blades) and the
+// segments of its level (lawn_lod, kLawnLods), so a draw switches only blades already gone.
 // Past kFloraReach every second patch each way fades out over kLawnStrideBand while the ones kept widen to take their
 // squares, past twice it every fourth (lawn_patch_fade, lawn_patch_side). A grown tile keeps its patches by the
 // coarsest stride that keeps them, so a far tile walks only those it draws.
@@ -85,12 +86,15 @@ public:
     // The plants within reach() of `camera`, nearest tiles first, opaque, just after VkContext::begin_translucent
     // (its depth copy holds the ground without them, for the target ring) and before the water. `lighting`: the frame's (modern: lit in the shaders with the sun's shadow, the
     // sky, the lamps and the haze; classic: the scene's ambient and sun). Returns how many were drawn.
+    // `sections`: time the parts in the main thread's frame sections (off where a recording worker calls it).
     virtual std::uint32_t draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
-                               double seconds, const SceneLighting& lighting, bool modern);
+                               double seconds, const SceneLighting& lighting, bool modern, bool sections = true);
 
 private:
     void create_pipelines(const std::filesystem::path& shader_dir);
-    VkPipeline create_pipeline(const std::filesystem::path& vert, const std::filesystem::path& frag);
+    // `cut`: lawn.frag's constant, for the lawn's pipelines (none: a pipeline of another shader).
+    VkPipeline create_pipeline(const std::filesystem::path& vert, const std::filesystem::path& frag,
+                               const VkBool32* cut = nullptr);
 
     // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
     FloraRenderer(VkContext& vk, const assets::Zone& zone);
@@ -112,7 +116,8 @@ private:
     std::array<void*, VkContext::kFramesInFlight> mapped_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
-    VkPipeline lawn_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline lawn_pipeline_ = VK_NULL_HANDLE;     // without the camera's cut
+    VkPipeline lawn_cut_pipeline_ = VK_NULL_HANDLE; // with it (lawn_needs_cut)
     // The grown tiles and the frame's plants (its growth thread). Last: stopped and joined first as this goes.
     FloraSelection selection_;
 };

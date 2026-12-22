@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // The modern sky's volumetric clouds (render/cloud_renderer.h): a layer of cloud 1.5 to 4 km over a round planet,
 // marched along each view ray at half the scene's size, one pixel of every 2x2 block each frame
@@ -10,8 +11,14 @@
 // billows and Worley noise wears its edges. The light is Hillaire's energy-conserving integration (SIGGRAPH 2016,
 // "Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite") with the light scattered more than once
 // approximated by octaves of a dimmer, wider lobe (Wrenninge et al., "Oz: The Great and Volumetric", 2013).
+//
+// Only the tiles of the image where sky shows are marched (shaders/cloud_mask.comp): the others are left as they were.
 
-layout(local_size_x = 8, local_size_y = 8) in;
+#ifndef HAILSTONE_NO_CLOUD_MASK // a renderer that marches the whole image (cmake/D3D12Shaders.cmake)
+#include "cloud_mask.glsl"
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in; // one group a mask tile (kCloudTileSide)
 
 layout(binding = 0) uniform sampler3D u_shape;
 layout(binding = 1) uniform sampler3D u_detail;
@@ -29,6 +36,11 @@ layout(binding = 5) uniform Clouds {
     vec4 wind;              // xy: the field's offset (km), z: the 2x2 pixel marched (0..3), w: 1 throws the history away
     ivec4 extent;           // xy: this image's size
 } u;
+#ifndef HAILSTONE_NO_CLOUD_MASK
+// The tiles with sky, of this frame and of the last (all of them where there was no depth to judge by).
+layout(std430, binding = 7) readonly buffer Mask { uint tiles[]; } u_mask;
+layout(std430, binding = 8) readonly buffer LastMask { uint tiles[]; } u_last_mask;
+#endif
 
 const float kPlanet = 6360.0; // km, as shaders/atmosphere.frag
 const float kBottom = 1.5;    // km over the ground
@@ -160,6 +172,16 @@ vec4 march(vec3 dir, ivec2 px) {
     return vec4(scatter * fade, 1.0 - (1.0 - transmit) * fade);
 }
 
+#ifndef HAILSTONE_NO_CLOUD_MASK
+// Whether every texel a read of the last frame's clouds at `uv` weighs was marched or carried over then.
+bool in_last_clouds(vec2 uv) {
+    ivec4 t = cloud_history_tiles(uv, u.extent.xy);
+    int row = cloud_tiles(u.extent.xy).x;
+    return (u_last_mask.tiles[t.y * row + t.x] & u_last_mask.tiles[t.y * row + t.z] &
+            u_last_mask.tiles[t.w * row + t.x] & u_last_mask.tiles[t.w * row + t.z]) != 0u;
+}
+#endif
+
 vec3 direction(vec2 ndc) {
     vec4 far = u.inverse_view_proj * vec4(ndc, 0.0, 1.0);
     vec4 near = u.inverse_view_proj * vec4(ndc, 1.0, 1.0);
@@ -186,6 +208,9 @@ void main() {
         imageStore(u_shade, px, vec4(exp(-depth * kExtinction)));
     }
     if (any(greaterThanEqual(px, u.extent.xy))) return;
+#ifndef HAILSTONE_NO_CLOUD_MASK
+    if (u_mask.tiles[int(gl_WorkGroupID.y) * cloud_tiles(u.extent.xy).x + int(gl_WorkGroupID.x)] == 0u) return;
+#endif
     vec2 uv = (vec2(px) + 0.5) / vec2(u.extent.xy);
     vec3 dir = direction(uv * 2.0 - 1.0);
 
@@ -196,7 +221,11 @@ void main() {
         vec4 clip = u.last_view_proj * vec4(dir, 0.0);
         if (clip.w > 1e-6) {
             vec2 last_uv = clip.xy / clip.w * 0.5 + 0.5;
-            if (all(greaterThanEqual(last_uv, vec2(0.0))) && all(lessThanEqual(last_uv, vec2(1.0)))) {
+            if (all(greaterThanEqual(last_uv, vec2(0.0))) && all(lessThanEqual(last_uv, vec2(1.0)))
+#ifndef HAILSTONE_NO_CLOUD_MASK
+                && in_last_clouds(last_uv)
+#endif
+            ) {
                 history = textureLod(u_history, last_uv, 0.0);
                 have = true;
             }

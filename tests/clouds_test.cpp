@@ -5,6 +5,20 @@
 
 #include "render/clouds.h"
 
+#include <glm/common.hpp>
+#include <glm/vec4.hpp>
+
+// The sky mask's layout (shaders/cloud_mask.glsl), compiled as C++ with GLM.
+namespace cloud_mask_test {
+using glm::ceil;
+using glm::clamp;
+using glm::floor;
+using glm::ivec2;
+using glm::ivec4;
+using glm::vec2;
+#include "../shaders/cloud_mask.glsl"
+} // namespace cloud_mask_test
+
 using namespace hailstone::render;
 
 TEST_CASE("Volumetric clouds: the cover by sky and storm") {
@@ -85,4 +99,67 @@ TEST_CASE("Volumetric clouds: the wind drifts east, faster in a storm, and never
     CHECK(glm::length(cloud_wind_step(30.0f, 0.0f)) == doctest::Approx(kCloudWindSpeed));
     CHECK(cloud_wind_step(-1.0f, 0.0f) == glm::vec2(0.0f));
     CHECK(cloud_wind_step(std::nanf(""), 0.0f) == glm::vec2(0.0f));
+}
+
+TEST_CASE("Volumetric clouds: marched after the depth pre-pass only where it can tell where sky shows") {
+    CHECK(cloud_mask_usable(true, 1, false));
+    CHECK_FALSE(cloud_mask_usable(false, 1, false)); // no pre-pass
+    CHECK_FALSE(cloud_mask_usable(true, 4, false));  // MSAA
+    CHECK_FALSE(cloud_mask_usable(true, 1, true));   // the clouds' ground shadow is wanted first
+}
+
+TEST_CASE("Volumetric clouds: the sky mask's tiles and the pixels under them") {
+    using namespace cloud_mask_test;
+    CHECK(cloud_tiles(ivec2(1920, 1027)) == ivec2(240, 129));
+    CHECK(cloud_tiles(ivec2(1, 1)) == ivec2(1, 1));
+    // The image lies bottom-up against the scene: its first row is under the scene's last.
+    CHECK(cloud_texel_pixels(ivec2(0, 0), ivec2(960, 540), ivec2(1920, 1080)) == ivec4(0, 1078, 2, 1080));
+    CHECK(cloud_texel_pixels(ivec2(959, 539), ivec2(960, 540), ivec2(1920, 1080)) == ivec4(1918, 0, 1920, 2));
+    // An odd height: every scene row is under some texel, and no texel reaches past the scene.
+    const ivec2 scene(5, 2053), clouds(3, 1027);
+    int reached = scene.y; // the rows from here down are covered
+    for (int y = 0; y < clouds.y; ++y) {
+        const ivec4 px = cloud_texel_pixels(ivec2(0, y), clouds, scene);
+        CHECK(px.w >= reached);
+        CHECK(px.y >= 0);
+        CHECK(px.w <= scene.y);
+        reached = px.y;
+    }
+    CHECK(reached == 0);
+}
+
+TEST_CASE("Volumetric clouds: the tiles a history read weighs") {
+    using namespace cloud_mask_test;
+    const ivec2 clouds(32, 32);
+    // At a texel's centre, inside a tile: one tile.
+    CHECK(cloud_history_tiles(vec2(3.5f / 32.0f), clouds) == ivec4(0, 0, 0, 0));
+    // At the centre of a tile's last texel the next tile weighs nothing.
+    CHECK(cloud_history_tiles(vec2(7.5f / 32.0f, 3.5f / 32.0f), clouds) == ivec4(0, 0, 0, 0));
+    // Between two tiles on one axis, and at a corner of four.
+    CHECK(cloud_history_tiles(vec2(8.0f / 32.0f, 3.5f / 32.0f), clouds) == ivec4(0, 0, 1, 0));
+    CHECK(cloud_history_tiles(vec2(8.0f / 32.0f), clouds) == ivec4(0, 0, 1, 1));
+    // Clamped at the image's border.
+    CHECK(cloud_history_tiles(vec2(0.0f), clouds) == ivec4(0, 0, 0, 0));
+    CHECK(cloud_history_tiles(vec2(1.0f), clouds) == ivec4(3, 3, 3, 3));
+}
+
+
+TEST_CASE("Volumetric clouds: the mask is left out where nearly all sky is open, with a hysteresis") {
+    CloudMaskChoice choice;
+    CHECK(choice.take()); // masked until a count says otherwise
+    choice.counted(0.11f);
+    CHECK(choice.take());
+    choice.counted((kCloudMaskOnShare + kCloudMaskOffShare) / 2.0f); // between the two: as it was
+    CHECK(choice.take());
+    choice.counted(0.6f);
+    // Off: only every kCloudMaskProbeFrames-th frame is masked, to count again.
+    for (int round = 0; round < 2; ++round) {
+        for (std::uint32_t i = 1; i < kCloudMaskProbeFrames; ++i) CHECK_FALSE(choice.take());
+        CHECK(choice.take());
+    }
+    choice.counted((kCloudMaskOnShare + kCloudMaskOffShare) / 2.0f);
+    CHECK_FALSE(choice.take());
+    choice.counted(0.3f);
+    CHECK(choice.take());
+    CHECK(choice.take());
 }

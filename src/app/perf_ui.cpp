@@ -213,7 +213,7 @@ FrameRates frame_rates(const std::vector<float>& ms, const std::vector<render::F
 }
 
 void PerfUi::begin_frame() {
-    auto now = Clock::now();
+    auto now = clock_();
     // Measure the cadence of real presents, including elapsed time on skipped iterations. The HUD's cadence
     // remains independent of the performance window's Pause button and of generated images.
     if (current_outcome_.presented) {
@@ -254,7 +254,7 @@ void PerfUi::begin_frame() {
 }
 
 void PerfUi::mark(FramePhase phase) {
-    auto now = Clock::now();
+    auto now = clock_();
     current_[static_cast<std::size_t>(phase)] += std::chrono::duration<float, std::milli>(now - last_mark_).count();
     last_mark_ = now;
 }

@@ -1756,7 +1756,7 @@ The info panel, spawn list and "Lua UI" control window are off unless `ui.dev_wi
 
 Ctrl+Shift+P, `/perf`, or `ui.perf_window=1`. It shows frame times, the main loop's phases (60-frame average beside the slowest of the last 300), renderer counts, memory and traffic.
 
-The graph, percentiles and phases measure main-loop updates. Skipped draws still contribute elapsed time.
+The graph, percentiles and phases measure main-loop updates. A frame runs Sleep (the `--max-fps` wait), Update, UI, Prepare (the setup before drawing: sky clock, pre-game, environment, weather, audio, particles, fog and light, haze, previews), Wait (the frame-in-flight fence and the swapchain image, inside `Display::frame`), Record and Present; a phase marked more than once adds up. Skipped draws still contribute elapsed time.
 Rendered FPS counts submitted frames. Displayed FPS counts images accepted for presentation, including repeats
 and generated images, independently of the real image's result. It cannot measure when a monitor shows a pixel.
 The developer HUD and bug reports use the rate of real images accepted for presentation.
@@ -1768,7 +1768,7 @@ account for wrap at the queue's timestamp bit count.
 
 **Log hitches** (`ui.perf_log_hitches=1`) logs every frame over 2.5 times the typical frame time (20 ms at least) as `perf: hitch ...`, phases longest first, then sections of 1 ms or more (`; in it: ...`). The typical frame time is a running average of the frames that were not hitches; after 30 hitches in a row it starts again from the latest frame, so a lasting drop in frame rate (a heavier zone, a slower power state) is not logged as a hitch every frame.
 
-**Frame sections** are laps marked by the main loop and `LuaUi::frame` (`core/frame_sections.h`): the Update, UI and Record phases' main calls (Update: connection, automation, world objects, player, spawn smoothing), the Record phase's cover and water maps, each Lua window and the map views' parts, the script scan and Lua GC. The "Frame sections" table shows each one's 60-frame average and slowest frame, with a filter (`app::SectionAverages`).
+**Frame sections** are laps marked by the main loop and `LuaUi::frame` (`core/frame_sections.h`): the Update, UI, Prepare and Record phases' main calls (Update: connection, automation, world objects, player, spawn smoothing; Prepare: the sky clock, pre-game, sky hour and environment, weather, audio, fire lights, particles, actor emitters, fog and view, scene light and haze, view area and previews), the Record phase's cover and water maps, the grass work (grass tiles, grass plants, grass upload, grass draw), each Lua window and the map views' parts, the script scan and Lua GC. The "Frame sections" table shows each one's 60-frame average and slowest frame, with a filter (`app::SectionAverages`).
 
 Plugins and scripts have rows of their own. Each native plugin's pulse hooks (its `OnPulse` among them) are "Plugin <name> pulse", and its `OnUpdateImGui` and ImGui hooks are "Plugin <name> imgui". A Lua script's resume is "Script <name> pulse", and its `mq.imgui` windows are "Script <name> imgui". The client's own pulse hooks are "Hooks <owner> pulse". A plugin can time its own parts beneath its rows (the SDK's `frame_section`, docs/plugins.md "Timing a plugin's parts"): HSMono gives each C# script's `OnPulse` and `OnUpdateImGui` as "Plugin HSMono/<script> pulse" and "... imgui", only in the frames the script was called (not while `mq_Delay` holds it). The pulse rows are inside "automation", and the imgui rows inside "plugins and scripts imgui". Work a plugin does on its own threads is not counted.
 
@@ -1807,7 +1807,8 @@ requests show as timed requests, about two a second. **Update every refresh** dr
   viewer at once, the client as a closed window does (`/camp desktop`, so the server keeps no link-dead character for
   the next login; it quits regardless 60 s later). With
   `--no-vsync` the client presents unthrottled for that run too. `tools/perf_track.py` runs it each night (docs/ci.md
-  "Nightly performance").
+  "Nightly performance"). The viewer also logs `bench-section:` for each main-thread frame section over the timed
+  frames (`mean_ms=`, `name=`), largest mean first; without `--bench` it logs no sections.
 - A frame's time is from the return of one real frame's `vkQueuePresentKHR` to the next (`app::PresentInterval`),
   what reaches the display: a frame cap's sleep, a wait for a swapchain image and a wait inside the present count in
   the frame they held back. Under a cap a late frame shows as a long frame; it used to be timed from after the cap's

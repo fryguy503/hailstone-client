@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -52,6 +55,20 @@ struct Zone {
     // / 3 in terrain[m]) that draw_terrain[m]'s triangle t was cut from.
     std::vector<Mesh> draw_terrain;
     std::vector<std::vector<std::uint32_t>> draw_terrain_source;
+    // The smoothed ground again in coarser levels, for drawing it far away: levels 1 and 2 of draw_terrain's level 0.
+    static constexpr std::size_t kCoarseGround = 2;
+    struct GroundLevel {
+        std::vector<std::uint32_t> indices; // into draw_terrain[m].vertices
+        std::vector<std::uint32_t> source;  // per triangle, as draw_terrain_source
+        std::vector<MeshPart> parts;        // the same parts as draw_terrain[m]'s, in the same order
+    };
+    std::vector<std::array<GroundLevel, kCoarseGround>> draw_terrain_levels; // per mesh
+    // How far level 0 lies off each level, in units: the largest distance from a level 0 vertex to the level's surface
+    // over the same terrain triangle. Per mesh, then per terrain triangle of terrain[m].
+    std::vector<std::vector<std::array<float, kCoarseGround>>> draw_terrain_error;
+    // The four above were freed once the load had read them (release_drawn_ground): reading the drawn ground is
+    // then an error, never a silent return to `terrain`.
+    bool draw_terrain_released = false;
     std::vector<PointLight> lights;
     // Particle emitters the placed objects carry (classic zones: 0x34 clouds on
     // skeleton nodes, assets/wld_particles.h): the definitions, the first of a

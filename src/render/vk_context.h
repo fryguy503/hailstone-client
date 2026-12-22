@@ -97,6 +97,8 @@ struct DeviceCaps {
 // kMinRenderScale..1):
 // each side rounded, at least one pixel.
 VkExtent2D scaled_extent(VkExtent2D view, float scale);
+// The sun shafts' images: a quarter of the scene's size on each side, at least one texel.
+VkExtent2D shafts_extent(VkExtent2D scene);
 
 // One frame being recorded. Rendering into the scene target (colour + depth) is already begun.
 // What a scene pipeline's fragment shader writes besides the colour, under the temporal upscaler
@@ -208,9 +210,7 @@ public:
     virtual void begin_translucent(const FrameInfo& frame, bool copy_color = true);
     // Read single-sample scene depth in a compute pass between dynamic renderings.
     using DepthPass = std::function<void(VkDescriptorImageInfo)>;
-    bool after_zone_depth(const FrameInfo& frame, const DepthPass& pass) {
-        return copy_opaque_scene(frame, false, "zone visibility", false, pass);
-    }
+    virtual bool after_zone_depth(const FrameInfo& frame, const DepthPass& pass);
     // Snapshot opaque-world depth for projectors before actors are drawn. The
     // later translucent split can refresh both opaque color and depth.
     virtual bool begin_depth_projectors(const FrameInfo& frame);
@@ -242,7 +242,11 @@ public:
     // the cover map when it is used.
     // `secondary`: its draws come from secondary command buffers (render/scene_recorder.h), which set the layer's
     // dynamic state themselves (set_shadow_state); the rendering then holds nothing but vkCmdExecuteCommands.
-    void begin_shadow_cascade(const FrameInfo& frame, std::uint32_t cascade, bool secondary = false);
+    // `load`: drawn over what the layer holds instead of cleared.
+    void begin_shadow_cascade(const FrameInfo& frame, std::uint32_t cascade, bool secondary = false, bool load = false);
+    // Copies rectangles between layers of the shadow map, outside rendering (render::ShadowMovers). No layer is both
+    // read and written in one call.
+    void copy_shadow_rects(const FrameInfo& frame, std::span<const ShadowCopy> copies);
     // A secondary command buffer's inheritance for a shadow layer's rendering, and the dynamic state
     // begin_shadow_cascade sets for `cascade` (the viewport, the scissor, the depth bias), into `cmd`.
     VkCommandBufferInheritanceRenderingInfo shadow_inheritance() const;
@@ -251,11 +255,12 @@ public:
     // The sun cascades' scissors from now on (ShadowCascades::scissor: the texels the view can read); a cascade's
     // casters are drawn only there. Until set, and for the cover and water maps, the whole layer.
     void set_shadow_scissors(const std::array<ShadowRect, kShadowCascades>& rects) { shadow_scissor_ = rects; }
+    const ShadowRect& shadow_scissor(std::uint32_t cascade) const { return shadow_scissor_[cascade]; }
     bool shadows_enabled() const { return scene_options_.shadow_size > 0 && shadow_size_ > 1; }
     // Turns on the AO and the distance blur for this frame (the modern lighting's 3D view); call before begin_overlay.
     void set_ao_view(const AoView& view) { ao_view_ = view; }
-    // The sun's shafts for this frame (post.frag marches from each pixel toward the sun over the depth: the sky lets
-    // the light through, everything else blocks it); call before begin_overlay.
+    // The sun's shafts for this frame (shaders/sun_shafts.frag marches from each pixel toward the sun over the sky
+    // cover: the sky lets the light through, everything else blocks it); call before begin_overlay.
     void set_sun_shafts(const SunShafts& shafts) { shafts_ = shafts; }
     // The fog bank past the zone's edge (render/zone_fog.h): its field, uploaded (an invalid one clears it; the zone's,
     // at zone-in), and this frame's view, drawn over the scene as it ends in frames that also gave set_ao_view (the
@@ -274,6 +279,8 @@ public:
     // it is drawn without the temporal upscaler (FSR 1 below a render scale of 1) and the history is dropped. Call
     // before begin_overlay.
     void set_temporal_view(const glm::mat4& view, const glm::mat4& proj) { temporal_view_ = TemporalView{view, proj}; }
+    // A fixed frame time for FSR 3.1 in place of the wall clock's (the viewer's --frame-dt).
+    void set_temporal_frame_seconds(float seconds) { temporal_frame_seconds_ = seconds; }
     // Drops the history at the next frame: what it holds is no longer on the screen (a new zone).
     void reset_history() { history_valid_ = false; }
     // The upscaler provider that made it through the device's creation (SceneOptions::upscaler External runs it), or
@@ -606,6 +613,8 @@ private:
     void destroy_post_pipeline();
     void draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y);
     void draw_bloom(VkCommandBuffer cmd);
+    // The sky cover, then the march over it (shaders/sky_cover.frag, sun_shafts.frag); the depth readable.
+    void draw_sun_shafts(VkCommandBuffer cmd, const SunShafts& shafts);
     // SMAA (SceneOptions::smaa, smaa_preset_): its textures, sets and pipelines for `preset` (made when it first runs,
     // the edge and weight pipelines again when the preset changes), its targets with the scene's, and its passes.
     void create_smaa(SmaaPreset preset, const std::filesystem::path& shader_dir);
@@ -843,6 +852,7 @@ private:
     std::optional<std::uint32_t> finish_frame_gen(const FrameInfo& frame, bool readback, bool& synthesized);
     void composite_into(VkCommandBuffer cmd, std::uint32_t image_index, VkDescriptorSet set);
     std::chrono::steady_clock::time_point fsr3_last_{}; // the last FSR 3.1 frame's time (its frame time)
+    float temporal_frame_seconds_ = 0.0f; // > 0: set_temporal_frame_seconds'
     bool fsr3_fallback_logged_ = false;
     struct TemporalView {
         glm::mat4 view{1.0f};
@@ -876,6 +886,13 @@ private:
     VkSampler post_linear_sampler_ = VK_NULL_HANDLE;
     VkPipelineLayout post_layout_ = VK_NULL_HANDLE;
     VkPipeline post_pipeline_ = VK_NULL_HANDLE;
+    // The sun shafts, at a quarter of the scene's size (shafts_extent): the sky cover, then the march over it, which
+    // post.frag adds. Their pipelines take the depth mips' layout (one sampler, a vec4).
+    Image sky_cover_, shafts_image_;
+    VkExtent2D shafts_extent_{1, 1};
+    VkDescriptorSet shafts_set_ = VK_NULL_HANDLE; // sky_cover_
+    VkPipeline sky_cover_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline sun_shafts_pipeline_ = VK_NULL_HANDLE;
     // One sampler (also the bloom's, FSR 1's and the HUD cache's layout); ao_set_ holds the depth, which the depth
     // mips read (ao_mips_layout_, ao_mips_pipeline_).
     VkDescriptorSetLayout ao_set_layout_ = VK_NULL_HANDLE;
@@ -902,6 +919,7 @@ private:
     Texture zone_fog_texture_;
     glm::vec4 zone_fog_grid_{0.0f};  // the field's corner, 1 / its size
     glm::vec2 zone_fog_floor_{0.0f}; // its lowest floor, the floors' range
+    ZoneFogClear zone_fog_clear_;    // how far round a point it has none
     // The bloom passes read through the AO's set layout (one sampler): set 0 the scene, set i + 1 level i.
     std::array<VkDescriptorSet, kBloomLevels + 1> bloom_sets_{};
     VkPipelineLayout bloom_layout_ = VK_NULL_HANDLE;

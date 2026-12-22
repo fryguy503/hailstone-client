@@ -12,11 +12,11 @@ namespace hailstone::render {
 
 namespace {
 
-// shaders/atmosphere.frag's constants.
+// shaders/sky_scatter.glsl's constants.
 constexpr float kPlanet = 6360e3f;
 constexpr float kTop = 6420e3f;
 constexpr glm::vec3 kRayleigh{5.8e-6f, 13.5e-6f, 33.1e-6f};
-// Ozone's absorption, carried with the Rayleigh density (shaders/atmosphere.frag kOzone): without it single
+// Ozone's absorption, carried with the Rayleigh density (shaders/sky_scatter.glsl kOzone): without it single
 // scattering leaves the horizon and the twilight sky green-yellow.
 constexpr glm::vec3 kOzone{2.0e-6f, 5.6e-6f, 0.25e-6f};
 constexpr float kRayleighHeight = 8000.0f;

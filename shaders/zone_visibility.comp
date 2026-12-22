@@ -1,14 +1,25 @@
 #version 450
 layout(local_size_x=8, local_size_y=8) in;
 layout(binding=0) uniform sampler2D depth_map;
-struct Chunk { vec4 lo; vec4 hi; vec4 origin; uvec4 draw; };
+// draw: level 0's indices, the instances, first index and instance. coarse: levels 1 and 2 as first index and count.
+// more.x: the block's number in Levels, or ~0 without levels (render/ground_levels.h).
+struct Chunk { vec4 lo; vec4 hi; vec4 origin; uvec4 draw; uvec4 coarse; uvec4 more; };
 layout(std430,binding=1) readonly buffer Chunks { Chunk chunks[]; };
 layout(std430,binding=2) buffer Tiles { float tiles[]; };
 struct Command { uint indices; uint instances; uint first; int base; uint instance; };
 layout(std430,binding=3) writeonly buffer Commands { Command commands[]; };
-layout(std430,binding=4) buffer Counters { uint triangles; uint hidden; uint visible; };
+layout(std430,binding=4) buffer Counters { uint triangles; uint hidden; uint visible; uint late; };
+layout(std430,binding=5) readonly buffer Levels { uint levels[]; };
+// One bit per block: what this frame's pre-pass drew, and what shows() kept (read back by the CPU).
+layout(std430,binding=6) readonly buffer Early { uint early_bits[]; };
+layout(std430,binding=7) buffer Seen { uint seen_bits[]; };
 layout(push_constant) uniform Push { mat4 vp; vec4 eye; uvec4 grid; uvec4 control; } pc;
 shared float values[64];
+
+// control.z: the hidden flags, and this bit where the pre-pass drew only the early blocks.
+const uint kLate = 4u;
+// Where the late list begins: after the main list and its headers (header commands where there are groups).
+uint late_base() { return pc.control.y + pc.control.w; }
 
 void reduce_depth() {
     uvec2 p = gl_GlobalInvocationID.xy;
@@ -32,7 +43,7 @@ void reduce_depth() {
 }
 
 bool shows(Chunk c) {
-    if ((uint(c.origin.w) & pc.control.z) != 0) return false;
+    if ((uint(c.origin.w) & pc.control.z & ~kLate) != 0) return false;
     if (c.hi.w > 0.0) {
         float dist = distance(c.origin.xyz, pc.eye.xyz);
         if ((c.lo.w > 0.0 && dist <= c.lo.w * pc.eye.w) || dist >= c.hi.w * pc.eye.w) return false;
@@ -75,8 +86,30 @@ bool shows(Chunk c) {
     return false;
 }
 
+// The command for `c` at its block's level this frame.
+Command command_of(Chunk c, uint instances) {
+    uint level = c.more.x == 0xffffffffu ? 0u : levels[c.more.x];
+    uvec2 range = level == 0u ? uvec2(c.draw.z, c.draw.x) : (level == 1u ? c.coarse.xy : c.coarse.zw);
+    return Command(range.y, instances, range.x, 0, c.draw.w);
+}
+
 shared uint masks[2];
 shared uint written;
+shared uint late_masks[2];
+shared uint late_written;
+
+// Marks a block that shows; true when it also belongs in the late list.
+bool mark_seen(uint id) {
+    uint bit = 1u << (id & 31u);
+    atomicOr(seen_bits[id / 32], bit);
+    return (pc.control.z & kLate) != 0u && (early_bits[id / 32] & bit) == 0u;
+}
+
+// How many lanes before this one are set in the two masks.
+uint lanes_before(uint low, uint high, uint lane) {
+    uint below = (1u << (lane & 31u)) - 1u;
+    return lane < 32 ? bitCount(low & below) : bitCount(low) + bitCount(high & below);
+}
 
 // Stable order matters when two polygons in the depth-equal pass meet at a tie.
 // Count preceding live lanes without relying on the device's subgroup width.
@@ -84,32 +117,44 @@ void compact() {
     uint lane = gl_LocalInvocationIndex;
     uint group = gl_WorkGroupID.x;
     uvec2 range = chunks[pc.control.y + group].draw.xy;
-    if (lane == 0) written = 0;
+    if (lane == 0) written = late_written = 0;
     for (uint base = 0; base < range.y; base += 64) {
-        if (lane < 2) masks[lane] = 0;
+        if (lane < 2) masks[lane] = late_masks[lane] = 0;
         barrier();
         Chunk c;
-        bool keep = false;
+        bool keep = false, late_one = false;
         if (base + lane < range.y) {
             c = chunks[range.x + base + lane];
             keep = shows(c);
         }
         uint bit = 1u << (lane & 31u);
-        if (keep) atomicOr(masks[lane / 32], bit);
-        barrier();
         if (keep) {
-            uint before = bitCount(masks[lane / 32] & (bit - 1u));
-            if (lane >= 32) before += bitCount(masks[0]);
-            commands[range.x + written + before] = Command(c.draw.x, c.draw.y, c.draw.z, 0, c.draw.w);
-            atomicAdd(triangles, (c.draw.x / 3) * c.draw.y);
+            atomicOr(masks[lane / 32], bit);
+            late_one = mark_seen(range.x + base + lane);
+            if (late_one) atomicOr(late_masks[lane / 32], bit);
         }
         barrier();
-        if (lane == 0) written += bitCount(masks[0]) + bitCount(masks[1]);
+        if (keep) {
+            Command command = command_of(c, c.draw.y);
+            commands[range.x + written + lanes_before(masks[0], masks[1], lane)] = command;
+            atomicAdd(triangles, (command.indices / 3) * command.instances);
+            if (late_one) {
+                uint at = range.x + late_written + lanes_before(late_masks[0], late_masks[1], lane);
+                commands[late_base() + at] = command;
+            }
+        }
+        barrier();
+        if (lane == 0) {
+            written += bitCount(masks[0]) + bitCount(masks[1]);
+            late_written += bitCount(late_masks[0]) + bitCount(late_masks[1]);
+        }
         barrier();
     }
     if (lane == 0) {
         commands[pc.control.y + group].indices = written;
         atomicAdd(visible, written);
+        commands[late_base() + pc.control.y + group].indices = late_written;
+        atomicAdd(late, late_written);
     }
 }
 
@@ -120,9 +165,11 @@ void main() {
     if (id >= pc.control.y) return;
     Chunk c = chunks[id];
     bool keep = c.draw.x > 0 && shows(c);
-    commands[id] = Command(c.draw.x, keep ? c.draw.y : 0, c.draw.z, 0, c.draw.w);
+    Command command = command_of(c, keep ? c.draw.y : 0);
+    commands[id] = command;
     if (keep) {
-        atomicAdd(triangles,(c.draw.x/3)*c.draw.y);
+        mark_seen(id);
+        atomicAdd(triangles,(command.indices/3)*command.instances);
         atomicAdd(visible,1);
     }
 }

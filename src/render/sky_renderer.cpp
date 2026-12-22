@@ -15,8 +15,8 @@
 #include "assets/texture_overrides.h"
 #include "core/game_dir.h"
 #include "core/log.h"
-#include "render/cloud_renderer.h"
 #include "render/horizon.h"
+#include "render/sky_lut.h"
 #include "render/vk_util.h"
 
 namespace hailstone::render {
@@ -64,9 +64,9 @@ static_assert(sizeof(ColorBlock) == 20 * 16 && kSkyBufferSize <= 16384);
 
 struct SkyModules {
     VkDevice device;
-    VkShaderModule vs{}, fs{}, avs{}, afs{};
+    VkShaderModule vs{}, fs{};
     ~SkyModules() {
-        for (VkShaderModule m : {vs, fs, avs, afs})
+        for (VkShaderModule m : {vs, fs})
             if (m) vkDestroyShaderModule(device, m, nullptr);
     }
 };
@@ -80,6 +80,7 @@ struct SkyResources {
     ~SkyResources() {
         for (VkPipeline p : pipelines)
             if (p) vkDestroyPipeline(vk.device(), p, nullptr);
+        if (march) vkDestroyPipeline(vk.device(), march, nullptr);
         if (layout) vkDestroyPipelineLayout(vk.device(), layout, nullptr);
     }
     VkContext& vk;
@@ -88,6 +89,9 @@ struct SkyResources {
     bool motion;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipelines[4]{}; // opaque, alpha blended, additive, atmosphere
+    VkPipeline march = VK_NULL_HANDLE; // the atmosphere without its table, made when first needed
+    std::unique_ptr<SkyLut> table;
+    bool table_failed = false;
     std::unique_ptr<CloudRenderer> clouds;
 };
 
@@ -290,7 +294,7 @@ void SkyRenderer::create_descriptors() {
     vk_check(vkCreateSampler(d, &si, nullptr, &sampler), "vkCreateSampler");
     sampler_ = sampler;
 
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    VkDescriptorSetLayoutBinding bindings[5]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[0].descriptorCount = kMaxTextures;
@@ -304,15 +308,18 @@ void SkyRenderer::create_descriptors() {
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // The atmosphere's table (render/sky_lut.h), Rayleigh and Mie, written each frame like the clouds.
+    for (std::uint32_t b = 3; b < 5; ++b)
+        bindings[b] = {b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 3;
+    li.bindingCount = 5;
     li.pBindings = bindings;
     VkDescriptorSetLayout set_layout;
     vk_check(vkCreateDescriptorSetLayout(d, &li, nullptr, &set_layout), "vkCreateDescriptorSetLayout");
     set_layout_ = set_layout;
 
     constexpr auto kSets = static_cast<std::uint32_t>(VkContext::kFramesInFlight);
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (kMaxTextures + 1) * kSets},
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (kMaxTextures + 3) * kSets},
                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSets}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = kSets;
@@ -338,7 +345,7 @@ void SkyRenderer::create_descriptors() {
     for (std::uint32_t s = 0; s < kSets; ++s) {
         VkDescriptorBufferInfo buffer{colors_[s].buffer, 0, kSkyBufferSize};
         VkDescriptorImageInfo clear{sampler_, clear_clouds_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet w[3]{};
+        VkWriteDescriptorSet w[5]{};
         w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w[0].dstSet = sets_[s];
         w[0].dstBinding = 0;
@@ -357,7 +364,11 @@ void SkyRenderer::create_descriptors() {
         w[2].descriptorCount = 1;
         w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         w[2].pImageInfo = &clear;
-        vkUpdateDescriptorSets(d, 3, w, 0, nullptr);
+        for (std::uint32_t i = 3; i < 5; ++i) {
+            w[i] = w[2];
+            w[i].dstBinding = i;
+        }
+        vkUpdateDescriptorSets(d, 5, w, 0, nullptr);
     }
 }
 
@@ -376,13 +387,6 @@ void SkyRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     SkyModules modules{d};
     modules.vs = create_shader_module(d, shader_dir / "sky.vert.spv");
     modules.fs = create_shader_module(d, shader_dir / "sky.frag.spv");
-    modules.avs = create_shader_module(d, shader_dir / "atmosphere.vert.spv");
-    modules.afs = create_shader_module(d, shader_dir / "atmosphere.frag.spv");
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, modules.vs, "main", nullptr};
-    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, modules.fs, "main", nullptr};
-    VkPipelineVertexInputStateCreateInfo no_vertices{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-
     VkVertexInputBindingDescription vb{0, sizeof(GpuVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attrs[] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(GpuVertex, position)},
@@ -394,6 +398,34 @@ void SkyRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     vi.pVertexBindingDescriptions = &vb;
     vi.vertexAttributeDescriptionCount = 3;
     vi.pVertexAttributeDescriptions = attrs;
+    for (int pass = 0; pass < 3; ++pass)
+        resources_->pipelines[pass] = make_sky_pipeline(modules.vs, modules.fs, vi, pass, nullptr);
+    create_atmosphere_pipeline(false, resources_->pipelines[3]);
+}
+
+// The atmosphere's triangle: reading its table, or marching at each pixel (atmosphere.frag kMarch).
+void SkyRenderer::create_atmosphere_pipeline(bool march, VkPipeline& out) {
+    VkDevice d = vk_.device();
+    SkyModules modules{d};
+    modules.vs = create_shader_module(d, resources_->shader_dir / "atmosphere.vert.spv");
+    modules.fs = create_shader_module(d, resources_->shader_dir / "atmosphere.frag.spv");
+    const VkBool32 constant = march ? VK_TRUE : VK_FALSE;
+    const VkSpecializationMapEntry entry{0, 0, sizeof(constant)};
+    const VkSpecializationInfo spec{1, &entry, sizeof(constant), &constant};
+    const VkPipelineVertexInputStateCreateInfo no_vertices{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    out = make_sky_pipeline(modules.vs, modules.fs, no_vertices, 0, &spec);
+}
+
+// `blend`: 0 opaque, 1 alpha blended, 2 additive.
+VkPipeline SkyRenderer::make_sky_pipeline(VkShaderModule vertex, VkShaderModule fragment,
+                                          const VkPipelineVertexInputStateCreateInfo& input, int blend,
+                                          const VkSpecializationInfo* fragment_constants) {
+    VkDevice d = vk_.device();
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+                 vertex, "main", nullptr};
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+                 fragment, "main", fragment_constants};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -417,52 +449,45 @@ void SkyRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     dss.depthWriteEnable = VK_FALSE;
     dss.depthCompareOp = VK_COMPARE_OP_EQUAL;
 
-    for (int pass = 0; pass < 4; ++pass) {
-        if (pass == 3) {
-            stages[0].module = modules.avs;
-            stages[1].module = modules.afs;
-        }
-        VkPipelineColorBlendAttachmentState ba{};
-        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                            VK_COLOR_COMPONENT_A_BIT;
-        if (pass == 1) {
-            ba.blendEnable = VK_TRUE;
-            ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-            ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            ba.colorBlendOp = VK_BLEND_OP_ADD;
-            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-            ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-            ba.alphaBlendOp = VK_BLEND_OP_ADD;
-        } else if (pass == 2) {
-            ba.blendEnable = VK_TRUE;
-            ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-            ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-            ba.colorBlendOp = VK_BLEND_OP_ADD;
-            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-            ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-            ba.alphaBlendOp = VK_BLEND_OP_ADD;
-        }
-        const SceneBlends blends = vk_.scene_blends(ba, SceneOutput::Nothing);
-        const VkPipelineColorBlendStateCreateInfo cb = blends.info();
-
-        VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        info.pNext = &ri;
-        info.stageCount = 2;
-        info.pStages = stages;
-        info.pVertexInputState = pass == 3 ? &no_vertices : &vi;
-        info.pInputAssemblyState = &ia;
-        info.pViewportState = &vp;
-        info.pRasterizationState = &rs;
-        info.pMultisampleState = &ms;
-        info.pDepthStencilState = &dss;
-        info.pColorBlendState = &cb;
-        info.pDynamicState = &ds;
-        info.layout = resources_->layout;
-        VkPipeline pipeline;
-        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "sky"),
-                 "vkCreateGraphicsPipelines");
-        resources_->pipelines[pass] = pipeline;
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                        VK_COLOR_COMPONENT_A_BIT;
+    if (blend == 1) {
+        ba.blendEnable = VK_TRUE;
+        ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        ba.colorBlendOp = VK_BLEND_OP_ADD;
+        ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (blend == 2) {
+        ba.blendEnable = VK_TRUE;
+        ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.colorBlendOp = VK_BLEND_OP_ADD;
+        ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.alphaBlendOp = VK_BLEND_OP_ADD;
     }
+    const SceneBlends blends = vk_.scene_blends(ba, SceneOutput::Nothing);
+    const VkPipelineColorBlendStateCreateInfo cb = blends.info();
+
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.pNext = &ri;
+    info.stageCount = 2;
+    info.pStages = stages;
+    info.pVertexInputState = &input;
+    info.pInputAssemblyState = &ia;
+    info.pViewportState = &vp;
+    info.pRasterizationState = &rs;
+    info.pMultisampleState = &ms;
+    info.pDepthStencilState = &dss;
+    info.pColorBlendState = &cb;
+    info.pDynamicState = &ds;
+    info.layout = resources_->layout;
+    VkPipeline pipeline;
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "sky"), "vkCreateGraphicsPipelines");
+    return pipeline;
 }
 
 VkDescriptorImageInfo SkyRenderer::cloud_shade() const {
@@ -475,9 +500,13 @@ void SkyRenderer::reset_cloud_history() {
 }
 
 void SkyRenderer::prepare(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view,
-                          const SkyFrame& sky) {
+                          const SkyFrame& sky, bool clouds_after_depth) {
+    table_ready_ = false;
     volumetric_ready_ = false;
-    if (!(sky.atmosphere && sky.volumetric_clouds && has_atmosphere()) || volumetric_failed_) return;
+    pending_clouds_.reset();
+    if (!(sky.atmosphere && has_atmosphere())) return;
+    prepare_table(frame, sky);
+    if (!sky.volumetric_clouds || volumetric_failed_) return;
     CloudFrame c;
     c.sky_view_proj = projection * glm::mat4(glm::mat3(view));
     c.cover = cloud_cover(index_, sky.storm);
@@ -486,10 +515,25 @@ void SkyRenderer::prepare(const FrameInfo& frame, const glm::mat4& projection, c
     c.ambient = sky.sky_light;
     c.storm = sky.storm;
     c.seconds = sky.real_seconds;
+    if (clouds_after_depth && (!resources_->clouds || resources_->clouds->wants_mask(frame.frame_slot)))
+        pending_clouds_ = c;
+    else
+        record_clouds(frame, c, nullptr);
+}
+
+void SkyRenderer::march_clouds(const FrameInfo& frame, VkDescriptorImageInfo depth) {
+    if (!pending_clouds_) return;
+    vk_.gpu_pass(frame, "sky prepare (clouds)");
+    record_clouds(frame, *pending_clouds_, &depth);
+    vk_.gpu_mark(frame, "sky prepare (clouds)");
+    pending_clouds_.reset();
+}
+
+void SkyRenderer::record_clouds(const FrameInfo& frame, const CloudFrame& clouds, const VkDescriptorImageInfo* depth) {
     try {
         if (!resources_->clouds) resources_->clouds = std::make_unique<CloudRenderer>(vk_, shader_dir_);
         if (vk_.device_lost()) return;
-        resources_->clouds->record(frame, c);
+        resources_->clouds->record(frame, clouds, depth);
         volumetric_ready_ = true;
     } catch (const DeviceLost&) {
         throw;
@@ -501,23 +545,52 @@ void SkyRenderer::prepare(const FrameInfo& frame, const glm::mat4& projection, c
     }
 }
 
+void SkyRenderer::prepare_table(const FrameInfo& frame, const SkyFrame& sky) {
+    if (!sky.march && !resources_->table_failed) {
+        try {
+            if (!resources_->table) resources_->table = std::make_unique<SkyLut>(vk_, shader_dir_);
+            if (vk_.device_lost()) return;
+            resources_->table->record(frame.cmd, sky.to_sun, mie_scale());
+            table_ready_ = true;
+            return;
+        } catch (const DeviceLost&) {
+            throw;
+        } catch (const std::exception& e) {
+            log::warn("sky table: {}; the sky is marched at each pixel", e.what());
+            resources_->table_failed = true;
+            resources_->table.reset();
+        }
+    }
+    // Made here rather than in draw, which records the frame's rendering.
+    if (!resources_->march) create_atmosphere_pipeline(true, resources_->march);
+}
+
 void SkyRenderer::draw(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view,
                        const SkyFrame& sky) {
     if (draws_.empty()) return;
     // The volumetric clouds this frame, or none (the clear image): the frame slot's set is not in use now.
     const bool volumetric = volumetric_ready_ && sky.atmosphere && has_atmosphere();
+    const bool table = table_ready_ && !sky.march;
     {
-        VkDescriptorImageInfo image = volumetric
-            ? VkDescriptorImageInfo{resources_->clouds->sampler(), resources_->clouds->view(), VK_IMAGE_LAYOUT_GENERAL}
-            : VkDescriptorImageInfo{sampler_, clear_clouds_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w.dstSet = sets_[frame.frame_slot];
-        w.dstBinding = 2;
-        w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w.pImageInfo = &image;
-        vkUpdateDescriptorSets(vk_.device(), 1, &w, 0, nullptr);
+        const VkDescriptorImageInfo clear{sampler_, clear_clouds_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo images[3] = {
+            volumetric ? VkDescriptorImageInfo{resources_->clouds->sampler(), resources_->clouds->view(),
+                                               VK_IMAGE_LAYOUT_GENERAL}
+                       : clear,
+            table ? resources_->table->rayleigh() : clear,
+            table ? resources_->table->mie() : clear};
+        VkWriteDescriptorSet w[3]{};
+        for (std::uint32_t b = 0; b < 3; ++b) {
+            w[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[b].dstSet = sets_[frame.frame_slot];
+            w[b].dstBinding = 2 + b;
+            w[b].descriptorCount = 1;
+            w[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[b].pImageInfo = &images[b];
+        }
+        vkUpdateDescriptorSets(vk_.device(), 3, w, 0, nullptr);
     }
+    table_ready_ = false;
     volumetric_ready_ = false;
     float level = assets::sky_level(sky.hour);
     ColorBlock block{};
@@ -561,13 +634,18 @@ void SkyRenderer::draw(const FrameInfo& frame, const glm::mat4& projection, cons
     if (atmosphere) {
         AtmospherePush ap{};
         ap.inverse_view_proj = glm::inverse(sky_vp);
-        ap.to_sun = glm::vec4(sky.to_sun, index_ == 2 ? 2.5f : 1.0f);
+        ap.to_sun = glm::vec4(sky.to_sun, mie_scale());
         ap.params = glm::vec4(static_cast<float>(std::fmod(sky.real_seconds, 1024.0)),
                               -heading * 2.0f * std::numbers::pi_v<float> / 512.0f, sky.storm, sky.flash);
         ap.haze = sky.horizon_haze;
         if (ap.haze.a > 0.0f) ap.haze.a = 1.0f + std::clamp(sky.aurora, 0.0f, 1.0f); // shaders/atmosphere.frag
         ap.to_moon = glm::vec4(sky.to_moon, sky.blood_moon);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, resources_->pipelines[3]);
+        if (!table && !resources_->march) {
+            if (vk_.device_lost()) return;
+            log::warn("sky: drawn without prepare; marched at each pixel");
+            create_atmosphere_pipeline(true, resources_->march);
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, table ? resources_->pipelines[3] : resources_->march);
         vkCmdPushConstants(cmd, resources_->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ap), &ap);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }

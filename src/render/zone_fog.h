@@ -63,6 +63,24 @@ struct ZoneFogField {
 // Empty (not valid) when the field is not.
 ZoneFogField zone_fog_field(const HorizonField& field);
 
+// How far round a point there is surely no fog, so that the march can start there (worked out once for a field).
+struct ZoneFogClear {
+    glm::vec2 lo{0.0f};
+    float cell = 64.0f;
+    int nx = 0, ny = 0;
+    // Per square: the distance from its centre to the nearest centre of a square with fog (a distance past the zone
+    // over 0); huge where no square has any.
+    std::vector<float> clear;
+
+    // A distance round `p` (across the ground) within which zone_fog_density is 0: `p`'s square's figure less the way
+    // to its centre and the cell x sqrt(2) a bilinear read reaches, and never past the grid's edge, beyond which the
+    // fog begins. 0 outside the grid.
+    float at(glm::vec2 p) const;
+};
+// Exact, by Felzenszwalb and Huttenlocher's distance transform (columns, then rows): linear in the squares. Empty
+// (at() is 0 everywhere) when the field is not valid.
+ZoneFogClear zone_fog_clear(const ZoneFogField& field);
+
 // Round the camera, which is always in the zone, there is never fog, whatever the field says: none within
 // kZoneFogClear of it, full by kZoneFogClearFade. And where the field has the camera past the zone's terrain (ground
 // the land's field does not count, such as East Freeport's by its North Ro gate, which is placed objects), the fog is
@@ -84,7 +102,8 @@ float zone_fog_transmittance(const ZoneFogField& field, glm::vec3 from, glm::vec
 // sight of scene pixel 2q (the 2 x 2 block's top left). shaders/zone_fog_up.frag mixes it over the scene, each pixel
 // p taking texels p / 2 + (0, 0), (1, 0), (0, 1), (1, 1) (clamped to the target) by their bilinear weights over
 // (kZoneFogUpTolerance + |texel's view depth - pixel's| / pixel's)^2: zone_fog_up_weights, normalised. A pixel of a thin
-// near shape none of the four was marched along takes the nearest's fog.
+// near shape none of the four was marched along takes the nearest's fog;
+// inside the clear distance it takes none.
 inline constexpr float kZoneFogUpTolerance = 0.02f;
 glm::uvec2 zone_fog_half_size(glm::uvec2 scene);
 // `depth`: view depth at scene pixel `p`; `texel_depth`: at each of its four texels' pixels, in the order above.

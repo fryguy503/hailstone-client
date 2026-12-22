@@ -238,12 +238,31 @@ struct FloraExtraGround {
     bool empty() const { return triangles.size() < 3 || texture.empty() || !(density > 0.0f); }
 };
 
+// The most pieces of ground a grower keeps (a triangle, or a part of a large one), and the most of them it holds back
+// for the extra ground so the zone's own does not crowd it out. A split piece is over a quarter of the largest a
+// triangle may be, so ground of 20,000 units a side makes some 400,000; a smoothed zone's finest ground can make more,
+// and then the zone grows on a coarser level of it (Zone::draw_terrain_levels).
+inline constexpr std::size_t kMaxFloraPieces = std::size_t{1} << 21;
+inline constexpr std::size_t kLandFloraPieces = std::size_t{1} << 18;
+struct FloraLimits {
+    std::size_t pieces = kMaxFloraPieces;
+    std::size_t land = kLandFloraPieces;
+};
+
+// Of the plants grown on a coarser level, how many looked for the drawn ground under them and how many found none
+// within their piece's margin (and were dropped).
+struct FloraGroundTally {
+    std::size_t tried = 0, missed = 0;
+};
+
 class ZoneFloraGrower {
 public:
     // `textures` gives the ground textures for +green and the tint (without it, or for a texture it cannot read,
     // +green grows nothing); each is read once, here, and kept scaled down. `extra`: more ground (FloraExtraGround).
+    // The pieces come from the finest level of the smoothed ground that fits `limits`, but every plant stands on the
+    // ground as drawn (level 0).
     ZoneFloraGrower(const Zone& zone, const ZoneFloraRules& rules, std::vector<eqg::FloraDefinition> definitions,
-                    const GroundTextures& textures, const FloraExtraGround* extra = nullptr);
+                    const GroundTextures& textures, const FloraExtraGround* extra = nullptr, FloraLimits limits = {});
     ~ZoneFloraGrower();
     ZoneFloraGrower(const ZoneFloraGrower&) = delete;
     ZoneFloraGrower& operator=(const ZoneFloraGrower&) = delete;
@@ -252,6 +271,10 @@ public:
     // The tiles that may grow plants, by their corner (kZoneFloraTile on a side).
     const std::vector<glm::vec2>& tiles() const;
     std::size_t triangles() const;
+    // The level of the smoothed ground the pieces were taken from: 0 is the ground as drawn.
+    std::size_t level() const;
+    // Totals over every tile grown so far.
+    FloraGroundTally ground_tally() const;
     // Whether a tile includes any of the extra ground past the zone's edge. Turning off the land
     // only changes the growth of those tiles (grow with `with_land` false).
     bool has_land(std::size_t tile) const;
@@ -270,6 +293,9 @@ public:
         std::uint32_t texture = 0; // index into the textures it grows on
         std::uint32_t rule = 0;    // index into the rules' ground lines
         float area = 0.0f;
+        // A coarser level's piece: how far above and below it the drawn ground may lie, where its plants are put; 0 for
+        // the drawn ground's own (and the extra ground's), whose plants stand on the piece.
+        float margin = 0.0f;
     };
 
     struct Data; // opaque (zone_flora.cpp)
