@@ -271,36 +271,50 @@ HAILSTONE_EXPORT void ShutdownPlugin(void) {
 }
 
 HAILSTONE_EXPORT void OnPulse(void) {
-    if (!g_rt || g_stopping.load()) return;
-    if (!g_host || !g_host->host || !g_host->lend_thread) return;
-    ReapFinished();
-    if (g_running.load() == 0) return;
-    int r = g_host->lend_thread(g_host->host, 1);
-    if (r == 0) return; /* not allowed now (nested callback, or another plugin lends) */
-    bool outer = (r == 1);
-    if (outer) {
-        ClientLendBegin();
-        WaitForLendIdle();
-        /* Close the tick to scripts first, then hand the lock back. Closing bumps the
-         * epoch so a script that overran sees InTick() false and its host calls no-op. */
-        ClientLendClosing();
-        g_host->lend_thread(g_host->host, 0);
-        ClientLendEnd();
+    try {
+        if (!g_rt || g_stopping.load()) return;
+        if (!g_host || !g_host->host || !g_host->lend_thread) return;
+        ReapFinished();
+        if (g_running.load() == 0) return;
+        int r = g_host->lend_thread(g_host->host, 1);
+        if (r == 0) return; /* not allowed now (nested callback, or another plugin lends) */
+        bool outer = (r == 1);
+        if (outer) {
+            ClientLendBegin();
+            WaitForLendIdle();
+            /* Close the tick to scripts first, then hand the lock back. Closing bumps the
+             * epoch so a script that overran sees InTick() false and its host calls no-op. */
+            ClientLendClosing();
+            g_host->lend_thread(g_host->host, 0);
+            ClientLendEnd();
+        }
+    } catch (...) {
+        /* A C++ exception must not unwind through the plugin's C ABI (SDK rule); letting one out makes
+         * the client report the failure by writing chat, which re-enters the chat callbacks. */
     }
 }
 
 HAILSTONE_EXPORT int OnIncomingChat(const char* line, uint32_t) {
-    PushEvent(EVENT_CHAT, line);
+    try {
+        PushEvent(EVENT_CHAT, line);
+    } catch (...) {
+    }
     return 0;
 }
 
 HAILSTONE_EXPORT int OnIncomingPluginScriptChat(const char* line, uint32_t) {
-    PushEvent(EVENT_PLUGIN_CHAT, line);
+    try {
+        PushEvent(EVENT_PLUGIN_CHAT, line);
+    } catch (...) {
+    }
     return 0;
 }
 
 HAILSTONE_EXPORT void OnZoned(void) {
-    PushEvent(EVENT_ZONED, "");
+    try {
+        PushEvent(EVENT_ZONED, "");
+    } catch (...) {
+    }
 }
 
 } /* extern "C" */
