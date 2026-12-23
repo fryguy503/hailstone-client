@@ -83,7 +83,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     }
     if (name == "renderer") { // display.renderer, for the next start; no row while Vulkan is all there is
         const auto& choices = choice_.menu();
-        const auto saved = config_.get_string("display.renderer", std::string(render::kDefaultRenderer));
+        const auto saved = saved_renderer();
         if (choices.size() < 2 && saved == render::kDefaultRenderer) return std::nullopt;
         for (std::size_t i = 0; i < choices.size(); ++i)
             if (saved == choices[i].key) return static_cast<int>(i);
@@ -93,7 +93,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     // back into the world as this character, 2 at character select, 3 at the login screen (no saved password, a
     // launcher ticket), 4 it cannot be done from here (a box set's window: its launcher starts it again).
     if (name == "renderer_restart") {
-        if (config_.get_string("display.renderer", std::string(render::kDefaultRenderer)) == renderer_saved_at_start_)
+        if (saved_renderer() == renderer_saved_at_start_)
             return 0;
         if (opts_.box_child) return 4;
         switch (restart_resume(restart_login())) {
@@ -488,7 +488,7 @@ bool ClientApp::restart_client() {
     }
     const auto resume = restart_resume(login);
     log::info("Restart: Hailstone starts again with the renderer {} ({}); this one closes",
-              config_.get_string("display.renderer", std::string(render::kDefaultRenderer)),
+              saved_renderer(),
               resume == RestartResume::World ? "into the world as " + login.character
               : resume == RestartResume::CharacterSelect ? "at character select" : "at the login screen");
     quit_ = true;

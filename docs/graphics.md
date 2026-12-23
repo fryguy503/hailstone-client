@@ -34,6 +34,7 @@ services both sides use, so there is one copy of their state) and `imgui`, besid
   version line it was compiled with (`cmake/BuildInfo.cmake`: the version, the commit and `-dirty`), and
   `render::load_renderer` refuses a module, or a runtime library, whose line differs. Two builds of one commit with
   different uncommitted changes have the same line; a build always makes both, so mix nothing by hand.
+- The preview setting `rhi_vulkan` selects Vulkan and appears as Vulkan in Options.
 - **Choosing.** `--renderer NAME`, else `display.renderer` in `hailstone.ini` (shared by all characters), else `vulkan`.
   The setting is under Settings on the login screen (More options on the gamepad pack) and in the display options, and
   applies at the next start. It lists the modules that are installed, and is hidden while that is Vulkan alone. In

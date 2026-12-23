@@ -21,7 +21,7 @@ RendererChoice::RendererChoice(std::string_view name) : RendererChoice(name, pla
 
 RendererChoice::RendererChoice(std::string_view name, const std::filesystem::path& install) {
     const auto directory = install / "renderers";
-    if (name.empty()) name = kDefaultRenderer;
+    name = name.empty() ? kDefaultRenderer : canonical(name);
     if (name != kDefaultRenderer) {
         try {
             loaded_ = load_renderer(directory, name);

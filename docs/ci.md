@@ -63,6 +63,13 @@ into `tools/checks.sh`, not into the workflow alone.
     last nights only past both of its thresholds ("Nightly performance").
   - `tests/test_renderer_parity.py`: `tools/renderer_parity.py` compares two renderers' pictures and frame times
     correctly, with made-up clients (docs/graphics.md "Direct3D 12").
+  - `tools/check_renderer_api.py` checks includes, driver calls and CMake links. Vulkan and Metal share the native
+    scene passes. Desktop clients load the selected module at runtime. The browser build links OpenGL directly.
+    `tests/test_check_renderer_api.py` exercises these boundaries with small source trees.
+  - `tests/test_renderer_matrix.py` checks the offline comparison report with synthetic captures. To review two
+    runs of `renderer_parity.py`, use `python3 tools/renderer_matrix.py --input metal=MAC --input dx12=WIN --out REPORT`.
+    Each pair keeps its own Vulkan reference. Open `REPORT/report.html` locally and keep the folder private because
+    it contains screenshots of game art.
 
 - `tlo`: `tools/gen_tlo_catalog.py --check` keeps the bundled VS Code autocomplete catalogue
   (`tools/tlo-vscode/data/tlo.json`) in step with `docs/scripting-reference.md` and the TLO roots

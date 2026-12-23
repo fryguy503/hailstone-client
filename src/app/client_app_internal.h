@@ -331,7 +331,7 @@ public:
     explicit ClientApp(ClientOptions& options)
         : opts_(options), config_path_(default_config_path()), config_(startup_config(config_path_)),
           device_options_{.ray_light = config_.get_bool("display.ray_light", false)},
-          choice_(options.renderer.empty() ? config_.get_string("display.renderer", "vulkan") : options.renderer),
+          choice_(options.renderer.empty() ? renderer_saved_at_start_ : options.renderer),
           window_(choice_.open(window_desc(options, &config_))),
           display_(choice_, window_, options.validation, device_options_, start_upscaler_setting(options, config_)),
           ui_(make_ui(options)) {
@@ -2168,7 +2168,11 @@ private:
     Config config_;
     // display.renderer as saved at start (not --renderer's, which is this run's alone): Options offers to restart when
     // the saved one changes (Option "renderer_restart", restart_client).
-    std::string renderer_saved_at_start_ = config_.get_string("display.renderer", std::string(render::kDefaultRenderer));
+    std::string saved_renderer() const {
+        const auto name = config_.get_string("display.renderer", std::string(render::kDefaultRenderer));
+        return std::string(render::RendererChoice::canonical(name));
+    }
+    std::string renderer_saved_at_start_ = saved_renderer();
     render::DeviceOptions device_options_;
     std::filesystem::path shader_dir_;
     render::RendererChoice choice_;

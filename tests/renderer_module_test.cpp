@@ -194,7 +194,7 @@ TEST_CASE("Renderer module: a saved renderer that cannot be used falls back to V
         REQUIRE_FALSE(choice.menu().empty());
         CHECK(choice.menu().front().key == "vulkan");
     }
-    for (const char* name : {"vulkan", ""}) {
+    for (const char* name : {"vulkan", "rhi_vulkan", ""}) {
         CAPTURE(name);
         const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
         CHECK(choice.name() == "vulkan");

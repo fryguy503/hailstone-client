@@ -20,6 +20,7 @@ core_names() {
 
 layers() {
   run python3 tools/check_layers.py
+  run python3 tools/check_renderer_api.py
   run python3 tools/check_path_strings.py
   run python3 tools/check_box_ui.py
   run python3 tools/check_box_commands.py
@@ -56,6 +57,8 @@ ui_api() {
   run python3 -m unittest discover -s tests -p 'test_make_update.py'
   run python3 -m unittest discover -s tests -p 'test_perf_track.py'
   run python3 -m unittest discover -s tests -p 'test_renderer_parity.py'
+  run python3 -m unittest discover -s tests -p 'test_check_renderer_api.py'
+  run python3 -m unittest discover -s tests -p 'test_renderer_matrix.py'
   run python3 -m unittest discover -s tests -p 'test_soak_report.py'
   run python3 -m unittest discover -s tests -p 'test_symbolize_crash.py'
   run python3 -m unittest discover -s tests -p 'test_live_smoke.py'

@@ -2,10 +2,28 @@
 
 #include <doctest/doctest.h>
 
+#include "app/actor_emitters.h"
 #include "app/model_viewer.h"
 #include "app/model_renderer.h"
 
+#include "core/config.h"
+#include "core/game_dir.h"
+
 using namespace hailstone;
+
+TEST_CASE("model viewer loads actor particle settings without a graphics device") {
+    Config config;
+    config.set("initial.Defaults.ActorParticleDensity", "0.25");
+    GameDir game;
+    game.set_client_defaults(config);
+    app::ActorEmitters emitters(game);
+    CHECK(emitters.initial_density() == 0.25f);
+    emitters.set_density(0.5f);
+    emitters.prepare();
+    CHECK(emitters.density() == 0.5f);
+    CHECK(emitters.initial_density() == 0.25f);
+    CHECK(emitters.emitters() == 0);
+}
 
 TEST_CASE("model viewer --record: every frame, or every Nth, to numbered files in the folder") {
     const std::filesystem::path dir = "clip";

@@ -36,6 +36,11 @@ std::string renderer_notice(std::string_view name);
 // module has gone would stop every later start. Throws when Vulkan itself cannot be used.
 class RendererChoice {
 public:
+    // Profiles from the renderer preview used this key for the Vulkan module.
+    static constexpr std::string_view canonical(std::string_view name) {
+        return name == "rhi_vulkan" ? kDefaultRenderer : name;
+    }
+
     explicit RendererChoice(std::string_view name); // from the installation's folder
     RendererChoice(std::string_view name, const std::filesystem::path& install);
 
