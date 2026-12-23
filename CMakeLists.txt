@@ -37,6 +37,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# CMake assigns .mm to Objective-C++ across the whole build once enabled.
+# Enable it before any subprojects so they inherit its compile rules too.
+if(APPLE)
+  set(metal_default OFF)
+  if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+     (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))
+    set(metal_default ON)
+  endif()
+  option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ${metal_default})
+  if(HAILSTONE_RENDER_METAL)
+    enable_language(OBJCXX)
+  endif()
+endif()
+
 # The build's options and settings were NMSC_* up to 0.6. One still set (on the command line, or in an older build
 # folder) is taken as its HAILSTONE_* name when that is not set, so an old build folder or script keeps its settings.
 get_cmake_property(_hailstone_cache CACHE_VARIABLES)
@@ -1371,14 +1385,7 @@ target_link_libraries(hailstone_engine PUBLIC hailstone_runtime)
 # Both modules compile the very same pass implementations. In Metal the
 # module-private command table and resource handles refer to Metal objects.
 if(APPLE)
-  set(metal_default OFF)
-  if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
-     (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))
-    set(metal_default ON)
-  endif()
-  option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ${metal_default})
   if(HAILSTONE_RENDER_METAL)
-    enable_language(OBJCXX)
     set(metal_scene ${HAILSTONE_VULKAN_SOURCES})
     list(REMOVE_ITEM metal_scene src/render/vma_impl.cpp)
     add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
