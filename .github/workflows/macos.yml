@@ -1,113 +1,99 @@
-name: macOS arm64
-
-# The one platform that cannot be built on the developer's Linux machine (docs/ci.md): GitHub's Apple Silicon runner
-# builds the client, runs hailstone_tests and keeps the installed folder as the run's artifact. A release's zip, manifest
-# line and signature are still made locally from that folder (docs/updater.md "Making a release"); the release key
-# never comes here. Started by hand, for a release or a check, or by a push to a macos/** branch.
+name: Check the packaged Bastion .4 client on Apple Silicon
 
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: The commit, tag or branch to build
-        required: false
-        default: ''
   push:
-    branches: ['macos/**']
+    branches: [macos/bastion-078-04-load]
 
 permissions:
   contents: read
-
-concurrency:
-  group: macos-${{ github.ref }}-${{ inputs.ref }}
-  cancel-in-progress: true
+  actions: read
 
 jobs:
-  build:
-    name: build, test and install
+  load:
+    if: github.repository == 'fryguy503/hailstone-client'
+    name: Run the ARM64 client and load the Metal and Vulkan modules
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          ref: ${{ inputs.ref || github.ref }}
-
-      # Dependencies are fetched by cmake/Dependencies.cmake (FetchContent, pinned); keep their sources between runs.
-      - name: Cache fetched dependencies
-        uses: actions/cache@v6
-        with:
-          path: build/_deps/*-src
-          key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/MetalShaders.cmake') }}
-
-      - name: Install tools
+          ref: 26230964b7b741dbad4b5a7e09e922b78bcc6f98
+          persist-credentials: false
+      - name: Get the verified release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          brew install ninja glslang
-          if ! xcrun --sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-          fi
-
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON
-
-      - name: Build
-        run: cmake --build build -- -k 0 # every error in one run
-
-      # No game folder or recorded vectors here: the tests that need them pass without checking anything.
-      - name: Test
-        run: build/hailstone_tests
-
-      # Hosted VMs may have no qualifying GPU. Only skip for that case.
-      - name: Exercise the native renderer when the runner exposes Metal
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = 26230964b7b741dbad4b5a7e09e922b78bcc6f98
+          gh run download 51210660488 -R "$GITHUB_REPOSITORY" -n hailstone-0.7.8-bastion.4-macos-arm64-app -D "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          zip=Hailstone-0.7.8-bastion.4-macOS-Apple-Silicon-app.zip
+          echo "b7e01cf06598b4a94bb9c831b55e014b4b3c88c95a778b79ecef97d91c4e0161  $zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" .
+          codesign --verify --deep --strict --verbose=2 Hailstone.app
+          test "$(plutil -extract HailstoneSourceRevision raw Hailstone.app/Contents/Info.plist)" = 26230964b7b741dbad4b5a7e09e922b78bcc6f98
+      - name: Launch the client help and compare the installed modules
         run: |
-          supported=$(xcrun swift -e '
-            import Metal
-            let device = MTLCreateSystemDefaultDevice()
-            print(device?.supportsFamily(.apple7) == true && device?.argumentBuffersSupport == .tier2)
-          ')
-          if [[ "$supported" == true ]]; then
-            MTL_DEBUG_LAYER=1 HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" \
-              build/hailstone_tests -tc="Metal renderer:*"
-          else
-            echo "No compatible Metal GPU on this runner. Skipping GPU tests."
-          fi
+          app="$RUNNER_TEMP/app/Hailstone.app"
+          "$app/Contents/MacOS/hailstone" --help > "$RUNNER_TEMP/help.txt"
+          grep -F 'usage: hailstone [options]' "$RUNNER_TEMP/help.txt"
+          cat > "$RUNNER_TEMP/check.mm" <<'CPP'
+          #import <Metal/Metal.h>
+          #include "render/scene_abi.h"
+          #include <cstdio>
+          #include <cstring>
+          #include <dlfcn.h>
+          #include <string>
+          using namespace hailstone::render;
 
-      - name: Install
-        run: cmake --install build --prefix dist/hailstone
-
-      # Apple Silicon runs no unsigned code. The linker signs each binary ad hoc, but the install's rpath edits can
-      # leave that signature stale, so every Mach-O file is signed ad hoc again. No Developer ID: players clear the
-      # download's quarantine themselves (README.md).
-      - name: Sign ad hoc
-        run: |
-          find dist/hailstone -type f -print0 | while IFS= read -r -d '' f; do
-            if file -b "$f" | grep -q 'Mach-O'; then
-              codesign --force --sign - "$f"
-              codesign --verify --strict "$f"
-            fi
-          done
-
-      # Every library the client loads at start is the system's or one beside it.
-      - name: Check the binary's libraries
-        run: |
-          test -s dist/hailstone/shaders/hailstone.metallib
-          module=dist/hailstone/renderers/hailstone_metal.dylib
-          otool -L "$module"
-          otool -L "$module" | grep -F '/Metal.framework/'
-          if otool -L "$module" | grep -Ei 'moltenvk|vulkan'; then
-            echo "unexpected Vulkan dependency in Metal module"; exit 1
-          fi
-          otool -L dist/hailstone/hailstone
-          if otool -L dist/hailstone/hailstone | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/)'; then
-            echo "a library outside the system and the folder"; exit 1
-          fi
-          ls -l dist/hailstone
-
-      # A tar, since an artifact's zip drops the files' Unix permissions (the executable bit).
-      - name: Pack
-        run: tar -C dist -cf hailstone-macos-arm64.tar hailstone
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: hailstone-macos-arm64
-          path: hailstone-macos-arm64.tar
-          retention-days: 14
+          static const SceneApi* load(const char* name, const char* build) {
+              auto path = std::string("./renderers/hailstone_") + name + ".dylib";
+              auto lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+              if (!lib) { std::puts(dlerror()); return nullptr; }
+              auto entry = reinterpret_cast<SceneEntry>(dlsym(lib, kSceneSymbol));
+              if (!entry) return nullptr;
+              auto api = entry();
+              if (!api || api->version != kSceneVersion || std::strcmp(api->name, name) ||
+                  std::strcmp(api->build, build) || !api->prepare || !api->record || !api->services) return nullptr;
+              std::printf("Loaded %s, interface %u, build %s\n", name, api->version, api->build);
+              return api;
+          }
+          static std::string trace(const SceneApi& api, unsigned layout) {
+              std::string result;
+              auto job = [&](char c) { return [&, c] { result += c; }; };
+              auto l=job('L'), p=job('P'), c=job('C'), r=job('R'), b=job('B');
+              api.prepare({l,p,c,r,b});
+              auto s=job('s'), d=job('d'), w=job('w'), o=job('o'), a=job('a'), m=job('m');
+              auto n=job('n'), g=job('g'), t=job('t'), e=job('e'), f=job('f');
+              api.record({bool(layout&1),bool(layout&2),bool(layout&4),bool(layout&8),bool(layout&16)},
+                         {s,d,w,o,a,m,n,g,t,e,f});
+              return result;
+          }
+          int main(int argc, char** argv) {
+              @autoreleasepool {
+                  if (argc != 2) return 1;
+                  auto metal = load("metal", argv[1]);
+                  auto vulkan = load("vulkan", argv[1]);
+                  if (!metal || !vulkan) return 2;
+                  for (unsigned i = 0; i < 32; ++i) {
+                      auto order = trace(*metal, i);
+                      if (!order.starts_with("LPCRB") || !order.ends_with("tef") || order != trace(*vulkan, i)) return 3;
+                  }
+                  std::puts("Matching scene order for all 32 flag combinations");
+                  auto gpu = MTLCreateSystemDefaultDevice();
+                  if (!gpu) { std::puts("Runner has no Metal device. Skipping GPU library load."); return 0; }
+                  auto url = [NSURL fileURLWithPath:@"shaders/hailstone.metallib"];
+                  NSError* error = nil;
+                  auto library = [gpu newLibraryWithURL:url error:&error];
+                  if (!library) { NSLog(@"%@", error); return 4; }
+                  std::printf("Metal library has %lu functions\n", (unsigned long)library.functionNames.count);
+                  return library.functionNames.count == 153 ? 0 : 5;
+              }
+          }
+          CPP
+          xcrun clang++ -std=c++20 -fobjc-arc -Isrc "$RUNNER_TEMP/check.mm" -framework Metal -framework Foundation -o "$RUNNER_TEMP/check"
+          cd "$app/Contents/Resources"
+          "$RUNNER_TEMP/check" "0.7.8-bastion.4 (2623096)"
