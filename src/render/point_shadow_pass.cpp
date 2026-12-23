@@ -98,7 +98,9 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
     // A zone can have moving scenery even in a viewer with no actors or placed objects.
     for (std::uint32_t slot = 0; slot < shadows.slot_count(); ++slot) {
         const PointShadows::Slot& s = shadows.slots()[slot];
-        if (!s.live) continue;
+        // Keep the last draw's touched rectangles while the lamp is out of view. They restore the cache
+        // before drawing the current casters on return, or mark_built asks for the whole new cache.
+        if (!s.live_in_view(lights, view_proj)) continue;
         const auto& l = lights[static_cast<std::size_t>(s.light)];
         const std::uint32_t live = shadows.cube_of(slot);
         // The cache as it is now: a slot redrawn above has none yet.

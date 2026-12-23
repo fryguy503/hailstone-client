@@ -87,9 +87,25 @@ bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metalli
 
 The device needs tier 2 argument buffers for the scene's texture arrays. The module uses the existing inline
 recording and fixed-count indirect draw paths. Vulkan secondary command recording, compact indirect counts,
-ray queries, variable rate shading, GPU timestamps, external upscaler providers and cross-process GPU sharing
+ray queries, variable rate shading, per-pass GPU timestamps, external upscaler providers and cross-process GPU sharing
 are unavailable. The scene uses its raster lighting and built-in upscalers. Image quality and performance
 relative to Vulkan still need measurements on a Mac.
+
+**Modern lighting.** The Metal client turns on the existing Depth Pre-pass by default. An explicit choice in
+Options takes precedence. In crowded or built-up areas the GPU can skip lighting for surfaces hidden by nearer
+geometry. See [Depth pre-pass](#depth-pre-pass) for the coverage rules and the trade-off at coplanar surfaces.
+
+The shared shaders index the selected sun cascade and lamp shadow entry directly. Passing
+the entire arrays into a shader function made the Metal translation copy them into per-thread storage. Both AO
+filters consume four gathers directly and skip the depth weights when all sixteen terms are fully open. The client
+and zone viewer check water visibility before drawing. When only opaque depth is needed, they keep the MSAA colour
+samples and resolve colour at the end of the scene. Visible water still gets the intermediate colour resolve too.
+
+Metal delays opening a depth-only pass that would just load and store the same shadow layer until a draw needs it.
+Empty faces keep their cached depth. Clears and resolves still run. In `/perf`, compare the **Metal frame** row
+under **GPU passes** with **Frame fence** and **Acquire image** under **Frame sections**. The existing completion
+handler reads the GPU start and end times of the frame command buffer when timing is enabled. No extra queue
+submission or wait is needed.
 
 **Building and checking.** The macOS build enables `HAILSTONE_RENDER_METAL` by default and needs Xcode's
 Metal toolchain. To check that Metal runs without a bundled Vulkan driver, configure a clean build with
@@ -103,9 +119,14 @@ python3 tools/renderer_parity.py --reference build/hailstone/hailstone --candida
 ```
 
 The first command checks module selection, MSAA, TAA, FSR 3 history on supported devices, HUD composition,
-pixel readback and textured geometry after simulated device loss in a hidden window without game data.
+pixel readback and textured geometry after simulated device loss in a hidden window without game data. It also
+compares Modern frames with and without an intermediate colour resolve and exercises both AO sizes.
 The comparison alternates renderers and checks the active
-renderer, resolution and quality settings. Keep its captures private. Also check a visible window, resizing,
+renderer, resolution and quality settings. Add `--scene pok --scene pok_1x --scene pok_depth --scene pok_smooth`
+for a fixed daytime view in Plane of Knowledge with dithering off. The first uses Modern lighting with 4× MSAA.
+The middle two use Modern with MSAA and both kinds of shadows off, first without and then with the depth pre-pass.
+The last uses Smooth with MSAA off. The viewer draws flora only in Modern, so also compare the same view in the client.
+Keep the captures private. Also check a visible window, resizing,
 Retina scaling and presentation with vertical sync on and off.
 
 ### Direct3D 12
@@ -1322,7 +1343,8 @@ view twice in a row (opaque then translucent, a light's six faces) reuses its re
 
 #### Depth pre-pass
 
-`display.depth_prepass` is off by default. The Options window's Depth Pre-pass (either UI pack) switches it from the
+`display.depth_prepass` defaults to on in the Metal client and off elsewhere. The Options window's Depth Pre-pass
+(either UI pack) switches it from the
 next frame; the viewer has `--depth-prepass`. The zone's opaque and alpha-tested geometry is then drawn depth-only
 (`ZoneRenderer::draw_depth`, `shaders/zone_depth.frag`), then coloured with depth test equal and no depth write, so a
 pixel is shaded once.
@@ -1331,6 +1353,9 @@ pixel is shaded once.
   included); `zone.vert`'s position is `invariant`. Otherwise depths and edges would disagree between passes.
 - A draw for which that shader would decide nothing (no alpha test, no fading level of detail, no isometric cut this
   frame; `ZoneRenderer::depth_is_solid`) is drawn with no pixel shader, and all such draws go first.
+- In Modern, with or without the pre-pass, the same solid surfaces can use the build of `zone.frag` without
+  discards or sample mask writes (`zone_light.frag.spv`). Both light specializations are off, so it draws the full
+  colour. Motion targets, cutouts, fades, isometric cuts and the separate coarse light pass retain their own pipelines.
 - Zone geometry only: water stays out; objects, flora and characters keep their single pass.
 - The colour pass comes after the opaque objects, characters and spawn boxes (`ZoneRenderer::colour_after_opaque`):
   where they cover the zone, its equal test fails and the zone is not shaded there. Not where WLD details blend over
@@ -2734,7 +2759,9 @@ The zone's lights, the player's carried light and the spells cast shadows in the
   - The brightest score among lights sharing a shadow key competes for one slot. Each retains its own colour
     contribution. Keeping the slot preserves its original cube and fade when another member scores higher.
   - With characters, placed objects or animated scenery in a light's reach, they are drawn over the cache in the
-    slot's live cube each frame. Otherwise the shaders read the cache.
+    slot's live cube when its sphere can light the view. Outside the view, the live overlay and its copy can wait.
+    Cache builds and refreshes continue. The next visible frame restores the previously touched rectangles or the
+    entire cube if the cache changed. With no live casters the shaders read the cache.
   - **Copying back only what changed.** Each caster drawn into the live cube marks the texels its bounds can
     reach on that face, one texel more each way (`render::point_shadow_face_rect`, a rectangle a face). Outside
     those the live cube still holds the cache, so the next frame copies back only those rectangles before drawing
@@ -4359,7 +4386,7 @@ labels.
 | `display.dynamic_lights` | 0, 1 | 1 | spawns' own lights (`/dynamiclights`); zone load |
 | `display.ao` | 0, 1 | 1 | screen-space ambient occlusion; modern only; viewer `--no-ao` |
 | `display.ao_half` | 0, 1 | 1 | that AO worked out for one pixel of every 2 x 2 block and brought up to the scene's size by depth (Half-Size Ambient Occlusion): faster at high resolutions, a little softer; 0 the sharper full-size AO; with `display.ao` on; modern only; viewer `--no-ao-half` (`--ao-half` sets it on) |
-| `display.depth_prepass` | 0, 1 | 0 | zone's opaque geometry depth-only first, then coloured with depth test equal (Depth Pre-pass); from the next frame; modern only; viewer `--depth-prepass` |
+| `display.depth_prepass` | 0, 1 | 1 on Metal, 0 elsewhere | zone's opaque geometry depth-only first, then coloured with depth test equal (Depth Pre-pass); from the next frame; modern only; viewer `--depth-prepass` |
 | `display.zone_light` | off, 1x1, 2x1, 2x2 | off | zone's own light in a pass of its own at this shading rate, the sun and textures at full rate (Coarse Lamp Light; 1x1 for comparing, not offered); applied at once; needs the depth pre-pass, MSAA off and a GPU with fragment shading rate; any upscaler; modern only; viewer `--zone-light` |
 | `display.actor_lamps` | exact, fast | fast | zone lamps on characters: every lamp at every pixel, or the far lamps without a shadow summed once per character and frame, the near and shadowed ones per pixel (Character Lamp Light); applied at once; modern only; viewer `--actor-lamps` |
 | `display.shadow_keep` | 0, 1 | 1 | the sun cascades kept between frames, drawn when their picture changes ("Culling: kept sun cascades"; Keep Sun Shadows); from the next frame; viewer `--no-shadow-keep` |

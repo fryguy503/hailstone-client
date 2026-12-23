@@ -59,6 +59,15 @@ TEST_CASE("perf: the sections of a hitch follow its phases") {
           "hitch 52.0 ms (typical 8.0): UI 50.0 other 2.0; in it: Lua UI frame 47.5, draw_ui 2.0");
 }
 
+TEST_CASE("perf: begin frame includes setup and reports the two waits as client sections") {
+    PhaseTimes phases{};
+    phases[static_cast<std::size_t>(FramePhase::Wait)] = 43.0f;
+    CHECK(hitch_text(43.0f, 8.0f, phases, {{"Frame fence", 3.0f}, {"Acquire image", 38.0f}}) ==
+          "hitch 43.0 ms (typical 8.0): Begin frame 43.0; in it: Acquire image 38.0, Frame fence 3.0");
+    CHECK(section_shown(SectionShow::Client, "Frame fence"));
+    CHECK(section_shown(SectionShow::Client, "Acquire image"));
+}
+
 TEST_CASE("perf: section averages are per frame over the last frames, longest first") {
     static const char* const a = "a";
     static const char* const b = "b";

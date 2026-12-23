@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Metal now defaults to Depth Pre-pass for Modern lighting so hidden scenery costs less to draw. A saved Off is respected. Solid scenery on Metal and Vulkan can also use the same lighting without per-pixel coverage checks.
+- Modern lighting skips redundant shadow, ambient occlusion and MSAA work. Metal also skips empty passes over cached shadow layers.
+- The performance window shows the active presentation mode, pixel dimensions and MSAA on Vulkan and Metal. Under Begin frame, look in Frame sections for separate waits for earlier GPU work and a display buffer. On Metal, GPU passes now shows the whole frame's GPU time.
 - On Apple Silicon with macOS 14 or newer, choose the experimental Metal renderer in Settings and restart, or launch with `--renderer metal`. It uses the same scene passes and shaders as Vulkan. Vulkan remains the default.
 - Old-format zones draw faster where much is hidden behind other scenery, with Vulkan and GPU culling: the Depth Pre-pass draws what was seen last first, then only what has come into view. The picture is the same.
 - The zone flora's lawn takes about a third less GPU time under modern lighting with Vulkan, except in the isometric camera. It looks the same.

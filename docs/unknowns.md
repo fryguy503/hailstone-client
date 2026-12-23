@@ -199,8 +199,10 @@ Short entries stay on one line.
     with the actual sky cover. Repeat on integrated and discrete devices before choosing defaults.
 
 - **Metal** `player`
-  - The native scene module shares Vulkan's passes and shader inputs. The Apple build, hardware behaviour, image
-    quality and frame times still need verification on Apple Silicon.
+  - A player reported that the Apple Silicon build ran on an M4 Max, with much longer frame waits under Modern
+    than Smooth lighting. With three clients, MSAA and shadows off, switching on the depth pre-pass raised
+    the reported rate from 20 to 52 FPS. The combined wait included display buffer acquisition. Measure the
+    updated solid colour, shadow, AO and resolve paths with one and three clients.
   - Build with Xcode, run the Metal GPU test with API validation, then compare the same views and settings with
     `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check a visible window, Retina resizing, zoning, water,
     shadows, crowds, temporal effects, cached UI and recovery with `/debug_gpulost`.

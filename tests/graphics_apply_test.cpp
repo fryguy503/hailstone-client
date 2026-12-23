@@ -22,6 +22,22 @@ Config config(std::string_view text) {
 }
 } // namespace
 
+TEST_CASE("graphics: the depth pre-pass defaults on only for the running Metal renderer") {
+    Config c = config("display.renderer=metal\n");
+    CHECK(app::depth_prepass_setting(c, "metal"));
+    CHECK_FALSE(app::depth_prepass_setting(c, "vulkan")); // fallback
+    CHECK_FALSE(app::depth_prepass_setting(c, "dx12"));
+    CHECK_FALSE(app::depth_prepass_setting(c, "opengl"));
+    CHECK_FALSE(c.get("display.depth_prepass").has_value());
+
+    c.set_bool("display.depth_prepass", false);
+    CHECK_FALSE(app::depth_prepass_setting(c, "metal"));
+    c.set_run_override("display.depth_prepass", "1");
+    CHECK(app::depth_prepass_setting(c, "metal"));
+    c.set_bool("display.depth_prepass", true);
+    CHECK(app::depth_prepass_setting(c, "vulkan"));
+}
+
 TEST_CASE("graphics apply: the settings the renderer is made with, from the config") {
     const auto g = app::restart_graphics(config("display.msaa=8\ndisplay.upscaler=fsr3\ndisplay.ray_light=1\n"
                                                 "display.horizon_ao=2\n"),

@@ -1756,7 +1756,15 @@ The info panel, spawn list and "Lua UI" control window are off unless `ui.dev_wi
 
 Ctrl+Shift+P, `/perf`, or `ui.perf_window=1`. It shows frame times, the main loop's phases (60-frame average beside the slowest of the last 300), renderer counts, memory and traffic.
 
-The graph, percentiles and phases measure main-loop updates. A frame runs Sleep (the `--max-fps` wait), Update, UI, Prepare (the setup before drawing: sky clock, pre-game, environment, weather, audio, particles, fog and light, haze, previews), Wait (the frame-in-flight fence and the swapchain image, inside `Display::frame`), Record and Present; a phase marked more than once adds up. Skipped draws still contribute elapsed time.
+The graph, percentiles and phases measure main-loop updates. A frame runs Sleep (the `--max-fps` wait), Update, UI,
+Prepare (sky clock, pre-game, environment, weather, audio, particles, fog and light, haze and previews), Begin frame,
+Record and Present. A phase marked more than once adds up. Skipped draws still contribute elapsed time.
+
+On Vulkan and Metal, **Begin frame** includes setup and two waits. Look under **Frame sections** with **Client** or
+**All** selected. **Frame fence** measures CPU time waiting to reuse an earlier frame's resources. **Acquire image**
+measures time obtaining a display buffer. Both can take time with vertical sync off. The line below the phases gives
+the actual scene and output sizes in pixels, the MSAA sample count and the selected presentation mode. On Metal,
+immediate disables display sync and FIFO enables it. Frame generation can select FIFO independently of the setting.
 Rendered FPS counts submitted frames. Displayed FPS counts images accepted for presentation, including repeats
 and generated images, independently of the real image's result. It cannot measure when a monitor shows a pixel.
 The developer HUD and bug reports use the rate of real images accepted for presentation.
@@ -1796,7 +1804,10 @@ asking for a repaint for its next update, so having it open does not keep the HU
 requests show as timed requests, about two a second. **Update every refresh** draws it every time instead.
 `/debug_hudstats` prints the same, once, in chat and the log, and draws nothing: the clean measure.
 
-**GPU passes.** The "GPU passes" table shows each pass's time, averaged the same way, with the total: sun cascades, cover and water maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation.
+**GPU passes.** Metal shows one **Metal frame** row for the elapsed GPU time of the completed frame command buffer.
+This excludes drawable acquisition and the separate presentation command. It can overlap CPU work and waits.
+On Vulkan the table shows each pass's time, averaged the same way, with the total for sun cascades, cover and water
+maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation.
 
 - Each is timed between `VkContext::gpu_mark` timestamps (`render/gpu_timer.h`), written only while the window is open and read back a frame or two late, so nothing waits on the GPU.
 - With `display.parallel_record` each mark in the scene is a timestamp in a secondary buffer of its own, executed between the draws before and after it, so the scene keeps its per-pass rows. "opaque resolve, copies" is the translucent split's resolve and copies; "scene end (resolve)" the scene's last resolve.

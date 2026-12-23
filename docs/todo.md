@@ -567,7 +567,9 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] OpenGL: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`). It lost its grass when the plants moved from
   the draw list into the module; the shared shaders read storage buffers, which OpenGL 3.3 does not have.
 - [x] An experimental native Metal scene module for Apple Silicon (pull request #513, docs/graphics.md "Metal").
-- [ ] Validate the Metal build and compare its output and frame times with Vulkan on a Mac (docs/unknowns.md "Metal").
+- [x] Reduce Modern shadow, AO and MSAA work and separate GPU frame time from CPU waits on Metal.
+- [x] Default the Metal client to the Modern depth pre-pass and skip coverage checks on solid scenery.
+- [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.

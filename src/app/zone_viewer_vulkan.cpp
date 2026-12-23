@@ -899,18 +899,27 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             }
             vk.gpu_mark(*f, "sky prepare (clouds)");
         };
+        const glm::mat4 plain_proj = camera.projection(width, height, draw_view.far_plane);
+        const glm::mat4 proj = render::jittered(plain_proj, vk.projection_jitter());
+        const glm::mat4 vp = proj * camera.view();
         const auto reflection = [&] {
             // The plain camera first: begin_scene hands it to the scene's shaders for their own motion.
-            if (zone_renderer) vk.set_temporal_view(camera.view(), camera.projection(width, height, draw_view.far_plane));
+            if (zone_renderer) vk.set_temporal_view(camera.view(), plain_proj);
             if (opts.frame_dt > 0.0f) vk.set_temporal_frame_seconds(opts.frame_dt);
             if (zone_renderer && opts.modern) {
-                const auto projection = camera.projection(width, height, draw_view.far_plane);
-                zone_renderer->prepare_reflection(*f, render::jittered(projection, vk.projection_jitter()) * camera.view(),
+                zone_renderer->prepare_reflection(*f, vp,
                                                   camera.position, sky_renderer && fog_frame.sky
                                                                        ? sky_renderer->cloud_shade() : VkDescriptorImageInfo{});
             }
         };
         const auto begin_scene = [&] {
+            if (zone_renderer) {
+                const bool distant = opts.modern && outdoor && !opts.no_horizon &&
+                                     (!sky_renderer || sky_renderer->has_atmosphere());
+                zone_renderer->set_distant(distant);
+                if (flora_renderer) flora_renderer->set_distant(distant);
+                f->depth_only_snapshot = opts.modern && !zone_renderer->water_in_view(vp);
+            }
             vk.begin_scene(*f, glm::vec4(water_color                                               ? *water_color
                                          : zone && opts.modern && render::horizon_open_below(zone->name) ? render::open_sky_below(render::daylight(sky_hour, true, moon_phase, blood_moon).to_sun)
                                                                                                  : view.fog_color,
@@ -940,24 +949,14 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             if (fog_frame.sky) {
                 render::Daylight sun = render::daylight(sky_hour, true, moon_phase, blood_moon);
                 render::apply_storm(sun, weather_look.storm);
-                glm::mat4 vp = camera.projection(width, height, draw_view.far_plane) * camera.view();
-                render::SunShafts shafts = render::sun_shafts_for(vp, sun.to_sun, sun.light * 0.35f);
+                render::SunShafts shafts = render::sun_shafts_for(plain_proj * camera.view(), sun.to_sun, sun.light * 0.35f);
                 shafts.strength *= 1.0f - weather_look.storm;
                 vk.set_sun_shafts(shafts);
             }
         }
         if (zone_renderer) {
-            // Drawn through the temporal upscaler's jitter (none without it), which follows the plain view.
-            const glm::mat4 plain_proj = camera.projection(width, height, draw_view.far_plane);
-            glm::mat4 proj = hailstone::render::jittered(plain_proj, vk.projection_jitter());
-            glm::mat4 vp = proj * camera.view();
             const bool sky_drawn = sky_renderer && fog_frame.sky;
             const bool backdrop_drawn = water_color || (opts.modern && !sky_drawn);
-            // The land round an outdoor zone, under an open sky or none (not the planes' painted skies).
-            const bool distant = opts.modern && outdoor && !opts.no_horizon &&
-                                 (!sky_renderer || sky_renderer->has_atmosphere());
-            zone_renderer->set_distant(distant);
-            if (flora_renderer) flora_renderer->set_distant(distant);
             const auto draw_background = [&] {
                 if (opts.modern) vk.gpu_pass(*f, "sky");
                 if (sky_drawn) sky_renderer->draw(*f, proj, camera.view(), sky_frame);
@@ -1007,7 +1006,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                 if (flora_renderer) flora_drawn = flora_renderer->draw(*f, vp, camera.position, t, frame_lighting, true);
                 vk.gpu_mark(*f, "flora");
             };
-            const auto snapshot = [&] { vk.begin_translucent(*f, zone_renderer->water_in_view(vp)); };
+            const auto snapshot = [&] { vk.begin_translucent(*f); };
             const auto translucent = [&] {
                 if (!opts.modern) return;
                 if (crowd) {

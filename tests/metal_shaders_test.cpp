@@ -54,6 +54,7 @@ TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arra
         CHECK(array.sampler == array.count);
     };
     check_array("hs_zone_frag", 0);
+    check_array("hs_zone_light_frag", 0);
     check_array("hs_motion_zone_frag", 0);
     check_array("hs_actor_frag", 3);
     check_array("hs_actor_preview_frag", 3);
@@ -65,6 +66,13 @@ TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arra
     CHECK(rain.count == 16);
     CHECK(rain.sampler == 0);
     CHECK(descriptor("hs_smaa_weights_ultra_frag", 0, 0).count == 1);
+}
+
+TEST_CASE("Metal solid scenery needs neither of the scene copies used by water") {
+    for (std::uint32_t binding : {1u, 2u}) {
+        CHECK_NOTHROW(descriptor("hs_zone_frag", 2, binding));
+        CHECK_THROWS_AS(descriptor("hs_zone_light_frag", 2, binding), std::runtime_error);
+    }
 }
 
 TEST_CASE("Metal reserves independent push and buffer length slots and preserves compute threadgroup shapes") {

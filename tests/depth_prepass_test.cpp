@@ -86,6 +86,18 @@ std::vector<std::string> sample_mask_writes(const std::string& source) {
 
 } // namespace
 
+TEST_CASE("Modern lighting: shadow helpers take the selected entry without copying uniform arrays") {
+    // An array parameter makes SPIRV-Cross materialize all entries in thread
+    // storage, even when the pixel is outside the selected lamp's reach.
+    const auto grid = strip_comments(read_shader("light_grid.glsl"));
+    const auto code = strip_comments(read_shader("lighting.glsl")) + grid;
+    const std::regex array_parameter(R"(\b(?:mat4|vec4)\s+\w+\s*\[\s*(?:4|8)\s*\]\s*[,)])");
+    CHECK_FALSE(std::regex_search(code, array_parameter));
+    CHECK(grid.find("shadow_view_proj[cascade]") != std::string::npos);
+    CHECK(grid.find("point_shadow_slot[entry].xy") != std::string::npos);
+    CHECK(grid.find("point_shadow_light[entry].w") != std::string::npos);
+}
+
 TEST_CASE("terrain reactive brightness follows the overlay alpha without changing scene color or additive draws") {
     const auto code = strip_comments(read_shader("zone.frag"));
     const auto color = code.find("o_color = vec4(color, out_alpha);");
@@ -148,7 +160,7 @@ TEST_CASE("depth pre-pass: the light pass's zone.frag discards nothing before it
     CHECK(discards > 0);
 }
 
-TEST_CASE("depth pre-pass: the light pass's build of zone.frag writes no sample mask") {
+TEST_CASE("depth pre-pass: the solid and light passes cannot discard pixels or mask samples") {
     // zone.frag as the light pass's build sees it: each `#ifndef HAILSTONE_ZONE_LIGHT` block left out (a block of
     // its own, with no #if, #else or #elif inside); no sample mask may be left anywhere.
     std::string light = strip_comments(read_shader("zone.frag"));
@@ -166,6 +178,9 @@ TEST_CASE("depth pre-pass: the light pass's build of zone.frag writes no sample 
     }
     CHECK(blocks > 0);
     CHECK(light.find("gl_SampleMask") == std::string::npos);
+    CHECK(light.find("discard;") == std::string::npos);
+    CHECK(light.find("alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)") != std::string::npos);
+    CHECK(light.find("o_color = vec4(color, out_alpha)") != std::string::npos);
     std::ifstream in(HAILSTONE_SOURCE_DIR "/CMakeLists.txt", std::ios::binary);
     REQUIRE(in);
     const std::string cmake{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};

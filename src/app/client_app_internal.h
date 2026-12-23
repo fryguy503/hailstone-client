@@ -1965,7 +1965,7 @@ private:
         scene.ambient_occlusion = config_.get_bool("display.ao", true);
         scene.ao_half = config_.get_bool("display.ao_half", true);
         scene.distance_blur = config_.get_bool("display.distance_blur", true);
-        scene.depth_prepass = config_.get_bool("display.depth_prepass", false);
+        scene.depth_prepass = depth_prepass_setting(config_, choice_.name());
         scene.zone_light = render::parse_zone_light_rate(config_.get_string("display.zone_light", "off"))
                                .value_or(render::ZoneLightRate::Off);
         scene.actor_lamps = render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))

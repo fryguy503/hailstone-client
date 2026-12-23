@@ -91,7 +91,7 @@ void main() {
                   : normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(textures[normal_slot], v_uv).rg * 2.0 - 1.0) : n;
         float ndl = dot(sn, lighting.to_light.xyz);
         ndl = pc.fog.z > 0.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
-        float sun = shadow_visibility(shadow_map, water_map, lighting.shadow_view_proj, lighting.shadow_splits, lighting.shadow_texel,
+        float sun = shadow_visibility(shadow_map, water_map, lighting.shadow_splits, lighting.shadow_texel,
                                  lighting.shadow_params, lighting.shadow_origin, lighting.shadow_forward, v_world, n);
         ndl *= sun;
         float water_sun, water_sky;
@@ -112,12 +112,10 @@ void main() {
             if (grid)
                 add_prepared_scene_light(light, carried_sum, carried_top, lighting.carried, i, lighting.lights[i],
                                          scene_light_reach(lighting, i), v_world, sn, 0.0, point_map,
-                                         lighting.point_shadow_light, lighting.point_shadow_slot,
                                          lighting.point_shadow_params, v_world, n);
             else
                 add_modern_scene_light(light, carried_sum, carried_top, lighting.carried, i, lighting.lights[i],
                                        scene_light_reach(lighting, i), v_world, sn, 0.0, point_map,
-                                       lighting.point_shadow_light, lighting.point_shadow_slot,
                                        lighting.point_shadow_params, v_world, n);
         }
         light += ray_bounce(v_world, sn);

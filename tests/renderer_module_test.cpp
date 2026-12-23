@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -19,14 +21,18 @@
 #include "app/startup_error.h"
 #include "assets/zone.h"
 #include "core/build_info.h"
+#include "core/frame_sections.h"
 #include "core/png_write.h"
 #include "game/view_distance.h"
 #include "platform/paths.h"
 #include "platform/shared_library.h"
 #include "platform/window.h"
+#include "render/metal/depth_pass.h"
+#include "render/metal/frame_time.h"
 #include "render/renderer_choice.h"
 #include "render/renderer_module.h"
 #include "render/scene_bindings.h"
+#include "render/shadows.h"
 #include "render/vk_context.h"
 #include "scratch_dir.h"
 
@@ -43,6 +49,48 @@ void install_fixture(const std::filesystem::path& install, const std::string& na
 }
 
 } // namespace
+
+TEST_CASE("Metal renderer: only completed GPU intervals contribute to the frame time") {
+    const double invalid = std::numeric_limits<double>::quiet_NaN();
+    CHECK(metal::frame_gpu_ms(100.0, 100.0125) == doctest::Approx(12.5f));
+    CHECK(metal::frame_gpu_ms(0.0, 1.0) == 0.0f);
+    CHECK(metal::frame_gpu_ms(2.0, 2.0) == 0.0f);
+    CHECK(metal::frame_gpu_ms(2.0, 1.0) == 0.0f);
+    CHECK(metal::frame_gpu_ms(invalid, 1.0) == 0.0f);
+    CHECK(metal::frame_gpu_ms(2.0, invalid) == 0.0f);
+    CHECK(metal::frame_gpu_ms(2.0, std::numeric_limits<double>::infinity()) == 0.0f);
+}
+
+TEST_CASE("Metal renderer: only an unchanged depth layer can skip an empty pass") {
+    std::uint64_t view{};
+    VkRenderingAttachmentInfo depth{};
+    depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depth.imageView = reinterpret_cast<VkImageView>(&view);
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo pass{};
+    pass.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    pass.layerCount = 1;
+    pass.pDepthAttachment = &depth;
+    REQUIRE(metal::can_defer_depth(pass));
+
+    SUBCASE("clear without a draw") { depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; }
+    SUBCASE("discard on load") { depth.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; }
+    SUBCASE("discard on store") { depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
+    SUBCASE("depth resolve") { depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT; }
+    SUBCASE("resolve target") { depth.resolveImageView = depth.imageView; }
+    SUBCASE("unbound depth") { depth.imageView = VK_NULL_HANDLE; }
+    SUBCASE("no depth") { pass.pDepthAttachment = nullptr; }
+    SUBCASE("colour") { pass.colorAttachmentCount = 1; }
+    SUBCASE("stencil") { pass.pStencilAttachment = &depth; }
+    SUBCASE("secondary commands") { pass.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT; }
+    SUBCASE("layered") { pass.layerCount = 2; }
+    SUBCASE("multiview") { pass.viewMask = 1; }
+    SUBCASE("rendering extension") { pass.pNext = &view; }
+    SUBCASE("attachment extension") { depth.pNext = &view; }
+    CHECK_FALSE(metal::can_defer_depth(pass));
+}
 
 TEST_CASE("Renderer module: only this build's complete table is accepted") {
     const SceneApi good{kSceneVersion, "1.0 (abc)", "test", [](const SceneSetup&) {},
@@ -266,25 +314,44 @@ static void check_scene_frame(const char* name) {
     settings.shadow_size = 512;
     settings.light_shadows = 0;
     settings.render_scale = 0.75f;
-    const auto draw = [&](ZoneRenderer* zone = nullptr) {
+    const auto draw = [&](ZoneRenderer* zone = nullptr, bool timing = false, bool depth_only = false) {
         REQUIRE(window.poll_events());
         display.set_scene_options(settings, shaders);
         auto& device = SceneBindings::context(display);
         std::vector<std::byte> rgba;
         const auto extent = display.swapchain_extent();
-        const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
+        (void)core::frame_sections::take();
+        const auto result = display.frame(true, timing, [] {}, [&](FrameTarget& target) {
             REQUIRE(target.recording);
+            CHECK(display.scene_extent() == target.size);
+            CHECK(display.scene_samples() == static_cast<std::uint32_t>(device.scene_samples()));
+            target.recording->depth_only_snapshot = depth_only;
             if (settings.upscaler != Upscaler::Fsr1) {
                 REQUIRE(device.temporal());
                 const auto projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f);
                 device.set_temporal_view(glm::mat4(1.0f), projection);
                 device.set_temporal_frame_seconds(1.0f / 60.0f);
             }
+            if (settings.modern_lighting) {
+                // Clear a layer, then load it with no moving casters. The next
+                // pass must still open with its own targets, viewport and scissor.
+                ShadowMoverPlan sun;
+                sun.passes = {{3, ShadowPassKind::World}, {3, ShadowPassKind::Movers}};
+                sun.first_movers = 1;
+                choice.scene().services().record_shadow_maps(device, *target.recording, nullptr, false,
+                                                            nullptr, nullptr, nullptr, &sun, false, false, nullptr);
+                if (zone) {
+                    zone->share_light_grid(*target.recording);
+                    device.set_ao_view({});
+                }
+            }
             device.begin_scene(*target.recording, {0.85f, 0.05f, 0.01f, 1.0f});
             if (zone) {
                 game::ViewDistance view;
                 view.fog_start = 100.0f;
                 view.fog_end = 500.0f;
+                if (settings.depth_prepass)
+                    zone->draw_depth(*target.recording, glm::mat4(1.0f), {0, 0, 2}, view, 0);
                 zone->draw(*target.recording, glm::mat4(1.0f), {0, 0, 2}, view, 0, ZonePhase::Opaque);
             }
             device.begin_translucent(*target.recording);
@@ -302,6 +369,14 @@ static void check_scene_frame(const char* name) {
         REQUIRE(result);
         REQUIRE(result->submitted);
         REQUIRE(result->presented);
+        // The two CPU waits are opt-in even on a device without GPU timestamps.
+        const auto sections = core::frame_sections::take();
+        for (std::string_view label : {"Frame fence", "Acquire image"}) {
+            const auto matches = std::ranges::count_if(sections, [&](const auto& row) {
+                return row.first == label && row.second >= 0.0f;
+            });
+            CHECK(matches == (timing ? 1 : 0));
+        }
         CHECK(display.hud_cache_valid());
         REQUIRE(rgba.size() == std::size_t{extent.width} * extent.height * 4);
         const auto centre = (std::size_t{extent.height / 2} * extent.width + extent.width / 2) * 4;
@@ -311,8 +386,9 @@ static void check_scene_frame(const char* name) {
         } else {
             CHECK(rgba.at(centre) > rgba.at(centre + 2));
         }
+        return rgba;
     };
-    draw();
+    draw(nullptr, true);
     settings.upscaler = Upscaler::Taa;
     draw();
     if (SceneBindings::context(display).caps().fsr3) {
@@ -354,6 +430,59 @@ static void check_scene_frame(const char* name) {
     auto renderer = display.make_resource<ZoneRenderer>(zone, shaders);
     renderer->set_lighting(classic_full_bright());
     draw(renderer.get());
+    renderer.reset();
+
+    // The same panel lit only by the sun through the last cascade. Depth 0
+    // selects layer 3. A missing light or a lost clear would leave it black.
+    settings.modern_lighting = true;
+    settings.msaa = 4;
+    settings.dither = false; // post.frag changes the dither every frame
+    display.set_scene_options(settings, shaders);
+    auto lit = display.make_resource<ZoneRenderer>(zone, shaders);
+    SceneLighting lighting;
+    lighting.params.x = 1.0f;
+    lighting.light = {1.0f, 1.0f, 1.0f, 0.0f};
+    lighting.shadow_params = {1.0f, 1.0f / 512.0f, 0.0f, 0.0f};
+    lighting.shadow_splits = {-3.0f, -2.0f, -1.0f, 10.0f};
+    lighting.shadow_view_proj[3] = glm::mat4(1.0f);
+    lit->set_lighting(lighting);
+    const auto serial = display.gpu_sections_serial();
+    const auto opaque = draw(lit.get(), true);
+    const auto depth_only = draw(lit.get(), false, true);
+    CHECK(std::ranges::equal(opaque, depth_only));
+    settings.ao_half = false;
+    draw(lit.get(), false, true);
+    if (std::string_view(name) == "metal") {
+        // The timed frame slot was reused once. Its successor was untimed.
+        CHECK(display.gpu_sections_serial() == serial + 1);
+        const auto rows = display.gpu_sections();
+        REQUIRE(rows.size() == 1);
+        CHECK(std::string_view(rows[0].name) == "Metal frame");
+        CHECK(std::isfinite(rows[0].ms));
+        CHECK(rows[0].ms > 0.0f);
+        draw(lit.get());
+        CHECK(display.gpu_sections_serial() == serial + 1);
+    }
+    // A roof cut above the panel selects the regular coverage pipeline without removing any pixels.
+    // Its output must match the mask-free solid draw with both single- and multisampled depth.
+    for (std::uint32_t samples : {4u, 1u}) {
+        lit.reset();
+        settings.msaa = samples;
+        settings.depth_prepass = false;
+        display.set_scene_options(settings, shaders);
+        lit = display.make_resource<ZoneRenderer>(zone, shaders);
+        lit->set_lighting(lighting);
+        const auto solid = draw(lit.get());
+        auto cut = lighting;
+        cut.reveal_roof = {100.0f, 10.0f, 1.0f, 1.0f};
+        lit->set_lighting(cut);
+        CHECK(std::ranges::equal(solid, draw(lit.get())));
+        settings.depth_prepass = true;
+        lit->set_depth_prepass(true);
+        CHECK(std::ranges::equal(solid, draw(lit.get())));
+        lit->set_lighting(lighting);
+        CHECK(std::ranges::equal(solid, draw(lit.get())));
+    }
 }
 
 TEST_CASE("Vulkan renderer: loaded scene draws and reads back before and after recovery"

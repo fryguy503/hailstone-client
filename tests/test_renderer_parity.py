@@ -259,6 +259,15 @@ class Runs(unittest.TestCase):
             self.assertEqual(left[1:-1], right[3:-1])
             self.assertEqual(left.count("--msaa"), 1)
         commands = [" ".join(cmd) for cmd in self.calls]
+        pok = [cmd for cmd in commands if "--zone poknowledge " in cmd]
+        self.assertEqual(len(pok), 8)
+        for cmd in pok:
+            self.assertIn(parity.POK, cmd)
+        for mode in ("modern --msaa 4", "smooth --msaa 1"):
+            self.assertEqual(sum(f"--lighting {mode}" in cmd for cmd in pok), 2)
+        modern = [cmd for cmd in pok if "--lighting modern --msaa 1 --shadows 0 --light-shadows 0" in cmd]
+        self.assertEqual(len(modern), 4)
+        self.assertEqual(sum("--depth-prepass" in cmd for cmd in modern), 2)
         for flag in ("--smaa ultra", "--upscaler taa", "--upscaler fsr3", "--upscaler fsr1 --render-scale 67",
                      "--lighting classic",
                      "--plate-test", "--no-dither"):

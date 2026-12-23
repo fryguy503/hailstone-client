@@ -173,6 +173,16 @@ void Display::set_vsync(Vsync mode) {
     vsync_ = mode;
 }
 
+Extent Display::scene_extent() const {
+    if (!scene_) return swapchain_extent();
+    const auto size = scene_->vk().scene_extent();
+    return {size.width, size.height};
+}
+
+std::uint32_t Display::scene_samples() const {
+    return scene_ ? static_cast<std::uint32_t>(scene_->vk().scene_samples()) : 1u;
+}
+
 Extent Display::swapchain_extent() const {
     if (scene_) {
         const auto extent = scene_->vk().swapchain_extent();
