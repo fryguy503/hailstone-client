@@ -141,7 +141,9 @@ static bool CheckPath(const Script* s, std::string given, bool write, std::strin
         return !d.empty() && PathKey(d.root_name().generic_string()) == got_root;
     };
     const fs::path config = s && !s->config_dir.empty() ? fs::path(s->config_dir) : fs::path();
-    if (!same_root(config) && !same_root(ScriptsPath()) && !same_root(ModulesPath())) {
+    const wchar_t* prefix = Py_GetPrefix(); /* Windows: wchar_t*, absolute install prefix */
+    const fs::path prefix_path = (prefix && *prefix) ? fs::path(prefix) : fs::path();
+    if (!same_root(config) && !same_root(ScriptsPath()) && !same_root(ModulesPath()) && !same_root(prefix_path)) {
         why = "outside the script folders";
         return false;
     }
@@ -155,8 +157,7 @@ static bool CheckPath(const Script* s, std::string given, bool write, std::strin
     if (SameOrInside(Canonical(ScriptsPath()), key)) return true;
     if (!ModulesPath().empty() && SameOrInside(Canonical(ModulesPath()), key)) return true;
     // The Python runtime's own files (importing a stdlib module reads them).
-    const wchar_t* prefix = Py_GetPrefix(); /* Windows: wchar_t*, absolute install prefix */
-    if (prefix && *prefix && SameOrInside(Canonical(fs::path(prefix)), key)) return true;
+    if (!prefix_path.empty() && SameOrInside(Canonical(prefix_path), key)) return true;
     why = "outside the script folders and mq.config_dir()";
     return false;
 }
