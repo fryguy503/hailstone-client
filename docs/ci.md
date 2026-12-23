@@ -890,7 +890,9 @@ The build:
 - sets `CMAKE_OSX_DEPLOYMENT_TARGET` to 13.3 (the first macOS whose libc++ formats floating-point numbers);
 - builds the native Metal module and its shader library using Xcode, checks their installation and checks the
   module's linked libraries for Vulkan dependencies (docs/graphics.md "Metal"). It runs the hidden-window
-  GPU test with API validation when the runner exposes a compatible Metal device.
+  GPU test with API validation when the runner exposes a compatible Metal device. The drawing test runs
+  before the general suite so each reports its own result. Both gate installation. The suite uses the
+  physical path of a private temporary directory because file locks reject symlinked ancestors.
 - fetches MoltenVK's prebuilt release for Vulkan (cmake/Dependencies.cmake);
 - leaves the in-game browser out (CEF needs app bundles there).
 

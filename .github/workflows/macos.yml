@@ -50,18 +50,20 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON
 
       - name: Build
+        id: build
         run: cmake --build build -- -k 0 # every error in one run
-
-      # No game folder or recorded vectors here: the tests that need them pass without checking anything.
-      - name: Test
-        run: build/hailstone_tests
 
       # Hosted VMs may have no qualifying GPU. Only skip for that case.
       - name: Exercise the native renderer when the runner exposes Metal
         run: |
           supported=$(xcrun swift -e '
+            import Foundation
             import Metal
             let device = MTLCreateSystemDefaultDevice()
+            if let gpu = device {
+                let caps = "Apple7 \(gpu.supportsFamily(.apple7)), tier 2 \(gpu.argumentBuffersSupport == .tier2)"
+                FileHandle.standardError.write(Data("\(gpu.name), \(caps)\n".utf8))
+            }
             print(device?.supportsFamily(.apple7) == true && device?.argumentBuffersSupport == .tier2)
           ')
           if [[ "$supported" == true ]]; then
@@ -70,6 +72,16 @@ jobs:
           else
             echo "No compatible Metal GPU on this runner. Skipping GPU tests."
           fi
+
+      # Keep the two test results independent. The install still needs both to pass.
+      # File lock tests check every ancestor, including symlinks in the system temp path.
+      # No game folder or recorded vectors here.
+      - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
+          export TMPDIR="$(cd "$scratch" && pwd -P)"
+          build/hailstone_tests
 
       - name: Install
         run: cmake --install build --prefix dist/hailstone
