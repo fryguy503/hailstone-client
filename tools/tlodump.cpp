@@ -18,7 +18,7 @@ using namespace hailstone::mq;
 
 namespace {
 
-std::string quoted(std::string_view s) {
+std::string quote_json(std::string_view s) {
     std::string out = "\"";
     for (unsigned char c : s) {
         switch (c) {
@@ -47,33 +47,33 @@ std::string dump(const Registry& registry) {
     for (std::size_t i = 0; i < roots.size(); ++i) {
         const auto& entry = roots[i];
         const auto gives = registry.root_type(entry.name);
-        out += "    {\"name\": " + quoted(entry.name) + ", \"gives\": " +
-               (gives.empty() ? "null" : quoted(gives)) + ", \"index\": \"\", \"doc\": " + quoted(entry.description) +
-               ", \"origin\": " + quoted(entry.origin == TloOrigin::Addon ? "addon" : "builtin") + "}";
+        out += "    {\"name\": " + quote_json(entry.name) + ", \"gives\": " +
+               (gives.empty() ? "null" : quote_json(gives)) + ", \"index\": \"\", \"doc\": " + quote_json(entry.description) +
+               ", \"origin\": " + quote_json(entry.origin == TloOrigin::Addon ? "addon" : "builtin") + "}";
         out += i + 1 < roots.size() ? ",\n" : "\n";
     }
     out += "  ],\n  \"types\": {\n";
     const auto types = registry.types();
     for (std::size_t i = 0; i < types.size(); ++i) {
         const auto& t = *types[i];
-        out += "    " + quoted(t.name) + ": {\n      \"doc\": \"\",\n      \"inherits\": [";
-        if (t.parent) out += quoted(t.parent->name);
+        out += "    " + quote_json(t.name) + ": {\n      \"doc\": \"\",\n      \"inherits\": [";
+        if (t.parent) out += quote_json(t.parent->name);
         out += "],\n      \"members\": [\n";
         bool first = true;
         for (const auto& [name, fn] : t.members) {
             const auto declared = t.member_types.find(name);
             out += first ? "        " : ",\n        ";
             first = false;
-            out += "{\"name\": " + quoted(name) + ", \"gives\": " +
-                   (declared == t.member_types.end() || !declared->second ? "null" : quoted(declared->second->name)) +
+            out += "{\"name\": " + quote_json(name) + ", \"gives\": " +
+                   (declared == t.member_types.end() || !declared->second ? "null" : quote_json(declared->second->name)) +
                    ", \"index\": false, \"doc\": null}";
         }
         for (const auto& [name, type] : t.member_types) {
             if (t.members.contains(name)) continue;
             out += first ? "        " : ",\n        ";
             first = false;
-            out += "{\"name\": " + quoted(name) + ", \"gives\": " +
-                   (type ? quoted(type->name) : "null") + ", \"index\": false, \"doc\": null}";
+            out += "{\"name\": " + quote_json(name) + ", \"gives\": " +
+                   (type ? quote_json(type->name) : "null") + ", \"index\": false, \"doc\": null}";
         }
         out += "\n      ]\n    }";
         out += i + 1 < types.size() ? ",\n" : "\n";
