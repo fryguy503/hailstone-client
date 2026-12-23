@@ -425,7 +425,8 @@ TEST_CASE("Present report: the rate and 1% low of the intervals between presents
     const auto lines = present_report_lines(p);
     REQUIRE(lines.size() == 4);
     CHECK(lines[3] == "    13.90: 0.10, 0.10, 0.20, 12.50; 5.00; 2.00");
-    CHECK(lines[0].find("presents since the last dump: 100 over 0.7 s, 142.4 FPS average, 1% low 71.7 FPS") == 0);
+    // 99 * 6.95 + 13.95 = 702 ms, or 142.45014... frames per second.
+    CHECK(lines[0].find("presents since the last dump: 100 over 0.7 s, 142.5 FPS average, 1% low 71.7 FPS") == 0);
     CHECK(lines[0].find("intervals p99 6.95 ms, slowest 13.90 ms, 1 of 10 ms or more") != std::string::npos);
     CHECK(lines[1] == "  shown for more than one refresh: 1 (most 2.00 refreshes); the GPU's slowest frame 5.40 ms");
     CHECK(present_report_lines({}) == std::vector<std::string>{"presents since the last dump: none timed"});
