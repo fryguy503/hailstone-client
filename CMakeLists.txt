@@ -1368,6 +1368,37 @@ elseif(UNIX AND NOT APPLE AND NOT HAILSTONE_SANITIZE)
 endif()
 target_link_libraries(hailstone_engine PUBLIC hailstone_runtime)
 
+# Both modules compile the very same pass implementations. In Metal the
+# module-private command table and resource handles refer to Metal objects.
+if(APPLE)
+  option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ON)
+  if(HAILSTONE_RENDER_METAL)
+    enable_language(OBJCXX)
+    set(metal_scene ${HAILSTONE_VULKAN_SOURCES})
+    list(REMOVE_ITEM metal_scene src/render/vma_impl.cpp)
+    add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
+      src/render/metal/device.mm src/render/metal/resources.mm
+      src/render/metal/pipelines.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
+    target_compile_options(hailstone_metal PRIVATE ${HAILSTONE_WARNINGS}
+      "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    target_include_directories(hailstone_metal PRIVATE src sdk ${PROJECT_BINARY_DIR}/generated)
+    target_compile_definitions(hailstone_metal PRIVATE HAILSTONE_METAL_MODULE VOLK_NAMESPACE
+      VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
+    target_link_libraries(hailstone_metal PRIVATE SDL3::SDL3 hailstone_runtime imgui Vulkan::Headers
+      volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB hailstone_bcdec hailstone_stb
+      "-framework Foundation" "-framework Metal" "-framework QuartzCore")
+    set_target_properties(hailstone_metal PROPERTIES PREFIX "" SUFFIX ".dylib"
+      CXX_VISIBILITY_PRESET hidden OBJCXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+      OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF
+      LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:> INSTALL_RPATH "@loader_path/..")
+    add_dependencies(hailstone_metal hailstone_build_info)
+    include(cmake/MetalShaders.cmake)
+    hailstone_metal_shaders(hailstone_metal)
+    add_dependencies(hailstone hailstone_metal)
+    install(TARGETS hailstone_metal LIBRARY DESTINATION renderers)
+  endif()
+endif()
+
 set(volk_probes
     tests/vulkan_render_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
     tests/vulkan_failure_test.cpp tests/vulkan_swapchain_test.cpp src/render/tsnc_probe.cpp src/render/visibility_probe.cpp
@@ -2308,7 +2339,13 @@ if(HAILSTONE_BUILD_TESTS)
   if(TARGET hailstone_opengl)
     set_property(SOURCE tests/renderer_module_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_OPENGL_MODULE)
   endif()
-  foreach(renderer hailstone_dx12 hailstone_opengl)
+  if(TARGET hailstone_metal)
+    target_sources(hailstone_tests PRIVATE tests/metal_shaders_test.cpp)
+    target_include_directories(hailstone_tests PRIVATE "${PROJECT_BINARY_DIR}/generated/metal")
+    add_dependencies(hailstone_tests hailstone_metal_shaders)
+    set_property(SOURCE tests/renderer_module_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_METAL_MODULE)
+  endif()
+  foreach(renderer hailstone_dx12 hailstone_opengl hailstone_metal)
     if(TARGET ${renderer})
       add_dependencies(hailstone_tests ${renderer})
     endif()

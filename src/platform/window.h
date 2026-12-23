@@ -22,7 +22,7 @@ union SDL_Event;
 namespace hailstone::platform {
 
 // What will draw in a window. Native: anything that needs only the system's handle (Direct3D).
-enum class WindowSurface : std::uint8_t { Vulkan, OpenGL, Native };
+enum class WindowSurface : std::uint8_t { Vulkan, OpenGL, Native, Metal };
 
 struct WindowDesc {
     std::string title = "Hailstone";
@@ -261,6 +261,7 @@ public:
     // Framebuffer pixels per window coordinate (2.0 on Retina-style displays).
     float pixel_density() const;
     SDL_Window* sdl_window() const { return window_; }
+    void* metal_view() const { return metal_view_; }
 
     bool uses_bundled_vulkan() const { return bundled_vulkan_; }
 
@@ -271,6 +272,7 @@ private:
     void read_gamepad();
     float desktop_density() const; // the desktop's pixels per point (above 1 when it is scaled)
     SDL_Window* window_ = nullptr;
+    void* metal_view_ = nullptr; // SDL_MetalView, kept across device recovery
     bool bundled_vulkan_ = false; // SDL was pointed at bundled_vulkan_library()
     bool asked_fullscreen_ = false; // set_mode's last mode was Fullscreen, which may name no display mode
     bool text_input_ = false; // set_text_input turned it on

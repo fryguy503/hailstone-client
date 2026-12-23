@@ -98,12 +98,14 @@ function(hailstone_add_shaders target)
     endif()
   endforeach()
   add_custom_target(${target} DEPENDS ${outputs})
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
 endfunction()
 
 # Preview fragments have a different coverage policy, and never bind motion attachments.
 function(hailstone_add_shader_variant target name src)
   hailstone_compile_shader(${name} ${src} ${ARGN})
   add_custom_target(${target} DEPENDS ${HAILSTONE_SHADER_OUT}/${name}.spv)
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${HAILSTONE_SHADER_OUT}/${name}.spv")
 endfunction()
 
 # SMAA's passes (shaders/smaa_*.frag, which include third_party/smaa/SMAA.hlsl): the edges and the weights once per
@@ -123,6 +125,7 @@ function(hailstone_add_smaa_shaders target)
   hailstone_compile_shader(smaa_blend.frag shaders/smaa_blend.frag -I${HAILSTONE_SMAA_DIR})
   list(APPEND outputs ${HAILSTONE_SHADER_OUT}/smaa_blend.frag.spv)
   add_custom_target(${target} DEPENDS ${outputs})
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
 endfunction()
 
 # AMD FSR 3.1's upscaler passes (third_party/fidelityfx, compute): each pass compiled once in the permutation
@@ -180,4 +183,5 @@ function(hailstone_add_fsr3_shaders target)
     list(APPEND outputs ${out})
   endforeach()
   add_custom_target(${target} DEPENDS ${outputs})
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
 endfunction()

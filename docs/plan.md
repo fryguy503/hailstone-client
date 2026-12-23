@@ -8,7 +8,7 @@ A client for EQEmu servers written from scratch in C++ with Vulkan. It connects 
 - **Uses the player's own game files.** The client reads an existing RoF2 installation, or a current live one (`docs/layout.md` "RoF2 or live"), through `--game-dir` or the picker. It ships no game assets.
   - The files are EverQuest's, Daybreak Game Company's work: we highly encourage players to subscribe to [EverQuest](https://www.everquest.com).
   - With a live folder, the server's `assets/` supplies what a RoF2 server must match (spells, strings, the zones live replaced).
-- **Portable.** It builds with GCC, Clang and MSVC on Linux, Windows and macOS (Vulkan through MoltenVK), on x86-64 and arm64, and stays 32-bit clean.
+- **Portable.** It builds with GCC, Clang and MSVC on Linux, Windows and macOS, on x86-64 and arm64, and stays 32-bit clean.
   - Files and packets are read and written with explicit little-endian helpers (`ByteReader`/`ByteWriter`), never by casting a struct onto a buffer.
   - No `#pragma pack` wire structs (except the plugin area, `src/plugin/`, for records handed to an in-process plugin), no Win32 calls outside `platform/`, and no assumptions about `long`, `wchar_t` or path separators.
 - **Clean code.** C++20, RAII, no global singletons except the explicit app context, and unit tests from the start.
@@ -31,7 +31,7 @@ hailstone/
   src/web/         the browser helper's messages, the tabs the client keeps (docs/browser.md)
   src/assets/      PFS (s3d/eqg), WLD, EQG (MOD/TER/ZON/LIT/ANI), EQTZP heightmaps,
                    DDS/BMP, EFF/EMT sounds, XMI music, spell effects, ini/txt tables
-  src/render/      the renderer modules (Vulkan, OpenGL, and Direct3D 12 for Windows), their loader and
+  src/render/      the renderer modules (Vulkan, Metal, OpenGL and Direct3D 12), their loader and
                    interfaces, materials, actors/skinning, particles, sky, UI batches
   src/ui/          Dear ImGui layer, Lua host and its ImGui bindings, UI packs, fonts,
                    window persistence (UI.ini)
@@ -87,6 +87,7 @@ Each library is pinned by version and fetched by CMake (`FetchContent`), or foun
 | Images and models | bcdec, stb_image, cgltf | BC7 decoding without device support, JPEG pictures, glTF replacement models |
 | In-game browser | CEF (`HAILSTONE_BROWSER`) | a separate helper process (`docs/browser.md`) |
 | Vulkan on macOS | MoltenVK | shipped beside the client, as macOS has no Vulkan of its own |
+| Native rendering on macOS | Metal | experimental scene module for Apple Silicon on macOS 14 and later |
 
 Vulkan baseline: 1.3 with dynamic rendering and synchronization2. MoltenVK and every current desktop driver support it.
 

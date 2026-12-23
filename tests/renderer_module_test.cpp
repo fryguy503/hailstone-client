@@ -3,20 +3,31 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <SDL3/SDL_hints.h>
+#include <glm/ext/matrix_clip_space.hpp>
 
 #include "app/startup_error.h"
+#include "assets/zone.h"
 #include "core/build_info.h"
+#include "core/png_write.h"
+#include "game/view_distance.h"
+#include "platform/paths.h"
 #include "platform/shared_library.h"
 #include "platform/window.h"
 #include "render/renderer_choice.h"
 #include "render/renderer_module.h"
+#include "render/scene_bindings.h"
+#include "render/vk_context.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -177,8 +188,21 @@ TEST_CASE("Renderer module: OpenGL gets its own kind of window, and no OpenGL is
 }
 #endif
 
-TEST_CASE("Renderer module: scene scheduling preserves opaque depth, colour and water dependencies") {
-    const RendererChoice choice("vulkan", HAILSTONE_RENDERER_TREE);
+#ifdef HAILSTONE_METAL_MODULE
+TEST_CASE("Metal renderer: selection uses the full scene module and a Metal window") {
+    const RendererChoice choice("metal", HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == "metal");
+    CHECK(choice.notice().empty());
+    CHECK_FALSE(choice.portable());
+    CHECK(choice.window({}).surface == platform::WindowSurface::Metal);
+    CHECK(std::string_view(choice.scene().build) == build_version());
+    CHECK(std::ranges::any_of(choice.menu(), [](const auto& option) { return option.key == "metal"; }));
+}
+#endif
+
+static void check_scene_order(const char* name) {
+    const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == name);
     const auto* api = &choice.scene();
     REQUIRE(api->services);
     CHECK(&api->services() == &api->services());
@@ -213,4 +237,134 @@ TEST_CASE("Renderer module: scene scheduling preserves opaque depth, colour and 
     CHECK_THROWS_AS(api->prepare({lighting, {}, abort_frame, reflection, begin}), std::runtime_error);
     CHECK(trace == "l");
 }
+
+TEST_CASE("Renderer module: scene scheduling preserves opaque depth, colour and water dependencies") {
+    SUBCASE("Vulkan") { check_scene_order("vulkan"); }
+#ifdef HAILSTONE_METAL_MODULE
+    SUBCASE("Metal") { check_scene_order("metal"); }
+#endif
+}
+
+// Use the module's virtual scene calls throughout, including after device
+// recreation. A direct call to a linked Vulkan function would miss Metal.
+static void check_scene_frame(const char* name) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir data("scene_frame");
+    struct ResetPaths {
+        ~ResetPaths() { platform::set_data_dir_for_tests({}); }
+    } reset;
+    platform::set_data_dir_for_tests(data.path());
+    const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == name);
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    auto window = choice.open(desc);
+    Display display(choice, window, true);
+    SceneOptions settings;
+    settings.shadow_size = 512;
+    settings.light_shadows = 0;
+    settings.render_scale = 0.75f;
+    const auto draw = [&](ZoneRenderer* zone = nullptr) {
+        REQUIRE(window.poll_events());
+        display.set_scene_options(settings, shaders);
+        auto& device = SceneBindings::context(display);
+        std::vector<std::byte> rgba;
+        const auto extent = display.swapchain_extent();
+        const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
+            REQUIRE(target.recording);
+            if (settings.upscaler != Upscaler::Fsr1) {
+                REQUIRE(device.temporal());
+                const auto projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f);
+                device.set_temporal_view(glm::mat4(1.0f), projection);
+                device.set_temporal_frame_seconds(1.0f / 60.0f);
+            }
+            device.begin_scene(*target.recording, {0.85f, 0.05f, 0.01f, 1.0f});
+            if (zone) {
+                game::ViewDistance view;
+                view.fog_start = 100.0f;
+                view.fog_end = 500.0f;
+                zone->draw(*target.recording, glm::mat4(1.0f), {0, 0, 2}, view, 0, ZonePhase::Opaque);
+            }
+            device.begin_translucent(*target.recording);
+        }, [&](FrameTarget& target) {
+            device.begin_overlay(*target.recording);
+            REQUIRE(device.begin_hud_cache(*target.recording));
+            device.end_hud_cache(*target.recording);
+            device.composite_hud_cache(*target.recording);
+            REQUIRE(device.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                CHECK(w == extent.width);
+                CHECK(h == extent.height);
+                rgba = std::move(pixels);
+            }));
+        });
+        REQUIRE(result);
+        REQUIRE(result->submitted);
+        REQUIRE(result->presented);
+        CHECK(display.hud_cache_valid());
+        REQUIRE(rgba.size() == std::size_t{extent.width} * extent.height * 4);
+        const auto centre = (std::size_t{extent.height / 2} * extent.width + extent.width / 2) * 4;
+        CHECK(rgba.at(0) > rgba.at(2)); // red clear
+        if (zone) {
+            CHECK(rgba.at(centre + 2) > rgba.at(centre)); // blue material
+        } else {
+            CHECK(rgba.at(centre) > rgba.at(centre + 2));
+        }
+    };
+    draw();
+    settings.upscaler = Upscaler::Taa;
+    draw();
+    if (SceneBindings::context(display).caps().fsr3) {
+        settings.upscaler = Upscaler::Fsr3;
+        draw();
+        draw(); // reuse the previous frame's history
+    }
+    display.simulate_device_lost();
+    CHECK_FALSE(SceneBindings::context(display).begin_frame_commands());
+    REQUIRE(display.device_lost());
+    DeviceOptions options{};
+    display.release_device(options);
+    display.recreate(options, {});
+    REQUIRE_FALSE(display.device_lost());
+    settings.upscaler = Upscaler::Fsr1;
+    settings.msaa = 1;
+    settings.render_scale = 1.0f;
+    settings.modern_lighting = false;
+    settings.depth_prepass = false;
+    display.set_scene_options(settings, shaders);
+
+    // Exercise the loaded module's factories, indexed drawing, vertex
+    // inputs and bindless material textures with no game folder.
+    assets::Zone zone;
+    auto& mesh = zone.objects["panel"];
+    mesh.vertices = {{{-0.5f, -0.5f, 0}}, {{0.5f, -0.5f, 0}}, {{0.5f, 0.5f, 0}}, {{-0.5f, 0.5f, 0}}};
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.parts.push_back({0, 6, 0});
+    auto& material = mesh.materials.emplace_back();
+    material.frames = {"blue.png"};
+    material.two_sided = true;
+    const std::array pixel{std::byte{0}, std::byte{0}, std::byte{255}, std::byte{255}};
+    const auto png = encode_png_rgba(pixel, 1, 1);
+    const auto bytes = std::as_bytes(std::span(png));
+    zone.generated_files["blue.png"].assign(bytes.begin(), bytes.end());
+    auto& panel = zone.placements.emplace_back();
+    panel.actor = "panel";
+    panel.transform[3].z = 0.75f;
+    auto renderer = display.make_resource<ZoneRenderer>(zone, shaders);
+    renderer->set_lighting(classic_full_bright());
+    draw(renderer.get());
+}
+
+TEST_CASE("Vulkan renderer: loaded scene draws and reads back before and after recovery"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_scene_frame("vulkan");
+}
+
+#ifdef HAILSTONE_METAL_MODULE
+TEST_CASE("Metal renderer: loaded scene draws and reads back before and after recovery"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_scene_frame("metal");
+}
+#endif
 #endif

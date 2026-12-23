@@ -21,8 +21,15 @@ bool SceneRecorder::begin_frame(const FrameInfo& frame, bool enabled) {
     targets_.clear();
     target_ = 0;
     slot_ = frame.frame_slot;
+#ifdef HAILSTONE_METAL_MODULE
+    // The jobs encode directly into the open Metal render pass. Secondary
+    // Vulkan command buffers have no parent encoder while they are recorded.
+    (void)enabled;
+    active_ = false;
+#else
     core::WorkerPool* pool = core::workers();
     active_ = enabled && pool && pool->workers() > 0;
+#endif
     if (active_)
         for (auto& p : pools_[slot_])
             if (p.used > 0) {

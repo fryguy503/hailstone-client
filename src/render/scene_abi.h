@@ -44,7 +44,7 @@ struct SceneApi {
     // Every version starts with these three, so that a refusal can say what it found.
     std::uint32_t version;
     const char* build; // HAILSTONE_BUILD_VERSION, compiled into the module itself (not the shared runtime's)
-    const char* name;  // "vulkan": the file is hailstone_<name>
+    const char* name;  // "vulkan" or "metal": the file is hailstone_<name>
     void (*prepare)(const SceneSetup&);
     void (*record)(const SceneLayout&, const SceneJobs&);
     const SceneServices& (*services)();

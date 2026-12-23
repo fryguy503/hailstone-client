@@ -591,6 +591,7 @@ private:
     };
 
     void create_instance(bool validation);
+    void create_metal_device(bool validation);
     void pick_physical_device();
     void create_device(bool ray_light);
     void create_pipeline_cache();
