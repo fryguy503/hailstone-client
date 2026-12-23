@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_metal.h>
 
 #include "core/build_info.h"
 #include "core/log.h"
@@ -137,11 +138,13 @@ Window::Window(const WindowDesc& desc) {
     SDL_SetHint(SDL_HINT_MOUSE_EMULATE_WARP_WITH_RELATIVE, "0");
     // A release's own MoltenVK (macOS has no system Vulkan). SDL loads Vulkan when it makes the window, from this
     // hint's path; without it SDL and volk would only look in the system's folders.
-    if (const auto lib = bundled_vulkan_library(install_dir()); desc.surface == WindowSurface::Vulkan && !lib.empty()) {
-        const std::u8string u = lib.u8string(); // SDL takes UTF-8
-        SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, reinterpret_cast<const char*>(u.c_str()));
-        bundled_vulkan_ = true;
-        log::info("Vulkan: the bundled {}", reinterpret_cast<const char*>(u.c_str()));
+    if (desc.surface == WindowSurface::Vulkan) {
+        if (const auto lib = bundled_vulkan_library(install_dir()); !lib.empty()) {
+            const std::u8string u = lib.u8string(); // SDL takes UTF-8
+            SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, reinterpret_cast<const char*>(u.c_str()));
+            bundled_vulkan_ = true;
+            log::info("Vulkan: the bundled {}", reinterpret_cast<const char*>(u.c_str()));
+        }
     }
     // Our own name for the system's sound mixer (PipeWire, PulseAudio): without it SDL calls every program built on it
     // "SDL Application", and the mixer puts them all on one line with one volume. No identifier: SDL would take it
@@ -156,6 +159,7 @@ Window::Window(const WindowDesc& desc) {
 
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (desc.surface == WindowSurface::Vulkan) flags |= SDL_WINDOW_VULKAN;
+    if (desc.surface == WindowSurface::Metal) flags |= SDL_WINDOW_METAL;
     if (desc.surface == WindowSurface::OpenGL) {
         // The renderer draws in a buffer of its own and copies it here: this one needs no depth, and no alpha, which a
         // compositor could take for a see-through window.
@@ -188,6 +192,17 @@ Window::Window(const WindowDesc& desc) {
         std::string err = SDL_GetError();
         SDL_Quit();
         throw std::runtime_error("SDL_CreateWindow failed: " + err);
+    }
+    if (desc.surface == WindowSurface::Metal) {
+        // A single view belongs to the window. Replacing the device must not attach another view above it.
+        metal_view_ = SDL_Metal_CreateView(window_);
+        if (!metal_view_ || !SDL_Metal_GetLayer(metal_view_)) {
+            const std::string err = SDL_GetError();
+            if (metal_view_) SDL_Metal_DestroyView(metal_view_);
+            SDL_DestroyWindow(window_);
+            SDL_Quit();
+            throw std::runtime_error("SDL Metal view failed: " + err);
+        }
     }
     // The normal place to come back to when it is maximized now (geometry() reads it from here on).
     SDL_GetWindowPosition(window_, &normal_.x, &normal_.y);
@@ -239,6 +254,7 @@ void Window::set_geometry(const WindowGeometry& g) {
 
 Window::~Window() {
     close_gamepad();
+    if (metal_view_) SDL_Metal_DestroyView(metal_view_);
     if (window_) SDL_DestroyWindow(window_);
     SDL_Quit();
 }

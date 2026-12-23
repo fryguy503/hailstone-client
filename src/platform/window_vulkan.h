@@ -11,8 +11,7 @@ namespace hailstone::platform {
 
 class Window;
 
-// The host owns the window and its SDL Vulkan loader for the lifetime of the context.
-// A renderer module needs only the borrowed SDL handle, never the host's Window object.
+// The host owns the window, SDL Vulkan loader and any Metal view for the lifetime of the context.
 class VulkanWindowView {
 public:
     VulkanWindowView(const Window& window) noexcept;
@@ -20,11 +19,14 @@ public:
 
     void framebuffer_size(std::uint32_t& width, std::uint32_t& height) const;
     bool minimized() const;
+    bool hidden() const;
+    void* metal_layer() const { return metal_layer_; } // borrowed CAMetalLayer, null for a Vulkan surface
     VkSurfaceKHR create_surface(VkInstance instance) const;
     PFN_vkGetInstanceProcAddr loader() const;
 
 private:
     SDL_Window* window_;
+    void* metal_layer_ = nullptr;
     bool use_sdl_loader_;
 };
 

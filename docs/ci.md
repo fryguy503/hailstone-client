@@ -874,7 +874,10 @@ public, so its minutes are free.
 The build:
 
 - sets `CMAKE_OSX_DEPLOYMENT_TARGET` to 13.3 (the first macOS whose libc++ formats floating-point numbers);
-- fetches MoltenVK's prebuilt release (cmake/Dependencies.cmake);
+- builds the native Metal module and its shader library using Xcode, checks their installation and checks the
+  module's linked libraries for Vulkan dependencies (docs/graphics.md "Metal"). It runs the hidden-window
+  GPU test with API validation when the runner exposes a compatible Metal device.
+- fetches MoltenVK's prebuilt release for Vulkan (cmake/Dependencies.cmake);
 - leaves the in-game browser out (CEF needs app bundles there).
 
 There is no Developer ID signature or notarization, by choice. Players clear the download's quarantine (README.md

@@ -48,6 +48,7 @@ Two kinds of renderer:
 | | Exports | Draws |
 | --- | --- | --- |
 | `vulkan` (default) | `hailstone_scene`, `src/render/scene_abi.h` | The whole scene: its passes are C++ classes the client shares |
+| `metal` (macOS, experimental) | `hailstone_scene` | The same scene and passes, encoded with Metal |
 | `dx12` (Windows, experimental) | `hailstone_draws`, `src/render/rhi.h` | One list of draws a frame, behind a C interface |
 | `opengl` (experimental) | the same | The same list |
 
@@ -64,7 +65,48 @@ The parts:
 - `HAILSTONE_VULKAN_SOURCES` in `CMakeLists.txt`: what goes in the module. A new `.cpp` that calls Vulkan goes there. A
   CPU source that both sides need goes in `hailstone_runtime`.
 
-The tests and the GPU lab link the module directly.
+The tests and the GPU lab link the Vulkan module directly. The renderer loader tests also open the installed modules.
+
+### Metal
+
+On Apple Silicon with macOS 14 or later, choose **Metal (experimental)** and restart, or use `--renderer metal`.
+Look for `Renderer: metal` and `Metal presentation` in the log. The usual fallback to Vulkan applies if the module,
+window or device fails to start.
+
+The native module builds the same list of scene sources as Vulkan. The client, viewers and UI use the same
+factories, draw order and frame lifecycle. The passes still describe resources and commands with Vulkan types.
+Inside `hailstone_metal.dylib`, those handles refer to Metal objects and a private table sends the operations
+directly to Metal render, compute and blit encoders. A single Metal queue submits work and presents SDL's
+`CAMetalLayer` drawables. Hidden captures use offscreen Metal textures.
+
+`cmake/MetalShaders.cmake` takes the scene's compiled SPIR-V, including the motion, preview, lighting, SMAA and
+FSR variants, and ImGui's embedded shader arrays. At build time `tools/metal/shaders.cpp` uses SPIRV-Cross to
+generate Metal source and a table of resource indices, threadgroup sizes and shader fingerprints. Xcode compiles
+the library. Vertex functions cover both signs of viewport height. The module looks up each shader by the exact
+bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metallib` from the same build.
+
+The device needs tier 2 argument buffers for the scene's texture arrays. The module uses the existing inline
+recording and fixed-count indirect draw paths. Vulkan secondary command recording, compact indirect counts,
+ray queries, variable rate shading, GPU timestamps, external upscaler providers and cross-process GPU sharing
+are unavailable. The scene uses its raster lighting and built-in upscalers. Image quality and performance
+relative to Vulkan still need measurements on a Mac.
+
+**Building and checking.** The macOS build enables `HAILSTONE_RENDER_METAL` by default and needs Xcode's
+Metal toolchain. To check that Metal runs without a bundled Vulkan driver, configure a clean build with
+`-DHAILSTONE_MOLTENVK=OFF`, then pass `--renderer metal`. For comparisons, keep both renderers available.
+From the repository root, with `EQ_GAME_DIR` set for the comparison only, run
+
+```sh
+MTL_DEBUG_LAYER=1 HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" build/hailstone_tests -tc="Metal renderer:*"
+python3 tools/renderer_parity.py --reference build/hailstone/hailstone --candidate build/hailstone/hailstone \
+  --renderer metal --game-dir "$EQ_GAME_DIR" --out build/metal-comparison --bench 300 --repeat 3
+```
+
+The first command checks module selection, MSAA, TAA, FSR 3 history on supported devices, HUD composition,
+pixel readback and textured geometry after simulated device loss in a hidden window without game data.
+The comparison alternates renderers and checks the active
+renderer, resolution and quality settings. Keep its captures private. Also check a visible window, resizing,
+Retina scaling and presentation with vertical sync on and off.
 
 ### Direct3D 12
 

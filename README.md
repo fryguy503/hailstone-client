@@ -4,7 +4,7 @@
 
 # Hailstone Client
 
-A portable, open-source client for EQEmu servers, written in C++20 with Vulkan 1.3. It speaks the RoF2 protocol and runs on Linux, Windows and macOS (via MoltenVK).
+A portable, open-source client for EQEmu servers, written in C++20 with Vulkan 1.3. It speaks the RoF2 protocol and runs on Linux, Windows and macOS.
 
 > **Beta.** Expect rough edges and missing features. Bug reports are welcome.
 
@@ -34,7 +34,7 @@ Work in progress and known gaps are tracked in the [plan](https://github.com/pro
 | | Minimum |
 |---|---|
 | **Operating system** | Linux x64 and arm64: Ubuntu 24.04 or a distribution of the same age or newer (the release is built against its glibc). Linux arm64 has only been tested on a Qualcomm Snapdragon 8 Elite (an AYN Odin 3 Max, Mesa's Turnip driver).<br>Windows x64: Windows 10 version 1903 or later, with Microsoft's Visual C++ 2015–2022 Redistributable (x64). If `hailstone.exe` closes at once without a window, repair or reinstall that redistributable.<br>macOS on Apple Silicon (arm64), 13.3 or later: test builds only (below).<br>Intel Macs and Windows on arm64: build from source (no release packages). |
-| **Graphics** | A GPU and driver with Vulkan 1.3 and the features listed below. On macOS, MoltenVK, which comes with Hailstone. |
+| **Graphics** | Vulkan 1.3 with the features below (on macOS via the bundled MoltenVK). Apple Silicon with macOS 14 or later can also use [experimental native Metal](docs/graphics.md#metal) with `--renderer metal`. |
 | **Game data** | Your own RoF2-compatible game folder: a RoF2 install or a current live one. Hailstone never writes to it. |
 | **Server** | An EQEmu server that accepts RoF2 clients. |
 | **Network** | UDP to the login and world servers. Automatic updates need HTTPS: on Linux and macOS the system's libcurl (macOS always has it). |
@@ -75,7 +75,8 @@ Hailstone is portable: settings, per-server files, characters and logs live in t
 - CMake 3.25+
 - GCC 13+, Clang 17+ or MSVC 2022
 - `glslc` (shaderc) or `glslangValidator`
-- A Vulkan 1.3 driver (MoltenVK on macOS)
+- A Vulkan 1.3 driver for Vulkan (MoltenVK on macOS)
+- On macOS, Xcode with the Metal toolchain for the native renderer. Use `-DHAILSTONE_RENDER_METAL=OFF` to omit it or `-DHAILSTONE_MOLTENVK=OFF` to omit the bundled Vulkan driver.
 - Linux, when the system has no SDL 3.2 or newer: pkg-config and the development packages SDL needs for Wayland and X11 (the list is in [tools/docker/linux.Dockerfile](tools/docker/linux.Dockerfile)). Configuring stops if SDL would be built without Wayland.
 
 Dependencies are fetched automatically unless the system provides them. The in-game browser (Linux and Windows) is built on CEF, a few hundred MB to fetch; `-DHAILSTONE_BROWSER=OFF` leaves it out, and pages open in the system's browser.

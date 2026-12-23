@@ -50,7 +50,12 @@ void record(const SceneLayout& layout, const SceneJobs& jobs) {
     jobs.finish();
 }
 
-constexpr SceneApi scene{kSceneVersion, HAILSTONE_BUILD_VERSION, "vulkan", prepare, record, scene_services};
+#ifdef HAILSTONE_METAL_MODULE
+constexpr const char* name = "metal";
+#else
+constexpr const char* name = "vulkan";
+#endif
+constexpr SceneApi scene{kSceneVersion, HAILSTONE_BUILD_VERSION, name, prepare, record, scene_services};
 
 } // namespace
 } // namespace hailstone::render

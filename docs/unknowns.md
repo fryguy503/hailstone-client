@@ -198,6 +198,13 @@ Short entries stay on one line.
     crowded character changes and GPU memory under pressure. The cloud shadow approximation needs a comparison
     with the actual sky cover. Repeat on integrated and discrete devices before choosing defaults.
 
+- **Metal** `player`
+  - The native scene module shares Vulkan's passes and shader inputs. The Apple build, hardware behaviour, image
+    quality and frame times still need verification on Apple Silicon.
+  - Build with Xcode, run the Metal GPU test with API validation, then compare the same views and settings with
+    `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check a visible window, Retina resizing, zoning, water,
+    shadows, crowds, temporal effects, cached UI and recovery with `/debug_gpulost`.
+
 - **Direct3D 12** `player`
   - Unknown: how the experimental renderer (docs/graphics.md "Direct3D 12") does on real Windows drivers. It has run
     under Wine with vkd3d-proton only, which translates it to Vulkan.

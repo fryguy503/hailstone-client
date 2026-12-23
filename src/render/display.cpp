@@ -1,5 +1,6 @@
 #include "render/display.h"
 
+#include <format>
 #include <stdexcept>
 
 #include "core/file_writer.h"
@@ -28,8 +29,13 @@ Display::Display(const RendererChoice& choice, platform::Window& window, bool va
         renderer_->defer_recovery();
         description_ = std::string(renderer_->name());
     } else {
-        const auto& api = choice.scene().services();
-        scene_ = api.device(window, validation, options, provider(api, setting), default_vk_context_io());
+        try {
+            const auto& api = choice.scene().services();
+            scene_ = api.device(window, validation, options, provider(api, setting), default_vk_context_io());
+        } catch (const std::runtime_error& e) {
+            if (choice.name() == kDefaultRenderer) throw;
+            throw RendererStartError(choice.name(), std::format("The renderer \"{}\" did not start: {}", choice.name(), e.what()));
+        }
     }
 }
 

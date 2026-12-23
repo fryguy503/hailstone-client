@@ -381,6 +381,11 @@ VkContext::VkContext(platform::VulkanWindowView window, bool validation,
             fallbacks_ = parsed.forced;
             if (fallbacks_.any()) log::warn("GPU fallbacks forced: {}", gpu_fallback_names(fallbacks_));
         }
+#ifdef HAILSTONE_METAL_MODULE
+        // Native Metal owns the queue and its drawables. The pass code below
+        // uses the module's private dispatch table without opening a loader.
+        create_metal_device(validation);
+#else
         if (auto loader = window_.loader())
             volkInitializeCustom(loader); // Use SDL's loader for a borrowed window or the bundled MoltenVK.
         else
@@ -407,6 +412,7 @@ VkContext::VkContext(platform::VulkanWindowView window, bool validation,
             else
                 drop_provider("it did not start");
         }
+#endif
         create_swapchain();
         create_frames();
         create_shadow_resources();

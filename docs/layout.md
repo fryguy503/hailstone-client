@@ -18,9 +18,9 @@ hailstone/
   hailstone(.exe)            the binary
   hailstone_runtime, imgui   shipped: the shared libraries the program and its renderer both use (.dll, or lib*.so and
                              lib*.dylib), with SDL3's; replaced by an update
-  renderers/                 shipped: the renderer modules, hailstone_vulkan, hailstone_opengl and on Windows
-                             hailstone_dx12 (docs/graphics.md "Renderer modules"); they only run with the program of the same build; replaced by an update
-  shaders/                   shipped; an update replaces it
+  renderers/                 shipped: hailstone_vulkan, hailstone_metal (macOS), hailstone_opengl (Linux and Windows)
+                             and hailstone_dx12 (Windows). The modules only run with the program of the same build.
+  shaders/                   shipped SPIR-V and, for Metal, hailstone.metallib. An update replaces both folders.
   icons/                     shipped: hailstone.png, the window and taskbar icon (hailstone-crest.png, the full crest;
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
   pictures/                  shipped: the default picture behind the pre-game and loading screens, shown when

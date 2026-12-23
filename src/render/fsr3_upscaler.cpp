@@ -362,7 +362,14 @@ void Fsr3Upscaler::resize(VkExtent2D render, VkExtent2D display) {
     intermediate_ = make_image(VK_FORMAT_R16_SFLOAT, render, 1);
     shading_change_ = make_image(VK_FORMAT_R8_UNORM, half, 1);
     new_locks_ = make_image(VK_FORMAT_R8_UNORM, display, 1);
+    // Both pyramid kernels read and write these mips. Metal's tier 2
+    // read-write formats include RGBA16Float but omit RG16Float. The
+    // same shader still uses only the first two half-precision channels.
+#ifdef HAILSTONE_METAL_MODULE
+    spd_mips_ = make_image(VK_FORMAT_R16G16B16A16_SFLOAT, half, 0);
+#else
     spd_mips_ = make_image(VK_FORMAT_R16G16_SFLOAT, half, 0);
+#endif
     farthest_mip1_ = make_image(VK_FORMAT_R16_SFLOAT, half, 1);
     spd_atomic_ = make_image(VK_FORMAT_R32_UINT, {1, 1}, 1);
     dilated_reactive_ = make_image(VK_FORMAT_R8G8B8A8_UNORM, render, 1);
