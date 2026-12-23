@@ -1371,7 +1371,12 @@ target_link_libraries(hailstone_engine PUBLIC hailstone_runtime)
 # Both modules compile the very same pass implementations. In Metal the
 # module-private command table and resource handles refer to Metal objects.
 if(APPLE)
-  option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ON)
+  set(metal_default OFF)
+  if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+     (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))
+    set(metal_default ON)
+  endif()
+  option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ${metal_default})
   if(HAILSTONE_RENDER_METAL)
     enable_language(OBJCXX)
     set(metal_scene ${HAILSTONE_VULKAN_SOURCES})

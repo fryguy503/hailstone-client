@@ -91,7 +91,7 @@ ray queries, variable rate shading, GPU timestamps, external upscaler providers 
 are unavailable. The scene uses its raster lighting and built-in upscalers. Image quality and performance
 relative to Vulkan still need measurements on a Mac.
 
-**Building and checking.** The macOS build enables `HAILSTONE_RENDER_METAL` by default and needs Xcode's
+**Building and checking.** The macOS arm64 build enables `HAILSTONE_RENDER_METAL` by default and needs Xcode's
 Metal toolchain. To check that Metal runs without a bundled Vulkan driver, configure a clean build with
 `-DHAILSTONE_MOLTENVK=OFF`, then pass `--renderer metal`. For comparisons, keep both renderers available.
 From the repository root, with `EQ_GAME_DIR` set for the comparison only, run
