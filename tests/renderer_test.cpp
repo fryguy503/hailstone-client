@@ -760,6 +760,7 @@ TEST_CASE("Portable effects: the far cascades kept between frames when asked, wi
     std::array<std::vector<float>, 4> drawn_rows;
     for (std::uint32_t c = 0; c < 4; ++c) drawn_rows[c] = rows(*fx, c);
     std::array<std::uint32_t, 4> kept_for{};
+    std::array<unsigned, 4> redraws{};
     std::uint32_t kept_any = 0;
     for (int frame = 0; frame < 8; ++frame) {
         fx = compose();
@@ -773,12 +774,15 @@ TEST_CASE("Portable effects: the far cascades kept between frames when asked, wi
                 CHECK(rows(*fx, c) == drawn_rows[c]); // the kept quarter's view, as it was drawn
                 CHECK(++kept_for[c] < render::kShadowCascadeInterval[c]);
             } else {
+                ++redraws[c];
                 drawn_rows[c] = rows(*fx, c);
                 kept_for[c] = 0;
             }
         }
     }
     CHECK(kept_any == 12u); // each far cascade kept on some frames
+    for (std::uint32_t c = 0; c < 4; ++c)
+        CHECK(redraws[c] == 8u / render::kShadowCascadeInterval[c]);
     // What the atlas shows changed (a device made again, a frame not drawn): every cascade drawn afresh.
     passes.keep_shadows(true, 8);
     CHECK(compose()->shadow_keep == 0);

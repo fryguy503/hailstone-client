@@ -165,6 +165,10 @@ planar reflections, water that refracts the scene, the Vulkan renderer's sky (it
 without the table), volumetric clouds (marched over the whole image), ambient occlusion, bloom, SMAA, FSR 1 and a
 temporal resolve that follows the camera, and hardware MSAA.
 
+With **Keep Far Shadows** on, Direct3D 12 redraws the two nearest cascades every frame.
+The other two refresh every two and four frames, or sooner when the view or light requires it.
+The portable scene lacks a record of which casters moved in each cascade, so it uses the moving-caster intervals.
+
 What it leaves out or does more simply:
 
 | Area | With Direct3D 12 |

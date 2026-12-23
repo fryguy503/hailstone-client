@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Direct3D 12 keeps nearby sun shadows moving with characters and doors when Keep Far Shadows is enabled.
 - Older renderer profiles that saved `rhi_vulkan` now select Vulkan without a missing renderer warning.
 - The experimental HSPython plugin runs trusted Python macros alongside Lua scripts. Developers can enable it with `-DHAILSTONE_PYTHON_PLUGIN=ON`. The Lua migration leaves `scripts/python/` and `scripts/python_modules/` in place.
 - `/debug_timeday 14` draws the light and sky at a set hour (a 24-hour time) to test the sun and shadows; `/debug_timeday off` goes back to the game's time. The game's own clock is unchanged.

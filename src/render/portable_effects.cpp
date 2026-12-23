@@ -1,6 +1,7 @@
 #include "render/portable_effects.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -247,7 +248,11 @@ const rhi::Effects* PortableEffects::compose(
         // The far cascades every few frames; a kept one has the view its quarter was drawn with.
         const std::uint64_t contents =
             (std::uint64_t{reinterpret_cast<std::uintptr_t>(&zone)} * 1099511628211ull) ^ shadow_contents_;
-        const auto drawn = shadow_cache_.plan(maps, light.to_light, tile, contents);
+        // The portable draw list has no per-cascade motion history. An empty caster
+        // record would mark moving characters and doors as stationary for up to 240 frames.
+        std::array<ShadowCasters, kShadowCascades> casters{};
+        for (auto& caster : casters) caster.busy = true;
+        const auto drawn = shadow_cache_.plan(maps, light.to_light, tile, contents, casters);
         effects_.shadow_keep = shadow_cache_.enabled() ? ~drawn & ((1u << kShadowCascades) - 1u) : 0u;
         put(10, maps.splits);
         put(11, maps.texel_world);
