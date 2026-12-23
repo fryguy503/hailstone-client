@@ -2,8 +2,8 @@
 // HSPython for Hailstone — the script filesystem sandbox (the Lua plugin's rules).
 /* Python scripts are sandboxed like Lua scripts (docs/plugins.md, "Scripts"): by default
  * they can read only the script and module folders (scripts/python/ and
- * scripts/python_modules/, read only) plus their own settings folder
- * scripts/config/<script name>/ (read and write). Every other path is refused,
+ * scripts/python_modules/), the Python runtime's own files (stdlib and extension
+ * modules from sys.path), and scripts/config/<script name>/ (read and write). Every other path is refused,
  * including via a link, another spelling of the folder, or a relative path that
  * would land outside it. Network, subprocess and native-code escapes are refused
  * too. Enforcement is a CPython audit hook (PEP 578) installed for the life of the

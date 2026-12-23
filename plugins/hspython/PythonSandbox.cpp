@@ -20,6 +20,10 @@ namespace fs = std::filesystem;
 
 static std::string g_scripts_dir;
 static std::string g_modules_dir;
+// Python runtime read roots captured from sys.path at SandboxInstall: the stdlib,
+// extension-module dirs, site-packages and any stdlib zip. Not the game folder.
+static std::vector<std::string> g_runtime_roots;
+static std::vector<std::string> g_runtime_ext_dirs;
 
 const std::string& ScriptsDirPath() { return g_scripts_dir; }
 const std::string& ModulesDirPath() { return g_modules_dir; }
@@ -141,9 +145,14 @@ static bool CheckPath(const Script* s, std::string given, bool write, std::strin
         return !d.empty() && PathKey(d.root_name().generic_string()) == got_root;
     };
     const fs::path config = s && !s->config_dir.empty() ? fs::path(s->config_dir) : fs::path();
-    const wchar_t* prefix = Py_GetPrefix(); /* Windows: wchar_t*, absolute install prefix */
-    const fs::path prefix_path = (prefix && *prefix) ? fs::path(prefix) : fs::path();
-    if (!same_root(config) && !same_root(ScriptsPath()) && !same_root(ModulesPath()) && !same_root(prefix_path)) {
+    bool root_ok = same_root(config) || same_root(ScriptsPath()) || same_root(ModulesPath());
+    for (const auto& r : g_runtime_roots) {
+        if (!root_ok && PathKey(fs::path(r).root_name().generic_string()) == got_root) root_ok = true;
+    }
+    for (const auto& r : g_runtime_ext_dirs) {
+        if (!root_ok && PathKey(fs::path(r).root_name().generic_string()) == got_root) root_ok = true;
+    }
+    if (!root_ok) {
         why = "outside the script folders";
         return false;
     }
@@ -156,8 +165,19 @@ static bool CheckPath(const Script* s, std::string given, bool write, std::strin
     }
     if (SameOrInside(Canonical(ScriptsPath()), key)) return true;
     if (!ModulesPath().empty() && SameOrInside(Canonical(ModulesPath()), key)) return true;
-    // The Python runtime's own files (importing a stdlib module reads them).
-    if (!prefix_path.empty() && SameOrInside(Canonical(prefix_path), key)) return true;
+    // The Python runtime's own files (importing a module reads them): stdlib, DLLs,
+    // site-packages and stdlib zips, but not every file under the game folder.
+    for (const auto& r : g_runtime_roots) {
+        if (SameOrInside(r, key)) return true;
+    }
+    // In a flat embedded layout extension modules sit beside other runtime files;
+    // permit only the *.pyd files directly in such a sys.path directory.
+    for (const auto& d : g_runtime_ext_dirs) {
+        if (SameOrInside(d, key) && key.size() > 4 && key.compare(key.size() - 4, 4, ".pyd") == 0 &&
+            key.find('/', d.size() + 1) == std::string::npos) {
+            return true;
+        }
+    }
     why = "outside the script folders and mq.config_dir()";
     return false;
 }
@@ -370,6 +390,48 @@ static const char* const kSandboxBootstrap =
     "builtins.open = _mq_open\n"
     "io.open = _mq_open\n";
 
+static void CollectRuntimeRoots() {
+    g_runtime_roots.clear();
+    g_runtime_ext_dirs.clear();
+    PyObject* path = PySys_GetObject("path"); // borrowed
+    if (!path || !PyList_Check(path)) return;
+    std::error_code ec;
+    for (Py_ssize_t i = 0; i < PyList_GET_SIZE(path); ++i) {
+        PyObject* item = PyList_GET_ITEM(path, i);
+        if (!PyUnicode_Check(item)) continue;
+        const char* utf8 = PyUnicode_AsUTF8(item);
+        if (!utf8 || !*utf8) continue;
+        const fs::path p(utf8);
+        if (!p.is_absolute() || !fs::exists(p, ec)) continue;
+        if (fs::is_regular_file(p, ec)) {
+            const std::string ext = PathKey(p.extension().generic_string());
+            if (ext == ".zip" || ext == ".egg") g_runtime_roots.push_back(Canonical(p));
+            continue;
+        }
+        if (!fs::is_directory(p, ec)) continue;
+        const std::string name = PathKey(p.filename().generic_string());
+        const bool looks_lib = fs::is_regular_file(p / "os.py", ec);
+        if (looks_lib || name == "dlls" || name == "site-packages" || name == "dist-packages") {
+            g_runtime_roots.push_back(Canonical(p));
+            if (looks_lib) {
+                const fs::path dlls = p.parent_path() / "DLLs";
+                if (fs::is_directory(dlls, ec)) g_runtime_roots.push_back(Canonical(dlls));
+            }
+        } else {
+            // Flat embedded layout: extension modules (*.pyd) directly in this
+            // sys.path directory; allow only those files, never sibling data.
+            for (fs::directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
+                 !ec && it != end; it.increment(ec)) {
+                if (it->is_regular_file(ec) &&
+                    PathKey(it->path().extension().generic_string()) == ".pyd") {
+                    g_runtime_ext_dirs.push_back(Canonical(p));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 bool SandboxInstall(const std::string& scripts_dir, const std::string& modules_dir) {
     g_scripts_dir = scripts_dir;
     g_modules_dir = modules_dir;
@@ -387,6 +449,7 @@ bool SandboxInstall(const std::string& scripts_dir, const std::string& modules_d
             }
         }
     }
+    CollectRuntimeRoots();
     if (PyRun_SimpleString(kSandboxBootstrap) != 0) {
         PyErr_Clear();
         return false;

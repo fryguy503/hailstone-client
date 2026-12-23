@@ -130,6 +130,7 @@ Python scripts follow the same rules as Lua scripts:
 - Everything else is refused with `PermissionError`, including paths reached through links or other
   spellings, writes outside the script's folder, imports of `subprocess`, `socket`, `ctypes`, `msvcrt`,
   `winreg`, `http`/`urllib`, and the matching `os` process/network calls. The sandbox is a CPython audit
-  hook installed for the life of the interpreter; the read-only Python runtime's own files are allowed
-  so the standard library can import.
+  hook installed for the life of the interpreter. The standard library, extension modules (`DLLs`),
+  `site-packages` and stdlib zip files from `sys.path` are readable so ordinary modules like `re`,
+  `json` and `configparser` work; the rest of the game folder is not.
 
