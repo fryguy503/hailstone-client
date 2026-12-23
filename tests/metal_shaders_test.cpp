@@ -1,0 +1,90 @@
+#include <doctest/doctest.h>
+
+#include <cstdint>
+#include <ostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include "metal_shaders.h"
+
+using namespace hailstone::render::metal;
+
+namespace {
+
+const ShaderInfo& shader_named(std::string_view name) {
+    for (const auto& shader : shaders)
+        if (shader.name == name) return shader;
+    throw std::runtime_error("Missing Metal shader " + std::string(name));
+}
+
+const ShaderBinding& descriptor(std::string_view name, std::uint32_t set, std::uint32_t binding) {
+    const auto& shader = shader_named(name);
+    for (const auto& entry : shader.bindings)
+        if (entry.set == set && entry.binding == binding) return entry;
+    throw std::runtime_error("Missing descriptor in " + std::string(name));
+}
+
+} // namespace
+
+TEST_CASE("Metal resolves SPIR-V modules, including the pinned ImGui backend's embedded bytecode") {
+    for (const auto& shader : shaders) {
+        CAPTURE(shader.name);
+        CHECK(find_shader(shader.hash) == &shader);
+        CHECK(shader.x * shader.y * shader.z > 0);
+        CHECK(shader.x * shader.y * shader.z <= 1024);
+    }
+    CHECK(find_shader(0) == nullptr);
+    const auto& vertex = shader_named("hs_imgui_vert");
+    CHECK(find_shader(2342193825005243850ull) == &vertex);
+    CHECK(vertex.push == 18);
+    CHECK(vertex.bindings.empty());
+    CHECK(find_shader(1272930792925882564ull) == &shader_named("hs_imgui_frag"));
+    CHECK(descriptor("hs_imgui_frag", 0, 0).index == 0);
+    CHECK(descriptor("hs_imgui_frag", 1, 0).index == 0);
+}
+
+TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arrays in direct slots") {
+    const auto check_array = [](std::string_view name, std::uint32_t binding) {
+        CAPTURE(name);
+        const auto& array = descriptor(name, 0, binding);
+        CHECK(array.argument);
+        CHECK(array.index == 0);
+        CHECK(array.count == 16384);
+        CHECK(array.sampler == array.count);
+    };
+    check_array("hs_zone_frag", 0);
+    check_array("hs_zone_light_frag", 0);
+    check_array("hs_motion_zone_frag", 0);
+    check_array("hs_actor_frag", 3);
+    check_array("hs_actor_preview_frag", 3);
+    const auto& sky = descriptor("hs_sky_frag", 0, 0);
+    CHECK_FALSE(sky.argument);
+    CHECK(sky.count == 12);
+    const auto& rain = descriptor("hs_precipitation_frag", 0, 0);
+    CHECK_FALSE(rain.argument);
+    CHECK(rain.count == 16);
+    CHECK(rain.sampler == 0);
+    CHECK(descriptor("hs_smaa_weights_ultra_frag", 0, 0).count == 1);
+}
+
+TEST_CASE("Metal solid scenery needs neither of the scene copies used by water") {
+    for (std::uint32_t binding : {1u, 2u}) {
+        CHECK_NOTHROW(descriptor("hs_zone_frag", 2, binding));
+        CHECK_THROWS_AS(descriptor("hs_zone_light_frag", 2, binding), std::runtime_error);
+    }
+}
+
+TEST_CASE("Metal reserves independent push and buffer length slots and preserves compute threadgroup shapes") {
+    const auto& actor = shader_named("hs_motion_actor_vert");
+    CHECK(actor.push == 18);
+    CHECK(actor.sizes == 19);
+    const auto& clouds = shader_named("hs_cloud_noise_comp");
+    CHECK(clouds.x == 4);
+    CHECK(clouds.y == 4);
+    CHECK(clouds.z == 4);
+    const auto& fsr = shader_named("hs_fsr3_prepare_inputs");
+    CHECK(fsr.x == 8);
+    CHECK(fsr.y == 8);
+    CHECK(fsr.z == 1);
+}

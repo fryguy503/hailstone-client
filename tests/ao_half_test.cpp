@@ -9,12 +9,14 @@
 
 #include <glm/common.hpp>
 #include <glm/vec2.hpp>
+#include <glm/vec4.hpp>
 
 namespace ao_half_test {
 using glm::clamp;
 using glm::floatBitsToUint;
 using glm::ivec2;
 using glm::uintBitsToFloat;
+using glm::uvec4;
 using glm::vec2;
 using std::abs;
 using std::exp;
@@ -57,11 +59,24 @@ float depth_value(float view_depth, glm::vec2 terms) { return terms.y / view_dep
 // A term as the packed texel keeps it.
 float stored_term(float term) { return std::floor(term * 255.0f + 0.5f) / 255.0f; }
 
-float filter(Texels& texels, float centre_z, glm::vec2 terms) {
-    return ao_half_filter(texels.data(), centre_z, terms);
+float filter(const Texels& texels, float centre_z, glm::vec2 terms) {
+    const auto gather = [&](std::size_t i) { return uvec4(texels[i], texels[i + 1], texels[i + 2], texels[i + 3]); };
+    return ao_filter(gather(0), gather(4), gather(8), gather(12), centre_z, terms, kAoHalfNoOcclusionWeight);
 }
 
 } // namespace
+
+TEST_CASE("AO: only a completely open block can skip the depth weights") {
+    const uvec4 open{ao_pack(1.0f, 0.0f), ao_pack(1.0f, 0.8f), ao_pack(1.0f, 0.002f), ao_pack(1.0f, 1.0f)};
+    CHECK(ao_fully_open(open, open, open, open));
+    for (std::size_t group = 0; group < 4; ++group) {
+        for (int lane = 0; lane < 4; ++lane) {
+            std::array<uvec4, 4> taps{open, open, open, open};
+            taps[group][lane] = ao_pack(254.0f / 255.0f, 0.5f);
+            CHECK_FALSE(ao_fully_open(taps[0], taps[1], taps[2], taps[3]));
+        }
+    }
+}
 
 TEST_CASE("AO half size: the image's size, and every texel stands for a pixel inside the scene") {
     CHECK(ao_half_size(ivec2(1, 1)) == ivec2(1, 1));

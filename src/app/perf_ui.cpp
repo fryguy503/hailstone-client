@@ -32,7 +32,7 @@ namespace hailstone::app {
 
 namespace {
 
-constexpr const char* kPhaseNames[] = {"Sleep (--max-fps)", "Update", "UI", "Prepare", "Wait (GPU / vsync)",
+constexpr const char* kPhaseNames[] = {"Sleep (--max-fps)", "Update", "UI", "Prepare", "Begin frame",
                                        "Record", "Present"};
 static_assert(std::size(kPhaseNames) == static_cast<std::size_t>(FramePhase::Count));
 
@@ -703,7 +703,17 @@ void PerfUi::draw(const PerfInputs& in) {
                       std::max(0.0f, frame_ms_[slowest] - worst_marked));
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("A large Wait means the GPU (or vsync) sets the pace; large Update/UI/Record, the CPU.");
+        ImGui::PushTextWrapPos(0.0f);
+        if (in.gpu && !in.gpu->portable()) {
+            const auto scene = in.gpu->scene_extent();
+            const auto output = in.gpu->swapchain_extent();
+            ImGui::TextDisabled("Scene %ux%u, %ux MSAA. Output %ux%u, %s.", scene.width, scene.height,
+                                in.gpu->scene_samples(), output.width, output.height, fg.present_mode);
+            ImGui::TextDisabled("Begin frame includes setup. See Frame sections for time spent waiting for "
+                                "earlier GPU work (Frame fence) and a display buffer (Acquire image).");
+        } else if (in.gpu)
+            ImGui::TextDisabled("Begin frame checks the window size and can wait for the display. Present includes drawing the recorded scene.");
+        ImGui::PopTextWrapPos();
         ImGui::TextDisabled("slowest: the %.1f ms frame of the last %zu.", static_cast<double>(frame_ms_[slowest]),
                             count_);
     }
@@ -798,13 +808,14 @@ void PerfUi::draw(const PerfInputs& in) {
         ImGui::TextDisabled("KB/frame: what the Lua state allocated in it, most of it garbage for the collector.");
     }
 
-    // The GPU's time in each pass (VkContext::gpu_mark), a frame or two behind: where a GPU-bound Wait goes.
     hud_section(in);
 
+    // The GPU's time in each pass (VkContext::gpu_mark), a frame or two behind.
     if (ImGui::CollapsingHeader("GPU passes (avg of the last 60 frames, and the slowest)")) {
+        const bool frame_only = in.gpu && !in.gpu->timestamp_capable() && gpu_sections_.frames() > 0;
         if (gpu_sections_.frames() == 0) {
-            ImGui::TextDisabled(in.gpu && in.gpu->timestamp_capable() ? "No frames timed yet."
-                                                                      : "This GPU cannot time its passes.");
+            ImGui::TextDisabled(in.gpu && !in.gpu->portable() ? "No GPU timings received yet."
+                                                              : "GPU timings are unavailable on this renderer.");
         } else if (ImGui::BeginTable("gpu passes", 3, kTable)) {
             ImGui::TableSetupColumn("Pass");
             ImGui::TableSetupColumn("avg ms", ImGuiTableColumnFlags_WidthFixed, 60.0f);
@@ -821,14 +832,23 @@ void PerfUi::draw(const PerfInputs& in) {
                 ImGui::TableSetColumnIndex(2);
                 ImGui::Text("%.3f", static_cast<double>(r.max_ms));
             }
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextDisabled("total");
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextDisabled("%.3f", static_cast<double>(total));
+            if (!frame_only) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("total");
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextDisabled("%.3f", static_cast<double>(total));
+            }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Each pass is the GPU time since the one before it; the first holds the frame's uploads.");
+        ImGui::PushTextWrapPos(0.0f);
+        if (frame_only)
+            ImGui::TextDisabled("Metal measures elapsed GPU time for the frame command buffer. "
+                                "Waiting for a drawable and presenting it happen separately.");
+        else if (gpu_sections_.frames())
+            ImGui::TextDisabled("Each pass measures GPU time since the previous timestamp. "
+                                "The first includes the frame's uploads.");
+        ImGui::PopTextWrapPos();
     }
 
     if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen) && ImGui::BeginTable("render", 2, kTable)) {

@@ -565,13 +565,14 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   "Experimental rendering").
 - [x] An experimental OpenGL renderer for Windows and Linux, with the same fallback (docs/graphics.md "OpenGL").
 - [x] OpenGL: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`), in the browser too.
-- [x] An experimental Metal renderer for macOS, off by default (docs/graphics.md "Metal").
-- [ ] Metal: play with it on a Mac (docs/unknowns.md "Experimental rendering"), then decide whether macOS builds have it.
-- [ ] OpenGL and Metal: draw the characters as `rhi::Actors`. They are still skinned on the CPU
-  (`PortableActors::draws`), the one place left that does, until they have `rhi::kDrawsActors`. The shared shaders read
-  storage buffers, which OpenGL 3.3 does not have.
-- [ ] Metal: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`), lost when the plants moved from the draw
-  list into the module.
+- [ ] Draw characters as `rhi::Actors` on OpenGL. The host still skins them on the CPU (`PortableActors::draws`).
+  The shared shaders read storage buffers, which OpenGL 3.3 does not have.
+- [x] Use workers for Direct3D 12 frame planning and command recording, batch particles, cache the HUD and keep
+  far shadows between updates (pull request #531, docs/graphics.md "Direct3D 12").
+- [x] An experimental native Metal scene module for Apple Silicon (pull request #513, docs/graphics.md "Metal").
+- [x] Reduce Modern shadow, AO and MSAA work and separate GPU frame time from CPU waits on Metal.
+- [x] Default the Metal client to the Modern depth pre-pass and skip coverage checks on solid scenery.
+- [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.

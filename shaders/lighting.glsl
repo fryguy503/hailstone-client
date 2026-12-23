@@ -327,23 +327,30 @@ float shadow_pcf(sampler2DArrayShadow map, vec2 uv, float layer, float ref, floa
            9.0;
 }
 
+// The fragment shaders define these in light_grid.glsl once their scene block is in scope.
+// Passing the arrays by value makes SPIRV-Cross copy four matrices or sixteen vectors into
+// thread storage per lookup, including for lights rejected before reaching the shadow map.
+mat4 shadow_projection(int cascade);
+vec3 point_shadow_data(int entry); // first layer, fade, radius
+
 // The sun's or moon's shadow at world point `p` (render/shadows.h; the SceneLighting shadow fields): 1 lit, 0 in
 // shadow. The point moves 1.5 texels along the normal `n` first, against acne; a 3 x 3 grid of hardware-filtered
 // comparisons softens the edge (shadow_pcf); the shadow fades out over the last 15 % of the shadow distance.
-float shadow_visibility(sampler2DArrayShadow map, sampler2DArray depths, mat4 view_proj[4], vec4 splits, vec4 texel, vec4 params,
+float shadow_visibility(sampler2DArrayShadow map, sampler2DArray depths, vec4 splits, vec4 texel, vec4 params,
                         vec4 origin, vec4 forward, vec3 p, vec3 n) {
     if (params.x < 0.5) return 1.0;
     float depth = dot(p - origin.xyz, forward.xyz);
     int c = depth < splits.x ? 0 : depth < splits.y ? 1 : depth < splits.z ? 2 : depth < splits.w ? 3 : 4;
     if (c > 3) return 1.0;
-    vec4 s = view_proj[c] * vec4(p + n * (texel[c] * 1.5), 1.0);
+    mat4 projection = shadow_projection(c);
+    vec4 s = projection * vec4(p + n * (texel[c] * 1.5), 1.0);
     vec3 q = s.xyz / s.w;
     vec2 uv = q.xy * 0.5 + 0.5;
     float radius = 1.0;
     if (params.z > 0.5 && c < 2) {
         // Estimate the penumbra from the mean separation of the blockers and receiver.
         // Convert orthographic depth to world units before scaling by the sun's angular radius.
-        vec3 z = vec3(view_proj[c][0].z, view_proj[c][1].z, view_proj[c][2].z);
+        vec3 z = vec3(projection[0].z, projection[1].z, projection[2].z);
         float scale = max(length(z) * texel[c], 1e-7);
         float separation = 0.0, count = 0.0;
         for (int i = 0; i < 4; ++i) {
@@ -391,9 +398,10 @@ vec4 point_shadow_clip(vec3 d, uint face, float scale, float radius) {
 // `p` (normal `n`) past what stands between: 1 lit, 0 in shadow. The point moves 1.5 texels along the normal, towards
 // the light's side, first; a 3 x 3 grid of hardware-filtered comparisons softens the edge (shadow_pcf). The slot's
 // strength fades the shadow in and out.
-float point_shadow_at(sampler2DArrayShadow map, vec4 lights[8], vec4 slots[8], vec4 params, int i, vec4 light,
-                      vec3 p, vec3 n) {
+float point_shadow_at(sampler2DArrayShadow map, vec4 params, int i, vec4 light, vec3 p, vec3 n) {
     if (i < 0) return 1.0;
+    vec3 data = point_shadow_data(i);
+    if (data.y == 0.0) return 1.0;
     vec3 d = p - light.xyz;
     float dist = length(d);
     // A texel's world size there: the face spans twice the distance along its axis.
@@ -403,16 +411,15 @@ float point_shadow_at(sampler2DArrayShadow map, vec4 lights[8], vec4 slots[8], v
     vec3 q = d + n * (dot(n, d) <= 0.0 ? 1.0 : -1.0) * texel * (1.5 + 2.5 * (1.0 - facing));
     vec2 ndc;
     uint face = point_shadow_face(q, params.z, ndc);
-    float ref = (length(q) - texel * 1.5) / lights[i].w;
+    float ref = (length(q) - texel * 1.5) / data.z;
     if (ref >= 1.0) return 1.0; // past the cube's reach it holds nothing
-    float layer = slots[i].x + float(face);
-    return mix(1.0, shadow_pcf(map, ndc * 0.5 + 0.5, layer, ref, params.y), slots[i].y);
+    float layer = data.x + float(face);
+    return mix(1.0, shadow_pcf(map, ndc * 0.5 + 0.5, layer, ref, params.y), data.y);
 }
 
 // A scene light's shadow (its entry in color.w, render::tag_shadowed_lights).
-float scene_light_shadow(sampler2DArrayShadow map, vec4 lights[8], vec4 slots[8], vec4 params, PointLightGpu l,
-                         vec3 p, vec3 n) {
-    return point_shadow_at(map, lights, slots, params, int(l.color.w + 0.5) - 1, l.position_radius, p, n);
+float scene_light_shadow(sampler2DArrayShadow map, vec4 params, PointLightGpu l, vec3 p, vec3 n) {
+    return point_shadow_at(map, params, int(l.color.w + 0.5) - 1, l.position_radius, p, n);
 }
 
 // Scene light `i`'s radius squared (SceneLighting::light_reach, filled with it in make_scene_lighting; 0 none), from
@@ -431,10 +438,10 @@ float scene_light_facing(PointLightGpu l, float reach, vec3 p, vec3 sn, float wr
 // Scene light `l` (number `i`), its light `c` at the pixel, into the sums as add_scene_light takes it, stopped where
 // something stands in its way: the shadow looked up at `shadow_p`, normal `shadow_n`.
 void add_shadowed_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3 carried_top, vec4 carried, int i,
-                              PointLightGpu l, vec3 c, sampler2DArrayShadow map, vec4 shadow_lights[8], vec4 slots[8],
+                              PointLightGpu l, vec3 c, sampler2DArrayShadow map,
                               vec4 params, vec3 shadow_p, vec3 shadow_n) {
     add_scene_light(light, carried_sum, carried_top, carried, i,
-                    c * scene_light_shadow(map, shadow_lights, slots, params, l, shadow_p, shadow_n));
+                    c * scene_light_shadow(map, params, l, shadow_p, shadow_n));
 }
 
 // Scene light `l` (number `i`) into the sums, shadowed: the same light as point_light_modern, rejected first on its
@@ -443,27 +450,26 @@ void add_shadowed_scene_light(inout vec3 light, inout vec3 carried_sum, inout ve
 // as it was). `p` and `sn` are lit, `shadow_p` and `shadow_n` are what the shadow is looked up at.
 void add_modern_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3 carried_top, vec4 carried, int i,
                             PointLightGpu l, float reach, vec3 p, vec3 sn, float wrap, sampler2DArrayShadow map,
-                            vec4 shadow_lights[8], vec4 slots[8], vec4 params, vec3 shadow_p, vec3 shadow_n) {
+                            vec4 params, vec3 shadow_p, vec3 shadow_n) {
     float dist2;
     float lambert = scene_light_facing(l, reach, p, sn, wrap, dist2);
     if (lambert <= 0.0) return;
     add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, modern_light_color(l, dist2, lambert),
-                             map, shadow_lights, slots, params, shadow_p, shadow_n);
+                             map, params, shadow_p, shadow_n);
 }
 
 // The same for a character's pixel, `even` of the light's facing lifted to 1 (shaders/carried_even.glsl: a carried light
 // at the character lights it evenly). `even` 0 is add_modern_scene_light itself.
 void add_modern_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3 carried_top, vec4 carried, int i,
                             PointLightGpu l, float reach, vec3 p, vec3 sn, float wrap, sampler2DArrayShadow map,
-                            vec4 shadow_lights[8], vec4 slots[8], vec4 params, vec3 shadow_p, vec3 shadow_n,
-                            float even) {
+                            vec4 params, vec3 shadow_p, vec3 shadow_n, float even) {
     float dist2;
     float lambert = scene_light_facing(l, reach, p, sn, wrap, dist2);
     if (dist2 >= reach) return;
     lambert = mix(lambert, 1.0, even);
     if (lambert <= 0.0) return;
     add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, modern_light_color(l, dist2, lambert),
-                             map, shadow_lights, slots, params, shadow_p, shadow_n);
+                             map, params, shadow_p, shadow_n);
 }
 
 // How far above a point the cover map's top surface still shelters it (render/cover_map.h kShelterReach). Higher up,

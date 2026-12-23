@@ -493,8 +493,8 @@ local function displayTab()
     end
     combo("renderer", "Renderer", API.settings.OptionChoices("renderer"),
       "What draws the game. Changing it takes a restart: Restart, below, closes the game and starts it again with the "
-      .. "new one. Every one but Vulkan is experimental: they leave out some effects (ray-traced lighting, shadows from "
-      .. "lamps, FSR 3, item previews), OpenGL and Metal the most. If one cannot start, Hailstone uses Vulkan.")
+      .. "new one. Metal uses the full scene on supported Macs. Experimental renderers differ in features such as "
+      .. "ray tracing and upscaling. If one cannot start, Hailstone uses Vulkan.")
     combo("vsync", "Vertical Sync", { "Off", "On", "Adaptive" },
       "On: no tearing, the frame rate follows the monitor. Off: lowest latency, may tear. "
       .. "Adaptive: syncs, but tears instead of stuttering when a frame is late (where the driver supports it).")

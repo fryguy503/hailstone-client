@@ -339,6 +339,10 @@ private:
     // before it in a frame, take the frame before's).
     glm::vec3 lod_eye_{0.0f};
     static bool in_depth_prepass(const Draw& d) { return zone_in_depth_prepass(d); }
+    // The two ways reveal_discard (lighting.glsl) can cut the scene.
+    bool isometric_cut() const {
+        return scene_.lighting.reveal_origin.w > 0.0f || scene_.lighting.reveal_roof.w > 0.0f;
+    }
     // The modern lighting (set_lighting), not the classic.
     virtual bool modern_lighting() const;
     static bool blends_background(const Draw& d) { return zone_blends_background(d); }
@@ -528,6 +532,9 @@ private:
     // thread, before the slot's sets are bound.
     bool update_light_shade(std::uint32_t slot);
     VkPipeline pipelines_[3]{};
+    // The opaque pipeline without discard or sample mask output. Only for full coverage without motion targets.
+    VkPipeline opaque_solid_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline opaque_solid_equal_pipeline_ = VK_NULL_HANDLE;
     // SceneOptions::depth_prepass: the depth-only pipeline, and the opaque colour pipeline that tests equal and writes
     // no depth (the pre-pass wrote it). Built with the zone whether the pre-pass is on or not, so
     // set_depth_prepass switches it from one frame to the next.

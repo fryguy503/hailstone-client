@@ -11,11 +11,13 @@
 
 #include <glm/common.hpp>
 #include <glm/vec2.hpp>
+#include <glm/vec4.hpp>
 
 namespace ao_pack_test {
 using glm::clamp;
 using glm::floatBitsToUint;
 using glm::uintBitsToFloat;
+using glm::uvec4;
 using glm::vec2;
 using std::abs;
 using std::exp;
@@ -85,13 +87,8 @@ float new_blur(const Block& b, glm::vec2 terms) {
     const std::uint32_t centre = packed[kCentre];
     if (!ao_has_surface(centre)) return 1.0f;
     const float z = ao_view_depth(ao_unpack_depth(centre), terms);
-    float sum = 0.0f, weight = 0.0f;
-    for (const std::uint32_t v : packed) {
-        const float w = ao_texel_weight(v, z, terms);
-        sum += ao_unpack_term(v) * w;
-        weight += w;
-    }
-    return weight > 0.0f ? sum / weight : 1.0f;
+    const auto gather = [&](std::size_t i) { return uvec4(packed[i], packed[i + 1], packed[i + 2], packed[i + 3]); };
+    return ao_filter(gather(0), gather(4), gather(8), gather(12), z, terms, 0.0f);
 }
 
 } // namespace

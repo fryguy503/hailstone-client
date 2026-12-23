@@ -38,18 +38,4 @@ ivec2 ao_half_block(ivec2 pixel) {
     return ivec2(((pixel.x + 1) >> 1) - kAoHalfBlockBack, ((pixel.y + 1) >> 1) - kAoHalfBlockBack);
 }
 
-// The filtered term for a pixel `centre_z` deep (view depth) from the block's 16 packed texels, in any order: a box
-// over the texels, each counted by how alike its depth is to the pixel's (ao_texel_weight), with no occlusion taking
-// part at kAoHalfNoOcclusionWeight. No surface texel at all gives exactly 1.
-float ao_half_filter(uint texels[kAoHalfBlockTexels], float centre_z, vec2 terms) {
-    float sum = kAoHalfNoOcclusionWeight;
-    float weight = kAoHalfNoOcclusionWeight;
-    for (int i = 0; i < kAoHalfBlockTexels; ++i) {
-        float w = ao_texel_weight(texels[i], centre_z, terms);
-        sum += ao_unpack_term(texels[i]) * w;
-        weight += w;
-    }
-    return sum / weight;
-}
-
 #endif

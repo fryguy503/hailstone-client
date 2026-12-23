@@ -1764,10 +1764,22 @@ The info panel, spawn list and "Lua UI" control window are off unless `ui.dev_wi
 
 Ctrl+Shift+P, `/perf`, or `ui.perf_window=1`. It shows frame times, the main loop's phases (60-frame average beside the slowest of the last 300), renderer counts, memory and traffic.
 
-The graph, percentiles and phases measure main-loop updates. A frame runs Sleep (the `--max-fps` wait), Update, UI, Prepare (the setup before drawing: sky clock, pre-game, environment, weather, audio, particles, fog and light, haze, previews), Wait (the frame-in-flight fence and the swapchain image, inside `Display::frame`), Record and Present; a phase marked more than once adds up. Skipped draws still contribute elapsed time.
+The graph, percentiles and phases measure main-loop updates. A frame runs Sleep (the `--max-fps` wait), Update, UI,
+Prepare (sky clock, pre-game, environment, weather, audio, particles, fog and light, haze and previews), Begin frame,
+Record and Present. A phase marked more than once adds up. Skipped draws still contribute elapsed time.
+
+On Vulkan and Metal, **Begin frame** includes setup and two waits. Look under **Frame sections** with **Client** or
+**All** selected. **Frame fence** measures CPU time waiting to reuse an earlier frame's resources. **Acquire image**
+measures time obtaining a display buffer. Both can take time with vertical sync off. The line below the phases gives
+the actual scene and output sizes in pixels, the MSAA sample count and the selected presentation mode. On Metal,
+immediate disables display sync and FIFO enables it. Frame generation can select FIFO independently of the setting.
 Rendered FPS counts submitted frames. Displayed FPS counts images accepted for presentation, including repeats
 and generated images, independently of the real image's result. It cannot measure when a monitor shows a pixel.
 The developer HUD and bug reports use the rate of real images accepted for presentation.
+
+On Direct3D 12, **Begin frame** includes the wait for room in the display queue. Under **Frame sections**,
+**module wait for GPU** measures waiting to reuse a frame's resources during submission and **module GPU frame**
+reports the elapsed GPU time from timestamps. These can overlap. See [Direct3D 12](graphics.md#direct3d-12).
 
 **With frame generation** (docs/graphics.md "Frame generation") the performance window also shows the share of
 submissions with an accepted in-between image, repeats at cuts and camera snaps, skipped images, present mode,
@@ -1778,7 +1790,17 @@ account for wrap at the queue's timestamp bit count.
 
 **Frame sections** are laps marked by the main loop and `LuaUi::frame` (`core/frame_sections.h`): the Update, UI, Prepare and Record phases' main calls (Update: connection, automation, world objects, player, spawn smoothing; Prepare: the sky clock, pre-game, sky hour and environment, weather, audio, fire lights, particles, actor emitters, fog and view, scene light and haze, view area and previews), the Record phase's cover and water maps and the scene's parts (the same names with Vulkan and Direct3D 12 where they do the same work: "sky", "zone draw", "actors draw", "flora draw", "scene other"; "ImGui render" is the UI's alone), the grass work (grass tiles, grass plants, grass upload, grass draw), each Lua window and the map views' parts, the script scan and Lua GC. The "Frame sections" table shows each one's 60-frame average and slowest frame, with a filter (`app::SectionAverages`).
 
-`/debug_perfdump` writes all of it to the log in one go (`app/perf_ui.h` `perf_report_lines`), to compare runs or renderers: the renderer, zone and spawns, the frame rate with its 1% low and the frame times' median, p99 and slowest, each phase's average and slowest ("other" the time no phase took), every frame section by average with its slowest frame and the frames it ran in, and the GPU's passes when timed. The window keeps its history while closed (unless paused), so it need not be open. With a renderer module (Direct3D 12) it adds the module's presents since the last dump, however long ago, as a frame-rate overlay counts them (`render::Renderer::take_present_stats`): the rate and 1% low of the intervals between presents, their p99 and slowest, how many took 10 ms or more, and the frames DXGI showed for more than one refresh, then the slowest presents with where the module's submit spent each one's time (waiting for the GPU, preparing, recording, executing and presenting, the GPU frame, the refreshes it stayed up).
+`/debug_perfdump` writes the measurements to the log in one go (`app/perf_ui.h` `perf_report_lines`). It records
+the renderer, zone and spawn count, the frame rate and 1% low, the median, p99 and slowest frame times, and the
+average and slowest time for each phase. "Other" covers time outside any phase. Frame sections are sorted by
+average, with their slowest frame and the number of frames each ran in. The window keeps the CPU history while
+closed unless paused. For current Vulkan pass times or Metal frame times, open `/perf` before taking the dump
+and leave it open for the frames you want to measure.
+
+Direct3D 12 also reports presents since the last dump (`render::Renderer::take_present_stats`). The report includes
+the rate and 1% low calculated from presentation intervals, their p99 and slowest interval, the number that took
+10 ms or more, and frames DXGI showed for multiple refreshes. For the slowest presents it lists time spent waiting
+for the GPU, preparing, recording, executing and presenting, along with GPU time and the number of refreshes.
 
 `/debug_framedump` writes the next frame as the Direct3D 12 module drew it, for a renderer bug a screenshot cannot explain, under `<data>/debug/framedump-<time>/` (`render::Renderer::dump_next_frame`, `rhi::FrameDump`). `frame.txt` holds the zone, the camera and the frame's terms (its far plane, the scene's size and the shaders' screen terms), then the module's log: the frame's sizes and where each pass goes among the draws, every zone run (its range, pass, culling, indices, mode, flags and alpha test), every scene draw, each hook as it ran (the draw it ran at, its items and the command list it started in), where each depth image was read, and how many command lists ran. Each image is a `.f32` file of little-endian floats, rows top first, its size on its `image` line: the depth just before the zone's water copies, the copy the water reads (reverse Z), the depth just before the water, and the depth at the end of the scene. The module waits for the GPU for that frame.
 
@@ -1790,7 +1812,9 @@ Buttons above the filter pick the rows of one kind by their names' prefixes (`co
 
 Besides the average over every frame, the table gives "per run", the average in the frames the row had time, and "ran", how many of the 60 frames those were. A script that waits most frames has a low average, a small "ran" and its real cost in "per run". A click on a column's header sorts by it; the average, longest first, is the default.
 
-- With `display.parallel_record` (docs/graphics.md "Worker threads"), per-renderer laps are "... queued" and time only set-up and queuing; recording is in "scene record (opaque)" and "scene record". Off, they are "... draw".
+- On Vulkan with `display.parallel_record` (docs/graphics.md "Worker threads"), per-renderer laps are "... queued"
+  and time only setup and queuing. Recording is in "scene record (opaque)" and "scene record". Inline recording
+  on Vulkan and Metal shows "... draw".
 - The table is rebuilt twice a second (`app::kSectionsRefresh`) and on a filter change, drawing only rows in view: rebuilding every frame cost the time it measured.
 - Sections nest: "Lua UI frame" holds every "Lua window ..." row.
 - The Minimap's row includes "map marker collection", "map view lines", and "map filter geometry". The line
@@ -1810,7 +1834,10 @@ asking for a repaint for its next update, so having it open does not keep the HU
 requests show as timed requests, about two a second. **Update every refresh** draws it every time instead.
 `/debug_hudstats` prints the same, once, in chat and the log, and draws nothing: the clean measure.
 
-**GPU passes.** The "GPU passes" table shows each pass's time, averaged the same way, with the total: sun cascades, cover and water maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation.
+**GPU passes.** Metal shows one **Metal frame** row for the elapsed GPU time of the completed frame command buffer.
+This excludes drawable acquisition and the separate presentation command. It can overlap CPU work and waits.
+On Vulkan the table shows each pass's time, averaged the same way, with the total for sun cascades, cover and water
+maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation.
 
 - Each is timed between `VkContext::gpu_mark` timestamps (`render/gpu_timer.h`), written only while the window is open and read back a frame or two late, so nothing waits on the GPU.
 - With `display.parallel_record` each mark in the scene is a timestamp in a secondary buffer of its own, executed between the draws before and after it, so the scene keeps its per-pass rows. "opaque resolve, copies" is the translucent split's resolve and copies; "scene end (resolve)" the scene's last resolve.

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,12 @@
 #include "render/temporal.h"
 
 namespace hailstone::app {
+
+// The pre-pass switches live. Use the loaded renderer for its default, since a saved
+// Metal choice can fall back to Vulkan at startup.
+inline bool depth_prepass_setting(const Config& c, std::string_view active_renderer) {
+    return c.get_bool("display.depth_prepass", active_renderer == "metal");
+}
 
 // What the renderer is made with, from hailstone.ini (and the run's own overrides).
 struct RestartGraphics {

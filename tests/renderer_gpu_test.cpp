@@ -1,4 +1,4 @@
-// Opt in with HAILSTONE_TEST_RENDERER=dx12, opengl or metal (a portable renderer, render/rhi.h). No player assets.
+// Opt in with HAILSTONE_TEST_RENDERER=dx12 or opengl (a portable renderer, render/rhi.h). No player assets.
 #include <doctest/doctest.h>
 
 #include <array>

@@ -1,5 +1,6 @@
 #include "render/display.h"
 
+#include <format>
 #include <stdexcept>
 
 #include "core/file_writer.h"
@@ -28,8 +29,13 @@ Display::Display(const RendererChoice& choice, platform::Window& window, bool va
         renderer_->defer_recovery();
         description_ = std::string(renderer_->name());
     } else {
-        const auto& api = choice.scene().services();
-        scene_ = api.device(window, validation, options, provider(api, setting), default_vk_context_io());
+        try {
+            const auto& api = choice.scene().services();
+            scene_ = api.device(window, validation, options, provider(api, setting), default_vk_context_io());
+        } catch (const std::runtime_error& e) {
+            if (choice.name() == kDefaultRenderer) throw;
+            throw RendererStartError(choice.name(), std::format("The renderer \"{}\" did not start: {}", choice.name(), e.what()));
+        }
     }
 }
 
@@ -175,6 +181,16 @@ void Display::set_vsync(Vsync mode) {
     if (scene_) scene_->vk().set_vsync(mode);
     else if ((mode == Vsync::Off) != (vsync_ == Vsync::Off)) vsync_changed_ = true;
     vsync_ = mode;
+}
+
+Extent Display::scene_extent() const {
+    if (!scene_) return swapchain_extent();
+    const auto size = scene_->vk().scene_extent();
+    return {size.width, size.height};
+}
+
+std::uint32_t Display::scene_samples() const {
+    return scene_ ? static_cast<std::uint32_t>(scene_->vk().scene_samples()) : 1u;
 }
 
 Extent Display::swapchain_extent() const {

@@ -74,10 +74,9 @@ these is shipped, and neither are the packs they build.
 
 ## Build tools
 
-- [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (Apache-2.0) translates Hailstone's own shaders to HLSL while
-  the Direct3D 12 renderer builds (`cmake/D3D12Shaders.cmake`), and to Metal's language for the Metal one
-  (`cmake/MetalShaders.cmake`). It is run as a program of its own: none of it is linked
-  into Hailstone or shipped.
+- [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (MIT or Apache-2.0) translates shaders to HLSL for
+  Direct3D 12 (`cmake/D3D12Shaders.cmake`) and to Metal Shading Language for Metal (`cmake/MetalShaders.cmake`).
+  Only the separate build tools use it. The client and its renderer modules ship without the compiler.
 
 ## Project art
 

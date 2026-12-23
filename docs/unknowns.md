@@ -198,9 +198,18 @@ Short entries stay on one line.
     crowded character changes and GPU memory under pressure. The cloud shadow approximation needs a comparison
     with the actual sky cover. Repeat on integrated and discrete devices before choosing defaults.
 
+- **Metal** `player`
+  - A player reported that the Apple Silicon build ran on an M4 Max, with much longer frame waits under Modern
+    than Smooth lighting. With three clients, MSAA and shadows off, switching on the depth pre-pass raised
+    the reported rate from 20 to 52 FPS. The combined wait included display buffer acquisition. Measure the
+    updated solid colour, shadow, AO and resolve paths with one and three clients.
+  - Build with Xcode, run the Metal GPU test with API validation, then compare the same views and settings with
+    `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check a visible window, Retina resizing, full screen,
+    zoning, water, shadows, crowds, temporal effects, cached UI and recovery with `/debug_gpulost`.
+
 - **Direct3D 12** `player`
-  - Unknown: how the experimental renderer (docs/graphics.md "Direct3D 12") does on real Windows drivers. It has run
-    under Wine with vkd3d-proton only, which translates it to Vulkan.
+  - Some scenes have been checked on Windows and under Wine with vkd3d-proton, which translates Direct3D 12 to
+    Vulkan. Coverage across Windows drivers remains incomplete (docs/graphics.md "Direct3D 12").
   - Settle: play on Windows with AMD, Intel and NVIDIA: login, zoning, crowds, resizing, full screen, a driver reset,
     and frame times beside Vulkan's.
 
@@ -211,8 +220,8 @@ Short entries stay on one line.
     viewport is flipped so that clip +Y is up, as the module's clip space is with Direct3D's viewport, so a triangle
     lands on the target the same way and both read its winding there: Vulkan's clockwise front is
     `FrontCounterClockwise` false. Seen on Windows for the zone (2026-12-22): drawn both sides, an armour shelf's chest
-    plate showed dark, spiky patches moving with the camera; culled, it matches Vulkan. Shadows and reflections still
-    draw both sides (Vulkan's reflections cull by the mirrored winding).
+    plate showed dark, spiky patches moving with the camera; culled, it matches Vulkan. Shadows still draw both
+    sides. The zone's reflection now culls by the mirrored winding.
   - Settle: a translucent cloak and an EQG character seen from behind, beside Vulkan, then this row can go.
 
 - **OpenGL** `player`
@@ -220,12 +229,6 @@ Short entries stay on one line.
     Windows drivers.
   - Settle: the same play as for Direct3D 12, on cards that stop at OpenGL 3.3 or 4.x. A driver reset matters most:
     only drivers that report one can recover from it.
-
-- **Metal** `player`
-  - Unknown: how the experimental renderer (docs/graphics.md "Metal") does in play. Its drawing test passes on GitHub's
-    Mac, a virtual GPU with a hidden window; nobody has seen the game with it.
-  - Settle: play on a Mac: Retina, resizing, full screen, zoning,
-    colours beside MoltenVK's.
 
 ## Experimental rendering presets
 

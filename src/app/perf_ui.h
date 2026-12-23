@@ -38,7 +38,7 @@ enum class FramePhase : std::uint8_t {
     Update,  // login, connection, player movement, spawn smoothing
     Ui,      // ImGui and Lua windows
     Prepare, // setup before a frame: sky clock, pre-game, environment, weather, audio, particles, fog, haze
-    Wait,    // VkContext::begin_frame: the frame-in-flight fence and the swapchain image (GPU-bound or vsync)
+    Wait,    // Display::frame before recording, including setup and any waits for a frame slot and image
     Record,  // drawing the zone, actors and UI into the command buffer
     Present, // VkContext::end_frame: submit and present
     Count

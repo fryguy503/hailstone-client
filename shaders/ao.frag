@@ -40,20 +40,23 @@ vec3 view_pos_at(ivec2 p, float z) {
     return vec3(ndc.x * pc.projection.x * z, -ndc.y * pc.projection.y * z, -z);
 }
 
-vec3 view_pos(ivec2 p) {
-    float d = texelFetch(depth_map, p, 0).r;
+vec3 view_pos(ivec2 p, float d) {
     return view_pos_at(p, pc.projection.w / (d + pc.projection.z));
 }
 
-vec3 view_pos_clamped(ivec2 p) { return view_pos(clamp(p, ivec2(0), g_size - 1)); }
+vec3 view_pos_clamped(ivec2 p) {
+    ivec2 q = clamp(p, ivec2(0), g_size - 1);
+    return view_pos(q, texelFetch(depth_map, q, 0).r);
+}
 
 float horizon(ivec2 p, vec2 step_dir, float radius, vec3 P, vec3 V, vec3 n, float bias) {
     float highest = -1.0;
     for (int i = 1; i <= 4; ++i) {
         ivec2 q = p + ivec2(round(step_dir * (float(i * i) / 16.0)));
         if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, g_size)) || all(equal(q,p))) continue;
-        if (texelFetch(depth_map, q, 0).r <= 0.0) continue;
-        vec3 delta = view_pos(q) - P;
+        float d = texelFetch(depth_map, q, 0).r;
+        if (d <= 0.0) continue;
+        vec3 delta = view_pos(q, d) - P;
         float d2 = dot(delta, delta);
         if (dot(n, delta) <= bias || d2 >= radius * radius) continue;
         float falloff = 1.0 - smoothstep(0.2, 1.0, d2 / (radius * radius));
@@ -94,8 +97,9 @@ float spiral(ivec2 p, vec3 P, vec3 n, float r_px, float radius, float bias, floa
         int level = ao_mip_level(r_px * a, mip_bias, mip_levels);
         vec3 s;
         if (level == 0) {
-            if (texelFetch(depth_map, q, 0).r <= 0.0) continue;
-            s = view_pos(q);
+            float d = texelFetch(depth_map, q, 0).r;
+            if (d <= 0.0) continue;
+            s = view_pos(q, d);
         } else {
             ivec2 t = ao_mip_texel(q, level);
             float z = texelFetch(mip_map, ivec2(ao_mip_offset(level, g_size) + t.x, t.y), 0).r;
@@ -118,14 +122,7 @@ void main() {
         o_ao = ao_pack(1.0, 0.0);
         return;
     }
-    vec3 P = view_pos(p);
-    vec3 dx1 = view_pos_clamped(p + ivec2(1, 0)) - P, dx0 = P - view_pos_clamped(p - ivec2(1, 0));
-    vec3 dy1 = view_pos_clamped(p + ivec2(0, 1)) - P, dy0 = P - view_pos_clamped(p - ivec2(0, 1));
-    vec3 dx = abs(dx1.z) < abs(dx0.z) ? dx1 : dx0;
-    vec3 dy = abs(dy1.z) < abs(dy0.z) ? dy1 : dy0;
-    vec3 n = normalize(cross(dy, dx));
-    if (dot(n, -P) < 0.0) n = -n;
-
+    vec3 P = view_pos(p, depth);
     float radius = pc.params.x;
     float r_px = min(radius / (-P.z * pc.projection.y) * 0.5 * float(g_size.y), pc.params.z);
     float fade = ao_close_fade(-P.z);
@@ -133,6 +130,13 @@ void main() {
         o_ao = ao_pack(1.0, depth);
         return;
     }
+    // Only reconstruct the normal where the kernel can affect the result.
+    vec3 dx1 = view_pos_clamped(p + ivec2(1, 0)) - P, dx0 = P - view_pos_clamped(p - ivec2(1, 0));
+    vec3 dy1 = view_pos_clamped(p + ivec2(0, 1)) - P, dy0 = P - view_pos_clamped(p - ivec2(0, 1));
+    vec3 dx = abs(dx1.z) < abs(dx0.z) ? dx1 : dx0;
+    vec3 dy = abs(dy1.z) < abs(dy0.z) ? dy1 : dy0;
+    vec3 n = normalize(cross(dy, dx));
+    if (dot(n, -P) < 0.0) n = -n;
     const float bayer[16] = float[](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
     // At half size by the texel's cell, so every 4 x 4 block of texels holds all 16 turns.
     int cell = half_size ? ao_pattern_cell(texel) : (p.x & 3) + (p.y & 3) * 4;

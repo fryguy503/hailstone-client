@@ -148,6 +148,9 @@ struct FrameInfo {
     const ParticleLampGrid* particle_lamps = nullptr;
     // The zone lights with a shadow cube this frame (render::LampShadowEntries), from share_light_grid.
     std::span<const std::uint32_t> shadowed_lamps;
+    // Set before begin_scene only when begin_translucent will run and no
+    // water reads the opaque colour. Keep the MSAA samples until then.
+    bool depth_only_snapshot = false;
 };
 
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
@@ -299,7 +302,11 @@ public:
     // window open) and the device can time. gpu_mark ends a section after the commands recorded so far; outside a
     // frame, while off, or past kMaxGpuMarks it does nothing. gpu_sections is the last frame read back, and
     // gpu_sections_serial counts the frames read, so a reader adds each one once.
-    void set_gpu_timing(bool on) { gpu_timing_ = on && timestamp_capable(); }
+    void set_gpu_timing(bool on) {
+        // CPU time spent waiting for the frame slot and image is available even without GPU timestamps.
+        time_frame_waits_ = on;
+        gpu_timing_ = on && timestamp_capable();
+    }
     bool timestamp_capable() const { return timestamp_period_ns_ > 0.0f && !gpu_queries_failed_; }
     virtual void gpu_mark(const FrameInfo& frame, const char* name);
     // Opens the capture tools' label of the pass whose gpu_mark has the same `name` (render/debug_labels.h), on the
@@ -392,6 +399,7 @@ public:
     // rectangle and clears the rest of the image to black, under the UI.
     void set_scene_rect(const VkRect2D& rect) { scene_rect_ = rect; }
     VkRect2D active_scene_rect() const { return scene_area_; }
+    VkExtent2D scene_extent() const { return scene_extent_; }
     const SceneOptions& scene_options() const { return scene_options_; }
 
     // Vertical sync: Off (immediate, else mailbox), On (FIFO) or Adaptive (FIFO relaxed: tears only when a frame is
@@ -591,6 +599,7 @@ private:
     };
 
     void create_instance(bool validation);
+    void create_metal_device(bool validation);
     void pick_physical_device();
     void create_device(bool ray_light);
     void create_pipeline_cache();
@@ -635,7 +644,7 @@ private:
     void write_water_descriptors();
     // `last`: the scene's last rendering (begin_translucent's): its multisampled colour and depth are resolved and not
     // stored, nothing reading them after it.
-    void begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color, bool last = false);
+    void begin_scene_rendering(const FrameInfo& frame, bool load, const glm::vec4& clear_color, bool last = false);
     bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
                            const DepthPass& pass = {});
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
@@ -828,6 +837,7 @@ private:
     void read_frame_gen_time(std::uint32_t frame_slot);
     // The passes' timestamps (gpu_mark): kMaxGpuMarks + 1 a frame in flight, the first the frame's start.
     VkQueryPool gpu_queries_ = VK_NULL_HANDLE;
+    bool time_frame_waits_ = false;
     bool gpu_timing_ = false;
     bool gpu_queries_failed_ = false; // the pool could not be made: no pass timing
     std::uint32_t timestamp_bits_ = 0; // the queue family's timestampValidBits
