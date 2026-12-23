@@ -3,7 +3,7 @@
 # repository and build nothing. A check added here runs in CI and in tools/premerge.sh alike.
 #
 # Usage: tools/checks.sh [group...]     with no group, all of them
-# Groups: core-names layers wiki ui-api
+# Groups: core-names layers wiki ui-api tlo
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -32,6 +32,10 @@ wiki() {
   run python3 -m unittest discover -s tests -p 'test_check_unknowns.py'
 }
 
+tlo() {
+  run python3 tools/gen_tlo_catalog.py --check
+}
+
 ui_api() {
   run python3 tools/migrate_ui_api.py --check
   run python3 tools/migrate_ui_api.py --mock-adapter --check
@@ -56,13 +60,14 @@ ui_api() {
   run python3 -m unittest discover -s tests -p 'test_msvc_launcher.py'
 }
 
-[ $# -eq 0 ] && set -- core-names layers wiki ui-api
+[ $# -eq 0 ] && set -- core-names layers wiki ui-api tlo
 for group in "$@"; do
   case "$group" in
     core-names) core_names ;;
+    tlo) tlo ;;
     layers) layers ;;
     wiki) wiki ;;
     ui-api) ui_api ;;
-    *) echo "checks.sh: no group '$group' (core-names layers wiki ui-api)" >&2; exit 2 ;;
+    *) echo "checks.sh: no group '$group' (core-names layers wiki ui-api tlo)" >&2; exit 2 ;;
   esac
 done

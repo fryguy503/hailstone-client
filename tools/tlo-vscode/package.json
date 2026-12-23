@@ -1,0 +1,81 @@
+{
+  "name": "hailstone-tlo",
+  "displayName": "Hailstone TLO",
+  "description": "Completes Hailstone's top-level objects (${Me.Level}, ${Target.Name}, ...) inside string literals in Python scripts and Hailstone scripts.",
+  "version": "0.2.0",
+  "license": "MIT",
+  "publisher": "hailstone",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Other"
+  ],
+  "keywords": [
+    "hailstone",
+    "everquest",
+    "macroquest",
+    "tlo"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "TLO completion only reads bundled data and the current document; nothing is executed in the workspace."
+    },
+    "virtualWorkspaces": true
+  },
+  "activationEvents": [
+    "onLanguage:python",
+    "onLanguage:hailstonescript"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "hailstonescript",
+        "aliases": [
+          "Hailstone Script",
+          "hailstone"
+        ],
+        "extensions": [
+          ".mac",
+          ".hscript"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hailstonescript",
+        "scopeName": "source.hailstonescript",
+        "path": "./syntaxes/hailstonescript.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Hailstone TLO",
+      "properties": {
+        "hailstoneTlo.dataPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Optional path to a `tlo.json` catalogue to use instead of the bundled one (for example a freshly generated file). Leave empty to use the copy shipped with the extension."
+        },
+        "hailstoneTlo.registryDump": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Optional path to a JSON registry dump produced by `tlodump --out FILE`. Merges result types, documented members and load-time add-on TLOs that are not in the static docs catalogue."
+        },
+        "hailstoneTlo.serverConfig": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Optional path to a Hailstone server `.cfg`. Its `[tlos]` section (`default`, `allow`, `block`, `addon_allow`) hides roots the server blocks from completion, matching the client's TLO policy."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/tlo.test.js",
+    "gen": "python ../gen_tlo_catalog.py"
+  }
+}

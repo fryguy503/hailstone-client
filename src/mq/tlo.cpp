@@ -360,6 +360,30 @@ std::vector<TloCatalogEntry> Registry::tlo_catalog() const {
     return out;
 }
 
+std::vector<const Type*> Registry::types() const {
+    std::vector<const Type*> out;
+    out.reserve(types_.size());
+    for (const auto& [name, t] : types_) out.push_back(t.get());
+    return out;
+}
+
+std::string Registry::root_type(std::string_view name) const {
+    const auto root = tlos_.find(name);
+    // Reading a method can run a command, and an add-on's root can run arbitrary callbacks.
+    if (root == tlos_.end() || root->second.origin != TloOrigin::BuiltIn) return {};
+    // Most roots have the same name as their type. The type registry is case insensitive.
+    static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
+        {"Me", "character"}, {"NearestSpawn", "spawn"}, {"SpawnCount", "int"}, {"Nav", "navigation"},
+        {"Cursor", "item"}, {"FindItem", "item"}, {"FindItemBank", "item"}, {"FindItemCount", "int"},
+        {"FindItemBankCount", "int"}, {"DoorTarget", "switch"}, {"LineOfSight", "bool"},
+        {"Select", "int"}, {"If", "string"}};
+    std::string_view type_name = root->first;
+    for (auto [alias, result] : aliases)
+        if (alias == type_name) { type_name = result; break; }
+    const Type* t = find_type(type_name);
+    return t ? t->name : std::string();
+}
+
 std::vector<std::string> Registry::complete(const Context& ctx, std::string_view path) const {
     // The parts: name[index] separated by dots outside brackets.
     struct Part {
@@ -388,20 +412,10 @@ std::vector<std::string> Registry::complete(const Context& ctx, std::string_view
             if (starts(entry.first) && tlo_allowed(ctx, entry.first)) out.push_back(entry.first);
         return out;
     }
-    // Reading a method can run a command, and an add-on's root can run arbitrary callbacks.
     // Only follow declared types, even with a live character and even on an empty slot.
     const auto root = tlos_.find(parts.front().name);
     if (root == tlos_.end() || root->second.origin != TloOrigin::BuiltIn || !tlo_allowed(ctx, root->first)) return out;
-    // Most roots have the same name as their type. The type registry is case insensitive.
-    static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
-        {"Me", "character"}, {"NearestSpawn", "spawn"}, {"SpawnCount", "int"}, {"Nav", "navigation"},
-        {"Cursor", "item"}, {"FindItem", "item"}, {"FindItemBank", "item"}, {"FindItemCount", "int"},
-        {"FindItemBankCount", "int"}, {"DoorTarget", "switch"}, {"LineOfSight", "bool"},
-        {"Select", "int"}, {"If", "string"}};
-    std::string_view type_name = root->first;
-    for (auto [name, result] : aliases)
-        if (name == type_name) { type_name = result; break; }
-    const Type* t = find_type(type_name);
+    const Type* t = find_type(root_type(root->first));
     for (std::size_t i = 1; i + 1 < parts.size() && t; ++i) {
         // Resolve the declaration on the actual parent that owns the member. Overrides such as
         // character.Pet and buff.Duration have different types from their inherited namesakes.

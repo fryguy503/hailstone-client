@@ -1525,7 +1525,7 @@ if(HAILSTONE_BROWSER)
 endif()
 
 # Command-line tools.
-set(HAILSTONE_TOOLS pfsdump texdump texpack wlddump florascan chrdump netprobe playprobe eqgdump audiodump hailstone_check hailstone_sign world_geometry_probe)
+set(HAILSTONE_TOOLS pfsdump texdump texpack wlddump florascan chrdump netprobe playprobe eqgdump audiodump hailstone_check hailstone_sign world_geometry_probe tlodump)
 foreach(tool ${HAILSTONE_TOOLS})
   add_executable(${tool} tools/${tool}.cpp ${HAILSTONE_WIN_MANIFEST})
   target_compile_options(${tool} PRIVATE ${HAILSTONE_WARNINGS})
