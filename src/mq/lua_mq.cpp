@@ -3119,7 +3119,9 @@ std::vector<std::string> move_old_scripts(const fs::path& scripts_dir, std::stri
     for (const fs::path& from : entries) {
         const std::string name = path_utf8(from.filename());
         const std::string key = windows_file_key(name);
-        if (name.empty() || name.front() == '.' || key == "lua" || key == "lua_modules" || key == "config") continue;
+        // Keep Python macros and their shared modules in place even when the optional plugin is absent.
+        if (name.empty() || name.front() == '.' || key == "lua" || key == "lua_modules" || key == "config" ||
+            key == "python" || key == "python_modules") continue;
         if (!want.empty() && lower(name) != want && lower(name) != want + ".lua") continue;
         std::error_code mec;
         fs::create_directories(to, mec);

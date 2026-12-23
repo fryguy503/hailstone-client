@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Hailstone Script",
+  "scopeName": "source.hailstonescript",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#tlo" },
+    { "include": "#numbers" },
+    { "include": "#commands" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.hailstonescript",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.hailstonescript",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "include": "#tlo" }]
+        },
+        {
+          "name": "string.quoted.single.hailstonescript",
+          "begin": "'",
+          "end": "'",
+          "patterns": [{ "include": "#tlo" }]
+        }
+      ]
+    },
+    "tlo": {
+      "patterns": [
+        {
+          "name": "meta.tlo.hailstonescript",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.definition.tlo.begin.hailstonescript" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.tlo.end.hailstonescript" } },
+          "patterns": [
+            { "include": "#tlo" },
+            {
+              "name": "support.type.tlo-root.hailstonescript",
+              "match": "(?<![\\w.$])[A-Z][A-Za-z0-9_]*(?=\\.)"
+            },
+            {
+              "name": "variable.other.member.tlo.hailstonescript",
+              "match": "(?<=\\.)[A-Za-z_][A-Za-z0-9_]*"
+            },
+            {
+              "name": "variable.other.index.tlo.hailstonescript",
+              "match": "(?<=\\[)[^\\[\\]\\}]+"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hailstonescript",
+          "match": "\\b-?(?:\\d+(?:\\.\\d+)?|\\.\\d+)\\b"
+        }
+      ]
+    },
+    "commands": {
+      "patterns": [
+        {
+          "name": "entity.name.function.command.hailstonescript",
+          "match": "(?<=^|\\s)/(?:[A-Za-z_][A-Za-z0-9_]*)"
+        }
+      ]
+    }
+  }
+}

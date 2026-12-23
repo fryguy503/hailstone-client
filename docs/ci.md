@@ -64,6 +64,13 @@ into `tools/checks.sh`, not into the workflow alone.
   - `tests/test_renderer_parity.py`: `tools/renderer_parity.py` compares two renderers' pictures and frame times
     correctly, with made-up clients (docs/graphics.md "Direct3D 12").
 
+- `tlo`: `tools/gen_tlo_catalog.py --check` keeps the bundled VS Code autocomplete catalogue
+  (`tools/tlo-vscode/data/tlo.json`) in step with `docs/scripting-reference.md` and the TLO roots
+  registered in `src/mq/tlo_game.cpp`. Regenerate with `python3 tools/gen_tlo_catalog.py`.
+  `python3 tools/gen_tlo_catalog.py --dump FILE --check` additionally compares the catalogue with a
+  `tlodump --out FILE` registry dump (build target `tlodump`); the dump is not built in CI.
+  `tests/test_gen_tlo_catalog.py` checks that a missing or stale catalogue fails without being rewritten.
+
 One workflow builds: `.github/workflows/macos.yml` ("macOS arm64" below), for the platform Linux cannot build,
 started by hand or by a push to a `macos/**` branch.
 

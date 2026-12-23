@@ -62,7 +62,8 @@ hailstone/
   scripts/                   MacroQuest Lua scripts (docs/plugins.md): lua/ the scripts (lua/<name>.lua, or
                              lua/<name>/init.lua), the only place they run from; lua_modules/ the modules they share
                              (require finds them, /lua run does not); config/<script>/ each script's mq.configDir,
-                             made as it starts
+                             made as it starts. The optional HSPython plugin uses python/ for trusted macros and
+                             python_modules/ for shared modules (docs/python-macros.md).
   cfg/                       MacroQuest's .cfg command files for every server (AutoExec.cfg, InGame.cfg, zoned.cfg ...;
                              an autoexec/ subfolder first; docs/autoexec.md)
   textures/<pack>/           texture packs; display.texture_folder names one (empty: textures/default/). A pack built

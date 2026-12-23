@@ -1,0 +1,5612 @@
+{
+"version": 1,
+"source": "docs/scripting-reference.md",
+"roots": [
+{
+"name": "Me",
+"gives": "character",
+"index": "",
+"doc": "the player; NULL before the player is in a zone"
+},
+{
+"name": "Target",
+"gives": "target",
+"index": "",
+"doc": "the current target"
+},
+{
+"name": "Spawn",
+"gives": "spawn",
+"index": "id, or a [search](#spawn-searches)",
+"doc": "the spawn with that id, or the nearest that matches"
+},
+{
+"name": "SpawnCount",
+"gives": "int",
+"index": "a search",
+"doc": "how many spawns match (0 when not connected)"
+},
+{
+"name": "NearestSpawn",
+"gives": "spawn",
+"index": "`n`, `n,search` or `search`",
+"doc": "the nth nearest that matches (1 the nearest)"
+},
+{
+"name": "Pet",
+"gives": "pet",
+"index": "",
+"doc": "the player's pet: the one the pet window shows, else the first pet the player owns"
+},
+{
+"name": "Debuff",
+"gives": "debuff",
+"index": "none, or `pet`",
+"doc": "the disease, poison, curse and corruption counters on the player, or on the player's pet (NULL without one); below"
+},
+{
+"name": "Group",
+"gives": "group",
+"index": "",
+"doc": "the player's group; NULL when not grouped"
+},
+{
+"name": "Raid",
+"gives": "raid",
+"index": "",
+"doc": "the player's raid (always there: `Members` is 0 outside a raid; its plain value is NULL)"
+},
+{
+"name": "Merchant",
+"gives": "merchant",
+"index": "",
+"doc": "the merchant open (always there: `Open` says whether one is)"
+},
+{
+"name": "DoorTarget",
+"gives": "switch",
+"index": "",
+"doc": "the door `/doortarget` picked; NULL for none (the zone's doors going clear it)"
+},
+{
+"name": "Mercenary",
+"gives": "mercenary",
+"index": "",
+"doc": "the player's mercenary (always there: its plain value is its state, `NONE` without one)"
+},
+{
+"name": "Corpse",
+"gives": "corpse",
+"index": "",
+"doc": "the corpse the loot window has open (always there: `Open` says whether one is)"
+},
+{
+"name": "Zone",
+"gives": "zone",
+"index": "",
+"doc": "the current zone"
+},
+{
+"name": "Spell",
+"gives": "spell",
+"index": "id or exact name",
+"doc": "a spell from the spell file"
+},
+{
+"name": "Cursor",
+"gives": "item",
+"index": "",
+"doc": "the item on the cursor"
+},
+{
+"name": "InvSlot",
+"gives": "invslot",
+"index": "MQ's slot number or name",
+"doc": "a slot: 0..33 the player's (`pack1`..`pack10`, `cursor` and the worn slots' names), 262.. the slots in the packs (ten a pack), 2000.. the bank (`bank1`..), 2032.. the slots in its bags, 2500.. the shared bank (`sharedbank1`..), 2532.. the slots in its bags; an unknown name is 0"
+},
+{
+"name": "FindItem",
+"gives": "item",
+"index": "name, `=exact name`, or item id",
+"doc": "the first carried item whose name contains the text, or with that id (worn, general slots, bags, cursor)"
+},
+{
+"name": "FindItemCount",
+"gives": "int",
+"index": "name, `=exact name`, or item id",
+"doc": "how many such items are carried, stacks counted"
+},
+{
+"name": "FindItemBank",
+"gives": "item",
+"index": "name, `=exact name`, or item id",
+"doc": "the first such item in the bank, then the shared bank, bags included (known with no banker open)"
+},
+{
+"name": "FindItemBankCount",
+"gives": "int",
+"index": "name, `=exact name`, or item id",
+"doc": "how many such items are banked there, stacks counted"
+},
+{
+"name": "AltAbility",
+"gives": "altability",
+"index": "name, or ability (group) id",
+"doc": "any AA the AA table holds, owned or not (`Me.AltAbility`: only the player's). By name, the player's own rank when they have one, else its first rank; by id, its first rank"
+},
+{
+"name": "Window",
+"gives": "window",
+"index": "window name",
+"doc": "a window, to ask whether it is open"
+},
+{
+"name": "Plugin",
+"gives": "plugin",
+"index": "plugin name",
+"doc": "a compiled plugin, to ask whether it is loaded"
+},
+{
+"name": "EverQuest",
+"gives": "everquest",
+"index": "",
+"doc": "the game state and server name"
+},
+{
+"name": "MacroQuest",
+"gives": "macroquest",
+"index": "",
+"doc": "inherits `EverQuest` and shares `Build` (4), `BuildName` (`Emu`), `BuildDate`, `Version` and `Path[config]` / `Path[resources]` with `Hailstone`"
+},
+{
+"name": "Hailstone",
+"gives": "hailstone",
+"index": "",
+"doc": "client information. `NativeNameplateManager` is true on builds with the built-in manager"
+},
+{
+"name": "Time",
+"gives": "time",
+"index": "",
+"doc": "the computer's local time"
+},
+{
+"name": "GameTime",
+"gives": "gametime",
+"index": "",
+"doc": "Norrath's time of day; NULL before the server sent it"
+},
+{
+"name": "Heading",
+"gives": "heading",
+"index": "degrees",
+"doc": "a heading made from a number (wrapped to 0..360)"
+},
+{
+"name": "LineOfSight",
+"gives": "bool",
+"index": "`y,x,z:y,x,z`",
+"doc": "line of sight between two points through the zone's collision (below)"
+},
+{
+"name": "Navigation",
+"gives": "navigation",
+"index": "",
+"doc": "the client's navigation (docs/navigation.md); MQ2Nav registers both names"
+},
+{
+"name": "Nav",
+"gives": "navigation",
+"index": "",
+"doc": "the client's navigation (docs/navigation.md); MQ2Nav registers both names"
+},
+{
+"name": "Stick",
+"gives": "stick",
+"index": "",
+"doc": "`/stick`'s state (docs/navigation.md)"
+},
+{
+"name": "MoveTo",
+"gives": "moveto",
+"index": "",
+"doc": "`/moveto`'s state (docs/navigation.md)"
+},
+{
+"name": "MoveUtils",
+"gives": "moveutils",
+"index": "",
+"doc": "whether a `/moveto` or `/stick` walk is stuck (docs/navigation.md)"
+},
+{
+"name": "AdvPath",
+"gives": "advpath",
+"index": "",
+"doc": "`/afollow`'s state (docs/navigation.md)"
+},
+{
+"name": "CursorAttachment",
+"gives": "cursorattachment",
+"index": "",
+"doc": "what the mouse carries (MQ's): `Type` (`ITEM`, `MONEY`, `MEMORIZE_SPELL` for a spell from the book, and for a hot button `SPELL_GEM`, `INVSLOT`, `SOCIAL`, `MENU_BUTTON`, `ABILITY`, `COMBAT`, `SKILL`, `MELEE_ABILITY`, `PET_COMMAND`, `LEADERSHIP_ABILITY`, `ITEM_LINK`, `KRONO_SLOT`), `Index` (the book slot or the button's value; -1 for an item link, an item or money), `ItemID`, `Quantity` (a stack's count, money's count), `ButtonText`, `Item` (the held item, a slot's or a link's), `Spell` (a gem's or the book slot's), `IconID` (-1, as MQ's for RoF2). Every member is NULL with nothing on the mouse; its plain value is the type's name. `${Cursor}` is only the held item"
+},
+{
+"name": "Skill",
+"gives": "skill",
+"index": "n (1-based) or name",
+"doc": "a skill of the skill table: `Name`, `ID` (0-based), `ReuseTime` (ms), `AltTimer` (its combat type), `Activated`, `MinLevel[class]` (the player's class without one; a number, name or three-letter code), `SkillCap` (at the player's level and class, with items, AAs and buffs), `Auto` (FALSE: RoF2 has no auto skills list); its plain value is the name. Names are the game's (eqstr)"
+},
+{
+"name": "Lua",
+"gives": "lua",
+"index": "",
+"doc": "the client's Lua scripts (MQ2Lua's TLO): `Script[name]` a script the client holds (`Name`, `Status` `RUNNING` / `PAUSED` / `EXITED` / `ERROR`, `Arguments` comma-joined, `ReturnCount` 0), `Dir` / `Dir[lua]` and `Dir[modules]` the folders. Scripts have no process ids and an ended script is not kept for its return values, so `Script[pid]`, a bare `Script`, `PID`, `PIDs`, `StartTime`, `EndTime` and `Return` are NULL"
+},
+{
+"name": "Int",
+"gives": "int",
+"index": "number",
+"doc": "the number cut toward zero; NULL for NaN, infinity or a number beyond 64 bits"
+},
+{
+"name": "Float",
+"gives": "float",
+"index": "number",
+"doc": "the number"
+},
+{
+"name": "Bool",
+"gives": "bool",
+"index": "text",
+"doc": "false for empty, `false`, `null` or `0`; true otherwise"
+},
+{
+"name": "String",
+"gives": "string",
+"index": "text",
+"doc": "the text"
+},
+{
+"name": "Select",
+"gives": "int",
+"index": "`x,a,b,c,...`",
+"doc": "the 1-based position of `x` among the rest (not case sensitive), 0 when absent"
+},
+{
+"name": "If",
+"gives": "string",
+"index": "`cond,whentrue,whenfalse` (or `~` as the separator when there are exactly two)",
+"doc": "the text of one branch; NULL when the condition does not calculate"
+},
+{
+"name": "Math",
+"gives": "math",
+"index": "",
+"doc": "MQ's Math (below); `${Math}` alone is NULL"
+},
+{
+"name": "Range",
+"gives": "range",
+"index": "",
+"doc": "`Between[a,b:n]` (a ≤ n ≤ b) and `Inside[a,b:n]` (a < n < b)"
+}
+],
+"types": {
+"spawn": {
+"doc": "The value of `Target`, `Spawn[...]`, `NearestSpawn[...]`, `Pet` and members that give a spawn. Its plain value is the clean name.",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": "int",
+"index": false,
+"doc": "spawn id"
+},
+{
+"name": "Name",
+"gives": "string",
+"index": false,
+"doc": "the raw name (`a_rat01`)"
+},
+{
+"name": "CleanName",
+"gives": "string",
+"index": false,
+"doc": "the name as shown (`a rat`)"
+},
+{
+"name": "DisplayName",
+"gives": "string",
+"index": false,
+"doc": "the name as shown (`a rat`)"
+},
+{
+"name": "Surname",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Title",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Suffix",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Level",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Class",
+"gives": "class",
+"index": false,
+"doc": ""
+},
+{
+"name": "Race",
+"gives": "race",
+"index": false,
+"doc": ""
+},
+{
+"name": "Gender",
+"gives": "string",
+"index": false,
+"doc": "`male`, `female` or `neuter`"
+},
+{
+"name": "Type",
+"gives": "string",
+"index": false,
+"doc": "`PC`, `NPC`, `Pet`, `Mercenary` or `Corpse`"
+},
+{
+"name": "Deity",
+"gives": "deity",
+"index": false,
+"doc": ""
+},
+{
+"name": "BodyType",
+"gives": "int",
+"index": false,
+"doc": "the spawn record's first property (11: untargetable)"
+},
+{
+"name": "LocYXZ",
+"gives": "string",
+"index": false,
+"doc": "the position as `y, x, z` / `x, y, z`, two decimals"
+},
+{
+"name": "MQLoc",
+"gives": "string",
+"index": false,
+"doc": "the position as `y, x, z` / `x, y, z`, two decimals"
+},
+{
+"name": "EQLoc",
+"gives": "string",
+"index": false,
+"doc": "the position as `y, x, z` / `x, y, z`, two decimals"
+},
+{
+"name": "PlayerState",
+"gives": "int",
+"index": false,
+"doc": "the spawn's player state bits"
+},
+{
+"name": "FindBuff",
+"gives": "buff",
+"index": true,
+"doc": "the first of its known buffs the [buff search](#buff-searches) matches (MQ gives a cachedbuff)"
+},
+{
+"name": "DoTarget",
+"gives": "bool",
+"index": false,
+"doc": "methods: run `/target id N`, `/face id N`"
+},
+{
+"name": "DoFace",
+"gives": "bool",
+"index": false,
+"doc": "methods: run `/target id N`, `/face id N`"
+},
+{
+"name": "Guild",
+"gives": "string",
+"index": false,
+"doc": "the guild's name from the server's guild list; NULL for no guild and for a guild the client has no name for"
+},
+{
+"name": "PctHPs",
+"gives": "int",
+"index": false,
+"doc": "health percent"
+},
+{
+"name": "CurrentHPs",
+"gives": "int",
+"index": false,
+"doc": "for others the server sends only a percent, so these are the percent and 100 (`Me` has real values)"
+},
+{
+"name": "MaxHPs",
+"gives": "int",
+"index": false,
+"doc": "for others the server sends only a percent, so these are the percent and 100 (`Me` has real values)"
+},
+{
+"name": "PctMana",
+"gives": "int",
+"index": false,
+"doc": "known only for group members; NULL otherwise"
+},
+{
+"name": "PctEndurance",
+"gives": "int",
+"index": false,
+"doc": "known only for group members; NULL otherwise"
+},
+{
+"name": "X",
+"gives": "float",
+"index": false,
+"doc": "MQ's (the server's) coordinates"
+},
+{
+"name": "Y",
+"gives": "float",
+"index": false,
+"doc": "MQ's (the server's) coordinates"
+},
+{
+"name": "Z",
+"gives": "float",
+"index": false,
+"doc": "MQ's (the server's) coordinates"
+},
+{
+"name": "Loc",
+"gives": "string",
+"index": false,
+"doc": "`\"Y, X, Z\"` with two decimals"
+},
+{
+"name": "LocYX",
+"gives": "string",
+"index": false,
+"doc": "`\"Y, X\"` rounded"
+},
+{
+"name": "Heading",
+"gives": "heading",
+"index": false,
+"doc": "the direction it faces"
+},
+{
+"name": "HeadingTo",
+"gives": "heading",
+"index": false,
+"doc": "the direction from the player to it"
+},
+{
+"name": "Distance",
+"gives": "float",
+"index": false,
+"doc": "distance from the player, ignoring height"
+},
+{
+"name": "Distance3D",
+"gives": "float",
+"index": false,
+"doc": "distance from the player"
+},
+{
+"name": "DistanceZ",
+"gives": "float",
+"index": false,
+"doc": "height difference from the player"
+},
+{
+"name": "MaxRangeTo",
+"gives": "float",
+"index": false,
+"doc": "its melee radius, at least 14"
+},
+{
+"name": "Height",
+"gives": "float",
+"index": false,
+"doc": "its size"
+},
+{
+"name": "Moving",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "FeetWet",
+"gives": "bool",
+"index": false,
+"doc": "the feet are in water or another liquid"
+},
+{
+"name": "Levitating",
+"gives": "bool",
+"index": false,
+"doc": "levitating (MacroQuest's: not flying, nor levitating while running)"
+},
+{
+"name": "StandState",
+"gives": "int",
+"index": false,
+"doc": "100 standing, 110 sitting, 111 ducking, 115 feigning"
+},
+{
+"name": "Sitting",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Standing",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Ducking",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Feigning",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Dead",
+"gives": "bool",
+"index": false,
+"doc": "a corpse"
+},
+{
+"name": "Targetable",
+"gives": "bool",
+"index": false,
+"doc": "its Targetable flag alone, as in MQ. The `targetable` search word also checks `BodyType`"
+},
+{
+"name": "Named",
+"gives": "bool",
+"index": false,
+"doc": "MQ's test: an NPC whose name is not \"a ...\" or \"an ...\" and starts with a capital or `#`"
+},
+{
+"name": "ConColor",
+"gives": "string",
+"index": false,
+"doc": "`GREY`, `GREEN`, `LIGHT BLUE`, `BLUE`, `WHITE`, `YELLOW` or `RED`"
+},
+{
+"name": "Casting",
+"gives": "spell",
+"index": false,
+"doc": "the spell it is casting; NULL when it is not casting"
+},
+{
+"name": "LineOfSight",
+"gives": "bool",
+"index": false,
+"doc": "the player's eyes to it through the zone's collision, the check the client's own abilities make; NULL before collision is loaded"
+},
+{
+"name": "AFK",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "LFG",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Linkdead",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "GM",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Anonymous",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Roleplaying",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Trader",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Buyer",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Mercenary",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Master",
+"gives": "spawn",
+"index": false,
+"doc": "a pet's owner"
+},
+{
+"name": "Owner",
+"gives": "spawn",
+"index": false,
+"doc": "a pet's owner"
+},
+{
+"name": "Pet",
+"gives": "spawn",
+"index": false,
+"doc": "its pet (for the player, the pet the pet window shows)"
+},
+{
+"name": "xtarget",
+"gives": "bool",
+"index": false,
+"doc": "on the player's extended target list"
+},
+{
+"name": "BuffsPopulated",
+"gives": "bool",
+"index": false,
+"doc": "its buffs are known: always for the player, and for the target once the server sent OP_TargetBuffs"
+},
+{
+"name": "BuffCount",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Buff",
+"gives": "buff",
+"index": true,
+"doc": "the nth buff, or one by name (exact first, else a part of it; `=name` exact only). With no index, the count"
+},
+{
+"name": "MyBuff",
+"gives": "buff",
+"index": true,
+"doc": "the same, counting only buffs the player cast: by the caster's spawn id when known, otherwise by the caster's name (ignoring case) as the target and pet buff windows give it; a buff with no caster is not the player's"
+},
+{
+"name": "BuffDuration",
+"gives": "timestamp",
+"index": true,
+"doc": "time left on that buff"
+},
+{
+"name": "MyBuffDuration",
+"gives": "timestamp",
+"index": true,
+"doc": "time left on that buff"
+},
+{
+"name": "Mezzed",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Charmed",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Feared",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Rooted",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Snared",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Slowed",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Silenced",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Poisoned",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Diseased",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Cursed",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Corrupted",
+"gives": "buff",
+"index": false,
+"doc": "the buff that puts it in that state; NULL when none does (below)"
+},
+{
+"name": "Aggressive",
+"gives": "bool",
+"index": false,
+"doc": "its PlayerState has 4 or 8, as MQ tests it"
+},
+{
+"name": "Primary",
+"gives": "int",
+"index": false,
+"doc": "the model number of what it holds in the primary and secondary hand"
+},
+{
+"name": "Secondary",
+"gives": "int",
+"index": false,
+"doc": "the model number of what it holds in the primary and secondary hand"
+},
+{
+"name": "Equipment",
+"gives": "int",
+"index": true,
+"doc": "the model number worn in a slot, 0 when bare: `head`, `chest`, `arms`, `wrists`, `hands`, `legs`, `feet`, `primary`, `offhand`, or 0..8; NULL for another slot"
+},
+{
+"name": "Body",
+"gives": "body",
+"index": false,
+"doc": "its body type, by name (`Humanoid`, `Undead`, ...)"
+},
+{
+"name": "Mount",
+"gives": "spawn",
+"index": false,
+"doc": "the mount it rides; NULL when none"
+}
+]
+},
+"character": {
+"doc": "The value of `Me`. It has every `spawn` member, and these replace or add to them. Its plain value is the character's name.",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": "from the player's profile (`Deity` a `deity`)"
+},
+{
+"name": "Level",
+"gives": null,
+"index": false,
+"doc": "from the player's profile (`Deity` a `deity`)"
+},
+{
+"name": "Class",
+"gives": null,
+"index": false,
+"doc": "from the player's profile (`Deity` a `deity`)"
+},
+{
+"name": "Race",
+"gives": null,
+"index": false,
+"doc": "from the player's profile (`Deity` a `deity`)"
+},
+{
+"name": "Deity",
+"gives": null,
+"index": false,
+"doc": "from the player's profile (`Deity` a `deity`)"
+},
+{
+"name": "GuildID",
+"gives": "int",
+"index": false,
+"doc": "the player's guild id; -1 for none (`Guild` gives the name)"
+},
+{
+"name": "PctHPs",
+"gives": "int",
+"index": false,
+"doc": "real values, the items' HP included (as the windows show them)"
+},
+{
+"name": "CurrentHPs",
+"gives": "int",
+"index": false,
+"doc": "real values, the items' HP included (as the windows show them)"
+},
+{
+"name": "MaxHPs",
+"gives": "int",
+"index": false,
+"doc": "real values, the items' HP included (as the windows show them)"
+},
+{
+"name": "PctMana",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "CurrentMana",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "MaxMana",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "PctEndurance",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "CurrentEndurance",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "MaxEndurance",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Endurance",
+"gives": "int",
+"index": false,
+"doc": "MQ's old name for `CurrentEndurance`"
+},
+{
+"name": "Exp",
+"gives": "int",
+"index": false,
+"doc": "the raw values (0..330)"
+},
+{
+"name": "AAExp",
+"gives": "int",
+"index": false,
+"doc": "the raw values (0..330)"
+},
+{
+"name": "PctExp",
+"gives": "float",
+"index": false,
+"doc": "percent of the level or AA point"
+},
+{
+"name": "PctAAExp",
+"gives": "float",
+"index": false,
+"doc": "percent of the level or AA point"
+},
+{
+"name": "AAPoints",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "AAPointsSpent",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "AAPointsTotal",
+"gives": "int",
+"index": false,
+"doc": "the two summed"
+},
+{
+"name": "AAPointsAssigned",
+"gives": "int",
+"index": false,
+"doc": "the first of the profile's assigned AA points"
+},
+{
+"name": "AltAbility",
+"gives": "altability",
+"index": true,
+"doc": "an AA the player owns, by its name or its ability (group) id"
+},
+{
+"name": "PctAggro",
+"gives": "int",
+"index": false,
+"doc": "the aggro meter's percentages for the player and for the secondary (below)"
+},
+{
+"name": "SecondaryPctAggro",
+"gives": "int",
+"index": false,
+"doc": "the aggro meter's percentages for the player and for the secondary (below)"
+},
+{
+"name": "TargetOfTarget",
+"gives": "spawn",
+"index": false,
+"doc": "the target's target; NULL for none"
+},
+{
+"name": "Instance",
+"gives": "int",
+"index": false,
+"doc": "the zone instance the player is in (0 for none)"
+},
+{
+"name": "Invulnerable",
+"gives": "buff",
+"index": false,
+"doc": "the buff that makes the player invulnerable (SPA 40); NULL when none does"
+},
+{
+"name": "CurrentFavor",
+"gives": "int",
+"index": false,
+"doc": "tribute favour"
+},
+{
+"name": "CareerFavor",
+"gives": "int",
+"index": false,
+"doc": "tribute favour"
+},
+{
+"name": "TributeActive",
+"gives": "bool",
+"index": false,
+"doc": "the player's tribute is on"
+},
+{
+"name": "TributeTimer",
+"gives": "ticks",
+"index": false,
+"doc": "the active time left, in whole ticks of 6 s (as MQ's); while off, the full period the server last sent"
+},
+{
+"name": "ActiveFavorCost",
+"gives": "int",
+"index": false,
+"doc": "the chosen benefits' cost per period (the benefit window's Active Cost). Also while tribute is off, where MQ gives NULL (a deliberate difference)"
+},
+{
+"name": "SpellShieldBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' spell shielding and spell damage. Spell shielding is the whole total, past RoF2's cap of 35 (which MQ applies, and the stats window shows), since a server may allow more"
+},
+{
+"name": "SpellDamageBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' spell shielding and spell damage. Spell shielding is the whole total, past RoF2's cap of 35 (which MQ applies, and the stats window shows), since a server may allow more"
+},
+{
+"name": "PetBuff",
+"gives": "spell",
+"index": true,
+"doc": "the spell in the pet's buff slot n the pet buff slot that holds that spell"
+},
+{
+"name": "Buff",
+"gives": "buff",
+"index": true,
+"doc": "the nth long buff, or one by name; with no index, the count"
+},
+{
+"name": "Song",
+"gives": "buff",
+"index": true,
+"doc": "the same for short buffs (songs)"
+},
+{
+"name": "CountBuffs",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "CountSongs",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "MaxBuffSlots",
+"gives": "int",
+"index": false,
+"doc": "the buff window's slots: RoF2's 42, whatever the character's level or AAs"
+},
+{
+"name": "MaxSongSlots",
+"gives": "int",
+"index": false,
+"doc": "the song (short buff) window's slots: RoF2's 20"
+},
+{
+"name": "FreeBuffSlots",
+"gives": "int",
+"index": false,
+"doc": "`MaxBuffSlots` minus the long buffs"
+},
+{
+"name": "Gem",
+"gives": "spell",
+"index": true,
+"doc": "the spell in gem n the gem that holds that spell"
+},
+{
+"name": "NumGems",
+"gives": "int",
+"index": false,
+"doc": "how many gems the player can use"
+},
+{
+"name": "Book",
+"gives": "spell",
+"index": true,
+"doc": "the spell in book slot n the book slot that holds that spell"
+},
+{
+"name": "SpellReady",
+"gives": "bool",
+"index": true,
+"doc": "the gem has a spell, it is ready and the player is not casting"
+},
+{
+"name": "GemTimer",
+"gives": "timestamp",
+"index": true,
+"doc": "time left before the gem's spell may be cast: the longer of the gem's recast and the spell's linked timer; NULL for an empty gem"
+},
+{
+"name": "Casting",
+"gives": "spell",
+"index": false,
+"doc": "the spell being cast"
+},
+{
+"name": "CastTimeLeft",
+"gives": "timestamp",
+"index": false,
+"doc": "time left on the cast bar; 0 when not casting"
+},
+{
+"name": "Combat",
+"gives": "bool",
+"index": false,
+"doc": "auto attack is on"
+},
+{
+"name": "AutoFire",
+"gives": "bool",
+"index": false,
+"doc": "ranged auto attack is on"
+},
+{
+"name": "ActiveDisc",
+"gives": "spell",
+"index": false,
+"doc": "the discipline running (the discipline buff slot); NULL when none"
+},
+{
+"name": "CombatState",
+"gives": "string",
+"index": false,
+"doc": "`COMBAT`, `RESTING` or `ACTIVE`"
+},
+{
+"name": "Sitting",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Standing",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Ducking",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Feigning",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Dead",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Moving",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Stunned",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Invis",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Sneaking",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Hunger",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Thirst",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Platinum",
+"gives": "int",
+"index": false,
+"doc": "carried coin"
+},
+{
+"name": "Gold",
+"gives": "int",
+"index": false,
+"doc": "carried coin"
+},
+{
+"name": "Silver",
+"gives": "int",
+"index": false,
+"doc": "carried coin"
+},
+{
+"name": "Copper",
+"gives": "int",
+"index": false,
+"doc": "carried coin"
+},
+{
+"name": "Cash",
+"gives": "int",
+"index": false,
+"doc": "all carried coin, in copper"
+},
+{
+"name": "Grouped",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "GroupSize",
+"gives": "int",
+"index": false,
+"doc": "the player included"
+},
+{
+"name": "XTarget",
+"gives": "xtarget",
+"index": true,
+"doc": "the spawn in extended target slot n; with no index, how many slots hold a spawn"
+},
+{
+"name": "XTargetSlots",
+"gives": "int",
+"index": false,
+"doc": "the extended target list's slots"
+},
+{
+"name": "ItemReady",
+"gives": "bool",
+"index": true,
+"doc": "a carried item (by id, `=exact name` or part of it) has a click effect that is ready"
+},
+{
+"name": "Inventory",
+"gives": "item",
+"index": true,
+"doc": "the item in a slot, by [name or number](#inventory-slots)"
+},
+{
+"name": "Bank",
+"gives": "item",
+"index": true,
+"doc": "the item in bank slot n (1-based) within the slots the account has; 25 and 26 the shared bank's. The bank need not be open"
+},
+{
+"name": "SharedBank",
+"gives": "item",
+"index": true,
+"doc": "the item in shared bank slot n (1 or 2)"
+},
+{
+"name": "PlatinumBank",
+"gives": "int",
+"index": false,
+"doc": "the bank's coin"
+},
+{
+"name": "GoldBank",
+"gives": "int",
+"index": false,
+"doc": "the bank's coin"
+},
+{
+"name": "SilverBank",
+"gives": "int",
+"index": false,
+"doc": "the bank's coin"
+},
+{
+"name": "CopperBank",
+"gives": "int",
+"index": false,
+"doc": "the bank's coin"
+},
+{
+"name": "PlatinumShared",
+"gives": "int",
+"index": false,
+"doc": "the shared bank's platinum"
+},
+{
+"name": "CashBank",
+"gives": "int",
+"index": false,
+"doc": "the bank's coin, in copper"
+},
+{
+"name": "FreeInventory",
+"gives": "int",
+"index": false,
+"doc": "empty general slots plus empty bag slots"
+},
+{
+"name": "Pet",
+"gives": "pet",
+"index": false,
+"doc": "as the `Pet` TLO"
+},
+{
+"name": "Aura",
+"gives": "auratype",
+"index": true,
+"doc": "the player's nth aura (1-based), or the first whose name starts with `name` (any case); no index is the first. NULL while the player has none"
+},
+{
+"name": "Bandolier",
+"gives": "bandolier",
+"index": true,
+"doc": "a bandolier set by its name (any case) or number (1..20, clamped); NULL for a name no set has"
+},
+{
+"name": "AbilityReady",
+"gives": "bool",
+"index": true,
+"doc": "a skill's reuse timer has run out"
+},
+{
+"name": "CombatAbilityReady",
+"gives": "bool",
+"index": true,
+"doc": "the same for a combat ability (a discipline); the name works without its \"Rk. II\""
+},
+{
+"name": "AltAbilityReady",
+"gives": "bool",
+"index": true,
+"doc": "the same for an activated AA"
+},
+{
+"name": "Ability",
+"gives": "bool",
+"index": true,
+"doc": "the player has that skill (one the Ability Book lists)"
+},
+{
+"name": "CombatAbility",
+"gives": "spell",
+"index": true,
+"doc": "the player's nth combat ability that combat ability's number"
+},
+{
+"name": "AbilityTimer",
+"gives": "timestamp",
+"index": false,
+"doc": "time left before it is ready"
+},
+{
+"name": "CombatAbilityTimer",
+"gives": "timestamp",
+"index": false,
+"doc": "time left before it is ready"
+},
+{
+"name": "AltAbilityTimer",
+"gives": "timestamp",
+"index": false,
+"doc": "time left before it is ready"
+},
+{
+"name": "HaveExpansion",
+"gives": "bool",
+"index": true,
+"doc": "the character's expansion flags (the profile's, as the server sets them): n 1..19 (Kunark .. Rain of Fear) or MQ's full name (`The Ruins of Kunark`, any case); FALSE past them"
+},
+{
+"name": "Haste",
+"gives": "int",
+"index": false,
+"doc": "the melee haste total of items, AAs and buffs (TotalEffect of SPA 11)"
+},
+{
+"name": "AbilityTimerTotal",
+"gives": "timestamp",
+"index": true,
+"doc": "the skill's whole reuse time; 0 for no such ability"
+},
+{
+"name": "Skill",
+"gives": "int",
+"index": true,
+"doc": "the skill with the player's modifiers (GetAdjustedSkill); 0 for one the profile holds at 0; n is 1-based, a name the game's (eqstr)"
+},
+{
+"name": "FindBuff",
+"gives": "buff",
+"index": true,
+"doc": "the player's first buff slot the [buff search](#buff-searches) matches (empty slots included, as MQ's)"
+},
+{
+"name": "BlockedBuff",
+"gives": "spell",
+"index": true,
+"doc": "the blocked buff list's nth spell (1-based; below 1 is the first), or the first whose name starts with the text"
+},
+{
+"name": "GroupAssistTarget",
+"gives": "spawn",
+"index": false,
+"doc": "the main assists' targets and the marked NPCs"
+},
+{
+"name": "Stand",
+"gives": "bool",
+"index": false,
+"doc": "methods: run `/stand on`, `/sit on`, `/stopcast`, `/dismount` as the script's own commands (their permissions apply)"
+},
+{
+"name": "Sit",
+"gives": "bool",
+"index": false,
+"doc": "methods: run `/stand on`, `/sit on`, `/stopcast`, `/dismount` as the script's own commands (their permissions apply)"
+},
+{
+"name": "StopCast",
+"gives": "bool",
+"index": false,
+"doc": "methods: run `/stand on`, `/sit on`, `/stopcast`, `/dismount` as the script's own commands (their permissions apply)"
+},
+{
+"name": "Dismount",
+"gives": "bool",
+"index": false,
+"doc": "methods: run `/stand on`, `/sit on`, `/stopcast`, `/dismount` as the script's own commands (their permissions apply)"
+},
+{
+"name": "STR",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "STA",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "CHA",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "DEX",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "INT",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "AGI",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "WIS",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svMagic",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svFire",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svCold",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svPoison",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svDisease",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svCorruption",
+"gives": "int",
+"index": false,
+"doc": "the stats and saves as the stats window has them (items and buffs, capped)"
+},
+{
+"name": "svPrismatic",
+"gives": "int",
+"index": false,
+"doc": "the five classic saves' average and lowest"
+},
+{
+"name": "svChromatic",
+"gives": "int",
+"index": false,
+"doc": "the five classic saves' average and lowest"
+},
+{
+"name": "BaseSTR",
+"gives": "int",
+"index": false,
+"doc": "the profile's base stats"
+},
+{
+"name": "BaseWIS",
+"gives": "int",
+"index": false,
+"doc": "the profile's base stats"
+},
+{
+"name": "HPBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "ManaBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "EnduranceBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "AttackBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "HPRegenBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "ManaRegenBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "EnduranceRegenBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "HealAmountBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "ClairvoyanceBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "HeroicSTRBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "HeroicCHABonus",
+"gives": "int",
+"index": false,
+"doc": "the items' totals (augments included)"
+},
+{
+"name": "CombatEffectsBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "ShieldingBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "AvoidanceBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "AccuracyBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "StunResistBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "StrikeThroughBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "DoTShieldBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "DamageShieldMitigationBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "DamageShieldBonus",
+"gives": "int",
+"index": false,
+"doc": "the items' whole totals, past RoF2's caps (MQ applies them, as the stats window does), since the server decides the caps. MQ's RoF2 build always gives 0 for `DamageShieldBonus`; Hailstone gives the total"
+},
+{
+"name": "AttackSpeed",
+"gives": "int",
+"index": false,
+"doc": "the items' haste as the client works it out (100 + %, 0 for none)"
+},
+{
+"name": "CurrentWeight",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "HPRegen",
+"gives": "int",
+"index": false,
+"doc": "regeneration a tick with items and buffs, out of combat (the client's own rules)"
+},
+{
+"name": "ManaRegen",
+"gives": "int",
+"index": false,
+"doc": "regeneration a tick with items and buffs, out of combat (the client's own rules)"
+},
+{
+"name": "EnduranceRegen",
+"gives": "int",
+"index": false,
+"doc": "regeneration a tick with items and buffs, out of combat (the client's own rules)"
+},
+{
+"name": "MaxLevel",
+"gives": "int",
+"index": false,
+"doc": "the highest level the character may reach"
+},
+{
+"name": "AirSupply",
+"gives": "int",
+"index": false,
+"doc": "the air left under water"
+},
+{
+"name": "MaxAirSupply",
+"gives": "int",
+"index": false,
+"doc": "the air left under water"
+},
+{
+"name": "PctAirSupply",
+"gives": "int",
+"index": false,
+"doc": "the air left under water"
+},
+{
+"name": "Drunk",
+"gives": "int",
+"index": false,
+"doc": "drunkenness (0..200)"
+},
+{
+"name": "TotalCounters",
+"gives": "int",
+"index": false,
+"doc": "the counters on the player's detrimental buffs"
+},
+{
+"name": "CountersPoison",
+"gives": "int",
+"index": false,
+"doc": "the counters on the player's detrimental buffs"
+},
+{
+"name": "CountersDisease",
+"gives": "int",
+"index": false,
+"doc": "the counters on the player's detrimental buffs"
+},
+{
+"name": "CountersCurse",
+"gives": "int",
+"index": false,
+"doc": "the counters on the player's detrimental buffs"
+},
+{
+"name": "CountersCorruption",
+"gives": "int",
+"index": false,
+"doc": "the counters on the player's detrimental buffs"
+},
+{
+"name": "CursorPlatinum",
+"gives": "int",
+"index": false,
+"doc": "money held on the cursor"
+},
+{
+"name": "CursorGold",
+"gives": "int",
+"index": false,
+"doc": "money held on the cursor"
+},
+{
+"name": "CursorSilver",
+"gives": "int",
+"index": false,
+"doc": "money held on the cursor"
+},
+{
+"name": "CursorCopper",
+"gives": "int",
+"index": false,
+"doc": "money held on the cursor"
+},
+{
+"name": "InInstance",
+"gives": "bool",
+"index": false,
+"doc": "the zone is an instance"
+},
+{
+"name": "Spawn",
+"gives": "spawn",
+"index": false,
+"doc": "the player's spawn"
+},
+{
+"name": "SPA",
+"gives": "int",
+"index": true,
+"doc": "effect n's total over items, AAs and buffs"
+},
+{
+"name": "ExpansionFlags",
+"gives": "int",
+"index": false,
+"doc": "the profile's expansion bits"
+},
+{
+"name": "AmIGroupLeader",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "AggroLock",
+"gives": "spawn",
+"index": false,
+"doc": "the aggro meter's locked target and its secondary"
+},
+{
+"name": "SecondaryAggroPlayer",
+"gives": "spawn",
+"index": false,
+"doc": "the aggro meter's locked target and its secondary"
+},
+{
+"name": "ZoneBound",
+"gives": "zone",
+"index": false,
+"doc": "the bind point's zone; NULL with none"
+},
+{
+"name": "ZoneBoundX",
+"gives": "float",
+"index": false,
+"doc": "the bind point"
+},
+{
+"name": "ZoneBoundY",
+"gives": "float",
+"index": false,
+"doc": "the bind point"
+},
+{
+"name": "ZoneBoundZ",
+"gives": "float",
+"index": false,
+"doc": "the bind point"
+},
+{
+"name": "Language",
+"gives": "string",
+"index": true,
+"doc": "language n's name (1..27) that language's number (MQ's names; Hadal, 27, is NULL as in MQ)"
+},
+{
+"name": "LanguageSkill",
+"gives": "int",
+"index": true,
+"doc": "the player's skill in it"
+},
+{
+"name": "AltCurrency",
+"gives": "int",
+"index": true,
+"doc": "the alternate currency of that number; 0 for one the server has not sent"
+},
+{
+"name": "Doubloons",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Orux",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Phosphenes",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Phosphites",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Faycites",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Chronobines",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "SilverTokens",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "GoldTokens",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "McKenzie",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Bayle",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Reclamation",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Brellium",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Motes",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "RebellionChits",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "DiamondCoins",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "BronzeFiats",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Voucher",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "VeliumShards",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "CrystallizedFear",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "ShadowStones",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "DreadStones",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "MarksOfValor",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "MedalsOfHeroism",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Commemoratives",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Fists",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "Nobles",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "EnergyCrystals",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "PiecesofEight",
+"gives": "int",
+"index": false,
+"doc": "MQ's named alternate currencies (its numbers 10..37)"
+},
+{
+"name": "RadiantCrystals",
+"gives": "int",
+"index": false,
+"doc": "from the profile"
+},
+{
+"name": "EbonCrystals",
+"gives": "int",
+"index": false,
+"doc": "from the profile"
+},
+{
+"name": "LDoNPoints",
+"gives": "int",
+"index": false,
+"doc": "from the profile"
+},
+{
+"name": "Crippled",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Maloed",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Tashed",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Hasted",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Beneficial",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "DSed",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "RevDSed",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Aego",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Skin",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Focus",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Regen",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Symbol",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Clarity",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Pred",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Strength",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Brells",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "SV",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "SE",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "HybridHP",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Growth",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Shining",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+},
+{
+"name": "Dotted",
+"gives": "buff",
+"index": false,
+"doc": "the player's first buff that is one (MQ's tests by category, subcategory, class and effect); NULL with none"
+}
+]
+},
+"buff": {
+"doc": "A buff slot. It has every `spell` member (the buff's spell), and these. Its plain value is the spell's name. `Spawn.BuffDuration` and `MyBuffDuration` are NULL for a permanent buff as well.",
+"inherits": [
+"spell"
+],
+"members": [
+{
+"name": "ID",
+"gives": "int",
+"index": false,
+"doc": "the slot in its window, 1-based (a song's counted in the song window, as MQ's); the spell's id is `Spell.ID`"
+},
+{
+"name": "Spell",
+"gives": "spell",
+"index": false,
+"doc": ""
+},
+{
+"name": "Level",
+"gives": "int",
+"index": false,
+"doc": "the caster's level"
+},
+{
+"name": "Caster",
+"gives": "string",
+"index": false,
+"doc": "the caster's name"
+},
+{
+"name": "Counters",
+"gives": "int",
+"index": false,
+"doc": "the hits or counters left"
+},
+{
+"name": "HitCount",
+"gives": "int",
+"index": false,
+"doc": "the hits or counters left"
+},
+{
+"name": "Mod",
+"gives": "float",
+"index": false,
+"doc": "the modifier"
+},
+{
+"name": "Duration",
+"gives": "timestamp",
+"index": false,
+"doc": "time left; NULL for a permanent buff"
+},
+{
+"name": "Dur",
+"gives": "timestamp",
+"index": false,
+"doc": "time left; NULL for a permanent buff"
+},
+{
+"name": "Remove",
+"gives": "bool",
+"index": false,
+"doc": "method: clicks off one of the player's own buffs (the 'actions' permission); NULL for a target's or pet's buff"
+}
+]
+},
+"spell": {
+"doc": "The value of `Spell[...]`, `Me.Gem[n]`, `Me.Casting` and the like. Its plain value is the name. The stacking and stats reads (`WillLand`, `StacksWith`, `StacksTarget`, `WillLandPet`, `Duration`, `MyRange`, and `Me.SpellShieldBonus` / `SpellDamageBonus`) work out the player's character once and share it until the client's state may have changed: the next frame, a packet the client sends, or a buff it drops itself. A script that asks them over each of a target's buffs in one frame pays for one build.",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Level",
+"gives": "int",
+"index": false,
+"doc": "the level the player's class gets it, as the spell book shows it (a server plugin's answer on a multiclass server); NULL when the class cannot use it"
+},
+{
+"name": "Mana",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Range",
+"gives": "float",
+"index": false,
+"doc": ""
+},
+{
+"name": "AERange",
+"gives": "float",
+"index": false,
+"doc": ""
+},
+{
+"name": "CastTime",
+"gives": "timestamp",
+"index": false,
+"doc": "the cast time, the gem's recast and the recovery after the cast, in milliseconds (as MQ's; `.TotalSeconds` for seconds)"
+},
+{
+"name": "RecastTime",
+"gives": "timestamp",
+"index": false,
+"doc": "the cast time, the gem's recast and the recovery after the cast, in milliseconds (as MQ's; `.TotalSeconds` for seconds)"
+},
+{
+"name": "RecoveryTime",
+"gives": "timestamp",
+"index": false,
+"doc": "the cast time, the gem's recast and the recovery after the cast, in milliseconds (as MQ's; `.TotalSeconds` for seconds)"
+},
+{
+"name": "MyCastTime",
+"gives": "timestamp",
+"index": false,
+"doc": "the cast time (not adjusted for focus)"
+},
+{
+"name": "Duration",
+"gives": "ticks",
+"index": false,
+"doc": "the duration at the player's level, in ticks of 6 s"
+},
+{
+"name": "DurationWindow",
+"gives": "int",
+"index": false,
+"doc": "1 for a short buff (song window), else 0"
+},
+{
+"name": "MyRange",
+"gives": "float",
+"index": false,
+"doc": "the range with the player's range focus"
+},
+{
+"name": "EnduranceCost",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Base",
+"gives": "int",
+"index": true,
+"doc": "effect n's base value (1..12)"
+},
+{
+"name": "Dispellable",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Description",
+"gives": "string",
+"index": false,
+"doc": "the spell's description (dbstr type 6); NULL for none"
+},
+{
+"name": "Subcategory",
+"gives": "string",
+"index": false,
+"doc": "its subcategory's name (dbstr type 5), `Unknown` for none; `SubcategoryID` the number"
+},
+{
+"name": "SlowPct",
+"gives": "int",
+"index": false,
+"doc": "how much its first attack-speed effect below 100% slows, at the player's level; 0 for none"
+},
+{
+"name": "WillLand",
+"gives": "int",
+"index": false,
+"doc": "the buff slot + 1 the client's own stacking rules (FindAffectSlot) give it cast on the player; 0 when it would not land"
+},
+{
+"name": "StacksWith",
+"gives": "bool",
+"index": true,
+"doc": "it would land over a buff of that spell alone (MQ's WillStackWith)"
+},
+{
+"name": "StacksTarget",
+"gives": "bool",
+"index": false,
+"doc": "it is not too powerful for the target and stacks with each buff the target is known to have"
+},
+{
+"name": "WillLandPet",
+"gives": "int",
+"index": false,
+"doc": "0 when one of the pet's buffs would block it, else the first empty pet buff slot + 1"
+},
+{
+"name": "CounterType",
+"gives": "string",
+"index": false,
+"doc": "`Disease`, `Poison`, `Curse` or `Corruption`: the last counter effect it has; `None`"
+},
+{
+"name": "CounterNumber",
+"gives": "int",
+"index": false,
+"doc": "the first counter effect's base (the counters it starts with); 0 for none"
+},
+{
+"name": "TargetType",
+"gives": "string",
+"index": false,
+"doc": "`Single`, `Self`, `Group v1`, `PB AE`, `Targeted AE`, `Line of Sight`, ..."
+},
+{
+"name": "SpellType",
+"gives": "string",
+"index": false,
+"doc": "`Beneficial` or `Detrimental`"
+},
+{
+"name": "Beneficial",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "ResistType",
+"gives": "string",
+"index": false,
+"doc": "`Magic`, `Fire`, `Cold`, `Poison`, `Disease`, `Chromatic`, `Prismatic`, `Physical`, `Corruption` or `Unresistable`"
+},
+{
+"name": "ResistAdj",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "Skill",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "SpellIcon",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "GemIcon",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "Category",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "SpellGroup",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "SubSpellGroup",
+"gives": "int",
+"index": false,
+"doc": "raw spell file values"
+},
+{
+"name": "Rank",
+"gives": "int",
+"index": false,
+"doc": "the record's rank (its 1 / 5 / 10 read as 1 / 2 / 3), else the rank the name ends in (` II` .. ` XXX`, `.II`, `.III`); 0 for none"
+},
+{
+"name": "BaseName",
+"gives": "string",
+"index": false,
+"doc": "the name without its rank, cut three characters before its last `.` when the rank is above 1 (MQ's TruncateSpellRankName)"
+},
+{
+"name": "RankName",
+"gives": "spell",
+"index": false,
+"doc": "the rank of this spell the player has: an AA whose name starts with it and casts a spell of its group, category and subcategory; a combat ability the window lists of its group whose name starts with it; the spell book's (this spell, or its non-zero group with a name starting with it); else this spell. An AA's rank is the one the `AltAbility` TLO takes"
+},
+{
+"name": "NumEffects",
+"gives": "int",
+"index": false,
+"doc": "12"
+},
+{
+"name": "HasSPA",
+"gives": "bool",
+"index": true,
+"doc": "it has that effect in a slot; NULL without a number"
+},
+{
+"name": "Attrib",
+"gives": "int",
+"index": true,
+"doc": "effect slot n's effect, second base, maximum and formula (1..12; 0 past them; NULL without one or below 1)"
+},
+{
+"name": "Base2",
+"gives": "int",
+"index": true,
+"doc": "effect slot n's effect, second base, maximum and formula (1..12; 0 past them; NULL without one or below 1)"
+},
+{
+"name": "Max",
+"gives": "int",
+"index": true,
+"doc": "effect slot n's effect, second base, maximum and formula (1..12; 0 past them; NULL without one or below 1)"
+},
+{
+"name": "Calc",
+"gives": "int",
+"index": true,
+"doc": "effect slot n's effect, second base, maximum and formula (1..12; 0 past them; NULL without one or below 1)"
+},
+{
+"name": "Trigger",
+"gives": "spell",
+"index": true,
+"doc": "the spell slot n triggers (SPA 469 / 470: the highest rank of that spell group in the book; 374 / 340: that spell); with no trigger effect or no slot, its `AutoCast` spell; NULL when neither"
+},
+{
+"name": "AutoCast",
+"gives": "int",
+"index": false,
+"doc": "the spell it casts on itself after landing (the record's recourse link)"
+},
+{
+"name": "Extra",
+"gives": "string",
+"index": false,
+"doc": "the record's third text field (a summoned pet's or a teleport zone's name)"
+},
+{
+"name": "ReagentID",
+"gives": "int",
+"index": true,
+"doc": "its reagents, 1..4"
+},
+{
+"name": "ReagentCount",
+"gives": "int",
+"index": true,
+"doc": "its reagents, 1..4"
+},
+{
+"name": "NoExpendReagentID",
+"gives": "int",
+"index": true,
+"doc": "its reagents, 1..4"
+},
+{
+"name": "Stacks",
+"gives": "bool",
+"index": true,
+"doc": "it would land on the player; with a number, only over a buff with fewer ticks left (and never for a spell without a duration)"
+},
+{
+"name": "NewStacks",
+"gives": "bool",
+"index": true,
+"doc": "it would land on the player; with a number, only over a buff with fewer ticks left (and never for a spell without a duration)"
+},
+{
+"name": "WillStack",
+"gives": "bool",
+"index": true,
+"doc": "MQ's other names for `StacksWith`"
+},
+{
+"name": "NewStacksWith",
+"gives": "bool",
+"index": true,
+"doc": "MQ's other names for `StacksWith`"
+},
+{
+"name": "StacksSpawn",
+"gives": "bool",
+"index": true,
+"doc": "as `StacksTarget`, for that spawn"
+},
+{
+"name": "EQSpellDuration",
+"gives": "ticks",
+"index": false,
+"doc": "MQ's other name for `Duration`"
+},
+{
+"name": "DurationValue1",
+"gives": "int",
+"index": false,
+"doc": "the record's duration cap (ticks)"
+},
+{
+"name": "HastePct",
+"gives": "int",
+"index": false,
+"doc": "how much its first attack-speed effect above 100% hastes, at the player's level; 0 for none"
+},
+{
+"name": "CastByMe",
+"gives": "string",
+"index": false,
+"doc": "the spell's messages; MQ's words for an unknown spell when it has none"
+},
+{
+"name": "CastByOther",
+"gives": "string",
+"index": false,
+"doc": "the spell's messages; MQ's words for an unknown spell when it has none"
+},
+{
+"name": "CastOnYou",
+"gives": "string",
+"index": false,
+"doc": "the spell's messages; MQ's words for an unknown spell when it has none"
+},
+{
+"name": "CastOnAnother",
+"gives": "string",
+"index": false,
+"doc": "the spell's messages; MQ's words for an unknown spell when it has none"
+},
+{
+"name": "WearOff",
+"gives": "string",
+"index": false,
+"doc": "the spell's messages; MQ's words for an unknown spell when it has none"
+},
+{
+"name": "RecastTimerID",
+"gives": "int",
+"index": false,
+"doc": "its linked timer (0 for none)"
+},
+{
+"name": "MinCasterLevel",
+"gives": "int",
+"index": false,
+"doc": "the lowest level any class gets it; 1 when no player class does"
+},
+{
+"name": "MaxLevel",
+"gives": "int",
+"index": false,
+"doc": "the first effect's maximum (MQ's name)"
+},
+{
+"name": "PushBack",
+"gives": "float",
+"index": false,
+"doc": ""
+},
+{
+"name": "Location",
+"gives": "int",
+"index": false,
+"doc": "where and when it may be cast (raw spell file values)"
+},
+{
+"name": "TimeOfDay",
+"gives": "int",
+"index": false,
+"doc": "where and when it may be cast (raw spell file values)"
+},
+{
+"name": "IsSkill",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Deletable",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "IsSwarmSpell",
+"gives": "bool",
+"index": false,
+"doc": "it summons swarm pets (SPA 152 or 300)"
+},
+{
+"name": "PreventsRegen",
+"gives": "bool",
+"index": false,
+"doc": "detrimental and not marked to let fast regeneration run"
+},
+{
+"name": "BookIcon",
+"gives": "int",
+"index": false,
+"doc": "MQ's other name for `SpellIcon`"
+},
+{
+"name": "CategoryID",
+"gives": "int",
+"index": false,
+"doc": "its category's number"
+},
+{
+"name": "StacksPet",
+"gives": "bool",
+"index": true,
+"doc": "none of the pet's buffs blocks it, a blocking buff counting only when its duration is permanent or, with a number, it has more ticks left; TRUE without a pet"
+}
+]
+},
+"item": {
+"doc": "An item in a slot. Its plain value is the item's name. `Delay`, `Light`, `BaneDMG`, `DMGBonus`, `Summoned`, `Artifact`, `Combinable`, `LoreText` and `Level` are NULL, as in MQ's RoF2 build (it lists them but answers none).",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Icon",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Lore",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "NoDrop",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "NoRent",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Stack",
+"gives": "int",
+"index": false,
+"doc": "how many are in the stack"
+},
+{
+"name": "Stackable",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "StackSize",
+"gives": "int",
+"index": false,
+"doc": "the largest stack"
+},
+{
+"name": "Charges",
+"gives": "int",
+"index": false,
+"doc": "-1 for unlimited"
+},
+{
+"name": "TimerReady",
+"gives": "int",
+"index": false,
+"doc": "seconds left on its click reuse (the later of its own timer and its recast type's), 0 when ready; NULL for an item without a click effect"
+},
+{
+"name": "Weight",
+"gives": "float",
+"index": false,
+"doc": ""
+},
+{
+"name": "Value",
+"gives": "int",
+"index": false,
+"doc": "in copper"
+},
+{
+"name": "Type",
+"gives": "string",
+"index": false,
+"doc": "`Container`, `1H Slashing`, `Armor`, `Food`, `Scroll`, `Augmentation`, ..."
+},
+{
+"name": "Container",
+"gives": "int",
+"index": false,
+"doc": "a bag's slot count; 0 for an item that is not a bag"
+},
+{
+"name": "Items",
+"gives": "int",
+"index": false,
+"doc": "how many items a bag holds"
+},
+{
+"name": "Item",
+"gives": "item",
+"index": true,
+"doc": "the item in bag slot n (1-based); only for a bag in a top-level slot"
+},
+{
+"name": "ItemSlot",
+"gives": "int",
+"index": false,
+"doc": "the [slot](#inventory-slots) it is in"
+},
+{
+"name": "ItemSlot2",
+"gives": "int",
+"index": false,
+"doc": "its place in the bag (0-based); -1 when it is not in a bag"
+},
+{
+"name": "NoTrade",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Tradeskills",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Clicky",
+"gives": "itemspell",
+"index": false,
+"doc": "its click, proc, worn, focus, scroll and sixth (bard) effect blocks; `Mount`, `Illusion`, `Familiar` and `Blessing` are the click block, as in MQ's RoF2 build"
+},
+{
+"name": "Proc",
+"gives": "itemspell",
+"index": false,
+"doc": "its click, proc, worn, focus, scroll and sixth (bard) effect blocks; `Mount`, `Illusion`, `Familiar` and `Blessing` are the click block, as in MQ's RoF2 build"
+},
+{
+"name": "Worn",
+"gives": "itemspell",
+"index": false,
+"doc": "its click, proc, worn, focus, scroll and sixth (bard) effect blocks; `Mount`, `Illusion`, `Familiar` and `Blessing` are the click block, as in MQ's RoF2 build"
+},
+{
+"name": "Focus",
+"gives": "itemspell",
+"index": false,
+"doc": "its click, proc, worn, focus, scroll and sixth (bard) effect blocks; `Mount`, `Illusion`, `Familiar` and `Blessing` are the click block, as in MQ's RoF2 build"
+},
+{
+"name": "Scroll",
+"gives": "itemspell",
+"index": false,
+"doc": "its click, proc, worn, focus, scroll and sixth (bard) effect blocks; `Mount`, `Illusion`, `Familiar` and `Blessing` are the click block, as in MQ's RoF2 build"
+},
+{
+"name": "Focus2",
+"gives": "itemspell",
+"index": false,
+"doc": "its click, proc, worn, focus, scroll and sixth (bard) effect blocks; `Mount`, `Illusion`, `Familiar` and `Blessing` are the click block, as in MQ's RoF2 build"
+},
+{
+"name": "CastTime",
+"gives": "timestamp",
+"index": false,
+"doc": "its click effect's cast time (milliseconds); NULL without a click effect"
+},
+{
+"name": "Spell",
+"gives": "spell",
+"index": false,
+"doc": "the spell of its first effect of click, scroll, proc, focus and worn, in that order (MQ's); NULL without one"
+},
+{
+"name": "EffectType",
+"gives": "string",
+"index": false,
+"doc": "`Spell Scroll`, `Click Worn`, `Click Inventory`, `Click Unknown`, `Worn` or `Combat` (the first it has)"
+},
+{
+"name": "Timer",
+"gives": "ticks",
+"index": false,
+"doc": "ticks left on its click effect's reuse (rounded up), 0 when ready; NULL without a click effect"
+},
+{
+"name": "StackCount",
+"gives": "int",
+"index": false,
+"doc": "how many of this item the general slots and their bags hold; 0 for an item that does not stack"
+},
+{
+"name": "FreeStack",
+"gives": "int",
+"index": false,
+"doc": "how many more the stacks of this item there could hold"
+},
+{
+"name": "WornSlot",
+"gives": "int",
+"index": true,
+"doc": "the nth slot it may be worn in it may be worn in that slot"
+},
+{
+"name": "ItemLink",
+"gives": "string",
+"index": false,
+"doc": "its item link's text; `ItemLink[CLICKABLE]` with the link marks, for a chat line"
+},
+{
+"name": "Augs",
+"gives": "int",
+"index": false,
+"doc": "its visible augment sockets"
+},
+{
+"name": "AugSlot",
+"gives": "augtype",
+"index": true,
+"doc": "augment socket n (1..6) of a common item"
+},
+{
+"name": "AC",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "HP",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Mana",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Endurance",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "STR",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "WIS",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "svCold",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "svCorruption",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "HPRegen",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "ManaRegen",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "EnduranceRegen",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Attack",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Haste",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Range",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "AugType",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "AugRestrictions",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Purity",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "HeroicSTR",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "HeroicCHA",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "HealAmount",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "SpellDamage",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Clairvoyance",
+"gives": "int",
+"index": false,
+"doc": "the item's own stats (augments not added); 0 for a container or a book, as MQ's"
+},
+{
+"name": "Damage",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "ItemDelay",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Size",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Tribute",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Attuneable",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Attunable",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Quest",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Collectible",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "NoDestroy",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Expendable",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Heirloom",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Prestige",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Magic",
+"gives": "bool",
+"index": false,
+"doc": "a common item marked magic"
+},
+{
+"name": "HeroicSvMagic",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "HeroicSvCorruption",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "Accuracy",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "Avoidance",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "SpellShield",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "DamShield",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "Shielding",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "StrikeThrough",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "StunResist",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "CombatEffects",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "DoTShielding",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "DamageShieldMitigation",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "RequiredLevel",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "RecommendedLevel",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "SizeCapacity",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "SkillModValue",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "SkillModMax",
+"gives": "int",
+"index": false,
+"doc": "the item's own, for any item"
+},
+{
+"name": "AugSlot1",
+"gives": "int",
+"index": false,
+"doc": "the augment socket's type; 0 for anything but a common item"
+},
+{
+"name": "AugSlot6",
+"gives": "int",
+"index": false,
+"doc": "the augment socket's type; 0 for anything but a common item"
+},
+{
+"name": "InstrumentMod",
+"gives": "float",
+"index": false,
+"doc": "the bard modifier"
+},
+{
+"name": "IDFile",
+"gives": "string",
+"index": false,
+"doc": "the model texts (`IT63`)"
+},
+{
+"name": "IDFile2",
+"gives": "string",
+"index": false,
+"doc": "the model texts (`IT63`)"
+},
+{
+"name": "WornSlots",
+"gives": "int",
+"index": false,
+"doc": "how many it allows"
+},
+{
+"name": "Classes",
+"gives": "int",
+"index": false,
+"doc": "how many it allows"
+},
+{
+"name": "Races",
+"gives": "int",
+"index": false,
+"doc": "how many it allows"
+},
+{
+"name": "Deities",
+"gives": "int",
+"index": false,
+"doc": "how many it allows"
+},
+{
+"name": "Class",
+"gives": "class",
+"index": true,
+"doc": "the nth it allows (1-based), or the one of that name (a class's three-letter code too)"
+},
+{
+"name": "Race",
+"gives": "race",
+"index": true,
+"doc": "the nth it allows (1-based), or the one of that name (a class's three-letter code too)"
+},
+{
+"name": "Deity",
+"gives": "deity",
+"index": true,
+"doc": "the nth it allows (1-based), or the one of that name (a class's three-letter code too)"
+},
+{
+"name": "FirstFreeSlot",
+"gives": "int",
+"index": false,
+"doc": "a bag's first empty place (0-based); -1 when full or not a bag"
+},
+{
+"name": "SlotsUsedByItem",
+"gives": "int",
+"index": true,
+"doc": "a bag's places holding an item of that name (`=name` exact)"
+},
+{
+"name": "ContentSize",
+"gives": "int",
+"index": false,
+"doc": "a bag's places"
+},
+{
+"name": "SellPrice",
+"gives": "int",
+"index": false,
+"doc": "what the open merchant pays for it; NULL with none open"
+},
+{
+"name": "BuyPrice",
+"gives": "int",
+"index": false,
+"doc": "the open merchant's price and count for its own stock; NULL otherwise"
+},
+{
+"name": "MerchQuantity",
+"gives": "int",
+"index": false,
+"doc": "the open merchant's price and count for its own stock; NULL otherwise"
+}
+]
+},
+"itemspell": {
+"doc": "One of an item's spell blocks (`Item.Clicky`, `Item.Proc`, ...). Its plain value is the spell's name; NULL for an empty block, whose numbers are still read (0). Hailstone: any other member is the spell's (`Clicky.Name`, `Clicky.ID`).",
+"inherits": [],
+"members": [
+{
+"name": "SpellID",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Spell",
+"gives": "spell",
+"index": false,
+"doc": ""
+},
+{
+"name": "RequiredLevel",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "EffectType",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "EffectiveCasterLevel",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "MaxCharges",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "CastTime",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "TimerID",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "RecastType",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "ProcRate",
+"gives": "int",
+"index": false,
+"doc": "the block's numbers (`CastTime` in milliseconds, `TimerID` the recast in seconds)"
+},
+{
+"name": "OverrideName",
+"gives": null,
+"index": false,
+"doc": "the name the block carries and its number"
+},
+{
+"name": "OtherName",
+"gives": null,
+"index": false,
+"doc": "the name the block carries and its number"
+},
+{
+"name": "OtherID",
+"gives": null,
+"index": false,
+"doc": "the name the block carries and its number"
+}
+]
+},
+"group": {
+"doc": "`Group` is NULL when the player is not grouped. Its plain value is the number of other members. A `groupmember` has every `spawn` member (of its spawn when it is in the zone), and these. Its plain value is the",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Members",
+"gives": "int",
+"index": false,
+"doc": "members besides the player"
+},
+{
+"name": "GroupSize",
+"gives": "int",
+"index": false,
+"doc": "the player included"
+},
+{
+"name": "Member",
+"gives": "groupmember",
+"index": true,
+"doc": "member n; 0 is the player the member of that name (any case); `.Index` gives its number"
+},
+{
+"name": "Leader",
+"gives": "groupmember",
+"index": false,
+"doc": "the member with that role"
+},
+{
+"name": "MainTank",
+"gives": "groupmember",
+"index": false,
+"doc": "the member with that role"
+},
+{
+"name": "MainAssist",
+"gives": "groupmember",
+"index": false,
+"doc": "the member with that role"
+},
+{
+"name": "Puller",
+"gives": "groupmember",
+"index": false,
+"doc": "the member with that role"
+},
+{
+"name": "MarkNpc",
+"gives": "groupmember",
+"index": false,
+"doc": "the member the leader delegated Mark NPC to"
+},
+{
+"name": "MasterLooter",
+"gives": "groupmember",
+"index": false,
+"doc": "always NULL: RoF2's group has no master looter"
+},
+{
+"name": "Present",
+"gives": "int",
+"index": false,
+"doc": "the members besides the player whose spawn is in this zone"
+},
+{
+"name": "Injured",
+"gives": "int",
+"index": true,
+"doc": "the members in the zone (the player too) with health above 0 and below the percent"
+},
+{
+"name": "LowMana",
+"gives": "int",
+"index": true,
+"doc": "the same for mana (the others' as the group's mana updates give it)"
+},
+{
+"name": "AnyoneMissing",
+"gives": "bool",
+"index": false,
+"doc": "a member besides the player is offline, out of the zone, or only a corpse here"
+},
+{
+"name": "MercenaryCount",
+"gives": "int",
+"index": false,
+"doc": "the mercenaries in the zone"
+},
+{
+"name": "TankMercCount",
+"gives": "int",
+"index": false,
+"doc": "the same for a warrior, cleric, rogue or wizard mercenary"
+},
+{
+"name": "HealerMercCount",
+"gives": "int",
+"index": false,
+"doc": "the same for a warrior, cleric, rogue or wizard mercenary"
+},
+{
+"name": "MeleeMercCount",
+"gives": "int",
+"index": false,
+"doc": "the same for a warrior, cleric, rogue or wizard mercenary"
+},
+{
+"name": "CasterMercCount",
+"gives": "int",
+"index": false,
+"doc": "the same for a warrior, cleric, rogue or wizard mercenary"
+},
+{
+"name": "AvgHPs",
+"gives": "int",
+"index": false,
+"doc": "the player's and the other members' in the zone health percent, averaged (100 when they add up to 0). MQ's player term is whole-number (current / max) * 100, 0 below full health; here it is the player's percent"
+},
+{
+"name": "Cleric",
+"gives": "spawn",
+"index": false,
+"doc": "the first member (the player first) who is a player cleric in the zone"
+},
+{
+"name": "MouseOver",
+"gives": "groupmember",
+"index": false,
+"doc": "always NULL: the TLOs cannot see the mouse's place in the UI"
+}
+]
+},
+"groupmember": {
+"doc": "`Group` is NULL when the player is not grouped. Its plain value is the number of other members. A `groupmember` has every `spawn` member (of its spawn when it is in the zone), and these. Its plain value is the",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Name",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Index",
+"gives": "int",
+"index": false,
+"doc": "its place in the group, 0 the player"
+},
+{
+"name": "Spawn",
+"gives": "spawn",
+"index": false,
+"doc": "NULL when it is not in this zone"
+},
+{
+"name": "Level",
+"gives": "int",
+"index": false,
+"doc": "also known when it is in another zone"
+},
+{
+"name": "Leader",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "MainTank",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "MainAssist",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Puller",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "MarkNpc",
+"gives": "bool",
+"index": false,
+"doc": "the leader delegated Mark NPC to it"
+},
+{
+"name": "MasterLooter",
+"gives": "bool",
+"index": false,
+"doc": "always FALSE (RoF2 has none)"
+},
+{
+"name": "Mercenary",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Offline",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Present",
+"gives": "bool",
+"index": false,
+"doc": "its spawn is in this zone (the player always)"
+},
+{
+"name": "OtherZone",
+"gives": "bool",
+"index": false,
+"doc": "online but not in this zone"
+},
+{
+"name": "PctAggro",
+"gives": "int",
+"index": false,
+"doc": "its aggro meter percentage"
+}
+]
+},
+"pet": {
+"doc": "The player's pet (`Pet`, `Me.Pet`): a `spawn` whose buffs are the pet window's (OP_PetBuffWindow), whether or not it is targeted. Its other members are the spawn's; its `BuffCount`, `Mezzed` and the like also use the pet window's buffs",
+"inherits": [],
+"members": [
+{
+"name": "Buff",
+"gives": "buff",
+"index": true,
+"doc": "the buff in pet window slot n (1-based); NULL for an empty slot the slot of the first buff whose name starts with the text"
+},
+{
+"name": "BuffDuration",
+"gives": "timestamp",
+"index": true,
+"doc": "time left on that buff; NULL for none or a permanent one"
+},
+{
+"name": "Target",
+"gives": "spawn",
+"index": false,
+"doc": "the spawn the pet is attacking; NULL when it has none"
+},
+{
+"name": "Combat",
+"gives": "bool",
+"index": false,
+"doc": "TRUE while the pet has a target (`Target` is not NULL)"
+}
+]
+},
+"raid": {
+"doc": "`Raid` is always there; outside a raid `Members` is 0 and the rest NULL. A `raidmember` has every `spawn` member (of its spawn when it is in the zone), and these. Its plain value is the",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Members",
+"gives": "int",
+"index": false,
+"doc": "members, the player included"
+},
+{
+"name": "Member",
+"gives": "raidmember",
+"index": true,
+"doc": "the nth member, in the raid list's order that member"
+},
+{
+"name": "Leader",
+"gives": "raidmember",
+"index": false,
+"doc": "the leader; the member the raid window has selected"
+},
+{
+"name": "Target",
+"gives": "raidmember",
+"index": false,
+"doc": "the leader; the member the raid window has selected"
+},
+{
+"name": "Locked",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "LootType",
+"gives": "int",
+"index": false,
+"doc": "1 leader, 2 group leaders, 3 looters, 4 everyone"
+},
+{
+"name": "TotalLevels",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "AverageLevel",
+"gives": "float",
+"index": false,
+"doc": ""
+},
+{
+"name": "MainAssist",
+"gives": "raidmember",
+"index": true,
+"doc": "as MQ's emulator build: a number 1..3 (or a name that is no main assist) gives the first main assist in the list; a main assist's name that member; NULL past 1..3"
+}
+]
+},
+"raidmember": {
+"doc": "`Raid` is always there; outside a raid `Members` is 0 and the rest NULL. A `raidmember` has every `spawn` member (of its spawn when it is in the zone), and these. Its plain value is the",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Level",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Class",
+"gives": "class",
+"index": false,
+"doc": ""
+},
+{
+"name": "Group",
+"gives": "int",
+"index": false,
+"doc": "its raid group, 1..12; 0 ungrouped"
+},
+{
+"name": "GroupLeader",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "RaidLeader",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "Looter",
+"gives": "bool",
+"index": false,
+"doc": "it may loot: the leader, the group leaders with loot type 2, the looters with type 3"
+},
+{
+"name": "Spawn",
+"gives": "spawn",
+"index": false,
+"doc": "NULL when it is not in this zone"
+}
+]
+},
+"corpse": {
+"doc": "`Corpse` is the corpse the loot window has open. It has every `spawn` member (the corpse's). Its plain value is `TRUE` while one is open, else `FALSE`.",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Open",
+"gives": "bool",
+"index": false,
+"doc": "a corpse is open"
+},
+{
+"name": "Items",
+"gives": "int",
+"index": false,
+"doc": "the items in the window"
+},
+{
+"name": "Item",
+"gives": "item",
+"index": true,
+"doc": "the item in loot window slot n (1-based) the first whose name contains the text; `=name` exact"
+}
+]
+},
+"target": {
+"doc": "`Target` is a `target` and `Me.XTarget[n]` an `xtarget`: each has every `spawn` member and the same plain value.",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "PctAggro",
+"gives": "int",
+"index": false,
+"doc": "the aggro meter's percentages for the player and for the secondary"
+},
+{
+"name": "SecondaryPctAggro",
+"gives": "int",
+"index": false,
+"doc": "the aggro meter's percentages for the player and for the secondary"
+},
+{
+"name": "SecondaryAggroPlayer",
+"gives": "spawn",
+"index": false,
+"doc": "the secondary: the next on the hate list when the player has aggro, else the one that has it"
+},
+{
+"name": "AggroHolder",
+"gives": "spawn",
+"index": false,
+"doc": "the target's current target (MQ's documented meaning), from the aggro meter while it is on the target: the player when its percent is exactly 100 and the secondary's is not, else the secondary (the NPC's target, sent at 100). A player past 100% whom the NPC has not turned to does not hold it. With both at 100 (equal hate) the target's target decides when the server sent it, else NULL; NULL too while the meter is elsewhere or silent. MQ's code gives the meter's secondary label, which names the next on the list while the player holds aggro"
+},
+{
+"name": "Crippled",
+"gives": "buff",
+"index": false,
+"doc": "the shortcuts `character` has, over the target's known buffs (`Shining` without the melee guard effect, as MQ's)"
+},
+{
+"name": "Dotted",
+"gives": "buff",
+"index": false,
+"doc": "the shortcuts `character` has, over the target's known buffs (`Shining` without the melee guard effect, as MQ's)"
+}
+]
+},
+"xtarget": {
+"doc": "`Target` is a `target` and `Me.XTarget[n]` an `xtarget`: each has every `spawn` member and the same plain value.",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "PctAggro",
+"gives": "int",
+"index": false,
+"doc": "the player's aggro percentage on that slot's spawn"
+},
+{
+"name": "TargetType",
+"gives": "string",
+"index": false,
+"doc": "the slot's role (`Auto Hater`, `Group Tank`, ...; `UNKNOWN` past them)"
+}
+]
+},
+"altability": {
+"doc": "An AA the player owns. Its plain value is its ability (group) id.",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": "int",
+"index": false,
+"doc": "the ability's id, all its ranks share it"
+},
+{
+"name": "GroupID",
+"gives": "int",
+"index": false,
+"doc": "the ability's id, all its ranks share it"
+},
+{
+"name": "Name",
+"gives": "string",
+"index": false,
+"doc": "dbstr types 1 and 4"
+},
+{
+"name": "Description",
+"gives": "string",
+"index": false,
+"doc": "dbstr types 1 and 4"
+},
+{
+"name": "Rank",
+"gives": "int",
+"index": false,
+"doc": "the rank owned, and the last"
+},
+{
+"name": "MaxRank",
+"gives": "int",
+"index": false,
+"doc": "the rank owned, and the last"
+},
+{
+"name": "ReuseTime",
+"gives": "int",
+"index": false,
+"doc": "seconds, before reductions"
+},
+{
+"name": "Cost",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "MinLevel",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Type",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Passive",
+"gives": "bool",
+"index": false,
+"doc": "it casts no spell"
+},
+{
+"name": "Spell",
+"gives": "spell",
+"index": false,
+"doc": "the spell it casts"
+}
+]
+},
+"class": {
+"doc": "class",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "ShortName",
+"gives": null,
+"index": false,
+"doc": "WAR | CLR"
+}
+]
+},
+"race": {
+"doc": "race",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"heading": {
+"doc": "heading",
+"inherits": [],
+"members": [
+{
+"name": "Degrees",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "DegreesCCW",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "ShortName",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": "north by northeast"
+},
+{
+"name": "Clock",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"merchant": {
+"doc": "merchant",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "Open",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "ItemsReceived",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Items",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Item",
+"gives": "item",
+"index": true,
+"doc": "item | =name"
+}
+]
+},
+"switch": {
+"doc": "switch",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "X",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Y",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Z",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "DefaultX",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "DefaultY",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "DefaultZ",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Heading",
+"gives": "heading",
+"index": false,
+"doc": "HeadingTo | heading"
+},
+{
+"name": "Open",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "State",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "IsTargeted",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Distance",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Distance3D",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"mercenary": {
+"doc": "mercenary",
+"inherits": [
+"spawn"
+],
+"members": [
+{
+"name": "State",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "StateID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Index",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"invslot": {
+"doc": "invslot",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Item",
+"gives": "item",
+"index": false,
+"doc": "item"
+},
+{
+"name": "Pack",
+"gives": "invslot",
+"index": false,
+"doc": "invslot"
+},
+{
+"name": "Slot",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": "chest | pack1 | bank3"
+}
+]
+},
+"ticks": {
+"doc": "ticks",
+"inherits": [
+"timestamp"
+],
+"members": []
+},
+"body": {
+"doc": "body",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"augtype": {
+"doc": "augtype",
+"inherits": [],
+"members": [
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Item",
+"gives": "item",
+"index": false,
+"doc": "item"
+},
+{
+"name": "Empty",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Slot",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Type",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Visible",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"timestamp": {
+"doc": "timestamp",
+"inherits": [],
+"members": [
+{
+"name": "Raw",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "TotalSeconds",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "TotalMinutes",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Hours",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Minutes",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Seconds",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Ticks",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "TimeHMS",
+"gives": null,
+"index": false,
+"doc": "h:mm:ss"
+},
+{
+"name": "Time",
+"gives": null,
+"index": false,
+"doc": "m:ss"
+}
+]
+},
+"zone": {
+"doc": "zone",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "ShortName",
+"gives": null,
+"index": false,
+"doc": "Me.ZoneBound"
+}
+]
+},
+"deity": {
+"doc": "deity",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Team",
+"gives": null,
+"index": false,
+"doc": "good | neutral | evil | none"
+}
+]
+},
+"everquest": {
+"doc": "everquest",
+"inherits": [],
+"members": [
+{
+"name": "GameState",
+"gives": null,
+"index": false,
+"doc": "INGAME | CHARSELECT | PRECHARSELECT | INGAME"
+},
+{
+"name": "Server",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "UIScale",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Ping",
+"gives": null,
+"index": false,
+"doc": "/netstats"
+},
+{
+"name": "Foreground",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"window": {
+"doc": "window",
+"inherits": [],
+"members": [
+{
+"name": "Open",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"plugin": {
+"doc": "plugin",
+"inherits": [],
+"members": [
+{
+"name": "IsLoaded",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"debuff": {
+"doc": "debuff",
+"inherits": [],
+"members": [
+{
+"name": "Count",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Poisoned",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Diseased",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Cursed",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Corrupted",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Silenced",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"time": {
+"doc": "time",
+"inherits": [],
+"members": [
+{
+"name": "Hour",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Minute",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Second",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Day",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Month",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Year",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "DayOfWeek",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Date",
+"gives": null,
+"index": false,
+"doc": "MM/DD/YYYY"
+},
+{
+"name": "Time24",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "SecondsSinceMidnight",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Night",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"gametime": {
+"doc": "gametime",
+"inherits": [],
+"members": [
+{
+"name": "Hour",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Minute",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Day",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Month",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Year",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Night",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Time24",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"navigation": {
+"doc": "navigation",
+"inherits": [],
+"members": [
+{
+"name": "Active",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Paused",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "MeshLoaded",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "MeshComplete",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "TilesBuilt",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "TilesTotal",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Destination",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Remaining",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "PathExists",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "PathLength",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Velocity",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"stick": {
+"doc": "stick",
+"inherits": [],
+"members": [
+{
+"name": "Active",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Status",
+"gives": null,
+"index": false,
+"doc": "ON | PAUSED | OFF"
+},
+{
+"name": "Distance",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "StickTarget",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "StickTargetName",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Stopped",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Behind",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"auratype": {
+"doc": "auratype",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "SpawnID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Find",
+"gives": null,
+"index": true,
+"doc": "Remove"
+}
+]
+},
+"bandolier": {
+"doc": "bandolier",
+"inherits": [],
+"members": [
+{
+"name": "Active",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Index",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"bandolieritem": {
+"doc": "bandolieritem",
+"inherits": [],
+"members": [
+{
+"name": "ID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "IconID",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Name",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"advpath": {
+"doc": "advpath",
+"inherits": [],
+"members": [
+{
+"name": "Active",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "State",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Status",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Following",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Paused",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "WaitingWarp",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Waypoints",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Length",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Monitor",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Playing",
+"gives": null,
+"index": false,
+"doc": "Recording"
+}
+]
+},
+"moveto": {
+"doc": "moveto",
+"inherits": [],
+"members": [
+{
+"name": "Moving",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Stopped",
+"gives": null,
+"index": false,
+"doc": "/moveto"
+},
+{
+"name": "ArrivalDist",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Broken",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"moveutils": {
+"doc": "moveutils",
+"inherits": [],
+"members": [
+{
+"name": "Stuck",
+"gives": null,
+"index": false,
+"doc": "/moveto | /stick"
+},
+{
+"name": "Command",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"math": {
+"doc": "math",
+"inherits": [],
+"members": [
+{
+"name": "Calc",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Sqrt",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Abs",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Sin",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Cos",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Tan",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Asin",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Acos",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Atan",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Rand",
+"gives": null,
+"index": true,
+"doc": "Rand[min,max]"
+},
+{
+"name": "Not",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Hex",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Dec",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Clamp",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Distance",
+"gives": null,
+"index": true,
+"doc": ""
+}
+]
+},
+"int": {
+"doc": "every number, string and boolean has these members",
+"inherits": [],
+"members": [
+{
+"name": "Float",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Double",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Hex",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Reverse",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "LowPart",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "HighPart",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Prettify",
+"gives": null,
+"index": true,
+"doc": ""
+}
+]
+},
+"float": {
+"doc": "every number, string and boolean has these members",
+"inherits": [],
+"members": [
+{
+"name": "Int",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Deci",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Centi",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Milli",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Precision",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Raw",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Prettify",
+"gives": null,
+"index": true,
+"doc": ""
+}
+]
+},
+"string": {
+"doc": "every number, string and boolean has these members",
+"inherits": [],
+"members": [
+{
+"name": "Length",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Upper",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Lower",
+"gives": null,
+"index": false,
+"doc": ""
+},
+{
+"name": "Left",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Right",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Mid",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Find",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Equal",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "NotEqual",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "EqualCS",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "NotEqualCS",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Compare",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "CompareCS",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Arg",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Token",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Count",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "Replace",
+"gives": null,
+"index": true,
+"doc": ""
+},
+{
+"name": "StripLinks",
+"gives": null,
+"index": false,
+"doc": ""
+}
+]
+},
+"bool": {
+"doc": "every number, string and boolean has these members",
+"inherits": [],
+"members": []
+},
+"lua": {
+"doc": "the client's Lua scripts",
+"inherits": [],
+"members": [
+{
+"name": "Script",
+"gives": "luascript",
+"index": true,
+"doc": "a script the client holds, by name"
+},
+{
+"name": "Dir",
+"gives": "string",
+"index": true,
+"doc": "a folder: the scripts' or modules'"
+}
+]
+},
+"luascript": {
+"doc": "a Lua script the client holds",
+"inherits": [],
+"members": [
+{
+"name": "Name",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Status",
+"gives": "string",
+"index": false,
+"doc": "RUNNING, PAUSED, EXITED or ERROR"
+},
+{
+"name": "Arguments",
+"gives": "string",
+"index": false,
+"doc": "comma-joined"
+},
+{
+"name": "ReturnCount",
+"gives": "int",
+"index": false,
+"doc": "always 0"
+}
+]
+},
+"windowchild": {
+"doc": "a window's child, Window[name].Child[child]",
+"inherits": [],
+"members": [
+{
+"name": "Text",
+"gives": "string",
+"index": false,
+"doc": "the child's text; \"\" when the window gives it none"
+},
+{
+"name": "Enabled",
+"gives": "bool",
+"index": false,
+"doc": "TRUE unless the window disables it"
+},
+{
+"name": "Value",
+"gives": "float",
+"index": false,
+"doc": "a gauge's value 0..1000; NULL for anything else"
+},
+{
+"name": "List",
+"gives": "string",
+"index": true,
+"doc": "a cell's text (row[,column]), or the first row holding a text"
+},
+{
+"name": "Open",
+"gives": "bool",
+"index": false,
+"doc": "its window is open and the window does not hide it"
+},
+{
+"name": "Name",
+"gives": "string",
+"index": false,
+"doc": "the child's name"
+}
+]
+},
+"skill": {
+"doc": "a skill of the skill table",
+"inherits": [],
+"members": [
+{
+"name": "Name",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "ID",
+"gives": "int",
+"index": false,
+"doc": "0-based"
+},
+{
+"name": "ReuseTime",
+"gives": "int",
+"index": false,
+"doc": "ms"
+},
+{
+"name": "AltTimer",
+"gives": "int",
+"index": false,
+"doc": "its combat type"
+},
+{
+"name": "Activated",
+"gives": "bool",
+"index": false,
+"doc": ""
+},
+{
+"name": "MinLevel",
+"gives": "int",
+"index": true,
+"doc": "the player's class without one"
+},
+{
+"name": "SkillCap",
+"gives": "int",
+"index": false,
+"doc": "at the player's level and class, with items, AAs and buffs"
+},
+{
+"name": "Auto",
+"gives": "bool",
+"index": false,
+"doc": "FALSE: RoF2 has no auto skills list"
+}
+]
+},
+"cursorattachment": {
+"doc": "what the mouse carries",
+"inherits": [],
+"members": [
+{
+"name": "Type",
+"gives": "string",
+"index": false,
+"doc": "ITEM, MONEY, MEMORIZE_SPELL, SPELL_GEM, ..."
+},
+{
+"name": "Index",
+"gives": "int",
+"index": false,
+"doc": "the book slot or the button's value; -1 for an item link, an item or money"
+},
+{
+"name": "ItemID",
+"gives": "int",
+"index": false,
+"doc": ""
+},
+{
+"name": "Quantity",
+"gives": "int",
+"index": false,
+"doc": "a stack's count, money's count"
+},
+{
+"name": "ButtonText",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Item",
+"gives": "item",
+"index": false,
+"doc": "the held item, a slot's or a link's"
+},
+{
+"name": "Spell",
+"gives": "spell",
+"index": false,
+"doc": "a gem's or the book slot's"
+},
+{
+"name": "IconID",
+"gives": "int",
+"index": false,
+"doc": "-1, as MQ's for RoF2"
+}
+]
+},
+"range": {
+"doc": "Range",
+"inherits": [],
+"members": [
+{
+"name": "Between",
+"gives": "bool",
+"index": true,
+"doc": "Between[a,b:n]: a <= n <= b"
+},
+{
+"name": "Inside",
+"gives": "bool",
+"index": true,
+"doc": "Inside[a,b:n]: a < n < b"
+}
+]
+},
+"hailstone": {
+"doc": "client information",
+"inherits": [],
+"members": [
+{
+"name": "NativeNameplateManager",
+"gives": "bool",
+"index": false,
+"doc": "true on builds with the built-in manager"
+}
+]
+},
+"macroquest": {
+"doc": "MacroQuest compatibility values",
+"inherits": [
+"everquest"
+],
+"members": [
+{
+"name": "Build",
+"gives": "int",
+"index": false,
+"doc": "4"
+},
+{
+"name": "BuildName",
+"gives": "string",
+"index": false,
+"doc": "Emu"
+},
+{
+"name": "BuildDate",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Version",
+"gives": "string",
+"index": false,
+"doc": ""
+},
+{
+"name": "Path",
+"gives": "string",
+"index": true,
+"doc": "Path[config] or Path[resources]"
+}
+]
+}
+}
+}
