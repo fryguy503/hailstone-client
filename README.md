@@ -22,6 +22,7 @@ Hailstone is an independent, educational project: a study of how a game client o
 - Zone sound and music
 - Lua UI packs (`modern`, `gamepad`) with full gamepad support
 - MacroQuest-style Lua scripting and compiled plugins ([Plugins and Scripts](https://github.com/projecthailstone/hailstone-client/wiki/Plugins-and-Scripts)), with `/nav` and `/stick` on a navigation mesh ([Navigation](https://github.com/projecthailstone/hailstone-client/wiki/Navigation))
+- Optional [Python macros](docs/python-macros.md) for trusted scripts in builds with HSPython enabled
 - Add-ons from GitHub, with a store on the login screen that shows what each one asks to do ([Add-ons](https://github.com/projecthailstone/hailstone-client/wiki/Add-ons))
 - Automatic, signed updates, with release notes on the login screen ([Updater](https://github.com/projecthailstone/hailstone-client/wiki/Updater))
 - An in-game browser for the pages a server sends, on Linux and Windows ([Browser](https://github.com/projecthailstone/hailstone-client/wiki/Browser))
@@ -93,6 +94,7 @@ The documentation is on the [wiki](https://github.com/projecthailstone/hailstone
 | [Gamepad](https://github.com/projecthailstone/hailstone-client/wiki/Gamepad) | Gamepad support and the gamepad UI |
 | [Add-ons](https://github.com/projecthailstone/hailstone-client/wiki/Add-ons) | Installing add-ons, and publishing one |
 | [Plugins and Scripts](https://github.com/projecthailstone/hailstone-client/wiki/Plugins-and-Scripts) | Lua scripts, compiled plugins and their API |
+| [Python macros](https://github.com/projecthailstone/hailstone-client/wiki/Python-Macros) | Python scripts for Hailstone (`/python run`) |
 | [Developer UI](https://github.com/projecthailstone/hailstone-client/wiki/Developer-UI) | Writing UI packs |
 | [Mechanics](https://github.com/projecthailstone/hailstone-client/wiki/Mechanics) | Game rules and where they were checked |
 | [Graphics](https://github.com/projecthailstone/hailstone-client/wiki/Graphics) | The renderer |

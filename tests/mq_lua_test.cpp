@@ -2460,6 +2460,8 @@ TEST_CASE("MQ Lua: what is left in scripts/ itself moves into scripts/lua/; the 
     put(lua / "taken.lua", "new");
     put(root / "config" / "mine" / "s.lua", "d");
     put(root / "LUA_MODULES" / "m.lua", "e");
+    put(root / "python" / "macro.py", "h"); // Python macros stay in scripts/python
+    put(root / "PYTHON_MODULES" / "helper.py", "i");
     put(root / ".git" / "HEAD", "f");
 #ifndef _WIN32
     put(root / "Config." / "x.lua", "g"); // the settings folder as Windows would read the name
@@ -2480,6 +2482,10 @@ TEST_CASE("MQ Lua: what is left in scripts/ itself moves into scripts/lua/; the 
     CHECK(text(root / "taken.lua") == "old");
     CHECK(text(root / "config" / "mine" / "s.lua") == "d");
     CHECK(text(root / "LUA_MODULES" / "m.lua") == "e");
+    CHECK(text(root / "python" / "macro.py") == "h");
+    CHECK_FALSE(fs::exists(lua / "python"));
+    CHECK(text(root / "PYTHON_MODULES" / "helper.py") == "i");
+    CHECK_FALSE(fs::exists(lua / "PYTHON_MODULES"));
     CHECK(text(root / ".git" / "HEAD") == "f");
 #ifndef _WIN32
     CHECK(text(root / "Config." / "x.lua") == "g");

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The experimental HSPython plugin runs trusted Python macros alongside Lua scripts. Developers can enable it with `-DHAILSTONE_PYTHON_PLUGIN=ON`. The Lua migration leaves `scripts/python/` and `scripts/python_modules/` in place.
 - `/debug_timeday 14` draws the light and sky at a set hour (a 24-hour time) to test the sun and shadows; `/debug_timeday off` goes back to the game's time. The game's own clock is unchanged.
 - Direct3D 12 (experimental): water no longer vanishes in patches that move as the camera turns, with many characters in the zone. The copy of the scene's depth the water reads was sometimes not drawn at all, so the water used an older frame's and took itself for too shallow to show. The zone's reflection now also hides the back faces of what it mirrors, as with Vulkan.
 - Direct3D 12 (experimental): at a Render Scale below 100, water no longer vanishes in a band across the screen as the camera tilts, and the scene's other screen-space effects (soft particles, the water's reflections) line up with the scene again. The shaders read the opaque scene at the window's size instead of the smaller size the scene is drawn at.

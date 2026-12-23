@@ -234,6 +234,11 @@ public:
     std::vector<std::string> tlos() const;
     std::vector<TloCatalogEntry> tlo_catalog() const;
     std::uint32_t tlo_catalog_serial() const { return tlo_catalog_serial_; }
+    // Every declared type, in name order (tools/tlodump.cpp dumps these for the editor catalogue).
+    std::vector<const Type*> types() const;
+    // The type completion follows after the built-in root `name` (Me -> character, Cursor -> item); empty for an
+    // add-on's root or one with no matching type (completion stops at the name).
+    std::string root_type(std::string_view name) const;
 
     // Whether the server's TLO policy (plugin::TloRules) lets the code running now look up the root `name`. Silent:
     // for completion and other checks that are not a lookup.

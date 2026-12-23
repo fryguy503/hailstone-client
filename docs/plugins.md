@@ -12,6 +12,9 @@ lines, typed commands, game state, zoning, spawns and each frame.
 | **MacroQuest Lua scripts**: automation with MQ's `mq` module, `/lua run <name>` | the server's `scripts/`, then `scripts/` (then the install's) | the server's `hailstone.cfg` |
 | **Compiled plugins**: shared libraries with MQ-style callbacks (`sdk/hailstone_plugin.h`) | the server's `plugins/`, then `plugins/` or `plugins/<name>/` (then the install's) | the server's `hailstone.cfg` |
 
+The optional HSPython plugin runs trusted [Python macros](python-macros.md) from `scripts/python/`
+with `/python run <name>`. It is disabled by default.
+
 Players install them with the add-on manager on the login screen (docs/addons.md), or by hand. An add-on gets no
 more than the capabilities its manifest declares. docs/scripting-reference.md lists every TLO, member, function, hook
 and struct; this page gives the rules.
@@ -29,7 +32,8 @@ The folders are in the Hailstone folder (`docs/layout.md`).
   '/MyScript.lua'`, the usual MQ path, lands in it.
 - This layout replaced one with the scripts in `scripts/` itself and a shared `scripts/config/`. Each start moves
   what is left in `scripts/` itself (add-ons installed into `scripts/<name>/`, the player's scripts and module
-  folders) into `scripts/lua/`, but never `lua/`, `lua_modules/` or `config/` (in any case) or a hidden name. A name
+  folders) into `scripts/lua/`, but never `lua/`, `lua_modules/`, `config/`, `python/` or `python_modules/`
+  (in any case) or a hidden name. A name
   `scripts/lua/` already has stays where it is (the log says so). A script run with `/lua run` that is not in
   `scripts/lua/` but is in `scripts/` moves first. Settings are not moved: a script's old files in the shared
   `scripts/config/` are moved into its `scripts/config/<script>/` by hand.

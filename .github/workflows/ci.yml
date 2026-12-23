@@ -51,6 +51,15 @@ jobs:
       - name: Check docs/, CONTRIBUTING.md and server/README.md
         run: tools/checks.sh wiki
 
+  # The bundled TLO autocomplete catalogue matches docs/scripting-reference.md and tlo_game.cpp.
+  tlo:
+    name: TLO catalogue matches the docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check tools/gen_tlo_catalog.py --check
+        run: tools/checks.sh tlo
+
   # The shared UI contract's generated files are fresh, and the UI, add-on and release tools pass their tests.
   ui-api:
     name: shared UI contract artifacts
