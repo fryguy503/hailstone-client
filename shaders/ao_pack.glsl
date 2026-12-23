@@ -44,6 +44,13 @@ float ao_unpack_term(uint v) { return float(v & kAoTermMask) / kAoTermScale; }
 
 bool ao_has_surface(uint v) { return (v >> kAoTermBits) != 0u; }
 
+// With all sixteen terms at 1 the weighted sum equals the weight sum at any depth.
+// Check the low bytes of the four gathers before computing any of the depth weights.
+bool ao_fully_open(uvec4 a, uvec4 b, uvec4 c, uvec4 d) {
+    uvec4 bits = a & b & c & d;
+    return (bits.x & bits.y & bits.z & bits.w & kAoTermMask) == kAoTermMask;
+}
+
 // The depth value (0 for no surface).
 float ao_unpack_depth(uint v) { return uintBitsToFloat((v >> kAoTermBits) << kAoDepthDroppedBits); }
 
@@ -56,6 +63,26 @@ float ao_depth_weight(float sample_z, float centre_z) {
 float ao_texel_weight(uint v, float centre_z, vec2 terms) {
     if (!ao_has_surface(v)) return 0.0f;
     return ao_depth_weight(ao_view_depth(ao_unpack_depth(v), terms), centre_z);
+}
+
+// Consume each gather in order. Packing all four into a dynamically indexed
+// array made the Metal shaders copy sixteen texels through thread storage.
+vec2 ao_add_gather(vec2 totals, uvec4 texels, float centre_z, vec2 terms) {
+    for (int i = 0; i < 4; ++i) {
+        float w = ao_texel_weight(texels[i], centre_z, terms);
+        totals.x += ao_unpack_term(texels[i]) * w;
+        totals.y += w;
+    }
+    return totals;
+}
+
+float ao_filter(uvec4 a, uvec4 b, uvec4 c, uvec4 d, float centre_z, vec2 terms, float open_weight) {
+    if (ao_fully_open(a, b, c, d)) return 1.0f;
+    vec2 totals = ao_add_gather(vec2(open_weight), a, centre_z, terms);
+    totals = ao_add_gather(totals, b, centre_z, terms);
+    totals = ao_add_gather(totals, c, centre_z, terms);
+    totals = ao_add_gather(totals, d, centre_z, terms);
+    return totals.y > 0.0f ? totals.x / totals.y : 1.0f;
 }
 
 #endif

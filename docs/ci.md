@@ -871,13 +871,15 @@ Start it from the Actions tab, with `gh workflow run macos.yml -f ref=<commit or
 `macos/<topic>` branch; then `gh run download <run> -n hailstone-macos-arm64` and `tar xf` it. The repository is
 public, so its minutes are free.
 
-It also builds the experimental Metal renderer (docs/graphics.md "Metal"; `-f metal=false` leaves it out) and tries its
-drawing test, which cannot fail the run: the runner's GPU is a virtual one. Read that step's log.
-
 The build:
 
 - sets `CMAKE_OSX_DEPLOYMENT_TARGET` to 13.3 (the first macOS whose libc++ formats floating-point numbers);
-- fetches MoltenVK's prebuilt release (cmake/Dependencies.cmake);
+- builds the native Metal module and its shader library using Xcode, checks their installation and checks the
+  module's linked libraries for Vulkan dependencies (docs/graphics.md "Metal"). It runs the hidden-window
+  GPU test with API validation when the runner exposes a compatible Metal device. Use `-f metal=false` to
+  omit the Metal build. The general tests run independently with a physical temporary path because file
+  locks reject symlinked ancestors. A failed drawing check or general suite blocks installation.
+- fetches MoltenVK's prebuilt release for Vulkan (cmake/Dependencies.cmake);
 - leaves the in-game browser out (CEF needs app bundles there).
 
 There is no Developer ID signature or notarization, by choice. Players clear the download's quarantine (README.md

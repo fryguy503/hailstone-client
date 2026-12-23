@@ -12,21 +12,14 @@
 // Every texel of the block counts alike, so no other order matters.
 float blurred_ao(usampler2D ao_map, ivec2 p, vec2 terms) {
     vec2 inv_size = 1.0 / vec2(textureSize(ao_map, 0));
-    uvec4 block[4] = uvec4[](textureGather(ao_map, vec2(p + ivec2(-1, -1)) * inv_size),  // texels -2..-1, -2..-1
-                             textureGather(ao_map, vec2(p + ivec2(1, -1)) * inv_size),   // 0..1, -2..-1
-                             textureGather(ao_map, vec2(p + ivec2(-1, 1)) * inv_size),   // -2..-1, 0..1
-                             textureGather(ao_map, vec2(p + ivec2(1, 1)) * inv_size));   // 0..1, 0..1
-    uint centre = block[3].w;
+    uvec4 g0 = textureGather(ao_map, vec2(p + ivec2(-1, -1)) * inv_size);
+    uvec4 g1 = textureGather(ao_map, vec2(p + ivec2(1, -1)) * inv_size);
+    uvec4 g2 = textureGather(ao_map, vec2(p + ivec2(-1, 1)) * inv_size);
+    uvec4 g3 = textureGather(ao_map, vec2(p + ivec2(1, 1)) * inv_size);
+    uint centre = g3.w;
     if (!ao_has_surface(centre)) return 1.0;
     float z = ao_view_depth(ao_unpack_depth(centre), terms);
-    float sum = 0.0, weight = 0.0;
-    for (int i = 0; i < 4; ++i)
-        for (int c = 0; c < 4; ++c) {
-            float w = ao_texel_weight(block[i][c], z, terms);
-            sum += ao_unpack_term(block[i][c]) * w;
-            weight += w;
-        }
-    return weight > 0.0 ? sum / weight : 1.0;
+    return ao_filter(g0, g1, g2, g3, z, terms, 0.0);
 }
 
 // The AO at scene pixel p from the half-size image (display.ao_half; shaders/ao_half.glsl): the 4 x 4 texels from
@@ -40,7 +33,5 @@ float blurred_ao_half(usampler2D ao_map, ivec2 p, float centre_z, vec2 terms) {
     uvec4 g1 = textureGather(ao_map, vec2(b + ivec2(3, 1)) * inv_size); // 2..3, 0..1
     uvec4 g2 = textureGather(ao_map, vec2(b + ivec2(1, 3)) * inv_size); // 0..1, 2..3
     uvec4 g3 = textureGather(ao_map, vec2(b + ivec2(3, 3)) * inv_size); // 2..3, 2..3
-    uint texels[kAoHalfBlockTexels] = uint[](g0.x, g0.y, g0.z, g0.w, g1.x, g1.y, g1.z, g1.w,
-                                             g2.x, g2.y, g2.z, g2.w, g3.x, g3.y, g3.z, g3.w);
-    return ao_half_filter(texels, centre_z, terms);
+    return ao_filter(g0, g1, g2, g3, centre_z, terms, kAoHalfNoOcclusionWeight);
 }

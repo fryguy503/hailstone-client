@@ -16,17 +16,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import renderer_parity as parity
 
 
-def png(pixel):
+def png(pixel, side=1):
     def chunk(tag, body):
         return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
 
-    header = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
-            chunk(b"IDAT", zlib.compress(b"\0" + bytes(pixel))) + chunk(b"IEND", b""))
+            chunk(b"IDAT", zlib.compress((b"\0" + bytes(pixel) * side) * side)) + chunk(b"IEND", b""))
 
 
 LINE = ("[info] bench: label=qeytoqrg frames=600 mean_ms=4 p50_ms=3.9 p95_ms=5 "
         "p99_ms=6 max_ms=7 hitches=0 resident_mib=123\n")
+SCENE = ("[info] scene: 4x MSAA, upscaler fsr1, render scale 1.00 (2x2), tonemap 0, exposure +0.00 EV, "
+         "shadows 2048, light shadows 8 x 512, grade +0.00 / 1.00 / 1.00, SMAA off\n")
 
 
 class ReportLinks(HTMLParser):
@@ -47,6 +49,27 @@ class ReportLinks(HTMLParser):
 
 
 class Measurements(unittest.TestCase):
+    def test_require_positive_renderer_evidence_even_for_vulkan(self):
+        legacy = "[info] GPU: example (Vulkan 1.3.0), BC textures: yes\n"
+        parity.check_renderer(legacy, "vulkan", "reference")
+        for renderer in ("vulkan", "metal", "opengl", "dx12"):
+            for line in ("", legacy, "[info] Renderer: wrong", f"[info] Renderer: {renderer}\nRenderer: wrong"):
+                with self.assertRaises(ValueError):
+                    parity.check_renderer(line, renderer, "candidate")
+        with self.assertRaises(ValueError):
+            parity.check_renderer("[info] Renderer: metal", "metal", "candidate")
+        with self.assertRaises(ValueError):
+            parity.check_renderer("[info] Renderer: vulkan\nMetal presentation: active", "vulkan", "reference")
+        with self.assertRaises(ValueError):
+            parity.check_renderer("[info] Renderer: opengl\n" + legacy, "vulkan", "reference")
+
+    def test_upscaler_probe_rejects_fallback(self):
+        self.assertIn("upscaler fsr3", parity.active_scene(SCENE.replace("fsr1", "fsr3"), "fsr3"))
+        with self.assertRaises(ValueError):
+            parity.active_scene(SCENE.replace("fsr1", "taa"), "fsr3")
+        with self.assertRaises(ValueError):
+            parity.active_scene("", "hills")
+
     def test_peak_percentiles_are_per_pixel_and_ignore_alpha(self):
         left = (100, 1, 3, [bytes(300)])
         right = (100, 1, 4, [bytes([0, 0, 0, 255] * 94 + [2, 1, 0, 99] +
@@ -118,7 +141,11 @@ class Runs(unittest.TestCase):
             target = Path(cmd[cmd.index("--screenshot") + 1])
             target.write_bytes(png([3, 0, 0, 255] if cmd[0] == str(self.new) else [0, 0, 0, 255]))
             timing = ""
-        return subprocess.CompletedProcess(cmd, 0, "private message\n" + timing)
+        renderer = cmd[cmd.index("--renderer") + 1] if "--renderer" in cmd else "vulkan"
+        selected = f"[2026-12-09 14:03:22.123] [info] Renderer: {renderer}\n"
+        if renderer == "metal":
+            selected += "[info] Metal presentation: active\n"
+        return subprocess.CompletedProcess(cmd, 0, "private message\n" + selected + SCENE + timing)
 
     def main(self, *extra, run=None):
         with patch.object(parity.subprocess, "run", side_effect=run or self.client), \
@@ -144,13 +171,14 @@ class Runs(unittest.TestCase):
         hills = report["scenes"]["hills"]
         self.assertEqual(hills["image"]["rgb_mae"], 1)
         self.assertEqual(hills["bench"]["change_pct"]["mean_ms"], 50)
+        self.assertEqual(hills["bench"]["regressions"], ["mean_ms"])
         self.assertEqual(hills["bench"]["medians"]["candidate"]["p95_ms"], 5)
         page = (self.out / "report.html").read_text(encoding="utf-8")
         self.assertIn("Reference · vulkan", page)
         self.assertIn("Candidate · legacy", page)
         self.assertIn("3 runs per build · 600 timed frames", page)
         self.assertIn("FPS from mean time</th><td>250.0</td><td>166.7</td>", page)
-        self.assertIn("Mean (ms)</th><td>4.000</td><td>6.000</td>", page)
+        self.assertIn("Mean (ms) <strong>Regression</strong></th><td>4.000</td><td>6.000</td>", page)
         self.assertIn("+50.00%", page)
         self.assertNotIn("private message", page)
         self.assertNotIn(str(self.game), page)
@@ -159,6 +187,45 @@ class Runs(unittest.TestCase):
         self.assertEqual(len(logs), 8)
         for log in logs:
             self.assertNotIn("private message", log.read_text())
+
+    def test_metal_retina_size_and_active_settings(self):
+        def retina(cmd, **kwargs):
+            result = self.client(cmd, **kwargs)
+            if "--screenshot" in cmd:
+                Path(cmd[cmd.index("--screenshot") + 1]).write_bytes(png([1, 2, 3, 255], 2))
+            return result
+        result = self.main("--renderer", "metal", "--scene", "hills", "--bench", "600", run=retina)
+        self.assertEqual(result, 0, self.output.getvalue())
+        report = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(report["size"], [2, 2])
+        self.assertEqual(report["scenes"]["hills"]["image"]["exact_pct"], 100)
+        self.assertIn("4x MSAA", report["scenes"]["hills"]["active_scene"])
+        page = (self.out / "report.html").read_text(encoding="utf-8")
+        self.assertIn("Candidate · metal", page)
+        self.assertIn("2 × 2", page)
+
+    def test_metal_fallback_or_changed_render_size_invalidates_a_run(self):
+        for name in ("capture", "timing", "scene", "retina"):
+            def mismatch(cmd, **kwargs):
+                result = self.client(cmd, **kwargs)
+                if cmd[0] == str(self.new):
+                    if name == "retina":
+                        Path(cmd[cmd.index("--screenshot") + 1]).write_bytes(png([1, 2, 3, 255], 2))
+                    elif name == "scene" and "--bench" in cmd:
+                        result.stdout = result.stdout.replace("(2x2)", "(1x1)")
+                    elif name == ("timing" if "--bench" in cmd else "capture"):
+                        result.stdout = "[info] Renderer: vulkan\n" + SCENE + LINE
+                return result
+            self.out = self.out.parent / name
+            result = self.main("--renderer", "metal", "--scene", "hills", "--bench", "600",
+                               "--out", str(self.out), run=mismatch)
+            self.assertEqual(result, 2)
+            report = json.loads((self.out / "summary.json").read_text())
+            self.assertFalse(report["complete"])
+            self.assertNotIn("bench", report["scenes"].get("hills", {}))
+        self.assertIn("could not confirm renderer metal", self.output.getvalue())
+        self.assertIn("active scene settings differ", self.output.getvalue())
+        self.assertIn("dimensions differ", self.output.getvalue())
 
     def test_default_captures_eight_scenes_with_early_fire_frame(self):
         self.assertEqual(parity.SIZE, (1280, 720))
@@ -192,6 +259,17 @@ class Runs(unittest.TestCase):
             self.assertEqual(left[1:-1], right[3:-1])
             self.assertEqual(left.count("--msaa"), 1)
         commands = [" ".join(cmd) for cmd in self.calls]
+        pok = [cmd for cmd in commands if "--zone poknowledge " in cmd]
+        self.assertEqual(len(pok), 8)
+        for cmd in pok:
+            self.assertIn(parity.POK, cmd)
+            self.assertIn("--pos -220 -220 50 --look 45 -12", cmd)
+            self.assertNotIn("--stand", cmd)
+        for mode in ("modern --msaa 4", "smooth --msaa 1"):
+            self.assertEqual(sum(f"--lighting {mode}" in cmd for cmd in pok), 2)
+        modern = [cmd for cmd in pok if "--lighting modern --msaa 1 --shadows 0 --light-shadows 0" in cmd]
+        self.assertEqual(len(modern), 4)
+        self.assertEqual(sum("--depth-prepass" in cmd for cmd in modern), 2)
         for flag in ("--smaa ultra", "--upscaler taa", "--upscaler fsr3", "--upscaler fsr1 --render-scale 67",
                      "--lighting classic",
                      "--plate-test", "--no-dither"):
@@ -216,8 +294,9 @@ class Runs(unittest.TestCase):
     def test_opengl_probes_name_their_fallbacks(self):
         self.fallbacks_are_named("opengl", "OpenGL")
 
-    def test_metal_probes_name_their_fallbacks(self):
-        self.fallbacks_are_named("metal", "Metal")
+    def test_metal_probes_use_the_full_scene(self):
+        for scene in ("taa", "smaa", "pok_depth"):
+            self.assertEqual(parity.probe_notes("metal", scene), {})
 
     def test_never_write_inside_game_folder_or_reuse_old_results(self):
         self.out.mkdir()
@@ -257,7 +336,7 @@ class Runs(unittest.TestCase):
         self.assertIn("timeout", self.output.getvalue())
         other = self.out.parent / "other"
         self.assertEqual(self.main("--scene", "fire", "--out", str(other),
-                                   run=lambda *a, **kw: subprocess.CompletedProcess([], 0, "")), 2)
+                                   run=lambda *a, **kw: subprocess.CompletedProcess([], 0, "Renderer: vulkan")), 2)
         self.assertIn("unreadable screenshot", self.output.getvalue())
 
 

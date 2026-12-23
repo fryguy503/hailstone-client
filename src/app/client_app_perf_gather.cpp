@@ -165,8 +165,7 @@ void ClientApp::restore_perf_gather_settings() {
 
 void ClientApp::finish_perf_gather() {
     restore_perf_gather_settings();
-    auto* module = display_.portable();
-    const std::string renderer = module ? std::string(module->name()) : std::string("vulkan");
+    const auto renderer = choice_.name();
     const auto size = display_.swapchain_extent();
     std::vector<std::string> header{
         std::format("renderer {}, zone {}, {} spawns, {}x{}", renderer, zone_ ? zone_->name : std::string(),

@@ -222,10 +222,11 @@ Short entries stay on one line.
     only drivers that report one can recover from it.
 
 - **Metal** `player`
-  - Unknown: how the experimental renderer (docs/graphics.md "Metal") does in play. Its drawing test passes on GitHub's
-    Mac, a virtual GPU with a hidden window; nobody has seen the game with it.
-  - Settle: play on a Mac: Retina, resizing, full screen, zoning,
-    colours beside MoltenVK's.
+  - Image quality and frame times compared with Vulkan remain unverified on Apple Silicon.
+  - Run the Metal GPU test with API validation, then compare the same views and settings with
+    `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check Retina resizing, full screen, zoning, water, shadows,
+    crowds, temporal effects, cached UI and recovery with `/debug_gpulost`. In Modern, compare one and three clients
+    and record the GPU time and both CPU waits in `/perf`.
 
 ## Experimental rendering presets
 

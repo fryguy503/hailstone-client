@@ -85,6 +85,8 @@ public:
     std::uint64_t gpu_sections_serial() const;
     std::uint64_t frames_begun() const;
     Extent swapchain_extent() const;
+    Extent scene_extent() const;
+    std::uint32_t scene_samples() const;
     Extent swapchain_made_for() const;
     ViewRect active_scene_rect() const;
     void set_scene_rect(ViewRect rect);

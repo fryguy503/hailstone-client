@@ -26,7 +26,7 @@ Hailstone does not disable overlays or change driver settings.
 
 ## Renderer modules
 
-The Vulkan renderer is a shared library, `renderers/hailstone_vulkan`, which the client loads before it opens its window.
+The client loads a renderer module before it opens its window. The default is `renderers/hailstone_vulkan`.
 The client itself links no Vulkan code. Three more libraries go with it: `hailstone_runtime` (the asset readers and other
 services both sides use, so there is one copy of their state) and `imgui`, beside the program, and SDL3.
 
@@ -53,9 +53,9 @@ Two kinds of renderer:
 | | Exports | Draws |
 | --- | --- | --- |
 | `vulkan` (default) | `hailstone_scene`, `src/render/scene_abi.h` | The whole scene: its passes are C++ classes the client shares |
+| `metal` (Apple Silicon, experimental) | `hailstone_scene` | The same scene and passes, encoded with Metal |
 | `dx12` (Windows, experimental) | `hailstone_draws`, `src/render/rhi.h` | One list of draws a frame, behind a C interface |
 | `opengl` (experimental) | the same | The same list |
-| `metal` (macOS, experimental, not in a default build) | the same | The same list |
 
 The parts:
 
@@ -70,7 +70,7 @@ The parts:
 - `HAILSTONE_VULKAN_SOURCES` in `CMakeLists.txt`: what goes in the module. A new `.cpp` that calls Vulkan goes there. A
   CPU source that both sides need goes in `hailstone_runtime`.
 
-The tests and the GPU lab link the module directly.
+The tests and the GPU lab link the Vulkan module directly. The renderer loader tests also open the installed modules.
 
 ### Direct3D 12
 
@@ -132,7 +132,7 @@ back with the frame's), shown in the window's "GPU passes" as Vulkan's are, unde
 same (docs/dev-ui.md).
 With vsync the Direct3D 12 module waits for the display as Vulkan does: its swap chain is frame-latency waitable
 with at most two frames queued (Vulkan's frames in flight; DXGI's default is three), and the host waits on it when it
-acquires the frame (`rhi::Device::wait_frame`), before building it, so that wait is the Wait phase and `Present` does
+acquires the frame (`rhi::Device::wait_frame`), before building it, so that wait is in the **Begin frame** phase and `Present` does
 not block. Before, with three queued and the wait inside `Present`, frame-rate overlays showed a 1% low near 100 at
 144 Hz once the CPU had time to spare (the HUD kept between refreshes), while the main loop and the presents ran
 steadily.
@@ -247,7 +247,7 @@ everything in that table holds, except for these:
 | --- | --- |
 | Edges | SMAA. It also stands in for MSAA and TAA, at its High preset. It mixes display values, not linear light |
 | Scale | Always drawn at full size: no FSR |
-| Characters | Skinned on the CPU, on the worker threads, and drawn as draws: one texture a part (the dye layer baked in), the light in the vertex. Opaque and cutout parts are drawn in one batch per texture (`PortableActors::append_solid`), and a shadow cascade draws all the opaque ones at once. The module does not draw `rhi::Actors` yet (nor does Metal's; it has no `rhi::kDrawsActors`) |
+| Characters | Skinned on the CPU, on the worker threads, and drawn as draws: one texture a part (the dye layer baked in), the light in the vertex. Opaque and cutout parts are drawn in one batch per texture (`PortableActors::append_solid`), and a shadow cascade draws all the opaque ones at once. The module does not draw `rhi::Actors` yet |
 
 The module (`src/render/opengl/backend.cpp`) draws in a buffer of its own and copies that to the window. It links no
 OpenGL library: `src/platform/opengl.h` makes the context on the host's window and looks every function up. That window
@@ -268,36 +268,69 @@ Where the driver can report a reset, a lost context is replaced as a lost Direct
 
 ### Metal
 
-**Nobody has played with this renderer on a Mac yet.** GitHub's Mac builds it, and its drawing test passes there
-with Metal's API checks on (docs/ci.md "macOS arm64"; a virtual GPU and a hidden window). It is here for whoever takes up
-macOS, and is off by default. macOS otherwise draws with the Vulkan renderer through MoltenVK, which stays the default there.
+On Apple Silicon with macOS 14 or later, choose **Metal (experimental)** and restart, or use `--renderer metal`.
+Look for `Renderer: metal` and `Metal presentation` in the log. The usual fallback to Vulkan applies if the module,
+window or device fails to start.
 
-`renderers/hailstone_metal.dylib` draws the same list with the same shared scene shader as OpenGL, so the OpenGL table
-above holds for it too, with less: it does not use the Vulkan renderer's shaders. It has one sample and an edge filter
-(no SMAA), the shared shader's simpler sky and clouds, water that shows nothing of the scene behind it, no grass, lawn or
-target ring, a small bloom, a simple darkening in place of ambient occlusion, and no dither. The module is `src/render/metal/backend.mm`, Objective-C++ with ARC: one command queue, up to three
-frames in flight, and an SDL Metal view on the host's window (`src/platform/metal.h`).
+The native module builds the same list of scene sources as Vulkan. The client, viewers and UI use the same
+factories, draw order and frame lifecycle. The passes still describe resources and commands with Vulkan types.
+Inside `hailstone_metal.dylib`, those handles refer to Metal objects and a private table sends the operations
+directly to Metal render, compute and blit encoders. A single Metal queue submits work and presents SDL's
+`CAMetalLayer` drawables. Hidden captures use offscreen Metal textures. On macOS only the Vulkan renderer
+uses MoltenVK.
 
-**Shaders.** `shaders/rhi.vert`, `rhi.frag`, `rhi_shadow.*` and `rhi_post.*` are the entry points around the shared
-`shaders/rhi_*.glsl`. `cmake/MetalShaders.cmake` compiles them to SPIR-V, translates that with SPIRV-Cross and compiles the
-result with Xcode's `metal` and `metallib`. The library goes into the module, so nothing is compiled or looked up on
-the player's machine. The renderer counts on the binding numbers of the GLSL, and on the push constants being buffer 0.
-Metal cannot sample a depth texture as a colour one, so `src/render/metal/depth.metal` copies each depth map that a
-shader reads.
+`cmake/MetalShaders.cmake` takes the scene's compiled SPIR-V, including the motion, preview, lighting, SMAA and
+FSR variants, and ImGui's embedded shader arrays. At build time `tools/metal/shaders.cpp` uses SPIRV-Cross to
+generate Metal source and a table of resource indices, threadgroup sizes and shader fingerprints. Xcode compiles
+the library. Vertex functions cover both signs of viewport height. The module looks up each shader by the exact
+bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metallib` from the same build.
 
-**Building it.** On a Mac with Xcode's Metal toolchain (`xcrun --sdk macosx --find metal` finds it; from Xcode 26,
-`xcodebuild -downloadComponent MetalToolchain` installs it). SPIRV-Cross is built when `HAILSTONE_SPIRV_CROSS` names none.
+The device must support the Apple 7 GPU family and tier 2 argument buffers for the scene's texture arrays.
+The module uses the existing inline recording and fixed-count indirect draw paths. Secondary command
+recording, compact indirect counts, ray queries, variable rate shading, per-pass GPU timestamps, external
+upscaler providers and cross-process GPU sharing are unavailable. The scene uses raster lighting and built-in
+upscalers. Image quality and performance relative to Vulkan still need measurements on a Mac.
+
+**Modern lighting.** The client enables the Depth Pre-pass by default on Metal as on Vulkan. An explicit choice in
+Options takes precedence. In crowded or built-up areas the GPU can skip lighting for surfaces hidden by nearer
+geometry. See [Depth pre-pass](#depth-pre-pass) for the coverage rules and the trade-off at coplanar surfaces.
+Coarse Lamp Light requires variable rate shading. Metal lights the zone at full rate even when the option is set.
+
+The shared shaders index the selected sun cascade and lamp shadow entry directly. Passing
+the entire arrays into a shader function made the Metal translation copy them into per-thread storage. Both AO
+filters consume four gathers directly and skip the depth weights when all sixteen terms are fully open. The client
+and zone viewer check water visibility before drawing. When only opaque depth is needed, they keep the MSAA colour
+samples and resolve colour at the end of the scene. Visible water still gets the intermediate colour resolve too.
+
+Metal delays opening a depth-only pass that would just load and store the same shadow layer until a draw needs it.
+Empty faces keep their cached depth. Clears and resolves still run. In `/perf`, compare the **Metal frame** row
+under **GPU passes** with **Frame fence** and **Acquire image** under **Frame sections**. The existing completion
+handler reads the GPU start and end times of the frame command buffer when timing is enabled. No extra queue
+submission or wait is needed.
+
+**Building and checking.** The macOS build enables `HAILSTONE_RENDER_METAL` by default for arm64 only.
+Use `-DHAILSTONE_RENDER_METAL=OFF` to leave it out. Building the module needs Xcode's Metal toolchain.
+Check with `xcrun --sdk macosx metal --version`. If it is missing on Xcode 26, install it with
+`xcodebuild -downloadComponent MetalToolchain`. To check that Metal runs without a bundled Vulkan driver, configure a clean build with
+`-DHAILSTONE_MOLTENVK=OFF`, then pass `--renderer metal`. For comparisons, keep both renderers available.
+From the repository root, with `EQ_GAME_DIR` set for the comparison only, run
 
 ```sh
-cmake -S . -B build-metal -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHAILSTONE_RENDER_METAL=ON
-cmake --build build-metal
-HAILSTONE_TEST_RENDERER=metal MTL_DEBUG_LAYER=1 build-metal/hailstone_tests -tc="Portable renderer GPU*"
-build-metal/hailstone/hailstone --renderer metal
+MTL_DEBUG_LAYER=1 HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" build/hailstone_tests -tc="Metal renderer:*"
+python3 tools/renderer_parity.py --reference build/hailstone/hailstone --candidate build/hailstone/hailstone \
+  --renderer metal --game-dir "$EQ_GAME_DIR" --out build/metal-comparison --bench 300 --repeat 3
 ```
 
-`MTL_DEBUG_LAYER=1` turns on Metal's API checks (`--validation` does nothing here), `MTL_SHADER_VALIDATION=1` the shaders'.
-The macOS workflow builds it too and tries that test. Then look at a Retina screen, resizing, minimizing, full screen,
-`/debug_gpulost`, zoning and a long session, and compare with Vulkan using `tools/renderer_parity.py --renderer metal`.
+The first command checks module selection, MSAA, TAA, FSR 3 history on supported devices, HUD composition,
+pixel readback and textured geometry after simulated device loss in a hidden window without game data. It also
+compares Modern frames with and without an intermediate colour resolve and exercises both AO sizes.
+The comparison alternates renderers and checks the active renderer, resolution and quality settings.
+Add `--scene pok --scene pok_1x --scene pok_depth --scene pok_smooth` for a fixed daytime view in Plane of
+Knowledge with dithering off. The first uses Modern lighting with 4× MSAA.
+The middle two use Modern with MSAA and both kinds of shadows off, first without and then with the depth pre-pass.
+The last uses Smooth with MSAA off. The viewer draws flora only in Modern, so also compare the same view in the client.
+Keep the captures private. Also check a visible window, resizing, Retina scaling and presentation with vertical
+sync on and off.
 
 ## Experimental rendering options
 
@@ -1098,7 +1131,10 @@ in emitter order, so a seed draws the same particles however the work is split.
 
 #### Worker threads: scene recording
 
-With `display.parallel_record`, `render::SceneRecorder` makes each scene draw a job in a lane; a renderer's draws share
+Metal records inline into the open render encoder. It still uses workers for CPU preparation, including animation
+and particle quads.
+
+On Vulkan with `display.parallel_record`, `render::SceneRecorder` makes each scene draw a job in a lane. A renderer's draws share
 its lane (the characters, spawn boxes, target ring and isometric markers share one, as they read each other's data).
 At `begin_translucent` and before the name plates the lanes record at once, each in order on one thread into secondary
 command buffers, executed in job order, so draws and their order are unchanged. Each frame slot keeps a command pool
@@ -1488,6 +1524,9 @@ window's Depth Pre-pass (either UI pack) switches it from the next frame. The vi
   included); `zone.vert`'s position is `invariant`. Otherwise depths and edges would disagree between passes.
 - A draw for which that shader would decide nothing (no alpha test, no fading level of detail, no isometric cut this
   frame; `ZoneRenderer::depth_is_solid`) is drawn with no pixel shader, and all such draws go first.
+- In Modern, with or without the pre-pass, the same solid surfaces can use the build of `zone.frag` without
+  discards or sample mask writes (`zone_light.frag.spv`). Both light specializations are off, so it draws the full
+  colour. Motion targets, cutouts, fades, isometric cuts and the separate coarse light pass retain their own pipelines.
 - Zone geometry only: water stays out; objects, flora and characters keep their single pass.
 - The colour pass comes after the opaque objects, characters and spawn boxes (`ZoneRenderer::colour_after_opaque`):
   where they cover the zone, its equal test fails and the zone is not shaded there. Not where WLD details blend over
@@ -1946,10 +1985,10 @@ Direct3D 12 draws the same plants with the same shaders ("Direct3D 12" above). W
 plants give the temporal resolve no motion of their own.
 
 They take the terrain's colour with `*INHERITVERTEXCOLOR`, write depth in the scene's opaque part, shrink into the
-ground over the reach's last fifth, and cast no shadows. Drawn on the main thread (in the viewer, or inline in the
-client without `display.parallel_record`), the work is timed as frame sections: Vulkan's grass tiles, grass plants,
-grass upload and grass draw; Direct3D 12 and OpenGL time grass tiles and grass plants, their upload and draw being
-in the renderer module. With `display.parallel_record` the client records Vulkan grass on a worker and adds no grass
+ground over the reach's last fifth, and cast no shadows. With inline recording (in the viewer, on Metal, or on
+Vulkan without `display.parallel_record`), the work is timed as frame sections. Vulkan and Metal time grass tiles, grass plants,
+grass upload and grass draw. Direct3D 12 and OpenGL time grass tiles and grass plants. Their renderer modules handle
+upload and drawing. With `display.parallel_record` the client records Vulkan grass on a worker and adds no grass
 sections.
 
 **Bending** (Hailstone's own): a plant's top bends out and down from the feet of spawns in it, more the nearer: the
@@ -2057,7 +2096,7 @@ The lawn and the pictured plants take the shadows of the lamps and fires that ha
 by a campfire has its shadow on the grass as on the ground. The vertex shaders look the shadow up once a blade or
 plant, half a unit over its root (`plant_shadowed_light` in `shaders/lighting.glsl`), only for a light that has a
 shadow and reaches the plant. It fades out between 60 and 90 units from the camera, so no line shows where it ends.
-Vulkan only: Direct3D 12 and OpenGL have no light shadows, and their builds of the same shaders leave the lookup out.
+Vulkan and Metal include this lookup. Direct3D 12 and OpenGL have no light shadows and leave it out.
 
 Only the isometric camera's cut throws blade pixels away, so the lawn has two pipelines (`render::lawn_needs_cut`):
 without the cut its shader has no `discard`, and the card can hide blades behind blades before shading them. The
@@ -2269,7 +2308,7 @@ As the classic client, the loading screen stays until what it shows is built. Th
 are built before the zone-in ends (`load_zone`); some things only as the world is first drawn:
 
 - spawns' appearances, built on a worker thread, behind the loading screen with some of the frame's workers beside it
-  (Vulkan only; Worker threads), and put up a few milliseconds' worth a frame (`ActorRenderer::kBuildBudgetMs`; up to
+  (Vulkan and Metal, see Worker threads), and put up a few milliseconds' worth a frame (`ActorRenderer::kBuildBudgetMs`; up to
   `kLoadingBuildBudgetMs` behind the loading screen). A new visible spawn can use the placeholder box until its first appearance
   is installed. If two changes supersede the first outfit, a shared unarmed body finishes under the
   same budget while the latest equipment loads. This fallback never runs in the hands-only view.
@@ -2424,7 +2463,7 @@ and what plugins read come from the source meshes and keep every triangle.
 
 #### Far Smooth Ground is drawn coarser
 
-`render/ground_levels.h`. Vulkan and Direct3D 12; OpenGL and Metal draw level 0 (their zone is drawn as draws). Each
+`render/ground_levels.h`. Vulkan, Metal and Direct3D 12 use these levels. OpenGL draws level 0. Each
 128-unit block with refined ground carries its indices three times: Smooth Ground's full mesh (level 0) and two
 coarser levels of it (`assets::Zone::draw_terrain_levels`). Each frame a block takes the coarsest level that lies off
 level 0 by at most one rendered pixel (`HAILSTONE_GROUND_PIXELS`; 0 draws level 0 everywhere), going coarser only at
@@ -2446,8 +2485,8 @@ draws, at level 0.
 
 `render/ground_layers.h`, `zone.frag` `ground_layers`. A classic region's detail layers (docs/formats/wld.md, "Detail
 textures") used to be drawn over the ground, which worked out the light, the shadows and the haze of those pixels
-twice. With Vulkan and modern lighting the ground's pixel now mixes its layers' textures into its own and lights the
-result once. Light and haze scale and add the same for both, so the picture is the same but for rounding.
+twice. With Modern lighting on Vulkan and Metal the ground's pixel now mixes its layers' textures into its own and
+lights the result once. Light and haze scale and add the same for both, so the picture is the same but for rounding.
 
 - **Table:** an entry for each batch of a layer (its box, texture and scale), a storage buffer in set 3, binding 2.
 - **Vertices:** a corner names up to three entries in `uv2`, two whole numbers a float holds exactly, and their weights
@@ -2598,9 +2637,9 @@ triangles and draw calls.
 
 #### Hidden characters
 
-A character has about 25 draws, and one wholly behind a wall costs the GPU all of them. While the view stands still
-they are left out (Vulkan, modern lighting with the depth pre-pass, no MSAA, no temporal upscaler: its jitter moves
-the view each frame).
+A character has about 25 draws, and one wholly behind a wall costs the GPU all of them. While the view stands still,
+Vulkan and Metal skip those draws in Modern lighting with the depth pre-pass on and MSAA off. A temporal upscaler
+disables this optimization because its jitter moves the view each frame.
 
 - **The depth** (`render/depth_tiles.h`, `depth_tiles_pass.h`, `shaders/depth_tiles.comp`): while the view stands
   still, the pre-pass writes the same depth every frame. After 4 such frames, with at least 400 character draws and
@@ -2619,9 +2658,10 @@ the view each frame).
   stands wholly in front. With more than 4,096 such blocks (a forest) the zone has no test.
 - Shadows, names, targets, clicks, sounds and particles do not read the result.
 
-For developers, `HAILSTONE_HIDDEN_ACTORS`: `0` off; `count` tests and counts but draws everyone; `check` draws the
-hidden ones first inside an occlusion query, and logs an error if one of their samples shows and a line every 500
-frames checked. The count is in the performance window (Actors), the client's `bench-crowd:` line and the viewer's
+For developers, `HAILSTONE_HIDDEN_ACTORS=0` disables the test. With `count` the client counts hidden actors and
+draws everyone. With `check` it draws hidden actors first inside an occlusion query, logs an error if one of their
+samples shows and reports every 500 frames. Metal has no occlusion queries in this module and uses `count` for
+`check`. The count is in the performance window (Actors), the client's `bench-crowd:` line and the viewer's
 `crowd hidden:` line. The viewer's `--hold N` starts `--fly` and `--pan` after N frames, to look at a view that leaves
 its stop.
 
@@ -3031,7 +3071,9 @@ The zone's lights, the player's carried light and the spells cast shadows in the
   - The brightest score among lights sharing a shadow key competes for one slot. Each retains its own colour
     contribution. Keeping the slot preserves its original cube and fade when another member scores higher.
   - With characters, placed objects or animated scenery in a light's reach, they are drawn over the cache in the
-    slot's live cube each frame. Otherwise the shaders read the cache.
+    slot's live cube when its sphere can light the view. Outside the view, the live overlay and its copy can wait.
+    Cache builds and refreshes continue. The next visible frame restores the previously touched rectangles or the
+    entire cube if the cache changed. With no live casters the shaders read the cache.
   - **Copying back only what changed.** Each caster drawn into the live cube marks the texels its bounds can
     reach on that face, one texel more each way (`render::point_shadow_face_rect`, a rectangle a face). Outside
     those the live cube still holds the cache, so the next frame copies back only those rectangles before drawing
@@ -4695,7 +4737,7 @@ labels.
 | `display.baked_lamp_light` | 0 .. 300 | 100 | how strong the zone's lamps are, percent (Baked Lamp Light): the baked colour's lamps' part indoors and by night, and their real light on characters and in their pools; modern only |
 | `display.worker_threads` | -1, 0 .. 16 | -1 | frame's worker threads (Worker threads); -1 one fewer than hardware threads, at most 6; 0 none; start-up |
 | `display.particle_offscreen_hold` | 0, 1 | 1 | an actor out of view (or past 500 units in classic lighting) emits no particles of its own (Particles; a deliberate difference); 0 emits everywhere, as the original; start-up |
-| `display.parallel_record` | 0, 1 | 1 | scene and shadow layer draws recorded on worker threads into secondary command buffers (Worker threads); 0 on the main thread; start-up |
+| `display.parallel_record` | 0, 1 | 1 | Vulkan scene and shadow layer recording on workers in secondary command buffers (Worker threads). 0 records on the main thread. Metal always records inline. Read at start-up |
 | `display.smooth_ground` | 0, 1 | 1 | classic zone's ground drawn smooth and curved (Smoothed ground); zone load; viewer `--no-smooth-ground` |
 | `display.tree_detail` | 50 to 200 | 100 | how far replacement models (generated trees) keep nearer levels of detail, % of their own distances (Tree Detail Distance); viewer `--tree-detail` |
 | `display.target_ring_cues` | 0, 1 | 1 | target ring's sweep on a new target, pulse while attacking (Target Ring Cues; The target ring) |

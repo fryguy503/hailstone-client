@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Compare two local client builds in fixed 720p viewer scenes.
+"""Compare two local client builds in fixed 1280x720 viewer windows.
 
   python tools/renderer_parity.py --reference OLD --candidate NEW --game-dir EQ --out RESULTS
   python tools/renderer_parity.py --reference OLD --candidate NEW --game-dir EQ --out TIMED \
-      --renderer dx12 --scene hills --scene crowd --bench 1600 --repeat 3
+      --renderer metal --scene hills --scene crowd --bench 1600 --repeat 3
 
 Needs a GPU and a display. The reference uses its default Vulkan path, including
 clients predating --renderer. Each launch has an empty, disposable data folder.
+On Retina displays both builds must produce the same physical pixel dimensions.
 Open report.html in RESULTS to review captures and timings offline. The report
 uses relative links, so keep the scene folders and summary.json beside it.
 Keep RESULTS private. Screenshots contain art from the player's game folder.
@@ -15,7 +16,8 @@ summary.json records differences on the 0..255 RGB bytes. Percentiles and
 percentages use each pixel's largest absolute channel difference. Timings
 come from separate runs without screenshot readback. Compare on the same
 machine with the same assets. A positive time change means a slower candidate.
-Exit status 0 means the comparison finished, 2 means it was incomplete.
+Time and memory regressions use the nightly performance thresholds. Exit status
+0 means the comparison finished, 2 means it was incomplete.
 """
 
 import argparse
@@ -50,7 +52,10 @@ SCENES = {
 # Keep the default set comparable across all backends. Select the native feature
 # probes explicitly. The moving views exercise temporal history, not just resolve.
 DEFAULT_SCENES = tuple(SCENES)
+# Fixed overlook across the city. Standing at the zone origin puts the camera against a wall.
+POK = "--zone poknowledge --pos -220 -220 50 --look 45 -12 --time 12 --no-dither"
 SCENES.update({
+    "pok": POK, "pok_1x": POK, "pok_depth": POK, "pok_smooth": POK,
     "taa": SCENES["rain"] + " --pan 6",
     "fsr1": SCENES["harbor"] + " --pan 6",
     "fsr3": SCENES["harbor"] + " --pan 6",
@@ -60,7 +65,11 @@ SCENES.update({
     "crowd_still": SCENES["crowd"] + " --no-dither",
 })
 DEFAULT_OPTIONS = "--lighting modern --msaa 4 --shadows 2048"
+POK_1X = "--lighting modern --msaa 1 --shadows 0 --light-shadows 0"
 OPTIONS = {
+    "pok_1x": POK_1X,
+    "pok_depth": POK_1X + " --depth-prepass",
+    "pok_smooth": "--lighting smooth --msaa 1",
     "taa": "--lighting modern --msaa 1 --shadows 2048 --upscaler taa",
     "fsr1": "--lighting modern --msaa 1 --shadows 2048 --upscaler fsr1 --render-scale 67",
     "fsr3": "--lighting modern --msaa 1 --shadows 2048 --upscaler fsr3 --render-scale 67",
@@ -70,6 +79,10 @@ OPTIONS = {
 QUALITY = {"HAILSTONE_LIGHTING_PLUS": "1", "HAILSTONE_WORLD_LIGHT": "1", "HAILSTONE_WORLD_FX": "1"}
 ROLES = ("reference", "candidate")
 TITLES = {"hills": "Qeynos Hills", "harbor": "Oasis coastline", "water": "Shoreline",
+          "pok": "Plane of Knowledge · Modern, 4× MSAA",
+          "pok_1x": "Plane of Knowledge · Modern, MSAA and shadows off",
+          "pok_depth": "Plane of Knowledge · Modern, MSAA and shadows off, depth pre-pass on",
+          "pok_smooth": "Plane of Knowledge · Smooth, MSAA off",
           "rain": "Rain over Qeynos Hills", "crowd": "Bazaar crowd", "spell": "Spell at night",
           "fire": "Fire and bolt", "ui": "Game UI", "taa": "Rain · TAA in motion",
           "fsr1": "Coast · FSR 1 at 67% in motion",
@@ -91,7 +104,6 @@ NOTES = {"dx12": {
     "smaa": {"fallback": "An edge filter stands in for SMAA. The depth prepass and separate zone-light pass are omitted."},
     "plates": {"fallback": "The nameplate depth probe is unavailable. The scene omits the test plates."},
 }}
-NOTES["metal"] = NOTES["opengl"]  # the same scene shader and passes
 
 
 def probe_notes(renderer, scene):
@@ -107,9 +119,11 @@ def probe_html(entry):
 
 
 def renderer_note(renderer):
-    if renderer in ("opengl", "metal"):
-        name = {"opengl": "OpenGL", "metal": "Metal"}[renderer]
-        return (f"{name} is experimental. It has no hardware MSAA, TAA or upscaling: one sample and an edge filter. "
+    if renderer == "metal":
+        return ("Metal on macOS. Each run checks the selected renderer, Metal presentation "
+                "and the scene settings reported by both clients.")
+    if renderer == "opengl":
+        return ("OpenGL is experimental. It has no hardware MSAA, TAA or upscaling: one sample and an edge filter. "
                 "Sky, clouds and water are simpler.")
     if renderer != "dx12":
         return ""
@@ -156,9 +170,41 @@ def read_capture(path):
         image = probe_test.read_png(path)
     except (OSError, ValueError, IndexError, UnboundLocalError, struct.error, zlib.error) as error:
         raise ValueError("missing or unreadable screenshot") from error
-    if image[:2] != SIZE:
-        raise ValueError(f"expected {SIZE[0]}x{SIZE[1]}, got {image[0]}x{image[1]}")
+    # SDL reports window sizes in points on macOS. Keep the original pixels
+    # at either density. Resampling would mask real differences.
+    if image[:2] not in (SIZE, tuple(2 * side for side in SIZE)):
+        raise ValueError(f"expected a {SIZE[0]}x{SIZE[1]} window at 1x or 2x, got {image[0]}x{image[1]}")
     return image
+
+
+def check_renderer(text, renderer, role):
+    # Missing modules fall back to Vulkan with exit status zero. Require a
+    # positive identification even when a fallback produces a valid picture.
+    names = re.findall(r"(?:^|\[info\] )Renderer: ([a-z0-9_]+)$", text, re.MULTILINE)
+    presentation = "Metal presentation:" in text
+    if not names and role == "reference" and not presentation:
+        # Pre-module builds have no Renderer line and only support Vulkan.
+        if re.search(r"(?:^|\[info\] )GPU: .+ \(Vulkan \d+\.\d+\.\d+\)", text, re.MULTILINE):
+            return
+    if names != [renderer]:
+        raise ValueError(f"could not confirm renderer {renderer}")
+    if presentation != (renderer == "metal"):
+        raise ValueError(f"unexpected presentation path for {renderer}")
+
+
+def active_scene(text, scene):
+    # VkContext::set_scene_options logs the effective values after device
+    # limits, including the size before upscaling and any FSR 3 fallback.
+    matches = re.findall(r"(?:^|\[info\] )scene: (\d+x MSAA, upscaler (\w+), render scale "
+                         r"[\d.]+ \(\d+x\d+\), tonemap \d+, exposure [+-]?[\d.]+ EV, shadows \d+, "
+                         r"light shadows \d+ x \d+, grade [+-]?[\d.]+ / [\d.]+ / [\d.]+, SMAA \w+)$",
+                         text, re.MULTILINE)
+    if not matches:
+        raise ValueError("missing active scene settings")
+    settings, upscaler = matches[-1]
+    if scene in ("taa", "fsr1", "fsr3") and upscaler != scene:
+        raise ValueError(f"requested {scene} upscaler was unavailable")
+    return settings
 
 
 def benchmark(text, scene, frames):
@@ -185,7 +231,7 @@ def window_options():
     return {"startupinfo": info, "creationflags": subprocess.CREATE_NO_WINDOW}
 
 
-def launch(args, scene, role, repetition=0):
+def launch(args, scene, role, repetition=0, expected=None):
     phase = f"bench-{repetition:02d}" if repetition else "capture"
     folder = args.out / scene / phase / role
     folder.mkdir(parents=True)
@@ -218,13 +264,19 @@ def launch(args, scene, role, repetition=0):
                                         text=True, errors="replace", timeout=300, **window_options())
             if result.returncode:
                 raise ValueError(f"client exited with status {result.returncode}")
+            check_renderer(result.stdout, renderer, role)
+            settings = active_scene(result.stdout, scene) if args.renderer == "metal" else None
+            if settings:
+                print(settings, file=log)
+                if expected is not None and settings != expected:
+                    raise ValueError("active scene settings differ from the reference capture")
             if repetition:
                 row = benchmark(result.stdout, scene, args.bench)
                 print(" ".join(f"{k}={v}" for k, v in row.items()), file=log)
-                return row
+                return row, settings
             image = read_capture(shot)
             print(f"screen.png {image[0]}x{image[1]}", file=log)
-            return image
+            return image, settings
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             if isinstance(error, subprocess.TimeoutExpired):
                 reason = f"timeout after {error.timeout} seconds"
@@ -236,16 +288,21 @@ def launch(args, scene, role, repetition=0):
             raise ValueError(f"{tag} failed, {reason}") from error
 
 
-def timings(args, scene):
+def timings(args, scene, settings):
     runs = {role: [] for role in ROLES}
     for number in range(1, args.repeat + 1):
         for role in ROLES if number % 2 else reversed(ROLES):
-            runs[role].append(launch(args, scene, role, number))
+            row, _ = launch(args, scene, role, number, settings)
+            runs[role].append(row)
     medians = {role: perf_track.combine(rows) for role, rows in runs.items()}
     delta = {k: 100 * (medians["candidate"][k] / value - 1)
              for k, value in medians["reference"].items()
              if k.endswith("_ms") and value and k in medians["candidate"]}
-    return {"runs": runs, "medians": medians, "change_pct": delta}
+    label = f"viewer:{scene}"
+    history = [dict(row, scene=label) for row in runs["reference"]]
+    _, changes = perf_track.compare(history, label, medians["candidate"], window=args.repeat, least=1)
+    return {"runs": runs, "medians": medians, "change_pct": delta,
+            "regressions": [key for key, _, _ in changes]}
 
 
 REPORT_STYLE = """
@@ -310,7 +367,8 @@ def timing_table(bench):
         if not any(key in medians[role] for role in ROLES):
             continue
         time = key.endswith("_ms")
-        cells = [f'<th scope="row">{label}{" (ms)" if time else ""}</th>']
+        flag = ' <strong>Regression</strong>' if key in bench.get("regressions", ()) else ''
+        cells = [f'<th scope="row">{label}{" (ms)" if time else ""}{flag}</th>']
         for role in ROLES:
             value = medians[role].get(key)
             text = "—" if value is None else (f"{value:.3f}" if time else f"{value:g}")
@@ -398,7 +456,7 @@ def main(argv=None):
     parser.add_argument("--game-dir", required=True, type=Path, help="read-only asset folder")
     parser.add_argument("--out", required=True, type=Path, help="new or empty directory for report.html and captures")
     parser.add_argument("--renderer", default="vulkan",
-                        help="candidate renderer, vulkan (default), dx12, opengl or metal")
+                        help="candidate renderer, vulkan (default), metal (macOS), dx12 or opengl")
     parser.add_argument("--scene", type=str.lower, choices=SCENES, action="append",
                         help="repeat to select scenes (default: the eight cross-backend scenes)")
     parser.add_argument("--bench", type=int, metavar="N", help="also time N frames per run")
@@ -423,15 +481,24 @@ def main(argv=None):
         args.out.mkdir(parents=True, exist_ok=True)
         try:
             for scene in dict.fromkeys(args.scene or DEFAULT_SCENES):
-                stats = compare(*(launch(args, scene, role) for role in ROLES))
+                reference, settings = launch(args, scene, "reference")
+                if report["scenes"] and report["size"] != reference[:2]:
+                    raise ValueError("display density changed between captures")
+                report["size"] = reference[:2]
+                candidate, _ = launch(args, scene, "candidate", expected=settings)
+                stats = compare(reference, candidate)
                 entry = report["scenes"][scene] = {"image": stats}
+                if settings:
+                    entry["active_scene"] = settings
                 print(f"{scene} RGB MAE {stats['rgb_mae']:.4f}, max {stats['max_channel_difference']}, "
                       f"p95 {stats['p95']}, p99 {stats['p99']}, within 2 {stats['within_2_pct']:.3f}%")
                 if args.bench:
-                    entry["bench"] = timings(args, scene)
+                    entry["bench"] = timings(args, scene, settings)
                     for role, row in entry["bench"]["medians"].items():
                         print(f"{scene} {role} median mean {row['mean_ms']:.3f} ms, p95 {row['p95_ms']:.3f} ms, "
                               f"p99 {row['p99_ms']:.3f} ms")
+                    if entry["bench"]["regressions"]:
+                        print(f"{scene} above nightly thresholds: {', '.join(entry['bench']['regressions'])}")
             report["complete"] = True
         finally:
             for scene, entry in report["scenes"].items():

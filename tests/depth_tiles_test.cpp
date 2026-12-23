@@ -324,3 +324,10 @@ TEST_CASE("HAILSTONE_HIDDEN_ACTORS: its names") {
     CHECK(hidden_actors_named("check") == HiddenActors::Check);
     CHECK(hidden_actors_named("1") == HiddenActors::On);
 }
+
+TEST_CASE("Hidden characters: a renderer without occlusion queries still draws the actors under check") {
+    CHECK(hidden_actor_mode(HiddenActors::Check, false) == HiddenActors::Count);
+    CHECK(hidden_actor_mode(HiddenActors::Check, true) == HiddenActors::Check);
+    for (auto mode : {HiddenActors::Off, HiddenActors::On, HiddenActors::Count})
+        CHECK(hidden_actor_mode(mode, false) == mode);
+}

@@ -33,8 +33,7 @@ vec3 actor_listed_lamp(uint index, PointLightGpu lamp, vec3 p, vec3 normal, vec3
     if (lambert <= 0.0) return vec3(0.0);
     vec3 rgb = modern_light_pooled(lit.rgb, dist2, lamp.position_radius.w, lambert);
     int slot = lamp_shadows.entries[index];
-    return rgb * point_shadow_at(point_map, lighting.point_shadow_light, lighting.point_shadow_slot,
-                                 lighting.point_shadow_params, slot, lamp.position_radius, p, normal);
+    return rgb * point_shadow_at(point_map, lighting.point_shadow_params, slot, lamp.position_radius, p, normal);
 }
 
 // The summed lamps' light for a surface of normal `n` (unit length): the harmonics weighted by their basis at `n`

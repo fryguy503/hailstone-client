@@ -25,7 +25,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     const float brightness = input.brightness, haze_scale = input.haze_scale;
     glm::vec4 horizon_haze(0.0f); // the sky's blend into the haze (render::SkyFrame)
     std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge this frame (render/zone_fog.h)
-    // The last of Prepare after Wait (PerfUi::mark adds up): recording starts here.
+    // The last of Prepare after Begin frame (PerfUi::mark adds up): recording starts here.
     perf_ui_.mark(FramePhase::Prepare);
     if (!in_game && automation_) automation_->world_unavailable();
     const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's clz
@@ -364,6 +364,9 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         }
         vk_.gpu_mark(*f, "sky prepare (clouds)"); // as the zone viewer's
     };
+    // The same jittered view drives reflections, the water snapshot and the scene's draws.
+    const glm::mat4 proj = render::jittered(plain_proj, vk_.projection_jitter());
+    const glm::mat4 vp = proj * camera_.view();
     const auto prepare_reflection = [&] {
         // The temporal upscaler follows the plain camera (render/temporal.h); begin_scene hands it to the scene's
         // shaders for their own motion, so it is given first.
@@ -372,11 +375,18 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         // While it records in parallel, the laps below (frame_sections) time only the queuing ("... queued"); the
         // recording itself is in "scene record (opaque)" and "scene record".
         if (scene && modern && zone_renderer_)
-            zone_renderer_->prepare_reflection(*f, render::jittered(plain_proj, vk_.projection_jitter()) * camera_.view(),
+            zone_renderer_->prepare_reflection(*f, vp,
                                                camera_.position, sky_drawn ? sky_renderer_->cloud_shade() : VkDescriptorImageInfo{},
                                                actor_renderer_.get(), world_objects_ ? world_objects_->renderer() : nullptr);
     };
     const auto begin = [&] {
+        if (scene) {
+            const bool distant = in_game && modern && outdoor && horizon_hills_ &&
+                                 (!sky_renderer_ || sky_renderer_->has_atmosphere());
+            if (zone_renderer_) zone_renderer_->set_distant(distant);
+            if (flora_renderer_) flora_renderer_->set_distant(distant);
+            f->depth_only_snapshot = modern && (!zone_renderer_ || !zone_renderer_->water_in_view(vp));
+        }
         rec.begin_frame(*f, scene && parallel_record_);
         // The loading screen's backdrop is black (ui::loading_overlay's too, while the zone settles behind it).
         vk_.begin_scene(*f, screen_ == Screen::Loading ? glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)
@@ -409,16 +419,11 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     if (scene && modern && outdoor && input.show_sky) {
         render::Daylight sun = render::daylight(sky_hour, true, moon_phase_, blood_moon_);
         render::apply_storm(sun, weather_look_.storm);
-        glm::mat4 vp = camera_.projection(width, height, lit.far_plane) * camera_.view();
-        render::SunShafts shafts = render::sun_shafts_for(vp, sun.to_sun, sun.light * 0.35f);
+        render::SunShafts shafts = render::sun_shafts_for(plain_vp, sun.to_sun, sun.light * 0.35f);
         shafts.strength *= 1.0f - weather_look_.storm;
         vk_.set_sun_shafts(shafts);
     }
     if (scene) {
-        // The view as picking, the name plates and the map overlay take it; the scene is drawn through it moved by
-        // the temporal upscaler's jitter (none without it), which follows the plain one (render/temporal.h).
-        glm::mat4 proj = render::jittered(plain_proj, vk_.projection_jitter());
-        glm::mat4 vp = proj * camera_.view();
         // Each draw is a job of the scene recorder, in a lane by what it touches (render/scene_recorder.h): a
         // renderer's own draws in its lane; the characters, the spawn boxes and the markers, which ask the
         // character renderer's caches, in one. Nothing they read changes before rec.flush.
@@ -446,13 +451,6 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         const auto scene_pass = [&](const render::FrameInfo& fr, const char* name) {
             if (!rec.active()) vk_.gpu_pass(fr, name);
         };
-        // The land round an outdoor zone (render/horizon.h), under an open sky or none (not the planes' and
-        // Luclin's painted skies). Set before the first draw is queued: a queued draw runs at rec.flush and reads
-        // the zone renderer's state then.
-        const bool distant = in_game && modern && outdoor && horizon_hills_ &&
-                             (!sky_renderer_ || sky_renderer_->has_atmosphere());
-        if (zone_renderer_) zone_renderer_->set_distant(distant);
-        if (flora_renderer_) flora_renderer_->set_distant(distant);
         const auto draw_background = [&] {
             const char* const section = rec.active() ? "sky queued" : "sky";
             lap.begin(section);
@@ -623,7 +621,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             lap.begin("scene record (opaque)");
             rec.flush(*f); // the opaque world, before its copies are taken
             lap.mark("scene record (opaque)");
-            vk_.begin_translucent(*f, zone_renderer_ && zone_renderer_->water_in_view(vp));
+            vk_.begin_translucent(*f);
         };
         const auto foliage = [&] {
             if (rec.active()) lap.begin("flora queued"); // (drawn at once, it has the renderer's own "flora draw")

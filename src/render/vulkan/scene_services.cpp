@@ -20,7 +20,15 @@ namespace hailstone::render {
 
 SceneServices::SceneServices()
     : ui(ui::scene_services),
+#ifdef HAILSTONE_METAL_MODULE
+      // Third-party providers accept Vulkan handles. Leave the native
+      // device with the shared scene's built-in upscalers.
+      load_upscaler_setting([](std::string_view, const Path&, const Path&) -> std::unique_ptr<UpscalerProvider> {
+          return {};
+      }),
+#else
       load_upscaler_setting(render::load_upscaler_setting),
+#endif
       zone_render_options(render::zone_render_options),
       sync_point_shadows(render::sync_point_shadows),
       apply_point_shadows(render::apply_point_shadows),

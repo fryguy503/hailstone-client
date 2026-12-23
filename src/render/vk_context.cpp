@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/env.h"
+#include "core/frame_sections.h"
 #include "core/gpu_memory.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
@@ -27,6 +28,9 @@
 #include "render/frame_sync.h"
 #include "render/gpu_requirements.h"
 #include "render/gpu_shared_cache.h"
+#ifdef HAILSTONE_METAL_MODULE
+#include "render/metal/frame_time.h"
+#endif
 #include "render/scene_lighting.h"
 #include "render/swapchain_size.h"
 #include "render/pipeline_objects.h"
@@ -52,6 +56,7 @@ using glm::clamp;
 using glm::floatBitsToUint;
 using glm::ivec2;
 using glm::uintBitsToFloat;
+using glm::uvec4;
 using glm::vec2;
 using std::abs;
 using std::exp;
@@ -389,6 +394,11 @@ VkContext::VkContext(platform::VulkanWindowView window, bool validation,
             fallbacks_ = parsed.forced;
             if (fallbacks_.any()) log::warn("GPU fallbacks forced: {}", gpu_fallback_names(fallbacks_));
         }
+#ifdef HAILSTONE_METAL_MODULE
+        // Native Metal owns the queue and its drawables. The pass code below
+        // uses the module's private dispatch table without opening a loader.
+        create_metal_device(validation);
+#else
         if (auto loader = window_.loader())
             volkInitializeCustom(loader); // Use SDL's loader for a borrowed window or the bundled MoltenVK.
         else
@@ -415,6 +425,7 @@ VkContext::VkContext(platform::VulkanWindowView window, bool validation,
             else
                 drop_provider("it did not start");
         }
+#endif
         create_swapchain();
         create_frames();
         create_shadow_resources();
@@ -2659,7 +2670,10 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     }
 
     Frame& f = frames_[frame_index_];
-    wait_fence(f.in_flight, "vkWaitForFences (frame)");
+    {
+        const core::frame_sections::Timed wait(time_frame_waits_ ? "Frame fence" : nullptr);
+        wait_fence(f.in_flight, "vkWaitForFences (frame)");
+    }
     finish_readback(f.readback, true);
     if (device_lost_) return std::nullopt;
     // That fence was the frame kFramesInFlight before this one's: it and every frame before it are done.
@@ -2676,6 +2690,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     VkResult r = VK_SUCCESS;
     {
         const core::profile::Zone zone("vkAcquireNextImageKHR");
+        const core::frame_sections::Timed acquire(time_frame_waits_ ? "Acquire image" : nullptr);
         r = vkAcquireNextImageKHR(device_, swapchain_, kAcquireTimeout, f.image_available, VK_NULL_HANDLE, &image_index);
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -2703,6 +2718,12 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     pass_label_.reset(); // one left open went with an abandoned frame's commands (its buffer is reset)
     // The passes' GPU time: the slot's last frame is done (its fence above), so its timestamps are read, then the
     // slot starts again.
+#ifdef HAILSTONE_METAL_MODULE
+    if (const float ms = metal::begin_frame_timing(f.in_flight, f.cmd, time_frame_waits_); ms > 0.0f) {
+        gpu_sections_.assign(1, GpuSection{"Metal frame", ms});
+        ++gpu_sections_serial_;
+    }
+#else
     read_gpu_marks(frame_index_);
     if (gpu_timing_ && !gpu_queries_) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
@@ -2723,6 +2744,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
         gpu_started_[frame_index_] = true;
     }
     pass_counters_.begin_frame(f.cmd, frame_index_);
+#endif
     // The temporal upscaler's jitter for this frame: a cycle as long as the upscale asks (render/temporal.h).
     if (temporal()) {
         const float scale = static_cast<float>(scene_extent_.width) / static_cast<float>(std::max(view_extent_.width, 1u));
@@ -2783,7 +2805,7 @@ void VkContext::begin_scene(const FrameInfo& frame, const glm::vec4& clear_color
                           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     write_temporal_block(cmd);
-    begin_scene_rendering(cmd, false, clear_color);
+    begin_scene_rendering(frame, false, clear_color);
     scene_open_ = true;
 }
 
@@ -2820,7 +2842,8 @@ void VkContext::write_temporal_block(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier2(cmd, &dep);
 }
 
-void VkContext::begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color, bool last) {
+void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const glm::vec4& clear_color, bool last) {
+    VkCommandBuffer cmd = frame.cmd;
     scene_last_ = last;
     auto linear = [](float c) {
         return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
@@ -2835,9 +2858,13 @@ void VkContext::begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm:
     if (scene_msaa_.image) {
         if (last) color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         color.imageView = scene_msaa_.view;
-        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-        color.resolveImageView = scene_resolved_.view;
-        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        // A depth-only split reloads the multisampled colour directly. Only
+        // visible water needs a resolved copy before the final post pass.
+        if (last || !frame.depth_only_snapshot) {
+            color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+            color.resolveImageView = scene_resolved_.view;
+            color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
     } else {
         color.imageView = scene_resolved_.view;
     }
@@ -2907,7 +2934,8 @@ bool VkContext::after_zone_depth(const FrameInfo& frame, const DepthPass& pass) 
 }
 
 void VkContext::begin_translucent(const FrameInfo& frame, bool copy_color) {
-    copy_opaque_scene(frame, copy_color && scene_options_.modern_lighting, "opaque resolve, copies", true);
+    copy_opaque_scene(frame, copy_color && !frame.depth_only_snapshot && scene_options_.modern_lighting,
+                      "opaque resolve, copies", true);
 }
 
 bool VkContext::begin_depth_projectors(const FrameInfo& frame) {
@@ -2992,7 +3020,7 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
                       VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_sync.attachment.stages,
                       depth_sync.attachment.access, depth_sync.attachment.stages, depth_sync.attachment.access);
     if (!pass) end_debug_label(cmd);
-    begin_scene_rendering(cmd, true, glm::vec4(0.0f), last);
+    begin_scene_rendering(frame, true, glm::vec4(0.0f), last);
     if (!pass) opaque_depth_snapshot_ready_ = true;
     return true;
 }
@@ -3063,7 +3091,7 @@ bool VkContext::zone_light_pass(const FrameInfo& frame, const std::function<void
     // Under a temporal upscaler the scene's rendering has the motion and reactive targets too: kept the same way.
     keep_scene_motion(cmd);
     gpu_mark(frame, kZoneLightSection);
-    begin_scene_rendering(cmd, true, glm::vec4(0.0f), false);
+    begin_scene_rendering(frame, true, glm::vec4(0.0f), false);
     return true;
 }
 

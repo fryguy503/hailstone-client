@@ -45,10 +45,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/_deps/*-src
-          key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/MetalShaders.cmake') }}
 
       - name: Install tools
-        run: brew install ninja glslang
+        run: |
+          brew install ninja glslang
+          if [[ "$METAL" == ON ]] && ! xcrun --sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=$METAL
@@ -57,19 +61,30 @@ jobs:
         id: build
         run: cmake --build build -- -k 0 # every error in one run
 
-      # No game folder or recorded vectors here: the tests that need them pass without checking anything.
-      - name: Test
-        run: build/hailstone_tests
+      # The virtual GPU may lack the features required by the full scene.
+      - name: Exercise the native renderer when the runner exposes Metal
+        if: env.METAL == 'ON'
+        run: |
+          supported=$(xcrun swift -e '
+            import Metal
+            let device = MTLCreateSystemDefaultDevice()
+            print(device?.supportsFamily(.apple7) == true && device?.argumentBuffersSupport == .tier2)
+          ')
+          if [[ "$supported" == true ]]; then
+            MTL_DEBUG_LAYER=1 HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" \
+              build/hailstone_tests -tc="Metal renderer:*"
+          else
+            echo "No compatible Metal GPU on this runner. Skipping GPU tests."
+          fi
 
-      # In a hidden window, with Metal's own API checks. The runner's GPU is a virtual one, so a failure here is worth
-      # reading but does not fail the build.
-      - name: Try the Metal renderer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.METAL == 'ON' }} # also when a test above failed
-        continue-on-error: true
-        env:
-          HAILSTONE_TEST_RENDERER: metal
-          MTL_DEBUG_LAYER: 1
-        run: build/hailstone_tests -tc="Portable renderer GPU*"
+      # Report the suite separately even if the drawing check failed. No game files or recorded vectors here.
+      - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # File lock tests reject symlinked ancestors in the system temp path.
+          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
+          export TMPDIR="$(cd "$scratch" && pwd -P)"
+          build/hailstone_tests
 
       - name: Install
         run: cmake --install build --prefix dist/hailstone
@@ -89,6 +104,14 @@ jobs:
       # Every library the client and its renderers load is the system's or one beside it.
       - name: Check the binaries' libraries
         run: |
+          if [[ "$METAL" == ON ]]; then
+            test -s dist/hailstone/shaders/hailstone.metallib
+            module=dist/hailstone/renderers/hailstone_metal.dylib
+            otool -L "$module" | grep -F '/Metal.framework/'
+            if otool -L "$module" | grep -Ei 'moltenvk|vulkan'; then
+              echo "Unexpected Vulkan dependency in Metal module"; exit 1
+            fi
+          fi
           for binary in dist/hailstone/hailstone dist/hailstone/renderers/*.dylib; do
             otool -L "$binary"
             if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/|@loader_path/)'; then
