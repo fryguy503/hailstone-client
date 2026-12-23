@@ -263,6 +263,8 @@ class Runs(unittest.TestCase):
         self.assertEqual(len(pok), 8)
         for cmd in pok:
             self.assertIn(parity.POK, cmd)
+            self.assertIn("--pos -220 -220 50 --look 45 -12", cmd)
+            self.assertNotIn("--stand", cmd)
         for mode in ("modern --msaa 4", "smooth --msaa 1"):
             self.assertEqual(sum(f"--lighting {mode}" in cmd for cmd in pok), 2)
         modern = [cmd for cmd in pok if "--lighting modern --msaa 1 --shadows 0 --light-shadows 0" in cmd]

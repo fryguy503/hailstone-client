@@ -52,7 +52,8 @@ SCENES = {
 # Keep the default set comparable across all backends. Select the native feature
 # probes explicitly. The moving views exercise temporal history, not just resolve.
 DEFAULT_SCENES = tuple(SCENES)
-POK = "--zone poknowledge --pos 0 0 500 --stand --look 45 -9 --time 12 --no-dither"
+# Fixed overlook across the city. Standing at the zone origin puts the camera against a wall.
+POK = "--zone poknowledge --pos -220 -220 50 --look 45 -12 --time 12 --no-dither"
 SCENES.update({
     "pok": POK, "pok_1x": POK, "pok_depth": POK, "pok_smooth": POK,
     "taa": SCENES["rain"] + " --pan 6",

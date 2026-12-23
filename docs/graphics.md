@@ -136,7 +136,9 @@ pixel readback and textured geometry after simulated device loss in a hidden win
 compares Modern frames with and without an intermediate colour resolve and exercises both AO sizes.
 The comparison alternates renderers and checks the active
 renderer, resolution and quality settings. Add `--scene pok --scene pok_1x --scene pok_depth --scene pok_smooth`
-for a fixed daytime view in Plane of Knowledge with dithering off. The first uses Modern lighting with 4× MSAA.
+for a fixed daytime view across Plane of Knowledge from above the rooftops, with dithering off.
+Use the same viewpoint in both builds. Standing at the zone origin can hide most of the scene behind a wall.
+The first uses Modern lighting with 4× MSAA.
 The middle two use Modern with MSAA and both kinds of shadows off, first without and then with the depth pre-pass.
 The last uses Smooth with MSAA off. The viewer draws flora only in Modern, so also compare the same view in the client.
 Keep the captures private. Also check a visible window, resizing,
