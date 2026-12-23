@@ -924,7 +924,7 @@ TEST_CASE("mock server: a pending world zone assignment replays EnterWorld after
 TEST_CASE("mock server: quitting character selection notifies World before closing") {
     Rig rig;
     REQUIRE(rig.to_character_select());
-    std::jthread quit([&] { rig.conn.quit_character_select(); });
+    std::thread quit([&] { rig.conn.quit_character_select(); });
     const bool received = test::pump([&] { rig.server.poll(); }, [&] {
         return rig.server.world.client_disconnected() && std::ranges::any_of(rig.server.world_log, [](const AppPacket& p) {
             return p.opcode == kOpQuitCharacterSelect && p.data.empty();
