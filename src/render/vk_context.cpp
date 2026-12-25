@@ -2889,8 +2889,9 @@ void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const g
     // The opaque world's samples were resolved when its rendering ended (end_scene_rendering): the rest is drawn over
     // the resolved targets, with one sample. Its pipelines have that state too (render/metal/native.h single_sample).
     const bool multisampled = scene_msaa_.image && !(last && load && draws_tile_part(tile_part::kEarlyResolve));
-    // Which rendering is the first one's last use of the samples is known only at its end, so it can always resolve.
-    const bool resolves = true;
+    // Whether anything reads the resolved colour is known only at the end (end_scene_rendering), so it can always
+    // resolve. Without that part, as below.
+    const bool resolves = draws_tile_part(tile_part::kEarlyResolve) || last || !frame.depth_only_snapshot;
     metal::name_pass(cmd, last ? "scene, see-through" : load ? "scene, after a split" : "scene");
 #else
     const bool multisampled = scene_msaa_.image != VK_NULL_HANDLE;

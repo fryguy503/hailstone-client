@@ -84,8 +84,9 @@ public:
     virtual void set_pushers(std::span<const glm::vec4> pushers);
 
     // The plants within reach() of `camera`, nearest tiles first, opaque, just after VkContext::begin_translucent
-    // (its depth copy holds the ground without them, for the target ring) and before the water. `lighting`: the frame's (modern: lit in the shaders with the sun's shadow, the
-    // sky, the lamps and the haze; classic: the scene's ambient and sun). Returns how many were drawn.
+    // (its depth copy holds the ground without them) and before the water; on Metal in the modern lighting just before
+    // it, while the scene still has its samples (docs/graphics.md "Tile memory"). `lighting`: the frame's (modern: lit
+    // in the shaders with the sun's shadow, the sky, the lamps and the haze; classic: the scene's ambient and sun). Returns how many were drawn.
     // `sections`: time the parts in the main thread's frame sections (off where a recording worker calls it).
     virtual std::uint32_t draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
                                double seconds, const SceneLighting& lighting, bool modern, bool sections = true);

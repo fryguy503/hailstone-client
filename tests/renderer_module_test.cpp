@@ -575,7 +575,7 @@ static void check_tile_memory(const char* name) {
     const auto view_proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f) *
                            glm::lookAtRH(eye, glm::vec3(0, 2, 2.5f), glm::vec3(0, 0, 1));
     game::SceneLight scene;
-    const auto night = daylight(0.0f, true);
+    const auto night = render::daylight(0.0f, true); // macOS's time.h has a daylight too
     const std::array lamps{game::LightSource{zone.lights[0].position, zone.lights[0].color, zone.lights[0].radius}};
     SceneOptions settings;
     settings.modern_lighting = true;

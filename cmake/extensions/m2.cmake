@@ -150,13 +150,15 @@ if(HAILSTONE_M2)
     endif()
   endforeach()
   # The scripts that run them for a pack's pictures (docs/m2-models.md "Race images", "Item images", "Spell images")
-  # go beside them, so a client's tools/ folder holds them all; copied again whenever m2races, m2items or m2spells is
-  # built.
+  # go beside them, so a client's tools/ folder holds them all; looked at again whenever m2races, m2items or m2spells
+  # is built. One target copies them for all three: copies by each tool at once got in each other's way.
   set(HAILSTONE_M2_SCRIPTS tools/m2_images.py tools/m2_create_race_images.py tools/m2_create_item_images.py
                            tools/m2_create_spell_images.py)
   list(TRANSFORM HAILSTONE_M2_SCRIPTS PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
+  add_custom_target(hailstone_m2_scripts
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_TREE_DIR}/tools
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HAILSTONE_M2_SCRIPTS} ${HAILSTONE_TREE_DIR}/tools)
   foreach(tool m2races m2items m2spells)
-    add_custom_command(TARGET ${tool} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HAILSTONE_M2_SCRIPTS} $<TARGET_FILE_DIR:${tool}>)
+    add_dependencies(${tool} hailstone_m2_scripts)
   endforeach()
 endif()

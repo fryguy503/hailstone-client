@@ -226,7 +226,9 @@ Short entries stay on one line.
     only drivers that report one can recover from it.
 
 - **Metal** `player`
-  - Image quality and frame times compared with Vulkan remain unverified on Apple Silicon.
+  - Image quality and frame times compared with Vulkan remain unverified on Apple Silicon. What each part of the drawing
+    for tile memory saves there is an estimate from the general rules of such GPUs and from a virtual machine's GPU;
+    `/debug_perf_gather` on a Mac settles it.
   - Run the Metal GPU test with API validation, then compare the same views and settings with
     `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check Retina resizing, full screen, zoning, water, shadows,
     crowds, temporal effects, cached UI and recovery with `/debug_gpulost`. In Modern, compare one and three clients

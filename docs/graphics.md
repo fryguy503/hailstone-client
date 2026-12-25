@@ -293,7 +293,7 @@ bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metalli
 
 The device must support the Apple 7 GPU family and tier 2 argument buffers for the scene's texture arrays.
 The module uses the existing inline recording and fixed-count indirect draw paths. Secondary command
-recording, compact indirect counts, ray queries, variable rate shading, per-pass GPU timestamps, external
+recording, compact indirect counts, ray queries, variable rate shading, external
 upscaler providers and cross-process GPU sharing are unavailable. The scene uses raster lighting and built-in
 upscalers. Image quality and performance relative to Vulkan still need measurements on a Mac.
 
@@ -309,10 +309,39 @@ and zone viewer check water visibility before drawing. When only opaque depth is
 samples and resolve colour at the end of the scene. Visible water still gets the intermediate colour resolve too.
 
 Metal delays opening a depth-only pass that would just load and store the same shadow layer until a draw needs it.
-Empty faces keep their cached depth. Clears and resolves still run. In `/perf`, compare the **Metal frame** row
-under **GPU passes** with **Frame fence** and **Acquire image** under **Frame sections**. The existing completion
-handler reads the GPU start and end times of the frame command buffer when timing is enabled. No extra queue
-submission or wait is needed.
+Empty faces keep their cached depth. Clears and resolves still run.
+
+**GPU times.** `/perf` shows a row for each pass under **GPU passes** (`render/metal/pass_times.h`), read from counter
+samples at the ends of each encoder's stages. Apple's GPUs run one pass's vertices beside another's pixels, so every
+moment counts once: for the first pass that was drawing pixels then (or computing, or copying), else for the first that
+was working on vertices ("<pass>: vertices"), else as "waiting between passes". The rows add up to the frame. A GPU that
+cannot sample its clock there (a virtual machine's) gives one **Metal frame** row, the time of the frame's command
+buffer. Compare either with **Frame fence** and **Acquire image** under **Frame sections**. The encoders carry the same
+names in Xcode's captures. Nothing is sampled while the timing is off, and no extra queue submission or wait is needed.
+
+#### Tile memory
+
+Apple's GPUs draw a rendering tile by tile in memory on the chip. Three things follow that a desktop GPU does not have:
+samples cost memory traffic only when a rendering stores or loads them, a solid surface hides what is behind it before
+anything is shaded (but only with a pixel shader that neither discards nor writes a sample mask), and every rendering has
+a price of its own. `DeviceCaps::tile_memory` (Metal's module; any GPU with `HAILSTONE_GPU_FALLBACKS=tile-memory`, but
+for the first part) draws for that, in four parts (`render/scene_options.h` `tile_part`):
+
+| Part | What it does |
+| --- | --- |
+| `early_resolve` | With MSAA, the scene's last split (`begin_translucent`) resolves the samples and goes on with one: water, glass, particles and the haze draw into the resolved picture. The samples are then never stored, 400 MB each way at 4K with 4x. What is drawn after the split has unsmoothed edges of its own; what it is drawn over is smooth. The grass is drawn before the split, so its blades stay smooth, and so the water's copies of the scene hold it. Metal alone (`single_sample` in `render/metal/pipelines.mm` makes a multisampled pipeline's one-sample twin). |
+| `solid_shaders` | Characters' and objects' parts without an alpha test use builds of their shaders without discard and sample mask (`actor_solid.frag`, `object_solid.frag`), and none at all into the shadow maps. They are drawn first, then the parts with an alpha test. Not with the scene's motion (TAA, FSR 3.1), nor, for objects, under the isometric camera's cut. |
+| `cutout_prepass` | With MSAA, the depth pre-pass is left to the zone's cut-outs, inside the opaque phase (`zone_cutout_prepass`): solid ground, the cut-outs' depth, their colour over it. With one sample the whole pre-pass stays. |
+| `layered_cubes` | The faces of the lamps' shadow cubes drawn in a frame are one rendering with a layer a face (`VkContext::begin_point_shadow_layers`, `*_point_shadow_layer.vert`), not one each. The live cubes' copies of their caches all come before it. |
+
+Whatever the parts, a multisampled rendering that is split decides what it stores at its end (`render/metal/sample_pass.h`):
+the samples only if the next rendering loads them, a colour resolve only if someone reads it. The one split left with
+MSAA is before the target ring and scripts' decals (`begin_depth_projectors`: "world before projectors"), which need the
+ground's depth without the characters.
+
+`/debug_tile_memory` switches the parts off and on in play, and `/debug_perf_gather` measures the frame without each
+(docs/dev-ui.md). `tests/renderer_module_test.cpp` draws a room without them and with each and compares the pictures;
+`HAILSTONE_TEST_PICTURES=<folder>` keeps them.
 
 **Building and checking.** The macOS build enables `HAILSTONE_RENDER_METAL` by default for arm64 only.
 Use `-DHAILSTONE_RENDER_METAL=OFF` to leave it out. Building the module needs Xcode's Metal toolchain.
@@ -826,7 +855,8 @@ a weaker GPU would run. Its words, separated by commas or spaces:
 | `no-update-after-bind` | `DeviceCaps::update_after_bind` off: the texture arrays' plain sets and their lower limits. | |
 | `no-independent-blend` | `DeviceCaps::independent_blend` off: no scene motion or reactive mask beside the colour. | |
 | `no-shading-rate` | `DeviceCaps::shading_rate` off: `VK_KHR_fragment_shading_rate` is not enabled, so the zone's light stays in its colour pass. | |
-| `all` | Every word above but `depth-d24`. | |
+| `tile-memory` | `DeviceCaps::tile_memory` on: the scene is drawn as for Apple's GPUs ("Tile memory"), to compare its picture. | The early resolve is Metal's alone, and a GPU without tile memory shows no gain. |
+| `all` | Every word above but `depth-d24` and `tile-memory` (another way to draw, not something missing). | |
 
 The log names what is forced (`GPU fallbacks forced: ...`) and the depth format taken. Draw them under the validation
 layers with the zone viewer, for example:
@@ -1557,6 +1587,7 @@ window's Depth Pre-pass (either UI pack) switches it from the next frame. The vi
 - In Modern, with or without the pre-pass, the same solid surfaces can use the build of `zone.frag` without
   discards or sample mask writes (`zone_light.frag.spv`). Both light specializations are off, so it draws the full
   colour. Motion targets, cutouts, fades, isometric cuts and the separate coarse light pass retain their own pipelines.
+- On a GPU with tile memory and MSAA only the cut-outs are drawn twice ("Tile memory").
 - Zone geometry only: water stays out; objects, flora and characters keep their single pass.
 - The colour pass comes after the opaque objects, characters and spawn boxes (`ZoneRenderer::colour_after_opaque`):
   where they cover the zone, its equal test fails and the zone is not shaded there. Not where WLD details blend over

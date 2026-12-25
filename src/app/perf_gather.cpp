@@ -34,7 +34,8 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles) {
             {"tile memory: every part off", {}, 0, false, ZoneLightForce::Auto, render::tile_part::kAll}};
         for (const auto& [name, part] : render::tile_part::kNames)
             parts.push_back({std::format("tile memory: {} off", name), {}, 0, false, ZoneLightForce::Auto, part});
-        parts.push_back({"Render scale: 50 %", {{"render_scale", 50}}, 0, false});
+        // With the upscaler off the scale is not read (ClientApp::apply_scene_options): FSR 1, which needs no restart.
+        parts.push_back({"Render scale: 50 % (FSR 1)", {{"upscaler", 1}, {"render_scale", 50}}, 0, false});
         steps.insert(steps.begin() + 1, std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
     }
     if (module) {

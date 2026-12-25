@@ -1,48 +1,56 @@
 name: Metal check
-on:
-  push:
-    branches: ['metal-perf-check']
-concurrency:
-  group: metal-check
-  cancel-in-progress: true
-permissions:
-  contents: read
+on: { push: { branches: [metal-perf-check] } }
+permissions: { contents: read }
+concurrency: { group: metal-perf-check, cancel-in-progress: true }
 jobs:
   check:
     runs-on: macos-15
     timeout-minutes: 90
+    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
         with:
           path: build/_deps/*-src
           key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/MetalShaders.cmake') }}
+      - uses: actions/cache/restore@v6
+        with: { path: .ccache, key: "ccache-${{ github.run_id }}", restore-keys: ccache- }
       - name: Install tools
         run: |
-          brew install ninja glslang
+          brew install ninja glslang ccache
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: The runner's GPU has no Apple 7 family, but the rest
         run: |
           sed -i '' 's/!\[gpu supportsFamily:MTLGPUFamilyApple7\] || //' src/render/metal/device.mm
           git diff --stat
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON
+        run: |
+          echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
       - name: Compile the Metal sources
         run: |
           objects=$(ninja -C build -t targets all | grep -E 'src/render/metal/[a-z_]+\.mm\.o: ' | cut -d: -f1)
-          echo "$objects"
+          echo "$objects"; test -n "$objects"
           ninja -C build -k 0 $objects
       - name: Build the renderer and the tests
-        run: cmake --build build --target hailstone_tests hailstone -- -k 0
+        run: cmake --build build --target hailstone_tests -- -k 0
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() }}
+        with: { path: .ccache, key: "ccache-${{ github.run_id }}" }
       - name: Draw
         run: |
           mkdir pictures
           export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/pictures"
-          MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog MTL_DEBUG_LAYER_WARNING_MODE=nslog build/hailstone_tests -tc="Metal*,Renderer module*,Tile memory*" 2>&1 | tee pictures/metal.log | tail -150
-          build/hailstone_tests -tc="Vulkan renderer: the parts*,Vulkan renderer: objects*" 2>&1 | tail -40 || true
+          MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog MTL_DEBUG_LAYER_WARNING_MODE=nslog \
+            build/hailstone_tests -s -tc="Metal*,Renderer module*,Tile memory*" > pictures/metal.log 2>&1 || failed=1
+          grep -v "SUCCESS\|^$" pictures/metal.log | tail -120
+          test -z "$failed"
+      - name: Time
+        if: ${{ !cancelled() }}
+        run: |
+          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/pictures"
+          HAILSTONE_TEST_TIMING=metal build/hailstone_tests -tc="Tile timing" 2>&1 | tee pictures/timing.log
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
-        with:
-          name: metal-check
-          path: pictures
-          retention-days: 3
+        with: { name: metal-check, path: pictures, retention-days: 3 }
