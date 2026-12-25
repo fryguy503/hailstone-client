@@ -5,6 +5,7 @@
 - Metal (experimental): the performance window lists the graphics chip's time for each pass, as with Vulkan, instead of one row for the whole frame.
 - Metal (experimental): fewer hitches and quicker starts. Compiled shaders are kept between runs (in the `cache` folder), and the rest are compiled in the background instead of while the game waits.
 - Metal (experimental): the graphics chip moves much less through memory each frame: the fog past a zone's edge, the glow of bright things and the target's ring no longer take passes of their own over the whole screen. Selecting a target now costs next to nothing.
+- Metal (experimental): plain ground and walls are drawn by a slimmer shader, which can take half the time.
 - The log and `/debug_perfdump` tell whether vertical sync is on and whether a frame waits for the graphics chip or for the display.
 - Spell Info: on a multiclass server, the window also shows the level, skill and mana cost of spells from your other classes, with the same level as the spell book.
 - Scripts and macros: `${Spell[...].Category}` gives the category's name ("Heals", "Disciplines"), as in MacroQuest, instead of its number; `CategoryID` gives the number. E3Next's **Add from catalog** lists spells, discs and AAs by their categories' names again, and its checks on heal and discipline categories work.

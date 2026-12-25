@@ -19,6 +19,7 @@
 #include "render/scene_lighting.h"
 #include "render/shadows.h"
 #include "render/zone_build.h"
+#include "render/zone_surface.h"
 
 namespace hailstone::render {
 
@@ -63,6 +64,19 @@ std::uint32_t zone_draw_flags(const ZoneDraw& d, bool unlit_view, std::uint32_t 
 // Draw `d`'s push block at scene time `time_ms` (its animated texture's frame), its level of detail's band scaled by
 // `lod_scale`, its height map only with `relief`.
 ZonePush zone_push(const ZoneDraw& d, std::uint32_t flags, std::uint64_t time_ms, float lod_scale, bool relief);
+
+// What zone.frag's plain build leaves out (its kRareSurface): a water, lava or land surface, the EQG materials' maps
+// and highlights, the classic relief.
+inline constexpr std::uint32_t kRareSurface =
+    zone_flags::kUnlit | zone_flags::kWaterSurface | zone_flags::kLavaSurface | zone_flags::kWaterCopies |
+    zone_surface::kNormalMap | zone_surface::kSpecular | zone_surface::kReflective | zone_surface::kPackedNormal |
+    zone_surface::kGlow | zone_surface::kAdditiveGlow | zone_surface::kMplCoverage | zone_flags::kLandSplat |
+    zone_surface::kClassicRelief;
+// Whether a draw with these push constants is one the plain build shades as the full one does (zone.frag
+// kPlainSurface), in the modern lighting without weather.
+inline bool zone_plain_surface(const ZonePush& pc) {
+    return pc.tex2.y == 0 && (pc.tex2.z & kRareSurface) == 0 && pc.tex2.w == 0 && pc.params.w < 0.5f;
+}
 
 // The modern lighting's water: drawn blended, after the opaque scene.
 inline bool zone_modern_water(const ZoneDraw& d, bool modern) { return modern && d.liquid == ZoneLiquid::Water; }

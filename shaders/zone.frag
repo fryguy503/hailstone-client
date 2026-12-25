@@ -97,6 +97,14 @@ layout(constant_id = 3) const bool kLightFetched = false;
 #ifdef HAILSTONE_TILE
 #define GROUND_RINGS_SET 2
 #include "ground_rings.glsl"
+
+// The plain surfaces' pipelines (render/zone_draw_plan.h zone_plain_surface): the classic effect lit in the modern
+// lighting with none of kRareSurface, no texture pack's maps, no height map and no weather, which most of a zone's
+// pixels are. The compiler leaves out what they cannot reach. The same picture as without it.
+layout(constant_id = 5) const bool kPlainSurface = false;
+#define SURFACE(plain, any) (kPlainSurface ? (plain) : (any))
+#else
+#define SURFACE(plain, any) (any)
 #endif
 
 const uint kUnlit = 1u;
@@ -1154,6 +1162,11 @@ vec3 classic_detail(vec3 base, uint kind, uint slot, vec2 uv) {
     return clamp(base * (1.0 + amount * (lift + detail)), 0.0, 1.0);
 }
 
+#ifdef HAILSTONE_TILE
+const uint kRareSurface = kUnlit | kWaterSurface | kLavaSurface | kWaterCopies | kNormalMap | kSpecular | kReflective |
+                          kPackedNormal | kGlow | kAdditiveGlow | kMplCoverage | kLandSplat | kClassicRelief;
+#endif
+
 void main() {
 #ifndef HAILSTONE_ZONE_LIGHT
     // The isometric camera's cut (game/iso_occlusion.h). The depth pre-pass (zone_depth.frag) must discard every pixel
@@ -1168,20 +1181,20 @@ void main() {
     int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_flat.x, pc.extra3, gl_FragCoord.xy);
     if (!kLightOnly && lod_samples == 0) discard;
 #endif
-    uint mode = pc.tex2.y;
-    uint flags = pc.tex2.z;
-    bool unlit = (flags & kUnlit) != 0u;
+    uint mode = SURFACE(0u, pc.tex2.y);
+    uint flags = SURFACE(pc.tex2.z & ~kRareSurface, pc.tex2.z);
+    bool unlit = SURFACE(false, (flags & kUnlit) != 0u);
 #ifdef HAILSTONE_ZONE_LIGHT
     // Both users of this build draw only opaque Modern scenery (in_depth_prepass). Leave the blended
     // materials out so the solid pipeline does not carry the water march or its scene texture bindings.
     g_modern = true;
 #else
-    g_modern = scene.params.x > 0.5;
+    g_modern = SURFACE(true, scene.params.x > 0.5);
 #endif
     float len = length(v_normal);
     vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
     v_uv = v_uv_in;
-    uint height_slot = uint(pc.params.w + 0.5);
+    uint height_slot = SURFACE(0u, uint(pc.params.w + 0.5));
     if (height_slot != 0u && g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u)
         relief(height_slot, n);
     // The EQG materials' normal maps (modern): on the mesh's tangent frame (assets/mesh_tangents.h), or where its
@@ -1192,7 +1205,8 @@ void main() {
     vec4 surface = has_surface && (g_modern || (flags & kGlow) != 0u) ? tex(pc.tex.y, v_uv) : vec4(0.5, 0.5, 1.0, 1.0);
     if (g_modern && has_surface) n = mapped_normal(n, surface, packed_surface);
     // A texture pack's maps, on the classic effect in the modern lighting.
-    uint normal_slot = pc.tex2.w & 0xffffu, rough_slot = pc.tex2.w >> 16;
+    uint pack_maps = SURFACE(0u, pc.tex2.w);
+    uint normal_slot = pack_maps & 0xffffu, rough_slot = pack_maps >> 16;
     bool mapped = g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u;
     vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv_in, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
     if (enhanced() && pc.params.x > 0.0 && normal_slot != 0u)
@@ -1440,7 +1454,7 @@ void main() {
             color = lit(t.rgb) * cavity;
         alpha = t.a;
         // The sun's or moon's highlight, shadowed, by the sky's share of the light (v_color.a).
-        if (mapped && pc.tex2.w != 0u) {
+        if (mapped && pack_maps != 0u) {
             vec3 V = normalize(scene.camera_pos.xyz - v_world);
             float roughness = rough_slot != 0u ? mix(0.5, 1.0, tex(rough_slot, v_uv).r) : 0.85;
             if (enhanced()) {
@@ -1467,6 +1481,7 @@ void main() {
     if (g_modern && !unlit && mode == 0u && (flags & (kSpecular | kReflective)) != 0u)
         color += surface_shine(n, flags, zone_surface_gloss(surface, packed_surface, pc.extra.y));
     if (g_modern && !unlit && (flags & (kWaterSurface | kLavaSurface)) == 0u && mode != 2u && mode != 3u &&
+        SURFACE(false, true) &&
         (scene.weather.x > 0.0 || scene.weather.y > 0.0 || scene.weather.w > 0.0))
         color = weathered(color, n, pc.params.x > 0.0);
     if (scene.detail.w > 0.0 && !unlit && pc.params.x <= 0.0 && n.z > 0.62 &&

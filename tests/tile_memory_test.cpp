@@ -141,6 +141,43 @@ TEST_CASE("Tile memory: /debug_tile_memory turns its parts over by name") {
     CHECK(unknown == "bogus, nope");
 }
 
+// The plain build of zone.frag has no code for what kRareSurface names, so a draw with any of it must not get that build,
+// and the shader's mask must be this one.
+TEST_CASE("Tile memory: only the zone's plain surfaces get the plain build") {
+    ZoneDraw d;
+    const auto plain = [&](std::uint32_t flags = 0) { return zone_plain_surface(zone_push(d, flags, 0, 1.0f, true)); };
+    CHECK(plain());
+    CHECK(plain(zone_flags::kNoFog | zone_flags::kGroundLayers | zone_surface::kTimber | zone_surface::kNaturalGround));
+    for (std::uint32_t bit = 1; bit != 0; bit <<= 1)
+        if ((kRareSurface & bit) != 0) CHECK_FALSE(plain(bit));
+    d.maps = 7; // a texture pack's normal map
+    CHECK_FALSE(plain());
+    d.maps = 0;
+    d.height_slot = 3;
+    CHECK_FALSE(plain());
+    CHECK(zone_plain_surface(zone_push(d, 0, 0, 1.0f, false))); // its height map switched off
+    d.height_slot = 0;
+    d.mode = 1;
+    CHECK_FALSE(plain());
+
+    const auto code = read_source("shaders/zone.frag");
+    const auto from = code.find("const uint kRareSurface =");
+    REQUIRE(from != std::string::npos);
+    const std::string mask = code.substr(from + 25, code.find(';', from) - from - 25);
+    std::uint32_t shader = 0;
+    for (std::size_t at = mask.find('k'); at != std::string::npos; at = mask.find('k', at + 1)) {
+        const std::string name = mask.substr(at, mask.find_first_of(" |\n", at) - at);
+        INFO(name);
+        const auto value = code.find("const uint " + name + " = ");
+        REQUIRE(value != std::string::npos);
+        const std::string number = code.substr(value + name.size() + 14);
+        shader |= number.starts_with("1u << ") ? 1u << std::stoul(number.substr(6))
+                                               : static_cast<std::uint32_t>(std::stoul(number));
+        at += name.size() - 1;
+    }
+    CHECK(shader == kRareSurface);
+}
+
 // The hidden surface removal stops at a shader that discards or writes a sample mask, so the solid variants must do
 // neither; and the layered ones are the plain shaders with the layer added.
 TEST_CASE("Tile memory: the solid and layered shaders are variants of the scene's own") {

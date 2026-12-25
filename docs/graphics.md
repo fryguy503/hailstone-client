@@ -362,7 +362,7 @@ Apple's GPUs draw a rendering tile by tile in memory on the chip. Three things f
 samples cost memory traffic only when a rendering stores or loads them, a solid surface hides what is behind it before
 anything is shaded (but only with a pixel shader that neither discards nor writes a sample mask), and every rendering has
 a price of its own. `DeviceCaps::tile_memory` (Metal's module; any GPU with `HAILSTONE_GPU_FALLBACKS=tile-memory`, but
-for the first part) draws for that, in five parts (`render/scene_options.h` `tile_part`):
+for the first part) draws for that, in six parts (`render/scene_options.h` `tile_part`):
 
 | Part | What it does |
 | --- | --- |
@@ -371,6 +371,7 @@ for the first part) draws for that, in five parts (`render/scene_options.h` `til
 | `cutout_prepass` | With MSAA, the depth pre-pass is left to the zone's cut-outs (`zone_cutout_prepass`): their depth, the solid ground, then their colour. The depth comes first because a discard has the GPU shade the ground waiting under it, hidden or not. With one sample the whole pre-pass stays. |
 | `layered_cubes` | The faces of the lamps' shadow cubes drawn in a frame are one rendering with a layer a face (`VkContext::begin_point_shadow_layers`, `*_point_shadow_layer.vert`), not one each. The live cubes' copies of their caches all come before it. |
 | `merged_passes` | Fewer renderings, for each one stores and loads the whole screen (a split of the scene at 4K costs 200 to 260 MB with one sample). The zone's edge fog is laid over the scene inside the final pass (`post_fused.frag`), not in one of its own. The bloom's six small steps are compute (`render/bloom_compute.h`), without renderings. The target ring is painted by the ground's own shaders, and the scene's last split is left out where nobody reads what it copies (both below). |
+| `plain_surfaces` | The zone's plain opaque surfaces (`zone_plain_surface`: the classic effect with no water, lava, EQG or texture pack maps, height map or classic relief, and no weather) use builds of `tile_zone.frag` and `tile_zone_light.frag` without the code for the rest (`kPlainSurface`, a specialization constant). Most of a zone is plain; the full build holds registers for everything it could be asked for. On a Radeon RX 9070 XT at 4K the zone's colour pass takes half the time. Not with the scene's motion. |
 
 Whatever the parts, a multisampled rendering that is split decides what it stores at its end (`render/metal/sample_pass.h`):
 the samples only if the next rendering loads them, a colour resolve only if someone reads it.
@@ -387,7 +388,7 @@ The scene is split where a later draw reads its depth or colour, which `merged_p
   (`FrameInfo::snapshot_unread`) the scene goes on without that split; MSAA then stays on for what is see-through too.
 
 `/debug_tile_memory` switches the parts off and on in play, and `/debug_perf_gather` measures the frame without each
-(docs/dev-ui.md). `tests/renderer_module_test.cpp` draws a room without them and with each and compares the pictures;
+(docs/dev-ui.md); the zone viewer's `--tile-off "<part> ..."` leaves them out of a run. `tests/renderer_module_test.cpp` draws a room without them and with each and compares the pictures;
 `HAILSTONE_TEST_PICTURES=<folder>` keeps them.
 
 **Building and checking.** The macOS build enables `HAILSTONE_RENDER_METAL` by default for arm64 only.

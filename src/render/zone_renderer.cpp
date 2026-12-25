@@ -570,7 +570,8 @@ ZoneRenderer::~ZoneRenderer() {
         std::vector<Texture> textures;
     } o{{shadow_pipeline_, shadow_solid_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_,
          depth_solid_pipeline_, light_pipeline_, opaque_light_pipeline_, ground_pipeline_, ground_equal_pipeline_,
-         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_, point_shadow_layer_pipeline_},
+         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_, point_shadow_layer_pipeline_,
+         plain_.opaque, plain_.equal, plain_.solid, plain_.solid_equal},
         {layout_},
         pool_,
         {set_layout_, shade_layout_},
@@ -1122,20 +1123,22 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
     // constant_id 1: the scene's samples, which a level of detail's fade shares out (lighting.glsl lod_fade_samples).
     // constant_id 2 and 3: zone.frag's kLightOnly and kLightFetched (the light pass, create_light_pipelines).
-    // constant_id 4: kGroundRings, in the build for tile memory (shaders/ground_rings.glsl).
+    // constant_id 4 and 5: kGroundRings (shaders/ground_rings.glsl) and kPlainSurface, in the build for tile memory.
     struct Spec {
         VkBool32 coverage = VK_FALSE;
         std::int32_t samples = 1;
         VkBool32 light_only = VK_FALSE;
         VkBool32 light_fetched = VK_FALSE;
         std::int32_t ground_rings = 0;
+        VkBool32 plain_surface = VK_FALSE;
     } spec_value;
     spec_value.samples = static_cast<std::int32_t>(vk_.scene_samples());
     const VkSpecializationMapEntry spec_entries[] = {{0, offsetof(Spec, coverage), sizeof(VkBool32)},
                                                      {1, offsetof(Spec, samples), sizeof(std::int32_t)},
                                                      {2, offsetof(Spec, light_only), sizeof(VkBool32)},
                                                      {3, offsetof(Spec, light_fetched), sizeof(VkBool32)},
-                                                     {4, offsetof(Spec, ground_rings), sizeof(std::int32_t)}};
+                                                     {4, offsetof(Spec, ground_rings), sizeof(std::int32_t)},
+                                                     {5, offsetof(Spec, plain_surface), sizeof(VkBool32)}};
     VkSpecializationInfo spec{static_cast<std::uint32_t>(std::size(spec_entries)), spec_entries, sizeof(Spec),
                               &spec_value};
     stages[1].pSpecializationInfo = &spec;
@@ -1179,6 +1182,16 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
                       pipeline, "vkCreateGraphicsPipelines (solid colour)");
         stages[1].module = fs;
     };
+    // `info`'s pipeline and its solid build once more for the plain surfaces.
+    const bool plain = vk_.caps().tile_memory && !vk_.scene_motion();
+    const auto plain_colour = [&](VkPipeline& pipeline, VkPipeline& without_discard) {
+        if (!plain) return;
+        spec_value.plain_surface = VK_TRUE;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "zone plain"),
+                 "vkCreateGraphicsPipelines (plain)");
+        solid_colour(without_discard);
+        spec_value.plain_surface = VK_FALSE;
+    };
 
     for (int pass = 0; pass < 3; ++pass) {
         spec_value.coverage = pass == 0 ? coverage : VK_FALSE;
@@ -1220,6 +1233,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         if (pass == 0) {
             make_ground_pipeline(ground_pipeline_, "zone ground");
             solid_colour(opaque_solid_pipeline_);
+            plain_colour(plain_.opaque, plain_.solid);
         }
     }
 
@@ -1270,6 +1284,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
                  "vkCreateGraphicsPipelines (equal)");
         make_ground_pipeline(ground_equal_pipeline_, "zone ground (equal)");
         solid_colour(opaque_solid_equal_pipeline_);
+        plain_colour(plain_.equal, plain_.solid_equal);
         if (light_pass_built())
             create_light_pipelines(shader_dir, info, spec_value.light_only, spec_value.light_fetched,
                                    [&] { make_ground_pipeline(ground_light_pipeline_, "zone ground (light read)"); });
@@ -1487,9 +1502,12 @@ std::uint64_t ZoneRenderer::begin_draw(const FrameInfo& frame, const glm::mat4& 
 }
 
 void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms) {
+    bind_draw(cmd, d, zone_push(d, flags, time_ms, lod_scale_, relief_));
+}
+
+void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, const PushConstants& pc) {
     vkCmdSetCullMode(cmd, d.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
     vkCmdSetFrontFace(cmd, d.front_ccw ? opposite(kEqFrontFace) : kEqFrontFace);
-    const PushConstants pc = zone_push(d, flags, time_ms, lod_scale_, relief_);
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 }
 
@@ -1523,21 +1541,31 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
 
     const bool cut = isometric_cut();
     const VkPipeline solid = prepassed ? opaque_solid_equal_pipeline_ : opaque_solid_pipeline_;
+    const glm::vec4& weather = scene_.lighting.weather;
+    const bool plain = plain_.opaque && vk_.draws_tile_part(tile_part::kPlainSurfaces) &&
+                       !(weather.x > 0.0f || weather.y > 0.0f || weather.w > 0.0f);
     VkPipeline bound = VK_NULL_HANDLE;
     const auto bind = [&](const Draw& d) {
         const int pass = static_cast<int>(zone_pipeline_pass(d, modern));
         const bool opaque = modern && in_depth_prepass(d);
         const bool equal = prepassed && opaque, light = equal && light_read && in_light_pass(d);
+        const PushConstants pc =
+            zone_push(d, draw_flags(d, copies) | zone_ground_layers(d), time_ms, lod_scale_, relief_);
         VkPipeline pipeline = light ? opaque_light_pipeline_ : equal ? opaque_equal_pipeline_ : pipelines_[pass];
-        if (zone_ground_layers(d) != 0u && ground_pipeline_)
+        if (zone_ground_layers(d) != 0u && ground_pipeline_) {
             pipeline = light ? ground_light_pipeline_ : equal ? ground_equal_pipeline_ : ground_pipeline_;
-        else if (opaque && !light && solid && depth_is_solid(d.alpha_ref, d.lod.banded(), cut))
-            pipeline = solid;
+        } else if (opaque && !light) {
+            const bool solid_draw = solid && depth_is_solid(d.alpha_ref, d.lod.banded(), cut);
+            if (plain && zone_plain_surface(pc))
+                pipeline = solid_draw ? (equal ? plain_.solid_equal : plain_.solid) : equal ? plain_.equal : plain_.opaque;
+            else if (solid_draw)
+                pipeline = solid;
+        }
         if (pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
         }
-        bind_draw(cmd, d, draw_flags(d, copies) | zone_ground_layers(d), time_ms);
+        bind_draw(cmd, d, pc);
     };
     const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
     // A detail layer past its reach has alpha 0 at every vertex (zone.vert): not drawn. The eye and the fog are

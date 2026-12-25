@@ -238,6 +238,7 @@ void usage() {
         "  --no-shadow-keep   draw every sun cascade every frame (default: the far ones every few frames)\n"
         "  --zone-light RATE  the zone's light in a pass of its own: off (default), 1x1, 2x1 or 2x2 pixels a shade\n"
         "                     (--lighting modern, --depth-prepass, --msaa 1; render/zone_light_pass.h)\n"
+        "  --tile-off PARTS   leave out parts of the drawing for tile memory (/debug_tile_memory's words, in quotes)\n"
         "  --actor-lamps MODE Character Lamp Light: exact (every zone lamp at every pixel; the viewer's\n"
         "                     default) or fast (the far lamps without a shadow once per character; the\n"
         "                     game's default; --lighting modern; render/actor_lamps.h)\n"
@@ -642,6 +643,11 @@ Options parse_args(int argc, char** argv) {
                 const auto rate = hailstone::render::parse_zone_light_rate(argv[++i]);
                 if (!rate) throw std::runtime_error(std::string("unknown --zone-light rate: ") + argv[i]);
                 o.scene.zone_light = *rate;
+            } else if (arg("--tile-off")) {
+                need(1);
+                std::string bad;
+                o.scene.tile_parts_off = hailstone::render::tile_part::toggled(0, argv[++i], &bad);
+                if (!bad.empty()) throw std::runtime_error("unknown --tile-off part: " + bad);
             } else if (arg("--actor-lamps")) {
                 need(1);
                 const auto mode = hailstone::render::parse_actor_lamp_light(argv[++i]);

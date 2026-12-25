@@ -50,13 +50,15 @@ inline constexpr std::uint32_t kSolidShaders = 2; // solid characters and object
 inline constexpr std::uint32_t kCutoutPrepass = 4; // multisampled, only the cut-outs get a depth pre-pass
 inline constexpr std::uint32_t kLayeredCubes = 8; // the lamps' shadow cubes in one layered pass
 inline constexpr std::uint32_t kMergedPasses = 16; // the zone's fog in the final pass, bloom without renderings
-inline constexpr std::uint32_t kAll = 31;
+inline constexpr std::uint32_t kPlainSurfaces = 32; // the zone's plain surfaces in a build without the rare ones
+inline constexpr std::uint32_t kAll = 63;
 // /debug_tile_memory's words and /debug_perf_gather's steps.
-inline constexpr std::array<std::pair<std::string_view, std::uint32_t>, 5> kNames{{{"early_resolve", kEarlyResolve},
+inline constexpr std::array<std::pair<std::string_view, std::uint32_t>, 6> kNames{{{"early_resolve", kEarlyResolve},
                                                                                   {"solid_shaders", kSolidShaders},
                                                                                   {"cutout_prepass", kCutoutPrepass},
                                                                                   {"layered_cubes", kLayeredCubes},
-                                                                                  {"merged_passes", kMergedPasses}}};
+                                                                                  {"merged_passes", kMergedPasses},
+                                                                                  {"plain_surfaces", kPlainSurfaces}}};
 // The parts left out after /debug_tile_memory's words: each named part turned over, "off" all of them and "on" none.
 // The words that name nothing go to `unknown`.
 inline std::uint32_t toggled(std::uint32_t off, std::string_view words, std::string* unknown = nullptr) {
