@@ -323,8 +323,8 @@ public:
     void set_depth_prepass(bool on) { depth_prepass_on_ = on; }
     // Whether a frame draws the pre-pass (draw_depth): switched on, its pipelines built, in the modern lighting.
     static bool prepass_draws(bool on, bool built, bool modern) { return on && built && modern; }
-    // Whether the pre-pass is only the cut-outs', drawn by draw's opaque phase after the solid ground (draw_depth then
-    // records nothing): zone_cutout_prepass.
+    // Whether draw_depth records only the cut-outs' depth, and draw's opaque phase their colour after the solid ground's:
+    // zone_cutout_prepass.
     bool cutout_prepass() const {
         return zone_cutout_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
                                    vk_.draws_tile_part(tile_part::kCutoutPrepass),
@@ -357,7 +357,7 @@ public:
     // the clear depth shades only the samples the zone leaves open. Without the pre-pass it is drawn first.
     static bool background_after_prepass(bool prepass, bool blends_background) { return prepass && blends_background; }
     bool background_after_prepass() const {
-        return !draws_.empty() && background_after_prepass(full_prepass(), opaque_blends_background_);
+        return !draws_.empty() && background_after_prepass(full_prepass() || cutout_prepass(), opaque_blends_background_);
     }
     // How far the replacement models' levels of detail reach (render/lod_bands.h), times their own distances: the
     // tree detail setting (display.tree_detail). 0.25 to 4.
@@ -608,6 +608,7 @@ private:
     std::uint64_t visibility_frame_ = 0;
     std::uint64_t choices_from_ = 0; // restart_choices: selections made up to this frame are not taken
     bool depth_drawn_ = false; // draw_depth wrote this frame's depth: the next opaque draw may test equal
+    bool cutouts_drawn_ = false; // it wrote the cut-outs' alone (cutout_prepass)
     bool light_drawn_ = false; // draw_light wrote this frame's light: the next opaque draw reads it
     // draw_light's pipeline (zone.frag kLightOnly: into VkContext::zone_light_rendering, depth equal, the shading rate
     // dynamic) and the colour pipeline over it (kLightFetched, as opaque_equal_pipeline_ otherwise); made where the

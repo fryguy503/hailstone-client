@@ -1502,8 +1502,8 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // viewer, would otherwise test equal against an empty buffer and lose the world).
     // draw_depth decided for this frame: the pre-pass switched off since does not change the frame it drew.
     bool prepassed = depth_prepass_built_ && modern && depth_drawn_;
-    // Only the cut-outs get their depth first, below, once the solid ground is drawn.
-    const bool cutouts_last = !prepassed && phase != ZonePhase::Translucent && cutout_prepass();
+    // draw_depth wrote only the cut-outs' depth: their colour comes last, below.
+    const bool cutouts_last = phase != ZonePhase::Translucent && std::exchange(cutouts_drawn_, false);
     // draw_light's light, read by the colour pass over it (its own set: light_shade_sets_).
     const bool light_read = prepassed && light_drawn_ && phase == ZonePhase::Opaque;
     if (phase != ZonePhase::Translucent) depth_drawn_ = light_drawn_ = false;
@@ -1539,13 +1539,9 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // begin_draw's, the shader's own.
     const glm::vec2 eye(scene_.camera_pos);
     const auto detail_seen = [&](const Chunk& c) { return seen(c) && detail_shows(c.detail, eye, scene_.fog.y); };
-    bool cutouts = false; // one waits for its depth
     const auto ordinary_draw = [&](const Draw& d) {
         if ((d.distant || d.land_trees) && !show_distant_) return;
-        if (cutouts_last && in_prepass_round(d, false, cut)) {
-            cutouts = true;
-            return;
-        }
+        if (cutouts_last && in_prepass_round(d, false, cut)) return;
         if (prepassed && visibility_ && visibility_frame_ == vk_.frames_begun() && in_depth_prepass(d)) {
             if (d.wrote_depth) {
                 bind(d);
@@ -1570,12 +1566,7 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
                         drawn_.triangles += run.triangles();
                         ++drawn_.calls;
                     });
-    if (!cutouts) return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
-    for (const Draw* d : order)
-        if (in_prepass_round(*d, false, cut))
-            draw_chunks(cmd, *d, Counted::None, seen, [&] { bind_draw(cmd, *d, kDepthOnlyFlags, time_ms); }, kSceneLod);
-    bound = VK_NULL_HANDLE;
+    if (!cutouts_last) return;
     prepassed = true;
     for (const Draw* d : order)
         if (in_prepass_round(*d, false, cut))
@@ -1818,12 +1809,22 @@ bool ZoneRenderer::in_prepass_round(const Draw& d, bool solid, bool cut) const {
 void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                               const game::ViewDistance& view, double time_seconds) {
     // The modern lighting's: the classic one has no per-pixel shading to save.
-    if (!full_prepass() || draws_.empty()) return;
+    const bool only_cutouts = cutout_prepass();
+    if (!(only_cutouts || full_prepass()) || draws_.empty()) return;
     const core::profile::Zone zone("zone depth prepass");
     VkCommandBuffer cmd = frame.cmd;
     const std::uint64_t time_ms = begin_draw(frame, view_proj, camera_pos, view, time_seconds);
     const Frustum frustum = frustum_from(view_proj);
     const bool cut = isometric_cut();
+    if (only_cutouts) {
+        const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
+        for (const auto& d : draws_)
+            if (in_prepass_round(d, false, cut))
+                draw_chunks(cmd, d, Counted::None, seen, [&] { bind_draw(cmd, d, kDepthOnlyFlags, time_ms); }, kSceneLod);
+        cutouts_drawn_ = true;
+        return;
+    }
     depth_sum_ = 0;
     early_ = start_early(frame);
     late_pending_ = false;
