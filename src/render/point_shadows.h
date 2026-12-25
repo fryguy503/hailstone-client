@@ -140,7 +140,7 @@ inline constexpr float kPointShadowViewPad = 1.0f;
 // Whether a pixel of the image drawn through `view_proj` (the image's own: camera shake and temporal jitter included)
 // can be lit by the light at `light` reaching `radius`, and so read its cube: false only when its sphere lies wholly
 // outside one side of the view or past its near plane. The far plane is left out. Only the main view reads the cubes,
-// so a moving light's cube is not drawn when this is false. True for a view or light that is not finite.
+// so live casters can wait when this is false. True for a view or light that is not finite.
 bool point_shadow_in_view(const glm::mat4& view_proj, const glm::vec3& light, float radius);
 
 // The lights that move this frame, exactly as the scene's light list was given them (the shaders match by position).
@@ -241,6 +241,8 @@ public:
         std::uint64_t build = 0;              // which drawing of the cache (mark_built), 0 none
         std::vector<float> occluder;          // that cache's point_shadow_occluder once read back; empty until then
         PointShadowTouched touched;           // what the last drawing over its live cube touched; whole when unknown
+
+        bool live_in_view(std::span<const assets::PointLight> lights, const std::optional<glm::mat4>& view_proj) const;
     };
     // A slot for a light that moves: drawn whole into its live cube each frame it is used.
     struct DynamicSlot {

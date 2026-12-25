@@ -45,6 +45,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# CMake assigns .mm to Objective-C++ across the whole build once enabled.
+# Enable it before any subprojects so they inherit its compile rules too.
+if(APPLE)
+  set(metal_default OFF)
+  if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+     (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))
+    set(metal_default ON)
+  endif()
+  option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ${metal_default})
+  if(HAILSTONE_RENDER_METAL)
+    enable_language(OBJCXX)
+  endif()
+endif()
+
 # The build's options and settings were NMSC_* up to 0.6. One still set (on the command line, or in an older build
 # folder) is taken as its HAILSTONE_* name when that is not set, so an old build folder or script keeps its settings.
 get_cmake_property(_hailstone_cache CACHE_VARIABLES)
@@ -1391,6 +1405,38 @@ elseif(UNIX AND NOT APPLE AND NOT HAILSTONE_SANITIZE)
 endif()
 target_link_libraries(hailstone_engine PUBLIC hailstone_runtime)
 
+# Both modules compile the very same pass implementations. In Metal the
+# module-private command table and resource handles refer to Metal objects.
+if(APPLE)
+  if(HAILSTONE_RENDER_METAL)
+    set(metal_scene ${HAILSTONE_VULKAN_SOURCES})
+    list(REMOVE_ITEM metal_scene src/render/vma_impl.cpp)
+    add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
+      src/render/metal/device.mm src/render/metal/resources.mm
+      src/render/metal/pipelines.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
+    if(HAILSTONE_TRACY)
+      target_sources(hailstone_metal PRIVATE src/render/pass_counters.cpp)
+    endif()
+    target_compile_options(hailstone_metal PRIVATE ${HAILSTONE_WARNINGS}
+      "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    target_include_directories(hailstone_metal PRIVATE src sdk ${PROJECT_BINARY_DIR}/generated)
+    target_compile_definitions(hailstone_metal PRIVATE HAILSTONE_METAL_MODULE VOLK_NAMESPACE
+      VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
+    target_link_libraries(hailstone_metal PRIVATE SDL3::SDL3 hailstone_runtime imgui Vulkan::Headers
+      volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB hailstone_bcdec hailstone_stb
+      "-framework Foundation" "-framework Metal" "-framework QuartzCore")
+    set_target_properties(hailstone_metal PROPERTIES PREFIX "" SUFFIX ".dylib"
+      CXX_VISIBILITY_PRESET hidden OBJCXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+      OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF
+      LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:> INSTALL_RPATH "@loader_path/..")
+    add_dependencies(hailstone_metal hailstone_build_info)
+    include(cmake/MetalShaders.cmake)
+    hailstone_metal_shaders(hailstone_metal)
+    add_dependencies(hailstone hailstone_metal)
+    install(TARGETS hailstone_metal LIBRARY DESTINATION renderers)
+  endif()
+endif()
+
 set(volk_probes
     tests/vulkan_render_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
     tests/vulkan_failure_test.cpp tests/vulkan_swapchain_test.cpp src/render/tsnc_probe.cpp src/render/visibility_probe.cpp
@@ -1461,30 +1507,6 @@ if(NOT APPLE)
     set_source_files_properties(src/render/opengl/backend.cpp
       PROPERTIES OBJECT_DEPENDS ${PROJECT_BINARY_DIR}/generated/build_info.inc)
     install(TARGETS hailstone_opengl LIBRARY DESTINATION renderers)
-  endif()
-endif()
-
-# The Metal renderer: the same kind of module. macOS only, and off until someone has played with it on a Mac (docs/graphics.md
-# "Metal").
-if(APPLE)
-  option(HAILSTONE_RENDER_METAL "Build the Metal renderer module (needs Xcode's Metal toolchain)" OFF)
-  if(HAILSTONE_RENDER_METAL)
-    include(cmake/MetalShaders.cmake)
-    # Objective-C++ under CMake's C++, as clang tells by the .mm. Enabling OBJCXX here breaks the dependencies' .mm files.
-    add_library(hailstone_metal MODULE src/render/metal/backend.mm)
-    target_compile_options(hailstone_metal PRIVATE ${HAILSTONE_WARNINGS} -fobjc-arc)
-    target_include_directories(hailstone_metal PRIVATE src ${PROJECT_BINARY_DIR}/generated)
-    target_link_libraries(hailstone_metal PRIVATE SDL3::SDL3 "-framework CoreGraphics" "-framework Foundation"
-      "-framework Metal" "-framework QuartzCore")
-    # CMake's suffix for a module is .so here; the client looks for the system's .dylib.
-    set_target_properties(hailstone_metal PROPERTIES PREFIX "" SUFFIX ".dylib" INSTALL_RPATH "@loader_path/.."
-      LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>)
-    hailstone_metal_shaders(hailstone_metal)
-    add_dependencies(hailstone hailstone_metal)
-    add_dependencies(hailstone_metal hailstone_build_info)
-    set_source_files_properties(src/render/metal/backend.mm
-      PROPERTIES OBJECT_DEPENDS ${PROJECT_BINARY_DIR}/generated/build_info.inc)
-    install(TARGETS hailstone_metal LIBRARY DESTINATION renderers)
   endif()
 endif()
 
@@ -2384,6 +2406,9 @@ if(HAILSTONE_BUILD_TESTS)
     set_property(SOURCE tests/renderer_module_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_OPENGL_MODULE)
   endif()
   if(TARGET hailstone_metal)
+    target_sources(hailstone_tests PRIVATE tests/metal_shaders_test.cpp)
+    target_include_directories(hailstone_tests PRIVATE "${PROJECT_BINARY_DIR}/generated/metal")
+    add_dependencies(hailstone_tests hailstone_metal_shaders)
     set_property(SOURCE tests/renderer_module_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_METAL_MODULE)
   endif()
   foreach(renderer hailstone_dx12 hailstone_opengl hailstone_metal)

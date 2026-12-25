@@ -1,7 +1,7 @@
 #pragma once
 
 // rhi: the render hardware interface, the usual name for this layer. The interface of a renderer module that takes
-// the scene as one list of draws (Direct3D 12, OpenGL, Metal). The host works out the list (render/portable_*.h) and owns
+// the scene as one list of draws (Direct3D 12, OpenGL). The host works out the list (render/portable_*.h) and owns
 // the window, paths and memory passed to a call. No STL containers, driver objects or exceptions cross the boundary.
 // The module still belongs to one build (renderer_module.h).
 

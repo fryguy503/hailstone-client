@@ -131,6 +131,13 @@ bool ShadowCutout::changed(std::uint64_t before_ms, std::uint64_t now_ms) const 
     return texture_frame(before_ms, delay_ms, frames) != texture_frame(now_ms, delay_ms, frames);
 }
 
+bool PointShadows::Slot::live_in_view(std::span<const assets::PointLight> lights,
+                                     const std::optional<glm::mat4>& view_proj) const {
+    if (!live) return false;
+    const auto& lamp = lights[static_cast<std::size_t>(light)];
+    return !view_proj || point_shadow_in_view(*view_proj, lamp.position, lamp.radius);
+}
+
 void PointShadows::mark_built(std::uint32_t slot, std::uint64_t texture_ms, std::span<const ShadowCutout> cutouts,
                               std::span<const PointShadowChunk> moving) {
     if (build_ && build_->slot == slot) build_.reset();

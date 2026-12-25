@@ -50,7 +50,7 @@ public:
     struct Option { std::string_view key, label; };
     const std::vector<Option>& menu() const { return menu_; }
 
-    // `desc` for this renderer's window: a Vulkan surface only when Vulkan draws.
+    // Each scene renderer gets its own surface. Draw-list modules declare theirs in the backend.
     platform::WindowDesc window(platform::WindowDesc desc) const;
     // That window. Throws RendererStartError when another renderer than Vulkan cannot have one.
     platform::Window open(const platform::WindowDesc& desc) const;

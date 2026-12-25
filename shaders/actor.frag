@@ -219,7 +219,7 @@ void main() {
             sn = moving_length > 1e-6 ? moving_normal / moving_length : n;
         }
         float ndl = clamp((dot(sn, lighting.to_light.xyz) + 0.3) / 1.3, 0.0, 1.0);
-        float sun = shadow_visibility(shadow_map, water_map, lighting.shadow_view_proj, lighting.shadow_splits, lighting.shadow_texel,
+        float sun = shadow_visibility(shadow_map, water_map, lighting.shadow_splits, lighting.shadow_texel,
                                  lighting.shadow_params, lighting.shadow_origin, lighting.shadow_forward, v_world, n);
         ndl *= sun;
         float water_sun, water_sky;
@@ -245,12 +245,10 @@ void main() {
             if (grid)
                 add_prepared_scene_light(light, carried_sum, carried_top, lighting.carried, i, lighting.lights[i],
                                          scene_light_reach(lighting, i), v_world, sn, 0.4, point_map,
-                                         lighting.point_shadow_light, lighting.point_shadow_slot,
                                          lighting.point_shadow_params, v_world, n, even);
             else
                 add_modern_scene_light(light, carried_sum, carried_top, lighting.carried, i, lighting.lights[i],
                                        scene_light_reach(lighting, i), v_world, sn, 0.4, point_map,
-                                       lighting.point_shadow_light, lighting.point_shadow_slot,
                                        lighting.point_shadow_params, v_world, n, even);
         }
         light += ray_bounce(v_world, sn);

@@ -1286,7 +1286,7 @@ public:
         // frame section with its slowest frame, and the GPU's passes when timed. Chat says where it went.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perfdump", [this](std::string_view) {
             auto* module = display_.portable();
-            auto lines = perf_ui_.report(module ? std::string(module->name()) : std::string("vulkan"),
+            auto lines = perf_ui_.report(std::string(choice_.name()),
                                          zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0);
             if (module)
                 for (auto& line : present_report_lines(module->take_present_stats())) lines.push_back(std::move(line));

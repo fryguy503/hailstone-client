@@ -1,0 +1,256 @@
+#include "render/metal/native.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+#include "core/env.h"
+#include "core/log.h"
+#include "core/path_utf8.h"
+#include "platform/paths.h"
+#include "render/vk_context.h"
+
+struct VkInstance_T {};
+struct VkSurfaceKHR_T {
+    hailstone::platform::VulkanWindowView window;
+    CAMetalLayer* layer;
+};
+
+struct VkSwapchainKHR_T {
+    VkSurfaceKHR surface;
+    VkExtent2D size;
+    struct Slot {
+        VkImage_T image{nil, VK_FORMAT_B8G8R8A8_UNORM};
+        id<CAMetalDrawable> drawable = nil;
+    };
+    std::vector<Slot> slots;
+    std::uint32_t next = 0;
+};
+
+namespace hailstone::render {
+namespace metal {
+namespace {
+
+VkResult acquire(VkDevice device, VkSwapchainKHR chain, std::uint64_t, VkSemaphore, VkFence, std::uint32_t* index) {
+    @autoreleasepool {
+        if (device->lost->load()) return VK_ERROR_DEVICE_LOST;
+        auto& slot = chain->slots[chain->next];
+        const auto [w, h] = chain->size;
+        if (chain->surface->window.hidden()) {
+            // Capture and benchmark runs need a real colour target even when
+            // the window server doesn't supply a drawable.
+            if (!slot.image.texture) {
+                auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                width:w height:h mipmapped:NO];
+                desc.storageMode = MTLStorageModePrivate;
+                desc.usage = MTLTextureUsageRenderTarget;
+                slot.image.texture = [device->gpu newTextureWithDescriptor:desc];
+                if (!slot.image.texture) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+        } else {
+            id<CAMetalDrawable> drawable = [chain->surface->layer nextDrawable];
+            if (!drawable) return VK_TIMEOUT;
+            if (drawable.texture.width != w || drawable.texture.height != h) return VK_ERROR_OUT_OF_DATE_KHR;
+            slot.drawable = drawable;
+            slot.image.texture = drawable.texture;
+        }
+        slot.image.drawable_view->texture = slot.image.texture;
+        *index = chain->next;
+        if (++chain->next == chain->slots.size()) chain->next = 0;
+        return VK_SUCCESS;
+    }
+}
+
+VkResult present(VkQueue queue, const VkPresentInfoKHR* info) {
+    @autoreleasepool {
+        auto& slot = info->pSwapchains[0]->slots[info->pImageIndices[0]];
+        if (slot.drawable) {
+            // All command buffers use one ordered queue. The scene, overlay,
+            // optional readback and present share the drawable's texture.
+            id<MTLCommandBuffer> commands = [queue->queue commandBuffer];
+            if (!commands) return VK_ERROR_DEVICE_LOST;
+            [commands presentDrawable:slot.drawable];
+            const auto lost = queue->lost;
+            [commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                if (completed.status == MTLCommandBufferStatusError) lost->store(true);
+            }];
+            [commands commit];
+            slot.drawable = nil;
+            slot.image.texture = nil;
+            slot.image.drawable_view->texture = nil;
+        }
+        return queue->lost->load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+    }
+}
+
+void install_display() {
+    vkDestroyInstance = [](VkInstance instance, const VkAllocationCallbacks*) { delete instance; };
+    vkDestroySurfaceKHR = [](VkInstance, VkSurfaceKHR surface, const VkAllocationCallbacks*) {
+        surface->layer.device = nil;
+        delete surface;
+    };
+    vkDestroyDevice = [](VkDevice device, const VkAllocationCallbacks*) { delete static_cast<VkQueue>(device); };
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR = [](VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* caps) {
+        *caps = {};
+        caps->minImageCount = 2;
+        // Up to two output references per frame in flight. CAMetalLayer
+        // controls the actual drawable pool independently.
+        caps->maxImageCount = 2 * VkContext::kFramesInFlight;
+        caps->currentExtent = {UINT32_MAX, UINT32_MAX};
+        caps->minImageExtent = {1, 1};
+        caps->maxImageExtent = {16384, 16384};
+        caps->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        caps->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        return VK_SUCCESS;
+    };
+    vkGetPhysicalDeviceSurfaceFormatsKHR = [](VkPhysicalDevice, VkSurfaceKHR, std::uint32_t* n, VkSurfaceFormatKHR* p) {
+        *n = 1;
+        if (p) *p = {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+        return VK_SUCCESS;
+    };
+    vkGetPhysicalDeviceSurfacePresentModesKHR = [](VkPhysicalDevice, VkSurfaceKHR, std::uint32_t* n, VkPresentModeKHR* p) {
+        *n = 2;
+        if (p) {
+            p[0] = VK_PRESENT_MODE_FIFO_KHR;
+            p[1] = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        return VK_SUCCESS;
+    };
+    vkCreateSwapchainKHR = [](VkDevice device, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks*,
+                              VkSwapchainKHR* out) {
+        auto chain = std::make_unique<VkSwapchainKHR_T>();
+        chain->surface = info->surface;
+        chain->size = info->imageExtent;
+        chain->slots.resize(info->minImageCount);
+        auto layer = info->surface->layer;
+        layer.device = device->gpu;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = NO; // screenshot blits
+        layer.allowsNextDrawableTimeout = YES;
+        layer.maximumDrawableCount = 3;
+        layer.displaySyncEnabled = info->presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+        layer.drawableSize = CGSizeMake(chain->size.width, chain->size.height);
+        *out = chain.release();
+        return VK_SUCCESS;
+    };
+    vkGetSwapchainImagesKHR = [](VkDevice, VkSwapchainKHR chain, std::uint32_t* count, VkImage* images) {
+        *count = static_cast<std::uint32_t>(chain->slots.size());
+        if (images)
+            for (std::uint32_t i = 0; i < *count; ++i) images[i] = &chain->slots[i].image;
+        return VK_SUCCESS;
+    };
+    vkDestroySwapchainKHR = [](VkDevice, VkSwapchainKHR chain, const VkAllocationCallbacks*) { delete chain; };
+    vkAcquireNextImageKHR = acquire;
+    vkQueuePresentKHR = present;
+    // ImGui checks for the two dynamic-rendering functions when it starts.
+    vkGetDeviceProcAddr = [](VkDevice, const char* name) -> PFN_vkVoidFunction {
+        if (!std::strcmp(name, "vkCmdBeginRendering") || !std::strcmp(name, "vkCmdBeginRenderingKHR"))
+            return reinterpret_cast<PFN_vkVoidFunction>(vkCmdBeginRendering);
+        if (!std::strcmp(name, "vkCmdEndRendering") || !std::strcmp(name, "vkCmdEndRenderingKHR"))
+            return reinterpret_cast<PFN_vkVoidFunction>(vkCmdEndRendering);
+        return nullptr;
+    };
+    vkGetPhysicalDeviceProperties = [](VkPhysicalDevice gpu, VkPhysicalDeviceProperties* props) {
+        *props = {};
+        std::snprintf(props->deviceName, sizeof(props->deviceName), "%s", gpu->gpu.name.UTF8String);
+        props->limits.minUniformBufferOffsetAlignment = 256;
+        props->limits.nonCoherentAtomSize = 1;
+        props->limits.maxImageDimension2D = 16384;
+    };
+    vkGetPhysicalDeviceFeatures = [](VkPhysicalDevice, VkPhysicalDeviceFeatures* features) {
+        *features = {};
+        features->shaderStorageImageExtendedFormats = VK_TRUE;
+    };
+    vkGetPhysicalDeviceProperties2 = [](VkPhysicalDevice gpu, VkPhysicalDeviceProperties2* props) {
+        vkGetPhysicalDeviceProperties(gpu, &props->properties);
+        for (auto* p = static_cast<VkBaseOutStructure*>(props->pNext); p; p = p->pNext) {
+            if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES) {
+                auto* sg = reinterpret_cast<VkPhysicalDeviceSubgroupProperties*>(p);
+                sg->supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+                sg->supportedOperations = VK_SUBGROUP_FEATURE_QUAD_BIT;
+            }
+        }
+    };
+}
+
+id<MTLDevice> select_gpu() {
+    if (const char* name = core::env("GPU_NAME"); name && *name) {
+        id<MTLDevice> selected = nil;
+        for (id<MTLDevice> gpu in MTLCopyAllDevices()) {
+            if (std::strcmp(gpu.name.UTF8String, name)) continue;
+            if (selected) throw std::runtime_error("More than one Metal device has the requested name");
+            selected = gpu;
+        }
+        if (!selected) throw std::runtime_error("Requested Metal device not found");
+        return selected;
+    }
+    return MTLCreateSystemDefaultDevice();
+}
+
+} // namespace
+} // namespace metal
+
+void VkContext::create_metal_device(bool validation) {
+    @autoreleasepool {
+        if (@available(macOS 14.0, *)) {
+            // The library uses Metal 3.1 texture atomics.
+        } else {
+            throw std::runtime_error("Metal requires macOS 14 or later");
+        }
+        if (!window_.metal_layer()) throw std::runtime_error("Missing Metal layer");
+        auto native = std::make_unique<VkQueue_T>();
+        auto gpu = metal::select_gpu();
+        if (!gpu || ![gpu supportsFamily:MTLGPUFamilyApple7] || gpu.argumentBuffersSupport != MTLArgumentBuffersTier2)
+            throw std::runtime_error("Metal needs an Apple Silicon GPU with tier 2 argument buffers");
+        native->gpu = gpu;
+        native->queue = [gpu newCommandQueue];
+        if (!native->queue) throw std::runtime_error("Cannot create Metal command queue");
+        const auto path = path_utf8(platform::shaders_dir() / "hailstone.metallib");
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+        NSError* error = nil;
+        native->library = [gpu newLibraryWithURL:url error:&error];
+        if (!native->library)
+            throw std::runtime_error(std::string("Cannot open hailstone.metallib: ") +
+                                     (error ? error.localizedDescription.UTF8String : "unknown error"));
+        metal::install_resources();
+        metal::install_commands();
+        metal::install_pipelines();
+        metal::install_descriptors();
+        metal::install_display();
+        instance_ = new VkInstance_T;
+        surface_ = new VkSurfaceKHR_T{window_, (__bridge CAMetalLayer*)window_.metal_layer()};
+        queue_ = native.release();
+        device_ = queue_;
+        physical_ = queue_;
+        VmaAllocatorCreateInfo ai{};
+        ai.device = device_;
+        ai.physicalDevice = physical_;
+        vk_check(vmaCreateAllocator(&ai, &allocator_), "Metal allocator");
+        depth_format_ = VK_FORMAT_D32_SFLOAT;
+        caps_.bc_textures = gpu.supportsBCTextureCompression && !fallbacks_.no_bc;
+        caps_.srgb_mip_blit = !fallbacks_.no_mip_blit;
+        caps_.independent_blend = !fallbacks_.no_independent_blend;
+        caps_.indirect_count = UINT32_MAX;
+        caps_.max_anisotropy = 16;
+        caps_.max_image_2d = 16384;
+        caps_.max_sampled_images = 16384;
+        caps_.memory_budget = true;
+        for (unsigned n : {2u, 4u, 8u})
+            if ([gpu supportsTextureSampleCount:n]) caps_.msaa_counts |= n;
+        caps_.fsr3 = gpu.readWriteTextureSupport == MTLReadWriteTextureTier2 && Fsr3Upscaler::supported(physical_);
+        gpu_name_ = gpu.name.UTF8String;
+        gpu_description_ = gpu_name_ + " (Metal)";
+        gpu_profile_.name = gpu_name_;
+        gpu_profile_.kind = GpuKind::Integrated;
+        gpu_profile_.vendor_id = kVendorApple;
+        gpu_profile_.device_local_bytes = gpu.recommendedMaxWorkingSetSize;
+        provider_.reset(); // External providers require a real Vulkan device.
+        log::info("Metal presentation: {}, {} MiB recommended working set, {} textures per array",
+                  gpu_name_, gpu_profile_.device_local_bytes >> 20, caps_.max_sampled_images);
+        if (validation) log::info("For Metal API validation launch with MTL_DEBUG_LAYER=1");
+    }
+}
+
+} // namespace hailstone::render

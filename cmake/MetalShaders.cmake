@@ -1,67 +1,77 @@
-# The Metal renderer's shaders: the shared GLSL, compiled to SPIR-V, translated to Metal's language and compiled with Xcode's
-# tools into one library, which goes into the module (generated/metal/library.h). Needs xcrun with metal and metallib.
-# Metal 3.0 is what macOS 13, the oldest the client runs on, has.
-include("${CMAKE_CURRENT_LIST_DIR}/SpirvCross.cmake")
-
+# Build the translator separately from the renderer. It needs SPIRV-Cross's
+# reflection API to recover Metal resource slots and size runtime arrays.
 function(hailstone_metal_shaders target)
-  find_program(HAILSTONE_XCRUN NAMES xcrun)
+  find_program(HAILSTONE_XCRUN xcrun REQUIRED)
   foreach(tool metal metallib)
-    set(status 1)
-    if(HAILSTONE_XCRUN)
-      execute_process(COMMAND "${HAILSTONE_XCRUN}" --sdk macosx --find ${tool}
-        RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
-    endif()
+    execute_process(COMMAND "${HAILSTONE_XCRUN}" --sdk macosx --find ${tool}
+      RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
     if(NOT status EQUAL 0)
-      message(FATAL_ERROR "HAILSTONE_RENDER_METAL needs Xcode's Metal toolchain: `xcrun --sdk macosx --find ${tool}` "
-                          "finds nothing (from Xcode 26: xcodebuild -downloadComponent MetalToolchain)")
+      message(FATAL_ERROR "HAILSTONE_RENDER_METAL needs Xcode's Metal toolchain (${tool})")
     endif()
   endforeach()
-  hailstone_spirv_cross(cross cross_dependency)
 
-  set(dir "${PROJECT_BINARY_DIR}/generated/metal")
-  set(sources "${PROJECT_SOURCE_DIR}/src/render/metal/depth.metal")
-  set(shared rhi_shared.glsl rhi_atmosphere.glsl rhi_fx.glsl) # what they include
-  list(TRANSFORM shared PREPEND "${PROJECT_SOURCE_DIR}/shaders/")
-  foreach(file rhi.vert rhi.frag rhi_post.vert rhi_post.frag rhi_shadow.vert rhi_shadow.frag)
-    hailstone_compile_shader(${file} shaders/${file})
-    set(spirv "${HAILSTONE_SHADER_OUT}/${file}.spv")
-    add_custom_command(OUTPUT "${spirv}" APPEND DEPENDS ${shared})
-    # rhi_post.frag's function is rhi_post_frag. The bindings keep their GLSL numbers (--msl-decoration-binding), and the
-    # push constants, which have none, get buffer 0: src/render/metal/backend.mm counts on both.
-    string(REPLACE "." "_" entry "${file}")
-    string(REGEX REPLACE ".*\\." "" stage "${file}")
-    set(source "${dir}/${entry}.metal")
-    add_custom_command(OUTPUT "${source}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-      COMMAND "${cross}" "${spirv}" --msl --msl-version 30000 --msl-decoration-binding
-              --rename-entry-point main ${entry} ${stage} --output "${source}"
-      DEPENDS "${spirv}" ${cross_dependency}
-      COMMENT "Translating ${file} to Metal"
-      VERBATIM)
-    list(APPEND sources "${source}")
+  include(FetchContent)
+  FetchContent_Declare(spirv_cross
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross.git
+    GIT_TAG d8e3e2b141b8c8a167b2e3984736a6baacff316c # vulkan-sdk-1.4.321.0, as for Direct3D
+    GIT_SUBMODULES ""
+    SYSTEM)
+  foreach(option CLI ENABLE_TESTS ENABLE_HLSL ENABLE_CPP ENABLE_REFLECT ENABLE_C_API ENABLE_UTIL)
+    set(SPIRV_CROSS_${option} OFF CACHE BOOL "" FORCE)
   endforeach()
+  set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(spirv_cross)
+  set_target_properties(spirv-cross-core spirv-cross-glsl spirv-cross-msl PROPERTIES CXX_STANDARD 17)
+  add_executable(hailstone_msl tools/metal/shaders.cpp)
+  target_include_directories(hailstone_msl PRIVATE src)
+  target_link_libraries(hailstone_msl PRIVATE spirv-cross-msl)
+  target_compile_options(hailstone_msl PRIVATE ${HAILSTONE_WARNINGS})
 
+  # Depend on the actual output list, including motion, preview and all
+  # compute permutations. The probes and the optional ray query pass
+  # require Vulkan extensions outside the Metal module's device features.
+  set(spirv)
+  foreach(group hailstone_shaders hailstone_actor_preview_shader hailstone_zone_light_shader
+                hailstone_fsr3_shaders hailstone_smaa_shaders)
+    get_target_property(outputs ${group} HAILSTONE_SPIRV)
+    list(APPEND spirv ${outputs})
+  endforeach()
+  list(REMOVE_ITEM spirv "${HAILSTONE_SHADER_OUT}/ray_lighting.comp.spv")
+  set(dir "${PROJECT_BINARY_DIR}/generated/metal")
+  set(sources)
+  foreach(input IN LISTS spirv ITEMS imgui.vert.spv imgui.frag.spv)
+    get_filename_component(stem "${input}" NAME_WLE)
+    string(REPLACE "." "_" name "${stem}")
+    list(APPEND sources "${dir}/hs_${name}.metal")
+    if(name MATCHES "_vert$")
+      list(APPEND sources "${dir}/hs_${name}_flip.metal")
+    endif()
+  endforeach()
+  set(header "${dir}/metal_shaders.h")
+  add_custom_command(OUTPUT "${header}" ${sources}
+    COMMAND hailstone_msl "${dir}" "${imgui_vulkan_backend}" ${spirv}
+    DEPENDS hailstone_msl "${imgui_vulkan_backend}" ${spirv}
+    COMMENT "Translating the scene and UI shaders to Metal"
+    VERBATIM)
   set(objects)
   foreach(source IN LISTS sources)
-    get_filename_component(entry "${source}" NAME_WE)
-    set(object "${dir}/${entry}.air")
+    get_filename_component(stem "${source}" NAME_WLE)
+    set(object "${dir}/${stem}.air")
     add_custom_command(OUTPUT "${object}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-      COMMAND "${HAILSTONE_XCRUN}" --sdk macosx metal -std=metal3.0
-              "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}" -c "${source}" -o "${object}"
-      DEPENDS "${source}"
-      COMMENT "Compiling ${entry} for Metal"
-      VERBATIM)
+      COMMAND "${HAILSTONE_XCRUN}" --sdk macosx metal -std=metal3.1 -mmacosx-version-min=14.0
+              -c "${source}" -o "${object}"
+      DEPENDS "${source}" VERBATIM)
     list(APPEND objects "${object}")
   endforeach()
-  set(library "${dir}/hailstone.metallib")
-  set(header "${dir}/library.h")
-  set(embed "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MetalLibrary.cmake")
-  add_custom_command(OUTPUT "${header}" BYPRODUCTS "${library}"
+  set(library "${HAILSTONE_SHADER_OUT}/hailstone.metallib")
+  set(runtime "${HAILSTONE_SHADER_RUN}/hailstone.metallib")
+  add_custom_command(OUTPUT "${library}" "${runtime}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${HAILSTONE_SHADER_OUT}" "${HAILSTONE_SHADER_RUN}"
     COMMAND "${HAILSTONE_XCRUN}" --sdk macosx metallib ${objects} -o "${library}"
-    COMMAND "${CMAKE_COMMAND}" "-DLIBRARY=${library}" "-DHEADER=${header}" -P "${embed}"
-    DEPENDS ${objects} "${embed}"
-    COMMENT "Linking the Metal shader library"
-    VERBATIM)
-  target_sources(${target} PRIVATE "${header}")
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${library}" "${runtime}"
+    DEPENDS ${objects} VERBATIM)
+  add_custom_target(hailstone_metal_shaders DEPENDS "${library}" "${runtime}" "${header}")
+  add_dependencies(${target} hailstone_metal_shaders)
+  target_include_directories(${target} PRIVATE "${dir}")
+  install(FILES "${library}" DESTINATION shaders)
 endfunction()

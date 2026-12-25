@@ -570,7 +570,7 @@ ZoneRenderer::~ZoneRenderer() {
         std::vector<Texture> textures;
     } o{{shadow_pipeline_, shadow_solid_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_,
          depth_solid_pipeline_, light_pipeline_, opaque_light_pipeline_, ground_pipeline_, ground_equal_pipeline_,
-         ground_light_pipeline_},
+         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_},
         {layout_},
         pool_,
         {set_layout_, shade_layout_},
@@ -1160,6 +1160,23 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         ground.pColorBlendState = &state;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), ground, &pipeline, name), "vkCreateGraphicsPipelines (ground)");
     };
+
+    // With both light specializations off, the existing light pass build of zone.frag shades the full colour.
+    // It has no motion outputs and cannot change coverage. Keep the ordinary pipeline for all other draws.
+    std::optional<PipelineShader> solid;
+    if (!vk_.scene_motion()) {
+        const auto path = shader_dir / "zone_light.frag.spv";
+        std::error_code error;
+        if (std::filesystem::exists(path, error)) solid.emplace(d, path);
+    }
+    const auto solid_colour = [&](VkPipeline& pipeline) {
+        if (!solid) return;
+        stages[1].module = *solid;
+        check_created(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "zone opaque (solid)"),
+                      pipeline, "vkCreateGraphicsPipelines (solid colour)");
+        stages[1].module = fs;
+    };
+
     for (int pass = 0; pass < 3; ++pass) {
         spec_value.coverage = pass == 0 ? coverage : VK_FALSE;
         ms.alphaToCoverageEnable = VK_FALSE;
@@ -1196,7 +1213,10 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.pColorBlendState = &cb;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "zone"),
                  "vkCreateGraphicsPipelines");
-        if (pass == 0) make_ground_pipeline(ground_pipeline_, "zone ground");
+        if (pass == 0) {
+            make_ground_pipeline(ground_pipeline_, "zone ground");
+            solid_colour(opaque_solid_pipeline_);
+        }
     }
 
     // The depth pre-pass uses the same vertex shader and matching alpha/sample-mask tests, writes depth and no
@@ -1244,6 +1264,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_equal_pipeline_, "zone opaque"),
                  "vkCreateGraphicsPipelines (equal)");
         make_ground_pipeline(ground_equal_pipeline_, "zone ground (equal)");
+        solid_colour(opaque_solid_equal_pipeline_);
         if (light_pass_built())
             create_light_pipelines(shader_dir, info, spec_value.light_only, spec_value.light_fetched,
                                    [&] { make_ground_pipeline(ground_light_pipeline_, "zone ground (light read)"); });
@@ -1493,13 +1514,18 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // Only the chunks in the camera's view; a draw none of whose chunks shows sets up nothing.
     const Frustum frustum = frustum_from(view_proj);
 
+    const bool cut = isometric_cut();
+    const VkPipeline solid = prepassed ? opaque_solid_equal_pipeline_ : opaque_solid_pipeline_;
     VkPipeline bound = VK_NULL_HANDLE;
     const auto bind = [&](const Draw& d) {
         const int pass = static_cast<int>(zone_pipeline_pass(d, modern));
-        const bool equal = prepassed && in_depth_prepass(d), light = equal && light_read && in_light_pass(d);
+        const bool opaque = modern && in_depth_prepass(d);
+        const bool equal = prepassed && opaque, light = equal && light_read && in_light_pass(d);
         VkPipeline pipeline = light ? opaque_light_pipeline_ : equal ? opaque_equal_pipeline_ : pipelines_[pass];
         if (zone_ground_layers(d) != 0u && ground_pipeline_)
             pipeline = light ? ground_light_pipeline_ : equal ? ground_equal_pipeline_ : ground_pipeline_;
+        else if (opaque && !light && solid && depth_is_solid(d.alpha_ref, d.lod.banded(), cut))
+            pipeline = solid;
         if (pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
@@ -1707,7 +1733,7 @@ bool ZoneRenderer::wants_depth_tiles(const FrameInfo& frame, const glm::mat4& vi
     const StillView view{view_proj, eye, lod_scale_, frame.extent.width, frame.extent.height, show_distant_,
                          hide_flames_, depth_changes_};
     // The isometric camera's cut follows what it shows.
-    const bool cut = scene_.lighting.reveal_origin.w > 0.0f || scene_.lighting.reveal_roof.w > 0.0f;
+    const bool cut = isometric_cut();
     const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
     const auto step = still_.next(view, cut, vk_.frames_begun(), now.count(), actor_draws);
     if (step == StillDepth::Step::Collect) {
@@ -1780,8 +1806,7 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
     VkCommandBuffer cmd = frame.cmd;
     const std::uint64_t time_ms = begin_draw(frame, view_proj, camera_pos, view, time_seconds);
     const Frustum frustum = frustum_from(view_proj);
-    // reveal_discard's test (lighting.glsl): whether the isometric camera cuts this frame.
-    const bool cut = scene_.lighting.reveal_origin.w > 0.0f || scene_.lighting.reveal_roof.w > 0.0f;
+    const bool cut = isometric_cut();
     depth_sum_ = 0;
     early_ = start_early(frame);
     late_pending_ = false;
@@ -1830,7 +1855,7 @@ void ZoneRenderer::draw_depth_late(const FrameInfo& frame, const glm::mat4& view
     VkCommandBuffer cmd = frame.cmd;
     const std::uint64_t time_ms = begin_draw(frame, view_proj, camera_pos, view, time_seconds);
     const Frustum frustum = frustum_from(view_proj);
-    const bool cut = scene_.lighting.reveal_origin.w > 0.0f || scene_.lighting.reveal_roof.w > 0.0f;
+    const bool cut = isometric_cut();
     // Without this frame's test (cull_opaque could not run) every block left out is drawn.
     const bool tested = visibility_frame_ == vk_.frames_begun();
     const auto draw_pass = [&](bool solid, VkPipeline pipeline) {

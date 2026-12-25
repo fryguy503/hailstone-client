@@ -1141,6 +1141,39 @@ TEST_CASE("point shadows in view: a lamp behind or beside the view is not read, 
     CHECK(point_shadow_in_view(glm::mat4(nan), {0, 200, 30}, 40.0f));
 }
 
+TEST_CASE("point shadows in view: a stationary lamp keeps its last live copy until it can light the view again") {
+    const glm::vec3 eye(100, 200, 30);
+    const auto away = view_at(eye, 0.0f);
+    const auto toward = view_at(eye, 180.0f);
+    const std::vector<assets::PointLight> lights = {light_at({0, 200, 30}, 40)};
+    const ShadowCutout cutouts[] = {{200, 4}};
+    PointShadows shadows(1);
+    REQUIRE(shadows.update(lights, eye, 0.016f).size() == 1);
+    shadows.mark_built(0, 0, cutouts);
+    const auto& slot = shadows.slots()[0];
+    CHECK_FALSE(slot.live_in_view(lights, toward));
+    shadows.set_live(0, true);
+    CHECK(slot.live_in_view(lights, toward));
+    CHECK(slot.live_in_view(lights, std::nullopt));
+    auto touched = PointShadowTouched::none(256);
+    touched.add(0, glm::vec3(10, -1, -1), glm::vec3(12, 1, 1));
+    shadows.set_touched(0, touched);
+
+    CHECK(shadows.update(lights, eye, 0.016f).empty());
+    CHECK_FALSE(slot.live_in_view(lights, away));
+    CHECK(slot.live_in_view(lights, toward));
+    CHECK_FALSE(slot.touched.whole);
+    CHECK_FALSE(slot.touched.faces[0].empty());
+
+    // An animated cutout can replace the cache even while the live overlay is skipped.
+    CHECK_FALSE(slot.live_in_view(lights, away));
+    REQUIRE(shadows.cutout_refresh(200, 0) == 0);
+    shadows.mark_built(0, 200, cutouts);
+    CHECK_FALSE(slot.live_in_view(lights, away));
+    CHECK(slot.live_in_view(lights, toward));
+    CHECK(slot.touched.whole);
+}
+
 TEST_CASE("point shadows in view: no lamp that lights a point of the image is called out of view") {
     std::mt19937 random(1);
     std::uniform_real_distribution<float> unit(-1.0f, 1.0f);

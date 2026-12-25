@@ -34,6 +34,9 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
 
 #ifndef HAILSTONE_NO_LAMP_SHADOWS // the Direct3D 12 and OpenGL modules have no light shadow cubes
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map; // the lights' cubes (render/point_shadows.h)
+vec3 point_shadow_data(int entry) {
+    return vec3(lighting.point_shadow_slot[entry].xy, lighting.point_shadow_light[entry].w);
+}
 #endif
 
 layout(location = 0) in vec4 i_position_turn; // xyz the patch's centre on the ground
@@ -264,8 +267,7 @@ void main() {
         for (int i = 0; i < count; ++i) {
             vec3 c = point_light_modern(lighting.lights[i], p, up, 0.5);
 #ifndef HAILSTONE_NO_LAMP_SHADOWS
-            c = plant_shadowed_light(c, point_map, lighting.point_shadow_light, lighting.point_shadow_slot,
-                                     lighting.point_shadow_params, lighting.lights[i], root, shadow_share);
+            c = plant_shadowed_light(c, point_map, lighting.point_shadow_params, lighting.lights[i], root, shadow_share);
 #endif
             add_scene_light(light, carried_sum, carried_top, lighting.carried, i, c);
         }

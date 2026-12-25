@@ -53,6 +53,10 @@ namespace hailstone::render {
 
 namespace {
 
+HiddenActors actor_visibility_mode() {
+    return hidden_actor_mode(hidden_actors(), vkCreateQueryPool && vkCmdBeginQuery && vkCmdEndQuery);
+}
+
 // The actors' set (shaders/actor.frag): 0 the bones, 1 the lighting, 2 Character Lamp Light's records, 3 the textures.
 constexpr std::uint32_t kLampRecordsBinding = 2;
 constexpr std::uint32_t kTexturesBinding = 3;
@@ -1230,7 +1234,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
     prepared_.assign(actors.size(), Prepared{});
     seen_view_.reset();
     zone_depth_ = nullptr;
-    if (scene_ && hidden_actors() == HiddenActors::Check) restart_checks(frame);
+    if (scene_ && actor_visibility_mode() == HiddenActors::Check) restart_checks(frame);
     // Upload new models first: that may add textures, and the descriptor
     // sets must be complete before they are bound.
     for (std::size_t i = 0; i < actors.size(); ++i)
@@ -1673,7 +1677,7 @@ bool ActorRenderer::behind_zone(const Prepared& p) const {
 
 void ActorRenderer::find_seen(const glm::mat4& view_proj) {
     const Frustum frustum = frustum_from(view_proj);
-    const HiddenActors mode = hidden_actors();
+    const HiddenActors mode = actor_visibility_mode();
     const bool test = zone_depth_ && mode != HiddenActors::Off && zone_depth_->view_proj() == view_proj;
     stats_.hidden = stats_.hidden_draws = 0;
     stats_.hidden_tested = test;

@@ -524,7 +524,7 @@ endif()
 
 # MoltenVK (Apache-2.0): Vulkan on Metal. macOS has no Vulkan of its own, so a build ships this beside the client
 # (platform/paths.h bundled_vulkan_library). The release's prebuilt universal dylib, pinned with its SHA-256.
-# HAILSTONE_MOLTENVK=OFF leaves it out, for a build run against an installed Vulkan SDK.
+# HAILSTONE_MOLTENVK=OFF leaves it out. Native Metal needs no Vulkan driver.
 if(APPLE)
   option(HAILSTONE_MOLTENVK "Ship MoltenVK beside the client (macOS)" ON)
 endif()

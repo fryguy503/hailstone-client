@@ -44,14 +44,14 @@ RendererChoice::RendererChoice(std::string_view name, const std::filesystem::pat
 }
 
 platform::WindowDesc RendererChoice::window(platform::WindowDesc desc) const {
-    if (!portable()) desc.surface = platform::WindowSurface::Vulkan;
+    if (!portable()) desc.surface = name() == "metal" ? platform::WindowSurface::Metal : platform::WindowSurface::Vulkan;
     else if (loaded_.backend->surface == rhi::Surface::OpenGL) desc.surface = platform::WindowSurface::OpenGL;
     else desc.surface = platform::WindowSurface::Native;
     return desc;
 }
 
 platform::Window RendererChoice::open(const platform::WindowDesc& desc) const {
-    if (!portable()) return platform::Window(window(desc));
+    if (name() == kDefaultRenderer) return platform::Window(window(desc));
     try {
         return platform::Window(window(desc));
     } catch (const std::runtime_error& e) {

@@ -22,6 +22,11 @@ enum class HiddenActors : std::uint8_t { Off, On, Count, Check };
 HiddenActors hidden_actors_named(const char* value); // null, or not one of the above: On
 HiddenActors hidden_actors();
 
+// The developer check needs occlusion queries. Without them keep the counts and draw every actor.
+constexpr HiddenActors hidden_actor_mode(HiddenActors requested, bool queries) {
+    return requested == HiddenActors::Check && !queries ? HiddenActors::Count : requested;
+}
+
 // The farthest depth (reverse Z: the least) of each kTile x kTile pixels of a frame, and of kTile x kTile of those.
 class DepthTiles {
 public:
