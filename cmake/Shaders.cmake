@@ -40,6 +40,7 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_fog_span.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_fog_over.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/bloom_filter.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/half.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ring_look.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_rings.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion.glsl
@@ -81,18 +82,39 @@ set(HAILSTONE_MOTION_STAGES
 # chooses them, so the other GPUs' code stays as it is. Not with the motion targets.
 set(HAILSTONE_TILE_STAGES zone.frag object.frag)
 
-function(hailstone_compile_shader name src)
-  set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
-  hailstone_shader_check(${src} ${out})
+# And these with 16-bit colour maths (shaders/half.glsl, docs/graphics.md "16-bit maths"), for Metal's library alone:
+# cmake/MetalShaders.cmake translates them in the place of the installed builds of the same names. Compiled on every
+# platform, so a change to a shader cannot break them unseen.
+set(HAILSTONE_HALF_STAGES
+    post.frag post_fused.frag bloom_down.comp bloom_up.comp fsr_easu.frag fsr_rcas.frag
+    zone.frag tile_zone.frag tile_zone_light.frag motion_zone.frag object.frag tile_object.frag object_solid.frag
+    motion_object.frag actor.frag actor_solid.frag motion_actor.frag)
+set(HAILSTONE_SHADER_HALF ${PROJECT_BINARY_DIR}/shaders_half)
+
+# The command that compiles `src` into `out` with the given flags, in `variable`.
+function(hailstone_shader_command variable src out)
   if(HAILSTONE_GLSLC)
     set(cmd ${HAILSTONE_GLSLC} --target-env=vulkan1.3 -O -I ${HAILSTONE_SHADER_INCLUDE_DIR} ${ARGN} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
   else()
     set(cmd ${HAILSTONE_GLSLANG} -V --target-env vulkan1.3 -I${HAILSTONE_SHADER_INCLUDE_DIR} ${ARGN} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
   endif()
+  set(${variable} ${cmd} PARENT_SCOPE)
+endfunction()
+
+function(hailstone_compile_shader name src)
+  set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
+  hailstone_shader_check(${src} ${out})
+  hailstone_shader_command(cmd ${src} ${out} ${ARGN})
+  set(half)
+  if(name IN_LIST HAILSTONE_HALF_STAGES)
+    hailstone_shader_command(half_cmd ${src} ${HAILSTONE_SHADER_HALF}/${name}.spv ${ARGN} -DHAILSTONE_HALF=1)
+    set(half COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_HALF} COMMAND ${half_cmd})
+  endif()
   add_custom_command(OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_OUT} ${HAILSTONE_SHADER_RUN}
     COMMAND ${cmd}
     ${check}
+    ${half}
     COMMAND ${CMAKE_COMMAND} -E copy ${out} ${HAILSTONE_SHADER_RUN}/${name}.spv
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${HAILSTONE_SHADER_INCLUDES} ${HAILSTONE_INDEX_CHECK}
     COMMENT "Compiling shader ${name}"

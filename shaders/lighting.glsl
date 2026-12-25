@@ -149,10 +149,19 @@ vec3 point_light(PointLightGpu l, vec3 p, vec3 n, float wrap) {
 
 // Display (sRGB) values to linear: textures, vertex colours, the fog colour and the classic results are stored that
 // way; the scene target is linear (render/vk_context.h).
+#ifdef HAILSTONE_HALF
+// In 16 bits (docs/graphics.md "16-bit maths"): most of a surface's shading calls this, several times a pixel.
+vec3 to_linear(vec3 display) {
+    f16vec3 c = f16vec3(max(display, vec3(0.0)));
+    return vec3(mix(c * float16_t(1.0 / 12.92), pow(c * float16_t(1.0 / 1.055) + float16_t(0.055 / 1.055), f16vec3(2.4)),
+                    greaterThan(c, f16vec3(0.04045))));
+}
+#else
 vec3 to_linear(vec3 c) {
     c = max(c, vec3(0.0));
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
 }
+#endif
 
 // What a classic result is written as. The Direct3D 12 module's classic scene (HAILSTONE_DISPLAY_CLASSIC) holds
 // display values with no linear stage after it, so there a linear result is turned back into display values.

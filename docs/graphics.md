@@ -356,6 +356,20 @@ cannot sample its clock there (a virtual machine's) gives one **Metal frame** ro
 buffer. Compare either with **Frame fence** and **Acquire image** under **Frame sections**. The encoders carry the same
 names in Xcode's captures. Nothing is sampled while the timing is off, and no extra queue submission or wait is needed.
 
+#### 16-bit maths
+
+Apple's GPUs work faster in 16 bits than in 32, and hold twice as many values in the same registers. Metal's library
+therefore takes a build of the colour-heavy shaders with their colour maths in 16 bits (`HAILSTONE_HALF_STAGES` in
+`cmake/Shaders.cmake`, `HAILSTONE_HALF`): the final pass from the encoding on, the bloom's filters, the textures'
+conversion to linear light (`to_linear`), and FSR 1, whose own 16-bit path (`A_HALF`) does it. Positions, distances,
+texture coordinates and the AgX curve stay in 32. `real` in `shaders/half.glsl` is 16 bits in those builds, a float in
+all others.
+
+The installed SPIR-V stays in 32 bits, and every other renderer uses that. `hailstone_msl` translates the 16-bit file of
+the same name (`build/shaders_half/`) and records it under the installed file's hash, by which the renderer finds it.
+On a Radeon RX 9070 XT the pictures differ by one step on a fifth of the pixels, and by more on 1 in 1,000 (an edge that
+SMAA takes the other way); with FSR 1, by 2 to 4 steps on 2 to 4 % of them.
+
 #### Tile memory
 
 Apple's GPUs draw a rendering tile by tile in memory on the chip. Three things follow that a desktop GPU does not have:

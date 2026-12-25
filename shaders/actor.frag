@@ -1,6 +1,9 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #ifdef HAILSTONE_SHADOW_LEVEL_ZERO
 #extension GL_EXT_texture_shadow_lod : require
 #endif

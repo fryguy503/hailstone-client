@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 
 // The scene target (linear) into the swapchain: ambient occlusion, exposure, tonemap, encode, dither
 // (render/vk_context.h SceneOptions).
@@ -43,6 +46,7 @@ const uint kFog = 256u; // the zone's fog is laid over here (post_fused.frag alo
 
 #include "ao_blur.glsl"
 #include "classic_light.glsl"
+#include "half.glsl"
 
 float view_depth(float d) { return ao_view_depth(d, pc.depth.xy); }
 
@@ -59,14 +63,16 @@ ivec2 depth_texel(ivec2 p) {
     return ivec2((vec2(p) + 0.5) * scale);
 }
 
-vec3 linear_to_srgb(vec3 c) {
-    c = clamp(c, 0.0, 1.0);
-    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
+real3 linear_to_srgb(vec3 linear) {
+    real3 c = real3(clamp(linear, 0.0, 1.0));
+    return mix(c * real(12.92), real(1.055) * pow(c, real3(1.0 / 2.4)) - real(0.055),
+               greaterThan(c, real3(0.0031308)));
 }
 
 // For an SRGB swapchain, which encodes what is written again.
-vec3 srgb_to_linear(vec3 c) {
-    return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), greaterThan(c, vec3(0.04045)));
+real3 srgb_to_linear(real3 c) {
+    return mix(c / real(12.92), pow(max((c + real(0.055)) / real(1.055), real(0.0)), real3(2.4)),
+               greaterThan(c, real3(0.04045)));
 }
 
 // AgX (Troy Sobotka), the minimal fit by Benjamin Wrensch: linear Rec.709 in, linear Rec.709 out.
@@ -174,7 +180,7 @@ void main() {
             float d = texelFetch(depth_map, p, 0).r;
             if (d > 0.0) term = filtered_ao(p, d);
         }
-        vec3 t = vec3(term);
+        real3 t = real3(term);
         o_color = vec4((pc.flags & kEncodeOutput) == 0u ? srgb_to_linear(t) : t, 1.0);
         return;
     }
@@ -229,18 +235,18 @@ void main() {
     if (pc.tonemap == 1u) c = agx(c);
     else if (pc.tonemap == 2u) c = aces(c);
     else if (pc.tonemap == 3u) c = soft_highlights(c);
-    c = linear_to_srgb(c);
+    real3 shown = linear_to_srgb(c);
     // The grade's saturation, round the pixel's own grey.
-    c = clamp(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, pc.mood.w), 0.0, 1.0);
+    shown = clamp(mix(real3(dot(shown, real3(0.2126, 0.7152, 0.0722))), shown, real(pc.mood.w)), real(0.0), real(1.0));
     // The player's grade, in display values: gamma, then contrast around mid grey, then brightness.
-    c = pow(c, vec3(1.0 / pc.grade.z));
-    c = clamp((c - 0.5) * pc.grade.y + 0.5 + pc.grade.x, 0.0, 1.0);
+    shown = pow(shown, real3(1.0 / pc.grade.z));
+    shown = clamp((shown - real(0.5)) * real(pc.grade.y) + real(0.5) + real(pc.grade.x), real(0.0), real(1.0));
     if ((pc.flags & kDither) != 0u) {
         // Triangular noise of +-1 step of 8 bits, moving each frame.
         vec2 p = gl_FragCoord.xy + float(pc.frame % 64u) * vec2(17.0, 29.0);
-        c += (hash(p) + hash(p + 71.3) - 1.0) / 255.0;
+        shown += real((hash(p) + hash(p + 71.3) - 1.0) / 255.0);
     }
     // An SRGB swapchain encodes it again.
-    if ((pc.flags & kEncodeOutput) == 0u) c = srgb_to_linear(c);
-    o_color = vec4(c, 1.0);
+    if ((pc.flags & kEncodeOutput) == 0u) shown = srgb_to_linear(shown);
+    o_color = vec4(shown, 1.0);
 }

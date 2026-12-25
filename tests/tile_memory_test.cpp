@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -139,6 +141,38 @@ TEST_CASE("Tile memory: /debug_tile_memory turns its parts over by name") {
     CHECK(tile_part::toggled(0, " solid_shaders  bogus layered_cubes nope", &unknown) ==
           (tile_part::kSolidShaders | tile_part::kLayeredCubes));
     CHECK(unknown == "bogus, nope");
+}
+
+// Metal's library takes these in 16-bit colour maths (shaders/half.glsl). A shader whose head does not ask for the
+// extension under HAILSTONE_HALF has no such build, and one that asks for it always would need it of every GPU.
+TEST_CASE("Metal's 16-bit shaders ask for the maths in that build alone") {
+    const auto cmake = read_source("cmake/Shaders.cmake");
+    const auto from = cmake.find("set(HAILSTONE_HALF_STAGES");
+    REQUIRE(from != std::string::npos);
+    std::istringstream names(cmake.substr(from + 25, cmake.find(')', from) - from - 25));
+    std::set<std::string> files;
+    for (std::string name; names >> name;) {
+        for (const char* prefix : {"tile_", "motion_"})
+            if (name.starts_with(prefix)) name.erase(0, std::string_view(prefix).size());
+        const auto stage = name.rfind('.');
+        for (const char* suffix : {"_solid", "_light", "_fused", "_down", "_up"})
+            if (std::string_view(name).substr(0, stage).ends_with(suffix)) {
+                name.erase(stage - std::string_view(suffix).size(), std::string_view(suffix).size());
+                break;
+            }
+        files.insert(name);
+    }
+    CHECK(files == std::set<std::string>{"actor.frag", "bloom.comp", "fsr_easu.frag", "fsr_rcas.frag", "object.frag",
+                                         "post.frag", "zone.frag"});
+    for (const auto& name : files) {
+        INFO(name);
+        const auto code = read_source("shaders/" + name);
+        const auto asks = code.find("#ifdef HAILSTONE_HALF\n#extension");
+        REQUIRE(asks != std::string::npos);
+        CHECK(asks < code.find("layout("));
+        CHECK(code.find("explicit_arithmetic_types") > asks);
+    }
+    CHECK(read_source("cmake/MetalShaders.cmake").find("${HAILSTONE_SHADER_HALF}") != std::string::npos);
 }
 
 // The plain build of zone.frag has no code for what kRareSurface names, so a draw with any of it must not get that build,

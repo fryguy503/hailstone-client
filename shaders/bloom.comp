@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 
 // Bloom without a rendering a level (render/bloom_compute.h, docs/graphics.md "Tile memory"): bloom_down.frag's way
 // down and, with HAILSTONE_BLOOM_UP, bloom_up.frag's way up.
@@ -33,6 +36,6 @@ void main() {
     vec4 over = vec4(0.0, 0.0, 0.0, 1.0);
     // One tap for all of the scene's: the fog changes little over the few pixels they span.
     if (pc.fogged != 0u) over = textureLod(fog, (uv / pc.texel * 0.5 + 0.25) / vec2(textureSize(fog, 0)), 0.0);
-    imageStore(level, p, vec4(bloom_smaller(uv, pc.texel, pc.first != 0u, over), 1.0));
+    imageStore(level, p, vec4(bloom_smaller(uv, pc.texel, pc.first != 0u, real4(over)), 1.0));
 #endif
 }

@@ -52,7 +52,7 @@ function(hailstone_metal_shaders target)
   endforeach()
   set(header "${dir}/metal_shaders.h")
   add_custom_command(OUTPUT "${header}" ${sources}
-    COMMAND hailstone_msl "${dir}" "${imgui_vulkan_backend}" ${spirv}
+    COMMAND hailstone_msl "${dir}" "${imgui_vulkan_backend}" "${HAILSTONE_SHADER_HALF}" ${spirv}
     DEPENDS hailstone_msl "${imgui_vulkan_backend}" ${spirv}
     COMMENT "Translating the scene and UI shaders to Metal"
     VERBATIM)
