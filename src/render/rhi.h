@@ -5,7 +5,6 @@
 // the window, paths and memory passed to a call. No STL containers, driver objects or exceptions cross the boundary.
 // The module still belongs to one build (renderer_module.h).
 
-#include <algorithm>
 #include <cstdint>
 #include <type_traits>
 
@@ -79,12 +78,8 @@ struct CloudParams {
     float atmosphere[4][4];
 };
 static_assert(sizeof(CloudParams) == 288 && std::is_trivial_v<CloudParams>);
-
-// The workgroups of clouds.comp along one side: an invocation for every 2x2 block of the image's `texels`, and one for
-// every texel of the ground shadow's `shade` (0 none), 8 to a group.
-constexpr std::uint32_t cloud_groups(std::uint32_t texels, std::uint32_t shade) {
-    return (std::max((texels + 1) / 2, shade) + 7) / 8;
-}
+// The texels of its images a workgroup of clouds.comp covers.
+inline constexpr std::uint32_t kCloudGroupWidth = 16, kCloudGroupHeight = 8;
 
 // The first 128 bytes match post.frag. A positive far plane (depth.w)
 // supplies the full scene post pass and its reverse-Z depth coefficients.

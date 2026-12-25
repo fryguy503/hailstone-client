@@ -20,7 +20,9 @@
 #define HAILSTONE_NO_CLOUD_MASK
 layout(location = 0) out vec4 o_color;
 #else
-layout(local_size_x = 8, local_size_y = 8) in; // an invocation a 2x2 block (rhi::cloud_groups)
+// A group covers 16x8 texels (rhi::kCloudGroupWidth, kCloudGroupHeight): two mask tiles. No more invocations than every
+// Vulkan GPU takes.
+layout(local_size_x = 128) in;
 #endif
 #ifndef HAILSTONE_NO_CLOUD_MASK // a renderer that marches the whole image (cmake/D3D12Shaders.cmake)
 #include "cloud_mask.glsl"
@@ -98,7 +100,6 @@ float density(vec3 p, float hf, bool detail) {
     float base = remap(shape.r, worley - 1.0, 1.0, 0.0, 1.0) * profile;
     base = clamp(remap(base, 1.0 - local, 1.0, 0.0, 1.0), 0.0, 1.0) * local;
     if (base <= 0.0 || !detail) return base * u.params.x;
-    if (u.params.w >= 0.0) return base * u.params.x;
     // The edges worn by finer noise: wispy at the bottom, billowing higher up; it turns slowly with time.
     vec3 dp = vec3(at, h) / kDetailTile + vec3(0.0, 0.0, u.params.z * 0.004);
     float fine = dot(textureLod(u_detail, dp, 0.0).rgb, vec3(0.625, 0.25, 0.125));
@@ -257,21 +258,22 @@ void main() {
 #endif
 }
 #else
+// The texel of an invocation. A GPU runs 32 or 64 invocations in step, each waiting for the slowest: the 32 texels of a
+// group that are marched this frame come first, so that they wait for each other and not three in four for the fourth.
+ivec2 cloud_texel() {
+    int i = int(gl_LocalInvocationIndex), block = i & 31;
+    int at = (int(u.wind.z) + (i >> 5)) & 3;
+    return ivec2(gl_WorkGroupID.xy) * ivec2(16, 8) + 2 * ivec2(block & 7, block >> 3) + ivec2(at & 1, at >> 1);
+}
+
 void main() {
-    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
-    if (all(lessThan(id, ivec2(u.extent.z)))) imageStore(u_shade, id, vec4(shade_at(id)));
-    ivec2 block = id * 2;
-    if (any(greaterThanEqual(block, u.extent.xy))) return;
+    ivec2 px = cloud_texel();
+    if (all(lessThan(px, ivec2(u.extent.z)))) imageStore(u_shade, px, vec4(shade_at(px)));
+    if (any(greaterThanEqual(px, u.extent.xy))) return;
 #ifndef HAILSTONE_NO_CLOUD_MASK
-    ivec2 tile = block / kCloudTileSide;
+    ivec2 tile = px / kCloudTileSide;
     if (u_mask.tiles[tile.y * cloud_tiles(u.extent.xy).x + tile.x] == 0u) return;
 #endif
-    // The block's marched pixel first, in every invocation at once: a GPU runs a few dozen of them in step, and with an
-    // invocation a pixel three in four waited out the fourth's march.
-    for (int i = 0; i < 4; ++i) {
-        int at = (int(u.wind.z) + i) & 3;
-        ivec2 px = block + ivec2(at & 1, at >> 1);
-        if (all(lessThan(px, u.extent.xy))) imageStore(u_out, px, cloud_at(px));
-    }
+    imageStore(u_out, px, cloud_at(px));
 }
 #endif

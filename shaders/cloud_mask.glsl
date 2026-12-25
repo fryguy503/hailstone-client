@@ -4,7 +4,7 @@
 #ifndef HAILSTONE_CLOUD_MASK_GLSL
 #define HAILSTONE_CLOUD_MASK_GLSL
 
-// The cloud texels on each side of a mask tile: the local size of clouds.comp and cloud_mask.comp.
+// The cloud texels on each side of a mask tile: the local size of cloud_mask.comp.
 const int kCloudTileSide = 8;
 // Half a step of a sampler's 8-bit bilinear weight: a texel weighing less than this is not read.
 const float kCloudBilinearStep = 1.0f / 512.0f;

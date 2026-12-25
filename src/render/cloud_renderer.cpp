@@ -549,7 +549,8 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds, con
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1,
                             &sets_[frame.frame_slot * 2 + target], 0, nullptr);
-    vkCmdDispatch(cmd, rhi::cloud_groups(extent.x, side), rhi::cloud_groups(extent.y, side), 1);
+    vkCmdDispatch(cmd, groups(std::max(extent.x, side), rhi::kCloudGroupWidth),
+                  groups(std::max(extent.y, side), rhi::kCloudGroupHeight), 1);
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
