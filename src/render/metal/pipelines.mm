@@ -59,7 +59,8 @@ id<MTLFunction> function(VkDevice device, const VkPipelineShaderStageCreateInfo&
             std::memcpy(&word, static_cast<const std::byte*>(spec->pData) + entry.offset, sizeof(word));
             if (single && entry.constantID == kSceneSamplesId) word = 1;
             if (single && entry.constantID == kAlphaToCoverageId) word = 0;
-            if (entry.constantID == kSceneSamplesId) {
+            // Metal refuses a value of another type than the shader's own, and an ID means something else in each.
+            if (entry.constantID < 32 && (stage.module->shader->ints >> entry.constantID & 1u)) {
                 [values setConstantValue:&word type:MTLDataTypeInt atIndex:entry.constantID];
             } else {
                 const bool value = word != 0;
