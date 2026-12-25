@@ -40,17 +40,18 @@ jobs:
         with: { path: .ccache, key: "ccache-${{ github.run_id }}" }
       - name: Draw
         run: |
-          mkdir pictures
-          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/pictures"
+          mkdir shots
+          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/shots"
           MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog MTL_DEBUG_LAYER_WARNING_MODE=nslog \
-            build/hailstone_tests -s -tc="Metal*,Renderer module*,Tile memory*" > pictures/metal.log 2>&1 || failed=1
-          grep -v "SUCCESS\|^$" pictures/metal.log | tail -120
-          test -z "$failed"
+            lldb --batch -o run -k "bt all" -k quit -- build/hailstone_tests -s -tc="Metal*,Renderer module*,Tile memory*" > shots/metal.log 2>&1 || failed=1
+          grep -v "SUCCESS\|^$" shots/metal.log | tail -120
+          test -z "$failed"; grep -q "Status: SUCCESS" shots/metal.log
       - name: Time
         if: ${{ !cancelled() }}
         run: |
-          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/pictures"
-          HAILSTONE_TEST_TIMING=metal build/hailstone_tests -tc="Tile timing" 2>&1 | tee pictures/timing.log
+          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/shots"
+          HAILSTONE_TEST_TIMING=metal lldb --batch -o run -k bt -k quit -- build/hailstone_tests -tc="Tile timing" 2>&1 | tee shots/timing.log
+          grep -q "Status: SUCCESS" shots/timing.log
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
-        with: { name: metal-check, path: pictures, retention-days: 3 }
+        with: { name: metal-check, path: shots, retention-days: 3 }
