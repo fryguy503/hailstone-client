@@ -34,6 +34,7 @@ struct SceneServices {
     using Path = std::filesystem::path;
     const ui::SceneServices& (*ui)();
     decltype(&render::load_upscaler_setting) load_upscaler_setting;
+    std::vector<BuiltInUpscaler> (*built_in_upscalers)(); // the renderer's own, beside the client's
     decltype(&render::zone_render_options) zone_render_options;
     decltype(&ZoneRenderer::device_inputs) zone_device_inputs;
     ZoneRenderer::Prepare prepare_zone;

@@ -162,6 +162,37 @@ TEST_CASE("upscaler choices: the installed providers after FSR 3.1") {
     CHECK(upscaler_choice_name(3, providers) == "fsr3");
 }
 
+TEST_CASE("upscaler choices: a renderer's own come before the add-ons") {
+    const std::vector<BuiltInUpscaler> own{{"metalfx", "Apple MetalFX"}};
+    CHECK(upscaler_choices_after_client(own, {"metalfx", "xess"}) == std::vector<std::string>{"metalfx", "xess"});
+    CHECK(upscaler_choices_after_client(own, {}) == std::vector<std::string>{"metalfx"});
+    CHECK(upscaler_choices_after_client({}, {"xess"}) == std::vector<std::string>{"xess"});
+    // Named as an add-on is: a renderer without it goes on with the client's own (temporal.h provider_fallback).
+    CHECK(upscaler_from_setting("metalfx") == Upscaler::External);
+    CHECK(upscaler_choice("metalfx", {"metalfx"}) == kFirstProviderChoice);
+}
+
+TEST_CASE("upscaler provider: one built into a renderer is no add-on") {
+    struct BuiltIn final : UpscalerProvider {
+        BuiltIn() : UpscalerProvider("own", "The Renderer's Own") {}
+        bool create(const HailstoneUpscalerDevice&) override { return true; }
+    } own;
+    CHECK(own.built_in());
+    CHECK(own.name() == "own");
+    CHECK(own.label() == "The Renderer's Own");
+    CHECK_FALSE(own.sharpens()); // the client's sharpening runs after it
+    CHECK(own.max_upscale() == 0.0f);
+    CHECK_FALSE(own.interpolates());
+    REQUIRE(own.create({}));
+    CHECK(own.ui_contributions().empty());
+    CHECK_FALSE(own.evaluate({})); // what it does not take over says no
+
+    std::string error;
+    const auto addon = UpscalerProvider::load(kFixtures, "example", error);
+    REQUIRE_MESSAGE(addon, error);
+    CHECK_FALSE(addon->built_in());
+}
+
 TEST_CASE("installed upscaler providers: folders with a library of their name") {
     ScratchDir dir("upscalers");
     const std::string suffix(hailstone::platform::shared_library_suffix());

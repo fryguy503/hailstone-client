@@ -8,10 +8,11 @@
 #include "app/frame_bench.h"
 #include "render/rhi.h"
 #include "render/scene_options.h"
+#include "render/temporal.h"
 
 namespace hailstone::app {
 
-std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles) {
+std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles, const std::string& own_upscaler) {
     using namespace render::rhi;
     std::vector<PerfGatherStep> steps{
         {"baseline", {}, 0, false},
@@ -64,6 +65,14 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles) {
         steps.push_back({"Anti-aliasing: SMAA, Depth Pre-pass off", {{"msaa", 3}, {"depth_prepass", 0}}, 0, true});
         steps.push_back({"Anti-aliasing: SMAA, GPU culling CPU", {{"msaa", 3}, {"gpu_culling", 1}}, 0, true});
         steps.push_back({"Anti-aliasing: off", {{"msaa", 0}}, 0, true});
+        // Frame generation off: it holds the frame rate to the display's.
+        const auto upscaled = [&](const std::string& label, int choice, int percent) {
+            steps.push_back({std::format("Upscaler: {}, render scale {} %", label, percent),
+                             {{"upscaler", choice}, {"render_scale", percent}, {"frame_gen", 0}}, 0, true});
+        };
+        upscaled("AMD FSR 3.1", 3, 67);
+        if (!own_upscaler.empty())
+            for (const int percent : {100, 67, 50}) upscaled(own_upscaler, render::kFirstProviderChoice, percent);
     }
     steps.push_back({"Local lighting and soft shadows: off", {{"world_light", 1}}, 0, true});
     steps.push_back({"Cloud shadows and shafts: off", {{"light_shafts", 1}}, 0, true});

@@ -229,6 +229,11 @@ Short entries stay on one line.
   - Image quality and frame times compared with Vulkan remain unverified on Apple Silicon. What each part of the drawing
     for tile memory saves there is an estimate from the general rules of such GPUs and from a virtual machine's GPU;
     `/debug_perf_gather` on a Mac settles it.
+  - MetalFX (docs/graphics.md "MetalFX") is written from Apple's documentation and has not run: whether its picture is
+    steady (a wrong sign of the jitter or the motion would shake or smear it), what it costs, and whether macOS 26's
+    frame interpolator takes the pictures' 10-bit format. The client's own upscaler or frame generation goes on where
+    MetalFX says no. A Mac settles each: a still and a moving view at 67 %, with and without Frame Generation, and the
+    log's "MetalFX" lines.
   - Run the Metal GPU test with API validation, then compare the same views and settings with
     `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check Retina resizing, full screen, zoning, water, shadows,
     crowds, temporal effects, cached UI and recovery with `/debug_gpulost`. In Modern, compare one and three clients

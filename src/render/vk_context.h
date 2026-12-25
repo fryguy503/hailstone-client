@@ -106,6 +106,8 @@ struct DeviceCaps {
 // kMinRenderScale..1):
 // each side rounded, at least one pixel.
 VkExtent2D scaled_extent(VkExtent2D view, float scale);
+// `scene` large enough for an upscaler that enlarges each side at most `most` times (0: any) to fill `view`.
+VkExtent2D at_most_upscaled(VkExtent2D scene, VkExtent2D view, float most);
 // The sun shafts' images: a quarter of the scene's size on each side, at least one texel.
 VkExtent2D shafts_extent(VkExtent2D scene);
 
@@ -880,6 +882,10 @@ private:
     void run_provider(VkCommandBuffer cmd, const FrameInfo& frame, const Image& depth, bool keep, std::uint32_t phases,
                       float near_plane, float far_plane, float fov_y, float exposure, float sharpness,
                       std::chrono::steady_clock::time_point now);
+    // The in-between frame from the upscaler (UpscalerProvider::interpolate) into generated_; false: from frame_gen_.
+    bool provider_in_between(VkCommandBuffer cmd, std::uint32_t slot);
+    // The scene's size for the view's under `options` and the upscaler that runs.
+    VkExtent2D scene_size(const SceneOptions& options) const;
     // Frame generation (frame_gen_active()): the two pictures without the UI (this frame's is pictures_[picture_index_],
     // the last one's the other), the in-between frame, and the UI's image (the window's size, the swapchain's format)
     // that the overlay pass draws into instead of the swapchain; end_frame composites them (finish_frame_gen).

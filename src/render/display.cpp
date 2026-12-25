@@ -158,6 +158,9 @@ const UpscalerProvider* Display::upscaler_provider() const {
 const UpscalerProvider* Display::active_upscaler_provider() const {
     return scene_ ? scene_->vk().active_upscaler_provider() : nullptr;
 }
+std::vector<BuiltInUpscaler> Display::built_in_upscalers() const {
+    return scene_ ? scene_->vk().services().built_in_upscalers() : std::vector<BuiltInUpscaler>{};
+}
 std::uint64_t Display::gpu_sections_serial() const {
     return scene_ ? scene_->vk().gpu_sections_serial() : renderer_ ? renderer_->gpu_sections_serial() : 0;
 }

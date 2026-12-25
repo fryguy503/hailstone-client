@@ -446,6 +446,10 @@ static void check_scene_frame(const char* name) {
         draw();
         draw(); // reuse the previous frame's history
     }
+    settings.frame_gen = true;
+    draw();
+    draw(); // and the frame between the two
+    settings.frame_gen = false;
     display.simulate_device_lost();
     CHECK_FALSE(SceneBindings::context(display).begin_frame_commands());
     REQUIRE(display.device_lost());
@@ -458,8 +462,27 @@ static void check_scene_frame(const char* name) {
         WARN_MESSAGE(kept.size() == 1, "no compiled pipelines were kept");
     }
 #endif
-    display.recreate(options, {});
+    // The renderer's own upscaler, where it and the GPU have one: MetalFX, which a virtual machine's may lack.
+    const auto own = display.built_in_upscalers();
+    WARN_MESSAGE((!own.empty() || std::string_view(name) != "metal"), "MetalFX was not run: this GPU has none");
+    CHECK((own.empty() || std::string_view(name) == "metal"));
+    display.recreate(options, own.empty() ? std::string_view{} : std::string_view(own.front().name));
     REQUIRE_FALSE(display.device_lost());
+    if (!own.empty()) {
+        REQUIRE(display.upscaler_provider());
+        settings.upscaler = Upscaler::External;
+        for (const float scale : {0.75f, 1.0f, 0.33f})
+            for (const bool between : {false, true}) {
+                CAPTURE(scale);
+                CAPTURE(between);
+                settings.render_scale = scale;
+                settings.frame_gen = between;
+                draw();
+                draw();
+                CHECK(display.active_upscaler_provider());
+            }
+        settings.frame_gen = false;
+    }
     settings.upscaler = Upscaler::Fsr1;
     settings.msaa = 1;
     settings.render_scale = 1.0f;

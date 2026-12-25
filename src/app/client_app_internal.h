@@ -2182,13 +2182,20 @@ private:
     DeviceLossPolicy renderer_restarts_;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
-    // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers): the Options window
-    // asks every frame it is open, so the folder is listed once and again only after the add-on manager changed
-    // something (update_addons).
+    // The upscalers after the client's: the renderer's own and those installed (render/upscaler_provider.h
+    // upscaler_choices_after_client). The Options window asks every frame it is open, so the folder is listed once and
+    // again only after the add-on manager changed something (update_addons).
     const std::vector<std::string>& upscaler_providers() const {
-        if (!upscaler_providers_) upscaler_providers_ = render::installed_upscaler_providers(platform::upscalers_dir());
+        if (!upscaler_providers_)
+            upscaler_providers_ = render::upscaler_choices_after_client(
+                built_in_upscalers(), render::installed_upscaler_providers(platform::upscalers_dir()));
         return *upscaler_providers_;
     }
+    const std::vector<render::BuiltInUpscaler>& built_in_upscalers() const {
+        if (!built_in_upscalers_) built_in_upscalers_ = display_.built_in_upscalers();
+        return *built_in_upscalers_;
+    }
+    mutable std::optional<std::vector<render::BuiltInUpscaler>> built_in_upscalers_;
     mutable std::optional<std::vector<std::string>> upscaler_providers_;
     // /face: MQ's heading, degrees clockwise from north.
     void face_degrees(double degrees);

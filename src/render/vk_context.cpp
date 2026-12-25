@@ -294,6 +294,14 @@ VkExtent2D scaled_extent(VkExtent2D view, float scale) {
     return {side(view.width), side(view.height)};
 }
 
+VkExtent2D at_most_upscaled(VkExtent2D scene, VkExtent2D view, float most) {
+    if (most < 1.0f) return scene;
+    auto side = [most](std::uint32_t n, std::uint32_t full) {
+        return std::max(n, static_cast<std::uint32_t>(std::ceil(static_cast<double>(full) / most)));
+    };
+    return {side(scene.width, view.width), side(scene.height, view.height)};
+}
+
 VkExtent2D shafts_extent(VkExtent2D scene) {
     constexpr std::uint32_t kBlock = 4; // the depth texels a side under one texel (shaders/sky_cover.frag)
     return {std::max(1u, scene.width / kBlock), std::max(1u, scene.height / kBlock)};
@@ -504,6 +512,26 @@ void VkContext::run_provider(VkCommandBuffer cmd, const FrameInfo& frame, const 
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                   VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+}
+
+bool VkContext::provider_in_between(VkCommandBuffer cmd, std::uint32_t slot) {
+    if (scene_options_.upscaler != Upscaler::External || !provider_ || provider_failed_ || !provider_->interpolates())
+        return false;
+    image_barrier(cmd, generated_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    const bool made = provider_->interpolate(
+        {cmd, pictures_[slot ^ 1u].image, pictures_[slot].image, generated_.image});
+    image_barrier(cmd, generated_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                  VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    return made;
+}
+
+VkExtent2D VkContext::scene_size(const SceneOptions& options) const {
+    return at_most_upscaled(scaled_extent(view_extent_, options.render_scale), view_extent_,
+                            options.upscaler == Upscaler::External && provider_ ? provider_->max_upscale() : 0.0f);
 }
 
 void VkContext::drop_provider(std::string_view why) {
@@ -1424,7 +1452,7 @@ void VkContext::create_water_copy() {
 void VkContext::create_scene_targets() {
     scene_area_ = scene_area();
     view_extent_ = scene_area_.extent;
-    scene_extent_ = scaled_extent(view_extent_, scene_options_.render_scale);
+    scene_extent_ = scene_size(scene_options_);
     if (scene_samples_ != VK_SAMPLE_COUNT_1_BIT)
         scene_msaa_ = create_target(kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                                     scene_samples_, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1525,7 +1553,10 @@ void VkContext::create_scene_targets() {
         // Frame generation's pictures at the view's size, and the UI's image at the window's.
         for (Image& p : pictures_)
             p = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, view_extent_);
-        generated_ = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, view_extent_);
+        const VkImageUsageFlags written = external && provider_->interpolates()
+                                              ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0;
+        generated_ = create_target(kUpscaleFormat, kUsage | written, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                                   view_extent_);
         overlay_ = create_target(swapchain_format_, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, extent_);
         frame_gen_->resize(scene_extent_);
     }
@@ -1576,7 +1607,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     // A lost device is made again with the settings applied anew (ClientApp::recover_device): nothing here is worth
     // rebuilding on this one.
     if (device_lost_) return;
-    const VkExtent2D scaled = scaled_extent(view_extent_, options.render_scale);
+    const VkExtent2D scaled = scene_size(options);
     const bool rescaled = scaled.width != scene_extent_.width || scaled.height != scene_extent_.height;
     SceneOptions chosen = lighting_budgets(options);
     const bool targets_changed = scene_target_use(chosen) != scene_target_use(scene_options_);
@@ -4179,7 +4210,7 @@ std::optional<std::uint32_t> VkContext::finish_frame_gen(const FrameInfo& frame,
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - wait_from).count();
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             if (r == VK_SUBOPTIMAL_KHR) resize_pending_ |= suboptimal_.observe();
-            if (ready) {
+            if (ready && !provider_in_between(cmd, slot)) {
                 frame_gen_->record_motion(cmd, kFrameGenTime, fg_reproject_, jitter_ndc_);
                 FrameGen::SynthPush push;
                 push.view_w = static_cast<float>(view_extent_.width);

@@ -193,6 +193,8 @@ void install_display() {
     };
 }
 
+} // namespace
+
 id<MTLDevice> select_gpu() {
     if (const char* name = core::env("GPU_NAME"); name && *name) {
         id<MTLDevice> selected = nil;
@@ -206,6 +208,8 @@ id<MTLDevice> select_gpu() {
     }
     return MTLCreateSystemDefaultDevice();
 }
+
+namespace {
 
 // The timestamp counters, where they can be sampled between an encoder's stages (every Apple silicon Mac; not a
 // virtual machine's GPU).
@@ -285,7 +289,16 @@ void VkContext::create_metal_device(bool validation) {
         gpu_profile_.kind = GpuKind::Integrated;
         gpu_profile_.vendor_id = kVendorApple;
         gpu_profile_.device_local_bytes = gpu.recommendedMaxWorkingSetSize;
-        provider_.reset(); // External providers require a real Vulkan device.
+        if (provider_) { // built in (render/metal/metalfx.h): add-ons are for Vulkan
+            HailstoneUpscalerDevice d{};
+            d.size = sizeof d;
+            d.device = device_;
+            d.flags = caps_.independent_blend ? HAILSTONE_UPSCALER_DEVICE_REACTIVE : 0u;
+            if (provider_->create(d))
+                log::info("upscaler {}: {} is ready", provider_->name(), provider_->label());
+            else
+                drop_provider("it did not start");
+        }
         log::info("Metal presentation: {}, {} MiB recommended working set, {} textures per array",
                   gpu_name_, gpu_profile_.device_local_bytes >> 20, caps_.max_sampled_images);
         if (validation) log::info("For Metal API validation launch with MTL_DEBUG_LAYER=1");

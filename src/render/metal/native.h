@@ -67,6 +67,11 @@ struct VkPipeline_T {
 
 namespace hailstone::render::metal {
 
+// The GPU the renderer uses (HAILSTONE_GPU_NAME, else the system's own choice).
+id<MTLDevice> select_gpu();
+// Ends the open encoder and gives the frame's command buffer, for work that opens its own; nil once recording failed.
+id<MTLCommandBuffer> outside_passes(VkCommandBuffer cmd);
+
 inline constexpr NSUInteger kVertexBase = 20;
 inline constexpr NSUInteger kVertexBuffers = 3; // the most vertex buffers a pipeline reads (the zone's)
 MTLPixelFormat pixel_format(VkFormat format);

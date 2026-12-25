@@ -620,6 +620,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] Metal: draw for the GPU's tile memory, and time each pass (docs/graphics.md "Tile memory").
 - [x] Metal: keep compiled pipelines between runs, and compile none in a frame where it can be helped (docs/graphics.md "Metal").
 - [x] Metal: the target ring without splitting the scene (docs/graphics.md "Tile memory").
+- [x] Metal: Apple's MetalFX as an upscaler, with macOS 26's frame interpolation (docs/graphics.md "MetalFX").
 - [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
 - [x] OpenGL: draw the zone, objects, particles and characters with Vulkan's shaders, lamp shadows included
   (docs/graphics.md "OpenGL").

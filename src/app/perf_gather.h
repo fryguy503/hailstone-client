@@ -44,9 +44,9 @@ struct PerfGatherStep {
 
 // The steps the run takes: the same option steps with either renderer, then, with a renderer module (`module`), each
 // pass left out in turn and some together. On a GPU with tile memory (`tiles`, DeviceCaps::tile_memory) also its
-// drawing without each of its parts, a small picture (what is left is not the pixels' cost) and the ways to draw with
-// one sample.
-std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles = false);
+// drawing without each of its parts, a small picture (what is left is not the pixels' cost), the ways to draw with
+// one sample and the temporal upscalers, with the renderer's own (`own_upscaler`, its label; empty: none).
+std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles = false, const std::string& own_upscaler = {});
 
 struct PerfGatherResult {
     std::string step;

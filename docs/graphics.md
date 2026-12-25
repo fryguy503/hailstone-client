@@ -312,9 +312,9 @@ bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metalli
 
 The device must support the Apple 7 GPU family and tier 2 argument buffers for the scene's texture arrays.
 The module uses the existing inline recording and fixed-count indirect draw paths. Secondary command
-recording, compact indirect counts, ray queries, variable rate shading, external
-upscaler providers and cross-process GPU sharing are unavailable. The scene uses raster lighting and built-in
-upscalers. Image quality and performance relative to Vulkan still need measurements on a Mac.
+recording, compact indirect counts, ray queries, variable rate shading, upscaler add-ons (they take Vulkan's
+handles) and cross-process GPU sharing are unavailable. The scene uses raster lighting, and the built-in
+upscalers with Apple's beside them ([MetalFX](#metalfx)). Image quality and performance relative to Vulkan still need measurements on a Mac.
 
 **Modern lighting.** The client enables the Depth Pre-pass by default on Metal as on Vulkan. An explicit choice in
 Options takes precedence. In crowded or built-up areas the GPU can skip lighting for surfaces hidden by nearer
@@ -1445,11 +1445,37 @@ or ships any of them.
 - **The example** (`plugins/example/upscaler/example.c`, built into `build/hailstone/upscalers/example/`) stretches the
   colour with a linear blit: only the plumbing. `--upscaler example` runs it.
 
+### MetalFX
+
+`display.upscaler = metalfx` (the viewer's `--upscaler metalfx`), with the Metal renderer, runs the temporal upscaler
+that is part of macOS in FSR 3.1's place (`src/render/metal/metalfx.mm`). Options lists it as "Apple MetalFX" where the
+Mac's GPU has it.
+
+It is built into the Metal renderer but takes the way of an upscaler add-on: `UpscalerProvider` is its base class
+(`built_in()`), so its inputs, resizing, sharpening (the client's RCAS) and falling back are those of
+[Upscaler providers](#upscaler-providers). It is no add-on: a server's add-on policy does not see it, and a renderer
+without it runs FSR 3.1 or `taa` with a log line, keeping the saved choice.
+
+- **Inputs:** jitter and motion in FSR's convention, which is MetalFX's. The motion is copied into a texture of two
+  channels first, the only extra pass. The reactive mask goes in on macOS 14.4 or later. The client's exposure goes in
+  as a one-pixel texture, so MetalFX does not work one out.
+- **Limit:** it enlarges each side at most as far as the GPU says (the log's "MetalFX: enlarges up to"). Where the
+  render scale asks for more, as 33 % (Ultra Performance) does of a limit of 3, the scene is drawn just large enough
+  (`render::at_most_upscaled`).
+- **Frame generation:** on macOS 26 its frame interpolator makes the frame between, from the two pictures and the
+  frame's depth and motion (`UpscalerProvider::interpolate`), in place of the client's steps 2 to 4 below. Pictures,
+  the UI and presenting stay the client's. The client is built without macOS 26's SDK, so the class and each call are
+  looked up when it runs. Where one is missing or refused, the client's own frame generation goes on, with a log line.
+- **Timing:** MetalFX opens its own encoders, so its work has no row among the GPU passes; the frame's total has it.
+  `/debug_perf_gather` measures it at 100, 67 and 50 % beside FSR 3.1.
+- **Not verified:** nothing of it has run on a Mac yet (docs/unknowns.md "Metal"). The Metal renderer's test draws
+  with it where the GPU has it, and warns where it has not, as a virtual machine's may not.
+
 ### Frame generation
 
 `display.frame_gen = true` (Options > Frame Generation, shown with a temporal upscaler; the viewer's `--frame-gen`)
-presents a frame made between each two real ones, from the motion and depth of `taa` or `fsr3`; under `fsr1` it stays
-off with a log line.
+presents a frame made between each two real ones, from the motion and depth of the temporal upscaler that runs; under
+`fsr1` it stays off with a log line. With `metalfx` on macOS 26 Apple's interpolator makes it ([MetalFX](#metalfx)).
 
 It is Hailstone's own, fed by the engine, not a layer guessing motion from finished images. What to show where the
 frames disagree follows kettle-framegen (the same author's BSD-3 Vulkan layer; no code taken).
@@ -5168,8 +5194,8 @@ labels.
 | `display.smaa` | off, low, medium, high, ultra | high; off where only `display.msaa` is saved | SMAA on the finished picture ("SMAA"); one sample and no temporal upscaler only |
 | `display.msaa` | 1, 2, 4 | 1 | samples per pixel, at most 4 (`render::kMaxMsaa`; 8 and up drawn at 4), cut to what the GPU supports; off under `display.upscaler = taa`; start-up |
 | `display.render_scale` | 33 .. 100 | 100 | % of the 3D view's size the scene is drawn at (note 1) |
-| `display.upscaler` | off, fsr1, taa, fsr3 | off | note 2; start-up |
-| `display.frame_gen` | true, false | false | a frame made between each two real ones (Frame generation); only with `display.upscaler` taa or fsr3; forces vertical sync, holds the game to half the refresh; applied at once |
+| `display.upscaler` | off, fsr1, taa, fsr3, metalfx or an add-on's name | off | note 2; start-up |
+| `display.frame_gen` | true, false | false | a frame made between each two real ones (Frame generation); only with a temporal `display.upscaler`; forces vertical sync, holds the game to half the refresh; applied at once |
 | `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's below a render scale of 100, after the temporal upscaler or FSR 3.1 at every scale; 0 none |
 | `display.tonemap` | auto, none, agx, aces, soft | auto | auto: AgX (a little extra saturation) for modern, soft for smooth classic (Smooth classic lighting), none for classic |
 | `display.exposure` | EV | 0 | scene scaled by 2^EV before the tonemap |
@@ -5259,6 +5285,8 @@ labels.
    - fsr1: FSR 1 below a render scale of 100.
    - taa: temporal anti-aliasing and upscaling at every render scale, MSAA off (Temporal upscaling).
    - fsr3: the same with AMD FSR 3.1's upscaler (AMD FSR 3.1); taa where the GPU lacks what it needs.
+   - metalfx: the same with Apple's (MetalFX), with the Metal renderer; fsr3, then taa, elsewhere.
+   - an upscaler add-on's name: the same with that (Upscaler providers); fsr3, then taa, without it.
 3. `display.max_fps`:
    - On the login, server select, character select/creation and loading screens (the end of a zone-in too), an
      unlimited cap, or Auto with no refresh rate, counts as 240. A set cap is followed exactly.

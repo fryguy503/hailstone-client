@@ -1428,7 +1428,8 @@ if(APPLE)
     list(REMOVE_ITEM metal_scene src/render/vma_impl.cpp)
     add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
       src/render/metal/device.mm src/render/metal/resources.mm
-      src/render/metal/pipelines.mm src/render/metal/pipeline_store.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
+      src/render/metal/pipelines.mm src/render/metal/pipeline_store.mm src/render/metal/bindings.mm src/render/metal/commands.mm
+      src/render/metal/metalfx.mm)
     if(HAILSTONE_TRACY)
       target_sources(hailstone_metal PRIVATE src/render/pass_counters.cpp)
     endif()
@@ -1439,7 +1440,7 @@ if(APPLE)
       VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
     target_link_libraries(hailstone_metal PRIVATE SDL3::SDL3 hailstone_runtime imgui Vulkan::Headers
       volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB hailstone_bcdec hailstone_stb
-      "-framework Foundation" "-framework Metal" "-framework QuartzCore")
+      "-framework Foundation" "-framework Metal" "-framework MetalFX" "-framework QuartzCore")
     set_target_properties(hailstone_metal PROPERTIES PREFIX "" SUFFIX ".dylib"
       CXX_VISIBILITY_PRESET hidden OBJCXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
       OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF

@@ -1637,6 +1637,13 @@ TEST_CASE("render scale: the scene targets' size for the 3D view, kept in 50..10
     CHECK(same(render::scaled_extent({1920, 1080}, 0.5f), 960, 540));
     CHECK(same(render::scaled_extent({2560, 1440}, 0.67f), 1715, 965)); // each side rounded
     CHECK(same(render::scaled_extent({1920, 1080}, 0.1f), 634, 356));   // no lower than a third (kMinRenderScale)
+    // An upscaler's own limit: 33 % is a little more than three times, so the scene grows to an exact third.
+    const auto third = render::scaled_extent({3840, 2160}, 0.33f);
+    CHECK(same(third, 1267, 713));
+    CHECK(same(render::at_most_upscaled(third, {3840, 2160}, 3.0f), 1280, 720));
+    CHECK(same(render::at_most_upscaled({1267, 713}, {3841, 2161}, 3.0f), 1281, 721)); // rounded up
+    CHECK(same(render::at_most_upscaled({2560, 1440}, {3840, 2160}, 3.0f), 2560, 1440));
+    CHECK(same(render::at_most_upscaled(third, {3840, 2160}, 0.0f), 1267, 713)); // it names none
     CHECK(same(render::scaled_extent({1920, 1080}, 0.33f), 634, 356));  // Ultra Performance
     CHECK(same(render::scaled_extent({1920, 1080}, 2.0f), 1920, 1080)); // never above the view
     CHECK(same(render::scaled_extent({1, 1}, 0.5f), 1, 1));             // at least a pixel

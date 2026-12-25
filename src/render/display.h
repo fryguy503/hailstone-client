@@ -22,6 +22,7 @@
 namespace hailstone::render {
 
 class UpscalerProvider;
+struct BuiltInUpscaler;
 class SceneDevice;
 struct FrameInfo;
 
@@ -79,6 +80,8 @@ public:
     const SceneOptions& scene_options() const;
     const UpscalerProvider* upscaler_provider() const;
     const UpscalerProvider* active_upscaler_provider() const;
+    // The upscalers the running renderer has of its own, beside the client's and the add-ons installed.
+    std::vector<BuiltInUpscaler> built_in_upscalers() const;
     const std::string& gpu_description() const;
     const std::string& gpu_name() const;
     GpuProfile gpu_profile() const;

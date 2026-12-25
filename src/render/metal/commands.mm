@@ -304,6 +304,12 @@ void name_pass(VkCommandBuffer cmd, const char* name) { cmd->pass_name = name; }
 
 void end_samples(VkCommandBuffer cmd, SampleUse use) { cmd->sample_use = use; }
 
+id<MTLCommandBuffer> outside_passes(VkCommandBuffer cmd) {
+    if (cmd->status != VK_SUCCESS) return nil;
+    cmd->finish();
+    return cmd->commands;
+}
+
 namespace {
 
 std::mutex completion_mutex;

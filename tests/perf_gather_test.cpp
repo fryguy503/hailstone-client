@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <format>
 #include <set>
 #include <string>
 #include <vector>
@@ -87,7 +88,21 @@ TEST_CASE("Perf gather: a GPU with tile memory also gets each part of its drawin
     CHECK_FALSE(render::upscaling_off(upscaler));
     CHECK(render::upscaler_from_setting(upscaler) == render::Upscaler::Fsr1);
     CHECK_FALSE(scaled->apply);
-    CHECK(tiles.size() == plain.size() + render::tile_part::kNames.size() + 2 + samples);
+    // The temporal upscalers take Options' Apply: the client's FSR 3.1, and the renderer's own where it has one, which
+    // is the first choice after the client's.
+    const auto temporal = [](const std::vector<app::PerfGatherStep>& steps) {
+        std::vector<std::string> out;
+        for (const auto& s : steps)
+            if (s.apply && !s.options.empty() && s.options[0].first == "upscaler")
+                out.push_back(std::format("{} {}", render::upscaler_choice_name(s.options[0].second, {"metalfx"}),
+                                          s.options.at(1).second));
+        return out;
+    };
+    CHECK(temporal(plain).empty());
+    CHECK(temporal(tiles) == std::vector<std::string>{"fsr3 67"});
+    CHECK(temporal(app::perf_gather_steps(false, true, "Apple MetalFX")) ==
+          std::vector<std::string>{"fsr3 67", "metalfx 100", "metalfx 67", "metalfx 50"});
+    CHECK(tiles.size() == plain.size() + render::tile_part::kNames.size() + 2 + samples + 1);
 }
 
 TEST_CASE("Perf gather: a turned-over option goes off where it was on, else to its step's value") {
