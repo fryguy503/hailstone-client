@@ -13,13 +13,14 @@ using namespace metal;
 struct V { packed_float3 p; packed_float4 pad[2]; packed_float2 uv; float extra; };
 struct U { float4x4 vp; float time; float shade; };
 struct IO { float4 pos [[position]]; float2 uv; float4 a; float3 w; float2 uv2; float4 c; float4 c2; float3 n; float f; float3 pt; float3 rest; float4 tan; };
-vertex IO vs(uint id [[vertex_id]], device const V* v [[buffer(0)]], constant U& u [[buffer(1)]]) {
+static IO make(uint id, device const V* v, constant U& u) {
   IO o; float3 p = v[id].p; p.z += 0.002 * sin(u.time + p.x * 40.0);
   o.pos = u.vp * float4(p, 1); o.uv = v[id].uv; o.a = v[id].pad[0]; o.w = p; o.uv2 = o.uv * 3; o.c = v[id].pad[1]; o.c2 = o.c.wzyx;
   o.n = normalize(float3(cos(p.x * 40.0), sin(p.y * 40.0), 1)); o.f = exp(-length(p)); o.pt = p.zxy; o.rest = v[id].p; o.tan = float4(o.n.yzx, 1);
   return o; }
+vertex IO vs(uint id [[vertex_id]], device const V* v [[buffer(0)]], constant U& u [[buffer(1)]]) { return make(id, v, u); }
 vertex IO vs_tex(uint id [[vertex_id]], device const V* v [[buffer(0)]], constant U& u [[buffer(1)]], depth2d<float> s [[texture(1)]]) {
-  IO o = vs(id, v, u); constexpr sampler sm(filter::linear); o.f += s.sample(sm, o.uv, level(0)); return o; }
+  IO o = make(id, v, u); constexpr sampler sm(filter::linear); o.f += s.sample(sm, o.uv, level(0)); return o; }
 vertex float4 vs_depth(uint id [[vertex_id]], device const V* v [[buffer(0)]], constant U& u [[buffer(1)]]) {
   float3 p = v[id].p; p.z += 0.002 * sin(u.time + p.x * 40.0); return u.vp * float4(p, 1); }
 static float4 shade(IO i, texture2d<float> t, depth2d<float> s) {
@@ -31,7 +32,7 @@ static float4 shade(IO i, texture2d<float> t, depth2d<float> s) {
   return float4((a.rgb + b.rgb * i.c.rgb + d.rgb * i.c2.rgb) * (l + sh * 0.12) + i.pt * 0.01 + i.rest * 0.01 + i.a.rgb * 0.01, 1); }
 fragment float4 fs(IO i [[stage_in]], texture2d<float> t [[texture(0)]], depth2d<float> s [[texture(1)]]) { return shade(i, t, s); }
 struct Q { float4 pos [[position]]; float2 uv; };
-vertex Q quad(uint id [[vertex_id]]) { float2 p = float2((id << 1) & 2, id & 2); return {float4(p * 2 - 1, 0.5, 1), float2(p.x, 1 - p.y)}; }
+vertex Q full(uint id [[vertex_id]]) { float2 p = float2((id << 1) & 2, id & 2); return {float4(p * 2 - 1, 0.5, 1), float2(p.x, 1 - p.y)}; }
 vertex Q part(uint id [[vertex_id]], uint inst [[instance_id]]) { float2 p = float2(id & 1, id >> 1); float2 at = fract(float2(inst * 0.618, inst * 0.387)) * 1.6 - 0.8; return {float4(at + (p - 0.5) * 0.2, 0.3, 1), p}; }
 fragment float4 soft(Q i [[stage_in]], depth2d<float> d [[texture(0)]]) { float z = d.read(uint2(i.pos.xy)); return float4(0.4, 0.3, 0.1, 0.1) * saturate(z * 4) ; }
 fragment float4 post(Q i [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(i.pos.xy)); }
@@ -87,7 +88,7 @@ int main() { @autoreleasepool {
     auto zone = pso(@"vs", @"fs", S, MTLPixelFormatRGBA16Float, true, false), zonex = pso(@"vs_tex", @"fs", S, MTLPixelFormatRGBA16Float, true, false);
     auto pre = pso(@"vs_depth", nil, S, MTLPixelFormatRGBA16Float, true, false), sun = pso(@"vs_depth", nil, 1, MTLPixelFormatInvalid, true, false);
     const int S2 = c.split == 3 ? 1 : S;
-    auto part = pso(@"part", @"soft", S2, MTLPixelFormatRGBA16Float, true, true), post = pso(@"quad", @"post", 1, MTLPixelFormatBGRA8Unorm, false, false);
+    auto part = pso(@"part", @"soft", S2, MTLPixelFormatRGBA16Float, true, true), post = pso(@"full", @"post", 1, MTLPixelFormatBGRA8Unorm, false, false);
     id<MTLTexture> mc = S > 1 ? texture(MTLPixelFormatRGBA16Float, W, H, S, RT) : color1, md = S > 1 ? texture(MTLPixelFormatDepth32Float, W, H, S, RT) : depth1;
     dispatch_semaphore_t sem = dispatch_semaphore_create(2);
     __block double gpu_ms = 0, last_end = 0, busy = 0; __block int errors = 0;
