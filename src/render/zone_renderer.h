@@ -323,6 +323,17 @@ public:
     void set_depth_prepass(bool on) { depth_prepass_on_ = on; }
     // Whether a frame draws the pre-pass (draw_depth): switched on, its pipelines built, in the modern lighting.
     static bool prepass_draws(bool on, bool built, bool modern) { return on && built && modern; }
+    // Whether the pre-pass is only the cut-outs', drawn by draw's opaque phase after the solid ground (draw_depth then
+    // records nothing): zone_cutout_prepass.
+    bool cutout_prepass() const {
+        return zone_cutout_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
+                                   vk_.draws_tile_part(tile_part::kCutoutPrepass),
+                                   static_cast<std::uint32_t>(vk_.scene_samples()));
+    }
+    // Whether draw_depth records the whole zone's depth.
+    bool full_prepass() const {
+        return prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()) && !cutout_prepass();
+    }
     // Whether zone_shadow.frag would keep every texel of a caster: it has no alpha test. A NaN counts as solid, as in
     // the shader's own comparison.
     static bool shadow_is_solid(float alpha_ref) { return !(alpha_ref > 0.0f); }
@@ -338,9 +349,7 @@ public:
         return zone_colour_after_opaque(prepass, blends_background);
     }
     bool colour_after_opaque() const {
-        return !draws_.empty() &&
-               colour_after_opaque(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
-                                   opaque_blends_background_);
+        return !draws_.empty() && colour_after_opaque(full_prepass(), opaque_blends_background_);
     }
     // Whether the background (sky, haze, water backdrop) goes right after the pre-pass, before the zone's colour.
     // Where WLD details blend over the background it must lie under them, so it cannot wait for the opaque zone;
@@ -348,9 +357,7 @@ public:
     // the clear depth shades only the samples the zone leaves open. Without the pre-pass it is drawn first.
     static bool background_after_prepass(bool prepass, bool blends_background) { return prepass && blends_background; }
     bool background_after_prepass() const {
-        return !draws_.empty() &&
-               background_after_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
-                                        opaque_blends_background_);
+        return !draws_.empty() && background_after_prepass(full_prepass(), opaque_blends_background_);
     }
     // How far the replacement models' levels of detail reach (render/lod_bands.h), times their own distances: the
     // tree detail setting (display.tree_detail). 0.25 to 4.
@@ -631,6 +638,7 @@ private:
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_solid_pipeline_ = VK_NULL_HANDLE; // shadow_is_solid: shadow_pipeline_ with no pixel shader
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline point_shadow_layer_pipeline_ = VK_NULL_HANDLE; // the same where one rendering holds several faces
     VkPipeline underwater_pipeline_ = VK_NULL_HANDLE;
     HorizonLand horizon_;
     std::shared_ptr<const HorizonBuild> horizon_build_;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <span>
 #include <type_traits>
 
 #include "core/log.h"
@@ -33,7 +34,12 @@ VkResult shader_module(VkDevice, const VkShaderModuleCreateInfo* info, const VkA
     return *out ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
 }
 
-id<MTLFunction> function(VkDevice device, const VkPipelineShaderStageCreateInfo& stage, bool flip = false) {
+constexpr std::uint32_t kAlphaToCoverageId = 0, kSceneSamplesId = 1; // shaders/coverage.glsl
+
+// `single`: as the renderers specialise it for a scene of one sample. Only coverage.glsl's shaders have
+// kSceneSamples; in the others the first constant means something else and stays.
+id<MTLFunction> function(VkDevice device, const VkPipelineShaderStageCreateInfo& stage, bool flip = false,
+                         bool single = false) {
     auto name = [NSString stringWithUTF8String:stage.module->shader->name];
     if (flip) name = [name stringByAppendingString:@"_flip"];
     // Only the shared fragment stages have specialization constants. Values
@@ -41,12 +47,16 @@ id<MTLFunction> function(VkDevice device, const VkPipelineShaderStageCreateInfo&
     if (stage.stage != VK_SHADER_STAGE_FRAGMENT_BIT) return [device->library newFunctionWithName:name];
     auto values = [MTLFunctionConstantValues new];
     if (const auto* spec = stage.pSpecializationInfo) {
+        const std::span entries(spec->pMapEntries, spec->mapEntryCount);
+        single = single && std::ranges::any_of(entries, [](const auto& e) { return e.constantID == kSceneSamplesId; });
         for (std::uint32_t i = 0; i < spec->mapEntryCount; ++i) {
             const auto& entry = spec->pMapEntries[i];
             std::int32_t word = 0;
             if (entry.size != sizeof(word) || entry.offset + entry.size > spec->dataSize) return nil;
             std::memcpy(&word, static_cast<const std::byte*>(spec->pData) + entry.offset, sizeof(word));
-            if (entry.constantID == 1) { // coverage.glsl kSceneSamples
+            if (single && entry.constantID == kSceneSamplesId) word = 1;
+            if (single && entry.constantID == kAlphaToCoverageId) word = 0;
+            if (entry.constantID == kSceneSamplesId) {
                 [values setConstantValue:&word type:MTLDataTypeInt atIndex:entry.constantID];
             } else {
                 const bool value = word != 0;
@@ -122,17 +132,29 @@ void blend(MTLRenderPipelineColorAttachmentDescriptor* dst, const VkPipelineColo
     dst.alphaBlendOperation = src.alphaBlendOp == VK_BLEND_OP_MAX ? MTLBlendOperationMax : MTLBlendOperationAdd;
 }
 
+id<MTLRenderPipelineState> render_state(VkDevice device, const VkPipeline_T& pipeline,
+                                        MTLRenderPipelineDescriptor* desc, bool flip) {
+    desc.vertexFunction = pipeline.functions[flip];
+    NSError* error = nil;
+    auto state = [device->gpu newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!state)
+        log::error("Metal graphics pipeline {}: {}", pipeline.vertex->name, error.localizedDescription.UTF8String);
+    return state;
+}
+
 VkResult graphics(VkDevice device, const VkGraphicsPipelineCreateInfo& info, VkPipeline* out) {
     @autoreleasepool {
         auto pipeline = std::make_unique<VkPipeline_T>();
         auto desc = [MTLRenderPipelineDescriptor new];
         const VkPipelineShaderStageCreateInfo* vertex = nullptr;
+        const VkPipelineShaderStageCreateInfo* fragment = nullptr;
         for (std::uint32_t i = 0; i < info.stageCount; ++i) {
             const auto& stage = info.pStages[i];
             if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
                 vertex = &stage;
                 pipeline->vertex = stage.module->shader;
             } else if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+                fragment = &stage;
                 pipeline->fragment = stage.module->shader;
                 desc.fragmentFunction = function(device, stage);
                 if (!desc.fragmentFunction) return VK_ERROR_INITIALIZATION_FAILED;
@@ -144,11 +166,13 @@ VkResult graphics(VkDevice device, const VkGraphicsPipelineCreateInfo& info, VkP
         const auto& target = *reinterpret_cast<const VkPipelineRenderingCreateInfo*>(ext);
         if (info.pVertexInputState && info.pVertexInputState->vertexAttributeDescriptionCount)
             desc.vertexDescriptor = vertex_layout(*info.pVertexInputState);
+        bool blends = false, writes_depth = false;
         for (std::uint32_t i = 0; i < target.colorAttachmentCount; ++i) {
             auto dst = desc.colorAttachments[i];
             dst.pixelFormat = pixel_format(target.pColorAttachmentFormats[i]);
             if (info.pColorBlendState && i < info.pColorBlendState->attachmentCount)
                 blend(dst, info.pColorBlendState->pAttachments[i]);
+            blends |= dst.blendingEnabled;
         }
         if (info.pMultisampleState) {
             desc.rasterSampleCount = info.pMultisampleState->rasterizationSamples;
@@ -162,6 +186,9 @@ VkResult graphics(VkDevice device, const VkGraphicsPipelineCreateInfo& info, VkP
         pipeline->bias = raster.depthBiasEnable != 0;
         if (info.pInputAssemblyState->topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST)
             pipeline->primitive = MTLPrimitiveTypeLine;
+        // Metal asks for it where the vertex function picks the layer (the lamps' shadow cubes).
+        desc.inputPrimitiveTopology = pipeline->primitive == MTLPrimitiveTypeLine ? MTLPrimitiveTopologyClassLine
+                                                                                  : MTLPrimitiveTopologyClassTriangle;
         if (const auto* dynamic = info.pDynamicState) {
             for (std::uint32_t i = 0; i < dynamic->dynamicStateCount; ++i) {
                 const auto state = dynamic->pDynamicStates[i];
@@ -176,7 +203,8 @@ VkResult graphics(VkDevice device, const VkGraphicsPipelineCreateInfo& info, VkP
             const bool test = depth && depth->depthTestEnable;
             pipeline->compare = test ? depth->depthCompareOp : VK_COMPARE_OP_ALWAYS;
             auto state = [MTLDepthStencilDescriptor new];
-            state.depthWriteEnabled = test && depth->depthWriteEnable;
+            writes_depth = test && depth->depthWriteEnable;
+            state.depthWriteEnabled = writes_depth;
             for (int op = 0; op < 8; ++op) {
                 if (!pipeline->dynamic_compare && op != static_cast<int>(pipeline->compare)) continue;
                 // Both APIs order the comparisons from Never through Always.
@@ -186,16 +214,25 @@ VkResult graphics(VkDevice device, const VkGraphicsPipelineCreateInfo& info, VkP
             }
         }
         for (const bool flip : {false, true}) {
-            desc.vertexFunction = function(device, *vertex, flip);
-            if (!desc.vertexFunction) return VK_ERROR_INITIALIZATION_FAILED;
-            NSError* error = nil;
-            auto state = [device->gpu newRenderPipelineStateWithDescriptor:desc error:&error];
-            if (!state) {
-                log::error("Metal graphics pipeline {}: {}", pipeline->vertex->name, error.localizedDescription.UTF8String);
-                return VK_ERROR_INITIALIZATION_FAILED;
-            }
+            pipeline->functions[flip] = function(device, *vertex, flip);
+            if (!pipeline->functions[flip]) return VK_ERROR_INITIALIZATION_FAILED;
+            auto state = render_state(device, *pipeline, desc, flip);
+            if (!state) return VK_ERROR_INITIALIZATION_FAILED;
             if (flip) pipeline->render_flipped = state;
             else pipeline->render = state;
+        }
+        pipeline->samples = desc.rasterSampleCount;
+        if (pipeline->samples > 1) {
+            pipeline->single_desc = [desc copy];
+            pipeline->single_desc.rasterSampleCount = 1;
+            if (fragment) {
+                pipeline->single_desc.fragmentFunction = function(device, *fragment, false, true);
+                if (!pipeline->single_desc.fragmentFunction) return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            // What blends or writes no depth is what the scene draws after its opaque world: made now, so the first
+            // such draw does not wait for the compiler.
+            if ((blends || !writes_depth) && !single_sample(device, pipeline.get(), false))
+                return VK_ERROR_INITIALIZATION_FAILED;
         }
         *out = pipeline.release();
         return VK_SUCCESS;
@@ -234,6 +271,14 @@ VkResult create_pipelines(VkDevice device, VkPipelineCache, std::uint32_t count,
 }
 
 } // namespace
+
+id<MTLRenderPipelineState> single_sample(VkDevice device, VkPipeline pipeline, bool flip) {
+    auto& state = flip ? pipeline->single_flipped : pipeline->single;
+    if (!state && pipeline->single_desc) {
+        @autoreleasepool { state = render_state(device, *pipeline, pipeline->single_desc, flip); }
+    }
+    return state;
+}
 
 void install_pipelines() {
     vkCreateShaderModule = shader_module;

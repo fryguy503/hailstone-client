@@ -66,17 +66,25 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 #define CLASSIC_STORE(c) to_linear(c)
 #endif
 
+// HAILSTONE_SOLID (object_solid.frag, DeviceCaps::tile_memory): the parts that keep every pixel, on a GPU that finds the
+// nearest solid surface before it shades. A discard or a sample mask would turn that off, so it has neither.
+
 void main() {
+#ifndef HAILSTONE_SOLID
     // The isometric camera's cut (game/iso_occlusion.h).
     if (reveal_discard(v_world, gl_FragCoord.xy, lighting.reveal_origin, lighting.reveal_axis, lighting.reveal_shape,
                        lighting.reveal_roof))
         discard;
+#endif
     vec4 tex = texture(OBJECT_TEXTURE(pc.texture_index & 0xffffu), v_uv);
     float out_alpha;
-    if (!alpha_test(tex.a, pc.fog.z, pc.fog.w, out_alpha)) discard;
+    bool kept = alpha_test(tex.a, pc.fog.z, pc.fog.w, out_alpha);
+#ifndef HAILSTONE_SOLID
+    if (!kept) discard;
     // Multisampled, the alpha test's coverage is written as samples, never by fixed-function alpha-to-coverage
     // (coverage.glsl alpha_coverage_samples; actor.frag).
     gl_SampleMask[0] = alpha_coverage_samples(out_alpha, gl_FragCoord.xy);
+#endif
     uvec4 slots = uvec4(pc.texture_index >> 16, pc.flags >> 16, (pc.flags >> 4) & 15u, 0u);
     bool packed_channels = (slots.z & 4u) != 0u;
     bool glowing = (slots.z & 8u) != 0u;

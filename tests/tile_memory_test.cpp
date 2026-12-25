@@ -1,0 +1,175 @@
+// Drawing for a GPU with tile memory (DeviceCaps::tile_memory, docs/graphics.md "Tile memory"): what its parts decide on
+// the CPU, their switches, and the Metal renderer's stores and pass times.
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "render/actor_parts.h"
+#include "render/metal/pass_times.h"
+#include "render/metal/sample_pass.h"
+#include "render/scene_options.h"
+#include "render/zone_draw_plan.h"
+
+using namespace hailstone;
+using namespace hailstone::render;
+
+namespace {
+
+std::string read_source(const std::string& path) {
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/" + path, std::ios::binary);
+    REQUIRE(in);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+float row(const std::vector<GpuSection>& rows, std::string_view name) {
+    float ms = -1.0f;
+    for (const auto& r : rows)
+        if (r.name == name) {
+            CHECK(ms < 0.0f); // each row once
+            ms = r.ms;
+        }
+    return ms;
+}
+
+} // namespace
+
+TEST_CASE("Tile memory: a rendering's samples are stored only where the next one loads them") {
+    using metal::SampleStore;
+    using metal::SampleUse;
+    using metal::sample_store;
+    const SampleStore both{true, true}, kept{true, false}, resolved{false, true}, none{};
+    for (const bool depth : {false, true})
+        for (const auto& begun : {both, kept, resolved, none}) {
+            CHECK(sample_store(begun, SampleUse::AsBegun, depth) == begun);
+            // Resumed: always stored, whatever was asked, and of the resolves only the depth's is read before the end.
+            CHECK(sample_store(begun, SampleUse::Resumed, depth) == SampleStore{true, depth && begun.resolve});
+            // Done: never stored, still resolved.
+            CHECK(sample_store(begun, SampleUse::Done, depth) == SampleStore{false, begun.resolve});
+        }
+}
+
+TEST_CASE("Tile memory: overlapping passes share the frame's GPU time, each moment once") {
+    constexpr std::uint64_t ms = 1'000'000;
+    const char* const shadows = "shadows";
+    const char* const scene = "scene";
+    const char* const bloom = "bloom";
+    // The scene's vertices run beside the shadows' pixels; bloom is a compute pass after a gap.
+    const std::array<metal::PassTimes, 3> passes{{{shadows, 10 * ms, 12 * ms, 11 * ms, 15 * ms},
+                                                  {scene, 12 * ms, 18 * ms, 18 * ms, 30 * ms},
+                                                  {bloom, 0, 0, 31 * ms, 33 * ms}}};
+    std::vector<GpuSection> rows{{"stale", 9.0f}};
+    metal::share_pass_times(passes, rows);
+    CHECK(row(rows, "shadows") == doctest::Approx(4.0f));
+    CHECK(row(rows, "shadows: vertices") == doctest::Approx(1.0f));
+    CHECK(row(rows, "scene") == doctest::Approx(12.0f));
+    CHECK(row(rows, "scene: vertices") == doctest::Approx(3.0f)); // only what ran after the shadows' pixels
+    CHECK(row(rows, "bloom") == doctest::Approx(2.0f));
+    CHECK(row(rows, "bloom: vertices") == -1.0f);
+    CHECK(row(rows, metal::kWaitingRow) == doctest::Approx(1.0f));
+    CHECK(row(rows, "stale") == -1.0f);
+    float sum = 0.0f;
+    for (const auto& r : rows) sum += r.ms;
+    CHECK(sum == doctest::Approx(23.0f));
+    // The order the passes were encoded in, and the same address each frame: the window averages rows by it.
+    CHECK(rows.front().name == shadows);
+    CHECK(rows[1].name == metal::vertex_row(shadows));
+}
+
+TEST_CASE("Tile memory: a pass whose counters were not read has no row, and the same pass twice adds up") {
+    const char* const cubes = "lamp cubes";
+    const std::array<metal::PassTimes, 4> passes{{{cubes, 0, 0, 1'000'000, 2'000'000},
+                                                  {"unread", 0, 0, 0, 0},
+                                                  {"backwards", 0, 0, 9'000'000, 8'000'000},
+                                                  {cubes, 0, 0, 2'000'000, 4'000'000}}};
+    std::vector<GpuSection> rows;
+    metal::share_pass_times(passes, rows);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].name == cubes);
+    CHECK(rows[0].ms == doctest::Approx(3.0f));
+    metal::share_pass_times({}, rows);
+    CHECK(rows.empty());
+}
+
+TEST_CASE("Tile memory: the ground's pre-pass is left out only with several samples") {
+    for (const std::uint32_t samples : {2u, 4u, 8u}) CHECK(zone_cutout_prepass(true, true, samples));
+    CHECK_FALSE(zone_cutout_prepass(true, true, 1)); // the GPU culling and the clouds' mask read the whole depth
+    CHECK_FALSE(zone_cutout_prepass(true, false, 4));
+    CHECK_FALSE(zone_cutout_prepass(false, true, 4));
+}
+
+TEST_CASE("Tile memory: solid actor parts are swept before those with an alpha test") {
+    for (const bool two_sided : {false, true})
+        for (const bool eqg : {false, true}) {
+            const int group = actor_opaque_state_group(two_sided, eqg);
+            CHECK(actor_opaque_state_group(two_sided, eqg, 0.0f) == group);
+            CHECK(actor_opaque_state_group(two_sided, eqg, 0.5f) == group + kActorOpaqueStateGroups);
+        }
+}
+
+TEST_CASE("Tile memory: a lamp cube face's draw carries the layer it goes to") {
+    const glm::vec3 light(1.0f, 2.0f, 3.0f);
+    const auto alone = zone_point_shadow_push(nullptr, 5, light, 40.0f, 0);
+    const auto layered = zone_point_shadow_push(nullptr, 5, light, 40.0f, 0, 17);
+    CHECK(alone.tex2.z == 0u);
+    CHECK(layered.tex2.z == 17u);
+    CHECK(alone.tex2.w == 5u);
+    CHECK(layered.tex2.w == 5u);
+    CHECK(alone.slide == layered.slide);
+}
+
+TEST_CASE("Tile memory: /debug_tile_memory turns its parts over by name") {
+    std::uint32_t all = 0;
+    for (const auto& [name, part] : tile_part::kNames) {
+        CHECK((all & part) == 0u);
+        all |= part;
+        CHECK(tile_part::toggled(0, name) == part);
+        CHECK(tile_part::toggled(part, name) == 0u);
+    }
+    CHECK(all == tile_part::kAll); // every part has a name
+    CHECK(tile_part::toggled(0, "off") == tile_part::kAll);
+    CHECK(tile_part::toggled(tile_part::kAll, "on") == 0u);
+    CHECK(tile_part::toggled(3, "") == 3u);
+    std::string unknown;
+    CHECK(tile_part::toggled(0, " solid_shaders  bogus layered_cubes nope", &unknown) ==
+          (tile_part::kSolidShaders | tile_part::kLayeredCubes));
+    CHECK(unknown == "bogus, nope");
+}
+
+// The hidden surface removal stops at a shader that discards or writes a sample mask, so the solid variants must do
+// neither; and the layered ones are the plain shaders with the layer added.
+TEST_CASE("Tile memory: the solid and layered shaders are variants of the scene's own") {
+    const auto cmake = read_source("CMakeLists.txt");
+    CHECK(cmake.find("actor_solid.frag shaders/actor.frag -DHAILSTONE_SOLID=1") != std::string::npos);
+    CHECK(cmake.find("object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1") != std::string::npos);
+    CHECK(cmake.find("hailstone_add_point_shadow_layer_shaders(hailstone_point_shadow_layer_shaders)") !=
+          std::string::npos);
+    const auto metal = read_source("cmake/MetalShaders.cmake");
+    for (const char* group : {"actor_solid", "object_solid", "point_shadow_layer"})
+        CHECK(metal.find(group) != std::string::npos);
+    for (const char* name : {"actor.frag", "object.frag"}) {
+        INFO(name);
+        const auto code = read_source(std::string("shaders/") + name);
+        // Every discard and the sample mask are between an #ifndef HAILSTONE_SOLID and its #endif.
+        for (const char* what : {"discard;", "gl_SampleMask[0]"})
+            for (auto at = code.find(what); at != std::string::npos; at = code.find(what, at + 1)) {
+                const auto line = code.rfind('\n', at);
+                if (code.substr(line, at - line).find("//") != std::string::npos) continue;
+                const auto opened = code.rfind("#ifndef HAILSTONE_SOLID", at);
+                REQUIRE(opened != std::string::npos);
+                CHECK(code.substr(opened, at - opened).find("#endif") == std::string::npos);
+            }
+    }
+    for (const char* name : {"zone_point_shadow.vert", "actor_point_shadow.vert", "object_point_shadow.vert"}) {
+        INFO(name);
+        const auto code = read_source(std::string("shaders/") + name);
+        const auto layer = code.find("gl_Layer =");
+        REQUIRE(layer != std::string::npos);
+        CHECK(code.rfind("#ifdef HAILSTONE_LAYERED", layer) > code.rfind("#endif", layer));
+    }
+}

@@ -210,10 +210,12 @@ TEST_CASE("sample coverage: no pipeline uses fixed-function alpha-to-coverage") 
         CHECK(writes[0].find("alpha_coverage_samples(out_alpha, gl_FragCoord.xy)") != std::string::npos);
         const auto write = code.find("gl_SampleMask[0]");
         CHECK(code.find("alpha_test(") < write);
-        // Not inside a variant's #if: the scene's shader writes it too.
+        // Not inside a variant's #if: the scene's shader writes it too. Only the variant for parts without an alpha
+        // test leaves it out (tests/tile_memory_test.cpp).
         const auto opened = code.rfind("#if", write);
         const auto closed = code.rfind("#endif", write);
-        CHECK((opened == std::string::npos || (closed != std::string::npos && closed > opened)));
+        CHECK((opened == std::string::npos || (closed != std::string::npos && closed > opened) ||
+               code.compare(opened, 23, "#ifndef HAILSTONE_SOLID") == 0));
     }
 }
 

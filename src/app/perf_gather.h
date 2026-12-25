@@ -36,14 +36,17 @@ struct PerfGatherStep {
     // Coarse Lamp Light's pass forced on or off (/debug_zone_light), or left to the lamp light in view.
     render::ZoneLightForce zone_light = render::ZoneLightForce::Auto;
     bool apply = false; // its options take effect with Options' Apply alone (the renderer made again)
+    std::uint32_t tile_parts_off = 0; // render::tile_part's bits left out (/debug_tile_memory)
     PerfGatherStep(std::string n, std::vector<std::pair<std::string, int>> o = {}, std::uint32_t s = 0, bool a = false,
-                   render::ZoneLightForce z = render::ZoneLightForce::Auto)
-        : name(std::move(n)), options(std::move(o)), skip(s), zone_light(z), apply(a) {}
+                   render::ZoneLightForce z = render::ZoneLightForce::Auto, std::uint32_t t = 0)
+        : name(std::move(n)), options(std::move(o)), skip(s), zone_light(z), apply(a), tile_parts_off(t) {}
 };
 
 // The steps the run takes: the same option steps with either renderer, then, with a renderer module (`module`), each
-// pass left out in turn and some together.
-std::vector<PerfGatherStep> perf_gather_steps(bool module);
+// pass left out in turn and some together. On a GPU with tile memory (`tiles`, DeviceCaps::tile_memory) also its
+// drawing without each of its parts, a small picture (what is left is not the pixels' cost) and the ways to draw with
+// one sample.
+std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles = false);
 
 struct PerfGatherResult {
     std::string step;

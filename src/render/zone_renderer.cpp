@@ -570,7 +570,7 @@ ZoneRenderer::~ZoneRenderer() {
         std::vector<Texture> textures;
     } o{{shadow_pipeline_, shadow_solid_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_,
          depth_solid_pipeline_, light_pipeline_, opaque_light_pipeline_, ground_pipeline_, ground_equal_pipeline_,
-         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_},
+         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_, point_shadow_layer_pipeline_},
         {layout_},
         pool_,
         {set_layout_, shade_layout_},
@@ -1501,7 +1501,9 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // The equal pipeline only where draw_depth wrote this frame's depth (a caller that draws without it, the model
     // viewer, would otherwise test equal against an empty buffer and lose the world).
     // draw_depth decided for this frame: the pre-pass switched off since does not change the frame it drew.
-    const bool prepassed = depth_prepass_built_ && modern && depth_drawn_;
+    bool prepassed = depth_prepass_built_ && modern && depth_drawn_;
+    // Only the cut-outs get their depth first, below, once the solid ground is drawn.
+    const bool cutouts_last = !prepassed && phase != ZonePhase::Translucent && cutout_prepass();
     // draw_light's light, read by the colour pass over it (its own set: light_shade_sets_).
     const bool light_read = prepassed && light_drawn_ && phase == ZonePhase::Opaque;
     if (phase != ZonePhase::Translucent) depth_drawn_ = light_drawn_ = false;
@@ -1537,8 +1539,13 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // begin_draw's, the shader's own.
     const glm::vec2 eye(scene_.camera_pos);
     const auto detail_seen = [&](const Chunk& c) { return seen(c) && detail_shows(c.detail, eye, scene_.fog.y); };
+    bool cutouts = false; // one waits for its depth
     const auto ordinary_draw = [&](const Draw& d) {
         if ((d.distant || d.land_trees) && !show_distant_) return;
+        if (cutouts_last && in_prepass_round(d, false, cut)) {
+            cutouts = true;
+            return;
+        }
         if (prepassed && visibility_ && visibility_frame_ == vk_.frames_begun() && in_depth_prepass(d)) {
             if (d.wrote_depth) {
                 bind(d);
@@ -1563,6 +1570,16 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
                         drawn_.triangles += run.triangles();
                         ++drawn_.calls;
                     });
+    if (!cutouts) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
+    for (const Draw* d : order)
+        if (in_prepass_round(*d, false, cut))
+            draw_chunks(cmd, *d, Counted::None, seen, [&] { bind_draw(cmd, *d, kDepthOnlyFlags, time_ms); }, kSceneLod);
+    bound = VK_NULL_HANDLE;
+    prepassed = true;
+    for (const Draw* d : order)
+        if (in_prepass_round(*d, false, cut))
+            draw_chunks(cmd, *d, Counted::Scene, seen, [&] { bind(*d); }, kSceneLod);
 }
 
 std::uint32_t ZoneRenderer::draw_flags(const Draw& d, std::uint32_t copies) const {
@@ -1801,7 +1818,7 @@ bool ZoneRenderer::in_prepass_round(const Draw& d, bool solid, bool cut) const {
 void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                               const game::ViewDistance& view, double time_seconds) {
     // The modern lighting's: the classic one has no per-pixel shading to save.
-    if (!prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()) || draws_.empty()) return;
+    if (!full_prepass() || draws_.empty()) return;
     const core::profile::Zone zone("zone depth prepass");
     VkCommandBuffer cmd = frame.cmd;
     const std::uint64_t time_ms = begin_draw(frame, view_proj, camera_pos, view, time_seconds);
@@ -2202,7 +2219,9 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& li
     animate_instances(frame.frame_slot);
     VkCommandBuffer cmd = frame.cmd;
     bind_geometry(cmd);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, point_shadow_pipeline_);
+    const std::int32_t layer = vk_.point_shadow_layer();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      layer >= 0 ? point_shadow_layer_pipeline_ : point_shadow_pipeline_);
     const VkDescriptorSet sets[] = {texture_sets_[frame.frame_slot], scene_sets_[frame.frame_slot]};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     // The chunks in the light's reach on this face's side of it (render/zone_draw_plan.h zone_point_face_runs), the
@@ -2214,7 +2233,8 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& li
         [&](std::uint32_t draw, const ZoneRun& run) {
             if (!any_pushed || pushed != draw) {
                 const PushConstants pc = zone_point_shadow_push(draw == kZoneSolidDraw ? nullptr : &draws_[draw], face,
-                                                                light, radius, shadow_texture_ms_);
+                                                                light, radius, shadow_texture_ms_,
+                                                                static_cast<std::uint32_t>(std::max(layer, 0)));
                 vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                    sizeof(pc), &pc);
                 pushed = draw;
@@ -2297,7 +2317,14 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, point ? &point_shadow_pipeline_ : &shadow_pipeline_, "zone shadow"),
              "vkCreateGraphicsPipelines (zone shadow)");
     // The casters' cubes keep one pipeline: their pixel shader writes the depth itself.
-    if (point) return;
+    if (point) {
+        if (!vk_.layered_point_shadows()) return;
+        PipelineShader layered(d, shader_dir / "zone_point_shadow_layer.vert.spv");
+        stages[0].module = layered;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &point_shadow_layer_pipeline_, "zone shadow (layered)"),
+                 "vkCreateGraphicsPipelines (zone shadow, layered)");
+        return;
+    }
     // shadow_is_solid: the same state without the pixel shader, so the card writes depth without launching one.
     info.stageCount = 1;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &shadow_solid_pipeline_, "zone shadow (solid)"),

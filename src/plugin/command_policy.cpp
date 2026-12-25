@@ -44,6 +44,7 @@ constexpr ExtendedCommand kExtended[] = {
     {"/debug_model", "Draw yourself as another model, on this client only, to try its animations."},
     {"/debug_perf_gather", "Measure frame times, GPU passes and the card's power over a series of settings; quick or stop."},
     {"/debug_perfdump", "Write the performance window's frame rate, phases and frame sections to the log."},
+    {"/debug_tile_memory", "Metal: switch the parts of its drawing for tile memory off or on, to compare frame times."},
     {"/debug_timeday", "Draw the light and sky at a set hour (14, 6:30), or off; the game's clock goes on."},
     {"/debug_zone_light", "Force Coarse Lamp Light's pass on or off where it can run, or auto, to compare its cost."},
     {"/destroy", "Destroy the item on your cursor."},

@@ -212,6 +212,13 @@ inline bool zone_in_prepass_round(const ZoneDraw& d, bool solid, bool cut, bool 
 // equal and writes no depth, so what covers the zone fails the test and is not shaded. Not where the details blend
 // over the background (zone_blends_background): they write no depth, and an object behind one would gain its blend.
 inline bool zone_colour_after_opaque(bool prepass, bool blends_background) { return prepass && !blends_background; }
+// Whether the pre-pass is left to the cut-outs, inside the opaque phase: solid ground first, writing its own depth, then
+// the cut-outs' depth and their colour over it. A GPU with tile memory finds the nearest solid surface without help
+// (`tile_part`: DeviceCaps::tile_memory, tile_part::kCutoutPrepass), so a pre-pass of the ground only draws it twice.
+// With one sample the whole pre-pass stays: the GPU culling and the clouds' mask read its depth.
+inline bool zone_cutout_prepass(bool prepass, bool tile_part, std::uint32_t samples) {
+    return prepass && tile_part && samples > 1;
+}
 
 // The shadow passes (ZoneRenderer::draw_shadow): layer `layer` is a sun cascade (below kShadowCascades), the cover
 // map (kCoverLayer) or the water map (kWaterLayer). The untextured casters (ZoneBuild::solid) go into every layer but
@@ -272,9 +279,10 @@ void zone_point_face_runs(std::span<const PointShadowChunk> reach, std::span<con
 }
 // A shadow cube face's push block (zone_point_shadow.vert / .frag): the face, the light and its radius,
 // kPointShadowFaceScale and kPointShadowNear, and a textured draw's texture at `texture_ms` with its alpha test (`d`
-// null: the untextured casters).
+// null: the untextured casters). `layer`: the layer drawn to where one rendering holds several faces
+// (VkContext::begin_point_shadow_layers).
 ZonePush zone_point_shadow_push(const ZoneDraw* d, std::uint32_t face, const glm::vec3& light, float radius,
-                                std::uint64_t texture_ms);
+                                std::uint64_t texture_ms, std::uint32_t layer = 0);
 
 // The lamp light the zone's light pass would move in a frame (render/zone_light_pass.h zone_light_work): the zone's
 // lamps (`lamps`, the grid's) and the dynamic lights the shaders loop over (`lighting`'s first params.z) that reach

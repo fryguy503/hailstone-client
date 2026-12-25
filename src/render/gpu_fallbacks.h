@@ -29,10 +29,11 @@ struct GpuFallbacks {
     bool no_update_after_bind = false;    // DeviceCaps::update_after_bind off: the texture arrays' plain limits
     bool no_independent_blend = false;    // DeviceCaps::independent_blend off: no scene motion or reactive mask
     bool no_shading_rate = false;         // DeviceCaps::shading_rate off: the zone's light in its colour pass
+    bool tile_memory = false;             // DeviceCaps::tile_memory on: the scene drawn as for an Apple GPU
 
     bool any() const {
         return depth_stencil || depth_d24 || non_coherent || shadow_d32 || no_bc || no_mip_blit ||
-               no_update_after_bind || no_independent_blend || no_shading_rate;
+               no_update_after_bind || no_independent_blend || no_shading_rate || tile_memory;
     }
 };
 
@@ -42,8 +43,8 @@ struct GpuFallbackParse {
 };
 
 // The setting's words, separated by commas or spaces: depth-stencil, depth-d24, non-coherent, shadow-d32, no-bc,
-// no-mip-blit, no-update-after-bind, no-independent-blend, no-shading-rate, or all (every one but depth-d24, which
-// most desktop GPUs lack).
+// no-mip-blit, no-update-after-bind, no-independent-blend, no-shading-rate, tile-memory, or all (every one but
+// depth-d24, which most desktop GPUs lack, and tile-memory, which takes nothing away).
 GpuFallbackParse parse_gpu_fallbacks(std::string_view text);
 
 // The setting's names for what `forced` holds, comma-separated ("" for none): the log's words.

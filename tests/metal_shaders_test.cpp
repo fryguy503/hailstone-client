@@ -75,6 +75,18 @@ TEST_CASE("Metal solid scenery needs neither of the scene copies used by water")
     }
 }
 
+TEST_CASE("Metal has the solid and layered variants its tile memory path loads") {
+    for (const auto* name : {"hs_actor_solid_frag", "hs_object_solid_frag"}) {
+        CAPTURE(name);
+        CHECK(descriptor(name, 0, std::string_view(name) == "hs_actor_solid_frag" ? 3 : 2).argument);
+    }
+    for (const auto* name : {"hs_zone_point_shadow_layer_vert", "hs_actor_point_shadow_layer_vert",
+                             "hs_object_point_shadow_layer_vert"}) {
+        CAPTURE(name);
+        CHECK(shader_named(name).push == 18);
+    }
+}
+
 TEST_CASE("Metal keeps the ground layer buffer and both plant vertex shadow maps") {
     for (const auto* name : {"hs_zone_frag", "hs_zone_light_frag", "hs_motion_zone_frag"}) {
         CAPTURE(name);

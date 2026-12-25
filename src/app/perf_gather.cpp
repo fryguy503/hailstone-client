@@ -3,13 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <iterator>
 
 #include "app/frame_bench.h"
 #include "render/rhi.h"
+#include "render/scene_options.h"
 
 namespace hailstone::app {
 
-std::vector<PerfGatherStep> perf_gather_steps(bool module) {
+std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles) {
     using namespace render::rhi;
     std::vector<PerfGatherStep> steps{
         {"baseline", {}, 0, false},
@@ -25,6 +27,16 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module) {
         {"Coarse Lamp Light: pass forced off", {}, 0, false, render::ZoneLightForce::Off},
         {"Classic lighting", {{"lighting", 0}}, 0, false},
     };
+    if (tiles) {
+        // Right after the baseline: the run may be cut short.
+        using render::ZoneLightForce;
+        std::vector<PerfGatherStep> parts{
+            {"tile memory: every part off", {}, 0, false, ZoneLightForce::Auto, render::tile_part::kAll}};
+        for (const auto& [name, part] : render::tile_part::kNames)
+            parts.push_back({std::format("tile memory: {} off", name), {}, 0, false, ZoneLightForce::Auto, part});
+        parts.push_back({"Render scale: 50 %", {{"render_scale", 50}}, 0, false});
+        steps.insert(steps.begin() + 1, std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
+    }
     if (module) {
         // Each pass left out in turn (/debug_gpu_skip), then some together.
         const std::pair<const char*, std::uint32_t> skips[] = {
@@ -45,6 +57,13 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module) {
         for (const auto& [name, skip] : skips) steps.push_back({name, {}, skip, false});
     }
     // Options' Apply makes the renderer again for these, and again to put them back: last, as they take longest.
+    if (tiles) {
+        // The choices of app/anti_aliasing_option.h, and GPU culling on the CPU (render/render_quality.h).
+        steps.push_back({"Anti-aliasing: SMAA", {{"msaa", 3}}, 0, true});
+        steps.push_back({"Anti-aliasing: SMAA, Depth Pre-pass off", {{"msaa", 3}, {"depth_prepass", 0}}, 0, true});
+        steps.push_back({"Anti-aliasing: SMAA, GPU culling CPU", {{"msaa", 3}, {"gpu_culling", 1}}, 0, true});
+        steps.push_back({"Anti-aliasing: off", {{"msaa", 0}}, 0, true});
+    }
     steps.push_back({"Local lighting and soft shadows: off", {{"world_light", 1}}, 0, true});
     steps.push_back({"Cloud shadows and shafts: off", {{"light_shafts", 1}}, 0, true});
     steps.push_back({"Material and foliage detail: off", {{"surface_detail", 1}}, 0, true});

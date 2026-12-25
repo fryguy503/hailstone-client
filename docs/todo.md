@@ -616,6 +616,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] OpenGL: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`), in the browser too.
 - [x] A native Metal scene renderer for Apple Silicon, including grass, target rings and GPU skinning (docs/graphics.md "Metal").
 - [x] Reduce Modern shadow, AO and MSAA work and separate GPU frame time from CPU waits on Metal.
+- [x] Metal: draw for the GPU's tile memory, and time each pass (docs/graphics.md "Tile memory").
+- [ ] Metal: the target ring without splitting the multisampled scene (docs/graphics.md "Tile memory").
 - [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
 - [ ] OpenGL: draw the characters as `rhi::Actors`. They are still skinned on the CPU (`PortableActors::draws`).
   The shared shaders read storage buffers, which OpenGL 3.3 does not have.

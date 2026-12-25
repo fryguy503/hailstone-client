@@ -32,6 +32,7 @@ function(hailstone_metal_shaders target)
   # require Vulkan extensions outside the Metal module's device features.
   set(spirv)
   foreach(group hailstone_shaders hailstone_actor_preview_shader hailstone_zone_light_shader
+                hailstone_actor_solid_shader hailstone_object_solid_shader hailstone_point_shadow_layer_shaders
                 hailstone_fsr3_shaders hailstone_smaa_shaders)
     get_target_property(outputs ${group} HAILSTONE_SPIRV)
     list(APPEND spirv ${outputs})

@@ -180,6 +180,9 @@ ObjectRenderer::~ObjectRenderer() {
     if (mirror_pipeline_) vkDestroyPipeline(d, mirror_pipeline_, nullptr);
     if (shadow_pipeline_) vkDestroyPipeline(d, shadow_pipeline_, nullptr);
     if (point_shadow_pipeline_) vkDestroyPipeline(d, point_shadow_pipeline_, nullptr);
+    if (point_shadow_layer_pipeline_) vkDestroyPipeline(d, point_shadow_layer_pipeline_, nullptr);
+    if (shadow_solid_pipeline_) vkDestroyPipeline(d, shadow_solid_pipeline_, nullptr);
+    if (solid_pipeline_) vkDestroyPipeline(d, solid_pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
     if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
     if (set_layout_) vkDestroyDescriptorSetLayout(d, set_layout_, nullptr);
@@ -576,7 +579,12 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
     const bool modern = lighting_.params.x > 0.5f;
     VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
-    for (int pass = 0; pass < 3; ++pass) {
+    // The solid parts first where they have a pipeline of their own, which cannot make the isometric camera's cut.
+    const bool cut = lighting_.reveal_origin.w > 0.0f || lighting_.reveal_roof.w > 0.0f;
+    const bool solid = solid_pipeline_ && !cut && vk_.draws_tile_part(tile_part::kSolidShaders);
+    // Round 0: the opaque pass's solid parts, then the passes; without that pipeline the passes alone.
+    for (int round = solid ? 0 : 1; round < 4; ++round) {
+        const int pass = std::max(round - 1, 0);
         if (!object_pass_in_phase(pass, phase)) continue;
         bool bound = false;
         const auto& order = pass == static_cast<int>(ObjectPass::Blended) ? blended_ : visible_;
@@ -586,8 +594,10 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
             bool buffers = false;
             for (const auto& part : g.parts) {
                 if (!object_part_drawn(part, pass, hide_flames_)) continue;
+                if (solid && pass == 0 && (part.alpha_ref > 0.0f) == (round == 0)) continue;
                 if (!bound) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[pass]);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      round == 0 ? solid_pipeline_ : pipelines_[pass]);
                     bound = true;
                 }
                 if (!buffers) {
@@ -609,7 +619,8 @@ void ObjectRenderer::draw_prepared(const FrameInfo& frame, const glm::mat4& view
 
 // The opaque pass's parts (alpha-tested ones discard by their texture) are the casters; the blended and additive
 // ones (glass, glows) let the light through, as in the zone and the characters.
-void ObjectRenderer::draw_casters(VkCommandBuffer cmd, const ObjectPrepared& p, ObjectPush& pc, bool solid) {
+void ObjectRenderer::draw_casters(VkCommandBuffer cmd, const ObjectPrepared& p, ObjectPush& pc,
+                                  CasterPipelines& pipelines, bool solid) {
     const GpuModel& g = gpu(p);
     bool bound = false;
     for (const auto& part : g.parts) {
@@ -619,6 +630,11 @@ void ObjectRenderer::draw_casters(VkCommandBuffer cmd, const ObjectPrepared& p, 
             vkCmdBindVertexBuffers(cmd, 0, 1, &g.vertices.buffer, &offset);
             vkCmdBindIndexBuffer(cmd, g.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
             bound = true;
+        }
+        if (const VkPipeline wanted = part.alpha_ref > 0.0f ? pipelines.cutout : pipelines.solid;
+            wanted != pipelines.bound) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+            pipelines.bound = wanted;
         }
         object_caster_push(pc, part, p, time_ms_);
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -639,14 +655,18 @@ void ObjectRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, c
     VkCommandBuffer cmd = frame.cmd;
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mirror ? mirror_pipeline_ : shadow_pipeline_);
+    // The parts without an alpha test need no pixel shader; the mirror's colours every part.
+    CasterPipelines pipelines;
+    pipelines.cutout = pipelines.solid = mirror ? mirror_pipeline_ : shadow_pipeline_;
+    if (!mirror && shadow_solid_pipeline_ && vk_.draws_tile_part(tile_part::kSolidShaders))
+        pipelines.solid = shadow_solid_pipeline_;
     PushConstants pc = object_layer_push(lighting_, cascade, mirror, height);
     // A cascade's casters are those that reach its scissor, as the zone's chunks (ZoneRenderer::draw_shadow).
     PushConstants cull = pc;
     if (!mirror && cascade < kShadowCascades)
         cull.view_proj = shadow_rect_view(pc.view_proj, vk_.shadow_scissor(cascade), vk_.shadow_size());
     plan_object_layer_casters(plan_.prepared, lighting_, cascade, cull, casters_);
-    for (const ObjectPrepared* p : casters_) draw_casters(cmd, *p, pc, cascade == kCoverLayer);
+    for (const ObjectPrepared* p : casters_) draw_casters(cmd, *p, pc, pipelines, cascade == kCoverLayer);
 }
 
 std::uint64_t ObjectRenderer::shadow_signature(const Frustum& view) const {
@@ -686,15 +706,18 @@ void ObjectRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& 
     VkCommandBuffer cmd = frame.cmd;
     VkDescriptorSet sets[2] = {frame_set(frame), vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, point_shadow_pipeline_);
+    const std::int32_t layer = vk_.point_shadow_layer();
+    CasterPipelines pipelines;
+    pipelines.cutout = pipelines.solid = layer >= 0 ? point_shadow_layer_pipeline_ : point_shadow_pipeline_;
     PushConstants pc{};
     pc.fog_color = glm::vec4(light, radius);
-    pc.camera_pos = glm::vec4(kPointShadowFaceScale, kPointShadowNear, static_cast<float>(face), 0.0f);
+    pc.camera_pos = glm::vec4(kPointShadowFaceScale, kPointShadowNear, static_cast<float>(face),
+                              static_cast<float>(std::max(layer, 0)));
     for (const std::size_t i : point_casters_[face]) {
         const ObjectPrepared& p = plan_.prepared[i];
         const float reach = p.bounds.radius + kPointShadowOccluderPad;
         if (touched) touched->add(face, p.bounds.center - light - reach, p.bounds.center - light + reach);
-        draw_casters(cmd, p, pc);
+        draw_casters(cmd, p, pc, pipelines);
     }
 }
 
@@ -806,6 +829,12 @@ void ObjectRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         info.layout = layout_;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "object"),
                  "vkCreateGraphicsPipelines (objects)");
+        if (pass != 0 || !vk_.caps().tile_memory || vk_.scene_motion()) continue;
+        PipelineShader solid_fs(d, shader_dir / "object_solid.frag.spv");
+        stages[1].module = solid_fs;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &solid_pipeline_, "object (solid)"),
+                 "vkCreateGraphicsPipelines (solid objects)");
+        stages[1].module = fs;
     }
 }
 
@@ -869,6 +898,12 @@ void ObjectRenderer::create_shadow_pipelines(const std::filesystem::path& shader
     info.layout = layout_;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &shadow_pipeline_, "object shadow"),
              "vkCreateGraphicsPipelines (object shadows)");
+    if (vk_.caps().tile_memory) {
+        info.stageCount = 1;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &shadow_solid_pipeline_, "object shadow (solid)"),
+                 "vkCreateGraphicsPipelines (solid object shadows)");
+        info.stageCount = 2;
+    }
 
     // The lights' shadow cubes: the same, writing the distance, with no bias.
     PipelineShader pvs(d, shader_dir / "object_point_shadow.vert.spv");
@@ -879,6 +914,13 @@ void ObjectRenderer::create_shadow_pipelines(const std::filesystem::path& shader
     ds.dynamicStateCount = 2;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &point_shadow_pipeline_, "object point shadow"),
              "vkCreateGraphicsPipelines (object point shadows)");
+    if (vk_.layered_point_shadows()) {
+        PipelineShader layered(d, shader_dir / "object_point_shadow_layer.vert.spv");
+        stages[0].module = layered;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &point_shadow_layer_pipeline_,
+                               "object point shadow (layered)"),
+                 "vkCreateGraphicsPipelines (object point shadows, layered)");
+    }
     if (vk_.scene_options().quality.reflections) {
         PipelineShader mirror_vs(d, shader_dir / "object_mirror.vert.spv");
         PipelineShader mirror_fs(d, shader_dir / "dynamic_mirror.frag.spv");

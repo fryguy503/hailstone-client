@@ -1,7 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "render/actor_lamps.h"
 #include "render/render_quality.h"
@@ -37,6 +41,37 @@ struct AoTestOptions {
     // 8-bit screenshot. Without a temporal upscaler only.
     bool term = false;
 };
+
+// How the scene is drawn on a GPU with tile memory (DeviceCaps::tile_memory; docs/graphics.md "Tile memory"), a part
+// at a time.
+namespace tile_part {
+inline constexpr std::uint32_t kEarlyResolve = 1; // the samples resolved before the see-through draws, never stored
+inline constexpr std::uint32_t kSolidShaders = 2; // solid characters and objects without discard or a sample mask
+inline constexpr std::uint32_t kCutoutPrepass = 4; // multisampled, only the cut-outs get a depth pre-pass
+inline constexpr std::uint32_t kLayeredCubes = 8; // the lamps' shadow cubes in one layered pass
+inline constexpr std::uint32_t kAll = 15;
+// /debug_tile_memory's words and /debug_perf_gather's steps.
+inline constexpr std::array<std::pair<std::string_view, std::uint32_t>, 4> kNames{{{"early_resolve", kEarlyResolve},
+                                                                                  {"solid_shaders", kSolidShaders},
+                                                                                  {"cutout_prepass", kCutoutPrepass},
+                                                                                  {"layered_cubes", kLayeredCubes}}};
+// The parts left out after /debug_tile_memory's words: each named part turned over, "off" all of them and "on" none.
+// The words that name nothing go to `unknown`.
+inline std::uint32_t toggled(std::uint32_t off, std::string_view words, std::string* unknown = nullptr) {
+    while (!words.empty()) {
+        const std::size_t end = std::min(words.find(' '), words.size());
+        const std::string_view word = words.substr(0, end);
+        words.remove_prefix(std::min(end + 1, words.size()));
+        if (word.empty()) continue;
+        const auto it = std::ranges::find(kNames, word, [](const auto& named) { return named.first; });
+        if (word == "off") off = kAll;
+        else if (word == "on") off = 0;
+        else if (it != kNames.end()) off ^= it->second;
+        else if (unknown) *unknown += std::string(unknown->empty() ? "" : ", ") + std::string(word);
+    }
+    return off;
+}
+} // namespace tile_part
 
 struct SceneOptions {
     std::uint32_t msaa = 4;         // samples per pixel; cut to kMaxMsaa and to what the device supports
@@ -102,6 +137,9 @@ struct SceneOptions {
     ActorLampLight actor_lamps = ActorLampLight::Exact;
     RenderQuality quality{};
     AoTestOptions ao_test;
+    // Which of the tile memory drawing's parts are left out (tile_part, DeviceCaps::tile_memory), to measure what each
+    // saves (/debug_tile_memory, /debug_perf_gather). 0 for players; taken up by the next frame.
+    std::uint32_t tile_parts_off = 0;
 
     // Applied only to the session's copy, before the replacement pipelines choose a sample count.
     void limit_after_device_loss() {

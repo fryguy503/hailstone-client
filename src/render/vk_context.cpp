@@ -30,6 +30,7 @@
 #include "render/gpu_shared_cache.h"
 #ifdef HAILSTONE_METAL_MODULE
 #include "render/metal/frame_time.h"
+#include "render/metal/sample_pass.h"
 #endif
 #include "render/scene_lighting.h"
 #include "render/swapchain_size.h"
@@ -795,6 +796,8 @@ void VkContext::pick_physical_device() {
     f2.pNext = &f12;
     vkGetPhysicalDeviceFeatures2(physical_, &f2);
     caps_.compact_indirect = f12.drawIndirectCount == VK_TRUE;
+    // Tried on a GPU of the usual kind only by name (render/gpu_fallbacks.h tile-memory).
+    caps_.tile_memory = fallbacks_.tile_memory && f12.shaderOutputLayer == VK_TRUE;
     // The texture arrays (render/descriptor_limits.h): update-after-bind where the device has it, for its limits.
     caps_.update_after_bind =
         f12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE && !fallbacks_.no_update_after_bind;
@@ -869,6 +872,7 @@ void VkContext::create_device(bool ray_light) {
     f13.shaderDemoteToHelperInvocation = VK_TRUE; // required in 1.3; glslc emits it for discard
     VkPhysicalDeviceVulkan12Features& f12 = features.f12;
     f12.drawIndirectCount = caps_.compact_indirect ? VK_TRUE : VK_FALSE;
+    f12.shaderOutputLayer = caps_.tile_memory ? VK_TRUE : VK_FALSE; // the lamps' cubes in layers
     f12.runtimeDescriptorArray = VK_TRUE;
     f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE; // nonuniformEXT in zone.frag and particle.frag
     f12.descriptorBindingPartiallyBound = VK_TRUE;
@@ -2746,10 +2750,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     // The passes' GPU time: the slot's last frame is done (its fence above), so its timestamps are read, then the
     // slot starts again.
 #ifdef HAILSTONE_METAL_MODULE
-    if (const float ms = metal::begin_frame_timing(f.in_flight, f.cmd, time_frame_waits_); ms > 0.0f) {
-        gpu_sections_.assign(1, GpuSection{"Metal frame", ms});
-        ++gpu_sections_serial_;
-    }
+    if (metal::begin_frame_timing(f.in_flight, f.cmd, time_frame_waits_, gpu_sections_)) ++gpu_sections_serial_;
 #else
     read_gpu_marks(frame_index_);
     if (gpu_timing_ && !gpu_queries_) {
@@ -2837,6 +2838,8 @@ void VkContext::begin_scene(const FrameInfo& frame, const glm::vec4& clear_color
 }
 
 void VkContext::write_temporal_block(VkCommandBuffer cmd) {
+    // Only the motion builds of the scene shaders read it, and the temporal upscaler's prep pass.
+    if (!temporal()) return;
     // This frame's camera and the last one's (set_temporal_view; the same without a history, so only what moves on
     // its own has a motion), for the scene shaders' motion (shaders/motion.glsl).
     TemporalBlock block;
@@ -2882,12 +2885,24 @@ void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const g
     // Stored, multisampled too: begin_translucent goes on drawing into the same targets. After the last rendering only
     // the resolved images are read: the multisampled ones need not be written back.
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    if (scene_msaa_.image) {
+#ifdef HAILSTONE_METAL_MODULE
+    // The opaque world's samples were resolved when its rendering ended (end_scene_rendering): the rest is drawn over
+    // the resolved targets, with one sample. Its pipelines have that state too (render/metal/native.h single_sample).
+    const bool multisampled = scene_msaa_.image && !(last && load && draws_tile_part(tile_part::kEarlyResolve));
+    // Whether anything reads the resolved colour is known only at the end (end_scene_rendering), so it can always
+    // resolve. Without that part, as below.
+    const bool resolves = draws_tile_part(tile_part::kEarlyResolve) || last || !frame.depth_only_snapshot;
+    metal::name_pass(cmd, last ? "scene, see-through" : load ? "scene, after a split" : "scene");
+#else
+    const bool multisampled = scene_msaa_.image != VK_NULL_HANDLE;
+    // A depth-only split reloads the multisampled colour directly. Only
+    // visible water needs a resolved copy before the final post pass.
+    const bool resolves = last || !frame.depth_only_snapshot;
+#endif
+    if (multisampled) {
         if (last) color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         color.imageView = scene_msaa_.view;
-        // A depth-only split reloads the multisampled colour directly. Only
-        // visible water needs a resolved copy before the final post pass.
-        if (last || !frame.depth_only_snapshot) {
+        if (resolves) {
             color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
             color.resolveImageView = scene_resolved_.view;
             color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -2896,12 +2911,12 @@ void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const g
         color.imageView = scene_resolved_.view;
     }
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = depth_.view;
+    depth.imageView = multisampled || !depth_resolved_.image ? depth_.view : depth_resolved_.view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depth.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.clearValue.depthStencil = {0.0f, 0}; // reverse Z
     depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    if (depth_resolved_.image) {
+    if (multisampled && depth_resolved_.image) {
         if (last) depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
         depth.resolveImageView = depth_resolved_.view;
@@ -2933,6 +2948,17 @@ void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const g
     if (scene_secondary_) rendering.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
     vkCmdBeginRendering(cmd, &rendering);
     if (!scene_secondary_) set_scene_state(cmd);
+}
+
+void VkContext::end_scene_rendering(VkCommandBuffer cmd, bool last) {
+#ifdef HAILSTONE_METAL_MODULE
+    // With one sample left (and with one sample from the start) there is nothing to choose.
+    if (scene_msaa_.image && draws_tile_part(tile_part::kEarlyResolve))
+        metal::end_samples(cmd, last ? metal::SampleUse::Done : metal::SampleUse::Resumed);
+#else
+    static_cast<void>(last);
+#endif
+    vkCmdEndRendering(cmd);
 }
 
 void VkContext::set_scene_state(VkCommandBuffer cmd) const {
@@ -2982,7 +3008,7 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
     VkCommandBuffer cmd = frame.cmd;
     // A scene drawn from secondary buffers has nothing but their execution in its rendering: no label there.
     if (!scene_secondary_) gpu_pass(frame, timing_section);
-    vkCmdEndRendering(cmd);
+    end_scene_rendering(cmd, last);
     // The split's resolve and copies, timed on their own.
     gpu_mark(frame, timing_section);
     // The copies (or the compute pass's own labels) under a label of their own, outside the timer's rows.
@@ -3157,7 +3183,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     if (!taa) history_valid_ = false;
     VkCommandBuffer cmd = frame.cmd;
     if (!scene_secondary) gpu_pass(frame, "scene end (resolve)");
-    vkCmdEndRendering(cmd);
+    end_scene_rendering(cmd, true);
     // The scene's last resolve (a worker-recorded scene's passes are marked inside its buffers: reserve_gpu_mark).
     gpu_mark(frame, "scene end (resolve)");
 
@@ -4987,6 +5013,8 @@ void VkContext::destroy_point_shadow_map() {
     for (VkImageView v : point_layer_views_)
         if (v) vkDestroyImageView(device_, v, nullptr);
     point_layer_views_.clear();
+    for (const PointRangeView& r : point_range_views_) vkDestroyImageView(device_, r.view, nullptr);
+    point_range_views_.clear();
     if (point_array_view_) vkDestroyImageView(device_, point_array_view_, nullptr);
     if (point_image_) vmaDestroyImage(allocator_, point_image_, point_alloc_);
     if (point_read_buffer_) vmaDestroyBuffer(allocator_, point_read_buffer_, point_read_alloc_);
@@ -5002,21 +5030,64 @@ void VkContext::destroy_point_shadow_map() {
     point_slots_ = 0;
 }
 
+VkImageView VkContext::point_range_view(std::uint32_t first, std::uint32_t count) {
+    for (const PointRangeView& r : point_range_views_)
+        if (r.first == first && r.count == count) return r.view;
+    VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    v.image = point_image_;
+    v.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    v.format = shadow_format_;
+    v.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, first, count};
+    VkImageView view{};
+    if (vkCreateImageView(device_, &v, nullptr, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+    point_range_views_.push_back({first, count, view});
+    return view;
+}
+
+bool VkContext::begin_point_shadow_layers(const FrameInfo& frame, std::uint32_t first, std::uint32_t count,
+                                          bool clear) {
+    if (!draws_tile_part(tile_part::kLayeredCubes) || !count || point_layers_count_) return false;
+    const VkImageView view = point_range_view(first, count);
+    if (!view) return false;
+    VkCommandBuffer cmd = frame.cmd;
+    shadow_barrier(cmd, point_image_, first, count, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, kDepthStages,
+                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    point_layers_first_ = first;
+    point_layers_count_ = count;
+    begin_point_rendering(cmd, view, count, clear);
+    return true;
+}
+
+void VkContext::end_point_shadow_layers(const FrameInfo& frame) {
+    vkCmdEndRendering(frame.cmd);
+    shadow_barrier(frame.cmd, point_image_, point_layers_first_, point_layers_count_,
+                   VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kDepthStages,
+                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    point_layers_count_ = 0;
+}
+
 void VkContext::begin_point_shadow(const FrameInfo& frame, std::uint32_t cube, std::uint32_t face, bool clear) {
     VkCommandBuffer cmd = frame.cmd;
     point_open_ = cube * kPointShadowFaces + face;
+    if (point_layers_count_) return;
     shadow_barrier(cmd, point_image_, point_open_, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, kDepthStages,
                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    begin_point_rendering(cmd, point_layer_views_[point_open_], 1, clear);
+}
+
+void VkContext::begin_point_rendering(VkCommandBuffer cmd, VkImageView view, std::uint32_t layers, bool clear) const {
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = point_layer_views_[point_open_];
+    depth.imageView = view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depth.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea = {{0, 0}, {point_size_, point_size_}};
-    rendering.layerCount = 1;
+    rendering.layerCount = layers;
     rendering.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &rendering);
     VkViewport vp{0.0f, 0.0f, static_cast<float>(point_size_), static_cast<float>(point_size_), 0.0f, 1.0f};
@@ -5026,6 +5097,7 @@ void VkContext::begin_point_shadow(const FrameInfo& frame, std::uint32_t cube, s
 }
 
 void VkContext::end_point_shadow(const FrameInfo& frame) {
+    if (point_layers_count_) return;
     vkCmdEndRendering(frame.cmd);
     shadow_barrier(frame.cmd, point_image_, point_open_, 1, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
