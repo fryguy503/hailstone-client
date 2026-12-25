@@ -104,8 +104,15 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
     msl.rename_entry_point("main", entry, stage);
     // Different stages reuse GLSL names and specialization IDs. Keep the
     // Metal symbols unique in the library and the Vulkan IDs unchanged.
-    for (const auto& spec : msl.get_specialization_constants())
+    Word ints = 0;
+    for (const auto& spec : msl.get_specialization_constants()) {
         msl.set_name(spec.id, entry + "_constant_" + std::to_string(spec.constant_id));
+        const auto type = msl.get_type(msl.get_constant(spec.id).constant_type).basetype;
+        if (stage != spv::ExecutionModelFragment || spec.constant_id >= 32 ||
+            (type != SPIRType::Boolean && type != SPIRType::Int))
+            throw std::runtime_error("unsupported specialization constant");
+        if (type == SPIRType::Int) ints |= Word{1} << spec.constant_id;
+    }
     auto common = msl.get_common_options();
     common.vertex.flip_vert_y = flip;
     msl.set_common_options(common);
@@ -179,7 +186,7 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
     std::ostringstream out;
     out << "    {" << fnv1a(installed) << "ull, \"" << name << "\", " << (&code != &installed ? "true" : "false") << ", " << size[0] << ", " << size[1] << ", " << size[2]
         << ", " << (msl.is_msl_resource_binding_used(stage, kPushConstDescSet, kPushConstBinding) ? kPush : UINT32_MAX)
-        << "u, " << (msl.needs_buffer_size_buffer() ? kSizes : UINT32_MAX) << "u, ";
+        << "u, " << (msl.needs_buffer_size_buffer() ? kSizes : UINT32_MAX) << "u, " << ints << "u, ";
     if (bindings.empty()) out << "{}";
     else out << name << "_bindings";
     out << "},\n";
@@ -230,6 +237,7 @@ struct ShaderInfo {
     const char* name;
     bool half; // translated from its 16-bit build
     std::uint32_t x, y, z, push, sizes;
+    std::uint32_t ints; // its specialization constants that are ints, a bit for each constant_id; the rest are bools
     std::span<const ShaderBinding> bindings;
 };
 )";

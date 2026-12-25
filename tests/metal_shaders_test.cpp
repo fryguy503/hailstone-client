@@ -82,6 +82,26 @@ TEST_CASE("Metal's colour shaders are the 16-bit builds") {
     }
 }
 
+// Metal refuses a specialization constant's value of the wrong type: with one, the shader's pipelines are not made.
+TEST_CASE("Metal knows which of a shader's specialization constants are ints") {
+    const auto ints = [](std::string_view name) { return shader_named(name).ints; };
+    constexpr std::uint32_t samples = 1u << 1, ground_rings = 1u << 4; // coverage.glsl, ground_rings.glsl
+    for (const auto* name : {"hs_zone_frag", "hs_zone_light_frag", "hs_zone_depth_frag", "hs_object_frag",
+                             "hs_flora_frag", "hs_actor_frag"}) { // the actor's constant 4 is a bool (kLampSum)
+        CAPTURE(name);
+        CHECK(ints(name) == samples);
+    }
+    for (const auto* name : {"hs_tile_zone_frag", "hs_tile_zone_light_frag", "hs_tile_object_frag",
+                             "hs_object_solid_frag"}) {
+        CAPTURE(name);
+        CHECK(ints(name) == (samples | ground_rings));
+    }
+    for (const auto* name : {"hs_atmosphere_frag", "hs_lawn_frag", "hs_zone_vert"}) {
+        CAPTURE(name);
+        CHECK(ints(name) == 0);
+    }
+}
+
 TEST_CASE("Metal solid scenery needs neither of the scene copies used by water") {
     for (std::uint32_t binding : {1u, 2u}) {
         CHECK_NOTHROW(descriptor("hs_zone_frag", 2, binding));

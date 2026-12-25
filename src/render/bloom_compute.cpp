@@ -28,8 +28,8 @@ glm::vec2 texel_of(VkExtent2D e) {
 
 } // namespace
 
-BloomCompute::BloomCompute(VkDevice device, VkPipelineCache cache, const std::filesystem::path& shader_dir) try
-    : device_(device) {
+BloomCompute::BloomCompute(VkDevice device, VkPipelineCache cache, const std::filesystem::path& shader_dir)
+    : BloomCompute(device) { // whole from here on: what throws below runs the destructor
     const VkDescriptorSetLayoutBinding b[3] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -68,12 +68,9 @@ BloomCompute::BloomCompute(VkDevice device, VkPipelineCache cache, const std::fi
         ci.layout = layout_;
         check_created(make_pipeline(device_, cache, ci, pipeline, "bloom"), *pipeline, "vkCreateComputePipelines (bloom)");
     }
-} catch (...) {
-    destroy();
-    throw;
 }
 
-void BloomCompute::destroy() {
+BloomCompute::~BloomCompute() {
     for (VkPipeline pipeline : {down_, up_})
         if (pipeline) vkDestroyPipeline(device_, pipeline, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
