@@ -72,7 +72,7 @@ int main() { @autoreleasepool {
     MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:w height:h mipmapped:NO];
     if (s > 1) { d.textureType = MTLTextureType2DMultisample; d.sampleCount = s; }
     d.usage = u; d.storageMode = memoryless ? MTLStorageModeMemoryless : MTLStorageModePrivate; return [gpu newTextureWithDescriptor:d]; };
-  const auto RT = MTLTextureUsageRenderTarget, RS = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  const MTLTextureUsage RT = MTLTextureUsageRenderTarget, RS = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   id<MTLTexture> albedo = texture(MTLPixelFormatRGBA8Unorm, 1024, 1024, 1, RS), shadow = texture(MTLPixelFormatDepth32Float, 2048, 2048, 1, RS);
   id<MTLTexture> color1 = texture(MTLPixelFormatRGBA16Float, W, H, 1, RS), depth1 = texture(MTLPixelFormatDepth32Float, W, H, 1, RS), copy = texture(MTLPixelFormatDepth32Float, W, H, 1, RS), out = texture(MTLPixelFormatBGRA8Unorm, W, H, 1, RS);
   auto pso = [&](NSString* v, NSString* f, int samples, MTLPixelFormat cf, bool depth, bool blend) {
