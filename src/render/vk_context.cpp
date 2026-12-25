@@ -2924,19 +2924,19 @@ void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const g
 #ifdef HAILSTONE_METAL_MODULE
     // The opaque world's samples were resolved when its rendering ended (end_scene_rendering): the rest is drawn over
     // the resolved targets, with one sample. Its pipelines have that state too (render/metal/native.h single_sample).
-    const bool multisampled = scene_msaa_.image && !(last && load && draws_tile_part(tile_part::kEarlyResolve));
     // Whether anything reads the resolved colour is known only at the end (end_scene_rendering), so it can always
-    // resolve. Without that part, as below.
-    const bool resolves = draws_tile_part(tile_part::kEarlyResolve | tile_part::kMergedPasses) || last ||
-                          !frame.depth_only_snapshot;
+    // resolve.
+    const bool early = draws_tile_part(tile_part::kEarlyResolve);
+    const bool multisampled = scene_msaa_.image && !(last && load && early);
     metal::name_pass(cmd, last ? "scene, see-through" : load ? "scene, after a split" : "scene");
 #else
+    const bool early = false;
     const bool multisampled = scene_msaa_.image != VK_NULL_HANDLE;
+#endif
     // A depth-only split reloads the multisampled colour directly. Only
     // visible water needs a resolved copy before the final post pass. The
     // split may still be left out (begin_translucent): this is the last then.
-    const bool resolves = last || !frame.depth_only_snapshot || draws_tile_part(tile_part::kMergedPasses);
-#endif
+    const bool resolves = last || !frame.depth_only_snapshot || early || draws_tile_part(tile_part::kMergedPasses);
     if (multisampled) {
         if (last) color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         color.imageView = scene_msaa_.view;
