@@ -20,7 +20,7 @@
 #define HAILSTONE_NO_CLOUD_MASK
 layout(location = 0) out vec4 o_color;
 #else
-layout(local_size_x = 8, local_size_y = 8) in; // one group a mask tile (kCloudTileSide)
+layout(local_size_x = 8, local_size_y = 8) in; // an invocation a 2x2 block (rhi::cloud_groups)
 #endif
 #ifndef HAILSTONE_NO_CLOUD_MASK // a renderer that marches the whole image (cmake/D3D12Shaders.cmake)
 #include "cloud_mask.glsl"
@@ -257,12 +257,20 @@ void main() {
 }
 #else
 void main() {
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (all(lessThan(px, ivec2(u.extent.z)))) imageStore(u_shade, px, vec4(shade_at(px)));
-    if (any(greaterThanEqual(px, u.extent.xy))) return;
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(id, ivec2(u.extent.z)))) imageStore(u_shade, id, vec4(shade_at(id)));
+    ivec2 block = id * 2;
+    if (any(greaterThanEqual(block, u.extent.xy))) return;
 #ifndef HAILSTONE_NO_CLOUD_MASK
-    if (u_mask.tiles[int(gl_WorkGroupID.y) * cloud_tiles(u.extent.xy).x + int(gl_WorkGroupID.x)] == 0u) return;
+    ivec2 tile = block / kCloudTileSide;
+    if (u_mask.tiles[tile.y * cloud_tiles(u.extent.xy).x + tile.x] == 0u) return;
 #endif
-    imageStore(u_out, px, cloud_at(px));
+    // The block's marched pixel first, in every invocation at once: a GPU runs a few dozen of them in step, and with an
+    // invocation a pixel three in four waited out the fourth's march.
+    for (int i = 0; i < 4; ++i) {
+        int at = (int(u.wind.z) + i) & 3;
+        ivec2 px = block + ivec2(at & 1, at >> 1);
+        if (all(lessThan(px, u.extent.xy))) imageStore(u_out, px, cloud_at(px));
+    }
 }
 #endif

@@ -1748,7 +1748,7 @@ if(HAILSTONE_BUILD_TESTS)
   set_property(SOURCE src/render/vk_context.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_RENDER_PROBES)
   add_executable(hailstone_tests ${HAILSTONE_WIN_MANIFEST}
     tests/test_main.cpp
-    tests/tile_timing_test.cpp
+    tests/cloud_timing_test.cpp
     src/assets/tsnc_probe.cpp
     src/render/tsnc_probe.cpp
     src/render/visibility_probe.cpp
@@ -1788,7 +1788,7 @@ if(HAILSTONE_BUILD_TESTS)
       add_dependencies(hailstone_tests ${renderer})
     endif()
   endforeach()
-  set_property(SOURCE tests/renderer_module_test.cpp tests/renderer_gpu_test.cpp tests/tile_timing_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_RENDERER_TREE="${HAILSTONE_TREE_DIR}")
+  set_property(SOURCE tests/renderer_module_test.cpp tests/renderer_gpu_test.cpp tests/cloud_timing_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_RENDERER_TREE="${HAILSTONE_TREE_DIR}")
   set_property(SOURCE tests/profile_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     HAILSTONE_RUNTIME_FILE="$<TARGET_FILE:hailstone_runtime>" HAILSTONE_VULKAN_FILE="$<TARGET_FILE:hailstone_vulkan>")
   target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_RENDERER_FIXTURE="$<TARGET_FILE:hailstone_fixture>")
