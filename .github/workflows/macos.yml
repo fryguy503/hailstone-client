@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -21,7 +21,7 @@ jobs:
           brew install ninja glslang
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=${{ matrix.os == 'macos-26' && 'ON' || 'OFF' }} -DCMAKE_CXX_FLAGS=-gline-tables-only
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=${{ matrix.os == 'macos-15' && 'ON' || 'OFF' }} -DCMAKE_CXX_FLAGS=-gline-tables-only
       - name: Build
         id: build
         run: cmake --build build --target hailstone_tests
