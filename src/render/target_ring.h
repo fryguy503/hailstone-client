@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <span>
 
 #include <glm/glm.hpp>
@@ -48,6 +50,12 @@ struct TargetRingBatch {
     }
     std::span<const TargetRing> view() const { return {rings.data(), count}; }
 };
+
+// Whether the ground can paint the whole of `ring` itself (VkContext::set_ground_rings): what is drawn lies near the
+// feet, and no steeper than the decal takes it, all the way round. The decal's level ring, in the air over a ledge or
+// deep water, and its hidden part need TargetRingRenderer. `ground`: the highest drawn surface at or below a point.
+using RingGround = std::function<std::optional<float>(const glm::vec3&)>;
+bool ring_on_ground(const TargetRing& ring, const RingGround& ground);
 
 // The ring as the shaders take it (target_ring.vert's instance attributes). The height range round the feet grows with
 // the radius: a slope under a large target needs more; a cliff's foot or a lower floor uses the level ring.

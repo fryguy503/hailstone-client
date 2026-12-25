@@ -544,6 +544,12 @@ void ActorEmitters::draw(const render::FrameInfo& frame, const glm::mat4& view_p
     if (cloud_renderer_) cloud_renderer_->draw(frame, view_proj, view, clouds_, glow, {}, modern);
 }
 
+bool ActorEmitters::in_view(const glm::mat4& view_proj) const {
+    finish();
+    return (renderer_ && render::particles_in_view(particles_, view_proj)) ||
+           (cloud_renderer_ && render::particles_in_view(clouds_, view_proj));
+}
+
 void ActorEmitters::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
                            bool modern, render::PortableParticleFrame* frame) {
     finish();

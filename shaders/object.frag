@@ -1,6 +1,9 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #ifdef HAILSTONE_SHADOW_LEVEL_ZERO
 #extension GL_EXT_texture_shadow_lod : require
 #endif
@@ -26,7 +29,11 @@ layout(push_constant) uniform Push {
 #include "object_textures.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
+#ifndef HAILSTONE_OPENGL
 layout(set = 1, binding = 3) uniform sampler2DArray water_map;        // its depths: the water map's
+#else
+#define water_map 1.0
+#endif
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zone lights' cubes (render/point_shadows.h)
 
 // render/scene_lighting.h SceneLighting.
@@ -58,6 +65,11 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 
 #include "equipment_surface.glsl"
 
+#ifdef HAILSTONE_TILE
+#define GROUND_RINGS_SET 1
+#include "ground_rings.glsl"
+#endif
+
 // What a classic result is stored as: linear, as the Vulkan scene takes it; the Direct3D 12 module's classic scene holds
 // display values (lighting.glsl classic_output), so there it stays as it is.
 #ifdef HAILSTONE_DISPLAY_CLASSIC
@@ -66,9 +78,20 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 #define CLASSIC_STORE(c) to_linear(c)
 #endif
 
+#ifdef HAILSTONE_OPENGL
+// GLSL 3.30 has no unpackHalf2x16 (WebGL 2's has): the two halves of a word by hand, for the finite values a half holds here.
+float object_half_to_float(uint h) {
+    uint e = (h >> 10) & 31u, m = h & 1023u;
+    float v = e == 0u ? float(m) * exp2(-24.0) : exp2(float(e) - 15.0) * (1.0 + float(m) / 1024.0);
+    return (h & 32768u) != 0u ? -v : v;
+}
+#define OBJECT_HALVES(v) vec2(object_half_to_float((v) & 65535u), object_half_to_float((v) >> 16))
+#else
+#define OBJECT_HALVES(v) unpackHalf2x16(v)
+#endif
+
 // HAILSTONE_SOLID (object_solid.frag, DeviceCaps::tile_memory): the parts that keep every pixel, on a GPU that finds the
 // nearest solid surface before it shades. A discard or a sample mask would turn that off, so it has neither.
-
 void main() {
 #ifndef HAILSTONE_SOLID
     // The isometric camera's cut (game/iso_occlusion.h).
@@ -76,7 +99,7 @@ void main() {
                        lighting.reveal_roof))
         discard;
 #endif
-    vec4 tex = texture(OBJECT_TEXTURE(pc.texture_index & 0xffffu), v_uv);
+    vec4 tex = texture(OBJECT_BASE(pc.texture_index & 0xffffu), v_uv);
     float out_alpha;
     bool kept = alpha_test(tex.a, pc.fog.z, pc.fog.w, out_alpha);
 #ifndef HAILSTONE_SOLID
@@ -89,7 +112,7 @@ void main() {
     bool packed_channels = (slots.z & 4u) != 0u;
     bool glowing = (slots.z & 8u) != 0u;
     vec4 native_surface = slots.x != 0u && (lighting.params.x > 0.5 || glowing)
-        ? texture(OBJECT_TEXTURE(slots.x), v_uv) : vec4(0.0);
+        ? texture(OBJECT_NATIVE(slots.x), v_uv) : vec4(0.0);
     vec3 color;
     if ((pc.flags & 1u) != 0u) {
         color = to_linear(tex.rgb);
@@ -110,7 +133,7 @@ void main() {
         // normal still places the shadows.
         uint normal_slot = pc.maps & 0xffffu, rough_slot = pc.maps >> 16;
         vec3 sn = slots.x != 0u ? armor_normal(n, native_surface, packed_channels, false)
-                  : normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(OBJECT_TEXTURE(normal_slot), v_uv).rg * 2.0 - 1.0) : n;
+                  : normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(OBJECT_NORMAL(normal_slot), v_uv).rg * 2.0 - 1.0) : n;
         float ndl = dot(sn, lighting.to_light.xyz);
         ndl = pc.fog.z > 0.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
         float sun = shadow_visibility(shadow_map, water_map, lighting.shadow_splits, lighting.shadow_texel,
@@ -125,7 +148,7 @@ void main() {
         if (lighting.detail.x > 0.5) water_sun *= sky_share;
         vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
                      lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
-        bool grid = zone_lights.dims.x != 0u;
+        bool grid = LAMP_DIMS.x != 0u;
         if (grid) light += local_lamps(v_world, n, sn, 0.0);
         int count = int((grid ? lighting.params.z : lighting.params.y) + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
@@ -146,9 +169,9 @@ void main() {
         if (pc.maps != 0u && slots.x == 0u && (slots.z & 1u) == 0u)
             surface += pack_specular(sn, normalize(lighting.camera.xyz - v_world), lighting.to_light.xyz,
                                      lighting.light.rgb * (sun * water_sun),
-                                     rough_slot != 0u ? mix(0.5, 1.0, texture(OBJECT_TEXTURE(rough_slot), v_uv).r) : 0.85);
+                                     rough_slot != 0u ? mix(0.5, 1.0, texture(OBJECT_ROUGH(rough_slot), v_uv).r) : 0.85);
         if ((slots.z & 3u) != 0u) {
-            vec4 params = vec4(unpackHalf2x16(floatBitsToUint(pc.camera_pos.w)), float((pc.flags >> 8) & 255u) / 255.0, 0.0);
+            vec4 params = vec4(OBJECT_HALVES(floatBitsToUint(pc.camera_pos.w)), float((pc.flags >> 8) & 255u) / 255.0, 0.0);
             vec3 delta = lighting.camera.xyz - v_world;
             float distance_to_eye = length(delta);
             vec3 view = distance_to_eye > 1e-6 ? delta / distance_to_eye : sn;
@@ -182,6 +205,10 @@ void main() {
         vec3 marker = placement == 1u ? vec3(0.04, 0.8, 0.16) : vec3(0.85, 0.035, 0.02);
         color = mix(color, marker, 0.6);
     }
+#ifdef HAILSTONE_TILE
+    color = with_ground_rings(color, v_world, pc.camera_pos.xyz, lighting.params.x > 0.5 ? lighting.haze : vec4(0.0),
+                              false);
+#endif
     o_color = vec4(color, out_alpha);
 #ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);

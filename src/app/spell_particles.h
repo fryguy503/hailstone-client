@@ -96,6 +96,8 @@ public:
     // `modern`: render::ParticleRenderer::draw's.
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
+    // Whether any particle shows in the modern stream (render::particles_in_view).
+    bool in_view(const glm::mat4& view_proj) const;
     void clear();
     // An indexed impact effect attached to the single actor in an offscreen preview.
     void play_preview(std::uint32_t effect, const render::ActorDraw& draw, float height);

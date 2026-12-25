@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/anti_aliasing_option.h"
 #include "core/config.h"
 #include "render/render_quality.h"
 #include "render/temporal.h"
@@ -33,7 +34,7 @@ struct RestartGraphics {
 
 inline RestartGraphics restart_graphics(const Config& c, std::uint32_t max_msaa) {
     RestartGraphics g;
-    g.msaa = static_cast<std::uint32_t>(std::clamp(c.get_int("display.msaa", 4), 1, static_cast<int>(max_msaa)));
+    g.msaa = static_cast<std::uint32_t>(std::clamp(c.get_int("display.msaa", kDefaultAntiAliasing.msaa_samples), 1, static_cast<int>(max_msaa)));
     std::array<int, render::quality_keys.size()> values{};
     for (std::size_t i = 0; i < values.size(); ++i) {
         const auto key = render::quality_keys[i];

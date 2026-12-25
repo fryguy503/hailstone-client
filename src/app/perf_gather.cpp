@@ -8,10 +8,11 @@
 #include "app/frame_bench.h"
 #include "render/rhi.h"
 #include "render/scene_options.h"
+#include "render/temporal.h"
 
 namespace hailstone::app {
 
-std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles) {
+std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles, const std::string& own_upscaler) {
     using namespace render::rhi;
     std::vector<PerfGatherStep> steps{
         {"baseline", {}, 0, false},
@@ -64,6 +65,14 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles) {
         steps.push_back({"Anti-aliasing: SMAA, Depth Pre-pass off", {{"msaa", 3}, {"depth_prepass", 0}}, 0, true});
         steps.push_back({"Anti-aliasing: SMAA, GPU culling CPU", {{"msaa", 3}, {"gpu_culling", 1}}, 0, true});
         steps.push_back({"Anti-aliasing: off", {{"msaa", 0}}, 0, true});
+        // Frame generation off: it holds the frame rate to the display's.
+        const auto upscaled = [&](const std::string& label, int choice, int percent) {
+            steps.push_back({std::format("Upscaler: {}, render scale {} %", label, percent),
+                             {{"upscaler", choice}, {"render_scale", percent}, {"frame_gen", 0}}, 0, true});
+        };
+        upscaled("AMD FSR 3.1", 3, 67);
+        if (!own_upscaler.empty())
+            for (const int percent : {100, 67, 50}) upscaled(own_upscaler, render::kFirstProviderChoice, percent);
     }
     steps.push_back({"Local lighting and soft shadows: off", {{"world_light", 1}}, 0, true});
     steps.push_back({"Cloud shadows and shafts: off", {{"light_shafts", 1}}, 0, true});
@@ -102,6 +111,8 @@ PerfGather::Event PerfGather::tick(Clock::time_point now) {
         frame_ms_.clear();
         pass_sums_.clear();
         gpu_frames_ = 0;
+        gpu_wait_sum_ = display_wait_sum_ = 0.0;
+        wait_frames_ = 0;
         return Event::Measure;
     case Phase::Measure:
         if (now - since_ < timing_.measure) return Event::None;
@@ -115,6 +126,13 @@ PerfGather::Event PerfGather::tick(Clock::time_point now) {
 
 void PerfGather::add_frame(float frame_ms) {
     if (phase_ == Phase::Measure && frame_ms > 0.0f && std::isfinite(frame_ms)) frame_ms_.push_back(frame_ms);
+}
+
+void PerfGather::add_waits(float gpu_ms, float display_ms) {
+    if (phase_ != Phase::Measure || !std::isfinite(gpu_ms) || !std::isfinite(display_ms)) return;
+    ++wait_frames_;
+    gpu_wait_sum_ += gpu_ms;
+    display_wait_sum_ += display_ms;
 }
 
 void PerfGather::add_gpu(std::span<const render::GpuSection> sections) {
@@ -144,6 +162,10 @@ void PerfGather::end_step(const platform::GpuPowerAverage& power) {
             r.gpu_ms += sum / gpu_frames_;
         }
     }
+    if (wait_frames_ > 0) {
+        r.gpu_wait_ms = gpu_wait_sum_ / wait_frames_;
+        r.display_wait_ms = display_wait_sum_ / wait_frames_;
+    }
     r.power = power;
     results_.push_back(std::move(r));
     ++index_;
@@ -157,7 +179,7 @@ std::vector<std::string> PerfGather::report(std::span<const std::string> header)
     };
     const double base_watts = results_.empty() ? -1.0 : results_.front().power.mean.board_watts;
     lines.push_back("step | fps | frame ms mean / p99 | GPU ms | board W (min-max) | vs first | chip W | clock MHz | "
-                    "load %");
+                    "load % | waits ms GPU / display");
     for (const auto& r : results_) {
         const auto& p = r.power;
         const std::string range = p.board_min < 0.0 ? std::string()
@@ -165,11 +187,11 @@ std::vector<std::string> PerfGather::report(std::span<const std::string> header)
         const std::string delta = base_watts < 0.0 || p.mean.board_watts < 0.0
                                       ? std::string("-")
                                       : std::format("{:+.0f}", p.mean.board_watts - base_watts);
-        lines.push_back(std::format("{} | {:.1f} | {:.2f} / {:.2f} | {} | {}{} | {} | {} | {} | {}", r.step, r.fps,
+        lines.push_back(std::format("{} | {:.1f} | {:.2f} / {:.2f} | {} | {}{} | {} | {} | {} | {} | {:.2f} / {:.2f}", r.step, r.fps,
                                     r.mean_ms, r.p99_ms, value(r.gpu_ms, "{:.2f}"),
                                     value(p.mean.board_watts, "{:.0f}"), range, delta,
                                     value(p.mean.chip_watts, "{:.0f}"), value(p.mean.clock_mhz, "{:.0f}"),
-                                    value(p.mean.load_percent, "{:.0f}")));
+                                    value(p.mean.load_percent, "{:.0f}"), r.gpu_wait_ms, r.display_wait_ms));
     }
     for (const auto& r : results_) {
         if (r.passes.empty()) continue;

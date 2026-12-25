@@ -12,6 +12,21 @@
 #include "lighting.glsl"
 #include "preview_alpha.glsl"
 
+#ifdef HAILSTONE_OPENGL
+// OpenGL 3.3 and WebGL 2 have no sampler arrays indexed by a slot: each batch binds up to eight textures and picks by slot.
+uniform sampler2D particle_t0, particle_t1, particle_t2, particle_t3, particle_t4, particle_t5, particle_t6, particle_t7;
+uniform uvec4 particle_slots[2];
+vec4 PARTICLE_GRAD(uint i, vec2 uv, vec2 dx, vec2 dy) {
+    if (i == particle_slots[0].x) return textureGrad(particle_t0, uv, dx, dy);
+    if (i == particle_slots[0].y) return textureGrad(particle_t1, uv, dx, dy);
+    if (i == particle_slots[0].z) return textureGrad(particle_t2, uv, dx, dy);
+    if (i == particle_slots[0].w) return textureGrad(particle_t3, uv, dx, dy);
+    if (i == particle_slots[1].x) return textureGrad(particle_t4, uv, dx, dy);
+    if (i == particle_slots[1].y) return textureGrad(particle_t5, uv, dx, dy);
+    if (i == particle_slots[1].z) return textureGrad(particle_t6, uv, dx, dy);
+    return textureGrad(particle_t7, uv, dx, dy);
+}
+#else
 #ifdef HAILSTONE_PARTICLE_IMAGES
 // The Direct3D 12 module (render/d3d12/particle_pipelines.inc, cmake/D3D12Shaders.cmake): a fixed array of images and
 // one sampler, as shader model 5.1 takes them.
@@ -21,6 +36,8 @@ layout(set = 0, binding = 1) uniform sampler particle_sampler;
 #else
 layout(set = 0, binding = 0) uniform sampler2D textures[];
 #define PARTICLE_TEXTURE(i) textures[nonuniformEXT(i)]
+#endif
+#define PARTICLE_GRAD(i, uv, dx, dy) textureGrad(PARTICLE_TEXTURE(i), uv, dx, dy)
 #endif
 layout(set = 1, binding = 2) uniform sampler2D scene_depth; // render/vk_context.h shadow_set: the depth copy
 
@@ -57,7 +74,7 @@ void main() {
     // unwrapped coordinates' gradients keep the seam from picking the smallest mip.
     bvec2 wrap = bvec2((v_texture & 0x40000000u) != 0u, (v_texture & 0x20000000u) != 0u);
     vec2 uv = mix(v_uv, fract(v_uv), vec2(wrap));
-    vec4 c = textureGrad(PARTICLE_TEXTURE(v_texture & 0x0fffffffu), uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
+    vec4 c = PARTICLE_GRAD(v_texture & 0x0fffffffu, uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
     if ((v_texture & 0x10000000u) != 0u) c.a *= 1.0 - smoothstep(0.0, 0.5, length(uv - 0.5));
     vec3 light = to_linear(c.rgb) * v_shade.rgb; // the scene target is linear
     if (pc.params.x < 0.5) {

@@ -25,6 +25,7 @@
 namespace hailstone::render {
 
 struct HorizonField;
+struct SceneLighting;
 
 // The fog reaches full density this far past the zone's terrain.
 inline constexpr float kZoneFogRamp = 1400.0f;
@@ -121,5 +122,37 @@ struct ZoneFogView {
     float time = 0.0f;           // seconds: the mist drifts with it
     float camera_past = 0.0f;    // the field's distance past the zone's terrain at the camera (distance_at)
 };
+// That view from the camera's matrix and the frame's lighting (its haze and sun).
+ZoneFogView zone_fog_view(const ZoneFogField& field, const glm::mat4& view, const glm::vec3& camera,
+                          const SceneLighting& lighting, double seconds);
+
+// What the shaders need of a field besides its texels.
+struct ZoneFogShape {
+    glm::vec4 grid{0.0f};  // the field's corner, 1 / its size
+    glm::vec2 floor{0.0f}; // its lowest floor, the floors' range
+    ZoneFogClear clear;    // how far round a point it has none
+};
+ZoneFogShape zone_fog_shape(const ZoneFogField& field);
+
+// shaders/zone_fog.frag's push block.
+struct ZoneFogPush {
+    glm::vec4 right{0.0f};   // xyz right x tan(half fov x); w depth term x
+    glm::vec4 up{0.0f};      // xyz up x tan(half fov y); w depth term y
+    glm::vec4 forward{0.0f}; // w the sky's march
+    glm::vec4 camera{0.0f};  // w the lowest floor
+    glm::vec4 color{0.0f};   // w the floors' range
+    glm::vec4 glow{0.0f};
+    glm::vec4 to_sun{0.0f};
+    glm::vec4 grid{0.0f};    // ZoneFogShape::grid
+};
+static_assert(sizeof(ZoneFogPush) == 128, "within the push constants every device has");
+// A frame's push blocks: the march's and shaders/zone_fog_up.frag's.
+struct ZoneFogPushes {
+    ZoneFogPush march;
+    glm::vec4 over{0.0f};
+};
+// `tan_half`: the view's half extents at depth 1; `depth_terms`: view depth = y / (d + x), reverse Z.
+ZoneFogPushes zone_fog_pushes(const ZoneFogShape& shape, const ZoneFogView& view, glm::vec2 tan_half,
+                              glm::vec2 depth_terms, float far_plane);
 
 } // namespace hailstone::render

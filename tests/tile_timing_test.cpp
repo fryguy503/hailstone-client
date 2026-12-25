@@ -157,8 +157,9 @@ TEST_CASE("Tile timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING"))) 
     std::vector<game::LightSource> lamps;
     for (const auto& l : zone.lights) lamps.push_back({l.position, l.color, l.radius});
 
-    const auto run = [&](const std::string& label, std::uint32_t samples, std::uint32_t parts_off, bool ring, SmaaPreset smaa) {
+    const auto run = [&](const std::string& label, std::uint32_t samples, std::uint32_t parts_off, bool ring, SmaaPreset smaa, float scale = 1.0f) {
         SceneOptions settings;
+        settings.render_scale = scale;
         settings.modern_lighting = true;
         settings.msaa = samples;
         settings.smaa = smaa;
@@ -241,11 +242,13 @@ TEST_CASE("Tile timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING"))) 
         const std::string r = round ? " (2)" : "";
         run("4x, no part" + r, 4, tile_part::kAll, false, off);
         run("4x, every part" + r, 4, 0, false, off);
-        for (const auto& [part, bit] : tile_part::kNames) run("4x, without " + std::string(part) + r, 4, bit, false, off);
         run("4x, target ring, no part" + r, 4, tile_part::kAll, true, off);
         run("4x, target ring, every part" + r, 4, 0, true, off);
         run("1x SMAA, no part" + r, 1, tile_part::kAll, false, SmaaPreset::High);
         run("1x SMAA, every part" + r, 1, 0, false, SmaaPreset::High);
+        for (const auto& [part, bit] : tile_part::kNames)
+            run("1x SMAA, without " + std::string(part) + r, 1, bit, false, SmaaPreset::High);
+        run("67 % and FSR 1, every part" + r, 1, 0, false, SmaaPreset::High, 0.67f);
     }
     CHECK_FALSE(display.device_lost());
 }

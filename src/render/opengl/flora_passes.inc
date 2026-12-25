@@ -2,25 +2,9 @@
 // draws them (render/flora_renderer.cpp) and with its shaders: the host's instances, with the frame's lighting and the
 // sun's shadow. One draw for each lawn level, and one for each picture's plants (flora.frag HAILSTONE_OPENGL).
 
-void Renderer::prepare_flora() {
-    if (flora_program) return;
-    flora_program = shared_program(
-        HAILSTONE_SHARED_VERTEX HAILSTONE_LIGHTING_SHADER HAILSTONE_FLORA_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
-        HAILSTONE_SHARED_SHADER HAILSTONE_LIGHTING_SHADER HAILSTONE_FLORA_FRAG_SHADER);
-    lawn_program = shared_program(
-        HAILSTONE_SHARED_VERTEX HAILSTONE_LIGHTING_SHADER HAILSTONE_LAWN_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
-        HAILSTONE_SHARED_SHADER HAILSTONE_LIGHTING_SHADER HAILSTONE_LAWN_FRAG_SHADER);
-    for (const GLuint program : {flora_program, lawn_program}) {
-        gl.UseProgram(program);
-        gl.Uniform1i(gl.GetUniformLocation(program, "shadow_atlas"), kFloraShadowUnit);
-    }
-    gl.GenVertexArrays(1, &flora_vao);
-    gl.GenBuffers(1, &plants);
-    gl.BindVertexArray(flora_vao);
-    for (GLuint i = 0; i < 4; ++i) {
-        gl.EnableVertexAttribArray(i);
-        gl.VertexAttribDivisor(i, 1);
-    }
+// The picture sampler and the shadow comparison sampler, which the zone's passes use as well.
+void Renderer::prepare_shadow_samplers() {
+    if (picture_sampler) return;
     const auto set = [&](GLuint sampler, GLenum name, GLint value) { gl.SamplerParameteri(sampler, name, value); };
     gl.GenSamplers(1, &picture_sampler); // linear, mipmapped, clamped (FloraRenderer's)
     gl.GenSamplers(1, &shadow_sampler);  // one bilinear comparison (blade_shadow.glsl)
@@ -33,6 +17,29 @@ void Renderer::prepare_flora() {
     set(shadow_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     set(shadow_sampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
     set(shadow_sampler, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+}
+
+void Renderer::prepare_flora() {
+    if (flora_program) return;
+    prepare_zone_maps();
+    flora_program = shared_program(
+        HAILSTONE_SHARED_VERTEX HAILSTONE_LIGHTING_SHADER HAILSTONE_FLORA_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
+        HAILSTONE_SHARED_SHADER HAILSTONE_LIGHTING_SHADER HAILSTONE_FLORA_FRAG_SHADER);
+    lawn_program = shared_program(
+        HAILSTONE_SHARED_VERTEX HAILSTONE_LIGHTING_SHADER HAILSTONE_LAWN_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
+        HAILSTONE_SHARED_SHADER HAILSTONE_LIGHTING_SHADER HAILSTONE_LAWN_FRAG_SHADER);
+    for (const GLuint program : {flora_program, lawn_program}) {
+        gl.UseProgram(program);
+        gl.Uniform1i(gl.GetUniformLocation(program, "shadow_atlas"), kFloraShadowUnit);
+        gl.Uniform1i(gl.GetUniformLocation(program, "point_map"), kFloraLampUnit);
+    }
+    gl.GenVertexArrays(1, &flora_vao);
+    gl.GenBuffers(1, &plants);
+    gl.BindVertexArray(flora_vao);
+    for (GLuint i = 0; i < 4; ++i) {
+        gl.EnableVertexAttribArray(i);
+        gl.VertexAttribDivisor(i, 1);
+    }
 }
 
 void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
@@ -59,7 +66,14 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
     }
 
     stream(GL_UNIFORM_BUFFER, blocks[LightingBlock], flora.lighting, flora.lighting_bytes);
-    stream(GL_UNIFORM_BUFFER, blocks[FrameBlock], flora.frame, flora.frame_bytes);
+    // FloraFrame::params.y: the cutout's coverage over this scene's samples (flora.frag).
+    const auto* frame_source = static_cast<const std::byte*>(flora.frame);
+    flora_frame_bytes.assign(frame_source, frame_source + flora.frame_bytes);
+    if (flora_frame_bytes.size() >= 24) {
+        const auto samples = flora.coverage ? static_cast<float>(multisample.samples) : 1.0f;
+        std::memcpy(flora_frame_bytes.data() + 20, &samples, sizeof(samples));
+    }
+    stream(GL_UNIFORM_BUFFER, blocks[FrameBlock], flora_frame_bytes.data(), flora_frame_bytes.size());
     gl.BindBufferBase(GL_UNIFORM_BUFFER, LightingBlock, blocks[LightingBlock]);
     gl.BindBufferBase(GL_UNIFORM_BUFFER, FrameBlock, blocks[FrameBlock]);
     gl.BindVertexArray(flora_vao);
@@ -69,9 +83,14 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
     gl.Disable(GL_BLEND);
     gl.Enable(GL_DEPTH_TEST);
     gl.DepthMask(GL_TRUE);
+    // The plants' cut edges over the samples (flora.frag); the lawn's alpha is 1.
+    if (multisample.samples > 1) gl.Enable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     gl.ActiveTexture(GL_TEXTURE0 + kFloraShadowUnit);
-    gl.BindTexture(GL_TEXTURE_2D, shadow_depth);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, shadow_depth); // the sun's shadow map, one layer
     gl.BindSampler(kFloraShadowUnit, shadow_sampler);
+    gl.ActiveTexture(GL_TEXTURE0 + kFloraLampUnit);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, lamp_map ? lamp_map : zone_no_shadow);
+    gl.BindSampler(kFloraLampUnit, shadow_sampler);
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindSampler(0, picture_sampler);
 
@@ -106,10 +125,14 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
             instances(d.vertices, d.first + first, count);
         }
     }
+    gl.Disable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     gl.BindTexture(GL_TEXTURE_2D, 0);
     gl.BindSampler(0, 0);
     gl.ActiveTexture(GL_TEXTURE0 + kFloraShadowUnit);
-    gl.BindTexture(GL_TEXTURE_2D, 0);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, 0);
     gl.BindSampler(kFloraShadowUnit, 0);
+    gl.ActiveTexture(GL_TEXTURE0 + kFloraLampUnit);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    gl.BindSampler(kFloraLampUnit, 0);
     gl.ActiveTexture(GL_TEXTURE0);
 }

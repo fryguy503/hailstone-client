@@ -72,16 +72,22 @@ void main() {
     // Thin silhouettes get fractional coverage rather than flickering between
     // fully opaque and absent as the wind moves a blade across a pixel.
 #ifdef HAILSTONE_OPENGL
-    if (c.a < 0.5) discard; // one sample a pixel, and no sample mask in GLSL 3.30
+    // No sample mask in GLSL 3.30: over more than one sample the module turns alpha-to-coverage on, and the colour's
+    // alpha is the coverage (coverage.glsl alpha_coverage).
+    float covered = 1.0;
+    if (frame.params.y > 1.0) covered = clamp((c.a - 0.5) / clamp(fwidth(c.a), 1e-4, 0.05) + 0.5, 0.0, 1.0);
+    else if (c.a < 0.5) discard;
+#define FLORA_ALPHA covered
 #else
     gl_SampleMask[0] = -1;
     if (frame.params.y > 1.0) {
         gl_SampleMask[0] = coverage_sample_mask(alpha_coverage(c.a, 0.5), gl_FragCoord.xy, int(frame.params.y));
     } else if (c.a < 0.5) discard;
+#define FLORA_ALPHA 1.0
 #endif
     vec3 albedo = to_linear(c.rgb) * v_tint;
     if (frame.classic.w < 0.5) {
-        o_color = vec4(classic_output(albedo * v_light), 1.0);
+        o_color = vec4(classic_output(albedo * v_light), FLORA_ALPHA);
         return;
     }
     // Lit from above and through the blade: the alpha-tested plants' wrapped light (object.frag).
@@ -91,5 +97,5 @@ void main() {
     vec3 surface = albedo * max(light, vec3(lighting.params.w));
     o_color = vec4(apply_haze(surface, v_world, lighting.camera, lighting.haze, lighting.haze_color, lighting.to_light,
                               lighting.light, lighting.detail, lighting.time.x),
-                   1.0);
+                   FLORA_ALPHA);
 }

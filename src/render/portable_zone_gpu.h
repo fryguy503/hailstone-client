@@ -48,6 +48,7 @@ struct PortableZone::Gpu {
     ZoneBuild build;
     std::vector<const ZoneDraw*> water; // the water draws, in the build's order
     bool blends_background = false;     // a draw blends over the background (zone_blends_background)
+    bool distant = false;               // the land round the zone is drawn (PortableZone::set_distant)
     std::vector<glm::vec3> origins;     // each instance's place (ZoneLod)
     // Each ground block's level (render/ground_levels.h), chosen each frame as ZoneRenderer chooses them.
     std::vector<std::uint8_t> ground_levels;

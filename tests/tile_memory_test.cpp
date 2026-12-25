@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -141,6 +143,75 @@ TEST_CASE("Tile memory: /debug_tile_memory turns its parts over by name") {
     CHECK(unknown == "bogus, nope");
 }
 
+// Metal's library takes these in 16-bit colour maths (shaders/half.glsl). A shader whose head does not ask for the
+// extension under HAILSTONE_HALF has no such build, and one that asks for it always would need it of every GPU.
+TEST_CASE("Metal's 16-bit shaders ask for the maths in that build alone") {
+    const auto cmake = read_source("cmake/Shaders.cmake");
+    const auto from = cmake.find("set(HAILSTONE_HALF_STAGES");
+    REQUIRE(from != std::string::npos);
+    std::istringstream names(cmake.substr(from + 25, cmake.find(')', from) - from - 25));
+    std::set<std::string> files;
+    for (std::string name; names >> name;) {
+        for (const char* prefix : {"tile_", "motion_"})
+            if (name.starts_with(prefix)) name.erase(0, std::string_view(prefix).size());
+        const auto stage = name.rfind('.');
+        for (const char* suffix : {"_solid", "_light", "_fused", "_down", "_up"})
+            if (std::string_view(name).substr(0, stage).ends_with(suffix)) {
+                name.erase(stage - std::string_view(suffix).size(), std::string_view(suffix).size());
+                break;
+            }
+        files.insert(name);
+    }
+    CHECK(files == std::set<std::string>{"actor.frag", "bloom.comp", "fsr_easu.frag", "fsr_rcas.frag", "object.frag",
+                                         "post.frag", "zone.frag"});
+    for (const auto& name : files) {
+        INFO(name);
+        const auto code = read_source("shaders/" + name);
+        const auto asks = code.find("#ifdef HAILSTONE_HALF\n#extension");
+        REQUIRE(asks != std::string::npos);
+        CHECK(asks < code.find("layout("));
+        CHECK(code.find("explicit_arithmetic_types") > asks);
+    }
+    CHECK(read_source("cmake/MetalShaders.cmake").find("${HAILSTONE_SHADER_HALF}") != std::string::npos);
+}
+
+// The plain build of zone.frag has no code for what kRareSurface names, so a draw with any of it must not get that build,
+// and the shader's mask must be this one.
+TEST_CASE("Tile memory: only the zone's plain surfaces get the plain build") {
+    ZoneDraw d;
+    const auto plain = [&](std::uint32_t flags = 0) { return zone_plain_surface(zone_push(d, flags, 0, 1.0f, true)); };
+    CHECK(plain());
+    CHECK(plain(zone_flags::kNoFog | zone_flags::kGroundLayers | zone_surface::kTimber | zone_surface::kNaturalGround));
+    for (std::uint32_t bit = 1; bit != 0; bit <<= 1)
+        if ((kRareSurface & bit) != 0) CHECK_FALSE(plain(bit));
+    d.maps = 7; // a texture pack's normal map
+    CHECK_FALSE(plain());
+    d.maps = 0;
+    d.height_slot = 3;
+    CHECK_FALSE(plain());
+    CHECK(zone_plain_surface(zone_push(d, 0, 0, 1.0f, false))); // its height map switched off
+    d.height_slot = 0;
+    d.mode = 1;
+    CHECK_FALSE(plain());
+
+    const auto code = read_source("shaders/zone.frag");
+    const auto from = code.find("const uint kRareSurface =");
+    REQUIRE(from != std::string::npos);
+    const std::string mask = code.substr(from + 25, code.find(';', from) - from - 25);
+    std::uint32_t shader = 0;
+    for (std::size_t at = mask.find('k'); at != std::string::npos; at = mask.find('k', at + 1)) {
+        const std::string name = mask.substr(at, mask.find_first_of(" |\n", at) - at);
+        INFO(name);
+        const auto value = code.find("const uint " + name + " = ");
+        REQUIRE(value != std::string::npos);
+        const std::string number = code.substr(value + name.size() + 14);
+        shader |= number.starts_with("1u << ") ? 1u << std::stoul(number.substr(6))
+                                               : static_cast<std::uint32_t>(std::stoul(number));
+        at += name.size() - 1;
+    }
+    CHECK(shader == kRareSurface);
+}
+
 // The hidden surface removal stops at a shader that discards or writes a sample mask, so the solid variants must do
 // neither; and the layered ones are the plain shaders with the layer added.
 TEST_CASE("Tile memory: the solid and layered shaders are variants of the scene's own") {
@@ -149,8 +220,12 @@ TEST_CASE("Tile memory: the solid and layered shaders are variants of the scene'
     CHECK(cmake.find("object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1") != std::string::npos);
     CHECK(cmake.find("hailstone_add_point_shadow_layer_shaders(hailstone_point_shadow_layer_shaders)") !=
           std::string::npos);
+    for (const char* variant : {"post_fused.frag shaders/post.frag", "bloom_down.comp shaders/bloom.comp",
+                                "bloom_up.comp shaders/bloom.comp", "tile_zone_light.frag shaders/zone.frag"})
+        CHECK(cmake.find(variant) != std::string::npos);
     const auto metal = read_source("cmake/MetalShaders.cmake");
-    for (const char* group : {"actor_solid", "object_solid", "point_shadow_layer"})
+    for (const char* group : {"actor_solid", "object_solid", "point_shadow_layer", "post_fused", "bloom_down",
+                              "bloom_up", "tile_zone_light"})
         CHECK(metal.find(group) != std::string::npos);
     for (const char* name : {"actor.frag", "object.frag"}) {
         INFO(name);

@@ -1,12 +1,47 @@
 #include "render/target_ring.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 
 namespace hailstone::render {
 
+namespace {
+// How far above and below the feet the ground may lie.
+float ring_height_range(const TargetRing& ring) { return 1.0f + 0.6f * ring.radius; }
+} // namespace
+
+bool ring_on_ground(const TargetRing& ring, const RingGround& ground) {
+    if (ring.xray > 0.0f || ring.width <= 0.0f || !std::isfinite(ring.radius)) return false;
+    constexpr int kAround = 16;
+    constexpr float kSteepest = 1.7f; // target_ring.frag takes ground up to 60 degrees
+    const float range = ring_height_range(ring);
+    // The dashes inside the band, the band, the halo and the notch outside it; the sweep, while it closes in.
+    const std::array<float, 4> circles{std::max(ring.radius - 3.0f * ring.width, 0.0f), ring.radius,
+                                       ring.radius + 4.5f * ring.width, 1.7f * ring.radius};
+    const std::size_t used = ring.flash > 0.0f ? 4 : 3;
+    std::array<float, kAround> inner{};
+    for (std::size_t c = 0; c < used; ++c) {
+        std::array<float, kAround> heights{};
+        for (std::size_t i = 0; i < heights.size(); ++i) {
+            const float a = static_cast<float>(i) * (6.2831853f / static_cast<float>(kAround));
+            const auto height = ground(ring.feet + glm::vec3(std::cos(a) * circles[c], std::sin(a) * circles[c], range));
+            if (!height || std::abs(*height - ring.feet.z) >= range) return false;
+            heights[i] = *height;
+        }
+        const float arc = circles[c] * (6.2831853f / static_cast<float>(kAround));
+        for (std::size_t i = 0; i < heights.size(); ++i) {
+            if (std::abs(heights[i] - heights[(i + 1) % heights.size()]) > kSteepest * arc) return false;
+            if (c > 0 && std::abs(heights[i] - inner[i]) > kSteepest * std::abs(circles[c] - circles[c - 1])) return false;
+        }
+        inner = heights;
+    }
+    return true;
+}
+
 rhi::Ring ring_instance(const TargetRing& ring) {
-    const float band = 1.0f + 0.6f * ring.radius;
+    const float band = ring_height_range(ring);
     const glm::vec4 rows[4]{glm::vec4(ring.feet, ring.radius), ring.color,
                             glm::vec4(ring.width, ring.spin, ring.facing, band),
                             glm::vec4(ring.pulse, ring.flash, ring.xray, ring.glow)};

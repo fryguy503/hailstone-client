@@ -30,13 +30,16 @@
 #include "platform/paths.h"
 #include "platform/shared_library.h"
 #include "platform/window.h"
+#include "render/metal/archive_name.h"
 #include "render/metal/depth_pass.h"
+#include "render/horizon.h"
 #include "render/metal/frame_time.h"
 #include "render/renderer_choice.h"
 #include "render/renderer_module.h"
 #include "render/scene_bindings.h"
 #include "render/scene_lighting.h"
 #include "render/shadows.h"
+#include "render/target_ring_renderer.h"
 #include "render/vk_context.h"
 #include "scoped_env.h"
 #include "scratch_dir.h"
@@ -64,6 +67,31 @@ TEST_CASE("Metal renderer: only completed GPU intervals contribute to the frame 
     CHECK(metal::frame_gpu_ms(invalid, 1.0) == 0.0f);
     CHECK(metal::frame_gpu_ms(2.0, invalid) == 0.0f);
     CHECK(metal::frame_gpu_ms(2.0, std::numeric_limits<double>::infinity()) == 0.0f);
+}
+
+TEST_CASE("Metal renderer: compiled pipelines are kept per GPU, system and shaders, and the others' files go") {
+    const std::array<std::uint64_t, 2> shaders{1, 2}, others{2, 1};
+    const auto name = metal::archive_name("Apple M4 Max", "Version 26.1", shaders);
+    CHECK(name.starts_with("metal-"));
+    CHECK(name.ends_with(".pipelines"));
+    CHECK(name == metal::archive_name("Apple M4 Max", "Version 26.1", shaders));
+    CHECK(name != metal::archive_name("Apple M4", "Version 26.1", shaders));
+    CHECK(name != metal::archive_name("Apple M4 Max", "Version 26.2", shaders));
+    CHECK(name != metal::archive_name("Apple M4 Max", "Version 26.1", others));
+    CHECK(metal::archive_name("ab", "c", {}) != metal::archive_name("a", "bc", {}));
+
+    test::ScratchDir dir("metal-archives");
+    const auto touch = [&](const std::string& file) { std::ofstream(dir.path() / file) << "x"; };
+    CHECK(metal::other_archives(dir.path(), name).empty());
+    CHECK(metal::other_archives(dir.path() / "missing", name).empty());
+    const std::string old = metal::archive_name("Apple M4", "Version 15.0", shaders);
+    for (const std::string& file : {name, old, name + ".part", std::string("pipelines.bin"), std::string("metal-notes.txt")})
+        touch(file);
+    auto found = metal::other_archives(dir.path(), name);
+    std::ranges::sort(found);
+    std::vector<std::filesystem::path> expected{dir.path() / old, dir.path() / (name + ".part")};
+    std::ranges::sort(expected);
+    CHECK(found == expected);
 }
 
 TEST_CASE("Metal renderer: only an unchanged depth layer can skip an empty pass") {
@@ -393,6 +421,11 @@ static void check_scene_frame(const char* name) {
             });
             CHECK(matches == (timing ? 1 : 0));
         }
+        // How long it waited and how it presents, for /debug_perfdump: known in every frame.
+        CHECK(display.frame_waits().frames > 0);
+        CHECK(display.frame_waits().gpu_ms >= 0.0f);
+        CHECK(display.frame_waits().display_ms >= 0.0f);
+        CHECK_FALSE(display.present_mode().empty());
         CHECK(display.hud_cache_valid());
         REQUIRE(rgba.size() == std::size_t{extent.width} * extent.height * 4);
         const auto centre = (std::size_t{extent.height / 2} * extent.width + extent.width / 2) * 4;
@@ -405,6 +438,7 @@ static void check_scene_frame(const char* name) {
         return rgba;
     };
     draw(nullptr, true);
+    // The loss below drops the device, which writes the pipelines compiled for it; the next one reads them back.
     settings.upscaler = Upscaler::Taa;
     draw();
     if (SceneBindings::context(display).caps().fsr3) {
@@ -412,13 +446,43 @@ static void check_scene_frame(const char* name) {
         draw();
         draw(); // reuse the previous frame's history
     }
+    settings.frame_gen = true;
+    draw();
+    draw(); // and the frame between the two
+    settings.frame_gen = false;
     display.simulate_device_lost();
     CHECK_FALSE(SceneBindings::context(display).begin_frame_commands());
     REQUIRE(display.device_lost());
     DeviceOptions options{};
     display.release_device(options);
-    display.recreate(options, {});
+#ifdef HAILSTONE_METAL_MODULE
+    if (std::string_view(name) == "metal") {
+        // Not every virtual GPU can keep an archive: the frames above and below are drawn either way.
+        const auto kept = metal::other_archives(platform::cache_dir(), {});
+        WARN_MESSAGE(kept.size() == 1, "no compiled pipelines were kept");
+    }
+#endif
+    // The renderer's own upscaler, where it and the GPU have one: MetalFX, which a virtual machine's may lack.
+    const auto own = display.built_in_upscalers();
+    WARN_MESSAGE((!own.empty() || std::string_view(name) != "metal"), "MetalFX was not run: this GPU has none");
+    CHECK((own.empty() || std::string_view(name) == "metal"));
+    display.recreate(options, own.empty() ? std::string_view{} : std::string_view(own.front().name));
     REQUIRE_FALSE(display.device_lost());
+    if (!own.empty()) {
+        REQUIRE(display.upscaler_provider());
+        settings.upscaler = Upscaler::External;
+        for (const float scale : {0.75f, 1.0f, 0.33f})
+            for (const bool between : {false, true}) {
+                CAPTURE(scale);
+                CAPTURE(between);
+                settings.render_scale = scale;
+                settings.frame_gen = between;
+                draw();
+                draw();
+                CHECK(display.active_upscaler_provider());
+            }
+        settings.frame_gen = false;
+    }
     settings.upscaler = Upscaler::Fsr1;
     settings.msaa = 1;
     settings.render_scale = 1.0f;
@@ -572,8 +636,8 @@ static void check_tile_memory(const char* name) {
     zone.lights.push_back({{-1.0f, -1.5f, 5.0f}, {1.0f, 0.9f, 0.7f}, 30.0f});
 
     const glm::vec3 eye{0.5f, -11.0f, 5.0f};
-    const auto view_proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f) *
-                           glm::lookAtRH(eye, glm::vec3(0, 2, 2.5f), glm::vec3(0, 0, 1));
+    const auto look = glm::lookAtRH(eye, glm::vec3(0, 2, 2.5f), glm::vec3(0, 0, 1));
+    const auto view_proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f) * look;
     game::SceneLight scene;
     const auto night = render::daylight(0.0f, true); // macOS's time.h has a daylight too
     const std::array lamps{game::LightSource{zone.lights[0].position, zone.lights[0].color, zone.lights[0].radius}};
@@ -583,16 +647,37 @@ static void check_tile_memory(const char* name) {
     settings.depth_prepass = true;
     settings.dither = false; // post.frag changes the dither every frame
     settings.shadow_size = 512;
+    // A target's ring on the floor: before the grate, over the wall's foot and round the pillar.
+    TargetRing ring;
+    ring.feet = {1.0f, 4.0f, 0.02f};
+    ring.radius = 4.0f;
+    ring.width = 0.3f;
+    ring.flash = 0.4f;
+    ring.color = {0.95f, 0.8f, 0.1f, 0.9f};
+    bool with_ring = false, painted = false;
+    // Fog over the whole room: its zone ends 400 units to the west.
+    std::vector<HorizonTriangle> land;
+    for (float x = -3000.0f; x < -400.0f; x += 100.0f)
+        for (float y = -1300.0f; y < 1300.0f; y += 100.0f) {
+            const glm::vec3 a(x, y, 0), b(x + 100, y, 0), c(x + 100, y + 100, 0), d(x, y + 100, 0);
+            land.push_back({a, b, c, false});
+            land.push_back({a, c, d, false});
+        }
+    const ZoneFogField field = zone_fog_field(horizon_field(land, horizon_land(land, 0.0f)));
+    REQUIRE(field.valid());
+    bool with_fog = false;
     const auto draw = [&](std::uint32_t parts_off, std::uint32_t light_shadows = 8) {
         settings.tile_parts_off = parts_off;
         settings.light_shadows = light_shadows;
         display.set_scene_options(settings, shaders);
         auto& device = SceneBindings::context(display);
+        device.set_zone_fog_field(with_fog ? field : ZoneFogField{});
         const auto& services = choice.scene().services();
         ZoneRenderOptions keyed;
         keyed.light_shadow_keys = true; // the lamp's pool on the zone finds its cube
         auto renderer = display.make_resource<ZoneRenderer>(zone, shaders, keyed);
         renderer->set_depth_prepass(true);
+        const auto rings = display.make_resource<TargetRingRenderer>(shaders);
         PointShadows shadows;
         std::vector<std::byte> rgba;
         for (int i = 0; i < 24; ++i) { // the lamp's cube takes some frames, and fades in
@@ -611,13 +696,38 @@ static void check_tile_memory(const char* name) {
                 if (device.point_shadow_slots() > 0)
                     services.draw_point_shadows(device, frame, shadows, zone.lights, builds, *renderer, nullptr, nullptr,
                                                 std::nullopt);
-                device.set_ao_view({});
+                AoView ao;
+                ao.tan_half_y = std::tan(glm::radians(30.0f));
+                ao.tan_half_x = ao.tan_half_y * 4.0f / 3.0f;
+                ao.near_plane = 0.1f;
+                device.set_ao_view(ao);
+                if (with_fog) {
+                    ZoneFogView fog = zone_fog_view(field, look, eye, lighting, 0.0);
+                    fog.color = {0.3f, 0.35f, 0.5f};
+                    device.set_zone_fog(fog);
+                }
+                const std::array block{ring_instance(ring)};
+                painted = with_ring && device.set_ground_rings(block);
+                frame.depth_only_snapshot = frame.snapshot_unread = true; // the glass does not read the copies
                 device.begin_scene(frame, {0.05f, 0.05f, 0.1f, 1.0f});
                 game::ViewDistance view;
                 view.fog_start = 500.0f;
                 view.fog_end = 900.0f;
                 renderer->draw_depth(frame, view_proj, eye, view, 0);
                 renderer->draw(frame, view_proj, eye, view, 0, ZonePhase::Opaque);
+                if (with_ring && !painted) {
+                    REQUIRE(device.begin_depth_projectors(frame));
+                    TargetRingView at;
+                    at.view_proj = view_proj;
+                    at.camera = eye;
+                    at.forward = glm::normalize(glm::vec3(0, 2, 2.5f) - eye);
+                    at.near_plane = 0.1f;
+                    at.far_plane = 1000.0f;
+                    at.haze = lighting.haze;
+                    TargetRingBatch batch;
+                    batch.add(ring);
+                    rings->draw(frame, at, batch);
+                }
                 device.begin_translucent(frame);
                 renderer->draw(frame, view_proj, eye, view, 0, ZonePhase::Translucent);
             }, [&](FrameTarget& target) {
@@ -634,34 +744,70 @@ static void check_tile_memory(const char* name) {
             const auto size = display.swapchain_extent();
             const auto png = encode_png_rgba(rgba, size.width, size.height);
             std::ofstream file(std::filesystem::path(out) / (std::string(name) + "_tile_off_" + std::to_string(parts_off) +
-                                                             "_lamps_" + std::to_string(light_shadows) + ".png"),
+                                                             "_lamps_" + std::to_string(light_shadows) + "_msaa_" +
+                                                             std::to_string(settings.msaa) + (with_ring ? "_ring" : "") +
+                                                             (with_fog ? "_fog" : "") + ".png"),
                                std::ios::binary);
             file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
         }
         return rgba;
     };
-    const auto usual = draw(tile_part::kAll);
-    REQUIRE_FALSE(usual.empty());
-    // The share of the picture's pixels that differ by more than a rounding step.
-    const auto differ = [&](const std::vector<std::byte>& other) {
-        REQUIRE(other.size() == usual.size());
+    // The share of a picture's pixels that differ by more than a rounding step.
+    const auto differ = [&](const std::vector<std::byte>& one, const std::vector<std::byte>& other) {
+        REQUIRE_FALSE(one.empty());
+        REQUIRE(other.size() == one.size());
         std::size_t pixels = 0;
-        for (std::size_t i = 0; i < usual.size(); i += 4)
+        for (std::size_t i = 0; i < one.size(); i += 4)
             for (std::size_t c = 0; c < 3; ++c)
-                if (std::abs(std::to_integer<int>(usual[i + c]) - std::to_integer<int>(other[i + c])) > 2) {
+                if (std::abs(std::to_integer<int>(one[i + c]) - std::to_integer<int>(other[i + c])) > 2) {
                     ++pixels;
                     break;
                 }
-        return static_cast<double>(pixels) / static_cast<double>(usual.size() / 4);
+        return static_cast<double>(pixels) / static_cast<double>(one.size() / 4);
     };
-    CHECK(differ(draw(tile_part::kAll)) == 0.0);
-    CHECK(differ(draw(tile_part::kAll, 0)) > 0.02); // the lamp's shadows are in the picture
+    const auto usual = draw(tile_part::kAll);
+    CHECK(differ(usual, draw(tile_part::kAll)) == 0.0);
+    CHECK(differ(usual, draw(tile_part::kAll, 0)) > 0.02); // the lamp's shadows are in the picture
     for (const auto& [part, bit] : tile_part::kNames) {
         INFO(part);
         // The glass's edges are not smoothed once the scene is resolved before it.
-        CHECK(differ(draw(tile_part::kAll & ~bit)) <= (bit == tile_part::kEarlyResolve ? 0.02 : 0.0));
+        CHECK(differ(usual, draw(tile_part::kAll & ~bit)) <= (bit == tile_part::kEarlyResolve ? 0.02 : 0.0));
     }
-    CHECK(differ(draw(0)) <= 0.02);
+    CHECK(differ(usual, draw(0)) <= 0.02);
+
+    // The ring painted by the ground itself, against the decal over the depth's copy: with one sample the same but
+    // for the edges of what stands in it. (With four the decal has one depth for a pixel's samples, some of which hide
+    // it on ground seen at a slant: there the painted one covers what it does with one.)
+    double covered = 0.0;
+    for (const int msaa : {1, 4}) {
+        INFO(msaa);
+        settings.msaa = msaa;
+        with_ring = false;
+        const auto none = draw(tile_part::kAll & ~tile_part::kMergedPasses);
+        with_ring = true;
+        const auto ground = draw(tile_part::kAll & ~tile_part::kMergedPasses);
+        CHECK(painted);
+        const double ring_share = differ(none, ground);
+        CHECK(ring_share > 0.03);
+        const auto decal = draw(tile_part::kAll);
+        CHECK_FALSE(painted);
+        if (msaa == 1) {
+            covered = ring_share;
+            CHECK(differ(decal, ground) <= 0.004);
+        } else {
+            CHECK(ring_share == doctest::Approx(covered).epsilon(0.1));
+        }
+    }
+    // Without the split a frame of one sample has nothing else to differ in.
+    with_ring = false;
+    settings.msaa = 1;
+    const auto clear = draw(tile_part::kAll);
+    CHECK(differ(clear, draw(0)) == 0.0);
+    // The zone's fog in the final pass, under the AO and the bloom as in passes of their own.
+    with_fog = true;
+    const auto fogged = draw(tile_part::kAll);
+    CHECK(differ(clear, fogged) > 0.03); // the room is small: most of it shows past the walls
+    CHECK(differ(fogged, draw(0)) <= 0.002);
     REQUIRE_FALSE(display.device_lost());
 }
 

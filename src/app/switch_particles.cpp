@@ -233,4 +233,8 @@ void SwitchParticles::draw(const render::FrameInfo& frame, const glm::mat4& view
     if (renderer_) renderer_->draw(frame, view_proj, view, particles_, glow, {}, modern);
 }
 
+bool SwitchParticles::in_view(const glm::mat4& view_proj) const {
+    return renderer_ && render::particles_in_view(particles_, view_proj);
+}
+
 } // namespace hailstone::app

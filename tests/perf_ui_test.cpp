@@ -437,11 +437,29 @@ TEST_CASE("Perf report: the frame rate and 1% low, each phase, and every section
     CHECK(has("  other: 1.000 / 1.000")); // the frame's time no phase took
     CHECK(has("frame sections over the last 60 frames, ms (average / slowest, frames it ran in):"));
     CHECK(has("  zone finish: 3.500 / 9.000, 100"));
+    // How it was presented, and what the frames waited for: a display's wait is vertical sync's, not the GPU's.
+    r.present_mode = "FIFO (vsync), vertical sync on";
+    r.waits.add(3.25f, 5.0f);
+    CHECK(perf_report_lines(r)[1] == "present mode FIFO (vsync), vertical sync on; a frame waits 3.25 ms for the GPU "
+                                     "and 5.00 ms for the display (mean of the last frames)");
     // Nothing measured yet.
     const auto empty = perf_report_lines({});
     REQUIRE(empty.size() == 2);
     CHECK(empty[0] == "renderer ?, zone none, 0 spawns");
     CHECK(empty[1] == "no frames measured yet");
+}
+
+TEST_CASE("Frame waits: a plain mean of the first frames, then a running one that follows a change") {
+    hailstone::render::FrameWaits waits;
+    waits.add(2.0f, 0.0f);
+    waits.add(4.0f, 1.0f);
+    CHECK(waits.gpu_ms == 4.0f);
+    CHECK(waits.display_ms == 1.0f);
+    CHECK(waits.gpu_mean_ms == doctest::Approx(3.0));
+    CHECK(waits.display_mean_ms == doctest::Approx(0.5));
+    for (std::uint64_t i = 0; i < 20 * hailstone::render::FrameWaits::kFrames; ++i) waits.add(0.0f, 8.0f);
+    CHECK(waits.gpu_mean_ms < 0.01f);
+    CHECK(waits.display_mean_ms == doctest::Approx(8.0).epsilon(0.001));
 }
 
 TEST_CASE("Present report: the rate and 1% low of the intervals between presents, and the frames held") {

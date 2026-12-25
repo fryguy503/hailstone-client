@@ -123,6 +123,10 @@ The calendar clock that `/time` and the `GameTime` TLO show runs at the same rat
 - It adds 20 × the whole real seconds since the packet (a 32-bit product) to the date with carries: hours 1..24, days
   1..28, months 1..12, a year past 9999 cleared.
 - `/time` prints `%#x - %#I %p` with the weekday (day − 1) % 7 from Sunday, so every game month starts on a Sunday.
+- Where the time cannot be told (`game::no_game_time_string`), `/time` prints a line that says so instead of the game
+  time: string 12388 in Luclin's zones (expansion 3), 4036 in the Plane of Time (zones 219 and 223). The local time
+  still follows. The minimap shows no clock there (`hs.GameTime` returns nothing). The sky, the light and the `GameTime`
+  TLO keep the clock.
 
 Checked: `EQWorldData::AdvanceTime` @0x7dbff0, `EQWorldData::CurrentGameTime` @0x7dc130.
 

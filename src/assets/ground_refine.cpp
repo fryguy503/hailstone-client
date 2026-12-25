@@ -20,6 +20,8 @@
 #include "core/worker_pool.h"
 #include "platform/process.h"
 
+#include "core/ascii_case.h"
+
 namespace hailstone::assets {
 
 namespace {
@@ -59,6 +61,7 @@ WeldKey weld_key(const glm::vec3& p) {
 struct Face {
     std::uint32_t mesh = 0, first = 0; // the triangle's first index in terrain[mesh]
     std::uint32_t w[3] = {};           // welded corners
+    bool trunk = false;
     glm::vec3 n{0.0f};                 // the lit side's unit normal
     ZoneCell cell;                     // of the flat centroid
 };
@@ -411,6 +414,8 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
         face_of[mi].assign(mesh.indices.size() / 3, -1);
         for (const MeshPart& part : mesh.parts) {
             if (!is_ground(mesh, part)) continue;
+            const auto& frames = mesh.materials[part.material].frames;
+            const bool bark = options.round_trunks && frames.size() == 1 && iglob("*bark*", frames.front());
             const std::size_t end = std::min<std::size_t>(std::size_t{part.first_index} + part.index_count, mesh.indices.size());
             for (std::size_t i = part.first_index; i + 3 <= end; i += 3) {
                 const Vertex* v[3];
@@ -433,6 +438,7 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
                 f.mesh = static_cast<std::uint32_t>(mi);
                 f.first = static_cast<std::uint32_t>(i);
                 f.n = n;
+                f.trunk = bark && std::abs(n.z) < 0.35f;
                 for (int k = 0; k < 3; ++k) {
                     auto [it, added] = weld.try_emplace(weld_key(v[k]->position), static_cast<std::uint32_t>(welded.size()));
                     if (added) welded.push_back(v[k]->position);
@@ -467,6 +473,9 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
         return std::acos(std::clamp(glm::dot(a, b), -1.0f, 1.0f));
     };
     const float crease_cos = std::cos(glm::radians(std::clamp(options.crease_degrees, 0.0f, 180.0f)));
+    // Five-sided trunks turn 72 degrees between facets. Keep caps, platforms and other materials
+    // at the usual crease threshold. Shared edge subdivision still requires matching normals.
+    const float trunk_cos = std::min(crease_cos, std::cos(glm::radians(78.0f)));
     // The threads share the faces, then the edges, then the meshes: each writes only its own and reads what is done.
     core::WorkerPool pool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, std::max(1u, options.threads)) - 1);
     std::vector<glm::vec3> corner_n(faces.size() * 3);
@@ -477,7 +486,8 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
                 glm::vec3 sum(0.0f);
                 for (std::uint32_t j = start[w]; j < start[w + 1]; ++j) {
                     const Face& g = faces[around[j]];
-                    if (glm::dot(g.n, faces[fi].n) >= crease_cos) sum += corner_angle(g, w) * g.n;
+                    const float threshold = faces[fi].trunk && g.trunk ? trunk_cos : crease_cos;
+                    if (glm::dot(g.n, faces[fi].n) >= threshold) sum += corner_angle(g, w) * g.n;
                 }
                 const float len = glm::length(sum);
                 corner_n[fi * 3 + static_cast<std::size_t>(k)] = len > 1e-6f ? sum / len : faces[fi].n;
@@ -556,6 +566,76 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
     });
     stats.curved_edges = curved_edges;
     decltype(uses){}.swap(uses);
+
+    // A vertical triangle can have at most one vertical edge. Keep its ends fixed so the floor, roof and
+    // adjacent triangles need no matching cuts. Both sides must be flat and wide enough for the same bevel.
+    struct WallBevel {
+        int k;
+        glm::vec3 normal;
+        float rail_weight, apex_t, inset;
+    };
+    std::unordered_map<std::uint32_t, WallBevel> bevels;
+    constexpr float rail_width = 0.18f, end_fraction = 0.1f, inset = 0.065f;
+    if (options.wall_bevels && max_offset >= inset) {
+        // The corners on each edge: a bevel needs exactly two, taken in face order.
+        struct Sides {
+            std::uint32_t count = 0, corner[2]{};
+        };
+        std::vector<Sides> sides_of(corners);
+        for (std::uint32_t c = 0; c < corners; ++c) {
+            Sides& at = sides_of[edge_of[c]];
+            if (at.count < 2) at.corner[at.count] = c;
+            ++at.count;
+        }
+        for (const Sides& on : sides_of) {
+            if (on.count != 2) continue;
+            const std::uint32_t face_at[2]{on.corner[0] / 3, on.corner[1] / 3};
+            const int k_at[2]{static_cast<int>(on.corner[0] % 3), static_cast<int>(on.corner[1] % 3)};
+            const auto [lo, hi] = std::minmax({welded_at(on.corner[0]), welded_at(next_corner(on.corner[0]))});
+            const glm::vec3 ab = welded[hi] - welded[lo];
+            if (ab.x != 0.0f || ab.y != 0.0f || std::abs(ab.z) < 2.0f) continue;
+            const Face &first = faces[face_at[0]], &second = faces[face_at[1]];
+            const float cosine = glm::dot(first.n, second.n);
+            if (std::abs(cosine) > 0.4f || first.w[k_at[0]] == second.w[k_at[1]]) continue;
+            if (std::abs(first.n.z) > 0.001f || std::abs(second.n.z) > 0.001f) continue;
+            const glm::vec3 normal = glm::normalize(first.n + second.n);
+            WallBevel pair[2]{};
+            // Use the narrower face to size both sides of a post. Leave very thin trim alone.
+            float width = rail_width;
+            for (int side = 0; side < 2; ++side) {
+                const auto& face = faces[face_at[side]];
+                const auto opposite = face.w[(k_at[side] + 2) % 3];
+                width = std::min(width, 0.09f * glm::length(glm::vec2(welded[opposite] - welded[lo])));
+            }
+            if (width < 0.05f) continue;
+            bool fits = true;
+            for (int side = 0; side < 2; ++side) {
+                const auto index = face_at[side];
+                const Face& face = faces[index];
+                for (int j = 0; j < 3; ++j) {
+                    if (glm::dot(normal_at(index, face.w[j]), face.n) < 0.9999f ||
+                        edges[edge_of[index * 3 + static_cast<std::uint32_t>(j)]].curved) fits = false;
+                }
+                const int k = k_at[side];
+                const glm::vec3 ac = welded[face.w[(k + 2) % 3]] - welded[face.w[k]];
+                // The opposite vertex must be behind the other wall. Reject inside corners and thin slivers.
+                const glm::vec3 along = welded[face.w[(k + 1) % 3]] - welded[face.w[k]];
+                if (glm::dot(ac, faces[face_at[1 - side]].n) >= -width ||
+                    glm::dot(glm::cross(along, ac), face.n) >= 0.0f) {
+                    fits = false;
+                    break;
+                }
+                const float fraction = width / glm::length(glm::vec2(ac));
+                const float apex = ac.z / along.z;
+                // Both rail samples must lie strictly inside ABC (positive barycentric weights).
+                if (!(fraction * std::max(apex, 1.0f - apex) < end_fraction * 0.95f)) fits = false;
+                pair[side] = {k, normal, fraction, apex, inset * (width / rail_width)};
+            }
+            if (!fits) continue;
+            for (int side = 0; side < 2; ++side) bevels.emplace(face_at[side], pair[side]);
+            ++stats.beveled_edges;
+        }
+    }
 
     // Each terrain mesh again, its ground triangles cut up.
     zone.draw_terrain.resize(zone.terrain.size());
@@ -640,6 +720,7 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
                 const float bulge = distance_to_plane(centre, P[0], f.n);
                 if (bulge > tolerance)
                     segments = std::max(segments, segments_at_least(std::sqrt(bulge / tolerance), max_segments));
+                const auto bevel_it = bevels.empty() ? bevels.end() : bevels.find(static_cast<std::uint32_t>(fi));
                 cut.segments = segments;
                 for (auto& rim : cut.rim) rim.clear();
                 cut.inner.clear();
@@ -662,7 +743,7 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
                             level_distance(out.vertices, cut.points, std::span(level.indices).subspan(from));
                     }
                 };
-                if (segments == 1) { // flat: the file's own triangle, with the smoothed normals
+                if (segments == 1 && bevel_it == bevels.end()) { // flat: the file's own triangle, with the smoothed normals
                     std::uint32_t corner[3];
                     for (int k = 0; k < 3; ++k) {
                         Vertex nv = *v[k];
@@ -675,12 +756,13 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
                     continue;
                 }
                 const std::uint32_t S = segments;
-                auto make_vertex = [&](float wa, float wb, float wc, const glm::vec3& pos) {
+                auto make_vertex = [&](float wa, float wb, float wc, const glm::vec3& pos,
+                                       const glm::vec3* normal = nullptr) {
                     Vertex nv;
                     nv.position = pos;
                     const glm::vec3 nn = wa * n[0] + wb * n[1] + wc * n[2];
                     const float len = glm::length(nn);
-                    nv.normal = len > 1e-6f ? nn / len : f.n;
+                    nv.normal = normal ? *normal : len > 1e-6f ? nn / len : f.n;
                     nv.uv = wa * v[0]->uv + wb * v[1]->uv + wc * v[2]->uv;
                     nv.uv2 = wa * v[0]->uv2 + wb * v[1]->uv2 + wc * v[2]->uv2;
                     nv.color = lerp_color(v[0]->color, v[1]->color, v[2]->color, wa, wb, wc);
@@ -696,6 +778,50 @@ GroundRefineStats refine_ground(Zone& zone, const GroundRefineOptions& options) 
                                    t * t * u * c[2][0] + t * u * u * c[2][1]) +
                            6.0f * u * s * t * centre;
                 };
+                if (bevel_it != bevels.end()) {
+                    const WallBevel& bevel = bevel_it->second;
+                    const int a = bevel.k, b = (a + 1) % 3, apex = (a + 2) % 3;
+                    const auto corner = [&](int j) {
+                        return make_vertex(j == 0 ? 1.f : 0.f, j == 1 ? 1.f : 0.f, j == 2 ? 1.f : 0.f, P[j]);
+                    };
+                    const auto ia = corner(a);
+                    const auto ib = corner(b);
+                    const auto ic = corner(apex);
+                    std::uint32_t seam[2], rail[2];
+                    for (int j = 0; j < 2; ++j) {
+                        const float t = j == 0 ? end_fraction : 1.0f - end_fraction;
+                        float w[3]{};
+                        w[a] = j == 0 ? 1.0f - end_fraction : end_fraction;
+                        w[b] = t;
+                        // Both faces evaluate the seam in the same order, even with fused multiply-add.
+                        const int lo = f.w[a] < f.w[b] ? a : b, hi = lo == a ? b : a;
+                        const glm::vec3 pos = w[lo] * P[lo] + w[hi] * P[hi] - bevel.inset * bevel.normal;
+                        seam[j] = make_vertex(w[0], w[1], w[2], pos, &bevel.normal);
+                        w[apex] = bevel.rail_weight;
+                        w[b] -= w[apex] * bevel.apex_t;
+                        w[a] = 1.0f - w[b] - w[apex];
+                        rail[j] = make_vertex(w[0], w[1], w[2], w[0] * P[0] + w[1] * P[1] + w[2] * P[2]);
+                    }
+                    // The same triangles at every level: a bevelled wall is flat, with nothing to coarsen.
+                    auto emit_bevel = [&](std::vector<std::uint32_t>& indices, std::vector<std::uint32_t>& from,
+                                          std::size_t& count) {
+                        const std::uint32_t tris[][3] = {
+                            {ia, seam[0], rail[0]},      {seam[0], seam[1], rail[1]}, {seam[0], rail[1], rail[0]},
+                            {seam[1], ib, rail[1]},      {ia, rail[0], ic},           {rail[0], rail[1], ic},
+                            {rail[1], ib, ic}};
+                        for (const auto& t : tris) {
+                            if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) continue;
+                            indices.insert(indices.end(), std::begin(t), std::end(t));
+                            from.push_back(tri);
+                            ++count;
+                        }
+                    };
+                    emit_bevel(out.indices, source, tally.triangles);
+                    if (levels)
+                        for (std::size_t l = 0; l < Zone::kCoarseGround; ++l)
+                            emit_bevel((*levels)[l].indices, (*levels)[l].source, tally.coarse_triangles[l]);
+                    continue;
+                }
                 // The rim: the corners and each edge's own samples, corner k to k + 1. A sample is counted and
                 // evaluated from the edge's lower welded corner, so the triangle on its other side makes the same
                 // points bit for bit.

@@ -5,6 +5,8 @@
 #include <cstring>
 #include <vector>
 
+#include <glm/ext/matrix_transform.hpp>
+
 #include "assets/spell_effects.h"
 #include "game/particles.h"
 #include "render/particle_build.h"
@@ -102,6 +104,17 @@ TEST_CASE("Particle stream: the modern stream back to front in one run, lit and 
     scene.hidden = hidden;
     CHECK(builder.build(scene, system, looks.call(), out.data(), batches) == 6);
     CHECK(out[0].texture == (103u | kParticleAdditiveBit));
+
+    // Whether any shows, asked before the stream is built (the scene's split is left out where none does).
+    CHECK(particles_in_view(system, scene.view_proj));
+    CHECK(particles_in_view(system, scene.view_proj, hidden));
+    const std::array<std::uint8_t, 2> none{1, 1};
+    CHECK_FALSE(particles_in_view(system, scene.view_proj, none));
+    CHECK_FALSE(particles_in_view(system, glm::translate(scene.view_proj, glm::vec3(50.0f, 0.0f, 0.0f))));
+    CHECK_FALSE(particles_in_view(game::ParticleSystem{}, scene.view_proj));
+    p.hidden = true;
+    system.set_still(1, a, std::vector<game::Particle>{p});
+    CHECK_FALSE(particles_in_view(system, scene.view_proj, std::array<std::uint8_t, 2>{0, 1}));
 }
 
 TEST_CASE("Particle stream: the classic quads by emitter, blended and additive runs, within the classic reach") {

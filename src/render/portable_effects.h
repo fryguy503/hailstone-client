@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "render/clouds.h"
 #include "render/rhi.h"
 #include "render/shadows.h"
+#include "render/zone_fog.h"
 
 namespace hailstone::render {
 struct FlyCamera;
@@ -23,6 +25,7 @@ struct SceneLighting;
 struct Daylight;
 struct ColorGrade;
 struct HorizonSkyline;
+struct HorizonBuild;
 class PortableZone;
 
 // An index of zero means the sky is hidden, painted or absent. The cloud
@@ -34,6 +37,7 @@ struct PortableSkyFrame {
     float far_plane = 0, haze_length = 0;
     const HorizonSkyline* skyline = nullptr;
     bool shafts = false;
+    bool edge_fog = false; // the fog past the zone's edge (outdoors, in the open air), where set_land gave a field
 };
 
 // Both the client and offline viewer submit the same immutable pass list. The
@@ -42,6 +46,9 @@ class PortableEffects {
 public:
     PortableEffects() { shadow_cache_.set_enabled(false); }
     void set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint);
+    // The land round the zone (PortableZone::horizon_build; null: none), whose field the fog past the zone's edge lies
+    // in (render/zone_fog.h). Each frame before compose: the field is made again only when the land is another.
+    void set_land(const std::shared_ptr<const HorizonBuild>& land);
     // What stands in a kept cascade's view (render/shadows.h ShadowCasters): `motion` Busy when a caster there moves
     // this frame (a character, a swaying plant, an animated object), `still` a number that changes when what stands
     // there does (the placed objects, render/object_plan.h object_shadow_hash). After the characters are posed and the
@@ -135,6 +142,10 @@ private:
     } clouds_;
     float skyline_[788 * 4]{};
     glm::uvec4 zone_effects_{0};
+    std::shared_ptr<const HorizonBuild> land_; // zone_fog_field_'s
+    ZoneFogField zone_fog_field_;
+    ZoneFogShape zone_fog_shape_;
+    rhi::ZoneFog zone_fog_;
     rhi::Effects effects_;
     glm::mat4 previous_view_{1.0f}, previous_projection_{1.0f};
     const PortableZone* previous_zone_ = nullptr;

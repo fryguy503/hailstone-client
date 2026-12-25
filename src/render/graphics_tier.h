@@ -11,17 +11,28 @@
 
 #include "render/gpu_requirements.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace hailstone { class Config; }
 
 namespace hailstone::render {
 
 enum class GraphicsTier : std::uint8_t { Low, Medium, High };
+
+// The Options window's Ultra preset (ui/modern/options.lua PRESETS), as display_option reads each setting back. While
+// all of them match, the classic zone improvements default to on (docs/graphics.md "Classic zone improvements").
+inline constexpr std::array<std::pair<std::string_view, int>, 6> kUltraPreset{{{"shadows", 3},
+                                                                               {"light_shadows", 8},
+                                                                               {"msaa", 2},
+                                                                               {"ao", 1},
+                                                                               {"distance_blur", 1},
+                                                                               {"view_distance", 12}}};
 
 // What the tier is chosen from.
 struct GpuProfile {

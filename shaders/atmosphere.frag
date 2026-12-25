@@ -271,76 +271,90 @@ vec3 flock(vec3 color, vec3 dir, float pixel, float night) {
     return mix(color, pc.haze.rgb * 0.18, cover * land.eye.w * (1.0 - night) * 0.8);
 }
 
-vec3 skyline(vec3 color, vec3 air, vec3 dir, vec3 sun, float pixel, float night) {
-    if (land.eye.w <= 0.0 || abs(dir.z) > 0.98) return color;
-    vec2 ray = normalize(dir.xy);
+// One of the two ranges (`layer` 0 the nearer) over what lies behind it: its colour, a how much of that it hides.
+// `smoke`: how far its roofs' plumes, which rise behind it, veil what lies behind.
+vec4 mountain_range(int layer, vec3 air, vec3 dir, vec2 ray, vec3 sun, float pixel, float night, out float smoke) {
+    smoke = 0.0;
     float along = dot(ray, land.eye.xy);
     float side = dot(land.eye.xy, vec2(-ray.y, ray.x));
     float slope = dir.z / length(dir.xy);
-    for (int layer = 1; layer >= 0; --layer) {
-        float radius = 1.0 + float(layer);
-        float distance_xy = sqrt(radius * radius - side * side) - along;
-        float z = (land.eye.z + slope * distance_xy) / radius;
-        if (z <= 0.0 || z > 0.55) continue;
-        vec2 hit = land.eye.xy + ray * distance_xy;
-        float u = fract(atan(hit.y, hit.x) / (2.0 * kPi)) * 768.0;
-        uint index = uint(u) % 768u;
-        vec4 a = land.ridge[index], b = land.ridge[(index + 1u) % 768u];
-        float f = fract(u);
-        vec4 r = mix(a, b, f);
-        float aa = max(0.0006, pixel * distance_xy / radius);
-        float roof = 0.0, eaves = 0.0;
-        if (layer == 0 && (a.w > 0.0 || b.w > 0.0)) {
-            vec4 house = f < 0.5 ? a : b;
-            float offset = f < 0.5 ? f : f - 1.0;
-            float tower = smoothstep(0.026, 0.046, house.w - house.x);
-            // Narrow spires on the taller towers, low gables along the wall.
-            eaves = mix(a.w, b.w, smoothstep(0.39, 0.61, f));
-            roof = eaves + (0.004 + tower * 0.012) * max(0.0, 1.0 - abs(offset) * 2.6);
-            // A few low chimneys. Keep each plume inside its own roof's span and loop with the sky clock.
-            float rise = (z - house.w - 0.002) / 0.035;
-            if (house.w > 0.0 && tower < 0.1 && rise > 0.0 && rise < 1.0 && mod(floor(u + 0.5), 8.0) == 0.0) {
-                float t = pc.params.x * (2.0 * kPi * 98.0 / 1024.0);
-                float drift = 0.05 + rise * (0.17 + 0.05 * sin(t - rise * 4.0));
-                float smoke = 1.0 - smoothstep(0.0, 0.08 + 0.16 * rise, abs(offset - drift));
-                color = mix(color, pc.haze.rgb * 1.55, smoke * (1.0 - rise) * 0.55 * land.eye.w);
-            }
+    float radius = 1.0 + float(layer);
+    float distance_xy = sqrt(radius * radius - side * side) - along;
+    float z = (land.eye.z + slope * distance_xy) / radius;
+    if (z <= 0.0 || z > 0.55) return vec4(0.0);
+    vec2 hit = land.eye.xy + ray * distance_xy;
+    float u = fract(atan(hit.y, hit.x) / (2.0 * kPi)) * 768.0;
+    uint index = uint(u) % 768u;
+    vec4 a = land.ridge[index], b = land.ridge[(index + 1u) % 768u];
+    float f = fract(u);
+    vec4 r = mix(a, b, f);
+    float aa = max(0.0006, pixel * distance_xy / radius);
+    float roof = 0.0, eaves = 0.0;
+    if (layer == 0 && (a.w > 0.0 || b.w > 0.0)) {
+        vec4 house = f < 0.5 ? a : b;
+        float offset = f < 0.5 ? f : f - 1.0;
+        float tower = smoothstep(0.026, 0.046, house.w - house.x);
+        // Narrow spires on the taller towers, low gables along the wall.
+        eaves = mix(a.w, b.w, smoothstep(0.39, 0.61, f));
+        roof = eaves + (0.004 + tower * 0.012) * max(0.0, 1.0 - abs(offset) * 2.6);
+        // A few low chimneys. Keep each plume inside its own roof's span and loop with the sky clock.
+        float rise = (z - house.w - 0.002) / 0.035;
+        if (house.w > 0.0 && tower < 0.1 && rise > 0.0 && rise < 1.0 && mod(floor(u + 0.5), 8.0) == 0.0) {
+            float t = pc.params.x * (2.0 * kPi * 98.0 / 1024.0);
+            float drift = 0.05 + rise * (0.17 + 0.05 * sin(t - rise * 4.0));
+            float plume = 1.0 - smoothstep(0.0, 0.08 + 0.16 * rise, abs(offset - drift));
+            smoke = plume * (1.0 - rise) * 0.55 * land.eye.w;
         }
-        if (z > max(r[layer], roof) + aa + 0.008 || r[layer] <= 0.0) continue;
-        // Finer outcrops between the profile samples. World coordinates join across the wrap at north.
-        vec2 p = hit * (65.0 / radius);
-        float tooth = 0.009 * (noise2(p * 2.7) - 0.5) + 0.004 * (noise2(p * 6.9) - 0.5);
-        float top = max(r[layer] + tooth, roof);
-        float cover = 1.0 - smoothstep(top - aa, top + aa, z);
-        float wall = roof > r.x ? smoothstep(r.x - aa, r.x + aa, z) : 0.0;
-        // Use vertical planes and blend towards the one seen face-on as the bearing changes.
-        float rock = mix(cliff(vec2(p.x, z * 38.0)), cliff(vec2(p.y, z * 38.0)),
-                         smoothstep(0.35, 0.85, abs(hit.x) / radius));
-        float lit = smoothstep(0.3, 0.78, rock) * smoothstep(-0.15, 0.35, sun.z);
-        float snow = r.z * smoothstep(0.055, 0.17, z + 0.16 * (rock - 0.5));
-        vec3 stone = mix(vec3(0.22, 0.34, 0.48), vec3(0.56, 0.65, 0.73), lit);
-        stone = mix(stone, vec3(0.86, 0.94, 1.0) + vec3(1.4, 1.25, 1.12) * lit, snow);
-        // Slow, broad patches of shade slide over both ranges, anchored in world space.
-        float clock = pc.params.x * (2.0 * kPi * 5.0 / 1024.0);
-        vec2 shadow = hit * 7.0 + vec2(cos(clock), sin(clock)) * 2.6;
-        stone *= 1.0 - (1.0 - night) * 0.28 * smoothstep(0.38, 0.76, noise2(shadow));
-        vec3 haze = mix(pc.haze.rgb, air, smoothstep(0.01, 0.14, z) * 0.52);
-        vec3 silhouette = haze * mix(stone, vec3(0.24, 0.31, 0.39), wall);
-        if (wall > 0.0 && night > 0.0 && z < eaves - aa) {
-            // Small warm windows, anchored to the wall. A slow flicker with the sky clock's 1024 s period.
-            vec2 pane = vec2(u * 2.0, z * 160.0);
-            float seed = hash13(vec3(floor(pane), 3.0));
-            float light = 1.0 - smoothstep(0.08, 0.36, length(fract(pane) - 0.5));
-            float flicker = 0.85 + 0.15 * sin(pc.params.x * (2.0 * kPi * 130.0 / 1024.0) + seed * 20.0);
-            silhouette += vec3(0.42, 0.19, 0.055) * wall * night * light * step(0.72, seed) * flicker;
-        }
-        // The valleys disappear into the bank below. Leave less contrast on the second range.
-        float mist = smoothstep(0.015, 0.105, z);
-        float contrast = (layer == 0 ? 0.66 : 0.36) * mist;
-        vec3 mountain = mix(haze, silhouette, contrast);
-        color = mix(color, mountain, cover * land.eye.w * smoothstep(0.0, 0.035, z));
     }
-    return color;
+    if (z > max(r[layer], roof) + aa + 0.008 || r[layer] <= 0.0) return vec4(0.0);
+    // Finer outcrops between the profile samples. World coordinates join across the wrap at north.
+    vec2 p = hit * (65.0 / radius);
+    float tooth = 0.009 * (noise2(p * 2.7) - 0.5) + 0.004 * (noise2(p * 6.9) - 0.5);
+    float top = max(r[layer] + tooth, roof);
+    float cover = 1.0 - smoothstep(top - aa, top + aa, z);
+    float wall = roof > r.x ? smoothstep(r.x - aa, r.x + aa, z) : 0.0;
+    // Use vertical planes and blend towards the one seen face-on as the bearing changes.
+    float turned = smoothstep(0.35, 0.85, abs(hit.x) / radius);
+    float rock = turned < 1.0 ? cliff(vec2(p.x, z * 38.0)) : 0.0;
+    if (turned > 0.0) rock = mix(rock, cliff(vec2(p.y, z * 38.0)), turned);
+    float lit = smoothstep(0.3, 0.78, rock) * smoothstep(-0.15, 0.35, sun.z);
+    float snow = r.z * smoothstep(0.055, 0.17, z + 0.16 * (rock - 0.5));
+    vec3 stone = mix(vec3(0.22, 0.34, 0.48), vec3(0.56, 0.65, 0.73), lit);
+    stone = mix(stone, vec3(0.86, 0.94, 1.0) + vec3(1.4, 1.25, 1.12) * lit, snow);
+    // Slow, broad patches of shade slide over both ranges, anchored in world space.
+    float clock = pc.params.x * (2.0 * kPi * 5.0 / 1024.0);
+    vec2 shadow = hit * 7.0 + vec2(cos(clock), sin(clock)) * 2.6;
+    stone *= 1.0 - (1.0 - night) * 0.28 * smoothstep(0.38, 0.76, noise2(shadow));
+    vec3 haze = mix(pc.haze.rgb, air, smoothstep(0.01, 0.14, z) * 0.52);
+    vec3 silhouette = haze * mix(stone, vec3(0.24, 0.31, 0.39), wall);
+    if (wall > 0.0 && night > 0.0 && z < eaves - aa) {
+        // Small warm windows, anchored to the wall. A slow flicker with the sky clock's 1024 s period.
+        vec2 pane = vec2(u * 2.0, z * 160.0);
+        float seed = hash13(vec3(floor(pane), 3.0));
+        float light = 1.0 - smoothstep(0.08, 0.36, length(fract(pane) - 0.5));
+        float flicker = 0.85 + 0.15 * sin(pc.params.x * (2.0 * kPi * 130.0 / 1024.0) + seed * 20.0);
+        silhouette += vec3(0.42, 0.19, 0.055) * wall * night * light * step(0.72, seed) * flicker;
+    }
+    // The valleys disappear into the bank below. Leave less contrast on the second range.
+    float mist = smoothstep(0.015, 0.105, z);
+    float contrast = (layer == 0 ? 0.66 : 0.36) * mist;
+    vec3 mountain = mix(haze, silhouette, contrast);
+    return vec4(mountain, cover * land.eye.w * smoothstep(0.0, 0.035, z));
+}
+
+// The nearer range first: where it hides the further one, as it does over most of its height, that one's rock, some
+// fifty noise lookups a pixel, is not worked out.
+vec3 skyline(vec3 color, vec3 air, vec3 dir, vec3 sun, float pixel, float night) {
+    if (land.eye.w <= 0.0 || abs(dir.z) > 0.98) return color;
+    vec2 ray = normalize(dir.xy);
+    float smoke, none;
+    vec4 near = mountain_range(0, air, dir, ray, sun, pixel, night, smoke);
+    if (near.a < 1.0) {
+        vec4 far = mountain_range(1, air, dir, ray, sun, pixel, night, none);
+        color = mix(color, far.rgb, far.a);
+        color = mix(color, pc.haze.rgb * 1.55, smoke);
+    }
+    return mix(color, near.rgb, near.a);
 }
 
 void main() {

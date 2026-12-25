@@ -345,6 +345,7 @@ set(HAILSTONE_VULKAN_SOURCES
   src/platform/gpu_external_memory.cpp
   src/platform/window_vulkan.cpp
   src/render/actor_renderer.cpp
+  src/render/bloom_compute.cpp
   src/render/cloud_renderer.cpp
   src/render/sky_lut.cpp
   src/render/debug_labels.cpp
@@ -1232,8 +1233,16 @@ hailstone_add_shader_variant(hailstone_zone_light_shader zone_light.frag shaders
 add_dependencies(hailstone_engine hailstone_zone_light_shader)
 # The solid characters and objects of a tile-based GPU (DeviceCaps::tile_memory): no discard and no sample mask.
 hailstone_add_shader_variant(hailstone_actor_solid_shader actor_solid.frag shaders/actor.frag -DHAILSTONE_SOLID=1)
-hailstone_add_shader_variant(hailstone_object_solid_shader object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1)
-add_dependencies(hailstone_engine hailstone_actor_solid_shader hailstone_object_solid_shader)
+hailstone_add_shader_variant(hailstone_object_solid_shader object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1
+                             -DHAILSTONE_TILE=1)
+hailstone_add_shader_variant(hailstone_tile_zone_light_shader tile_zone_light.frag shaders/zone.frag
+                             -DHAILSTONE_ZONE_LIGHT=1 -DHAILSTONE_TILE=1)
+# The passes at a frame's end for a GPU with tile memory: the zone's fog in the final pass, and bloom in compute.
+hailstone_add_shader_variant(hailstone_post_fused_shader post_fused.frag shaders/post.frag -DHAILSTONE_FUSED_FOG=1)
+hailstone_add_shader_variant(hailstone_bloom_down_shader bloom_down.comp shaders/bloom.comp)
+hailstone_add_shader_variant(hailstone_bloom_up_shader bloom_up.comp shaders/bloom.comp -DHAILSTONE_BLOOM_UP=1)
+add_dependencies(hailstone_engine hailstone_actor_solid_shader hailstone_object_solid_shader hailstone_post_fused_shader
+                 hailstone_bloom_down_shader hailstone_bloom_up_shader hailstone_tile_zone_light_shader)
 hailstone_add_point_shadow_layer_shaders(hailstone_point_shadow_layer_shaders)
 add_dependencies(hailstone_engine hailstone_point_shadow_layer_shaders)
 hailstone_add_fsr3_shaders(hailstone_fsr3_shaders)
@@ -1419,7 +1428,8 @@ if(APPLE)
     list(REMOVE_ITEM metal_scene src/render/vma_impl.cpp)
     add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
       src/render/metal/device.mm src/render/metal/resources.mm
-      src/render/metal/pipelines.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
+      src/render/metal/pipelines.mm src/render/metal/pipeline_store.mm src/render/metal/bindings.mm src/render/metal/commands.mm
+      src/render/metal/metalfx.mm)
     if(HAILSTONE_TRACY)
       target_sources(hailstone_metal PRIVATE src/render/pass_counters.cpp)
     endif()
@@ -1430,7 +1440,7 @@ if(APPLE)
       VK_NO_PROTOTYPES GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
     target_link_libraries(hailstone_metal PRIVATE SDL3::SDL3 hailstone_runtime imgui Vulkan::Headers
       volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB hailstone_bcdec hailstone_stb
-      "-framework Foundation" "-framework Metal" "-framework QuartzCore")
+      "-framework Foundation" "-framework Metal" "-framework MetalFX" "-framework QuartzCore")
     set_target_properties(hailstone_metal PROPERTIES PREFIX "" SUFFIX ".dylib"
       CXX_VISIBILITY_PRESET hidden OBJCXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
       OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF

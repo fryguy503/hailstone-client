@@ -50,10 +50,9 @@ std::unique_ptr<PortableZone::Gpu> make_gpu(Renderer& renderer, const assets::Zo
     auto& b = gpu->build;
     ZoneRenderOptions o = options;
     o.light_shadow_keys = false; // the lamps' shadow entries are found on the host (render/lamp_shadow_plan.h)
-    o.land_trees = false;        // the land round the zone is PortableHorizon's
     // The ground reads its detail layers itself in both lightings, as the Vulkan renderer's (ZoneRenderer): the
-    // layers it shows are not built as draws (render/ground_layers.h).
-    o.ground_layers = true;
+    // layers it shows are not built as draws (render/ground_layers.h). Only where the module's shaders read them.
+    o.ground_layers = renderer.reads_ground_layers();
     try {
         // A slot kept for the reflection (Zone::mirror_slot).
         // Leaf sheets' triangles that hold no leaf left out, as the Vulkan renderer's build does with one sample a
@@ -116,7 +115,7 @@ void gpu_scene_light(PortableZone::Gpu& gpu, const game::SceneLight& light) {
 
 std::optional<float> gpu_water_height(const PortableZone::Gpu& gpu, const glm::mat4& view_proj, const glm::vec3& eye) {
     float height = 0.0f;
-    if (!zone_mirror_height(gpu.water, gpu.build.chunks, view_proj, eye, false, height)) return std::nullopt;
+    if (!zone_mirror_height(gpu.water, gpu.build.chunks, view_proj, eye, gpu.distant, height)) return std::nullopt;
     return height;
 }
 
@@ -260,7 +259,7 @@ const rhi::Zone* gpu_finish(PortableZone::Gpu& gpu, const PortableZoneScene& s) 
         zone_phase_walk(
             gpu.order, b.draws, b.chunks, frustum, s.view_proj, false, s.modern, lod, gpu.alpha,
             [&](const ZoneDraw& d) {
-                if (d.distant || d.land_trees) return; // the land is PortableHorizon's
+                if ((d.distant || d.land_trees) && !gpu.distant) return;
                 zone_draw_runs(d, b.chunks, lod, kSceneLod, seen, [&](const ZoneRun& r) { scene_run(d, r, copies); });
             },
             [&](const ZoneDraw& d, const ZoneRun& r) { scene_run(d, r, copies); });
@@ -278,7 +277,7 @@ const rhi::Zone* gpu_finish(PortableZone::Gpu& gpu, const PortableZoneScene& s) 
         const auto first = static_cast<std::uint32_t>(runs.size());
         for (const bool solid : {true, false})
             for (const auto& d : b.draws) {
-                if (!zone_in_prepass_round(d, solid, cut, s.hide_flames, false)) continue;
+                if (!zone_in_prepass_round(d, solid, cut, s.hide_flames, gpu.distant)) continue;
                 const ZonePush push = zone_push(d, zone_flags::kDepthOnlyFlags, ms, s.lod_scale, s.relief);
                 const auto pass = solid ? rhi::kZonePassDepthSolid : rhi::kZonePassDepth;
                 zone_draw_runs(d, b.chunks, lod, kSceneLod, seen,
@@ -360,7 +359,7 @@ const rhi::Zone* gpu_finish(PortableZone::Gpu& gpu, const PortableZoneScene& s) 
         const auto first = static_cast<std::uint32_t>(runs.size());
         const glm::vec4 daylight = l.sky + l.light * 0.4f;
         for (const auto& d : b.draws) {
-            if (!zone_mirror_draw(d, false)) continue;
+            if (!zone_mirror_draw(d, gpu.distant)) continue;
             const ZoneMirrorPush push{reflected, {height, static_cast<float>(d.frame_slots.front()), 0.0f, 0.0f},
                                       daylight};
             zone_draw_runs(d, b.chunks, lod, kSceneLod,

@@ -52,6 +52,13 @@ struct Options {
     std::vector<hailstone::render::FireSource> fires; // --fire X Y Z H W: flames placed by hand (modern)
     bool no_fire = false;                         // --no-fire: the modern lighting without its flames (timing)
     bool no_grass = false;                        // --no-grass: the viewer without the zone's flora
+    bool daylight_fill = false; // --daylight-fill, --classic-*, --round-trunks, --wall-bevels: experimental
+    bool classic_ground = false;
+    bool classic_canopy = false;
+    bool classic_detail = false;
+    bool classic_relief = false;
+    bool round_trunks = false;
+    bool wall_bevels = false;
     bool no_smooth_ground = false;                // --no-smooth-ground: the viewer draws the file's flat ground
     bool no_horizon = false;                      // --no-horizon: no land round the zone (render/horizon.h)
     bool no_land_trees = false;                   // --no-land-trees: the land round the zone without its trees

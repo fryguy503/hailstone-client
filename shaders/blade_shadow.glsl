@@ -1,9 +1,9 @@
 // The flora's and the lawn's shadow (flora.frag, lawn.frag, after their Lighting block).
 #ifdef HAILSTONE_OPENGL
-// The OpenGL module (render/opengl/backend.cpp): the shadow atlas itself, which the host's cascade matrices already
-// land in the quarters of.
-uniform sampler2DShadow shadow_atlas;
-#define BLADE_SHADOW_TAP(uv, layer, ref) texture(shadow_atlas, vec3(uv, ref))
+// The OpenGL module (render/opengl/backend.cpp): the sun's shadow map, an array of one layer, which the host's cascade
+// matrices already land in the quarters of.
+uniform sampler2DArrayShadow shadow_atlas;
+#define BLADE_SHADOW_TAP(uv, layer, ref) texture(shadow_atlas, vec4(uv, 0.0, ref))
 #else
 layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
 #define BLADE_SHADOW_TAP(uv, layer, ref) texture(shadow_map, vec4(uv, layer, ref))

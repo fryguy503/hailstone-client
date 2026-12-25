@@ -18,6 +18,7 @@ inline constexpr std::uint32_t kPostLightingPlus = 32;
 inline constexpr std::uint32_t kPostBlur = 16; // the distance blur
 inline constexpr std::uint32_t kPostAoTerm = 128; // the filtered AO term alone (AoTestOptions::term)
 inline constexpr std::uint32_t kPostAoHalf = 64; // the AO image is half size: filter it with blurred_ao_half
+inline constexpr std::uint32_t kPostFog = 256; // post_fused.frag alone: it lays the zone's fog over the scene
 static_assert((kPostAoTerm & (kPostAoHalf | kPostLightingPlus | kPostAo | kPostBlur | kPostDither | kPostEncodeOutput)) == 0);
 
 // The sun's light shafts (god rays) for one frame: where the sun is on the screen (UV, may lie off it), how strong

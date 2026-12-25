@@ -13,6 +13,14 @@
 #define SHADOW_COMPARE(map, coord) texture(map, coord)
 #endif
 
+#ifdef HAILSTONE_OPENGL
+#define DEPTH_MAP float               // no map of raw depths here (nothing the host sets asks for one): always far
+#define DEPTH_READ(map, at) (map)
+#else
+#define DEPTH_MAP sampler2DArray
+#define DEPTH_READ(map, at) textureLod(map, at, 0.0).r
+#endif
+
 // render::kMaxSceneLights: the scene's lights (SCENE_LIGHTING_FIELDS lights[]).
 const int kMaxSceneLights = 128;
 
@@ -40,7 +48,7 @@ struct PointLightGpu {
     mat4 shadow_view_proj[4];                                                                                          \
     vec4 shadow_splits;                                                                                                \
     vec4 shadow_texel;                                                                                                 \
-    vec4 shadow_params; /* x: 1 shadows drawn, y: 1 / map size, z: soft edges */                                       \
+    vec4 shadow_params; /* x: 1 shadows drawn, y: 1 / map size, z: soft edges, w: daylight fill */                     \
     vec4 shadow_origin;                                                                                                \
     vec4 shadow_forward;                                                                                               \
     vec4 haze; /* x: 1 / length, y: 1 / height scale, z: 1 on, w: the sun's glow */                                    \
@@ -141,10 +149,19 @@ vec3 point_light(PointLightGpu l, vec3 p, vec3 n, float wrap) {
 
 // Display (sRGB) values to linear: textures, vertex colours, the fog colour and the classic results are stored that
 // way; the scene target is linear (render/vk_context.h).
+#ifdef HAILSTONE_HALF
+// In 16 bits (docs/graphics.md "16-bit maths"): most of a surface's shading calls this, several times a pixel.
+vec3 to_linear(vec3 display) {
+    f16vec3 c = f16vec3(max(display, vec3(0.0)));
+    return vec3(mix(c * float16_t(1.0 / 12.92), pow(c * float16_t(1.0 / 1.055) + float16_t(0.055 / 1.055), f16vec3(2.4)),
+                    greaterThan(c, f16vec3(0.04045))));
+}
+#else
 vec3 to_linear(vec3 c) {
     c = max(c, vec3(0.0));
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
 }
+#endif
 
 // What a classic result is written as. The Direct3D 12 module's classic scene (HAILSTONE_DISPLAY_CLASSIC) holds
 // display values with no linear stage after it, so there a linear result is turned back into display values.
@@ -344,7 +361,7 @@ vec3 point_shadow_data(int entry); // first layer, fade, radius
 // The sun's or moon's shadow at world point `p` (render/shadows.h; the SceneLighting shadow fields): 1 lit, 0 in
 // shadow. The point moves 1.5 texels along the normal `n` first, against acne; a 3 x 3 grid of hardware-filtered
 // comparisons softens the edge (shadow_pcf); the shadow fades out over the last 15 % of the shadow distance.
-float shadow_visibility(sampler2DArrayShadow map, sampler2DArray depths, vec4 splits, vec4 texel, vec4 params,
+float shadow_visibility(sampler2DArrayShadow map, DEPTH_MAP depths, vec4 splits, vec4 texel, vec4 params,
                         vec4 origin, vec4 forward, vec3 p, vec3 n) {
     if (params.x < 0.5) return 1.0;
     float depth = dot(p - origin.xyz, forward.xyz);
@@ -363,7 +380,7 @@ float shadow_visibility(sampler2DArrayShadow map, sampler2DArray depths, vec4 sp
         float separation = 0.0, count = 0.0;
         for (int i = 0; i < 4; ++i) {
             vec2 tap = vec2(i & 1, i >> 1) * 2.0 - 1.0;
-            float gap = q.z - textureLod(depths, vec3(uv + tap * (2.0 * params.y), float(c)), 0.0).r;
+            float gap = q.z - DEPTH_READ(depths, vec3(uv + tap * (2.0 * params.y), float(c)));
             if (gap > scale * 2.5) {
                 separation += gap;
                 count += 1.0;
@@ -373,7 +390,20 @@ float shadow_visibility(sampler2DArrayShadow map, sampler2DArray depths, vec4 sp
         float fade = 1.0 - smoothstep(splits.y * 0.8, splits.y, depth);
         radius = mix(1.0, clamp(0.72 + spread * 0.012, 0.72, 2.3), fade);
     }
-    return mix(shadow_pcf(map, uv, float(c), q.z, params.y * radius), 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
+    float visibility = shadow_pcf(map, uv, float(c), q.z, params.y * radius);
+    if (params.w > 0.0 && c < 2) {
+        // A fixed outer ring keeps the soft edge stable as the camera moves. Ease it
+        // out before the third cascade and where blocker filtering is already wider.
+        float weight = params.w * (1.0 - smoothstep(0.7 * splits.y, splits.y, depth)) *
+                       (1.0 - smoothstep(1.0, 2.0, radius));
+        vec2 tap = vec2(1.65, 1.65) * params.y;
+        float ring = texture(map, vec4(uv + tap, float(c), q.z)) +
+                     texture(map, vec4(uv - tap, float(c), q.z)) +
+                     texture(map, vec4(uv + vec2(tap.x, -tap.y), float(c), q.z)) +
+                     texture(map, vec4(uv + vec2(-tap.x, tap.y), float(c), q.z));
+        visibility = mix(visibility, ring * 0.25, 0.45 * weight);
+    }
+    return mix(visibility, 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
 }
 
 // The zone lights' shadows (render/point_shadows.h). The face a direction `d` from the light falls on (0..5: +x,
@@ -526,13 +556,13 @@ float sky_open(sampler2DArrayShadow map, vec4 cover, vec4 params, float texel, v
 // How deep world point `p` lies under the water the water map (render/cover_map.h; the shadow map's layer 5, read
 // as depths) shows above it, in world units: 0 with no water above it, outside the map or with no map. The map fades
 // out over the last tenth of its reach (`edge`, 1 inside).
-float water_depth(sampler2DArray map, vec4 cover, vec4 params, vec3 p, out float edge) {
+float water_depth(DEPTH_MAP map, vec4 cover, vec4 params, vec3 p, out float edge) {
     edge = 0.0;
     if (params.z < 0.5) return 0.0;
     vec2 uv = (p.xy - cover.xy) * cover.z;
     vec2 inside = min(uv, 1.0 - uv);
     if (min(inside.x, inside.y) <= 0.0) return 0.0;
-    float d = textureLod(map, vec3(uv, 5.0), 0.0).r;
+    float d = DEPTH_READ(map, vec3(uv, 5.0));
     if (d >= 1.0) return 0.0;
     edge = smoothstep(0.0, 0.1, min(inside.x, inside.y));
     return max(cover.w - d / params.x - p.z, 0.0);
@@ -568,7 +598,7 @@ float caustics(vec2 p, float t) {
 // light above (`sun`, the factor for the sun term) and the sky's (`sky`): both absorbed with the depth, and the sun's
 // gathered by the waves into the caustics' web, 0.3 of it between the lines and up to about 4 times on them, its
 // pattern taken where the light entered the surface. 1 and 1 out of the water.
-void underwater_light(sampler2DArray map, vec4 cover, vec4 params, vec3 p, vec4 to_light, float t, out float sun,
+void underwater_light(DEPTH_MAP map, vec4 cover, vec4 params, vec3 p, vec4 to_light, float t, out float sun,
                       out float sky) {
     sun = 1.0;
     sky = 1.0;
@@ -586,7 +616,7 @@ void underwater_light(sampler2DArray map, vec4 cover, vec4 params, vec3 p, vec4 
 // a slow pattern of the surface above lets light in where the ray to the sun meets it, fading with the depth there
 // and the distance from the eye, strongest looking towards the sun; tinted by `water` (the haze colour under water). `jitter` (0..1, per pixel) offsets
 // the steps, so their spacing does not show as bands.
-vec3 underwater_shafts(sampler2DArray map, vec4 cover, vec4 params, vec3 camera, vec3 p, vec4 to_light, vec4 light,
+vec3 underwater_shafts(DEPTH_MAP map, vec4 cover, vec4 params, vec3 camera, vec3 p, vec4 to_light, vec4 light,
                        vec3 water, float t, float jitter) {
     float edge;
     float camera_depth = water_depth(map, cover, params, camera, edge);

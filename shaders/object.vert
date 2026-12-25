@@ -15,9 +15,16 @@ layout(push_constant) uniform Push {
     uint flags; // material flags (fragment shader)
 } pc;
 
+#ifdef HAILSTONE_OPENGL
+// No storage buffers: the module binds the part's matrix as a block of its own (render/opengl/object_passes.inc).
+layout(std140) uniform Instances { mat4 object_model; };
+#define OBJECT_MODEL object_model
+#else
 layout(std430, set = 0, binding = 0) readonly buffer Instances {
     mat4 models[];
 };
+#define OBJECT_MODEL models[pc.instance]
+#endif
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
@@ -55,10 +62,10 @@ float fog_factor(vec3 p) {
 }
 
 void main() {
-    vec4 world = models[pc.instance] * vec4(in_position, 1.0);
-    v_normal = mat3(models[pc.instance]) * in_normal;
+    vec4 world = OBJECT_MODEL * vec4(in_position, 1.0);
+    v_normal = mat3(OBJECT_MODEL) * in_normal;
     // The tangent by the placement itself (not the normal's matrix), its handedness turned where the placement mirrors.
-    mat3 placed = mat3(models[pc.instance]);
+    mat3 placed = mat3(OBJECT_MODEL);
     vec3 t = placed * in_tangent.xyz;
     v_tangent = abs(in_tangent.w) > 0.5 && dot(t, t) > 0.0
         ? vec4(normalize(t), determinant(placed) < 0.0 ? -in_tangent.w : in_tangent.w)

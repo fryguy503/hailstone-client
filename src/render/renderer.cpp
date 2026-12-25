@@ -73,7 +73,7 @@ public:
 
     iterator end() const { return nullptr; }
     iterator find(std::uint64_t id) {
-        const auto slot = static_cast<std::uint32_t>(id);
+        const auto slot = slot_of(id);
         return id && slot < entries_.size() && entries_[slot].first == id ? &entries_[slot] : nullptr;
     }
     const Entry* find(std::uint64_t id) const { return const_cast<ResourceTable*>(this)->find(id); }
@@ -90,18 +90,20 @@ public:
             slot = free_.back();
             free_.pop_back();
         } else {
-            if (entries_.size() >= 0xffffffffu) throw std::length_error("Too many renderer resources");
+            if (entries_.size() >= kMaxSlots) throw std::length_error("Too many renderer resources");
             slot = static_cast<std::uint32_t>(entries_.size());
             entries_.emplace_back();
             generations_.push_back(0);
         }
         auto& e = entries_[slot];
-        e.first = (std::uint64_t{++generations_[slot]} << 32) | slot;
+        auto& generation = generations_[slot];
+        generation = generation == kLastGeneration ? 1 : generation + 1; // never 0: an id is not 0
+        e.first = (std::uint64_t{generation} << kSlotBits) | slot;
         e.second = std::move(r);
         return &e;
     }
     void erase(iterator e) {
-        const auto slot = static_cast<std::uint32_t>(e->first);
+        const auto slot = slot_of(e->first);
         e->first = 0;
         e->second = {};
         free_.push_back(slot);
@@ -112,6 +114,16 @@ public:
     }
 
 private:
+    // An id is the slot with the slot's generation over it, so a released one is not taken for the next. A texture's id
+    // also travels as a pointer in the UI (PortableUiTexture), so it fits one: 32 bits in the browser build.
+    static constexpr bool kNarrow = sizeof(std::uintptr_t) < sizeof(std::uint64_t);
+    static constexpr unsigned kSlotBits = kNarrow ? 20 : 32;
+    static constexpr std::uint32_t kMaxSlots = kNarrow ? 1u << 20 : 0xffffffffu;
+    static constexpr std::uint32_t kLastGeneration = kNarrow ? (1u << 12) - 1 : 0xffffffffu;
+    static std::uint32_t slot_of(std::uint64_t id) {
+        return static_cast<std::uint32_t>(id & ((std::uint64_t{1} << kSlotBits) - 1));
+    }
+
     std::vector<Entry> entries_;
     std::vector<std::uint32_t> generations_;
     std::vector<std::uint32_t> free_;
@@ -686,6 +698,7 @@ Renderer::~Renderer() = default;
 std::string_view Renderer::name() const { return state_->backend.name; }
 bool Renderer::draws_actors() const { return (state_->backend.features & rhi::kDrawsActors) != 0; }
 bool Renderer::draws_zone() const { return (state_->backend.features & rhi::kDrawsZone) != 0; }
+bool Renderer::reads_ground_layers() const { return (state_->backend.features & rhi::kReadsGroundLayers) != 0; }
 bool Renderer::draws_objects() const { return (state_->backend.features & rhi::kDrawsObjects) != 0; }
 bool Renderer::draws_particles() const { return (state_->backend.features & rhi::kDrawsParticles) != 0; }
 bool Renderer::caches_hud() const { return (state_->backend.features & rhi::kCachesHud) != 0; }

@@ -31,7 +31,8 @@ hailstone/
                              (FontAwesome 4.7), each with its SIL Open Font License text, and
                              MaterialIcons-Regular.ttf (Google's Material Icons) with its Apache-2.0 text
                              (MaterialIcons-Apache-2.0.txt); Roboto is also in the UI, name plate and chat tab font
-                             lists; replaced by an update
+                             lists; replaced by an update. The browser build also has more/, fonts to choose from
+                             (web/fonts/, docs/web.md)
   m2/db2/dbdef/               shipped with the M2 models extension: WoWDBDefs' table definitions (.dbd files and
                              manifest.json, CC BY-SA 4.0, with their LICENSE.md), unchanged: the columns of a CASC
                              install's DB2 tables (docs/m2-models.md "A CASC install"); replaced by an update
@@ -190,7 +191,8 @@ hailstone/
                              that went back")
   cache/                     safe to delete while no client runs: cache/plugins/ holds the loaded plugins' copies,
                              cache/upscalers/<name>-<key>/ the loaded upscaler's copy of its folder, cache/pipelines.bin
-                             the compiled Vulkan pipelines, cache/navmesh/<server>/<zone>.navmesh the zones'
+                             the compiled Vulkan pipelines, cache/metal-<key>.pipelines the compiled Metal ones,
+                             cache/navmesh/<server>/<zone>.navmesh the zones'
                              navigation meshes (docs/navigation.md), cache/terrain/<server>/<zone>.bin the land's
                              worn terrain round a zone (docs/graphics.md "Horizon hills"; the viewer's under
                              cache/terrain/viewer/), cache/models/<server>/<zone>.txt the
@@ -1053,6 +1055,9 @@ the same GPU and driver made it (vendor, device, driver version and the driver's
 starts empty and the file is replaced at the end of a clean run. Compatible data survives client updates. If the
 driver rejects valid saved data, the renderer retries with an empty cache. If that also fails, it can build
 pipelines without a cache. A device loss skips the save. The driver's own cache is left alone.
+
+The Metal renderer keeps its own in `cache/metal-<key>.pipelines`, one file per GPU, macOS version and set of shaders,
+written while playing on a background queue (docs/graphics.md "Metal"). The others' files are deleted at the start.
 
 #### Crash reports
 

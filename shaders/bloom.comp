@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+
+// Bloom without a rendering a level (render/bloom_compute.h, docs/graphics.md "Tile memory"): bloom_down.frag's way
+// down and, with HAILSTONE_BLOOM_UP, bloom_up.frag's way up.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1) uniform sampler2D fog; // zone_fog.frag's half-size result: texel q at scene pixel 2q
+#ifdef HAILSTONE_BLOOM_UP
+layout(set = 0, binding = 2, rgba16f) uniform image2D level;
+#else
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D level;
+#endif
+
+layout(push_constant) uniform Push {
+    vec2 texel;  // one texel of the source, in UV
+    vec2 target; // one texel of the level written, in UV
+    uint first;  // reading the scene
+    uint fogged; // the scene has yet to get the zone's fog (post.frag HAILSTONE_FUSED_FOG)
+} pc;
+
+#include "bloom_filter.glsl"
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(level)))) return;
+    vec2 uv = (vec2(p) + 0.5) * pc.target;
+#ifdef HAILSTONE_BLOOM_UP
+    imageStore(level, p, vec4(imageLoad(level, p).rgb + bloom_spread(uv, pc.texel), 1.0));
+#else
+    vec4 over = vec4(0.0, 0.0, 0.0, 1.0);
+    // One tap for all of the scene's: the fog changes little over the few pixels they span.
+    if (pc.fogged != 0u) over = textureLod(fog, (uv / pc.texel * 0.5 + 0.25) / vec2(textureSize(fog, 0)), 0.0);
+    imageStore(level, p, vec4(bloom_smaller(uv, pc.texel, pc.first != 0u, real4(over)), 1.0));
+#endif
+}

@@ -94,7 +94,10 @@ struct Binding {
 
 using Metadata = std::pair<std::string, std::string>; // descriptor table and shader record
 
-Metadata translate(const std::filesystem::path& dir, const std::string& name, const Words& code, bool flip) {
+// `code` into Metal's language, recorded under the hash of `installed`: the module the renderer creates the shader
+// from. The two differ where the library takes a 16-bit build.
+Metadata translate(const std::filesystem::path& dir, const std::string& name, const Words& code, const Words& installed,
+                   bool flip) {
     CompilerMSL msl(code);
     const auto stage = msl.get_execution_model();
     const auto entry = name + (flip ? "_flip" : "");
@@ -174,7 +177,7 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
         }
     }
     std::ostringstream out;
-    out << "    {" << fnv1a(code) << "ull, \"" << name << "\", " << size[0] << ", " << size[1] << ", " << size[2]
+    out << "    {" << fnv1a(installed) << "ull, \"" << name << "\", " << (&code != &installed ? "true" : "false") << ", " << size[0] << ", " << size[1] << ", " << size[2]
         << ", " << (msl.is_msl_resource_binding_used(stage, kPushConstDescSet, kPushConstBinding) ? kPush : UINT32_MAX)
         << "u, " << (msl.needs_buffer_size_buffer() ? kSizes : UINT32_MAX) << "u, ";
     if (bindings.empty()) out << "{}";
@@ -204,8 +207,9 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) {
-        std::cerr << "usage: hailstone_msl OUTPUT_DIR IMGUI_BACKEND SHADER.spv ...\n";
+    if (argc < 5) {
+        std::cerr << "usage: hailstone_msl OUTPUT_DIR IMGUI_BACKEND HALF_DIR SHADER.spv ...\n"
+                     "A shader with a file of its name in HALF_DIR is translated from that one.\n";
         return 1;
     }
     std::string name;
@@ -224,13 +228,16 @@ struct ShaderBinding {
 struct ShaderInfo {
     std::uint64_t hash;
     const char* name;
+    bool half; // translated from its 16-bit build
     std::uint32_t x, y, z, push, sizes;
     std::span<const ShaderBinding> bindings;
 };
 )";
         std::map<std::uint64_t, Words> seen;
         const auto backend = read(argv[2]);
+        const std::filesystem::path halves(argv[3]);
         for (int i = 1; i < argc; ++i) {
+            if (i == 3) continue;
             const bool ui = i < 3;
             const std::string stage = i == 1 ? "vert" : "frag";
             name = ui ? "imgui." + stage : argv[i];
@@ -241,8 +248,12 @@ struct ShaderInfo {
             name = "hs_" + name;
             auto code = ui ? imgui(backend, stage) : spirv(argv[i]);
             if (code.size() < 5 || code[0] != 0x07230203) throw std::runtime_error("invalid SPIR-V header");
-            const auto data = translate(dir, name, code, false);
-            if (vertex && data != translate(dir, name, code, true))
+            const auto small = halves / std::filesystem::path(argv[i]).filename();
+            Words half;
+            if (!ui && std::filesystem::exists(small)) half = spirv(small.string().c_str());
+            const Words& source = half.empty() ? code : half;
+            const auto data = translate(dir, name, source, code, false);
+            if (vertex && data != translate(dir, name, source, code, true))
                 throw std::runtime_error("flipping the viewport changed the resource layout");
             const auto hash = fnv1a(code);
             if (auto found = seen.find(hash); found != seen.end()) {

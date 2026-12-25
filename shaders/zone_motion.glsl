@@ -13,12 +13,20 @@ int vertex_motion(float first) {
     const int m = int(first + 0.5), n = int(node + 0.5);
     return m > 0 && n > 0 ? m + n - 1 : 0;
 }
+#ifdef HAILSTONE_OPENGL
+uniform highp usampler2D zone_frame; // the module's (light_grid.glsl)
+uniform uvec4 zone_at;
+#define MOTION_ROW(i)                                                                                                  \
+    uintBitsToFloat(texelFetch(zone_frame, ivec2(int((zone_at.w + uint(i)) & 2047u), int((zone_at.w + uint(i)) >> 11u)), 0))
+#else
 layout(set = 1, binding = 4) readonly buffer Motions {
     vec4 motion_rows[];
 };
+#define MOTION_ROW(i) motion_rows[i]
+#endif
 
 vec3 motion_point(vec3 p, int motion, int then) {
     if (motion <= 0) return p;
     const int at = motion * 6 + then * 3;
-    return instance_point(p, motion_rows[at], motion_rows[at + 1], motion_rows[at + 2]);
+    return instance_point(p, MOTION_ROW(at), MOTION_ROW(at + 1), MOTION_ROW(at + 2));
 }

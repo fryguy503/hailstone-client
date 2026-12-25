@@ -106,6 +106,7 @@ struct VkCommandBuffer_T {
     VkImageView_T pending_depth{};
     std::uint32_t pending_layers = 1;
     id<MTLComputeCommandEncoder> compute = nil;
+    const char* compute_name = nullptr;
     id<MTLBlitCommandEncoder> blit = nil;
     VkResult status = VK_SUCCESS;
     bool time_frame = false;
@@ -121,8 +122,8 @@ struct VkCommandBuffer_T {
     bool flip = false, clipped = false, dirty = true, raster_dirty = true;
     VkRect2D area{}, scissor{};
     VkViewport viewport{};
-    id<MTLBuffer> vertices[2]{};
-    NSUInteger vertex_offsets[2]{};
+    id<MTLBuffer> vertices[hailstone::render::metal::kVertexBuffers]{};
+    NSUInteger vertex_offsets[hailstone::render::metal::kVertexBuffers]{};
     id<MTLBuffer> staging = nil;
     NSUInteger used = 0;
     // The samples a pixel of the open render encoder's targets. What its multisampled ones store waits for the
@@ -154,10 +155,12 @@ struct VkCommandBuffer_T {
         [render endEncoding];
     }
 
-    // The name of the encoder about to open, taken from name_pass or from the outermost open label.
+    // The name of the encoder about to open, from name_pass or from the outermost open label.
+    const char* next_name() const { return pass_name ? pass_name : label_count ? labels[0] : "other passes"; }
     const char* encoder_name() {
-        const char* name = label_count ? labels[0] : "other passes";
-        return pass_name ? std::exchange(pass_name, nullptr) : name;
+        const char* name = next_name();
+        pass_name = nullptr;
+        return name;
     }
 
     void finish() {
@@ -238,8 +241,8 @@ struct VkCommandBuffer_T {
         }
         if (dirty) {
             const auto* p = graphics;
-            auto state = p->samples > 1 && samples == 1 ? hailstone::render::metal::single_sample(device, graphics, flip)
-                       : flip ? p->render_flipped : p->render;
+            const bool single = p->samples > 1 && samples == 1;
+            auto state = hailstone::render::metal::pipeline_state(device, graphics, single, flip);
             if (!state) {
                 status = VK_ERROR_INITIALIZATION_FAILED;
                 return false;
@@ -300,6 +303,12 @@ bool begin_frame_timing(VkFence fence, VkCommandBuffer cmd, bool enabled, std::v
 void name_pass(VkCommandBuffer cmd, const char* name) { cmd->pass_name = name; }
 
 void end_samples(VkCommandBuffer cmd, SampleUse use) { cmd->sample_use = use; }
+
+id<MTLCommandBuffer> outside_passes(VkCommandBuffer cmd) {
+    if (cmd->status != VK_SUCCESS) return nil;
+    cmd->finish();
+    return cmd->commands;
+}
 
 namespace {
 
@@ -597,7 +606,7 @@ void open_encoder(VkCommandBuffer cmd, MTLRenderPassDescriptor* desc) {
     cmd->dirty = true;
     set_viewport(cmd);
     set_scissor(cmd);
-    for (NSUInteger i = 0; i < 2; ++i)
+    for (NSUInteger i = 0; i < kVertexBuffers; ++i)
         if (cmd->vertices[i])
             [cmd->render setVertexBuffer:cmd->vertices[i] offset:cmd->vertex_offsets[i] atIndex:kVertexBase + i];
 }
@@ -687,7 +696,7 @@ void install_graphics() {
     };
     vkCmdBindVertexBuffers = [](VkCommandBuffer cmd, std::uint32_t first, std::uint32_t count, const VkBuffer* buffers,
                                 const VkDeviceSize* offsets) {
-        if (first > 2 || count > 2 - first) {
+        if (first > kVertexBuffers || count > kVertexBuffers - first) {
             cmd->status = VK_ERROR_FEATURE_NOT_PRESENT;
             return;
         }
@@ -748,6 +757,8 @@ void install_bindings() {
     };
     vkCmdDispatch = [](VkCommandBuffer cmd, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
         if (!x || !y || !z || cmd->status != VK_SUCCESS) return;
+        // One encoder for all the dispatches in a row, each in the row of its own pass while they are timed.
+        if (cmd->compute && cmd->time_frame && cmd->next_name() != cmd->compute_name) cmd->finish();
         if (!cmd->compute) {
             cmd->finish();
             @autoreleasepool {
@@ -761,6 +772,7 @@ void install_bindings() {
                     times.endOfEncoderSampleIndex = at + 1;
                 }
                 cmd->compute = [cmd->commands computeCommandEncoderWithDescriptor:desc];
+                cmd->compute_name = name;
                 if (cmd->time_frame || cmd->device->validation) cmd->compute.label = [NSString stringWithUTF8String:name];
             }
             cmd->bindings.invalidate();
@@ -908,15 +920,15 @@ void install_transfers() {
         clear_images(cmd, image, count, ranges, nullptr, depth);
     };
     // Resources use Metal's tracked hazards. Blits are ordered, and switching encoder type ends
-    // the previous encoder. A compute-to-compute dependency needs its own encoder boundary.
-    vkCmdPipelineBarrier2 = [](VkCommandBuffer cmd, const VkDependencyInfo*) {
-        if (cmd->compute) cmd->finish();
+    // the previous encoder. Dispatches stay in one encoder, which already runs them in turn: the barrier
+    // makes what one writes visible to the next without an encoder's end and start between them.
+    static constexpr auto barrier = [](VkCommandBuffer cmd) {
+        if (cmd->compute) [cmd->compute memoryBarrierWithScope:MTLBarrierScopeTextures | MTLBarrierScopeBuffers];
     };
+    vkCmdPipelineBarrier2 = [](VkCommandBuffer cmd, const VkDependencyInfo*) { barrier(cmd); };
     vkCmdPipelineBarrier = [](VkCommandBuffer cmd, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags,
                                std::uint32_t, const VkMemoryBarrier*, std::uint32_t, const VkBufferMemoryBarrier*,
-                               std::uint32_t, const VkImageMemoryBarrier*) {
-        if (cmd->compute) cmd->finish();
-    };
+                               std::uint32_t, const VkImageMemoryBarrier*) { barrier(cmd); };
 }
 
 // The scene's pass labels name the encoders, in the performance window's rows and in Xcode's captures.

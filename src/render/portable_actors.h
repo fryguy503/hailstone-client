@@ -52,7 +52,7 @@ struct ActorScene {
 // pixels are prepared on a worker. Only the renderer thread creates and releases handles. The characters are skinned on
 // the GPU and drawn by the module with the Vulkan renderer's actor shaders (rhi::Actors): each mesh goes up once, and
 // each frame its bones (render/actor_palette.h) and its parts (render/actor_parts.h). A module without rhi::Actors
-// (rhi::kDrawsActors: the OpenGL one) is given them as draws instead, skinned on the CPU (draws).
+// (rhi::kDrawsActors: Metal's) is given them as draws instead, skinned on the CPU (draws).
 class PortableActors {
 public:
     PortableActors(Renderer& renderer, std::shared_ptr<const assets::CharacterLibrary> library);

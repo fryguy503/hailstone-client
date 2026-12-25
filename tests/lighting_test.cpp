@@ -28,6 +28,7 @@
 #include "game/scene_light.h"
 #include "game/sky_clock.h"
 #include "game/weather.h"
+#include "render/daylight_fill.h"
 #include "render/ambient_probe.h"
 #include "render/actor_surface.h"
 #include "render/atmosphere.h"
@@ -371,6 +372,8 @@ using glm::min;
 using glm::max;
 using glm::clamp;
 using glm::inversesqrt;
+using glm::abs;
+using glm::smoothstep;
 #include "../shaders/ao_kernel.glsl"
 }
 
@@ -504,11 +507,45 @@ TEST_CASE("automatic_tonemap: AgX modern, soft for the smooth classic lighting, 
 }
 
 namespace zone_surface_test {
+using glm::min;
+using glm::max;
+using glm::abs;
+using glm::smoothstep;
 using glm::vec3;
 using glm::vec4;
 using glm::clamp;
 using glm::mix;
 #include "../shaders/zone_surface.glsl"
+}
+
+TEST_CASE("masonry detail sharpens transitions without overshooting the local brightness range") {
+    using zone_surface_test::masonry_gain;
+    CHECK(masonry_gain(0, glm::vec4(0)) == 0);
+    CHECK(masonry_gain(0.3f, glm::vec4(0.3f)) == 0);
+    CHECK(masonry_gain(0.7f, glm::vec4(0.4f)) == 0);
+    CHECK(masonry_gain(0.1f, glm::vec4(0.4f)) == 0);
+    CHECK(masonry_gain(0.2f, {0, 1, 0, 0}) == 0);
+    const glm::vec4 ring(0.1f, 0.2f, 0.3f, 0.4f);
+    CHECK(masonry_gain(0.15f, ring) < 0);
+    CHECK(masonry_gain(0.35f, ring) > 0);
+    for (int i = 10; i <= 40; ++i) {
+        const float y = static_cast<float>(i) / 100.0f;
+        const float gain = masonry_gain(y, ring);
+        CHECK(std::abs(gain) <= 0.21f);
+        CHECK(y * (1 + gain) >= 0.1f);
+        CHECK(y * (1 + gain) <= 0.4f);
+    }
+}
+
+TEST_CASE("timber detail keeps flat colours and strong painted edges intact") {
+    using zone_surface_test::timber_contrast;
+    CHECK(timber_contrast(0, 0) == 0);
+    CHECK(timber_contrast(0.7f, 0.7f) == 0);
+    CHECK(timber_contrast(1, 0) == 0);
+    CHECK(timber_contrast(0, 1) == 0);
+    CHECK(timber_contrast(0.12f, 0.1f) > 0);
+    CHECK(timber_contrast(0.08f, 0.1f) < 0);
+    CHECK(timber_contrast(0.14f, 0.1f) <= 0.13f);
 }
 
 TEST_CASE("EQG packed surfaces: glow and gloss channels never reverse the tangent normal") {
@@ -1600,6 +1637,13 @@ TEST_CASE("render scale: the scene targets' size for the 3D view, kept in 50..10
     CHECK(same(render::scaled_extent({1920, 1080}, 0.5f), 960, 540));
     CHECK(same(render::scaled_extent({2560, 1440}, 0.67f), 1715, 965)); // each side rounded
     CHECK(same(render::scaled_extent({1920, 1080}, 0.1f), 634, 356));   // no lower than a third (kMinRenderScale)
+    // An upscaler's own limit: 33 % is a little more than three times, so the scene grows to an exact third.
+    const auto third = render::scaled_extent({3840, 2160}, 0.33f);
+    CHECK(same(third, 1267, 713));
+    CHECK(same(render::at_most_upscaled(third, {3840, 2160}, 3.0f), 1280, 720));
+    CHECK(same(render::at_most_upscaled({1267, 713}, {3841, 2161}, 3.0f), 1281, 721)); // rounded up
+    CHECK(same(render::at_most_upscaled({2560, 1440}, {3840, 2160}, 3.0f), 2560, 1440));
+    CHECK(same(render::at_most_upscaled(third, {3840, 2160}, 0.0f), 1267, 713)); // it names none
     CHECK(same(render::scaled_extent({1920, 1080}, 0.33f), 634, 356));  // Ultra Performance
     CHECK(same(render::scaled_extent({1920, 1080}, 2.0f), 1920, 1080)); // never above the view
     CHECK(same(render::scaled_extent({1, 1}, 0.5f), 1, 1));             // at least a pixel
@@ -2252,6 +2296,59 @@ TEST_CASE("GTAO integrates both sides of a horizon and clips at the normal's hem
     CHECK(ao_arc(1.0f, 0.4f) == doctest::Approx(ao_arc(-1.0f, -0.4f)));
 }
 
+TEST_CASE("GTAO takes a pixel as grass only where the depth keeps turning back") {
+    using namespace ao_kernel_test;
+    const float radius = 2.0f;
+    // The turns over six directions of four samples, each starting from the pixel's own depth.
+    const auto turns = [&](auto&& depth) {
+        float n = 0.0f;
+        for (int k = 0; k < 6; ++k) {
+            float z = 0.0f, last = 0.0f;
+            for (int i = 1; i <= 4; ++i) {
+                const float next = depth(k, i), step = next - z;
+                if (ao_turns(last, step, radius)) n += 1.0f;
+                z = next;
+                last = step;
+            }
+        }
+        return n;
+    };
+    const auto fi = [](int i) { return static_cast<float>(i); };
+    CHECK(ao_thin_share(turns([&](int k, int i) { return (fi(k) - 2.5f) * 0.3f * fi(i); })) == 0.0f); // a slope
+    CHECK(ao_thin_share(turns([&](int k, int i) { return k < 3 ? 0.4f * fi(i) : 0.0f; })) == 0.0f);    // a corner
+    CHECK(ao_thin_share(turns([](int, int i) { return i % 2 ? 0.05f : 0.0f; })) == 0.0f);              // small relief
+    // A post across one direction: hardly.
+    CHECK(ao_thin_share(turns([](int k, int i) { return k == 0 && i == 2 ? 1.0f : 0.0f; })) < 0.25f);
+    CHECK(ao_thin_share(turns([](int k, int i) { return (k + i) % 2 ? 0.6f : 0.0f; })) == 1.0f);       // blades
+}
+
+TEST_CASE("classic grain distinguishes wood, masonry and mixed surfaces and leaves artwork alone") {
+    using namespace render::zone_surface;
+    CHECK(classic_grain("16wood1.BMP") == kTimber);
+    CHECK(classic_grain("16deck.BMP") == kTimber);
+    CHECK(classic_grain("KBaRkD.bmp") == kTimber);
+    CHECK(classic_grain("Coble3.BMP") == kStone);
+    CHECK(classic_grain("citystone.bmp") == kStone);
+    CHECK(classic_grain("grassrock.bmp") == kFine);
+    CHECK(classic_grain("16jwall4.BMP") == kFine);
+    CHECK(classic_grain("woodsign.bmp") == 0);
+    CHECK(classic_grain("wallwindow.bmp") == 0);
+    CHECK(classic_grain("unknown.bmp") == 0);
+}
+
+TEST_CASE("classic relief uses raised timber and stone, with pale joints on cobbled paving") {
+    using namespace render::zone_surface;
+    CHECK(classic_surface_flags("16deck.BMP", false, false) == 0);
+    CHECK(classic_surface_flags("16deck.BMP", true, false) == kTimber);
+    CHECK(classic_surface_flags("16deck.BMP", false, true) == (kTimber | kClassicRelief));
+    CHECK(classic_surface_flags("Coble3.BMP", true, false) == kStone);
+    CHECK(classic_surface_flags("Coble3.BMP", true, true) == (kStone | kClassicRelief | kPaleMortar));
+    CHECK(classic_surface_flags("brick.bmp", true, true) == (kStone | kClassicRelief));
+    CHECK(classic_surface_flags("grassrock.bmp", false, true) == 0);
+    CHECK(classic_surface_flags("grassrock.bmp", true, true) == kFine);
+    CHECK(classic_surface_flags("woodsign.bmp", true, true) == 0);
+}
+
 TEST_CASE("Terrain variation preserves layer sums and pure texels") {
     using zone_surface_test::terrain_transfer;
     CHECK(render::zone_surface::natural_ground("KAR_GRASS01.bmp"));
@@ -2280,6 +2377,51 @@ TEST_CASE("carried light: invalid arguments preserve the previous mode and perce
     CHECK(share == 0);
     CHECK(app::parse_carried_light("above 100", mode, share));
     CHECK(share == 100);
+}
+
+TEST_CASE("daylight fill warms the ground return and cools open shade without scaling lamps") {
+    using namespace render;
+    const auto day = render::daylight(12.f, true);
+    const auto base = make_scene_lighting({}, {}, 0, LightingMode::Modern, day);
+    auto scene = base;
+    scene.shadow_params = {1.f, 1.f / 2048.f, 1.f, 0.f};
+    apply_daylight_fill(scene, day.to_sun.z, 0.f);
+    const auto sky = scene.sky - base.sky;
+    const auto ground = scene.ground - base.ground;
+    CHECK(sky.b > sky.r);
+    CHECK(sky.r > 0.f);
+    CHECK(ground.r > ground.b);
+    CHECK(ground.b > 0.f);
+    CHECK(scene.sky.w == base.sky.w);
+    CHECK(scene.ground.w == base.ground.w);
+    CHECK(scene.vision == base.vision);
+    CHECK(scene.light.r > base.light.r);
+    CHECK(scene.light.b < base.light.b);
+    CHECK(scene.shadow_params == glm::vec4(1.f, 1.f / 2048.f, 1.f, 1.f));
+    auto rain = base;
+    apply_daylight_fill(rain, day.to_sun.z, 0.5f);
+    CHECK(rain.sky.b == doctest::Approx(base.sky.b + sky.b * 0.5f));
+    CHECK(rain.shadow_params.w == 0.5f);
+}
+
+TEST_CASE("daylight fill leaves night, the horizon, indoor zones, full storms and classic lighting unchanged") {
+    using namespace render;
+    const auto check = [](Daylight d, LightingMode mode, float storm) {
+        const auto original = make_scene_lighting({}, {}, 0, mode, d);
+        auto scene = original;
+        apply_daylight_fill(scene, d.to_sun.z, storm);
+        CHECK(scene.sky == original.sky);
+        CHECK(scene.ground == original.ground);
+        CHECK(scene.light == original.light);
+        CHECK(scene.shadow_params == original.shadow_params);
+    };
+    check(render::daylight(23.f, true), LightingMode::Modern, 0.f);
+    check(render::daylight(12.f, false), LightingMode::Modern, 0.f);
+    check(render::daylight(12.f, true), LightingMode::Modern, 1.f);
+    check(render::daylight(12.f, true), LightingMode::Classic, 0.f);
+    auto horizon = render::daylight(6.f, true);
+    horizon.to_sun.z = 0.f;
+    check(horizon, LightingMode::Modern, 0.f);
 }
 
 TEST_CASE("Sky clock: /debug_timeday reads a 24-hour time as the sky's hour") {

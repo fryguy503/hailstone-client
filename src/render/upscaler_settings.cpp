@@ -32,6 +32,15 @@ std::vector<std::string> installed_upscaler_providers(const std::filesystem::pat
     return out;
 }
 
+std::vector<std::string> upscaler_choices_after_client(const std::vector<BuiltInUpscaler>& built_in,
+                                                       const std::vector<std::string>& installed) {
+    std::vector<std::string> out;
+    for (const auto& own : built_in) out.push_back(own.name);
+    for (const auto& name : installed)
+        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    return out;
+}
+
 Upscaler upscaler_from_setting(std::string_view name) {
     const Upscaler u = parse_upscaler(name);
     if (u == Upscaler::Fsr1 && name != upscaler_name(Upscaler::Fsr1) && upscaler_provider_name_ok(name))

@@ -1330,6 +1330,9 @@ TEST_CASE("TLO: spell members E3 reads, Spell.Duration in ticks") {
     CHECK(f.p("${Spell[Holy Armor].SlowPct} ${Spell[Holy Armor].Dispellable} ${Spell[Holy Armor].EnduranceCost}") ==
           "0 TRUE 0");
     CHECK(f.p("${Spell[Holy Armor].Subcategory} ${Spell[Holy Armor].Description}") == "Unknown NULL");
+    // Category is the name, as MQ gives it (E3's catalog groups by it); CategoryID the number.
+    CHECK(f.p("${Spell[Minor Healing].Category} ${Spell[Minor Healing].CategoryID}") == "Heals 42");
+    CHECK(f.p("${Spell[Holy Armor].Category} ${Spell[Holy Armor].CategoryID}") == "Unknown 0");
     CHECK(f.p("${Spell[Minor Healing].MyRange}") == "100.00");
     // Duration: a plain value of ticks; the timestamp members on its milliseconds.
     const int ticks = std::stoi(f.p("${Spell[Holy Armor].Duration}"));

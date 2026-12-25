@@ -17,8 +17,10 @@ namespace hailstone::app::client_internal {
 namespace {
 
 // Options' Apply makes the renderer again for the quality choices (render/render_quality.h); the rest take effect at
-// once, but for the sample count.
-bool needs_apply(std::string_view option) { return option == "msaa" || render::quality_limit(option) >= 0; }
+// once, but for the sample count and, in a step that is given the time for it, the upscaler.
+bool needs_apply(std::string_view option, bool step_applies) {
+    return option == "msaa" || render::quality_limit(option) >= 0 || (step_applies && option == "upscaler");
+}
 
 // The settings entry an option keeps its value in (ClientApp::set_display_option).
 std::string option_key(std::string_view option) { return "display." + std::string(option); }
@@ -52,7 +54,8 @@ void ClientApp::start_perf_gather(std::string_view args) {
         return;
     }
     auto* module = display_.portable();
-    auto steps = perf_gather_steps(module != nullptr, display_.tile_memory());
+    const auto& own = built_in_upscalers();
+    auto steps = perf_gather_steps(module != nullptr, display_.tile_memory(), own.empty() ? "" : own.front().label);
     // The run's own settings: each step starts from them, and they are put back at the end.
     perf_gather_saved_.clear();
     for (const auto& step : steps)
@@ -104,6 +107,8 @@ void ClientApp::update_perf_gather(std::chrono::steady_clock::time_point now, fl
         zone_light_force_ = force == render::ZoneLightForce::Auto ? perf_gather_saved_zone_light_ : force;
     }
     perf_gather_.add_frame(frame_ms);
+    const render::FrameWaits waits = display_.frame_waits();
+    perf_gather_.add_waits(waits.gpu_ms, waits.display_ms);
     if (display_.gpu_sections_serial() != perf_gather_gpu_serial_) {
         perf_gather_gpu_serial_ = display_.gpu_sections_serial();
         perf_gather_.add_gpu(display_.gpu_sections());
@@ -122,13 +127,13 @@ void ClientApp::update_perf_gather(std::chrono::steady_clock::time_point now, fl
             for (const auto& [name, value] : steps[index - 1].options)
                 if (const auto v = saved(name)) {
                     set_display_option(name, *v);
-                    apply = apply || needs_apply(name);
+                    apply = apply || needs_apply(name, steps[index - 1].apply);
                 }
         for (const auto& [name, value] : steps[index].options) {
             const auto v = saved(name);
             if (!v) continue; // an option this client does not have
             set_display_option(name, perf_gather_value(value, *v));
-            apply = apply || needs_apply(name);
+            apply = apply || needs_apply(name, steps[index].apply);
         }
         const std::uint32_t tiles = steps[index].tile_parts_off ? steps[index].tile_parts_off : perf_gather_saved_tiles_;
         if (tiles != tile_parts_off_) {
@@ -163,7 +168,7 @@ void ClientApp::restore_perf_gather_settings() {
     for (const auto& [name, value] : perf_gather_saved_) {
         if (display_option(name) == value) continue;
         set_display_option(name, value);
-        apply = apply || needs_apply(name);
+        apply = apply || needs_apply(name, true);
     }
     for (const auto& [key, value] : perf_gather_saved_keys_) {
         if (config_.get(key) == value) continue;
@@ -187,6 +192,8 @@ void ClientApp::finish_perf_gather() {
     std::vector<std::string> header{
         std::format("renderer {}, zone {}, {} spawns, {}x{}", renderer, zone_ ? zone_->name : std::string(),
                     conn_ ? conn_->world().spawns.size() : 0, size.width, size.height),
+        std::format("present mode {}, frame cap {}", display_.present_mode().empty() ? "not known" : display_.present_mode(),
+                    opts_.max_fps == kMaxFpsAuto ? std::string("auto") : std::to_string(opts_.max_fps)),
         std::format("power: {}", perf_gather_power_ ? perf_gather_power_->source() : std::string("not read")),
         std::format("{} of {} steps measured; each from the run's own settings, put back at the end",
                     perf_gather_.results().size(), perf_gather_.steps().size())};

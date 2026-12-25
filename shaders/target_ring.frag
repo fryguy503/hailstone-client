@@ -32,7 +32,7 @@ layout(location = 2) out float o_reactive; // the temporal upscaler's reactive m
 
 #include "reactive.glsl"
 
-const float kTau = 6.28318530718;
+#include "ring_look.glsl"
 
 // The depth it writes is reverse Z, as the scene's. The portable scene (Direct3D 12, HAILSTONE_CONVENTIONAL_DEPTH)
 // clears to 1 and tests less or equal: there it writes 1 - that. scene_depth is reverse Z in both (the Direct3D 12
@@ -51,36 +51,6 @@ const float kTau = 6.28318530718;
 vec3 to_linear(vec3 c) {
     c = max(c, vec3(0.0)); // as lighting.glsl's; FXC warns of a pow of a negative value (X3571) without it
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
-}
-
-float gauss(float x) { return exp(-x * x); }
-
-// The ring's cover at `d` from the feet (world units, level): x the band's core (the bright part), y everything.
-vec2 ring_at(vec2 d) {
-    float radius = v_feet.w, w = v_shape.x, spin = v_shape.y, facing = v_shape.z;
-    float pulse = v_cues.x, sweep = v_cues.y;
-    float dist = length(d);
-    float a = atan(d.y, d.x) - facing;
-    float e = (dist - radius) / w;
-    float core = gauss(e * 1.3) * (1.0 + 0.5 * pulse);
-    float halo = gauss(e * 0.35) * (0.28 + 0.25 * pulse);
-    // The inner track's dashes: about one a world unit and a half round, turning.
-    float count = clamp(floor(radius * 2.2), 12.0, 48.0);
-    float f = fract((a + spin) / kTau * count);
-    float dash = smoothstep(0.0, 0.08, f) * smoothstep(0.62, 0.54, f);
-    float track = gauss((dist - (radius - 2.6 * w)) / (0.5 * w)) * dash * 0.6;
-    // The facing notch: a chevron just outside the band pointing the way the target faces.
-    float along = dist * cos(a), across = abs(dist * sin(a));
-    float t = (along - (radius + 1.6 * w)) / (2.6 * w);
-    float notch = 0.0;
-    if (t > 0.0 && t < 1.0) {
-        float edge = 2.2 * w * (1.0 - t) - across;
-        notch = smoothstep(0.0, 0.25 * w, edge) * smoothstep(0.0, 0.15, t) * 0.9;
-    }
-    // The sweep: a ring closing in from 1.6 radii as it fades.
-    float swept = sweep > 0.0 ? gauss((dist - radius * (1.0 + 0.6 * sweep)) / (1.5 * w)) * sweep : 0.0;
-    float all = core + halo + track + notch + swept;
-    return vec2(core + notch * 0.5 + swept, all);
 }
 
 void main() {
@@ -117,17 +87,11 @@ void main() {
     }
     if (shown <= 0.0) discard;
 
-    vec2 cover = ring_at(at.xy - v_feet.xy);
+    vec2 cover = ring_cover(at.xy - v_feet.xy, v_feet, v_shape, v_cues);
     float alpha = clamp(cover.y, 0.0, 1.0) * v_color.a * shown;
     if (alpha < 1e-3) discard;
-    // The core past 1 by the glow so the bloom finds it; the rest the plain colour.
-    vec3 light = to_linear(v_color.rgb) * (1.0 + v_cues.w * clamp(cover.x, 0.0, 1.5));
-    // The haze between it and the eye (as the spell bolts).
-    if (pc.haze.z > 0.5) {
-        vec3 dv = at - cam;
-        float dist = length(dv) * pc.haze.x;
-        alpha *= exp(-3.5 * dist * dist * exp(-max(dv.z, 0.0) * pc.haze.y));
-    }
+    vec3 light = ring_light(to_linear(v_color.rgb), v_cues, cover);
+    alpha *= ring_through_haze(at - cam, pc.haze);
     o_color = vec4(light * alpha, alpha);
 #ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
