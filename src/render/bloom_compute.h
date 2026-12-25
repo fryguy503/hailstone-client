@@ -31,7 +31,7 @@ public:
     using Levels = std::array<Level, kBloomLevels>;
 
     BloomCompute(VkDevice device, VkPipelineCache cache, const std::filesystem::path& shader_dir);
-    ~BloomCompute() { destroy(); }
+    ~BloomCompute();
     BloomCompute(const BloomCompute&) = delete;
     BloomCompute& operator=(const BloomCompute&) = delete;
 
@@ -44,7 +44,7 @@ private:
     // The scene into level 0, each level into the next, then each onto the one above it.
     static constexpr std::uint32_t kSteps = kBloomLevels * 2 - 1;
 
-    void destroy();
+    explicit BloomCompute(VkDevice device) : device_(device) {}
 
     VkDevice device_;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;

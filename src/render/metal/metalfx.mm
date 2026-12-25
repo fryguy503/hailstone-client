@@ -115,7 +115,8 @@ public:
             for (auto& exposure : exposures_)
                 if (exposure = [gpu_ newTextureWithDescriptor:one]; !exposure) return false;
             reactive_ = (device.flags & HAILSTONE_UPSCALER_DEVICE_REACTIVE) != 0;
-            most_ = [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:gpu_];
+            if (@available(macOS 14.0, *))
+                most_ = [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:gpu_];
             interpolator_type_ = find_interpolator(gpu_);
             log::info("MetalFX: enlarges up to {:.1f}x, frame interpolation {}", most_,
                       interpolator_type_ ? "available" : "not on this macOS or GPU");
