@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -25,6 +26,29 @@ static MTLVertexFormat format_of(MTLDataType type) {
     case MTLDataTypeInt4: return MTLVertexFormatInt4;
     default: return MTLVertexFormatInvalid;
     }
+}
+
+// The pixel shader's targets, as its Metal source declares them: Metal wants a target's components all written.
+static std::vector<MTLPixelFormat> targets_of(const std::string& dir, const std::string& name) {
+    std::ifstream file(dir + "/" + name + ".metal");
+    std::vector<MTLPixelFormat> out;
+    bool in = false;
+    for (std::string line; std::getline(file, line);) {
+        if (line.starts_with("struct " + name + "_out")) in = true;
+        else if (in && line.starts_with("}")) break;
+        const auto at = line.find("[[color(");
+        if (!in || at == std::string::npos) continue;
+        const std::size_t slot = static_cast<std::size_t>(line[at + 8] - '0');
+        if (out.size() <= slot) out.resize(slot + 1, MTLPixelFormatInvalid);
+        const std::string type = line.substr(line.find_first_not_of(' '), line.find(' ', line.find_first_not_of(' ')) - line.find_first_not_of(' '));
+        const char n = type.back();
+        const bool whole = type.starts_with("uint");
+        out[slot] = n == '4' || n == '3' ? (whole ? MTLPixelFormatRGBA32Uint : MTLPixelFormatRGBA16Float)
+                  : n == '2' ? (whole ? MTLPixelFormatRG32Uint : MTLPixelFormatRG16Float)
+                             : (whole ? MTLPixelFormatR32Uint : MTLPixelFormatR16Float);
+        if (n == '3') out[slot] = MTLPixelFormatRG11B10Float;
+    }
+    return out;
 }
 
 int main(int, char** argv) {
@@ -61,6 +85,7 @@ int main(int, char** argv) {
             if (!names.contains("hs_" + vertex + "_vert")) vertex = "post";
             std::vector<std::string> stages{"hs_" + vertex + "_vert", "hs_" + vertex + "_vert_flip"};
             if (names.contains("hs_" + vertex + "_layer_vert")) stages.push_back("hs_" + vertex + "_layer_vert");
+            const auto targets = targets_of(argv[2], name);
             struct Variant { std::int32_t samples; int bools; std::int32_t rings; };
             std::vector<Variant> variants{{1, 0, 0}};
             if (plain.functionConstantsDictionary.count || !plain)
@@ -90,7 +115,7 @@ int main(int, char** argv) {
                     desc.fragmentFunction = fragment;
                     desc.rasterSampleCount = static_cast<NSUInteger>(v.samples);
                     desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
-                    for (NSUInteger i = 0; i < 4; ++i) desc.colorAttachments[i].pixelFormat = MTLPixelFormatRGBA16Float;
+                    for (NSUInteger i = 0; i < targets.size(); ++i) desc.colorAttachments[i].pixelFormat = targets[i];
                     desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
                     auto layout = [MTLVertexDescriptor vertexDescriptor];
                     for (MTLVertexAttribute* a in desc.vertexFunction.vertexAttributes) {
