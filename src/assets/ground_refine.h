@@ -40,6 +40,8 @@ inline float drawn_height(const Mesh& mesh, float z) {
 }
 
 struct GroundRefineOptions {
+    bool wall_bevels = false;         // experimental, exposed vertical corners only
+    bool round_trunks = false;        // experimental, steep bark surfaces only
     float crease_degrees = 45.0f;    // faces more than this apart do not share a normal
     float tolerance = 0.1f;          // units: about the most a segment may cut through its edge's curve
     float max_offset = 1.0f;         // units: the most the drawn ground leaves the flat triangle
@@ -51,6 +53,7 @@ struct GroundRefineOptions {
 
 struct GroundRefineStats {
     std::size_t ground_triangles = 0; // of the terrain, refined
+    std::size_t beveled_edges = 0;
     std::size_t curved_edges = 0;
     std::size_t triangles = 0;        // drawn in their place
     float max_offset = 0.0f;          // the most a drawn vertex leaves its flat triangle

@@ -95,5 +95,5 @@ void Renderer::draw_sky(const Effects& fx) {
     float push[32];
     std::copy_n(fx.clouds.inverse_view_proj, 16, push);
     std::copy_n(fx.clouds.atmosphere[0], 16, push + 16);
-    run_filter(atmosphere, scene, push, sizeof(push), {cloud_history ? cloud_views[cloud_view].texture : clear_sky});
+    run_filter(atmosphere, Target{scene_draw, 0, 0, view_w, view_h}, push, sizeof(push), {cloud_history ? cloud_views[cloud_view].texture : clear_sky});
 }

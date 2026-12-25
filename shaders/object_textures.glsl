@@ -7,6 +7,18 @@
 #ifndef HAILSTONE_OBJECT_TEXTURES_GLSL
 #define HAILSTONE_OBJECT_TEXTURES_GLSL
 
+// The shaders read a texture by its role: OBJECT_BASE the part's picture, OBJECT_NATIVE the native map of EQG
+// equipment, OBJECT_NORMAL and OBJECT_ROUGH a texture pack's maps, ACTOR_TEXTURE the environment map. Outside OpenGL
+// each is OBJECT_TEXTURE(i) of the slot named. OpenGL 3.3 and WebGL 2 have no array of samplers to index by a slot
+// (HAILSTONE_OPENGL): the module binds each draw's textures to a sampler for each role, and the argument is unused.
+#ifdef HAILSTONE_OPENGL
+uniform sampler2D object_t0, object_t1, object_t2, object_t3, object_t4;
+#define OBJECT_BASE(i) object_t0
+#define OBJECT_NATIVE(i) object_t1
+#define OBJECT_NORMAL(i) object_t2
+#define OBJECT_ROUGH(i) object_t3
+#define ACTOR_TEXTURE(i) object_t4
+#else
 #ifdef HAILSTONE_OBJECT_IMAGES
 layout(set = 0, binding = 2) uniform texture2D object_images[HAILSTONE_OBJECT_IMAGES];
 layout(set = 0, binding = 3) uniform sampler object_sampler;
@@ -17,6 +29,11 @@ layout(set = 0, binding = 2) uniform sampler2D textures[];
 #endif
 #ifndef ACTOR_TEXTURE
 #define ACTOR_TEXTURE(i) OBJECT_TEXTURE(i)
+#endif
+#define OBJECT_BASE(i) OBJECT_TEXTURE(i)
+#define OBJECT_NATIVE(i) OBJECT_TEXTURE(i)
+#define OBJECT_NORMAL(i) OBJECT_TEXTURE(i)
+#define OBJECT_ROUGH(i) OBJECT_TEXTURE(i)
 #endif
 
 #endif

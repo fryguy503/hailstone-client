@@ -151,6 +151,11 @@ private:
     std::vector<std::int8_t> lit_by_definition_;
 };
 
+// Whether any particle shows in the modern stream (ParticleStreamBuilder::build's own test); `hidden` as
+// ParticleStreamScene's.
+bool particles_in_view(const game::ParticleSystem& particles, const glm::mat4& view_proj,
+                       std::span<const std::uint8_t> hidden = {});
+
 inline constexpr std::uint32_t kFirstParticleVertices = 6 * 1024;
 // What a buffer of `capacity` vertices grows to for `needed`: itself when it is enough, else doubled from
 // kFirstParticleVertices on, at most ParticleStreamBuilder::kMaxVertices.

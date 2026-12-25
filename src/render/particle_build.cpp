@@ -428,4 +428,17 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
     }    return count;
 }
 
+bool particles_in_view(const game::ParticleSystem& particles, const glm::mat4& view_proj,
+                       std::span<const std::uint8_t> hidden) {
+    const Frustum frustum = frustum_from(view_proj);
+    const auto& emitters = particles.emitters();
+    for (std::size_t i = 0; i < emitters.size(); ++i) {
+        if (i < hidden.size() && hidden[i]) continue;
+        for (const auto& p : emitters[i].particles)
+            if (!p.hidden && particle_in_view(frustum, p.position, std::max(p.width, p.length), p.height, p.size_factor))
+                return true;
+    }
+    return false;
+}
+
 } // namespace hailstone::render

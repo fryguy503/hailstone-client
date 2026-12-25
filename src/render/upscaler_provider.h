@@ -66,6 +66,13 @@ std::vector<std::string> missing_features(const DeviceFeatures& want, const Devi
 // The names in `want` that are not in `have`.
 std::vector<std::string> missing_names(const std::vector<std::string>& want, const std::vector<std::string>& have);
 
+// An upscaler built into a renderer (SceneServices::built_in_upscalers): display.upscaler's value for it, and what the
+// player is shown.
+struct BuiltInUpscaler {
+    std::string name, label;
+    bool operator==(const BuiltInUpscaler&) const = default;
+};
+
 // What an upscaler provider's name may be: an add-on's name (core/addon_manifest.h addon_name_ok) that is not one of
 // display.upscaler's own values (fsr1, taa, fsr3, off).
 bool upscaler_provider_name_ok(std::string_view name);
@@ -73,6 +80,10 @@ bool upscaler_provider_name_ok(std::string_view name);
 std::filesystem::path upscaler_provider_library(const std::filesystem::path& upscalers_dir, std::string_view name);
 // The providers installed in `upscalers_dir`: each folder with a library of its name, sorted by name.
 std::vector<std::string> installed_upscaler_providers(const std::filesystem::path& upscalers_dir);
+// The Upscaler choices after the client's (render/temporal.h upscaler_choice): the running renderer's own, then the
+// installed ones. A built-in one goes before an add-on of its name.
+std::vector<std::string> upscaler_choices_after_client(const std::vector<BuiltInUpscaler>& built_in,
+                                                       const std::vector<std::string>& installed);
 
 // The folder a provider is loaded from when `copies_dir` is given: a copy of upscalers_dir/<name>/ in
 // copies_dir/<name>-<key>/, the key taken from its files' names, sizes and times, so the add-on manager can replace
@@ -106,6 +117,10 @@ public:
     // checks this folder rather than mistaking the newly installed provider for the one Vulkan is using.
     const std::filesystem::path& loaded_folder() const { return loaded_folder_; }
     bool sharpens() const { return (flags_ & HAILSTONE_UPSCALER_SHARPENS) != 0; }
+    // Part of the renderer and no add-on: a class of that renderer's own over this one, which takes the calls below.
+    bool built_in() const { return !table_; }
+    // The most it enlarges a side by, 0 when it does not say: the scene is drawn no smaller than that needs.
+    virtual float max_upscale() const { return 0.0f; }
     // Borrowed until the next call into the provider.
     virtual std::span<const HailstoneUiContribution* const> ui_contributions() const;
 
@@ -113,11 +128,25 @@ public:
     bool instance_requirements(std::vector<std::string>& extensions, std::uint32_t& min_api_version);
     bool device_requirements(VkInstance instance, VkPhysicalDevice physical, std::vector<std::string>& extensions,
                              DeviceFeatures& features);
-    bool create(const HailstoneUpscalerDevice& device);
-    bool resize(VkExtent2D render, VkExtent2D view);
-    bool evaluate(const HailstoneUpscalerFrame& frame);
+    virtual bool create(const HailstoneUpscalerDevice& device);
+    virtual bool resize(VkExtent2D render, VkExtent2D view);
+    virtual bool evaluate(const HailstoneUpscalerFrame& frame);
     // Calls the provider's destroy when create succeeded (the device idle); the destructor does too.
-    void destroy();
+    virtual void destroy();
+
+    // Frame generation's in-between frame, from a built-in upscaler that makes them (interpolates) in place of the
+    // client's own (render/frame_gen.h): half way from `previous` to `current`, two pictures of the view without the
+    // UI, into `output`, which is in GENERAL (STORAGE, TRANSFER_DST). It follows the depth and motion of the evaluate
+    // before it. False: it wrote nothing, and the client's own makes this one.
+    struct InBetween {
+        VkCommandBuffer commands;
+        VkImage previous, current, output;
+    };
+    virtual bool interpolates() const { return false; }
+    virtual bool interpolate(const InBetween&) { return false; }
+
+protected:
+    UpscalerProvider(std::string name, std::string label) : name_(std::move(name)), label_(std::move(label)) {}
 
 private:
     UpscalerProvider() = default;

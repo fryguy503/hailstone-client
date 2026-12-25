@@ -2,10 +2,40 @@
 #include "app/client_app_internal.h"
 #include "core/profile.h"
 #include "core/worker_pool.h"
+#include "game/zone_exits.h"
+#include "render/daylight_fill.h"
 #include "render/horizon.h"
 #include "render/portable_objects.h"
+#include "render/zone_build.h"
 
 namespace hailstone::app::client_internal {
+
+void ClientApp::update_zone_exits(bool in_game, const render::HorizonBuild* land) {
+    if (in_game && zone_ && conn_ && ui_host_.zone_exits_zone == 0 && conn_->zone_id() != 0 &&
+        !conn_->zone_points().empty()) {
+        std::vector<game::ZonePointTarget> points;
+        for (const auto& p : conn_->zone_points()) points.push_back({p.number, p.zone_id, p.x, p.y, p.z});
+        const auto zid = static_cast<std::uint32_t>(conn_->zone_id());
+        ui_host_.zone_exits.clear();
+        if (land)
+            exit_skyline_ = std::make_unique<render::HorizonSkyline>(land->skyline);
+        for (const auto& g :
+             game::collect_zone_exits(zone_->regions, zone_->bounds_min, zone_->bounds_max, points, zid)) {
+            if (exit_skyline_)
+                render::horizon_destination(*exit_skyline_, glm::vec2((g.lo + g.hi) * 0.5f),
+                                            game::zone_short_name(g.zone_id));
+            UiHost::ZoneExit e;
+            e.zone_id = g.zone_id;
+            for (int i = 0; i < 3; ++i) {
+                e.lo[i] = g.lo[i];
+                e.hi[i] = g.hi[i];
+            }
+            for (const auto& c : g.cells) e.cells.push_back({c.lo.x, c.lo.y, c.lo.z, c.hi.x, c.hi.y, c.hi.z});
+            ui_host_.zone_exits.push_back(std::move(e));
+        }
+        ui_host_.zone_exits_zone = zid;
+    }
+}
 
 // The sections are marked as record_scene marks Vulkan's (client_app_vulkan.cpp), so that /perf's "ImGui render"
 // is the UI's alone with either renderer.
@@ -52,8 +82,17 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         render::DynamicShadowLights lamp_lights; // the lights that move, as the lighting's list has them
         // The modern lighting's, for the shaders written for the Vulkan renderer (the flora's and the characters').
         render::SceneLighting world_lighting{};
-        const bool distant = in_game && input.modern && input.outdoor && horizon_hills_ && portable_horizon_;
-        if (distant && !assets::is_water_type(camera_region_)) {
+        const bool land_shows = in_game && input.modern && input.outdoor && horizon_hills_;
+        // The land round the zone where the module draws the zone: as Vulkan's frame shows it, under an open sky or
+        // none (not the planes' and Luclin's painted skies), with the sky's ranges from the same build.
+        const int sky_index = portable_sky_ ? portable_sky_->sky_index() : 1;
+        const bool distant = land_shows && (portable_horizon_ || sky_index == 1 || sky_index == 2 || sky_index == 4);
+        if (portable_zone_) portable_zone_->set_distant(distant);
+        const auto land = portable_zone_ ? portable_zone_->horizon_build() : nullptr;
+        update_zone_exits(in_game, land.get());
+        if (land && in_game && input.outdoor && horizon_hills_ && !assets::is_water_type(camera_region_))
+            skyline = exit_skyline_ ? exit_skyline_.get() : &land->skyline;
+        if (portable_horizon_ && distant && !assets::is_water_type(camera_region_)) {
             lap.begin("horizon");
             portable_horizon_->append(draws, vp, camera_.position, input.haze.length, weather_look_.storm);
             skyline = portable_horizon_->skyline();
@@ -196,7 +235,10 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             auto scene_light = input.light;
             scene_light.special_ambient *= ambient;
             auto lighting = scene_lighting(scene_light, sky, &lamp_lights);
-            if (in_game && assets::is_water_type(camera_region_))
+            const bool under_water = in_game && assets::is_water_type(camera_region_);
+            if (daylight_fill_ && input.outdoor && !under_water)
+                render::apply_daylight_fill(lighting, sky.to_sun.z, weather_look_.storm);
+            if (under_water)
                 render::set_underwater(lighting, camera_.position, render::underwater_color(sky));
             else
                 render::set_haze_linear(lighting, camera_.position, input.haze.length,
@@ -227,6 +269,8 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             }
             atmosphere.far_plane = far_plane;
             atmosphere.shafts = input.outdoor && show_sky;
+            atmosphere.edge_fog = edge_fog_ && input.outdoor && !under_water;
+            portable_effects_.set_land(land);
             passes = portable_effects_.compose(draws, *portable_zone_, instances, camera_, projection, width, height, seconds,
                                                display_.scene_options(), lighting, grade, sky, weather_look_.storm,
                                                atmosphere, actors || zone_runs || object_parts);

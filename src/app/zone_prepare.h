@@ -33,6 +33,8 @@ namespace hailstone::app {
 struct ZoneInputs {
     std::string zone; // short name
     bool smooth_ground = true;
+    bool wall_bevels = false;  // experimental, with smooth_ground (assets::GroundRefineOptions)
+    bool round_trunks = false; // the same
     float particle_density = 1.0f;                 // EnvironmentParticleDensity: at 0 the clouds give no light
     std::optional<Navigator::RouteOptions> routes; // none: no walking routes
     bool world = true;                             // collision, moving parts and ladders
@@ -48,7 +50,8 @@ struct ZoneInputs {
     bool mesh_tangents = true; // assets::mesh_tangents_enabled
 
     bool operator==(const ZoneInputs& o) const {
-        return zone == o.zone && smooth_ground == o.smooth_ground && particle_density == o.particle_density &&
+        return zone == o.zone && smooth_ground == o.smooth_ground && wall_bevels == o.wall_bevels &&
+               round_trunks == o.round_trunks && particle_density == o.particle_density &&
                routes == o.routes && world == o.world && ambient_probe == o.ambient_probe && device == o.device &&
                options.same_build(o.options) && files == o.files && texture_pack == o.texture_pack &&
                texture_pack_maps == o.texture_pack_maps && mesh_tangents == o.mesh_tangents;
@@ -61,6 +64,7 @@ struct PreparedZone {
     PreparedZone& operator=(const PreparedZone&) = delete;
 
     std::unique_ptr<assets::Zone> zone; // its address stays: particles, routes and the tasks below point into it
+    const assets::Zone* loaded = nullptr; // `zone`'s, also after whoever keeps the zone took it
     std::unique_ptr<ZoneParticles> particles; // no renderer yet
     std::vector<assets::ZoneFire> mesh_fires; // assets::placement_fires
     std::size_t authored_lights = 0;          // zone->lights before the fires' own

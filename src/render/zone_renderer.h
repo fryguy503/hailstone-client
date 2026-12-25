@@ -424,6 +424,7 @@ private:
                              const game::ViewDistance& view, double time_seconds);
     // Draw `d`'s own state: its culling and its push constants, with zone.frag's `flags`.
     void bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms);
+    void bind_draw(VkCommandBuffer cmd, const Draw& d, const struct ZonePush& pc);
 
     // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
     explicit ZoneRenderer(VkContext& vk);
@@ -480,6 +481,7 @@ private:
     float ground_limit_ = kGroundPixelError;
     void choose_ground_levels(const glm::vec3& eye, std::uint32_t height);
     std::vector<ZoneAlphaChunk> alpha_chunks_; // camera order, reused across frames
+    ZoneBandRuns cutout_runs_;                 // the depth pre-pass's, the same
     // The casts_untextured draws merged for the shadow passes, one chunk a cell (render/shadow_chunks.h): its chunks
     // follow the draws' in chunks_, its indices the draws' in the index buffer. Only its chunk fields are set.
     Draw solid_;
@@ -517,7 +519,8 @@ private:
     VkPipeline lamp_pipeline_ = VK_NULL_HANDLE;
     LampShadowEntries lamp_shadows_;
     std::array<std::vector<std::uint32_t>, VkContext::kFramesInFlight> lamp_shadow_written_{};
-    Buffer vertex_buffer_;
+    Buffer vertex_buffer_;       // ZonePlaceVertex
+    Buffer shade_vertex_buffer_; // ZoneShadeVertex, the same vertices
     Buffer ground_layer_buffer_; // ZoneBuild::ground_layers
     Buffer instance_buffer_; // GpuInstance: the identity, then the instanced models' placements
     // The animated objects' moving nodes (assets/object_animation.h). Motion k (>= 1) is node motions_[k - 1].node of
@@ -575,6 +578,11 @@ private:
     // The opaque pipeline without discard or sample mask output. Only for full coverage without motion targets.
     VkPipeline opaque_solid_pipeline_ = VK_NULL_HANDLE;
     VkPipeline opaque_solid_equal_pipeline_ = VK_NULL_HANDLE;
+    // The same four opaque pipelines (blending aside) built for the plain surfaces (zone_plain_surface), where the
+    // device has tile memory: the opaque, the equal, and the two without discard. Null elsewhere.
+    struct PlainPipelines {
+        VkPipeline opaque = VK_NULL_HANDLE, equal = VK_NULL_HANDLE, solid = VK_NULL_HANDLE, solid_equal = VK_NULL_HANDLE;
+    } plain_;
     // SceneOptions::depth_prepass: the depth-only pipeline, and the opaque colour pipeline that tests equal and writes
     // no depth (the pre-pass wrote it). Built with the zone whether the pre-pass is on or not, so
     // set_depth_prepass switches it from one frame to the next.

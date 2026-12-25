@@ -11,6 +11,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,7 @@
 
 #include "app/hud_refresh.h"
 #include "render/frame_gen_logic.h"
+#include "render/frame_waits.h"
 
 namespace hailstone::net { class GameConnection; struct SessionStats; }
 namespace hailstone::render {
@@ -165,8 +167,10 @@ struct PerfReport {
     std::vector<PhaseTimes> phases;
     std::vector<SectionAverages::Row> sections, gpu_sections;
     std::size_t section_frames = 0;
+    std::string present_mode; // empty: not known
+    render::FrameWaits waits;
 };
-// The lines: what was measured; the frame rate (average, 1% low: the slowest 1% of frames' rate, and the frame times'
+// The lines: what was measured, and how it was presented; the frame rate (average, 1% low: the slowest 1% of frames' rate, and the frame times'
 // median, p99 and slowest); each phase's average and slowest ("other": no phase's); then every section by average,
 // with its slowest frame and the frames it ran in, and the GPU's passes when timed.
 std::vector<std::string> perf_report_lines(const PerfReport& report);
@@ -198,7 +202,8 @@ public:
     // Each hitch (is_hitch) is logged with its phases (ui.perf_log_hitches).
     void set_log_hitches(bool on) { log_hitches_ = on; }
     // perf_report_lines of the history this window keeps (kept with the window closed too, unless paused).
-    std::vector<std::string> report(std::string renderer, std::string zone, std::size_t spawns) const;
+    std::vector<std::string> report(std::string renderer, std::string zone, std::size_t spawns,
+                                    std::string_view present_mode = {}, const render::FrameWaits& waits = {}) const;
     bool log_hitches() const { return log_hitches_; }
 
 private:

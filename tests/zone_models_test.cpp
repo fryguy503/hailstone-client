@@ -10,6 +10,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/texture.h"
 #include "assets/ground_refine.h"
 #include "assets/zone.h"
 #include "core/byte_io.h"
@@ -93,6 +94,29 @@ TEST_CASE("West Karana: only the floating willows share an extended generated mo
     CHECK(counts.vertices == (split ? 6 : 4)); // the extended willow shares its top corners with the plain one
     CHECK(counts.instances == 4);
     CHECK(tree.vertices.front().position.z == -2.0f);
+}
+
+TEST_CASE("zone vertices: the two buffers hold every field of the prepared vertex between them") {
+    render::ZoneGpuVertex v{};
+    v.position = {1, 2, 3};
+    v.normal = {4, 5};
+    v.uv = {6, 7};
+    v.color = 8;
+    v.uv2 = {9, 10};
+    v.color2 = 11;
+    v.light_or_sway = {12, 13, 14, 15};
+    v.tangent = 16;
+    const render::ZonePlaceVertex place(v);
+    CHECK(place.position == v.position);
+    CHECK(place.uv == v.uv);
+    CHECK(place.light_or_sway == v.light_or_sway);
+    const render::ZoneShadeVertex shade(v);
+    CHECK(shade.normal == v.normal);
+    CHECK(shade.color == v.color);
+    CHECK(shade.uv2 == v.uv2);
+    CHECK(shade.color2 == v.color2);
+    CHECK(shade.tangent == v.tangent);
+    CHECK(sizeof(place) == 36);
 }
 
 TEST_CASE("West Karana: the willow base reaches below the road in local and world space") {
@@ -727,4 +751,189 @@ TEST_CASE("opaque zone cache ordering keeps each chunk's triangles and winding w
     const auto reordered = indices;
     order.optimize_fetch(vertices, indices);
     for (std::size_t i = 0; i < indices.size(); ++i) CHECK(vertices.at(indices[i]).color == reordered[i]);
+}
+
+TEST_CASE("classic canopy layers only masked leaves and preserves their placement colour sources") {
+    auto zone = zone_with(1, 1);
+    zone.draw_objects.clear();
+    auto& tree = zone.objects.at("TREE_ACTORDEF");
+    auto leaves = tree.materials.front();
+    leaves.frames = {"leaves.bmp"};
+    leaves.blend = assets::BlendMode::Masked;
+    tree.materials.push_back(leaves);
+    for (int side = 0; side < 2; ++side) {
+        auto part = tree.parts.front();
+        part.material = 1;
+        part.first_index = 6;
+        part.index_count = 12;
+        if (!side) tree.parts.push_back(part);
+        for (auto v : quad_model(1).vertices) {
+            const float x = 6.f * v.position.x - 3.f;
+            v.position = {side ? x : 0.f, side ? 0.f : x, 4.f + v.position.z};
+            v.uv = {x, v.position.z};
+            tree.vertices.push_back(v);
+        }
+        for (auto i : {0u, 1u, 2u, 0u, 2u, 3u}) tree.indices.push_back((side ? 8u : 4u) + i);
+    }
+    zone.placements.front().vertex_colors.resize(12, 0xff8090a0u);
+    SUBCASE("the second layer uses the existing plant and material paths") {
+        const auto result = render::classic_canopy(tree);
+        REQUIRE(result.sources.size() == 8);
+        REQUIRE(result.mesh.vertices.size() == 20);
+        CHECK(result.mesh.indices.size() == 30);
+        CHECK(result.mesh.vertices.front().normal == tree.vertices.front().normal);
+        for (std::size_t j = 0; j < result.sources.size(); ++j) {
+            const auto& v = result.mesh.vertices[12 + j];
+            REQUIRE(result.sources[j] == 4 + j);
+            CHECK(v.uv == tree.vertices[result.sources[j]].uv);
+            CHECK(glm::length(v.normal) == doctest::Approx(1.f));
+            CHECK(glm::length(glm::vec2(v.position)) < 3.f);
+            CHECK(v.position.z > 4.f);
+            CHECK(v.position.z < 9.f);
+        }
+        auto triangles = [&](bool enabled) {
+            render::ZoneRenderOptions options;
+            options.classic_canopy = enabled;
+            const auto built = render::ZoneRenderer::prepare(zone, options, 16);
+            REQUIRE(built);
+            return render::ZoneRenderer::prepared_counts(*built).triangles;
+        };
+        CHECK(triangles(false) == 6);
+        CHECK(triangles(true) == 10);
+        CHECK(tree.indices.size() == 18);
+        zone.from_eqg = true;
+        CHECK(triangles(true) == 6);
+    }
+    SUBCASE("reject unsupported geometry") {
+        SUBCASE("shared bark vertex") { tree.indices[6] = 0; }
+        SUBCASE("bad vertex") { tree.indices[6] = 99; }
+        SUBCASE("animated texture") { tree.materials.back().frames.push_back("other.bmp"); }
+        SUBCASE("generated tree") { tree.sway_heights = true; }
+        SUBCASE("no bark") { tree.materials.front().frames = {"pot.bmp"}; }
+        CHECK(render::classic_canopy(tree).sources.empty());
+    }
+}
+
+TEST_CASE("classic ground preserves painted paths and skips unrelated surfaces") {
+    using namespace render::zone_surface;
+    CHECK(ground_flags("SGRASS.BMP") == kClassicGround);
+    CHECK(ground_flags("drymud1.bmp") == kClassicGround);
+    CHECK(ground_flags("SPATH45.bmp") == (kClassicGround | kPaintedPath));
+    CHECK(ground_flags("XGrassDirt2.bmp") == (kClassicGround | kPaintedPath));
+    CHECK(ground_flags("dirtfloor.bmp") == 0);
+    CHECK(ground_flags("grasswall.bmp") == 0);
+    CHECK(ground_flags("coble3.bmp") == 0);
+}
+
+TEST_CASE("classic ground contacts encode placed feet and keep the largest contact per cell") {
+    auto zone = zone_with(1, 1);
+    zone.draw_objects.clear();
+    zone.bounds_min = {-16, -16, -10};
+    zone.bounds_max = {16, 16, 30};
+    zone.placements.front().transform[3] = {4, 8, 0, 1};
+    SUBCASE("tree contact with cell offset, height and reach") {
+        const auto image = render::ground_contacts(zone);
+        REQUIRE(image.width == 2);
+        REQUIRE(image.height == 2);
+        REQUIRE(image.mips.size() == 1);
+        const auto& data = image.mips.front();
+        REQUIRE(data.size() == 16);
+        CHECK(data[3] == std::byte{0});
+        CHECK(data[12] == std::byte{64});
+        CHECK(data[13] == std::byte{128});
+        CHECK(data[14] == std::byte{64});
+        CHECK(data[15] == std::byte{115});
+    }
+    SUBCASE("a larger rock wins in either order") {
+        auto rock = zone.placements.front();
+        rock.actor = "ROCK1";
+        rock.transform[0].x = 2.f;
+        zone.objects[rock.actor] = quad_model(1);
+        zone.objects[rock.actor].materials.front().frames = {"stone.bmp"};
+        zone.placements.push_back(rock);
+        const auto image = render::ground_contacts(zone);
+        REQUIRE(image.mips.size() == 1);
+        CHECK(image.mips[0][15] == std::byte{166});
+        std::reverse(zone.placements.begin(), zone.placements.end());
+        CHECK(image.mips == render::ground_contacts(zone).mips);
+    }
+    SUBCASE("no allocation for unsupported placements or extents") {
+        SUBCASE("oversize") { zone.bounds_max.x = 50000; }
+        SUBCASE("outside") { zone.placements.front().transform[3].x = 16.f; }
+        SUBCASE("animated") { zone.object_animations["TREE_ACTORDEF"] = {}; }
+        SUBCASE("replacement") { zone.draw_objects["TREE_ACTORDEF"] = quad_model(1); }
+        SUBCASE("other prop") { zone.objects["TREE_ACTORDEF"].materials.front().frames = {"chair.bmp"}; }
+        CHECK(render::ground_contacts(zone).mips.empty());
+    }
+}
+
+TEST_CASE("classic ground uses a spare data slot only after the original zone textures") {
+    auto zone = zone_with(1, 1);
+    zone.draw_objects.clear();
+    zone.bounds_min = {-16, -16, -10};
+    zone.bounds_max = {16, 16, 30};
+    zone.terrain.push_back(quad_model(1));
+    zone.terrain[0].materials[0].frames = {"grass.tga"};
+    zone.objects.at("TREE_ACTORDEF").materials[0].frames = {"bark.tga"};
+    ByteWriter image;
+    image.zeros(2);
+    image.le<std::uint8_t>(2);
+    image.zeros(9);
+    image.le<std::uint16_t>(2);
+    image.le<std::uint16_t>(2);
+    image.le<std::uint8_t>(24);
+    image.le<std::uint8_t>(0);
+    image.zeros(12);
+    zone.generated_files["grass.tga"] = image.take();
+    zone.generated_files["bark.tga"] = zone.generated_files.at("grass.tga");
+    auto counts = [&](bool enabled, std::uint32_t slots) {
+        render::ZoneRenderOptions options;
+        options.classic_ground = enabled;
+        const auto built = render::ZoneRenderer::prepare(zone, options, slots);
+        REQUIRE(built);
+        return render::ZoneRenderer::prepared_counts(*built);
+    };
+    const auto base = counts(false, 16);
+    CHECK(base.data_textures == 0);
+    const auto full = counts(true, 16);
+    CHECK(full.data_textures == 1);
+    CHECK(full.triangles == base.triangles);
+    const auto tight = counts(true, static_cast<std::uint32_t>(base.textures));
+    CHECK(tight.data_textures == 0);
+    CHECK(tight.out_of_slots == 0);
+    zone.from_eqg = true;
+    CHECK(counts(true, 16).data_textures == 0);
+}
+
+TEST_CASE("classic rail repair separates collapsed sides from the shared top") {
+    std::vector<render::ZoneGpuVertex> vertices(4);
+    vertices[0].position = {0, 0, 2};
+    vertices[1].position = {2, 0, 2};
+    vertices[2].position = {2, 0, 0};
+    vertices[3].position = {2, 1, 2};
+    vertices[0].uv = {0, 0};
+    vertices[1].uv = vertices[2].uv = {0.2f, 0.1f};
+    vertices[3].uv = {0, 1};
+    std::array<std::uint32_t, 6> indices{0, 1, 2, 0, 1, 3};
+    SUBCASE("bevel") {
+        vertices[2].position.y = 1;
+        CHECK(render::repair_timber_uvs(vertices, indices));
+    }
+    SUBCASE("collapsed side") {
+        REQUIRE(render::repair_timber_uvs(vertices, indices));
+        REQUIRE(vertices.size() == 7);
+        CHECK(indices[3] == 0);
+        CHECK(indices[4] == 1);
+        CHECK(vertices[1].uv2 == vertices[1].uv);
+        CHECK(vertices[indices[1]].uv == vertices[indices[2]].uv);
+        CHECK(vertices[indices[1]].uv2 != vertices[indices[2]].uv2);
+        CHECK(vertices[indices[1]].position == vertices[1].position);
+    }
+    SUBCASE("keep original mapping") {
+        SUBCASE("authored side") { vertices[2].uv = {0, 1}; }
+        SUBCASE("flat colour") { vertices[1].uv = vertices[2].uv = {0, 0}; }
+        SUBCASE("diagonal mapping") { vertices[2].uv = {0.4f, 0.2f}; }
+        CHECK_FALSE(render::repair_timber_uvs(vertices, indices));
+        CHECK(vertices.size() == 4);
+    }
 }

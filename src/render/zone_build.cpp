@@ -335,12 +335,13 @@ struct MaterialKey {
     std::uint32_t instanced = 0; // an instanced model's number + 1 (ZoneRenderer::Draw::instanced)
     bool distant = false;        // the land round the zone (render/horizon.h)
     bool land_splat = false;     // ZoneRenderer::Draw::land_splat
+    std::uint32_t ground = 0; // separate terrain from objects sharing its material
     bool in_ground = false;      // with options.ground_layers, only reserves the layer texture's slot (no draw)
     bool operator<(const MaterialKey& o) const {
         return std::tie(blend, eqg, two_sided, front_ccw, frames, delay, multipass, effect, liquid, flame, lod,
-                        instanced, distant, land_splat, in_ground) <
+                        instanced, distant, land_splat, ground, in_ground) <
                std::tie(o.blend, o.eqg, o.two_sided, o.front_ccw, o.frames, o.delay, o.multipass, o.effect, o.liquid,
-                        o.flame, o.lod, o.instanced, o.distant, o.land_splat, o.in_ground);
+                        o.flame, o.lod, o.instanced, o.distant, o.land_splat, o.ground, o.in_ground);
     }
 };
 
@@ -591,6 +592,11 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         bool level, by_edge;
     };
     std::vector<LandTri> land_tris;
+    const auto& pack = assets::texture_overrides();
+    const bool classic_ground = options.classic_ground && !zone.from_eqg && pack.size() == 0;
+    const bool layer_trees = options.classic_canopy && !zone.from_eqg && pack.size() == 0;
+    std::unordered_map<const assets::Mesh*, ClassicCanopy> canopies;
+    std::size_t layered_crowns = 0;
     std::size_t plants = 0;
     // The replacement models (assets/model_overrides.h), drawn instanced: each mesh once, in its own space, with a
     // transform for each of its placements (GpuInstance). Kept apart from `vertices` and `by_material` until the end.
@@ -667,7 +673,8 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     std::map<MaterialKey, std::set<std::string>> layered_grounds; // ZoneDraw::ground_layers, with the layers' textures
     auto append = [&](const assets::Mesh& mesh, const glm::mat4& transform, const std::vector<std::uint32_t>& colors,
                       bool region, bool plant, const std::vector<std::uint8_t>* liquid = nullptr,
-                      std::uint32_t instanced = 0, const TerrainLevels* terrain = nullptr) {
+                      std::uint32_t instanced = 0, const TerrainLevels* terrain = nullptr,
+                      std::span<const std::uint32_t> sources = {}) {
         std::vector<ZoneGpuVertex>& out = instanced ? model_vertices : vertices;
         auto& out_by_material = instanced ? model_by_material : by_material;
         auto base = static_cast<std::uint32_t>(out.size());
@@ -686,7 +693,10 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             n = glm::dot(n, n) > 0.0f ? glm::normalize(n) : glm::vec3(0, 0, 1);
             g.set_normal(n);
             g.uv = v.uv;
-            g.color = i < colors.size() ? colors[i] : v.color;
+            // A vertex added to a layered crown takes its source's placement colour.
+            const auto original = mesh.vertices.size() - sources.size();
+            const auto source = i < original ? i : sources[i - original];
+            g.color = source < colors.size() ? colors[source] : v.color;
             g.uv2 = v.uv2;
             g.color2 = v.color2;
             if (any_mpl) {
@@ -764,21 +774,24 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             if (region && empty_tile_overlay(zone, m)) continue;
             if (!instanced && static_cast<Pass>(state.pass) == Pass::Blended &&
                 (alpha_bases.empty() || alpha_bases.back() != base)) alpha_bases.push_back(base);
-            // Without layers `details` has no materials either: a reference to one is taken with layers alone, or the
-            // compiler may read it ahead of the test (Apple's does).
-            const bool ground_shows_layers = !details.triangles.empty() && details.materials[part.material].in_ground;
+            // Placed objects and ground without layers have no details: even a reference into the empty list is undefined
+            // (Apple Clang reads in_ground through it before the test, and crashes).
+            const MaterialDetails* const material_details =
+                details.triangles.empty() ? nullptr : &details.materials[part.material];
+            const bool ground_shows_layers = material_details && material_details->in_ground;
             std::set<std::string> shown_layers;
-            if (ground_shows_layers) {
-                const MaterialDetails& material_details = details.materials[part.material];
-                for (const std::size_t b : material_details.order)
-                    shown_layers.insert(m.detail_layers[material_details.batches[b].layer].texture);
-            }
+            if (ground_shows_layers)
+                for (const std::size_t b : material_details->order)
+                    shown_layers.insert(m.detail_layers[material_details->batches[b].layer].texture);
             MaterialKey key{m.frames, m.frame_delay_ms, m.blend, m.two_sided, mesh.front_ccw, m.eqg_shader,
                             region && options.multipass_lighting && has_mpl_triple(mesh, m),
                             mode_of(m.eqg_shader) == kWater ? assets::eqg::water_material_key(m.effect) : effect_key(m.effect)};
             if (m.eqg_shader == assets::EqgShader::Water) key.liquid = static_cast<std::uint8_t>(Liquid::Water);
             key.flame = !region && assets::flame_material_hue(m) != assets::FlameHue::None;
             key.instanced = instanced;
+            if (classic_ground && region && part.solid && m.eqg_shader == assets::EqgShader::None &&
+                m.blend == assets::BlendMode::Opaque && m.frames.size() == 1 && m.effect.textures.empty())
+                key.ground = zone_surface::ground_flags(m.frames.front());
             if (part.lod_far > 0.0f) {
                 key.lod.near = part.lod_near;
                 key.lod.far = part.lod_far;
@@ -1103,9 +1116,21 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             continue;
         }
         const auto base = vertices.size();
-        append(it->second, p.transform, p.vertex_colors, false, is_plant(p.actor, it->second));
+        const bool plant = is_plant(p.actor, it->second);
+        if (layer_trees && plant && !willow) {
+            auto [entry, fresh] = canopies.try_emplace(&it->second);
+            if (fresh) entry->second = classic_canopy(it->second);
+            const auto& canopy = entry->second;
+            if (!canopy.sources.empty()) {
+                append(canopy.mesh, p.transform, p.vertex_colors, false, true, nullptr, 0, nullptr, canopy.sources);
+                ++layered_crowns;
+                continue;
+            }
+        }
+        append(it->second, p.transform, p.vertex_colors, false, plant);
         if (willow) extend_willow_base(std::span(vertices).subspan(base), p.transform[3].z);
     }
+    if (layered_crowns) log::info("zone renderer: {} layered tree crowns", layered_crowns);
     if (plants) log::info("zone renderer: {} plants sway in the wind", plants);
     if (missing_objects) log::warn("{} placements name objects the zone does not define", missing_objects);
     if (replaced_objects)
@@ -1555,7 +1580,6 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     // instanced models' in their own space (zone.vert turns them with the placement).
     // Pack maps resolve during texture decoding below, so an active pack keeps the full path. Otherwise only
     // vertices used by a native normal map need a tangent, even in a zone with millions of other corners.
-    const auto& pack = assets::texture_overrides();
     const bool pack_maps = options.material_maps && pack.material_maps() && pack.size() != 0;
     const auto add_tangents = [&](std::span<ZoneGpuVertex> verts, const auto& lists) {
         if (verts.empty() || !assets::mesh_tangents_enabled()) return;
@@ -1921,6 +1945,15 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (d.mode == kClassic && d.pass == Pass::Opaque && d.alpha_ref <= 0 && d.liquid == Liquid::None &&
             d.instanced == 0 && !d.moving && key.frames.size() == 1 && zone_surface::natural_ground(key.frames.front()))
             d.surface |= zone_surface::kNaturalGround;
+        if ((options.classic_detail || options.classic_relief) && !zone.from_eqg && pack.size() == 0 &&
+            key.eqg == assets::EqgShader::None && d.lit && d.pass == Pass::Opaque && d.alpha_ref <= 0 &&
+            d.liquid == Liquid::None && (!d.instanced || models[d.instanced - 1].static_prop) && !d.distant &&
+            !d.flame && key.frames.size() == 1 && d.frame_slots.front() != 0 && d.maps == 0 &&
+            look.detail_layers.empty() && (d.surface & ~zone_surface::kNaturalGround) == 0)
+            d.surface |= zone_surface::classic_surface_flags(key.frames.front(), options.classic_detail,
+                                                             options.classic_relief);
+        if (key.ground && !d.distant && d.lit && d.liquid == Liquid::None && d.alpha_ref <= 0 &&
+            d.pass == Pass::Opaque && d.frame_slots.front() != 0) d.surface |= key.ground;
         if (d.pass == Pass::Opaque && !d.flame && !d.distant && !d.land_trees && d.alpha_ref > 0.0f &&
             d.frame_delay_ms && d.frame_slots.size() > 1) {
             const auto first = d.frame_slots.front();
@@ -1941,6 +1974,9 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             drop_empty_leaf_triangles(vertices, list, prep.images[d.frame_slots.front()].image, d.alpha_ref);
             d.index_count = static_cast<std::uint32_t>(list.size());
         }
+        if (!d.instanced && (d.surface & (zone_surface::kTimber | zone_surface::kStone)) == zone_surface::kTimber &&
+            repair_timber_uvs(vertices, list))
+            d.surface |= zone_surface::kTimberUV;
         indices.insert(indices.end(), list.begin(), list.end());
         const std::set<std::string>* layer_names = nullptr;
         if (const auto layered = layered_grounds.find(key); layered != layered_grounds.end())
@@ -1953,6 +1989,23 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     for (std::size_t i = 0; i < prep.draws.size(); ++i)
         if (const std::set<std::string>* names = draw_layer_names[i])
             for (const std::string& name : *names) prep.draws[i].layer_slots.push_back(layer_slots.at(name));
+    // Reserve the optional contact grid only after every authored texture has a slot.
+    if (classic_ground && prep.images.size() < max_images &&
+        std::any_of(prep.draws.begin(), prep.draws.end(), [](const Draw& d) {
+            return (d.surface & zone_surface::kClassicGround) != 0;
+        })) {
+        auto contacts = ground_contacts(zone);
+        if (!contacts.mips.empty()) {
+            const auto slot = static_cast<std::uint32_t>(prep.images.size());
+            for (auto& d : prep.draws) {
+                if (!(d.surface & zone_surface::kClassicGround)) continue;
+                d.extra_slots[2] = slot;
+                d.extra4 = glm::vec4(zone.bounds_min, zone.bounds_max.z - zone.bounds_min.z);
+            }
+            log::info("classic ground: {} x {} contact grid", contacts.width, contacts.height);
+            keep_image(std::move(contacts), TextureUse::Data);
+        }
+    }
     if (prep.streaming) {
         auto& stream = *prep.streaming;
         stream.limit = limit;

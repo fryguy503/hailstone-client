@@ -81,6 +81,38 @@ TEST_CASE("Zone draw plan: neighbouring chunks in view join into one run, and pl
     CHECK(runs[1].triangles() == 4);
 }
 
+TEST_CASE("Zone draw plan: the cut-outs' runs go into bands by distance, neighbours in a band joined") {
+    std::vector<ZoneDraw> draws{draw(ZonePass::Opaque), draw(ZonePass::Opaque)};
+    std::vector<ZoneChunk> chunks{chunk(0, 0, 3, 900), chunk(0, 3, 3, 10),  chunk(0, 6, 3, 20),
+                                  chunk(0, 9, 3, 200), chunk(0, 12, 3, 30), chunk(1, 15, 3, 40),
+                                  chunk(1, 18, 3, -500)};
+    draws[0].chunk_count = 5;
+    draws[1].first_chunk = 5;
+    draws[1].chunk_count = 2;
+    ZoneBandRuns bands;
+    std::vector<std::uint32_t> kept;
+    for (const auto& d : draws)
+        zone_band_runs(d, chunks, {}, {}, glm::vec3(0.0f), [&](const ZoneChunk& c) {
+            if (c.index_count != 0) kept.push_back(c.first_index); // each chunk is asked about once
+            return c.first_index != 12;
+        }, bands);
+    CHECK(kept == std::vector<std::uint32_t>{0, 3, 6, 9, 12, 15, 18});
+    REQUIRE(bands[0].size() == 2);
+    CHECK(bands[0][0].draw == &draws[0]);
+    CHECK(bands[0][0].run.first_index == 3);
+    CHECK(bands[0][0].run.index_count == 6);
+    CHECK(bands[0][1].draw == &draws[1]); // end to end in the buffer, but another material
+    CHECK(bands[0][1].run.first_index == 15);
+    REQUIRE(bands[1].size() == 1);
+    CHECK(bands[1][0].run.first_index == 9);
+    REQUIRE(bands[2].size() == 1);
+    CHECK(bands[2][0].run.first_index == 18);
+    REQUIRE(bands[3].size() == 1);
+    CHECK(bands[3][0].run.first_index == 0);
+    ZoneChunk around = chunk(0, 0, 3, -1);
+    CHECK(zone_cutout_band(around, glm::vec3(0.0f)) == 0); // the eye inside its box
+}
+
 TEST_CASE("Zone draw plan: a ground block at a coarser level draws that level's indices") {
     ZoneDraw d = draw(ZonePass::Opaque);
     d.first_chunk = 0;

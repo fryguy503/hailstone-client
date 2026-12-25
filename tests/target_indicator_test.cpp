@@ -165,3 +165,34 @@ TEST_CASE("target indicator: the glow") {
     CHECK(game::target_ring_core_boost(100) == doctest::Approx(1.4f));
     CHECK(game::target_ring_core_boost(500) == doctest::Approx(1.4f));
 }
+
+TEST_CASE("target ring: the ground paints it only where all of it lies on ground near the feet") {
+    render::TargetRing ring;
+    ring.feet = {10.0f, 20.0f, 5.0f};
+    ring.radius = 3.0f;
+    ring.width = 0.2f;
+    const auto on = [&](auto&& height) {
+        return render::ring_on_ground(ring, [&](const glm::vec3& at) -> std::optional<float> {
+            CHECK(at.z > ring.feet.z); // asked from the top of the ring's height range
+            const std::optional<float> z = height(at.x - ring.feet.x, at.y - ring.feet.y);
+            return z && *z <= at.z ? z : std::nullopt;
+        });
+    };
+    using Height = std::optional<float>;
+    const auto level = [](float, float) -> Height { return 5.0f; };
+    CHECK(on(level));
+    CHECK(on([](float x, float) -> Height { return 5.0f + 0.4f * x; }));            // a slope
+    CHECK_FALSE(on([](float x, float) -> Height { return 5.0f + 1.9f * x; }));      // too steep for the decal's ground
+    CHECK_FALSE(on([](float x, float) -> Height { return x > 2.0f ? -40.0f : 5.0f; })); // a ledge
+    CHECK_FALSE(on([](float x, float) -> Height { return x > 2.0f ? Height{} : 5.0f; })); // a hole
+    CHECK_FALSE(on([](float x, float) -> Height { return x > 2.0f ? 6.5f : 5.0f; })); // a step taller than it is wide
+    CHECK_FALSE(on([](float, float) -> Height { return -3.0f; }));                  // in the air
+    // The sweep on a new target reaches further out.
+    const auto near_ledge = [](float x, float) -> Height { return x > 4.5f ? -40.0f : 5.0f; };
+    CHECK(on(near_ledge));
+    ring.flash = 0.5f;
+    CHECK_FALSE(on(near_ledge));
+    ring.flash = 0.0f;
+    ring.xray = 0.2f; // the hidden part shows through: only the decal draws that
+    CHECK_FALSE(on(level));
+}

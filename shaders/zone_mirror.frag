@@ -11,8 +11,8 @@ layout(location = 2) in float v_height;
 layout(location = 0) out vec4 result;
 
 void main() {
-    vec3 albedo = texture(ZONE_TEXTURE(nonuniformEXT(uint(pc.plane_slot.y))), v_uv).rgb;
-    if (v_height < 0) discard;
+    vec3 albedo = ZONE_SAMPLE(uint(pc.plane_slot.y), v_uv).rgb;
+    if (v_height < 0.0) discard;
     vec3 light = pc.daylight.rgb * mix(vec3(0.4), v_color, 0.6);
     result = vec4(albedo * albedo * light * 0.25, 1.0);
 }

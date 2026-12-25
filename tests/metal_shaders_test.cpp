@@ -68,6 +68,20 @@ TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arra
     CHECK(descriptor("hs_smaa_weights_ultra_frag", 0, 0).count == 1);
 }
 
+// Only Metal's library takes them: the installed SPIR-V, whose hash finds them, stays in 32 bits.
+TEST_CASE("Metal's colour shaders are the 16-bit builds") {
+    for (const auto* name : {"hs_post_frag", "hs_post_fused_frag", "hs_bloom_down_comp", "hs_bloom_up_comp",
+                             "hs_fsr_easu_frag", "hs_fsr_rcas_frag", "hs_tile_zone_frag", "hs_tile_zone_light_frag",
+                             "hs_motion_zone_frag", "hs_tile_object_frag", "hs_object_solid_frag", "hs_actor_frag"}) {
+        CAPTURE(name);
+        CHECK(shader_named(name).half);
+    }
+    for (const auto* name : {"hs_zone_vert", "hs_zone_depth_frag", "hs_atmosphere_frag", "hs_imgui_frag"}) {
+        CAPTURE(name);
+        CHECK_FALSE(shader_named(name).half);
+    }
+}
+
 TEST_CASE("Metal solid scenery needs neither of the scene copies used by water") {
     for (std::uint32_t binding : {1u, 2u}) {
         CHECK_NOTHROW(descriptor("hs_zone_frag", 2, binding));

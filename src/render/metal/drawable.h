@@ -1,0 +1,17 @@
+#pragma once
+
+// The display's images on Metal can only be drawn into, so that they reach the display compressed. A screenshot copies
+// one: the frame it is taken in asks for an image that can be read (VkContext::begin_frame_commands).
+
+#include <cstdint>
+
+#include <volk.h>
+
+namespace hailstone::render::metal {
+
+// Whether the images acquired from now on can be copied.
+void read_drawable(VkSwapchainKHR chain, bool wanted);
+// Whether the acquired image `index` can be.
+bool drawable_readable(VkSwapchainKHR chain, std::uint32_t index);
+
+} // namespace hailstone::render::metal

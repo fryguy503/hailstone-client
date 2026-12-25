@@ -22,6 +22,7 @@
 #include "render/scene_options.h"
 #include "render/shadows.h"
 #include "render/weather_look.h"
+#include "render/zone_build.h"
 
 namespace hailstone::render {
 namespace {
@@ -59,6 +60,14 @@ Frustum shadow_volume(const glm::mat4& view, const ShadowRect& clip, std::uint32
 
 void PortableEffects::set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint) {
     zone_effects_ = pack_zone_post_effects(levels, tint);
+}
+
+void PortableEffects::set_land(const std::shared_ptr<const HorizonBuild>& land) {
+    if (land == land_) return;
+    land_ = land;
+    zone_fog_field_ = land ? zone_fog_field(land->field) : ZoneFogField{};
+    zone_fog_shape_ = zone_fog_shape(zone_fog_field_);
+    ++zone_fog_.revision;
 }
 
 void PortableEffects::prepare_sky(const PortableSkyFrame& frame, const PortableZone& zone, const FlyCamera& camera,
@@ -207,6 +216,18 @@ const rhi::Effects* PortableEffects::compose(
             }
         }
         if (options.quality.world_light) p.sun[3] = 1.0f;
+        if (atmosphere.edge_fog && zone_fog_field_.valid()) {
+            const auto pushes = zone_fog_pushes(
+                zone_fog_shape_, zone_fog_view(zone_fog_field_, camera.view(), camera.position, light, seconds),
+                {ao.tan_half_x, ao.tan_half_y}, {p.depth[0], p.depth[1]}, f);
+            zone_fog_.field = zone_fog_field_.texels.data();
+            zone_fog_.width = static_cast<std::uint32_t>(zone_fog_field_.nx);
+            zone_fog_.height = static_cast<std::uint32_t>(zone_fog_field_.ny);
+            static_assert(sizeof(zone_fog_.march) == sizeof(pushes.march));
+            std::memcpy(zone_fog_.march, &pushes.march, sizeof(pushes.march));
+            write(zone_fog_.over, pushes.over);
+            effects_.zone_fog = &zone_fog_;
+        }
     }
 
     // World geometry is culled again from each pass's viewpoint. Reuse the
@@ -461,7 +482,10 @@ void PortableEffects::atlas_shadows(SceneLighting& lighting) const {
         to_atlas[3][1] = 2.0f * corner.y - 0.5f;
         cascades.view_proj[c] = to_atlas * a.cascades.view_proj[c];
     }
+    // The daylight fill (render/daylight_fill.h) was applied before compose placed the cascades: its softer shadows stay.
+    const float fill = lighting.shadow_params.w;
     set_shadows(lighting, cascades, 2 * a.tile, a.camera, a.forward);
+    lighting.shadow_params.w = fill;
 }
 
 } // namespace hailstone::render

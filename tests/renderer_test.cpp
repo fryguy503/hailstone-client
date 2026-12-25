@@ -3178,3 +3178,62 @@ TEST_CASE("Renderer: /debug_framedump asks the module for the next frame alone a
     CHECK(pixels[2] == 3.0f); // the second row, past the first's unused float
     CHECK(pixels[3] == 4.0f);
 }
+
+TEST_CASE("Portable renderer zone: the land round the zone is in the module's runs once it shows") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.name = "plain";
+    zone.bounds_min = {-1024, -1024, 0};
+    zone.bounds_max = {1024, 1024, 0};
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(4);
+    mesh.vertices[0].position = zone.bounds_min;
+    mesh.vertices[1].position = {1024, -1024, 0};
+    mesh.vertices[2].position = zone.bounds_max;
+    mesh.vertices[3].position = {-1024, 1024, 0};
+    for (auto& v : mesh.vertices) v.uv = glm::vec2(v.position) / 64.0f;
+    mesh.indices = {0, 1, 2, 2, 3, 0};
+    mesh.parts.push_back({0, 6, 0});
+    mesh.materials.emplace_back().frames = {"ground.bmp"}; // absent from the zone: slot 0 drawn
+    render::ZoneRenderOptions options;
+    bool told = false;
+    options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& land) { told = land != nullptr; };
+    render::PortableZone scene(renderer, zone, &options);
+    REQUIRE(scene.draws_itself());
+    CHECK(told);
+    REQUIRE(scene.horizon_build());
+
+    render::SceneLighting lighting{};
+    lighting.params.x = 1.0f;
+    render::PortableZoneScene frame;
+    frame.lighting = &lighting;
+    frame.modern = true;
+    frame.depth_prepass = true;
+    glm::mat4 vp(1.0f); // the whole of the land in view
+    vp[0][0] = vp[1][1] = 1.0f / 20000.0f;
+    vp[2][2] = 1.0f / 40000.0f;
+    vp[3][2] = 0.5f;
+    frame.view_proj = vp;
+    const auto splatted = [](const auto& z, const auto& range) {
+        return std::any_of(z.runs + range.first, z.runs + range.first + range.count, [](const ZoneRun& run) {
+            render::ZonePush push;
+            std::memcpy(&push, run.push, sizeof(push));
+            return (push.tex2.z & render::zone_flags::kLandSplat) != 0u;
+        });
+    };
+    const auto* z = scene.finish(frame);
+    REQUIRE(z);
+    CHECK(z->opaque.count == 1); // the floor alone
+    CHECK(z->depth.count == 1);
+    scene.set_distant(true);
+    z = scene.finish(frame);
+    REQUIRE(z);
+    CHECK(z->opaque.count > 1);
+    CHECK(z->depth.count > 1);
+    CHECK(splatted(*z, z->opaque));
+    scene.set_distant(false);
+    z = scene.finish(frame);
+    REQUIRE(z);
+    CHECK(z->opaque.count == 1);
+}

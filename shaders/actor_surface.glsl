@@ -8,10 +8,30 @@ struct ActorSurface {
     vec4 uv_u;  // flags 256: its texture coordinates' transform, row by row
     vec4 uv_v;
 };
+#ifdef HAILSTONE_OPENGL
+// OpenGL 3.3 and WebGL 2 have no storage buffers: the module binds each draw's surface and lamp record in Instances
+// and only SceneLighting in Lighting.
+struct ActorLampRecord {
+    uvec4 header;
+    vec4 harmonics[9];
+    uvec4 lamps[4];
+    vec4 shares[4];
+};
+layout(std140) uniform Instances {
+    ActorSurface actor_surface;
+    ActorLampRecord actor_lamp;
+};
+layout(std430, set = 0, binding = 1) readonly buffer Lighting {
+    SCENE_LIGHTING_FIELDS
+} lighting;
+#define ACTOR_SURFACE(i) actor_surface
+#else
 layout(std430, set = 0, binding = 1) readonly buffer Lighting {
     SCENE_LIGHTING_FIELDS
     ActorSurface surfaces[];
 } lighting;
+#define ACTOR_SURFACE(i) lighting.surfaces[i]
+#endif
 #endif
 
 // Additional scattered sunlight, in linear space. The softer materials
@@ -58,7 +78,7 @@ float actor_sky_weight(ActorSurface surface, float gloss, float pack_roughness, 
 #ifndef __cplusplus
 #include "actor_textures.glsl"
 float actor_shadow_alpha(ACTOR_MAP image, uint index, vec2 uv) {
-    ActorSurface surface = lighting.surfaces[index];
+    ActorSurface surface = ACTOR_SURFACE(index);
     if ((surface.slots.z & (64u | 1024u)) != 0u) return 1.0;
     // The animated tint multiplies both alpha and the threshold in actor.frag. Hidden parts are skipped on CPU.
     return texture(ACTOR_SAMPLED(image), actor_alpha_uv(surface, uv, lighting.time.w)).a;

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "game/spell_slot_colors.h"
@@ -22,6 +23,10 @@ struct SpellDisplayContext {
     const mechanics::Character* character = nullptr;
     std::int32_t player_level = 1;
     std::uint8_t player_class = 0;
+    // Hailstone: the level the player gets the spell at as the client answers it elsewhere (the spell book;
+    // GameConnection::spell_level_needed, a server plugin's answer on a multiclass server). nullopt: the spell's own
+    // byte for player_class, as SetSpell reads it.
+    std::optional<std::uint8_t> level_needed;
     std::function<std::string(std::uint32_t id, std::uint32_t type)> db_string;
     bool show_spell_descriptions = true; // eqclient.ini Defaults/ShowSpellDescriptions
     bool show_extended_spell_data = false;

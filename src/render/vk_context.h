@@ -20,12 +20,14 @@
 
 #include "platform/window_vulkan.h"
 #include "render/ao_view.h"
+#include "render/bloom_compute.h"
 #include "render/scene_options.h"
 #include "render/device_status.h"
 #include "render/render_quality.h"
 #include "render/debug_labels.h"
 #include "render/frame_gen.h"
 #include "render/frame_gen_logic.h"
+#include "render/frame_waits.h"
 #include "core/profile.h"
 #include "render/gpu_timer.h"
 #include "render/graphics_tier.h"
@@ -36,6 +38,7 @@
 #include "render/post_settings.h"
 #include "render/readback.h"
 #include "render/retire_queue.h"
+#include "render/rhi.h"
 #include "render/scene_helpers.h"
 #include "render/shadows.h"
 #include "render/smaa.h"
@@ -103,6 +106,8 @@ struct DeviceCaps {
 // kMinRenderScale..1):
 // each side rounded, at least one pixel.
 VkExtent2D scaled_extent(VkExtent2D view, float scale);
+// `scene` large enough for an upscaler that enlarges each side at most `most` times (0: any) to fill `view`.
+VkExtent2D at_most_upscaled(VkExtent2D scene, VkExtent2D view, float most);
 // The sun shafts' images: a quarter of the scene's size on each side, at least one texel.
 VkExtent2D shafts_extent(VkExtent2D scene);
 
@@ -160,6 +165,9 @@ struct FrameInfo {
     // Set before begin_scene only when begin_translucent will run and no
     // water reads the opaque colour. Keep the MSAA samples until then.
     bool depth_only_snapshot = false;
+    // Set before begin_translucent when nothing drawn after it reads the copies: no water, flame, particle or spell in
+    // view. A GPU with tile memory then goes on without the split (tile_part::kMergedPasses).
+    bool snapshot_unread = false;
 };
 
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
@@ -294,6 +302,17 @@ public:
     // it is drawn without the temporal upscaler (FSR 1 below a render scale of 1) and the history is dropped. Call
     // before begin_overlay.
     void set_temporal_view(const glm::mat4& view, const glm::mat4& proj) { temporal_view_ = TemporalView{view, proj}; }
+    // The target rings the ground's own shaders paint in this frame (shaders/ground_rings.glsl), in place of
+    // TargetRingRenderer and the split it needs. Call before begin_scene, each frame that has any. False, and none are
+    // painted, where those shaders are not built for it or there are too many.
+    static constexpr std::size_t kMaxGroundRings = 6;
+    bool set_ground_rings(std::span<const rhi::Ring> rings) {
+        ground_ring_count_ = 0;
+        if (scene_motion() || rings.size() > kMaxGroundRings || !draws_tile_part(tile_part::kMergedPasses)) return false;
+        std::ranges::copy(rings, ground_rings_.begin());
+        ground_ring_count_ = rings.size();
+        return true;
+    }
     // A fixed frame time for FSR 3.1 in place of the wall clock's (the viewer's --frame-dt).
     void set_temporal_frame_seconds(float seconds) { temporal_frame_seconds_ = seconds; }
     // Drops the history at the next frame: what it holds is no longer on the screen (a new zone).
@@ -340,6 +359,9 @@ public:
     // secondary buffer.
     PassCounters& pass_counters() { return pass_counters_; }
     std::span<const GpuSection> gpu_sections() const { return gpu_sections_; }
+    // How long the frames wait for the GPU and for the display as they begin, and how the swapchain presents.
+    const FrameWaits& frame_waits() const { return frame_waits_; }
+    const char* present_mode() const { return present_mode_; }
     std::uint64_t gpu_sections_serial() const { return gpu_sections_serial_; }
     // The real frames presented so far and when the last one's vkQueuePresentKHR returned (frame generation's
     // in-between frames not counted): --bench times frames from one present to the next (app/frame_bench.h).
@@ -599,16 +621,20 @@ private:
     static constexpr VkFormat kSmaaWeightsFormat = VK_FORMAT_R8G8B8A8_UNORM;
     std::array<VkFormat, 3> scene_color_formats_{kSceneFormat, kMotionFormat, kReactiveFormat};
     // The temporal block the scene shaders read (shadow_set() binding 5, shaders/motion.glsl), written into the
-    // frame's commands by begin_scene.
+    // frame's commands by begin_scene. Its end is the ground's rings (shaders/ground_rings.glsl).
     struct TemporalBlock {
         glm::mat4 view_proj{1.0f};      // this frame's, unjittered
         glm::mat4 prev_view_proj{1.0f}; // the last frame's, unjittered (this frame's when there is no history)
         glm::vec4 info{0.0f};           // x: 1 when the motion attachments are drawn
+        glm::vec4 ring_info{0.0f};      // x: how many rings
+        std::array<rhi::Ring, kMaxGroundRings> rings{};
     };
+    std::array<rhi::Ring, kMaxGroundRings> ground_rings_{};
+    std::size_t ground_ring_count_ = 0;  // set_ground_rings', this frame's
+    bool ground_rings_written_ = false;  // the block holds rings: a frame without any clears it
     VkBuffer temporal_buffer_ = VK_NULL_HANDLE;
     VmaAllocation temporal_alloc_ = VK_NULL_HANDLE;
     void write_temporal_block(VkCommandBuffer cmd);
-    static constexpr std::uint32_t kBloomLevels = 6; // 1/2 .. 1/64 of the screen
 
     struct Readback {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -662,7 +688,11 @@ private:
     void create_post_pipeline(const std::filesystem::path& shader_dir);
     void write_post_descriptors();
     void destroy_post_pipeline();
-    void draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y);
+    // `fused`: the fog alone is made; the final pass and the bloom lay it over what they read. Returns the view depth
+    // up to which nothing is fogged.
+    float draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y, bool fused);
+    // The final pass's shader: on a GPU with tile memory the one that can lay the zone's fog over the scene.
+    const char* post_shader() const;
     void draw_bloom(VkCommandBuffer cmd);
     // The sky cover, then the march over it (shaders/sky_cover.frag, sun_shafts.frag); the depth readable.
     void draw_sun_shafts(VkCommandBuffer cmd, const SunShafts& shafts);
@@ -852,6 +882,10 @@ private:
     void run_provider(VkCommandBuffer cmd, const FrameInfo& frame, const Image& depth, bool keep, std::uint32_t phases,
                       float near_plane, float far_plane, float fov_y, float exposure, float sharpness,
                       std::chrono::steady_clock::time_point now);
+    // The in-between frame from the upscaler (UpscalerProvider::interpolate) into generated_; false: from frame_gen_.
+    bool provider_in_between(VkCommandBuffer cmd, std::uint32_t slot);
+    // The scene's size for the view's under `options` and the upscaler that runs.
+    VkExtent2D scene_size(const SceneOptions& options) const;
     // Frame generation (frame_gen_active()): the two pictures without the UI (this frame's is pictures_[picture_index_],
     // the last one's the other), the in-between frame, and the UI's image (the window's size, the swapchain's format)
     // that the overlay pass draws into instead of the swapchain; end_frame composites them (finish_frame_gen).
@@ -879,6 +913,7 @@ private:
     bool frame_gen_requested_ = false; // SceneOptions::frame_gen as asked (scene_options_ drops it under FSR 1)
     FrameGenStats fg_stats_;           // counters and the last measurements (frame_gen_stats fills in the rest)
     const char* present_mode_ = "";    // the swapchain's present mode
+    std::string presentation_logged_;  // the present mode and setting last told in the log
     // Two timestamps per frame in flight round finish_frame_gen's GPU work (none where the device cannot time).
     VkQueryPool fg_queries_ = VK_NULL_HANDLE;
     float timestamp_period_ns_ = 0.0f;  // VkPhysicalDeviceLimits::timestampPeriod, 0: no timestamps
@@ -887,6 +922,7 @@ private:
     // The passes' timestamps (gpu_mark): kMaxGpuMarks + 1 a frame in flight, the first the frame's start.
     VkQueryPool gpu_queries_ = VK_NULL_HANDLE;
     bool time_frame_waits_ = false;
+    FrameWaits frame_waits_;
     bool gpu_timing_ = false;
     bool gpu_queries_failed_ = false; // the pool could not be made: no pass timing
     std::uint32_t timestamp_bits_ = 0; // the queue family's timestampValidBits
@@ -985,14 +1021,13 @@ private:
     VkPipelineLayout zone_fog_up_layout_ = VK_NULL_HANDLE;
     VkPipeline zone_fog_up_pipeline_ = VK_NULL_HANDLE;
     Texture zone_fog_texture_;
-    glm::vec4 zone_fog_grid_{0.0f};  // the field's corner, 1 / its size
-    glm::vec2 zone_fog_floor_{0.0f}; // its lowest floor, the floors' range
-    ZoneFogClear zone_fog_clear_;    // how far round a point it has none
+    ZoneFogShape zone_fog_shape_;
     // The bloom passes read through the AO's set layout (one sampler): set 0 the scene, set i + 1 level i.
     std::array<VkDescriptorSet, kBloomLevels + 1> bloom_sets_{};
     VkPipelineLayout bloom_layout_ = VK_NULL_HANDLE;
     VkPipeline bloom_down_pipeline_ = VK_NULL_HANDLE;
     VkPipeline bloom_up_pipeline_ = VK_NULL_HANDLE;
+    std::unique_ptr<BloomCompute> bloom_compute_; // on a GPU with tile memory (tile_part::kMergedPasses)
     std::uint32_t post_frame_ = 0; // the dither's frame index
     // FSR 1 (upscaling()): post.frag into upscale_source_, fsr_easu.frag up into upscaled_, fsr_rcas.frag into the
     // swapchain; the two read through the AO's set layout.

@@ -95,6 +95,10 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
     };
     line("renderer %s, zone %s, %zu spawns", r.renderer.empty() ? "?" : r.renderer.c_str(),
          r.zone.empty() ? "none" : r.zone.c_str(), r.spawns);
+    if (!r.present_mode.empty())
+        line("present mode %s; a frame waits %.2f ms for the GPU and %.2f ms for the display (mean of the last frames)",
+             r.present_mode.c_str(), static_cast<double>(r.waits.gpu_mean_ms),
+             static_cast<double>(r.waits.display_mean_ms));
     if (r.frame_ms.empty()) {
         lines.emplace_back("no frames measured yet");
         return lines;
@@ -199,8 +203,11 @@ std::vector<std::string> present_report_lines(const render::PresentStats& p) {
     return lines;
 }
 
-std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, std::size_t spawns) const {
+std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, std::size_t spawns,
+                                        std::string_view present_mode, const render::FrameWaits& waits) const {
     PerfReport r;
+    r.present_mode = present_mode;
+    r.waits = waits;
     r.renderer = std::move(renderer);
     r.zone = std::move(zone);
     r.spawns = spawns;

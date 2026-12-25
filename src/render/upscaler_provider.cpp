@@ -299,6 +299,7 @@ bool UpscalerProvider::instance_requirements(std::vector<std::string>& extension
     const char* const* names = nullptr;
     std::uint32_t count = 0;
     min_api_version = 0;
+    if (built_in()) return true; // its renderer has what it needs
     if (!guarded("instance_requirements", [&] {
             return table_->instance_requirements(&host_, &names, &count, &min_api_version) != 0;
         }))
@@ -312,6 +313,7 @@ bool UpscalerProvider::device_requirements(VkInstance instance, VkPhysicalDevice
     const char* const* names = nullptr;
     std::uint32_t count = 0;
     DeviceFeatures asked;
+    if (built_in()) return true;
     if (!guarded("device_requirements", [&] {
             return table_->device_requirements(&host_, instance, physical, &names, &count, &asked.f2) != 0;
         }))

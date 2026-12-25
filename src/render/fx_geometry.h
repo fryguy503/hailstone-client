@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -26,6 +28,10 @@ struct FireSource {
 // The fire pass's choice (render/fire_renderer.h): a flame within `range` of `eye` and not wholly behind it in
 // `view_proj` (its quad reaches at most 1.8 heights and its width out from its foot).
 bool fire_in_view(const FireSource& f, const glm::mat4& view_proj, const glm::vec3& eye, float range);
+inline bool any_fire_in_view(std::span<const FireSource> fires, const glm::mat4& view_proj, const glm::vec3& eye,
+                             float range) {
+    return std::ranges::any_of(fires, [&](const FireSource& f) { return fire_in_view(f, view_proj, eye, range); });
+}
 // The water's reflection at `height` (ZoneRenderer::prepare_reflection) takes a flame whose quad (fire.vert's, up to
 // 1.7 heights) reaches above the water; fire.frag cuts what lies under it.
 inline bool fire_reflected(const FireSource& f, float height) { return f.base.z + f.height * 1.7f > height; }

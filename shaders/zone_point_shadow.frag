@@ -23,7 +23,7 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_light;
 
 void main() {
-    if (pc.params.x > 0.0 && texture(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv).a < pc.params.x) discard;
+    if (pc.params.x > 0.0 && ZONE_SAMPLE(pc.tex.x, v_uv).a < pc.params.x) discard;
     float dist = length(v_from_light);
     if (dist < pc.extra.y) discard;
     gl_FragDepth = dist / pc.slide.w;

@@ -454,3 +454,15 @@ TEST_CASE("EQWorldData::ExpansionZone: EQZoneInfo +8 of the zone table") {
     CHECK(zone_expansion(229 | 0x8000) == 6);
     CHECK(zone_expansion(65000) == 0);
 }
+
+TEST_CASE("the zones where /time cannot tell the game time: Luclin and the Plane of Time") {
+    CHECK(no_game_time_string(150) == 12388); // shadowhaven
+    CHECK(no_game_time_string(152) == 12388); // nexus
+    CHECK(no_game_time_string(179) == 12388); // akheva
+    CHECK(no_game_time_string(219) == 4036);  // potimea
+    CHECK(no_game_time_string(223) == 4036);  // potimeb
+    CHECK(no_game_time_string(2) == 0);       // qeynos2
+    CHECK(no_game_time_string(120) == 0);     // westwastes (Velious)
+    CHECK(no_game_time_string(202) == 0);     // poknowledge (the Planes of Power)
+    CHECK(no_game_time_string(0) == 0);
+}

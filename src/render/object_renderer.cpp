@@ -777,15 +777,18 @@ void ObjectRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     struct Spec {
         VkBool32 coverage = VK_FALSE;
         std::int32_t samples = 1;
+        std::int32_t ground_rings = 0; // the build for tile memory's (shaders/ground_rings.glsl)
     } spec_value;
     spec_value.samples = static_cast<std::int32_t>(vk_.scene_samples());
     const VkSpecializationMapEntry spec_entries[] = {{0, offsetof(Spec, coverage), sizeof(VkBool32)},
-                                                     {1, offsetof(Spec, samples), sizeof(std::int32_t)}};
-    VkSpecializationInfo spec{2, spec_entries, sizeof(Spec), &spec_value};
+                                                     {1, offsetof(Spec, samples), sizeof(std::int32_t)},
+                                                     {4, offsetof(Spec, ground_rings), sizeof(std::int32_t)}};
+    VkSpecializationInfo spec{3, spec_entries, sizeof(Spec), &spec_value};
     stages[1].pSpecializationInfo = &spec;
 
     for (int pass = 0; pass < 3; ++pass) {
         spec_value.coverage = pass == 0 ? coverage : VK_FALSE;
+        spec_value.ground_rings = pass == 0 ? 1 : 0;
         ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         dss.depthTestEnable = VK_TRUE;

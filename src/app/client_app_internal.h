@@ -1287,7 +1287,8 @@ public:
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perfdump", [this](std::string_view) {
             auto* module = display_.portable();
             auto lines = perf_ui_.report(std::string(choice_.name()),
-                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0);
+                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0,
+                                         display_.present_mode(), display_.frame_waits());
             if (module)
                 for (auto& line : present_report_lines(module->take_present_stats())) lines.push_back(std::move(line));
             for (const auto& line : lines) log::info("/debug_perfdump: {}", line);
@@ -1771,6 +1772,10 @@ private:
     void unload_zone(bool gpu_reload = false);
     // What a load of `zone` is made from now. On the main thread, with a device.
     ZoneInputs zone_inputs(const std::string& zone);
+    // The experimental classic-zone looks (display.classic_*), for either renderer's build.
+    void set_classic_options(render::ZoneRenderOptions& options) const;
+    // The Options window's settings are its Ultra preset's (render::kUltraPreset).
+    bool ultra_preset() const;
     void start_zone_ahead(const std::string& zone);
     // The zone the server is sending us to, before it answers for it (GameConnection::take_announced_zone).
     void zone_announced(const std::string& zone);
@@ -1880,8 +1885,12 @@ private:
     // on the world depth snapshot after opaque characters and before begin_translucent.
     void make_target_ring_renderer();
     void add_target_rings(render::TargetRingBatch& batch, double seconds);
-    void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
-                          double seconds);
+    // This frame's rings into frame_rings_; false: none show. Once a frame: it advances their turn.
+    bool collect_target_rings(bool in_game, double seconds);
+    // Hands frame_rings_ to the ground's own shaders where they can paint them whole (VkContext::set_ground_rings).
+    bool ground_paints_rings(render::VkContext& vk);
+    void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern);
+    render::TargetRingBatch frame_rings_;
     // Direct3D 12's: this frame's rings for the module (rhi::Rings) into portable_rings_, or null when none show.
     // The world's depth is copied before draw `world_end` and the rings drawn before draw `draw_at` (indices into the
     // frame's draws as submitted).
@@ -2074,9 +2083,11 @@ private:
         return camera_type_ != game::kCameraFirstPerson || ui_host_.customization_zoom >= 0 ? 0u
             : conn_->world().view_spawn_id();
     }
-    // display.smaa as hailstone.ini (or --smaa) has it; anything unknown is off.
+    // display.smaa as hailstone.ini (or --smaa) has it, the default when it has none; anything unknown is off.
     render::SmaaPreset saved_smaa_preset() const {
-        return render::parse_smaa_preset(config_.get_string("display.smaa", "off")).value_or(render::SmaaPreset::Off);
+        const auto saved = config_.get("display.smaa");
+        if (!saved) return unsaved_smaa_preset(config_.get("display.msaa").has_value());
+        return render::parse_smaa_preset(*saved).value_or(render::SmaaPreset::Off);
     }
     // display.msaa (samples, read at start-up), display.smaa (off | low | medium | high | ultra: SMAA 1x of the final
     // picture, render/smaa.h; read every call, so a change applies at once; the renderer skips it on more than one
@@ -2171,13 +2182,20 @@ private:
     DeviceLossPolicy renderer_restarts_;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
-    // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers): the Options window
-    // asks every frame it is open, so the folder is listed once and again only after the add-on manager changed
-    // something (update_addons).
+    // The upscalers after the client's: the renderer's own and those installed (render/upscaler_provider.h
+    // upscaler_choices_after_client). The Options window asks every frame it is open, so the folder is listed once and
+    // again only after the add-on manager changed something (update_addons).
     const std::vector<std::string>& upscaler_providers() const {
-        if (!upscaler_providers_) upscaler_providers_ = render::installed_upscaler_providers(platform::upscalers_dir());
+        if (!upscaler_providers_)
+            upscaler_providers_ = render::upscaler_choices_after_client(
+                built_in_upscalers(), render::installed_upscaler_providers(platform::upscalers_dir()));
         return *upscaler_providers_;
     }
+    const std::vector<render::BuiltInUpscaler>& built_in_upscalers() const {
+        if (!built_in_upscalers_) built_in_upscalers_ = display_.built_in_upscalers();
+        return *built_in_upscalers_;
+    }
+    mutable std::optional<std::vector<render::BuiltInUpscaler>> built_in_upscalers_;
     mutable std::optional<std::vector<std::string>> upscaler_providers_;
     // /face: MQ's heading, degrees clockwise from north.
     void face_degrees(double degrees);
@@ -2304,6 +2322,9 @@ private:
         game::SceneLight light;
     };
     void draw_portable(const SceneFrame& input, render::FrameTarget& target, core::frame_sections::Lap& lap);
+    // The zone's exits for the map and its zone finder (UiHost::zone_exits), once its zone points are in; with the
+    // land's build (null: none), the distant ranges by them (exit_skyline_).
+    void update_zone_exits(bool in_game, const render::HorizonBuild* land);
     void record_scene(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap);
 
     // Declared after display_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
@@ -2818,6 +2839,7 @@ private:
     // The land round an outdoor zone in the modern lighting (render/horizon.h); display.horizon_hills.
     bool horizon_hills_ = true;
     // A texture pack's height maps drawn in relief on the zone (render/zone_renderer.h set_relief); display.relief.
+    bool daylight_fill_ = false; // display.daylight_fill, read as a zone loads
     bool relief_ = true;
     // The modern sky's volumetric clouds (render/cloud_renderer.h); display.volumetric_clouds.
     bool volumetric_clouds_ = true;

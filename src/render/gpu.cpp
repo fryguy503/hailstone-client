@@ -131,23 +131,29 @@ Buffer UploadBatch::buffer(std::span<const std::byte> data, VkBufferUsageFlags u
 }
 
 Buffer UploadBatch::buffer_pieces(std::span<const std::byte> data, VkBufferUsageFlags usage, std::size_t piece_bytes) {
+    return buffer_pieces(data.size(), [&](std::size_t at, std::size_t n) { return data.subspan(at, n); }, usage,
+                         piece_bytes);
+}
+
+Buffer UploadBatch::buffer_pieces(std::size_t size, const Piece& piece, VkBufferUsageFlags usage,
+                                  std::size_t piece_bytes) {
     const core::profile::Zone timed("upload buffer");
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    info.size = std::max<VkDeviceSize>(data.size(), 4);
+    info.size = std::max<VkDeviceSize>(size, 4);
     info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     Buffer target;
     vk_check(vmaCreateBuffer(vk_.allocator(), &info, &ai, &target.buffer, &target.allocation, nullptr), "create buffer");
     target.size = info.size;
-    if (data.empty()) return target;
-    if (piece_bytes == 0) piece_bytes = data.size();
+    if (size == 0) return target;
+    if (piece_bytes == 0) piece_bytes = size;
     // Each piece is submitted on its own, so its staging is released as the GPU reads it and the next piece is
     // staged; the whole buffer is never held twice.
     try {
-        for (std::size_t off = 0; off < data.size(); off += piece_bytes) {
-            const std::size_t n = std::min(piece_bytes, data.size() - off);
-            stage_buffer(data.subspan(off, n), target, off);
+        for (std::size_t off = 0; off < size; off += piece_bytes) {
+            const std::size_t n = std::min(piece_bytes, size - off);
+            stage_buffer(piece(off, n), target, off);
             submit();
             vk_.release_finished_uploads(piece_bytes);
             if (vk_.device_lost()) break; // hand the target back to its owner for teardown

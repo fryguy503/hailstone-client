@@ -22,7 +22,7 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_light;
 
 void main() {
-    if (pc.fog.z > 0.0 && texture(OBJECT_TEXTURE(pc.texture_index), v_uv).a < pc.fog.z) discard;
+    if (pc.fog.z > 0.0 && texture(OBJECT_BASE(pc.texture_index), v_uv).a < pc.fog.z) discard;
     float dist = length(v_from_light);
     if (dist < pc.camera_pos.y) discard;
     gl_FragDepth = dist / pc.fog_color.w;

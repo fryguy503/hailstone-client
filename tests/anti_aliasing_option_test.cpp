@@ -30,6 +30,15 @@ TEST_CASE("Anti-aliasing option: the choice shown for the saved settings") {
     CHECK(anti_aliasing_choice(4, SmaaPreset::High) == kMsaa4Choice);
 }
 
+TEST_CASE("Anti-aliasing option: SMAA by default") {
+    constexpr auto standard = app::kDefaultAntiAliasing;
+    CHECK(anti_aliasing_choice(standard.msaa_samples, standard.smaa) == kSmaaChoice);
+    CHECK(standard.smaa == render::kDefaultSmaaPreset);
+    CHECK(app::unsaved_smaa_preset(false) == render::kDefaultSmaaPreset);
+    // A sample count saved before SMAA was a choice: Off stays off.
+    CHECK(anti_aliasing_choice(1, app::unsaved_smaa_preset(true)) == kOffChoice);
+}
+
 TEST_CASE("Anti-aliasing option: what each choice saves") {
     CHECK(anti_aliasing_setting(kOffChoice, SmaaPreset::Off).msaa_samples == 1);
     CHECK(anti_aliasing_setting(kMsaa2Choice, SmaaPreset::Off).msaa_samples == 2);

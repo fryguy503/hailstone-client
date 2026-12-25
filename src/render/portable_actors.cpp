@@ -78,7 +78,7 @@ struct Texture {
     std::uint32_t slot = 0;
 };
 
-// The CPU path, for a module that does not draw rhi::Actors (rhi::kDrawsActors; the OpenGL one): the characters as
+// The CPU path, for a module that does not draw rhi::Actors (rhi::kDrawsActors; Metal's): the characters as
 // draws, as this client drew them before the GPU path. Each part samples one texture (a Luclin dye layer composited in
 // before upload); the module carries tint, lighting and opacity in the vertex, and the vertices are skinned here each
 // frame with the same palette (render/actor_palette.h).

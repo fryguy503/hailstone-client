@@ -990,6 +990,10 @@ void SpellParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_
     if (renderer_) renderer_->draw(frame, view_proj, view, particles_, glow, {}, modern);
 }
 
+bool SpellParticles::in_view(const glm::mat4& view_proj) const {
+    return renderer_ && render::particles_in_view(particles_, view_proj);
+}
+
 void SpellParticles::update_viewer(int effect, const glm::vec3& position, double seconds, float dt) {
     if (effect <= 0 || particles_.empty() || static_cast<std::size_t>(effect) >= effects_.size()) return;
     if (seconds >= viewer_next_) {
