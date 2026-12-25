@@ -52,15 +52,17 @@ inline constexpr std::uint32_t kLayeredCubes = 8; // the lamps' shadow cubes in 
 inline constexpr std::uint32_t kMergedPasses = 16; // the zone's fog in the final pass, bloom without renderings
 inline constexpr std::uint32_t kPlainSurfaces = 32; // the zone's plain surfaces in a build without the rare ones
 inline constexpr std::uint32_t kNearCutouts = 64; // the depth pre-pass draws the zone's cut-outs nearest first
-inline constexpr std::uint32_t kAll = 127;
+inline constexpr std::uint32_t kClouds = 128; // the clouds behind the world marched less often, none finer than at 4K
+inline constexpr std::uint32_t kAll = 255;
 // /debug_tile_memory's words and /debug_perf_gather's steps.
-inline constexpr std::array<std::pair<std::string_view, std::uint32_t>, 7> kNames{{{"early_resolve", kEarlyResolve},
+inline constexpr std::array<std::pair<std::string_view, std::uint32_t>, 8> kNames{{{"early_resolve", kEarlyResolve},
                                                                                   {"solid_shaders", kSolidShaders},
                                                                                   {"cutout_prepass", kCutoutPrepass},
                                                                                   {"layered_cubes", kLayeredCubes},
                                                                                   {"merged_passes", kMergedPasses},
                                                                                   {"plain_surfaces", kPlainSurfaces},
-                                                                                  {"near_cutouts", kNearCutouts}}};
+                                                                                  {"near_cutouts", kNearCutouts},
+                                                                                  {"clouds", kClouds}}};
 // The parts left out after /debug_tile_memory's words: each named part turned over, "off" all of them and "on" none.
 // The words that name nothing go to `unknown`.
 inline std::uint32_t toggled(std::uint32_t off, std::string_view words, std::string* unknown = nullptr) {

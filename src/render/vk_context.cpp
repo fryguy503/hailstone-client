@@ -1574,6 +1574,7 @@ void VkContext::destroy_scene_targets() {
     destroy_target(scene_resolved_);
     destroy_target(depth_);
     destroy_target(depth_resolved_);
+    scene_depth_kept_ = false;
     destroy_target(ao_);
     ao_extent_ = {1, 1};
     ao_half_ = false;
@@ -2836,13 +2837,15 @@ void VkContext::begin_scene(const FrameInfo& frame, const glm::vec4& clear_color
                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                       VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    // The depth targets: the previous frame's AO and post passes read them.
+    // The depth targets: the previous frame's AO and post passes read them, and this frame's clouds (last_scene_depth).
     const auto depth_sync = depth_frame_sync(scene_samples_);
     auto prepare_depth = [&](VkImage image, AttachmentSync sync) {
         image_barrier(cmd, image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                       VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                      sync.stages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, sync.access, sync.stages, sync.access);
+                      sync.stages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      sync.access, sync.stages, sync.access);
     };
+    scene_depth_kept_ = false;
     prepare_depth(depth_.image, depth_sync.attachment);
     if (depth_resolved_.image) prepare_depth(depth_resolved_.image, depth_sync.sampled);
 
@@ -3022,6 +3025,16 @@ VkCommandBufferInheritanceRenderingInfo VkContext::scene_inheritance() const {
 
 bool VkContext::after_zone_depth(const FrameInfo& frame, const DepthPass& pass) {
     return copy_opaque_scene(frame, false, "zone visibility", false, pass);
+}
+
+std::optional<VkDescriptorImageInfo> VkContext::last_scene_depth(const FrameInfo& frame) {
+    if (!scene_depth_kept_ || scene_open_) return std::nullopt;
+    const Image& depth = depth_resolved_.image ? depth_resolved_ : depth_;
+    const auto sync = depth_frame_sync(scene_samples_).sampled;
+    image_barrier(frame.cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sync.stages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  sync.access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    return VkDescriptorImageInfo{water_depth_sampler_, depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 }
 
 void VkContext::begin_translucent(const FrameInfo& frame, bool copy_color) {
@@ -3234,6 +3247,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     image_barrier(cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth_sync.stages, depth_sync.access,
                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    scene_depth_kept_ = true;
     if (ao && depth_resolved_.image) {
         // An unconfirmed driver workaround: this repeats the scopes of the depth image barrier just above
         // (frame_sync.h depth_frame_sync(...).sampled: the resolve's colour-output writes before fragment sampled

@@ -15,6 +15,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 #include "assets/sky.h"
+#include "assets/zone.h"
 #include "core/build_info.h"
 #include "core/png_write.h"
 #include "game/scene_light.h"
@@ -25,6 +26,10 @@
 #include "render/scene_lighting.h"
 #include "render/sky_renderer.h"
 #include "render/vk_context.h"
+#include "render/zone_renderer.h"
+#include "game/view_distance.h"
+#include <array>
+#include <span>
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -42,8 +47,9 @@ TEST_CASE("Cloud timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING")))
     REQUIRE(choice.name() == name);
     platform::WindowDesc desc;
     desc.hidden = true;
-    desc.width = 3840;
-    desc.height = 2160;
+    const bool large = std::getenv("CLOUD_5K") != nullptr; // the tester's screen
+    desc.width = large ? 5120 : 3840;
+    desc.height = large ? 2764 : 2160;
     auto window = choice.open(desc);
     Display display(choice, window, true);
     display.set_vsync(Vsync::Off);
@@ -56,7 +62,28 @@ TEST_CASE("Cloud timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING")))
     display.set_scene_options(settings, shaders);
     auto& device = SceneBindings::context(display);
 
-    const auto run = [&](const std::string& label, int index, float storm, float hour, float pitch, bool clouds) {
+    assets::Zone zone;
+    auto& wall_mesh = zone.objects["wall"];
+    wall_mesh.vertices = {{{-1.0f, -1.0f, 0}}, {{0.0f, -1.0f, 0}}, {{0.0f, 1.0f, 0}}, {{-1.0f, 1.0f, 0}}};
+    wall_mesh.indices = {0, 1, 2, 0, 2, 3};
+    wall_mesh.parts.push_back({0, 6, 0});
+    auto& material = wall_mesh.materials.emplace_back();
+    material.frames = {"grey.png"};
+    material.two_sided = true;
+    const std::array grey{std::byte{90}, std::byte{90}, std::byte{90}, std::byte{255}};
+    const auto grey_png = encode_png_rgba(grey, 1, 1);
+    const auto grey_bytes = std::as_bytes(std::span(grey_png));
+    zone.generated_files["grey.png"].assign(grey_bytes.begin(), grey_bytes.end());
+    auto& placed = zone.placements.emplace_back();
+    placed.actor = "wall";
+    placed.transform[3].z = 0.75f;
+
+    const auto run = [&](const std::string& label, int index, float storm, float hour, float pitch, bool clouds,
+                         std::uint32_t parts_off = 0, bool walled = false) {
+        settings.tile_parts_off = parts_off;
+        display.set_scene_options(settings, shaders);
+        auto walls = display.make_resource<ZoneRenderer>(zone, shaders);
+        walls->set_lighting(classic_full_bright());
         assets::Sky sky;
         sky.index = index;
         auto& mesh = sky.dome.emplace().mesh;
@@ -65,7 +92,7 @@ TEST_CASE("Cloud timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING")))
         mesh.parts.push_back({0, 3, 0});
         mesh.materials.emplace_back();
         auto renderer = display.make_resource<SkyRenderer>(sky, shaders);
-        const auto day = daylight(hour, true);
+        const auto day = render::daylight(hour, true);
         SkyFrame state;
         state.hour = hour;
         state.atmosphere = true;
@@ -98,6 +125,10 @@ TEST_CASE("Cloud timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING")))
                 renderer->prepare(frame, projection, view, state);
                 device.gpu_mark(frame, "clouds");
                 device.begin_scene(frame, glm::vec4(0.0f));
+                game::ViewDistance far;
+                far.fog_start = 500.0f;
+                far.fog_end = 900.0f;
+                if (walled) walls->draw(frame, glm::mat4(1.0f), {0, 0, 2}, far, 0, ZonePhase::Opaque);
                 renderer->draw(frame, projection, view, state);
                 device.begin_translucent(frame);
             }, [&](FrameTarget& target) {
@@ -130,11 +161,17 @@ TEST_CASE("Cloud timing" * doctest::skip(!std::getenv("HAILSTONE_TEST_TIMING")))
         }
     };
     for (int round = 0; round < 2; ++round) {
+        if (large) {
+            run("5K none", 1, 0.0f, 12.0f, 0.5f, false);
+            run("5K open, old way", 1, 0.0f, 12.0f, 0.5f, true, tile_part::kClouds);
+            run("5K open", 1, 0.0f, 12.0f, 0.5f, true);
+            run("5K half hidden, old way", 1, 0.0f, 12.0f, 0.5f, true, tile_part::kClouds, true);
+            run("5K half hidden", 1, 0.0f, 12.0f, 0.5f, true, 0, true);
+            continue;
+        }
         run("none", 1, 0.0f, 12.0f, 0.15f, false);
         run("fair, level", 1, 0.0f, 12.0f, 0.0f, true);
         run("fair, up", 1, 0.0f, 12.0f, 0.5f, true);
-        run("fair, night", 1, 0.0f, 23.0f, 0.15f, true);
-        run("desert", 2, 0.0f, 12.0f, 0.15f, true);
         run("storm", 1, 1.0f, 12.0f, 0.15f, true);
     }
     CHECK_FALSE(display.device_lost());

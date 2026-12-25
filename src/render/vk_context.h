@@ -234,6 +234,9 @@ public:
     // Read single-sample scene depth in a compute pass between dynamic renderings.
     using DepthPass = std::function<void(VkDescriptorImageInfo)>;
     virtual bool after_zone_depth(const FrameInfo& frame, const DepthPass& pass);
+    // The last scene's whole depth (sample zero of a multisampled one), readable by this frame's compute passes before
+    // begin_scene; none before the first scene in the targets there are. Sky is 0.
+    std::optional<VkDescriptorImageInfo> last_scene_depth(const FrameInfo& frame);
     // Snapshot opaque-world depth for projectors before actors are drawn. The
     // later translucent split can refresh both opaque color and depth.
     virtual bool begin_depth_projectors(const FrameInfo& frame);
@@ -982,6 +985,7 @@ private:
     std::array<VkExtent2D, kBloomLevels> bloom_extent_{};
     bool scene_open_ = false; // rendering into the scene target is begun
     bool opaque_depth_snapshot_ready_ = false;
+    bool scene_depth_kept_ = false; // a scene was drawn into the depth target, left in SHADER_READ_ONLY_OPTIMAL
 
     VkDescriptorSetLayout post_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool post_pool_ = VK_NULL_HANDLE;

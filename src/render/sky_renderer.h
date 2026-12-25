@@ -91,7 +91,8 @@ public:
     // VkContext::begin_scene, with the frame's projection and view as draw takes them. Without it draw marches the
     // atmosphere at each pixel and shows no volumetric clouds that frame. With `clouds_after_depth`
     // (render::cloud_mask_usable) the march is only kept, for march_clouds, where the mask pays
-    // (render::CloudMaskChoice): clouds_waiting says so.
+    // (render::CloudMaskChoice): clouds_waiting says so. A GPU with tile memory never waits: it goes by the last frame's
+    // depth (tile_part::kClouds).
     virtual void prepare(const FrameInfo& frame, const glm::mat4& projection, const glm::mat4& view, const SkyFrame& sky,
                          bool clouds_after_depth = false);
     // Records the march prepare kept, where the zone's depth pre-pass left sky: in VkContext::after_zone_depth, before
@@ -127,7 +128,8 @@ private:
                                  const VkPipelineVertexInputStateCreateInfo& input, int blend,
                                  const VkSpecializationInfo* fragment_constants);
     void prepare_table(const FrameInfo& frame, const SkyFrame& sky);
-    void record_clouds(const FrameInfo& frame, const CloudFrame& clouds, const VkDescriptorImageInfo* depth);
+    void record_clouds(const FrameInfo& frame, const CloudFrame& clouds, CloudRenderer::DepthOf of,
+                       const VkDescriptorImageInfo& depth);
     float mie_scale() const { return index_ == 2 ? 2.5f : 1.0f; } // more haze in the desert's air
 
     VkContext& vk_;

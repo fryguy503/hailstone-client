@@ -20,9 +20,12 @@ CloudCover cloud_cover(int sky_index, float storm) {
             mix(fair.darkness, overcast.darkness)};
 }
 
-glm::uvec2 cloud_extent(std::uint32_t scene_width, std::uint32_t scene_height) {
+glm::uvec2 cloud_extent(std::uint32_t scene_width, std::uint32_t scene_height, std::uint32_t most) {
     const auto half = [](std::uint32_t v) { return std::max<std::uint32_t>(1u, (v + kCloudDownscale - 1) / kCloudDownscale); };
-    return {half(scene_width), half(scene_height)};
+    const glm::uvec2 extent{half(scene_width), half(scene_height)};
+    const double texels = static_cast<double>(extent.x) * extent.y;
+    if (texels <= most) return extent;
+    return glm::max(glm::uvec2(glm::dvec2(extent) * std::sqrt(most / texels)), glm::uvec2(1u));
 }
 
 std::uint32_t cloud_update_slot(std::uint64_t frame) {

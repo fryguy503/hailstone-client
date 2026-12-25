@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 
 // The modern sky's volumetric clouds (render/cloud_renderer.h): a layer of cloud 1.5 to 4 km over a round planet,
 // marched along each view ray at half the scene's size, one pixel of every 2x2 block each frame
@@ -12,7 +15,8 @@
 // "Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite") with the light scattered more than once
 // approximated by octaves of a dimmer, wider lobe (Wrenninge et al., "Oz: The Great and Volumetric", 2013).
 //
-// Only the tiles of the image where sky shows are marched (shaders/cloud_mask.comp): the others are left as they were.
+// Only the tiles of the image where sky shows are marched (shaders/cloud_mask.comp): the others are left as they were,
+// or, where the last frame's depth told them apart, carried over and marched a quarter as often.
 
 #ifdef HAILSTONE_OPENGL
 // The OpenGL module has no compute shaders or storage buffers: it draws each image whole, one pixel a call, the shade
@@ -20,10 +24,15 @@
 #define HAILSTONE_NO_CLOUD_MASK
 layout(location = 0) out vec4 o_color;
 #else
-layout(local_size_x = 8, local_size_y = 8) in; // an invocation a 2x2 block (rhi::cloud_groups)
+layout(local_size_x = 128) in; // kCloudGroupWidth x kCloudGroupHeight; no more than every Vulkan GPU takes
 #endif
-#ifndef HAILSTONE_NO_CLOUD_MASK // a renderer that marches the whole image (cmake/D3D12Shaders.cmake)
+// Without the mask (HAILSTONE_NO_CLOUD_MASK) a renderer marches the whole image (cmake/D3D12Shaders.cmake).
 #include "cloud_mask.glsl"
+#include "half.glsl"
+#ifdef HAILSTONE_HALF
+const real kLeast = real(1e-4); // the least span remap divides by
+#else
+const real kLeast = 1e-5;
 #endif
 
 layout(binding = 0) uniform sampler3D u_shape;
@@ -45,7 +54,7 @@ layout(binding = 5) uniform Clouds {
     ivec4 extent;           // xy: this image's size
 } u;
 #ifndef HAILSTONE_NO_CLOUD_MASK
-// The tiles with sky, of this frame and of the last (all of them where there was no depth to judge by).
+// The tiles' bits (cloud_mask.glsl), of this frame and of the last (both set where there was no depth to judge by).
 layout(std430, binding = 7) readonly buffer Mask { uint tiles[]; } u_mask;
 layout(std430, binding = 8) readonly buffer LastMask { uint tiles[]; } u_last_mask;
 #endif
@@ -65,8 +74,8 @@ const float kCloudSun = 0.5;
 const float kCloudAmbient = 0.9;
 const float kPi = 3.14159265;
 
-float remap(float v, float lo, float hi, float new_lo, float new_hi) {
-    return new_lo + (v - lo) / max(hi - lo, 1e-5) * (new_hi - new_lo);
+real remap(real v, real lo, real hi, real new_lo, real new_hi) {
+    return new_lo + (v - lo) / max(hi - lo, kLeast) * (new_hi - new_lo);
 }
 
 // Distance along the ray from `o` (inside the sphere) to where it leaves a sphere of radius r about the planet's centre.
@@ -78,32 +87,33 @@ float exit_sphere(vec3 o, vec3 d, float r) {
 
 // The cloud's density at `p` (km, the planet's centre at the origin), its height in the layer `hf` (0 bottom .. 1 top);
 // `detail` false skips the erosion (the light's march).
-float density(vec3 p, float hf, bool detail) {
-    if (hf < 0.0 || hf >= mix(0.35, 1.0, clamp(u.params.y + 0.3, 0.0, 1.0))) return 0.0;
+real density(vec3 p, float height, bool detail) {
+    if (height < 0.0 || height > 1.0) return real(0.0);
+    real hf = real(height);
     vec2 at = p.xy + u.wind.xy;
-    vec4 weather = textureLod(u_weather, at / kWeatherTile, 0.0);
-    float coverage = u.ambient.w;
+    real4 weather = real4(textureLod(u_weather, at / kWeatherTile, 0.0));
+    real coverage = real(u.ambient.w);
     // Where the map is above the sky's cover cloud grows; a full cover clouds it all over.
-    float local = clamp((weather.r - (1.0 - coverage)) * 3.0 + coverage * coverage, 0.0, 1.0);
-    if (local <= 0.0) return 0.0;
+    real local = clamp((weather.r - (real(1.0) - coverage)) * real(3.0) + coverage * coverage, real(0.0), real(1.0));
+    if (local <= real(0.0)) return real(0.0);
     // The height profile: flat clouds keep to the layer's bottom third, towering ones fill it; rounded at the
     // bottom, thinning to the top.
-    float type = clamp(u.params.y + (weather.g - 0.5) * 0.6, 0.0, 1.0);
-    float top = mix(0.35, 1.0, type);
-    float profile = smoothstep(0.0, 0.07, hf) * (1.0 - smoothstep(top * 0.55, top, hf));
-    if (profile <= 0.0) return 0.0;
+    real type = clamp(real(u.params.y) + (weather.g - real(0.5)) * real(0.6), real(0.0), real(1.0));
+    real top = mix(real(0.35), real(1.0), type);
+    real profile = smoothstep(real(0.0), real(0.07), hf) * (real(1.0) - smoothstep(top * real(0.55), top, hf));
+    if (profile <= real(0.0)) return real(0.0);
     float h = length(p) - kPlanet;
-    vec4 shape = textureLod(u_shape, vec3(at, h) / kShapeTile, 0.0);
-    float worley = dot(shape.gba, vec3(0.625, 0.25, 0.125));
-    float base = remap(shape.r, worley - 1.0, 1.0, 0.0, 1.0) * profile;
-    base = clamp(remap(base, 1.0 - local, 1.0, 0.0, 1.0), 0.0, 1.0) * local;
-    if (base <= 0.0 || !detail) return base * u.params.x;
+    real4 shape = real4(textureLod(u_shape, vec3(at, h) / kShapeTile, 0.0));
+    real worley = dot(shape.gba, real3(0.625, 0.25, 0.125));
+    real base = remap(shape.r, worley - real(1.0), real(1.0), real(0.0), real(1.0)) * profile;
+    base = clamp(remap(base, real(1.0) - local, real(1.0), real(0.0), real(1.0)), real(0.0), real(1.0)) * local;
+    if (base <= real(0.0) || !detail) return base * real(u.params.x);
     // The edges worn by finer noise: wispy at the bottom, billowing higher up; it turns slowly with time.
     vec3 dp = vec3(at, h) / kDetailTile + vec3(0.0, 0.0, u.params.z * 0.004);
-    float fine = dot(textureLod(u_detail, dp, 0.0).rgb, vec3(0.625, 0.25, 0.125));
-    float wear = mix(fine, 1.0 - fine, clamp(hf * 5.0, 0.0, 1.0));
-    base = clamp(remap(base, wear * 0.45, 1.0, 0.0, 1.0), 0.0, 1.0);
-    return base * u.params.x;
+    real fine = dot(real3(textureLod(u_detail, dp, 0.0).rgb), real3(0.625, 0.25, 0.125));
+    real wear = mix(fine, real(1.0) - fine, clamp(hf * real(5.0), real(0.0), real(1.0)));
+    base = clamp(remap(base, wear * real(0.45), real(1.0), real(0.0), real(1.0)), real(0.0), real(1.0));
+    return base * real(u.params.x);
 }
 
 float henyey_greenstein(float mu, float g) {
@@ -112,14 +122,15 @@ float henyey_greenstein(float mu, float g) {
 }
 
 // The optical depth from `p` towards the light: six steps, each longer than the last (about 3 km in all).
-float light_depth(vec3 p) {
+real light_depth(vec3 p) {
     vec3 l = normalize(u.to_light.xyz);
-    float depth = 0.0, step_len = 0.08, t = 0.0;
+    real depth = real(0.0);
+    float step_len = 0.08, t = 0.0;
     for (int i = 0; i < 6; ++i) {
         t += step_len * 0.5;
         vec3 q = p + l * t;
         float hf = (length(q) - kPlanet - kBottom) / (kTop - kBottom);
-        depth += density(q, hf, i < 2) * step_len;
+        depth += density(q, hf, i < 2) * real(step_len);
         t += step_len * 0.5;
         step_len *= 1.8;
     }
@@ -152,18 +163,19 @@ vec4 march(vec3 dir, ivec2 px) {
     for (int i = 0; i < steps; ++i, t += dt) {
         vec3 p = o + dir * t;
         float hf = (length(p) - kPlanet - kBottom) / (kTop - kBottom);
-        float d = density(p, hf, true);
-        if (d <= 0.0) continue;
-        float sigma = d * kExtinction;
-        float depth = light_depth(p) * kExtinction;
+        real d = density(p, hf, true);
+        if (d <= real(0.0)) continue;
+        float sigma = float(d) * kExtinction;
+        real depth = light_depth(p) * real(kExtinction);
         // The light reaching here: single scattering and three octaves of the light scattered again, each
         // dimmer, reaching deeper and spread wider.
-        float lit = 0.0, a = 1.0, b = 1.0, c = 1.0;
+        real lit = real(0.0), a = real(1.0), b = real(1.0);
+        float c = 1.0;
         for (int k = 0; k < 4; ++k) {
             float phase = mix(henyey_greenstein(mu, 0.8 * c), henyey_greenstein(mu, -0.3 * c), 0.35) * 4.0 * kPi;
-            lit += a * exp(-depth * b) * phase;
-            a *= 0.5;
-            b *= 0.35;
+            lit += a * exp(-depth * b) * real(phase);
+            a *= real(0.5);
+            b *= real(0.35);
             c *= 0.5;
         }
         float base_shade = 1.0 - darkness * (1.0 - hf);
@@ -186,7 +198,7 @@ bool in_last_clouds(vec2 uv) {
     ivec4 t = cloud_history_tiles(uv, u.extent.xy);
     int row = cloud_tiles(u.extent.xy).x;
     return (u_last_mask.tiles[t.y * row + t.x] & u_last_mask.tiles[t.y * row + t.z] &
-            u_last_mask.tiles[t.w * row + t.x] & u_last_mask.tiles[t.w * row + t.z]) != 0u;
+            u_last_mask.tiles[t.w * row + t.x] & u_last_mask.tiles[t.w * row + t.z] & uint(kCloudTileKept)) != 0u;
 }
 #endif
 
@@ -208,17 +220,19 @@ float shade_at(ivec2 px) {
         for (int i = 0; i < 10; ++i) {
             vec3 q = origin + u.to_light.xyz * (start + (float(i) + 0.5) * stepLen);
             float hf = (length(q) - kPlanet - kBottom) / (kTop - kBottom);
-            depth += density(q, hf, false) * stepLen;
+            depth += float(density(q, hf, false)) * stepLen;
         }
     }
     return exp(-depth * kExtinction);
 }
 
-vec4 cloud_at(ivec2 px) {
+// The clouds at a texel; `hidden`: the world stood in front of it in the last frame.
+vec4 cloud_at(ivec2 px, bool hidden) {
     vec2 uv = (vec2(px) + 0.5) / vec2(u.extent.xy);
     vec3 dir = direction(uv * 2.0 - 1.0);
 
     bool fresh = ((px.x & 1) + 2 * (px.y & 1)) == int(u.wind.z);
+    if (hidden) fresh = fresh && cloud_hidden_turn(px, int(u.params.w));
     vec4 history = vec4(0.0, 0.0, 0.0, 1.0);
     bool have = false;
     if (u.wind.w < 0.5) {
@@ -241,8 +255,9 @@ vec4 cloud_at(ivec2 px) {
     } else {
         vec4 now = march(dir, px);
         // A fresh march is blended with what was there (a fifth of it new): its start's jitter averages out over
-        // the frames, about a second of them at 60 a second, each pixel marched every fourth.
-        result = have ? mix(history, now, 0.2) : now;
+        // the frames, about a second of them at 60 a second, each pixel marched every fourth. Marched a quarter as
+        // often, it takes as much of the new as four marches would have (1 - 0.8^4), so both follow the wind alike.
+        result = have ? mix(history, now, hidden ? 0.59 : 0.2) : now;
     }
     return result;
 }
@@ -252,25 +267,21 @@ void main() {
 #ifdef HAILSTONE_CLOUD_SHADE_IMAGE
     o_color = vec4(shade_at(ivec2(gl_FragCoord.xy)));
 #else
-    o_color = cloud_at(ivec2(gl_FragCoord.xy));
+    o_color = cloud_at(ivec2(gl_FragCoord.xy), false);
 #endif
 }
 #else
 void main() {
-    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
-    if (all(lessThan(id, ivec2(u.extent.z)))) imageStore(u_shade, id, vec4(shade_at(id)));
-    ivec2 block = id * 2;
-    if (any(greaterThanEqual(block, u.extent.xy))) return;
+    ivec2 px = cloud_group_texel(ivec2(gl_WorkGroupID.xy), int(gl_LocalInvocationIndex), int(u.wind.z));
+    if (all(lessThan(px, ivec2(u.extent.z)))) imageStore(u_shade, px, vec4(shade_at(px)));
+    if (any(greaterThanEqual(px, u.extent.xy))) return;
+    bool hidden = false;
 #ifndef HAILSTONE_NO_CLOUD_MASK
-    ivec2 tile = block / kCloudTileSide;
-    if (u_mask.tiles[tile.y * cloud_tiles(u.extent.xy).x + tile.x] == 0u) return;
+    ivec2 tile = px / kCloudTileSide;
+    int bits = int(u_mask.tiles[tile.y * cloud_tiles(u.extent.xy).x + tile.x]);
+    if (bits == 0) return;
+    hidden = (bits & kCloudTileSky) == 0;
 #endif
-    // The block's marched pixel first, in every invocation at once: a GPU runs a few dozen of them in step, and with an
-    // invocation a pixel three in four waited out the fourth's march.
-    for (int i = 0; i < 4; ++i) {
-        int at = (int(u.wind.z) + i) & 3;
-        ivec2 px = block + ivec2(at & 1, at >> 1);
-        if (all(lessThan(px, u.extent.xy))) imageStore(u_out, px, cloud_at(px));
-    }
+    imageStore(u_out, px, cloud_at(px, hidden));
 }
 #endif

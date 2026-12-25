@@ -78,7 +78,7 @@ struct CloudParams {
     float atmosphere[4][4];
 };
 static_assert(sizeof(CloudParams) == 288 && std::is_trivial_v<CloudParams>);
-// The texels of its images a workgroup of clouds.comp covers.
+// The texels of its images a workgroup of clouds.comp covers (shaders/cloud_mask.glsl; tests/clouds_test.cpp).
 inline constexpr std::uint32_t kCloudGroupWidth = 16, kCloudGroupHeight = 8;
 
 // The first 128 bytes match post.frag. A positive far plane (depth.w)

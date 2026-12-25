@@ -32,13 +32,19 @@ jobs:
         run: |
           mkdir -p shots; cp src/render/cloud_renderer.cpp grouped.cpp
           export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/shots" HAILSTONE_TEST_TIMING=metal
-          for v in before order full nomarch nolight tops toponly before order; do
+          cp cmake/Shaders.cmake shaders.keep
+          for v in before order now half halfin nomarch nolight before order half; do
             cp tests/cloud_variants/$v.comp shaders/clouds.comp
             cp grouped.cpp src/render/cloud_renderer.cpp
-            if [ $v != order ]; then perl -0pi -e 's/groups\(std::max\(extent\.x, side\), rhi::kCloudGroupWidth\)/groups(std::max(extent.x, side), 8)/' src/render/cloud_renderer.cpp; grep -c "extent.x, side), 8)" src/render/cloud_renderer.cpp; fi
+            case $v in before|nomarch|nolight)
+              perl -0pi -e 's/rhi::kCloudGroupWidth\)/8)/; s/rhi::kCloudGroupHeight\)/8)/' src/render/cloud_renderer.cpp; grep -c "side), 8)" src/render/cloud_renderer.cpp;; esac
+            cp shaders.keep cmake/Shaders.cmake
+            case $v in half*) sed -i '' 's/post.frag post_fused.frag bloom_down.comp/post.frag post_fused.frag clouds.comp bloom_down.comp/' cmake/Shaders.cmake; grep -c "clouds.comp bloom_down" cmake/Shaders.cmake;; esac
             cmake --build build --target hailstone_tests > build_$v.log 2>&1 || { tail -30 build_$v.log; exit 1; }
             echo "== $v" | tee -a shots/clouds.log
             CLOUD_TAG=$v build/hailstone_tests -tc="Cloud timing" 2>&1 | grep "^clouds\|ERROR\|exception\|Status" | tee -a shots/clouds.log
+            case $v in now|half) build/hailstone_tests -tc="Metal renderer: clouds*" 2>&1 | grep "MESSAGE\|ERROR\|exception\|Status" | sed "s/^.*cpp([0-9]*): /picture /" | tee -a shots/clouds.log;; esac
+            case $v in now|half) CLOUD_5K=1 CLOUD_TAG=$v build/hailstone_tests -tc="Cloud timing" 2>&1 | grep "^clouds\|ERROR\|exception\|Status" | tee -a shots/clouds.log;; esac
           done
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() }}
