@@ -2,7 +2,7 @@ name: Bastion 0.7.8-bastion.5 for Intel and Apple silicon
 
 on:
   push:
-    branches: [macos/bastion-078-05]
+    branches: [macos/bastion-078-05b]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          ref: 7808b56951ab15263c218f7a5eb13c47d5b8b89a
+          ref: 4b6f570f679dbe219e3a914423fa80fa6777ace9
           persist-credentials: false
 
       - name: Check the source revision and install tools
@@ -46,7 +46,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          test "$(git rev-parse HEAD)" = 7808b56951ab15263c218f7a5eb13c47d5b8b89a
+          test "$(git rev-parse HEAD)" = 4b6f570f679dbe219e3a914423fa80fa6777ace9
           test "$(uname -m)" = x86_64
           sw_vers -productVersion
           xcrun clang++ --version
