@@ -300,13 +300,13 @@ first. `display.wait_first = 1` in `hailstone.ini` keeps the wait first in play 
 read every frame. A frame whose work runs past its deadline presents late, and the next deadline is not moved back to
 make up for it.
 
-The Direct3D 12 module keeps the HUD the same way (`rhi::Hud`, with `rhi::kCachesHud`): on a frame that repaints it,
+The Direct3D 12 and OpenGL modules keep the HUD the same way (`rhi::Hud`, with `rhi::kCachesHud`): on a frame that repaints it,
 the UI's draws (`ui::ImGuiLayer::render` with `cached`) come between the live overlays' (the world's under them, the
 foreground over them), and the module draws them into an image of its own and lays it over the window with the Vulkan
 renderer's `hud_cache.frag`; on the others only the live overlays come, and it lays the kept image over again. The host
 (`render::Renderer::hud_cache_valid`) counts the image good from a repaint until a new device, a frame not drawn, a
-change of size or an invalidate; a frame asking to reuse it then shows no HUD and the next repaints. OpenGL draws the
-whole UI every frame.
+change of size or an invalidate; a frame asking to reuse it then shows no HUD and the next repaints. Metal draws
+the whole UI every frame.
 
 If a window drew with an old font atlas page during an atlas repack, its draw list cannot be kept for the next
 refresh. The Vulkan backend also skips individual draws whose texture has been retired or has an invalid handle,
@@ -904,6 +904,9 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   and saved per character. In Modern Options, search for **Spell Slot Details**. In Gamepad Options, open **QoL**.
   It adds recovery and recast times, range and area range, effect slots, and landing and
   wear-off messages when present. Spell details in the books use the same setting.
+  The level, skill and mana lines follow the level the spell book shows (`GameConnection::spell_level_needed`), so on a
+  multiclass server they also appear for a spell of another of the player's classes. A spell the player cannot use
+  shows none of the three, as in the original.
 
 - The **minimap** (`minimap.lua`): `hs.DrawMinimap`, zone name, clock, the Find window's NPC marks. A click opens the map,
   or with the QoL tab's switches targets the NPC whose mark it is on (Shift + click walks there). Its zoom steps are

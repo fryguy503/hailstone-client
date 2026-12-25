@@ -9,11 +9,13 @@
 #include <cstring>
 #include <limits>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #include <meshoptimizer.h>
 
 #include "assets/texture.h"
+#include "assets/zone.h"
 #include "core/ascii_case.h"
 #include "core/worker_pool.h"
 
@@ -58,6 +60,174 @@ void weld_share(std::span<const ZoneGpuVertex> vertices, std::span<const std::ui
     }
 }
 } // namespace
+
+// Kelethin's rail sides repeat the top UV at the bottom. Only replace a
+// rail side or bevel with collapsed UVs and a surviving horizontal run.
+// Work before vertex reordering so the top and the sides can share corners.
+bool repair_timber_uvs(std::vector<ZoneGpuVertex>& vertices, std::span<std::uint32_t> indices) {
+    bool repaired = false;
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const auto& a = vertices[indices[i]];
+        const auto& b = vertices[indices[i + 1]];
+        const auto& c = vertices[indices[i + 2]];
+        const auto x = b.position - a.position, y = c.position - a.position;
+        const auto face = glm::cross(x, y);
+        const float area = glm::length(face);
+        if (!(area > 1e-6f) || std::abs(face.z) > 0.85f * area) continue;
+        const auto u = b.uv - a.uv, v = c.uv - a.uv;
+        if (std::abs(u.x * v.y - u.y * v.x) > 0.0001f * area ||
+            glm::length(u * y.z - v * x.z) < 0.02f * area) continue;
+        // A bevel moves the seam off the authored plane. Only the flat
+        // sides can be checked for a constant UV along the vertical.
+        const auto horizontal = glm::cross(face, glm::vec3(0, 0, 1));
+        if (std::abs(face.z) < 0.01f * area &&
+            glm::length(u * glm::dot(y, horizontal) - v * glm::dot(x, horizontal)) > 0.001f * area * area)
+            continue;
+
+        // WLD terrain has a spare second UV set. Preserve the original on all
+        // other triangles in this draw, including those sharing an edge.
+        if (!repaired) {
+            for (auto index : indices) vertices[index].uv2 = vertices[index].uv;
+            repaired = true;
+        }
+        const int axis = std::abs(face.x) > std::abs(face.y) ? 1 : 0;
+        for (auto& index : indices.subspan(i, 3)) {
+            auto copy = vertices[index];
+            copy.uv2 = glm::vec2(-copy.position.z, copy.position[axis] * 0.5f) * 0.25f;
+            index = static_cast<std::uint32_t>(vertices.size());
+            vertices.push_back(copy);
+        }
+    }
+    return repaired;
+}
+
+// One object per 16-unit cell. Keep the widest base on a tie, so a sapling never
+// displaces a large trunk. A radius below half a cell needs just four lookups.
+assets::Image ground_contacts(const assets::Zone& zone) {
+    assets::Image image;
+    const auto span = zone.bounds_max - zone.bounds_min;
+    if (!glm::all(glm::greaterThan(span, glm::vec3(0))) ||
+        !glm::all(glm::lessThanEqual(span, glm::vec3(16384.f, 16384.f, 2048.f)))) return image;
+    const auto width = static_cast<std::uint32_t>(std::ceil(span.x / 16.f));
+    const auto height = static_cast<std::uint32_t>(std::ceil(span.y / 16.f));
+    auto pack = [](float f) { return static_cast<std::byte>(std::lround(255.f * glm::clamp(f, 0.f, 1.f))); };
+    std::unordered_map<const assets::Mesh*, float> radii;
+    for (const auto& p : zone.placements) {
+        const auto it = zone.objects.find(p.actor);
+        if (it == zone.objects.end() || zone.object_animations.contains(p.actor) || zone.draw_objects.contains(p.actor))
+            continue;
+        const auto& mesh = it->second;
+        auto [entry, fresh] = radii.try_emplace(&mesh, 0.f);
+        if (fresh) {
+            const bool rock = iglob("*rock*", p.actor) || iglob("*boulder*", p.actor);
+            for (const auto& part : mesh.parts) {
+                if (part.material >= mesh.materials.size() ||
+                    std::size_t{part.first_index} + part.index_count > mesh.indices.size()) continue;
+                const auto& m = mesh.materials[part.material];
+                if (m.blend != assets::BlendMode::Opaque || m.frames.size() != 1 ||
+                    (!rock && !iglob("*bark*", m.frames.front()))) continue;
+                for (std::uint32_t j = 0; j < part.index_count; ++j) {
+                    const auto i = mesh.indices[part.first_index + j];
+                    if (i >= mesh.vertices.size()) continue;
+                    const auto v = mesh.vertices[i].position;
+                    if (rock || v.z <= 5.f) entry->second = std::max(entry->second, glm::length(glm::vec2(v)));
+                }
+            }
+        }
+        const float radius = entry->second * glm::length(glm::vec2(p.transform[0]));
+        const auto local = glm::vec3(p.transform[3]) - zone.bounds_min;
+        if (!(radius > 0.2f && radius < 7.f) || !glm::all(glm::greaterThanEqual(local, glm::vec3(0))) ||
+            !glm::all(glm::lessThan(local, span))) continue;
+        if (image.mips.empty()) {
+            image.width = width;
+            image.height = height;
+            image.mips.emplace_back(width * height * 4u);
+        }
+        const auto grid = glm::vec2(local) / 16.f;
+        const auto cell = glm::uvec2(grid);
+        auto* pixel = image.mips[0].data() + 4 * (cell.y * width + cell.x);
+        const auto reach = pack(std::min(7.9f, radius * 1.6f + 2.f) / 8.f);
+        if (pixel[3] >= reach) continue;
+        pixel[0] = pack(glm::fract(grid.x));
+        pixel[1] = pack(glm::fract(grid.y));
+        pixel[2] = pack(local.z / span.z);
+        pixel[3] = reach;
+    }
+    return image;
+}
+
+// Original crossed leaf cards have normals pointing in opposite directions even along the
+// same edge. Light them as a crown, with a smaller, drooping layer between the outer cards.
+ClassicCanopy classic_canopy(const assets::Mesh& mesh) {
+    if (mesh.front_ccw || mesh.sway_heights || mesh.heightmap_terrain || mesh.parts.size() != 2 ||
+        mesh.vertices.size() > 128 || mesh.indices.size() > 384) return {};
+    const assets::MeshPart* leaves = nullptr;
+    bool bark = false;
+    for (const auto& part : mesh.parts) {
+        if (part.material >= mesh.materials.size() || part.lod_far > 0 || part.index_count == 0 ||
+            part.index_count % 3 || std::size_t{part.first_index} + part.index_count > mesh.indices.size()) return {};
+        const auto& mat = mesh.materials[part.material];
+        if (mat.frames.size() != 1 || mat.eqg_shader != assets::EqgShader::None) return {};
+        if (mat.blend == assets::BlendMode::Masked) leaves = &part;
+        if (mat.blend == assets::BlendMode::Opaque && iglob("*bark*", mat.frames.front())) bark = true;
+    }
+    if (!bark || !leaves || leaves->index_count > 48) return {};
+
+    glm::vec3 low(20000.f), high(-20000.f);
+    std::array<bool, 128> leaf{};
+    for (std::uint32_t j = 0; j < leaves->index_count; ++j) {
+        const auto i = mesh.indices[leaves->first_index + j];
+        if (i >= mesh.vertices.size()) return {};
+        const auto p = mesh.vertices[i].position;
+        if (!glm::all(glm::lessThan(glm::abs(p), glm::vec3(20000.f)))) return {};
+        low = glm::min(low, p);
+        high = glm::max(high, p);
+        leaf[i] = true;
+    }
+    const glm::vec3 span = high - low;
+    if (span.x < 2 || span.y < 2 || span.z < 2 || std::min(span.x, span.y) < 0.5f * std::max(span.x, span.y))
+        return {};
+    for (const auto& part : mesh.parts) {
+        if (&part == leaves) continue;
+        for (std::uint32_t j = 0; j < part.index_count; ++j) {
+            const auto i = mesh.indices[part.first_index + j];
+            if (i >= mesh.vertices.size() || leaf[i]) return {};
+        }
+    }
+
+    ClassicCanopy result;
+    result.mesh = mesh;
+    auto& out = result.mesh;
+    auto inner = *leaves;
+    inner.first_index = static_cast<std::uint32_t>(out.indices.size());
+    out.parts.push_back(inner);
+    const glm::vec3 center = (low + high) * 0.5f;
+    // Large overlapping crowns already fill much of the sky. Keep their extra alpha-tested
+    // area near the core to limit overdraw in the scene and shadow passes.
+    const float large = glm::smoothstep(55.f, 120.f, std::max(span.x, span.y));
+    const float width = glm::mix(0.75f, 0.46f, large);
+    const float height = glm::mix(0.78f, 0.54f, large);
+    std::array<std::uint32_t, 128> copy{};
+    for (std::uint32_t i = 0; i < mesh.vertices.size(); ++i) {
+        if (!leaf[i]) continue;
+        auto v = mesh.vertices[i];
+        const auto offset = v.position - center;
+        const glm::vec2 radial = 2.f * glm::vec2(offset) / glm::vec2(span);
+        const float h = (v.position.z - low.z) / span.z;
+        out.vertices[i].normal = glm::normalize(glm::vec3(radial, 0.25f + h));
+        // Rotate 45 degrees around the crown, keeping its top and bottom inside the old bounds.
+        const glm::vec2 turn = 0.70710678f * glm::vec2(radial.x - radial.y, radial.x + radial.y);
+        const float drop = 0.09f * std::min(glm::length(radial), 1.f);
+        v.position = center + span * glm::vec3(0.5f * width * turn, (h - 0.5f) * height - drop);
+        v.normal = glm::normalize(glm::vec3(turn, 0.2f + 0.9f * h));
+        copy[i] = static_cast<std::uint32_t>(out.vertices.size());
+        result.sources.push_back(i);
+        out.vertices.push_back(v);
+    }
+    for (std::uint32_t j = 0; j < leaves->index_count; ++j)
+        out.indices.push_back(copy[mesh.indices[leaves->first_index + j]]);
+    return result;
+}
 
 bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin) {
     if (actor != "TREE72_ACTORDEF" || !iequals(zone, "qey2hh1")) return false;

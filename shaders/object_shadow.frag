@@ -21,5 +21,5 @@ layout(push_constant) uniform Push {
 layout(location = 0) in vec2 v_uv;
 
 void main() {
-    if (pc.fog.z > 0.0 && texture(OBJECT_TEXTURE(pc.texture_index), v_uv).a < pc.fog.z) discard;
+    if (pc.fog.z > 0.0 && texture(OBJECT_BASE(pc.texture_index), v_uv).a < pc.fog.z) discard;
 }

@@ -1,7 +1,9 @@
 // The UI font's faces (ui/font_faces.h): the 'name' table's family and style, and a family's regular and bold files.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -320,3 +322,20 @@ TEST_CASE("font faces: a name table near 4 GB in, its end past 32 bits, is read 
     CHECK(face->family == "Edge Sans");
 }
 #endif
+
+TEST_CASE("Font faces: the browser build's fonts are families with a regular file the UI can load") {
+    const std::filesystem::path dir = std::filesystem::path(HAILSTONE_CLIENT_FONTS_DIR).parent_path() / "web/fonts";
+    const auto faces = scan_font_faces(std::array{dir});
+    const auto families = font_families(faces);
+    CHECK(families.size() == 10);
+    for (const auto& family : families) {
+        CAPTURE(family);
+        const auto files = find_font_family(faces, family);
+        CHECK_FALSE(files.regular.empty());
+        CHECK(files.bold.empty() == (family == "MedievalSharp")); // drawn in one weight only
+        ImFontAtlas atlas;
+        const ImFontConfig cfg = detail::ui_font_config();
+        REQUIRE(atlas.AddFontFromFileTTF(hailstone::path_utf8(files.regular).c_str(), 16.0f, &cfg));
+        CHECK(detail::build_ui_font_atlas(atlas));
+    }
+}

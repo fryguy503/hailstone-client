@@ -56,6 +56,8 @@ public:
     bool draws_actors() const;
     // The module draws the zone (rhi::kDrawsZone): give it an rhi::Zone, else its draws.
     bool draws_zone() const;
+    // Its zone shaders read the ground's detail layers (rhi::kReadsGroundLayers, rhi::Zone::ground_layers).
+    bool reads_ground_layers() const;
     // The module draws the world's objects (rhi::kDrawsObjects): give it an rhi::Objects, else their draws.
     bool draws_objects() const;
     // The module draws the particles (rhi::kDrawsParticles): give it an rhi::Particles, else their draws.

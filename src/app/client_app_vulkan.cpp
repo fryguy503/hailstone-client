@@ -3,10 +3,10 @@
 
 #include "core/frame_sections.h"
 #include "game/visual_surface_patch.h"
-#include "game/zone_exits.h"
 #include "render/culling.h"
 #include "render/particle_renderer.h"
 #include "render/scene_device.h"
+#include "render/daylight_fill.h"
 #include "render/device_recovery.h"
 #include "render/vk_util.h"
 
@@ -186,6 +186,8 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     lighting.probe = probe_blend_.update(ambient_probe_.sample(probe_at), dt);
                 }
                 if (modern) {
+                    if (daylight_fill_ && outdoor && !under_water)
+                        render::apply_daylight_fill(lighting, sky.to_sun.z, weather_look_.storm);
                     lighting.wind = render::wind_at(t, weather_look_.storm);
                     // A storm closes the distance in; under water, the water does.
                     if (under_water)
@@ -205,18 +207,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                         horizon_haze = glm::vec4(glm::vec3(lighting.haze_color), 1.0f);
                     // The fog past the zone's edge: outdoors, in the open air, in the haze's colour and sun glow.
                     if (edge_fog_ && outdoor && !under_water) {
-                        const glm::mat4 v = camera_.view();
-                        render::ZoneFogView fog;
-                        fog.camera = camera_.position;
-                        fog.right = glm::vec3(v[0][0], v[1][0], v[2][0]);
-                        fog.up = glm::vec3(v[0][1], v[1][1], v[2][1]);
-                        fog.forward = -glm::vec3(v[0][2], v[1][2], v[2][2]);
-                        fog.color = glm::vec3(lighting.haze_color);
-                        fog.glow = glm::vec3(lighting.light) * (lighting.haze.w * 0.25f);
-                        fog.to_sun = glm::vec3(lighting.to_light);
-                        fog.time = static_cast<float>(t);
-                        fog.camera_past = zone_fog_field_.distance_at(glm::vec2(camera_.position));
-                        zone_fog = fog;
+                        zone_fog = render::zone_fog_view(zone_fog_field_, camera_.view(), camera_.position, lighting, t);
                     }
                 }
                 // The flames: the zone's, then the doors' and objects' as they stand (the modern lighting's own).
@@ -250,31 +241,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     zone_renderer_->set_lod_scale(static_cast<float>(tree_detail_) / 100.0f);
                     zone_renderer_->set_relief(relief_);
                 }
-                // The zone's exits for the map and its zone finder (UiHost::zone_exits), once its zone points are in.
-                if (in_game && zone_ && conn_ && ui_host_.zone_exits_zone == 0 && conn_->zone_id() != 0 &&
-                    !conn_->zone_points().empty()) {
-                    std::vector<game::ZonePointTarget> points;
-                    for (const auto& p : conn_->zone_points()) points.push_back({p.number, p.zone_id, p.x, p.y, p.z});
-                    const auto zid = static_cast<std::uint32_t>(conn_->zone_id());
-                    ui_host_.zone_exits.clear();
-                    if (zone_renderer_ && zone_renderer_->horizon_build())
-                        exit_skyline_ = std::make_unique<render::HorizonSkyline>(zone_renderer_->horizon_build()->skyline);
-                    for (const auto& g :
-                         game::collect_zone_exits(zone_->regions, zone_->bounds_min, zone_->bounds_max, points, zid)) {
-                        if (exit_skyline_)
-                            render::horizon_destination(*exit_skyline_, glm::vec2((g.lo + g.hi) * 0.5f),
-                                                        game::zone_short_name(g.zone_id));
-                        UiHost::ZoneExit e;
-                        e.zone_id = g.zone_id;
-                        for (int i = 0; i < 3; ++i) {
-                            e.lo[i] = g.lo[i];
-                            e.hi[i] = g.hi[i];
-                        }
-                        for (const auto& c : g.cells) e.cells.push_back({c.lo.x, c.lo.y, c.lo.z, c.hi.x, c.hi.y, c.hi.z});
-                        ui_host_.zone_exits.push_back(std::move(e));
-                    }
-                    ui_host_.zone_exits_zone = zid;
-                }
+                update_zone_exits(in_game, zone_renderer_ ? zone_renderer_->horizon_build().get() : nullptr);
                 frame_lighting_ = lighting;
                 if (actor_renderer_) {
                     actor_renderer_->set_lighting(lighting);

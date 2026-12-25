@@ -59,6 +59,9 @@ void main() {
                        lighting.reveal_roof))
         discard;
     float up = clamp(v_up, 0.0, 1.0);
+    // From three pixels wide down to about one, a blade's end loses the tip's light: it is hit in one frame and missed in
+    // the next, which SMAA cannot steady, and a bright one shimmers.
+    up = mix(up, min(up, 0.35), smoothstep(0.65, 1.5, fwidth(side)));
     // Keep the ground hue but soften saturation and contrast as
     // individual blades become too small to resolve.
     float distant = v_blade.z;

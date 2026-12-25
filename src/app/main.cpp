@@ -216,7 +216,7 @@ void usage() {
         "                     --sharpness, --upscaler,\n"
         "                     --frame-gen and --view-distance over its saved settings for that run, unsaved (display.*; a change\n"
         "                     in the Options window takes over and is saved); their defaults are the viewer's\n"
-        "  --msaa N           samples per pixel (1, 2, 4, 8; default 4)\n"
+        "  --msaa N           samples per pixel (1, 2, 4, 8; the viewer: 4)\n"
         "  --smaa [PRESET]    SMAA 1x on the final picture: low, medium, high (the default) or ultra, or off;\n"
         "                     only with --msaa 1 and no temporal upscaler (render/smaa.h)\n"
         "  --tonemap NAME     none, agx, aces or soft (default: agx with --lighting modern, soft with smooth,\n"
@@ -256,6 +256,13 @@ void usage() {
         "  --no-fire          viewer: no flames at all in the modern lighting (to time them)\n"
         "  --no-grass         viewer: no flora (radial flora, and Hailstone's zone flora: flora/<zone>.txt); the\n"
         "                     viewer draws flora with --lighting modern only\n"
+        "  --classic-relief   viewer: infer relief on classic timber and stone in modern lighting (experimental)\n"
+        "  --classic-detail   viewer: add surface grain to original zone textures in modern lighting (experimental)\n"
+        "  --daylight-fill    viewer: softer sun shadows and outdoor diffuse fill in modern lighting (experimental)\n"
+        "  --classic-ground   viewer: vary classic grass and soften painted paths in modern lighting (experimental)\n"
+        "  --classic-canopy   viewer: layer the foliage of original classic trees (experimental)\n"
+        "  --round-trunks     viewer: curve classic bark surfaces with smoothed ground (experimental)\n"
+        "  --wall-bevels      viewer: bevel exposed classic wall corners with smoothed ground (experimental)\n"
         "  --no-smooth-ground viewer: draw the zone's ground as the file's flat triangles (display.smooth_ground off)\n"
         "  --flora-distance U viewer: draw the flora U units round the camera (400 .. 1200; default 400)\n"
         "  --grass-density P  viewer: the lawn's thickness in percent (25 .. 300; default 100)\n"
@@ -498,6 +505,20 @@ Options parse_args(int argc, char** argv) {
             o.view_distance = std::strtof(argv[++i], nullptr);
         } else if (arg("--no-grass")) {
             o.no_grass = true;
+        } else if (arg("--classic-relief")) {
+            o.classic_relief = true;
+        } else if (arg("--classic-detail")) {
+            o.classic_detail = true;
+        } else if (arg("--daylight-fill")) {
+            o.daylight_fill = true;
+        } else if (arg("--classic-ground")) {
+            o.classic_ground = true;
+        } else if (arg("--classic-canopy")) {
+            o.classic_canopy = true;
+        } else if (arg("--round-trunks")) {
+            o.round_trunks = true;
+        } else if (arg("--wall-bevels")) {
+            o.wall_bevels = true;
         } else if (arg("--no-smooth-ground")) {
             o.no_smooth_ground = true;
         } else if (arg("--flora-push")) {

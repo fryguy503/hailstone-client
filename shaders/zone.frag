@@ -25,7 +25,11 @@
 layout(set = 2, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
 layout(set = 2, binding = 1) uniform sampler2D scene_color; // VkContext::begin_translucent's copies (kWaterCopies)
 layout(set = 2, binding = 2) uniform sampler2D scene_depth;
+#ifndef HAILSTONE_OPENGL
 layout(set = 2, binding = 3) uniform sampler2DArray water_map; // the shadow map's depths: the water map's
+#else
+#define water_map 1.0
+#endif
 layout(set = 2, binding = 4) uniform sampler2DArrayShadow point_map; // the zone lights' cubes (render/point_shadows.h)
 
 layout(set = 1, binding = 0) uniform Scene {
@@ -110,7 +114,7 @@ const uint kNaturalGround = 8388608u;
 const uint kGroundLayers = 16777216u; // the ground shows its detail layers itself (ground_layers)
 const uint kLandSplat = 2097152u;   // render/zone_renderer.cpp: the land's rock (slot 1) and sand (slot 2) by v_uv2
 
-vec4 tex(uint i, vec2 uv) { return texture(ZONE_TEXTURE(nonuniformEXT(i)), uv); }
+vec4 tex(uint i, vec2 uv) { return ZONE_SAMPLE(i, uv); }
 
 // The light of the pixel: classic, the lit vertex colour v0 (display values); modern, the linear HDR light.
 bool g_modern;
@@ -141,8 +145,8 @@ void zone_point_lights(vec3 p, vec3 n, float wrap, out vec3 display, out vec3 po
     blocked = vec3(0.0);
     uvec2 cell = lamp_cell(p);
     for (uint i = 0u; i < cell.y; ++i) {
-        uint index = light_indices.indices[cell.x + i];
-        PointLightGpu l = zone_lights.lights[index];
+        uint index = LIGHT_INDEX(cell.x + i);
+        PointLightGpu l = LAMP_LIGHT(index);
         float r = l.position_radius.w;
         vec3 d = l.position_radius.xyz - p;
         float d2 = dot(d, d);
@@ -150,10 +154,10 @@ void zone_point_lights(vec3 p, vec3 n, float wrap, out vec3 display, out vec3 po
         if (falloff <= 0.0) continue;
         float facing = clamp((dot(n, d * inversesqrt(max(d2, 1e-6))) + wrap) / (1.0 + wrap), 0.0, 1.0);
         if (facing <= 0.0) continue; // every term below is x facing: its shadow need not be looked up
-        int entry = lamp_shadows.entries[index];
+        int entry = LAMP_SHADOW(index);
         float shadow = point_shadow_at(point_map, scene.point_shadow_params, entry, l.position_radius, v_rest, n);
         // This frame's linear colour and flicker (zone_lamps.comp).
-        vec4 lamp = lamp_constants.lamps[index].zone;
+        vec4 lamp = LAMP_CONSTANT(index).zone;
         float f = lamp.a * shadow;
         counted += l.color.rgb * facing * falloff;
         blocked += l.color.rgb * facing * falloff * (1.0 - shadow);
@@ -240,7 +244,7 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
     // values: converted after the sum, dim interiors keep the brightness their builders gave them. The zone's lights
     // are taken per pixel when the grid has them (else the MPL vertex term).
     vec3 points = v_point, pools = vec3(0.0), counted = vec3(0.0), blocked = vec3(0.0);
-    if (zone_lights.dims.x > 0u) zone_point_lights(v_world, sn, foliage ? 0.5 : 0.0, points, pools, counted, blocked);
+    if (LAMP_DIMS.x > 0u) zone_point_lights(v_world, sn, foliage ? 0.5 : 0.0, points, pools, counted, blocked);
     // The baked colour in two parts. Its rest, what is left once the lights it counts are taken out (never below a
     // third of it): the ambient and, outdoors, the sun its builders put in it. Its lamps' part, less what the shadows
     // take back. By day both stay as they were baked; by night (and indoors, less so) they fade to scene.sky.w and
@@ -381,7 +385,7 @@ vec2 octahedral_uv(vec3 d) {
 // What a water reflects where the screen does not show it: its material's own environment (kEnvMap: a cave's, a
 // volcano's), else the sky.
 vec3 water_environment(vec3 r, uint flags) {
-    if ((flags & kEnvMap) != 0u) return to_linear(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.z)), octahedral_uv(r), 0.5).rgb);
+    if ((flags & kEnvMap) != 0u) return to_linear(ZONE_LOD(pc.tex.z, octahedral_uv(r), 0.5).rgb);
     return sky_reflection(normalize(vec3(r.xy, max(r.z, 0.02))));
 }
 
@@ -527,8 +531,7 @@ vec3 modern_water(vec3 albedo, inout float alpha, uint flags, vec3 tint) {
             if (scene.special_ambient.w > 0.0 && abs(v_world.z - scene.direction.w) < 0.5) {
                 float clip_w;
                 vec2 uv = screen_uv(v_world, clip_w) + n.xy * 0.02;
-                vec4 mirror = textureLod(ZONE_TEXTURE(nonuniformEXT(uint(scene.special_ambient.w))),
-                                         clamp(uv, 0.002, 0.998), 0.0);
+                vec4 mirror = ZONE_LOD(uint(scene.special_ambient.w), clamp(uv, 0.002, 0.998), 0.0);
                 // Premultiplied against transparent black. Leave the sky in uncovered pixels.
                 reflected = reflected * (1.0 - mirror.a) + mirror.rgb * 4.0;
             }
@@ -676,7 +679,7 @@ const float kReliefDepth = 0.6;
 const float kReliefNear = 120.0, kReliefFar = 260.0;
 const float kReliefShadow = 0.8; // the most of the sun a relief's own shadow takes
 float relief_height(uint slot, vec2 uv, vec2 dx, vec2 dy) {
-    return textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv, dx, dy).r;
+    return ZONE_GRAD(slot, uv, dx, dy).r;
 }
 void relief(uint slot, vec3 n) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
@@ -788,9 +791,9 @@ vec3 terrain_detail(uint slot, vec2 uv) {
         w /= dot(w, vec3(1.0));
         vec2 dx = dFdx(uv) * exp2(far_mix), dy = dFdy(uv) * exp2(far_mix);
         const mat2 jitter = mat2(0.273, 0.413, 0.677, 0.317);
-        return w.x * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + fract((cell + side) * jitter), dx, dy).rgb +
-               w.y * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + fract((cell + vec2(1, 0)) * jitter), dx, dy).rgb +
-               w.z * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + fract((cell + vec2(0, 1)) * jitter), dx, dy).rgb;
+        return w.x * ZONE_GRAD(slot, uv + fract((cell + side) * jitter), dx, dy).rgb +
+               w.y * ZONE_GRAD(slot, uv + fract((cell + vec2(1, 0)) * jitter), dx, dy).rgb +
+               w.z * ZONE_GRAD(slot, uv + fract((cell + vec2(0, 1)) * jitter), dx, dy).rgb;
 #else
         vec2 corners[3] = vec2[3](cell + side, cell + vec2(1, 0), cell + vec2(0, 1));
         vec3 w = abs(vec3(1.0 - f.x - f.y, f.x - side, f.y - side));
@@ -801,15 +804,15 @@ vec3 terrain_detail(uint slot, vec2 uv) {
         vec3 result = vec3(0.0);
         for (int i = 0; i < 3; ++i) {
             vec2 shift = fract(corners[i] * mat2(0.273, 0.413, 0.677, 0.317));
-            result += w[i] * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + shift, dx, dy).rgb;
+            result += w[i] * ZONE_GRAD(slot, uv + shift, dx, dy).rgb;
         }
         return result;
 #endif
     }
-    vec3 base = texture(ZONE_TEXTURE(nonuniformEXT(slot)), uv, far_mix).rgb;
+    vec3 base = ZONE_SAMPLE_BIAS(slot, uv, far_mix).rgb;
     vec2 rotated = mat2(0.6, 0.8, -0.8, 0.6) * uv * 0.72;
     float w = smoothstep(0.25, 0.75, value_noise(v_world.xy * 0.026));
-    return mix(base, texture(ZONE_TEXTURE(nonuniformEXT(slot)), rotated, far_mix).rgb, w * mix(0.65, 0.32, far_mix));
+    return mix(base, ZONE_SAMPLE_BIAS(slot, rotated, far_mix).rgb, w * mix(0.65, 0.32, far_mix));
 }
 
 // The ground's detail layers in its own pixel (kGroundLayers), so the ground under them is lit once: what drawing
@@ -817,6 +820,7 @@ vec3 terrain_detail(uint slot, vec2 uv) {
 // what is left of it, `strongest` the largest weight, below 0: no layer shows); the classic lighting reads them at
 // the end of main (`classic_ground_layers`), as the scene holds its values. The Direct3D 12 module
 // (HAILSTONE_ZONE_IMAGES) reads the same table (rhi::Zone::ground_layers, t2 space3).
+#ifndef HAILSTONE_OPENGL // its ground's layers are draws of their own: no table
 struct GroundLayer { // render/ground_layers.h
     vec4 box;        // min x, min y, max x, max y
     uint slot;
@@ -824,6 +828,7 @@ struct GroundLayer { // render/ground_layers.h
     uint pad0, pad1;
 };
 layout(std430, set = 3, binding = 2) readonly buffer GroundLayers { GroundLayer layers[]; } ground_table;
+#endif
 
 // pack_ground_layers undone.
 uvec3 ground_layer_numbers(vec2 numbers) {
@@ -835,7 +840,7 @@ uvec3 ground_layer_numbers(vec2 numbers) {
 // A layer's slot comes from its triangle (v_flat), not the draw: read with the real non-uniform mark, which
 // zone_textures.glsl takes off every other read in this build (NonUniformResourceIndex in Direct3D 12's).
 #undef nonuniformEXT
-vec4 zone_texture_varying(uint i, vec2 uv) { return texture(ZONE_TEXTURE(nonuniformEXT(i)), uv); }
+vec4 zone_texture_varying(uint i, vec2 uv) { return ZONE_SAMPLE(i, uv); }
 #define nonuniformEXT(i) (i)
 
 // One layer of ground_layers, its corner weight `corner` (Direct3D 12's build).
@@ -850,6 +855,13 @@ void ground_layer(uint number, float corner, inout vec3 ground, inout float bare
 }
 #endif
 
+#ifdef HAILSTONE_OPENGL
+vec3 ground_layers(vec3 ground, out float bare, out float strongest) {
+    bare = 1.0;
+    strongest = -1.0;
+    return ground;
+}
+#else
 vec3 ground_layers(vec3 ground, out float bare, out float strongest) {
     bare = 1.0;
     strongest = -1.0;
@@ -877,6 +889,7 @@ vec3 ground_layers(vec3 ground, out float bare, out float strongest) {
 #endif
     return ground;
 }
+#endif
 
 // A classic layer's colour `c` (display values) as the scene holds it: linear, or as it is in the Direct3D 12
 // module's classic scene (HAILSTONE_DISPLAY_CLASSIC), which holds display values and where mode 6 blended them there.
@@ -888,6 +901,12 @@ vec3 classic_layer_value(vec3 c) {
 #endif
 }
 
+#ifdef HAILSTONE_OPENGL
+vec3 classic_ground_layers(vec3 ground, vec3 light, bool fogged, out float strongest) {
+    strongest = -1.0;
+    return ground;
+}
+#else
 #ifdef HAILSTONE_FXC
 // One layer of classic_ground_layers, its corner weight `corner` (Direct3D 12's build).
 void classic_ground_layer(uint number, float corner, vec3 light, bool fogged, inout vec3 ground,
@@ -930,6 +949,204 @@ vec3 classic_ground_layers(vec3 ground, vec3 light, bool fogged, out float stron
     }
 #endif
     return ground;
+}
+#endif
+
+// Classic paths are painted into the grass. Preserve their centre lines and break
+// up only the transition where a wider footprint picks up the opposite colour.
+const uint kClassicGround = 1u << 28;
+const uint kPaintedPath = 1u << 29;
+
+float ground_contact(vec3 p) {
+    if (pc.tex.w == 0u) return 0.0;
+    // render::ground_contacts stores centre within cell, height and reach.
+    vec2 grid = (p.xy - pc.extra4.xy) / 16.0;
+    ivec2 origin = ivec2(floor(grid - 0.5));
+    ivec2 size = ZONE_SIZE(pc.tex.w, 0);
+    float result = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 cell = origin + ivec2(i & 1, i >> 1);
+        if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, size))) continue;
+        vec4 base = ZONE_FETCH(pc.tex.w, cell, 0);
+        if (base.w == 0.0) continue;
+        float r = length(grid - vec2(cell) - base.xy) * 2.0 / base.w;
+        float dz = abs(p.z - (pc.extra4.z + pc.extra4.w * base.z));
+        result = max(result, (1.0 - smoothstep(0.25, 1.0, r)) * (1.0 - smoothstep(3.0, 8.0, dz)));
+    }
+    return result;
+}
+
+float grass_weight(vec3 c) {
+    return smoothstep(-0.015, 0.055, c.g - max(c.r, c.b * 1.12));
+}
+
+vec3 classic_ground(vec3 base, vec3 n, uint flags) {
+    vec2 p = v_world.xy;
+    vec2 dx = dFdx(p), dy = dFdy(p);
+    float facing = smoothstep(0.48, 0.88, n.z);
+    float near_weight = 1.0 - smoothstep(85.0, 240.0, distance(v_world, scene.camera_pos.xyz));
+    if (facing <= 0.0) return base;
+    float patchiness = fbm2(p * 0.043);
+    float tuft = value_noise(p * 0.39 + patchiness * 2.0);
+    vec3 soil = base;
+    float green = grass_weight(base);
+    if ((flags & kPaintedPath) != 0u) {
+        // A local average spanning several source texels softens sharp painted edges.
+        // Stop before the footprint grows across the whole trail in the distance.
+        vec3 local = ZONE_LOD(pc.tex.x, v_uv_in, 2.8).rgb;
+        float border = smoothstep(0.04, 0.48, abs(green - grass_weight(local)));
+        soil = mix(base, local, near_weight * border * (0.35 + 0.5 * tuft));
+    } else {
+        // A second scale on plain grass, masked out of stone and soil on mixed tiles.
+        const mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+        vec3 other = ZONE_GRAD(pc.tex.x, turn * p * 0.073, turn * dx * 0.073, turn * dy * 0.073).rgb;
+        soil = mix(base, other, green * grass_weight(other) * smoothstep(0.22, 0.78, patchiness) * 0.68);
+    }
+    float mottling = patchiness - 0.5;
+    soil *= 1.0 + vec3(0.52, 0.29, 0.14) * mottling + (tuft - 0.5) * 0.15 * near_weight;
+    if (near_weight > 0.0) {
+        // Retain only the fine luminance of a smaller repeat. Remove its broad colour so
+        // painted paths cannot reappear as little stripes across the original trail.
+        vec2 fine = p * 0.18 + patchiness * 0.23;
+        vec3 sample_rgb = ZONE_GRAD(pc.tex.x, fine, dx * 0.18, dy * 0.18).rgb;
+        vec3 mean = ZONE_LOD(pc.tex.x, fine, 2.6).rgb;
+        float grit = dot(sample_rgb - mean, vec3(0.3, 0.59, 0.11));
+        float pixels = max(length(dx), length(dy)) * 0.18 * float(ZONE_SIZE(pc.tex.x, 0).x);
+        soil *= 1.0 + near_weight * (1.0 - smoothstep(1.0, 4.0, pixels)) * clamp(1.35 * grit, -0.17, 0.17);
+        float roots = near_weight * ground_contact(v_world) * (0.8 + 0.4 * tuft);
+        soil *= 1.0 - roots * vec3(0.16, 0.36, 0.32);
+    }
+    return mix(base, soil, facing);
+}
+
+// No height map on these WLD materials. Measure the painted stone against its neighbourhood
+// so that broad baked shadows do not become holes. The pale joints in cobbled paving sit low.
+const uint kClassicRelief = 1u << 26;
+const uint kPaleMortar = 1u << 27;
+const vec3 kHeightLuma = vec3(0.2126, 0.7152, 0.0722);
+
+vec2 timber_coord(vec2 p) {
+    p.x += 2.4 * value_noise(p * vec2(0.09, 0.032));
+    return p;
+}
+
+float inferred_height(uint slot, vec2 p, vec2 texel, float reference, bool wood, bool pale) {
+    if (wood) {
+        vec2 q = timber_coord(p);
+        return 0.68 * value_noise(q * vec2(1.0, 0.082)) + 0.32 * value_noise(q * vec2(2.7, 0.26));
+    }
+    float y = dot(ZONE_LOD(slot, p * texel, pale ? 1.65 : 1.35).rgb, kHeightLuma);
+    float rise = pale ? reference - y : y - reference;
+    return pale ? smoothstep(-0.105, 0.008, rise) : smoothstep(-0.115, 0.055, rise);
+}
+
+// Trace a short view ray in source texels. Both lighting passes use the same hit and
+// surface gradient. Keep the geometry normal for shadow bias and the mesh for depth.
+vec3 classic_relief(uint flags, vec3 n, out float cavity) {
+    cavity = 1.0;
+    uint slot = pc.tex.x;
+    vec2 size = vec2(ZONE_SIZE(slot, 0));
+    vec2 texel = 1.0 / size;
+    vec2 p = v_uv_in * size;
+    vec2 dx = dFdx(p), dy = dFdy(p);
+    vec3 x = dFdx(v_world), y = dFdy(v_world);
+    vec3 px = cross(y, n), py = cross(n, x);
+    float det = dot(x, px);
+    if (!(abs(det) > 1e-12)) return n;
+    vec3 gu = (px * dx.x + py * dy.x) / det;
+    vec3 gv = (px * dx.y + py * dy.y) / det;
+    float density = max(length(gu), length(gv));
+    if (!(density > 1e-4)) return n;
+    vec3 eye = scene.camera_pos.xyz - v_world;
+    float dist = length(eye);
+    vec3 view = eye / max(dist, 1e-4);
+    float facing = dot(n, view);
+    bool wood = ((flags >> 13) & 3u) == 1u;
+    bool pale = (flags & kPaleMortar) != 0u;
+    float footprint = max(length(dx), length(dy));
+    float fade = smoothstep(0.12, 0.42, facing) * (1.0 - smoothstep(28.0, 75.0, dist));
+    fade *= wood ? 1.0 - smoothstep(0.12, 0.35, footprint) : 1.0 - smoothstep(0.5, 1.3, footprint);
+    if (fade <= 0.0) return n;
+
+    // Bound the depth in both world units and texels for differently scaled or stretched art.
+    float depth = fade * (wood ? min(0.022, 0.29 / density) : min(0.145, 1.45 / density));
+    vec2 run = vec2(dot(view, gu), dot(view, gv)) * depth / max(facing, 0.4);
+    float ref = wood ? 0.0 : dot(ZONE_LOD(slot, v_uv_in, 3.25).rgb, kHeightLuma);
+    float stepDepth = wood ? 0.25 : 0.125;
+    float t = 0.0;
+    float gap = 1.0 - inferred_height(slot, p, texel, ref, wood, pale);
+    for (int i = 0; i < 8 && gap > 0.0; ++i) {
+        float next = t + stepDepth;
+        float remaining = 1.0 - next - inferred_height(slot, p - next * run, texel, ref, wood, pale);
+        t = remaining > 0.0 ? next : t + stepDepth * gap / (gap - remaining);
+        gap = remaining;
+    }
+    p -= t * run;
+    v_uv = p * texel;
+    float radius = wood ? 0.22 : 1.1;
+    vec2 du = vec2(radius, 0.0), dv = du.yx;
+    float u = inferred_height(slot, p + du, texel, ref, wood, pale) -
+              inferred_height(slot, p - du, texel, ref, wood, pale);
+    float v = inferred_height(slot, p + dv, texel, ref, wood, pale) -
+              inferred_height(slot, p - dv, texel, ref, wood, pale);
+    vec3 slope = (u * gu + v * gv) * (0.5 * depth / radius);
+    cavity = 1.0 - (wood ? 0.14 : 0.38) * fade * t * t;
+    return normalize(n - slope / max(1.0, length(slope)));
+}
+
+// Original WLD diffuse maps only. Work in source texels so the finish follows a rotated beam
+// and stays fixed on a model. Suppress each octave before it shrinks below two screen pixels.
+float grain_band(vec2 p, float footprint) {
+    return (value_noise(p) - 0.5) * (1.0 - smoothstep(0.20, 0.50, footprint));
+}
+
+vec3 classic_detail(vec3 base, uint kind, uint slot, vec2 uv) {
+    vec2 size = vec2(ZONE_SIZE(slot, 0));
+    vec2 p = uv * size;
+    float footprint = max(length(dFdx(v_uv_in) * size), length(dFdy(v_uv_in) * size));
+    float amount = 1.0 - smoothstep(0.35, 0.95, footprint);
+    if (amount <= 0.0) return base;
+
+    // A wider mip supplies only local contrast. Bound the correction at painted edges
+    // and scale all channels together to keep coloured stone and timber in the same palette.
+    vec3 broad = ZONE_LOD(slot, uv, 1.75).rgb;
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    float contrast = dot(base - broad, luma);
+    float lift = clamp(contrast * 0.82, -0.075, 0.075) * (1.0 - smoothstep(0.10, 0.32, abs(contrast)));
+    float detail;
+    if (kind == 1u) {
+        // Reuse the original wood's fine contrast at quarter scale. Subtract
+        // its local mean so board outlines and baked shadows stay at full size.
+        float fine = 1.0 - smoothstep(0.09, 0.23, footprint);
+        if (fine > 0.0) {
+            vec3 sample_rgb = ZONE_LOD(slot, uv * 4.0, 0.0).rgb;
+            vec3 mean = ZONE_LOD(slot, uv * 4.0, 1.65).rgb;
+            lift += fine * timber_contrast(dot(sample_rgb, luma), dot(mean, luma));
+        }
+        // Bend long fibres together, with finer pores between them.
+        p = timber_coord(p);
+        detail = 0.24 * grain_band(p * vec2(1.0, 0.082), footprint)
+               + 0.26 * grain_band(p * vec2(2.7, 0.26), footprint * 2.7)
+               + 0.13 * grain_band(p * 3.6, footprint * 3.6);
+    } else {
+        vec2 r = mat2(0.8, 0.6, -0.6, 0.8) * p;
+        detail = 0.20 * grain_band(r * 0.67, footprint * 0.67)
+               + 0.30 * grain_band(p * 1.7, footprint * 1.7)
+               + 0.23 * grain_band(r * 3.3, footprint * 3.3);
+        if (kind == 3u) detail *= 0.68;
+        if (kind == 2u && footprint < 0.65) {
+            // Follow the relief hit, but fade using the original mesh footprint.
+            vec2 du = vec2(1.35 / size.x, 0.0), dv = vec2(0.0, 1.35 / size.y);
+            vec4 ring = vec4(dot(ZONE_LOD(slot, uv - du, 0.0).rgb, luma),
+                             dot(ZONE_LOD(slot, uv + du, 0.0).rgb, luma),
+                             dot(ZONE_LOD(slot, uv - dv, 0.0).rgb, luma),
+                             dot(ZONE_LOD(slot, uv + dv, 0.0).rgb, luma));
+            float close = 1.0 - smoothstep(0.18, 0.65, footprint);
+            lift = mix(lift, masonry_gain(dot(base, luma), ring), 0.62 * close);
+            detail *= 1.0 - 0.20 * close;
+        }
+    }
+    return clamp(base * (1.0 + amount * (lift + detail)), 0.0, 1.0);
 }
 
 void main() {
@@ -977,6 +1194,8 @@ void main() {
         sn = normalize(mix(sn, n, smoothstep(35.0, 150.0, distance(scene.camera_pos.xyz, v_world)) * 0.85));
     if (scene.detail.x > 0.5 && mapped && normal_slot != 0u && pc.params.x <= 0.0)
         sn = normalize(mix(sn, n, smoothstep(75.0, 300.0, distance(scene.camera_pos.xyz, v_world)) * 0.55));
+    float cavity = 1.0;
+    if (mapped && (flags & kClassicRelief) != 0u) sn = classic_relief(flags, n, cavity);
     if (unlit) g_light = vec3(1.0);
     else if (g_modern && kLightFetched) g_light = fetched_light(n, sn, pc.params.x > 0.0);
     else if (g_modern) g_light = modern_light(n, sn, pc.params.x > 0.0);
@@ -1036,8 +1255,8 @@ void main() {
             // is clear (black in most falls) under a sheet the alpha says is there: dark curtains in the water. The
             // colour of the water is the texture's own where it shows, else its average; the sheet is a little
             // brighter where it is thick (white water) and glints.
-            vec3 average = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb /
-                           max(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).a, 0.05);
+            vec3 average = ZONE_LOD(pc.tex.x, v_uv, 14.0).rgb /
+                           max(ZONE_LOD(pc.tex.x, v_uv, 14.0).a, 0.05);
             vec3 water = (c0.rgb * c0.a + c1.rgb * c1.a + min(average, vec3(1.0)) * 0.15) / (c0.a + c1.a + 0.15);
             color = lit(water) * (1.0 + 0.35 * c0.a * c1.a);
             vec3 view = normalize(scene.camera_pos.xyz - v_world);
@@ -1054,7 +1273,7 @@ void main() {
         vec3 d1 = tex(pc.tex.y, v_uv + pc.slide.zw * k).rgb;
         // The class draws lava and other slow-moving surfaces (energy, slime, mist): the modern lighting makes a
         // fire-coloured one lava (or one its texture's name calls lava, kMolten).
-        vec3 average = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb;
+        vec3 average = ZONE_LOD(pc.tex.x, v_uv, 14.0).rgb;
         if (g_modern && ((flags & kMolten) != 0u || warm(average)))
             color = modern_lava(mix(min(2.0 * d1, vec3(1.0)), d0.rgb, d0.a), 1.0 - d0.a,
                                 v_world.xy * 0.045 + (pc.slide.xy + pc.slide.zw) * k * 0.5);
@@ -1101,7 +1320,7 @@ void main() {
             // The water's colour: its two water colours, or where both are black (bloodfalls) the diffuse map's.
             vec3 albedo = mix(pc.extra2.rgb, pc.extra3.rgb, 0.5);
             if (dot(albedo, vec3(1.0)) < 0.03 && pc.tex.x != pc.tex.y)
-                albedo = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb;
+                albedo = ZONE_LOD(pc.tex.x, v_uv, 14.0).rgb;
             // The reflection colour, as strong as the material reflects (white, at least half, for plain water).
             vec3 tint = mix(vec3(1.0), pc.extra4.rgb, clamp(pc.extra4.a, 0.0, 1.0));
             // A steep surface is a fall, not a level body of water.
@@ -1122,7 +1341,10 @@ void main() {
         alpha = v_color2.a;
 #endif
     } else {
-        vec4 t = tex(pc.tex.x, v_uv);
+        // The ray can jump between neighbouring stones. Use the mesh footprint across that edge.
+        vec4 t = (flags & kClassicRelief) != 0u && g_modern
+                     ? ZONE_GRAD(pc.tex.x, v_uv, dFdx(v_uv_in), dFdy(v_uv_in))
+                     : tex(pc.tex.x, v_uv);
         if ((flags & kMplCoverage) != 0u)
             t.rgb = surface_coverage_color(t.rgb, tex(pc.tex2.x, v_uv * pc.params.z).rgb);
         // The land's generated terrain (render/horizon.h): rock on the steep and the high, sand by the water, the edges
@@ -1130,7 +1352,7 @@ void main() {
         if ((flags & kLandSplat) != 0u) {
             if (enhanced() || scene.detail.x > 0.5) t.rgb = terrain_detail(pc.tex.x, v_uv);
             // The ground's repeat broken up: the texture over itself at a fifteenth of its scale, as a light and dark.
-            vec3 ground_average = max(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb, vec3(0.02));
+            vec3 ground_average = max(ZONE_LOD(pc.tex.x, v_uv, 14.0).rgb, vec3(0.02));
             t.rgb *= mix(vec3(1.0), clamp(tex(pc.tex.x, v_uv * 0.067).rgb / ground_average, 0.6, 1.5), 0.55);
             // The rock at its own scale (params.z), mapped from all three axes and blended by how the surface faces each
             // (not switched between them: a switch drew a seam along every slope that turned past 45 degrees), twice, the
@@ -1150,20 +1372,20 @@ void main() {
                 vec3 w2 = vec3(turn * v_world.xy, v_world.z) * 0.63 + vec3(311.0, 173.0, 0.0);
                 vec3 w2x = vec3(turn * dwx.xy, dwx.z) * 0.63, w2y = vec3(turn * dwy.xy, dwy.z) * 0.63;
                 #define ROCK(w, gx, gy) \
-                    (textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), (w).yz * scale, (gx).yz * scale, (gy).yz * scale).rgb * tw.x + \
-                     textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), (w).xz * scale, (gx).xz * scale, (gy).xz * scale).rgb * tw.y + \
-                     textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), (w).xy * scale, (gx).xy * scale, (gy).xy * scale).rgb * tw.z)
+                    (ZONE_GRAD(pc.tex.y, (w).yz * scale, (gx).yz * scale, (gy).yz * scale).rgb * tw.x + \
+                     ZONE_GRAD(pc.tex.y, (w).xz * scale, (gx).xz * scale, (gy).xz * scale).rgb * tw.y + \
+                     ZONE_GRAD(pc.tex.y, (w).xy * scale, (gx).xy * scale, (gy).xy * scale).rgb * tw.z)
                 vec3 rock_a = ROCK(v_world, dwx, dwy);
                 vec3 rock_b = ROCK(w2, w2x, w2y);
                 #undef ROCK
                 float swirl = 0.5 + 0.5 * sin(v_world.x * 0.0017 + 1.3 * sin(v_world.y * 0.0011)) *
                                         sin(v_world.y * 0.0013 + 1.1 * sin(v_world.x * 0.0009));
                 rock = mix(rock_a, rock_b, smoothstep(0.25, 0.75, swirl));
-                vec3 rock_average = max(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), vec2(0.5), 14.0).rgb, vec3(0.02));
+                vec3 rock_average = max(ZONE_LOD(pc.tex.y, vec2(0.5), 14.0).rgb, vec3(0.02));
                 rock = mix(rock_average, rock, 0.55);
             }
             if (v_uv2.y > 0.05) {
-                sand = textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.z)), v_uv, dFdx(v_uv), dFdy(v_uv)).rgb;
+                sand = ZONE_GRAD(pc.tex.z, v_uv, dFdx(v_uv), dFdy(v_uv)).rgb;
                 if (pc.tex.z == pc.tex.x) sand = vec3(dot(sand, vec3(0.33))) * vec3(1.55, 1.42, 1.15);
             }
             // The edges broken up by the light and dark between the ground and the rock (none where no rock was taken).
@@ -1198,6 +1420,9 @@ void main() {
                 }
             }
         }
+        if (mapped && (flags & kClassicGround) != 0u) t.rgb = classic_ground(t.rgb, n, flags);
+        uint grain_kind = (flags >> 13) & 3u; // render/zone_surface.h
+        if (g_modern && grain_kind != 0u) t.rgb = classic_detail(t.rgb, grain_kind, pc.tex.x, v_uv);
         if (ground_fx && (flags & kNaturalGround) != 0u) {
             float cover = smoothstep(0.55, 0.9, n.z);
             float broad = fbm2(v_world.xy * 0.027) - 0.5;
@@ -1205,9 +1430,9 @@ void main() {
             t.rgb *= 1.0 + cover * (vec3(0.20, 0.13, 0.065) * broad + 0.055 * grain);
         }
         if (g_modern && (flags & kGroundLayers) != 0u)
-            color = ground_layers(to_linear(t.rgb), bare_ground, strongest_layer) * g_light;
+            color = ground_layers(to_linear(t.rgb), bare_ground, strongest_layer) * g_light * cavity;
         else
-            color = lit(t.rgb);
+            color = lit(t.rgb) * cavity;
         alpha = t.a;
         // The sun's or moon's highlight, shadowed, by the sky's share of the light (v_color.a).
         if (mapped && pc.tex2.w != 0u) {
@@ -1226,7 +1451,7 @@ void main() {
 #ifndef HAILSTONE_ZONE_LIGHT
         if (g_modern && (flags & kWaterSurface) != 0u) {
             // The texture's average (its last mip) is the water's colour, a little of the texture itself kept.
-            vec3 average = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb;
+            vec3 average = ZONE_LOD(pc.tex.x, v_uv, 14.0).rgb;
             color = modern_water(to_linear(mix(average, t.rgb, 0.3)), alpha, flags, vec3(1.0));
         } else
 #endif

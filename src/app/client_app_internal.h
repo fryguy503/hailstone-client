@@ -1771,6 +1771,10 @@ private:
     void unload_zone(bool gpu_reload = false);
     // What a load of `zone` is made from now. On the main thread, with a device.
     ZoneInputs zone_inputs(const std::string& zone);
+    // The experimental classic-zone looks (display.classic_*), for either renderer's build.
+    void set_classic_options(render::ZoneRenderOptions& options) const;
+    // The Options window's settings are its Ultra preset's (render::kUltraPreset).
+    bool ultra_preset() const;
     void start_zone_ahead(const std::string& zone);
     // The zone the server is sending us to, before it answers for it (GameConnection::take_announced_zone).
     void zone_announced(const std::string& zone);
@@ -2074,9 +2078,11 @@ private:
         return camera_type_ != game::kCameraFirstPerson || ui_host_.customization_zoom >= 0 ? 0u
             : conn_->world().view_spawn_id();
     }
-    // display.smaa as hailstone.ini (or --smaa) has it; anything unknown is off.
+    // display.smaa as hailstone.ini (or --smaa) has it, the default when it has none; anything unknown is off.
     render::SmaaPreset saved_smaa_preset() const {
-        return render::parse_smaa_preset(config_.get_string("display.smaa", "off")).value_or(render::SmaaPreset::Off);
+        const auto saved = config_.get("display.smaa");
+        if (!saved) return unsaved_smaa_preset(config_.get("display.msaa").has_value());
+        return render::parse_smaa_preset(*saved).value_or(render::SmaaPreset::Off);
     }
     // display.msaa (samples, read at start-up), display.smaa (off | low | medium | high | ultra: SMAA 1x of the final
     // picture, render/smaa.h; read every call, so a change applies at once; the renderer skips it on more than one
@@ -2304,6 +2310,9 @@ private:
         game::SceneLight light;
     };
     void draw_portable(const SceneFrame& input, render::FrameTarget& target, core::frame_sections::Lap& lap);
+    // The zone's exits for the map and its zone finder (UiHost::zone_exits), once its zone points are in; with the
+    // land's build (null: none), the distant ranges by them (exit_skyline_).
+    void update_zone_exits(bool in_game, const render::HorizonBuild* land);
     void record_scene(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap);
 
     // Declared after display_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
@@ -2818,6 +2827,7 @@ private:
     // The land round an outdoor zone in the modern lighting (render/horizon.h); display.horizon_hills.
     bool horizon_hills_ = true;
     // A texture pack's height maps drawn in relief on the zone (render/zone_renderer.h set_relief); display.relief.
+    bool daylight_fill_ = false; // display.daylight_fill, read as a zone loads
     bool relief_ = true;
     // The modern sky's volumetric clouds (render/cloud_renderer.h); display.volumetric_clouds.
     bool volumetric_clouds_ = true;

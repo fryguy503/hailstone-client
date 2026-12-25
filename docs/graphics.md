@@ -103,6 +103,7 @@ What it leaves out or does more simply:
 | Light | Every zone lamp on the zone, the characters and the world's objects and doors, through the light grid, as with Vulkan. The zone's lights, the carried light and the spells' cast the zone's, the characters' and the doors' and objects' shadows, and the grass and plants take them, as with Vulkan ("Light shadows: a renderer module's"). No probe grid, no ray-traced light. The depth pre-pass and Coarse Lamp Light as with Vulkan ("Depth pre-pass", "The zone's light pass") |
 | Sky | The atmosphere from Vulkan's scattering table (64 x 128, worked out each frame before the scene, "sky prepare (clouds)"; its two images at t3 and t4 of the shared root signature while the sky draws). The clouds marched over the whole image, without Vulkan's mask of the tiles that show sky. The sun shafts marched in the post pass, at full size, without Vulkan's passes of their own |
 | Surfaces | The zone and the characters have Vulkan's: its materials, texture packs' maps and relief, water and lava, the zone's reflection; characters' armour maps, dye, Dye Boost and Armor Minimum Brightness; the world's objects and doors Vulkan's object.frag with the same build and plan (their texture packs' maps, wetness, the baked local light). Old-format ground reads its detail layers itself in both lightings, as Vulkan's (`render/ground_layers.h`, "Detail layers in the ground's own pixel") |
+| Edge fog | None past the zone's edge ("Zone edge fog"): the module is given it (`rhi::Effects::zone_fog`) but does not draw it |
 | Motion | TAA follows the camera, not each character. FSR 3 becomes TAA at the same scale. No frame generation |
 | Effects | No marks on the ground (footprints, ripples: the client writes them, the module draws none) or add-on geometry. In first person, the player's own items show no particles or glows (no hand pose is kept) |
 | UI | No 3D item previews. Nameplates are hidden by the cached line of sight, not by depth. The HUD is kept between repaints as with Vulkan (`rhi::kCachesHud`) |
@@ -186,8 +187,8 @@ quarter of the atlas with its scissor (`PortableEffects::shadow_views`) and the 
 (`light_grid_lights`); its lamp constants, which Vulkan works out on the GPU (`zone_lamps.comp`), are worked out on the
 CPU (`actor_lamp_constants`). `HAILSTONE_SHADOW_LEVEL_ZERO` takes actor.frag's shadow comparisons at level zero
 (`GL_EXT_texture_shadow_lod`): FXC refuses one with derivatives in the lamps' loops, and the maps have one level. A
-module says it draws `rhi::Actors` with `rhi::kDrawsActors` (`rhi::Backend::features`); one without it (the OpenGL
-one) is given the characters as draws, skinned on the CPU (`PortableActors::draws`). The textures' range needs resource binding tier 2; on tier 1 the characters are not drawn
+module says it draws `rhi::Actors` with `rhi::kDrawsActors` (`rhi::Backend::features`); one without it
+is given the characters as draws, skinned on the CPU (`PortableActors::draws`). The textures' range needs resource binding tier 2; on tier 1 the characters are not drawn
 (logged once). Their textures go up as the Vulkan renderer prepares them (`render/texture_prepare.h`: the colour key
 out, the mip chain built on the CPU) through `Renderer::image`, a texture pack's BC images in their own format
 (`rhi::Device::image`, `rhi::TextureFormat`); a module without that call, or a BC image whose top level is not whole
@@ -205,9 +206,12 @@ of the zone's draws, the cascades' and the reflection's included. The Scene bloc
 it (the classic light, the wind's clock a frame ago, the scene options' switches), with a second one for the
 cascades' runs, whose matrices place the casters in their quarters of the atlas while the first holds its lookups.
 The reflection goes into a slot of the zone's textures the module fills with its mirror (`rhi::Zone::mirror_slot`).
-The land round the zone stays PortableHorizon's, and the lamp constants are worked out on the CPU
-(`actor_lamp_constants`, its `zone` half with `lamp_flicker`). The zone viewer and the model viewer still give the
-module the zone as draws. The world's objects (doors, ground objects) are on their way too: each model's build
+The land round the zone, its moving scenery and its trees are the
+build's too, planned as `ZoneRenderer` plans them (`PortableZone::set_distant`), and the sky's two far ranges come from
+the same build (`PortableZone::horizon_build`); a module without `rhi::kDrawsZone` still draws the land through
+`render::PortableHorizon`. The lamp constants are worked out on the CPU
+(`actor_lamp_constants`, its `zone` half with `lamp_flicker`). The zone viewer gives it
+to the module as the client does; the model viewer keeps the shared path for the scenery round its models. The world's objects (doors, ground objects) are on their way too: each model's build
 (`render/object_build.h`: the packed vertices, the textures it needs and their slots, the parts by pass) and each
 frame's plan (`render/object_plan.h`: the instances kept past the limit and their motion, those in view and the
 blended ones back to front, the push blocks, the casters of a shadow layer or the reflection) are `ObjectRenderer`'s
@@ -251,9 +255,14 @@ everything in that table holds, except for these:
 
 | Area | With OpenGL |
 | --- | --- |
-| Edges | SMAA. It also stands in for MSAA and TAA, at its High preset. It mixes display values, not linear light |
-| Scale | Always drawn at full size: no FSR |
-| Characters | Skinned on the CPU, on the worker threads, and drawn as draws: one texture a part (the dye layer baked in), the light in the vertex. Opaque and cutout parts are drawn in one batch per texture (`PortableActors::append_solid`), and a shadow cascade draws all the opaque ones at once. The module does not draw `rhi::Actors` yet |
+| Edges | MSAA, 2x or 4x, and SMAA. SMAA also stands in for TAA, and for MSAA the driver refuses, at its High preset; it mixes display values, not linear light. Cut-out edges use GL's own alpha-to-coverage, as neither GLSL has sample masks |
+| Scale | FSR 1 below a render scale of 100, as with Vulkan (`shaders/fsr_*.frag`). No temporal upscaler |
+| Zone | Drawn by the module with the Vulkan renderer's zone shaders (`rhi::kDrawsZone`, `opengl/zone_passes.inc`), as Direct3D 12 draws it, the lights' shadow cubes and the shadow cascades kept between frames included, but without the light pass. The ground's detail layers are draws of their own (no `rhi::kReadsGroundLayers`) |
+| Objects | Doors and ground objects are drawn by the module with the Vulkan renderer's object shaders (`rhi::kDrawsObjects`, `opengl/object_passes.inc`), their shadows from the sun and the lamps and their reflections included |
+| Particles | Drawn by the module with the Vulkan renderer's particle shaders (`rhi::kDrawsParticles`, `opengl/particle_passes.inc`), soft where they meet the scene. A stream is one draw for each eight textures it uses in turn |
+| Characters | Skinned and drawn by the module with the Vulkan renderer's actor shaders (`rhi::kDrawsActors`, `opengl/actor_passes.inc`), their shadows from the sun and the lamps and their reflections included |
+| Edge fog | The fog bank past the zone's edge, with Vulkan's two passes (`draw_zone_fog`, "Zone edge fog: drawing") |
+| HUD | Kept as an image between its repaints (`rhi::kCachesHud`), as with Direct3D 12 |
 
 The module (`src/render/opengl/backend.cpp`) draws in a buffer of its own and copies that to the window. It links no
 OpenGL library: `src/platform/opengl.h` makes the context on the host's window and looks every function up. That window
@@ -268,6 +277,16 @@ GLSL 3.30 and WebGL's GLSL ES 3.00: storage buffers and push constants become un
 draw has one picture, so the module sorts the plants by picture and draws each picture's in turn. Another is that there are
 no compute shaders, so the clouds' noise and march are drawn as images.
 Where the driver can report a reset, a lost context is replaced as a lost Direct3D device is.
+
+The zone's shaders need what OpenGL 3.3 and WebGL 2 lack, so their `HAILSTONE_OPENGL` parts and `zone_passes.inc` stand
+in for it. The light grid, the lamp constants and the motion rows are integer textures (`light_grid.glsl`). Each run's
+textures are bound to nine samplers and a read picks one by its slot (`zone_textures.glsl`, the `ZONE_*` macros). The
+push blocks are ranges of one uniform buffer. A shader's `out` and the next one's `in` meet by name, not by number, and
+a wrong name is only a warning: the pixels then read garbage. The sun's shadow map is an array of one layer.
+An object's textures have a sampler for each role instead (`object_textures.glsl`), and its matrix is a uniform block
+beside its push block. A particle's vertex names its texture, so a stream is cut where a ninth is needed, which keeps
+the order back to front. A character's bones are a floating-point texture (`actor_bones.glsl`), its textures have a
+sampler for each role (`actor_textures.glsl`), and its material and lamp record are a uniform block. Neither GLSL 3.30 nor GLSL ES 3.00 has sample masks: the build takes the shaders' writes out.
 
 **Building it.** `HAILSTONE_RENDER_OPENGL`, on except on macOS. **Testing it.** As above, with
 `HAILSTONE_TEST_RENDERER=opengl`; it runs on Linux as well.
@@ -490,6 +509,13 @@ and motion history. Previous matrices go directly into the current frame slot's 
   The existing AO switch, close fade and bilateral filter still apply. With temporal upscaling, horizon sampling
   and indirect light rotate through eight phases at scene resolution. The resolve filters the lit colour using
   motion and history rejection. Without a temporal resolve the patterns stay fixed.
+- Over grass that occlusion lets thin occluders through. A blade a pixel wide used to hide as much sky as a wall, so
+  the lawn shimmered in the wind. Where the depth turns back between a pixel's samples (`ao_turns`, `ao_thin_share` in
+  `shaders/ao_kernel.glsl`), an occluder standing in front of the surface fades out sooner. Walls and corners keep
+  their shading. With every preset, a blade's end narrower than about three pixels also loses its bright tip
+  (`shaders/lawn.frag`). In Qeynos Hills (qeytoqrg, 1280 x 720, OpenGL, SMAA) the frame-to-frame change beyond that of a
+  4 x 4 supersampled picture fell from 3.6 to 2.3 of 255 for near grass, and from 2.4 to 1.8 far off. 4x MSAA steadies it
+  further.
 - One screen-space diffuse bounce gathers nearby scene colour. Short contact shadows trace towards the projected
   sun when sun shafts are active. Both have limited range and lack geometry outside the image.
 - Water rejects screen-space hits across depth discontinuities. One visible, nearly horizontal water height
@@ -896,6 +922,9 @@ temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
 #### SMAA
 
+The default (`app/anti_aliasing_option.h` `kDefaultAntiAliasing`): a hailstone.ini with neither `display.msaa` nor
+`display.smaa` gets one sample and SMAA. It was 4x MSAA before. The zone viewer still starts with 4x MSAA.
+
 `display.smaa` (the Options window's Anti-aliasing choice SMAA; `--smaa [preset]`) smooths edges in the finished
 picture with SMAA 1x (`third_party/smaa`, the reference of Jimenez et al., MIT; `render/smaa.h`). It works on any
 shading rate, as it needs nothing but the picture. It runs only with one sample and no temporal upscaler
@@ -1022,7 +1051,7 @@ build/hailstone/hailstone --zone bazaar --pos X Y Z --stand --look YAW 0 --light
   the lighting with the ambient probe, the sun cascades and the light cubes, the opaque parts after the zone, the
   blended ones after the flora.
 - **With OpenGL and Direct3D 12** (`render::PortableActors`) the viewer starts the client's worker threads, which pose
-  the characters and, for OpenGL, skin them. Measured with OpenGL in North Qeynos (`qeynos2`, 142 characters, 1280x720, RX 7900 GRE): 17.4 ms a
+  the characters. Measured with OpenGL, when it still skinned them on the CPU, in North Qeynos (`qeynos2`, 142 characters, 1280x720, RX 7900 GRE): 17.4 ms a
   frame and 19138 draws before the batches and without the workers, 6.5 ms and 4022 draws with both; Vulkan 2.2 ms.
 - **Carried lights:** `--crowd-lights N` gives the first N NPCs (the nearest rows) a light, the carried light types
   1 to 15 (`game::carried_light`) in turn, so the dynamic-light loops have work as in a busy zone (about 40 in a live
@@ -1134,16 +1163,16 @@ a debugger, `top -H` and `perf` show. The main thread keeps the process's.
   parts name are read and prepared, each by one job; the queue, its helpers, the claims and what a finished look does
   about a texture it still misses (below) are there too. The renderer says which textures it has up and installs a
   finished look's plan. Both renderers use it: Vulkan's `render::ActorRenderer`, and `render::PortableActors` for a
-  module that draws `rhi::Actors` (Direct3D 12), which turns a finished plan into its geometry and uploads it, keeping
+  module that draws `rhi::Actors` (Direct3D 12, OpenGL), which turns a finished plan into its geometry and uploads it, keeping
   the textures up by key (weak: one goes, and is given back to the claims, when no geometry names it) and builds every
-  mip level on the worker (`ActorLooks::set_gpu_mips(false)`). The CPU-skinned path (OpenGL) and the model viewers
+  mip level on the worker (`ActorLooks::set_gpu_mips(false)`). The CPU-skinned path and the model viewers
   keep `PortableActors`' own loader.
 - **Appearances behind the loading screen** (Vulkan, `render::ActorDressQueue`): half of the workers, at most 3, take jobs
   beside the queue's own thread (`render::dress_helper_count`: none with one worker). Dressing itself stays one at a
   time (the character library's mutex); reading, decoding and the mips run side by side. In play there are no
   helpers, so no worker is missing from a frame. They are put up in the spawns' order, whichever finishes first.
-  Direct3D 12 (`render::PortableActors`) does the same, with the same budgets (`render::kLoadingLookBuildBudgetMs`);
-  OpenGL's CPU-skinned path keeps its one thread.
+  Direct3D 12 and OpenGL (`render::PortableActors`) do the same, with the same budgets
+  (`render::kLoadingLookBuildBudgetMs`); a CPU-skinned path keeps its one thread.
 - **A look's textures in play** (Vulkan, `render::dress_step`): each texture is read by the job that claimed it first
   (`render::TextureClaims`). A look replaced or dropped while it is made gives its claims back before that
   thread's next job starts. A finished look that still misses a texture waits up to 30 frames for the job that has it. When nobody has
@@ -1160,9 +1189,8 @@ share (`render::ParticleTextures`, `render/particle_textures.h`): it asks for ea
 its loader thread reads, decodes and prepares them, and it gives each one that comes up the next slot, to the
 texture limit (one missing, undecodable or past the limit is not drawn), with its colour and the definitions' looks
 for the stream builder. The renderer only puts a finished image up at its slot. Vulkan's loader builds the mip levels
-the GPU does not make itself (`render::ParticleLevels::GpuBuilds`), so the main thread builds none; Direct3D 12, which
-draws the particles itself (`rhi::Particles`), gets the full chain (`ParticleLevels::All`); OpenGL uploads only the
-decoded image's top level (`ParticleLevels::FirstRgba8`).
+the GPU does not make itself (`render::ParticleLevels::GpuBuilds`), so the main thread builds none; Direct3D 12 and OpenGL, which
+draw the particles themselves (`rhi::Particles`), get the full chain (`ParticleLevels::All`).
 
 First person keeps a pose for effects on the local player's two hands. The body and held geometry stay out of
 drawing, picking and shadow passes. Only the hands' effect entries keep running when the camera changes, so
@@ -2218,7 +2246,7 @@ by a campfire has its shadow on the grass as on the ground. The vertex shaders l
 plant, half a unit over its root (`plant_shadowed_light` in `shaders/lighting.glsl`), only for a light that has a
 shadow and reaches the plant. It fades out between 60 and 90 units from the camera, so no line shows where it ends.
 Direct3D 12 builds the same shaders with the lookup (the lamp map at t4 space1 of the flora's views), and Metal
-includes it; OpenGL has no light shadows and leaves it out.
+and OpenGL read it in the vertex shader too.
 
 Only the isometric camera's cut throws blade pixels away, so the lawn has two pipelines (`render::lawn_needs_cut`):
 without the cut its shader has no `discard`, and the card can hide blades behind blades before shading them. The
@@ -2294,8 +2322,8 @@ past the zone's terrain (`render::horizon_lawn_ground`: its ground there, not ro
 not stop in a line at the zone's edge; the fog past it takes over.
 
 During zone load, `assets::ZoneFloraTask` bins both surfaces in one pass on a worker thread. It starts when the zone
-renderer's build says the land is final (`ZoneRenderOptions::land_ready`; with Direct3D 12 and OpenGL, whose plants do
-not grow on the land, before that build), runs beside the rest of it, and its result is put into the zone before the
+renderer's build says the land is final (`ZoneRenderOptions::land_ready`; with Direct3D 12 and OpenGL that is the
+module's build, made on the main thread after the zone is prepared), runs beside the rest of it, and its result is put into the zone before the
 load ends. Without worker threads the plants are made there, after the build has given its memory back. This keeps
 rules, donor archives and terrain setup off the first frame. The extra ground extends only a zone that already grows
 plants by Hailstone's rules. An EQG zone keeps its own flora.
@@ -2640,7 +2668,7 @@ and what plugins read come from the source meshes and keep every triangle.
 
 #### Far Smooth Ground is drawn coarser
 
-`render/ground_levels.h`. Vulkan, Metal and Direct3D 12 use these levels. OpenGL draws level 0. Each
+`render/ground_levels.h`. Vulkan, Metal, Direct3D 12 and OpenGL use these levels. Each
 128-unit block with refined ground carries its indices three times: Smooth Ground's full mesh (level 0) and two
 coarser levels of it (`assets::Zone::draw_terrain_levels`). Each frame a block takes the coarsest level that lies off
 level 0 by at most one rendered pixel (`HAILSTONE_GROUND_PIXELS`; 0 draws level 0 everywhere), going coarser only at
@@ -2655,8 +2683,8 @@ lights' cubes take level 0, as they outlive the frame. A far cascade kept from e
 The Direct3D 12 module's zone (`render/portable_zone_gpu.cpp`) chooses the levels the same way, with the same
 `choose_ground_levels`, from the frame's view, the scene's height in rendered pixels (`PortableZoneScene::height`)
 and `HAILSTONE_GROUND_PIXELS`. Its scene, mirror and sun cascades' runs take the block's level; it has no pre-pass,
-light pass, cover map or lights' cubes. The zone viewer and the model viewer still give the module the zone as
-draws, at level 0.
+light pass, cover map or lights' cubes. The zone viewer draws the zone as the client
+does, levels included.
 
 #### Detail layers in the ground's own pixel
 
@@ -2736,12 +2764,11 @@ map and the view it was drawn with, and the shaders read it with that view. A ma
   the map that is most over its limit is drawn in a frame, so a shadow's edge lags the sun by about a quarter texel,
   more when several wait. It waits a frame more while cascade 3 is drawn for the sun.
 - Any cascade after `kShadowKeepFrames` (240), in that same one-a-frame turn.
-- The Direct3D 12 module keeps them the same way (`PortableEffects::keep_shadows`, with a module that has
+- The Direct3D 12 and OpenGL modules keep them the same way (`PortableEffects::keep_shadows`, with a module that has
   `rhi::kKeepsShadows`): a kept cascade gets no casters from the zone, objects, characters or draws, and
   `rhi::Effects::shadow_keep` names it, so the module neither clears nor draws its quarter of the atlas. The host's
   `Renderer::shadow_epoch` changes when a device is made again or a frame is not drawn, which draws them all afresh;
-  so does a classic frame, and an atlas the module had to make again is cleared whole. OpenGL clears its atlas every
-  frame and draws every cascade.
+  so does a classic frame, and an atlas the module had to make again is cleared whole.
 - What stands in a kept view is asked as the Vulkan renderer asks it (`PortableEffects::CasterQuery`, given by the
   client): a character posed within the shadow clip makes it busy (`PortableActors::casts_in`), so does a moving
   caster of the zone, while one where only plants sway in the wind is a swaying cascade, drawn at the wind's pace as
@@ -3584,6 +3611,22 @@ wide, capped at 0.05 of alpha so far minified textures leave no specks against t
   - A sky/ground hemisphere ambient: by day the sky model's own light (Sky), by night a dark blue floor.
   - Indoor zones (time types other than 1, 2, 5): no sun, a dim neutral ambient.
 
+#### Experimental daylight fill
+
+Set `display.daylight_fill=1` in hailstone.ini before loading a zone or use
+`--daylight-fill` in the viewer. Compare the shaded timber and paving with
+`--zone qeynos2 --pos 0 0 300 --stand --look 35 3 --time 12 --lighting modern`.
+
+Outdoors in modern lighting, this warms direct sunlight and adds a cool sky contribution
+and a warmer ground reflection to the existing hemisphere lighting. It estimates reflected
+light from the sun's colour and elevation. It does not sample nearby materials. The effect
+fades at the horizon and as storms strengthen. It skips indoor zones, underwater cameras and
+nighttime. Sheltered areas within an outdoor zone still follow the mesh's existing sky weights.
+
+Four extra shadow comparisons soften the two nearest sunlight cascades. They fade before
+the third cascade and contribute less where Local lighting and soft shadows already uses
+a wide filter. The option also works with shadows off, with only the lighting changes.
+
 #### Modern lighting: zone geometry and characters
 
 - **Zone geometry**: the WLD vertex colour, the special ambient and the per-vertex lights.wld sum (the classic MPL
@@ -4288,6 +4331,10 @@ bloom and upscalers, so they all see the fogged picture.
   took the far land's fog before and takes none now.
 - The colour is the haze's 1.35 times as bright (`kZoneFogLift`), with its sun glow (as `apply_haze`).
 - The field is uploaded with each new zone's land.
+- For a renderer module, `PortableEffects::set_land` makes the field from the same land and `compose` hands it over
+  with the same push blocks (`render::zone_fog_pushes`) in `rhi::Effects::zone_fog`. OpenGL draws it so
+  (`Renderer::draw_zone_fog`, after the scene's resolve); Direct3D 12 does not draw it yet.
+  Metal draws it as Vulkan does.
 
 At 2560 x 1440 (RX 9060 XT, zone viewer, 2026-12, before the march was limited to where the fog can be) the march costs 0.25 ms in qeytoqrg and 0.39 ms in qeynos2, and the blend over the scene 0.05 to 0.07 ms. The full-size march it replaced cost 0.97 and 1.54 ms. The performance window shows them as "zone fog (half size)" and "zone fog (over the scene)".
 
@@ -4325,6 +4372,131 @@ read it (`release_drawn_ground`); a later reader fails rather than use the coars
 
 `display.smooth_ground` (on by default, read as each zone loads) turns it off; the viewer takes
 `--no-smooth-ground`. The log says how many triangles were refined into how many.
+
+#### Classic zone improvements
+
+While the Options window's settings are its Ultra preset's (`render::kUltraPreset`), the seven settings below
+default to on: `display.classic_detail`, `classic_relief`, `classic_ground`, `classic_canopy`, `round_trunks`,
+`wall_bevels` and `daylight_fill`. Otherwise they default to off. A line in hailstone.ini wins either way. They are
+read as a zone loads, so a preset change shows at the next zone. They show with Vulkan, Metal,
+Direct3D 12 and OpenGL, the browser build included.
+
+#### Experimental classic texture detail
+
+Set `display.classic_detail=1` in hailstone.ini before loading a classic zone, or pass
+`--classic-detail` to the viewer. Use modern lighting and turn texture packs off. The setting
+works independently of wall bevels. For a close comparison, try
+`--zone qeynos2 --pos 35 31 5 --look -15 0 --lighting modern --time 16 --textures off`.
+
+The renderer uses texture names to choose a grain for opaque surfaces. Timber and bark get
+long fibres, masonry gets a rougher finish and mixed walls and ground get finer grain.
+These are heuristics. A name can miss a material, and the direction follows the texture's
+axes even if its painted grain runs another way. Unknown names get no extra detail.
+The shader anchors the pattern in texture coordinates, fades fine frequencies with the
+pixel footprint and limits local contrast at painted edges. The effect changes only
+diffuse colour. It skips liquids, cutouts, animated textures and EQG zones, and a loaded
+texture pack disables it for the whole zone.
+
+Close brick, stone and cobbles use four neighbouring samples of the original texture
+to sharpen the transition between blocks and mortar. The filter limits its correction
+to the local brightness range, backs off at strong painted edges and reduces the extra
+grain up close. It fades with distance. The same filter runs with classic relief alone
+on these materials. Some brick textures contain painted windows or trim, which receive
+the same treatment. For a dungeon view try
+`--zone najena --pos 228.066 270.562 1.138 --look 44 0 --lighting modern --textures off --classic-detail --exposure 3`.
+The extra exposure is for inspection only.
+
+Close timber also picks up fine light and dark variation from a smaller repeat of the
+same texture. The shader removes the local average, limits contrast at painted edges
+and fades this layer as the texels shrink. This cannot recover missing artwork.
+
+With classic detail or classic relief enabled, the zone loader checks non-instanced
+timber for collapsed texture coordinates, as on the sides of Kelethin's handrails.
+It projects the original wood across the affected sides and bevels using height and
+the dominant horizontal axis. Each repaired triangle gets separate render vertices
+so the deck and adjacent faces keep their own mapping. The direction and scale are
+estimates. Classic lighting still reads the original coordinates. Collision is unchanged.
+
+#### Experimental classic surface relief
+
+Set `display.classic_relief=1` before loading a zone or pass `--classic-relief` to the viewer.
+Use modern lighting, Ground Relief and the original textures. Try the paving in North Qeynos
+with `--zone qeynos2 --pos 0 0 300 --stand --look 45 -38 --lighting modern --textures off --time 16`.
+
+This adds grain and depth to the timber and stone identified above. Mixed surfaces only
+get grain and only with classic detail enabled. The same texture pack and material exclusions
+apply. Turning off Ground Relief (`--no-relief`) removes the depth and keeps the grain.
+
+The shader traces a short ray through the wood fibres or an estimate of the stone height,
+then shades the local slope and darkens recesses. It treats pale lines on cobbled paving
+as joints and dark lines on other masonry as joints. Painted highlights and shadows can
+mislead it. Relief fades with distance, at grazing angles and as the detail becomes too
+small to resolve. Silhouettes, depth buffer values and collision stay unchanged.
+
+#### Experimental classic ground
+
+Set `display.classic_ground=1` before loading a zone or pass `--classic-ground` to the viewer.
+See "Classic zone improvements" above for its default. Try the trail in Greater Faydark with
+`--zone gfaydark --pos -2228 -1838 35 --look 45 -62 --lighting modern --textures off`.
+Use `--no-grass` to inspect the ground under the vegetation.
+
+In modern lighting the renderer varies the colour and scale of grass across the world and
+adds fine detail from the original texture near the camera. On painted paths and grass mixed
+with dirt or mud it softens the colour change at the verge. It leaves the trail in its original
+location. It uses texture names and colour to recognise these surfaces, so it can miss a path.
+It skips steep faces, placed models, liquids, animated and transparent materials, EQG zones and
+zones with a loaded texture pack. The ground mesh, collision and vegetation placement stay intact.
+
+An optional grid darkens and warms the ground near placed trunks and rocks. It estimates the
+footprint from low bark vertices or a rock model's width and uses the placement origin as the
+base. Each 16-unit cell keeps the largest reach, up to 7.9 units. The shader checks the nearest
+four cells and fades contacts with height difference and distance. Off-centre models can leave
+a misplaced patch. Animated or replaced objects and very large bases are skipped. The grid uses
+one spare data texture after the zone's own textures, at most 1024 by 1024 RGBA8 texels. Without
+a free slot or with zone extents beyond 16384 by 16384 by 2048 units only the surface effects run.
+
+#### Experimental layered tree crowns
+
+Set `display.classic_canopy=1` before loading a classic zone, or use `--classic-canopy` in the
+viewer. For a pine in Qeynos Hills, try
+`--zone qeytoqrg --pos 150 572 12 --look 38 11 --lighting modern --textures off --time 16`.
+
+On small original tree meshes with a separate bark part and a single masked leaf part, the
+renderer adds one smaller layer of leaves rotated 45 degrees around the crown. Its tips hang
+lower. Large crowns get a proportionately smaller layer to limit the cost of drawing overlapping
+leaves and their shadows. Normals point out and up so light follows the shape of the crown.
+The original texture and per-placement colours carry over. Both layers use the usual plant
+sway, depth and shadow passes. The leaves are still textured planes and can look flat up close.
+
+The renderer prepares the shape once per model when loading a zone. It leaves the original
+model intact for collision and picking. A loaded texture pack disables the effect. Animated
+objects, replacement models, EQG zones and trees built into terrain are unaffected.
+
+#### Experimental rounded trunks
+
+With smoothed ground on, set `display.round_trunks=1` before loading a classic zone or use
+`--round-trunks` in the viewer. Try `--zone gfaydark --pos -496 -158 1 --look 90 8 --lighting modern --time 8`.
+The option applies to steep, solid, opaque terrain faces whose single texture name
+contains `bark`. This catches Greater Faydark's large trees built into the zone. Placed tree models
+and their replacements keep their own shapes.
+
+Between those faces the smoothing angle increases from 45 to 78 degrees so five- and six-sided
+trunks can curve. The usual shared-edge and displacement limits still apply. Caps and platforms
+keep the ordinary crease threshold. Collision and movement use the original triangles.
+
+#### Experimental wall bevels
+
+Set `display.wall_bevels=1` in hailstone.ini before loading a zone, or use `--wall-bevels` in the viewer.
+The option requires smoothed ground. In North Qeynos, try
+`--zone qeynos2 --pos 0 0 300 --stand --look 35 3 --lighting modern --time 16`.
+
+On classic zone geometry the two flat, opaque, solid faces at an exposed vertical corner can share a
+narrow rounded edge. Both must fit the cut. The strip reaches up to 0.18 units along each wall and tapers to
+the original endpoints. Its width is limited to 9% of the narrower face, so Kelethin's railing posts
+get a smaller bevel. The inset scales with the width up to 0.065 units. This preserves the surrounding triangles
+and each side's own texture coordinates and baked light. Each eligible pair becomes fourteen triangles.
+Inside corners, strips below 0.05 units wide, short edges, curved terrain, placed models and EQG geometry keep their existing
+shape. Movement and line of sight still use the original geometry.
 
 #### Smoothed ground: curved edges
 
@@ -4893,7 +5065,8 @@ Options > Graphics & Display notes that FSR 3.1 and frame generation are slow.
 | Key | Low | Medium |
 |---|---|---|
 | `display.shadows` | 0 | 1024 |
-| `display.msaa` | 1 | 2 |
+| `display.msaa` | 1 | (default) |
+| `display.smaa` | off | (default: SMAA) |
 | `display.ao` | 0 | 0 |
 | `display.distance_blur` | 0 | (default) |
 | `display.view_distance` | 1.5 | 2.0 |
@@ -4939,7 +5112,8 @@ labels.
 
 | Key | Values | Default | |
 |---|---|---|---|
-| `display.msaa` | 1, 2, 4 | 4 | samples per pixel, at most 4 (`render::kMaxMsaa`; 8 and up drawn at 4), cut to what the GPU supports; off under `display.upscaler = taa`; start-up |
+| `display.smaa` | off, low, medium, high, ultra | high; off where only `display.msaa` is saved | SMAA on the finished picture ("SMAA"); one sample and no temporal upscaler only |
+| `display.msaa` | 1, 2, 4 | 1 | samples per pixel, at most 4 (`render::kMaxMsaa`; 8 and up drawn at 4), cut to what the GPU supports; off under `display.upscaler = taa`; start-up |
 | `display.render_scale` | 33 .. 100 | 100 | % of the 3D view's size the scene is drawn at (note 1) |
 | `display.upscaler` | off, fsr1, taa, fsr3 | off | note 2; start-up |
 | `display.frame_gen` | true, false | false | a frame made between each two real ones (Frame generation); only with `display.upscaler` taa or fsr3; forces vertical sync, holds the game to half the refresh; applied at once |
@@ -4981,6 +5155,13 @@ labels.
 | `display.worker_threads` | -1, 0 .. 16 | -1 | frame's worker threads (Worker threads); -1 one fewer than hardware threads, at most 6; 0 none; start-up |
 | `display.particle_offscreen_hold` | 0, 1 | 1 | an actor out of view (or past 500 units in classic lighting) emits no particles of its own (Particles; a deliberate difference); 0 emits everywhere, as the original; start-up |
 | `display.parallel_record` | 0, 1 | 1 | Vulkan scene and shadow layer recording on workers in secondary command buffers (Worker threads). 0 records on the main thread. Metal always records inline. Read at start-up |
+| `display.daylight_fill` | 0, 1 | 1 on Ultra, else 0 | outdoor diffuse light and softer daylight shadows in modern lighting, zone load, viewer `--daylight-fill` |
+| `display.classic_ground` | 0, 1 | 1 on Ultra, else 0 | grass variation, painted trail edges and ground contacts in modern lighting, zone load, viewer `--classic-ground` |
+| `display.classic_canopy` | 0, 1 | 1 on Ultra, else 0 | layered foliage on original classic trees, zone load, viewer `--classic-canopy` |
+| `display.classic_relief` | 0, 1 | 1 on Ultra, else 0 | inferred relief on classic timber and stone in modern lighting, zone load, viewer `--classic-relief` |
+| `display.classic_detail` | 0, 1 | 1 on Ultra, else 0 | extra grain on original classic textures in modern lighting, zone load, viewer `--classic-detail` |
+| `display.round_trunks` | 0, 1 | 1 on Ultra, else 0 | experimental rounding of classic bark geometry with smoothed ground, zone load, viewer `--round-trunks` |
+| `display.wall_bevels` | 0, 1 | 1 on Ultra, else 0 | experimental vertical corner bevels with smoothed ground, applied on zone load, viewer `--wall-bevels` |
 | `zone.load_ahead` | 0, 1 | 1 | the next zone prepared while the server moves the player (The next zone ahead); next zone change; viewer `--zone-ahead MS` |
 | `display.models_ahead` | 0, 1 | 1 | a zone's character models of the last visits built while the server moves the player (Models ahead); next zone change |
 | `display.smooth_ground` | 0, 1 | 1 | classic zone's ground drawn smooth and curved (Smoothed ground); zone load; viewer `--no-smooth-ground` |

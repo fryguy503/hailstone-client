@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "render/horizon.h"
+#include "render/scene_lighting.h"
 
 namespace hailstone::render {
 
@@ -261,6 +262,52 @@ float zone_fog_transmittance(const ZoneFogField& field, glm::vec3 from, glm::vec
         tau += zone_fog_density(field, from + dir * (length * sm * sm), from, past) * length * (s1 * s1 - s0 * s0);
     }
     return std::exp(-tau);
+}
+
+ZoneFogView zone_fog_view(const ZoneFogField& field, const glm::mat4& view, const glm::vec3& camera,
+                          const SceneLighting& lighting, double seconds) {
+    ZoneFogView fog;
+    fog.camera = camera;
+    fog.right = glm::vec3(view[0][0], view[1][0], view[2][0]);
+    fog.up = glm::vec3(view[0][1], view[1][1], view[2][1]);
+    fog.forward = -glm::vec3(view[0][2], view[1][2], view[2][2]);
+    fog.color = glm::vec3(lighting.haze_color);
+    fog.glow = glm::vec3(lighting.light) * (lighting.haze.w * 0.25f);
+    fog.to_sun = glm::vec3(lighting.to_light);
+    fog.time = static_cast<float>(seconds);
+    fog.camera_past = field.distance_at(glm::vec2(camera));
+    return fog;
+}
+
+ZoneFogShape zone_fog_shape(const ZoneFogField& field) {
+    ZoneFogShape out;
+    if (!field.valid()) return out;
+    const glm::vec2 size = glm::vec2(static_cast<float>(field.nx), static_cast<float>(field.ny)) * field.cell;
+    out.grid = glm::vec4(field.lo, 1.0f / size.x, 1.0f / size.y);
+    out.floor = glm::vec2(field.floor_lo, field.floor_range);
+    out.clear = zone_fog_clear(field);
+    return out;
+}
+
+ZoneFogPushes zone_fog_pushes(const ZoneFogShape& shape, const ZoneFogView& view, glm::vec2 tan_half,
+                              glm::vec2 depth_terms, float far_plane) {
+    ZoneFogPushes out;
+    ZoneFogPush& push = out.march;
+    push.right = glm::vec4(view.right * tan_half.x, depth_terms.x);
+    push.up = glm::vec4(view.up * tan_half.y, depth_terms.y);
+    push.forward = glm::vec4(view.forward, std::min(view.reach, far_plane));
+    push.camera = glm::vec4(view.camera, shape.floor.x);
+    push.color = glm::vec4(view.color, shape.floor.y);
+    // In the zone the march is told how far round the camera is free of fog instead, as a figure below 0.
+    const float clear = view.camera_past > 0.0f ? 0.0f : shape.clear.at(glm::vec2(view.camera));
+    push.glow = glm::vec4(view.glow, view.camera_past > 0.0f ? view.camera_past : -clear);
+    // The time wrapped, so the noise stays precise far from its origin; the mist shifts once every 68 minutes.
+    push.to_sun = glm::vec4(view.to_sun, std::fmod(view.time, 4096.0f));
+    push.grid = shape.grid;
+    // z: the view depth up to which the upsample has nothing to add, whatever the pixel's place on the screen.
+    out.over = glm::vec4(depth_terms,
+                         std::max(kZoneFogClear, clear) / glm::length(glm::vec3(1.0f, tan_half.x, tan_half.y)), 0.0f);
+    return out;
 }
 
 glm::uvec2 zone_fog_half_size(glm::uvec2 scene) { return (scene + 1u) / 2u; }

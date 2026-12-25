@@ -74,7 +74,7 @@ void main() {
     uint mode = pc.tex2.y;
     float alpha = 1.0;
     if (pc.params.x > 0.0 && mode != kModeLava && mode != kModeRegionTerrain)
-        alpha = texture(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv).a;
+        alpha = ZONE_SAMPLE(pc.tex.x, v_uv).a;
     float out_alpha;
     if (!alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)) discard;
     gl_SampleMask[0] = lod_samples & alpha_coverage_samples(out_alpha, gl_FragCoord.xy);

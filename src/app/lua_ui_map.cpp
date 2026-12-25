@@ -2880,9 +2880,10 @@ int ZoneName(lua_State* L) {
 }
 
 // hour, minute = hs.GameTime()   -- the game clock, 0..23 and 0..59 (EQ hour h is h - 1 o'clock); nil before the
-// server sent the time
+// server sent the time, and in Luclin's zones and the Plane of Time, where it cannot be told
 int GameTime(lua_State* L) {
     UiHost& h = *host_of(L);
+    if (h.conn && game::no_game_time_string(h.conn->zone_id()) != 0) return 0;
     if (h.game_hour < 1.0f) return 0;
     float t = h.game_hour - 1.0f;
     int hour = static_cast<int>(t), minute = static_cast<int>((t - static_cast<float>(hour)) * 60.0f);

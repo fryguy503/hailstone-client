@@ -10,7 +10,20 @@
 
 #include "render/ground_levels.h"
 
+#include "assets/model.h"
+
+namespace hailstone::assets { struct Image; struct Zone; }
+
 namespace hailstone::render {
+
+assets::Image ground_contacts(const assets::Zone& zone);
+
+// Empty for unsupported models. Each added vertex inherits the placement colour of its source.
+struct ClassicCanopy {
+    assets::Mesh mesh;
+    std::vector<std::uint32_t> sources;
+};
+ClassicCanopy classic_canopy(const assets::Mesh& mesh);
 
 struct ZoneGpuVertex {
     glm::vec3 position;
@@ -27,6 +40,9 @@ struct ZoneGpuVertex {
     glm::vec4 sway() const { return light_or_sway.w < 0.0f ? glm::vec4(0.0f) : light_or_sway; }
 };
 static_assert(sizeof(ZoneGpuVertex) == 60);
+
+// WLD terrain only. Keep the authored UVs for classic lighting.
+bool repair_timber_uvs(std::vector<ZoneGpuVertex>& vertices, std::span<std::uint32_t> indices);
 
 // Three classic West Karana willows stand above the terrain. Only their drawn roots change.
 bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin);

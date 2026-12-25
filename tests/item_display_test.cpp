@@ -579,6 +579,20 @@ TEST_CASE("build_spell_display: CSpellDisplayWnd::SetSpell's lines") {
     CHECK(d.description.find("Level: 1<BR>") != std::string::npos);
     CHECK(d.description.find("Mana: 10<BR>") != std::string::npos);
     CHECK(d.description.find("Cast: 1.5") != std::string::npos);
+    // A spell the class cannot use shows no level, skill or mana ...
+    ctx.player_class = 1;
+    const auto other = stml_without_colors(game::build_spell_display(sp, ctx).description);
+    CHECK(other.find("Level:") == std::string::npos);
+    CHECK(other.find("Skill:") == std::string::npos);
+    CHECK(other.find("Mana:") == std::string::npos);
+    // ... unless another of a multiclass player's classes can (level_needed, a server plugin's answer) ...
+    ctx.level_needed = std::uint8_t{9};
+    const auto multi = stml_without_colors(game::build_spell_display(sp, ctx).description);
+    CHECK(multi.find("Level: 9<BR>Skill: ") != std::string::npos);
+    CHECK(multi.find("Mana: 10<BR>") != std::string::npos);
+    // ... and none when the answer is that no class of theirs can.
+    ctx.level_needed = std::uint8_t{255};
+    CHECK(stml_without_colors(game::build_spell_display(sp, ctx).description) == other);
     CHECK(game::format_duration_hms(3600 + 60) == "1h 1m");
     CHECK(game::format_duration_hms(90) == "1m 30s");
     CHECK(game::format_duration_hms(7200) == "2h");

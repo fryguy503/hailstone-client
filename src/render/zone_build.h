@@ -88,6 +88,10 @@ struct ZoneRenderOptions {
     // The ground reads its detail layers itself (render/ground_layers.h), in both lightings; the layers a ground cannot
     // show stay draws. For a renderer whose shaders read ZoneBuild::ground_layers.
     bool ground_layers = false;
+    bool classic_ground = false; // painted paths and contact shading on classic terrain
+    bool classic_canopy = false; // layered foliage for classic placed trees
+    bool classic_relief = false; // inferred height on original timber and masonry
+    bool classic_detail = false; // procedural grain on original WLD textures in modern lighting
     // Asked between meshes and materials while preparing: true stops it, and prepare() returns null. Unset: never.
     std::function<bool()> cancelled;
     // The current zone: trees on its land's woods (render::horizon_trees), the zone's own drawn far.
@@ -109,7 +113,9 @@ struct ZoneRenderOptions {
         return multipass_lighting == o.multipass_lighting && light_shadow_keys == o.light_shadow_keys &&
                details == o.details && material_maps == o.material_maps && ground_layers == o.ground_layers &&
                land_trees == o.land_trees && terrain_cache == o.terrain_cache &&
-               instance_static_props == o.instance_static_props;
+               instance_static_props == o.instance_static_props && classic_ground == o.classic_ground &&
+               classic_canopy == o.classic_canopy && classic_relief == o.classic_relief &&
+               classic_detail == o.classic_detail;
     }
 };
 

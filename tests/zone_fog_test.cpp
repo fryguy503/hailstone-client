@@ -12,6 +12,7 @@
 #include <glm/geometric.hpp>
 
 #include "render/horizon.h"
+#include "render/scene_lighting.h"
 #include "render/zone_fog.h"
 
 using namespace hailstone;
@@ -279,4 +280,45 @@ TEST_CASE("zone fog: the march over its span alone lets as much through as the w
             }
             CHECK(outside_clear);
         }
+}
+
+TEST_CASE("Zone fog: the push blocks carry the view, the field and the clear distance") {
+    const auto fog = bay_zone();
+    REQUIRE(fog.valid());
+    const auto shape = render::zone_fog_shape(fog);
+    CHECK(shape.grid.x == fog.lo.x);
+    CHECK(1.0f / shape.grid.z == doctest::Approx(static_cast<float>(fog.nx) * fog.cell));
+    CHECK(shape.floor == glm::vec2(fog.floor_lo, fog.floor_range));
+
+    render::SceneLighting lighting{};
+    lighting.haze_color = {0.1f, 0.2f, 0.3f, 1.0f};
+    lighting.light = {4.0f, 2.0f, 1.0f, 0.0f};
+    lighting.haze.w = 0.5f;
+    lighting.to_light = {0.0f, 0.0f, 1.0f, 0.0f};
+    // A view's rows are its right, up and back.
+    glm::mat4 view(1.0f);
+    view[0] = {0.0f, 0.0f, -1.0f, 0.0f}; // looking along +x
+    view[1] = {-1.0f, 0.0f, 0.0f, 0.0f};
+    view[2] = {0.0f, 1.0f, 0.0f, 0.0f};
+    const glm::vec3 inside{500.0f, 1000.0f, 26.0f};
+    auto seen = render::zone_fog_view(fog, view, inside, lighting, 4100.0);
+    CHECK(seen.forward == glm::vec3(1.0f, 0.0f, 0.0f));
+    CHECK(seen.right == glm::vec3(0.0f, -1.0f, 0.0f));
+    CHECK(seen.up == glm::vec3(0.0f, 0.0f, 1.0f));
+    CHECK(seen.glow == glm::vec3(0.5f, 0.25f, 0.125f));
+    CHECK(seen.camera_past == 0.0f);
+    const auto push = render::zone_fog_pushes(shape, seen, {0.8f, 0.5f}, {0.01f, 3.0f}, 5000.0f);
+    CHECK(push.march.right == glm::vec4(0.0f, -0.8f, 0.0f, 0.01f));
+    CHECK(push.march.up == glm::vec4(0.0f, 0.0f, 0.5f, 3.0f));
+    CHECK(push.march.forward.w == 5000.0f); // no further than the far plane
+    CHECK(push.march.to_sun.w == doctest::Approx(4.0f)); // wrapped
+    const float clear = shape.clear.at(glm::vec2(inside));
+    REQUIRE(clear > render::kZoneFogClear);
+    CHECK(push.march.glow.w == -clear);
+    CHECK(push.over.z == doctest::Approx(clear / std::sqrt(1.0f + 0.64f + 0.25f)));
+    // Past the zone's terrain: that distance instead, and only the clear ring round the camera.
+    seen.camera_past = 120.0f;
+    const auto past = render::zone_fog_pushes(shape, seen, {0.8f, 0.5f}, {0.01f, 3.0f}, 5000.0f);
+    CHECK(past.march.glow.w == 120.0f);
+    CHECK(past.over.z == doctest::Approx(render::kZoneFogClear / std::sqrt(1.0f + 0.64f + 0.25f)));
 }

@@ -7,6 +7,24 @@
 #ifndef HAILSTONE_ACTOR_TEXTURES_GLSL
 #define HAILSTONE_ACTOR_TEXTURES_GLSL
 
+#ifdef HAILSTONE_OPENGL
+// OpenGL 3.3 and WebGL 2 have no array of samplers to index by a slot: the module binds each draw's textures by role
+// to actor_t0..actor_t6 (colour, second, native, environment, coverage, pack normal, pack roughness).
+uniform sampler2D actor_t0, actor_t1, actor_t2, actor_t3, actor_t4, actor_t5, actor_t6;
+#define ACTOR_MAP sampler2D
+#define ACTOR_IMAGE(i) actor_t0
+#define ACTOR_COLOUR_IMAGE(i) actor_t0
+#define ACTOR_SECOND_IMAGE(i) actor_t1
+#define ACTOR_SAMPLED(map) map
+#define ACTOR_TEXTURE(i) actor_t3
+#define ACTOR_COLOUR(i) actor_t0
+#define ACTOR_SECOND(i) actor_t1
+#define ACTOR_NATIVE(i) actor_t2
+#define ACTOR_ENVIRONMENT(i) actor_t3
+#define ACTOR_COVERAGE(i) actor_t4
+#define ACTOR_NORMAL(i) actor_t5
+#define ACTOR_ROUGH(i) actor_t6
+#else
 #ifdef HAILSTONE_ACTOR_IMAGES
 layout(set = 0, binding = 3) uniform texture2D actor_images[HAILSTONE_ACTOR_IMAGES];
 layout(set = 0, binding = 4) uniform sampler actor_sampler;
@@ -19,5 +37,15 @@ layout(set = 0, binding = 4) uniform sampler actor_sampler;
 #define ACTOR_SAMPLED(map) map
 #endif
 #define ACTOR_TEXTURE(i) ACTOR_SAMPLED(ACTOR_IMAGE(i))
+#define ACTOR_COLOUR_IMAGE(i) ACTOR_IMAGE(i)
+#define ACTOR_SECOND_IMAGE(i) ACTOR_IMAGE(i)
+#define ACTOR_COLOUR(i) ACTOR_TEXTURE(i)
+#define ACTOR_SECOND(i) ACTOR_TEXTURE(i)
+#define ACTOR_NATIVE(i) ACTOR_TEXTURE(i)
+#define ACTOR_ENVIRONMENT(i) ACTOR_TEXTURE(i)
+#define ACTOR_COVERAGE(i) ACTOR_TEXTURE(i)
+#define ACTOR_NORMAL(i) ACTOR_TEXTURE(i)
+#define ACTOR_ROUGH(i) ACTOR_TEXTURE(i)
+#endif
 
 #endif

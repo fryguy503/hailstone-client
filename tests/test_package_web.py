@@ -34,7 +34,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(files['Hailstone'].external_attr >> 16, 0o100755)
         self.assertEqual(files['README.txt'].external_attr >> 16, 0o100644)
         for name in ('program/index.html', 'program/hailstone-client.wasm', 'ui/modern/ui.ini', 'fonts/Roboto-Regular.ttf',
-                     'LICENSE.txt', 'licenses/go.txt', 'CHANGELOG.md'):
+                     'fonts/more/Lato-Regular.ttf', 'fonts/more/Lato-OFL.txt', 'LICENSE.txt', 'licenses/go.txt', 'CHANGELOG.md'):
             self.assertIn(name, files)
         with zipfile.ZipFile(self.pack('windows-x64')) as archive:
             files = {name.partition('/')[2] for name in archive.namelist()}

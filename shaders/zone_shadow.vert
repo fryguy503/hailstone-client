@@ -19,7 +19,7 @@ layout(set = 1, binding = 0) uniform Scene {
 vec3 motion_normal(vec3 n, int motion) {
     if (motion <= 0) return n;
     const int at = motion * 6;
-    return instance_normal(n, motion_rows[at], motion_rows[at + 1], motion_rows[at + 2]);
+    return instance_normal(n, MOTION_ROW(at), MOTION_ROW(at + 1), MOTION_ROW(at + 2));
 }
 
 layout(push_constant) uniform Push {

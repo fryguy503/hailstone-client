@@ -21,5 +21,5 @@ layout(push_constant) uniform Push {
 layout(location = 0) in vec2 v_uv;
 
 void main() {
-    if (pc.params.x > 0.0 && texture(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv).a < pc.params.x) discard;
+    if (pc.params.x > 0.0 && ZONE_SAMPLE(pc.tex.x, v_uv).a < pc.params.x) discard;
 }

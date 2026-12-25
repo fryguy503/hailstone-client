@@ -12,9 +12,11 @@ namespace {
 
 constexpr std::uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 
-// Each tier lists the same keys in the same order (tests/graphics_tier_test.cpp checks). The first five are the
+// Each tier lists the same keys in the same order (tests/graphics_tier_test.cpp checks). The first six are the
 // Options window's quality preset (ui/modern/options.lua PRESETS: Low, Medium, High), so the window shows the tier's
 // name there; view_distance is written as its slider writes it.
+// The anti-aliasing is two of them: Off on Low, the default (SMAA) on Medium and High. Both keys are written, so that
+// Detect clears an earlier MSAA choice whole (app/anti_aliasing_option.h).
 // The upscaler and frame generation: Low turns upscaling and frame generation off, as the defaults have them (FSR 3.1
 // costs a fixed share of the frame at the output's size, whatever the render scale, too much for an integrated GPU),
 // so Detect turns them off too; Medium and High keep the player's.
@@ -25,11 +27,12 @@ constexpr std::uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 // the player's.
 // The ground's relief (a texture pack's height maps, a ray march per pixel): off on Low; on (the default) on Medium and
 // High.
-constexpr std::size_t kKeyCount = 16;
+constexpr std::size_t kKeyCount = 17;
 
 constexpr std::array<TierSetting, kKeyCount> kLow = {{
     {"display.shadows", "0"},
     {"display.msaa", "1"},
+    {"display.smaa", "off"},
     {"display.ao", "0"},
     {"display.distance_blur", "0"},
     {"display.view_distance", "1.50"},
@@ -48,7 +51,8 @@ constexpr std::array<TierSetting, kKeyCount> kLow = {{
 
 constexpr std::array<TierSetting, kKeyCount> kMedium = {{
     {"display.shadows", "1024"},
-    {"display.msaa", "2"},
+    {"display.msaa", ""},
+    {"display.smaa", ""},
     {"display.ao", "0"},
     {"display.distance_blur", ""},
     {"display.view_distance", "2.00"},
@@ -68,6 +72,7 @@ constexpr std::array<TierSetting, kKeyCount> kMedium = {{
 constexpr std::array<TierSetting, kKeyCount> kHigh = {{
     {"display.shadows", ""},
     {"display.msaa", ""},
+    {"display.smaa", ""},
     {"display.ao", ""},
     {"display.distance_blur", ""},
     {"display.view_distance", ""},

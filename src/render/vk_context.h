@@ -985,9 +985,7 @@ private:
     VkPipelineLayout zone_fog_up_layout_ = VK_NULL_HANDLE;
     VkPipeline zone_fog_up_pipeline_ = VK_NULL_HANDLE;
     Texture zone_fog_texture_;
-    glm::vec4 zone_fog_grid_{0.0f};  // the field's corner, 1 / its size
-    glm::vec2 zone_fog_floor_{0.0f}; // its lowest floor, the floors' range
-    ZoneFogClear zone_fog_clear_;    // how far round a point it has none
+    ZoneFogShape zone_fog_shape_;
     // The bloom passes read through the AO's set layout (one sampler): set 0 the scene, set i + 1 level i.
     std::array<VkDescriptorSet, kBloomLevels + 1> bloom_sets_{};
     VkPipelineLayout bloom_layout_ = VK_NULL_HANDLE;

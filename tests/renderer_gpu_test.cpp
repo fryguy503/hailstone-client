@@ -16,13 +16,19 @@
 #include "core/file_writer.h"
 #include "platform/paths.h"
 #include "platform/window.h"
+#include "render/actor_constants.h"
+#include "render/actor_parts.h"
 #include "render/flora_selection.h"
 #include "render/fx_geometry.h"
+#include "render/object_plan.h"
+#include "render/particle_build.h"
 #include "render/portable_fx.h"
 #include "render/renderer.h"
 #include "render/renderer_choice.h"
 #include "render/scene_lighting.h"
 #include "render/target_ring.h"
+#include "render/zone_build.h"
+#include "render/zone_draw_plan.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
 
@@ -36,7 +42,9 @@ struct Capture {
     std::vector<std::uint8_t> pixels;
 
     void present(platform::Window& window, render::Renderer& renderer, std::span<const Draw> draws,
-                 const Effects* effects = nullptr, const Rings* rings = nullptr, const Flora* flora = nullptr) {
+                 const Effects* effects = nullptr, const Rings* rings = nullptr, const Flora* flora = nullptr,
+                 const Zone* zone = nullptr, const Objects* objects = nullptr, const Particles* particles = nullptr,
+                 const Actors* actors = nullptr, const Hud& hud = {}) {
         constexpr float clear[]{0, 0, 0, 1};
         // A swapchain awaiting recreation can skip a frame after changing the window size.
         for (int attempt = 0; attempt < 8; ++attempt) {
@@ -45,9 +53,23 @@ struct Capture {
             REQUIRE(w >= 32);
             REQUIRE(h >= 32);
             pixels.assign(std::size_t{w} * h * 4, 0);
-            if (renderer.present(w, h, draws, clear, pixels, effects, rings, flora)) return;
+            if (renderer.present(w, h, draws, clear, pixels, effects, rings, flora, actors, zone, objects, particles,
+                                 hud))
+                return;
         }
         FAIL("No frame presented");
+    }
+
+    // Colour alone within a tolerance, for what goes through a shader's colour conversions.
+    void near(std::uint32_t x, std::uint32_t y, std::array<int, 3> expected, int tolerance = 12) const {
+        CAPTURE(x);
+        CAPTURE(y);
+        const auto first = (std::size_t{y} * w + x) * 4;
+        REQUIRE(first + 3 < pixels.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            CAPTURE(i);
+            CHECK(std::abs(static_cast<int>(pixels[first + i]) - expected[i]) <= tolerance);
+        }
     }
 
     void check(std::uint32_t x, std::uint32_t y, std::array<int, 4> expected) const {
@@ -61,6 +83,11 @@ struct Capture {
         }
     }
 };
+
+// A quad's corners go counter-clockwise as seen on screen (y up) with the first six indices, clockwise with the rest.
+constexpr std::array<std::uint32_t, 12> quad_indices{0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};
+constexpr std::uint32_t kCounterClockwise = 0, kClockwise = 6;
+constexpr std::array<std::array<float, 2>, 4> corners{{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}};
 } // namespace
 
 TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resize and restart"
@@ -578,6 +605,31 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
             }
         }
         fx.smaa = 0;
+
+        // A slanted edge is mixed only where the scene has several samples, and a flat colour survives a render scale.
+        {
+            const auto fields = draws;
+            draws.clear();
+            add(red, Blend::Opaque, 0.5f);
+            draws.back().transform[0] = draws.back().transform[5] = 0.5f;
+            const auto mixed = [&] {
+                capture.present(window, *device, draws, &fx);
+                std::uint32_t count = 0;
+                for (std::size_t i = 0; i < capture.pixels.size(); i += 4)
+                    if (capture.pixels[i] > 30 && capture.pixels[i] < 225) ++count;
+                return count;
+            };
+            fx.render_scale = 1.0f;
+            CHECK(mixed() == 0);
+            device->set_msaa(4);
+            CHECK(mixed() > h / 4);
+            device->set_msaa(1);
+            fx.render_scale = 0.5f;
+            CHECK(mixed() > 0); // the upscale's edge
+            capture.check(w / 2, h / 2, {255, 0, 0, 255});
+            fx.render_scale = 1.0f;
+            draws = fields;
+        }
         fx.sharpness = 0.5f;
         fx.temporal = 1;
         fx.jitter[0] = 0.25f;
@@ -923,4 +975,784 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
     for (auto texture : {blue, red, half_red, half_green, hole}) device->release(texture);
     capture.present(window, *device, {});
     capture.check(capture.w / 2, capture.h / 2, {0, 0, 0, 255});
+}
+
+TEST_CASE("Portable renderer GPU: the module's own zone, object and particle passes"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_RENDERER"))) {
+    using namespace render::rhi;
+    const auto* selected = std::getenv("HAILSTONE_TEST_RENDERER");
+    if (!selected) return;
+    const std::string_view name = selected;
+    CAPTURE(name);
+    test::ScratchDir profile("renderer_gpu_passes");
+    struct RestorePaths {
+        ~RestorePaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } restore;
+    platform::set_data_dir_for_tests(profile.path());
+    render::RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.portable());
+    REQUIRE(choice.name() == name);
+    platform::WindowDesc desc;
+    desc.width = 320;
+    desc.height = 240;
+    desc.hidden = true;
+    platform::Window window(choice.window(desc));
+    auto device = choice.start(window, false, std::getenv("HAILSTONE_TEST_RENDERER_VALIDATE") != nullptr);
+    // OpenGL has all three: a lost feature bit must fail here, not skip the checks.
+    if (name == "opengl") {
+        REQUIRE(device->draws_zone());
+        REQUIRE(device->draws_objects());
+        REQUIRE(device->draws_particles());
+    }
+
+    const auto solid = [&](std::array<std::uint8_t, 4> pixel) {
+        return device->texture(1, 1, std::as_bytes(std::span(pixel)));
+    };
+    const auto white = solid({255, 255, 255, 255});
+    const auto red = solid({255, 0, 0, 255});
+
+    // The first frame's size, for the effects' inverse screen size.
+    Capture capture;
+    capture.present(window, *device, {});
+    const auto w = capture.w, h = capture.h;
+    Effects fx{};
+    auto& env = fx.data;
+    env[0][2] = 100.0f;
+    env[1][2] = 1.0f;
+    env[7][0] = 1.0f / static_cast<float>(w);
+    env[7][1] = 1.0f / static_cast<float>(h);
+    env[7][2] = env[8][1] = env[8][2] = 1.0f;
+    for (auto& channel : env[20]) channel = 1.0f;
+
+    if (device->draws_zone()) {
+        std::array<render::ZoneGpuVertex, 4> vertices{};
+        for (std::size_t i = 0; i < 4; ++i) {
+            auto& v = vertices[i];
+            v.position = {corners[i][0], corners[i][1], 0.5f};
+            v.set_normal({0, 0, 1});
+            v.color = v.color2 = 0xffffffffu;
+        }
+        const render::ZoneGpuInstance identity{};
+        const std::array<Texture, 2> pictures{white, red};
+        Zone zone{};
+        zone.vertices = device->raw(std::as_bytes(std::span(vertices)));
+        zone.instances = device->raw(std::as_bytes(std::span(&identity, 1)));
+        zone.indices = device->indices(quad_indices);
+        zone.textures = pictures.data();
+        zone.texture_count = static_cast<std::uint32_t>(pictures.size());
+        struct Scene {
+            glm::mat4 view_proj{1.0f};
+            glm::vec4 fog_color{0.0f}, fog{0.0f, 1.0f, 0.0f, 0.0f}, camera_pos{0.0f, 0.0f, 10.0f, 1.0f};
+            render::SceneLighting lighting{};
+        } scene;
+        zone.scene = &scene;
+        zone.scene_bytes = sizeof(scene);
+        ZoneRun run{};
+        run.index_count = 6;
+        render::ZonePush push{};
+        push.tex.x = 1;
+        push.tex2.z = 3; // zone.frag kUnlit | kNoFog: the texture's own colour
+        push.params = {0.0f, 1.0f, 0.0f, 0.0f};
+        std::memcpy(run.push, &push, sizeof(push));
+        zone.runs = &run;
+        zone.run_count = 1;
+        zone.opaque = {0, 1};
+        for (const bool modern : {true, false}) {
+            CAPTURE(modern);
+            scene.lighting.params.x = modern ? 1.0f : 0.0f;
+            // Each winding rule against each winding: only a front face shows.
+            for (const std::uint32_t front_ccw : {0u, 1u}) {
+                for (const std::uint32_t first : {kCounterClockwise, kClockwise}) {
+                    CAPTURE(front_ccw);
+                    CAPTURE(first);
+                    run.front_ccw = front_ccw;
+                    run.first_index = first;
+                    capture.present(window, *device, {}, modern ? &fx : nullptr, nullptr, nullptr, &zone);
+                    const bool front = (first == kCounterClockwise) == (front_ccw != 0);
+                    capture.near(w / 2, h / 2, {front ? 255 : 0, 0, 0});
+                }
+            }
+        }
+
+        // The planar reflection, seen in level water drawn over the whole screen. The mirror's matrix turns the
+        // picture over, and so the winding with it: a wall's front in the world must still be what it shows.
+        Effects mirrored = fx;
+        auto& m = mirrored.data;
+        m[6][1] = 1.0f;
+        m[14][0] = m[15][1] = m[17][3] = 1.0f;
+        const std::array<Vertex, 4> surface{{
+            {-1, -1, 0, 0, 0, 255, 255, 255, 255},
+            { 1, -1, 0, 1, 0, 255, 255, 255, 255},
+            { 1,  1, 0, 1, 1, 255, 255, 255, 255},
+            {-1,  1, 0, 0, 1, 255, 255, 255, 255},
+        }};
+        const auto surface_vertices = device->vertices(surface);
+        const auto blue = solid({0, 0, 255, 255});
+        Draw water{};
+        water.vertices = surface_vertices;
+        water.indices = zone.indices;
+        water.texture = blue;
+        water.index_count = 6;
+        water.transform[0] = water.transform[5] = water.transform[10] = water.transform[15] = 1;
+        water.transform[14] = 0.5f;
+        water.light[15] = 3.0f;
+        struct MirrorPush {
+            glm::mat4 view_proj{1.0f};
+            glm::vec4 plane_slot{0.0f, 1.0f, 0.0f, 0.0f}; // the water's height, the texture's slot
+            glm::vec4 daylight{4.0f, 4.0f, 4.0f, 0.0f};
+        } mirror_push;
+        mirror_push.view_proj[1][1] = -1.0f;
+        std::memcpy(run.push, &mirror_push, sizeof(mirror_push));
+        zone.opaque = {};
+        zone.mirror = {0, 1};
+        scene.lighting.params.x = 1.0f;
+        run.front_ccw = 1;
+        for (const std::uint32_t first : {kCounterClockwise, kClockwise}) {
+            CAPTURE(first);
+            run.first_index = first;
+            capture.present(window, *device, std::span(&water, 1), &mirrored, nullptr, nullptr, &zone);
+            // zone_mirror.frag lights the red to 0.76 (daylight 4, a white vertex colour), and water looked straight
+            // down on reflects 2% of it: 33 in sRGB.
+            capture.near(w / 2, h / 2, {first == kCounterClockwise ? 33 : 0, 0, 0}, 4);
+        }
+        device->release(surface_vertices);
+        device->release(blue);
+        for (const auto buffer : {zone.vertices, zone.instances, zone.indices}) device->release(buffer);
+    }
+
+    if (device->draws_objects()) {
+        struct ModelVertex {
+            float position[3], normal[3], uv[2];
+            std::uint32_t tangent;
+        };
+        static_assert(sizeof(ModelVertex) == Objects::kVertexBytes);
+        std::array<ModelVertex, 4> vertices{};
+        for (std::size_t i = 0; i < 4; ++i)
+            vertices[i] = {{corners[i][0], corners[i][1], 0.0f}, {0, 0, 1}, {0.5f, 0.5f}, 0};
+        const auto vb = device->raw(std::as_bytes(std::span(vertices)));
+        const auto ib = device->indices(quad_indices);
+        // Three placements: left, middle, right, each a fifth of the screen's height and width across.
+        std::array<glm::mat4, 3> matrices{};
+        for (std::size_t i = 0; i < 3; ++i)
+            matrices[i] = glm::scale(glm::translate(glm::mat4(1.0f), {0.6f * (static_cast<float>(i) - 1.0f), 0, 0.5f}),
+                                     {0.2f, 0.2f, 1.0f});
+        const std::array<Texture, 2> pictures{white, red};
+        std::array<render::rhi::ObjectPart, 3> parts{};
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            auto& part = parts[i];
+            part.vertices = vb;
+            part.indices = ib;
+            part.index_count = 6;
+            part.front_ccw = 1;
+            render::ObjectPush push{};
+            push.view_proj = glm::mat4(1.0f);
+            push.fog = {0.0f, 1.0f, 0.0f, 1.0f};
+            push.texture = 1;
+            push.instance = i;
+            push.flags = 3; // object.frag: unlit, no fog
+            static_assert(sizeof(push) == sizeof(part.push));
+            std::memcpy(part.push, &push, sizeof(push));
+        }
+        // The left one faces the camera, the other two away; the right one is drawn from both sides.
+        parts[1].first_index = parts[2].first_index = kClockwise;
+        parts[2].two_sided = 1;
+        render::SceneLighting lighting{};
+        Objects objects{};
+        objects.matrices = matrices.data();
+        objects.matrix_bytes = sizeof(matrices);
+        objects.lighting = &lighting;
+        objects.lighting_bytes = sizeof(lighting);
+        objects.textures = pictures.data();
+        objects.texture_count = static_cast<std::uint32_t>(pictures.size());
+        objects.parts = parts.data();
+        objects.part_count = static_cast<std::uint32_t>(parts.size());
+        objects.opaque = {0, objects.part_count};
+        for (const bool modern : {true, false}) {
+            CAPTURE(modern);
+            lighting.params.x = modern ? 1.0f : 0.0f;
+            capture.present(window, *device, {}, modern ? &fx : nullptr, nullptr, nullptr, nullptr, &objects);
+            capture.near(w / 5, h / 2, {255, 0, 0});
+            capture.near(w / 2, h / 2, {0, 0, 0});
+            capture.near(4 * w / 5, h / 2, {255, 0, 0});
+            // Each sits where its matrix put it, not over the whole screen.
+            capture.near(w / 5, h / 8, {0, 0, 0});
+            capture.near(7 * w / 20, h / 2, {0, 0, 0});
+        }
+        device->release(vb);
+        device->release(ib);
+    }
+
+    if (device->draws_particles()) {
+        // Ten textures in one stream, two more than a batch of the module's holds.
+        constexpr std::array<std::array<std::uint8_t, 4>, 10> colors{{
+            {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}, {255, 0, 255, 255},
+            {0, 255, 255, 255}, {255, 255, 255, 255}, {255, 128, 0, 255}, {128, 0, 255, 255}, {0, 255, 128, 255},
+        }};
+        std::array<Texture, 11> pictures{};
+        pictures[0] = white;
+        for (std::size_t i = 0; i < colors.size(); ++i) pictures[i + 1] = solid(colors[i]);
+        std::vector<render::ParticleVertex> vertices;
+        const auto quad = [&](float x, float y, float half, std::uint32_t slot) {
+            for (const auto i : {0, 1, 2, 0, 2, 3}) {
+                const auto& c = corners[static_cast<std::size_t>(i)];
+                auto& v = vertices.emplace_back();
+                v.position = {x + c[0] * half, y + c[1] * half, 0.5f};
+                v.uv = {0.5f, 0.5f};
+                v.color = glm::vec4(1.0f);
+                v.texture = slot;
+                v.shade = glm::vec4(1.0f);
+                v.haze = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+            }
+        };
+        // Columns of five: slots 1..5 across the top, 6..10 across the bottom. Then, in the second batch, the last
+        // texture over the first quad (drawn later, so in front) and the second texture again in a place of its own.
+        const auto column = [](std::uint32_t i) { return -0.8f + 0.4f * static_cast<float>(i % 5); };
+        for (std::uint32_t i = 0; i < 10; ++i) quad(column(i), i < 5 ? 0.5f : -0.5f, 0.15f, i + 1);
+        quad(column(0), 0.5f, 0.07f, 10);
+        quad(0.0f, 0.0f, 0.1f, 2);
+        ParticleRun run{0, static_cast<std::uint32_t>(vertices.size()), 0};
+        Particles particles{};
+        particles.vertices = vertices.data();
+        particles.vertex_count = run.count;
+        particles.runs = &run;
+        particles.run_count = 1;
+        particles.textures = pictures.data();
+        particles.texture_count = static_cast<std::uint32_t>(pictures.size());
+        particles.stream_count = 1;
+        particles.streams[0].run_count = 1;
+        render::ParticlePush push{};
+        const auto column_x = [&](std::uint32_t i) { return (2 * (i % 5) + 1) * w / 10; };
+        for (const bool modern : {true, false}) {
+            CAPTURE(modern);
+            // The depth terms put the quads far from the eye and the empty scene behind them: no soft fade.
+            push.screen = {0.0f, 50.0f, 1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h)};
+            push.params.x = modern ? 1.0f : 0.0f;
+            static_assert(sizeof(push) == sizeof(particles.streams[0].push));
+            std::memcpy(particles.streams[0].push, &push, sizeof(push));
+            run.pass = modern ? 0 : 1;
+            capture.present(window, *device, {}, modern ? &fx : nullptr, nullptr, nullptr, nullptr, nullptr,
+                            &particles);
+            const auto rgb = [&](std::size_t i) {
+                return std::array<int, 3>{colors[i][0], colors[i][1], colors[i][2]};
+            };
+            for (std::uint32_t i = 0; i < 10; ++i) {
+                CAPTURE(i);
+                // The first quad's centre is under the overlay: look at its rim.
+                const auto x = column_x(i) - (i == 0 ? w / 18 : 0);
+                capture.near(x, i < 5 ? h / 4 : 3 * h / 4, rgb(i));
+            }
+            capture.near(column_x(0), h / 4, rgb(9));
+            capture.near(w / 2, h / 2, rgb(1));
+        }
+        for (std::size_t i = 1; i < pictures.size(); ++i) device->release(pictures[i]);
+    }
+    device->release(white);
+    device->release(red);
+}
+
+TEST_CASE("Portable renderer GPU: the module's own characters, lamp shadows, kept HUD and kept cascades"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_RENDERER"))) {
+    using namespace render::rhi;
+    const auto* selected = std::getenv("HAILSTONE_TEST_RENDERER");
+    if (!selected) return;
+    const std::string_view name = selected;
+    CAPTURE(name);
+    test::ScratchDir profile("renderer_gpu_module");
+    struct RestorePaths {
+        ~RestorePaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } restore;
+    platform::set_data_dir_for_tests(profile.path());
+    render::RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.portable());
+    REQUIRE(choice.name() == name);
+    platform::WindowDesc desc;
+    desc.width = 320;
+    desc.height = 240;
+    desc.hidden = true;
+    platform::Window window(choice.window(desc));
+    auto device = choice.start(window, false, std::getenv("HAILSTONE_TEST_RENDERER_VALIDATE") != nullptr);
+    // A lost feature bit must fail for OpenGL, not skip the checks.
+    if (name == "opengl") {
+        REQUIRE(device->draws_actors());
+        REQUIRE(device->draws_lamp_shadows());
+        REQUIRE(device->caches_hud());
+        REQUIRE(device->keeps_shadows());
+    }
+
+    const auto solid = [&](std::array<std::uint8_t, 4> pixel) {
+        return device->texture(1, 1, std::as_bytes(std::span(pixel)));
+    };
+    const auto white = solid({255, 255, 255, 255});
+    const auto red = solid({255, 0, 0, 255});
+    const auto green = solid({0, 255, 0, 255});
+    const auto blue = solid({0, 0, 255, 255});
+    const auto half_red = solid({255, 0, 0, 128});
+    const auto half_green = solid({0, 255, 0, 128});
+
+    const std::array<Vertex, 4> sheet{{
+        {-1, -1, 0, 0, 0, 255, 255, 255, 255},
+        { 1, -1, 0, 1, 0, 255, 255, 255, 255},
+        { 1,  1, 0, 1, 1, 255, 255, 255, 255},
+        {-1,  1, 0, 0, 1, 255, 255, 255, 255},
+    }};
+    const auto sheet_vertices = device->vertices(sheet);
+    const auto indices = device->indices(quad_indices);
+    // A host draw: a square `half` of the clip space each way round (x, y).
+    const auto rect = [&](Texture texture, Blend blend, float x, float y, float half, float z) {
+        Draw d{};
+        d.vertices = sheet_vertices;
+        d.indices = indices;
+        d.texture = texture;
+        d.index_count = 6;
+        d.blend = blend;
+        d.transform[0] = d.transform[5] = half;
+        d.transform[10] = d.transform[15] = 1;
+        d.transform[12] = x;
+        d.transform[13] = y;
+        d.transform[14] = z;
+        return d;
+    };
+
+    Capture capture;
+    capture.present(window, *device, {});
+    auto w = capture.w, h = capture.h;
+    // The pixel at a clip space place.
+    const auto px = [&](float x) { return static_cast<std::uint32_t>((x + 1.0f) * 0.5f * static_cast<float>(w)); };
+    const auto py = [&](float y) { return static_cast<std::uint32_t>((1.0f - y) * 0.5f * static_cast<float>(h)); };
+    // The environment of the existing case's shadowed surfaces (light[15] == 5): the sun white, one texel of a
+    // 64 atlas, every cascade's matrix the identity in x and y, the receiver at depth 0.625.
+    const auto effects = [&] {
+        Effects fx{};
+        auto& env = fx.data;
+        env[0][2] = 100.0f;
+        env[1][2] = 1.0f;
+        env[7][0] = 1.0f / static_cast<float>(w);
+        env[7][1] = 1.0f / static_cast<float>(h);
+        env[7][2] = env[8][1] = env[8][2] = 1.0f;
+        for (auto& channel : env[20]) channel = 1.0f;
+        return fx;
+    };
+    const auto sunlit = [&] {
+        Effects fx = effects();
+        auto& env = fx.data;
+        fx.shadow_size = 64;
+        env[1][3] = 1.0f / 64.0f;
+        env[2][0] = env[2][1] = env[2][2] = 1.0f;
+        env[12][0] = 1.0f;
+        for (int c = 0; c < 4; ++c) {
+            env[10][c] = 10.0f;
+            env[52 + 3 * c][0] = env[53 + 3 * c][1] = 1.0f;
+            env[54 + 3 * c][3] = 0.625f;
+        }
+        return fx;
+    };
+    auto receiver = rect(blue, Blend::Opaque, 0, 0, 1.0f, 0.625f);
+    receiver.light[15] = 5.0f;
+    // World to the atlas's top left quarter, cascade 0.
+    glm::mat4 to_tile(1.0f);
+    to_tile[0][0] = to_tile[1][1] = 0.5f;
+    to_tile[3][0] = -0.5f;
+    to_tile[3][1] = 0.5f;
+
+    if (!device->draws_actors()) {
+        MESSAGE("No module characters: character and lamp shadow checks skipped");
+    } else {
+        using render::ActorPush;
+        using render::ActorVertex;
+        using render::ActorView;
+        static_assert(sizeof(ActorVertex) == Actors::kVertexBytes && sizeof(ActorView) == Actors::kViewBytes);
+        constexpr std::uint32_t kUnlitNoFog = 4096 + 8192; // actor.frag's material flags
+        // A square of `half` round the origin at height z, its u from 0 to 1, following bone `bone`.
+        const auto mesh = [&](float half, float z, std::uint16_t bone) {
+            std::array<ActorVertex, 4> v{};
+            for (std::size_t i = 0; i < 4; ++i) {
+                v[i].position = {corners[i][0] * half, corners[i][1] * half, z};
+                v[i].normal = {0, 0, 1};
+                v[i].uv = {corners[i][0] * 0.5f + 0.5f, 0.5f};
+                v[i].bones = {bone, 0, 0, 0};
+                v[i].weights = {1, 0, 0, 0};
+            }
+            return device->raw(std::as_bytes(std::span(v)));
+        };
+        const auto small = mesh(0.2f, 0.5f, 0);
+        const auto wild = mesh(0.2f, 0.5f, 500);
+        // Neither bone leaves the mesh in its bind pose at the middle.
+        const std::array<glm::mat4, 2> bones{glm::translate(glm::mat4(1.0f), {-0.5f, 0.4f, 0.0f}),
+                                             glm::translate(glm::mat4(1.0f), {0.5f, 0.4f, 0.0f})};
+        const std::array<Texture, 3> pictures{
+            white, red,
+            [&] {
+                constexpr std::array<std::uint8_t, 8> cut{255, 0, 0, 0, 0, 255, 0, 255};
+                return device->texture(2, 1, std::as_bytes(std::span(cut)));
+            }()};
+        const auto part = [&](Buffer vertices, std::uint32_t texture, std::uint32_t bone_offset) {
+            ActorPart p{};
+            p.vertices = vertices;
+            p.indices = indices;
+            p.index_count = 6;
+            p.two_sided = 1;
+            ActorPush push{};
+            push.texture = texture;
+            push.bone_offset = bone_offset;
+            push.texture2 = 0xffffu; // no second texture, no normal map
+            push.material = {0.0f, 1.0f, static_cast<float>(kUnlitNoFog), 0.0f};
+            std::memcpy(p.push, &push, sizeof(push));
+            return p;
+        };
+        const auto set_push = [](ActorPart& p, auto change) {
+            ActorPush push{};
+            std::memcpy(&push, p.push, sizeof(push));
+            change(push);
+            std::memcpy(p.push, &push, sizeof(push));
+        };
+        render::SceneLighting lighting{};
+        std::array<ActorView, 1> views{};
+        const auto actors_of = [&](std::span<const ActorPart> parts) {
+            Actors a{};
+            a.bones = bones.data();
+            a.bone_bytes = sizeof(bones);
+            a.lighting = &lighting;
+            a.lighting_bytes = sizeof(lighting);
+            a.views = views.data();
+            a.view_count = static_cast<std::uint32_t>(views.size());
+            a.textures = pictures.data();
+            a.texture_count = static_cast<std::uint32_t>(pictures.size());
+            a.parts = parts.data();
+            a.part_count = static_cast<std::uint32_t>(parts.size());
+            a.opaque = {0, a.part_count};
+            return a;
+        };
+        const auto draw = [&](const Actors& a, std::span<const Draw> draws = {}, const Effects* fx = nullptr) {
+            capture.present(window, *device, draws, fx, nullptr, nullptr, nullptr, nullptr, nullptr, &a);
+        };
+
+        // Each part goes where its bone takes it: left and right of the top, nothing where the bind pose is.
+        std::array<ActorPart, 2> pair{part(small, 1, 0), part(small, 0, 1)};
+        const auto check_pair = [&] {
+            capture.near(px(-0.5f), py(0.4f), {255, 0, 0});
+            capture.near(px(0.5f), py(0.4f), {255, 255, 255});
+            capture.near(px(0.0f), py(0.0f), {0, 0, 0});
+            capture.near(px(0.0f), py(0.4f), {0, 0, 0});
+        };
+        const Effects plain = effects();
+        for (const bool modern : {false, true}) {
+            CAPTURE(modern);
+            lighting.params.x = modern ? 1.0f : 0.0f;
+            draw(actors_of(pair), {}, modern ? &plain : nullptr);
+            check_pair();
+        }
+        lighting.params.x = 0.0f;
+
+        // A bone past the palette is held to its last one.
+        const std::array<ActorPart, 1> past{part(wild, 1, 0)};
+        draw(actors_of(past));
+        capture.near(px(0.5f), py(0.4f), {255, 0, 0});
+        capture.near(px(-0.5f), py(0.4f), {0, 0, 0});
+
+        // The clear left half of the picture is cut out, over a background that must show.
+        const auto ground = rect(blue, Blend::Opaque, 0, 0, 1.0f, 0.9f);
+        std::array<ActorPart, 1> one{part(small, 2, 0)};
+        set_push(one[0], [](ActorPush& push) { push.material.x = 0.5f; });
+        auto a = actors_of(one);
+        a.opaque_at = a.translucent_at = 1;
+        draw(a, std::span(&ground, 1));
+        capture.near(px(-0.6f), py(0.4f), {0, 0, 255});
+        capture.near(px(-0.4f), py(0.4f), {0, 255, 0});
+
+        // Blended and additive parts mix with what is behind them.
+        for (const std::uint32_t pass : {1u, 2u}) {
+            CAPTURE(pass);
+            one[0] = part(small, 1, 0);
+            one[0].pass = pass;
+            set_push(one[0], [&](ActorPush& push) { push.material.y = pass == 1 ? 0.5f : 1.0f; });
+            a = actors_of(one);
+            a.opaque = {};
+            a.translucent = {0, 1};
+            a.translucent_at = 1;
+            draw(a, std::span(&ground, 1));
+            if (pass == 1) capture.near(px(-0.5f), py(0.4f), {128, 0, 127}, 3);
+            else capture.near(px(-0.5f), py(0.4f), {255, 0, 255}, 3);
+        }
+
+        // Each winding rule against each winding, from one side and from both.
+        for (const std::uint32_t two_sided : {0u, 1u}) {
+            for (const std::uint32_t front_ccw : {0u, 1u}) {
+                for (const std::uint32_t first : {kCounterClockwise, kClockwise}) {
+                    CAPTURE(two_sided);
+                    CAPTURE(front_ccw);
+                    CAPTURE(first);
+                    one[0] = part(small, 1, 0);
+                    one[0].two_sided = two_sided;
+                    one[0].front_ccw = front_ccw;
+                    one[0].first_index = first;
+                    draw(actors_of(one));
+                    const bool shown = two_sided || (first == kCounterClockwise) == (front_ccw != 0);
+                    capture.near(px(-0.5f), py(0.4f), {shown ? 255 : 0, 0, 0});
+                }
+            }
+        }
+
+        // Refused input, then a good frame again.
+        const auto refused = [&](const Actors& bad, const Effects* fx = nullptr) {
+            constexpr float clear[]{0, 0, 0, 1};
+            CHECK_THROWS_AS(device->present(w, h, {}, clear, {}, fx, nullptr, nullptr, &bad), std::invalid_argument);
+            draw(actors_of(pair));
+            check_pair();
+        };
+        auto bad = actors_of(pair);
+        bad.opaque = {1, 2};
+        refused(bad);
+        bad = actors_of(pair);
+        bad.view_count = 0;
+        refused(bad);
+        auto misviewed = pair;
+        misviewed[1].view = 1;
+        refused(actors_of(misviewed));
+
+        // The sun: a character casts where its bone puts it, and nowhere without it.
+        {
+            lighting.params.x = 1.0f;
+            const std::array<glm::mat4, 1> moved{glm::translate(glm::mat4(1.0f), {0.4f, 0.0f, 0.0f})};
+            const auto tall = mesh(0.3f, 0.25f, 0);
+            const std::array<ActorPart, 1> caster{part(tall, 0, 0)};
+            views[0].view_proj = to_tile;
+            const Effects fx = sunlit();
+            a = actors_of(caster);
+            a.bones = moved.data();
+            a.bone_bytes = sizeof(moved);
+            a.opaque = {};
+            a.cascade_count = 1;
+            a.cascades[0] = {{0, 1}, 0, 0, 32, 32};
+            draw(a, std::span(&receiver, 1), &fx);
+            capture.near(px(0.4f), py(0.0f), {0, 0, 0});
+            capture.near(px(-0.3f), py(0.0f), {0, 0, 255});
+            a.cascades[0].parts = {};
+            draw(a, std::span(&receiver, 1), &fx);
+            capture.near(px(0.4f), py(0.0f), {0, 0, 255});
+            views[0] = {};
+            device->release(tall);
+        }
+
+        if (!device->draws_lamp_shadows()) {
+            MESSAGE("No lamp shadows: lamp shadow checks skipped");
+        } else {
+            // A lamp ten units over a floor, a character halfway up it. The floor is a character too, lit by the
+            // scene's lights with no grid, its shadow read from the lamp map's second cube.
+            const auto floor = mesh(10.0f, 0.0f, 0);
+            const auto blocker = mesh(2.0f, 5.0f, 0);
+            const std::array<glm::mat4, 1> still{glm::mat4(1.0f)};
+            const glm::vec3 lamp(0.0f, 0.0f, 10.0f);
+            constexpr float radius = 40.0f;
+            render::SceneLighting lit{};
+            lit.params.x = lit.params.y = 1.0f;
+            lit.lights[0].position_radius = glm::vec4(lamp, radius);
+            lit.lights[0].color = glm::vec4(1.0f); // w: shadow entry 0
+            lit.light_reach[0].x = radius * radius;
+            lit.point_shadow_light[0] = glm::vec4(lamp, radius);
+            lit.point_shadow_slot[0] = {6.0f, 1.0f, 0.0f, 0.0f}; // cube 1's first layer
+            lit.point_shadow_params = {1.0f, 1.0f / 128.0f, render::kPointShadowFaceScale, render::kPointShadowNear};
+            std::array<ActorView, 2> both{};
+            both[0].view_proj = glm::mat4(0.0f);
+            both[0].view_proj[0][0] = both[0].view_proj[1][1] = 0.1f;
+            both[0].view_proj[3][2] = 0.5f;
+            both[0].view_proj[3][3] = 1.0f;
+            both[1].fog_color = glm::vec4(lamp, radius);
+            both[1].camera_pos.x = render::kPointShadowFaceScale;
+            std::array<ActorPart, 2> parts{part(floor, 0, 0), part(blocker, 0, 0)};
+            set_push(parts[0], [](ActorPush& push) { push.material.z = 8192.0f; }); // lit, no fog
+            set_push(parts[1], [](ActorPush& push) { push.tint = 5; push.material.y = 0.0f; }); // face -z
+            parts[1].view = 1;
+            auto scene = actors_of(parts);
+            scene.bones = still.data();
+            scene.bone_bytes = sizeof(still);
+            scene.lighting = &lit;
+            scene.lighting_bytes = sizeof(lit);
+            scene.views = both.data();
+            scene.view_count = 2;
+            scene.opaque = {0, 1};
+            Effects fx = effects();
+            fx.lamp_size = 128;
+            fx.lamp_cubes = 2;
+            const auto floor_red = [&](float x) {
+                return static_cast<int>(capture.pixels[(std::size_t{py(0.0f)} * w + px(x)) * 4]);
+            };
+            draw(scene, {}, &fx);
+            const int open = floor_red(0.0f);
+            CHECK(open > 40);
+            CHECK(floor_red(0.7f) > 40);
+            // Drawn into cube 0, which the floor does not read.
+            auto casting = scene;
+            casting.lamp_face_count = 1;
+            casting.lamp_faces[0] = {{1, 1}, 0, 5};
+            draw(casting, {}, &fx);
+            CHECK(floor_red(0.0f) == open);
+            // Copied over to cube 1: the middle falls into shadow, the floor beyond the shadow stays lit.
+            fx.lamp_copy_count = 1;
+            fx.lamp_copies[0] = {0, 1};
+            draw(scene, {}, &fx);
+            CHECK(floor_red(0.0f) < open / 4);
+            CHECK(floor_red(0.7f) > 40);
+            fx.lamp_copy_count = 0;
+            // The map is kept; a face drawn straight into cube 1 of a fresh one casts too.
+            draw(scene, {}, &fx);
+            CHECK(floor_red(0.0f) < open / 4);
+            fx.lamp_size = 256;
+            lit.point_shadow_params.y = 1.0f / 256.0f;
+            draw(scene, {}, &fx);
+            CHECK(floor_red(0.0f) > 40);
+            casting.lamp_faces[0].cube = 1;
+            draw(casting, {}, &fx);
+            CHECK(floor_red(0.0f) < open / 4);
+            auto wrong = casting;
+            wrong.lamp_faces[0].cube = 2;
+            refused(wrong, &fx);
+            wrong = casting;
+            wrong.lamp_faces[0].face = 6;
+            refused(wrong, &fx);
+            device->release(floor);
+            device->release(blocker);
+        }
+        lighting.params.x = 0.0f;
+        device->release(small);
+        device->release(wild);
+        device->release(pictures[2]);
+    }
+
+    if (!device->keeps_shadows()) {
+        MESSAGE("No kept cascades: shadow_keep checks skipped");
+    } else {
+        // A host draw as the caster, in the middle of cascade 0's quarter of the atlas; `aside` one in cascade 3's.
+        const std::array<Draw, 2> cast{rect(white, Blend::Opaque, -0.5f, 0.5f, 0.25f, 0.25f), receiver};
+        const std::array<Draw, 2> aside{rect(white, Blend::Opaque, 0.5f, -0.5f, 0.25f, 0.25f), receiver};
+        Effects fx = sunlit();
+        fx.shadow_count = 1;
+        capture.present(window, *device, cast, &fx);
+        capture.near(px(0.0f), py(0.0f), {0, 0, 0});
+        capture.near(px(0.8f), py(0.0f), {0, 0, 255});
+        Effects kept = fx;
+        kept.shadow_count = 0;
+        kept.shadow_keep = 1;
+        capture.present(window, *device, std::span(&receiver, 1), &kept);
+        capture.near(px(0.0f), py(0.0f), {0, 0, 0});
+        // Another cascade kept: this one is cleared.
+        kept.shadow_keep = 2;
+        capture.present(window, *device, std::span(&receiver, 1), &kept);
+        capture.near(px(0.0f), py(0.0f), {0, 0, 255});
+        capture.present(window, *device, cast, &fx);
+        capture.near(px(0.0f), py(0.0f), {0, 0, 0});
+        // Nothing kept and nothing cast into cascade 0, with the atlas still in use.
+        capture.present(window, *device, aside, &fx);
+        capture.near(px(0.0f), py(0.0f), {0, 0, 255});
+    }
+
+    if (!device->caches_hud()) {
+        MESSAGE("No kept HUD: HUD checks skipped");
+    } else {
+        const Effects plain = effects();
+        for (const Effects* fx : {static_cast<const Effects*>(nullptr), &plain}) {
+            CAPTURE(fx != nullptr);
+            std::vector<Draw> draws;
+            const auto show = [&](std::uint32_t mode, std::uint32_t first, std::uint32_t count) {
+                capture.present(window, *device, draws, fx, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                Hud{mode, first, count});
+            };
+            const auto same = [&](const std::vector<std::uint8_t>& expected) {
+                REQUIRE(expected.size() == capture.pixels.size());
+                std::size_t wrong = 0;
+                for (std::size_t i = 0; i < expected.size(); ++i)
+                    if (i % 4 != 3 && std::abs(int(expected[i]) - int(capture.pixels[i])) > 2) ++wrong;
+                CHECK(wrong == 0);
+            };
+            // Two translucent HUD squares that overlap, over a scene.
+            const auto frame = [&](Texture scene, bool hud) {
+                draws = {rect(scene, Blend::Opaque, 0, 0, 1.0f, 0.5f)};
+                if (hud) {
+                    draws.push_back(rect(half_red, Blend::Overlay, -0.1f, 0, 0.3f, 0.5f));
+                    draws.push_back(rect(half_green, Blend::Overlay, 0.2f, 0, 0.3f, 0.5f));
+                }
+            };
+            frame(blue, true);
+            show(kHudRepaint, 1, 2);
+            capture.near(px(-0.3f), py(0.0f), {128, 0, 127}, 3);
+            const auto painted = capture.pixels;
+            frame(blue, false);
+            show(kHudReuse, 1, 0);
+            same(painted);
+            // Over another scene the kept HUD blends as the same draws would.
+            frame(white, true);
+            show(kHudDirect, 0, 0);
+            const auto direct = capture.pixels;
+            CHECK(direct != painted);
+            frame(white, false);
+            show(kHudReuse, 1, 0);
+            same(direct);
+
+            // Under the HUD, the HUD, over it: each overlaps the next.
+            const auto under = rect(green, Blend::Overlay, -0.3f, 0, 0.3f, 0.5f);
+            const auto kept = rect(red, Blend::Overlay, 0.0f, 0, 0.3f, 0.5f);
+            const auto over = rect(white, Blend::Overlay, 0.3f, 0, 0.2f, 0.5f);
+            const auto order = [&] {
+                capture.near(px(-0.45f), py(0.0f), {0, 255, 0});
+                capture.near(px(-0.15f), py(0.0f), {255, 0, 0});
+                capture.near(px(0.2f), py(0.0f), {255, 255, 255});
+            };
+            frame(blue, false);
+            draws.insert(draws.end(), {under, kept, over});
+            show(kHudRepaint, 2, 1);
+            order();
+            frame(blue, false);
+            draws.insert(draws.end(), {under, over});
+            show(kHudReuse, 2, 0);
+            order();
+
+            // Refused ranges: past the draws, over a scene draw, and draws to reuse.
+            constexpr float clear[]{0, 0, 0, 1};
+            for (const Hud bad : {Hud{kHudRepaint, 1, 3}, Hud{kHudRepaint, 4, 0}, Hud{kHudRepaint, 0, 1},
+                                  Hud{kHudReuse, 1, 1}, Hud{3, 1, 0}}) {
+                CAPTURE(bad.mode);
+                CAPTURE(bad.first);
+                CHECK_THROWS_AS(device->present(w, h, draws, clear, {}, fx, nullptr, nullptr, nullptr, nullptr,
+                                                nullptr, nullptr, bad),
+                                std::invalid_argument);
+            }
+
+            // A HUD painted at one size is not shown at another. Back at its own size it still is, if no frame at the
+            // other size asked for it (Renderer::hud_cache_valid).
+            const int width = static_cast<int>(w), height = static_cast<int>(h);
+            const auto resize = [&](int to_w, int to_h) {
+                window.set_mode(platform::WindowMode::Windowed, {to_w, to_h});
+                capture.present(window, *device, {});
+                w = capture.w;
+                h = capture.h;
+            };
+            for (const bool back : {false, true}) {
+                CAPTURE(back);
+                const auto old_w = w;
+                frame(blue, true);
+                show(kHudRepaint, 1, 2);
+                resize(width + 96, height + 32);
+                REQUIRE(w != old_w);
+                if (back) {
+                    resize(width, height);
+                    REQUIRE(w == old_w);
+                }
+                frame(blue, false);
+                show(kHudReuse, 1, 0);
+                CHECK(device->hud_cache_valid() == back);
+                capture.near(px(-0.3f), py(0.0f), {back ? 128 : 0, 0, back ? 127 : 255}, 3);
+                capture.near(px(0.3f), py(0.0f), {0, back ? 128 : 0, back ? 127 : 255}, 3);
+                if (!back) resize(width, height);
+            }
+        }
+    }
+
+    device->release(sheet_vertices);
+    device->release(indices);
+    for (const auto texture : {white, red, green, blue, half_red, half_green}) device->release(texture);
 }

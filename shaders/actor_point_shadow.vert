@@ -14,9 +14,13 @@
 
 #include "actor_view.glsl"
 
+#ifdef HAILSTONE_OPENGL
+#include "actor_bones.glsl"
+#else
 layout(std430, set = 0, binding = 0) readonly buffer Bones {
     mat4 bones[];
 };
+#endif
 
 layout(location = 0) in vec3 in_position;
 layout(location = 2) in vec2 in_uv;
@@ -26,11 +30,13 @@ layout(location = 4) in vec4 in_weights;
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_from_light;
 
+#ifndef HAILSTONE_OPENGL
 // A bone, its index held inside the buffer: the device has no robustBufferAccess, so a model whose bone index ran past
 // its palette (the loaders check them) would read past the buffer's end, which some drivers fault on.
 mat4 bone_at(uint i) {
     return bones[min(i, uint(bones.length()) - 1u)];
 }
+#endif
 
 void main() {
     mat4 bone = bone_at(pc.bone_offset + in_bones.x) * in_weights.x;

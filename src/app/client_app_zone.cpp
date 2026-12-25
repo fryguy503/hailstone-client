@@ -39,10 +39,26 @@
 
 namespace hailstone::app::client_internal {
 
+bool ClientApp::ultra_preset() const {
+    return std::ranges::all_of(render::kUltraPreset,
+                               [&](const auto& setting) { return display_option(setting.first) == setting.second; });
+}
+
+void ClientApp::set_classic_options(render::ZoneRenderOptions& options) const {
+    const bool ultra = ultra_preset();
+    options.classic_ground = config_.get_bool("display.classic_ground", ultra);
+    options.classic_canopy = config_.get_bool("display.classic_canopy", ultra);
+    options.classic_relief = config_.get_bool("display.classic_relief", ultra);
+    options.classic_detail = config_.get_bool("display.classic_detail", ultra);
+}
+
 ZoneInputs ClientApp::zone_inputs(const std::string& zone) {
     ZoneInputs in;
     in.zone = zone;
     in.smooth_ground = config_.get_bool("display.smooth_ground", true);
+    const bool ultra = ultra_preset();
+    in.wall_bevels = config_.get_bool("display.wall_bevels", ultra);
+    in.round_trunks = config_.get_bool("display.round_trunks", ultra);
     in.particle_density = environment_particle_density_;
     if (nav_)
         in.routes = nav_->route_options(platform::cache_dir() / "navmesh" /
@@ -52,6 +68,7 @@ ZoneInputs ClientApp::zone_inputs(const std::string& zone) {
         auto& vk = render::SceneBindings::context(display_);
         in.device = vk.services().zone_device_inputs(vk);
         in.options = vk.services().zone_render_options(game_);
+        set_classic_options(in.options);
         in.options.terrain_cache = terrain_cache_path(server_profile_.id, zone);
         in.options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
     }
@@ -67,6 +84,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
     log_memory("zone load: before unload");
     unload_zone(gpu_reload);
     loaded_zone_name_ = short_name; // unload_zone clears it again, a failed load included
+    daylight_fill_ = config_.get_bool("display.daylight_fill", ultra_preset()); // read here: drawn every frame
     if (audio_ && !gpu_reload) {
         audio_->set_zone(short_name);
         sound_events_->reset();
@@ -92,8 +110,10 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             }
         if (gpu_reload) hooks.emitters = saved_emitters_; // kept until they are in: the load may end in between
         const bool wants_flora = config_.get_bool("display.zone_flora", true);
+        // A module that draws the zone builds the land below, and the plants wait for it (the lawn grows on it).
+        const bool module_zone = display_.portable() && display_.portable()->draws_zone();
         hooks.land_ready = [&](PreparedZone& p) {
-            if (wants_flora) p.start_flora(game_, platform::flora_dir(), outdoor);
+            if (wants_flora && !module_zone) p.start_flora(game_, platform::flora_dir(), outdoor);
         };
         // The zone without its GPU objects (app/zone_prepare.h). Its workers go on reading the zone while this thread
         // makes those below, and are waited for where their results are used: nothing changes the zone until then. On
@@ -161,8 +181,15 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         if (auto* renderer = display_.portable()) {
             // A module that draws the zone (rhi::kDrawsZone) is given the Vulkan renderer's build of it.
             auto options = render::zone_render_options(game_);
+            set_classic_options(options);
             options.terrain_cache = terrain_cache_path(server_profile_.id, zone_->name);
+            options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& land) {
+                prepared->land = land;
+                if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor);
+            };
             portable_zone_ = std::make_unique<render::PortableZone>(*renderer, *zone_, &options);
+            // A build that never got as far as the land; nothing where the plants have started.
+            if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor);
         } else {
             if (!render::build_for_device(display_, "ZoneRenderer", [&] {
                     zone_renderer_ =
@@ -241,7 +268,8 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
         if (flora_renderer_)
             flora_renderer_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
-        if (auto* renderer = display_.portable())
+        // The land round the zone, for a module that does not draw the zone itself.
+        if (auto* renderer = display_.portable(); renderer && !(portable_zone_ && portable_zone_->draws_itself()))
             portable_horizon_ = std::make_unique<render::PortableHorizon>(*renderer, *zone_);
         mark("flora renderer");
         // Zone-line boxes under the terrain (a client addition, game/zone_lines.h): walking over them fires them.
@@ -1377,7 +1405,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
         return best;
     }
     if (name == "msaa") // Off, 2x MSAA, 4x MSAA or SMAA (app/anti_aliasing_option.h)
-        return anti_aliasing_choice(config_.get_int("display.msaa", 4), saved_smaa_preset());
+        return anti_aliasing_choice(config_.get_int("display.msaa", kDefaultAntiAliasing.msaa_samples),
+                                    saved_smaa_preset());
     if (name == "tonemap") {
         std::string t = config_.get_string("display.tonemap", "auto");
         for (int i = 0; i < 4; ++i)

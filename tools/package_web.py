@@ -117,6 +117,8 @@ def contents(platform, site, work):
     for folder in FOLDERS:
         for name in tracked(folder):
             yield name, (ROOT / name).read_bytes(), False
+    for name in tracked('web/fonts'):  # where cmake/WebClient.cmake has them for the page
+        yield 'fonts/more/' + pathlib.PurePosixPath(name).name, (ROOT / name).read_bytes(), False
     for name, target in FILES.items():
         yield target, (ROOT / name).read_bytes(), False
     text = README.format(start='open Hailstone.app' if mac else 'run Hailstone.exe' if platform.startswith('windows') else 'run ./Hailstone',

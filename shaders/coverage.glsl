@@ -5,7 +5,13 @@
 
 #include "sample_coverage.glsl"
 
+#ifdef HAILSTONE_OPENGL
+// The OpenGL module has no sample mask: it sets this together with GL_SAMPLE_ALPHA_TO_COVERAGE, for the opaque draws of
+// a multisampled scene, and the coverage goes out as the colour's alpha.
+uniform bool kAlphaToCoverage;
+#else
 layout(constant_id = 0) const bool kAlphaToCoverage = false;
+#endif
 // The scene's actual samples a pixel (render/zone_renderer.cpp create_pipelines).
 layout(constant_id = 1) const int kSceneSamples = 1;
 

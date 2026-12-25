@@ -225,19 +225,6 @@ struct AoPush {
 };
 static_assert(sizeof(AoPush) <= 128);
 
-// shaders/zone_fog.frag's (render/zone_fog.h ZoneFogView).
-struct ZoneFogPush {
-    glm::vec4 right{0.0f};   // xyz right x tan(half fov x); w depth term x
-    glm::vec4 up{0.0f};      // xyz up x tan(half fov y); w depth term y
-    glm::vec4 forward{0.0f}; // w the sky's march
-    glm::vec4 camera{0.0f};  // w the lowest floor
-    glm::vec4 color{0.0f};   // w the floors' range
-    glm::vec4 glow{0.0f};
-    glm::vec4 to_sun{0.0f};
-    glm::vec4 grid{0.0f};    // the field's corner, 1 / its size
-};
-static_assert(sizeof(ZoneFogPush) == 128, "within the push constants every device has");
-
 // A full-screen triangle into colour attachments of `formats` (shaders/post.vert with `fragment`), added onto what
 // is there when `additive`.
 VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vertex,
@@ -1969,7 +1956,7 @@ void VkContext::set_zone_fog_field(const ZoneFogField& field) {
         zone_fog_set_ = VK_NULL_HANDLE;
         zone_fog_texture_ = {};
     }
-    zone_fog_clear_ = zone_fog_clear(field); // empty for an invalid field
+    zone_fog_shape_ = zone_fog_shape(field); // empty for an invalid field
     if (!field.valid() || !zone_fog_pool_) return;
     assets::Image image;
     image.width = static_cast<std::uint32_t>(field.nx);
@@ -1990,9 +1977,6 @@ void VkContext::set_zone_fog_field(const ZoneFogField& field) {
         zone_fog_set_ = VK_NULL_HANDLE;
         return;
     }
-    const glm::vec2 size = glm::vec2(static_cast<float>(field.nx), static_cast<float>(field.ny)) * field.cell;
-    zone_fog_grid_ = glm::vec4(field.lo, 1.0f / size.x, 1.0f / size.y);
-    zone_fog_floor_ = glm::vec2(field.floor_lo, field.floor_range);
     const Image& depth = depth_resolved_.image ? depth_resolved_ : depth_;
     const VkDescriptorImageInfo images[2] = {
         {post_sampler_, depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -2011,7 +1995,8 @@ void VkContext::set_zone_fog_field(const ZoneFogField& field) {
 }
 
 void VkContext::draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y) {
-    const ZoneFogView& fog = *zone_fog_view_;
+    const ZoneFogPushes pushes = zone_fog_pushes(zone_fog_shape_, *zone_fog_view_, {view.tan_half_x, view.tan_half_y},
+                                                 {depth_x, depth_y}, view.far_plane);
     VkCommandBuffer cmd = frame.cmd;
     gpu_pass(frame, "zone fog (half size)");
     // The march, at half the scene's size: every texel written (the last frame's upsample read it).
@@ -2036,21 +2021,9 @@ void VkContext::draw_zone_fog(const FrameInfo& frame, const AoView& view, float 
         vkCmdSetScissor(cmd, 0, 1, &scissor);
     };
     begin(fog_half_.view, VK_ATTACHMENT_LOAD_OP_DONT_CARE, fog_half_extent_);
-    ZoneFogPush push;
-    push.right = glm::vec4(fog.right * view.tan_half_x, depth_x);
-    push.up = glm::vec4(fog.up * view.tan_half_y, depth_y);
-    push.forward = glm::vec4(fog.forward, std::min(fog.reach, view.far_plane));
-    push.camera = glm::vec4(fog.camera, zone_fog_floor_.x);
-    push.color = glm::vec4(fog.color, zone_fog_floor_.y);
-    // In the zone the march is told how far round the camera is free of fog instead, as a figure below 0.
-    const float clear = fog.camera_past > 0.0f ? 0.0f : zone_fog_clear_.at(glm::vec2(fog.camera));
-    push.glow = glm::vec4(fog.glow, fog.camera_past > 0.0f ? fog.camera_past : -clear);
-    // The time wrapped, so the noise stays precise far from its origin; the mist shifts once every 68 minutes.
-    push.to_sun = glm::vec4(fog.to_sun, std::fmod(fog.time, 4096.0f));
-    push.grid = zone_fog_grid_;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, zone_fog_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, zone_fog_layout_, 0, 1, &zone_fog_set_, 0, nullptr);
-    vkCmdPushConstants(cmd, zone_fog_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+    vkCmdPushConstants(cmd, zone_fog_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pushes.march), &pushes.march);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
     gpu_mark(frame, "zone fog (half size)");
@@ -2066,14 +2039,10 @@ void VkContext::draw_zone_fog(const FrameInfo& frame, const AoView& view, float 
                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                   VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     begin(scene_resolved_.view, VK_ATTACHMENT_LOAD_OP_LOAD, frame.extent);
-    // z: the view depth up to which the upsample has nothing to add, whatever the pixel's place on the screen.
-    const float clear_depth = std::max(kZoneFogClear, clear) /
-                              glm::length(glm::vec3(1.0f, view.tan_half_x, view.tan_half_y));
-    const glm::vec4 depth_terms(depth_x, depth_y, clear_depth, 0.0f);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, zone_fog_up_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, zone_fog_up_layout_, 0, 1, &zone_fog_up_set_, 0,
                             nullptr);
-    vkCmdPushConstants(cmd, zone_fog_up_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth_terms), &depth_terms);
+    vkCmdPushConstants(cmd, zone_fog_up_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pushes.over), &pushes.over);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
 }

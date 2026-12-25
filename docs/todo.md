@@ -586,7 +586,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
       textures read without waiting for models) against `render/portable_actors.cpp`'s own single-thread loader.
       - [x] Step 1: the CPU half moved out of `ActorRenderer` into `render/actor_looks.h` (`render::ActorLooks`).
       - [x] Step 2: `PortableActors` takes its looks from `ActorLooks` and puts the plans up through the module
-        (the GPU path; OpenGL's CPU-skinned path and the model viewers keep their own loader).
+        (the GPU path; Metal's CPU-skinned path and the model viewers keep their own loader).
       - [x] Step 3: one particle texture registry and loader for both renderers (`render::ParticleTextures`).
     - [ ] Zone texture mip levels made during the zone build, on the workers; the module's zone prepares them as it
       uploads (`render/portable_zone_gpu.cpp` `make_gpu`).
@@ -606,6 +606,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
         (`PortableZone::refresh_lights`, as Vulkan's `refresh_light_grid`).
     - [ ] The light probe grid and ray-traced light.
     - [ ] Motion for each character (TAA follows the camera alone), FSR 3 and frame generation.
+    - [ ] The fog past the zone's edge (`rhi::Effects::zone_fog`), as OpenGL draws it.
     - [ ] Marks on the ground (footprints, ripples) and add-on geometry.
     - [x] The world's objects' and doors' full materials and wetness: they have had Vulkan's build, plan and
       object.frag, with the light grid, since `b0fcdf70` and `5295cdaf`; the gap table had not said so.
@@ -619,8 +620,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] Metal: draw for the GPU's tile memory, and time each pass (docs/graphics.md "Tile memory").
 - [ ] Metal: the target ring without splitting the multisampled scene (docs/graphics.md "Tile memory").
 - [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
-- [ ] OpenGL: draw the characters as `rhi::Actors`. They are still skinned on the CPU (`PortableActors::draws`).
-  The shared shaders read storage buffers, which OpenGL 3.3 does not have.
+- [x] OpenGL: draw the zone, objects, particles and characters with Vulkan's shaders, lamp shadows included
+  (docs/graphics.md "OpenGL").
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.

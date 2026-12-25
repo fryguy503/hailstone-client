@@ -27,6 +27,19 @@ float ao_close_fade(float view_depth) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// Grass under GTAO. A blade a pixel wide in front of a pixel would hide as much of its sky as a wall does, so the
+// shading flipped every time a blade crossed a sample: the lawn shimmered. Where the depth keeps turning back between
+// a pixel's samples, an occluder's distance in front of the surface counts this many times over, which fades it out.
+const float kAoThinAhead = 8.0f;
+
+// Whether the depth turned back between two steps along a direction, by more than a twentieth of the kernel both ways.
+bool ao_turns(float last_step, float this_step, float radius) {
+    return last_step * this_step < 0.0f && min(abs(last_step), abs(this_step)) > 0.05f * radius;
+}
+
+// How far a pixel is taken as grass, from its turns over all directions. A lone post or edge gives one or so.
+float ao_thin_share(float turns) { return smoothstep(0.5f, 2.5f, turns); }
+
 // Integral of the cosine-weighted visible arc on one side of a GTAO slice.
 // The opposite side uses the opposite signed horizon angle.
 float ao_arc(float h, float n) {

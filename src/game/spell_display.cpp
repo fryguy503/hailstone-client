@@ -134,7 +134,9 @@ SpellDisplay build_spell_display(const SpellData& spell, const SpellDisplayConte
         t += duration + "<BR>";
     }
     // EQ_Spell::GetSpellLevelNeeded for the player's class: Level, Skill, Mana.
-    std::uint8_t level = ctx.player_class >= 1 && ctx.player_class <= 16 ? spell.class_level[ctx.player_class - 1u] : 255;
+    const std::uint8_t stock_level =
+        ctx.player_class >= 1 && ctx.player_class <= 16 ? spell.class_level[ctx.player_class - 1u] : 255;
+    const std::uint8_t level = ctx.level_needed.value_or(stock_level);
     if (level < 0xfe) {
         t += fmt(0x1fa, {std::to_string(level)}) + "<BR>";
         t += fmt(0xc21, {str(mechanics::skill_name_eqstr(spell.skill))}) + "<BR>";

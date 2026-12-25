@@ -7,16 +7,20 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "app/spell_ui.h"
 #include "game/server_ext.h"
+#include "game/spell_display.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
 #include "net/opcodes.h"
+#include "stml_plain.h"
 
 using namespace hailstone;
 using namespace hailstone::test;
@@ -180,6 +184,41 @@ TEST_CASE("player commands: /memspell uses the level a server extension gives, a
     CHECK(levels->asked_class == 2); // the profile's class
     c.memspell_command("3 \"Test Lofty\"");
     CHECK(c.memorizing_set());
+}
+
+// The Spell Info window's text (app/spell_ui.h spell_display) shows the level that same answer gives, asked with the
+// profile's class as the spell book asks; without an answer, the class's byte in the file.
+TEST_CASE("spell display: the level a server extension gives, as the spell book") {
+    struct Levels final : game::ServerExtension {
+        mutable std::uint32_t asked_class = 0;
+        std::optional<std::uint8_t> spell_level_needed(const net::GameConnection&, const game::SpellData& s,
+                                                       std::uint32_t class_id) const override {
+            asked_class = class_id;
+            if (s.id == 3011) return std::uint8_t{9};   // Test Lofty: level 70 in the file
+            if (s.id == 3010) return std::uint8_t{255}; // Test Armor: level 1 in the file, never here
+            return std::nullopt;
+        }
+    };
+    auto levels = std::make_shared<Levels>();
+    net::ConnectionOptions options = quick_options();
+    options.plugins = levels;
+    Rig rig(MockConfig::standard(), std::move(options));
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app) << "506 Level: %1\n";
+    rig.game.rescan();
+    rig.conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    make_caster(c);
+    c.set_spell_table_for_test(test_spells());
+    auto shown = [&](std::uint32_t id) {
+        const game::SpellData* s = c.spell_table().get(id);
+        REQUIRE(s);
+        return stml_without_colors(app::spell_display(*s, c, nullptr, false, {}).description);
+    };
+    CHECK(shown(3011).find("Level: 9<BR>") != std::string::npos);
+    CHECK(levels->asked_class == 2); // the profile's class
+    CHECK(shown(3010).find("Level:") == std::string::npos);
+    CHECK(shown(3009).find("Level: 1<BR>") != std::string::npos); // no answer: the file's
 }
 
 TEST_CASE("player commands: /memspell takes a spell id of the book, and an unquoted name") {

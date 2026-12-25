@@ -10,7 +10,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kVersion = 33; // raised when a table or struct here changes shape
+inline constexpr std::uint32_t kVersion = 34; // raised when a table or struct here changes shape
 inline constexpr const char* kSymbol = "hailstone_draws";
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
@@ -99,6 +99,17 @@ struct LampCopy {
 // Ordered passes over Frame::draws. Shadow and reflection are optional prefixes.
 // The rest is the HDR scene up to the first Overlay, then display-space UI.
 // All sampled targets have a top-left UV origin in the shared shader.
+// The fog bank past an outdoor zone's edge (render/zone_fog.h), over the scene before the post passes read it: a pass
+// at half its size with zone_fog.frag over the scene's depth (reverse Z) and the field, then zone_fog_up.frag's blend
+// (the source added, the scene times its alpha). A module may leave it out.
+struct ZoneFog {
+    const std::uint32_t* field = nullptr; // width x height RGBA8 (R in the low byte), borrowed until submit returns
+    std::uint32_t width = 0, height = 0;
+    std::uint64_t revision = 0; // another number when the field changes, never 0
+    float march[8][4]{};        // zone_fog.frag's push block (render::ZoneFogPush), rows running down the screen
+    float over[4]{};            // zone_fog_up.frag's
+};
+
 struct Effects {
     // [10..13] splits, texel sizes, view direction and biases. [52..63] are
     // three affine rows per cascade. shadow_size spans the 2x2 atlas.
@@ -132,6 +143,7 @@ struct Effects {
     CloudParams clouds{};
     const float* skyline = nullptr; // Optional atmosphere horizon data borrowed until submit returns.
     PostParams post{};
+    const ZoneFog* zone_fog = nullptr; // optional, borrowed until submit returns
 };
 
 // The rings on the ground under the target, the raid's assist targets and the isometric markers
@@ -627,6 +639,9 @@ inline constexpr std::uint32_t kKeepsShadows = 8;
 // The module keeps a shadow map for the zone's lights and draws the zone's casters into it (Effects::lamp_size,
 // Zone::lamp_faces); the zone's, characters' and objects' shaders read it.
 inline constexpr std::uint32_t kDrawsLampShadows = 64;
+// The module's zone shaders read the ground's detail layers (Zone::ground_layers) themselves. Without it the host builds
+// the layers it shows as draws and gives the module no ground_layers.
+inline constexpr std::uint32_t kReadsGroundLayers = 128;
 using Entry = const Backend* (*)() noexcept;
 static_assert(std::is_standard_layout_v<Backend> && std::is_standard_layout_v<Device>);
 static_assert(std::is_trivially_copyable_v<Frame> && std::is_trivially_copyable_v<Draw>);

@@ -19,7 +19,7 @@
 #include "actor_view.glsl"
 
 #include "actor_textures.glsl"
-#ifndef HAILSTONE_ACTOR_IMAGES
+#if !defined(HAILSTONE_ACTOR_IMAGES) && !defined(HAILSTONE_OPENGL)
 layout(set = 0, binding = 3) uniform sampler2D textures[];
 #endif
 
@@ -32,7 +32,11 @@ layout(constant_id = 3) const bool kPreview = false;
 layout(constant_id = 4) const bool kLampSum = false;
 
 layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
+#ifndef HAILSTONE_OPENGL
 layout(set = 1, binding = 3) uniform sampler2DArray water_map;        // its depths: the water map's
+#else
+#define water_map 1.0
+#endif
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map;  // the zone lights' cubes (render/point_shadows.h)
 
 #include "actor_surface.glsl"
@@ -100,10 +104,28 @@ vec3 actor_classic_fog(vec3 color) {
     return to_linear(mix(fog_color, color, v_fog));
 }
 
+#ifdef HAILSTONE_OPENGL
+// GLSL 3.30 has neither textureQueryLod nor textureQueryLevels.
+float actor_lod(vec2 uv) {
+    vec2 texels = uv * vec2(textureSize(actor_t0, 0));
+    vec2 dx = dFdx(texels), dy = dFdy(texels);
+    return 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12));
+}
+float actor_levels(sampler2D map) {
+    ivec2 size = textureSize(map, 0);
+    return floor(log2(max(float(max(size.x, size.y)), 1.0))) + 1.0;
+}
+#define ACTOR_COLOUR_LOD(slot, uv) actor_lod(uv)
+#define ACTOR_LEVELS(map) actor_levels(map)
+#else
+#define ACTOR_COLOUR_LOD(slot, uv) textureQueryLod(ACTOR_COLOUR(slot), uv).x
+#define ACTOR_LEVELS(map) float(textureQueryLevels(ACTOR_SAMPLED(map)))
+#endif
+
 // The armour's colour blurred for Armor Minimum Brightness: a mip three levels above the smallest (4 x 4 texels for
 // any size), the piece's own colour without its fine pattern.
 vec3 armor_blurred(ACTOR_MAP map, vec2 uv) {
-    return textureLod(ACTOR_SAMPLED(map), uv, max(float(textureQueryLevels(ACTOR_SAMPLED(map))) - 3.0, 0.0)).rgb;
+    return textureLod(ACTOR_SAMPLED(map), uv, max(ACTOR_LEVELS(map) - 3.0, 0.0)).rgb;
 }
 
 // HAILSTONE_SOLID (actor_solid.frag, DeviceCaps::tile_memory): the opaque parts without an alpha test, on a GPU that finds
@@ -115,7 +137,7 @@ void main() {
     // In the colour pass the slots' high 16 bits carry a texture pack's maps (render/actor_renderer.cpp).
     uint colour_slot = pc.texture_index & 0xffffu, second_slot = pc.texture2 & 0xffffu;
     uint normal_slot = pc.texture2 >> 16, rough_slot = pc.texture_index >> 16;
-    ActorSurface surface = lighting.surfaces[material & 4095u];
+    ActorSurface surface = ACTOR_SURFACE(material & 4095u);
     bool waterfall = (surface.slots.z & 32u) != 0u;
     bool lava = (surface.slots.z & 64u) != 0u;
     bool lava2 = (surface.slots.z & 1024u) != 0u;
@@ -123,19 +145,19 @@ void main() {
     bool animated = (surface.slots.z & 256u) != 0u;
     vec2 color_uv = actor_color_uv(surface, v_uv, lighting.time.w);
     vec2 secondary_uv = v_uv + surface.slide.zw * lighting.time.w;
-    vec4 tex = texture(ACTOR_TEXTURE(colour_slot), color_uv);
-    if (waterfall) tex.a = texture(ACTOR_TEXTURE(colour_slot), actor_alpha_uv(surface, v_uv, lighting.time.w)).a;
+    vec4 tex = texture(ACTOR_COLOUR(colour_slot), color_uv);
+    if (waterfall) tex.a = texture(ACTOR_COLOUR(colour_slot), actor_alpha_uv(surface, v_uv, lighting.time.w)).a;
     if (animated) tex *= surface.tint;
     float lava_alpha = tex.a;
     if (lava || lava2) tex.a = 1.0;
     if ((surface.slots.z & 16u) != 0u)
-        tex.rgb = surface_coverage_color(tex.rgb, texture(ACTOR_TEXTURE(surface.slots.w), v_uv * surface.params.w).rgb);
+        tex.rgb = surface_coverage_color(tex.rgb, texture(ACTOR_COVERAGE(surface.slots.w), v_uv * surface.params.w).rgb);
     float out_alpha;
     // A cut-out's alpha grows with the mip level sampled (not the original's): the smaller levels average its thin
     // parts below the test's reference, and a model made of them (the Iksar skeleton SKI, Chroma at 192/255, whose
     // DXT5 alpha is no strict cut-out to keep coverage for) faded to specks a few dozen units away.
     float test_alpha = pc.material.x > 0.0
-        ? tex.a * (1.0 + max(textureQueryLod(ACTOR_TEXTURE(colour_slot), v_uv).x, 0.0) * 0.25)
+        ? tex.a * (1.0 + max(ACTOR_COLOUR_LOD(colour_slot, v_uv), 0.0) * 0.25)
         : tex.a;
     // An M2 batch's alpha key is times its alpha (CM2SceneRender::SetupMaterial @0x0081FE90), so a cut-out keeps its
     // shape as it fades.
@@ -169,41 +191,41 @@ void main() {
     if ((surface.slots.z & 128u) != 0u) {
         base = tex.rgb * material_tint(surface.slots.w);
         if (second_slot != 0xffffu) {
-            vec4 emblem = texture(ACTOR_TEXTURE(second_slot), v_uv2);
+            vec4 emblem = texture(ACTOR_SECOND(second_slot), v_uv2);
             base = mix(base, emblem.rgb * tint, emblem.a);
         }
     } else if (second_slot != 0xffffu) {
         // SkinMeshLuclin (ps_1_1): lerp(t1.a, t1.rgb * Tint.rgb, t0.rgb), lit after.
-        vec4 t1 = texture(ACTOR_TEXTURE(second_slot), v_uv);
+        vec4 t1 = texture(ACTOR_SECOND(second_slot), v_uv);
         armor_color = t1.rgb * tint;
         base = mix(tex.rgb, armor_color, t1.a);
         armor_share = armor_part ? t1.a : 0.0;
         if (armor_part && armor_level > 0.0)
-            armor_blur = armor_blurred(ACTOR_IMAGE(second_slot), v_uv) * tint;
+            armor_blur = armor_blurred(ACTOR_SECOND_IMAGE(second_slot), v_uv) * tint;
     } else {
         base = tex.rgb * tint; // SkinMeshOld: lit * Tint.rgb
         armor_color = base;
         armor_share = armor_part ? 1.0 : 0.0;
-        if (armor_part && armor_level > 0.0) armor_blur = armor_blurred(ACTOR_IMAGE(colour_slot), color_uv) * tint;
+        if (armor_part && armor_level > 0.0) armor_blur = armor_blurred(ACTOR_COLOUR_IMAGE(colour_slot), color_uv) * tint;
     }
     bool packed_channels = (surface.slots.z & 4u) != 0u;
     bool glowing = (surface.slots.z & 8u) != 0u;
     // The classic lighting reads the native map only for its glow (lava takes its own samples below), so a part that
     // does not glow skips the fetch there. Both conditions are uniform across the draw.
     vec4 native_surface = surface.slots.x != 0u && (lighting.params.x > 0.5 || glowing)
-                              ? texture(ACTOR_TEXTURE(surface.slots.x), v_uv) : vec4(0.0);
-    vec3 lava_secondary = lava && surface.slots.w != 0u ? texture(ACTOR_TEXTURE(surface.slots.w), secondary_uv).rgb * tint : base;
+                              ? texture(ACTOR_NATIVE(surface.slots.x), v_uv) : vec4(0.0);
+    vec3 lava_secondary = lava && surface.slots.w != 0u ? texture(ACTOR_COVERAGE(surface.slots.w), secondary_uv).rgb * tint : base;
     vec3 lava_normal = vec3(0.0);
     if (lava && surface.slots.x != 0u)
-        lava_normal = 2.0 * (texture(ACTOR_TEXTURE(surface.slots.x), color_uv).rgb +
-                             texture(ACTOR_TEXTURE(surface.slots.x), secondary_uv).rgb) - 2.0;
+        lava_normal = 2.0 * (texture(ACTOR_NATIVE(surface.slots.x), color_uv).rgb +
+                             texture(ACTOR_NATIVE(surface.slots.x), secondary_uv).rgb) - 2.0;
     vec3 molten_color = vec3(0.0);
     vec3 molten_normal = vec3(0.0, 0.0, 1.0);
     if (molten) {
         vec4 molten_uv = actor_lava2_uvs(v_uv, surface.slide, lighting.time.w);
-        molten_color = texture(ACTOR_TEXTURE(surface.slots.w), molten_uv.xy).rgb * tint;
+        molten_color = texture(ACTOR_COVERAGE(surface.slots.w), molten_uv.xy).rgb * tint;
         if (surface.slots.y != 0u)
-            molten_normal = actor_lava2_normal(texture(ACTOR_TEXTURE(surface.slots.y), molten_uv.zw).rg);
+            molten_normal = actor_lava2_normal(texture(ACTOR_ENVIRONMENT(surface.slots.y), molten_uv.zw).rg);
     }
     vec3 color;
     if (unlit) {
@@ -218,7 +240,7 @@ void main() {
         vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
         // Native armor maps take precedence over the pack; the surface's normal still places the shadows.
         vec3 sn = surface.slots.x != 0u ? armor_normal(n, native_surface, packed_channels, lava2)
-            : (normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(ACTOR_TEXTURE(normal_slot), v_uv).rg * 2.0 - 1.0) : n);
+            : (normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv, texture(ACTOR_NORMAL(normal_slot), v_uv).rg * 2.0 - 1.0) : n);
         if (lava && surface.slots.x != 0u) {
             vec3 moving_normal = armor_normal_vector(n, lava_normal);
             float moving_length = length(moving_normal);
@@ -237,7 +259,7 @@ void main() {
         if (lighting.detail.x > 0.5) water_sun *= sky_share;
         vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
                      lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
-        bool grid = zone_lights.dims.x != 0u;
+        bool grid = LAMP_DIMS.x != 0u;
         if (grid) light += kLampSum ? actor_lamps_summed(v_world, n, sn, 0.4) : local_lamps(v_world, n, sn, 0.4);
         int count = int((grid ? lighting.params.z : lighting.params.y) + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
@@ -284,7 +306,7 @@ void main() {
                       lighting.light.rgb * (sun * water_sun);
         }
         float gloss = zone_surface_gloss(native_surface, packed_channels, surface.params.y);
-        float pack_roughness = rough_slot != 0u ? mix(0.5, 1.0, texture(ACTOR_TEXTURE(rough_slot), v_uv).r) : 1.0;
+        float pack_roughness = rough_slot != 0u ? mix(0.5, 1.0, texture(ACTOR_ROUGH(rough_slot), v_uv).r) : 1.0;
         if (surface.slots.x == 0u && (surface.slots.z & 1u) == 0u && (normal_slot != 0u || rough_slot != 0u))
             shaded += pack_specular(sn, armor_view, lighting.to_light.xyz, lighting.light.rgb * (sun * water_sun),
                                      rough_slot != 0u ? pack_roughness : 0.85);
