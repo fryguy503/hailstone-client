@@ -764,12 +764,15 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             if (region && empty_tile_overlay(zone, m)) continue;
             if (!instanced && static_cast<Pass>(state.pass) == Pass::Blended &&
                 (alpha_bases.empty() || alpha_bases.back() != base)) alpha_bases.push_back(base);
-            const MaterialDetails& material_details = details.materials[part.material];
-            const bool ground_shows_layers = !details.triangles.empty() && material_details.in_ground;
+            // Placed objects and ground without layers have no details: even a reference into the empty list is undefined
+            // (Apple Clang reads in_ground through it before the test, and crashes).
+            const MaterialDetails* const material_details =
+                details.triangles.empty() ? nullptr : &details.materials[part.material];
+            const bool ground_shows_layers = material_details && material_details->in_ground;
             std::set<std::string> shown_layers;
             if (ground_shows_layers)
-                for (const std::size_t b : material_details.order)
-                    shown_layers.insert(m.detail_layers[material_details.batches[b].layer].texture);
+                for (const std::size_t b : material_details->order)
+                    shown_layers.insert(m.detail_layers[material_details->batches[b].layer].texture);
             MaterialKey key{m.frames, m.frame_delay_ms, m.blend, m.two_sided, mesh.front_ccw, m.eqg_shader,
                             region && options.multipass_lighting && has_mpl_triple(mesh, m),
                             mode_of(m.eqg_shader) == kWater ? assets::eqg::water_material_key(m.effect) : effect_key(m.effect)};
