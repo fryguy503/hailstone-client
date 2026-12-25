@@ -1,131 +1,44 @@
 name: macOS arm64
-
-# The one platform that cannot be built on the developer's Linux machine (docs/ci.md): GitHub's Apple Silicon runner
-# builds the client, runs hailstone_tests and keeps the installed folder as the run's artifact. A release's zip, manifest
-# line and signature are still made locally from that folder (docs/updater.md "Making a release"); the release key
-# never comes here. Started by hand, for a release or a check, or by a push to a macos/** branch.
-
+# Diagnostic run: every hailstone_tests part on both Mac architectures, with a backtrace for a crash.
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: The commit, tag or branch to build
-        required: false
-        default: ''
-      metal:
-        description: Build the experimental Metal renderer too, and try its drawing test
-        type: boolean
-        default: true
   push:
-    branches: ['macos/**']
-
+    branches: ["macos/**"]
 permissions:
   contents: read
-
-concurrency:
-  group: macos-${{ github.ref }}-${{ inputs.ref }}-${{ inputs.metal }}
-  cancel-in-progress: true
-
-env:
-  # A push has no inputs: it builds Metal.
-  METAL: ${{ github.event_name == 'workflow_dispatch' && !inputs.metal && 'OFF' || 'ON' }}
-
 jobs:
-  build:
-    name: build, test and install
-    runs-on: macos-15
-    timeout-minutes: 120
+  tests:
+    name: tests ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-
-      # Dependencies are fetched by cmake/Dependencies.cmake (FetchContent, pinned); keep their sources between runs.
-      - name: Cache fetched dependencies
-        uses: actions/cache@v6
-        with:
-          path: build/_deps/*-src
-          key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/MetalShaders.cmake') }}
-
       - name: Install tools
         run: |
           brew install ninja glslang
-          if [[ "$METAL" == ON ]] && ! xcrun --sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-          fi
-
+          xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=$METAL
-
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=${{ matrix.os == 'macos-26' && 'ON' || 'OFF' }} -DCMAKE_CXX_FLAGS=-gline-tables-only
       - name: Build
         id: build
-        run: cmake --build build -- -k 0 # every error in one run
-
-      # The virtual GPU may lack the features required by the full scene.
-      - name: Exercise the native renderer when the runner exposes Metal
-        if: env.METAL == 'ON'
-        run: |
-          supported=$(xcrun swift -e '
-            import Metal
-            let device = MTLCreateSystemDefaultDevice()
-            print(device?.supportsFamily(.apple7) == true && device?.argumentBuffersSupport == .tier2)
-          ')
-          if [[ "$supported" == true ]]; then
-            MTL_DEBUG_LAYER=1 HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" \
-              build/hailstone_tests -tc="Metal renderer:*"
-          else
-            echo "No compatible Metal GPU on this runner. Skipping GPU tests."
-          fi
-
-      # Report the suite separately even if the drawing check failed. No game files or recorded vectors here.
-      - name: Test
+        run: cmake --build build --target hailstone_tests
+      - name: Crash trace
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          # File lock tests reject symlinked ancestors in the system temp path.
-          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
-          export TMPDIR="$(cd "$scratch" && pwd -P)"
-          build/hailstone_tests
-
-      - name: Install
-        run: cmake --install build --prefix dist/hailstone
-
-      # Apple Silicon runs no unsigned code. The linker signs each binary ad hoc, but the install's rpath edits can
-      # leave that signature stale, so every Mach-O file is signed ad hoc again. No Developer ID: players clear the
-      # download's quarantine themselves (README.md).
-      - name: Sign ad hoc
+          export TMPDIR="$(cd "$(mktemp -d "$RUNNER_TEMP/h.XXXXXX")" && pwd -P)"
+          for i in 1 2 3; do build/hailstone_tests -tc="Animated objects: point shadows*" | tail -4 || true; done
+          lldb -b -o run -k "bt all" -k "register read" -k "disassemble --pc" -k quit -- build/hailstone_tests --no-breaks=true "-sf=*object_animation_test*" 2>&1 | tail -150
+      - name: All parts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          find dist/hailstone -type f -print0 | while IFS= read -r -d '' f; do
-            if file -b "$f" | grep -q 'Mach-O'; then
-              codesign --force --sign - "$f"
-              codesign --verify --strict "$f"
-            fi
+          root="$(cd "$(mktemp -d "$RUNNER_TEMP/h.XXXXXX")" && pwd -P)"
+          bad=0
+          for k in $(seq 1 16); do
+            mkdir -p "$root/$k"
+            TMPDIR="$root/$k" HAILSTONE_TEST_SHARD=$k/16 build/hailstone_tests > "$root/$k.log" 2>&1 || { bad=1; echo "part $k failed"; }
+            grep -a "ERROR:\|test cases:" "$root/$k.log" || true
           done
-
-      # Every library the client and its renderers load is the system's or one beside it.
-      - name: Check the binaries' libraries
-        run: |
-          if [[ "$METAL" == ON ]]; then
-            test -s dist/hailstone/shaders/hailstone.metallib
-            module=dist/hailstone/renderers/hailstone_metal.dylib
-            otool -L "$module" | grep -F '/Metal.framework/'
-            if otool -L "$module" | grep -Ei 'moltenvk|vulkan'; then
-              echo "Unexpected Vulkan dependency in Metal module"; exit 1
-            fi
-          fi
-          for binary in dist/hailstone/hailstone dist/hailstone/renderers/*.dylib; do
-            otool -L "$binary"
-            if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/|@loader_path/)'; then
-              echo "$binary: a library outside the system and the folder"; exit 1
-            fi
-          done
-          ls -l dist/hailstone dist/hailstone/renderers
-
-      # A tar, since an artifact's zip drops the files' Unix permissions (the executable bit).
-      - name: Pack
-        run: tar -C dist -cf hailstone-macos-arm64.tar hailstone
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: hailstone-macos-arm64
-          path: hailstone-macos-arm64.tar
-          retention-days: 14
+          exit $bad
