@@ -12,3 +12,5 @@ jobs:
           system_profiler SPHardwareDataType SPDisplaysDataType | grep -Ei "chip|model name|cores|memory|metal" || true
           clang++ -std=c++20 -O2 -fobjc-arc probe.mm -framework Foundation -framework Metal -framework QuartzCore -o probe
           ./probe
+          clang++ -std=c++20 -O2 -fobjc-arc probe2.mm -framework Foundation -framework Metal -framework QuartzCore -o probe2
+          ./probe2
