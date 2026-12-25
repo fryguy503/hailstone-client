@@ -137,6 +137,24 @@ struct ZoneLod {
 // Each instance's translation, for ZoneLod::origins.
 std::vector<glm::vec3> zone_instance_origins(std::span<const ZoneGpuInstance> instances);
 
+// Draw `d`'s chunks that `keep` passes and the level `pick` shows, in index order, to `each(chunk, its own run)`: the
+// one test zone_draw_runs and zone_band_runs are made of, whose rules are zone_draw_runs'.
+template <class Keep, class Each>
+void zone_shown_chunks(const ZoneDraw& d, std::span<const ZoneChunk> chunks, const ZoneLod& lod, LodPick pick,
+                       Keep&& keep, Each&& each) {
+    ZoneChunk whole;
+    whole.box_min = d.box_min;
+    whole.box_max = d.box_max;
+    if (d.chunk_count == 0 || !keep(whole)) return;
+    for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i) {
+        const ZoneChunk& c = chunks[i];
+        if (!lod.shows(d, c, pick) || !keep(c)) continue;
+        IndexRange range{c.first_index, c.index_count};
+        if (const std::uint8_t level = lod.ground_level(c); level > 0) range = c.coarse[level - 1];
+        each(c, ZoneRun{range.first, range.count, c.instance, c.instance_count});
+    }
+}
+
 // Draw `d`'s runs of the chunks that `keep` (a predicate on a ZoneChunk) passes and the level `pick` shows, in index
 // order, to `emit(const ZoneRun&)`. The draw's own box first: a draw wholly out of view tests no chunk. Skipping
 // chunks keeps the order of the rest, which the blended draws need. `keep` is given the chunk in `chunks` itself (a
@@ -145,23 +163,41 @@ std::vector<glm::vec3> zone_instance_origins(std::span<const ZoneGpuInstance> in
 template <class Keep, class Emit>
 void zone_draw_runs(const ZoneDraw& d, std::span<const ZoneChunk> chunks, const ZoneLod& lod, LodPick pick,
                     Keep&& keep, Emit&& emit) {
-    ZoneChunk whole;
-    whole.box_min = d.box_min;
-    whole.box_max = d.box_max;
-    if (d.chunk_count == 0 || !keep(whole)) return;
     ZoneRun run;
     run.index_count = 0;
-    for (std::uint32_t i = d.first_chunk; i < d.first_chunk + d.chunk_count; ++i) {
-        const ZoneChunk& c = chunks[i];
-        if (!lod.shows(d, c, pick) || !keep(c)) continue;
-        IndexRange range{c.first_index, c.index_count};
-        if (const std::uint8_t level = lod.ground_level(c); level > 0) range = c.coarse[level - 1];
-        const ZoneRun next{range.first, range.count, c.instance, c.instance_count};
-        if (run.index_count > 0 && zone_extends_run(next, run)) continue;
+    zone_shown_chunks(d, chunks, lod, pick, keep, [&](const ZoneChunk&, const ZoneRun& next) {
+        if (run.index_count > 0 && zone_extends_run(next, run)) return;
         if (run.index_count > 0) emit(run);
         run = next;
-    }
+    });
     if (run.index_count > 0) emit(run);
+}
+
+// The cut-outs' runs sorted by how far their chunks are from the camera, the nearest band first: a leaf behind one that
+// is drawn already fails the depth test before its texture is read. By bands and not by the exact distance, so that
+// most neighbouring placements still go in one draw call.
+inline constexpr std::array<float, 3> kCutoutBands{100.0f, 300.0f, 800.0f}; // where a band ends; the last has no end
+struct ZoneBandRun {
+    const ZoneDraw* draw = nullptr;
+    ZoneRun run;
+};
+using ZoneBandRuns = std::array<std::vector<ZoneBandRun>, kCutoutBands.size() + 1>;
+// The band of a chunk, by the point of its box nearest to `eye`.
+inline std::size_t zone_cutout_band(const ZoneChunk& c, const glm::vec3& eye) {
+    const float distance = glm::distance(glm::clamp(eye, c.box_min, c.box_max), eye);
+    std::size_t band = 0;
+    while (band < kCutoutBands.size() && distance >= kCutoutBands[band]) ++band;
+    return band;
+}
+// Adds `d`'s runs as zone_draw_runs finds them, cut at the bands, to `out`.
+template <class Keep>
+void zone_band_runs(const ZoneDraw& d, std::span<const ZoneChunk> chunks, const ZoneLod& lod, LodPick pick,
+                    const glm::vec3& eye, Keep&& keep, ZoneBandRuns& out) {
+    zone_shown_chunks(d, chunks, lod, pick, keep, [&](const ZoneChunk& c, const ZoneRun& next) {
+        auto& band = out[zone_cutout_band(c, eye)];
+        if (!band.empty() && band.back().draw == &d && zone_extends_run(next, band.back().run)) return;
+        band.push_back({&d, next});
+    });
 }
 
 // A blended chunk in view and its depth, for drawing back to front.

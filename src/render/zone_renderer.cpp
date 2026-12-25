@@ -1868,12 +1868,34 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
     const std::uint64_t time_ms = begin_draw(frame, view_proj, camera_pos, view, time_seconds);
     const Frustum frustum = frustum_from(view_proj);
     const bool cut = isometric_cut();
+    // The cut-outs nearest first (zone_band_runs), where drawing them is what the GPU waits for: gathered by draw, then
+    // drawn band by band.
+    const bool near_first = vk_.draws_tile_part(tile_part::kNearCutouts);
+    for (auto& band : cutout_runs_) band.clear();
+    const auto draw_bands = [&](Counted counted) {
+        const Draw* bound = nullptr;
+        for (const auto& band : cutout_runs_)
+            for (const auto& [d, run] : band) {
+                if (!bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
+                if (d != bound) bind_draw(cmd, *d, kDepthOnlyFlags, time_ms);
+                bound = d;
+                vkCmdDrawIndexed(cmd, run.index_count, run.instance_count, run.first_index, 0, run.instance);
+                if (counted == Counted::Depth) depth_sum_ += run.triangles();
+            }
+    };
+    ZoneLod shown = lod();
+    shown.ground_levels = cell_levels_;
     if (only_cutouts) {
         const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
-        for (const auto& d : draws_)
-            if (in_prepass_round(d, false, cut))
+        if (!near_first) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
+        for (const auto& d : draws_) {
+            if (!in_prepass_round(d, false, cut)) continue;
+            if (near_first)
+                zone_band_runs(d, chunks_, shown, kSceneLod, camera_pos, seen, cutout_runs_);
+            else
                 draw_chunks(cmd, d, Counted::None, seen, [&] { bind_draw(cmd, d, kDepthOnlyFlags, time_ms); }, kSceneLod);
+        }
+        draw_bands(Counted::None);
         cutouts_drawn_ = true;
         return;
     }
@@ -1903,6 +1925,15 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
                 d.wrote_depth = d.skipped = late_pending_ = true;
                 return false;
             };
+            if (near_first && !solid) {
+                const auto any = [&](const Chunk& c) {
+                    const bool drawn = seen(c);
+                    if (drawn && c.index_count != 0) d.wrote_depth = true;
+                    return drawn;
+                };
+                zone_band_runs(d, chunks_, shown, kSceneLod, camera_pos, any, cutout_runs_);
+                continue;
+            }
             draw_chunks(cmd, d, Counted::Depth, seen, [&] {
                 if (!bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                 bound = true;
@@ -1913,6 +1944,7 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
     };
     draw_pass(true, depth_solid_pipeline_);
     draw_pass(false, depth_pipeline_);
+    draw_bands(Counted::Depth);
     depth_load_ = {depth_sum_, std::uint64_t{frame.extent.width} * frame.extent.height};
     depth_drawn_ = true;
 }
@@ -2240,15 +2272,17 @@ void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                                &pc);
         }, LodPick{}, cascade < kShadowCascades);
-    for (const auto& d : draws_) {
-        if (!zone_shadow_draw(d, cascade)) continue;
-        draw_chunks(cmd, d, Counted::Shadow, seen, [&] {
-            bind(shadow_is_solid(d.alpha_ref));
-            const PushConstants pc = zone_shadow_push(&d, cascade, shadow_texture_ms_);
-            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
-                               &pc);
-        }, zone_shadow_lod(cascade), cascade < kShadowCascades);
-    }
+    // Then the other solid ones (trunks), and the cut-outs last: a leaf behind a trunk or the ground is not shaded.
+    for (const bool solid : {true, false})
+        for (const auto& d : draws_) {
+            if (shadow_is_solid(d.alpha_ref) != solid || !zone_shadow_draw(d, cascade)) continue;
+            draw_chunks(cmd, d, Counted::Shadow, seen, [&] {
+                bind(solid);
+                const PushConstants pc = zone_shadow_push(&d, cascade, shadow_texture_ms_);
+                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                   sizeof(pc), &pc);
+            }, zone_shadow_lod(cascade), cascade < kShadowCascades);
+        }
 }
 
 void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach& out, bool cached) const {

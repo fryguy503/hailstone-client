@@ -481,6 +481,7 @@ private:
     float ground_limit_ = kGroundPixelError;
     void choose_ground_levels(const glm::vec3& eye, std::uint32_t height);
     std::vector<ZoneAlphaChunk> alpha_chunks_; // camera order, reused across frames
+    ZoneBandRuns cutout_runs_;                 // the depth pre-pass's, the same
     // The casts_untextured draws merged for the shadow passes, one chunk a cell (render/shadow_chunks.h): its chunks
     // follow the draws' in chunks_, its indices the draws' in the index buffer. Only its chunk fields are set.
     Draw solid_;
