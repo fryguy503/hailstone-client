@@ -23,6 +23,7 @@ struct VkDevice_T {
     id<MTLCommandQueue> queue = nil;
     id<MTLLibrary> library = nil;
     id<MTLCounterSet> timestamps = nil; // set where the GPU samples its clock at the ends of an encoder's stages
+    bool validation = false;            // every encoder named, and those a GPU error stopped told
     std::shared_ptr<std::atomic_bool> lost = std::make_shared<std::atomic_bool>(false);
 };
 struct VkPhysicalDevice_T : VkDevice_T {};

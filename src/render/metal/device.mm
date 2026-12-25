@@ -214,6 +214,7 @@ void VkContext::create_metal_device(bool validation) {
         if (!gpu || ![gpu supportsFamily:MTLGPUFamilyApple7] || gpu.argumentBuffersSupport != MTLArgumentBuffersTier2)
             throw std::runtime_error("Metal needs an Apple Silicon GPU with tier 2 argument buffers");
         native->gpu = gpu;
+        native->validation = validation;
         native->timestamps = metal::stage_timestamps(gpu);
         native->queue = [gpu newCommandQueue];
         if (!native->queue) throw std::runtime_error("Cannot create Metal command queue");
