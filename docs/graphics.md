@@ -376,7 +376,7 @@ Apple's GPUs draw a rendering tile by tile in memory on the chip. Three things f
 samples cost memory traffic only when a rendering stores or loads them, a solid surface hides what is behind it before
 anything is shaded (but only with a pixel shader that neither discards nor writes a sample mask), and every rendering has
 a price of its own. `DeviceCaps::tile_memory` (Metal's module; any GPU with `HAILSTONE_GPU_FALLBACKS=tile-memory`, but
-for the first part) draws for that, in six parts (`render/scene_options.h` `tile_part`):
+for the first part) draws for that, in eight parts (`render/scene_options.h` `tile_part`):
 
 | Part | What it does |
 | --- | --- |
@@ -387,6 +387,7 @@ for the first part) draws for that, in six parts (`render/scene_options.h` `tile
 | `merged_passes` | Fewer renderings, for each one stores and loads the whole screen (a split of the scene at 4K costs 200 to 260 MB with one sample). The zone's edge fog is laid over the scene inside the final pass (`post_fused.frag`), not in one of its own. The bloom's six small steps are compute (`render/bloom_compute.h`), without renderings. The target ring is painted by the ground's own shaders, and the scene's last split is left out where nobody reads what it copies (both below). |
 | `plain_surfaces` | The zone's plain opaque surfaces (`zone_plain_surface`: the classic effect with no water, lava, EQG or texture pack maps, height map or classic relief, and no weather) use builds of `tile_zone.frag` and `tile_zone_light.frag` without the code for the rest (`kPlainSurface`, a specialization constant). Most of a zone is plain; the full build holds registers for everything it could be asked for. On a Radeon RX 9070 XT at 4K the zone's colour pass takes half the time. Not with the scene's motion. |
 | `near_cutouts` | The depth pre-pass draws the zone's cut-outs (leaves, fences) nearest first, in four bands of distance (`zone_band_runs`): a leaf behind one that is drawn already fails the depth test before its texture is read. A desktop GPU tests such a pixel after its shader, as the shader decides its depth, so neither its times nor its pixel counts change; the gain on Apple's is not measured yet. |
+| `clouds` | The volumetric clouds behind the world are marched a quarter as often, by the last frame's depth, with MSAA too; and their image has no more texels than a 4K screen's ("Volumetric clouds: cost and compositing"). |
 
 Whatever the parts, a multisampled rendering that is split decides what it stores at its end (`render/metal/sample_pass.h`):
 the samples only if the next rendering loads them, a colour resolve only if someone reads it.
@@ -3082,6 +3083,9 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
 - **Cost:** marched at half the scene's size on each side (`render::cloud_extent`).
   - Each frame marches one pixel of every 2x2 block at 40 steps overhead to 64 near the horizon; the other three are
     reprojected from last frame. A fresh pixel blends in at a fifth (jitter averages out over about a second).
+  - A workgroup covers 16x8 texels, those marched this frame first (`cloud_group_texel`), so the lanes of a GPU that run
+    in step wait for each other's marches and not for one in four. On a virtual Mac's GPU at 4K the clouds then take 30
+    to 40 % less time; on a Radeon RX 9070 XT, from 12 % less to 10 % more by the view. The picture is the same.
   - The history is thrown away (`render::cloud_history_stale`) when the sun or moon jumps more than 0.02 radians, the
     storm by more than 0.1, or the wind by more than 0.5 km.
 - **Only where sky shows** (after Schneider, "The Real-time Volumetric Superstorms of Horizon Forbidden West", GDC
@@ -3093,6 +3097,16 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
   Where it would not pay it is left out too (`render::CloudMaskChoice`): the mask pass counts its marked tiles, read
   back two frames later without a wait, and above 45 % of them the march goes back before the scene until a count under
   40 %, masking every 32nd frame to count again.
+- **On a GPU with tile memory** (`tile_part::kClouds`, "Tile memory") waiting for the pre-pass would store and load the
+  whole screen, and with MSAA there is no such mask. The mask is made before the scene from the last frame's depth
+  (`VkContext::last_scene_depth`), one pixel in sixteen, as a hint:
+  - The tiles it leaves unmarked still carry their history over, and their texels are marched once in 16 frames, not in
+    4 (`cloud_hidden_turn` in `shaders/cloud_mask.glsl`), blended in at 0.59: as much as four marches at a fifth. Sky
+    that comes out from behind something so has its clouds at once, with a little more noise along their edges
+    (`tests/renderer_module_test.cpp`, "clouds the world hid").
+  - The image has at most the texels of a 4K screen's (`render::kCloudTexels4K`). At 5120x2764 that is 41 % fewer; the
+    picture differs by 11 steps of 255 at the most, by more than 4 on 0.02 % of the pixels.
+  - Not in the isometric camera, which has no history: there the pre-pass's mask is used, as on other GPUs.
 - **Into the sky:** `shaders/atmosphere.frag` puts the clouds in front of the sky, stars, sun and moon. Far clouds
   thin out (exp(-distance / 45 km)); lightning lights them twice as much as clear air.
 - **Measured:** about 0.5 ms a frame over the painted clouds at 1280x720 on a mid-range GPU. The viewer's `--pan D`

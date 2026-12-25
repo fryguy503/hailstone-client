@@ -22,9 +22,9 @@
 layout(location = 0) out vec4 o_color;
 #else
 layout(local_size_x = 128) in; // kCloudGroupWidth x kCloudGroupHeight; no more than every Vulkan GPU takes
-#endif
 // Without the mask (HAILSTONE_NO_CLOUD_MASK) a renderer marches the whole image (cmake/D3D12Shaders.cmake).
 #include "cloud_mask.glsl"
+#endif
 
 layout(binding = 0) uniform sampler3D u_shape;
 layout(binding = 1) uniform sampler3D u_detail;
@@ -220,7 +220,9 @@ vec4 cloud_at(ivec2 px, bool hidden) {
     vec3 dir = direction(uv * 2.0 - 1.0);
 
     bool fresh = ((px.x & 1) + 2 * (px.y & 1)) == int(u.wind.z);
+#ifndef HAILSTONE_NO_CLOUD_MASK
     if (hidden) fresh = fresh && cloud_hidden_turn(px, int(u.params.w));
+#endif
     vec4 history = vec4(0.0, 0.0, 0.0, 1.0);
     bool have = false;
     if (u.wind.w < 0.5) {

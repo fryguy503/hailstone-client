@@ -2,8 +2,10 @@
 
 #include <cmath>
 #include <set>
+#include <utility>
 
 #include "render/clouds.h"
+#include "render/rhi.h"
 
 #include <glm/common.hpp>
 #include <glm/vec4.hpp>
@@ -54,6 +56,18 @@ TEST_CASE("Volumetric clouds: half the scene's size, rounded up") {
     CHECK(cloud_extent(1281, 721) == glm::uvec2(641, 361));
     CHECK(cloud_extent(1, 1) == glm::uvec2(1, 1));
     CHECK(cloud_extent(0, 0) == glm::uvec2(1, 1));
+    // No more texels than a 4K screen's where that is asked for, in the scene's shape.
+    CHECK(cloud_extent(5120, 2764) == glm::uvec2(2560, 1382));
+    CHECK(cloud_extent(3840, 2160, kCloudTexels4K) == glm::uvec2(1920, 1080));
+    CHECK(cloud_extent(1281, 721, kCloudTexels4K) == glm::uvec2(641, 361));
+    for (const glm::uvec2 scene : {glm::uvec2(5120, 2764), glm::uvec2(3841, 2160), glm::uvec2(2764, 5120), glm::uvec2(7680, 4320)}) {
+        const glm::uvec2 most = cloud_extent(scene.x, scene.y, kCloudTexels4K);
+        CHECK(most.x * most.y <= kCloudTexels4K);
+        CHECK(most.x * most.y > kCloudTexels4K * 99 / 100);
+        CHECK(static_cast<float>(most.x) / static_cast<float>(most.y) ==
+              doctest::Approx(static_cast<float>(scene.x) / static_cast<float>(scene.y)).epsilon(0.002));
+    }
+    CHECK(cloud_extent(5120, 2, 1) == glm::uvec2(50, 1)); // a side is never nothing
 }
 
 TEST_CASE("Volumetric clouds: every pixel of a 2x2 block is marched once in four frames") {
@@ -64,6 +78,42 @@ TEST_CASE("Volumetric clouds: every pixel of a 2x2 block is marched once in four
     // The Bayer order: the first two diagonal to each other.
     CHECK(cloud_update_slot(0) == 0);
     CHECK(cloud_update_slot(1) == 3);
+}
+
+TEST_CASE("Volumetric clouds: a workgroup covers its texels once, the marched ones first") {
+    using namespace cloud_mask_test;
+    CHECK(static_cast<std::uint32_t>(kCloudGroupWidth) == rhi::kCloudGroupWidth);
+    CHECK(static_cast<std::uint32_t>(kCloudGroupHeight) == rhi::kCloudGroupHeight);
+    for (int slot = 0; slot < 4; ++slot) {
+        std::set<std::pair<int, int>> texels;
+        for (int i = 0; i < 128; ++i) {
+            const ivec2 at = cloud_group_texel(ivec2(3, 5), i, slot);
+            CHECK(at / ivec2(kCloudGroupWidth, kCloudGroupHeight) == ivec2(3, 5));
+            texels.emplace(at.x, at.y);
+            CHECK(((at.x & 1) + 2 * (at.y & 1) == slot) == (i < 32)); // clouds.comp's `fresh`
+        }
+        CHECK(texels.size() == 128);
+    }
+}
+
+TEST_CASE("Volumetric clouds: a texel behind the world is marched once in sixteen frames") {
+    using namespace cloud_mask_test;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            int marched = 0;
+            for (int frame = 16; frame < 32; ++frame)
+                if (cloud_hidden_turn(ivec2(x, y), frame) &&
+                    cloud_update_slot(static_cast<std::uint64_t>(frame)) == static_cast<std::uint32_t>((x & 1) + 2 * (y & 1)))
+                    ++marched;
+            CHECK(marched == 1);
+        }
+    // A quarter of the workgroups at a time, so no frame has more of them than another.
+    for (int frame = 0; frame < 64; ++frame) {
+        int groups = 0;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) groups += cloud_hidden_turn(ivec2(x * 16, y * 8), frame) ? 1 : 0;
+        CHECK(groups == 4);
+    }
 }
 
 TEST_CASE("Volumetric clouds: the history is kept while the sky moves slowly") {

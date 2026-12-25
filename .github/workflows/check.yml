@@ -5,7 +5,7 @@ concurrency: { group: metal-perf-check, cancel-in-progress: true }
 jobs:
   check:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
@@ -28,27 +28,89 @@ jobs:
           echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
-      - name: Time each cloud shader
+      - name: Compile the Metal sources
         run: |
-          mkdir -p shots; cp src/render/cloud_renderer.cpp grouped.cpp
-          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/shots" HAILSTONE_TEST_TIMING=metal
-          cp cmake/Shaders.cmake shaders.keep
-          for v in before order now half halfin nomarch nolight before order half; do
-            cp tests/cloud_variants/$v.comp shaders/clouds.comp
-            cp grouped.cpp src/render/cloud_renderer.cpp
-            case $v in before|nomarch|nolight)
-              perl -0pi -e 's/rhi::kCloudGroupWidth\)/8)/; s/rhi::kCloudGroupHeight\)/8)/' src/render/cloud_renderer.cpp; grep -c "side), 8)" src/render/cloud_renderer.cpp;; esac
-            cp shaders.keep cmake/Shaders.cmake
-            case $v in half*) sed -i '' 's/post.frag post_fused.frag bloom_down.comp/post.frag post_fused.frag clouds.comp bloom_down.comp/' cmake/Shaders.cmake; grep -c "clouds.comp bloom_down" cmake/Shaders.cmake;; esac
-            cmake --build build --target hailstone_tests > build_$v.log 2>&1 || { tail -30 build_$v.log; exit 1; }
-            echo "== $v" | tee -a shots/clouds.log
-            CLOUD_TAG=$v build/hailstone_tests -tc="Cloud timing" 2>&1 | grep "^clouds\|ERROR\|exception\|Status" | tee -a shots/clouds.log
-            case $v in now|half) build/hailstone_tests -tc="Metal renderer: clouds*" 2>&1 | grep "MESSAGE\|ERROR\|exception\|Status" | sed "s/^.*cpp([0-9]*): /picture /" | tee -a shots/clouds.log;; esac
-            case $v in now|half) CLOUD_5K=1 CLOUD_TAG=$v build/hailstone_tests -tc="Cloud timing" 2>&1 | grep "^clouds\|ERROR\|exception\|Status" | tee -a shots/clouds.log;; esac
-          done
+          objects=$(ninja -C build -t targets all | grep -E 'src/render/metal/[a-z_]+\.mm\.o: ' | cut -d: -f1)
+          echo "$objects"; test -n "$objects"
+          ninja -C build -k 0 $objects
+      - name: Build the renderer and the tests
+        run: cmake --build build --target hailstone_tests -- -k 0
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() }}
         with: { path: .ccache, key: "ccache-${{ github.run_id }}" }
+      - name: Every shader makes its pipelines
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          clang++ -std=c++20 -fobjc-arc -mmacosx-version-min=14.0 -Ibuild/generated/metal tests/pipesweep.mm -o build/pipesweep -framework Foundation -framework Metal
+          build/pipesweep "$(find build -name hailstone.metallib | head -1)" build/generated/metal > shots/sweep.log 2>&1 || true
+          sort shots/sweep.log | uniq -c | cut -c1-300 | tail -60
+          grep -q " 0 failed" shots/sweep.log
+      - name: The frame interpolator's calls against macOS 26's own
+        if: ${{ !cancelled() }}
+        run: |
+          sed -n '/^@protocol HailstoneInterpolatorDescriptor/,/^namespace/p' src/render/metal/metalfx.mm | grep -v '^namespace' > ours.h
+          cat > probe.mm <<'END'
+          #import <Foundation/Foundation.h>
+          #import <MetalFX/MetalFX.h>
+          #import <objc/runtime.h>
+          #include <cstdio>
+          #include <cstring>
+          #include <type_traits>
+          #include "ours.h"
+          using Theirs = MTLFXFrameInterpolatorDescriptor*;
+          using Ours = id<HailstoneInterpolatorDescriptor>;
+          #define SAME(name) static_assert(std::is_same_v<decltype(((Theirs)nil).name), decltype(((Ours)nil).name)>)
+          SAME(colorTextureFormat); SAME(outputTextureFormat); SAME(depthTextureFormat); SAME(motionTextureFormat);
+          SAME(inputWidth); SAME(inputHeight); SAME(outputWidth); SAME(outputHeight);
+          id<MTLFXFrameInterpolator> made(Theirs d, id<MTLDevice> gpu) { return [d newFrameInterpolatorWithDevice:gpu]; }
+          BOOL can(id<MTLDevice> gpu) { return [MTLFXFrameInterpolatorDescriptor supportsDevice:gpu]; }
+          int main() {
+              @autoreleasepool {
+                  unsigned n = 0; int bad = 0;
+                  auto* calls = protocol_copyMethodDescriptionList(@protocol(HailstoneInterpolator), YES, YES, &n);
+                  for (unsigned i = 0; i < n; ++i) {
+                      auto theirs = protocol_getMethodDescription(@protocol(MTLFXFrameInterpolator), calls[i].name, YES, YES);
+                      if (!theirs.types) theirs = protocol_getMethodDescription(@protocol(MTLFXFrameInterpolator), calls[i].name, NO, YES);
+                      const bool same = theirs.types && !std::strcmp(calls[i].types, theirs.types);
+                      bad += !same;
+                      std::printf("%s %s: %s / %s\n", same ? "same" : "DIFFERS", sel_getName(calls[i].name), calls[i].types, theirs.types ? theirs.types : "none");
+                  }
+                  std::printf("interpolator: %u calls, %d differ; scaler on this GPU: %d\n", n, bad,
+                              [MTLFXTemporalScalerDescriptor supportsDevice:MTLCreateSystemDefaultDevice()]);
+                  return bad != 0 || n == 0;
+              }
+          }
+          END
+          DEVELOPER_DIR=/Applications/Xcode_26.3.app xcrun --sdk macosx clang++ -std=c++20 -fobjc-arc -mmacosx-version-min=14.0 -Wno-unguarded-availability-new \
+            probe.mm -o probe -framework Foundation -framework Metal -framework MetalFX
+          ./probe
+      - name: Isolate
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          echo "HAILSTONE_TEST_SHADER_DIR=$PWD/build/shaders" >> "$GITHUB_ENV"; echo "HAILSTONE_TEST_PICTURES=$PWD/shots" >> "$GITHUB_ENV"
+          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_LOG=1 HAILSTONE_TEST_TIMING=metal
+          build/hailstone_tests -tc="Tile isolate" > shots/isolate.log 2>&1 || true
+          MTL_SHADER_VALIDATION=1 build/hailstone_tests -tc="Tile isolate" > shots/isolate_shader.log 2>&1 || true
+          MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog build/hailstone_tests -tc="Tile isolate" > shots/isolate_debug.log 2>&1 || true
+          grep -h "^isolate.*after\|Metal: " shots/isolate.log
+      - name: Old scene test
+        if: ${{ !cancelled() }}
+        run: |
+          HAILSTONE_TEST_LOG=1 build/hailstone_tests -tc="Metal renderer: loaded scene*" > shots/scene.log 2>&1 || true
+          tail -30 shots/scene.log
+      - name: Draw
+        if: ${{ !cancelled() }}
+        run: |
+          HAILSTONE_TEST_LOG=1 MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog \
+            lldb --batch -o run -k "bt all" -k quit -- build/hailstone_tests --no-breaks -tc="Metal*,Renderer module*,Tile memory*" > shots/metal.log 2>&1 || true
+          tail -40 shots/metal.log; perl -pe 's/\e\[[0-9;]*m//g' shots/metal.log | grep "Status: SUCCESS"
+      - name: Time
+        if: ${{ !cancelled() }}
+        run: |
+          HAILSTONE_TEST_TIMING=metal build/hailstone_tests -tc="Tile timing" 2>&1 | tee shots/timing.log
+          perl -pe 's/\e\[[0-9;]*m//g' shots/timing.log | grep "Status: SUCCESS"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with: { name: metal-check, path: shots, retention-days: 3 }
