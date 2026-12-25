@@ -1,0 +1,14 @@
+name: Metal probe
+on:
+  push:
+    branches: ["macos/metal-perf-probe"]
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          system_profiler SPHardwareDataType SPDisplaysDataType | grep -Ei "chip|model name|cores|memory|metal" || true
+          clang++ -std=c++20 -O2 -fobjc-arc probe.mm -framework Foundation -framework Metal -framework QuartzCore -o probe
+          ./probe
