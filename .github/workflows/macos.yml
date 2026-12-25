@@ -1,38 +1,84 @@
 name: macOS arm64
-# Diagnostic run: every hailstone_tests part on both Mac architectures, with a backtrace for a crash.
+# Diagnostic run: compiles on macOS 15 Intel machines, and runs the arm64 tests on Apple silicon.
 on:
   push:
     branches: ["macos/**"]
 permissions:
   contents: read
 jobs:
-  tests:
-    name: tests ${{ matrix.os }}
+  build:
+    name: build ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
+        include:
+          - { arch: x86_64, metal: "OFF" }
+          - { arch: arm64, metal: "ON" }
+    runs-on: macos-15-intel
     timeout-minutes: 150
+    env:
+      ARCH: ${{ matrix.arch }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install tools
         run: |
-          brew install ninja glslang
-          xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun clang++ --version
+          command -v ninja || brew install ninja
+          if [[ "$ARCH" == arm64 ]] && ! xcrun --sdk macosx metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+          g="$RUNNER_TEMP/glslang"; rev=d1af4663be4afac702c852479b233a93272165b9
+          git init -q "$g"
+          git -C "$g" fetch -q --depth 1 https://github.com/KhronosGroup/glslang.git "$rev"
+          git -C "$g" checkout -q --detach FETCH_HEAD
+          cmake -S "$g" -B "$g/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLSLANG_TESTS=OFF -DENABLE_OPT=OFF -DBUILD_EXTERNAL=OFF -DGLSLANG_ENABLE_INSTALL=OFF
+          cmake --build "$g/build" --target glslang-standalone
+          echo "$g/build/StandAlone" >> "$GITHUB_PATH"
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=${{ matrix.os == 'macos-15' && 'ON' || 'OFF' }} -DCMAKE_CXX_FLAGS=-gline-tables-only
-      - name: Build
-        id: build
-        run: cmake --build build --target hailstone_tests
-      - name: Crash trace
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          cat > "$RUNNER_TEMP/host-tools.cmake" <<'CMAKE'
+          if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND HAILSTONE_RENDER_METAL)
+            cmake_language(DEFER CALL set_target_properties
+              hailstone_msl spirv-cross-core spirv-cross-glsl spirv-cross-msl
+              PROPERTIES OSX_ARCHITECTURES x86_64)
+          endif()
+          CMAKE
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/host-tools.cmake" \
+            -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON \
+            -DHAILSTONE_BROWSER=OFF -DHAILSTONE_RENDER_METAL=${{ matrix.metal }} -DCMAKE_CXX_FLAGS=-gline-tables-only
+      - name: Build
+        run: cmake --build build --target hailstone_tests
+      - name: Pack for the machines that run it
+        run: |
+          dsymutil build/hailstone_tests -o build/hailstone_tests.dSYM || true
+          tar -czf "$RUNNER_TEMP/tests.tgz" --exclude='*.o' --exclude='*.a' --exclude='*.air' --exclude='build/_deps/*-src/*.c*' --exclude='.git' build
+          ls -l "$RUNNER_TEMP/tests.tgz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tests.tgz
+          retention-days: 3
+  intel:
+    name: run x86_64
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps: &run
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: tests-${{ github.job == 'intel' && 'x86_64' || 'arm64' }}
+          path: ${{ runner.temp }}
+      - run: tar -xzf "$RUNNER_TEMP/tests.tgz"
+      - name: Crash trace
+        run: |
+          sw_vers; uname -m
           export TMPDIR="$(cd "$(mktemp -d "$RUNNER_TEMP/h.XXXXXX")" && pwd -P)"
           for i in 1 2 3; do build/hailstone_tests -tc="Animated objects: point shadows*" | tail -4 || true; done
           lldb -b -o run -k "bt all" -k "register read" -k "disassemble --pc" -k quit -- build/hailstone_tests --no-breaks=true "-sf=*object_animation_test*" 2>&1 | tail -150
       - name: All parts
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           root="$(cd "$(mktemp -d "$RUNNER_TEMP/h.XXXXXX")" && pwd -P)"
           bad=0
@@ -42,3 +88,14 @@ jobs:
             grep -a "ERROR:\|test cases:" "$root/$k.log" || true
           done
           exit $bad
+  arm:
+    name: run arm64 ${{ matrix.os }}
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps: *run
