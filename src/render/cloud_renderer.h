@@ -4,7 +4,7 @@
 // cloud along each view ray into an image at half the scene's size, which the atmosphere (shaders/atmosphere.frag)
 // blends over the sky. Its noise is made on the GPU when the renderer is made (shaders/cloud_noise.comp). The maths
 // it runs on is render/clouds.h. Given the scene's depth after the zone's pre-pass, only the tiles that show sky are
-// marched (shaders/cloud_mask.comp).
+// marched (shaders/cloud_mask.comp); given the last frame's, the others are marched a quarter as often.
 
 #include <array>
 #include <cstdint>
@@ -36,10 +36,13 @@ public:
     CloudRenderer(const CloudRenderer&) = delete;
     CloudRenderer& operator=(const CloudRenderer&) = delete;
 
-    // Records this frame's march into frame.cmd, outside rendering: before VkContext::begin_scene without `depth`, or
-    // in VkContext::after_zone_depth with the depth it gives, to march only where sky shows. Afterwards view() is this
+    // Whose depth tells where sky shows: nobody's, this frame's (in VkContext::after_zone_depth, the depth it gives) or
+    // the last frame's (VkContext::last_scene_depth).
+    enum class DepthOf : std::uint8_t { None, ThisFrame, LastFrame };
+    // Records this frame's march into frame.cmd, outside rendering: before VkContext::begin_scene, or in
+    // VkContext::after_zone_depth with this frame's depth, to march only where sky shows. Afterwards view() is this
     // frame's clouds, readable by fragment shaders in VK_IMAGE_LAYOUT_GENERAL, where the sky shows.
-    void record(const FrameInfo& frame, const CloudFrame& clouds, const VkDescriptorImageInfo* depth);
+    void record(const FrameInfo& frame, const CloudFrame& clouds, DepthOf of, const VkDescriptorImageInfo& depth);
     // Whether this frame's march should wait for the depth: the mask pays by the last count read back
     // (render::CloudMaskChoice). Once a frame, before its record; `frame_slot`'s earlier work is done.
     bool wants_mask(std::uint32_t frame_slot);
@@ -60,7 +63,7 @@ private:
     void make_noise(const std::filesystem::path& shader_dir);
     void resize(glm::uvec2 extent);
     void create_mask_pipeline(const std::filesystem::path& shader_dir);
-    void record_mask(const FrameInfo& frame, std::uint32_t target, const VkDescriptorImageInfo* depth);
+    void record_mask(const FrameInfo& frame, std::uint32_t target, DepthOf of, const VkDescriptorImageInfo& depth);
 
     VkContext& vk_;
     Image shape_, detail_, weather_, shade_;

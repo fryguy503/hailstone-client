@@ -21,6 +21,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 #include "app/startup_error.h"
+#include "assets/sky.h"
 #include "assets/zone.h"
 #include "core/build_info.h"
 #include "core/frame_sections.h"
@@ -39,6 +40,7 @@
 #include "render/scene_bindings.h"
 #include "render/scene_lighting.h"
 #include "render/shadows.h"
+#include "render/sky_renderer.h"
 #include "render/target_ring_renderer.h"
 #include "render/vk_context.h"
 #include "scoped_env.h"
@@ -810,6 +812,162 @@ static void check_tile_memory(const char* name) {
     CHECK(differ(fogged, draw(0)) <= 0.002);
     REQUIRE_FALSE(display.device_lost());
 }
+
+// The clouds behind the world are marched less often there (tile_part::kClouds), by the last frame's depth: a wall hides
+// half the sky for a while, the view turning and the wind blowing, and then is gone. The sky it uncovers has the clouds
+// it would have had.
+static void check_hidden_clouds(const char* name) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir data("hidden_clouds");
+    struct ResetPaths {
+        ~ResetPaths() { platform::set_data_dir_for_tests({}); }
+    } reset;
+    platform::set_data_dir_for_tests(data.path());
+    const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == name);
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 640;
+    desc.height = 480;
+    auto window = choice.open(desc);
+    Display display(choice, window, true);
+    SceneOptions settings;
+    settings.modern_lighting = true;
+    settings.shadow_size = 0;
+    settings.smaa = SmaaPreset::Off;
+    settings.dither = false;
+    settings.ambient_occlusion = false;
+
+    assets::Zone zone;
+    auto& mesh = zone.objects["wall"];
+    mesh.vertices = {{{-1.0f, -1.0f, 0}}, {{0.0f, -1.0f, 0}}, {{0.0f, 1.0f, 0}}, {{-1.0f, 1.0f, 0}}};
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.parts.push_back({0, 6, 0});
+    auto& material = mesh.materials.emplace_back();
+    material.frames = {"grey.png"};
+    material.two_sided = true;
+    const std::array pixel{std::byte{90}, std::byte{90}, std::byte{90}, std::byte{255}};
+    const auto png = encode_png_rgba(pixel, 1, 1);
+    const auto bytes = std::as_bytes(std::span(png));
+    zone.generated_files["grey.png"].assign(bytes.begin(), bytes.end());
+    auto& wall = zone.placements.emplace_back();
+    wall.actor = "wall";
+    wall.transform[3].z = 0.75f;
+
+    // The frame with the wall and the first one without it.
+    const auto draw = [&](std::uint32_t parts_off, bool clouds) {
+        settings.tile_parts_off = parts_off;
+        display.set_scene_options(settings, shaders);
+        auto& device = SceneBindings::context(display);
+        assets::Sky sky;
+        sky.index = 1;
+        auto& dome = sky.dome.emplace().mesh;
+        dome.vertices = {{{-0.5f, -0.5f, 0.5f}}, {{0.5f, -0.5f, 0.5f}}, {{0.0f, 0.5f, 0.5f}}};
+        dome.indices = {0, 1, 2};
+        dome.parts.push_back({0, 3, 0});
+        dome.materials.emplace_back();
+        auto renderer = display.make_resource<SkyRenderer>(sky, shaders);
+        auto walls = display.make_resource<ZoneRenderer>(zone, shaders);
+        walls->set_lighting(classic_full_bright());
+        const auto day = render::daylight(12.0f, true); // <time.h> has another on macOS
+        SkyFrame state;
+        state.hour = 12.0f;
+        state.atmosphere = true;
+        state.volumetric_clouds = clouds;
+        state.to_sun = day.to_sun;
+        state.to_moon = day.to_moon;
+        state.to_light = day.to_light;
+        state.light = day.light;
+        state.sky_light = day.sky;
+        state.cloud_light = glm::vec3(1.0f);
+        const glm::mat4 projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f);
+        std::array<std::vector<std::byte>, 2> pictures;
+        constexpr int kFrames = 72;
+        for (int i = 0; i < kFrames; ++i) {
+            REQUIRE(window.poll_events());
+            state.real_seconds = 100.0 + i / 60.0;
+            const float yaw = 0.002f * static_cast<float>(i);
+            const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0f), glm::vec3(std::cos(yaw), std::sin(yaw), 0.6f), glm::vec3(0, 0, 1));
+            const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
+                REQUIRE(target.recording);
+                auto& frame = *target.recording;
+                renderer->prepare(frame, projection, view, state);
+                device.begin_scene(frame, glm::vec4(0.0f));
+                game::ViewDistance far;
+                far.fog_start = 500.0f;
+                far.fog_end = 900.0f;
+                if (i + 1 < kFrames)
+                    walls->draw(frame, glm::mat4(1.0f), {0, 0, 2}, far, 0, ZonePhase::Opaque);
+                renderer->draw(frame, projection, view, state);
+                device.begin_translucent(frame);
+            }, [&](FrameTarget& target) {
+                device.begin_overlay(*target.recording);
+                if (i + 2 < kFrames) return;
+                REQUIRE(device.request_frame([&](std::vector<std::byte> pixels, std::uint32_t, std::uint32_t) {
+                    pictures[static_cast<std::size_t>(i + 2 - kFrames)] = std::move(pixels);
+                }));
+            });
+            REQUIRE(result);
+            REQUIRE(result->submitted);
+        }
+        return pictures;
+    };
+    // The pictures, where someone asks to see them.
+    const auto keep = [&](const std::vector<std::byte>& rgba, const std::string& what) {
+        const char* out = std::getenv("HAILSTONE_TEST_PICTURES");
+        if (!out) return;
+        const auto size = display.swapchain_extent();
+        const auto picture = encode_png_rgba(rgba, size.width, size.height);
+        std::ofstream file(std::filesystem::path(out) / (std::string(name) + "_clouds_" + what + "_msaa_" +
+                                                         std::to_string(settings.msaa) + ".png"), std::ios::binary);
+        file.write(reinterpret_cast<const char*>(picture.data()), static_cast<std::streamsize>(picture.size()));
+    };
+    // The largest and the mean difference of two pictures' colours, in steps.
+    const auto differ = [&](const std::vector<std::byte>& one, const std::vector<std::byte>& other) {
+        REQUIRE_FALSE(one.empty());
+        REQUIRE(other.size() == one.size());
+        int most = 0;
+        double sum = 0.0;
+        for (std::size_t i = 0; i < one.size(); ++i) {
+            const int by = std::abs(std::to_integer<int>(one[i]) - std::to_integer<int>(other[i]));
+            most = std::max(most, by);
+            sum += by;
+        }
+        return std::pair{most, sum / static_cast<double>(one.size())};
+    };
+    for (const std::uint32_t msaa : {1u, 4u}) {
+        INFO(msaa);
+        settings.msaa = msaa;
+        const auto usual = draw(tile_part::kAll, true);
+        const auto less = draw(tile_part::kAll & ~tile_part::kClouds, true);
+        const auto clear = draw(tile_part::kAll, false);
+        keep(usual[1], "usual");
+        keep(less[1], "less_often");
+        CHECK(differ(usual[0], usual[1]).second > 5.0); // the wall was there, and is gone
+        CHECK(differ(usual[1], clear[1]).second > 3.0); // the clouds are in the picture
+        const auto behind = differ(usual[0], less[0]), uncovered = differ(usual[1], less[1]);
+        MESSAGE("with the wall ", behind.first, " steps at the most, ", behind.second, " in the mean; uncovered ",
+                uncovered.first, ", ", uncovered.second);
+        CHECK(behind.first <= 1);
+        // Fewer marches average out less of their noise, for the moment, along the clouds' edges.
+        CHECK(uncovered.first <= 32);
+        CHECK(uncovered.second <= 0.3);
+    }
+    REQUIRE_FALSE(display.device_lost());
+}
+
+TEST_CASE("Vulkan renderer: clouds the world hid come out as they would have been"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    test::ScopedEnv forced("HAILSTONE_GPU_FALLBACKS", "tile-memory");
+    check_hidden_clouds("vulkan");
+}
+
+#ifdef HAILSTONE_METAL_MODULE
+TEST_CASE("Metal renderer: clouds the world hid come out as they would have been"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_hidden_clouds("metal");
+}
+#endif
 
 TEST_CASE("Vulkan renderer: the parts for a GPU with tile memory draw the same picture"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {

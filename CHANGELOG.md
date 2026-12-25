@@ -8,6 +8,7 @@
 - Metal (experimental): plain ground and walls are drawn by a slimmer shader, which can take half the time.
 - Metal (experimental): colours are worked out in 16-bit maths where the eye cannot tell, which Apple's graphics chips do faster, and shadows read less of each vertex.
 - Metal (experimental): Options > Graphics & Display > Upscaler now offers **Apple MetalFX** on Macs that have it. Drawing the world at a render scale below 100 and letting it enlarge the picture raises the frame rate, most of all at 4K. With Frame Generation on macOS 26, Apple's own frame interpolation makes the frames between.
+- Metal (experimental): the volumetric clouds take less of the graphics chip's time where hills, trees or walls hide part of the sky, now also with anti-aliasing (MSAA), and on screens larger than 4K.
 - Outdoors, the sky with its distant mountains takes up to a third less time on the graphics card.
 - The log and `/debug_perfdump` tell whether vertical sync is on and whether a frame waits for the graphics chip or for the display.
 - Spell Info: on a multiclass server, the window also shows the level, skill and mana cost of spells from your other classes, with the same level as the spell book.
