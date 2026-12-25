@@ -618,6 +618,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] A native Metal scene renderer for Apple Silicon, including grass, target rings and GPU skinning (docs/graphics.md "Metal").
 - [x] Reduce Modern shadow, AO and MSAA work and separate GPU frame time from CPU waits on Metal.
 - [x] Metal: draw for the GPU's tile memory, and time each pass (docs/graphics.md "Tile memory").
+- [x] Metal: keep compiled pipelines between runs, and compile none in a frame where it can be helped (docs/graphics.md "Metal").
 - [ ] Metal: the target ring without splitting the multisampled scene (docs/graphics.md "Tile memory").
 - [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
 - [x] OpenGL: draw the zone, objects, particles and characters with Vulkan's shaders, lamp shadows included

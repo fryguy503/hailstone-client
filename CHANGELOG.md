@@ -3,6 +3,8 @@
 ## Unreleased
 - Metal (experimental): much less work for the graphics chip on Apple Silicon, above all with anti-aliasing (MSAA) and at high resolutions. The scene's extra samples no longer go out to memory and back each frame, characters and objects hidden behind others are no longer shaded, and the lamps' shadows are drawn in one go. Glass, water and particles are smoothed a little less at their own edges with MSAA on.
 - Metal (experimental): the performance window lists the graphics chip's time for each pass, as with Vulkan, instead of one row for the whole frame.
+- Metal (experimental): fewer hitches and quicker starts. Compiled shaders are kept between runs (in the `cache` folder), and the rest are compiled in the background instead of while the game waits.
+- The log and `/debug_perfdump` tell whether vertical sync is on and whether a frame waits for the graphics chip or for the display.
 - Spell Info: on a multiclass server, the window also shows the level, skill and mana cost of spells from your other classes, with the same level as the spell book.
 - Scripts and macros: `${Spell[...].Category}` gives the category's name ("Heals", "Disciplines"), as in MacroQuest, instead of its number; `CategoryID` gives the number. E3Next's **Add from catalog** lists spells, discs and AAs by their categories' names again, and its checks on heal and discipline categories work.
 - Grass shimmers much less as it moves in the wind, most of all with the Cinematic rendering preset and SMAA. Under Cinematic it is also less dark.

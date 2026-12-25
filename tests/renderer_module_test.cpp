@@ -30,6 +30,7 @@
 #include "platform/paths.h"
 #include "platform/shared_library.h"
 #include "platform/window.h"
+#include "render/metal/archive_name.h"
 #include "render/metal/depth_pass.h"
 #include "render/metal/frame_time.h"
 #include "render/renderer_choice.h"
@@ -64,6 +65,31 @@ TEST_CASE("Metal renderer: only completed GPU intervals contribute to the frame 
     CHECK(metal::frame_gpu_ms(invalid, 1.0) == 0.0f);
     CHECK(metal::frame_gpu_ms(2.0, invalid) == 0.0f);
     CHECK(metal::frame_gpu_ms(2.0, std::numeric_limits<double>::infinity()) == 0.0f);
+}
+
+TEST_CASE("Metal renderer: compiled pipelines are kept per GPU, system and shaders, and the others' files go") {
+    const std::array<std::uint64_t, 2> shaders{1, 2}, others{2, 1};
+    const auto name = metal::archive_name("Apple M4 Max", "Version 26.1", shaders);
+    CHECK(name.starts_with("metal-"));
+    CHECK(name.ends_with(".pipelines"));
+    CHECK(name == metal::archive_name("Apple M4 Max", "Version 26.1", shaders));
+    CHECK(name != metal::archive_name("Apple M4", "Version 26.1", shaders));
+    CHECK(name != metal::archive_name("Apple M4 Max", "Version 26.2", shaders));
+    CHECK(name != metal::archive_name("Apple M4 Max", "Version 26.1", others));
+    CHECK(metal::archive_name("ab", "c", {}) != metal::archive_name("a", "bc", {}));
+
+    test::ScratchDir dir("metal-archives");
+    const auto touch = [&](const std::string& file) { std::ofstream(dir.path() / file) << "x"; };
+    CHECK(metal::other_archives(dir.path(), name).empty());
+    CHECK(metal::other_archives(dir.path() / "missing", name).empty());
+    const std::string old = metal::archive_name("Apple M4", "Version 15.0", shaders);
+    for (const std::string& file : {name, old, name + ".part", std::string("pipelines.bin"), std::string("metal-notes.txt")})
+        touch(file);
+    auto found = metal::other_archives(dir.path(), name);
+    std::ranges::sort(found);
+    std::vector<std::filesystem::path> expected{dir.path() / old, dir.path() / (name + ".part")};
+    std::ranges::sort(expected);
+    CHECK(found == expected);
 }
 
 TEST_CASE("Metal renderer: only an unchanged depth layer can skip an empty pass") {
@@ -410,6 +436,7 @@ static void check_scene_frame(const char* name) {
         return rgba;
     };
     draw(nullptr, true);
+    // The loss below drops the device, which writes the pipelines compiled for it; the next one reads them back.
     settings.upscaler = Upscaler::Taa;
     draw();
     if (SceneBindings::context(display).caps().fsr3) {
@@ -422,6 +449,13 @@ static void check_scene_frame(const char* name) {
     REQUIRE(display.device_lost());
     DeviceOptions options{};
     display.release_device(options);
+#ifdef HAILSTONE_METAL_MODULE
+    if (std::string_view(name) == "metal") {
+        // Not every virtual GPU can keep an archive: the frames above and below are drawn either way.
+        const auto kept = metal::other_archives(platform::cache_dir(), {});
+        WARN_MESSAGE(kept.size() == 1, "no compiled pipelines were kept");
+    }
+#endif
     display.recreate(options, {});
     REQUIRE_FALSE(display.device_lost());
     settings.upscaler = Upscaler::Fsr1;

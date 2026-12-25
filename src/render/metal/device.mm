@@ -3,13 +3,18 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "core/env.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "metal_shaders.h"
 #include "platform/paths.h"
+#include "render/metal/archive_name.h"
+#include "render/metal/drawable.h"
 #include "render/vk_context.h"
 
 struct VkInstance_T {};
@@ -24,13 +29,20 @@ struct VkSwapchainKHR_T {
     struct Slot {
         VkImage_T image{nil, VK_FORMAT_B8G8R8A8_UNORM};
         id<CAMetalDrawable> drawable = nil;
+        bool readable = true;
     };
     std::vector<Slot> slots;
     std::uint32_t next = 0;
+    bool read_next = false; // read_drawable
 };
 
 namespace hailstone::render {
 namespace metal {
+
+void read_drawable(VkSwapchainKHR chain, bool wanted) { chain->read_next = wanted; }
+
+bool drawable_readable(VkSwapchainKHR chain, std::uint32_t index) { return chain->slots[index].readable; }
+
 namespace {
 
 VkResult acquire(VkDevice device, VkSwapchainKHR chain, std::uint64_t, VkSemaphore, VkFence, std::uint32_t* index) {
@@ -50,10 +62,16 @@ VkResult acquire(VkDevice device, VkSwapchainKHR chain, std::uint64_t, VkSemapho
                 if (!slot.image.texture) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
             }
         } else {
-            id<CAMetalDrawable> drawable = [chain->surface->layer nextDrawable];
+            // Only drawn into, the display's images can stay compressed and go to the display as they are. A frame
+            // that is read back gets one that can be copied.
+            auto layer = chain->surface->layer;
+            const BOOL only_drawn = chain->read_next ? NO : YES;
+            if (layer.framebufferOnly != only_drawn) layer.framebufferOnly = only_drawn;
+            id<CAMetalDrawable> drawable = [layer nextDrawable];
             if (!drawable) return VK_TIMEOUT;
             if (drawable.texture.width != w || drawable.texture.height != h) return VK_ERROR_OUT_OF_DATE_KHR;
             slot.drawable = drawable;
+            slot.readable = !drawable.texture.framebufferOnly;
             slot.image.texture = drawable.texture;
         }
         slot.image.drawable_view->texture = slot.image.texture;
@@ -127,7 +145,7 @@ void install_display() {
         auto layer = info->surface->layer;
         layer.device = device->gpu;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        layer.framebufferOnly = NO; // screenshot blits
+        layer.framebufferOnly = YES; // acquire
         layer.allowsNextDrawableTimeout = YES;
         layer.maximumDrawableCount = 3;
         layer.displaySyncEnabled = info->presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR;
@@ -225,6 +243,15 @@ void VkContext::create_metal_device(bool validation) {
         if (!native->library)
             throw std::runtime_error(std::string("Cannot open hailstone.metallib: ") +
                                      (error ? error.localizedDescription.UTF8String : "unknown error"));
+        std::filesystem::path archive;
+        if (!io_.cache_path.empty()) {
+            std::vector<std::uint64_t> hashes;
+            for (const auto& shader : metal::shaders) hashes.push_back(shader.hash);
+            archive = io_.cache_path.parent_path() /
+                      metal::archive_name(gpu.name.UTF8String,
+                                          NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String, hashes);
+        }
+        native->pipelines = std::make_unique<metal::PipelineStore>(gpu, std::move(archive));
         metal::install_resources();
         metal::install_commands();
         metal::install_pipelines();

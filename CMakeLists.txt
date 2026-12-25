@@ -1419,7 +1419,7 @@ if(APPLE)
     list(REMOVE_ITEM metal_scene src/render/vma_impl.cpp)
     add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
       src/render/metal/device.mm src/render/metal/resources.mm
-      src/render/metal/pipelines.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
+      src/render/metal/pipelines.mm src/render/metal/pipeline_store.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
     if(HAILSTONE_TRACY)
       target_sources(hailstone_metal PRIVATE src/render/pass_counters.cpp)
     endif()

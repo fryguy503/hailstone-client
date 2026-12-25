@@ -29,6 +29,7 @@
 #include "render/gpu_requirements.h"
 #include "render/gpu_shared_cache.h"
 #ifdef HAILSTONE_METAL_MODULE
+#include "render/metal/drawable.h"
 #include "render/metal/frame_time.h"
 #include "render/metal/sample_pass.h"
 #endif
@@ -2697,6 +2698,9 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     collect_retired();
     if (device_lost_) return std::nullopt;
 
+#ifdef HAILSTONE_METAL_MODULE
+    metal::read_drawable(swapchain_, !screenshot_path_.empty());
+#endif
     std::uint32_t image_index = 0;
     // Bounded: a present engine that holds every image (a hidden or occluded window on some drivers) skips the frame
     // instead of stopping the client, whose window would stop answering. Nothing is signalled on a timeout, and the
@@ -4249,6 +4253,12 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
     // Optional screenshot: copy the finished image into a host-visible buffer.
     VkBuffer readback = VK_NULL_HANDLE;
     VmaAllocation readback_alloc = VK_NULL_HANDLE;
+#ifdef HAILSTONE_METAL_MODULE
+    // One asked for since this frame began waits for the next, whose image can be copied (begin_frame_commands).
+    const std::filesystem::path next_screenshot =
+        metal::drawable_readable(swapchain_, frame.image_index) ? std::filesystem::path{}
+                                                                : std::exchange(screenshot_path_, {});
+#endif
     if (!screenshot_path_.empty() && !screenshots_supported_) {
         // Asked before a swapchain made without TRANSFER_SRC: the copy would be invalid.
         log::warn("screenshot {} not taken: the swapchain's images cannot be copied from or are not 8-bit RGBA",
@@ -4507,6 +4517,9 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
         wait_fence(f.in_flight, "vkWaitForFences (capture)");
         finish_readback(f.readback, true);
     }
+#ifdef HAILSTONE_METAL_MODULE
+    if (!next_screenshot.empty()) screenshot_path_ = next_screenshot;
+#endif
 
     frame_index_ = (frame_index_ + 1) % kFramesInFlight;
 }

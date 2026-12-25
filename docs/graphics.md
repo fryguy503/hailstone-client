@@ -330,6 +330,24 @@ samples and resolve colour at the end of the scene. Visible water still gets the
 Metal delays opening a depth-only pass that would just load and store the same shadow layer until a draw needs it.
 Empty faces keep their cached depth. Clears and resolves still run.
 
+A run of compute dispatches stays in one encoder, with a memory barrier where Vulkan has its pipeline barrier (bloom,
+FSR 3.1's passes, the cloud mask). While the passes are timed, each pass label still starts its own.
+
+**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in an `MTLBinaryArchive`,
+`cache/metal-<key>.pipelines`. The key is a hash of the GPU's name, the macOS version and the shaders' fingerprints; the
+files of other keys are deleted at the start. A pipeline that is not in the archive is compiled, and put into it on a
+queue of low priority, which writes the file at most every ten seconds and when the device goes. The log tells how much
+was read and added. A damaged file is made again.
+
+A pipeline has up to four states: as made or for one sample (`early_resolve`), each for either sense of the viewport's
+height. One is made at once, so a pipeline that cannot be made is told then. The others a frame will want are compiled
+by Metal's own threads meanwhile. A state that a frame needs and is not ready is waited for, and the log says so: `Metal:
+a frame waited 12.3 ms for the pipeline of hs_zone_vert and hs_zone_frag`.
+
+**The display's images** (`render/metal/drawable.h`) can only be drawn into (`framebufferOnly`), so they stay compressed
+on the way to the display. The frame a screenshot is taken in asks for one that can be copied; a screenshot asked for
+in the middle of a frame is taken in the next.
+
 **GPU times.** `/perf` shows a row for each pass under **GPU passes** (`render/metal/pass_times.h`), read from counter
 samples at the ends of each encoder's stages. Apple's GPUs run one pass's vertices beside another's pixels, so every
 moment counts once: for the first pass that was drawing pixels then (or computing, or copying), else for the first that
