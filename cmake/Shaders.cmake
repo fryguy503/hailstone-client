@@ -113,6 +113,18 @@ function(hailstone_add_shader_variant target name src)
   set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${HAILSTONE_SHADER_OUT}/${name}.spv")
 endfunction()
 
+# The lamps' shadow cubes in one layered rendering (render/vk_context.h begin_point_shadow_layers): their vertex
+# shaders once more, choosing the layer, as <caster>_point_shadow_layer.vert.spv.
+function(hailstone_add_point_shadow_layer_shaders target)
+  set(outputs)
+  foreach(caster zone actor object)
+    hailstone_compile_shader(${caster}_point_shadow_layer.vert shaders/${caster}_point_shadow.vert -DHAILSTONE_LAYERED=1)
+    list(APPEND outputs ${HAILSTONE_SHADER_OUT}/${caster}_point_shadow_layer.vert.spv)
+  endforeach()
+  add_custom_target(${target} DEPENDS ${outputs})
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
+endfunction()
+
 # SMAA's passes (shaders/smaa_*.frag, which include third_party/smaa/SMAA.hlsl): the edges and the weights once per
 # preset of the reference's (render/smaa.h SmaaPreset), as smaa_<pass>_<preset>.frag.spv; the blend, which no preset
 # changes, once.

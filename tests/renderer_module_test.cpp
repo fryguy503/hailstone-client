@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -17,12 +18,14 @@
 
 #include <SDL3/SDL_hints.h>
 #include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
 
 #include "app/startup_error.h"
 #include "assets/zone.h"
 #include "core/build_info.h"
 #include "core/frame_sections.h"
 #include "core/png_write.h"
+#include "game/scene_light.h"
 #include "game/view_distance.h"
 #include "platform/paths.h"
 #include "platform/shared_library.h"
@@ -32,8 +35,10 @@
 #include "render/renderer_choice.h"
 #include "render/renderer_module.h"
 #include "render/scene_bindings.h"
+#include "render/scene_lighting.h"
 #include "render/shadows.h"
 #include "render/vk_context.h"
+#include "scoped_env.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -74,6 +79,8 @@ TEST_CASE("Metal renderer: only an unchanged depth layer can skip an empty pass"
     pass.layerCount = 1;
     pass.pDepthAttachment = &depth;
     REQUIRE(metal::can_defer_depth(pass));
+    pass.layerCount = 48; // the lamps' cubes, all faces in one pass
+    REQUIRE(metal::can_defer_depth(pass));
 
     SUBCASE("clear without a draw") { depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; }
     SUBCASE("discard on load") { depth.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; }
@@ -85,7 +92,7 @@ TEST_CASE("Metal renderer: only an unchanged depth layer can skip an empty pass"
     SUBCASE("colour") { pass.colorAttachmentCount = 1; }
     SUBCASE("stencil") { pass.pStencilAttachment = &depth; }
     SUBCASE("secondary commands") { pass.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT; }
-    SUBCASE("layered") { pass.layerCount = 2; }
+    SUBCASE("no layer") { pass.layerCount = 0; }
     SUBCASE("multiview") { pass.viewMask = 1; }
     SUBCASE("rendering extension") { pass.pNext = &view; }
     SUBCASE("attachment extension") { depth.pNext = &view; }
@@ -283,9 +290,11 @@ static void check_scene_order(const char* name) {
         CHECK(trace == expected);
     };
     check({}, "SDCOAMGBEF");
-    check({true}, "DCSOAMWGBEF");
-    check({true, true}, "SDCOAMWGBEF");
-    check({true, true, true, true}, "DSOACMWGBEF");
+    // The grass before the water's copies where the scene is resolved for them (docs/graphics.md "Tile memory").
+    const bool metal = std::string_view(name) == "metal";
+    check({true}, metal ? "DCSOAMGWBEF" : "DCSOAMWGBEF");
+    check({true, true}, metal ? "SDCOAMGWBEF" : "SDCOAMWGBEF");
+    check({true, true, true, true}, metal ? "DSOACMGWBEF" : "DSOACMWGBEF");
     check({true, false, false, true, true}, "DOACMGSWBEF");
     trace.clear();
     const auto abort_frame = [] { throw std::runtime_error("failed pass"); };
@@ -463,10 +472,16 @@ static void check_scene_frame(const char* name) {
         // The timed frame slot was reused once. Its successor was untimed.
         CHECK(display.gpu_sections_serial() == serial + 1);
         const auto rows = display.gpu_sections();
-        REQUIRE(rows.size() == 1);
-        CHECK(std::string_view(rows[0].name) == "Metal frame");
-        CHECK(std::isfinite(rows[0].ms));
-        CHECK(rows[0].ms > 0.0f);
+        // A row a pass, or one for the frame where the GPU does not sample its clock between stages.
+        REQUIRE_FALSE(rows.empty());
+        float total = 0.0f;
+        for (const auto& timed : rows) {
+            CHECK(std::isfinite(timed.ms));
+            CHECK(timed.ms >= 0.0f);
+            total += timed.ms;
+        }
+        CHECK(total > 0.0f);
+        if (rows.size() == 1) CHECK(std::string_view(rows[0].name) == "Metal frame");
         draw(lit.get());
         CHECK(display.gpu_sections_serial() == serial + 1);
     }
@@ -491,6 +506,177 @@ static void check_scene_frame(const char* name) {
         CHECK(std::ranges::equal(solid, draw(lit.get())));
     }
 }
+
+// The parts of the drawing for a GPU with tile memory (docs/graphics.md "Tile memory") are other ways to the same
+// picture: a lit room with a grate, a pane of glass and a lamp that casts shadows, drawn without them and with each.
+static void check_tile_memory(const char* name) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir data("tile_memory");
+    struct ResetPaths {
+        ~ResetPaths() { platform::set_data_dir_for_tests({}); }
+    } reset;
+    platform::set_data_dir_for_tests(data.path());
+    const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == name);
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    auto window = choice.open(desc);
+    Display display(choice, window, true);
+    if (!display.tile_memory()) return;
+
+    assets::Zone zone;
+    const auto texture = [&](const std::string& file, glm::u8vec3 tint, bool holes) {
+        std::vector<std::byte> pixels(32 * 32 * 4, std::byte{0xff});
+        for (std::size_t i = 0; i < 32 * 32; ++i) {
+            const std::size_t x = i % 32, y = i / 32;
+            const int shade = 60 + static_cast<int>((x / 8 + y / 8) % 2) * 40;
+            for (int c = 0; c < 3; ++c) pixels[i * 4 + static_cast<std::size_t>(c)] = static_cast<std::byte>(tint[c] * shade / 100);
+            if (holes && x % 16 >= 6 && y % 16 >= 6) pixels[i * 4 + 3] = std::byte{0};
+        }
+        const auto png = encode_png_rgba(pixels, 32, 32);
+        const auto bytes = std::as_bytes(std::span(png));
+        zone.generated_files[file].assign(bytes.begin(), bytes.end());
+    };
+    texture("stone.png", {200, 190, 170}, false);
+    texture("iron.png", {120, 140, 200}, true);
+    texture("glass.png", {90, 200, 120}, false);
+    const auto panel = [&](const std::string& actor, const char* file, assets::BlendMode blend, glm::vec3 at, glm::vec3 u,
+                           glm::vec3 v) {
+        auto& mesh = zone.objects[actor];
+        const glm::vec3 normal = glm::normalize(glm::cross(u, v));
+        for (const glm::vec2 uv : {glm::vec2{0, 0}, glm::vec2{1, 0}, glm::vec2{1, 1}, glm::vec2{0, 1}}) {
+            auto& vertex = mesh.vertices.emplace_back();
+            vertex.position = u * uv.x + v * uv.y;
+            vertex.normal = normal;
+            vertex.uv = uv * 2.0f;
+            vertex.color = 0xff808080u;
+        }
+        mesh.indices = {0, 1, 2, 0, 2, 3};
+        mesh.parts.push_back({0, 6, 0});
+        auto& material = mesh.materials.emplace_back();
+        material.frames = {file};
+        material.blend = blend;
+        material.two_sided = true;
+        auto& placed = zone.placements.emplace_back();
+        placed.actor = actor;
+        placed.transform[3] = glm::vec4(at, 1.0f);
+    };
+    using assets::BlendMode;
+    panel("floor", "stone.png", BlendMode::Opaque, {-12, -12, 0}, {24, 0, 0}, {0, 24, 0});
+    panel("wall", "stone.png", BlendMode::Opaque, {-12, 9, 0}, {24, 0, 0}, {0, 0, 14});
+    panel("pillar", "stone.png", BlendMode::Opaque, {2.5f, 2, 0}, {1.5f, 0.4f, 0}, {0, 0, 7});
+    panel("grate", "iron.png", BlendMode::Masked, {-5, 1, 0}, {5, 1, 0}, {0, 0, 6});
+    panel("pane", "glass.png", BlendMode::Transparent50, {-1.5f, -2, 1}, {4, 0, 0}, {0, 0.5f, 3});
+    zone.lights.push_back({{-1.0f, -1.5f, 5.0f}, {1.0f, 0.9f, 0.7f}, 30.0f});
+
+    const glm::vec3 eye{0.5f, -11.0f, 5.0f};
+    const auto view_proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, 1000.0f, 0.1f) *
+                           glm::lookAtRH(eye, glm::vec3(0, 2, 2.5f), glm::vec3(0, 0, 1));
+    game::SceneLight scene;
+    const auto night = daylight(0.0f, true);
+    const std::array lamps{game::LightSource{zone.lights[0].position, zone.lights[0].color, zone.lights[0].radius}};
+    SceneOptions settings;
+    settings.modern_lighting = true;
+    settings.msaa = 4;
+    settings.depth_prepass = true;
+    settings.dither = false; // post.frag changes the dither every frame
+    settings.shadow_size = 512;
+    const auto draw = [&](std::uint32_t parts_off, std::uint32_t light_shadows = 8) {
+        settings.tile_parts_off = parts_off;
+        settings.light_shadows = light_shadows;
+        display.set_scene_options(settings, shaders);
+        auto& device = SceneBindings::context(display);
+        const auto& services = choice.scene().services();
+        ZoneRenderOptions keyed;
+        keyed.light_shadow_keys = true; // the lamp's pool on the zone finds its cube
+        auto renderer = display.make_resource<ZoneRenderer>(zone, shaders, keyed);
+        renderer->set_depth_prepass(true);
+        PointShadows shadows;
+        std::vector<std::byte> rgba;
+        for (int i = 0; i < 24; ++i) { // the lamp's cube takes some frames, and fades in
+            REQUIRE(window.poll_events());
+            const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
+                REQUIRE(target.recording);
+                auto& frame = *target.recording;
+                auto lighting = make_scene_lighting(scene, lamps, 0, LightingMode::Modern, night);
+                std::vector<std::uint32_t> builds;
+                if (device.point_shadow_slots() > 0) {
+                    services.sync_point_shadows(shadows, device);
+                    builds = services.plan_point_shadows(shadows, device, zone.lights, eye, 0.1f, nullptr, lighting, nullptr);
+                }
+                renderer->set_lighting(lighting);
+                renderer->share_light_grid(frame);
+                if (device.point_shadow_slots() > 0)
+                    services.draw_point_shadows(device, frame, shadows, zone.lights, builds, *renderer, nullptr, nullptr,
+                                                std::nullopt);
+                device.set_ao_view({});
+                device.begin_scene(frame, {0.05f, 0.05f, 0.1f, 1.0f});
+                game::ViewDistance view;
+                view.fog_start = 500.0f;
+                view.fog_end = 900.0f;
+                renderer->draw_depth(frame, view_proj, eye, view, 0);
+                renderer->draw(frame, view_proj, eye, view, 0, ZonePhase::Opaque);
+                device.begin_translucent(frame);
+                renderer->draw(frame, view_proj, eye, view, 0, ZonePhase::Translucent);
+            }, [&](FrameTarget& target) {
+                device.begin_overlay(*target.recording);
+                REQUIRE(device.request_frame([&](std::vector<std::byte> pixels, std::uint32_t, std::uint32_t) {
+                    rgba = std::move(pixels);
+                }));
+            });
+            REQUIRE(result);
+            REQUIRE(result->submitted);
+        }
+        // The last picture of each, where someone asks to see them.
+        if (const char* out = std::getenv("HAILSTONE_TEST_PICTURES")) {
+            const auto size = display.swapchain_extent();
+            const auto png = encode_png_rgba(rgba, size.width, size.height);
+            std::ofstream file(std::filesystem::path(out) / (std::string(name) + "_tile_off_" + std::to_string(parts_off) +
+                                                             "_lamps_" + std::to_string(light_shadows) + ".png"),
+                               std::ios::binary);
+            file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+        }
+        return rgba;
+    };
+    const auto usual = draw(tile_part::kAll);
+    REQUIRE_FALSE(usual.empty());
+    // The share of the picture's pixels that differ by more than a rounding step.
+    const auto differ = [&](const std::vector<std::byte>& other) {
+        REQUIRE(other.size() == usual.size());
+        std::size_t pixels = 0;
+        for (std::size_t i = 0; i < usual.size(); i += 4)
+            for (std::size_t c = 0; c < 3; ++c)
+                if (std::abs(std::to_integer<int>(usual[i + c]) - std::to_integer<int>(other[i + c])) > 2) {
+                    ++pixels;
+                    break;
+                }
+        return static_cast<double>(pixels) / static_cast<double>(usual.size() / 4);
+    };
+    CHECK(differ(draw(tile_part::kAll)) == 0.0);
+    CHECK(differ(draw(tile_part::kAll, 0)) > 0.02); // the lamp's shadows are in the picture
+    for (const auto& [part, bit] : tile_part::kNames) {
+        INFO(part);
+        // The glass's edges are not smoothed once the scene is resolved before it.
+        CHECK(differ(draw(tile_part::kAll & ~bit)) <= (bit == tile_part::kEarlyResolve ? 0.02 : 0.0));
+    }
+    CHECK(differ(draw(0)) <= 0.02);
+    REQUIRE_FALSE(display.device_lost());
+}
+
+TEST_CASE("Vulkan renderer: the parts for a GPU with tile memory draw the same picture"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    test::ScopedEnv forced("HAILSTONE_GPU_FALLBACKS", "tile-memory"); // a GPU of the usual kind has them only by name
+    check_tile_memory("vulkan");
+}
+
+#ifdef HAILSTONE_METAL_MODULE
+TEST_CASE("Metal renderer: the parts for a GPU with tile memory draw the same picture"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_tile_memory("metal");
+}
+#endif
 
 TEST_CASE("Vulkan renderer: loaded scene draws and reads back before and after recovery"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {

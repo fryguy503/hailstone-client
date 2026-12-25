@@ -189,6 +189,15 @@ id<MTLDevice> select_gpu() {
     return MTLCreateSystemDefaultDevice();
 }
 
+// The timestamp counters, where they can be sampled between an encoder's stages (every Apple silicon Mac; not a
+// virtual machine's GPU).
+id<MTLCounterSet> stage_timestamps(id<MTLDevice> gpu) {
+    if (![gpu supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) return nil;
+    for (id<MTLCounterSet> set in gpu.counterSets)
+        if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) return set;
+    return nil;
+}
+
 } // namespace
 } // namespace metal
 
@@ -205,6 +214,7 @@ void VkContext::create_metal_device(bool validation) {
         if (!gpu || ![gpu supportsFamily:MTLGPUFamilyApple7] || gpu.argumentBuffersSupport != MTLArgumentBuffersTier2)
             throw std::runtime_error("Metal needs an Apple Silicon GPU with tier 2 argument buffers");
         native->gpu = gpu;
+        native->timestamps = metal::stage_timestamps(gpu);
         native->queue = [gpu newCommandQueue];
         if (!native->queue) throw std::runtime_error("Cannot create Metal command queue");
         const auto path = path_utf8(platform::shaders_dir() / "hailstone.metallib");
@@ -237,6 +247,7 @@ void VkContext::create_metal_device(bool validation) {
         caps_.max_image_2d = 16384;
         caps_.max_sampled_images = 16384;
         caps_.memory_budget = true;
+        caps_.tile_memory = true;
         for (unsigned n : {2u, 4u, 8u})
             if ([gpu supportsTextureSampleCount:n]) caps_.msaa_counts |= n;
         caps_.fsr3 = gpu.readWriteTextureSupport == MTLReadWriteTextureTier2 && Fsr3Upscaler::supported(physical_);

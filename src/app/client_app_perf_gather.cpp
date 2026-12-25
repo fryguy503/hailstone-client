@@ -17,8 +17,8 @@ namespace hailstone::app::client_internal {
 namespace {
 
 // Options' Apply makes the renderer again for the quality choices (render/render_quality.h); the rest take effect at
-// once.
-bool needs_apply(std::string_view option) { return render::quality_limit(option) >= 0; }
+// once, but for the sample count.
+bool needs_apply(std::string_view option) { return option == "msaa" || render::quality_limit(option) >= 0; }
 
 // The settings entry an option keeps its value in (ClientApp::set_display_option).
 std::string option_key(std::string_view option) { return "display." + std::string(option); }
@@ -52,7 +52,7 @@ void ClientApp::start_perf_gather(std::string_view args) {
         return;
     }
     auto* module = display_.portable();
-    auto steps = perf_gather_steps(module != nullptr);
+    auto steps = perf_gather_steps(module != nullptr, display_.tile_memory());
     // The run's own settings: each step starts from them, and they are put back at the end.
     perf_gather_saved_.clear();
     for (const auto& step : steps)
@@ -67,8 +67,12 @@ void ClientApp::start_perf_gather(std::string_view args) {
     perf_gather_saved_keys_.clear();
     for (const auto& [name, value] : perf_gather_saved_)
         perf_gather_saved_keys_.emplace_back(option_key(name), config_.get(option_key(name)));
+    // Anti-aliasing is one choice over two entries (app/anti_aliasing_option.h).
+    if (std::any_of(perf_gather_saved_.begin(), perf_gather_saved_.end(), [](const auto& s) { return s.first == "msaa"; }))
+        perf_gather_saved_keys_.emplace_back("display.smaa", config_.get("display.smaa"));
     perf_gather_saved_skip_ = module ? module->gpu_skip() : 0;
     perf_gather_saved_zone_light_ = zone_light_force_;
+    perf_gather_saved_tiles_ = tile_parts_off_;
     perf_gather_power_ = std::make_unique<platform::GpuPowerMonitor>();
     perf_gather_gpu_serial_ = display_.gpu_sections_serial();
     perf_gather_started_ = std::chrono::system_clock::now();
@@ -126,6 +130,11 @@ void ClientApp::update_perf_gather(std::chrono::steady_clock::time_point now, fl
             set_display_option(name, perf_gather_value(value, *v));
             apply = apply || needs_apply(name);
         }
+        const std::uint32_t tiles = steps[index].tile_parts_off ? steps[index].tile_parts_off : perf_gather_saved_tiles_;
+        if (tiles != tile_parts_off_) {
+            tile_parts_off_ = tiles;
+            apply_scene_options();
+        }
         if (apply) set_display_option("apply_graphics", 1);
         log::info("/debug_perf_gather: step {} of {}: {}", index + 1, steps.size(), steps[index].name);
         if (conn_)
@@ -161,6 +170,7 @@ void ClientApp::restore_perf_gather_settings() {
         if (value) config_.set(key, *value);
         else config_.erase(key);
     }
+    tile_parts_off_ = perf_gather_saved_tiles_;
     apply_scene_options();
     save_config_soon();
     if (apply) set_display_option("apply_graphics", 1);

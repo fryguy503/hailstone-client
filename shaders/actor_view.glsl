@@ -5,7 +5,8 @@ layout(push_constant) uniform Push {
     uint texture_index; // the colour slot (the colour pass: a texture pack's roughness map slot in the high 16 bits)
     uint bone_offset;
     uint tint;          // 0xAARRGGBB, high byte 0 = none; the point shadows: the cube face
-    uint texture2;      // SkinMeshLuclin's second texture (s_SamplerDiffuse1); 0xffffffff = none
+    uint texture2;      // SkinMeshLuclin's second texture (s_SamplerDiffuse1); 0xffffffff = none;
+                        // the point shadows drawn in layers: the layer
     vec4 material;      // x alpha_ref, y opacity, z surface token, w 1: the view's fog range, 0: none;
                         // the point shadows: y the distance from the light within which it casts none
 } pc;

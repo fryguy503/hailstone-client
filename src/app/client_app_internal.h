@@ -1387,6 +1387,29 @@ public:
                                               "option on, MSAA off, the depth pre-pass and modern lighting)",
                                               now));
         });
+        // /debug_tile_memory [part ...|off|on] (temporary): the parts of the drawing for a GPU with tile memory
+        // (render/scene_options.h tile_part) switched off or on again, all off, or all on.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_tile_memory", [this](std::string_view args) {
+            if (!display_.tile_memory()) {
+                if (conn_) conn_->ui_message("[debug_tile_memory] only on a GPU with tile memory (the Metal renderer)");
+                return;
+            }
+            std::string unknown;
+            const std::uint32_t parts = render::tile_part::toggled(tile_parts_off_, args, &unknown);
+            tile_parts_off_ = parts;
+            apply_scene_options();
+            std::string left_out, names;
+            for (const auto& [name, part] : render::tile_part::kNames) {
+                if (parts & part) left_out += std::string(left_out.empty() ? "" : " ") + std::string(name);
+                names += std::string(names.empty() ? "" : " ") + std::string(name);
+            }
+            log::info("/debug_tile_memory: {}", left_out.empty() ? "every part on" : "off: " + left_out);
+            if (!conn_) return;
+            if (!unknown.empty())
+                conn_->ui_message("[debug_tile_memory] no such part: " + unknown + " (parts: " + names + ")");
+            conn_->ui_message(left_out.empty() ? "[debug_tile_memory] every part on (parts: " + names + ")"
+                                               : "[debug_tile_memory] off: " + left_out + " (/debug_tile_memory on)");
+        });
         // /debug_perf_gather [quick|stop]: the steps of app/perf_gather.h, each measured with the card's
         // power, the results to the log and <data>/debug/perf-gather-<renderer>-<time>.txt.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perf_gather",
@@ -2104,6 +2127,7 @@ private:
         scene.actor_lamps = render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))
                                 .value_or(render::ActorLampLight::Fast);
         scene.shadow_keep = config_.get_bool("display.shadow_keep", true);
+        scene.tile_parts_off = tile_parts_off_;
         scene.color_grade = config_.get_bool("display.color_grade", true);
         scene.bloom = std::clamp(config_float("display.bloom", 0.5f), 0.0f, 1.0f);
         scene.brightness = config_float("display.brightness", 0.0f);
@@ -2563,6 +2587,8 @@ private:
     render::ZoneLightForce zone_light_force_ = render::ZoneLightForce::Auto; // /debug_zone_light
     std::uint32_t perf_gather_saved_skip_ = 0;
     render::ZoneLightForce perf_gather_saved_zone_light_ = render::ZoneLightForce::Auto;
+    std::uint32_t tile_parts_off_ = 0; // /debug_tile_memory (SceneOptions::tile_parts_off)
+    std::uint32_t perf_gather_saved_tiles_ = 0;
     std::uint64_t perf_gather_gpu_serial_ = 0;
     std::chrono::system_clock::time_point perf_gather_started_{};
     void start_perf_gather(std::string_view args);

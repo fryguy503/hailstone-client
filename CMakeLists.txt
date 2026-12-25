@@ -1230,6 +1230,12 @@ add_dependencies(hailstone_engine hailstone_actor_preview_shader)
 # The zone's light pass (render/zone_light_pass.h): zone.frag without its sample mask write.
 hailstone_add_shader_variant(hailstone_zone_light_shader zone_light.frag shaders/zone.frag -DHAILSTONE_ZONE_LIGHT=1)
 add_dependencies(hailstone_engine hailstone_zone_light_shader)
+# The solid characters and objects of a tile-based GPU (DeviceCaps::tile_memory): no discard and no sample mask.
+hailstone_add_shader_variant(hailstone_actor_solid_shader actor_solid.frag shaders/actor.frag -DHAILSTONE_SOLID=1)
+hailstone_add_shader_variant(hailstone_object_solid_shader object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1)
+add_dependencies(hailstone_engine hailstone_actor_solid_shader hailstone_object_solid_shader)
+hailstone_add_point_shadow_layer_shaders(hailstone_point_shadow_layer_shaders)
+add_dependencies(hailstone_engine hailstone_point_shadow_layer_shaders)
 hailstone_add_fsr3_shaders(hailstone_fsr3_shaders)
 add_dependencies(hailstone_engine hailstone_fsr3_shaders)
 hailstone_add_smaa_shaders(hailstone_smaa_shaders)
@@ -2330,6 +2336,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/client_restart_test.cpp
     tests/object_plan_test.cpp
     tests/zone_draw_plan_test.cpp
+    tests/tile_memory_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
     tests/detail_reach_test.cpp

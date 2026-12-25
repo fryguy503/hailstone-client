@@ -27,6 +27,9 @@ TEST_CASE("GPU fallbacks: each word forces its fallback alone") {
     CHECK(only("no-independent-blend").no_independent_blend);
     CHECK(only("no-shading-rate").no_shading_rate);
     CHECK(gpu_fallback_names(only("no-shading-rate")) == "no-shading-rate");
+    CHECK(only("tile-memory").tile_memory);
+    CHECK(only("tile-memory").any());
+    CHECK(gpu_fallback_names(only("tile-memory")) == "tile-memory");
     const GpuFallbacks one = only("non-coherent");
     CHECK(gpu_fallback_names(one) == "non-coherent");
     CHECK_FALSE(one.depth_stencil);
@@ -48,6 +51,7 @@ TEST_CASE("GPU fallbacks: lists, all and unknown words") {
           "depth-stencil, non-coherent, shadow-d32, no-bc, no-mip-blit, no-update-after-bind, no-independent-blend, "
           "no-shading-rate");
     CHECK_FALSE(all.depth_d24); // most desktop GPUs lack D24; asked for by name only
+    CHECK_FALSE(all.tile_memory); // another way to draw, not a feature that is missing
 
     // Case matters, as for the other HAILSTONE_ settings' words.
     CHECK(parse_gpu_fallbacks("No-BC").unknown.size() == 1);

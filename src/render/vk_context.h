@@ -93,6 +93,10 @@ struct DeviceCaps {
     // A pipeline may set its own fragment shading rate (VK_KHR_fragment_shading_rate's pipelineFragmentShadingRate,
     // enabled with the device): the zone's light can be worked out in blocks of pixels.
     bool shading_rate = false;
+    // An Apple GPU: it bins the scene into tiles, finds each tile's nearest solid surface before it shades and keeps
+    // the samples on the chip. Shaders that discard or write a sample mask turn the first off, and splitting the
+    // scene's rendering writes the samples out (docs/graphics.md "Tile memory").
+    bool tile_memory = false;
 };
 
 // The scene targets' size for a 3D view of `view` pixels at `scale` (SceneOptions::render_scale, kept in
@@ -302,6 +306,10 @@ public:
     }
     // The temporal upscaler runs (SceneOptions::upscaler Taa, Fsr3 or External, its targets made).
     bool temporal() const { return lit_.image != VK_NULL_HANDLE; }
+    // Whether this frame draws the scene that way (tile_part's bits): on a GPU with tile memory, unless left out.
+    bool draws_tile_part(std::uint32_t part) const {
+        return caps_.tile_memory && (scene_options_.tile_parts_off & part) == 0;
+    }
     // Frame generation runs (SceneOptions::frame_gen under a temporal upscaler, its images made).
     bool frame_gen_active() const { return frame_gen_ && overlay_.image != VK_NULL_HANDLE; }
     // Frame generation's counters, pacing and GPU time (the performance window).
@@ -378,6 +386,18 @@ public:
     // shaders write the distance); cleared to 1 or, with `clear` false, drawn over what it holds.
     void begin_point_shadow(const FrameInfo& frame, std::uint32_t cube, std::uint32_t face, bool clear);
     void end_point_shadow(const FrameInfo& frame);
+    // One rendering over `count` layers of the point shadow map from `first` (cube * kPointShadowFaces + face), where
+    // each face otherwise has its own (tile_part::kLayeredCubes): the begin_point_shadow and end_point_shadow between
+    // the two only choose the face, and the renderers draw it with their layered pipelines to point_shadow_layer.
+    // False, and nothing begun, where the device does not draw them so.
+    bool begin_point_shadow_layers(const FrameInfo& frame, std::uint32_t first, std::uint32_t count, bool clear);
+    void end_point_shadow_layers(const FrameInfo& frame);
+    // The layer of that rendering the face's draws go to; -1 where the face has a rendering of its own.
+    std::int32_t point_shadow_layer() const {
+        return point_layers_count_ ? static_cast<std::int32_t>(point_open_ - point_layers_first_) : -1;
+    }
+    // Whether the device draws the cubes in layers at all, and so whether their pipelines are made.
+    bool layered_point_shadows() const { return caps_.tile_memory; }
     // Once after a frame's cubes are drawn, copied and read back: the vertex shaders read them too (the grass and the
     // plants). The barriers above leave them to the fragment shaders alone, so no cube's vertices wait for the last's.
     void share_point_shadows(const FrameInfo& frame);
@@ -672,6 +692,8 @@ private:
     // `last`: the scene's last rendering (begin_translucent's): its multisampled colour and depth are resolved and not
     // stored, nothing reading them after it.
     void begin_scene_rendering(const FrameInfo& frame, bool load, const glm::vec4& clear_color, bool last = false);
+    // Ends the scene's rendering; `last`: nothing loads its multisampled targets again.
+    void end_scene_rendering(VkCommandBuffer cmd, bool last);
     bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
                            const DepthPass& pass = {});
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
@@ -1033,6 +1055,15 @@ private:
     std::uint32_t point_size_ = 0;
     std::uint32_t point_slots_ = 0;
     std::uint32_t point_open_ = 0; // the layer begin_point_shadow began
+    // begin_point_shadow_layers' open rendering (no layers: none), and the views made for its ranges.
+    std::uint32_t point_layers_first_ = 0, point_layers_count_ = 0;
+    struct PointRangeView {
+        std::uint32_t first, count;
+        VkImageView view;
+    };
+    std::vector<PointRangeView> point_range_views_;
+    VkImageView point_range_view(std::uint32_t first, std::uint32_t count);
+    void begin_point_rendering(VkCommandBuffer cmd, VkImageView view, std::uint32_t layers, bool clear) const;
     std::uint64_t abandoned_frames_ = 0;
     std::uint32_t point_generation_ = 0;
     // read_point_shadow's host copy of one cube, made when first needed and freed with the map.

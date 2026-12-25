@@ -11,6 +11,7 @@
 #include "app/perf_gather.h"
 #include "platform/gpu_power.h"
 #include "render/rhi.h"
+#include "render/scene_options.h"
 
 using namespace hailstone;
 using namespace std::chrono_literals;
@@ -47,6 +48,34 @@ TEST_CASE("Perf gather: the steps, the module's passes left out only with a modu
                           [](const auto& s) { return s.zone_light == render::ZoneLightForce::Off; }));
     }
     CHECK(vulkan.front().zone_light == render::ZoneLightForce::Auto);
+}
+
+TEST_CASE("Perf gather: a GPU with tile memory also gets each part of its drawing left out, right after the baseline") {
+    const auto plain = app::perf_gather_steps(false);
+    const auto tiles = app::perf_gather_steps(false, true);
+    CHECK(std::none_of(plain.begin(), plain.end(), [](const auto& s) { return s.tile_parts_off != 0; }));
+    REQUIRE(tiles.size() > render::tile_part::kNames.size() + 2);
+    CHECK(tiles[0].name == "baseline");
+    CHECK(tiles[0].tile_parts_off == 0);
+    CHECK(tiles[1].tile_parts_off == render::tile_part::kAll);
+    for (std::size_t i = 0; i < render::tile_part::kNames.size(); ++i)
+        CHECK(tiles[2 + i].tile_parts_off == render::tile_part::kNames[i].second);
+    std::set<std::string> names;
+    bool applying = false;
+    std::size_t samples = 0;
+    for (const auto& step : tiles) {
+        CHECK(names.insert(step.name).second);
+        if (step.apply) applying = true;
+        else CHECK_FALSE(applying);
+        // The sample count changes with Apply alone (client_app_perf_gather.cpp).
+        for (const auto& [option, value] : step.options)
+            if (option == "msaa") {
+                ++samples;
+                CHECK(step.apply);
+            }
+    }
+    CHECK(samples == 4);
+    CHECK(tiles.size() == plain.size() + render::tile_part::kNames.size() + 2 + samples);
 }
 
 TEST_CASE("Perf gather: a turned-over option goes off where it was on, else to its step's value") {

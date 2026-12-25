@@ -83,6 +83,8 @@ public:
     std::vector<HeapUse> heap_use() const;
     bool memory_budget() const;
     bool timestamp_capable() const;
+    // Whether the scene is drawn for a GPU with tile memory (DeviceCaps::tile_memory).
+    bool tile_memory() const;
     FrameGenStats frame_gen_stats() const;
     std::span<const GpuSection> gpu_sections() const;
     std::uint64_t gpu_sections_serial() const;

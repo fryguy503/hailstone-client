@@ -733,8 +733,12 @@ private:
     std::optional<std::uint64_t> lamp_records_frame_; // VkContext::frames_begun() of the last records written
     ActorLampSum lamp_sum_;
     ActorLampRecord lamp_record_{}; // built here, then copied into the mapped buffer (write-only memory)
+    // The opaque pass's solid parts without a discard or a sample mask (actor_solid.frag), plain and with kLampSum;
+    // made on a GPU with tile memory (DeviceCaps::tile_memory), without the scene's motion.
+    VkPipeline solid_pipelines_[2]{};
     VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline shadow_solid_pipeline_ = VK_NULL_HANDLE; // the same with no pixel shader, for parts without an alpha test
     VkPipeline silhouette_pipeline_ = VK_NULL_HANDLE; // draw_silhouette
     glm::vec3 shadow_from_{0.0f};
     float shadow_reach_ = 0.0f;
@@ -742,6 +746,7 @@ private:
     bool pose_sun_ = true;
     PointShadowReach pose_points_;
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline point_shadow_layer_pipeline_ = VK_NULL_HANDLE; // the same where one rendering holds several faces
 
 public:
     struct Kept {

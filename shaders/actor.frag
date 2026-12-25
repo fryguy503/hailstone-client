@@ -106,6 +106,9 @@ vec3 armor_blurred(ACTOR_MAP map, vec2 uv) {
     return textureLod(ACTOR_SAMPLED(map), uv, max(float(textureQueryLevels(ACTOR_SAMPLED(map))) - 3.0, 0.0)).rgb;
 }
 
+// HAILSTONE_SOLID (actor_solid.frag, DeviceCaps::tile_memory): the opaque parts without an alpha test, on a GPU that finds
+// the nearest solid surface before it shades. A discard or a sample mask would turn that off, so it has neither.
+
 void main() {
     uint material = uint(pc.material.z);
     bool unlit = (material & 4096u) != 0u, fogged = (material & 8192u) == 0u;
@@ -137,10 +140,13 @@ void main() {
     // An M2 batch's alpha key is times its alpha (CM2SceneRender::SetupMaterial @0x0081FE90), so a cut-out keeps its
     // shape as it fades.
     float alpha_ref = animated ? pc.material.x * surface.tint.a : pc.material.x;
-    if (!alpha_test(test_alpha, alpha_ref, pc.material.y, out_alpha)) discard;
+    bool kept = alpha_test(test_alpha, alpha_ref, pc.material.y, out_alpha);
+#ifndef HAILSTONE_SOLID
+    if (!kept) discard;
     // Multisampled, the alpha test's coverage is written as samples, never by fixed-function alpha-to-coverage: that
     // state with discard is what lost zone geometry on Radeon RX 9070 XT (coverage.glsl alpha_coverage_samples).
     gl_SampleMask[0] = kAlphaToCoverage ? alpha_coverage_samples(out_alpha, gl_FragCoord.xy) : -1;
+#endif
 #ifdef HAILSTONE_PREVIEW
     // The preview's accepted samples store alpha 1, so resolving does not square coverage.
     if (kAlphaToCoverage) out_alpha = 1.0;

@@ -22,6 +22,7 @@ struct VkDevice_T {
     id<MTLDevice> gpu = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLLibrary> library = nil;
+    id<MTLCounterSet> timestamps = nil; // set where the GPU samples its clock at the ends of an encoder's stages
     std::shared_ptr<std::atomic_bool> lost = std::make_shared<std::atomic_bool>(false);
 };
 struct VkPhysicalDevice_T : VkDevice_T {};
@@ -50,6 +51,12 @@ struct VkPipeline_T {
     const hailstone::render::metal::ShaderInfo* vertex = nullptr;
     const hailstone::render::metal::ShaderInfo* fragment = nullptr;
     const hailstone::render::metal::ShaderInfo* kernel = nullptr;
+    // A multisampled pipeline also draws over the scene's resolved targets, at one sample (single_sample): the
+    // descriptor of that state, the two vertex functions, and each state once it is made.
+    NSUInteger samples = 1;
+    MTLRenderPipelineDescriptor* single_desc = nil;
+    id<MTLFunction> functions[2]{};
+    id<MTLRenderPipelineState> single = nil, single_flipped = nil;
 };
 
 namespace hailstone::render::metal {
@@ -62,6 +69,9 @@ void install_resources();
 void install_commands();
 void install_pipelines();
 void install_descriptors();
+// A multisampled pipeline's state for one-sample targets, made at its first use where graphics() did not; nil when it
+// cannot be made.
+id<MTLRenderPipelineState> single_sample(VkDevice device, VkPipeline pipeline, bool flip);
 
 struct Bindings {
     void bind(VkPipelineBindPoint point, VkPipelineLayout, std::uint32_t first, std::uint32_t count,

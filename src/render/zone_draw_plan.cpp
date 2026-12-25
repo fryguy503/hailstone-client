@@ -122,9 +122,10 @@ void zone_point_reach(const ZoneDraw& solid, std::span<const ZoneDraw> draws, st
 }
 
 ZonePush zone_point_shadow_push(const ZoneDraw* d, std::uint32_t face, const glm::vec3& light, float radius,
-                                std::uint64_t texture_ms) {
+                                std::uint64_t texture_ms, std::uint32_t layer) {
     ZonePush pc{};
     pc.tex2.w = face;
+    pc.tex2.z = layer;
     pc.slide = glm::vec4(light, radius);
     pc.extra = glm::vec4(kPointShadowFaceScale, kPointShadowNear, 0.0f, 0.0f);
     pc.params = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
