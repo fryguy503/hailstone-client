@@ -77,15 +77,6 @@ jobs:
             echo "No compatible Metal GPU on this runner. Skipping GPU tests."
           fi
 
-      # Report the suite separately even if the drawing check failed. No game files or recorded vectors here.
-      - name: Test
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          # File lock tests reject symlinked ancestors in the system temp path.
-          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
-          export TMPDIR="$(cd "$scratch" && pwd -P)"
-          build/hailstone_tests
-
       - name: Install
         run: cmake --install build --prefix dist/hailstone
 
@@ -129,3 +120,12 @@ jobs:
           name: hailstone-macos-arm64
           path: hailstone-macos-arm64.tar
           retention-days: 14
+
+      # After the package, which a failed case does not hold back here. Report the suite separately even if the drawing check failed. No game files or recorded vectors here.
+      - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # File lock tests reject symlinked ancestors in the system temp path.
+          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
+          export TMPDIR="$(cd "$scratch" && pwd -P)"
+          build/hailstone_tests
