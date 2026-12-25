@@ -1122,17 +1122,20 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
     // constant_id 1: the scene's samples, which a level of detail's fade shares out (lighting.glsl lod_fade_samples).
     // constant_id 2 and 3: zone.frag's kLightOnly and kLightFetched (the light pass, create_light_pipelines).
+    // constant_id 4: kGroundRings, in the build for tile memory (shaders/ground_rings.glsl).
     struct Spec {
         VkBool32 coverage = VK_FALSE;
         std::int32_t samples = 1;
         VkBool32 light_only = VK_FALSE;
         VkBool32 light_fetched = VK_FALSE;
+        std::int32_t ground_rings = 0;
     } spec_value;
     spec_value.samples = static_cast<std::int32_t>(vk_.scene_samples());
     const VkSpecializationMapEntry spec_entries[] = {{0, offsetof(Spec, coverage), sizeof(VkBool32)},
                                                      {1, offsetof(Spec, samples), sizeof(std::int32_t)},
                                                      {2, offsetof(Spec, light_only), sizeof(VkBool32)},
-                                                     {3, offsetof(Spec, light_fetched), sizeof(VkBool32)}};
+                                                     {3, offsetof(Spec, light_fetched), sizeof(VkBool32)},
+                                                     {4, offsetof(Spec, ground_rings), sizeof(std::int32_t)}};
     VkSpecializationInfo spec{static_cast<std::uint32_t>(std::size(spec_entries)), spec_entries, sizeof(Spec),
                               &spec_value};
     stages[1].pSpecializationInfo = &spec;
@@ -1165,7 +1168,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     // It has no motion outputs and cannot change coverage. Keep the ordinary pipeline for all other draws.
     std::optional<PipelineShader> solid;
     if (!vk_.scene_motion()) {
-        const auto path = shader_dir / "zone_light.frag.spv";
+        const auto path = scene_shader(vk_, shader_dir, "zone_light.frag.spv");
         std::error_code error;
         if (std::filesystem::exists(path, error)) solid.emplace(d, path);
     }
@@ -1179,6 +1182,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
 
     for (int pass = 0; pass < 3; ++pass) {
         spec_value.coverage = pass == 0 ? coverage : VK_FALSE;
+        spec_value.ground_rings = pass == 0 ? 1 : pass == 1 ? 2 : 0;
         ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         dss.depthTestEnable = VK_TRUE;
@@ -1230,6 +1234,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     if (depth_prepass_built_) {
         // Both pipelines take the opaque pass's coverage, so an edge covers the same samples in each.
         spec_value.coverage = coverage;
+        spec_value.ground_rings = 1;
         ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineColorBlendAttachmentState ba{};
         // The depth-only pass writes nothing; the colour pass over it writes the opaque pass's motion.

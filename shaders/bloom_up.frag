@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Bloom, the way up: the smaller level, spread by a 3 x 3 tent, added onto this one (the pipeline blends ONE, ONE).
 
@@ -12,13 +13,6 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) out vec4 o_color;
 
-void main() {
-    vec2 uv = gl_FragCoord.xy * pc.target;
-    vec2 t = pc.texel;
-    vec3 c = texture(source, uv).rgb * 4.0;
-    c += (texture(source, uv + vec2(-t.x, 0.0)).rgb + texture(source, uv + vec2(t.x, 0.0)).rgb +
-          texture(source, uv + vec2(0.0, -t.y)).rgb + texture(source, uv + vec2(0.0, t.y)).rgb) * 2.0;
-    c += texture(source, uv - t).rgb + texture(source, uv + t).rgb + texture(source, uv + vec2(t.x, -t.y)).rgb +
-         texture(source, uv + vec2(-t.x, t.y)).rgb;
-    o_color = vec4(c / 16.0, 1.0);
-}
+#include "bloom_filter.glsl"
+
+void main() { o_color = vec4(bloom_spread(gl_FragCoord.xy * pc.target, pc.texel), 1.0); }

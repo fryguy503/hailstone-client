@@ -1106,7 +1106,16 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                 if (flora_renderer) flora_drawn = flora_renderer->draw(*f, vp, camera.position, t, frame_lighting, true);
                 vk.gpu_mark(*f, "flora");
             };
-            const auto snapshot = [&] { vk.begin_translucent(*f); };
+            const auto snapshot = [&] {
+                // As the client: whether anything reads the copies.
+                if (opts.modern)
+                    f->snapshot_unread =
+                        f->depth_only_snapshot && frame_lighting.detail.y <= 0.5f &&
+                        !(fire_renderer && render::any_fire_in_view(opts.fires, vp, camera.position, 1500.0f)) &&
+                        !(zone_particles && zone_particles->in_view(vp)) && !(bolt_renderer && !bolt_pieces.empty()) &&
+                        !(fx_renderer && render::particles_in_view(*fx_particles, vp));
+                vk.begin_translucent(*f);
+            };
             const auto translucent = [&] {
                 if (!opts.modern) return;
                 if (crowd) {

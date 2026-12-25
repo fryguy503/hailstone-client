@@ -20,6 +20,7 @@
 
 #include "platform/window_vulkan.h"
 #include "render/ao_view.h"
+#include "render/bloom_compute.h"
 #include "render/scene_options.h"
 #include "render/device_status.h"
 #include "render/render_quality.h"
@@ -37,6 +38,7 @@
 #include "render/post_settings.h"
 #include "render/readback.h"
 #include "render/retire_queue.h"
+#include "render/rhi.h"
 #include "render/scene_helpers.h"
 #include "render/shadows.h"
 #include "render/smaa.h"
@@ -161,6 +163,9 @@ struct FrameInfo {
     // Set before begin_scene only when begin_translucent will run and no
     // water reads the opaque colour. Keep the MSAA samples until then.
     bool depth_only_snapshot = false;
+    // Set before begin_translucent when nothing drawn after it reads the copies: no water, flame, particle or spell in
+    // view. A GPU with tile memory then goes on without the split (tile_part::kMergedPasses).
+    bool snapshot_unread = false;
 };
 
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
@@ -295,6 +300,17 @@ public:
     // it is drawn without the temporal upscaler (FSR 1 below a render scale of 1) and the history is dropped. Call
     // before begin_overlay.
     void set_temporal_view(const glm::mat4& view, const glm::mat4& proj) { temporal_view_ = TemporalView{view, proj}; }
+    // The target rings the ground's own shaders paint in this frame (shaders/ground_rings.glsl), in place of
+    // TargetRingRenderer and the split it needs. Call before begin_scene, each frame that has any. False, and none are
+    // painted, where those shaders are not built for it or there are too many.
+    static constexpr std::size_t kMaxGroundRings = 6;
+    bool set_ground_rings(std::span<const rhi::Ring> rings) {
+        ground_ring_count_ = 0;
+        if (scene_motion() || rings.size() > kMaxGroundRings || !draws_tile_part(tile_part::kMergedPasses)) return false;
+        std::ranges::copy(rings, ground_rings_.begin());
+        ground_ring_count_ = rings.size();
+        return true;
+    }
     // A fixed frame time for FSR 3.1 in place of the wall clock's (the viewer's --frame-dt).
     void set_temporal_frame_seconds(float seconds) { temporal_frame_seconds_ = seconds; }
     // Drops the history at the next frame: what it holds is no longer on the screen (a new zone).
@@ -603,16 +619,20 @@ private:
     static constexpr VkFormat kSmaaWeightsFormat = VK_FORMAT_R8G8B8A8_UNORM;
     std::array<VkFormat, 3> scene_color_formats_{kSceneFormat, kMotionFormat, kReactiveFormat};
     // The temporal block the scene shaders read (shadow_set() binding 5, shaders/motion.glsl), written into the
-    // frame's commands by begin_scene.
+    // frame's commands by begin_scene. Its end is the ground's rings (shaders/ground_rings.glsl).
     struct TemporalBlock {
         glm::mat4 view_proj{1.0f};      // this frame's, unjittered
         glm::mat4 prev_view_proj{1.0f}; // the last frame's, unjittered (this frame's when there is no history)
         glm::vec4 info{0.0f};           // x: 1 when the motion attachments are drawn
+        glm::vec4 ring_info{0.0f};      // x: how many rings
+        std::array<rhi::Ring, kMaxGroundRings> rings{};
     };
+    std::array<rhi::Ring, kMaxGroundRings> ground_rings_{};
+    std::size_t ground_ring_count_ = 0;  // set_ground_rings', this frame's
+    bool ground_rings_written_ = false;  // the block holds rings: a frame without any clears it
     VkBuffer temporal_buffer_ = VK_NULL_HANDLE;
     VmaAllocation temporal_alloc_ = VK_NULL_HANDLE;
     void write_temporal_block(VkCommandBuffer cmd);
-    static constexpr std::uint32_t kBloomLevels = 6; // 1/2 .. 1/64 of the screen
 
     struct Readback {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -666,7 +686,11 @@ private:
     void create_post_pipeline(const std::filesystem::path& shader_dir);
     void write_post_descriptors();
     void destroy_post_pipeline();
-    void draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y);
+    // `fused`: the fog alone is made; the final pass and the bloom lay it over what they read. Returns the view depth
+    // up to which nothing is fogged.
+    float draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y, bool fused);
+    // The final pass's shader: on a GPU with tile memory the one that can lay the zone's fog over the scene.
+    const char* post_shader() const;
     void draw_bloom(VkCommandBuffer cmd);
     // The sky cover, then the march over it (shaders/sky_cover.frag, sun_shafts.frag); the depth readable.
     void draw_sun_shafts(VkCommandBuffer cmd, const SunShafts& shafts);
@@ -997,6 +1021,7 @@ private:
     VkPipelineLayout bloom_layout_ = VK_NULL_HANDLE;
     VkPipeline bloom_down_pipeline_ = VK_NULL_HANDLE;
     VkPipeline bloom_up_pipeline_ = VK_NULL_HANDLE;
+    std::unique_ptr<BloomCompute> bloom_compute_; // on a GPU with tile memory (tile_part::kMergedPasses)
     std::uint32_t post_frame_ = 0; // the dither's frame index
     // FSR 1 (upscaling()): post.frag into upscale_source_, fsr_easu.frag up into upscaled_, fsr_rcas.frag into the
     // swapchain; the two read through the AO's set layout.

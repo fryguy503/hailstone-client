@@ -1885,8 +1885,12 @@ private:
     // on the world depth snapshot after opaque characters and before begin_translucent.
     void make_target_ring_renderer();
     void add_target_rings(render::TargetRingBatch& batch, double seconds);
-    void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
-                          double seconds);
+    // This frame's rings into frame_rings_; false: none show. Once a frame: it advances their turn.
+    bool collect_target_rings(bool in_game, double seconds);
+    // Hands frame_rings_ to the ground's own shaders where they can paint them whole (VkContext::set_ground_rings).
+    bool ground_paints_rings(render::VkContext& vk);
+    void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern);
+    render::TargetRingBatch frame_rings_;
     // Direct3D 12's: this frame's rings for the module (rhi::Rings) into portable_rings_, or null when none show.
     // The world's depth is copied before draw `world_end` and the rings drawn before draw `draw_at` (indices into the
     // frame's draws as submitted).

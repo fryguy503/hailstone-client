@@ -61,6 +61,8 @@ public:
     void request_textures();
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
+    // Whether any particle shows in the modern stream (render::particles_in_view).
+    bool in_view(const glm::mat4& view_proj) const;
     // The renderer module's: the glows as draws (render::PortableParticles::append). Submit them before the next.
     void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern,
                 render::PortableParticleFrame* frame = nullptr);

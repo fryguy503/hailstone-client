@@ -62,6 +62,11 @@ layout(location = 2) out float o_reactive; // the blended and additive passes'
 
 #include "equipment_surface.glsl"
 
+#ifdef HAILSTONE_TILE
+#define GROUND_RINGS_SET 1
+#include "ground_rings.glsl"
+#endif
+
 // What a classic result is stored as: linear, as the Vulkan scene takes it; the Direct3D 12 module's classic scene holds
 // display values (lighting.glsl classic_output), so there it stays as it is.
 #ifdef HAILSTONE_DISPLAY_CLASSIC
@@ -197,6 +202,10 @@ void main() {
         vec3 marker = placement == 1u ? vec3(0.04, 0.8, 0.16) : vec3(0.85, 0.035, 0.02);
         color = mix(color, marker, 0.6);
     }
+#ifdef HAILSTONE_TILE
+    color = with_ground_rings(color, v_world, pc.camera_pos.xyz, lighting.params.x > 0.5 ? lighting.haze : vec4(0.0),
+                              false);
+#endif
     o_color = vec4(color, out_alpha);
 #ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);

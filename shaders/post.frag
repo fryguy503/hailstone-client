@@ -12,6 +12,10 @@ layout(set = 0, binding = 3) uniform sampler2D bloom_map; // shaders/bloom_up.fr
 layout(set = 0, binding = 6) uniform sampler2D shafts_map; // shaders/sun_shafts.frag, quarter size
 #endif
 
+#ifdef HAILSTONE_FUSED_FOG
+layout(set = 0, binding = 7) uniform sampler2D fog; // shaders/zone_fog.frag, half size
+#endif
+
 layout(push_constant) uniform Push {
     float exposure; // linear scale
     uint tonemap;   // 0 none, 1 AgX, 2 ACES, 3 soft (render::Tonemap)
@@ -20,7 +24,7 @@ layout(push_constant) uniform Push {
     vec4 depth;     // view depth = y / (d + x); z: the AO's strength; w: the far plane
     vec4 grade;     // brightness, contrast, gamma (render/vk_context.h SceneOptions); w: the bloom's share
     vec4 sun;       // the shafts (render/vk_context.h SunShafts): the sun's UV, strength (0 none)
-    vec4 sun_color; // their light, linear
+    vec4 sun_color; // their light, linear; w: the view depth from which kFog lays the zone's fog over
     vec4 offset;    // the scene's place on the image (xy, pixels; /viewport), tan half field of view (zw)
     vec4 mood;      // the colour grade (render/atmosphere.h ColorGrade): rgb a tint before the tonemap, w saturation
     uvec4 zone_effects;
@@ -35,6 +39,7 @@ const uint kLightingPlus = 32u;
 const uint kBlur = 16u;
 const uint kAoTerm = 128u; // the viewer's --ao-term: the filtered AO term alone
 const uint kAoHalf = 64u; // the AO image is half size (display.ao_half)
+const uint kFog = 256u; // the zone's fog is laid over here (post_fused.frag alone)
 
 #include "ao_blur.glsl"
 #include "classic_light.glsl"
@@ -155,6 +160,10 @@ vec3 zone_color_effects(vec3 color) {
 
 #include "indirect.glsl"
 
+#ifdef HAILSTONE_FUSED_FOG
+#include "zone_fog_over.glsl"
+#endif
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy - pc.offset.xy);
     if ((pc.flags & kAoTerm) != 0u) {
@@ -187,6 +196,13 @@ void main() {
             c = sum / 7.0;
         }
     }
+#ifdef HAILSTONE_FUSED_FOG
+    // On the pixel instead of in a pass over the scene (zone_fog_up.frag), which would read and write all of it.
+    if ((pc.flags & kFog) != 0u) {
+        vec4 over = zone_fog_over(p, vec3(pc.depth.xy, pc.sun_color.w));
+        c = c * over.a + over.rgb;
+    }
+#endif
     // (Under the temporal upscaler temporal_prep.frag applied it, at the scene's size, and kAo is not set.)
     if ((pc.flags & kAo) != 0u) {
         float d = texelFetch(depth_map, p, 0).r;

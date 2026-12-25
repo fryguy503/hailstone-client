@@ -38,6 +38,10 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky_scatter.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_mask.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_fog_span.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_fog_over.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/bloom_filter.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ring_look.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_rings.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reactive.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/coverage.glsl
@@ -73,6 +77,10 @@ set(HAILSTONE_MOTION_STAGES
     flora.vert flora.frag lawn.vert lawn.frag fire.frag precipitation.frag particle.frag
     spell_fx.frag target_ring.frag world_decal.frag world_geometry.frag)
 
+# These once more for a GPU with tile memory (docs/graphics.md "Tile memory"), as tile_<name>.spv; render/scene_shader.h
+# chooses them, so the other GPUs' code stays as it is. Not with the motion targets.
+set(HAILSTONE_TILE_STAGES zone.frag object.frag)
+
 function(hailstone_compile_shader name src)
   set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
   hailstone_shader_check(${src} ${out})
@@ -100,6 +108,10 @@ function(hailstone_add_shaders target)
     if(name IN_LIST HAILSTONE_MOTION_STAGES)
       hailstone_compile_shader(motion_${name} ${src} -DHAILSTONE_SCENE_MOTION=1)
       list(APPEND outputs ${HAILSTONE_SHADER_OUT}/motion_${name}.spv)
+    endif()
+    if(name IN_LIST HAILSTONE_TILE_STAGES)
+      hailstone_compile_shader(tile_${name} ${src} -DHAILSTONE_TILE=1)
+      list(APPEND outputs ${HAILSTONE_SHADER_OUT}/tile_${name}.spv)
     endif()
   endforeach()
   add_custom_target(${target} DEPENDS ${outputs})

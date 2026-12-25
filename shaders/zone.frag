@@ -94,6 +94,11 @@ layout(location = 2) out float o_reactive; // the blended and additive passes' (
 layout(constant_id = 2) const bool kLightOnly = false;
 layout(constant_id = 3) const bool kLightFetched = false;
 
+#ifdef HAILSTONE_TILE
+#define GROUND_RINGS_SET 2
+#include "ground_rings.glsl"
+#endif
+
 const uint kUnlit = 1u;
 const uint kNoFog = 2u;
 const uint kWaterSurface = 8u; // render/zone_renderer.h Liquid
@@ -1531,6 +1536,10 @@ void main() {
             color = classic_ground_layers(color, layer_light, (flags & kNoFog) == 0u, strongest_layer);
         }
     }
+#ifdef HAILSTONE_TILE
+    color = with_ground_rings(color, v_world, scene.camera_pos.xyz, g_modern ? scene.haze : vec4(0.0),
+                              mode == 1u || mode == 6u); // terrain overlays, and the regions' details
+#endif
     o_color = vec4(color, out_alpha);
 #ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);

@@ -362,7 +362,7 @@ Apple's GPUs draw a rendering tile by tile in memory on the chip. Three things f
 samples cost memory traffic only when a rendering stores or loads them, a solid surface hides what is behind it before
 anything is shaded (but only with a pixel shader that neither discards nor writes a sample mask), and every rendering has
 a price of its own. `DeviceCaps::tile_memory` (Metal's module; any GPU with `HAILSTONE_GPU_FALLBACKS=tile-memory`, but
-for the first part) draws for that, in four parts (`render/scene_options.h` `tile_part`):
+for the first part) draws for that, in five parts (`render/scene_options.h` `tile_part`):
 
 | Part | What it does |
 | --- | --- |
@@ -370,11 +370,21 @@ for the first part) draws for that, in four parts (`render/scene_options.h` `til
 | `solid_shaders` | Characters' and objects' parts without an alpha test use builds of their shaders without discard and sample mask (`actor_solid.frag`, `object_solid.frag`), and none at all into the shadow maps. They are drawn first, then the parts with an alpha test. Not with the scene's motion (TAA, FSR 3.1), nor, for objects, under the isometric camera's cut. |
 | `cutout_prepass` | With MSAA, the depth pre-pass is left to the zone's cut-outs (`zone_cutout_prepass`): their depth, the solid ground, then their colour. The depth comes first because a discard has the GPU shade the ground waiting under it, hidden or not. With one sample the whole pre-pass stays. |
 | `layered_cubes` | The faces of the lamps' shadow cubes drawn in a frame are one rendering with a layer a face (`VkContext::begin_point_shadow_layers`, `*_point_shadow_layer.vert`), not one each. The live cubes' copies of their caches all come before it. |
+| `merged_passes` | Fewer renderings, for each one stores and loads the whole screen (a split of the scene at 4K costs 200 to 260 MB with one sample). The zone's edge fog is laid over the scene inside the final pass (`post_fused.frag`), not in one of its own. The bloom's six small steps are compute (`render/bloom_compute.h`), without renderings. The target ring is painted by the ground's own shaders, and the scene's last split is left out where nobody reads what it copies (both below). |
 
 Whatever the parts, a multisampled rendering that is split decides what it stores at its end (`render/metal/sample_pass.h`):
-the samples only if the next rendering loads them, a colour resolve only if someone reads it. The one split left with
-MSAA is before the target ring and scripts' decals (`begin_depth_projectors`: "world before projectors"), which need the
-ground's depth without the characters.
+the samples only if the next rendering loads them, a colour resolve only if someone reads it.
+
+The scene is split where a later draw reads its depth or colour, which `merged_passes` avoids as far as it can:
+
+- The target ring needs the ground's depth without the characters (`begin_depth_projectors`: "world before
+  projectors"). Instead the zone's and objects' opaque shaders paint it on the pixel at hand
+  (`shaders/ground_rings.glsl`, `VkContext::set_ground_rings`; the builds `tile_zone.frag` and `tile_object.frag`). The
+  client asks first whether all of the ring lies on drawn ground near the feet (`ring_on_ground`). Over a ledge, in the
+  air or in deep water, with **Target Ring Through Models**, with a plugin's decals in the world, in the classic
+  lighting and under a temporal upscaler (TAA, FSR 3.1) it stays the decal, with its split.
+- Water, flames, particles and spells' bolts read the copies of `begin_translucent`. With none of them in view
+  (`FrameInfo::snapshot_unread`) the scene goes on without that split; MSAA then stays on for what is see-through too.
 
 `/debug_tile_memory` switches the parts off and on in play, and `/debug_perf_gather` measures the frame without each
 (docs/dev-ui.md). `tests/renderer_module_test.cpp` draws a room without them and with each and compares the pictures;
@@ -2430,7 +2440,8 @@ Hailstone's own (the original turns four UV-animated circles).
 The ring shares the world decals' depth snapshot (`VkContext::begin_depth_projectors`), taken after the zone
 depth and opaque objects, before characters and spawn boxes. Direct3D 12 takes its own copy at the same place and
 draws the ring with the same shaders ("Direct3D 12" above); there it goes after every solid draw, before anything
-blended. A surface less than 60 degrees from level within
+blended. With Metal the ground mostly paints the ring itself, without the snapshot ("Tile memory" above); the look is
+one file for both (`shaders/ring_look.glsl`). A surface less than 60 degrees from level within
 1 + 0.6 radii above or below the feet takes the ring, so it follows slopes and steps.
 
 After opaque characters and spawn boxes, the ring tests its projected depth against the live depth buffer.

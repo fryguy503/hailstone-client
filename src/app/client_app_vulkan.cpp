@@ -360,8 +360,13 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                                                fires_in_mirror);
         }
     };
+    // Before the scene begins: where the ground can paint the rings itself, it does.
+    bool rings = false;
+    const bool world_decals = world_decal_renderer_ && automation_ && !automation_->world_decals().empty();
     const auto begin = [&] {
         if (scene) {
+            rings = collect_target_rings(in_game, t) && target_ring_renderer_;
+            if (rings && modern && !world_decals && ground_paints_rings(vk_)) rings = false;
             const bool distant = in_game && modern && outdoor && horizon_hills_ &&
                                  (!sky_renderer_ || sky_renderer_->has_atmosphere());
             if (zone_renderer_) zone_renderer_->set_distant(distant);
@@ -454,7 +459,6 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         const bool blends_background = zone_renderer_ && zone_renderer_->opaque_blends_background();
         const bool background_after_prepass =
             prepass && zone_renderer_ && zone_renderer_->background_after_prepass();
-        const bool world_decals = world_decal_renderer_ && automation_ && !automation_->world_decals().empty();
         const bool silhouette = actor_renderer_ && in_game && iso() && iso_silhouette_;
         // Over the depth pre-pass the zone is coloured after the opaque objects, characters and spawn boxes:
         // where they cover it, its equal test fails and it is not shaded (ZoneRenderer::colour_after_opaque). Not
@@ -479,7 +483,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         };
         // Worker jobs may still refer to these after the pass that queued them has returned.
         const std::unordered_set<std::uint32_t>* modelled = nullptr;
-        bool world_triangles = false, rings = false, spline_lines = false;
+        bool world_triangles = false, spline_lines = false;
         const render::SceneLighting* particle_lighting = modern ? &frame_lighting_ : nullptr;
         const auto depth = [&] {
             if (zone_renderer_) {
@@ -531,8 +535,6 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             lap.mark(section);
             scene_mark(*f, "objects");
             world_triangles = in_game && record_world_geometry(vp);
-            rings = in_game && ui_.visible() && target_ring_renderer_ &&
-                               (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown));
             // Copy opaque world depth before characters or particles can become decal receivers.
             if (world_decals || rings) {
                 rec.flush(*f);
@@ -589,19 +591,26 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         const auto markers = [&] {
             // Project onto the world snapshot, testing against the live depth including actors and spawn boxes.
             // Water and particles need their own, later snapshot. Blended character parts then cover the ring.
-            if (rings) {
+            if (rings)
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
-                    draw_target_ring(fr, vp, lit.far_plane, modern, t);
+                    draw_target_ring(fr, vp, lit.far_plane, modern);
                 });
-            } else if (in_game && ui_.visible()) {
-                ring_target_ = 0;
-                ring_last_seconds_ = t;
-            }
         };
         const auto snapshot = [&] {
             lap.begin("scene record (opaque)");
             rec.flush(*f); // the opaque world, before its copies are taken
             lap.mark("scene record (opaque)");
+            // What reads the copies: water, the flames, the particles and the spells' bolts.
+            if (modern && vk_.draws_tile_part(render::tile_part::kMergedPasses))
+                f->snapshot_unread =
+                    f->depth_only_snapshot && frame_lighting_.detail.y <= 0.5f && // (world effects: the air's motes)
+                    !(fire_renderer_ && render::any_fire_in_view(frame_fire_list_, vp, camera_.position,
+                                                                 std::min(lit.far_plane, 1500.0f))) &&
+                    !(zone_particles_ && zone_particles_->in_view(vp)) &&
+                    !(switch_particles_ && in_game && switch_particles_->in_view(vp)) &&
+                    !(spell_bolts_ && in_game && spell_bolts_->shows()) &&
+                    !(actor_emitters_ && actor_emitters_->in_view(vp)) && !(actor_glows_ && actor_glows_->in_view(vp)) &&
+                    !(spell_particles_ && in_game && spell_particles_->in_view(vp));
             vk_.begin_translucent(*f);
         };
         const auto foliage = [&] {

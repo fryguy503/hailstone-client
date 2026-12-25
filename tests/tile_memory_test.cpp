@@ -149,8 +149,12 @@ TEST_CASE("Tile memory: the solid and layered shaders are variants of the scene'
     CHECK(cmake.find("object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1") != std::string::npos);
     CHECK(cmake.find("hailstone_add_point_shadow_layer_shaders(hailstone_point_shadow_layer_shaders)") !=
           std::string::npos);
+    for (const char* variant : {"post_fused.frag shaders/post.frag", "bloom_down.comp shaders/bloom.comp",
+                                "bloom_up.comp shaders/bloom.comp", "tile_zone_light.frag shaders/zone.frag"})
+        CHECK(cmake.find(variant) != std::string::npos);
     const auto metal = read_source("cmake/MetalShaders.cmake");
-    for (const char* group : {"actor_solid", "object_solid", "point_shadow_layer"})
+    for (const char* group : {"actor_solid", "object_solid", "point_shadow_layer", "post_fused", "bloom_down",
+                              "bloom_up", "tile_zone_light"})
         CHECK(metal.find(group) != std::string::npos);
     for (const char* name : {"actor.frag", "object.frag"}) {
         INFO(name);

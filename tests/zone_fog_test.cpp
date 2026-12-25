@@ -179,12 +179,12 @@ TEST_CASE("zone fog: the upsample keeps a near edge off far fogged land") {
 }
 
 TEST_CASE("zone fog: the upsample shader's tolerance is render::kZoneFogUpTolerance") {
-    std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/shaders/zone_fog_up.frag"), std::ios::binary);
+    std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/shaders/zone_fog_over.glsl"), std::ios::binary);
     REQUIRE(in);
     const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    const auto at = text.find("const float kTolerance = ");
+    const auto at = text.find("const float kFogTolerance = ");
     REQUIRE(at != std::string::npos);
-    CHECK(std::stof(text.substr(at + 25)) == doctest::Approx(render::kZoneFogUpTolerance));
+    CHECK(std::stof(text.substr(at + 28)) == doctest::Approx(render::kZoneFogUpTolerance));
 }
 
 namespace {

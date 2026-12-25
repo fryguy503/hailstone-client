@@ -97,7 +97,8 @@ hailstone_shader_text(lighting lighting.glsl shadow_filter.glsl classic_light.gl
 # The zone (zone_passes.inc), with lighting.glsl in front of the two that start from it.
 hailstone_shader_text(zone_vert zone.vert detail_fade.glsl zone_motion.glsl VULKAN SKIP lighting.glsl motion.glsl)
 hailstone_shader_text(zone_frag zone.frag coverage.glsl sample_coverage.glsl weather.glsl puddle_cover.glsl zone_surface.glsl detail_fade.glsl
-                      zone_textures.glsl light_grid.glsl VULKAN PARTS SKIP lighting.glsl motion.glsl texture_indexing.glsl)
+                      zone_textures.glsl light_grid.glsl VULKAN PARTS SKIP lighting.glsl motion.glsl texture_indexing.glsl
+                      ground_rings.glsl)
 hailstone_shader_text(zone_depth zone_depth.frag coverage.glsl sample_coverage.glsl zone_textures.glsl VULKAN
                       SKIP lighting.glsl texture_indexing.glsl)
 hailstone_shader_text(zone_shadow_vert zone_shadow.vert zone_motion.glsl VULKAN SKIP lighting.glsl)
@@ -110,7 +111,7 @@ hailstone_shader_text(zone_mirror_frag zone_mirror.frag zone_textures.glsl VULKA
 hailstone_shader_text(object_vert object.vert VULKAN SKIP motion.glsl)
 hailstone_shader_text(object_frag object.frag coverage.glsl sample_coverage.glsl weather.glsl puddle_cover.glsl zone_surface.glsl
                       object_textures.glsl light_grid.glsl local_light.glsl equipment_surface.glsl VULKAN PARTS
-                      SKIP lighting.glsl motion.glsl texture_indexing.glsl)
+                      SKIP lighting.glsl motion.glsl texture_indexing.glsl ground_rings.glsl)
 hailstone_shader_text(object_shadow_vert object_shadow.vert VULKAN)
 hailstone_shader_text(object_shadow_frag object_shadow.frag object_textures.glsl VULKAN SKIP texture_indexing.glsl)
 hailstone_shader_text(object_point_shadow_vert object_point_shadow.vert VULKAN SKIP lighting.glsl)
@@ -138,7 +139,7 @@ hailstone_shader_text(flora_frag flora.frag blade_shadow.glsl VULKAN SKIP lighti
 hailstone_shader_text(lawn_vert lawn.vert lawn_shape.glsl VULKAN SKIP lighting.glsl motion.glsl)
 hailstone_shader_text(lawn_frag lawn.frag blade_shadow.glsl VULKAN SKIP lighting.glsl motion.glsl)
 hailstone_shader_text(ring_vert target_ring.vert VULKAN)
-hailstone_shader_text(ring_frag target_ring.frag VULKAN SKIP reactive.glsl)
+hailstone_shader_text(ring_frag target_ring.frag ring_look.glsl VULKAN SKIP reactive.glsl)
 hailstone_shader_text(particle_vert particle.vert VULKAN)
 hailstone_shader_text(particle_frag particle.frag preview_alpha.glsl VULKAN SKIP lighting.glsl texture_indexing.glsl reactive.glsl)
 # The sky, its clouds and the passes after the scene.
@@ -148,11 +149,12 @@ hailstone_shader_text(clouds clouds.comp VULKAN SKIP cloud_mask.glsl)
 hailstone_shader_text(cloud_noise cloud_noise.comp VULKAN)
 hailstone_shader_text(reverse rhi_reverse.frag VULKAN)
 hailstone_shader_text(ao ao.frag ao_kernel.glsl ao_depth_mips.glsl ao_half.glsl ao_pack.glsl VULKAN)
-hailstone_shader_text(post post.frag ao_blur.glsl ao_half.glsl ao_pack.glsl classic_light.glsl indirect.glsl VULKAN)
+hailstone_shader_text(post post.frag ao_blur.glsl ao_half.glsl ao_pack.glsl classic_light.glsl indirect.glsl VULKAN
+                      SKIP zone_fog_over.glsl)
 hailstone_shader_text(zone_fog zone_fog.frag zone_fog_span.glsl VULKAN)
-hailstone_shader_text(zone_fog_up zone_fog_up.frag VULKAN)
-hailstone_shader_text(bloom_down bloom_down.frag VULKAN)
-hailstone_shader_text(bloom_up bloom_up.frag VULKAN)
+hailstone_shader_text(zone_fog_up zone_fog_up.frag zone_fog_over.glsl VULKAN)
+hailstone_shader_text(bloom_down bloom_down.frag bloom_filter.glsl VULKAN)
+hailstone_shader_text(bloom_up bloom_up.frag bloom_filter.glsl VULKAN)
 hailstone_shader_text(smaa_common smaa_common.glsl ../third_party/smaa/SMAA.hlsl VULKAN)
 hailstone_shader_text(smaa_edges smaa_edges.frag VULKAN SKIP smaa_common.glsl)
 hailstone_shader_text(smaa_weights smaa_weights.frag VULKAN SKIP smaa_common.glsl)

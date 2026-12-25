@@ -199,4 +199,8 @@ void ZoneParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_p
                         modern, true);
 }
 
+bool ZoneParticles::in_view(const glm::mat4& view_proj) const {
+    return renderer_ && render::particles_in_view(particles_, view_proj, flame_);
+}
+
 } // namespace hailstone::app
