@@ -212,9 +212,10 @@ inline bool zone_in_prepass_round(const ZoneDraw& d, bool solid, bool cut, bool 
 // equal and writes no depth, so what covers the zone fails the test and is not shaded. Not where the details blend
 // over the background (zone_blends_background): they write no depth, and an object behind one would gain its blend.
 inline bool zone_colour_after_opaque(bool prepass, bool blends_background) { return prepass && !blends_background; }
-// Whether the pre-pass is left to the cut-outs, inside the opaque phase: solid ground first, writing its own depth, then
-// the cut-outs' depth and their colour over it. A GPU with tile memory finds the nearest solid surface without help
-// (`tile_part`: DeviceCaps::tile_memory, tile_part::kCutoutPrepass), so a pre-pass of the ground only draws it twice.
+// Whether the pre-pass is left to the cut-outs: their depth, the solid ground writing its own, then the cut-outs' colour
+// tested equal. A GPU with tile memory finds the nearest solid surface without help (`tile_part`:
+// DeviceCaps::tile_memory, tile_part::kCutoutPrepass), so a pre-pass of the ground only draws it twice. The cut-outs'
+// depth comes first: a pixel shader that discards has the GPU shade what waits under it, seen in the end or not.
 // With one sample the whole pre-pass stays: the GPU culling and the clouds' mask read its depth.
 inline bool zone_cutout_prepass(bool prepass, bool tile_part, std::uint32_t samples) {
     return prepass && tile_part && samples > 1;

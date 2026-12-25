@@ -1030,7 +1030,15 @@ TEST_CASE("session loopback: send_queue_now hands the channel's and the buffer's
     // Handed over: out at once, with the clock still short of the hold.
     session->send(AppPacket(0x4243, str("now")), true);
     session->send_queue_now();
-    server.poll(false);
+    // macOS brings a datagram over the loopback a moment after its send.
+    const auto arrive = [&](std::size_t count) {
+        const auto last = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (server.received.size() < count && std::chrono::steady_clock::now() < last) {
+            server.poll(false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    arrive(first + 2);
     REQUIRE(server.received.size() == first + 2);
     CHECK(server.received[first].data == str("waits"));
     CHECK(server.received[first + 1].data == str("now"));
@@ -1047,7 +1055,7 @@ TEST_CASE("session loopback: send_queue_now hands the channel's and the buffer's
     CHECK(server.received.size() == next);
     clock.advance(std::chrono::milliseconds(1));
     session->update();
-    server.poll(false);
+    arrive(next + 1);
     REQUIRE(server.received.size() == next + 1);
     CHECK(server.received[next].data == str("again"));
 

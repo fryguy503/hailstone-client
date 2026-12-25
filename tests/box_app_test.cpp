@@ -544,8 +544,9 @@ TEST_CASE("box: the display moves the body: the box takes its motion, reports it
     CHECK(rig.box.body().display_drives());
     CHECK(conn.player_position().x == doctest::Approx(start.x + 5.0f));
     CHECK(conn.player_heading() == doctest::Approx(64.0f));
-    CHECK(MockEqServer::count(rig.server.zone_log, net::Op::Jump) == jumps + 1);
     CHECK(rig.box.own_state().speed_run == doctest::Approx(0.7f)); // (the walk animation's, for the display)
+    // (macOS brings a datagram over the loopback a moment after its send)
+    CHECK(rig.until([&] { return MockEqServer::count(rig.server.zone_log, net::Op::Jump) == jumps + 1; }));
     CHECK(rig.until([&] { return rig.server.client_updates.size() > updates; }));
     CHECK(rig.box.own_state().x == doctest::Approx(start.x + 5.0f));
     // The box's own steps leave it alone meanwhile.
