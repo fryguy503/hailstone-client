@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/log.h"
 #include "render/debug_labels.h"
 
 namespace hailstone::render::metal {
@@ -198,7 +199,7 @@ struct VkCommandBuffer_T {
                     at.endOfEncoderSampleIndex = first + 1;
                 }
                 blit = [commands blitCommandEncoderWithDescriptor:desc];
-                if (time_frame) blit.label = [NSString stringWithUTF8String:name];
+                if (time_frame || device->validation) blit.label = [NSString stringWithUTF8String:name];
             }
             if (!blit) status = VK_ERROR_DEVICE_LOST;
         }
@@ -244,7 +245,8 @@ struct VkCommandBuffer_T {
                 return false;
             }
             [render setRenderPipelineState:state];
-            [render setDepthStencilState:p->depths[p->dynamic_compare ? compare : p->compare]];
+            // None in a pass without depth, where the encoder keeps its own: always, nothing written.
+            if (auto depth = p->depths[p->dynamic_compare ? compare : p->compare]) [render setDepthStencilState:depth];
             [render setDepthBias:(p->bias ? bias : 0.0f) slopeScale:(p->bias ? slope : 0.0f)
                            clamp:(p->bias ? clamp : 0.0f)];
             dirty = false;
@@ -332,6 +334,32 @@ VkResult idle(VkDevice device) {
     }
 }
 
+id<MTLCommandBuffer> new_commands(VkDevice device) {
+    if (!device->validation) return [device->queue commandBuffer];
+    auto desc = [MTLCommandBufferDescriptor new];
+    desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+    return [device->queue commandBufferWithDescriptor:desc];
+}
+
+// Why the GPU stopped a command buffer. With validation on (new_commands) also which passes were under way.
+void log_failure(id<MTLCommandBuffer> failed) {
+    @autoreleasepool {
+        NSError* error = failed.error;
+        log::error("Metal: the GPU stopped a frame's commands: {}",
+                   error ? error.localizedDescription.UTF8String : "no reason given");
+        NSArray<id<MTLCommandBufferEncoderInfo>>* encoders = error.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+        for (id<MTLCommandBufferEncoderInfo> info in encoders) {
+            const auto state = info.errorState;
+            if (state == MTLCommandEncoderErrorStateCompleted) continue;
+            log::error("Metal: pass \"{}\" {}", info.label ? info.label.UTF8String : "without a name",
+                       state == MTLCommandEncoderErrorStateFaulted    ? "failed"
+                       : state == MTLCommandEncoderErrorStateAffected ? "was stopped by another's failure"
+                       : state == MTLCommandEncoderErrorStatePending  ? "had not begun"
+                                                                      : "ended in an unknown state");
+        }
+    }
+}
+
 // Only the last buffer signals the fence. Every buffer can report an asynchronous failure.
 VkResult submit(VkQueue queue, id<MTLCommandBuffer> commands, VkFence fence, bool time_frame = false) {
     if (!commands || queue->lost->load()) return VK_ERROR_DEVICE_LOST;
@@ -339,6 +367,7 @@ VkResult submit(VkQueue queue, id<MTLCommandBuffer> commands, VkFence fence, boo
     auto signal = fence ? fence->signal : nullptr;
     [commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         const bool failed = completed.status == MTLCommandBufferStatusError;
+        if (failed && !lost->load()) log_failure(completed); // the first tells: the rest follow from it
         if (failed || signal) {
             // Publish the elapsed time with the fence. Only the main thread
             // reads it after the wait and updates the performance window.
@@ -470,7 +499,7 @@ void install_pools() {
     vkBeginCommandBuffer = [](VkCommandBuffer cmd, const VkCommandBufferBeginInfo*) {
         if (cmd->device->lost->load()) return VK_ERROR_DEVICE_LOST;
         @autoreleasepool {
-            cmd->commands = [cmd->device->queue commandBuffer];
+            cmd->commands = new_commands(cmd->device);
             return cmd->commands ? VK_SUCCESS : VK_ERROR_DEVICE_LOST;
         }
     };
@@ -558,7 +587,7 @@ void open_encoder(VkCommandBuffer cmd, MTLRenderPassDescriptor* desc) {
         cmd->status = VK_ERROR_DEVICE_LOST;
         return;
     }
-    if (cmd->time_frame) cmd->render.label = [NSString stringWithUTF8String:name];
+    if (cmd->time_frame || cmd->device->validation) cmd->render.label = [NSString stringWithUTF8String:name];
     cmd->sample_use = SampleUse::AsBegun; // end_samples is asked of an open encoder
     id<MTLTexture> target = desc.depthAttachment.texture ? desc.depthAttachment.texture : desc.colorAttachments[0].texture;
     cmd->samples = target ? target.sampleCount : 1;
@@ -732,7 +761,7 @@ void install_bindings() {
                     times.endOfEncoderSampleIndex = at + 1;
                 }
                 cmd->compute = [cmd->commands computeCommandEncoderWithDescriptor:desc];
-                if (cmd->time_frame) cmd->compute.label = [NSString stringWithUTF8String:name];
+                if (cmd->time_frame || cmd->device->validation) cmd->compute.label = [NSString stringWithUTF8String:name];
             }
             cmd->bindings.invalidate();
         }

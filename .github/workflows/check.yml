@@ -38,19 +38,31 @@ jobs:
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() }}
         with: { path: .ccache, key: "ccache-${{ github.run_id }}" }
-      - name: Draw
+      - name: Isolate
+        if: ${{ !cancelled() }}
         run: |
-          mkdir shots
-          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/shots"
-          MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog MTL_DEBUG_LAYER_WARNING_MODE=nslog \
-            lldb --batch -o run -k "bt all" -k quit -- build/hailstone_tests -s -tc="Metal*,Renderer module*,Tile memory*" > shots/metal.log 2>&1 || failed=1
-          grep -v "SUCCESS\|^$" shots/metal.log | tail -120
-          test -z "$failed"; grep -q "Status: SUCCESS" shots/metal.log
+          mkdir -p shots
+          echo "HAILSTONE_TEST_SHADER_DIR=$PWD/build/shaders" >> "$GITHUB_ENV"; echo "HAILSTONE_TEST_PICTURES=$PWD/shots" >> "$GITHUB_ENV"
+          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_LOG=1 HAILSTONE_TEST_TIMING=metal
+          build/hailstone_tests -tc="Tile isolate" > shots/isolate.log 2>&1 || true
+          MTL_SHADER_VALIDATION=1 build/hailstone_tests -tc="Tile isolate" > shots/isolate_shader.log 2>&1 || true
+          MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog build/hailstone_tests -tc="Tile isolate" > shots/isolate_debug.log 2>&1 || true
+          grep -h "^isolate.*after\|Metal: " shots/isolate.log
+      - name: Old scene test
+        if: ${{ !cancelled() }}
+        run: |
+          HAILSTONE_TEST_LOG=1 build/hailstone_tests -tc="Metal renderer: loaded scene*" > shots/scene.log 2>&1 || true
+          tail -30 shots/scene.log
+      - name: Draw
+        if: ${{ !cancelled() }}
+        run: |
+          HAILSTONE_TEST_LOG=1 MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog \
+            lldb --batch -o run -k "bt all" -k quit -- build/hailstone_tests -tc="Metal*,Renderer module*,Tile memory*" > shots/metal.log 2>&1 || true
+          tail -40 shots/metal.log; grep -q "Status: SUCCESS" shots/metal.log
       - name: Time
         if: ${{ !cancelled() }}
         run: |
-          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_PICTURES="$PWD/shots"
-          HAILSTONE_TEST_TIMING=metal lldb --batch -o run -k bt -k quit -- build/hailstone_tests -tc="Tile timing" 2>&1 | tee shots/timing.log
+          HAILSTONE_TEST_TIMING=metal build/hailstone_tests -tc="Tile timing" 2>&1 | tee shots/timing.log
           grep -q "Status: SUCCESS" shots/timing.log
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
