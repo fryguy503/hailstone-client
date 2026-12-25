@@ -68,6 +68,7 @@ struct VkPipeline_T {
 namespace hailstone::render::metal {
 
 inline constexpr NSUInteger kVertexBase = 20;
+inline constexpr NSUInteger kVertexBuffers = 3; // the most vertex buffers a pipeline reads (the zone's)
 MTLPixelFormat pixel_format(VkFormat format);
 NSUInteger row_bytes(VkFormat format, std::uint32_t width);
 NSUInteger rows(VkFormat format, std::uint32_t height);

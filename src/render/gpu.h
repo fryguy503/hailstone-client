@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -71,6 +72,9 @@ public:
     // the staging holds one piece at a time. A zone's vertex buffer is as big as the zone's geometry, and staging
     // it whole would double that while the copy is made.
     Buffer buffer_pieces(std::span<const std::byte> data, VkBufferUsageFlags usage, std::size_t piece_bytes);
+    // The same of `size` bytes made as they are staged: `piece` gives the `n` bytes from `at`, good until its next call.
+    using Piece = std::function<std::span<const std::byte>(std::size_t at, std::size_t n)>;
+    Buffer buffer_pieces(std::size_t size, const Piece& piece, VkBufferUsageFlags usage, std::size_t piece_bytes);
 
     // The staging this batch holds (host memory the GPU has not read yet).
     std::size_t staging_bytes() const { return staged_; }

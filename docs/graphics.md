@@ -2647,6 +2647,12 @@ Plants keep the foot, bend and flutter in the same four floats that other vertic
 detail batch's bounds or an animation node. Negative w marks the latter uses. Positions, both UVs and these
 shared values stay full precision.
 
+On the GPU the array is split over two buffers of the same size together: the position, the texture coordinates and the
+four floats (`ZonePlaceVertex`, 36 bytes), and the normal, tangent, colours and second coordinates (`ZoneShadeVertex`,
+24 bytes). The shadow maps read the first alone. The depth pre-pass shares the colour pass's vertex shader, so that
+their depths are the same, and binds both. Tile-based GPUs gain the most, as they fetch a vertex's place to sort the
+triangles into tiles before they shade; on a Radeon RX 9070 XT the times did not change.
+
 Meshoptimizer reorders triangles for vertex cache reuse within each opaque chunk of at least 32 triangles, or once
 per opaque instanced draw, the ranges spread over up to 4 threads. It leaves blended and additive triangles in
 order. After the merged shadow indices are appended, one remap puts vertices in first-use order and drops unused

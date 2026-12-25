@@ -122,8 +122,8 @@ struct VkCommandBuffer_T {
     bool flip = false, clipped = false, dirty = true, raster_dirty = true;
     VkRect2D area{}, scissor{};
     VkViewport viewport{};
-    id<MTLBuffer> vertices[2]{};
-    NSUInteger vertex_offsets[2]{};
+    id<MTLBuffer> vertices[hailstone::render::metal::kVertexBuffers]{};
+    NSUInteger vertex_offsets[hailstone::render::metal::kVertexBuffers]{};
     id<MTLBuffer> staging = nil;
     NSUInteger used = 0;
     // The samples a pixel of the open render encoder's targets. What its multisampled ones store waits for the
@@ -600,7 +600,7 @@ void open_encoder(VkCommandBuffer cmd, MTLRenderPassDescriptor* desc) {
     cmd->dirty = true;
     set_viewport(cmd);
     set_scissor(cmd);
-    for (NSUInteger i = 0; i < 2; ++i)
+    for (NSUInteger i = 0; i < kVertexBuffers; ++i)
         if (cmd->vertices[i])
             [cmd->render setVertexBuffer:cmd->vertices[i] offset:cmd->vertex_offsets[i] atIndex:kVertexBase + i];
 }
@@ -690,7 +690,7 @@ void install_graphics() {
     };
     vkCmdBindVertexBuffers = [](VkCommandBuffer cmd, std::uint32_t first, std::uint32_t count, const VkBuffer* buffers,
                                 const VkDeviceSize* offsets) {
-        if (first > 2 || count > 2 - first) {
+        if (first > kVertexBuffers || count > kVertexBuffers - first) {
             cmd->status = VK_ERROR_FEATURE_NOT_PRESENT;
             return;
         }

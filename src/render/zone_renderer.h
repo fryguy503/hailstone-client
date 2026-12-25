@@ -518,7 +518,8 @@ private:
     VkPipeline lamp_pipeline_ = VK_NULL_HANDLE;
     LampShadowEntries lamp_shadows_;
     std::array<std::vector<std::uint32_t>, VkContext::kFramesInFlight> lamp_shadow_written_{};
-    Buffer vertex_buffer_;
+    Buffer vertex_buffer_;       // ZonePlaceVertex
+    Buffer shade_vertex_buffer_; // ZoneShadeVertex, the same vertices
     Buffer ground_layer_buffer_; // ZoneBuild::ground_layers
     Buffer instance_buffer_; // GpuInstance: the identity, then the instanced models' placements
     // The animated objects' moving nodes (assets/object_animation.h). Motion k (>= 1) is node motions_[k - 1].node of

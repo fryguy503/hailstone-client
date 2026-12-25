@@ -125,6 +125,22 @@ static ZoneStreamLimits texture_stream_limits(VkContext& vk) {
 }
 
 namespace {
+// One of the two buffers a zone's vertices are split into, made a staged piece at a time.
+template <typename Part>
+Buffer upload_stream(UploadBatch& upload, std::span<const ZoneGpuVertex> vertices, std::size_t budget) {
+    std::vector<Part> parts;
+    const std::size_t piece_bytes = budget / sizeof(Part) * sizeof(Part);
+    return upload.buffer_pieces(
+        vertices.size() * sizeof(Part),
+        [&](std::size_t at, std::size_t n) {
+            parts.clear();
+            parts.reserve(n / sizeof(Part));
+            for (const auto& v : vertices.subspan(at / sizeof(Part), n / sizeof(Part))) parts.emplace_back(v);
+            return std::as_bytes(std::span(parts));
+        },
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, piece_bytes);
+}
+
 constexpr unsigned kZoneTextureThreads = 4;
 constexpr std::size_t kZoneTextureGroupImages = 8;
 constexpr std::size_t kZoneTextureGroupBytes = 24u * 1024 * 1024;
@@ -346,13 +362,14 @@ void ZoneRenderer::upload(Prepared& p) {
     lamp_count_ = static_cast<std::uint32_t>(p.lamp_keys.size());
     create_lamp_shadows(light_buffers_, lamp_count_);
     create_lamp_constants(light_buffers_, lamp_count_);
-    vertex_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                          kStagingBudget);
+    vertex_buffer_ = upload_stream<ZonePlaceVertex>(upload, p.vertices, kStagingBudget);
+    shade_vertex_buffer_ = upload_stream<ZoneShadeVertex>(upload, p.vertices, kStagingBudget);
     vk_.check_device("ZoneRenderer vertex upload");
     index_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                          kStagingBudget);
     vk_.check_device("ZoneRenderer index upload");
     name_buffer(vk_.device(), vertex_buffer_.buffer, "zone vertices");
+    name_buffer(vk_.device(), shade_vertex_buffer_.buffer, "zone vertices (shading)");
     ground_layer_buffer_ =
         upload.buffer(std::as_bytes(std::span(p.ground_layers)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     name_buffer(vk_.device(), ground_layer_buffer_.buffer, "zone ground layers");
@@ -596,6 +613,7 @@ ZoneRenderer::~ZoneRenderer() {
     if (lamp_pipeline_) o.pipelines.push_back(lamp_pipeline_);
     o.layouts.push_back(lamp_layout_);
     o.buffers.push_back(vertex_buffer_);
+    o.buffers.push_back(shade_vertex_buffer_);
     o.buffers.push_back(ground_layer_buffer_);
     o.buffers.push_back(instance_buffer_);
     for (const auto& b : motion_slots_) o.buffers.push_back(b);
@@ -1075,17 +1093,18 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
 
-    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZoneGpuVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                                  {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE}};
+    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZonePlaceVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                  {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
+                                                  {2, sizeof(ZoneShadeVertex), VK_VERTEX_INPUT_RATE_VERTEX}};
     VkVertexInputAttributeDescription attrs[] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZoneGpuVertex, position)},
-        {1, 0, VK_FORMAT_R16G16_SNORM, offsetof(ZoneGpuVertex, normal)},
-        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneGpuVertex, uv)},
-        {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneGpuVertex, color)},
-        {4, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneGpuVertex, uv2)},
-        {5, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneGpuVertex, color2)},
-        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZoneGpuVertex, light_or_sway)},
-        {15, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(ZoneGpuVertex, tangent)},
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZonePlaceVertex, position)},
+        {1, 2, VK_FORMAT_R16G16_SNORM, offsetof(ZoneShadeVertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZonePlaceVertex, uv)},
+        {3, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneShadeVertex, color)},
+        {4, 2, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneShadeVertex, uv2)},
+        {5, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneShadeVertex, color2)},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZonePlaceVertex, light_or_sway)},
+        {15, 2, VK_FORMAT_R8G8B8A8_SNORM, offsetof(ZoneShadeVertex, tangent)},
         {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row)},
         {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + sizeof(glm::vec4)},
         {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + 2 * sizeof(glm::vec4)},
@@ -1095,7 +1114,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         {14, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, tint)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vi.vertexBindingDescriptionCount = 2;
+    vi.vertexBindingDescriptionCount = static_cast<std::uint32_t>(std::size(vb));
     vi.pVertexBindingDescriptions = vb;
     vi.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(std::size(attrs));
     vi.pVertexAttributeDescriptions = attrs;
@@ -1459,9 +1478,9 @@ void ZoneRenderer::prepare_reflection(const FrameInfo& frame, const glm::mat4& v
 }
 
 void ZoneRenderer::bind_geometry(VkCommandBuffer cmd) const {
-    const VkBuffer buffers[] = {vertex_buffer_.buffer, instance_buffer_.buffer};
-    const VkDeviceSize offsets[] = {0, 0};
-    vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+    const VkBuffer buffers[] = {vertex_buffer_.buffer, instance_buffer_.buffer, shade_vertex_buffer_.buffer};
+    const VkDeviceSize offsets[] = {0, 0, 0};
+    vkCmdBindVertexBuffers(cmd, 0, static_cast<std::uint32_t>(std::size(buffers)), buffers, offsets);
     vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
 }
 
@@ -2293,18 +2312,18 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
-    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZoneGpuVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZonePlaceVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                                   {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE}};
     // The light cubes track authored motions but keep the plants at rest (omit the last attribute).
     VkVertexInputAttributeDescription attrs[] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZoneGpuVertex, position)},
-        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneGpuVertex, uv)},
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZonePlaceVertex, position)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZonePlaceVertex, uv)},
         {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row)},
         {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + sizeof(glm::vec4)},
         {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + 2 * sizeof(glm::vec4)},
         // An animated part's first motion and its vertex's node (zone_motion.glsl).
         {12, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row) + sizeof(glm::vec4)},
-        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZoneGpuVertex, light_or_sway)},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZonePlaceVertex, light_or_sway)},
         {11, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};

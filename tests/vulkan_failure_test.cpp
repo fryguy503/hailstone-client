@@ -3,7 +3,9 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include "platform/paths.h"
 #include "platform/window.h"
@@ -261,6 +263,23 @@ TEST_CASE("Vulkan renderer: upload ownership, wait failure and shadow rollback"
         CHECK(batch.staging_bytes() == 0);
         single.destroy(vk.allocator());
         kept.destroy(vk.allocator());
+    }
+    SUBCASE("A buffer made piece by piece asks for each piece once, in order") {
+        render::UploadBatch batch(vk);
+        std::vector<std::byte> piece;
+        std::vector<std::pair<std::size_t, std::size_t>> asked;
+        auto target = batch.buffer_pieces(
+            40,
+            [&](std::size_t at, std::size_t n) {
+                asked.emplace_back(at, n);
+                piece.assign(n, std::byte{1});
+                return std::span<const std::byte>(piece);
+            },
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16);
+        CHECK(asked == std::vector<std::pair<std::size_t, std::size_t>>{{0, 16}, {16, 16}, {32, 8}});
+        CHECK(target.size == 40);
+        REQUIRE(vk.wait_idle());
+        target.destroy(vk.allocator());
     }
     SUBCASE("Unsubmitted staging discarded on a zone change is never queued") {
         render::UploadBatch batch(vk);
