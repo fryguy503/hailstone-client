@@ -29,7 +29,8 @@ public:
     SwitchParticles(render::VkContext& vk, const GameDir& game, const std::filesystem::path& shader_dir);
     SwitchParticles(render::Renderer& renderer, const GameDir& game, const std::filesystem::path& shader_dir);
     ~SwitchParticles();
-    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern,
+                render::PortableParticleFrame* frame = nullptr);
 
     bool start(const game::Door& door, std::int32_t effect, std::uint8_t level = 255);
     bool active(const game::Door& door) const;

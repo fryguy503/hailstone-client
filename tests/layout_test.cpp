@@ -2,6 +2,7 @@
 // servers), core/game_dir.h (the asset folder with a server's overlay) and core/asset_folder.h (the picker's check).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -17,6 +18,7 @@
 #include "core/old_ui_settings.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
+#include "core/path_utf8.h"
 #include "core/server_profile.h"
 #include "game_files.h"
 #include "platform/paths.h"
@@ -563,6 +565,97 @@ TEST_CASE("Layout: overlay links read a server's file from the asset folder as t
     game.set_overlay_links({});
     CHECK_FALSE(game.from_overlay("spells_us.txt"));
     CHECK(text(game.read("spells_us.txt")) == "spells");
+}
+
+TEST_CASE("Layout: GameDir paths, lists and copies through the layer buffer") {
+    TempDir tmp("gamedir_layers");
+    fs::path base = tmp.path / "base";
+    fs::path other = tmp.path / "other";
+    write(base / "A.txt", "a");
+    write(base / "Sub" / "Deep" / "File_B.S3D", "b");
+    write(base / "lower.txt", "l");
+    write(other / "only_other.txt", "o");
+
+    const fs::path spelled = base / "Sub" / "Deep" / "File_B.S3D";
+    GameDir game(base);
+    auto found = game.find("a.TXT");
+    REQUIRE(found);
+    CHECK(found->native() == (base / "A.txt").native());
+    found = game.find("sub/deep/file_b.s3d");
+    REQUIRE(found);
+    CHECK(found->native() == spelled.native());
+    CHECK(game.exists("SUB/DEEP/FILE_B.S3D"));
+    CHECK_FALSE(game.exists("missing.txt"));
+    auto deep = game.list("sub/deep");
+    REQUIRE(deep.size() == 1);
+    CHECK(deep[0].name == "File_B.S3D");
+    CHECK(deep[0].relative == "Sub/Deep/File_B.S3D");
+    CHECK(deep[0].path.native() == spelled.native());
+
+    // A root given with a separator behind it gives the same paths.
+    fs::path with_slash = base;
+    with_slash += fs::path::preferred_separator;
+    GameDir rooted(with_slash);
+    found = rooted.find("Sub/Deep/File_B.S3D");
+    REQUIRE(found);
+    CHECK(found->native() == spelled.native());
+    CHECK(rooted.exists("lower.txt"));
+
+    // The token changes after each rebuild.
+    auto token = game.files_token();
+    game.rescan();
+    auto rescanned = game.files_token();
+    CHECK(rescanned != token);
+    game.set_overlay_filter({});
+    CHECK(game.files_token() != rescanned);
+
+    // A copy keeps its layers alive after the original got another base and was destroyed.
+    std::optional<GameDir> copy;
+    {
+        GameDir original(base);
+        copy.emplace(original);
+        original.set_base(other);
+        CHECK(original.exists("only_other.txt"));
+        CHECK_FALSE(original.exists("a.txt"));
+    }
+    found = copy->find("sub/deep/file_b.s3d");
+    REQUIRE(found);
+    CHECK(found->native() == spelled.native());
+    CHECK(copy->exists("a.txt"));
+    deep = copy->list("sub/deep");
+    REQUIRE(deep.size() == 1);
+    CHECK(deep[0].name == "File_B.S3D");
+    CHECK(deep[0].path.native() == spelled.native());
+
+    // A symbolic link (its name resolves to another file) keeps its own path in find() and list().
+    const fs::path target = base / "hailstone" / "Target.txt"; // inside kOwnFolder: not walked itself
+    write(target, "target");
+    const fs::path link = base / "Link.txt";
+    std::error_code ec;
+    fs::create_symlink(target, link, ec);
+    // Where the folder walk does not take a link for a file (seen under Wine), GameDir leaves it out: nothing to test.
+    bool walked = false;
+    if (!ec)
+        for (const auto& entry : fs::directory_iterator(base, ec)) {
+            std::error_code type_ec;
+            if (entry.path().filename() == link.filename()) walked = entry.is_regular_file(type_ec);
+        }
+    if (!ec && walked) {
+        GameDir linked(base);
+        const auto rel = fs::relative(link, base, ec);
+        if (!ec) {
+            const std::string rel_text = generic_path_utf8(rel);
+            auto link_found = linked.find(rel_text);
+            REQUIRE(link_found);
+            CHECK(link_found->native() == link.native());
+            const fs::path rel_path(rel_text);
+            const auto entries = linked.list(generic_path_utf8(rel_path.parent_path()));
+            const auto it = std::find_if(entries.begin(), entries.end(),
+                                         [&](const GameDir::Entry& e) { return e.path.native() == link.native(); });
+            REQUIRE(it != entries.end());
+            CHECK(it->name == generic_path_utf8(rel_path.filename()));
+        }
+    }
 }
 
 TEST_CASE("Layout: an empty GameDir for the asset-folder picker") {

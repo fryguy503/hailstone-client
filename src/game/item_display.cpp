@@ -16,6 +16,7 @@
 #include "game/mechanics/character.h"
 #include "game/mechanics/item_stats.h"
 #include "game/mechanics/tables.h"
+#include "game/social.h"
 #include "game/spell_description.h"
 #include "game/spell_display.h"
 #include "game/spell_effect_text.h"
@@ -363,11 +364,13 @@ std::string bane_text(const net::Item& item, const ItemDisplayContext& ctx, bool
     std::uint32_t race = item.bane_dmg_race, body = item.bane_dmg_body;
     std::int32_t amount = race ? static_cast<std::int32_t>(item.bane_dmg_race_amt) : item.bane_dmg_amt;
     if ((race || body) && amount > 0) {
-        std::string r = race ? race_name(race) : std::string(), b = body ? bane_body_name(ctx, body) : std::string();
-        std::string a = std::to_string(amount);
-        if (!race) out = label(str_args(ctx, 0xbcf, {b, a}));
-        else if (!body) out = label(str_args(ctx, 0xbce, {r, a}));
-        else out = label(str_args(ctx, 0xbd0, {b, r, a}));
+        // As in /who, the game folder's dbstr names NPC races missing from the built-in table.
+        const auto race_label = race && ctx.strings ? escape_stml(who_race_name(*ctx.strings, race)) : std::string();
+        const auto body_label = body ? bane_body_name(ctx, body) : std::string();
+        const auto damage = std::to_string(amount);
+        if (!race) out = label(str_args(ctx, 0xbcf, {body_label, damage}));
+        else if (!body) out = label(str_args(ctx, 0xbce, {race_label, damage}));
+        else out = label(str_args(ctx, 0xbd0, {body_label, race_label, damage}));
         out += "<BR>";
     }
     if (recurse)

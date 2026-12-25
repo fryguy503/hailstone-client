@@ -6,6 +6,7 @@
 
 #include "core/config.h"
 #include "core/game_dir.h"
+#include "core/profile.h"
 
 namespace hailstone {
 
@@ -157,6 +158,7 @@ bool classic_preferred_file(std::string_view name) {
 }
 
 GameDir open_game_dir(const std::filesystem::path& base, const std::filesystem::path& classic) {
+    const core::profile::Zone timed("game folder");
     GameDir game(base);
     // Standalone viewers follow the saved client choices without initializing a profile.
     Config config;

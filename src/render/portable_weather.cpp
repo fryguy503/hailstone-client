@@ -228,7 +228,7 @@ void PortableWeather::append(std::vector<rhi::Draw>& draws, const glm::mat4& vie
         s.indices = s.renderer.indices(indices);
     }
     rhi::Draw draw{};
-    s.vertices = s.renderer.vertices(s.combined);
+    s.vertices = s.renderer.frame_vertices(s.combined);
     draw.vertices = s.vertices;
     draw.indices = s.indices;
     draw.blend = rhi::Blend::Alpha;

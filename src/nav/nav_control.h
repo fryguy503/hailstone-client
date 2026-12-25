@@ -70,6 +70,8 @@ public:
     virtual std::string go_to_spawn(std::uint32_t id, float distance) = 0;
     // A door or switch; `click` uses it on arrival.
     virtual std::string go_to_door(std::uint8_t id, bool click) = 0;
+    // Walk to a ground object (drop id), clicking it on arrival when click (its pickup).
+    virtual std::string go_to_item(std::uint32_t drop_id, bool click) = 0;
     // Keeps to a spawn until unstick, the spawn goes, or the player moves: walks (over the mesh when it is far or out
     // of sight) whenever it is further than the distance, and faces it while near enough. A walk ends it.
     virtual std::string stick(std::uint32_t id, const StickOptions& options) = 0;

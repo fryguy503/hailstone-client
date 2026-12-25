@@ -21,6 +21,10 @@ An entry that could be `player` or `trace` is `player`. The 1.0 known-issues pag
 
 Short entries stay on one line.
 
+## Chat output
+
+- **Chat tab switch: the switch frame's scroll.** `player` Unknown: whether the text moves once on a switch. ImGui applies a scroll change at the end of the frame, so the frame that switches a tab draws at the scroll position of the tab before. Now: the scroll is set as it was. Settle: a probe on a built client that compares a line's screen position across the switch frame.
+
 ## Directed movement
 
 - **Remote spell-driven movement.** `server` Local flight uses the movement sweep and reports floor contact. Remote actors use interpolation and floor contact. The exact secondary arc flag and physics-effect strength scaling still need a matching encounter capture.
@@ -199,24 +203,35 @@ Short entries stay on one line.
     crowded character changes and GPU memory under pressure. The cloud shadow approximation needs a comparison
     with the actual sky cover. Repeat on integrated and discrete devices before choosing defaults.
 
-- **Metal** `player`
-  - The native scene module shares Vulkan's passes and shader inputs. The Apple build, hardware behaviour, image
-    quality and frame times still need verification on Apple Silicon.
-  - Build with Xcode, run the Metal GPU test with API validation, then compare the same views and settings with
-    `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check a visible window, Retina resizing, zoning, water,
-    shadows, crowds, temporal effects, cached UI and recovery with `/debug_gpulost`.
-
 - **Direct3D 12** `player`
   - Unknown: how the experimental renderer (docs/graphics.md "Direct3D 12") does on real Windows drivers. It has run
     under Wine with vkd3d-proton only, which translates it to Vulkan.
   - Settle: play on Windows with AMD, Intel and NVIDIA: login, zoning, crowds, resizing, full screen, a driver reset,
     and frame times beside Vulkan's.
 
+- **Direct3D 12 faces culled** `player`
+  - Unknown: none left for the winding. The module culls the back faces of the one-sided zone runs, object parts and
+    character parts as Vulkan does, per run and part (`two_sided`, `front_ccw` in `rhi::ZoneRun`, `rhi::ObjectPart`,
+    `rhi::ActorPart`; `d3d12/zone_pipelines.inc`, `object_pipelines.inc`, `actor_pipelines.inc`). Vulkan's scene
+    viewport is flipped so that clip +Y is up, as the module's clip space is with Direct3D's viewport, so a triangle
+    lands on the target the same way and both read its winding there: Vulkan's clockwise front is
+    `FrontCounterClockwise` false. Seen on Windows for the zone (2026-12-22): drawn both sides, an armour shelf's chest
+    plate showed dark, spiky patches moving with the camera; culled, it matches Vulkan. Shadows and reflections still
+    draw both sides (Vulkan's reflections cull by the mirrored winding).
+  - Settle: a translucent cloak and an EQG character seen from behind, beside Vulkan, then this row can go.
+
 - **OpenGL** `player`
   - Unknown: how the experimental renderer (docs/graphics.md "OpenGL") does on the old graphics cards it is for, and on
     Windows drivers.
   - Settle: the same play as for Direct3D 12, on cards that stop at OpenGL 3.3 or 4.x. A driver reset matters most:
     only drivers that report one can recover from it.
+
+- **Metal** `player`
+  - Image quality and frame times compared with Vulkan remain unverified on Apple Silicon.
+  - Run the Metal GPU test with API validation, then compare the same views and settings with
+    `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check Retina resizing, full screen, zoning, water, shadows,
+    crowds, temporal effects, cached UI and recovery with `/debug_gpulost`. In Modern, compare one and three clients
+    and record the GPU time and both CPU waits in `/perf`.
 
 ## Experimental rendering presets
 

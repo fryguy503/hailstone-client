@@ -112,10 +112,15 @@ public:
 
     // `plugin` names the owner (with `kind`); in the lookups below it is a bare name or a tag (owner_tag).
     // Replaces one of the same owner and name; false (nothing added) when the owner has kMaxFunctions others.
-    bool add_function(const std::string& plugin, const std::string& name, Fn fn, Kind kind = Kind::Plugin);
+    // `keep`: the seconds an answer may be shown before a window asks again (hailstone.ui_function's opts.keep); 0: as
+    // any function, a window drawing it on every refresh.
+    bool add_function(const std::string& plugin, const std::string& name, Fn fn, Kind kind = Kind::Plugin,
+                      double keep = 0.0);
     void remove_function(std::string_view plugin, std::string_view name, Kind kind = Kind::Plugin);
-    // nullopt: no such plugin or function, or more than kMaxCallArgs arguments.
-    std::optional<UiValue> call(std::string_view plugin, std::string_view name, const std::vector<UiValue>& args) const;
+    // nullopt: no such plugin or function, or more than kMaxCallArgs arguments. `keep`, when given, gets the called
+    // function's keep seconds (0 when none, and when nullopt).
+    std::optional<UiValue> call(std::string_view plugin, std::string_view name, const std::vector<UiValue>& args,
+                                double* keep = nullptr) const;
     bool has_plugin(std::string_view plugin) const;
     bool has_function(std::string_view plugin, std::string_view name) const;
     // The tag of the owner a bare name or tag finds (a compiled plugin's before a script's); "" none.
@@ -169,6 +174,7 @@ private:
         std::string plugin, name;
         Fn fn;
         Kind kind = Kind::Plugin;
+        double keep = 0.0; // seconds its answer may be shown (add_function)
         std::string owner() const { return owner_tag(kind, plugin); }
     };
     std::vector<Function> functions_;

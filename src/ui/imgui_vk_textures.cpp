@@ -11,6 +11,7 @@
 
 #include <imgui_impl_vulkan.h>
 
+#include "core/gpu_memory.h"
 #include "core/log.h"
 #include "render/gpu.h"
 #include "render/vk_context.h"
@@ -259,6 +260,7 @@ void retire_texture(render::VkContext& vk, VkDescriptorSet set, render::Texture 
 }
 
 VkDescriptorSet upload_texture(render::VkContext& vk, const assets::Image& image, render::Texture& texture) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Interface);
     render::UploadBatch batch(vk);
     texture = batch.texture(image);
     try {

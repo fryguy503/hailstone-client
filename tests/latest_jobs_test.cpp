@@ -2,12 +2,14 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/latest_jobs.h"
 
@@ -115,6 +117,35 @@ TEST_CASE("latest jobs: a key's newer job supersedes the one before (the appeara
     CHECK(runs == 1);
 }
 
+TEST_CASE("latest jobs: what a job dropped while it ran held is free before the next job starts") {
+    // An appearance holds the textures it claimed (render::ClaimHold): the next one must find them free.
+    LatestJobs<int, std::shared_ptr<int>> jobs;
+    for (const bool cancelled : {false, true}) {
+        CAPTURE(cancelled);
+        Gate gate;
+        std::weak_ptr<int> held;
+        bool free = false;
+        jobs.submit(1, [&] {
+            auto result = std::make_shared<int>(10);
+            held = result;
+            gate.pass();
+            return result;
+        });
+        gate.wait_entered();
+        if (cancelled) jobs.cancel(1);
+        jobs.submit(cancelled ? 2 : 1, [&] {
+            free = held.expired();
+            return std::make_shared<int>(11);
+        });
+        gate.release();
+        jobs.wait_idle();
+        CHECK(free);
+        const auto out = jobs.take();
+        REQUIRE(out.size() == 1);
+        CHECK(*out[0].second == 11);
+    }
+}
+
 TEST_CASE("latest jobs: a cancelled key's result is dropped (the spawn left)") {
     LatestJobs<int, int> jobs;
     Gate gate;
@@ -175,4 +206,79 @@ TEST_CASE("latest jobs: stop() waits for the running job, drops the rest and joi
     CHECK_FALSE(jobs->pending(3));
     jobs->wait_idle();
     jobs.reset(); // stop() again in the destructor: harmless
+}
+
+TEST_CASE("latest jobs: with three helpers every job runs once and every result comes back") {
+    LatestJobs<int, int> jobs;
+    constexpr int kJobs = 500;
+    std::vector<std::atomic<int>> runs(kJobs);
+    for (int i = 0; i < kJobs; ++i)
+        jobs.submit(i, [&runs, i] { return ++runs[static_cast<std::size_t>(i)] * 1000 + i; });
+    std::vector<std::thread> helpers;
+    for (int h = 0; h < 3; ++h) helpers.emplace_back([&] { while (jobs.run_one()) {} });
+    for (auto& h : helpers) h.join();
+    jobs.wait_idle();
+    CHECK(jobs.queued() == 0);
+    auto out = jobs.take();
+    CHECK(out.size() == kJobs);
+    for (const auto& [key, result] : out) CHECK(result == 1000 + key);
+    for (const auto& n : runs) CHECK(n == 1);
+    CHECK_FALSE(jobs.run_one());
+}
+
+TEST_CASE("latest jobs: a helper takes the urgent job first, then the oldest") {
+    LatestJobs<int, int> jobs;
+    Gate gate;
+    jobs.submit(0, [&] { gate.pass(); return 0; });
+    gate.wait_entered(); // the object's own thread is busy: what follows runs here alone
+    std::vector<int> order;
+    auto add = [&](int key, JobPriority priority) {
+        jobs.submit(key, [&order, key] { order.push_back(key); return key; }, priority);
+    };
+    add(1, JobPriority::Normal);
+    add(2, JobPriority::High);
+    add(3, JobPriority::Highest);
+    add(4, JobPriority::Normal);
+    jobs.cancel(4);
+    CHECK(jobs.queued() == 4);
+    while (jobs.run_one()) {}
+    CHECK(order == std::vector<int>{3, 2, 1});
+    gate.release();
+    jobs.wait_idle();
+}
+
+TEST_CASE("latest jobs: a key's older job still running beside the newer one gives no result") {
+    LatestJobs<int, int> jobs;
+    Gate old;
+    jobs.submit(1, [&] { old.pass(); return 10; });
+    old.wait_entered();
+    jobs.submit(1, [] { return 11; });
+    CHECK(jobs.run_one()); // the newer job, here, while the older one runs
+    old.release();
+    jobs.wait_idle();
+    auto out = jobs.take();
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].second == 11);
+}
+
+TEST_CASE("latest jobs: stop() waits for a helper's job too") {
+    LatestJobs<int, int> jobs;
+    Gate own, helped;
+    std::atomic<bool> ended{false};
+    jobs.submit(1, [&] { own.pass(); return 1; });
+    own.wait_entered();
+    jobs.submit(2, [&] { helped.pass(); ended = true; return 2; });
+    std::thread helper([&] { while (jobs.run_one()) {} });
+    helped.wait_entered();
+    std::thread opener([&] {
+        while (!jobs.stopping()) std::this_thread::yield();
+        own.release();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20)); // stop() has joined its own thread by now
+        helped.release();
+    });
+    jobs.stop();
+    CHECK(ended);
+    CHECK(jobs.take().empty());
+    helper.join();
+    opener.join();
 }

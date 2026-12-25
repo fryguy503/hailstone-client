@@ -592,6 +592,8 @@ TEST_CASE("Actors: the mesh finds the clients by their presence files and carrie
         return false;
     };
     CHECK(deliver(*a, *b, idb.uuid));
+    // The network's thread queues the message first and tells the loop after: it may have been read in between.
+    for (int i = 0; i < 100 && wake_b.notifies() == 0; ++i) b->wait(10);
     CHECK(wake_b.notifies() > 0);
     CHECK(deliver(*b, *a, {}));
 

@@ -33,7 +33,7 @@ static_assert(offsetof(ActorPush, material) == 16);
 
 // One view's record (std140). What each pass puts in it is what it pushed before: the scene the fog colour (a: the
 // exp2 fog's density) and the camera; the mirror its daylight and height in fog_color; the point shadows the light and
-// its radius in fog_color, kPointShadowFaceScale and kPointShadowNear in camera_pos.xy; the silhouette its colour.
+// its radius in fog_color, kPointShadowFaceScale in camera_pos.x; the silhouette its colour.
 struct ActorView {
     glm::mat4 view_proj{1.0f};
     glm::vec4 fog_color{0.0f};

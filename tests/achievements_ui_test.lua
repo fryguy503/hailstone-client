@@ -352,6 +352,15 @@ for _, pack in ipairs({ "modern", "gamepad" }) do
   detail.comparison.components[1].id=999;frame()
   check(saw("Progress unavailable"),"Comparison matched a different component by row position")
   detail.comparison.components[1].id=8
+  local ownFirst,ownSecond=detail.own.components[1],detail.own.components[2]
+  local otherFirst,otherSecond=detail.comparison.components[1],detail.comparison.components[2]
+  detail.own.components[2]=component(8,1,"Second with this id",true,5)
+  detail.comparison.components[1]=component(8,1,"Known objective",true,6)
+  detail.comparison.components[2]=component(8,1,"Second with this id",true,7);frame()
+  check(saw("4 / 10") and saw("5 / 10") and saw("6 / 10") and saw("7 / 10"),
+    "Two objectives with one id were compared with the same objective")
+  detail.own.components[1],detail.own.components[2]=ownFirst,ownSecond
+  detail.comparison.components[1],detail.comparison.components[2]=otherFirst,otherSecond
   check(not labels.achievementtrack,"Completed achievements offered Track")
   detail.own.status="Open"
   settings["tasks.tracker.visible"]="0"

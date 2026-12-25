@@ -12,6 +12,7 @@ namespace hailstone::plugin {
 enum class UiIconKind : std::int32_t {
     Spell = 1, // A_SpellIcons (spells01.tga ..., 40 x 40): a spell's SpellIcon
     Gem = 2,   // A_SpellGems (gemicons01.tga ..., 24 x 24): a spell's GemIcon
+    Item = 3,  // A_DragItem (dragitemN.dds ..., 6 x 6 of 40 px): an item's Icon
 };
 
 // The SDK's HAILSTONE_UI_FONT_* (native_plugins.cpp checks they match).

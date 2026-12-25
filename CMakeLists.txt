@@ -32,6 +32,19 @@ if(APPLE)
   set(CMAKE_SHARED_MODULE_SUFFIX ".dylib")
 endif()
 
+# A browser runs one program: every library is linked into it, the shared ones too. Only the plugins are files of their
+# own, WebAssembly side modules (docs/web.md "Plugins").
+if(EMSCRIPTEN)
+  set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)
+  set(CMAKE_SHARED_MODULE_SUFFIX ".wasm")
+  set(CMAKE_SHARED_MODULE_CREATE_C_FLAGS "-sSIDE_MODULE=1 -pthread -fwasm-exceptions")
+  set(CMAKE_SHARED_MODULE_CREATE_CXX_FLAGS "-sSIDE_MODULE=1 -pthread -fwasm-exceptions")
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  add_compile_options(-pthread -fwasm-exceptions -msimd128)
+  # The shared classes name Vulkan's handles. On a 32-bit target those are integers unless asked for as pointers.
+  add_compile_definitions(VK_USE_64_BIT_PTR_DEFINES=1)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -76,6 +89,20 @@ endforeach()
 
 option(HAILSTONE_BUILD_TESTS "Build unit tests" ON)
 option(HAILSTONE_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
+# For a developer's own measurements (docs/dev-ui.md "A Tracy build"). Never in a release: it opens a port into the
+# client.
+option(HAILSTONE_TRACY "Build the Tracy profiler into the client (developers only)" OFF)
+# Apart, as it samples with no viewer connected too.
+option(HAILSTONE_TRACY_SAMPLING "Let a HAILSTONE_TRACY build sample which function each thread is in" OFF)
+if(HAILSTONE_TRACY_SAMPLING)
+  if(NOT HAILSTONE_TRACY)
+    message(FATAL_ERROR "HAILSTONE_TRACY_SAMPLING needs HAILSTONE_TRACY=ON")
+  endif()
+  if(NOT MSVC)
+    # The samples' call stacks are walked by frame pointers. For every target, as a library without them ends the walk.
+    add_compile_options(-fno-omit-frame-pointer)
+  endif()
+endif()
 option(HAILSTONE_LIBFUZZER "Build libFuzzer targets (needs Clang; turns on HAILSTONE_SANITIZE)" OFF)
 if(HAILSTONE_LIBFUZZER)
   set(HAILSTONE_SANITIZE ON)
@@ -83,7 +110,10 @@ endif()
 
 if(HAILSTONE_SANITIZE AND NOT MSVC)
   # Applies to every target, including the fetched libraries, so the runtime is consistent.
-  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g)
+  # Not the vptr check: each virtual call would name its class's typeinfo, and the renderers' classes have theirs only
+  # in the renderer module, which the client loads at run time and never links.
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=undefined
+    -fno-omit-frame-pointer -g)
   add_link_options(-fsanitize=address,undefined)
   # Let the executable provide the sanitizer runtime to SDL and both shared libraries.
   set(SDL_SHARED ON CACHE BOOL "" FORCE)
@@ -161,6 +191,7 @@ add_library(hailstone_runtime SHARED
   src/assets/mesh_tangents.cpp
   src/assets/model_overrides.cpp
   src/assets/model_points.cpp
+  src/assets/models_ahead.cpp
   src/assets/object_animation.cpp
   src/assets/pfs.cpp
   src/assets/png_read.cpp
@@ -186,6 +217,7 @@ add_library(hailstone_runtime SHARED
   src/core/config.cpp
   src/core/ed25519.cpp
   src/core/file_writer.cpp
+  src/core/program_thread.cpp
   src/core/frame_sections.cpp
   src/core/game_dir.cpp
   src/core/ini_file.cpp
@@ -221,6 +253,7 @@ add_library(hailstone_runtime SHARED
   src/game/mechanics/remote_spawns.cpp
   src/game/nameplate_canvas.cpp
   src/game/object_collision.cpp
+  src/game/breath.cpp
   src/game/particles.cpp
   src/game/path_trail.cpp
   src/game/picking.cpp
@@ -254,16 +287,24 @@ add_library(hailstone_runtime SHARED
   src/platform/process.cpp
   src/platform/shared_file.cpp
   src/platform/shared_library.cpp
+  src/platform/thread_name.cpp
   src/render/actor_lamps.cpp
   src/render/actor_layers.cpp
   src/render/actor_packs.cpp
   src/render/actor_model.cpp
+  src/render/actor_animate.cpp
   src/render/actor_draw.cpp
+  src/render/actor_looks.cpp
+  src/render/actor_palette.cpp
+  src/render/actor_parts.cpp
+  src/render/actor_surface_table.cpp
   src/render/target_ring.cpp
   src/render/atmosphere.cpp
   src/render/clouds.cpp
   src/render/cover_map.cpp
+  src/render/bone_boxes.cpp
   src/render/culling.cpp
+  src/render/depth_tiles.cpp
   src/render/flora_rules.cpp
   src/render/flora_selection.cpp
   src/render/fx_geometry.cpp
@@ -272,10 +313,15 @@ add_library(hailstone_runtime SHARED
   src/render/gpu_share_link.cpp
   src/render/horizon.cpp
   src/render/horizon_scenery.cpp
+  src/render/leaf_sheets.cpp
   src/render/light_grid.cpp
+  src/render/object_build.cpp
+  src/render/object_plan.cpp
   src/render/particle_geometry.cpp
+  src/render/particle_build.cpp
   src/render/particle_textures.cpp
   src/render/point_shadows.cpp
+  src/render/lamp_shadow_plan.cpp
   src/render/readback.cpp
   src/render/scene_helpers.cpp
   src/render/scene_lighting.cpp
@@ -284,10 +330,13 @@ add_library(hailstone_runtime SHARED
   src/render/spirv_file.cpp
   src/render/smaa.cpp
   src/render/temporal.cpp
+  src/render/texture_prepare.cpp
   src/render/tree_impostor.cpp
   src/render/upscaler_settings.cpp
   src/render/weather_look.cpp
   src/render/zone_fog.cpp
+  src/render/zone_build.cpp
+  src/render/zone_draw_plan.cpp
   src/render/zone_geometry.cpp
   src/render/zone_liquid.cpp
   src/ui/texture_ids.cpp
@@ -335,6 +384,7 @@ set(HAILSTONE_VULKAN_SOURCES
   src/render/world_decal_renderer.cpp
   src/render/world_geometry_renderer.cpp
   src/render/zone_renderer.cpp
+  src/render/depth_tiles_pass.cpp
   src/render/zone_visibility.cpp
   src/ui/imgui_vk_textures.cpp
   ${imgui_vulkan_backend}
@@ -627,6 +677,7 @@ add_library(hailstone_engine STATIC
   src/app/fast_camp_option.cpp
   src/app/qol_policy.cpp
   src/app/frame_bench.cpp
+  src/app/perf_gather.cpp
   src/app/viewer_crowd.cpp
   src/app/view_tour.cpp
   src/app/stats_ui.cpp
@@ -667,6 +718,7 @@ add_library(hailstone_engine STATIC
   src/platform/credentials.cpp
   src/platform/child_processes.cpp
   src/platform/helper_process.cpp
+  src/platform/gpu_power.cpp
   src/render/renderer.cpp
   src/render/display.cpp
   src/render/renderer_choice.cpp
@@ -676,10 +728,13 @@ add_library(hailstone_engine STATIC
   src/render/portable_fx.cpp
   src/render/portable_horizon.cpp
   src/render/portable_objects.cpp
+  src/render/portable_objects_gpu.cpp
+  src/render/portable_particle_frame.cpp
   src/render/portable_particles.cpp
   src/render/portable_sky.cpp
   src/render/portable_weather.cpp
   src/render/portable_zone.cpp
+  src/render/portable_zone_gpu.cpp
   src/render/renderer_module.cpp
   src/render/vk_context_io.cpp
   src/app/plate_test.cpp
@@ -928,6 +983,8 @@ add_library(hailstone_engine STATIC
   src/app/spell_particles.cpp
   src/app/spell_bolts.cpp
   src/app/zone_particles.cpp
+  src/app/zone_ahead.cpp
+  src/app/zone_prepare.cpp
   src/app/switch_particles.cpp
   src/audio/codec_impl.cpp
   src/platform/audio_device.cpp
@@ -1090,6 +1147,9 @@ endforeach()
 option(HAILSTONE_WINHTTP_WEBSOCKET "Plugins' WebSocket connections on Windows (WinHTTP back end)" ON)
 set_property(SOURCE src/platform/websocket.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_WINHTTP_WEBSOCKET=$<BOOL:${HAILSTONE_WINHTTP_WEBSOCKET}>)
+# AMD's ADLX interfaces (third_party/adlx, MIT), for the graphics card's power on Windows; the library is the driver's.
+set_property(SOURCE src/platform/gpu_power.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/adlx/include)
 set(HAILSTONE_UPDATE_KEY_DEFAULT "")
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/update-key.pub)
   file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/update-key.pub HAILSTONE_UPDATE_KEY_DEFAULT REGEX "^[0-9a-fA-F]+$" LIMIT_COUNT 1)
@@ -1215,6 +1275,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/fg_scatter.comp
   shaders/fg_fill.comp
   shaders/zone_visibility.comp
+  shaders/depth_tiles.comp
   shaders/zone_lamps.comp
   shaders/ray_lighting.comp
   shaders/cloud_noise.comp
@@ -1245,6 +1306,9 @@ if(EXISTS ${HAILSTONE_TREE_DIR} AND NOT IS_DIRECTORY ${HAILSTONE_TREE_DIR})
 endif()
 
 # The example compiled plugin (plugins/example): plain C against sdk/hailstone_plugin.h, in build/hailstone/plugins.
+if(EMSCRIPTEN)
+  set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE) # for the plugins below alone
+endif()
 add_library(MQ2Example MODULE plugins/example/MQ2Example.c)
 target_include_directories(MQ2Example PRIVATE sdk)
 set_target_properties(MQ2Example PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/plugins$<0:>
@@ -1289,8 +1353,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/projecttriune/CMakeLists.txt)
   add_subdirectory(plugins/projecttriune)
   set(HAILSTONE_HAS_TRIUNE ON)
 endif()
+if(EMSCRIPTEN)
+  set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)
+endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_viewer_vulkan.cpp src/app/portable_model.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/client_app_perf_gather.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_viewer_vulkan.cpp src/app/portable_model.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp
   src/app/client_app_vulkan.cpp src/app/client_app_portable.cpp
   src/app/zone_viewer.cpp src/app/zone_viewer_vulkan.cpp)
@@ -1313,14 +1380,19 @@ if(MSVC)
 endif()
 set_target_properties(hailstone PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}$<0:>)
 hailstone_separate_symbols(hailstone)
-# A box: one character played without a window or GPU (docs/research/headless-boxes.md), beside the client.
-add_executable(hailstone_box src/app/box_main.cpp ${HAILSTONE_WIN_MANIFEST})
-target_compile_options(hailstone_box PRIVATE ${HAILSTONE_WARNINGS})
-if(HAILSTONE_CLANG_TIDY)
-  set_target_properties(hailstone_box PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
+if(EMSCRIPTEN)
+  include(WebClient)
 endif()
-target_link_libraries(hailstone_box PRIVATE hailstone_engine)
-set_target_properties(hailstone_box PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}$<0:>)
+if(NOT EMSCRIPTEN)
+  # A box: one character played without a window or GPU (docs/research/headless-boxes.md), beside the client.
+  add_executable(hailstone_box src/app/box_main.cpp ${HAILSTONE_WIN_MANIFEST})
+  target_compile_options(hailstone_box PRIVATE ${HAILSTONE_WARNINGS})
+  if(HAILSTONE_CLANG_TIDY)
+    set_target_properties(hailstone_box PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
+  endif()
+  target_link_libraries(hailstone_box PRIVATE hailstone_engine)
+  set_target_properties(hailstone_box PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}$<0:>)
+endif()
 
 set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(hailstone_runtime PRIVATE src sdk ${PROJECT_BINARY_DIR}/generated)
@@ -1341,12 +1413,19 @@ else()
 endif()
 set_target_properties(hailstone_runtime imgui PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
+if(HAILSTONE_TRACY)
+  # Public, so that every module agrees on what core/profile.h is. Tracy itself stays inside the runtime.
+  target_compile_definitions(hailstone_runtime PUBLIC HAILSTONE_TRACY=1)
+  target_sources(hailstone_runtime PRIVATE src/core/profile.cpp src/core/gpu_memory.cpp)
+  target_link_libraries(hailstone_runtime PRIVATE hailstone_tracy)
+endif()
+
 hailstone_separate_symbols(imgui)
 hailstone_separate_symbols(hailstone_runtime)
 
 # SDL and ImGui each own process-wide state. Modules share both with the host.
 get_target_property(HAILSTONE_SDL_TYPE SDL3::SDL3 TYPE)
-if(HAILSTONE_SDL_TYPE STREQUAL "STATIC_LIBRARY")
+if(HAILSTONE_SDL_TYPE STREQUAL "STATIC_LIBRARY" AND NOT EMSCRIPTEN) # the browser build is one program
   message(FATAL_ERROR "Renderer modules need shared SDL3. Configure SDL_SHARED=ON.")
 endif()
 # The renderer module, private to the installation and separate from gameplay plugins. The client loads it from
@@ -1365,8 +1444,13 @@ if(APPLE)
 elseif(UNIX)
   set_target_properties(hailstone_vulkan PROPERTIES INSTALL_RPATH "$ORIGIN/..")
 endif()
+if(HAILSTONE_TRACY)
+  target_sources(hailstone_vulkan PRIVATE src/render/pass_counters.cpp)
+endif()
 hailstone_separate_symbols(hailstone_vulkan)
-add_dependencies(hailstone hailstone_vulkan)
+if(NOT EMSCRIPTEN)
+  add_dependencies(hailstone hailstone_vulkan)
+endif()
 install(TARGETS hailstone_vulkan LIBRARY DESTINATION renderers RUNTIME DESTINATION renderers)
 # The client and the module each carry the build they were compiled in, and must agree (render/renderer_module.cpp).
 add_dependencies(hailstone_engine hailstone_build_info)
@@ -1391,6 +1475,9 @@ if(APPLE)
     add_library(hailstone_metal MODULE src/render/vulkan/module.cpp ${metal_scene}
       src/render/metal/device.mm src/render/metal/resources.mm
       src/render/metal/pipelines.mm src/render/metal/bindings.mm src/render/metal/commands.mm)
+    if(HAILSTONE_TRACY)
+      target_sources(hailstone_metal PRIVATE src/render/pass_counters.cpp)
+    endif()
     target_compile_options(hailstone_metal PRIVATE ${HAILSTONE_WARNINGS}
       "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
     target_include_directories(hailstone_metal PRIVATE src sdk ${PROJECT_BINARY_DIR}/generated)
@@ -1460,9 +1547,18 @@ if(NOT APPLE)
   option(HAILSTONE_RENDER_OPENGL "Build the OpenGL renderer module" ON)
   if(HAILSTONE_RENDER_OPENGL)
     include(cmake/OpenGLShaders.cmake)
-    add_library(hailstone_opengl MODULE src/render/opengl/backend.cpp)
+    if(EMSCRIPTEN)
+      add_library(hailstone_opengl STATIC src/render/opengl/backend.cpp) # no modules in a browser: linked in
+      target_link_libraries(hailstone PRIVATE hailstone_opengl)
+      # It takes the addresses of functions written in JavaScript (GL's), which a program that loads plugins has no
+      # fixed place for.
+      set_target_properties(hailstone_opengl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    else()
+      add_library(hailstone_opengl MODULE src/render/opengl/backend.cpp)
+    endif()
     target_compile_options(hailstone_opengl PRIVATE ${HAILSTONE_WARNINGS})
     target_include_directories(hailstone_opengl PRIVATE src ${PROJECT_BINARY_DIR}/generated)
+    target_include_directories(hailstone_opengl SYSTEM PRIVATE third_party/smaa)
     target_link_libraries(hailstone_opengl PRIVATE SDL3::SDL3)
     set_target_properties(hailstone_opengl PROPERTIES PREFIX "" INSTALL_RPATH "$ORIGIN/.."
       LIBRARY_OUTPUT_DIRECTORY ${HAILSTONE_TREE_DIR}/renderers$<0:>)
@@ -1572,6 +1668,9 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/LICENSE.txt DESTINATI
 install(FILES "${dr_libs_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME dr_libs.txt)
 install(FILES "${ogg_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libogg.txt)
 install(FILES "${vorbis_SOURCE_DIR}/COPYING" DESTINATION licenses RENAME libvorbis.txt)
+if(HAILSTONE_TRACY)
+  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/licenses/tracy.txt DESTINATION licenses)
+endif()
 if(HAILSTONE_MOLTENVK_DYLIB)
   # macOS: Vulkan itself, beside the binary (platform/paths.h bundled_vulkan_library), with its licence.
   install(FILES ${HAILSTONE_MOLTENVK_DYLIB} DESTINATION .)
@@ -1838,8 +1937,14 @@ if(HAILSTONE_BUILD_TESTS)
     tests/ao_pack_test.cpp
     tests/ao_half_test.cpp
     tests/shadows_test.cpp
+    tests/sun_shadow_need_test.cpp
+    tests/actor_animate_test.cpp
+    tests/actor_parts_test.cpp
+    tests/actor_surface_table_test.cpp
     tests/bone_history_test.cpp
     tests/culling_test.cpp
+    tests/depth_tiles_test.cpp
+    tests/ground_layers_test.cpp
     tests/ground_levels_test.cpp
     tests/shadow_chunks_test.cpp
     tests/wrap_math_test.cpp
@@ -1864,11 +1969,16 @@ if(HAILSTONE_BUILD_TESTS)
     tests/work_budget_test.cpp
     tests/latest_jobs_test.cpp
     tests/worker_pool_test.cpp
+    tests/thread_name_test.cpp
+    tests/profile_test.cpp
+    tests/gpu_memory_test.cpp
+    tests/pass_counts_test.cpp
     tests/precise_sleep_test.cpp
     tests/scene_lanes_test.cpp
     tests/animation_track_test.cpp
     tests/character_memory_test.cpp
     tests/character_share_test.cpp
+    tests/models_ahead_test.cpp
     tests/light_grid_test.cpp
     tests/actor_lamps_test.cpp
     tests/retire_queue_test.cpp
@@ -1901,6 +2011,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/ground_refine_test.cpp
     tests/mesh_tangents_test.cpp
     tests/zone_flora_test.cpp
+    tests/zone_ahead_test.cpp
+    tests/zone_prepare_test.cpp
     tests/client_info_commands_test.cpp
     tests/gameplay_commands_test.cpp
     tests/gameplay_candidates_test.cpp
@@ -2014,6 +2126,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/social_editor_test.cpp
     tests/app_frame_work_test.cpp
     tests/frame_bench_test.cpp
+    tests/perf_gather_test.cpp
     tests/viewer_crowd_test.cpp
     tests/view_tour_test.cpp
     tests/frame_pace_test.cpp
@@ -2166,6 +2279,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/sky_test.cpp
     tests/clouds_test.cpp
     tests/sky_lut_test.cpp
+    tests/breath_test.cpp
     tests/particles_test.cpp
     tests/spell_effect_timers_test.cpp
     tests/wld_particles_test.cpp
@@ -2255,6 +2369,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/sound_files_test.cpp
     tests/spirv_file_test.cpp
     tests/environment_presets_test.cpp
+    tests/particle_build_test.cpp
     tests/particle_textures_test.cpp
     tests/xmi_test.cpp
     tests/zone_emitters_test.cpp
@@ -2277,6 +2392,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/use_skill_vectors_test.cpp
     tests/picking_vectors_test.cpp
     tests/zoning_vectors_test.cpp
+    tests/client_restart_test.cpp
+    tests/object_plan_test.cpp
+    tests/zone_draw_plan_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
     tests/detail_reach_test.cpp
@@ -2338,6 +2456,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/texpack_trees_test.cpp
     tests/lod_bands_test.cpp
     tests/zone_models_test.cpp
+    tests/leaf_sheets_test.cpp
     tests/addon_tool_test.cpp
     tests/addon_upscaler_test.cpp
     tests/addon_hosted_test.cpp
@@ -2363,6 +2482,8 @@ if(HAILSTONE_BUILD_TESTS)
     endif()
   endforeach()
   set_property(SOURCE tests/renderer_module_test.cpp tests/renderer_gpu_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAILSTONE_RENDERER_TREE="${HAILSTONE_TREE_DIR}")
+  set_property(SOURCE tests/profile_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    HAILSTONE_RUNTIME_FILE="$<TARGET_FILE:hailstone_runtime>" HAILSTONE_VULKAN_FILE="$<TARGET_FILE:hailstone_vulkan>")
   target_compile_definitions(hailstone_tests PRIVATE HAILSTONE_RENDERER_FIXTURE="$<TARGET_FILE:hailstone_fixture>")
   if(WIN32)
     # Run the real install and rollback from a disposable copy with its own loaded runtime libraries.
@@ -2391,6 +2512,8 @@ if(HAILSTONE_BUILD_TESTS)
   add_library(HostProbe MODULE tests/plugins/HostProbe.cpp)
   add_library(HostProbeThrow MODULE tests/plugins/HostProbe.cpp)
   target_compile_definitions(HostProbeThrow PRIVATE HAILSTONE_PROBE_THROW_INIT)
+  add_library(HostProbeChat MODULE tests/plugins/HostProbe.cpp)
+  target_compile_definitions(HostProbeChat PRIVATE HAILSTONE_PROBE_CHAT)
   # A C++ test plugin built with the SDK's C++ wrapper (tests/plugins/CppWrapper.cpp, sdk/hailstone_plugin.hpp), with
   # the client's warnings: the header must compile cleanly in a plugin.
   add_library(CppWrapper MODULE tests/plugins/CppWrapper.cpp)
@@ -2408,7 +2531,7 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_options(Sdk4Plugin PRIVATE ${HAILSTONE_WARNINGS})
   set_target_properties(Sdk4Plugin PROPERTIES PREFIX "")
   add_dependencies(hailstone_tests Sdk4Plugin)
-  foreach(p ExtendTest ExtendTestV1 ExtendTestNew ExtendRetired HostProbe HostProbeThrow CppWrapper)
+  foreach(p ExtendTest ExtendTestV1 ExtendTestNew ExtendRetired HostProbe HostProbeThrow HostProbeChat CppWrapper)
     target_include_directories(${p} PRIVATE sdk)
     set_target_properties(${p} PROPERTIES PREFIX "")
   endforeach()
@@ -2448,13 +2571,14 @@ if(HAILSTONE_BUILD_TESTS)
   target_compile_definitions(TestUpscaler_newer PRIVATE EXAMPLE_ABI=99)
   target_compile_definitions(TestUpscaler_nodevice PRIVATE EXAMPLE_REFUSE_DEVICE)
   target_compile_definitions(TestUpscaler_failing PRIVATE EXAMPLE_FAIL_EVALUATE)
-  add_dependencies(hailstone_tests MQ2Example ExtendTest ExtendTestV1 ExtendTestNew ExtendRetired HostProbe HostProbeThrow CppWrapper
+  add_dependencies(hailstone_tests MQ2Example ExtendTest ExtendTestV1 ExtendTestNew ExtendRetired HostProbe HostProbeThrow HostProbeChat CppWrapper
                    hailstone_mock_web_helper)
 
   target_compile_definitions(hailstone_tests PRIVATE
     HAILSTONE_EXAMPLE_PLUGIN="$<TARGET_FILE:MQ2Example>"
     HAILSTONE_PROBE_PLUGIN="$<TARGET_FILE:HostProbe>"
     HAILSTONE_PROBE_THROW_PLUGIN="$<TARGET_FILE:HostProbeThrow>"
+    HAILSTONE_PROBE_CHAT_PLUGIN="$<TARGET_FILE:HostProbeChat>"
     HAILSTONE_CPP_PLUGIN="$<TARGET_FILE:CppWrapper>"
     HAILSTONE_SDK071_PLUGIN="$<TARGET_FILE:Sdk071Plugin>"
     HAILSTONE_SDK4_PLUGIN="$<TARGET_FILE:Sdk4Plugin>"

@@ -29,7 +29,7 @@ The folders are in the Hailstone folder (`docs/layout.md`).
   '/MyScript.lua'`, the usual MQ path, lands in it.
 - This layout replaced one with the scripts in `scripts/` itself and a shared `scripts/config/`. Each start moves
   what is left in `scripts/` itself (add-ons installed into `scripts/<name>/`, the player's scripts and module
-  folders) into `scripts/lua/`, but never `lua/`, `lua_modules/` or `config/` (in any case) or a hidden name. A name
+  folders) into `scripts/lua/`, but never `lua/`, `lua_modules/`, `config/` or `python/` (in any case) or a hidden name. A name
   `scripts/lua/` already has stays where it is (the log says so). A script run with `/lua run` that is not in
   `scripts/lua/` but is in `scripts/` moves first. Settings are not moved: a script's old files in the shared
   `scripts/config/` are moved into its `scripts/config/<script>/` by hand.
@@ -47,7 +47,7 @@ A server with Hailstone's script (`server/`) sends its `client_files/` at the fi
 - `scripts/`: the server's own Lua scripts, into `servers/<profile>/scripts/`.
 - `plugins/`: the server's own compiled plugins, into `servers/<profile>/plugins/`. Only this platform's libraries
   come (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS). The server may sort them into platform folders under
-  `client_files/plugins/` (`linux-x64/`, `windows-x64/`, `macos-arm64/` ...); only this build's comes, with the
+  `client_files/plugins/` (`linux-x64/`, `windows-x64/`, `macos-arm64/`, `web-wasm32/` ...); only this build's comes, with the
   folder taken out of the path.
 
 | The server | The player's own scripts and plugins | The server's own |
@@ -406,8 +406,17 @@ As MacroQuest's emulator build reads RoF2's links (eqlib's `ExtractLink` and `Pa
 
 `mq.pickle` and `dofile` / `loadfile` work on files under `mq.configDir` (`scripts/config/<script>/`, above).
 
-- `mq.pickle` is an explicit save. It waits for the file writer to confirm atomic replacement or raises an error.
-  An immediate read sees the saved value. A failed save leaves the previous file in place. Avoid saving every frame.
+- `mq.pickle` is an explicit save. It raises an error at once for a path outside the folder, data it cannot save, a
+  folder that takes no files, a full folder (below) or a disk without the room. The file itself is written on the
+  client's file thread, so the script goes on without waiting for the disk. The file is replaced whole or not at all.
+- `dofile` and `loadfile` see the saved value at once, also after a restart of the script. `lfs`, `lsqlite3` and
+  `mq.CreateTexture` wait for the script's saves still on their way. So do a script's start and the client's exit.
+- A write that fails later is tried again until it is saved: a few times in the first half minute, then once a minute,
+  and a last time at the client's exit. The player gets a chat line at the first failure and another when it is saved
+  (at exit only the log has it). Until then the previous file stays.
+- Two clients may save the same file: the last save wins. A save that failed does not go over a file that another client
+  or program has changed since. It is dropped with a chat line, and `dofile` reads what the file holds now.
+- Several saves of one file in a row may be written as one, the latest. Avoid saving every frame.
 - Keys may be strings, booleans or finite numbers. Values may also be nested tables up to 64 levels including
   the outer table. Cycles, functions, threads, userdata and unsupported keys fail before writing. Shared tables
   reload as separate copies. Only stored fields are saved, without metatables.
@@ -1187,7 +1196,7 @@ stable through ordinary camping and cancellation; the actual state and action el
 ### Building a plugin
 
 A plugin is a `.dll`, `.so` or `.dylib` built against `sdk/hailstone_plugin.h`, a plain C interface that works with
-any compiler. It follows MacroQuest's plugin shape: export the callbacks you need and use the MQ-style helpers.
+any compiler (in the browser build a `.wasm`, by the client's own Emscripten: docs/web.md "Plugins"). It follows MacroQuest's plugin shape: export the callbacks you need and use the MQ-style helpers.
 
 On macOS the client loads only `.dylib`; CMake names a `MODULE` library `.so` there, so set
 `CMAKE_SHARED_MODULE_SUFFIX` to `.dylib` (or the target's `SUFFIX`). The client build applies this suffix to its own
@@ -1406,7 +1415,8 @@ and to have its callbacks only queue work, never wait.
 
 **Exceptions.** A C++ plugin must not let an exception out of anything the client calls (callbacks, commands, TLOs,
 hooks, UI functions, options). The client catches what it can: the call counts as unanswered (a TLO is NULL, a hook
-gives the stock answer), chat and log say so once, and one out of `InitializePlugin` or `hailstone_plugin_hooks`
+gives the stock answer), chat and log say so once (the plugin's own chat callback is not called with that line, nor
+with one about a permission it lacks), and one out of `InitializePlugin` or `hailstone_plugin_hooks`
 unloads the plugin with everything it registered. That is best effort: an exception crossing a C interface is
 undefined behaviour, and one from another compiler or runtime may end the client.
 
@@ -1502,9 +1512,9 @@ The client builds its fonts again when the player changes the UI face or scale, 
 
 `ui_icon` (added later in ABI 4) gives such a plugin the stock UI's icons from the player's game folder, the same
 textures the client's own windows draw: `HAILSTONE_UI_ICON_SPELL` for a cell of A_SpellIcons (a spell's
-`spell_icon`, MacroQuest's `SpellIcon`; `HailstoneSpell` carries it since ABI 4) and `HAILSTONE_UI_ICON_GEM` for
-A_SpellGems (its `gem_icon`). It needs `ui`, returns 0 for a cell or sheet that is not there, and the texture is for
-the same `OnUpdateImGui` only:
+`spell_icon`, MacroQuest's `SpellIcon`; `HailstoneSpell` carries it since ABI 4), `HAILSTONE_UI_ICON_GEM` for
+A_SpellGems (its `gem_icon`) and `HAILSTONE_UI_ICON_ITEM` for A_DragItem (an item's `icon`). It needs `ui`, returns 0
+for a cell or sheet that is not there, and the texture is for the same `OnUpdateImGui` only:
 
 ```c
 HailstoneUiImage icon = {sizeof icon};

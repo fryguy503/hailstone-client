@@ -75,6 +75,7 @@ PAGES = [
     ("Game rules and rendering", [
         ("docs/mechanics.md", "Mechanics"),
         ("docs/graphics.md", "Graphics"),
+        ("docs/web.md", "Browser build"),
     ]),
     ("Network protocol", [
         ("docs/protocol/session.md", "Protocol-Session"),
@@ -109,6 +110,7 @@ PAGES = [
         ("docs/research/device-loss.md", "Research-Device-Loss"),
         ("docs/research/gpu-performance.md", "Research-GPU-Performance"),
         ("docs/research/gpu-profiling.md", "Research-GPU-Profiling"),
+        ("docs/research/loading-and-hitches.md", "Research-Loading-and-Hitches"),
         ("docs/research/headless-boxes.md", "Research-Headless-Boxes"),
         ("docs/research/hosted-addons.md", "Research-Hosted-Addons"),
         ("docs/research/m2-characters.md", "Research-M2-Characters"),

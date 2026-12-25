@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
+
+#include "render/scene_lighting.h"
 
 namespace hailstone::render {
 
@@ -152,6 +155,29 @@ LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cel
         grid.indices.insert(grid.indices.end(), list.begin(), list.end());
     }
     return grid;
+}
+
+std::vector<std::byte> light_grid_lights(const LightGrid& grid, std::span<const assets::PointLight> lights,
+                                         std::span<const float> keys) {
+    struct Header {
+        glm::vec4 grid;
+        glm::uvec4 dims;
+    };
+    std::vector<std::byte> bytes(sizeof(Header) + sizeof(GpuPointLight) * lights.size());
+    const Header h{glm::vec4(grid.origin, 1.0f / grid.cell, 0.0f),
+                   glm::uvec4(grid.width, grid.height, static_cast<std::uint32_t>(lights.size()), 0u)};
+    std::memcpy(bytes.data(), &h, sizeof(h));
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        const auto& l = lights[i];
+        const GpuPointLight g{glm::vec4(l.position, l.radius), glm::vec4(l.color, i < keys.size() ? keys[i] : 0.0f)};
+        std::memcpy(bytes.data() + sizeof(Header) + sizeof(GpuPointLight) * i, &g, sizeof(g));
+    }
+    return bytes;
+}
+
+void pad_light_grid(LightGrid& grid) {
+    if (grid.cells.empty()) grid.cells.emplace_back(0u, 0u);
+    if (grid.indices.empty()) grid.indices.push_back(0u);
 }
 
 } // namespace hailstone::render

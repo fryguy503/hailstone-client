@@ -125,13 +125,15 @@ void position_camera(hailstone::render::FlyCamera& camera, const hailstone::asse
 hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts);
 hailstone::game::SkyClock viewer_clock(const Options& opts);
 hailstone::game::SceneFogFrame viewer_environment(hailstone::game::SceneFog& scene_fog, float sky_hour,
-        const Options& opts, const std::optional<hailstone::assets::Zone>& zone,
+        const Options& opts, const std::unique_ptr<hailstone::assets::Zone>& zone,
         const hailstone::render::FlyCamera& camera, std::uint8_t& camera_region);
 hailstone::game::SceneLight viewer_light(const hailstone::game::ZoneFogInput& viewer_fog, float sky_hour,
         const hailstone::assets::Zone& zone, const hailstone::game::SceneFogFrame& fog_frame);
 
-// `tour`: --tour's stops, empty without it.
-int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone,
+void log_zone_loaded(const assets::Zone& zone, std::chrono::steady_clock::duration time);
+
+// `tour`: --tour's stops, empty without it. Loads opts.zone into `zone`, which outlives what is drawn of it.
+int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::unique_ptr<assets::Zone>& zone,
                      platform::WindowDesc desc, const std::vector<app::TourStop>& tour);
 
 } // namespace hailstone::app::viewer

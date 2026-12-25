@@ -7,7 +7,7 @@
 // while the owner goes on.
 //
 // The thread starts with the object; stop() (and the destructor) drops the jobs not started, waits for the one
-// running and joins, so whatever the work uses may go once it returns.
+// running and joins, so whatever the work uses may go once it returns. Other threads can help it with run_one().
 
 #include <algorithm>
 #include <condition_variable>
@@ -20,7 +20,9 @@
 #include <utility>
 #include <vector>
 
+#include "core/profile.h"
 #include "platform/crash_log.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::core {
 
@@ -31,7 +33,8 @@ class LatestJobs {
 public:
     using Work = std::function<Result()>;
 
-    LatestJobs() : thread_([this] { run(); }) {}
+    // `name`: the thread's (platform/thread_name.h) and its jobs' on a profiler's timeline, static storage.
+    explicit LatestJobs(const char* name = "jobs") : name_(name), thread_([this] { run(); }) {}
     ~LatestJobs() { stop(); }
     LatestJobs(const LatestJobs&) = delete;
     LatestJobs& operator=(const LatestJobs&) = delete;
@@ -47,7 +50,9 @@ public:
         }
         wake_.notify_one();
     }
-    // Drops the key's job: not started, it is skipped; running or done, its result is not handed back.
+    // Drops the key's job: not started, it is skipped; running or done, its result is not handed back. The result of
+    // one dropped while it runs goes on the thread that made it, before that thread's next job: what it holds is free
+    // for that job.
     void cancel(const Key& key) {
         std::lock_guard lock(mutex_);
         current_.erase(key);
@@ -101,9 +106,24 @@ public:
     // Waits until no job is queued or running (tests; the owner never needs to).
     void wait_idle() {
         std::unique_lock lock(mutex_);
-        idle_.wait(lock, [this] { return (queue_.empty() && !running_) || stopped_; });
+        idle_.wait(lock, [this] { return idle() || stopped_; });
     }
-    // Drops the jobs not started, waits for the running one and joins the thread. Pending results are dropped too.
+    // Runs the next job on the calling thread, beside the object's own: how a caller lends another thread. False when
+    // none is queued or stop() has begun. A key's jobs may then run at once, the superseded one's result still
+    // dropped. stop() waits for a job run here, not for the call to return: the caller must be done with the object
+    // before it goes.
+    bool run_one() {
+        std::unique_lock lock(mutex_);
+        if (stopping_ || queue_.empty()) return false;
+        run_next(lock);
+        return true;
+    }
+    // The jobs not started yet, superseded and cancelled ones included.
+    std::size_t queued() const {
+        std::lock_guard lock(mutex_);
+        return queue_.size();
+    }
+    // Drops the jobs not started, waits for those running and joins the thread. Pending results are dropped too.
     void stop() {
         {
             std::lock_guard lock(mutex_);
@@ -113,6 +133,9 @@ public:
         }
         wake_.notify_all();
         if (thread_.joinable()) thread_.join();
+        std::unique_lock lock(mutex_);
+        idle_.wait(lock, [this] { return running_ == 0; }); // run_one's
+        done_.clear();
     }
 
 private:
@@ -144,57 +167,78 @@ private:
     }
 
     void run() {
+        platform::name_thread(name_);
         platform::CrashStack crash_stack;
         std::unique_lock lock(mutex_);
-        int burst = 0;
         for (;;) {
             wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
             if (stopping_) break;
-            auto next = queue_.begin();
-            // Even under a continuous stream of urgent work, give the oldest request a turn.
-            if (burst >= 8) {
-                next = std::min_element(queue_.begin(), queue_.end(),
-                                        [](const Job& a, const Job& b) { return a.ticket < b.ticket; });
-                burst = 0;
-            }
-            Job job = std::move(*next);
-            queue_.erase(next);
-            if (auto it = current_.find(job.key); it == current_.end() || it->second.ticket != job.ticket) {
-                if (queue_.empty()) idle_.notify_all();
-                continue; // superseded or cancelled before it started
-            }
-            burst = queue_.empty() || job.priority == JobPriority::Normal ? 0 : burst + 1;
-            running_ = true;
-            lock.unlock();
-            bool ok = true;
-            Result result{};
-            try {
-                result = job.work();
-            } catch (...) {
-                ok = false;
-            }
-            job.work = nullptr; // what it held goes here, on this thread, before the owner can stop()
-            lock.lock();
-            running_ = false;
-            if (ok) {
-                done_.push_back({std::move(job.key), job.ticket, std::move(result)});
-            } else if (auto it = current_.find(job.key); it != current_.end() && it->second.ticket == job.ticket) {
-                current_.erase(it);
-            }
-            if (queue_.empty()) idle_.notify_all();
+            run_next(lock);
         }
         stopped_ = true;
-        done_.clear();
         idle_.notify_all();
     }
 
+    // Takes a job off the queue, which has one, and runs it without `lock` (held at the call and again after it).
+    void run_next(std::unique_lock<std::mutex>& lock) {
+        auto next = queue_.begin();
+        // Even under a continuous stream of urgent work, give the oldest request a turn.
+        if (burst_ >= 8) {
+            next = std::min_element(queue_.begin(), queue_.end(),
+                                    [](const Job& a, const Job& b) { return a.ticket < b.ticket; });
+            burst_ = 0;
+        }
+        Job job = std::move(*next);
+        queue_.erase(next);
+        if (auto it = current_.find(job.key); it == current_.end() || it->second.ticket != job.ticket) {
+            // Superseded or cancelled before it started. What it holds can be large (an appearance's images): it goes
+            // without the lock, which the owner may want.
+            ++running_;
+            lock.unlock();
+            job.work = nullptr;
+            lock.lock();
+            --running_;
+            if (idle()) idle_.notify_all();
+            return;
+        }
+        burst_ = queue_.empty() || job.priority == JobPriority::Normal ? 0 : burst_ + 1;
+        ++running_;
+        lock.unlock();
+        bool ok = true;
+        Result result{};
+        try {
+            const profile::Zone zone(name_);
+            result = job.work();
+        } catch (...) {
+            ok = false;
+        }
+        job.work = nullptr; // what it held goes here, on this thread, before the owner can stop()
+        lock.lock();
+        auto it = current_.find(job.key);
+        const bool current = it != current_.end() && it->second.ticket == job.ticket;
+        if (ok && current) {
+            done_.push_back({std::move(job.key), job.ticket, std::move(result)});
+        } else if (current) {
+            current_.erase(it);
+        } else if (ok) { // superseded or cancelled while it ran: nobody takes it
+            lock.unlock();
+            result = Result{};
+            lock.lock();
+        }
+        --running_;
+        if (idle()) idle_.notify_all();
+    }
+    bool idle() const { return queue_.empty() && running_ == 0; } // with the mutex held
+
+    const char* name_;
     mutable std::mutex mutex_; // guards everything below but thread_
     std::condition_variable wake_, idle_;
     std::deque<Job> queue_;
     std::vector<Done> done_;
     std::unordered_map<Key, Pending> current_; // key -> its latest job's ticket and highest priority
     std::uint64_t next_ticket_ = 0;
-    bool running_ = false;
+    int burst_ = 0;            // urgent jobs taken since the oldest had its turn
+    std::size_t running_ = 0; // jobs being run, by the thread and by run_one's callers
     bool stopping_ = false;
     bool stopped_ = false;
     std::thread thread_; // last: starts after the members above are made

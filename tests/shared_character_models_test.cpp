@@ -73,6 +73,22 @@ std::shared_ptr<const CharacterArchive> track_archive(const std::string& label, 
     return archive;
 }
 
+std::shared_ptr<const CharacterArchive> clips_archive(const std::string& label,
+                                                       const std::vector<std::string>& track_names) {
+    test::wld_fixtures::WldBuilder builder;
+    for (const auto& name : track_names) {
+        ByteWriter body;
+        body.le(std::int32_t{1});
+        body.le<std::uint32_t>(0);
+        builder.add(0x13, builder.str(name), body);
+    }
+    auto archive = std::make_shared<CharacterArchive>();
+    archive->archive = std::make_shared<const PfsArchive>(PfsArchive::from_memory(
+        test::pfs_fixtures::make_pfs({{"fixture.wld", builder.build()}}), label));
+    archive->wlds.push_back(wld::WldFile::parse(*archive->archive->read("fixture.wld")));
+    return archive;
+}
+
 std::shared_ptr<const CharacterArchive> assignment_archive(const std::string& label, float translation) {
     using namespace test::wld_fixtures;
     WldBuilder builder;
@@ -129,14 +145,16 @@ TEST_CASE("shared character archive track names retain level resolution and own 
     base.add(*global, 0, 0, nullptr, nullptr);
     REQUIRE(base.tracks.size() == 1);
     CHECK(base.tracks.begin()->first.data() == global->wlds[0].fragments()[0].name.data());
-    CHECK(base.track_levels.begin()->first.data() == global->wlds[0].fragments()[0].name.data());
+    CHECK(base.tracks.begin()->second.levels == 1);
     std::unordered_set<std::string> defined;
     overlay.add(*zone, 1, 0, &base, &defined);
     CHECK(overlay.tracks.empty()); // the first definition at the same level still wins
+    overlay.add(*zone, 1, 0, &base, &defined);
+    CHECK(overlay.tracks.empty()); // refused again: nothing was kept from the base's level
     overlay.add(*zone, 1, 2, &base, &defined);
     REQUIRE(overlay.tracks.size() == 1);
     CHECK(overlay.tracks.at(name).ref.track == 20);
-    CHECK(overlay.track_levels.at(name) == ((std::uint64_t{1} << 0) | (std::uint64_t{1} << 2)));
+    CHECK(overlay.tracks.at(name).levels == static_cast<std::uint8_t>((1u << 0) | (1u << 2)));
     overlay.add(*later, 2, 2, &base, &defined);
     CHECK(overlay.tracks.at(name).ref.track == 20);
     overlay.add(*later, 2, 3, &base, &defined);
@@ -161,6 +179,23 @@ TEST_CASE("shared character archive track names retain level resolution and own 
     }
     REQUIRE(recorded);
     CHECK(std::find(recorded->begin(), recorded->end(), "t" + name) != recorded->end());
+}
+
+TEST_CASE("shared character archive clip lists keep short codes in order and inherit the base's") {
+    const auto global = clips_archive("global_chr.s3d", {"L01TST_TRACK", "C01ATST_TRACK"});
+    const auto zone = clips_archive("zone_chr.s3d", {"P01TST_TRACK"});
+    detail::CharacterTables base, overlay;
+    base.add(*global, 0, 0, nullptr, nullptr);
+    auto codes = [](const std::vector<detail::ClipCode>& list) {
+        std::vector<std::string> out;
+        for (const auto& code : list) out.emplace_back(code.view());
+        return out;
+    };
+    REQUIRE(base.clips_by_bone.contains("TST_TRACK"));
+    CHECK(codes(base.clips_by_bone.at("TST_TRACK")) == std::vector<std::string>{"L01", "C01A"});
+    overlay.add(*zone, 1, 2, &base, nullptr);
+    REQUIRE(overlay.clips_by_bone.contains("TST_TRACK"));
+    CHECK(codes(overlay.clips_by_bone.at("TST_TRACK")) == std::vector<std::string>{"L01", "C01A", "P01"});
 }
 
 TEST_CASE("shared character archive library assignment replaces borrowed keys while retaining their owners") {

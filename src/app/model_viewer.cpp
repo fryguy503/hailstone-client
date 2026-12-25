@@ -10,6 +10,8 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+
+#include <glm/gtc/matrix_transform.hpp>
 #include <system_error>
 #include <utility>
 
@@ -24,6 +26,7 @@
 #include "core/log.h"
 #include "game/anim_layers.h"
 #include "game/appearance.h"
+#include "game/breath.h"
 #include "game/coords.h"
 #include "game/effect_hooks.h"
 #include "game/light_list.h"
@@ -335,6 +338,33 @@ int run_model_viewer(const ModelViewerOptions& opts, render::RendererChoice& cho
                       report.missing_points, report.invalid_emitters);
         }
     std::vector<ActorEmitters::Actor> emitter_actors;
+    // --breath: each model's mouth point, and a rhythm per model as in the cold (game/breath.h).
+    game::Breathing breathing;
+    std::vector<game::Breather> breathers;
+    if (opts.breath) {
+        actor_emitters.set_point_world([&](std::uint32_t id, int point, glm::mat4& world) {
+            if (id < 1 || id > draws.size()) return false;
+            const auto m = point_world(id - 1, point);
+            if (m) world = *m;
+            return m.has_value();
+        });
+        // SpellParticles::breath_mouth_world's: a classic HUM or HUF breathes from below its mouth point.
+        actor_emitters.set_breath_mouth([&](std::uint32_t id, glm::mat4& world) {
+            if (id < 1 || id > draws.size()) return false;
+            const auto m = point_world(id - 1, ActorEmitters::kMouthPoint);
+            if (!m) return false;
+            world = *m;
+            const auto& model = *draws[id - 1].model;
+            const int bone = spell_points.of(model).bone[ActorEmitters::kMouthPoint];
+            if (bone < 0 || static_cast<std::size_t>(bone) >= model.bone_names.size()) return true;
+            const std::string& name = model.bone_names[static_cast<std::size_t>(bone)];
+            const bool ini_z = name.size() >= 3 && sp_offsets.get(name.substr(0, 3), "ZOffset").has_value();
+            const float drop = game::breath_mouth_drop(name, ini_z);
+            world = world * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, drop));
+            return true;
+        });
+        if (!actor_emitters.has_breath()) log::warn("--breath: the actor file has no cold mist (cool_ice10, cool_ice02)");
+    }
     // Held items' glows (app/actor_glows.h).
     auto& actor_glows = renderer->glows();
     std::vector<ActorEmitters::Actor> glow_actors;
@@ -410,6 +440,15 @@ int run_model_viewer(const ModelViewerOptions& opts, render::RendererChoice& cho
                               [&](std::uint32_t id, std::string_view code, float& time) {
             return id >= 1 && id <= draws.size() && render::actor_playing(draws[id - 1], code, time);
         });
+        if (opts.breath) {
+            breathers.clear();
+            for (std::size_t i = 0; i < draws.size(); ++i)
+                breathers.push_back({static_cast<std::uint32_t>(i + 1), draws[i].position,
+                                     glm::distance(draws[i].position, camera.position)});
+            for (const auto& breath : breathing.step(dt, true, breathers))
+                actor_emitters.start_breath(breath.id, breath.strength);
+            actor_emitters.prune_effects([](std::uint32_t) { return true; }); // the ended ones
+        }
         actor_emitters.simulate_async(dt, emitter_bone);
         glow_actors.clear();
         for (std::size_t i = 0; i < draws.size(); ++i)

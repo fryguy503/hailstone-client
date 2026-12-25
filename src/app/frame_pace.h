@@ -6,10 +6,14 @@
 // as often as the setting says, or never at kBackgroundNoDraw. The game clock catches up at most 250 ms a frame
 // (core/step_clock.h kMaxSteps), so a loop slower than 4 Hz would slow the rules down. On the login and loading screens
 // (including the last stretch of a zone-in) an unlimited max_fps counts as kLightScreenCap, so they do not spin.
+// Under a cap, in play, the frame's work runs first and the loop waits for the frame's deadline before it draws and
+// presents (work_before_wait), so a frame whose work fits presents on its deadline; the game clock takes the deadline
+// as the frame's time (frame_tick).
 
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <string_view>
 #include <optional>
 
@@ -137,6 +141,34 @@ template <class TimePoint, class Duration>
 TimePoint next_frame_deadline(TimePoint last_deadline, TimePoint now, Duration period) {
     const TimePoint next = last_deadline + period;
     return next < now ? now : next;
+}
+
+// Whether this frame runs its work before the wait for its deadline (display.wait_first 0, the default): under a cap,
+// in play (not a login or loading screen), focused and not minimised. Anywhere else the wait comes first, as it always
+// did, and so does the whole frame when display.wait_first is 1.
+inline bool work_before_wait(int cap, bool wait_first, bool focused, bool light_screen, bool minimized) {
+    return cap > 0 && !wait_first && focused && !light_screen && !minimized;
+}
+
+// The game clock's tick for a frame: the frame deadline when the frame's work ran before its wait (work_first), so game
+// time stays on the grid; the real now otherwise. Never at or before `last`: after a frame that ran long, or when the
+// cap is turned off or the focus is lost, the next frame's now or deadline can come before the last tick, and dt must
+// stay positive.
+inline std::chrono::steady_clock::time_point frame_tick(bool work_first, std::chrono::steady_clock::time_point deadline,
+                                                        std::chrono::steady_clock::time_point now,
+                                                        std::chrono::steady_clock::time_point last) {
+    const auto tick = work_first ? deadline : now;
+    return tick > last ? tick : last + std::chrono::microseconds(1);
+}
+
+// A game-clock step's time on eq_time's clock (net::GameConnection::eq_time: the steady clock's ms as 32 bits): the
+// start's epoch plus the step's ms, the mapping physics' stepped_at uses (client_app_zone.cpp). The steps are on the
+// tick, not the real clock: on a work-first frame a step can be a period ahead of the real now, so a mapping through
+// the real now would move the stamps by that much at each change of order.
+inline std::uint32_t step_eq_time(std::chrono::steady_clock::time_point start, std::uint64_t step_ms) {
+    const auto epoch = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(start.time_since_epoch()).count());
+    return epoch + static_cast<std::uint32_t>(step_ms);
 }
 
 } // namespace hailstone::app

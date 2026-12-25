@@ -34,12 +34,18 @@
 #include "render/actor_constants.h"
 #include "render/actor_draw.h"
 #include "render/actor_dress_queue.h"
+#include "render/actor_looks.h"
 #include "render/actor_lamps.h"
 #include "render/actor_layers.h"
 #include "render/actor_model.h"
 #include "render/actor_surface.h"
-#include "render/bone_history.h"
+#include "render/actor_animate.h"
+#include "render/actor_palette.h"
+#include "render/actor_parts.h"
+#include "render/actor_surface_table.h"
+#include "render/bone_boxes.h"
 #include "render/culling.h"
+#include "render/depth_tiles.h"
 #include "render/gpu.h"
 #include "render/point_shadows.h"
 #include "render/scene_lighting.h"
@@ -58,10 +64,15 @@ struct ActorRenderStats {
     std::size_t instances = 0;
     std::size_t unposed = 0;  // instances in neither the view nor a shadow's reach: not posed (actor_needs_pose)
     std::size_t draws = 0;
+    // Hidden behind the zone, so not drawn (ActorRenderer::set_zone_depth): the characters and their draws; and
+    // whether the zone's depth was there to test them against.
+    std::size_t hidden = 0, hidden_draws = 0;
+    bool hidden_tested = false;
     // Spawns given a surface table of their own this frame (a clip changing their parts' alpha: an M2 creature's)
     std::size_t own_surface_tables = 0;
     std::size_t models = 0;   // meshes (models and appearances) uploaded so far
     std::size_t dressed = 0;  // appearances applied this frame
+    std::size_t awaiting_textures = 0; // finished looks held back this frame: another job reads a texture of theirs
     std::size_t undressed = 0; // in-range spawns still waiting for their model or appearance
     double dress_ms = 0.0;    // main-thread time installing distinct appearances for the GPU
     double upload_ms = 0.0;   // the frame's one upload submission of new meshes and textures (its fence wait)
@@ -81,12 +92,6 @@ enum class ActorPhase : std::uint8_t { All, Opaque, Translucent };
 // The passes [first, end) `phase` records.
 struct ActorPassRange { int first = 0, end = 3; };
 ActorPassRange actor_phase_passes(ActorPhase phase);
-
-// Pose for the camera (null: always) or a shadow within the shadow clip. Without the sun, an offscreen
-// actor needs a GPU pose only for a light whose active sphere it reaches. Attachments pose on demand.
-bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius, bool sun,
-                      const glm::vec3& shadow_from, float shadow_reach, const PointShadowReach& points = {},
-                      bool* visible = nullptr);
 
 class ActorRenderer {
 public:
@@ -144,8 +149,16 @@ public:
     // 30 ms each in a busy zone); the main thread applies the finished ones in prepare_spawns, putting their meshes
     // and textures up for the GPU. The time a frame may spend applying them, in milliseconds; the rest wait for the
     // next frame (drawn as they were). The first one of a frame is always applied. 4 ms: a quarter of a 60 Hz frame.
-    static constexpr double kBuildBudgetMs = 4.0;
+    static constexpr double kBuildBudgetMs = kLookBuildBudgetMs; // render/actor_looks.h
+    // Behind the loading screen nobody sees the frame that builds them, so a crowd is dressed in a few. 100 ms keeps
+    // the loading screen's bar moving about ten times a second, while the rest of each frame (about 10 to 20 ms in the
+    // bazaar) stays a small part of the time. The bazaar's 327 appearances took 12 frames of 32 each, up to 800 ms a
+    // frame.
+    static constexpr double kLoadingBuildBudgetMs = kLoadingLookBuildBudgetMs;
     void set_build_budget_ms(double ms) { build_budget_ms_ = ms; }
+    // Behind the loading screen (`loading`) some of the frame's workers build appearances too (dress_helper_count of
+    // core::workers). In play only the worker thread does, so they never take a worker from the frame.
+    virtual void set_dress_helpers(bool loading);
     // The camera's actor clip distance (game::actor_clip_distance): spawns farther from the camera are not drawn,
     // and draw_spawns / draw_prepared still count them as the actor renderer's. 0 (the default): no clip.
     void set_actor_clip(float distance) { actor_clip_ = distance; }
@@ -209,10 +222,13 @@ public:
     // spawn `skip_spawn` (prepare_spawns' ids; 0 none) and, with `skip_around`, those whose bounds hold the light: a
     // body round the light it carries, or a spell's on it, would only black out the world. Both leave out those
     // `occluder` hides (render::point_shadow_hidden: the cached cube they are drawn over already holds nearer depths).
+    // `zone_light`: a light of the zone's, by which a character casts from actor_shadow_near on; the lights that move
+    // keep kPointShadowNear, so what a hand holds beside its own torch or spell does not shade it.
     bool any_in_reach(const glm::vec3& light, float radius, std::span<const float> occluder = {}) const;
     void draw_point_shadow(const FrameInfo& frame, const glm::vec3& light, float radius, std::uint32_t face,
                            std::uint32_t skip_spawn = 0, bool skip_around = false,
-                           std::span<const float> occluder = {}, PointShadowTouched* touched = nullptr);
+                           std::span<const float> occluder = {}, PointShadowTouched* touched = nullptr,
+                           bool zone_light = false);
     // The shadow clip plane (CDisplay_SetShadowClipPlane: ShadowClipPlane x 5 + 10 units): only actors within `reach`
     // of `from` (the camera) cast shadows, into the cascades and the light cubes; 0 or less, all of them.
     void set_shadow_reach(const glm::vec3& from, float reach) {
@@ -236,6 +252,13 @@ public:
     virtual void forget_preview_mesh(const assets::CharacterMesh& mesh);
     // Poses explicit instances into this frame's bone buffer, for draw_shadow and draw_prepared (draw in two halves).
     virtual void prepare(const FrameInfo& frame, std::span<const ActorDraw> actors);
+
+    // The zone's depth of this very view (ZoneRenderer::still_depth), or null: draw_prepared leaves out the characters
+    // wholly behind it. After prepare, which forgets it, and before the first draw_prepared is queued; it must stay
+    // as it is until that has run. Shadows and the mirror draw them all the same.
+    void set_zone_depth(const DepthTiles* depth) { zone_depth_ = depth; }
+    // The draws the last frame's draw_prepared made, with those it left out as hidden.
+    std::size_t scene_draws() const { return last_scene_draws_; }
 
     using PlayerMotion = render::PlayerMotion;
     void set_player_motion(const PlayerMotion& m) { player_motion_ = m; }
@@ -312,62 +335,24 @@ public:
                                          std::uint64_t prepared_frame, std::uint64_t frames_begun, std::uint32_t id,
                                          std::uint64_t frame, glm::mat4& world);
     static ActorDraw render_pose(const game::Spawn& spawn, const assets::CharacterModel& model, const game::HeightTables* tables);
-    // A model's part boundaries by pass (opaque, blended, additive) from its parts sorted by pass: the parts of pass p
-    // are [offsets[p], offsets[p + 1]).
+    // The shared pass helpers (render/actor_parts.h), by their old names here.
     template <class Parts>
-    static std::array<std::size_t, 4> pass_offsets_of(const Parts& parts) {
-        std::array<std::size_t, 4> offsets{};
-        for (const auto& part : parts) ++offsets[static_cast<std::size_t>(part.pass) + 1];
-        for (std::size_t i = 1; i < offsets.size(); ++i) offsets[i] += offsets[i - 1];
-        return offsets;
-    }
-    // The parts drawn in `pass` (0 opaque, 1 blended, 2 additive): a faded actor draws its opaque parts in the
-    // blended pass, ahead of its blended ones and in the same order, and none in the opaque pass. `fading_parts`, an
-    // actor some of whose opaque parts may fade (a surface table of animated parts): the blended pass runs over its
-    // opaque parts too, for part_in_pass to pick them.
+    static std::array<std::size_t, 4> pass_offsets_of(const Parts& parts) { return actor_pass_offsets(parts); }
     static std::pair<std::size_t, std::size_t> pass_part_range(const std::array<std::size_t, 4>& offsets, int pass,
                                                                bool faded, bool fading_parts = false) {
-        const auto p = static_cast<std::size_t>(pass);
-        std::size_t first = offsets[p], end = offsets[p + 1];
-        if (faded && pass == 0) end = first;
-        if ((faded || fading_parts) && pass == 1) first = 0;
-        return {first, end};
+        return actor_pass_part_range(offsets, pass, faded, fading_parts);
     }
-    // A shadow pass's draws for a mesh (draw_shadow, draw_point_shadow): one per opaque part, but consecutive parts
-    // that read no texture there and whose index ranges join are one draw. The shadow shaders read the texture only
-    // for alpha_ref above 0 (actor_shadow.frag, actor_point_shadow.frag); nothing else they read differs between
-    // parts (the bone offset is the instance's, the pipeline has no culling), so a joined draw rasterises the same
-    // triangles in the same order. Made once per mesh, in its parts' order.
-    struct ShadowPart {
-        std::uint32_t first_index = 0, index_count = 0;
-        bool opaque = false; // in the opaque pass: the shadows draw no other
-        float alpha_ref = 0.0f;
-    };
-    struct ShadowDraw {
-        std::uint32_t first_index = 0, index_count = 0;
-        std::uint32_t part = 0; // its first part: the texture and alpha test it is pushed with
-    };
-    static std::vector<ShadowDraw> shadow_draws_of(std::span<const ShadowPart> parts);
-    // The order record draws the opaque pass in: the instances' indexes by their centres' distance from `camera`,
-    // nearest first, so a character in front fills the depth first and the ones behind it are not shaded where it
-    // covers them. Ties go by spawn id (`ids`, one per centre; empty: none), then by index: the same every frame and
-    // every run. A centre whose distance is not finite goes last. Only the opaque pass: the blended and additive ones
-    // keep prepared_'s order, which the picture depends on.
+    using ShadowPart = ActorShadowPart;
+    using ShadowDraw = ActorShadowDraw;
+    static std::vector<ShadowDraw> shadow_draws_of(std::span<const ShadowPart> parts) { return actor_shadow_draws(parts); }
     static void opaque_order(std::span<const glm::vec3> centers, std::span<const std::uint32_t> ids,
-                             const glm::vec3& camera, std::vector<std::size_t>& order);
-    // record sweeps the opaque pass once per rasteriser state, each sweep in opaque_order, instead of setting the
-    // cull mode and front face part by part: on AMD each change rolls the GPU context, and hundreds of rolls a frame
-    // stalled the pass. The groups, in drawing order: one-sided parts of EQ-wound meshes, one-sided parts of EQG
-    // (mirrored) meshes, then all two-sided parts, whose front face nothing reads (no culling; the actor shaders read
-    // no gl_FrontFacing, the pipelines have no stencil or depth bias). Only depth ties between a part of one group
-    // and a part of another can tell this order from the per-character one.
-    static constexpr int kOpaqueStateGroups = 3;
-    static int opaque_state_group(bool two_sided, bool eqg) { return two_sided ? 2 : eqg ? 1 : 0; }
-    // Whether a part in pass_part_range's range for `pass` is drawn there: an opaque part fading on its own
-    // (`part_faded`: an M2 batch's alpha under kActorSurfaceFadedAlpha) in the blended pass alone, ahead of the
-    // blended parts as a faded actor's opaque parts are; any other in its range.
+                             const glm::vec3& camera, std::vector<std::size_t>& order) {
+        actor_opaque_order(centers, ids, camera, order);
+    }
+    static constexpr int kOpaqueStateGroups = kActorOpaqueStateGroups;
+    static int opaque_state_group(bool two_sided, bool eqg) { return actor_opaque_state_group(two_sided, eqg); }
     static bool part_in_pass(int pass, bool opaque_part, bool actor_faded, bool part_faded) {
-        return actor_faded || !opaque_part || part_faded == (pass != 0);
+        return actor_part_in_pass(pass, opaque_part, actor_faded, part_faded);
     }
     // The pose prepare_spawns keeps for a spawn it does not draw (render_attempt_transform's `undrawn`): its own
     // render pose, seated on its mount when the mount was drawn this attempt (`drawn`). False, leaving `world` alone,
@@ -414,32 +399,13 @@ public:
     static bool cached_bone_world(const ActorDraw& a, int bone, BonePoseCache& cache,
                                   std::vector<assets::BonePose>& local, std::vector<assets::BonePose>& previous,
                                   glm::mat4& world);
-    // One instance of prepare's to pose: actors[actor] with `mesh`, into its slice [first, first + count) of the
-    // frame's bones.
-    enum class PosePriority { Focus, Visible, Equipment, Shadow };
     // Equipment vertices in the input space of each bone they follow. Built once per GPU mesh.
-    struct EquipmentBox {
-        std::uint16_t bone;
-        glm::vec3 lo, hi;
-    };
-    static std::vector<EquipmentBox> equipment_boxes(const assets::CharacterMesh& mesh);
+    using EquipmentBox = BoneBox;
+    static std::vector<EquipmentBox> equipment_boxes(const assets::CharacterMesh& mesh) {
+        return actor_equipment_boxes(mesh);
+    }
     static float posed_radius(std::span<const EquipmentBox> boxes, std::span<const glm::mat4> bones,
                               glm::vec3 center, float body, float broad);
-    struct PoseJob {
-        std::size_t actor = 0;
-        const assets::CharacterMesh* mesh = nullptr;
-        std::uint32_t first = 0, count = 0;
-        bool posed = false;
-        PosePriority priority = PosePriority::Visible;
-        glm::mat4* local_cache = nullptr;
-        bool reuse = false;
-    };
-    // Assign slices within capacity. A rejected job gets first == capacity and no slice.
-    static std::uint32_t fit_poses(std::span<PoseJob> jobs, std::uint32_t capacity);
-    // Poses, skins (the mesh's skin bones after the skeleton's) and places each job's instance into its own slice of
-    // `bones`, on the workers (core::parallel_for). A job whose skin bindings fail, or that makes other than `count`
-    // bones, is left posed false and its slice unwritten.
-    static void pose_instances(std::span<const ActorDraw> actors, std::span<PoseJob> jobs, std::span<glm::mat4> bones);
     // Whether it stands: drawn in its stand (P01) or idle (O01) clip, or the rest pose; eqgame's STND and IDLE
     // animations (app/actor_emitters.h: the model emitters those start). False when it was not drawn.
     static bool standing(const ActorDraw& a) { return actor_standing(a); }
@@ -482,32 +448,13 @@ private:
     // lamps lit. False, nothing written, elsewhere: the draws take the exact pipelines.
     bool write_lamp_records(const FrameInfo& frame);
     void write_buffer(std::size_t slot, std::uint32_t binding, VkBuffer buffer);
-    enum class Pass : std::uint8_t { Opaque, Blended, Additive };
-    struct Part {
-        std::uint32_t first_index = 0;
-        std::uint32_t index_count = 0;
-        std::uint32_t texture = 0;
-        std::vector<std::uint32_t> frames;
-        std::uint32_t frame_delay_ms = 0;
-        Pass pass = Pass::Opaque;
-        float alpha_ref = 0.0f;
-        float opacity = 1.0f;
-        std::uint32_t tint = 0; // 0xAARRGGBB, high byte 0 = none
-        std::uint32_t texture2 = 0xffffffffu; // SkinMeshLuclin's tinted second layer, or none
-        std::uint32_t normal_map = 0, rough_map = 0; // a texture pack's maps' slots (0 = none)
-        ActorSurface surface; // native EQG armor maps and highlight; other materials keep the old path
-        bool native_surface = false;
-        // An M2 batch's colour, transparency and texture motion, sampled into its surface record each frame.
-        std::shared_ptr<const assets::MaterialAnimation> animation;
-        bool two_sided = false;
-        bool fog = true;
-        bool lit = true;
-        bool armor = false; // assets::Material::armor: Armor Minimum Brightness and Dye Boost apply
-    };
+    using Pass = ActorPass;
+    using Part = ActorPart; // render/actor_parts.h, shared with the Direct3D 12 path
     struct GpuModel {
         Buffer vertices;
         Buffer indices;
         std::vector<EquipmentBox> equipment;
+        std::vector<BoneBox> bones; // round every vertex, for posed_box
         std::vector<Part> parts;
         std::array<std::size_t, 4> pass_offsets{}; // sorted part boundaries, including the final end
         // shadow_draws_of(parts): the shadow passes' draws, for an instance none of whose parts can be hidden.
@@ -535,27 +482,21 @@ private:
     };
     std::unordered_map<std::uint32_t, DebugClip> debug_clips_;
     std::vector<std::shared_ptr<const assets::AnimationClip>> debug_clips_kept_;
-    struct SpawnState {
+    // The animation's own state is the base (render/actor_animate.h), shared with the Direct3D 12 path's actors.
+    struct SpawnState : SpawnAnimation {
         std::shared_ptr<const assets::CharacterModel> model;
         std::uint64_t incarnation = 0;
         std::shared_ptr<const assets::CharacterMesh> mesh; // current appearance, or null
         game::Appearance appearance;
         bool dressed = false;
         FirstAppearance initial{};
-        game::SpawnAnimState anim; // the original's animation choice state
-        const assets::AnimationClip* motion_clip = nullptr; // the movement clip last asked
-        ActorLayers layers; // the two bone groups and the action playing (OP_Animation)
-        bool new_style = false; // the new-style animation object drew it last
         bool seen = false;
-        std::shared_ptr<SpawnPackPlays> pack_plays; // made when the spawn first plays a pack's set
         // Drawn alive last frame (not a corpse, not lying down): a visible living -> dead transition plays the fall,
         // even when the model changes in the same frame.
         bool drawn_alive = false;
         // Not drawn on purpose (prepare_spawns): kept only so the look it wears is not freed; drawn again, it
         // starts as a new state.
         bool hidden = false;
-        std::uint32_t action_seq = 0;
-        bool action_seq_known = false;
     };
     // Each bone's group for a model (game::classic_bone_group / new_style_bone_group by its skeleton).
     const std::vector<std::uint8_t>& bone_groups(const assets::CharacterModel& model);
@@ -564,76 +505,27 @@ private:
     // An instance's placement.
     static glm::mat4 instance_matrix(const ActorDraw& a) { return actor_draw_matrix(a); }
 
-    // A texture a part draws with, and how it is read (a colour texture, or a texture pack's map of `name`).
-    struct TextureRef {
-        std::string name;
-        bool masked = false;
-        TextureUse use = TextureUse::Color;
-        std::optional<assets::TextureMap> map;
-        bool environment = false; // a DDS cube converted to an octahedral 2D texture
-        std::shared_ptr<const std::string> item_archive{};
-        std::string key() const; // texture_slots_'s
-    };
-    // A texture read for the GPU: the image as it goes up as `use` (a colour texture's mips built already), or
-    // nullopt with the reason; and the names reading it looked up in the library.
-    struct ReadTexture {
-        std::shared_ptr<const assets::PackMipSource> source;
-        std::optional<assets::Image> image;
-        TextureUse use = TextureUse::Data;
-        std::string error;
-        assets::CharacterLookups::Names lookups;
-    };
-    // The CPU half of putting a mesh on the GPU: its vertices as the shaders take them, its parts with the textures
-    // they name, and the textures read for it so far (by TextureRef::key).
-    struct MeshPlan {
-        struct PartPlan {
-            Part part; // all but its texture slots
-            bool packed_normal = false, glow = false;
-            std::vector<TextureRef> frames;
-            TextureRef normal, rough;
-            std::optional<TextureRef> texture2;
-            std::optional<TextureRef> native_normal, auxiliary_surface, coverage, secondary;
-        };
-        std::vector<std::byte> vertices;
-        std::vector<EquipmentBox> equipment;
-        std::vector<PartPlan> parts;
-        std::unordered_map<std::string, ReadTexture> textures;
-    };
-    static MeshPlan plan_mesh(const assets::CharacterMesh& mesh);
-    // Reads a texture through the library's thread-safe calls (any thread).
-    static ReadTexture read_texture(const assets::CharacterLibrary& library, const TextureRef& ref, bool stream);
+    using TextureRef = ActorTextureRef;
+    // The CPU half of a look (render/actor_looks.h, shared with the Direct3D 12 path's actors): a texture read for the
+    // GPU, a mesh's plan, and a new appearance built on a worker.
+    using ReadTexture = ActorReadTexture;
+    using MeshPlan = ActorMeshPlan;
+    using Dressing = ActorDressing;
+    static MeshPlan plan_mesh(const assets::CharacterMesh& mesh) { return plan_actor_mesh(mesh); }
     // The other half, on the main thread: the mesh's buffers and new textures join `upload`.
     const GpuModel* install(const assets::CharacterMesh& mesh, MeshPlan& plan, UploadBatch& upload);
     // A texture's slot: the one it has, else one for the plan's image, else read here.
     std::uint32_t slot_for(const TextureRef& ref, MeshPlan& plan, UploadBatch& upload);
 
-    // A new appearance built on the worker for a spawn: what it was asked for, the dressed mesh, and its plan.
-    struct Dressing {
-        std::shared_ptr<const assets::CharacterModel> model;
-        game::Appearance appearance;
-        std::shared_ptr<const assets::CharacterMesh> mesh;
-        std::optional<MeshPlan> plan;
-        ClaimHold held;    // the textures this job claimed: given back if it is dropped before they are installed
-        int deferred = 0;  // frames it waited for a texture another job is reading
-        bool applied = false; // the first subscriber already paid for this install
-        std::optional<std::uint64_t> deferred_frame; // a crowd waiting for a texture counts once per frame
-    };
-    // The worker's job: touches nothing of the renderer's but `claims`, and the library through its locked calls.
-    static Dressing dress_off_thread(const assets::CharacterLibrary& library,
-                                     std::shared_ptr<const assets::CharacterModel> model,
-                                     const game::Appearance& appearance, std::shared_ptr<TextureClaims> claims,
-                                     std::shared_ptr<const assets::CharacterMesh> cached, bool stream);
-    // A texture the plan needs that has no slot, is not in the plan and is pending with another job (TextureClaims):
-    // installing now would decode it here, on the main thread.
-    bool waits_for_claimed(const MeshPlan& plan) const;
+    // Whether `id`'s finished look can be installed without reading textures here (ActorLooks::textures_ready). If
+    // not, it waits a frame, or goes back to the worker: `d` is moved from then.
+    bool textures_ready(std::uint32_t id, Dressing& d, core::JobPriority priority);
     // Asks the worker (started on first use) for a spawn's appearance; supersedes the spawn's request before.
     void request_dress(std::uint32_t id, const std::shared_ptr<const assets::CharacterModel>& model,
                        const game::Appearance& appearance, core::JobPriority priority,
                        std::shared_ptr<const assets::CharacterMesh> cached);
     // Stops the worker (waiting for the appearance it is building) and forgets what it finished.
     void stop_dresser();
-    std::shared_ptr<TextureClaims> claims_;
-    ActorDressQueue<Dressing>::Ready ready_; // done, waiting for a frame's budget
     // The appearances applied so far by model and look: a spawn asking for one again (coming back past the actor
     // clip, a crowd in the same uniform) takes it at once. Holds the model, its key's object.
     struct Looks {
@@ -653,8 +545,9 @@ private:
     std::uint32_t last_look_sweep_ms_ = 0;
     const std::shared_ptr<const assets::CharacterMesh>* applied_look(const assets::CharacterModel& model,
                                                                      const game::Appearance& a) const;
-    // Stopped (stop_dresser) first thing in the destructor and release_kept. Its jobs hold their own references.
-    std::unique_ptr<ActorDressQueue<Dressing>> dresser_;
+    // The looks' jobs, their queue and texture claims (render/actor_looks.h). Stopped (stop_dresser) first thing in
+    // the destructor and release_kept; its jobs hold their own references.
+    ActorLooks look_jobs_;
     // The mesh on the GPU; a new one's buffers and textures join `upload`, which the caller submits before the
     // frame's commands use them.
     const GpuModel* gpu_model(const assets::CharacterMesh& mesh, UploadBatch& upload);
@@ -684,6 +577,7 @@ private:
         const GpuModel* gpu = nullptr;
         bool fallback = false; // visible instance whose bones could not be drawn
         std::uint32_t bone_offset = 0;
+        std::uint32_t bone_count = 0;
         std::uint32_t surface_offset = 0; // the model's first record in this frame's surface table; 0: old path
         bool eqg = false;
         glm::vec3 center{0.0f}; // the model origin and its bounding radius at its scale
@@ -694,7 +588,23 @@ private:
     };
     std::vector<Prepared> prepared_;
     PointCasterLists point_casters_;
-    std::vector<std::uint8_t> seen_; // record's: which prepared_ show in its view
+    // record's: which prepared_ show in its view. Checked: hidden, but drawn first under a query (HiddenActors).
+    enum class Seen : std::uint8_t { No, Yes, Checked };
+    std::vector<Seen> seen_;
+    const DepthTiles* zone_depth_ = nullptr; // set_zone_depth
+    std::size_t scene_draws_ = 0, last_scene_draws_ = 0;
+    // Whether the zone's depth hides prepared_ instance `p`, by the box round its pose of this frame.
+    bool behind_zone(const Prepared& p) const;
+    // Sets seen_ for `view_proj`, and counts what the zone hides.
+    void find_seen(const glm::mat4& view_proj);
+    // HiddenActors::Check: a query for the opaque draws and one for the others in each frame slot, reset and read by
+    // prepare.
+    static constexpr std::uint32_t kCheckQueries = 2;
+    static constexpr std::size_t kCheckReportFrames = 500; // the log says so often how many it checked
+    VkQueryPool check_queries_ = VK_NULL_HANDLE;
+    std::array<std::array<bool, kCheckQueries>, VkContext::kFramesInFlight> check_begun_{};
+    std::size_t checked_frames_ = 0, failed_checks_ = 0;
+    void restart_checks(const FrameInfo& frame);
     // record's opaque_order input and result, kept so a frame allocates nothing for them.
     std::vector<glm::vec3> opaque_centers_;
     std::vector<std::size_t> opaque_order_;
@@ -708,18 +618,15 @@ private:
     SceneLighting lighting_ = classic_full_bright();
     std::unique_ptr<FrameBuffers> lighting_buffers_; // SceneLighting and armor surfaces per frame (binding 1)
     std::vector<std::byte> lighting_data_; // only the used surface-table prefix is copied each frame
-    // Per record of this frame's surface table: its part is not drawn (an animated alpha under
-    // kActorSurfaceUnseenAlpha). Record 0 (the old path) is never hidden.
-    std::vector<std::uint8_t> surface_hidden_;
+    // This frame's surface table (render/actor_surface_table.h): which parts are not drawn (an animated alpha under
+    // kActorSurfaceUnseenAlpha), and which opaque ones are drawn blended. Record 0 (the old path) is neither.
+    ActorSurfaceTable surfaces_;
     bool part_hidden(const Prepared& p, std::size_t part_index) const {
-        return p.surface_offset != 0 && surface_hidden_[p.surface_offset + part_index] != 0;
+        return p.surface_offset != 0 && surfaces_.hidden(p.surface_offset + part_index);
     }
-    // Per record: an opaque part whose animated alpha is under kActorSurfaceFadedAlpha, drawn in the blended pass.
-    std::vector<std::uint8_t> surface_faded_;
     bool part_faded(const Prepared& p, std::size_t part_index) const {
-        return p.surface_offset != 0 && surface_faded_[p.surface_offset + part_index] != 0;
+        return p.surface_offset != 0 && surfaces_.faded(p.surface_offset + part_index);
     }
-    bool surface_capacity_reported_ = false;
     std::unordered_map<const GpuModel*, std::uint32_t> surface_offsets_; // prepare()'s per-mesh tables, reused
     std::shared_ptr<const assets::CharacterLibrary> library_;
     // The world's racedata tables, kept from poll_models or prepare_spawns for live model codes.
@@ -797,26 +704,11 @@ private:
     std::array<std::uint32_t, VkContext::kFramesInFlight> descriptor_textures_{}; // textures written into each set
 
     // Each frame's bones, then from kMaxBones on each instance's bones a frame ago at the same place (actor.vert's
-    // motion; this frame's where none were kept).
-    static constexpr std::uint32_t kMaxBones = 65536;
+    // motion; this frame's where none were kept), built by palette_ (render/actor_palette.h) and copied in.
+    static constexpr std::uint32_t kMaxBones = ActorPalette::kMaxBones;
     std::array<Buffer, VkContext::kFramesInFlight> bones_{};
-    // The bones drawn per motion_key, this frame's and the last frame's, and the frame's two halves of the buffer
-    // built on the CPU before they are copied in (kept from frame to frame, so they are not reallocated).
-    BoneHistory bone_history_;
-    struct DistantPose {
-        const assets::CharacterModel* model = nullptr;
-        const assets::CharacterMesh* mesh = nullptr;
-        const assets::AnimationClip* clip = nullptr;
-        std::uint64_t frame = 0;
-        std::uint32_t sampled = 0;
-        std::vector<glm::mat4> bones;
-    };
-    std::unordered_map<std::uint64_t, DistantPose> distant_poses_;
-    std::vector<glm::mat4> staged_bones_;
-    // prepare's instances to pose, each with its slice of staged_bones_ (kept for its memory).
-    std::vector<PoseJob> pose_jobs_;
+    ActorPalette palette_;
     std::uint32_t player_id_ = 0, target_id_ = 0;
-    static constexpr std::size_t kPoseGrain = 4; // instances a worker takes at a time
     bool scene_ = true;
     std::array<void*, VkContext::kFramesInFlight> bones_mapped_{};
 

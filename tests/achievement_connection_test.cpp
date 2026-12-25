@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <format>
+#include <string>
 
 #include "achievement_test_packets.h"
+#include "core/log.h"
 #include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "mq_test_world.h"
@@ -73,6 +76,10 @@ TEST_CASE("achievement connection: received catalog indices, unknown counts, exa
     rig.conn.receive_zone_packet_for_test(invalid);
     CHECK(rig.conn.achievements().catalog_token() == token);
     CHECK(rig.conn.achievements().revision() == revision);
+    char lines[4096];
+    const std::string recent(lines, log::copy_recent_lines(lines, sizeof lines));
+    CHECK(recent.find(std::format("could not decode achievement opcode dab0 ({} bytes): "
+                                  "invalid achievement compressed stream", invalid.data.size())) != std::string::npos);
     rig.conn.receive_zone_packet_for_test(fixture::progress(2, 70000));
     rig.conn.receive_zone_packet_for_test(fixture::progress(3, 70001));
     REQUIRE(rig.conn.achievements().states()[1]->counts[1][0]);

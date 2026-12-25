@@ -11,16 +11,19 @@
 
 #include "actor_view.glsl"
 
+#include "actor_textures.glsl"
+#ifndef HAILSTONE_ACTOR_IMAGES
 layout(set = 0, binding = 3) uniform sampler2D textures[];
+#endif
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_light;
 
 void main() {
     if (pc.material.x > 0.0 &&
-        actor_shadow_alpha(textures[pc.texture_index], uint(pc.material.z), v_uv) < pc.material.x)
+        actor_shadow_alpha(ACTOR_IMAGE(pc.texture_index), uint(pc.material.z), v_uv) < pc.material.x)
         discard;
     float dist = length(v_from_light);
-    if (dist < actor_view.camera_pos.y) discard;
+    if (dist < pc.material.y) discard;
     gl_FragDepth = dist / actor_view.fog_color.w;
 }

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <map>
 #include <stdexcept>
+#include <type_traits>
 
 #include "core/ascii_case.h"
 #include "core/config.h"
@@ -26,6 +27,20 @@ std::string dir_prefix(std::string_view relative_dir) {
     while (!prefix.empty() && prefix.front() == '/') prefix.erase(prefix.begin());
     if (!prefix.empty()) prefix.push_back('/');
     return prefix;
+}
+
+// A native path of `prefix` followed by the UTF-8 relative name.
+template <class Char>
+std::filesystem::path joined_path(const std::basic_string<Char>& prefix, std::string_view name) {
+    if constexpr (std::is_same_v<Char, char>) {
+        std::string out;
+        out.reserve(prefix.size() + name.size());
+        out.append(prefix);
+        out.append(name);
+        return std::filesystem::path(std::move(out));
+    } else {
+        return std::filesystem::path(prefix + path_from_utf8(name).make_preferred().native());
+    }
 }
 } // namespace
 
@@ -138,10 +153,14 @@ std::shared_ptr<SharedFileCache> GameDir::shared_file_cache() const {
     return shared_file_cache_;
 }
 
-std::shared_ptr<const GameDir::Index> GameDir::scan(const std::filesystem::path& root, bool overlay, bool classic) {
-    auto index = std::make_shared<Index>();
+std::shared_ptr<const GameDir::Layer> GameDir::scan(const std::filesystem::path& root, bool overlay, bool classic) {
+    auto layer = std::make_shared<Layer>();
+    layer->overlay = overlay;
+    layer->classic = classic;
+    layer->prefix = (root / "").native();
     std::error_code ec;
-    if (!std::filesystem::is_directory(root, ec)) return index;
+    if (!std::filesystem::is_directory(root, ec)) return layer;
+    std::vector<Pending> pending;
     auto opts = std::filesystem::directory_options::skip_permission_denied;
     for (auto it = std::filesystem::recursive_directory_iterator(root, opts, ec);
          !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
@@ -160,35 +179,75 @@ std::shared_ptr<const GameDir::Index> GameDir::scan(const std::filesystem::path&
         const auto rel_path = std::filesystem::relative(it->path(), root, type_ec);
         if (type_ec) continue;
         std::string rel = generic_path_utf8(rel_path);
-        index->emplace(normalize(rel), Indexed{rel, it->path(), overlay, classic});
+        const std::string key = normalize(rel);
+        // A symlink (fs::relative resolves it) does not sit at <root>/<relative>: keep its own path.
+        std::filesystem::path own;
+        const std::filesystem::path* own_path = nullptr;
+        if (joined_path(layer->prefix, rel).native() != it->path().native()) {
+            own = it->path();
+            own_path = &own;
+        }
+        stage_file(*layer, pending, key, rel, own_path);
     }
-    return index;
+    finish_layer(*layer, pending);
+    return layer;
+}
+
+void GameDir::stage_file(Layer& layer, std::vector<Pending>& pending, std::string_view key, std::string_view name,
+                         const std::filesystem::path* own_path) {
+    const auto key_at = static_cast<std::uint32_t>(layer.names.size());
+    layer.names.append(key.data(), key.size());
+    std::uint32_t relative_at = key_at;
+    if (name != key) {
+        relative_at = static_cast<std::uint32_t>(layer.names.size());
+        layer.names.append(name.data(), name.size());
+    }
+    File file;
+    file.relative_at = relative_at;
+    if (own_path) {
+        file.own_path = static_cast<std::uint32_t>(layer.own_paths.size());
+        layer.own_paths.push_back(*own_path);
+    }
+    pending.push_back(Pending{key_at, static_cast<std::uint32_t>(key.size()), file});
+}
+
+void GameDir::finish_layer(Layer& layer, const std::vector<Pending>& pending) {
+    layer.names.shrink_to_fit();
+    layer.own_paths.shrink_to_fit();
+    layer.files.reserve(pending.size());
+    const std::string_view names = layer.names;
+    for (const Pending& p : pending) layer.files.emplace(names.substr(p.key_at, p.key_size), p.file);
+}
+
+std::string_view GameDir::Layer::relative(std::string_view key, const File& f) const {
+    return std::string_view(names).substr(f.relative_at, key.size());
+}
+
+std::filesystem::path GameDir::Layer::path(std::string_view key, const File& f) const {
+    if (f.own_path != kNoOwnPath) return own_paths[f.own_path];
+    return joined_path(prefix, relative(key, f));
 }
 
 // Rebuilds index_ from the layer indexes; the caller holds mutex_ (or is the constructor).
 void GameDir::merge_locked() {
     auto merged = std::make_shared<Index>();
-    if (overlay_index_) {
-        if (overlay_keep_) {
-            for (const auto& [key, entry] : *overlay_index_)
-                if (overlay_keep_(key)) merged->emplace(key, entry);
-        } else {
-            *merged = *overlay_index_;
+    const std::size_t base_size = base_index_ ? base_index_->files.size() : 0;
+    const std::size_t overlay_size = overlay_index_ ? overlay_index_->files.size() : 0;
+    merged->files.reserve(base_size + overlay_size);
+    auto add = [&merged](const std::shared_ptr<const Layer>& layer, const PreferRule* keep) {
+        if (!layer) return;
+        merged->layers.push_back(layer);
+        for (const auto& [key, file] : layer->files) {
+            if (keep && !(*keep)(key)) continue;
+            merged->files.emplace(key, Found{layer.get(), file});
         }
-    }
-    if (overlay_)
-        for (const auto& link : overlay_links_) {
-            std::string key = normalize(link.relative);
-            if (!overlay_keep_ || overlay_keep_(key)) merged->emplace(key, Indexed{link.relative, link.path, true, false});
-        }
+    };
+    add(overlay_index_, overlay_keep_ ? &overlay_keep_ : nullptr);
+    if (overlay_) add(overlay_links_, overlay_keep_ ? &overlay_keep_ : nullptr);
     // emplace keeps what a higher layer put there first.
-    if (classic_index_ && classic_prefer_)
-        for (const auto& [key, entry] : *classic_index_)
-            if (classic_prefer_(key)) merged->emplace(key, entry);
-    if (base_index_)
-        for (const auto& [key, entry] : *base_index_) merged->emplace(key, entry);
-    if (classic_index_)
-        for (const auto& [key, entry] : *classic_index_) merged->emplace(key, entry);
+    if (classic_prefer_) add(classic_index_, &classic_prefer_);
+    add(base_index_, nullptr);
+    add(classic_index_, nullptr);
     index_ = std::move(merged);
 }
 
@@ -226,7 +285,7 @@ void GameDir::set_base(std::filesystem::path root) {
 }
 
 void GameDir::set_overlay(std::optional<std::filesystem::path> overlay) {
-    std::shared_ptr<const Index> index;
+    std::shared_ptr<const Layer> index;
     if (overlay) index = scan(*overlay, true);
     std::lock_guard lock(mutex_);
     overlay_ = std::move(overlay);
@@ -235,7 +294,7 @@ void GameDir::set_overlay(std::optional<std::filesystem::path> overlay) {
 }
 
 void GameDir::set_classic(std::optional<std::filesystem::path> classic, PreferRule prefer) {
-    std::shared_ptr<const Index> index;
+    std::shared_ptr<const Layer> index;
     if (classic) index = scan(*classic, false, true);
     std::lock_guard lock(mutex_);
     classic_ = std::move(classic);
@@ -251,8 +310,21 @@ void GameDir::set_overlay_filter(PreferRule keep) {
 }
 
 void GameDir::set_overlay_links(std::vector<OverlayLink> links) {
+    std::shared_ptr<const Layer> layer;
+    if (!links.empty()) {
+        auto built = std::make_shared<Layer>();
+        built->overlay = true;
+        std::vector<Pending> pending;
+        pending.reserve(links.size());
+        for (const auto& link : links) {
+            const std::string key = normalize(link.relative);
+            stage_file(*built, pending, key, link.relative, &link.path);
+        }
+        finish_layer(*built, pending);
+        layer = std::move(built);
+    }
     std::lock_guard lock(mutex_);
-    overlay_links_ = std::move(links);
+    overlay_links_ = std::move(layer);
     merge_locked();
 }
 
@@ -265,9 +337,9 @@ void GameDir::rescan() {
         overlay = overlay_;
         classic = classic_;
     }
-    std::shared_ptr<const Index> base_index = base.empty() ? nullptr : scan(base, false);
-    std::shared_ptr<const Index> overlay_index = overlay ? scan(*overlay, true) : nullptr;
-    std::shared_ptr<const Index> classic_index = classic ? scan(*classic, false, true) : nullptr;
+    std::shared_ptr<const Layer> base_index = base.empty() ? nullptr : scan(base, false);
+    std::shared_ptr<const Layer> overlay_index = overlay ? scan(*overlay, true) : nullptr;
+    std::shared_ptr<const Layer> classic_index = classic ? scan(*classic, false, true) : nullptr;
     std::lock_guard lock(mutex_);
     base_index_ = std::move(base_index);
     overlay_index_ = std::move(overlay_index);
@@ -287,46 +359,56 @@ std::string GameDir::normalize(std::string_view relative) {
 
 std::optional<std::filesystem::path> GameDir::find(std::string_view relative) const {
     auto idx = index();
-    auto it = idx->find(normalize(relative));
-    if (it == idx->end()) return std::nullopt;
-    return it->second.path;
+    auto it = idx->files.find(normalize(relative));
+    if (it == idx->files.end()) return std::nullopt;
+    return it->second.layer->path(it->first, it->second.file);
+}
+
+bool GameDir::exists(std::string_view relative) const {
+    auto idx = index();
+    return idx->files.contains(normalize(relative));
 }
 
 std::optional<std::filesystem::path> GameDir::find_base(std::string_view relative) const {
-    std::shared_ptr<const Index> idx;
+    std::shared_ptr<const Layer> layer;
     {
         std::lock_guard lock(mutex_);
-        idx = base_index_;
+        layer = base_index_;
     }
-    if (!idx) return std::nullopt;
-    auto it = idx->find(normalize(relative));
-    if (it == idx->end()) return std::nullopt;
-    return it->second.path;
+    if (!layer) return std::nullopt;
+    const std::string key = normalize(relative);
+    auto it = layer->files.find(key);
+    if (it == layer->files.end()) return std::nullopt;
+    return layer->path(it->first, it->second);
 }
 
 std::optional<std::filesystem::path> GameDir::find_below_overlay(std::string_view relative) const {
     const std::string key = normalize(relative);
     std::lock_guard lock(mutex_);
+    auto lookup = [&key](const std::shared_ptr<const Layer>& layer) -> std::optional<std::filesystem::path> {
+        if (!layer) return std::nullopt;
+        auto it = layer->files.find(key);
+        if (it == layer->files.end()) return std::nullopt;
+        return layer->path(it->first, it->second);
+    };
     // merge_locked's order without the overlay.
     if (classic_index_ && classic_prefer_ && classic_prefer_(key))
-        if (auto it = classic_index_->find(key); it != classic_index_->end()) return it->second.path;
-    if (base_index_)
-        if (auto it = base_index_->find(key); it != base_index_->end()) return it->second.path;
-    if (classic_index_)
-        if (auto it = classic_index_->find(key); it != classic_index_->end()) return it->second.path;
+        if (auto path = lookup(classic_index_)) return path;
+    if (auto path = lookup(base_index_)) return path;
+    if (auto path = lookup(classic_index_)) return path;
     return std::nullopt;
 }
 
 bool GameDir::from_overlay(std::string_view relative) const {
     auto idx = index();
-    auto it = idx->find(normalize(relative));
-    return it != idx->end() && it->second.overlay;
+    auto it = idx->files.find(normalize(relative));
+    return it != idx->files.end() && it->second.layer->overlay;
 }
 
 bool GameDir::from_classic(std::string_view relative) const {
     auto idx = index();
-    auto it = idx->find(normalize(relative));
-    return it != idx->end() && it->second.classic;
+    auto it = idx->files.find(normalize(relative));
+    return it != idx->files.end() && it->second.layer->classic;
 }
 
 std::optional<std::vector<std::byte>> GameDir::read(std::string_view relative) const {
@@ -340,10 +422,13 @@ std::vector<GameDir::Entry> GameDir::list(std::string_view relative_dir) const {
     std::map<std::string, Entry> sorted;
     // Held here: a temporary in the loop's range would die before the walk (and a rebuild could free the map).
     const auto idx = index();
-    for (const auto& [key, entry] : *idx) {
+    for (const auto& [key, found] : idx->files) {
         if (!key.starts_with(prefix)) continue;
         if (key.find('/', prefix.size()) != std::string::npos) continue;
-        sorted.emplace(key, Entry{entry.relative.substr(prefix.size()), entry.relative, entry.path});
+        const Layer& layer = *found.layer;
+        const std::string_view rel = layer.relative(key, found.file);
+        sorted.emplace(std::string(key),
+                       Entry{std::string(rel.substr(prefix.size())), std::string(rel), layer.path(key, found.file)});
     }
     std::vector<Entry> out;
     out.reserve(sorted.size());
@@ -357,14 +442,16 @@ std::vector<std::string> GameDir::list_dirs(std::string_view relative_dir) const
     std::map<std::string, std::pair<bool, std::string>> sorted;
     // Held here: a temporary in the loop's range would die before the walk (and a rebuild could free the map).
     const auto idx = index();
-    for (const auto& [key, entry] : *idx) {
+    for (const auto& [key, found] : idx->files) {
         if (!key.starts_with(prefix)) continue;
         auto slash = key.find('/', prefix.size());
         if (slash == std::string::npos) continue;
-        std::string lower = key.substr(prefix.size(), slash - prefix.size());
-        std::string name = entry.relative.substr(prefix.size(), slash - prefix.size());
-        auto [it, added] = sorted.emplace(lower, std::pair{entry.overlay, name});
-        if (!added && entry.overlay && !it->second.first) it->second = {true, name};
+        const Layer& layer = *found.layer;
+        const std::string_view rel = layer.relative(key, found.file);
+        std::string lower(key.substr(prefix.size(), slash - prefix.size()));
+        std::string name(rel.substr(prefix.size(), slash - prefix.size()));
+        auto [it, added] = sorted.emplace(std::move(lower), std::pair{layer.overlay, name});
+        if (!added && layer.overlay && !it->second.first) it->second = {true, name};
     }
     std::vector<std::string> out;
     out.reserve(sorted.size());

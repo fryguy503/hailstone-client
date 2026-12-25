@@ -12,6 +12,7 @@
 
 #include "core/build_info.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "game/mouse_look.h"
 #include "platform/paths.h"
 
@@ -131,6 +132,7 @@ std::uint8_t dik_from_sdl_mouse_button(int sdl_button) {
 }
 
 Window::Window(const WindowDesc& desc) {
+    const core::profile::Zone timed("window");
     if (desc.pad_input_in_background) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     // Two warps to the middle with the system's cursor hidden (the UI drawing the pad's or the window's own cursor)
     // would otherwise put SDL in relative mode by itself on Wayland, holding the cursor until something left it;

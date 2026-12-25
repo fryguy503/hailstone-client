@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/gpu_memory.h"
 #include "core/log.h"
 #include "render/vk_util.h"
 
@@ -88,6 +89,7 @@ struct NoisePass {
 } // namespace
 
 CloudRenderer::CloudRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : CloudRenderer(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Sky);
     VkDevice d = vk_.device();
     repeat_sampler_ = make_sampler(d, VK_SAMPLER_ADDRESS_MODE_REPEAT);
     clamp_sampler_ = make_sampler(d, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);

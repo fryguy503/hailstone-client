@@ -26,9 +26,11 @@
 #include "render/debug_labels.h"
 #include "render/frame_gen.h"
 #include "render/frame_gen_logic.h"
+#include "core/profile.h"
 #include "render/gpu_timer.h"
 #include "render/graphics_tier.h"
 #include "render/fsr3_upscaler.h"
+#include "render/pass_counters.h"
 #include "render/pipeline_cache.h"
 #include "render/point_shadows.h"
 #include "render/post_settings.h"
@@ -110,7 +112,10 @@ VkExtent2D shafts_extent(VkExtent2D scene);
 // moves (a shield's glowing rim): its motion and depth are blended in by the fragment's alpha, which the shader sets
 // to 1 only where the glow adds something to see, so a faint glow spread past the body leaves what is behind it to
 // move as it does. The other attachments are masked off.
-enum class SceneOutput : std::uint8_t { Nothing, Motion, Reactive, MotionReactive, MotionReactiveWhereSeen };
+enum class SceneOutput : std::uint8_t {
+    Nothing, Motion, Reactive, MotionReactive, MotionReactiveWhereSeen, MotionMark
+};
+// MotionMark: an opaque draw's motion, and its reactive mark (the ground under its detail layers, zone.frag).
 
 // A scene pipeline's colour blend states, one per colour attachment of the scene (VkContext::scene_blends). info()
 // points into `states`: keep this object alive while the pipeline is made.
@@ -148,6 +153,9 @@ struct FrameInfo {
     const ParticleLampGrid* particle_lamps = nullptr;
     // The zone lights with a shadow cube this frame (render::LampShadowEntries), from share_light_grid.
     std::span<const std::uint32_t> shadowed_lamps;
+    // Set before begin_scene only when begin_translucent will run and no
+    // water reads the opaque colour. Keep the MSAA samples until then.
+    bool depth_only_snapshot = false;
 };
 
 // Vulkan 1.3 device, swapchain, scene target and frame loop. Uses dynamic
@@ -202,6 +210,9 @@ public:
     // instead, for good on some desktops: render/swapchain_size.h).
     VkExtent2D swapchain_made_for() const { return made_for_; }
     void invalidate_hud_cache() { hud_cache_valid_ = false; }
+    // Whether the zone shown has water, which reads begin_translucent's colour copy; without it the copy is not kept.
+    // Taken up by the next begin_frame_commands. On until told otherwise.
+    void set_water_copy(bool wanted) { water_copy_wanted_ = wanted; }
     virtual bool begin_hud_cache(const FrameInfo& frame);
     virtual void end_hud_cache(const FrameInfo& frame);
     virtual void composite_hud_cache(const FrameInfo& frame);
@@ -299,7 +310,12 @@ public:
     // window open) and the device can time. gpu_mark ends a section after the commands recorded so far; outside a
     // frame, while off, or past kMaxGpuMarks it does nothing. gpu_sections is the last frame read back, and
     // gpu_sections_serial counts the frames read, so a reader adds each one once.
-    void set_gpu_timing(bool on) { gpu_timing_ = on && timestamp_capable(); }
+    // A connected profiler (core/profile.h) asks for it too.
+    void set_gpu_timing(bool on) {
+        // CPU time spent waiting for the frame slot and image is available even without GPU timestamps.
+        time_frame_waits_ = on;
+        gpu_timing_ = (on || core::profile::connected()) && timestamp_capable();
+    }
     bool timestamp_capable() const { return timestamp_period_ns_ > 0.0f && !gpu_queries_failed_; }
     virtual void gpu_mark(const FrameInfo& frame, const char* name);
     // Opens the capture tools' label of the pass whose gpu_mark has the same `name` (render/debug_labels.h), on the
@@ -312,6 +328,9 @@ public:
     // when gpu_mark would write nothing); write_gpu_mark writes it into a secondary buffer, from any thread.
     virtual int reserve_gpu_mark(const FrameInfo& frame, const char* name);
     virtual void write_gpu_mark(VkCommandBuffer cmd, int query) const;
+    // The triangles and pixels of each pass, a profiler's build only (render/pass_counters.h). For the parts of a
+    // secondary buffer.
+    PassCounters& pass_counters() { return pass_counters_; }
     std::span<const GpuSection> gpu_sections() const { return gpu_sections_; }
     std::uint64_t gpu_sections_serial() const { return gpu_sections_serial_; }
     // The real frames presented so far and when the last one's vkQueuePresentKHR returned (frame generation's
@@ -341,6 +360,12 @@ public:
     SceneBlends scene_blends(const VkPipelineColorBlendAttachmentState& color, SceneOutput output,
                              bool scene = true) const;
     std::uint32_t shadow_size() const { return shadow_size_; }
+    // Whether the sun's shadow map is needed where it is drawn (render/sun_shadow_need.h). Not needed: the 1 texel
+    // placeholder, cleared to 1.0, as with no shadows; needed again: the size of the options. Called outside a
+    // recorded frame: it waits for the GPU and the map is made anew (shadow_generation). Nothing when the need does not
+    // change, so a failed creation is tried again only then, not each frame. The client only lets it go while the
+    // loading screen covers the zone (app/client_app.cpp).
+    virtual void need_sun_shadow_map(bool needed);
     // Counts the shadow maps made: a new one holds nothing (the cover and water maps are drawn again).
     std::uint32_t shadow_generation() const { return shadow_generation_; }
     VkFormat shadow_format() const { return shadow_format_; }
@@ -353,6 +378,9 @@ public:
     // shaders write the distance); cleared to 1 or, with `clear` false, drawn over what it holds.
     void begin_point_shadow(const FrameInfo& frame, std::uint32_t cube, std::uint32_t face, bool clear);
     void end_point_shadow(const FrameInfo& frame);
+    // Once after a frame's cubes are drawn, copied and read back: the vertex shaders read them too (the grass and the
+    // plants). The barriers above leave them to the fragment shaders alone, so no cube's vertices wait for the last's.
+    void share_point_shadows(const FrameInfo& frame);
     // Copies cube `from`'s six faces into cube `to` (a slot's cache into its live cube), outside rendering: only the
     // rectangles `only` names, unless it is whole; nothing when they are all empty.
     void copy_point_shadow(const FrameInfo& frame, std::uint32_t from, std::uint32_t to,
@@ -392,6 +420,7 @@ public:
     // rectangle and clears the rest of the image to black, under the UI.
     void set_scene_rect(const VkRect2D& rect) { scene_rect_ = rect; }
     VkRect2D active_scene_rect() const { return scene_area_; }
+    VkExtent2D scene_extent() const { return scene_extent_; }
     const SceneOptions& scene_options() const { return scene_options_; }
 
     // Vertical sync: Off (immediate, else mailbox), On (FIFO) or Adaptive (FIFO relaxed: tears only when a frame is
@@ -607,6 +636,7 @@ private:
     void release_old_swapchains();
     void consume_acquires(std::uint32_t slot, bool generated);
     void create_scene_targets();
+    void create_water_copy();
     void create_bloom_targets(bool full);
     void destroy_scene_targets();
     void create_post_pipeline(const std::filesystem::path& shader_dir);
@@ -628,6 +658,11 @@ private:
     void draw_smaa_weights(VkCommandBuffer cmd);
     void create_shadow_resources();
     bool shadow_request_applied_ = false;
+    // The sun's shadow map is needed in the zone in play; true until a zone says otherwise, as it always was.
+    bool sun_shadow_needed_ = true;
+    // The size of the sun's cascades the options ask for (set_scene_options): the 1 texel placeholder where they ask
+    // for none (the classic lighting).
+    std::uint32_t sun_shadow_map_size() const;
     bool replace_shadow_map(std::uint32_t requested, bool point, std::uint32_t slots);
     void create_shadow_map(std::uint32_t size);
     void destroy_shadow_map();
@@ -636,7 +671,7 @@ private:
     void write_water_descriptors();
     // `last`: the scene's last rendering (begin_translucent's): its multisampled colour and depth are resolved and not
     // stored, nothing reading them after it.
-    void begin_scene_rendering(VkCommandBuffer cmd, bool load, const glm::vec4& clear_color, bool last = false);
+    void begin_scene_rendering(const FrameInfo& frame, bool load, const glm::vec4& clear_color, bool last = false);
     bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
                            const DepthPass& pass = {});
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
@@ -829,6 +864,7 @@ private:
     void read_frame_gen_time(std::uint32_t frame_slot);
     // The passes' timestamps (gpu_mark): kMaxGpuMarks + 1 a frame in flight, the first the frame's start.
     VkQueryPool gpu_queries_ = VK_NULL_HANDLE;
+    bool time_frame_waits_ = false;
     bool gpu_timing_ = false;
     bool gpu_queries_failed_ = false; // the pool could not be made: no pass timing
     std::uint32_t timestamp_bits_ = 0; // the queue family's timestampValidBits
@@ -837,6 +873,13 @@ private:
     std::vector<GpuSection> gpu_sections_;
     std::uint64_t gpu_sections_serial_ = 0;
     void read_gpu_marks(std::uint32_t frame_slot);
+    // Hands a frame's passes to the profiler, their ticks turned into the CPU's time by asking the device for its
+    // counter now (VK_EXT_calibrated_timestamps; without it the profiler gets no GPU passes).
+    void profile_gpu_marks(std::span<const char* const> names, std::span<const std::uint64_t> ticks) const;
+    void profile_memory(); // the profiler's memory plots and the bytes uploaded since the last frame
+    std::uint64_t uploaded_bytes_ = 0;
+    bool gpu_clock_ = false; // the extension is on: a profiler's build only
+    [[no_unique_address]] PassCounters pass_counters_;
     PassLabel pass_label_; // gpu_pass's open label
     // Ends gpu_pass's label at the mark `name` (nullptr: the frame's end); a label that does not match its mark is
     // logged once, to keep the capture's groups the timer's rows.
@@ -867,6 +910,8 @@ private:
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
     Image water_color_; // begin_translucent's copies: the scene's colour,
     Image water_depth_; // and its depth (sample 0)
+    bool water_copy_full_ = false; // water_color_ has the scene's size, not one texel
+    bool water_copy_wanted_ = true; // set_water_copy's, taken up by the next begin_frame_commands
     Image zone_light_;  // zone_light_pass's target, where it can run (zone_light_image)
     std::uint64_t scene_targets_made_ = 0;
     bool zone_light_wanted() const;

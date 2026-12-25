@@ -26,6 +26,7 @@
 #include "game/hotbuttons.h"
 #include "game/mechanics/character.h"
 #include "game/mechanics/tables.h"
+#include "plugin/ui_bridge.h"
 #include "ui/dev_screens.h"
 #include "ui/imgui_draw_texture.h"
 #include "ui/imgui_vulkan_mapping.h"
@@ -1673,4 +1674,97 @@ TEST_CASE("Kept windows: a countdown label asks for its next second") {
         CHECK(app::ui_label(host, 132).text == "00:00");
         CHECK(rec.redraw_at() == std::chrono::steady_clock::time_point::max()); // nothing left to count
     }
+}
+
+// A window calling a plugin's function (hs.Plugin(...).state()) registered with opts.keep: its answer is kept for that
+// long, then asked again, and a mouse over the window draws it live.
+TEST_CASE("Kept windows: a plugin's answer with opts.keep is kept for that long, then asked again") {
+    int calls = 0;
+    plugin::UiBridge bridge;
+    bridge.add_function("probe", "state", [&calls](const std::vector<plugin::UiValue>&) {
+        return plugin::UiValue::integer(++calls);
+    }, plugin::UiBridge::Kind::Script, 0.25);
+    app::UiHost host;
+    host.plugin_ui = &bridge;
+    app::UiApi api(host); // the tracked hs table (register_functions), as the client's
+    ReplayRig rig(R"(
+ui.window("Kept", function()
+    kept_draws = (kept_draws or 0) + 1
+    ui.SetNextWindowPos(10, 10)
+    ui.SetNextWindowSize(200, 100)
+    ui.Begin("Kept")
+    ui.Text(tostring(hs.Plugin("probe").state()))
+    ui.End()
+end)
+)");
+    rig.lua->add_ui_api([&](lua_State* L) { api.register_functions(L); });
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.frame(false);
+    const auto t1 = std::chrono::steady_clock::now();
+    rig.frame(true);
+    CHECK(calls == 1);
+    CHECK(rig.global("kept_draws") == 1);
+    CHECK(rig.lua->volatile_windows().empty());
+    CHECK_FALSE(rig.lua->paint_needed(t0 + std::chrono::milliseconds(200))); // kept until its keep
+    CHECK(rig.lua->paint_needed(t1 + std::chrono::milliseconds(250)));       // asked again then
+    rig.frame(true, ImVec2(50, 50)); // the mouse is over it: drawn live, not kept
+    CHECK(calls == 2);
+    CHECK(rig.global("kept_draws") == 2);
+}
+
+// Without opts.keep a plugin's answer is noted Volatile: the window draws on every refresh, as before.
+TEST_CASE("Kept windows: a plugin's answer without opts.keep is drawn on every refresh") {
+    int calls = 0;
+    plugin::UiBridge bridge;
+    bridge.add_function("probe", "state", [&calls](const std::vector<plugin::UiValue>&) {
+        return plugin::UiValue::integer(++calls);
+    }, plugin::UiBridge::Kind::Script);
+    app::UiHost host;
+    host.plugin_ui = &bridge;
+    app::UiApi api(host);
+    ReplayRig rig(R"(
+ui.window("Plain", function()
+    plain_draws = (plain_draws or 0) + 1
+    ui.SetNextWindowPos(10, 10)
+    ui.SetNextWindowSize(200, 100)
+    ui.Begin("Plain")
+    ui.Text(tostring(hs.Plugin("probe").state()))
+    ui.End()
+end)
+)");
+    rig.lua->add_ui_api([&](lua_State* L) { api.register_functions(L); });
+    rig.frame(false);
+    rig.frame(true);
+    rig.frame(true);
+    CHECK(calls == 3);
+    CHECK(rig.global("plain_draws") == 3);
+    const auto volatile_windows = rig.lua->volatile_windows();
+    REQUIRE(volatile_windows.size() == 1);
+    CHECK(volatile_windows[0].first == "Plain");
+}
+
+// hs.Plugin(...) is nil for a plugin that is not there: a window asking for it draws on every refresh until one is.
+TEST_CASE("Kept windows: a window asking for a plugin that is not there draws on every refresh") {
+    plugin::UiBridge bridge;
+    app::UiHost host;
+    host.plugin_ui = &bridge;
+    app::UiApi api(host);
+    ReplayRig rig(R"(
+ui.window("Missing", function()
+    missing_draws = (missing_draws or 0) + 1
+    ui.SetNextWindowPos(10, 10)
+    ui.SetNextWindowSize(200, 100)
+    ui.Begin("Missing")
+    ui.Text(tostring(hs.Plugin("nobody") ~= nil))
+    ui.End()
+end)
+)");
+    rig.lua->add_ui_api([&](lua_State* L) { api.register_functions(L); });
+    rig.frame(false);
+    rig.frame(true);
+    rig.frame(true);
+    CHECK(rig.global("missing_draws") == 3);
+    const auto volatile_windows = rig.lua->volatile_windows();
+    REQUIRE(volatile_windows.size() == 1);
+    CHECK(volatile_windows[0].first == "Missing");
 }

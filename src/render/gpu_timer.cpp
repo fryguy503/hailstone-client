@@ -20,4 +20,12 @@ void gpu_sections(std::span<const char* const> names, std::span<const std::uint6
     }
 }
 
+void gpu_times(std::span<const std::uint64_t> ticks, std::uint64_t now_tick, float period_ns, std::uint32_t valid_bits,
+               std::int64_t now_ns, std::span<std::int64_t> out) {
+    for (std::size_t i = 0; i < ticks.size() && i < out.size(); ++i) {
+        const auto age = gpu_tick_delta(ticks[i], now_tick, valid_bits);
+        out[i] = now_ns - static_cast<std::int64_t>(static_cast<double>(age) * static_cast<double>(period_ns));
+    }
+}
+
 } // namespace hailstone::render

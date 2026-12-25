@@ -1,4 +1,5 @@
 #include "platform/websocket.h"
+#include "platform/thread_name.h"
 
 // How nothing waits: each connection has one worker thread (three on Windows), which alone makes the system's calls
 // for it: the connect, TLS and the upgrade, which block for seconds, and then every send and receive. The caller's
@@ -367,6 +368,7 @@ std::unique_ptr<WebSocket> WebSocket::open(std::string_view url, const WebSocket
 #endif
     try {
         std::thread([s = shared, token = WorkerToken()]() mutable {
+            name_thread("websocket");
             run_worker(*s);
             s.reset(); // before the token counts this worker out
         }).detach();
@@ -487,6 +489,7 @@ constexpr std::size_t kSendFragmentSize = 8 * 1024;
 // Fragment large messages so WinHTTP can send control frames between fragments of a blocking upload.
 // `done` (under Shared::mutex) tells the watcher that the sender has finished.
 void send_loop(WebSocket::Shared& s, WsHandle& ws, bool& done) {
+    name_thread("websocket send");
     for (;;) {
         std::vector<std::byte> msg;
         {
@@ -545,6 +548,7 @@ void send_loop(WebSocket::Shared& s, WsHandle& ws, bool& done) {
 
 // Cancel the handle if the sender or reader is still in WinHTTP after the close grace period (docs/unknowns.md).
 void watch(WebSocket::Shared& s, WsHandle& ws, const bool& sender_done, const bool& reader_done) {
+    name_thread("websocket watch");
     std::unique_lock l(s.mutex);
     s.cv.wait(l, [&] { return s.over(); });
     if (s.cv.wait_for(l, kCloseGrace, [&] { return sender_done && reader_done; })) return;

@@ -152,6 +152,68 @@ TEST_CASE("deferred WLD index preserves track references and timing without load
     CHECK(lazy.find("P01HUM_TRACK") == lazy.at(ref));
 }
 
+TEST_CASE("deferred WLD index views match the eager index after the original is destroyed") {
+    using namespace test::wld_fixtures;
+    WldBuilder builder;
+    ByteWriter def;
+    def.le(std::uint32_t{0x8});
+    def.le(std::uint32_t{1});
+    def.le(std::int16_t{16384});
+    for (int i = 0; i < 6; ++i) def.le(std::int16_t{0});
+    def.le(std::uint16_t{256});
+    const auto track = builder.add(0x12, 0, def);
+    auto add_track = [&](const std::string& name) {
+        ByteWriter instance;
+        instance.le(track);
+        instance.le(std::uint32_t{1});
+        instance.le(std::uint32_t{125});
+        return builder.add(0x13, builder.str(name), instance);
+    };
+    add_track("P01HUM_TRACK");
+    add_track("L01HUM_TRACK");
+    const auto bytes = builder.build();
+    const auto eager = wld::WldFile::parse(bytes);
+    struct Row {
+        wld::Ref ref;
+        std::uint32_t type;
+        std::string name;
+        bool has_track;
+        wld::TrackRef track;
+    };
+    auto collect = [](const wld::WldFile& file) {
+        std::vector<Row> rows;
+        file.visit_character_index([&](wld::Ref ref, std::uint32_t type, std::string_view name, const auto* t) {
+            rows.push_back({ref, type, std::string(name), t != nullptr, t ? *t : wld::TrackRef{}});
+        });
+        return rows;
+    };
+    auto same = [](const Row& a, const Row& b) {
+        return a.ref == b.ref && a.type == b.type && a.name == b.name && a.has_track == b.has_track &&
+               a.track.track == b.track.track && a.track.flags == b.track.flags &&
+               a.track.frame_ms == b.track.frame_ms;
+    };
+    const auto want = collect(eager);
+    REQUIRE(want.size() == 2);
+    wld::WldFile copy;
+    {
+        auto lazy = wld::WldFile::deferred([bytes] { return bytes; }, "index-views");
+        const auto got = collect(lazy);
+        REQUIRE(got.size() == want.size());
+        for (std::size_t i = 0; i < want.size(); ++i) CHECK(same(got[i], want[i]));
+        CHECK_FALSE(lazy.materialized());
+        copy = lazy;
+    }
+    const auto after = collect(copy);
+    REQUIRE(after.size() == want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) CHECK(same(after[i], want[i]));
+    std::vector<std::string_view> views;
+    copy.visit_character_index([&](auto, auto, std::string_view name, auto) { views.push_back(name); });
+    for (std::size_t i = 0; i < views.size(); ++i) CHECK(views[i] == want[i].name);
+    auto moved = std::move(copy);
+    for (std::size_t i = 0; i < views.size(); ++i) CHECK(views[i] == want[i].name);
+    CHECK(moved.label() == "index-views");
+}
+
 TEST_CASE("scoped WLD reads reclaim decoded data after the outermost build") {
     RetainBudget off{0}; // the lease rules alone, without the retained set
     const auto bytes = test::wld_fixtures::mesh_wld(false);

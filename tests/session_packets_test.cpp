@@ -205,7 +205,9 @@ TEST_CASE("session packets: a stock server's OP_HailstoneSession is ignored and 
         test::serve_files(rig, files);
         REQUIRE(rig.to_zone());
         CHECK_FALSE(rig.conn.server_policy());
-        REQUIRE(rig.until([&] { return count(rig.server.zone_log, kOpHailstoneSettingsRequest) == 1; }));
+        // One at the zone-in; without a handshake one more before it, while the login waits for the file list.
+        const int asked = hello ? 1 : 2;
+        REQUIRE(rig.until([&] { return count(rig.server.zone_log, kOpHailstoneSettingsRequest) == asked; }));
         rig.server.zone.send_reliable(encode(HailstoneSession{kServerManagementOffered, 250}));
         rig.server.world.send_reliable(encode(HailstoneSession{0, 250}));
         rig.run_for(std::chrono::milliseconds(100));
@@ -216,7 +218,7 @@ TEST_CASE("session packets: a stock server's OP_HailstoneSession is ignored and 
         REQUIRE(rig.until([&] { return rig.conn.command_account_status() == 250; }));
         clock.hold();
         clock.advance(std::chrono::seconds(31));
-        REQUIRE(rig.until([&] { return count(rig.server.zone_log, kOpHailstoneSettingsRequest) == 2; }));
+        REQUIRE(rig.until([&] { return count(rig.server.zone_log, kOpHailstoneSettingsRequest) == asked + 1; }));
         clock.advance(std::chrono::seconds(30));
         REQUIRE(rig.until([&] { return !rig.conn.command_account_status(); }));
         (void)rig.chat();

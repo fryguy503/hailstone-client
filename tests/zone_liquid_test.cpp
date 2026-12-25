@@ -9,6 +9,7 @@
 #include "assets/zone.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "render/zone_build.h"
 #include "render/zone_renderer.h"
 #include "scratch_dir.h"
 
@@ -301,6 +302,49 @@ TEST_CASE("zone renderer: terrain without a plain ground material leaves the hor
     material.effect.slide.x = 1.0f;
     CHECK_FALSE(prepare_land().build);
     CHECK(read_file(options.terrain_cache) == saved);
+}
+
+TEST_CASE("zone build: the GPU-free build sorts water, overlays and solid ground by the shared predicates") {
+    assets::Zone zone;
+    auto tile = flat_terrain(0, 0, 10, 10, 10, -1, "base.dds");
+    tile.materials[0].eqg_shader = assets::EqgShader::TerrainTile;
+    zone.terrain.push_back(tile);
+    tile.materials[0].effect.overlay = true;
+    tile.materials[0].frames = {"overlay.dds"};
+    zone.terrain.push_back(tile);
+    auto sheet = flat_terrain(0, 0, 10, 10, 10, 0, "water.dds");
+    sheet.materials[0].eqg_shader = assets::EqgShader::Water;
+    zone.terrain.push_back(sheet);
+
+    render::ZoneBuild build;
+    REQUIRE(render::build_zone(build, zone, {}, 16));
+    REQUIRE(build.draws.size() == 3);
+    std::size_t water = 0, overlays = 0, solid = 0;
+    for (const auto& d : build.draws) {
+        if (d.liquid == render::ZoneLiquid::Water) {
+            ++water;
+            CHECK_FALSE(render::zone_in_depth_prepass(d)); // drawn blended after the opaque scene
+        }
+        if (render::zone_blended_ground(d)) ++overlays;
+        if (render::zone_casts_untextured(d)) ++solid;
+        // Each draw's chunks lie in the chunk list, and point back at it.
+        REQUIRE(d.first_chunk + d.chunk_count <= build.draw_chunks);
+        for (std::uint32_t c = d.first_chunk; c < d.first_chunk + d.chunk_count; ++c)
+            CHECK(&build.draws[build.chunks[c].draw] == &d);
+    }
+    CHECK(water == 1);
+    CHECK(overlays == 1);
+    CHECK(solid == 1); // the base tile alone casts an untextured shadow (ZoneBuild::solid)
+    CHECK(build.solid.chunk_count > 0);
+    REQUIRE_FALSE(build.images.empty());
+    CHECK(build.images[0].image.width == 1); // slot 0 plain white
+    CHECK(build.instances.size() == 1);      // the identity
+    CHECK_FALSE(build.streaming);
+
+    render::ZoneRenderOptions cancel;
+    cancel.cancelled = [] { return true; };
+    render::ZoneBuild stopped;
+    CHECK_FALSE(render::build_zone(stopped, zone, cancel, 16));
 }
 
 TEST_CASE("zone renderer: the land round the zone takes the zone's ground, and its sea is drawn from both faces") {

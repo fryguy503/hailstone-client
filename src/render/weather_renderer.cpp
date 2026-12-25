@@ -10,6 +10,7 @@
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
 #include "core/game_dir.h"
+#include "core/gpu_memory.h"
 #include "core/log.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
@@ -54,6 +55,7 @@ VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
 } // namespace
 
 WeatherRenderer::WeatherRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : WeatherRenderer(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     vk_.check_device("WeatherRenderer construction");
     VkDevice d = vk_.device();
     {
@@ -223,6 +225,7 @@ void WeatherRenderer::load_textures(const GameDir& game, const game::Precipitati
     }
     if (wanted.empty()) return;
     vk_.wait_idle(); // the descriptor set is rewritten
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     if (vk_.device_lost()) return;
     UploadBatch upload(vk_);
     for (const auto& name : wanted) {

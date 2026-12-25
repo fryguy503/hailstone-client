@@ -386,6 +386,42 @@ FetchContent_Declare(meshoptimizer
 set(MESHOPT_INSTALL OFF)
 FetchContent_MakeAvailable(meshoptimizer)
 
+# Tracy (BSD-3-Clause): the profiler of a HAILSTONE_TRACY build (core/profile.h), fetched for one only. Its viewer must
+# be the same version (docs/dev-ui.md "A Tracy build"). Populated only: the client is one source file.
+if(HAILSTONE_TRACY)
+  FetchContent_Declare(tracy
+    GIT_REPOSITORY https://github.com/wolfpld/tracy.git
+    GIT_TAG 460c346d4ffae20469ce628e102ba13aace947e7 # v0.15.1
+    SOURCE_SUBDIR hailstone-sources-only
+    SYSTEM)
+  FetchContent_MakeAvailable(tracy)
+  add_library(hailstone_tracy OBJECT ${tracy_SOURCE_DIR}/public/TracyClient.cpp)
+  set_target_properties(hailstone_tracy PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(hailstone_tracy SYSTEM PUBLIC ${tracy_SOURCE_DIR}/public)
+  # Nothing is recorded until a viewer connects, only this computer can connect, and nobody is told of the port. The
+  # crash handler is the client's own (platform/crash_log.h). No reading of the source files.
+  target_compile_definitions(hailstone_tracy PUBLIC TRACY_ENABLE TRACY_ON_DEMAND TRACY_ONLY_LOCALHOST
+    TRACY_NO_BROADCAST TRACY_NO_CRASH_HANDLER TRACY_NO_CODE_TRANSFER TRACY_NO_FRAME_IMAGE)
+  if(HAILSTONE_TRACY_SAMPLING)
+    # 1,000 times a second in place of Tracy's 10,000; TRACY_SAMPLING_HZ in the environment sets another. The
+    # processor's own counters (instructions, cache and branch misses) cost more and stay out.
+    target_compile_definitions(hailstone_tracy PRIVATE TRACY_SAMPLING_HZ=1000 TRACY_NO_SAMPLE_RETIREMENT
+      TRACY_NO_SAMPLE_CACHE TRACY_NO_SAMPLE_BRANCH)
+  else()
+    # No call stacks, no sampling and no system trace, which cost time with no viewer connected too.
+    target_compile_definitions(hailstone_tracy PUBLIC TRACY_NO_CALLSTACK TRACY_NO_SAMPLING TRACY_NO_SYSTEM_TRACING)
+  endif()
+  # On Linux Tracy replaces dlclose for the whole process with one that does nothing, for names inside a library that
+  # goes. Ours are copied or stay loaded, and a plugin's reload needs the real one: its replacement gets another name.
+  target_compile_definitions(hailstone_tracy PRIVATE $<$<PLATFORM_ID:Linux>:dlclose=hailstone_tracy_dlclose>)
+  target_compile_options(hailstone_tracy PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+  find_package(Threads REQUIRED)
+  target_link_libraries(hailstone_tracy PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+  if(WIN32)
+    target_link_libraries(hailstone_tracy PUBLIC ws2_32 dbghelp secur32)
+  endif()
+endif()
+
 # Recast Navigation (zlib): the navigation meshes and their path queries (src/nav). Populated only: the sources are
 # built here as one static library so that DT_POLYREF64 (64-bit polygon references, enough tiles for the largest
 # zones) reaches every user of Detour's headers.

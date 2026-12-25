@@ -3769,13 +3769,13 @@ void UiApi::begin_frame(bool has_ui_frame) {
     if (std::exchange(m.host.nameplate_indicators, indicators) != indicators)
         core::ui_revision::bump(core::ui_revision::Source::Game);
     // Its parts timed on their own (the performance window's Frame sections), within "hs api begin_frame".
-    core::frame_sections::Lap lap;
+    core::frame_sections::Lap lap("hs api: layout reload");
     if (m.reload_layout) { // a copied layout (__CopyLayout's unk_ApplyWindowPositions)
         m.reload_layout = false;
         load_layout(m.layout_defaults, m.layout_file, m.layout_seed);
         if (std::exchange(m.layout_profile_reloading, false)) ++m.layout_profile_generation;
     }
-    lap.mark("hs api: layout reload");
+    lap.mark("hs api: layout reload", "hs api: windows' frame");
     for (auto& w : m.windows) {
         // Each window's own time, named, when it took more than 0.1 ms (the slow ones, without a row for every
         // window every frame).
@@ -3784,7 +3784,7 @@ void UiApi::begin_frame(bool has_ui_frame) {
         const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
         if (ms > 0.1f) core::frame_sections::add(core::frame_sections::intern("hs window frame: " + w->screen()), ms);
     }
-    lap.mark("hs api: windows' frame");
+    lap.mark("hs api: windows' frame", "hs api: tips and cursor");
     if (m.host.in_game) m.context_tips_on_show();
     if (!m.host.in_game) m.host.cursor_button.reset();
     if (has_ui_frame && m.host.cursor_button) {
@@ -3815,6 +3815,7 @@ void UiApi::begin_frame(bool has_ui_frame) {
     }
     lap.mark("hs api: tips and cursor");
     if (!m.layout.loaded()) return;
+    lap.begin("hs api: layout store");
     // StoreIniInfo / StoreIniVis: what changed since the last frame goes to the file, written at most every 2 s.
     // Not against a screen that is not there (minimized: 0 x 0), which would put every place off the screen.
     ImVec2 ds = ImGui::GetIO().DisplaySize;
@@ -3829,7 +3830,7 @@ void UiApi::begin_frame(bool has_ui_frame) {
         m.layout.store(m.ini_info(name), place.first, static_cast<int>(ds.x), static_cast<int>(ds.y), place.second);
     m.last_place.clear();
     m.store_visibility();
-    lap.mark("hs api: layout store");
+    lap.mark("hs api: layout store", "hs api: layout save");
     m.layout.save_if_due(std::chrono::steady_clock::now());
     lap.mark("hs api: layout save");
 }
@@ -4342,6 +4343,10 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         if (binding == name)
             return static_cast<ui::lua::paint::Classes>(ui::lua::paint::kGame | ui::lua::paint::kMotion |
                                                         ui::lua::paint::kSpawnMotion);
+    // hs.Plugin(name) is the object of a plugin that has functions, and nil without one (Plugin then notes Volatile
+    // itself). The object's calls note what they draw (lua_ui_plugins.cpp call_plugin), so a window that calls one
+    // draws again only when the answer's keep is due.
+    if (binding == "Plugin") return kPure;
     // Not reads, though they are not in register_functions' kReads: each runs every frame as a window lays out or
     // takes the frame's request, and changes nothing another window reads.
     static constexpr std::string_view kPerFrame[] = {"SizeWindow", "HotBarFlushLayout", "WindowPlaced"};
@@ -4389,7 +4394,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "FindNpcs", "FindPathShown", "FreeSocial",
         "GetNetworkStats", "HotBarActionSpec", "IconSelectionIcon", "IconSelectionIcons", "ItemDisplayCanTransfer",
         "ItemStats", "LuaComplete", "LuaSocial", "LuaSocialExport", "LuaSocialFace", "LuaSocialImport",
-        "LuaSocialRules", "MapNpcAt", "NameplateMeasureText", "Plugin", "PluginHasFunction", "PluginMenu",
+        "LuaSocialRules", "MapNpcAt", "NameplateMeasureText", "PluginHasFunction", "PluginMenu",
         "PluginOptions", "Scripts", "ServerManagementAddonTlos", "ServerManagementAvailable",
         "ServerManagementCanonicalCommandName", "SetItemKept", "SetItemSellMarked", "SetItemsKept",
         "SetItemsSellMarked", "SlashCommands", "SocialColors", "SocialEditorSocial", "SocialLine", "SpellBook",

@@ -196,7 +196,9 @@ std::optional<UpdateManifest> parse_update_manifest(std::string_view text, const
 }
 
 std::string_view update_platform() {
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    return "web-wasm32";
+#elif defined(_WIN32)
 #  if defined(_M_ARM64) || defined(__aarch64__)
     return "windows-arm64";
 #  elif defined(_M_X64) || defined(__x86_64__)

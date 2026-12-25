@@ -80,7 +80,7 @@ private:
     static void work_on(Batch& batch);
     static void run_task(Task::State& state);
     bool steal(const Task::State* state); // takes the task off the queue if no worker has started it
-    void loop();
+    void loop(unsigned index);
 
     std::mutex mutex_;
     std::condition_variable wake_;
@@ -92,6 +92,8 @@ private:
 // The number of workers for this machine: one fewer than its hardware threads (the frame's own thread), leaving room
 // for the loader, dresser, audio and network threads, at most 6.
 unsigned default_worker_count();
+// The most display.worker_threads and the viewer's --worker-threads take.
+inline constexpr int kMaxWorkerThreads = 16;
 
 // The frame's pool, or nullptr: set by its owner for the pool's lifetime (main thread, before the frame loop).
 WorkerPool* workers();

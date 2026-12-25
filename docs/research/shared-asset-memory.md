@@ -22,8 +22,8 @@ For `N` clients holding `S` identical asset bytes and `P` private bytes each, sh
 
 With the cache, `TrackFrames` and `BoneFrames` keep a checked view into the mapped WLD and decode a key with
 `ByteReader` when sampled (mutation makes an owned copy), so neither the decoded WLD nor the built model holds
-private key arrays. The deferred WLD's 128 MiB decode budget is separate from the cache's disk budget; a view stays
-valid after its decoded WLD is evicted.
+private key arrays. The deferred WLD's decode budget (128 MiB, 160 while a loading screen is up) is separate from the
+cache's disk budget; a view stays valid after its decoded WLD is evicted.
 
 Without a mapping (cache off or failed), `WldFile::parse(ImmutableFileBytes)` decodes private keys as usual, so the
 fallback costs the same as no cache.
@@ -44,7 +44,15 @@ is a sorted vector of fragment indices, which makes every parsed WLD smaller.
     index.
   - A blob found on disk is hashed once per instance before mapping (`load`), or compared with the caller's bytes
     (`store`). A blob this instance wrote is trusted.
+  - An inflated character WLD is hashed once per opened archive: its loader keeps the key (`stored_once`), and a WLD
+    decoded again after it was released (the decode budget) is taken by that key (`find`), without inflating
+    or hashing it. When the blob is gone it is inflated, hashed and stored again. The key stands for
+    the bytes first read, which the archive's index was made from; a changed file is opened as another archive with
+    new loaders.
   - A blob that fails is never replaced (another client may map it); the load is private until a trim removes it.
+- **Hashed by the processor.** SHA-256 uses x86-64's SHA instructions where the processor has them (with SSSE3 and
+  SSE4.1), chosen once at run time (`core/sha256.cpp`); every other machine and the browser build run the plain code.
+  Only one function holds these instructions, so the build's minimum processor stays the same.
 - **Bounded wait.** A client that finds another publishing waits at most 250 ms, then loads privately.
 - **Private by default.** The directory must be owned by the user and private (0700, or a protected DACL naming only
   the user); links, reparse points and non-regular files are refused.

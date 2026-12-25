@@ -100,7 +100,8 @@ public:
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
     // The renderer module's: the particles as draws (render::PortableParticles::append). Submit them before the next.
-    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern,
+                render::PortableParticleFrame* frame = nullptr);
     void wait_idle(); // Tests only: the renderer module's texture loads.
     void clear();
 
@@ -131,6 +132,24 @@ public:
     void prune_effects(const std::function<bool(std::uint32_t id)>& alive);
     static constexpr std::size_t kMaxEffects = 64;
     std::size_t effect_count() const { return effects_.size(); }
+    // Hailstone (not in the original): a breath puff (game/breath.h) on the spawn's mouth spell point, made from the
+    // actor file's mist. Like an effect it outlives the actor's mesh changes and ends on its own, at the actor
+    // density and opacity; prune_effects drops those of spawns gone. At most kMaxPuffs run (a newer one stops the
+    // oldest), apart from the effects. Returns false, starting nothing, without the mist in the file, for a model
+    // without a mouth point, a spawn not drawn, or at density 0. `strength` (game::Breath) scales the puff's
+    // opacity and particle count.
+    bool start_breath(std::uint32_t actor, float strength = 1.0f);
+    bool has_breath() const { return breath_.has_value(); }
+    static constexpr std::size_t kMaxPuffs = 48;
+    std::size_t puff_count() const { return puffs_.size(); }
+    // Where a spawn's breath starts (its world matrix; false: not drawn or no mouth): SpellParticles::breath_mouth_world.
+    // Unset, the mouth spell point.
+    using MouthWorld = std::function<bool(std::uint32_t id, glm::mat4& world)>;
+    void set_breath_mouth(MouthWorld mouth) { breath_mouth_ = std::move(mouth); }
+    // kBreathPoint: point_position's breath start, beside the ten spell points.
+    static constexpr int kMouthPoint = 9, kBreathPoint = 10;
+    // A spell point's place on a spawn as drawn (set_point_world's), or nullopt.
+    std::optional<glm::vec3> point_position(std::uint32_t id, int point) const;
     std::size_t emitters() const {
         finish();
         return particles_.emitters().size() + clouds_.emitters().size();
@@ -224,6 +243,11 @@ private:
         std::uint32_t key = 0, actor = 0;
     };
     std::vector<RunningEffect> effects_; // oldest first
+    std::vector<RunningEffect> puffs_;   // start_breath's, oldest first
+    std::optional<std::size_t> breath_;  // the puff's definition (game::breath_definition), when the file has the mist
+    void add_breath();
+    MouthWorld breath_mouth_;
+    bool point_matrix(std::uint32_t id, int point, glm::mat4& world) const; // kBreathPoint too
     bool async_ = false; // the scene's: simulate_async steps the systems
     // simulate_async's table of the attached emitters' places, by attachment_key; the step reads it alone.
     std::unordered_map<std::uint64_t, std::optional<game::EmitterAttachment>> attachments_;

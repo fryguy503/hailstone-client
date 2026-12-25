@@ -10,6 +10,10 @@
 
 layout(set = 0, binding = 2) uniform sampler2D scene_depth; // render/vk_context.h shadow_set: the depth copy
 
+// The water's reflection (FireRenderer::draw_reflection): no depth copy of that view to fade against, so screen.x is
+// the water's height instead, and what lies under it is cut, as zone_mirror.frag cuts the zone.
+layout(constant_id = 0) const bool kMirror = false;
+
 layout(push_constant) uniform Push {
     mat4 view_proj;
     vec4 camera_time;
@@ -60,6 +64,7 @@ vec3 fire_color(float h) {
 }
 
 void main() {
+    if (kMirror && v_world.z < pc.screen.x) discard;
     float t = pc.camera_time.w;
     float seed = v_shape.z;
     float x = v_uv.x, y = v_uv.y;
@@ -96,11 +101,14 @@ void main() {
     }
 
     // Soft where it meets the scene.
-    vec2 suv = gl_FragCoord.xy * pc.screen.zw;
-    float sd = texture(scene_depth, suv).r;
-    float scene_depth_v = sd > 0.0 ? pc.screen.y / (sd + pc.screen.x) : 1e6;
-    float own = pc.screen.y / (gl_FragCoord.z + pc.screen.x);
-    float soft = clamp((scene_depth_v - own) / max(half_width * 0.5, 0.1), 0.0, 1.0);
+    float soft = 1.0;
+    if (!kMirror) {
+        vec2 suv = gl_FragCoord.xy * pc.screen.zw;
+        float sd = texture(scene_depth, suv).r;
+        float scene_depth_v = sd > 0.0 ? pc.screen.y / (sd + pc.screen.x) : 1e6;
+        float own = pc.screen.y / (gl_FragCoord.z + pc.screen.x);
+        soft = clamp((scene_depth_v - own) / max(half_width * 0.5, 0.1), 0.0, 1.0);
+    }
 
     // The haze between it and the eye (render::set_haze).
     float through = 1.0;

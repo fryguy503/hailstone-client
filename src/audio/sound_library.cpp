@@ -7,6 +7,7 @@
 #include "assets/pfs.h"
 #include "core/log.h"
 #include "platform/crash_log.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::audio {
 
@@ -279,6 +280,7 @@ void SoundLibrary::set_job_log(std::vector<std::string>* log) {
 }
 
 void SoundLibrary::worker() {
+    platform::name_thread("sound loader");
     platform::CrashStack crash_stack;
     build_index();
     for (;;) {

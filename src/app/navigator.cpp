@@ -13,6 +13,7 @@
 
 #include "assets/regions.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "core/process_serial.h"
 #include "game/collision.h"
 #include "game/coords.h"
@@ -125,8 +126,64 @@ Navigator::Navigator(Env env) : env_(std::move(env)), follow_path_(follow_tuning
 
 Navigator::~Navigator() = default;
 
+namespace {
+// The zone's geometry as the mesh takes it: its collision, its water and its zone lines.
+std::shared_ptr<const nav::InputGeometry> route_geometry(const game::CollisionMesh& collision,
+                                                         const assets::ZoneRegions* regions) {
+    // The regions' water: water surfaces join the mesh (swum on) and are marked Water.
+    nav::InputGeometry::WaterTest water;
+    if (regions) water = [regions](const glm::vec3& p) { return regions->lookup(p).is_water(); };
+    // The zone lines' volumes, marked exactly (their BSP leaves' boxes, or EQG's boxes), a little higher than the
+    // volume: the client also fires a zone line buried under the ground from above it (game/zone_lines.h).
+    std::vector<nav::AreaBox> boxes;
+    if (regions && collision.bounds()) {
+        const glm::vec3 margin(200.0f);
+        auto [lo, hi] = *collision.bounds();
+        for (const auto& c : regions->leaf_cells(lo - margin, hi + margin, [regions](std::uint32_t r) {
+                 return regions->info(r).is_zone_line();
+             }))
+            boxes.push_back({c.lo, c.hi + glm::vec3(0.0f, 0.0f, 10.0f), nav::Area::ZoneLine});
+    }
+    return nav::InputGeometry::from_collision(collision, nav::BuildParams{}, water, std::move(boxes));
+}
+
+std::unique_ptr<nav::ZoneNav> route_mesh(std::shared_ptr<const nav::InputGeometry> geometry,
+                                         const assets::ZoneRegions* regions, std::filesystem::path cache_file,
+                                         int threads, bool hold_builders) {
+    nav::ZoneNav::Config cfg;
+    cfg.threads = threads;
+    cfg.cache_file = std::move(cache_file);
+    cfg.hold_builders = hold_builders;
+    return std::make_unique<nav::ZoneNav>(std::move(geometry), cfg,
+                                          [regions](const glm::vec3& p) { return classify(regions, p); });
+}
+} // namespace
+
+Navigator::Routes::Routes() = default;
+Navigator::Routes::Routes(Routes&&) noexcept = default;
+Navigator::Routes& Navigator::Routes::operator=(Routes&&) noexcept = default;
+Navigator::Routes::~Routes() = default;
+
 void Navigator::zone_loaded(const game::CollisionMesh& collision, const assets::ZoneRegions* regions,
                             std::filesystem::path cache_file) {
+    zone_unloaded(); // the last zone's mesh goes before this one's is made
+    take_routes(collision, regions, make_routes(collision, regions, route_options(std::move(cache_file))));
+}
+
+Navigator::Routes Navigator::make_routes(const game::CollisionMesh& collision, const assets::ZoneRegions* regions,
+                                         RouteOptions options) {
+    const core::profile::Zone timed("navmesh");
+    Routes routes;
+    std::error_code ec;
+    if (options.prebuild || (!options.cache_file.empty() && std::filesystem::exists(options.cache_file, ec))) {
+        routes.geometry = route_geometry(collision, regions);
+        routes.mesh = route_mesh(routes.geometry, regions, options.cache_file, options.threads, true);
+    }
+    routes.cache_file = std::move(options.cache_file);
+    return routes;
+}
+
+void Navigator::take_routes(const game::CollisionMesh& collision, const assets::ZoneRegions* regions, Routes routes) {
     zone_unloaded();
     // Door ids are the zone's: what walks did with the last zone's doors does not carry over.
     doors_opened_.clear();
@@ -135,28 +192,15 @@ void Navigator::zone_loaded(const game::CollisionMesh& collision, const assets::
     swing_.reset();
     collision_ = &collision;
     regions_ = regions;
-    cache_file_ = std::move(cache_file);
-    std::error_code ec;
-    if (env_.prebuild || (!cache_file_.empty() && std::filesystem::exists(cache_file_, ec))) ensure_zone();
+    cache_file_ = std::move(routes.cache_file);
+    geo_ = std::move(routes.geometry);
+    zone_ = std::move(routes.mesh);
+    if (zone_) zone_->start_builders();
 }
 
 void Navigator::ensure_zone() {
     if (zone_ || !collision_) return;
-    // The regions' water: water surfaces join the mesh (swum on) and are marked Water.
-    nav::InputGeometry::WaterTest water;
-    if (regions_) water = [regions = regions_](const glm::vec3& p) { return regions->lookup(p).is_water(); };
-    // The zone lines' volumes, marked exactly (their BSP leaves' boxes, or EQG's boxes), a little higher than the
-    // volume: the client also fires a zone line buried under the ground from above it (game/zone_lines.h).
-    std::vector<nav::AreaBox> boxes;
-    if (regions_ && collision_->bounds()) {
-        const glm::vec3 margin(200.0f);
-        auto [lo, hi] = *collision_->bounds();
-        for (const auto& c : regions_->leaf_cells(lo - margin, hi + margin, [this](std::uint32_t r) {
-                 return regions_->info(r).is_zone_line();
-             }))
-            boxes.push_back({c.lo, c.hi + glm::vec3(0.0f, 0.0f, 10.0f), nav::Area::ZoneLine});
-    }
-    geo_ = nav::InputGeometry::from_collision(*collision_, nav::BuildParams{}, water, std::move(boxes));
+    geo_ = route_geometry(*collision_, regions_);
     start_zone(true);
 }
 
@@ -167,11 +211,7 @@ void Navigator::start_zone(bool use_cache) {
         std::error_code ec;
         std::filesystem::remove(cache_file_, ec);
     }
-    nav::ZoneNav::Config cfg;
-    cfg.threads = env_.threads;
-    cfg.cache_file = cache_file_;
-    const assets::ZoneRegions* regions = regions_;
-    zone_ = std::make_unique<nav::ZoneNav>(geo_, cfg, [regions](const glm::vec3& p) { return classify(regions, p); });
+    zone_ = route_mesh(geo_, regions_, cache_file_, env_.threads, false);
 }
 
 void Navigator::zone_unloaded() {
@@ -224,6 +264,9 @@ std::optional<glm::vec3> Navigator::goal_point() const {
         return std::nullopt;
     case GoalKind::Door:
         if (const game::Door* d = env_.door ? env_.door(goal_.door) : nullptr) return door_position(*d);
+        return std::nullopt;
+    case GoalKind::Item:
+        if (const game::GroundObject* o = env_.ground_object ? env_.ground_object(goal_.item) : nullptr) return o->position;
         return std::nullopt;
     case GoalKind::None: break;
     }
@@ -416,6 +459,21 @@ std::string Navigator::go_to_door(std::uint8_t id, bool click) {
     // Close enough to use it (UseSwitch's reach is the player's height + 20 + the actor's radius).
     g.distance = 8.0f;
     g.label = d->name;
+    return begin(std::move(g));
+}
+
+std::string Navigator::go_to_item(std::uint32_t drop_id, bool click) {
+    stick_.reset();
+    afollow_.reset();
+    const game::GroundObject* o = env_.ground_object ? env_.ground_object(drop_id) : nullptr;
+    if (!o) return "no such ground item";
+    Goal g;
+    g.kind = GoalKind::Item;
+    g.item = drop_id;
+    g.click = click;
+    // MQ's LMouseUp picks a ground item up under kGroundItemReach; stand well inside that.
+    g.distance = 5.0f;
+    g.label = o->name;
     return begin(std::move(g));
 }
 
@@ -1535,6 +1593,9 @@ nav::SteerOutput Navigator::walk_frame(const Frame& f) {
         finish("");
         if (done.moveto) moveto_arrived_ = true;
         if (done.kind == GoalKind::Door && done.click && env_.use_door) env_.use_door(done.door);
+        if (done.kind == GoalKind::Item && done.click && env_.click_object && env_.ground_object &&
+            env_.ground_object(done.item))
+            env_.click_object(done.item);
         log::debug("nav: arrived at {}", done.label);
         return {};
     }

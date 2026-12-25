@@ -49,6 +49,8 @@ public:
     struct Target {
         std::function<VkCommandBufferInheritanceRenderingInfo()> rendering;
         std::function<void(VkCommandBuffer)> state;
+        // The timed pass (VkContext::gpu_mark) its unnamed jobs belong to, for a profiler's counts. Null: none.
+        const char* pass = nullptr;
     };
     // Jobs added from now on draw into `target`; returns its index for execute. begin_frame forgets the targets (the
     // scene's recorder then has the scene's as its first).

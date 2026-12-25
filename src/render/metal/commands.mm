@@ -1,6 +1,8 @@
 // The scene records primary commands once, then submits them to one ordered Metal queue.
 // Encode as the scene records. No replay list or CPU round trip for a draw or dispatch.
 #include "render/metal/native.h"
+#include "render/metal/depth_pass.h"
+#include "render/metal/frame_time.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,15 +14,24 @@
 #include <mutex>
 #include <new>
 #include <type_traits>
+#include <utility>
 #include <vector>
+
+namespace hailstone::render::metal {
+namespace {
+void open_depth_encoder(VkCommandBuffer cmd);
+}
+}
 
 struct VkCommandBuffer_T {
     VkDevice device = nullptr;
     id<MTLCommandBuffer> commands = nil;
     id<MTLRenderCommandEncoder> render = nil;
+    VkImageView_T pending_depth{};
     id<MTLComputeCommandEncoder> compute = nil;
     id<MTLBlitCommandEncoder> blit = nil;
     VkResult status = VK_SUCCESS;
+    bool time_frame = false;
     hailstone::render::metal::Bindings bindings;
     VkPipeline graphics = nullptr, kernel = nullptr;
     id<MTLBuffer> indices = nil;
@@ -39,6 +50,7 @@ struct VkCommandBuffer_T {
     NSUInteger used = 0;
 
     void finish() {
+        if (pending_depth.texture) pending_depth = {};
         if (!render && !compute && !blit) return;
         @autoreleasepool {
             [render endEncoding];
@@ -90,6 +102,10 @@ struct VkCommandBuffer_T {
 
     bool draw() {
         if (clipped || status != VK_SUCCESS) return false;
+        if (!render && pending_depth.texture) {
+            hailstone::render::metal::open_depth_encoder(this);
+            if (!render) return false;
+        }
         if (!render || !graphics) {
             status = VK_ERROR_INITIALIZATION_FAILED;
             return false;
@@ -127,13 +143,26 @@ struct VkCommandPool_T {
 
 // The completion block owns the signal even if recovery destroys the fence first.
 struct VkFence_T {
-    std::shared_ptr<std::atomic_bool> ready;
+    struct Signal {
+        explicit Signal(bool signalled) : ready(signalled) {}
+        std::atomic_bool ready;
+        float gpu_ms = 0.0f;
+    };
+    std::shared_ptr<Signal> signal;
 };
 
 // Acquisition, rendering and presentation are ordered on the same Metal queue.
 struct VkSemaphore_T {};
 
 namespace hailstone::render::metal {
+
+float begin_frame_timing(VkFence fence, VkCommandBuffer cmd, bool enabled) {
+    // Only this command buffer carries the scene. Uploads, empty submissions
+    // on abandoned frames and presentation use separate command buffers.
+    cmd->time_frame = enabled;
+    return std::exchange(fence->signal->gpu_ms, 0.0f);
+}
+
 namespace {
 
 std::mutex completion_mutex;
@@ -143,7 +172,7 @@ VkResult wait_fences(VkDevice device, std::uint32_t count, const VkFence* fences
     const auto satisfied = [&] {
         if (device->lost->load()) return true;
         for (std::uint32_t i = 0; i < count; ++i) {
-            const bool ready = fences[i]->ready->load();
+            const bool ready = fences[i]->signal->ready.load();
             if (all && !ready) return false;
             if (!all && ready) return true;
         }
@@ -168,17 +197,21 @@ VkResult idle(VkDevice device) {
 }
 
 // Only the last buffer signals the fence. Every buffer can report an asynchronous failure.
-VkResult submit(VkQueue queue, id<MTLCommandBuffer> commands, VkFence fence) {
+VkResult submit(VkQueue queue, id<MTLCommandBuffer> commands, VkFence fence, bool time_frame = false) {
     if (!commands || queue->lost->load()) return VK_ERROR_DEVICE_LOST;
     auto lost = queue->lost;
-    auto ready = fence ? fence->ready : nullptr;
+    auto signal = fence ? fence->signal : nullptr;
     [commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         const bool failed = completed.status == MTLCommandBufferStatusError;
-        if (failed || ready) {
+        if (failed || signal) {
+            // Publish the elapsed time with the fence. Only the main thread
+            // reads it after the wait and updates the performance window.
+            if (time_frame && signal && !failed)
+                signal->gpu_ms = frame_gpu_ms(completed.GPUStartTime, completed.GPUEndTime);
             {
                 std::lock_guard lock(completion_mutex);
                 if (failed) lost->store(true);
-                if (ready) ready->store(true);
+                if (signal) signal->ready.store(true);
             }
             completion.notify_all();
         }
@@ -220,7 +253,7 @@ VkResult submit_all(VkQueue queue, std::uint32_t count, const Info* infos, VkFen
         // VkContext::consume_acquires abandons the frame and submits only a fence.
         if (!last && fence) return submit(queue, [queue->queue commandBuffer], fence);
         return each_buffer(count, infos, [&](VkCommandBuffer cmd) {
-            const auto result = submit(queue, cmd->commands, cmd == last ? fence : nullptr);
+            const auto result = submit(queue, cmd->commands, cmd == last ? fence : nullptr, cmd->time_frame);
             if (result == VK_SUCCESS) cmd->commands = nil;
             return result;
         });
@@ -240,7 +273,7 @@ void install_queue() {
     vkCreateFence = [](VkDevice, const VkFenceCreateInfo* info, const VkAllocationCallbacks*, VkFence* out) {
         try {
             const bool ready = (info->flags & VK_FENCE_CREATE_SIGNALED_BIT) != 0;
-            *out = new VkFence_T{std::make_shared<std::atomic_bool>(ready)};
+            *out = new VkFence_T{std::make_shared<VkFence_T::Signal>(ready)};
             return VK_SUCCESS;
         } catch (const std::bad_alloc&) {
             *out = nullptr;
@@ -249,12 +282,12 @@ void install_queue() {
     };
     vkDestroyFence = [](VkDevice, VkFence fence, const VkAllocationCallbacks*) { delete fence; };
     vkResetFences = [](VkDevice, std::uint32_t count, const VkFence* fences) {
-        for (std::uint32_t i = 0; i < count; ++i) fences[i]->ready->store(false);
+        for (std::uint32_t i = 0; i < count; ++i) fences[i]->signal->ready.store(false);
         return VK_SUCCESS;
     };
     vkGetFenceStatus = [](VkDevice device, VkFence fence) {
         if (device->lost->load()) return VK_ERROR_DEVICE_LOST;
-        return fence->ready->load() ? VK_SUCCESS : VK_NOT_READY;
+        return fence->signal->ready.load() ? VK_SUCCESS : VK_NOT_READY;
     };
     vkWaitForFences = wait_fences;
 }
@@ -325,14 +358,14 @@ void set_viewport(VkCommandBuffer cmd) {
 }
 
 void set_scissor(VkCommandBuffer cmd) {
-    if (!cmd->render) return;
+    if (!cmd->render && !cmd->pending_depth.texture) return;
     const auto& a = cmd->area;
     const auto& s = cmd->scissor;
     const auto x = std::max(a.offset.x, s.offset.x), y = std::max(a.offset.y, s.offset.y);
     const auto right = std::min(std::int64_t{a.offset.x} + a.extent.width, std::int64_t{s.offset.x} + s.extent.width);
     const auto bottom = std::min(std::int64_t{a.offset.y} + a.extent.height, std::int64_t{s.offset.y} + s.extent.height);
     cmd->clipped = right <= x || bottom <= y;
-    if (!cmd->clipped) {
+    if (!cmd->clipped && cmd->render) {
         const MTLScissorRect rect{static_cast<NSUInteger>(x), static_cast<NSUInteger>(y),
                                   static_cast<NSUInteger>(right - x), static_cast<NSUInteger>(bottom - y)};
         [cmd->render setScissorRect:rect];
@@ -364,8 +397,47 @@ MTLClearColor clear_color(const VkClearColorValue& clear, MTLPixelFormat format)
     return MTLClearColorMake(rgba[0], rgba[1], rgba[2], rgba[3]);
 }
 
+void open_encoder(VkCommandBuffer cmd, MTLRenderPassDescriptor* desc) {
+    cmd->render = [cmd->commands renderCommandEncoderWithDescriptor:desc];
+    if (!cmd->render) {
+        cmd->status = VK_ERROR_DEVICE_LOST;
+        return;
+    }
+    // A new Metal encoder has no inherited state. Vulkan's dynamic viewport
+    // and scissor in particular survive the transition into the preview resolve.
+    cmd->bindings.invalidate();
+    cmd->dirty = true;
+    set_viewport(cmd);
+    set_scissor(cmd);
+    for (NSUInteger i = 0; i < 2; ++i)
+        if (cmd->vertices[i])
+            [cmd->render setVertexBuffer:cmd->vertices[i] offset:cmd->vertex_offsets[i] atIndex:kVertexBase + i];
+}
+
+void open_depth_encoder(VkCommandBuffer cmd) {
+    @autoreleasepool {
+        auto desc = [MTLRenderPassDescriptor renderPassDescriptor];
+        auto depth = desc.depthAttachment;
+        depth.texture = cmd->pending_depth.texture;
+        depth.level = cmd->pending_depth.level;
+        depth.slice = cmd->pending_depth.slice;
+        depth.loadAction = MTLLoadActionLoad;
+        depth.storeAction = MTLStoreActionStore;
+        cmd->pending_depth = {};
+        open_encoder(cmd, desc);
+    }
+}
+
 void begin_rendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
     cmd->finish();
+    cmd->area = info->renderArea;
+    if (can_defer_depth(*info) && info->pDepthAttachment->imageView->texture) {
+        // Keep the texture and subresource, never the caller's stack descriptors.
+        // A fully clipped draw need not open the encoder either.
+        cmd->pending_depth = *info->pDepthAttachment->imageView;
+        set_scissor(cmd);
+        return;
+    }
     @autoreleasepool {
         auto desc = [MTLRenderPassDescriptor renderPassDescriptor];
         for (std::uint32_t i = 0; i < info->colorAttachmentCount; ++i) {
@@ -383,22 +455,8 @@ void begin_rendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
             if (src->resolveMode == VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)
                 dst.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
         }
-        cmd->render = [cmd->commands renderCommandEncoderWithDescriptor:desc];
+        open_encoder(cmd, desc);
     }
-    if (!cmd->render) {
-        cmd->status = VK_ERROR_DEVICE_LOST;
-        return;
-    }
-    // A new Metal encoder has no inherited state. Vulkan's dynamic viewport
-    // and scissor in particular survive the transition into the preview resolve.
-    cmd->bindings.invalidate();
-    cmd->dirty = true;
-    cmd->area = info->renderArea;
-    set_viewport(cmd);
-    set_scissor(cmd);
-    for (NSUInteger i = 0; i < 2; ++i)
-        if (cmd->vertices[i])
-            [cmd->render setVertexBuffer:cmd->vertices[i] offset:cmd->vertex_offsets[i] atIndex:kVertexBase + i];
 }
 
 void install_graphics() {

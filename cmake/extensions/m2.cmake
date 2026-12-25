@@ -20,7 +20,10 @@ if(HAILSTONE_M2)
   target_include_directories(hailstone_bzip2 PRIVATE ${bzip2_SOURCE_DIR})
   # Static: without BZ_EXPORT, bzlib.h on Windows declares its functions as pointers for a DLL loaded by hand.
   target_compile_definitions(hailstone_bzip2 PRIVATE BZ_EXPORT WIN32_LEAN_AND_MEAN NOMINMAX)
-  set_target_properties(hailstone_bzip2 PROPERTIES LINKER_LANGUAGE C POSITION_INDEPENDENT_CODE ON)
+  # Hidden: hailstone_runtime and the tests each link a copy. Exported from the first, its tables would be one symbol
+  # defined twice, which AddressSanitizer stops on (odr-violation).
+  set_target_properties(hailstone_bzip2 PROPERTIES LINKER_LANGUAGE C POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden)
   target_compile_options(hailstone_bzip2 PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
 
   # CascLib (MIT; THIRD_PARTY.md): a local CASC install, the storage of the newer clients, searched after the archives

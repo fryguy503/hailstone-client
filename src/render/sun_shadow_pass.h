@@ -23,14 +23,13 @@ struct SceneLighting;
 
 class SunShadows {
 public:
-    // Keep destruction in the Vulkan module. An inline definition can pull its vtable into the host.
-    virtual ~SunShadows();
+    virtual ~SunShadows(); // in the renderer module: inline, the client would name the vtable, which only the module has
     // Plans this frame's copies and passes (work); puts every cascade's view in `lighting` and its scissor in `vk`.
     // After the characters are posed and the objects prepared. `distance`: how far from the camera shadows are drawn;
-    // `wind`: this frame's (SceneLighting::wind).
+    // `wind`: this frame's (SceneLighting::wind); `frame_dt`: this frame's seconds (the sway pace counts them).
     virtual void plan(VkContext& vk, const ShadowCamera& camera, const glm::vec3& to_light, float distance,
                       const ZoneRenderer& zone, const ActorRenderer* actors, const ObjectRenderer* objects,
-                      const glm::vec4& wind, SceneLighting& lighting);
+                      const glm::vec4& wind, float frame_dt, SceneLighting& lighting);
     // What the last plan asks for, drawn by record_shadow_maps (render/scene_device.h).
     const ShadowMoverPlan& work() const { return work_; }
     // No shadows drawn this frame, or what they show changed: every cascade is drawn afresh next time.

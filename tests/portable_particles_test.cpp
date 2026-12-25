@@ -10,7 +10,9 @@
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "game/particles.h"
+#include "render/portable_particle_frame.h"
 #include "render/portable_particles.h"
+#include "render/scene_lighting.h"
 #include "render/renderer.h"
 
 using namespace hailstone;
@@ -26,7 +28,7 @@ struct ParticleTrace {
         this,
         [](void* self, rhi::BufferKind kind, const void* data, std::uint64_t bytes, rhi::Error&) {
             auto& trace = *static_cast<ParticleTrace*>(self);
-            if (kind == rhi::BufferKind::Vertex) {
+            if (kind == rhi::BufferKind::Vertex || kind == rhi::BufferKind::FrameVertex) {
                 trace.vertices.resize(static_cast<std::size_t>(bytes / sizeof(rhi::Vertex)));
                 std::memcpy(trace.vertices.data(), data, static_cast<std::size_t>(bytes));
             }
@@ -42,12 +44,12 @@ struct ParticleTrace {
         [](void* self, rhi::Texture) { --static_cast<ParticleTrace*>(self)->alive; },
         [](void*, const rhi::Frame&, rhi::Error&) { return rhi::Status::Ok; }
     };
-    Renderer renderer() {
-        constexpr rhi::Backend backend{rhi::kVersion, "test", "particles",
+    Renderer renderer(std::uint32_t features = 0) {
+        const rhi::Backend backend{rhi::kVersion, "test", "particles",
             [](const rhi::DeviceOptions& opts, rhi::Error&) {
                 return &static_cast<ParticleTrace*>(opts.sdl_window)->device;
             },
-            [](rhi::Device*) {}};
+            [](rhi::Device*) {}, rhi::Surface::Native, features};
         return Renderer(backend, {.sdl_window = this});
     }
 };
@@ -198,4 +200,103 @@ TEST_CASE("Portable spell viewer plays the cast and impact stages at the supplie
     fx.clear();
     fx.update_viewer(99, {4, 5, 6}, 1.0, 0.016f);
     CHECK(fx.simulation().emitters().empty());
+}
+
+TEST_CASE("Portable particles: a quad that shows nothing keeps its place inside a draw, and none trails the last") {
+    GameDir game;
+    ParticleTrace trace;
+    auto renderer = trace.renderer();
+    game::ParticleSystem system;
+    assets::EmitterDefinition plain;
+    plain.texture = "spark.tga";
+    plain.additive = 1;
+    const auto a = system.add_definition(plain);
+    auto pushed = plain;
+    pushed.depth_offset = 10; // pushed past the camera from 6 units away: nothing to draw
+    const auto b = system.add_definition(pushed);
+    game::Particle p;
+    p.color.a = 1.0f;
+    auto far = p, middle = p, near = p, at_eye = p;
+    far.position.z = -8;
+    middle.position.z = -6;
+    near.position.z = -4;
+    at_eye.position.z = -1; // the modern fade takes all of it
+    system.set_still(1, a, std::vector<game::Particle>{far, near, at_eye});
+    system.set_still(2, b, std::vector<game::Particle>{middle});
+    PortableParticles layer(renderer, game, image);
+    layer.request_textures(system);
+    layer.wait_idle();
+    layer.upload_textures();
+    std::vector<rhi::Draw> draws;
+    layer.append(draws, projection(), glm::mat4(1), system, true);
+    REQUIRE(draws.size() == 1);
+    CHECK(draws[0].first_index == 0);
+    CHECK(draws[0].index_count == 18); // the far one, the empty middle, the near one
+    REQUIRE(trace.vertices.size() == 12); // not the one at the eye
+    CHECK(trace.vertices[0].z < trace.vertices[8].z);
+    for (std::size_t i = 4; i < 8; ++i) {
+        CHECK(trace.vertices[i].x == 0.0f);
+        CHECK(trace.vertices[i].a == 0);
+    }
+    CHECK(trace.vertices[8].a > 0);
+    CHECK(renderer.present(20, 20, draws, clear));
+}
+
+TEST_CASE("Portable particles: with a module that draws them, a layer's stream is deferred and built as Vulkan's") {
+    GameDir game;
+    ParticleTrace trace;
+    auto renderer = trace.renderer(rhi::kDrawsParticles);
+    REQUIRE(renderer.draws_particles());
+    game::ParticleSystem system;
+    assets::EmitterDefinition spark;
+    spark.texture = "spark.tga";
+    spark.additive = 1;
+    const auto a = system.add_definition(spark);
+    game::Particle p;
+    p.position.z = -4;
+    auto far = p;
+    far.position.z = -8;
+    system.set_still(1, a, std::vector<game::Particle>{p, far});
+    PortableParticles layer(renderer, game, image);
+    layer.request_textures(system);
+    layer.wait_idle();
+    layer.upload_textures();
+
+    render::PortableParticleFrame frame;
+    frame.clear();
+    std::vector<rhi::Draw> draws;
+    layer.append(draws, projection(), glm::mat4(1), system, false, {}, &frame);
+    CHECK(draws.empty()); // nothing drawn as draws: the stream is deferred
+    REQUIRE_FALSE(frame.empty());
+    const auto place = [](std::size_t at) { return static_cast<std::uint32_t>(at); };
+
+    // The classic quads: one additive run, the layer's textures (white, then the spark) in the frame's table.
+    const auto* classic = frame.build(nullptr, 1.0f, nullptr, place);
+    REQUIRE(classic);
+    REQUIRE(classic->stream_count == 1);
+    CHECK(classic->streams[0].draw_at == 0);
+    REQUIRE(classic->streams[0].run_count == 1);
+    CHECK(classic->runs[0].pass == 2);
+    CHECK(classic->runs[0].count == 12);
+    CHECK(classic->texture_count == 2);
+    CHECK(classic->vertex_count == 12);
+    const auto* vertices = static_cast<const render::ParticleVertex*>(classic->vertices);
+    CHECK((vertices[0].texture & render::kParticleSlotMask) == 1u);
+    CHECK(renderer.present(20, 20, draws, clear, {}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, classic));
+
+    // The modern stream: one run, back to front, glowing.
+    render::SceneLighting lighting;
+    const auto* modern = frame.build(&lighting, render::kParticleGlow, nullptr, place);
+    REQUIRE(modern);
+    REQUIRE(modern->run_count == 1);
+    CHECK(modern->runs[0].pass == 0);
+    vertices = static_cast<const render::ParticleVertex*>(modern->vertices);
+    CHECK(vertices[0].position.z == doctest::Approx(-8.0f));
+    CHECK(vertices[0].texture == (1u | render::kParticleAdditiveBit));
+    CHECK(vertices[0].shade.r == doctest::Approx(render::kParticleGlow));
+
+    // A new frame: nothing deferred, nothing drawn.
+    frame.clear();
+    CHECK(frame.empty());
+    CHECK_FALSE(frame.build(nullptr, 1.0f, nullptr, place));
 }

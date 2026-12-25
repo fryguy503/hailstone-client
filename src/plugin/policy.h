@@ -128,7 +128,7 @@ private:
     std::uint32_t prev_caps_ = 0;
     std::string prev_name_;
 };
-// Whether this is the client's thread: the one that started the program (taken before main runs), or a plugin's
+// Whether this is the client's thread: the one the program runs on (core/program_thread.h), or a plugin's
 // thread the client's thread is lent to for one host call (ThreadLent).
 bool on_main_thread();
 // While it lives, this thread acts as the client's: on_main_thread() is true here. For a host call from a plugin's

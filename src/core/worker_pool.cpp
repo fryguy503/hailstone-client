@@ -1,8 +1,11 @@
 #include "core/worker_pool.h"
 
 #include <algorithm>
+#include <string>
 
+#include "core/profile.h"
 #include "platform/crash_log.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::core {
 
@@ -36,7 +39,7 @@ struct WorkerPool::Task::State {
 
 WorkerPool::WorkerPool(unsigned workers) {
     threads_.reserve(workers);
-    for (unsigned i = 0; i < workers; ++i) threads_.emplace_back([this] { loop(); });
+    for (unsigned i = 0; i < workers; ++i) threads_.emplace_back([this, i] { loop(i); });
 }
 
 WorkerPool::~WorkerPool() {
@@ -55,6 +58,7 @@ WorkerPool::~WorkerPool() {
 bool WorkerPool::on_worker() { return tl_on_worker; }
 
 void WorkerPool::work_on(Batch& batch) {
+    const profile::Zone zone("parallel loop");
     for (;;) {
         const std::size_t begin = batch.next.fetch_add(batch.grain);
         if (begin >= batch.count) return;
@@ -107,6 +111,7 @@ void WorkerPool::run_batch(std::size_t count, std::size_t grain, void (*call)(vo
 
 void WorkerPool::run_task(Task::State& state) {
     try {
+        const profile::Zone zone("background task");
         state.work();
     } catch (...) {
         state.error = std::current_exception();
@@ -142,7 +147,8 @@ bool WorkerPool::steal(const Task::State* state) {
     return true;
 }
 
-void WorkerPool::loop() {
+void WorkerPool::loop(unsigned index) {
+    platform::name_thread(("worker " + std::to_string(index + 1)).c_str());
     platform::CrashStack crash_stack;
     tl_on_worker = true;
     std::unique_lock lock(mutex_);

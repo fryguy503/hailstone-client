@@ -34,14 +34,16 @@ int lawn_shoot(int vertex) {
 float lawn_level(int vertex, bool near_tuft) {
     if (near_tuft && vertex < 6)
         return vertex == 2 || vertex >= 4 ? 0.5f : 0.0f;
-    if (vertex % 3 == 2) return 1.0f;
+    // The corners counted unsigned: Direct3D's compiler warns of a signed modulus (X3556).
+    if (uint(vertex) % 3u == 2u) return 1.0f;
     return near_tuft && vertex < 9 ? 0.5f : 0.0f;
 }
 
 float lawn_side(int vertex, bool near_tuft) {
     if (near_tuft && vertex < 6)
         return vertex == 0 || vertex == 3 || vertex == 5 ? -1.0f : 1.0f;
-    return vertex % 3 == 0 ? -1.0f : (vertex % 3 == 1 ? 1.0f : 0.0f);
+    uint corner = uint(vertex) % 3u;
+    return corner == 0u ? -1.0f : (corner == 1u ? 1.0f : 0.0f);
 }
 
 float lawn_shoot_scale(float size, float far_shape) {

@@ -64,6 +64,10 @@ namespace hailstone::mq {
 namespace {
 
 constexpr std::int64_t kHookMs = 50; // a hook, packet or UI function call runs to its end within this
+// hailstone.ui_function's opts.keep, in seconds: a shorter one is no use to a window, a longer one
+// hides a change for too long.
+constexpr double kMinKeepSeconds = 0.05;
+constexpr double kMaxKeepSeconds = 5.0;
 
 void runaway_hook(lua_State* L, lua_Debug*) {
     Script& s = Script::of(L);
@@ -1102,8 +1106,9 @@ void no_social(lua_State* L, const char* what) {
     if (Script::of(L).social >= 0) luaL_error(L, "%s: a Lua social cannot add to the UI (a script can)", what);
 }
 
-// hailstone.ui_function(name, fn): hs.Plugin("<script>").<name>(...) in the Lua UI calls fn(...); its result goes
-// back (plain values and tables).
+// hailstone.ui_function(name, fn [, opts]): hs.Plugin("<script>").<name>(...) in the Lua UI calls fn(...); its result
+// goes back (plain values and tables). opts.keep (seconds): the answer may be shown this long before the window asks
+// again. A number above 0, clamped to 0.05 .. 5; anything else (and no opts) as before: every refresh asks.
 int l_ui_function(lua_State* L) {
     need_cap(L, plugin::kCapUi, "hailstone.ui_function");
     no_social(L, "hailstone.ui_function");
@@ -1111,6 +1116,15 @@ int l_ui_function(lua_State* L) {
     luaL_checktype(L, 2, LUA_TFUNCTION);
     Script& s = Script::of(L);
     if (!s.host->env.ui) return 0;
+    double keep = 0.0;
+    if (lua_type(L, 3) == LUA_TTABLE) {
+        lua_getfield(L, 3, "keep"); // (it may raise: no C++ object of this frame exists yet)
+        if (lua_type(L, -1) == LUA_TNUMBER) {
+            const double seconds = lua_tonumber(L, -1);
+            if (seconds > 0) keep = std::clamp(seconds, kMinKeepSeconds, kMaxKeepSeconds);
+        }
+        lua_pop(L, 1);
+    }
     lua_pushvalue(L, 2);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX); // it may raise: no C++ object in this frame (Lua is built as C)
     Script* sp = &s;
@@ -1128,7 +1142,7 @@ int l_ui_function(lua_State* L) {
         plugin::UiValue r = plugin::to_value(l, -1);
         lua_pop(l, 1);
         return r;
-    }, plugin::UiBridge::Kind::Script);
+    }, plugin::UiBridge::Kind::Script, keep);
     if (!added) {
         luaL_unref(L, LUA_REGISTRYINDEX, ref);
         return luaL_error(L, "hailstone.ui_function: a script has at most %d UI functions",

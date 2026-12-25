@@ -216,6 +216,19 @@ struct ScriptHost::Impl {
     };
     std::map<fs::path, ConfigUsage> config_usage;
 
+    // mq.pickle's saves handed to the file thread and not on the disk yet, by canonical path: the script goes on at
+    // once, and reads its file from here until the disk has it (l_load_config).
+    struct PendingSave {
+        std::string text;
+        bool told = false; // the player was told that it failed and is tried again
+    };
+    std::map<fs::path, PendingSave> saves;
+    core::FileWriter& files() const; // what writes them (env.files)
+    // Forgets the saves that are on the disk, and tells the player of one that failed. Once a pulse; never waits.
+    void check_saves();
+    // Waits for the saves under `folder`: before anything but mq.pickle and dofile looks at it.
+    void settle_saves(const fs::path& folder) const;
+
     // The Lua socials' states (press_button), by social.
     std::map<int, std::unique_ptr<Script>> buttons;
     std::map<int, std::pair<Sha256Digest, std::string>> broken; // socials whose code does not compile, by hash

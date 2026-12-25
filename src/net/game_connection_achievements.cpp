@@ -213,6 +213,7 @@ void GameConnection::update_achievements() {
 bool GameConnection::handle_achievements(const AppPacket& p) {
     const auto* catalog = achievements_.catalog() ? &*achievements_.catalog() : nullptr;
     bool recognized = true, valid = false;
+    std::string reason;
     const bool active = state_ == ConnectionState::ZoneEntering || (in_zone_before_exit() && !zone_change_pending_);
     if (p.opcode == to_wire(Op::GuildUpdate)) {
         if (active) if (auto decoded = decode_achievement_guild(p, catalog)) {
@@ -228,7 +229,7 @@ bool GameConnection::handle_achievements(const AppPacket& p) {
     }
     switch (p.opcode) {
     case kOpAchievementDefinitions:
-        if (active) if (auto decoded = decode_achievement_catalog(p)) {
+        if (active) if (auto decoded = decode_achievement_catalog(p, &reason)) {
             achievements_.receive_catalog(std::move(*decoded)); achievement_compare_target_.reset();
             achievement_link_target_.reset(); achievement_link_request_token_.reset();
             // Reward tabs have independent server identities. Refreshing the
@@ -311,7 +312,9 @@ bool GameConnection::handle_achievements(const AppPacket& p) {
         recognized = false;
         break;
     }
-    if (recognized && active && !valid) log::warn("could not decode achievement opcode {:04x} ({} bytes)", p.opcode, p.data.size());
+    if (recognized && active && !valid)
+        log::warn("could not decode achievement opcode {:04x} ({} bytes){}{}", p.opcode, p.data.size(),
+                  reason.empty() ? "" : ": ", reason);
     return recognized;
 }
 } // namespace hailstone::net

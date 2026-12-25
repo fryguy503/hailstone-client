@@ -28,6 +28,7 @@
 #include "core/zone_name.h"
 #include "core/log.h"
 #include "core/process_serial.h"
+#include "core/profile.h"
 #include "game/appearance.h"
 #include "game/appearance_data.h"
 #include "game/eye_control.h"
@@ -281,6 +282,7 @@ void GameConnection::fail(std::string message) {
     reset_resume();
     log::warn("connection: {}", message);
     capture_bank();
+    call_off_zone();
     error_ = std::move(message);
     state_ = ConnectionState::Disconnected;
     spell_id_limit_ = game::kRof2StockMaxSpellId;
@@ -518,6 +520,7 @@ void GameConnection::connect_world(bool zoning) {
     world_login_sent_ = false;
     pending_zone_assignment_.reset();
     world_entry_request_.reset();
+    if (!zoning) call_off_zone();
     world_session_ = Session::create(options_.session);
     world_session_->connect(ticket_.world_host, ticket_.world_port);
     state_ = zoning ? ConnectionState::Zoning : ConnectionState::WorldConnecting;
@@ -539,6 +542,7 @@ void GameConnection::update() {
             c.invalidate_character();
             // With no one drawing it, what only drawing takes goes as it came (ConnectionOptions::presentation).
             if (!was && !c.presenting_) c.let_presentation_go();
+            c.server_wait_.set(server_wait(c.state_));
         }
     } update_scope(*this);
     if (confirmation_ && confirmation_->expires_at != Clock::time_point{} &&
@@ -574,6 +578,9 @@ void GameConnection::update() {
                                  info.session_key.size(), room));
             } else {
                 send_world(encode(info));
+                // World answers the login only once it has it (its hello, then OP_EnterWorld): at once, not after the
+                // hold.
+                hand_over(world_session_.get());
                 if (state_ == ConnectionState::WorldConnecting) state_ = ConnectionState::WorldAuth;
                 status_ = "Logging in to " + ticket_.server_name;
             }
@@ -584,6 +591,7 @@ void GameConnection::update() {
         while (state_ != ConnectionState::Disconnected) {
             auto p = world_session_ ? world_session_->receive() : std::nullopt;
             if (!p) break;
+            const core::profile::Zone timed(core::profile::connected() ? packet_mark(p->opcode) : nullptr);
             if (!options_.hooks || options_.hooks->packet(plugin::Stream::World, plugin::Direction::In, *p) == plugin::Flow::Continue)
                 handle_world(*p);
             core::ui_revision::bump_game(); // (a plugin that took it may have acted on it)
@@ -631,6 +639,9 @@ void GameConnection::update() {
             entry.spell_assoc_crc = spell_table_->assoc_file_crc();
             log::info("zone entry: spell file crc {:#010x}, assoc crc {:#010x}", entry.spell_crc, entry.spell_assoc_crc);
             send_zone(encode(entry));
+            // The zone's whole zone-in burst comes only after this (docs/protocol/rof2-packets.md): now, not after the
+            // hold.
+            hand_over(zone_session_.get());
             state_ = ConnectionState::ZoneEntering;
             status_ = "Entering the zone";
             // The first zone-in of the login brings the server's client files first (net/server_files.h): the zone
@@ -656,6 +667,7 @@ void GameConnection::update() {
         while (state_ != ConnectionState::Disconnected) { // as the world's: nothing is handled after a failure
             auto p = zone_session_ ? zone_session_->receive() : std::nullopt;
             if (!p) break;
+            const core::profile::Zone timed(core::profile::connected() ? packet_mark(p->opcode) : nullptr);
             if (!options_.hooks || options_.hooks->packet(plugin::Stream::Zone, plugin::Direction::In, *p) == plugin::Flow::Continue)
                 handle_zone(*p);
             // What the HUD shows may have changed (core/ui_revision.h): the areas this packet's handler changes, for
@@ -802,6 +814,7 @@ void GameConnection::update() {
         zone_change_sent_ = Clock::now();
         log::info("zone change: the zone was not ready, asking again");
         send_zone(encode(zone_change_request_));
+        hand_over(zone_session_.get()); // the server's answer waits for this one too
     }
     if (zone_change_pending_ && !resume_.resuming() && Clock::now() - zone_change_sent_ > kZoneChangeAnswerWait) {
         zone_change_pending_ = false;
@@ -947,6 +960,10 @@ bool GameConnection::send_zone(const AppPacket& p, bool reliable, const std::fun
     return true;
 }
 
+void GameConnection::hand_over(Session* link) {
+    if (link) link->send_queue_now();
+}
+
 void GameConnection::raise_hook_events() {
     plugin::Hooks* hooks = options_.hooks;
     if (!hooks) return;
@@ -1043,6 +1060,7 @@ void GameConnection::reject_zone_admission(std::string message) {
     if (state_ == ConnectionState::EnteringWorld && world_session_ && !zone_reentry_) {
         pending_zone_assignment_.reset();
         world_entry_request_.reset();
+        call_off_zone();
         error_ = std::move(message);
         state_ = ConnectionState::CharacterSelect;
         return;
@@ -1354,6 +1372,7 @@ void GameConnection::handle_world(const AppPacket& p) {
         characters_ = std::move(*list);
         characters_serial_ = core::next_process_serial();
         bool first = state_ == ConnectionState::WorldAuth;
+        call_off_zone();
         state_ = ConnectionState::CharacterSelect;
         zone_reentry_ = false;
         status_.clear();
@@ -1414,6 +1433,8 @@ void GameConnection::handle_world(const AppPacket& p) {
             e.name = name && !name->empty() ? *name : character_;
             world_entry_request_ = e;
             send_world(encode(e));
+            // World answers with the zone's address only once it has this.
+            hand_over(world_session_.get());
             state_ = ConnectionState::EnteringWorld;
             zone_reentry_ = true;
             status_ = "Entering the world";
@@ -1430,6 +1451,12 @@ void GameConnection::handle_world(const AppPacket& p) {
         }
         auto info = decode_zone_server_info(p);
         if (!info) { fail("could not read the zone server address"); return; }
+        // A login: the character's zone from the list. Return Home goes to another one, which nothing names yet.
+        const bool login = state_ == ConnectionState::EnteringWorld && !zone_reentry_;
+        if (login && world_entry_request_ && world_entry_request_->return_home == 0) {
+            const auto entry = std::ranges::find(characters_, world_entry_request_->name, &CharacterSelectEntry::name);
+            if (entry != characters_.end()) announce_zone(entry->zone);
+        }
         pending_zone_assignment_.reset();
         world_entry_request_.reset();
         if (state_ == ConnectionState::Zoning) zone_reentry_ = true;
@@ -1486,6 +1513,9 @@ void GameConnection::reset_for_zone_change(bool hand_off) {
     command_account_status_received_at_ = {};
     if (!server_management_waiting_for_zone_) close_server_management();
     if (hand_off) {
+        // Hailstone's: the world link's last packet goes at its next service pass, not after the multi-buffer's 150 ms
+        // hold, which every zone change waited out.
+        if (world_session_) world_session_->set_no_hold(true);
         send_world(make_empty(Op::WorldComplete));
         world_drop_pending_ = true;
         world_drop_deadline_ = Clock::now() + kWorldDropWait;
@@ -1584,6 +1614,7 @@ void GameConnection::reset_for_zone_change(bool hand_off) {
     doors_.clear();
     door_target_.reset();
     ground_objects_.clear();
+    item_target_.reset();
     loose_coins_.clear();
     named_scene_objects_.clear();
     replace_spline_paths({});
@@ -1868,7 +1899,10 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     // A login's content transfer (the content feed) ends before the world is entered: the request waits for it
     // (finish_content_sync sends it), as the zone-in waits for the server's files.
     content_entry_held_ = content_sync_.active() && content_stream_ == ContentStream::World;
-    if (!content_entry_held_) send_world(encode(e));
+    if (!content_entry_held_) {
+        send_world(encode(e));
+        hand_over(world_session_.get()); // the world answers with the zone's address only once it has this
+    }
     error_.clear();
     select_message_pending_.reset();
     state_ = ConnectionState::EnteringWorld;
@@ -2327,19 +2361,48 @@ void GameConnection::maybe_request_client_spawn() {
     // The client asks for the rest of the zone once it has its own spawn and
     // the weather, and the server's files have come.
     if (client_spawn_requested_ || !own_spawn_seen_ || !weather_seen_) return;
-    if (server_files_ && !server_files_->finished()) return;
+    if (server_files_ && !server_files_->finished()) {
+        probe_server_script();
+        return;
+    }
     client_spawn_requested_ = true;
     request_aa_data();
-    if (!tributes_requested_) {
-        // Tribute_SendPendingRequests @0x482d50 from ProcessGame's first zone-in: the personal list, then the guild
-        // list (in a guild or not). Its two flags are cleared only by the constructor, so later zone-ins keep the
-        // lists. EQEmu answers both only while we zone in (ConnectingOpcodes).
-        tributes_requested_ = true;
-        send_zone(encode_send_tributes());
-        send_zone(encode_request_guild_tributes());
-    }
+    request_tributes();
     send_zone(make_empty(Op::ReqClientSpawn));
+    // Doors, objects, zone points and OP_WorldObjectsSent come only after this.
+    hand_over(zone_session_.get());
     status_ = "Receiving the zone";
+}
+
+void GameConnection::request_tributes() {
+    // Tribute_SendPendingRequests @0x482d50 from ProcessGame's first zone-in: the personal list, then the guild
+    // list (in a guild or not). Its two flags are cleared only by the constructor, so later zone-ins keep the
+    // lists. EQEmu answers both only while we zone in (ConnectingOpcodes).
+    if (tributes_requested_) return;
+    tributes_requested_ = true;
+    send_zone(encode_send_tributes());
+    send_zone(encode_request_guild_tributes());
+}
+
+// A stock zone never answers the request for its files (ServerFileSync), and nothing it says before tells that it
+// will not. But a zone handles a client's packets in order, and Hailstone's script (server/) answers the file list and
+// the settings request at once, in the handler itself. So the settings are asked for after the list, and then the
+// tributes, which EQEmu's own code answers and the zone-in asks for anyway: a tribute answer with neither of the
+// script's before it means no script (note_connecting_answer). Not asked when the wait stands whatever comes: a server
+// that sent files before, or a world with Hailstone's handshake. Asked once the zone's own burst is in (OP_NewZone ends
+// it), so nothing the zone sends by itself is taken for an answer. Without a tribute answer the wait runs its time.
+void GameConnection::probe_server_script() {
+    if (script_probe_sent_ || tributes_requested_ || server_hello_ || !new_zone_ || !server_files_->may_end_early())
+        return;
+    script_probe_sent_ = true;
+    send_zone(encode_hailstone_settings_request());
+    request_tributes();
+}
+
+void GameConnection::note_connecting_answer() {
+    if (!script_probe_sent_ || hailstone_script_ || !server_files_ || !server_files_->may_end_early()) return;
+    server_files_->end_unanswered();
+    finish_server_files();
 }
 
 void GameConnection::set_alarm(std::int64_t ms) { alarm_due_ms_ = ms > 0 ? now_ms() + ms : 0; }
@@ -2797,9 +2860,13 @@ void GameConnection::handle_zone(const AppPacket& p) {
         return;
     }
     if (p.opcode == kOpHsFiles) {
-        if (auto reply = decode_server_files(p); reply && server_files_ && !server_files_->finished()) {
-            server_files_->handle(*reply, ServerFileSync::Clock::now());
-            if (server_files_->finished()) finish_server_files();
+        if (auto reply = decode_server_files(p); reply && server_files_) {
+            if (server_files_->finished()) {
+                server_files_->note_late(*reply);
+            } else {
+                server_files_->handle(*reply, ServerFileSync::Clock::now());
+                if (server_files_->finished()) finish_server_files();
+            }
         }
         return;
     }
@@ -3117,6 +3184,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto file = decode_zone_mp3(p)) zone_mp3_ = std::move(*file);
         break;
     case Op::NewZone:
+        call_off_zone(); // the zone itself is here: take_zone_to_load has its name
         new_zone_ = decode_new_zone(p);
         if (new_zone_ && !is_zone_short_name(new_zone_->zone_short_name)) {
             // It names the zone's files (archives, map layers, the navmesh cache): a path here could reach outside
@@ -3133,6 +3201,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             world_.set_old_model_scale(new_zone_->old_model_scale != 0); // 0xddfba4 (NewZone +0x2b4)
             spells_.zone_suspends_buffs = new_zone_->suspend_buffs != 0; // 0xddfc5c (NewZone +0x36c)
         }
+        maybe_request_client_spawn(); // (the script's probe waits for this packet)
         break;
     case Op::SendExpZonein:
         send_zone(make_empty(Op::SendExpZonein));
@@ -3141,6 +3210,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (zone_ready_) break; // only the first one completes the zone-in
         send_zone(make_empty(Op::WorldObjectsSent));
         send_zone(make_empty(Op::ClientReady));
+        hand_over(zone_session_.get()); // the zone's first spawn packets come only after these
         zone_ready_ = true;
         // The instrument bit may have been set during the zone-in, before the server accepted PlayerState packets.
         refresh_instrument_state();
@@ -3494,6 +3564,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
         handle_market(op, p);
         break;
     case Op::TributeInfo:
+    case Op::SendGuildTributes:
+        note_connecting_answer();
+        [[fallthrough]];
     case Op::TributeUpdate:
     case Op::TributeTimer:
     case Op::TributePointUpdate:
@@ -3501,7 +3574,6 @@ void GameConnection::handle_zone(const AppPacket& p) {
     case Op::OpenTributeMaster:
     case Op::TributeItem:
     case Op::TributeMoney:
-    case Op::SendGuildTributes:
     case Op::GuildSelectTribute:
     case Op::GuildSendActiveTributes:
     case Op::GuildTributeToggleReply:
@@ -3840,6 +3912,9 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 // the link (EQEmu's Handle_OP_DeleteSpawn does); then back in through world (zoning = 1).
                 chat(ChatEvent::Kind::System, "Zoning...");
                 send_zone(encode_delete_own_spawn(world_.player_id));
+                // EQEmu closes the zone link on this spawn's delete; the world leg waits for that. Now, not after the
+                // hold.
+                hand_over(zone_session_.get());
                 // A camp under way ends here, silently: the next zone's EnterZone runs ResetClientStateForZone(1)
                 // @0x5319f0, which clears the camp's time (0xddf8a0) and its kind (0xdd2664). Nothing reads them
                 // while zoning (a link death then is not in game).
@@ -3859,6 +3934,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 status_ = "Leaving the zone";
                 zone_exit_ = ZoneExit::Zoning;
                 zone_exit_deadline_ = Clock::now() + kZoneDropWait;
+                announce_zone(z->zone_id);
             } else if (z->success < 0) {
                 chat(ChatEvent::Kind::System, "You can't go there right now.");
             }
@@ -3875,6 +3951,24 @@ std::optional<std::string> GameConnection::take_zone_to_load() {
     auto z = std::move(zone_to_load_);
     zone_to_load_.reset();
     return z;
+}
+
+std::optional<std::string> GameConnection::take_announced_zone() {
+    return std::exchange(announced_zone_, std::nullopt);
+}
+
+void GameConnection::announce_zone(std::uint32_t zone_id) {
+    call_off_zone();
+    if (observing_) return; // a box's copy: the box's own process zones, this one loads what it shows
+    auto name = game::zone_short_name(zone_id);
+    if (!is_zone_short_name(name)) return; // unknown here, or a server's row that is no file name
+    announced_zone_ = std::move(name);
+    zone_announced_ = true;
+}
+
+void GameConnection::call_off_zone() {
+    announced_zone_.reset();
+    zone_announced_ = false;
 }
 
 void GameConnection::set_combat_report_range(float range) {
@@ -4270,6 +4364,8 @@ void GameConnection::start_zone_change(const ZoneChange& request) {
         discard_questions([](const Confirmation& c) { return c.id == kConfirmRezz; });
     }
     send_zone(encode(request));
+    // The zone answers only once it has this (and the position report before it): the link gives both now.
+    hand_over(zone_session_.get());
     zone_change_request_ = request;
     zone_change_pending_ = true;
     zone_change_started_ = zone_change_sent_ = Clock::now();
@@ -4328,6 +4424,7 @@ std::optional<Session::Rebind> GameConnection::simulate_zone_rebind() {
 
 void GameConnection::disconnect() {
     cancel_local_fling();
+    call_off_zone();
     spell_table_ = file_spell_table_;
     ++content_revision_;
     reset_content_feed();

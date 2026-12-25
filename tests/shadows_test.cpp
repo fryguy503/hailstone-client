@@ -194,19 +194,21 @@ struct Kept {
     std::uint64_t contents = 1;
     std::uint32_t size = 2048;
     Casters casters{};
+    float wind = 0.0f;     // calm (under kShadowStrongWind)
+    float frame_dt = 0.0f; // 0: the 144 frames a second base intervals
     ShadowCascades fitted;   // the last frame's, as planned
     ShadowCascades current;  // the last frame's, as fitted
 
     std::uint32_t frame() {
         fitted = fit_shadow_cascades(cam, light, 1200.0f, 1500.0f, size, cache.padding(), cache.room(casters));
         current = fitted;
-        return cache.plan(fitted, light, size, contents, casters);
+        return cache.plan(fitted, light, size, contents, casters, wind, frame_dt);
     }
 };
 
 Casters all_busy() {
     Casters c;
-    c.fill({true, 0});
+    c.fill({ShadowMotion::Busy, 0});
     return c;
 }
 
@@ -305,9 +307,204 @@ TEST_CASE("shadow cascade cache: a busy cascade keeps the intervals, the far one
     CHECK(k.frame() == 0xFu);
     CHECK(k.frame() == 0u);
     // And busy again, one of them.
-    k.casters[1].busy = true;
+    k.casters[1].motion = ShadowMotion::Busy;
     CHECK(k.frame() == 2u);
     CHECK(k.frame() == 2u);
+}
+
+TEST_CASE("shadow cascade cache: a swaying cascade draws at its list's intervals, the far ones never together") {
+    // Calm air: 2, 4, 8 and 16 frames apart, cascades 2 and 3 at their offsets never in one frame.
+    Kept calm;
+    calm.wind = 0.3f;
+    calm.casters.fill({ShadowMotion::Sway, 0});
+    REQUIRE(calm.frame() == 0xFu);
+    std::array<std::uint32_t, kShadowCascades> last{}, count{};
+    int most = 0;
+    for (std::uint32_t frame = 1; frame <= 48; ++frame) {
+        const std::uint32_t draw = calm.frame();
+        CHECK((draw & 0xCu) != 0xCu);
+        most = std::max(most, static_cast<int>(std::popcount(draw)));
+        for (std::uint32_t c = 0; c < kShadowCascades; ++c)
+            if (draw & (1u << c)) {
+                if (last[c]) CHECK(frame - last[c] == kShadowSwayInterval[c]);
+                else CHECK(frame == kShadowSwayInterval[c] - c);
+                last[c] = frame;
+                ++count[c];
+            }
+    }
+    CHECK(most <= 2);
+    CHECK(count == std::array<std::uint32_t, kShadowCascades>{24, 12, 6, 3});
+    // A storm is 1, 2, 4 and 8 frames apart.
+    Kept storm;
+    storm.wind = 1.0f;
+    storm.casters.fill({ShadowMotion::Sway, 0});
+    REQUIRE(storm.frame() == 0xFu);
+    last.fill(0);
+    count.fill(0);
+    for (std::uint32_t frame = 1; frame <= 48; ++frame) {
+        const std::uint32_t draw = storm.frame();
+        CHECK((draw & 0xCu) != 0xCu);
+        for (std::uint32_t c = 0; c < kShadowCascades; ++c)
+            if (draw & (1u << c)) {
+                if (last[c]) CHECK(frame - last[c] == kShadowStormInterval[c]);
+                else CHECK(frame == kShadowStormInterval[c] - c);
+                last[c] = frame;
+                ++count[c];
+            }
+    }
+    CHECK(count == std::array<std::uint32_t, kShadowCascades>{48, 24, 12, 6});
+    // Busy keeps today's pace, through a storm too.
+    Kept busy;
+    busy.wind = 1.0f;
+    busy.casters = all_busy();
+    REQUIRE(busy.frame() == 0xFu);
+    last.fill(0);
+    count.fill(0);
+    for (std::uint32_t frame = 1; frame <= 16; ++frame) {
+        const std::uint32_t draw = busy.frame();
+        for (std::uint32_t c = 0; c < kShadowCascades; ++c)
+            if (draw & (1u << c)) {
+                if (last[c]) CHECK(frame - last[c] == kShadowCascadeInterval[c]);
+                last[c] = frame;
+                ++count[c];
+            }
+    }
+    CHECK(count == std::array<std::uint32_t, kShadowCascades>{16, 16, 8, 4});
+}
+
+TEST_CASE("shadow cascade cache: a swaying cascade keeps the seconds per step at 144, 60 and 30 fps") {
+    struct Case {
+        float frame_dt;
+        float wind;
+        std::array<std::uint32_t, kShadowCascades> interval;
+    };
+    const std::array<Case, 8> cases{{
+        {1.0f / 144.0f, 0.3f, {2, 4, 8, 16}},
+        {1.0f / 60.0f, 0.3f, {1, 2, 3, 7}},
+        {1.0f / 30.0f, 0.3f, {1, 1, 2, 3}},
+        {1.0f / 144.0f, 1.0f, {1, 2, 4, 8}},
+        {1.0f / 60.0f, 1.0f, {1, 1, 2, 3}},
+        {1.0f / 30.0f, 1.0f, {1, 1, 1, 2}},
+        {0.0f, 0.3f, {2, 4, 8, 16}},
+        {0.0069444f, 0.7f, {1, 2, 4, 8}},
+    }};
+    for (const Case& k : cases) {
+        Kept kept;
+        kept.wind = k.wind;
+        kept.frame_dt = k.frame_dt;
+        kept.casters.fill({ShadowMotion::Sway, 0});
+        REQUIRE(kept.frame() == 0xFu);
+        std::array<std::uint32_t, kShadowCascades> last{};
+        int gaps = 0;
+        for (std::uint32_t frame = 1; frame <= 80; ++frame) {
+            const std::uint32_t draw = kept.frame();
+            // Cascades 2 and 3 never share a turn frame while cascade 2's interval lets it wait one.
+            if (k.interval[2] > 1) CHECK((draw & 0xCu) != 0xCu);
+            for (std::uint32_t c = 0; c < kShadowCascades; ++c)
+                if (draw & (1u << c)) {
+                    if (last[c]) {
+                        // Cascade 2 waits a frame on the rare frames where the scaled far turns meet: its gap may then
+                        // be one over and the next one under its interval.
+                        const int gap = static_cast<int>(frame - last[c]);
+                        const int want = static_cast<int>(k.interval[c]);
+                        if (c == 2 && k.interval[2] > 1 && gap != want) CHECK(std::abs(gap - want) == 1);
+                        else CHECK(gap == want);
+                        ++gaps;
+                    }
+                    last[c] = frame;
+                }
+        }
+        CHECK(gaps >= 70);
+    }
+    // A one second hitch passes through the average and back: every step stays between one and the list's value.
+    Kept kept;
+    kept.wind = 0.3f;
+    kept.frame_dt = 1.0f / 144.0f;
+    kept.casters.fill({ShadowMotion::Sway, 0});
+    REQUIRE(kept.frame() == 0xFu);
+    std::array<std::uint32_t, kShadowCascades> last{};
+    for (std::uint32_t frame = 1; frame <= 400; ++frame) {
+        kept.frame_dt = frame == 50 ? 1.0f : 1.0f / 144.0f;
+        const std::uint32_t draw = kept.frame();
+        for (std::uint32_t c = 0; c < kShadowCascades; ++c)
+            if (draw & (1u << c)) {
+                if (last[c]) {
+                    CHECK(frame - last[c] >= 1u);
+                    CHECK(frame - last[c] <= kShadowSwayInterval[c]);
+                    if (frame > 380) CHECK(frame - last[c] == kShadowSwayInterval[c]);
+                }
+                last[c] = frame;
+            }
+    }
+}
+
+TEST_CASE("shadow cascade cache: swaying and the sun step due in one frame draw it once") {
+    // The sun step alone draws cascade 0 when it was kept without motion.
+    Kept kept;
+    REQUIRE(kept.frame() == 0xFu);
+    CHECK(kept.frame() == 0u);
+    const float step = shadow_sun_step(kept.fitted.texel_world[0], kept.light);
+    kept.light = turned_light(kept.light, 2.0f * step);
+    CHECK((kept.frame() & 1u) == 1u);
+    CHECK(kept.cache.redraws().drawn[0][static_cast<std::size_t>(ShadowRedraw::Sun)] == 1u);
+    // Swaying and the sun step both due on cascade 0's turn: one drawing, one redraw counted.
+    Kept sway;
+    sway.wind = 0.3f;
+    sway.casters.fill({ShadowMotion::Sway, 0});
+    REQUIRE(sway.frame() == 0xFu);
+    CHECK(sway.frame() == 0u); // frame 1: no cascade due
+    sway.light = turned_light(sway.light, 2.0f * shadow_sun_step(sway.fitted.texel_world[0], sway.light));
+    const std::uint32_t draw = sway.frame(); // frame 2: cascade 0's sway turn and its sun step
+    CHECK((draw & 1u) == 1u);
+    std::uint64_t total = 0;
+    for (const std::uint64_t n : sway.cache.redraws().drawn[0]) total += n;
+    CHECK(total == 2u); // the first drawing and this one
+    // A swaying cascade also keeps the sun's step between its turns.
+    Kept between;
+    between.wind = 0.3f;
+    between.casters.fill({ShadowMotion::Sway, 0});
+    REQUIRE(between.frame() == 0xFu);
+    between.light = turned_light(between.light, 2.0f * shadow_sun_step(between.fitted.texel_world[0], between.light));
+    CHECK(between.frame() == 1u); // frame 1: no sway turn, cascade 0 drawn for its sun step
+    CHECK(between.cache.redraws().drawn[0][static_cast<std::size_t>(ShadowRedraw::Sun)] == 1u);
+}
+
+TEST_CASE("shadow cascade cache: a cascade that stops swaying keeps its map until something is due") {
+    Kept kept;
+    kept.wind = 0.3f;
+    kept.casters.fill({ShadowMotion::Sway, 0});
+    REQUIRE(kept.frame() == 0xFu);
+    kept.casters.fill({ShadowMotion::None, 0});
+    CHECK(kept.frame() == 0u);
+    CHECK(kept.frame() == 0u); // cascade 0's sway turn, passed over
+    const float step = shadow_sun_step(kept.fitted.texel_world[0], kept.light);
+    kept.light = turned_light(kept.light, 2.0f * step);
+    CHECK((kept.frame() & 1u) == 1u);
+}
+
+TEST_CASE("shadow movers: swaying plants keep today's pace for characters over the slower world") {
+    constexpr std::uint32_t kSize = 1024;
+    std::array<std::vector<ShadowRect>, kShadowCascades> rects;
+    for (std::uint32_t c = 0; c < kShadowCascades; ++c) rects[c].push_back({16 * c, 0, 16, 16});
+    ShadowMovers movers;
+    ShadowMoverPlan plan;
+    std::array<int, kShadowCascades> worlds{}, movers_passes{}, wholes{};
+    for (std::uint32_t frame = 0; frame < 48; ++frame) {
+        std::uint32_t draw = 0;
+        if (frame == 0) draw = 0xFu;
+        else
+            for (std::uint32_t c = 0; c < kShadowCascades; ++c)
+                if ((frame + c) % kShadowSwayInterval[c] == 0) draw |= 1u << c;
+        movers.plan(draw, {}, rects, kSize, plan);
+        for (const ShadowPass& pass : plan.passes) {
+            if (pass.kind == ShadowPassKind::Whole) ++wholes[pass.layer];
+            else if (pass.kind == ShadowPassKind::World) ++worlds[pass.layer];
+            else ++movers_passes[pass.layer];
+        }
+    }
+    CHECK(wholes == std::array<int, kShadowCascades>{});
+    CHECK(worlds == std::array<int, kShadowCascades>{24, 13, 7, 4});
+    CHECK(movers_passes == std::array<int, kShadowCascades>{48, 48, 24, 13});
 }
 
 TEST_CASE("shadow cascade cache: what stands in a cascade changes: that cascade alone") {
@@ -319,7 +516,7 @@ TEST_CASE("shadow cascade cache: what stands in a cascade changes: that cascade 
     CHECK(k.frame() == 0u);
     CHECK(k.cache.redraws().drawn[2][static_cast<std::size_t>(ShadowRedraw::Casters)] == 1u);
     // What the new view holds, noted after the drawing: something moving there has it drawn once more when gone.
-    k.cache.note_drawn(3, {true, 0});
+    k.cache.note_drawn(3, {ShadowMotion::Busy, 0});
     CHECK(k.frame() == 8u);
     CHECK(k.frame() == 0u);
 }
@@ -368,7 +565,7 @@ TEST_CASE("shadow cascade cache: drawn early when the kept map no longer covers 
 TEST_CASE("shadow cascade cache: room in the scissor of the cascades without padding while they are not busy") {
     ShadowCascadeCache cache;
     Casters casters{};
-    casters[0].busy = true;
+    casters[0].motion = ShadowMotion::Busy;
     const auto room = cache.room(casters);
     CHECK(room[0] == 0.0f);
     CHECK(room[1] == kShadowKeepRoom);
@@ -382,6 +579,8 @@ TEST_CASE("shadow cascade cache: room in the scissor of the cascades without pad
     CHECK(roomy.scissor[0] == plain.scissor[0]);
     CHECK(roomy.scissor[1].width > plain.scissor[1].width);
     CHECK(roomy.scissor[1].height > plain.scissor[1].height);
+    casters[0].motion = ShadowMotion::Sway;
+    CHECK(cache.room(casters)[0] == kShadowKeepRoom);
 }
 
 TEST_CASE("shadow cascade cache: turning and walking, the view in use holds what the camera reads") {

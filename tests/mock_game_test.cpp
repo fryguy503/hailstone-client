@@ -935,7 +935,7 @@ TEST_CASE("mock server: a pending world zone assignment replays EnterWorld after
 TEST_CASE("mock server: quitting character selection notifies World before closing") {
     Rig rig;
     REQUIRE(rig.to_character_select());
-    std::jthread quit([&] { rig.conn.quit_character_select(); });
+    std::thread quit([&] { rig.conn.quit_character_select(); });
     const bool received = test::pump([&] { rig.server.poll(); }, [&] {
         return rig.server.world.client_disconnected() && std::ranges::any_of(rig.server.world_log, [](const AppPacket& p) {
             return p.opcode == kOpQuitCharacterSelect && p.data.empty();
@@ -1669,6 +1669,136 @@ TEST_CASE("mock server: the update that says the player stopped skips the multi-
     CHECK(updates.back().motion.animation == 0);
 }
 
+TEST_CASE("mock server: OP_WorldComplete skips the multi-buffer's hold") {
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.session.hold_time = 150ms; // the world's, as the original's
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until_state(ConnectionState::ZoneConnecting));
+    // On the wire with the clock held, so with none of the hold waited out.
+    clock.hold();
+    CHECK(rig.until([&] { return MockEqServer::count(rig.server.world_log, Op::WorldComplete) == 1; }, 2s));
+}
+
+TEST_CASE("mock server: a zone change's messages skip the hold on both links, in the same order") {
+    // From the click on the zone line to the first spawn in the new zone every message the server waits for goes at
+    // once (GameConnection::hand_over): the position report and the request, the spawn's delete that makes the zone
+    // close, the world login and OP_EnterWorld while zoning, and the zone-in's own steps up to OP_ClientReady. Same
+    // packets, same order; the release only takes the 150 ms hold off each hop, so all of it fits inside one hold's
+    // time: 150 passes of the clock, 1 ms each.
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.session.hold_time = 150ms; // world and zone, as the original's
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    rig.server.world_log.clear();
+    const int entries = rig.server.zone_entries;
+    const std::size_t zone_from = rig.server.zone_log.size();
+    clock.hold();
+    REQUIRE(rig.conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    int passes = 0;
+    auto first_spawn = [&] {
+        return rig.server.zone_entries == entries + 1 && MockEqServer::count(rig.server.zone_log, Op::ClientReady) == 2;
+    };
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!first_spawn() && std::chrono::steady_clock::now() < deadline) {
+        clock.advance(1ms);
+        rig.step();
+        ++passes;
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(first_spawn());
+    CHECK(passes < 150); // every hop together, inside one hold
+    CHECK(rig.conn.state() == ConnectionState::InZone);
+
+    // The zone that was left: the position, the request, then the spawn's delete that closes its link. Then world:
+    // the zoning login, OP_EnterWorld, and OP_WorldComplete in answer to the address. Then the new zone's zone-in.
+    const std::vector<AppPacket> tail(rig.server.zone_log.begin() + static_cast<std::ptrdiff_t>(zone_from),
+                                      rig.server.zone_log.end());
+    REQUIRE(in_order(tail, {Op::ClientUpdate, Op::ZoneChange, Op::DeleteSpawn}));
+    const auto& world = rig.server.world_log;
+    REQUIRE(world.size() >= 3);
+    CHECK(from_wire(world[0].opcode) == Op::SendLoginInfo);
+    CHECK(from_wire(world[1].opcode) == Op::EnterWorld);
+    CHECK(from_wire(world[2].opcode) == Op::WorldComplete);
+    REQUIRE(in_order(tail, {Op::ZoneEntry, Op::ReqClientSpawn, Op::WorldObjectsSent, Op::ClientReady}));
+    // And once each: no message is doubled by the release.
+    CHECK(MockEqServer::count(tail, Op::ZoneEntry) == 1);
+    CHECK(MockEqServer::count(tail, Op::ReqClientSpawn) == 1);
+    CHECK(MockEqServer::count(tail, Op::ClientReady) == 1);
+    CHECK(MockEqServer::count(tail, Op::DeleteSpawn) == 1);
+}
+
+TEST_CASE("mock server: a login's world messages skip the hold too") {
+    // The world answers OP_EnterWorld with the zone's address only once it has it, so at a login it goes at once as
+    // in a zone change; the zone-in's own steps follow (GameConnection::hand_over).
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.session.hold_time = 150ms;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_character_select());
+    // Character select's messages are still unacknowledged in the reliable channel's window, which is what the world's
+    // last reads fill first. Wait for the last of them (three checksums, OP_WorldClientReady, this), then a pass for
+    // their acks, so the login below is the only thing pending (a real player's seconds at character select do as much).
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.world_log, Op::CharacterCreateRequest) == 1; }));
+    rig.step();
+    rig.server.world_log.clear();
+    clock.hold();
+    rig.conn.enter_world("Gennro");
+    // The session's clock is held: an entry that waited out the hold would never leave at all.
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (rig.conn.state() != ConnectionState::ZoneConnecting && std::chrono::steady_clock::now() < deadline) {
+        rig.step();
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 1);
+    CHECK(rig.conn.state() == ConnectionState::ZoneConnecting); // world answered with the zone's address
+}
+
+TEST_CASE("mock server: the zone's 'not ready' answer makes the client's second request skip the hold too") {
+    // The retry is the same message the server waits for: it goes at once, not after the hold. The session's clock is
+    // held, so a retry left in the multi-buffer would never leave at all.
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.session.hold_time = 150ms;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    rig.server.zone_change_answers = {-1, 1}; // not ready, then yes
+    clock.hold();
+    REQUIRE(rig.conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    const auto deadline = std::chrono::steady_clock::now() + 5s; // the retry's 500 ms are the connection's own clock
+    while (rig.server.zone_entries == 1 && std::chrono::steady_clock::now() < deadline) {
+        rig.step();
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::ZoneChange) == 2);
+    CHECK(rig.server.zone_entries == 2); // the second answer was taken: the change went through
+}
+
+TEST_CASE("mock server: an ordinary zone packet in play still waits out the hold") {
+    // Only the zone change's and the login's messages are handed over; the rest of play keeps the original's hold, so
+    // a fast player's clicks do not cost a datagram each.
+    ManualClock clock;
+    ConnectionOptions options = quick_options();
+    options.session.clock = clock.source();
+    options.session.hold_time = 150ms;
+    Rig rig(MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    clock.hold();
+    rig.conn.set_target(rig.conn.world().player_id); // OP_TargetMouse, a small reliable message of ordinary play
+    rig.run_for(50ms);
+    rig.step();
+    CHECK(MockEqServer::count(rig.server.zone_log, Op::TargetMouse) == 0);
+    clock.advance(150ms);
+    REQUIRE(rig.until([&] { return MockEqServer::count(rig.server.zone_log, Op::TargetMouse) == 1; }));
+}
+
 TEST_CASE("mock server: the update that says the player stopped goes out at once, not at the next 280 ms slot") {
     // A deliberate change (GameConnection::set_send_stop_at_once): other clients step the player on at its last
     // SpeedRun until an update says it stopped, so held for the interval they saw it run past where it stopped.
@@ -2216,6 +2346,83 @@ TEST_CASE("mock server: zone lines and server-requested zoning go through world 
     CHECK(asked->zone_id == 2);
     CHECK(asked->zone_reason == 0x0b); // the request's type is passed back
     CHECK(conn.error().empty());
+}
+
+TEST_CASE("mock server: the next zone is announced before OP_NewZone, once, and called off when the way there ends") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_character_select());
+    CHECK_FALSE(conn.zone_announced());
+
+    // A login: the character's zone from the list, once world has given the zone's address.
+    conn.enter_world("Gennro");
+    CHECK_FALSE(conn.zone_announced()); // (world may still refuse)
+    REQUIRE(rig.until([&] { return conn.zone_announced(); }));
+    CHECK_FALSE(conn.zone_to_load_pending());
+    CHECK(conn.take_announced_zone() == std::optional<std::string>("qeynos2"));
+    CHECK_FALSE(conn.take_announced_zone());
+    CHECK(conn.zone_announced()); // taken, and still on the way
+    REQUIRE(rig.until_state(ConnectionState::InZone));
+    CHECK_FALSE(conn.zone_announced()); // OP_NewZone: take_zone_to_load names it now
+    CHECK(conn.take_zone_to_load() == std::optional<std::string>("qeynos2"));
+
+    // A refused zone change announces nothing.
+    server.zone_change_answers = {-2};
+    REQUIRE(conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return !conn.zone_change_pending(); }));
+    CHECK_FALSE(conn.zone_announced());
+    CHECK_FALSE(conn.take_announced_zone());
+
+    // An agreed one: the zone's name at the server's yes. Not taken in time, it goes when OP_NewZone comes.
+    server.zone_change_answers = {1};
+    REQUIRE(conn.request_zone_change(1, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return conn.zone_announced(); }));
+    CHECK(conn.state() == ConnectionState::Zoning);
+    REQUIRE(rig.until([&] { return server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+    CHECK_FALSE(conn.zone_announced());
+    CHECK_FALSE(conn.take_announced_zone());
+    CHECK(conn.take_zone_to_load() == std::optional<std::string>("qeynos"));
+
+    // The connection given up on the way: called off.
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::ClientReady) == 2; }));
+    server.zone_change_answers = {1};
+    REQUIRE(conn.request_zone_change(2, 0, glm::vec3(10.0f, 20.0f, 3.0f)));
+    REQUIRE(rig.until([&] { return conn.zone_announced(); }));
+    conn.disconnect();
+    CHECK_FALSE(conn.zone_announced());
+    CHECK_FALSE(conn.take_announced_zone());
+}
+
+TEST_CASE("mock server: a zone the client has no name for, and Return Home's, are not announced") {
+    bool announced = false;
+    SUBCASE("Return Home: not the zone in the character list") {
+        Rig rig;
+        REQUIRE(rig.to_character_select());
+        rig.conn.enter_world("Gennro", true);
+        REQUIRE(rig.until([&] {
+            announced |= rig.conn.zone_announced();
+            return rig.conn.state() == ConnectionState::InZone;
+        }));
+    }
+    SUBCASE("an id outside the zone table") {
+        constexpr std::uint16_t kUnknownZone = 64999;
+        MockConfig config = MockConfig::standard();
+        config.characters.front().zone_id = kUnknownZone;
+        MockZone& zone = config.zones[kUnknownZone];
+        zone.id = kUnknownZone;
+        zone.short_name = "homemade";
+        zone.long_name = "Homemade";
+        Rig rig(std::move(config));
+        REQUIRE(rig.to_character_select());
+        rig.conn.enter_world("Gennro");
+        REQUIRE(rig.until([&] {
+            announced |= rig.conn.zone_announced();
+            return rig.conn.state() == ConnectionState::InZone;
+        }));
+        CHECK(rig.conn.take_zone_to_load() == std::optional<std::string>("homemade"));
+    }
+    CHECK_FALSE(announced);
 }
 
 TEST_CASE("mock server: East Freeport reports the mapped source X before zoning to North Ro") {

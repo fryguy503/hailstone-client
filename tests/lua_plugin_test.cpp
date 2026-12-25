@@ -435,6 +435,43 @@ end)
     CHECK(alive->i == 3); // the last label, get and set: the 147 replaced ones were collected
 }
 
+// opts.keep: the seconds an answer may be shown, kept with its function: clamped to 0.05 .. 5, anything else as no
+// opts (0), and replaced or removed with the function it belongs to.
+TEST_CASE("Lua plugin: ui_function opts.keep is clamped, and replaced or removed with its function") {
+    Host h;
+    h.write("keep/init.lua", R"lua(
+local hs = require('hailstone')
+hs.ui_function('plain', function() return 1 end)
+hs.ui_function('zero', function() return 1 end, { keep = 0 })
+hs.ui_function('text', function() return 1 end, { keep = '2' })
+hs.ui_function('tiny', function() return 1 end, { keep = 0.01 })
+hs.ui_function('huge', function() return 1 end, { keep = 60 })
+hs.ui_function('mid', function() return 1 end, { keep = 0.25 })
+hs.ui_function('again', function() return 1 end, { keep = 2 })
+hs.ui_function('again', function() return 2 end)
+)lua");
+    REQUIRE(h.scripts->run("keep", {}));
+    h.scripts->pulse();
+    REQUIRE(h.scripts->running("keep"));
+    auto keep_of = [&](const char* name) {
+        double keep = -1.0;
+        CHECK(h.bridge.call("keep", name, {}, &keep));
+        return keep;
+    };
+    CHECK(keep_of("plain") == 0.0);
+    CHECK(keep_of("zero") == 0.0);
+    CHECK(keep_of("text") == 0.0);
+    CHECK(keep_of("tiny") == doctest::Approx(0.05));
+    CHECK(keep_of("huge") == doctest::Approx(5.0));
+    CHECK(keep_of("mid") == doctest::Approx(0.25));
+    CHECK(keep_of("again") == 0.0); // registered again without opts: as before
+    auto again = h.bridge.call("keep", "again", {});
+    REQUIRE(again);
+    CHECK(again->i == 2);
+    h.bridge.remove_function("keep", "mid", plugin::UiBridge::Kind::Script);
+    CHECK_FALSE(h.bridge.call("keep", "mid", {}));
+}
+
 TEST_CASE("Lua plugin: managed installed add-ons start disable update and remove without script commands") {
     Host h;
     const std::string first = "hailstone.ui_function('label', function() return 'managed one' end)";

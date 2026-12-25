@@ -6,6 +6,7 @@
 
 #include "assets/ground_refine.h"
 #include "assets/zone.h"
+#include "core/profile.h"
 #include "game/animated_objects.h"
 #include "game/mechanics/fpu.h"
 #include "game/zone_ladders.h"
@@ -108,6 +109,7 @@ CollisionMesh CollisionMesh::build_visual(const assets::Zone& zone) {
 }
 
 CollisionMesh CollisionMesh::build_scene(const assets::Zone& zone, bool visual) {
+    const core::profile::Zone timed(visual ? "visual collision" : "collision");
     CollisionMesh m;
     // `moving`: an animated object's vertex nodes; its moving triangles are game::AnimatedObjects', not ours.
     auto add_mesh = [&](const assets::Mesh& mesh, const glm::mat4& transform, bool terrain, bool ladder,

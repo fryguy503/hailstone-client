@@ -37,6 +37,7 @@
 #include "game/slash_commands.h"
 #include "game/world_state.h"
 #include "mq/parse.h"
+#include "platform/durable_file.h"
 #include "plugin/addon_bus.h"
 #include "plugin/lua_keep.h"
 #include "plugin/ui_bridge.h"
@@ -1088,6 +1089,43 @@ bool path_within(const fs::path& dir, const fs::path& file) {
 
 } // namespace
 
+core::FileWriter& ScriptHost::Impl::files() const { return env.files ? *env.files : core::file_writer(); }
+
+void ScriptHost::Impl::check_saves() {
+    if (saves.empty()) return;
+    using State = core::FileWriter::SaveState;
+    std::vector<std::pair<fs::path, const char*>> news; // (told after the walk: a chat handler may save again)
+    for (auto it = saves.begin(); it != saves.end();) {
+        const State state = files().save_state(it->first);
+        bool& told = it->second.told;
+        if (state == State::Retrying && !std::exchange(told, true))
+            news.emplace_back(it->first, "could not be saved (disk full, or the folder is read only?). Trying again.");
+        else if (state == State::Lost)
+            news.emplace_back(it->first, "was not saved. The file keeps what it held before.");
+        else if (state == State::Overtaken)
+            news.emplace_back(it->first,
+                              "was not saved: another client or program has changed the file since, and that is kept.");
+        else if (state == State::Done && told)
+            news.emplace_back(it->first, "is saved now.");
+        if (state == State::Lost || state == State::Overtaken) config_usage.clear(); // (it counted there)
+        if (state == State::Waiting || state == State::Retrying) ++it;
+        else it = saves.erase(it);
+    }
+    if (news.empty() || !env.print) return;
+    std::error_code ec;
+    const fs::path base = fs::weakly_canonical(env.config_dir, ec);
+    for (const auto& [path, what] : news)
+        env.print("Lua: " + generic_path_utf8(path.lexically_relative(base)) + " " + what);
+}
+
+void ScriptHost::Impl::settle_saves(const fs::path& folder) const {
+    if (saves.empty()) return;
+    std::error_code ec;
+    const fs::path dir = fs::weakly_canonical(folder, ec);
+    for (const auto& [path, save] : saves)
+        if (ec || path_within(dir, path)) files().settle(path);
+}
+
 namespace {
 
 // Whether `file` is `dir` or inside it, both canonical, compared as written.
@@ -1115,6 +1153,7 @@ std::optional<fs::path> script_file(const Script& s, std::string_view given, Fil
     const fs::path own = script_config_dir(s);
     const fs::path own_root = own.empty() ? fs::path() : fs::weakly_canonical(own, ec);
     if (ec) return std::nullopt;
+    s.host->settle_saves(own_root); // (what looks at the folder next finds the files mq.pickle made)
     // MQ scripts are written for Windows: '\\' separates folders on every system (a name with a '\\' in it is not
     // reached on Linux or macOS).
     std::string name(given);
@@ -1296,29 +1335,74 @@ int l_create_texture(lua_State* L) {
     return 1;
 }
 
-// The file thread serializes quota checks with each atomic replacement. The script waits for confirmation,
-// so its next dofile sees the last successful value and a failed write is never retried behind its back.
+// Whether "A.lua" and a new "a.lua" are one file (the usual volumes of Windows and macOS).
+#if defined(_WIN32) || defined(__APPLE__)
+inline constexpr bool kNamesIgnoreCase = true;
+#else
+inline constexpr bool kNamesIgnoreCase = false;
+#endif
+
+// config_path, but for a save still on its way under another spelling of the name: only the disk says which spelling
+// a new file has, so that save is waited for. One that failed and is tried again keeps its own path.
+std::optional<fs::path> saved_path(const ScriptHost::Impl& host, const fs::path& base, std::string_view given) {
+    auto path = config_path(base, given);
+    if (!kNamesIgnoreCase || !path || host.saves.empty() || host.saves.contains(*path)) return path;
+    const std::string key = windows_file_key(generic_path_utf8(*path));
+    for (const auto& [saved, save] : host.saves) {
+        if (windows_file_key(generic_path_utf8(saved)) != key) continue;
+        if (host.files().flush(saved)) return config_path(base, given);
+        return saved;
+    }
+    return path;
+}
+
+// A save from the script's side: everything that can be refused is refused here, at once (the path, the limits, a
+// folder that takes no files, a disk without the room), and the text goes to the file thread, which saves it whole
+// or keeps the old file (core/file_writer.h). The script does not wait for the disk: it reads the text back from
+// `saves` (l_load_config), and check_saves tells the player when the write itself fails. The script was told that it
+// is saved, so such a write is tried until it is, unless the file has changed since.
 enum class ConfigResult { Saved, Outside, Failed, Full };
-ConfigResult save_config(std::map<fs::path, ScriptHost::Impl::ConfigUsage>& counts, const fs::path& base,
-                         std::string_view given, std::string text) {
-    const auto path = config_path(base, given);
+ConfigResult save_config(ScriptHost::Impl& host, const fs::path& base, std::string_view given, std::string text) {
+    const auto path = saved_path(host, base, given);
     if (!path) return ConfigResult::Outside;
     std::error_code ec;
     const fs::path dir = fs::weakly_canonical(base, ec);
     if (ec) return ConfigResult::Failed;
-    auto it = counts.find(dir);
-    if (it == counts.end()) it = counts.emplace(dir, count_config(dir)).first;
-    const bool replaces = fs::is_regular_file(*path, ec);
-    if (!replaces && fs::is_directory(*path, ec)) return ConfigResult::Failed;
-    const std::uintmax_t old_size = replaces ? fs::file_size(*path, ec) : 0;
-    if (replaces && ec) return ConfigResult::Failed;
+    auto it = host.config_usage.find(dir);
+    if (it == host.config_usage.end()) {
+        host.settle_saves(dir); // (the count is of what is on the disk)
+        it = host.config_usage.emplace(dir, count_config(dir)).first;
+        for (const auto& [saved, save] : host.saves) { // (those that failed and are tried again count as saved)
+            if (!path_within(dir, saved)) continue;
+            const bool there = fs::is_regular_file(saved, ec);
+            const std::uintmax_t size = there ? fs::file_size(saved, ec) : 0;
+            if (!there) ++it->second.files;
+            it->second.bytes = it->second.bytes - (ec ? 0 : std::min(it->second.bytes, size)) + save.text.size();
+        }
+    }
+    if (fs::is_directory(*path, ec)) return ConfigResult::Failed;
+    const auto pending = host.saves.find(*path);
+    const bool waits = pending != host.saves.end();
+    const bool replaces = waits || fs::is_regular_file(*path, ec);
+    const std::uintmax_t old_size = waits ? pending->second.text.size() : replaces ? fs::file_size(*path, ec) : 0;
+    if (replaces && !waits && ec) return ConfigResult::Failed;
     const auto& used = it->second;
     const std::size_t other_files = used.files - std::min<std::size_t>(used.files, replaces ? 1 : 0);
     const std::uintmax_t other_bytes = used.bytes - std::min(used.bytes, old_size);
     const auto n = text.size();
     if (other_files + 1 > kMaxConfigFiles || other_bytes + n > kMaxConfigBytes) return ConfigResult::Full;
-    if (!core::file_writer().replace_now(*path, std::move(text))) return ConfigResult::Failed;
-    for (auto& [folder, count] : counts) {
+    fs::create_directories(path->parent_path(), ec);
+    if (ec || !platform::may_create_files(path->parent_path())) return ConfigResult::Failed;
+    // (a network folder may not tell its size: 0)
+    if (const auto space = fs::space(path->parent_path(), ec); !ec && space.capacity > 0 && space.available < n)
+        return ConfigResult::Failed;
+    ScriptHost::Impl::PendingSave& save = host.saves[*path];
+    save.text = text;
+    if (!host.files().replace(*path, std::move(text), core::FileWriter::Retries::UntilSaved)) {
+        host.saves.erase(*path);
+        return ConfigResult::Failed;
+    }
+    for (auto& [folder, count] : host.config_usage) {
         if (!path_within(folder, *path)) continue;
         if (!replaces) ++count.files;
         count.bytes = count.bytes - std::min(count.bytes, old_size) + n;
@@ -1338,10 +1422,7 @@ int l_write_config(lua_State* L) {
         return luaL_error(L, "mq.pickle: '%s' would be over %d MiB", given, static_cast<int>(kMaxConfigFileBytes >> 20));
     ConfigResult result = ConfigResult::Failed;
     plugin::cxx_guard(L, [&] {
-        result = core::file_writer().run([&counts = s.host->config_usage, base = script_config_dir(s),
-                                          path = std::string(given, length), data = std::string(text, n)]() mutable {
-            return save_config(counts, base, path, std::move(data));
-        }).get();
+        result = save_config(*s.host, script_config_dir(s), std::string_view(given, length), std::string(text, n));
     });
     if (result == ConfigResult::Outside) return luaL_error(L, "mq.pickle: '%s' is outside the config directory", given);
     if (result == ConfigResult::Failed) return luaL_error(L, "mq.pickle: cannot write '%s'", given);
@@ -1365,12 +1446,14 @@ int l_load_config(lua_State* L) {
     const char* given = luaL_checklstring(L, 1, &length);
     ConfigFile& f = plugin::lua_keep<ConfigFile>(L);
     plugin::cxx_guard(L, [&] {
-        auto p = config_path(script_config_dir(Script::of(L)), std::string_view(given, length));
+        const Script& s = Script::of(L);
+        const auto p = saved_path(*s.host, script_config_dir(s), std::string_view(given, length));
         if (!p) {
             f.msg = std::string("'") + given + "' is outside the config directory";
             return;
         }
-        auto text = read_text_file(*p);
+        const auto save = s.host->saves.find(*p);
+        auto text = save != s.host->saves.end() ? std::optional(save->second.text) : read_text_file(*p);
         if (!text) {
             f.msg = "cannot open " + path_utf8(*p);
             return;
@@ -2181,10 +2264,12 @@ ScriptHost::ScriptHost(ScriptEnv env) : impl_(std::make_unique<Impl>()) {
 ScriptHost::~ScriptHost() {
     for (auto& s : impl_->scripts) s->close();
     for (auto& [social, s] : impl_->buttons) s->close();
+    impl_->settle_saves(impl_->env.config_dir); // (one that fails is in the log, and the file thread tries it again)
     if (impl_->env.hooks) impl_->env.hooks->remove(impl_->owner);
 }
 
 bool ScriptHost::Impl::open_state(Script& sc, std::string& why) {
+    settle_saves(script_config_dir(sc)); // (a reload's last saves: its first line may look at the folder)
     config_usage.clear();
     sc.L = lua_newstate(limited_alloc, &sc, luaL_makeseed(nullptr));
     if (!sc.L) {
@@ -2618,6 +2703,7 @@ const char* pulse_section(Script& s) {
 void ScriptHost::pulse() {
     Impl& m = *impl_;
     ++m.pulse_number;
+    m.check_saves();
     // The actors' messages for this frame are taken in first, and each script's run at the start of its pulse.
     if (m.bus) m.bus->process();
     Impl::Walk walk(m);
@@ -3119,7 +3205,8 @@ std::vector<std::string> move_old_scripts(const fs::path& scripts_dir, std::stri
     for (const fs::path& from : entries) {
         const std::string name = path_utf8(from.filename());
         const std::string key = windows_file_key(name);
-        if (name.empty() || name.front() == '.' || key == "lua" || key == "lua_modules" || key == "config") continue;
+        // python/ holds Python macros (the HSPython add-on), not old Lua scripts: leave it be.
+        if (name.empty() || name.front() == '.' || key == "lua" || key == "lua_modules" || key == "config" || key == "python") continue;
         if (!want.empty() && lower(name) != want && lower(name) != want + ".lua") continue;
         std::error_code mec;
         fs::create_directories(to, mec);

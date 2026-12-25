@@ -215,6 +215,52 @@ Commands::Commands(CommandEnv env) : env_(std::move(env)) {
         if (env_.set_door_target) env_.set_door_target(found->id);
         say(std::format("Switch {} '{}' targeted.", found->id, found->name));
     }, plugin::kCapTarget);
+    // /itemtarget [id <n> | <name>] | clear (MQ's ItemTarget): the ground item (an OP_GroundSpawn of type 1, a pickup)
+    // with that drop id, or the nearest whose name holds the text (bare, the nearest), becomes ${ItemTarget}. As
+    // /doortarget, the old one is dropped first.
+    h.add_command(owner_, "/itemtarget", [this](std::string_view args) {
+        if (env_.set_item_target) env_.set_item_target(std::nullopt);
+        std::string_view rest = trim(args);
+        std::string word = first_word(rest);
+        if (iequals(word, "clear")) {
+            say("Item target cleared.");
+            return;
+        }
+        const Context& ctx = env_.context();
+        const net::GameConnection* conn = ctx.conn;
+        const game::Spawn* me = conn ? conn->world().player() : nullptr;
+        if (!conn || !me) return;
+        const game::GroundObject* found = nullptr;
+        if (iequals(word, "id")) {
+            rest = trim(rest.substr(word.size()));
+            std::int64_t id = 0;
+            if (rest.empty() || !parse_int(first_word(rest), id)) {
+                say("[MQ] ItemTarget: id specified but no number provided.");
+                return;
+            }
+            if (id >= 0 && id <= 0xFFFFFFFF) found = conn->ground_object(static_cast<std::uint32_t>(id));
+            if (found && found->type != 1) found = nullptr; // a world container (a forge), not a pickup
+        } else {
+            const glm::vec3 at = spawn_position(*me);
+            float best = 0;
+            for (const game::GroundObject& o : conn->ground_objects()) {
+                if (o.type != 1) continue;
+                if (!word.empty() && !icontains(o.name, word)) continue;
+                const glm::vec3 to = o.position - at;
+                const float dist = to.x * to.x + to.y * to.y + to.z * to.z;
+                if (!found || dist < best) {
+                    found = &o;
+                    best = dist;
+                }
+            }
+        }
+        if (!found) {
+            say(std::format("[MQ] Couldn't find ground item '{}' to target.", rest));
+            return;
+        }
+        if (env_.set_item_target) env_.set_item_target(found->drop_id);
+        say(std::format("Item {} '{}' targeted.", found->drop_id, found->name));
+    }, plugin::kCapTarget);
     h.add_command(owner_, "/squelch", [this](std::string_view args) {
         ++squelch_;
         run_nested(args);

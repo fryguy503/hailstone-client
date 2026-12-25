@@ -6,14 +6,15 @@ layout(push_constant) uniform Push {
     uint bone_offset;
     uint tint;          // 0xAARRGGBB, high byte 0 = none; the point shadows: the cube face
     uint texture2;      // SkinMeshLuclin's second texture (s_SamplerDiffuse1); 0xffffffff = none
-    vec4 material;      // x alpha_ref, y opacity, z surface token, w 1: the view's fog range, 0: none
+    vec4 material;      // x alpha_ref, y opacity, z surface token, w 1: the view's fog range, 0: none;
+                        // the point shadows: y the distance from the light within which it casts none
 } pc;
 
 layout(std140, set = 3, binding = 0) uniform ActorView {
     mat4 view_proj;
     vec4 fog_color;  // the scene: a the fog density; the mirror: daylight, height; point shadows: light, radius
     vec4 fog;        // the view's fog start and end, then the no-fog start and end
-    vec4 camera_pos; // point shadows: the face scale, the near distance
+    vec4 camera_pos; // point shadows: the face scale
 } actor_view;
 
 // The fog start and end a draw takes: the view's, or none (kNoFogStart, kNoFogEnd) for a part drawn without fog

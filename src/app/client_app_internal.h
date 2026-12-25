@@ -8,6 +8,7 @@
 #include <exception>
 
 #include "app/chat_channel.h"
+#include "app/client_restart.h"
 #include "app/updater.h"
 #include "app/frame_pace.h"
 #include "app/config_save_debounce.h"
@@ -16,6 +17,7 @@
 #include "app/debug_m2_creature.h"
 #include "app/debug_m2_item.h"
 #include "app/debug_m2_spell.h"
+#include "game/breath.h"
 #include "game/effect_hooks.h"
 #include "app/device_loss.h"
 #include "app/graphics_apply.h"
@@ -87,6 +89,7 @@
 #include "assets/actor_model_hooks.h"
 #include "assets/character.h"
 #include "assets/item_model_hooks.h"
+#include "assets/models_ahead.h"
 #include "assets/sky.h"
 #include "assets/texture_overrides.h"
 #include "assets/zone.h"
@@ -153,6 +156,7 @@
 #include "platform/child_processes.h"
 #include "platform/credentials.h"
 #include "platform/paths.h"
+#include "platform/thread_name.h"
 #include "platform/window.h"
 #include "render/ambient_probe.h"
 #include "render/atmosphere.h"
@@ -161,6 +165,7 @@
 #include "render/fire_renderer.h"
 #include "render/flora_renderer.h"
 #include "render/target_ring_renderer.h"
+#include "render/lamp_shadow_plan.h"
 #include "render/point_shadow_pass.h"
 #include "render/sun_shadow_pass.h"
 #include "render/actor_renderer.h"
@@ -170,6 +175,7 @@
 #include "render/display.h"
 #include "render/scene_bindings.h"
 #include "render/portable_effects.h"
+#include "render/portable_particle_frame.h"
 #include "render/portable_flora.h"
 #include "render/portable_fx.h"
 #include "render/portable_horizon.h"
@@ -183,9 +189,11 @@
 #include "app/movement_test.h"
 #include "app/player_movement.h"
 #include "app/player_step.h"
+#include "app/play_stage.h"
 #include "app/spell_ui.h"
 #include "app/item_ui.h"
 #include "app/item_preview_view.h"
+#include "app/perf_gather.h"
 #include "app/perf_ui.h"
 #include "app/shared_memory_options.h"
 #include "app/stats_ui.h"
@@ -203,6 +211,8 @@
 #include "app/spell_bolts.h"
 #include "app/spell_particles.h"
 #include "app/zone_particles.h"
+#include "app/zone_ahead.h"
+#include "app/zone_prepare.h"
 #include "app/switch_particles.h"
 #include "audio/audio_system.h"
 #include "audio/listener.h"
@@ -412,6 +422,7 @@ public:
         if (opts_.login_launch.token_requested) {
             start_token_login(named_server, eqhost);
             token_login_worker.thread = std::thread([pending = login_.get(), &token_login_worker] {
+                platform::name_thread("token login");
                 try {
                     while (!token_login_worker.stop.load(std::memory_order_relaxed)) {
                         pending->update();
@@ -555,8 +566,9 @@ public:
         };
         aenv.ui_icon = [this](plugin::UiIconKind kind, std::int32_t icon) -> std::optional<plugin::UiIconImage> {
             if (!ui_textures_) return std::nullopt;
-            const auto cell =
-                kind == plugin::UiIconKind::Gem ? ui_textures_->gem_icon(icon) : ui_textures_->spell_icon(icon);
+            const auto cell = kind == plugin::UiIconKind::Gem      ? ui_textures_->gem_icon(icon)
+                              : kind == plugin::UiIconKind::Item   ? ui_textures_->item_icon(static_cast<std::uint32_t>(icon))
+                                                                   : ui_textures_->spell_icon(icon);
             if (!cell || !ui::texture_id_live(cell->id)) return std::nullopt;
             return plugin::UiIconImage{reinterpret_cast<std::uintptr_t>(cell->id), cell->u0, cell->v0, cell->u1,
                                        cell->v1};
@@ -1269,6 +1281,116 @@ public:
                 if (conn_) conn_->ui_message("[debug_hudstats] " + line);
             }
         });
+        // /debug_perfdump: everything the performance window measures of where the time goes, into the log in one go
+        // (app/perf_ui.h perf_report_lines): the renderer, the frame rate and 1% low, the main loop's phases, every
+        // frame section with its slowest frame, and the GPU's passes when timed. Chat says where it went.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perfdump", [this](std::string_view) {
+            auto* module = display_.portable();
+            auto lines = perf_ui_.report(std::string(choice_.name()),
+                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0);
+            if (module)
+                for (auto& line : present_report_lines(module->take_present_stats())) lines.push_back(std::move(line));
+            for (const auto& line : lines) log::info("/debug_perfdump: {}", line);
+            if (conn_)
+                conn_->ui_message(std::format("[debug_perfdump] {} lines written to the log", lines.size()));
+        });
+        // /debug_timeday [hour[:minute] | off]: the light and sky drawn at that hour of a 24-hour day, for testing the
+        // sun and shadows; the game's clock, /time and the music keep the server's time. Without an argument, or with
+        // off, back to the game's hour.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_timeday", [this](std::string_view args) {
+            if (!game::parse_sky_hour(args, debug_sky_hour_)) {
+                if (conn_) conn_->ui_message("[debug_timeday] usage: /debug_timeday 14, /debug_timeday 6:30 or off");
+                return;
+            }
+            if (!conn_) return;
+            if (debug_sky_hour_) {
+                const int minutes = static_cast<int>(std::lround(*debug_sky_hour_ * 60.0f)) % 1440;
+                conn_->ui_message(std::format("[debug_timeday] the light and sky at {}:{:02} (/debug_timeday off to undo)",
+                                              minutes / 60, minutes % 60));
+            } else {
+                conn_->ui_message("[debug_timeday] the light and sky follow the game's time again");
+            }
+        });
+        // /debug_framedump: the next frame as the Direct3D 12 module drew it (render::Renderer::dump_next_frame), under
+        // <data>/debug/framedump-<time>: its log (frame.txt: the passes' order, the zone's runs, the scene's draws, where
+        // each depth image was read) and the depth images read back (.f32), for a renderer bug a picture cannot show.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_framedump", [this](std::string_view) {
+            auto* module = display_.portable();
+            if (!module) {
+                if (conn_) conn_->ui_message("[debug_framedump] only with the Direct3D 12 or OpenGL renderer");
+                return;
+            }
+            const auto now = std::chrono::system_clock::now();
+            const auto folder = platform::data_dir() / "debug" /
+                                std::format("framedump-{:%Y%m%d-%H%M%S}",
+                                            std::chrono::floor<std::chrono::seconds>(now));
+            module->dump_next_frame(folder,
+                                    {std::format("zone {}", zone_ ? zone_->name : std::string()),
+                                     std::format("camera position {} {} {} yaw {} pitch {} near {}", camera_.position.x,
+                                                 camera_.position.y, camera_.position.z, camera_.yaw, camera_.pitch,
+                                                 camera_.near_plane)});
+            log::info("/debug_framedump: the next frame into {}", path_utf8(folder));
+            if (conn_) conn_->ui_message("[debug_framedump] the next frame goes to " + path_utf8(folder));
+        });
+        // /debug_gpu_skip [pass ...|off] (temporary, to find what costs the GPU's power): each named pass of the
+        // Direct3D 12 module switched off or on again (render::Renderer::gpu_skip_names, rhi::Frame::skip), off for
+        // all drawn again; no argument names those left out and those there are.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_gpu_skip", [this](std::string_view args) {
+            auto* module = display_.portable();
+            if (!module) {
+                if (conn_) conn_->ui_message("[debug_gpu_skip] only with the Direct3D 12 renderer");
+                return;
+            }
+            std::uint32_t skip = module->gpu_skip();
+            std::string unknown;
+            std::size_t at = 0;
+            while (at < args.size()) {
+                const auto end = std::min(args.find(' ', at), args.size());
+                const auto word = args.substr(at, end - at);
+                at = end + 1;
+                if (word.empty()) continue;
+                if (word == "off") skip = 0;
+                else if (const auto bit = render::Renderer::gpu_skip_bit(word)) skip ^= bit;
+                else unknown += std::string(unknown.empty() ? "" : ", ") + std::string(word);
+            }
+            module->set_gpu_skip(skip);
+            std::string left_out, names;
+            for (const auto& [name, bit] : render::Renderer::gpu_skip_names()) {
+                if (skip & bit) left_out += std::string(left_out.empty() ? "" : " ") + std::string(name);
+                names += std::string(names.empty() ? "" : " ") + std::string(name);
+            }
+            log::info("/debug_gpu_skip: {}", left_out.empty() ? "nothing left out" : left_out);
+            if (!conn_) return;
+            if (!unknown.empty())
+                conn_->ui_message("[debug_gpu_skip] no such pass: " + unknown + " (passes: " + names + ")");
+            conn_->ui_message(left_out.empty() ? "[debug_gpu_skip] every pass drawn (passes: " + names + ")"
+                                               : "[debug_gpu_skip] left out: " + left_out + " (/debug_gpu_skip off)");
+        });
+        // /debug_zone_light [on|off|auto] (temporary): Coarse Lamp Light's pass forced on or off wherever it can run
+        // (render/zone_light_pass.h ZoneLightForce), or left to the lamp light in view; either renderer.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_zone_light", [this](std::string_view args) {
+            while (!args.empty() && args.front() == ' ') args.remove_prefix(1);
+            while (!args.empty() && args.back() == ' ') args.remove_suffix(1);
+            if (args == "on") zone_light_force_ = render::ZoneLightForce::On;
+            else if (args == "off") zone_light_force_ = render::ZoneLightForce::Off;
+            else if (args == "auto") zone_light_force_ = render::ZoneLightForce::Auto;
+            else if (!args.empty()) {
+                if (conn_) conn_->ui_message("[debug_zone_light] /debug_zone_light [on|off|auto]");
+                return;
+            }
+            const char* now = zone_light_force_ == render::ZoneLightForce::On    ? "forced on"
+                              : zone_light_force_ == render::ZoneLightForce::Off ? "forced off"
+                                                                                  : "by the lamp light in view";
+            log::info("/debug_zone_light: {}", now);
+            if (conn_)
+                conn_->ui_message(std::format("[debug_zone_light] Coarse Lamp Light's pass {} (it still needs the "
+                                              "option on, MSAA off, the depth pre-pass and modern lighting)",
+                                              now));
+        });
+        // /debug_perf_gather [quick|stop]: the steps of app/perf_gather.h, each measured with the card's
+        // power, the results to the log and <data>/debug/perf-gather-<renderer>-<time>.txt.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perf_gather",
+                                         [this](std::string_view args) { start_perf_gather(args); });
         // /web [address]: the in-game browser (docs/browser.md; a client extension), on the address in a new tab.
         // The player's own: a script or plugin opens pages with /url, under its 'web' permission.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/web", [this](std::string_view args) {
@@ -1625,6 +1747,11 @@ private:
     // and sounds go on, as they would have had the device not been lost.
     void load_zone(const std::string& short_name, bool gpu_reload = false);
     void unload_zone(bool gpu_reload = false);
+    // What a load of `zone` is made from now. On the main thread, with a device.
+    ZoneInputs zone_inputs(const std::string& zone);
+    void start_zone_ahead(const std::string& zone);
+    // The zone the server is sending us to, before it answers for it (GameConnection::take_announced_zone).
+    void zone_announced(const std::string& zone);
     // A lost GPU device (docs/research/device-loss.md, app/client_app_device.cpp): everything holding the device's
     // objects goes, the device is made again (tried for a while) and so is all of it; the zone is loaded again behind
     // the loading screen. The connection, the game and the UI's state carry on. Throws when it gives up.
@@ -1845,6 +1972,10 @@ private:
     // and as the Options window changes them.
     std::optional<int> video_option(std::string_view name) const;
     bool set_video_option(std::string_view name, int value);
+    // The login a restart logs in with again (app/client_restart.h), and the restart itself: this client's
+    // arguments for a new process, which is started before this one closes. False (said in chat) when it cannot.
+    RestartLogin restart_login() const;
+    bool restart_client();
     // The window's mode at start (display.window_mode, display.resolution: shared, so only then).
     void apply_video_options();
     // A box set's other window, its character's file attached: the window as that character keeps it (its mode, and
@@ -1932,7 +2063,8 @@ private:
     // 0 off; the modern lighting only), display.ao (screen-space ambient occlusion, the modern lighting only),
     // display.ao_half (that AO worked out at half size; on by default), display.distance_blur,
     // display.depth_prepass (the zone's depth pre-pass, the modern lighting only; switched from the next frame),
-    // display.zone_light (off | 1x1 | 2x1 | 2x2: the zone's light in a pass of its own, render/zone_light_pass.h),
+    // display.zone_light (off | 1x1 | 2x1 | 2x2, 2x2 by default: the zone's light in a pass of its own,
+    // render/zone_light_pass.h),
     // display.actor_lamps (exact | fast: Character Lamp Light, render/actor_lamps.h),
     // display.shadow_keep (the sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
     // display.bloom (0 off .. 1), display.brightness / contrast / gamma (the grade after the
@@ -1966,9 +2098,10 @@ private:
         scene.ambient_occlusion = config_.get_bool("display.ao", true);
         scene.ao_half = config_.get_bool("display.ao_half", true);
         scene.distance_blur = config_.get_bool("display.distance_blur", true);
-        scene.depth_prepass = config_.get_bool("display.depth_prepass", false);
-        scene.zone_light = render::parse_zone_light_rate(config_.get_string("display.zone_light", "off"))
-                               .value_or(render::ZoneLightRate::Off);
+        scene.depth_prepass = config_.get_bool("display.depth_prepass", true);
+        scene.zone_light =
+            render::parse_zone_light_rate(config_.get_string("display.zone_light", render::kZoneLightDefaultName))
+                .value_or(render::ZoneLightRate::Off);
         scene.actor_lamps = render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))
                                 .value_or(render::ActorLampLight::Fast);
         scene.shadow_keep = config_.get_bool("display.shadow_keep", true);
@@ -2110,6 +2243,9 @@ private:
     ServerProfile server_profile_;
     std::filesystem::path config_path_;
     Config config_;
+    // display.renderer as saved at start (not --renderer's, which is this run's alone): Options offers to restart when
+    // the saved one changes (Option "renderer_restart", restart_client).
+    std::string renderer_saved_at_start_ = config_.get_string("display.renderer", std::string(render::kDefaultRenderer));
     render::DeviceOptions device_options_;
     std::filesystem::path shader_dir_;
     render::RendererChoice choice_;
@@ -2127,6 +2263,9 @@ private:
     mutable std::optional<VulkanDrawnActors> vulkan_drawn_;
     mutable std::optional<PortableDrawnActors> portable_drawn_;
     render::PortableEffects portable_effects_;
+    // The particle layers' streams for a module that draws them (rhi::Particles), deferred as they are appended and
+    // built once the frame's lighting is known (render/portable_particle_frame.h).
+    render::PortableParticleFrame particle_frame_;
     std::unique_ptr<render::PortableFlora> portable_flora_; // the flora for the renderer module (Direct3D 12)
     std::unique_ptr<render::PortableHorizon> portable_horizon_;
     std::unique_ptr<render::PortableFx> portable_fire_;
@@ -2141,7 +2280,7 @@ private:
         render::HazeTarget haze;
         game::SceneLight light;
     };
-    void draw_portable(const SceneFrame& input, render::FrameTarget& target);
+    void draw_portable(const SceneFrame& input, render::FrameTarget& target, core::frame_sections::Lap& lap);
     void record_scene(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap);
 
     // Declared after display_, so it is destroyed before the Vulkan device it holds objects of: draw_nameplates makes it at its
@@ -2212,6 +2351,9 @@ private:
     CloseCamp close_camp_;       // a window close request's camp, made again when a zone change ended it
 
     Screen screen_ = Screen::Login;
+    // Where the player is, on a profiler's timeline: told at each frame's start, so that a section begins with a frame.
+    [[no_unique_address]] core::profile::Section play_section_{core::profile::SectionKind::Stage};
+    void tell_play_section();
     ui::LoginView login_view_;
     ui::ServerSelectView server_view_;
     ui::CharacterSelectView char_view_;
@@ -2394,7 +2536,7 @@ private:
     bool creating_ = false;
     bool auto_enter_sent_ = false;
 
-    std::optional<assets::Zone> zone_;
+    std::unique_ptr<assets::Zone> zone_;
     std::string loaded_zone_name_; // load_zone's short name while its zone is loaded (recover_device loads it again)
     std::unique_ptr<render::ZoneRenderer> zone_renderer_;
     render::SkyRenderer::Cache sky_cache_;
@@ -2412,6 +2554,23 @@ private:
     std::unique_ptr<ItemUi> item_ui_;   // inventory, bags, loot, item info (app/item_ui.h)
     std::unique_ptr<StatsUi> stats_ui_; // character / stats window (app/stats_ui.h)
     PerfUi perf_ui_;                    // performance window (app/perf_ui.h)
+    // /debug_perf_gather (app/perf_gather.h): the run, the card's power reader while it runs, the settings it began
+    // with (each step starts from them, and they are put back at the end), and the GPU frames read so far.
+    PerfGather perf_gather_;
+    std::unique_ptr<platform::GpuPowerMonitor> perf_gather_power_;
+    std::vector<std::pair<std::string, int>> perf_gather_saved_;
+    // Each changed option's own settings entry as it was (absent: none), written back as it was at the end.
+    std::vector<std::pair<std::string, std::optional<std::string>>> perf_gather_saved_keys_;
+    render::ZoneLightForce zone_light_force_ = render::ZoneLightForce::Auto; // /debug_zone_light
+    std::uint32_t perf_gather_saved_skip_ = 0;
+    render::ZoneLightForce perf_gather_saved_zone_light_ = render::ZoneLightForce::Auto;
+    std::uint64_t perf_gather_gpu_serial_ = 0;
+    std::chrono::system_clock::time_point perf_gather_started_{};
+    void start_perf_gather(std::string_view args);
+    void update_perf_gather(std::chrono::steady_clock::time_point now, float frame_ms);
+    // Puts the run's settings back (Options' Apply where one of them needs it).
+    void restore_perf_gather_settings();
+    void finish_perf_gather();
     std::unique_ptr<ui::lua::LuaUi> lua_ui_; // the Lua script windows (ui/<name>, src/ui/lua)
     std::vector<ui::UiPack> ui_packs_;      // the user interfaces installed (ui/ui_packs.h)
     std::optional<ui::UiPack> loaded_ui_pack_;
@@ -2552,6 +2711,14 @@ private:
     // Global character archives, kept between zones; the Luclin player
     // models load according to the shared UseLuclin* settings.
     assets::CharacterArchiveCache characters_{true};
+    // The next zone itself, prepared meanwhile (zone.load_ahead). After workers_ and choice_, which it needs to its end.
+    ZoneAhead zone_ahead_;
+    // The next zone's models, built while the server moves the player there (display.models_ahead).
+    assets::ModelsAhead models_ahead_;
+    static std::filesystem::path model_list_path(std::string_view server, std::string_view zone);
+    std::vector<assets::ListedModel> read_model_list(std::string_view zone) const;
+    void start_models_ahead(const std::string& zone);
+    void finish_models_ahead(); // the loading screen goes: what was worn is listed for the next visit
     std::unique_ptr<render::ActorRenderer> actor_renderer_; // character models; boxes for the rest
     // /debug_anipack_play: an animation being read from the packs for your model (assets::read_pack_animation),
     // played once read if you are still drawn with that model.
@@ -2590,6 +2757,7 @@ private:
     // body, lighting the carrier evenly (shaders/carried_even.glsl). Old: inside the body by its facing, as before
     // (the hair flickered as the character ran). Not saved.
     DebugCarriedLight debug_carried_light_ = DebugCarriedLight::Above;
+    std::optional<float> debug_sky_hour_; // /debug_timeday: the light and sky's hour (game::SkyClock::hour's scale)
     int debug_carried_light_even_ = static_cast<int>(render::kCarriedLightEven * 100.0f + 0.5f);
     void poll_debug_animtrace();
     std::unique_ptr<render::WorldGeometryRenderer> world_geometry_renderer_;
@@ -2628,6 +2796,10 @@ private:
     bool relief_ = true;
     // The modern sky's volumetric clouds (render/cloud_renderer.h); display.volumetric_clouds.
     bool volumetric_clouds_ = true;
+    // Hailstone: breath steaming in the cold (game/breath.h, update_breath); display.breath.
+    bool breath_ = true;
+    game::Breathing breathing_;
+    std::vector<game::Breather> breathers_; // update_breath's, kept so its memory is reused
     // The modern lighting's darkness controls, percent (100 as before, 0 none): the fill light in the dark
     // (render::daylight's ambient, the special ambient, the characters' floor and the haze; display.ambient_light) and
     // the baked colour's lamps' part (render::daylight's baked_lamps; display.baked_lamp_light, up to 300).
@@ -2754,6 +2926,7 @@ private:
     render::CoverMapState cover_state_, water_state_; // what the cover and water maps last showed
     std::unique_ptr<render::SunShadows> sun_shadows_;      // the sun cascades kept between frames (Vulkan)
     render::PointShadows point_shadows_;                    // the zone lights' shadow cubes (render/point_shadows.h)
+    render::LampShadowPlan lamp_plan_;                      // their plan for a renderer module (render/lamp_shadow_plan.h)
     float moon_phase_ = 0.5f;                               // game::SkyClock::moon_phase (or --moon)
     float blood_moon_ = 0.0f;                               // game::SkyClock::blood_moon (or --blood-moon)
     SoundEvents::LocalMotion motion_;                       // this frame's local movement, for its sounds
@@ -2887,6 +3060,8 @@ private:
     void update_scene_particles(float dt, bool in_game, bool pre_game, const glm::vec3& eye);
     // The server's level-up effects (OP_LevelAppearance): started on the spawns' spell points.
     void update_level_effects(net::GameConnection& conn);
+    // Breath in the cold (game/breath.h): the spawns near the camera breathe out puffs on their mouth points.
+    void update_breath(net::GameConnection& conn, float dt);
     game::ZoneLineTrigger& zone_line_ = player_step_.zone_line;
     game::ViewDistance view_;
     // The per-frame fog and scene light (CDisplay_UpdateSkyWeatherAndFog and SetFog), the player's light level
@@ -2957,8 +3132,10 @@ private:
     // The server plugins' consent question waited when this frame's UI began: the loading screen is drawn beneath
     // it, after the other windows (ClientApp::run), in draw_ui and the settling alike, even if it is answered meanwhile.
     bool loading_under_question_ = false;
+    void set_dressing_behind_loading_screen(bool behind);
     void begin_zone_settle();
     void update_zone_settle();
+    void update_character_file_room();
     // When the character select screen last appeared (the input script's "c<seconds>" clock); unset off it.
     std::optional<Clock::time_point> select_shown_;
     // When the link death's disconnected screen appeared (update_link_death; the input script's "d<seconds>" clock).

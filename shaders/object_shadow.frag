@@ -16,10 +16,10 @@ layout(push_constant) uniform Push {
     uint instance;
 } pc;
 
-layout(set = 0, binding = 2) uniform sampler2D textures[];
+#include "object_textures.glsl"
 
 layout(location = 0) in vec2 v_uv;
 
 void main() {
-    if (pc.fog.z > 0.0 && texture(textures[pc.texture_index], v_uv).a < pc.fog.z) discard;
+    if (pc.fog.z > 0.0 && texture(OBJECT_TEXTURE(pc.texture_index), v_uv).a < pc.fog.z) discard;
 }

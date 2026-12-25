@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <limits>
+#include <optional>
+#include <vector>
 
 #include "achievement_test_packets.h"
 #include "game/achievements.h"
@@ -101,6 +103,35 @@ TEST_CASE("achievements: a progress record's type is a key, not the bucket, as R
     CHECK(state.states()[1]->counts[1][0] == 5);
     REQUIRE(state.receive_progress({{900, 303, 1, 1, 1}})); // only in the descriptive bucket 3: skipped
     CHECK(state.requirements(900).size() == 3);
+}
+
+TEST_CASE("achievements: progress for an id two components have goes to the first, as RoF2's 0x2b42 handler does") {
+    auto twice = catalog();
+    auto& definition = twice.definitions[1];
+    auto second = definition.components[1][0];
+    second.name = "Second with this id";
+    definition.components[1].push_back(second);
+    const auto bucket1 = definition.components[1].size();
+    game::Achievements state;
+    state.receive_catalog(std::move(twice));
+    AchievementPrimary full;
+    full.dense = true;
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        AchievementStateUpdate update;
+        update.definition_index = i;
+        for (const auto type : {0u, 1u, 2u}) {
+            const auto n = state.catalog()->definitions[i].components[type].size();
+            update.state.satisfied[type].resize(n); update.state.counts[type].resize(n);
+        }
+        full.updates.push_back(std::move(update));
+    }
+    REQUIRE(bucket1 == 2);
+    full.updates[1].state.satisfied[1][1] = 1;
+    REQUIRE(state.receive_primary(std::move(full)));
+    REQUIRE(state.receive_progress({{900, 201, 70000, 1, 3}}));
+    const auto& shown = *state.states()[1];
+    CHECK(shown.counts[1] == std::vector<std::optional<std::uint64_t>>{3, 0});
+    CHECK(shown.satisfied[1] == std::vector<std::uint8_t>{0, 1}); // the bits stay by place
 }
 
 TEST_CASE("achievements: primary leading u32 is ignored, sparse definition indices and refresh preserve explicit readiness") {

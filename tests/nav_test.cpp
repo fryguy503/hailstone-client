@@ -19,6 +19,7 @@
 #include "assets/zone.h"
 #include "core/atomic_file.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 #include "game/collision.h"
 #include "game/doors.h"
 #include "game/coords.h"
@@ -1092,6 +1093,79 @@ TEST_CASE("nav: with prebuild, a zone with no cache starts building its mesh at 
     CHECK(nav.status().mesh_complete);
 }
 
+TEST_CASE("nav: routes made on a worker thread are the ones made at once") {
+    test::ScratchDir dir("hailstone_nav_worker");
+    const NavHarness h;
+    core::WorkerPool pool(1);
+    std::string files[2];
+    std::vector<glm::vec3> paths[2];
+    for (const bool worker : {false, true})
+        for (const bool cached : {false, true}) { // the second time from the file the first one wrote
+            CAPTURE(worker);
+            CAPTURE(cached);
+            const std::filesystem::path file = dir.path() / (worker ? "worker.navmesh" : "direct.navmesh");
+            app::Navigator nav{app::Navigator::Env{.prebuild = true}};
+            if (worker) {
+                std::optional<app::Navigator::Routes> routes;
+                auto task = pool.run([&h, &routes, options = nav.route_options(file)] {
+                    routes = app::Navigator::make_routes(h.collision, nullptr, options);
+                });
+                task.wait();
+                REQUIRE(routes);
+                REQUIRE(routes->mesh);
+                CHECK(routes->mesh->from_cache() == cached);
+                CHECK(routes->mesh->complete() == cached); // nothing is built before the navigator takes it
+                CHECK(nav.status().tiles_total == 0);
+                nav.take_routes(h.collision, nullptr, std::move(*routes));
+            } else {
+                nav.zone_loaded(h.collision, nullptr, file);
+            }
+            CHECK(nav.status().tiles_total > 0);
+            CHECK(nav.zone_nav()->from_cache() == cached);
+            const auto start = std::chrono::steady_clock::now();
+            while (!nav.status().mesh_complete && std::chrono::steady_clock::now() - start < std::chrono::seconds(30)) {
+                nav.frame({.feet = {20, 20, 0}});
+                std::this_thread::yield();
+            }
+            REQUIRE(nav.status().mesh_complete);
+            const auto path = nav.plan_between({20, 20, 0}, {80, 20, 0});
+            REQUIRE(path);
+            CHECK(path->size() > 2); // round the wall
+            if (paths[worker].empty()) paths[worker] = *path;
+            CHECK(paths[worker] == *path);
+            // The last builder writes the file only after its tile counts as built, and not once the zone is left.
+            while (!std::filesystem::exists(file) && std::chrono::steady_clock::now() - start < std::chrono::seconds(30))
+                std::this_thread::yield();
+            nav.zone_unloaded();
+            files[worker] = read_text_file(file).value_or("");
+        }
+    CHECK_FALSE(files[0].empty());
+    CHECK(files[0] == files[1]);
+    CHECK(paths[0] == paths[1]);
+}
+
+TEST_CASE("nav: routes nobody takes, and routes not wanted yet") {
+    test::ScratchDir dir("hailstone_nav_untaken");
+    const NavHarness h;
+    core::WorkerPool pool(1);
+    {
+        // The zone is left while its routes are being made: the task ends before what it writes goes.
+        std::optional<app::Navigator::Routes> routes;
+        auto task = pool.run([&h, &routes, file = dir.path() / "left.navmesh"] {
+            routes = app::Navigator::make_routes(h.collision, nullptr, {.cache_file = file, .prebuild = true});
+        });
+    }
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "left.navmesh"));
+    // nav.prebuild off and no file: made when a walk asks.
+    app::Navigator nav{app::Navigator::Env{}};
+    auto routes = app::Navigator::make_routes(h.collision, nullptr, nav.route_options(dir.path() / "none.navmesh"));
+    CHECK_FALSE(routes.mesh);
+    nav.take_routes(h.collision, nullptr, std::move(routes));
+    CHECK(nav.status().tiles_total == 0);
+    CHECK(nav.go_to_point({80, 20, 0}, 2.0f, "the far side", false).empty());
+    CHECK(nav.status().tiles_total > 0);
+}
+
 TEST_CASE("nav: a /nav walk stands a sitting player up, then walks") {
     NavHarness h;
     h.nav.zone_loaded(h.collision, nullptr, {});
@@ -1974,6 +2048,10 @@ struct FakeNav : nav::NavControl {
         calls.push_back({"door", {}, id, 0.0f, click});
         return {};
     }
+    std::string go_to_item(std::uint32_t drop_id, bool click) override {
+        calls.push_back({"item", {}, drop_id, 0.0f, click});
+        return {};
+    }
     std::string stick(std::uint32_t id, const nav::StickOptions& o) override {
         calls.push_back({"stick", {}, id, o.distance, o.behind});
         return {};
@@ -2165,6 +2243,94 @@ TEST_CASE("nav: /nav door's click on arrival needs 'actions'; the walk alone nee
         REQUIRE(h.nav.calls.size() == 2);
         CHECK(h.nav.calls[1].flag);
     }
+}
+
+TEST_CASE("nav: /nav item takes the pickup by id, by name, the targeted one or the nearest; its click needs 'actions'") {
+    MqHost h;
+    auto& ground = net::GameConnectionTestAccess::ground_objects(*h.world.conn);
+    auto add = [&](std::uint32_t id, const char* name, float x, std::int32_t type) {
+        game::GroundObject o;
+        o.drop_id = id;
+        o.name = name;
+        o.position = {x, 0, 0};
+        o.type = type;
+        ground.push_back(o);
+    };
+    add(70000, "IT63_ACTORDEF", 4000, 1);
+    add(5, "IT63_ACTORDEF", 5000, 1);
+    add(6, "IT66_ACTORDEF", 3900, 17); // a forge, nearer than either: never a pickup
+    {
+        plugin::CallerScope scope(plugin::kCapMove, "walker");
+        h.run("/nav item id 5 click");
+        CHECK(h.nav.calls.empty());
+        CHECK(h.printed.back() == "[Nav] walker: /nav item ... click needs the server's 'actions' permission");
+        h.run("/nav item id 5");
+        REQUIRE(h.nav.calls.size() == 1);
+        CHECK(h.nav.calls[0].what == "item");
+        CHECK(h.nav.calls[0].id == 5);
+        CHECK_FALSE(h.nav.calls[0].flag);
+    }
+    h.run("/nav item it63 click");
+    REQUIRE(h.nav.calls.size() == 2);
+    CHECK(h.nav.calls[1].id == 70000); // the nearer of the two
+    CHECK(h.nav.calls[1].flag);
+    h.world.conn->set_item_target(5);
+    h.run("/nav item");
+    REQUIRE(h.nav.calls.size() == 3);
+    CHECK(h.nav.calls[2].id == 5);
+    h.world.conn->set_item_target(std::nullopt);
+    h.run("/nav item");
+    REQUIRE(h.nav.calls.size() == 4);
+    CHECK(h.nav.calls[3].id == 70000);
+    h.run("/nav item id 6"); // not a pickup
+    h.run("/nav item nosuchitem");
+    CHECK(h.nav.calls.size() == 4);
+}
+
+TEST_CASE("nav: a walk to a ground item clicks it on arrival when asked, and not once it is gone") {
+    Scene s = walled_room();
+    game::CollisionMesh collision = s.collision();
+    game::GroundObject item;
+    item.drop_id = 70000;
+    item.name = "IT63_ACTORDEF";
+    item.position = {20, 50, 0};
+    item.type = 1;
+    auto walk = [&](bool click, bool taken) {
+        bool there = true;
+        std::vector<std::uint32_t> clicked;
+        app::Navigator::Env env;
+        env.ground_object = [&](std::uint32_t id) { return there && id == item.drop_id ? &item : nullptr; };
+        env.click_object = [&](std::uint32_t id) {
+            clicked.push_back(id);
+            return true;
+        };
+        app::Navigator nav{env};
+        nav.zone_loaded(collision, nullptr, {});
+        CHECK(nav.go_to_item(1, click) == "no such ground item");
+        REQUIRE(nav.go_to_item(item.drop_id, click).empty());
+        glm::vec3 feet{20, 20, 0};
+        const auto began = std::chrono::steady_clock::now();
+        for (double t = 0.0; nav.status().active && t < 60.0;) {
+            if (std::chrono::steady_clock::now() - began > std::chrono::seconds(30)) break;
+            app::Navigator::Frame f;
+            f.feet = feet;
+            f.now = t;
+            const nav::SteerOutput o = nav.frame(f);
+            if (!nav.status().mesh_complete) {
+                std::this_thread::yield();
+                continue;
+            }
+            feet = move(feet, o, 15.0f, 0.05f);
+            t += 0.05;
+            if (taken && feet.y > 30.0f) there = false;
+        }
+        CHECK_FALSE(nav.status().active);
+        CHECK(glm::length(glm::vec2(feet) - glm::vec2(item.position)) <= 5.5f);
+        return clicked;
+    };
+    CHECK(walk(true, false) == std::vector<std::uint32_t>{70000});
+    CHECK(walk(false, false).empty());
+    CHECK(walk(true, true).empty());
 }
 
 TEST_CASE("nav: /moveto walks straight") {

@@ -30,6 +30,8 @@ SceneServices::SceneServices()
       load_upscaler_setting(render::load_upscaler_setting),
 #endif
       zone_render_options(render::zone_render_options),
+      zone_device_inputs(ZoneRenderer::device_inputs),
+      prepare_zone(ZoneRenderer::prepare),
       sync_point_shadows(render::sync_point_shadows),
       apply_point_shadows(render::apply_point_shadows),
       plan_point_shadows(render::plan_point_shadows),
@@ -100,6 +102,10 @@ public:
     std::unique_ptr<ZoneRenderer> create(std::type_identity<ZoneRenderer>, VkContext& vk,
         const assets::Zone& zone, const Path& shaders, const ZoneRenderOptions& options) const override {
         return std::make_unique<ZoneRenderer>(vk, zone, shaders, options);
+    }
+    std::unique_ptr<ZoneRenderer> create(std::type_identity<ZoneRenderer>, VkContext& vk,
+        ZoneRenderer::PreparedPtr prepared, const Path& shaders) const override {
+        return std::make_unique<ZoneRenderer>(vk, std::move(prepared), shaders);
     }
     std::unique_ptr<ParticleRenderer> create(std::type_identity<ParticleRenderer>, VkContext& vk,
         const GameDir& game, const Path& shaders, bool scene) const override {

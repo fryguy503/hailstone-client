@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hailstone</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;color:#ccc;font-family:system-ui,sans-serif}
+#canvas{display:none;width:100%;height:100%;outline:none}
+#start-panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.75rem;background:#111;text-align:center;padding:1rem}
+#start-panel h1{font-size:2rem;font-weight:600;color:#eee}
+#start-panel p{font-size:.95rem}
+button{padding:.4em 1.2em;font-size:1rem;cursor:pointer;background:#333;color:#eee;border:1px solid #555;border-radius:4px}
+button:hover{background:#444}
+input[type=text]{padding:.4em;font-size:.9rem;background:#222;color:#eee;border:1px solid #555;border-radius:4px;max-width:70vw}
+summary{font-size:.9rem;cursor:pointer;margin-bottom:.5rem}
+label{font-size:.9rem;cursor:pointer}
+#status{min-height:1.4em;font-size:.9rem;color:#e94}
+#update{font-size:.9rem}
+#update button{font-size:.9rem;margin:.5rem}
+#update p{font-size:.85rem;color:#999}
+#update a{color:#8bf}
+#log{display:none;max-height:40vh;overflow:auto;background:#111;color:#aaa;padding:.5em;font-size:.8rem;text-align:left;width:90%;max-width:600px;border:1px solid #333;border-radius:4px}
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="start-panel">
+<h1>Hailstone</h1>
+<p id="intro">Choose your EverQuest folder. Its files stay on this computer.</p>
+<button type="button" id="play-btn" hidden></button>
+<button type="button" id="choose-btn">Choose folder</button>
+<label><input type="checkbox" id="fullscreen"> Full screen, with every key for the game (hold Esc to leave)</label>
+<details id="path-box" hidden>
+<summary>Type the folder's path instead</summary>
+<form id="path-form">
+<input type="text" id="path" size="50" spellcheck="false" required aria-label="The folder's path">
+<button type="submit">Choose this folder</button>
+</form>
+</details>
+<input type="file" id="folder" webkitdirectory multiple style="display:none">
+<p id="status" role="status"></p>
+<div id="update" hidden>
+<p id="update-text" role="status"></p>
+<button type="button" id="update-btn" hidden>Update now</button>
+<a id="update-notes" target="_blank" rel="noopener" hidden>Release notes</a>
+</div>
+<pre id="log"></pre>
+</div>
+<script type="module" src="hailstone.js"></script>
+</body>
+</html>

@@ -14,7 +14,9 @@
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
 #include "core/game_dir.h"
+#include "core/gpu_memory.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "render/horizon.h"
 #include "render/sky_lut.h"
 #include "render/vk_util.h"
@@ -98,6 +100,8 @@ struct SkyResources {
 SkyRenderer::SkyRenderer(VkContext& vk, const assets::Sky& sky, const std::filesystem::path& shader_dir,
                          const GameDir* game, std::string_view zone, Cache* cache)
     : SkyRenderer(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Sky);
+    const core::profile::Zone timed("sky");
     vk_.check_device("SkyRenderer construction");
     index_ = sky.index;
     shader_dir_ = shader_dir;

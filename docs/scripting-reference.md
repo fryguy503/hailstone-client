@@ -102,6 +102,8 @@ manifest's `caps` (docs/addons.md).
 | `Raid` | | `raid` | the player's raid (always there: `Members` is 0 outside a raid; its plain value is NULL) |
 | `Merchant` | | `merchant` | the merchant open (always there: `Open` says whether one is) |
 | `DoorTarget` | | `switch` | the door `/doortarget` picked; NULL for none (the zone's doors going clear it) |
+| `ItemTarget` | | `grounditem` | the ground item `/itemtarget` picked; NULL for none (the zone's ground objects going clear it) |
+| `GroundItemCount` | | `int` | how many ground items (pickups) are in the zone |
 | `Mercenary` | | `mercenary` | the player's mercenary (always there: its plain value is its state, `NONE` without one) |
 | `Corpse` | | `corpse` | the corpse the loot window has open (always there: `Open` says whether one is) |
 | `Zone` | | `zone` | the current zone |
@@ -620,6 +622,7 @@ An AA the player owns. Its plain value is its ability (group) id.
 | `heading` | the compass point (`N`, `NNE`, ...) | `Degrees` (clockwise from north), `DegreesCCW`, `ShortName`, `Name` (`north by northeast`), `Clock` (1..12) |
 | `merchant` | `TRUE` while one is open, else `FALSE` | `Open`, `ItemsReceived` (open and its stock has come), `Items`, `Item[n\|name]` (`item`; n in the list's order, `=name` exact), `Markup` (its sell rate); every `spawn` member of the merchant |
 | `switch` | its id | `ID`, `Name`, `X`, `Y`, `Z`, `DefaultX`, `DefaultY`, `DefaultZ` (the server's coordinates), `Heading` and `HeadingTo` (`heading`), `Open`, `State`, `IsTargeted`, `Distance` (on the flat, less half its size), `Distance3D` |
+| `grounditem` | its drop id | `ID`, `Name` (its model, as `IT63_ACTORDEF`: the server sends no item name), `X`, `Y`, `Z` (the server's coordinates), `Heading` and `HeadingTo` (`heading`), `IsTargeted`, `Distance` (on the flat), `Distance3D` |
 | `mercenary` | its state: `NONE`, `ACTIVE`, `SUSPENDED` or `DEAD` | `State`, `StateID`, `Index` (1-based), `Name` (its spawn's name, else the state); every `spawn` member of its spawn |
 | `invslot` | its number | `ID`, `Item` (`item`, NULL for an empty slot), `Pack` (the `invslot` of the bag it is in; 0 for none), `Slot` (its place in that bag, 0-based), `Name` (`chest`, `pack1`, `bank3` ...; NULL for a slot in a bag) |
 | `ticks` | ticks (6 s) | a `timestamp` on the same time: every `timestamp` member |
@@ -819,7 +822,7 @@ The global `mq` (also `require('mq')`) in every script, Lua social and Lua plugi
 | `mq.getFilteredSpawns(fn)` | `read` | those for which `fn(spawn)` is true |
 | `mq.imgui.init(name, fn)` | `ui` | `fn` is called every frame to draw with `ImGui` |
 | `mq.imgui.destroy(name)`, `mq.imgui.exists(name)` | | removes a registered window or returns whether it is registered, respectively |
-| `mq.pickle(path, table)` | | waits for an atomic save under `mq.configDir` or raises. Read back immediately with `dofile` / `loadfile`. At most 8 MiB per file, 1000 files and 64 MiB per directory |
+| `mq.pickle(path, table)` | | saves under `mq.configDir`, or raises when it can tell at once that it cannot. The disk is written behind it; a failure there is a chat line ([Settings files](plugins.md#settings-files)). Read back immediately with `dofile` / `loadfile`. At most 8 MiB per file, 1000 files and 64 MiB per directory |
 | `mq.addon(name)` | | version of the running add-on, `""` for one installed by hand, or nil |
 | `mq.CreateTexture(file)` | | `{fileName, size = {x, y}, GetTextureID}` or nil. Call `tex:GetTextureID()` again when drawing because the cached ID can change |
 | `mq.ExtractLinks(text)` | | up to 11 links in order as `{type, link, text}` records |
@@ -1050,7 +1053,7 @@ there are no entries. Missing the required permission still raises an error.
 | `ucs_status()` | — | `disabled` (Off or a command ban), `idle`, `offline`, `not joined`, `joining`, `full`, `unavailable` or `ready` for the [selected UCS channel](plugins.md#ucs-messages-between-players) |
 | `ucs_subscribe(topic, fn)` | `events` | `fn(sender, payload, topic)` runs on a script pulse for the given topic. Up to 16 topics per script. Pass nil to unsubscribe. Returns true or false and a reason |
 | `ucs_send(topic, payload)` | `chat` | send 1–180 printable ASCII bytes on the selected channel. Returns true on submission or false and a reason. Scripts only, as for `ucs_channel` and `ucs_subscribe` |
-| `ui_function(name, fn)` | `ui` | a function the script's windows call as `hs.Plugin("<script>").<name>(...)`. Not from a Lua social, nor `option` or `menu` |
+| `ui_function(name, fn [, opts])` | `ui` | a function the script's windows call as `hs.Plugin("<script>").<name>(...)`. `opts.keep` (seconds, 0.05 to 5): the answer may be shown that long before the window asks again; a window with a click on it draws live. Without it a window calls on every refresh. Not from a Lua social, nor `option` or `menu` |
 | `option{name, label, section, min, max, get, set}` | `ui` | an option in **Options > Addons**. Optional `section` groups options within the add-on. Omit it or use an empty string for General. A 0–1 range makes a switch. |
 | `menu(label, command)` | `ui` | an entry in the EQ menu's Plugins submenu that runs `command` |
 | `ui_contribution(record)` | `ui`, `extend` | adds or replaces a notice or disabled setting at a supported location. Returns a boolean. See [Adding to a pack's window](plugins.md#adding-to-a-packs-window) |
@@ -1233,6 +1236,7 @@ See [Unit Frame Manager](plugins.md#unit-frame-manager) for the descriptor forma
 | LabelText | (label, text) → — | |
 | BulletText | (text) → — | |
 | CalcTextSize | (text) → w, h | |
+| TextRows | (segments, width) → rows | the rows `stml.lua`'s wrap gives a parsed line at that width, in the font pushed now; draws nothing |
 | PushTextWrapPos | ([x=0]) → — | 0 = window edge |
 | PopTextWrapPos | () → — | |
 

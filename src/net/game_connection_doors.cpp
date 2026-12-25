@@ -106,6 +106,12 @@ const game::Spawn* controlled_eye(const game::WorldState& world) {
 
 } // namespace
 
+const game::GroundObject* GameConnection::ground_object(std::uint32_t drop_id) const {
+    for (const game::GroundObject& o : ground_objects_)
+        if (o.drop_id == drop_id) return &o;
+    return nullptr;
+}
+
 const game::Door* GameConnection::door(std::uint8_t id) const {
     for (const auto& d : doors_)
         if (d.id == id) return &d;

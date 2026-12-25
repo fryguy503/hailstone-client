@@ -60,18 +60,46 @@ TEST_CASE("cull choice: the live view's figures turn it on, with one pass and wi
     }
 }
 
-TEST_CASE("cull choice: Umbral's figures turn it on with one pass") {
-    constexpr std::size_t chunks = 40803;
-    constexpr CullLoad load{1157371, kPixels};
+TEST_CASE("cull choice: Umbral's measured figures turn it on with one pass and two rounds") {
+    constexpr std::size_t chunks = 40793;
+    constexpr CullLoad load{516176, kPixels};
     CullChoice choice;
-    CHECK(choice.next(load, chunks, 1, std::nullopt, 10, 1.0));
-    CHECK(choice.next(load, chunks, 1, CullResult{10, load.triangles, 269868}, 13, 1.02));
+    REQUIRE(choice.next(load, chunks, 1, std::nullopt, 10, 1.0, true));
+    CHECK(choice.next(load, chunks, 1, CullResult{10, 516176, 192441}, 13, 1.02, true));
     CHECK(choice.event() == CullChoice::Event::On);
 }
 
-TEST_CASE("cull choice: the Bazaar's few triangles never start a try") {
-    Run run;
-    for (int i = 0; i < 600; ++i) CHECK_FALSE(run.step({56000, kPixels}, 1000, 2));
+TEST_CASE("cull choice: the measured views pick the faster way") {
+    struct View {
+        const char* name;
+        CullLoad load;
+        std::size_t chunks;
+        unsigned passes;
+        std::uint64_t sent, kept;
+        bool on;
+    };
+    constexpr View views[] = {
+        {"live", {1517265, kPixels}, 22484, 2, 1517265, 495451, true},
+        {"entry", {2269534, kPixels}, 22484, 2, 2269534, 509330, true},
+        {"forest", {2458693, kPixels}, 22484, 1, 2458693, 584435, true},
+        {"long", {1463602, kPixels}, 22484, 1, 1463602, 1224319, false},
+        {"umbral", {516176, kPixels}, 40793, 1, 516176, 192441, true},
+        {"live turn", {1512746, kPixels}, 22484, 2, 1512746, 500445, true},
+        {"umbral turn", {509326, kPixels}, 40793, 1, 509326, 193088, true},
+    };
+    for (const View& v : views) {
+        CAPTURE(v.name);
+        CullChoice choice;
+        REQUIRE(choice.next(v.load, v.chunks, v.passes, std::nullopt, 10, 1.0, true));
+        const bool on = choice.next(v.load, v.chunks, v.passes, CullResult{10, v.sent, v.kept}, 13, 1.02, true);
+        CHECK(on == v.on);
+        CHECK(choice.event() == (v.on ? CullChoice::Event::On : CullChoice::Event::Failed));
+    }
+    // The Bazaar, empty and with 40 characters alike: too few triangles ever pay, so it never tries.
+    CullChoice bazaar;
+    for (std::uint64_t frame = 1; frame <= 600; ++frame)
+        CHECK_FALSE(bazaar.next({56032, kPixels}, 5988, 2, std::nullopt, frame, static_cast<double>(frame) / 144.0,
+                                true));
 }
 
 TEST_CASE("cull choice: a failed try waits 2 s, or 0.25 s after a larger load") {
@@ -124,14 +152,60 @@ TEST_CASE("cull choice: on stays on for 29 poor results and stops at 30") {
     CHECK(choice.event() == CullChoice::Event::Off);
 }
 
-TEST_CASE("cull choice: a steady load between stop and start keeps it on") {
-    // 1.6 times the cost hidden: under the start's 2, over the stop's 1.25.
-    const auto cost = static_cast<std::uint64_t>(render::cull_cost(kPixels, kChunks));
-    const std::uint64_t between = kLive.triangles - cost * 16 / 10;
+TEST_CASE("cull choice: on stops after 30 results under the hidden share even with the saving above the floor") {
+    CullChoice choice;
+    REQUIRE(choice.next(kLive, kChunks, 1, std::nullopt, 1, 0.0));
+    REQUIRE(choice.next(kLive, kChunks, 1, CullResult{1, kLive.triangles, kLiveKept}, 4, 0.0));
+    // 35% hidden: 1,150,219 hidden is above the cost floor, under the 40% stop share.
+    const std::uint64_t kept = kLive.triangles * 65 / 100;
+    std::uint64_t frame = 5, asked = 8;
+    const auto poor = [&] {
+        const CullResult result{frame, kLive.triangles, kept};
+        const bool on = choice.next(kLive, kChunks, 1, result, asked++, 1.0);
+        ++frame;
+        return on;
+    };
+    for (int i = 0; i < 29; ++i) CHECK(poor());
+    CHECK_FALSE(poor());
+    CHECK(choice.event() == CullChoice::Event::Off);
+}
+
+TEST_CASE("cull choice: hidden triangles under the cost floor fail a try and stop one") {
+    CullChoice failed;
+    REQUIRE(failed.next(kLive, kChunks, 1, std::nullopt, 10, 1.0));
+    // 60% hidden of 300,000 passes the share, but 180,000 is under 0.75 of the 272,415 cost.
+    CHECK_FALSE(failed.next(kLive, kChunks, 1, CullResult{10, 300000, 120000}, 13, 1.02));
+    CHECK(failed.event() == CullChoice::Event::Failed);
+    CullChoice on;
+    REQUIRE(on.next(kLive, kChunks, 1, std::nullopt, 1, 0.0));
+    REQUIRE(on.next(kLive, kChunks, 1, CullResult{1, kLive.triangles, kLiveKept}, 4, 0.0));
+    std::uint64_t frame = 5, asked = 8;
+    const auto under = [&] {
+        const CullResult result{frame, 300000, 120000};
+        const bool still = on.next(kLive, kChunks, 1, result, asked++, 1.0);
+        ++frame;
+        return still;
+    };
+    for (int i = 0; i < 29; ++i) CHECK(under());
+    CHECK_FALSE(under());
+    CHECK(on.event() == CullChoice::Event::Off);
+}
+
+TEST_CASE("cull choice: a try under the start share fails even when the saving is well above the floor") {
+    CullChoice choice;
+    REQUIRE(choice.next(kLive, kChunks, 1, std::nullopt, 10, 1.0));
+    // 45% hidden: 1,478,853 hidden is well above the cost floor, under the 50% start share.
+    CHECK_FALSE(choice.next(kLive, kChunks, 1, CullResult{10, kLive.triangles, kLive.triangles * 55 / 100}, 13, 1.02));
+    CHECK(choice.event() == CullChoice::Event::Failed);
+}
+
+TEST_CASE("cull choice: a steady load between the shares that stop and start it keeps it on") {
+    // 45% hidden: under the start's 50%, over the stop's 40%, and more than the cost floor.
+    const std::uint64_t between = kLive.triangles * 45 / 100;
     Run run;
     for (int i = 0; i < 10; ++i) run.step(kLive, kLiveKept);
     REQUIRE(run.gpu);
-    for (int i = 0; i < 600; ++i) CHECK(run.step(kLive, between));
+    for (int i = 0; i < 600; ++i) CHECK(run.step(kLive, kLive.triangles - between));
 }
 
 TEST_CASE("cull choice: only a zone that could ever pay gets the buffers") {
@@ -139,21 +213,22 @@ TEST_CASE("cull choice: only a zone that could ever pay gets the buffers") {
     CHECK_FALSE(render::cull_can_pay(100000, kChunks));
 }
 
-TEST_CASE("cull choice: the second round counts the pre-pass's saving and its own cost") {
+TEST_CASE("cull choice: the second round's pre-pass saving lets a try start and its cost raises the floor") {
     constexpr std::size_t chunks = 1000;
-    const CullLoad load{100000, 1000000};
-    // 40,000 hidden: too few for the colour pass alone, enough with what the pre-pass saves too.
-    const CullResult result{10, load.triangles, 60000};
+    const CullLoad load{30000, 1000000};
+    // One pass: 30,000 is under 1.5 times the 23,800 cost, so no try.
     CullChoice one;
-    REQUIRE(one.next(load, chunks, 1, std::nullopt, 10, 1.0));
-    CHECK_FALSE(one.next(load, chunks, 1, result, 13, 1.02));
+    CHECK_FALSE(one.next(load, chunks, 1, std::nullopt, 10, 1.0));
+    // Two rounds: 30,000 x 1.6 reaches 1.5 times the 26,900 cost, and 60% hidden weighs more than its floor.
     CullChoice two;
     REQUIRE(two.next(load, chunks, 1, std::nullopt, 10, 1.0, true));
-    CHECK(two.next(load, chunks, 1, result, 13, 1.02, true));
-    // 33,000 hidden: the second round's own cost keeps it off.
-    CullChoice three;
-    REQUIRE(three.next(load, chunks, 1, std::nullopt, 10, 1.0, true));
-    CHECK_FALSE(three.next(load, chunks, 1, CullResult{10, load.triangles, 67000}, 13, 1.02, true));
+    CHECK(two.next(load, chunks, 1, CullResult{10, load.triangles, 12000}, 13, 1.02, true));
+    CHECK(two.event() == CullChoice::Event::On);
+    // Its own late cost raises the floor: 12,000 x 1.6 = 19,200 is under 0.75 x 26,900 = 20,175 (17,850 without it).
+    CullChoice floor;
+    REQUIRE(floor.next(load, chunks, 1, std::nullopt, 10, 1.0, true));
+    CHECK_FALSE(floor.next(load, chunks, 1, CullResult{10, 22000, 10000}, 13, 1.02, true));
+    CHECK(floor.event() == CullChoice::Event::Failed);
 }
 
 TEST_CASE("cull choice: asked twice in a frame it answers the same and moves once") {

@@ -47,6 +47,8 @@ inline std::string library_for(std::string_view platform) {
         b[0] = 0x7f, b[1] = 'E', b[2] = 'L', b[3] = 'F', b[4] = 2, b[5] = 1, b[6] = 1;
         put16(16, 3);
         put16(18, arm ? 183 : 62);
+    } else if (platform.starts_with("web")) {
+        b.replace(0, 18, std::string("\0asm\1\0\0\0\0\x0f\x08" "dylink.0", 19)); // a section of 15 bytes, named dylink.0
     } else if (platform.starts_with("windows")) {
         b[0] = 'M', b[1] = 'Z';
         put32(0x3c, 0x80);

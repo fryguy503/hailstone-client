@@ -14,6 +14,7 @@
 #include "core/byte_io.h"
 #include "core/log.h"
 #include "core/loop_wake.h"
+#include "platform/thread_name.h"
 #include "platform/zmq_pubsub.h"
 
 namespace hailstone::net::box {
@@ -147,7 +148,10 @@ std::unique_ptr<LinkSocket> LinkSocket::open(std::string topic, core::LoopWake* 
     s.wake = wake;
     std::promise<std::string> started;
     auto result = started.get_future();
-    s.thread = std::thread([&s, p = std::move(started)]() mutable { s.run(std::move(p)); });
+    s.thread = std::thread([&s, p = std::move(started)]() mutable {
+        platform::name_thread("box link");
+        s.run(std::move(p));
+    });
     error = result.get();
     if (!error.empty()) {
         s.thread.join();

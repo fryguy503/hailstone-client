@@ -10,12 +10,14 @@
 #include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "core/profile.h"
 #include "platform/durable_file.h"
 
 namespace hailstone {
 namespace {
 
 AtomicCreate save_file_atomic(const std::filesystem::path& path, std::string_view text, bool replace) {
+    const core::profile::Zone timed("synced write");
     namespace fs = std::filesystem;
     core::note_file_write(path); // (the guard: a save still made on the frame's thread)
     std::error_code ec;

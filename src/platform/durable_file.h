@@ -15,6 +15,10 @@ namespace hailstone::platform {
 // written, and the caller removes it.
 bool write_file_synced(const std::filesystem::path& path, std::string_view text);
 
+// Whether this user may make files in `folder`, asked without touching the disk's contents: what a save handed to
+// another thread can be refused for at once. True where only the write itself can tell (Windows' access lists).
+bool may_create_files(const std::filesystem::path& folder);
+
 // Renames `from` over `to` (replacing it) and has the rename on the disk before it returns: on POSIX the folder is
 // synced after the rename (a failure of that sync is not an error: the rename is done), on Windows the move is made
 // with MOVEFILE_WRITE_THROUGH. *ec why it failed.

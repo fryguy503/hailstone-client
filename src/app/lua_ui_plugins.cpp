@@ -1,6 +1,7 @@
 #include "app/lua_ui_plugins.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -87,20 +88,28 @@ CallBox& push_call_box(lua_State* L) {
 int call_plugin(lua_State* L, const UiHost& h, const char* owner, std::string_view name, int first, int last) {
     // A plugin's answer follows its own state, which changes through no core::ui_revision source: a window calling
     // through an hs.Plugin object draws on every HUD refresh. (The object's closures are made on demand, so the
-    // tracking that wraps the hs table at registration never sees them.)
-    ui::lua::paint::note(ui::lua::paint::kVolatile, "hs.Plugin call");
+    // tracking that wraps the hs table at registration never sees them.) A function registered with opts.keep
+    // (hailstone.ui_function) says how long its answer may be shown before the window asks again; a function that is
+    // not found, keeps nothing, or answers nil (a failed call returns nil too) is noted as before.
     CallBox& box = push_call_box(L);
     bool found = false;
+    double keep = 0.0;
     // The arguments' copies and the call (the bridge's lookups, the plugin's own C++) may throw: inside cxx_guard,
     // as an exception may not cross Lua's C frames. (to_value never raises.)
     plugin::cxx_guard(L, [&] {
         for (int i = first; i <= last; ++i) box.args.push_back(to_value(L, i));
         if (!h.plugin_ui) return;
-        if (auto r = h.plugin_ui->call(owner, name, box.args)) {
+        if (auto r = h.plugin_ui->call(owner, name, box.args, &keep)) {
             box.result = std::move(*r);
             found = true;
         }
     });
+    if (found && keep > 0 && box.result.kind != plugin::UiValue::Kind::Nil) {
+        ui::lua::paint::note_redraw_in(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(keep)));
+    } else {
+        ui::lua::paint::note(ui::lua::paint::kVolatile, "hs.Plugin call");
+    }
     if (!found) {
         lua_pushnil(L);
         return 1;
@@ -178,6 +187,9 @@ int Plugin(lua_State* L) {
     std::string& owner = plugin::lua_keep<std::string>(L); // (plugin/lua_keep.h)
     plugin::cxx_guard(L, [&] { owner = target_owner(h, name); });
     if (owner.empty() || !may_reach(owner)) {
+        // Nil for now: a window that asked for it draws on every refresh until there is one (hs.Plugin is kPure only
+        // when it finds one, lua_ui.cpp hs_read_classes).
+        ui::lua::paint::note(ui::lua::paint::kVolatile, "hs.Plugin: none");
         lua_pushnil(L);
         return 1;
     }

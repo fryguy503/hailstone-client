@@ -123,7 +123,7 @@ struct PortableFx::State {
             renderer.release(std::exchange(batch.indices, renderer.indices(indices)));
             batch.capacity = capacity;
         }
-        batch.vertices = renderer.vertices(stream);
+        batch.vertices = renderer.frame_vertices(stream);
         auto& draw = draws.emplace_back();
         draw.texture = ramp;
         draw.vertices = batch.vertices;

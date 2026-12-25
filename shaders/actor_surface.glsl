@@ -56,10 +56,11 @@ float actor_sky_weight(ActorSurface surface, float gloss, float pack_roughness, 
 }
 
 #ifndef __cplusplus
-float actor_shadow_alpha(sampler2D image, uint index, vec2 uv) {
+#include "actor_textures.glsl"
+float actor_shadow_alpha(ACTOR_MAP image, uint index, vec2 uv) {
     ActorSurface surface = lighting.surfaces[index];
     if ((surface.slots.z & (64u | 1024u)) != 0u) return 1.0;
     // The animated tint multiplies both alpha and the threshold in actor.frag. Hidden parts are skipped on CPU.
-    return texture(image, actor_alpha_uv(surface, uv, lighting.time.w)).a;
+    return texture(ACTOR_SAMPLED(image), actor_alpha_uv(surface, uv, lighting.time.w)).a;
 }
 #endif

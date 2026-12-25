@@ -943,19 +943,22 @@ std::shared_ptr<const CharacterModel> EqgCharacterStore::model(std::string_view 
     return result;
 }
 
-std::optional<std::vector<std::byte>> EqgCharacterStore::read_file(std::string_view name, std::string_view item_archive) {
+std::shared_ptr<const PfsArchive> EqgCharacterStore::file_archive(std::string_view name, std::string_view item_archive) {
     // Only an already opened item archive. Other members can come from shared sources as before.
     if (!item_archive.empty()) {
         auto owner = archives_.find(std::string(item_archive));
-        if (owner != archives_.end() && owner->second)
-            if (auto data = owner->second->read(lower(name))) return data;
+        if (owner != archives_.end() && owner->second && owner->second->contains(name)) return owner->second;
     }
     open_texture_owner(name);
     auto it = files_.find(lower(name));
-    if (it == files_.end()) return std::nullopt;
+    if (it == files_.end()) return nullptr;
     auto a = archives_.find(it->second);
-    if (a == archives_.end() || !a->second) return std::nullopt;
-    return a->second->read(lower(name));
+    return a == archives_.end() ? nullptr : a->second;
+}
+
+std::optional<std::vector<std::byte>> EqgCharacterStore::read_file(std::string_view name, std::string_view item_archive) {
+    auto a = file_archive(name, item_archive);
+    return a ? a->read(name) : std::nullopt;
 }
 
 bool EqgCharacterStore::has_file(std::string_view name) {

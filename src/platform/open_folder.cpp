@@ -7,6 +7,11 @@
 #include <system_error>
 
 #include "core/log.h"
+#include "core/path_utf8.h"
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_asm.h>
+#endif
 
 namespace hailstone::platform {
 
@@ -29,6 +34,10 @@ std::string file_url(const std::filesystem::path& path) {
 }
 
 bool open_folder(const std::filesystem::path& folder) {
+#ifdef __EMSCRIPTEN__
+    log::warn("could not open {}: it is in the browser's own storage", path_utf8(folder));
+    return false;
+#else
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     if (ec) {
@@ -42,12 +51,18 @@ bool open_folder(const std::filesystem::path& folder) {
         return false;
     }
     return true;
+#endif
 }
 
 bool open_url(const std::string& url) {
+#ifdef __EMSCRIPTEN__ // SDL's opens it on the calling thread, which has no window
+    MAIN_THREAD_EM_ASM({ window.open(UTF8ToString($0), "_blank", "noopener"); }, url.c_str());
+    return true;
+#else
     if (SDL_OpenURL(url.c_str())) return true;
     log::warn("could not open {}: {}", url, SDL_GetError());
     return false;
+#endif
 }
 
 } // namespace hailstone::platform

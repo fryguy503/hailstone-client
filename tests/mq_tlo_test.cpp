@@ -1894,6 +1894,54 @@ TEST_CASE("TLO: /doortarget and DoorTarget") {
     CHECK(f.p("${DoorTarget}") == "NULL");
 }
 
+TEST_CASE("TLO: /itemtarget, ItemTarget and GroundItemCount") {
+    Fixture f;
+    auto& ground = net::GameConnectionTestAccess::ground_objects(*f.world.conn);
+    auto add = [&](std::uint32_t id, const char* name, glm::vec3 server, std::int32_t type) {
+        game::GroundObject o;
+        o.drop_id = id;
+        o.name = name;
+        o.position = game::server_to_world(server);
+        o.type = type;
+        ground.push_back(o);
+    };
+    add(70000, "IT63_ACTORDEF", {10, 0, 1}, 1);
+    add(7, "IT63_ACTORDEF", {0, 40, 0}, 1);
+    add(8, "IT66_ACTORDEF", {1, 0, 0}, 17); // a forge: no pickup, though the nearest
+    plugin::Hooks hooks;
+    std::vector<std::string> said;
+    mq::CommandEnv ce;
+    ce.hooks = &hooks;
+    ce.registry = &f.reg;
+    ce.context = [&f]() -> const mq::Context& { return f.ctx; };
+    ce.echo = [&said](const std::string& s) { said.push_back(s); };
+    ce.set_item_target = [&f](std::optional<std::uint32_t> id) { f.world.conn->set_item_target(id); };
+    mq::Commands commands(ce);
+    auto run = [&](std::string line) { hooks.command(line); };
+    CHECK(f.p("${ItemTarget} ${GroundItemCount}") == "NULL 2");
+    run("/itemtarget it63");
+    CHECK(said.back() == "Item 70000 'IT63_ACTORDEF' targeted.");
+    CHECK(f.p("${ItemTarget} ${ItemTarget.ID} ${ItemTarget.Name} ${ItemTarget.IsTargeted}") ==
+          "70000 70000 IT63_ACTORDEF TRUE");
+    CHECK(f.p("${ItemTarget.X} ${ItemTarget.Y} ${ItemTarget.Z}") == "10.00 0.00 1.00");
+    CHECK(f.p("${ItemTarget.Distance}") == "10.00"); // on the flat
+    CHECK(f.p("${ItemTarget.Distance3D}") == "10.05");
+    run("/itemtarget id 7");
+    CHECK(f.p("${ItemTarget.ID} ${ItemTarget.Distance}") == "7 40.00");
+    run("/itemtarget id");
+    CHECK(said.back() == "[MQ] ItemTarget: id specified but no number provided.");
+    CHECK(f.p("${ItemTarget}") == "NULL"); // the old one goes first
+    run("/itemtarget id 8");
+    CHECK(said.back() == "[MQ] Couldn't find ground item '8' to target.");
+    CHECK(f.p("${ItemTarget}") == "NULL");
+    run("/itemtarget");
+    CHECK(f.p("${ItemTarget}") == "70000");
+    ground.erase(ground.begin()); // picked up by someone
+    CHECK(f.p("${ItemTarget} ${GroundItemCount}") == "NULL 1");
+    run("/itemtarget clear");
+    CHECK(said.back() == "Item target cleared.");
+}
+
 TEST_CASE("TLO: Me.TargetOfTarget and Instance, EverQuest.Foreground and Ping, Mercenary") {
     Fixture f;
     using A = net::GameConnectionTestAccess;

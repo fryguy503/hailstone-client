@@ -1366,7 +1366,7 @@ std::optional<std::vector<AddonFile>> unpack_addon(const fs::path& data_dir, con
         }
         const std::string full = top + e.name;
         bool other_platform = false;
-        const auto dest = net::server_file_destination(full, &other_platform);
+        const auto dest = net::server_file_destination(full, &other_platform, platform);
         if (!dest || *dest != full) {
             if (other_platform) return fail(e.name + " is for another platform");
             return fail(e.name + " is not something " + std::string(script ? "a script" : "a plugin") + " may hold" +
@@ -1621,7 +1621,7 @@ bool remove_addon(const fs::path& data_dir, std::string_view name, std::string* 
 namespace {
 bool library_file(std::string_view path) {
     const std::string ext = extension_of(path);
-    return ext == ".so" || ext == ".dll" || ext == ".dylib";
+    return is_plugin_extension(ext);
 }
 } // namespace
 
@@ -1703,7 +1703,7 @@ std::vector<plugin::Ceiling> addon_ceilings(const std::vector<InstalledAddon>& a
             if (a.kind == AddonKind::Script && ext == ".lua")
                 out.push_back({plugin::FileKind::Script, f.sha256, a.caps, a.name, a.source, true,
                                iequal(f.path, "init.lua"), file});
-            else if (a.kind == AddonKind::Plugin && (ext == ".so" || ext == ".dll" || ext == ".dylib") &&
+            else if (a.kind == AddonKind::Plugin && is_plugin_extension(ext) &&
                      f.path.find('/') == std::string::npos &&
                      iequal(plugin::plugin_name(rel(f.path)), a.name))
                 out.push_back({plugin::FileKind::Plugin, f.sha256, a.caps, a.name, a.source, true, true, file});

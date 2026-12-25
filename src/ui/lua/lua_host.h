@@ -138,8 +138,9 @@ public:
 
     // Between ImGuiLayer::new_frame and render: reloads changed scripts (once a second), maintains callback
     // lifetimes, saves settings and collects garbage. draw=false skips window/control/error rendering only;
-    // source initializers still run under their ordinary owner scope when files change.
-    void frame(bool draw = true);
+    // source initializers still run under their ordinary owner scope when files change. paint_at: the real-clock
+    // instant the paint's timers are judged at (ClientApp::run: the later of the game tick and the real now).
+    void frame(bool draw = true, std::chrono::steady_clock::time_point paint_at = std::chrono::steady_clock::now());
     // The cached HUD (docs/dev-ui.md "UI refresh rate"), set before each frame. `cache` records what each window's
     // draw reads and which ImGui windows it begins (ui/lua/window_replay.h); `replay` lets a window whose inputs have
     // not changed keep its last drawing instead of running; `input_reads`, on a key's or a world click's repaint, draws

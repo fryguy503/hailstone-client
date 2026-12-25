@@ -1,7 +1,10 @@
 #include "render/portable_effects.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <numbers>
 #include <utility>
@@ -25,6 +28,16 @@ namespace {
 
 bool solid(const rhi::Draw& d) {
     return d.blend == rhi::Blend::Opaque || d.blend == rhi::Blend::Cutout;
+}
+
+// Whether `next` draws on from where `before` ends, both opaque and otherwise alike but for the picture.
+bool joins(const rhi::Draw& before, const rhi::Draw& next) {
+    return before.blend == rhi::Blend::Opaque && next.blend == rhi::Blend::Opaque &&
+           before.vertices.id == next.vertices.id && before.indices.id == next.indices.id &&
+           before.vertex_offset == next.vertex_offset &&
+           std::uint64_t{before.first_index} + before.index_count == next.first_index &&
+           std::equal(std::begin(before.transform), std::end(before.transform), std::begin(next.transform)) &&
+           std::equal(std::begin(before.light), std::end(before.light), std::begin(next.light));
 }
 
 // Remap the scissor (bottom left origin) to full clip space. The cascade's
@@ -93,9 +106,7 @@ void PortableEffects::prepare_sky(const PortableSkyFrame& frame, const PortableZ
     }
     // Match post_plan's rounded scene dimensions before halving, rounding
     // up, for the cloud image. Temporal AA and cloud history are independent.
-    const auto pixels = [&](int n) {
-        return std::max(1u, static_cast<std::uint32_t>(static_cast<float>(n) * effects_.render_scale + 0.5f));
-    };
+    const auto pixels = [&](int n) { return scene_pixels(static_cast<std::uint32_t>(n)); };
     const auto extent = cloud_extent(pixels(width), pixels(height));
     auto& last = clouds_;
     if (last.zone != &zone || last.index != frame.index || seconds < last.seconds) last = {};
@@ -122,9 +133,11 @@ const rhi::Effects* PortableEffects::compose(
     std::vector<rhi::Draw>& scene, PortableZone& zone, std::size_t first_instance,
     const FlyCamera& camera, const glm::mat4& projection, int width, int height, double seconds,
     const SceneOptions& options, const SceneLighting& light, const ColorGrade& grade,
-    const Daylight& sky, float storm, PortableSkyFrame atmosphere) {
+    const Daylight& sky, float storm, PortableSkyFrame atmosphere, bool actor_casters) {
     effects_ = {};
     atlas_shadows_.reset();
+    shadow_view_count_ = 0;
+    mirror_view_.reset();
     passes_.clear();
     auto put = [&](int i, const glm::vec4& value) { std::copy_n(glm::value_ptr(value), 4, effects_.data[i]); };
     auto matrix = [&](int i, const glm::mat4& m) {
@@ -199,6 +212,7 @@ const rhi::Effects* PortableEffects::compose(
     // World geometry is culled again from each pass's viewpoint. Reuse the
     // posed buffers of visible actors and props without another skin or upload.
     auto instances = [&](const glm::mat4& view, const Frustum* shadow) {
+        const auto first_pass = passes_.size();
         for (auto i = first_instance; i < scene.size(); ++i) {
             if (!solid(scene[i])) continue;
             auto& d = passes_.emplace_back(scene[i]);
@@ -210,6 +224,15 @@ const rhi::Effects* PortableEffects::compose(
             const auto transform = view * model;
             std::copy_n(glm::value_ptr(transform), 16, d.transform);
             if (!shadow) d.light[15] += 16.0f;
+            // A shadow reads no picture of an opaque draw, so neighbours that carry on in the same buffers (a crowd's
+            // batches, PortableActors) are one.
+            if (shadow && passes_.size() > first_pass + 1) {
+                auto& before = passes_[passes_.size() - 2];
+                if (joins(before, d)) {
+                    before.index_count += d.index_count;
+                    passes_.pop_back();
+                }
+            }
         }
     };
     for (auto& d : scene)
@@ -221,8 +244,48 @@ const rhi::Effects* PortableEffects::compose(
         const auto view = camera.shadow_camera(width, height);
         const float far_plane = projection[2][2] < -1.0f ? projection[3][2] / (1.0f + projection[2][2])
                                                         : kShadowDistance;
-        const auto maps = fit_shadow_cascades(view, light.to_light, std::min(kShadowDistance, far_plane),
-                                                       kShadowCasterReach, tile);
+        // What stands in each kept view, as the Vulkan renderer's SunShadows::plan asks it (without its characters
+        // drawn over the kept maps: a character makes its cascades busy). Busy before the first drawing, without a
+        // query, and with a posed instance among the draws (where it stands is not known here). The objects are asked
+        // about then too: a number made up for such a frame would count as a change to them when the instance leaves.
+        const bool instance_casters = std::any_of(scene.begin() + static_cast<std::ptrdiff_t>(
+                                                      std::min(first_instance, scene.size())),
+                                                  scene.end(), [](const rhi::Draw& d) { return solid(d); });
+        const auto stands = [&](const glm::mat4& kept) {
+            if (!shadow_casters_) return ShadowCasters{ShadowMotion::Busy, 0};
+            ShadowCasters now = shadow_casters_(frustum_from(kept));
+            if (instance_casters) now.motion = ShadowMotion::Busy;
+            return now;
+        };
+        std::array<ShadowCasters, kShadowCascades> casters;
+        casters.fill({ShadowMotion::Busy, 0});
+        if (shadow_cache_.enabled() && shadow_cache_.valid())
+            for (std::uint32_t c = 0; c < kShadowCascades; ++c) {
+                const auto now = stands(shadow_cache_.kept_view(c));
+                const bool unsettled = shadow_settle_[c].step(now.still);
+                casters[c] = {unsettled ? ShadowMotion::Busy : now.motion, now.still};
+            }
+        auto maps = fit_shadow_cascades(view, light.to_light, std::min(kShadowDistance, far_plane),
+                                        kShadowCasterReach, tile, shadow_cache_.padding(), shadow_cache_.room(casters));
+        // A kept one has the view its quarter was drawn with.
+        const std::uint64_t contents =
+            (std::uint64_t{reinterpret_cast<std::uintptr_t>(&zone)} * 1099511628211ull) ^ shadow_contents_;
+        // The wind sets a swaying cascade's pace, counted in seconds (the scene clock's step since the last frame;
+        // none on a jump, which leaves the average as it was), as SunShadows::plan gives it.
+        const double step = shadow_seconds_ >= 0.0 ? seconds - shadow_seconds_ : 0.0;
+        shadow_seconds_ = seconds;
+        const float frame_dt = step > 0.0 && step < 1.0 ? static_cast<float>(step) : 0.0f;
+        const auto drawn = shadow_cache_.plan(maps, light.to_light, tile, contents, casters, light.wind.z, frame_dt);
+        if (shadow_cache_.enabled())
+            for (std::uint32_t c = 0; c < kShadowCascades; ++c) {
+                if (!(drawn & (1u << c))) continue;
+                // Drawn with a new view: what stands in it now, which is no change.
+                const auto now = stands(shadow_cache_.kept_view(c));
+                shadow_settle_[c].redrawn(now.still);
+                const bool unsettled = shadow_settle_[c].unsettled();
+                shadow_cache_.note_drawn(c, {unsettled ? ShadowMotion::Busy : now.motion, now.still});
+            }
+        effects_.shadow_keep = shadow_cache_.enabled() ? ~drawn & ((1u << kShadowCascades) - 1u) : 0u;
         put(10, maps.splits);
         put(11, maps.texel_world);
         put(12, {view.forward, 0.0f});
@@ -233,7 +296,7 @@ const rhi::Effects* PortableEffects::compose(
             for (int j = 0; j < 3; ++j) put(52 + index * 3 + j, rows[j]);
             effects_.data[13][c] = maps.texel_world[index] * glm::length(glm::vec3(rows[2]));
             const auto& clip = maps.scissor[c];
-            if (!clip.width || !clip.height) continue;
+            if (!clip.width || !clip.height || !(drawn & (1u << c))) continue;
             const auto first = passes_.size();
             zone.append(passes_, shadow, camera.position, ms, ScenePass::Shadow);
             const auto volume = shadow_volume(shadow, clip, tile);
@@ -241,24 +304,42 @@ const rhi::Effects* PortableEffects::compose(
             const auto x = c % 2, y = c / 2;
             // Keep the unscaled projection for culling, then move clip XY into
             // the tile. The source cascade scissor counts Y from the bottom.
+            const auto into_tile = [&](float* transform) {
+                for (int j = 0; j < 16; j += 4) {
+                    const float w = transform[j + 3];
+                    transform[j] = 0.5f * (transform[j] + (x ? w : -w));
+                    transform[j + 1] = 0.5f * (transform[j + 1] + (y ? -w : w));
+                }
+            };
             for (auto i = first; i < passes_.size(); ++i) {
                 auto& d = passes_[i];
                 d.x = x * tile + clip.x;
                 d.y = (y + 1) * tile - clip.y - clip.height;
                 d.width = clip.width;
                 d.height = clip.height;
-                for (int j = 0; j < 16; j += 4) {
-                    const float w = d.transform[j + 3];
-                    d.transform[j] = 0.5f * (d.transform[j] + (x ? w : -w));
-                    d.transform[j + 1] = 0.5f * (d.transform[j + 1] + (y ? -w : w));
-                }
+                into_tile(d.transform);
             }
+            // The characters' casters, drawn by the module with the same matrix and scissor (rhi::ActorCascade).
+            auto& caster = shadow_views_[shadow_view_count_++];
+            caster.cull = shadow;
+            caster.view_proj = shadow;
+            into_tile(glm::value_ptr(caster.view_proj));
+            caster.x = x * tile + clip.x;
+            caster.y = (y + 1) * tile - clip.y - clip.height;
+            caster.width = clip.width;
+            caster.height = clip.height;
+            caster.cascade = c;
         }
         effects_.shadow_count = static_cast<std::uint32_t>(passes_.size());
-        if (effects_.shadow_count) {
+        if (effects_.shadow_count || effects_.shadow_keep || (actor_casters && shadow_view_count_)) {
             effects_.shadow_size = 2 * tile;
             atlas_shadows_ = AtlasShadows{maps, tile, camera.position, view.forward};
         }
+    }
+    // No atlas this frame: what it held is not what the next frame's cascades would keep.
+    if (!atlas_shadows_) {
+        shadow_cache_.invalidate();
+        effects_.shadow_keep = 0;
     }
     if (plane && options.quality.reflections) {
         auto reflection = glm::mat4(1.0f);
@@ -275,8 +356,22 @@ const rhi::Effects* PortableEffects::compose(
         zone.append(passes_, mirror, eye, ms, ScenePass::Reflection);
         // Even an empty-looking mirror can supply its clear colour to water.
         instances(mirror, nullptr);
+        // The fires' flames (PortableFx's draw, surface 11) from the mirrored view, as Vulkan's
+        // FireRenderer::draw_reflection, where the module draws the zone and so the mirror the water reads (zone.frag,
+        // its light a quarter): it draws them last there, cut at the water. Their quads turn about the vertical towards
+        // the eye, the same way round as towards the mirrored one.
+        if (zone.draws_itself())
+            for (const auto& d : scene) {
+                if (d.light[15] != 11.0f) continue;
+                auto& flame = passes_.emplace_back(d);
+                std::copy_n(glm::value_ptr(mirror), 16, flame.transform);
+                flame.light[15] += 16.0f;
+            }
         effects_.reflection_count = static_cast<std::uint32_t>(passes_.size()) - effects_.shadow_count;
         matrix(14, mirror);
+        // The module draws the characters' and the zone's reflections into it too (rhi::Actors::mirror, Zone::mirror),
+        // with or without the world's reflected draws.
+        mirror_view_ = MirrorView{mirror, *plane};
     }
 
     // Uniform indices match shaders/rhi_shared.glsl. Always clear the enable
@@ -333,6 +428,19 @@ const rhi::Effects* PortableEffects::compose(
         }
     scene.swap(passes_);
     return &effects_;
+}
+
+void PortableEffects::keep_shadows(bool on, std::uint64_t contents, CasterQuery casters) {
+    shadow_cache_.set_enabled(on);
+    shadow_contents_ = contents;
+    shadow_casters_ = std::move(casters);
+}
+
+std::uint32_t PortableEffects::composed_before(std::size_t index) const {
+    std::uint32_t at = prefix();
+    for (std::size_t i = 0; i < std::min(index, order_.size()); ++i)
+        if (order_[i] < blended_begin_) ++at;
+    return at;
 }
 
 void PortableEffects::atlas_shadows(SceneLighting& lighting) const {

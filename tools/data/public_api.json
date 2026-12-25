@@ -177,6 +177,7 @@
   },
   "exports": {
     "hailstone_plugin_abi": "uint32_t(void)",
+    "hailstone_plugin_emscripten": "uint32_t(void)",
     "hailstone_plugin_imgui_compatible": "int(uint32_t version,size_t io,size_t style,size_t vertex,size_t index,size_t character)",
     "hailstone_plugin_set_host": "void(const PluginHostApi*h)"
   },
@@ -267,6 +268,7 @@
     "SetGameState": "void(*)(int)",
     "ShutdownPlugin": "void(*)()",
     "hailstone_plugin_abi": "std::uint32_t(*)()",
+    "hailstone_plugin_emscripten": "std::uint32_t(*)()",
     "hailstone_plugin_hooks": "const HailstoneHooks*(*)()",
     "hailstone_plugin_imgui_compatible": "int(*)(std::uint32_t,std::size_t,std::size_t,std::size_t,std::size_t,std::size_t)",
     "hailstone_plugin_set_host": "void(*)(const PluginHostApi*)"
@@ -353,6 +355,7 @@
     "HAILSTONE_CURSOR_ORIGIN_SERVER": "2",
     "HAILSTONE_CURSOR_ORIGIN_UNKNOWN": "0",
     "HAILSTONE_DIALOG_EXPECT_CAMP_DISCONNECT": "1",
+    "HAILSTONE_EMSCRIPTEN_VERSION": "(__EMSCRIPTEN_MAJOR__*10000+__EMSCRIPTEN_MINOR__*100+__EMSCRIPTEN_TINY__)",
     "HAILSTONE_EVENT_ANY": "INT64_MIN",
     "HAILSTONE_FLAG_AA_ANY_LEVEL": "0x08",
     "HAILSTONE_FLAG_AA_TRAIN_ALL": "0x10",
@@ -418,6 +421,7 @@
     "HAILSTONE_UI_CONTRIBUTION_DISABLED": "(1u<<0)",
     "HAILSTONE_UI_FONT_EQ": "1",
     "HAILSTONE_UI_ICON_GEM": "2",
+    "HAILSTONE_UI_ICON_ITEM": "3",
     "HAILSTONE_UI_ICON_SPELL": "1",
     "HAILSTONE_UPSCALER_ABI": "1",
     "HAILSTONE_UPSCALER_DEVICE_REACTIVE": "0x1",
@@ -3330,6 +3334,7 @@
     "Text": "shared",
     "TextColored": "shared",
     "TextDisabled": "shared",
+    "TextRows": "shared",
     "TextWrapped": "shared",
     "TreeNode": "shared",
     "TreeNodeFlags.AllowOverlap": "ImGuiTreeNodeFlags_AllowOverlap",

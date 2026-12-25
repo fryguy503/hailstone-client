@@ -30,4 +30,9 @@ void main() {
     v_uv = in_uv;
     v_from_light = (models[pc.instance] * vec4(in_position, 1.0)).xyz - pc.fog_color.xyz;
     gl_Position = point_shadow_clip(v_from_light, uint(pc.camera_pos.z + 0.5), pc.camera_pos.x, pc.fog_color.w);
+#ifdef HAILSTONE_CLIP_Y_UP
+    // The Direct3D 12 module's (cmake/D3D12Shaders.cmake): its clip space has y up where Vulkan's has it down, so
+    // the face's rows land where Vulkan's do, as its readers look them up (lighting.glsl point_shadow_at).
+    gl_Position.y = -gl_Position.y;
+#endif
 }

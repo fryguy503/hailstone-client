@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 
 #include "assets/eqg_character.h"
 #include "assets/actor_model_hooks.h"
@@ -36,6 +37,7 @@
 #include "core/ini_file.h"
 #include "core/msvc_atoi.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "game/appearance_data.h"
 #include "game/race_models.h"
 
@@ -736,11 +738,13 @@ std::shared_ptr<const CharacterArchive> load_character_archive(const GameDir& ga
     for (const auto& member : out->archive->names()) {
         if (!member.ends_with(".wld")) continue;
         auto source = out->archive;
-        out->wlds.push_back(wld::WldFile::deferred([source, member, cache]() -> ImmutableFileBytes {
+        // Decoded again whenever its room is needed: the member is unpacked and hashed only the first time. The key
+        // stands for the bytes this archive's index was made from; a changed file is another archive, with its own.
+        out->wlds.push_back(wld::WldFile::deferred(stored_once(cache, [source, member] {
             auto bytes = source->read(member);
             if (!bytes) throw std::runtime_error("missing character WLD " + member);
-            return cache ? cache->store(std::move(*bytes)) : ImmutableFileBytes::owned(std::move(*bytes));
-        }, source->label() + ":" + member));
+            return std::move(*bytes);
+        }), source->label() + ":" + member));
     }
     return out;
 }
@@ -883,21 +887,26 @@ std::vector<std::string> zone_character_archives(const GameDir& game, std::strin
 
 namespace {
 
-// The resource table's rule for one more definition of `key` at `level`:
-// dropped when the name already has one at that level, otherwise it becomes
-// the one found (a later level wins). Returns whether it was taken. A name new to `levels` starts from the levels
-// `base` (the tables these go on from) has for it.
-template <typename Map, typename Levels, typename Value>
-bool add_resource(Map& map, Levels& levels, const std::type_identity_t<Levels>* base,
-                  const typename Map::key_type& key, int level,
-                  Value&& value) {
-    std::uint64_t bit = std::uint64_t{1} << (static_cast<unsigned>(level) & 63u);
-    auto [seen, fresh] = levels.try_emplace(key, 0);
-    if (fresh && base)
-        if (auto b = base->find(key); b != base->end()) seen->second = b->second;
-    if (seen->second & bit) return false;
-    seen->second |= bit;
-    map.insert_or_assign(key, std::forward<Value>(value));
+// The resource table's rule for one more definition of `key` at `level`: dropped when the name already has one at
+// that level (in these tables or `base`), otherwise it becomes the one found (a later level wins). Returns whether
+// it was taken.
+template <typename Map>
+bool add_resource(Map& map, const Map* base, const typename Map::key_type& key, int level,
+                  typename Map::mapped_type value) {
+    const auto bit =
+        static_cast<std::uint8_t>(1u << (static_cast<unsigned>(level) & unsigned{detail::kMaxResourceLevel}));
+    const auto own = map.find(key);
+    std::uint8_t seen = 0;
+    if (own != map.end())
+        seen = own->second.levels;
+    else if (base)
+        if (const auto b = base->find(key); b != base->end()) seen = b->second.levels;
+    if (seen & bit) return false; // nothing is kept: the next look at `base` says the same
+    value.levels = static_cast<std::uint8_t>(seen | bit);
+    if (own != map.end())
+        own->second = value; // the key stays the first archive's, as before
+    else
+        map.emplace(key, value);
     return true;
 }
 
@@ -982,14 +991,20 @@ void CharacterTables::add(const CharacterArchive& ca, std::size_t ai, int level,
                           std::unordered_set<std::string>* names) {
     // A zone archive's names, whether or not they win over a global one's (conservative: an entry that looked one
     // up is not shared here).
-    auto zone_name = [&](char table, const std::string& name) {
-        if (names) names->insert(table + name);
+    auto zone_name = [&](char table, std::string_view name) {
+        if (!names) return;
+        std::string key;
+        key.reserve(name.size() + 1);
+        key += table;
+        key.append(name);
+        names->insert(std::move(key));
     };
     // A bone's clip list, from base's when these tables have none yet.
-    auto clip_list = [&](const std::string& bone) -> std::vector<std::string>& {
-        auto [it, fresh] = clips_by_bone.try_emplace(bone);
+    auto clip_list = [&](std::string_view bone) -> std::vector<ClipCode>& {
+        auto [it, fresh] = clips_by_bone.try_emplace(std::string(bone));
         if (fresh && base)
-            if (auto b = base->clips_by_bone.find(bone); b != base->clips_by_bone.end()) it->second = b->second;
+            if (auto b = base->clips_by_bone.find(std::string(bone)); b != base->clips_by_bone.end())
+                it->second = b->second;
         return it->second;
     };
     for (const auto& name : ca.archive->names())
@@ -1003,7 +1018,7 @@ void CharacterTables::add(const CharacterArchive& ca, std::size_t ai, int level,
     const bool equip = label.starts_with("lgequip") || label.starts_with("frogequip");
     bool luclin_wld = is_luclin_archive(label) || label.find("_amr") != std::string::npos || equip;
     for (const auto& w : ca.wlds) {
-        w.visit_character_index([&](wld::Ref ref, std::uint32_t type, const std::string& name, const wld::TrackRef* t) {
+        w.visit_character_index([&](wld::Ref ref, std::uint32_t type, std::string_view name, const wld::TrackRef* t) {
             if (name.empty()) return;
             if (type == 0x30) {
                 (luclin_wld ? luclin_materials : other_materials).try_emplace(upper(name), FragmentLoc{&w, ref});
@@ -1019,33 +1034,31 @@ void CharacterTables::add(const CharacterArchive& ca, std::size_t ai, int level,
                 // are IT<n> actors of the lgequip archives; their numbers
                 // overlap ordinary items, so they are kept apart.
                 if (equip)
-                    add_resource(luclin_parts, part_levels, base ? &base->part_levels : nullptr, code, level,
+                    add_resource(luclin_parts, base ? &base->luclin_parts : nullptr, code, level,
                                  FragmentLoc{&w, ref});
                 else {
-                    add_resource(actors, actor_levels, base ? &base->actor_levels : nullptr, code, level,
-                                 FragmentLoc{&w, ref});
+                    add_resource(actors, base ? &base->actors : nullptr, code, level, FragmentLoc{&w, ref});
                     actor_wlds.try_emplace(std::pair{&w, code}, FragmentLoc{&w, ref});
                 }
             } else if (type == 0x36) {
-                add_resource(meshes, mesh_levels, base ? &base->mesh_levels : nullptr, upper(name), level,
-                             FragmentLoc{&w, ref});
+                add_resource(meshes, base ? &base->meshes : nullptr, upper(name), level, FragmentLoc{&w, ref});
                 zone_name('m', upper(name));
             } else if (t) {
                 zone_name('t', name);
                 if (is_clip_code(name) && name.size() > 3) zone_name('c', name.substr(3));
                 if (is_clip_code(name) && name.size() > 4) zone_name('c', name.substr(4));
-                if (!add_resource(tracks, track_levels, base ? &base->track_levels : nullptr, name, level,
+                if (!add_resource(tracks, base ? &base->tracks : nullptr, name, level,
                                   TrackLoc{&w, *t, ca.halves_long_tracks}))
                     return;
                 if (is_clip_code(name) && name.size() > 3) {
                     auto& clips = clip_list(name.substr(3));
-                    std::string code = name.substr(0, 3);
+                    ClipCode code(name.substr(0, 3));
                     if (std::find(clips.begin(), clips.end(), code) == clips.end()) clips.push_back(code);
                     // Luclin models name their takes with a fourth letter
                     // (C01A, L10B): index that reading too.
                     if (name.size() > 4 && (name[3] == 'A' || name[3] == 'B')) {
                         auto& luclin = clip_list(name.substr(4));
-                        std::string code4 = name.substr(0, 4);
+                        ClipCode code4(name.substr(0, 4));
                         if (std::find(luclin.begin(), luclin.end(), code4) == luclin.end())
                             luclin.push_back(code4);
                     }
@@ -1202,6 +1215,7 @@ std::shared_ptr<const game::AppearanceData> load_appearance_data(const GameDir& 
 }
 
 CharacterLibrary CharacterLibrary::load(const GameDir& game, std::string_view zone, bool luclin) {
+    const core::profile::Zone timed("character archives");
     auto list = open_archives(game, global_character_archives(game, luclin), long_track_archives(game, luclin));
     auto zone_list = open_archives(game, zone_character_archives(game, zone));
     std::vector<int> levels = levels_of(list, global_archive_levels(game));
@@ -1217,6 +1231,26 @@ CharacterLibrary CharacterLibrary::load(const GameDir& game, std::string_view zo
 
 std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::library_for_zone(const GameDir& game,
                                                                                std::string_view zone) {
+    auto prepared = std::exchange(prepared_, nullptr);
+    if (prepared && prepared_zone_ == lower(zone)) return prepared;
+    prepared.reset();
+    return make_library(game, zone);
+}
+
+std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::prepare(const GameDir& game, std::string_view zone) {
+    drop_prepared();
+    prepared_ = make_library(game, zone);
+    prepared_zone_ = lower(zone);
+    return prepared_;
+}
+
+void CharacterArchiveCache::drop_prepared() {
+    prepared_.reset();
+}
+
+std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::make_library(const GameDir& game,
+                                                                            std::string_view zone) {
+    const core::profile::Zone timed("character archives");
     auto memory = [](std::string_view group, const auto& archives) {
         if (auto rss = platform::resident_memory())
             log::debug("memory checkpoint: character archives {}: resident {:.2f} MiB", group, double(*rss) / (1024.0 * 1024.0));
@@ -1260,7 +1294,8 @@ std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::library_for_zone(
     memory(zone, zone_list);
     auto lib = std::make_shared<CharacterLibrary>(globals_, std::move(zone_list));
     {
-        std::lock_guard lock(*mutex_); // the last zone's library may still be in use on another thread
+        // the last zone's library may still be in use on another thread
+        const core::profile::LockGuard lock(*mutex_, "wait for the character library");
         own_->next_zone();
         shared_->next_zone();
         eqg_->next_zone(); // after the shared cache has released its cold model references
@@ -1353,29 +1388,37 @@ const CharacterLibrary::TrackLoc* CharacterLibrary::track(const std::string& nam
 
 std::optional<std::vector<std::byte>> CharacterLibrary::read_file(std::string_view name,
                                                                 std::string_view item_archive) const {
-    Lock lock(*mutex_);
-    const std::size_t* index = files().find(lower(name));
+    const core::profile::Zone timed("character file");
     // An extension item model's texture (.blp): where it came from, for the log (--verbose).
     const bool item_texture = lower(name).ends_with(".blp");
-    if (!index) {
-        if (eqg_)
-            if (auto data = eqg_->read_file(name, item_archive)) {
-                if (item_texture) log::debug("character file {}: from the EQG models", name);
-                return data;
-            }
-        if (own_)
-            if (auto data = own_->read_file(name)) {
-                if (item_texture) log::debug("character file {}: from Hailstone's own models", name);
-                return data;
-            }
-        // The textures of an extension's item models (assets/item_model_hooks.h), then of its spawn models
-        // (assets/actor_model_hooks.h).
-        if (auto data = read_extra_item_file(name)) return data;
-        return read_extra_actor_file(name);
+    // The name tables and the archives never change once the library is made, so a file of theirs is unpacked without
+    // the mutex: a crowd's textures do not wait for the models built meanwhile.
+    if (const std::size_t* index = files().find(lower(name))) {
+        if (item_texture) log::debug("character file {}: from the game's archives", name);
+        return archives_[*index]->archive->read(name);
     }
-
-    if (item_texture) log::debug("character file {}: from the game's archives", name);
-    return archives_[*index]->archive->read(name);
+    if (eqg_) {
+        // Which archive has it is looked up with the mutex; unpacking needs only the archive.
+        std::shared_ptr<const PfsArchive> archive;
+        {
+            Lock lock(*mutex_);
+            archive = eqg_->file_archive(name, item_archive);
+        }
+        if (archive) {
+            if (item_texture) log::debug("character file {}: from the EQG models", name);
+            return archive->read(name);
+        }
+    }
+    Lock lock(*mutex_);
+    if (own_)
+        if (auto data = own_->read_file(name)) {
+            if (item_texture) log::debug("character file {}: from Hailstone's own models", name);
+            return data;
+        }
+    // The textures of an extension's item models (assets/item_model_hooks.h), then of its spawn models
+    // (assets/actor_model_hooks.h).
+    if (auto data = read_extra_item_file(name)) return data;
+    return read_extra_actor_file(name);
 }
 
 bool CharacterLibrary::has_file(std::string_view name) const {
@@ -1388,6 +1431,13 @@ std::shared_ptr<const CharacterModel> CharacterLibrary::model(std::string_view c
     wld::WldFile::ReadScope wld_reads;
     std::string code = upper(code_view);
     if (auto it = cache_.find(code); it != cache_.end()) {
+        if (it->second.ahead == Ahead::Unworn) {
+            it->second.ahead = Ahead::Worn;
+            if (shared_)
+                if (auto kept = shared_->models.find(code);
+                    kept != shared_->models.end() && kept->second.value == it->second.value)
+                    kept->second.used = shared_->generation();
+        }
         CharacterLookups::note(it->second.lookups);
         return it->second.value;
     }
@@ -1425,7 +1475,51 @@ std::shared_ptr<const CharacterModel> CharacterLibrary::model(std::string_view c
     return m;
 }
 
+void CharacterLibrary::build_ahead(std::string_view code_view) const {
+    Lock lock(*mutex_);
+    const std::string code = upper(code_view);
+    if (cache_.contains(code)) return;
+    // In the shared cache it stays as the last zone left it (0: made here) until a spawn asks.
+    std::uint64_t used = 0;
+    if (shared_)
+        if (auto it = shared_->models.find(code); it != shared_->models.end()) used = it->second.used;
+    const auto built = model(code);
+    if (shared_)
+        if (auto it = shared_->models.find(code); it != shared_->models.end() && it->second.value == built)
+            it->second.used = used;
+    cache_.at(code).ahead = Ahead::Unworn;
+}
+
+CharacterLibrary::AheadUse CharacterLibrary::finish_ahead() const {
+    Lock lock(*mutex_);
+    AheadUse out;
+    std::erase_if(cache_, [&](const auto& kv) {
+        const CachedModel& cached = kv.second;
+        if (cached.ahead == Ahead::Worn) ++out.worn;
+        if (cached.ahead != Ahead::Unworn) return false;
+        ++out.unworn;
+        if (shared_)
+            if (auto it = shared_->models.find(kv.first);
+                it != shared_->models.end() && it->second.used == 0 && it->second.value == cached.value) {
+                shared_->owners.erase(cached.value.get());
+                shared_->models.erase(it);
+            }
+        return true;
+    });
+    return out;
+}
+
+std::vector<std::string> CharacterLibrary::worn_models() const {
+    Lock lock(*mutex_);
+    std::vector<std::string> out;
+    for (const auto& [code, cached] : cache_)
+        if (cached.value && cached.ahead != Ahead::Unworn) out.push_back(code);
+    std::ranges::sort(out);
+    return out;
+}
+
 CharacterModel CharacterLibrary::build(std::string_view code_view) const {
+    const core::profile::Zone timed("character model");
     Lock lock(*mutex_);
     wld::WldFile::ReadScope wld_reads;
     std::string code = upper(code_view);
@@ -1645,9 +1739,11 @@ CharacterModel CharacterLibrary::build_actor(const std::string& code, const wld:
     for (std::size_t i = 0; i < n; ++i) {
         if (const auto* codes = clips_by_bone().find(m.bone_names[i]))
             for (const auto& c : *codes)
-                if (!rival(track(c + m.bone_names[i]), owner_code(m.bone_names[i]))) own_codes.insert(c);
+                if (!rival(track(std::string(c.view()) + m.bone_names[i]), owner_code(m.bone_names[i])))
+                    own_codes.emplace(c.view());
         if (donor_names[i].empty()) continue;
-        if (const auto* codes = clips_by_bone().find(donor_names[i])) donor_codes.insert(codes->begin(), codes->end());
+        if (const auto* codes = clips_by_bone().find(donor_names[i]))
+            for (const auto& c : *codes) donor_codes.emplace(c.view());
     }
     std::set<std::string> all = own_codes;
     all.insert(donor_codes.begin(), donor_codes.end());

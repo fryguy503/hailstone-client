@@ -396,7 +396,7 @@ std::vector<std::string> Registry::complete(const Context& ctx, std::string_view
     static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
         {"Me", "character"}, {"NearestSpawn", "spawn"}, {"SpawnCount", "int"}, {"Nav", "navigation"},
         {"Cursor", "item"}, {"FindItem", "item"}, {"FindItemBank", "item"}, {"FindItemCount", "int"},
-        {"FindItemBankCount", "int"}, {"DoorTarget", "switch"}, {"LineOfSight", "bool"},
+        {"FindItemBankCount", "int"}, {"DoorTarget", "switch"}, {"ItemTarget", "grounditem"}, {"LineOfSight", "bool"},
         {"Select", "int"}, {"If", "string"}};
     std::string_view type_name = root->first;
     for (auto [name, result] : aliases)

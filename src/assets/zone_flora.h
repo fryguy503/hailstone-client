@@ -56,6 +56,7 @@
 #include "assets/eqg.h"
 #include "assets/flora.h"
 #include "assets/texture.h"
+#include "core/worker_pool.h"
 
 namespace hailstone { class GameDir; }
 
@@ -285,7 +286,8 @@ public:
               std::unordered_map<std::string, std::size_t>* by_texture = nullptr, const FloraCover& extra = {},
               bool with_land = true) const;
 
-    // A ground triangle that may grow plants (or a piece of a large one).
+    // A ground triangle that may grow plants (or a piece of a large one): put together on read from the grower's
+    // shared corners and stored pieces.
     struct Piece {
         glm::vec3 p[3];
         glm::vec2 uv[3];
@@ -333,11 +335,39 @@ std::optional<FloraDonors> open_flora_donors(const GameDir& game, std::span<cons
 // "oldkithicor/fern" that donor's alone.
 bool flora_kind_matches(std::string_view kind, std::string_view definition);
 
-// For a zone without flora of its own: takes its rules (load_zone_flora_rules), opens their donor archives from
-// `game` and sets zone.flora up to grow (ZoneFlora::grower). Returns how many tiles may grow plants (0 when the zone
-// has flora already, no rules apply, or nothing would grow: no lawn and no donor's definitions; each logged). The
-// lawn needs no donor.
+// For a zone without flora of its own: takes its rules (load_zone_flora_rules), opens their donor archives from `game`
+// and returns the flora set up to grow (ZoneFlora::grower); nullopt when the zone has flora already, no rules apply, or
+// nothing would grow (no lawn and no donor's definitions; each logged). The lawn needs no donor. Only reads the zone,
+// and the result does not refer to it.
+std::optional<ZoneFlora> make_zone_flora(const GameDir& game, const Zone& zone, const std::filesystem::path& rules_dir,
+                                         bool outdoor, const FloraExtraGround* extra = nullptr);
+// make_zone_flora put into zone.flora. Returns how many tiles may grow plants (0 when there is none to add).
 std::size_t add_zone_flora(const GameDir& game, Zone& zone, const std::filesystem::path& rules_dir, bool outdoor,
                            const FloraExtraGround* extra = nullptr);
+
+// add_zone_flora in two steps, the first on a worker thread while the rest of the zone loads. `game` and `zone` must
+// outlive this, and nothing may change the zone between start and finish. Destroying it waits for the worker. Without
+// workers finish does the work itself: nothing would be gained by doing it sooner, and the plants' memory would come on
+// top of what the zone's build holds until it ends.
+class ZoneFloraTask {
+public:
+    explicit ZoneFloraTask(core::WorkerPool* pool) : pool_(pool) {} // null: no workers
+    ZoneFloraTask(const ZoneFloraTask&) = delete;
+    ZoneFloraTask& operator=(const ZoneFloraTask&) = delete;
+
+    // Does nothing the second time.
+    void start(const GameDir& game, const Zone& zone, std::filesystem::path rules_dir, bool outdoor,
+               std::shared_ptr<const FloraExtraGround> extra);
+    bool started() const { return started_; }
+    // Waits for the plants and puts them into the zone; add_zone_flora's result. Throws what making them threw.
+    std::size_t finish(Zone& zone);
+
+private:
+    core::WorkerPool* pool_;
+    bool started_ = false;
+    std::optional<ZoneFlora> made_;
+    std::function<void()> later_; // the work, without workers
+    core::WorkerPool::Task task_; // last: its destructor waits for the worker, which writes made_
+};
 
 } // namespace hailstone::assets

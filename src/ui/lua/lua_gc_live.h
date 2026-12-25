@@ -20,4 +20,19 @@ bool gc_left_generational(lua_State* L);
 // collection, so no second one is added after it.
 void gc_full_generational(lua_State* L);
 
+// Where the collector is in its incremental cycle (lgc.c gcstate), as the spread-out major collection needs it:
+// between cycles, marking (the atomic step still to come), or sweeping.
+enum class GcPlace { kPause, kMark, kSweep };
+GcPlace gc_place(lua_State* L);
+
+// Anchors one small new live table at the head of allgc, in the registry under one fixed key, replacing the last
+// anchor. The host's incremental cycle leaves the collector stopped between its steps, so the frames' draws put new
+// (dead by the atomic step) objects at the head of allgc; lgc.c entersweep calls sweeptolive, which frees from the
+// head until the first live object, and without a live anchor that is the whole dead prefix in one pause. Protected:
+// if its allocation fails (or there is no stack room) this frame goes without an anchor.
+void gc_anchor(lua_State* L);
+
+// Removes the anchor from the registry (the cycle ended or was finished at once).
+void gc_remove_anchor(lua_State* L);
+
 } // namespace hailstone::ui::lua

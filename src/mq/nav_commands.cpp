@@ -280,7 +280,49 @@ void add_nav_commands(plugin::Hooks& h, plugin::Hooks::Owner owner, const Comman
                 started(nav->go_to_door(door->id, click), door->name);
                 return;
             }
-            if (iequals(sub, "item") || iequals(sub, "waypoint") || iequals(sub, "wp") || iequals(sub, "recordwaypoint")) {
+            if (iequals(sub, "item")) {
+                bool click = !w.empty() && iequals(w.back(), "click");
+                if (click) w.pop_back();
+                if (click && (plugin::caller_caps() & plugin::kCapActions) == 0) {
+                    out(std::format("{}: /nav item ... click needs the server's 'actions' permission",
+                                    plugin::caller_name()));
+                    return;
+                }
+                const game::GroundObject* item = nullptr;
+                if (w.size() >= 3 && iequals(w[1], "id")) {
+                    if (auto id = id_number<std::uint32_t>(w, 2))
+                        for (const game::GroundObject& o : conn->ground_objects())
+                            if (o.type == 1 && o.drop_id == *id) { item = &o; break; }
+                } else if (w.size() >= 2) {
+                    std::string name = join(w, 1);
+                    float best = 1e30f;
+                    glm::vec3 at = spawn_position(*me);
+                    for (const game::GroundObject& o : conn->ground_objects()) {
+                        if (o.type != 1 || !icontains(o.name, name)) continue;
+                        float dd = glm::distance(o.position, at);
+                        if (!item || dd < best) { item = &o; best = dd; }
+                    }
+                } else if (auto target = conn->item_target()) {
+                    for (const game::GroundObject& o : conn->ground_objects())
+                        if (o.type == 1 && o.drop_id == *target) { item = &o; break; }
+                } else {
+                    // Nearest ground item, as a bare /itemtarget picks one.
+                    float best = 1e30f;
+                    glm::vec3 at = spawn_position(*me);
+                    for (const game::GroundObject& o : conn->ground_objects()) {
+                        if (o.type != 1) continue;
+                        float dd = glm::distance(o.position, at);
+                        if (!item || dd < best) { item = &o; best = dd; }
+                    }
+                }
+                if (!item) {
+                    error("No such ground item.");
+                    return;
+                }
+                started(nav->go_to_item(item->drop_id, click), item->name);
+                return;
+            }
+            if (iequals(sub, "waypoint") || iequals(sub, "wp") || iequals(sub, "recordwaypoint")) {
                 out("/nav " + sub + " is not supported yet.");
                 return;
             }

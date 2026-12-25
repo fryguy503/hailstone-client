@@ -35,6 +35,8 @@ struct SceneServices {
     const ui::SceneServices& (*ui)();
     decltype(&render::load_upscaler_setting) load_upscaler_setting;
     decltype(&render::zone_render_options) zone_render_options;
+    decltype(&ZoneRenderer::device_inputs) zone_device_inputs;
+    ZoneRenderer::Prepare prepare_zone;
     decltype(&render::sync_point_shadows) sync_point_shadows;
     decltype(&render::apply_point_shadows) apply_point_shadows;
     decltype(&render::plan_point_shadows) plan_point_shadows;
@@ -68,6 +70,9 @@ struct SceneServices {
         const assets::Zone& zone, const Path& shaders) const = 0;
     virtual std::unique_ptr<ZoneRenderer> create(std::type_identity<ZoneRenderer>, VkContext& vk,
         const assets::Zone& zone, const Path& shaders, const ZoneRenderOptions& options = {}) const = 0;
+    // From what prepare_zone built on any thread.
+    virtual std::unique_ptr<ZoneRenderer> create(std::type_identity<ZoneRenderer>, VkContext& vk,
+        ZoneRenderer::PreparedPtr prepared, const Path& shaders) const = 0;
     virtual std::unique_ptr<ParticleRenderer> create(std::type_identity<ParticleRenderer>, VkContext& vk,
         const GameDir& game, const Path& shaders, bool scene = true) const = 0;
 

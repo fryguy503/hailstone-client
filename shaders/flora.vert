@@ -25,6 +25,13 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
     vec4 pushers[8]; // xyz a foot, w how far round it the plants bend
 } frame;
 
+#ifndef HAILSTONE_NO_LAMP_SHADOWS // the Direct3D 12 and OpenGL modules have no light shadow cubes
+layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map; // the lights' cubes (render/point_shadows.h)
+vec3 point_shadow_data(int entry) {
+    return vec3(lighting.point_shadow_slot[entry].xy, lighting.point_shadow_light[entry].w);
+}
+#endif
+
 layout(location = 0) in vec4 i_position_turn; // xyz the foot, w the turn (radians)
 layout(location = 1) in vec4 i_size;          // x width, y height, z the sway's reach (of the height), w its period
 layout(location = 2) in uint i_color;         // the ground's colour (RGBA8, 0x80 neutral) for *INHERITVERTEXCOLOR
@@ -46,8 +53,10 @@ layout(location = 7) out vec4 v_then;  // and the last frame's
 
 void main() {
     const vec2 corners[6] = vec2[6](vec2(-1, 0), vec2(1, 0), vec2(1, 1), vec2(-1, 0), vec2(1, 1), vec2(-1, 1));
-    int quad = gl_VertexIndex / 6;
-    vec2 c = corners[gl_VertexIndex % 6];
+    // Unsigned: the index is never negative, and Direct3D's compiler warns of a signed divide (X3556).
+    uint index = uint(gl_VertexIndex);
+    int quad = int(index / 6u);
+    vec2 c = corners[index % 6u];
     bool crossed = (i_flags & 0x800u) != 0u;
     if (quad == 1 && !crossed) c = vec2(0.0); // a single quad: the second collapses
     float turn = i_position_turn.w + float(quad) * 1.5707963;
@@ -99,9 +108,16 @@ void main() {
                      to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
         int count = int(lighting.params.y + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
-        for (int i = 0; i < count; ++i)
-            add_scene_light(light, carried_sum, carried_top, lighting.carried, i,
-                            point_light_modern(lighting.lights[i], p, up, 0.5));
+#ifndef HAILSTONE_NO_LAMP_SHADOWS
+        float shadow_share = plant_shadow_share(distance(foot, lighting.camera.xyz));
+#endif
+        for (int i = 0; i < count; ++i) {
+            vec3 c = point_light_modern(lighting.lights[i], p, up, 0.5);
+#ifndef HAILSTONE_NO_LAMP_SHADOWS
+            c = plant_shadowed_light(c, point_map, lighting.point_shadow_params, lighting.lights[i], foot, shadow_share);
+#endif
+            add_scene_light(light, carried_sum, carried_top, lighting.carried, i, c);
+        }
         light += carried_light_total(carried_sum, carried_top, lighting.carried);
         v_light = light;
     } else {

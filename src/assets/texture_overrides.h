@@ -91,6 +91,10 @@ private:
 // The process's overrides (the client's and the viewer's).
 TextureOverrides& texture_overrides();
 
+// Whether decode_texture_map can find any map: only a texture pack has them, and only with material maps on. When not,
+// a caller can spare itself reading the game's file for it.
+bool texture_maps_possible();
+
 // hailstone.ini display.texture_folder, a texture pack: a folder name under `packs` (the data folder's textures/,
 // platform::textures_dir()), empty for the pack "default", "off" for none, or an absolute path to any folder.
 std::filesystem::path texture_folder_setting(std::string_view value, const std::filesystem::path& packs);

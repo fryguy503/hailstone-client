@@ -6,6 +6,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "core/gpu_memory.h"
 #include "game/coords.h"
 #include "game/view_distance.h"
 #include "game/world_state.h"
@@ -56,6 +57,7 @@ glm::vec4 spawn_color(const game::Spawn& s) {
 } // namespace
 
 SpawnRenderer::SpawnRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : SpawnRenderer(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     vk_.check_device("SpawnRenderer construction");
     auto box = make_box();
     UploadBatch upload(vk_);

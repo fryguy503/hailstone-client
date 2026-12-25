@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/frame_sections.h"
+#include "core/profile.h"
 #include "core/ui_revision.h"
 #include "ui/lua/lua_host.h"
 #include "ui/lua/window_replay.h"
@@ -25,13 +26,14 @@
 #include "render/actor_renderer.h"
 #include "render/object_renderer.h"
 #include "render/display.h"
+#include "render/renderer.h"
 #include "render/zone_renderer.h"
 
 namespace hailstone::app {
 
 namespace {
 
-constexpr const char* kPhaseNames[] = {"Sleep (--max-fps)", "Update", "UI", "Prepare", "Wait (GPU / vsync)",
+constexpr const char* kPhaseNames[] = {"Sleep (--max-fps)", "Update", "UI", "Prepare", "Begin frame",
                                        "Record", "Present"};
 static_assert(std::size(kPhaseNames) == static_cast<std::size_t>(FramePhase::Count));
 
@@ -61,8 +63,14 @@ constexpr ImGuiTableFlags kTable = ImGuiTableFlags_RowBg | ImGuiTableFlags_Sizin
 } // namespace
 
 bool is_hitch(float frame_ms, float typical_ms) {
-    // Twenty milliseconds at least: below that a slow frame is not seen at 60 Hz.
-    return typical_ms > 0.0f && frame_ms >= std::max(20.0f, typical_ms * 2.5f);
+    // Half as long again as the typical frame, ten milliseconds at least: at 144 Hz a frame that misses one refresh
+    // (13.9 ms) shows as a stutter, and a frame-rate overlay's 1% low counts it.
+    return typical_ms > 0.0f && frame_ms >= std::max(kHitchFloorMs, typical_ms * kHitchScale);
+}
+
+bool is_held_hitch(float frame_ms, float slept_ms, float held_ms, float typical_ms) {
+    const float late = frame_ms - std::min(slept_ms, held_ms);
+    return late > held_ms && is_hitch(late, typical_ms > 0.0f ? typical_ms : held_ms);
 }
 
 bool HitchBaseline::add(float frame_ms) {
@@ -76,6 +84,135 @@ bool HitchBaseline::add(float frame_ms) {
     run = 0;
     typical_ms = typical_ms > 0.0f ? typical_ms * 0.95f + frame_ms * 0.05f : frame_ms;
     return false;
+}
+
+std::vector<std::string> perf_report_lines(const PerfReport& r) {
+    std::vector<std::string> lines;
+    char buf[256];
+    const auto line = [&](const char* format, auto... args) {
+        std::snprintf(buf, sizeof buf, format, args...);
+        lines.emplace_back(buf);
+    };
+    line("renderer %s, zone %s, %zu spawns", r.renderer.empty() ? "?" : r.renderer.c_str(),
+         r.zone.empty() ? "none" : r.zone.c_str(), r.spawns);
+    if (r.frame_ms.empty()) {
+        lines.emplace_back("no frames measured yet");
+        return lines;
+    }
+    const auto n = r.frame_ms.size();
+    std::vector<float> sorted = r.frame_ms;
+    std::sort(sorted.begin(), sorted.end());
+    const float sum = std::accumulate(sorted.begin(), sorted.end(), 0.0f);
+    const float avg = sum / static_cast<float>(n);
+    const std::size_t worst = std::max<std::size_t>(1, n / 100);
+    const float worst_avg =
+        std::accumulate(sorted.end() - static_cast<std::ptrdiff_t>(worst), sorted.end(), 0.0f) / static_cast<float>(worst);
+    const auto fps = [](float ms) { return static_cast<double>(ms > 0.0f ? 1000.0f / ms : 0.0f); };
+    line("%zu frames: %.1f FPS average (%.2f ms), 1%% low %.1f FPS; frame times p50 %.2f, p99 %.2f, slowest %.2f ms", n,
+         fps(avg), static_cast<double>(avg), fps(worst_avg), static_cast<double>(sorted[n / 2]),
+         static_cast<double>(sorted[std::min(n - 1, n * 99 / 100)]), static_cast<double>(sorted.back()));
+    PhaseTimes total{}, slowest{};
+    float other_total = 0.0f, other_slowest = 0.0f;
+    const auto frames = std::min(n, r.phases.size());
+    for (std::size_t f = 0; f < frames; ++f) {
+        float marked = 0.0f;
+        for (std::size_t p = 0; p < kFramePhases; ++p) {
+            total[p] += r.phases[f][p];
+            slowest[p] = std::max(slowest[p], r.phases[f][p]);
+            marked += r.phases[f][p];
+        }
+        const float other = std::max(0.0f, r.frame_ms[n - frames + f] - marked);
+        other_total += other;
+        other_slowest = std::max(other_slowest, other);
+    }
+    if (frames) {
+        lines.emplace_back("phases, ms a frame (average / slowest):");
+        for (std::size_t p = 0; p < kFramePhases; ++p)
+            line("  %s: %.3f / %.3f", kPhaseNames[p], static_cast<double>(total[p] / static_cast<float>(frames)),
+                 static_cast<double>(slowest[p]));
+        line("  other: %.3f / %.3f", static_cast<double>(other_total / static_cast<float>(frames)),
+             static_cast<double>(other_slowest));
+    }
+    const auto rows = [&](const char* title, const std::vector<SectionAverages::Row>& list) {
+        if (list.empty()) return;
+        line("%s over the last %zu frames, ms (average / slowest, frames it ran in):", title, r.section_frames);
+        for (const auto& row : list)
+            line("  %s: %.3f / %.3f, %zu", row.name, static_cast<double>(row.avg_ms), static_cast<double>(row.max_ms),
+                 row.frames);
+    };
+    rows("frame sections", r.sections);
+    rows("GPU passes", r.gpu_sections);
+    return lines;
+}
+
+std::vector<std::string> present_report_lines(const render::PresentStats& p) {
+    std::vector<std::string> lines;
+    char buf[256];
+    if (!p.presents) {
+        lines.emplace_back("presents since the last dump: none timed");
+        return lines;
+    }
+    const auto ms_of = [](std::size_t bucket) {
+        return bucket + 1 == render::PresentStats::kBuckets ? 50.0 : (static_cast<double>(bucket) + 0.5) / 10.0;
+    };
+    // The slowest 1% of intervals, from the top bucket down.
+    const std::uint64_t worst = std::max<std::uint64_t>(1, p.presents / 100);
+    std::uint64_t left = worst;
+    double worst_sum = 0.0;
+    for (std::size_t b = render::PresentStats::kBuckets; b-- > 0 && left;) {
+        const std::uint64_t take = std::min<std::uint64_t>(left, p.intervals[b]);
+        worst_sum += static_cast<double>(take) * ms_of(b);
+        left -= take;
+    }
+    std::uint64_t below = 0, over_10 = 0;
+    double p99 = 0.0;
+    for (std::size_t b = 0; b < render::PresentStats::kBuckets; ++b) {
+        below += p.intervals[b];
+        if (!p99 && below * 100 >= p.presents * 99) p99 = ms_of(b);
+        if (b >= 100) over_10 += p.intervals[b];
+    }
+    const double average = p.total_ms / static_cast<double>(p.presents);
+    const double worst_avg = worst_sum / static_cast<double>(worst);
+    std::snprintf(buf, sizeof buf,
+                  "presents since the last dump: %llu over %.1f s, %.1f FPS average, 1%% low %.1f FPS; intervals p99 "
+                  "%.2f ms, slowest %.2f ms, %llu of 10 ms or more",
+                  static_cast<unsigned long long>(p.presents), p.total_ms / 1000.0, 1000.0 / average,
+                  worst_avg > 0.0 ? 1000.0 / worst_avg : 0.0, p99, static_cast<double>(p.slowest_ms),
+                  static_cast<unsigned long long>(over_10));
+    lines.emplace_back(buf);
+    std::snprintf(buf, sizeof buf,
+                  "  shown for more than one refresh: %llu (most %.2f refreshes); the GPU's slowest frame %.2f ms",
+                  static_cast<unsigned long long>(p.held), static_cast<double>(p.most_refreshes),
+                  static_cast<double>(p.gpu_slowest_ms));
+    lines.emplace_back(buf);
+    if (p.slow_count) {
+        lines.emplace_back("  the slowest presents, ms (interval: wait for GPU, prepare, record, execute and present; GPU "
+                           "frame; refreshes):");
+        for (std::size_t i = 0; i < p.slow_count; ++i) {
+            const auto& s = p.slowest[i];
+            std::snprintf(buf, sizeof buf, "    %.2f: %.2f, %.2f, %.2f, %.2f; %.2f; %.2f", static_cast<double>(s.interval),
+                          static_cast<double>(s.wait), static_cast<double>(s.prepare), static_cast<double>(s.record),
+                          static_cast<double>(s.present), static_cast<double>(s.gpu), static_cast<double>(s.refreshes));
+            lines.emplace_back(buf);
+        }
+    }
+    return lines;
+}
+
+std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, std::size_t spawns) const {
+    PerfReport r;
+    r.renderer = std::move(renderer);
+    r.zone = std::move(zone);
+    r.spawns = spawns;
+    for (std::size_t i = 0; i < count_; ++i) {
+        const auto at = (head_ + kFrames - count_ + i) % kFrames;
+        r.frame_ms.push_back(frame_ms_[at]);
+        r.phases.push_back(phase_ms_[at]);
+    }
+    r.sections = sections_.rows();
+    r.gpu_sections = gpu_sections_.rows();
+    r.section_frames = sections_.frames();
+    return perf_report_lines(r);
 }
 
 std::string hitch_text(float frame_ms, float typical_ms, const PhaseTimes& phases,
@@ -213,6 +350,7 @@ FrameRates frame_rates(const std::vector<float>& ms, const std::vector<render::F
 }
 
 void PerfUi::begin_frame() {
+    core::profile::frame_mark();
     auto now = clock_();
     // Measure the cadence of real presents, including elapsed time on skipped iterations. The HUD's cadence
     // remains independent of the performance window's Pause button and of generated images.
@@ -237,7 +375,9 @@ void PerfUi::begin_frame() {
         core::frame_sections::take_into(taken_sections_);
         core::frame_sections::take_bytes_into(taken_bytes_);
         const float typical = baseline_.typical_ms;
-        if (baseline_.add(frame) && log_hitches_)
+        const float slept = current_[static_cast<std::size_t>(FramePhase::Sleep)];
+        const bool hitch = held_ms_ > 0.0f ? is_held_hitch(frame, slept, held_ms_, typical) : baseline_.add(frame);
+        if (hitch && log_hitches_)
             log::info("perf: {}", hitch_text(frame, typical, current_, taken_sections_));
         if (!paused_) {
             frame_ms_[head_] = frame;
@@ -250,6 +390,7 @@ void PerfUi::begin_frame() {
     }
     current_.fill(0.0f);
     current_outcome_ = {};
+    held_ms_ = 0.0f;
     frame_start_ = last_mark_ = now;
 }
 
@@ -490,9 +631,9 @@ void PerfUi::draw(const PerfInputs& in) {
     ImGui::SameLine();
     ImGui::Checkbox("Log hitches", &log_hitches_);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Write each frame of %.0f ms or more (2.5 times the typical frame, 20 ms at least)\n"
+        ImGui::SetTooltip("Write each frame of %.1f ms or more (1.5 times the typical frame, 10 ms at least)\n"
                           "to the log with where its time went.",
-                          static_cast<double>(std::max(20.0f, baseline_.typical_ms * 2.5f)));
+                          static_cast<double>(std::max(kHitchFloorMs, baseline_.typical_ms * kHitchScale)));
 
     if ((fg.requested || fg.active) &&
         ImGui::CollapsingHeader("Frame generation", ImGuiTreeNodeFlags_DefaultOpen) &&
@@ -572,7 +713,17 @@ void PerfUi::draw(const PerfInputs& in) {
                       std::max(0.0f, frame_ms_[slowest] - worst_marked));
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("A large Wait means the GPU (or vsync) sets the pace; large Update/UI/Record, the CPU.");
+        ImGui::PushTextWrapPos(0.0f);
+        if (in.gpu && !in.gpu->portable()) {
+            const auto scene = in.gpu->scene_extent();
+            const auto output = in.gpu->swapchain_extent();
+            ImGui::TextDisabled("Scene %ux%u, %ux MSAA. Output %ux%u, %s.", scene.width, scene.height,
+                                in.gpu->scene_samples(), output.width, output.height, fg.present_mode);
+            ImGui::TextDisabled("Begin frame includes setup. See Frame sections for time spent waiting for "
+                                "earlier GPU work (Frame fence) and a display buffer (Acquire image).");
+        } else if (in.gpu)
+            ImGui::TextDisabled("Begin frame checks the window size and can wait for the display. Present includes drawing the recorded scene.");
+        ImGui::PopTextWrapPos();
         ImGui::TextDisabled("slowest: the %.1f ms frame of the last %zu.", static_cast<double>(frame_ms_[slowest]),
                             count_);
     }
@@ -667,13 +818,14 @@ void PerfUi::draw(const PerfInputs& in) {
         ImGui::TextDisabled("KB/frame: what the Lua state allocated in it, most of it garbage for the collector.");
     }
 
-    // The GPU's time in each pass (VkContext::gpu_mark), a frame or two behind: where a GPU-bound Wait goes.
     hud_section(in);
 
+    // The GPU's time in each pass (VkContext::gpu_mark), a frame or two behind.
     if (ImGui::CollapsingHeader("GPU passes (avg of the last 60 frames, and the slowest)")) {
+        const bool frame_only = in.gpu && !in.gpu->timestamp_capable() && gpu_sections_.frames() > 0;
         if (gpu_sections_.frames() == 0) {
-            ImGui::TextDisabled(in.gpu && in.gpu->timestamp_capable() ? "No frames timed yet."
-                                                                      : "This GPU cannot time its passes.");
+            ImGui::TextDisabled(in.gpu && !in.gpu->portable() ? "No GPU timings received yet."
+                                                              : "GPU timings are unavailable on this renderer.");
         } else if (ImGui::BeginTable("gpu passes", 3, kTable)) {
             ImGui::TableSetupColumn("Pass");
             ImGui::TableSetupColumn("avg ms", ImGuiTableColumnFlags_WidthFixed, 60.0f);
@@ -690,14 +842,23 @@ void PerfUi::draw(const PerfInputs& in) {
                 ImGui::TableSetColumnIndex(2);
                 ImGui::Text("%.3f", static_cast<double>(r.max_ms));
             }
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextDisabled("total");
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextDisabled("%.3f", static_cast<double>(total));
+            if (!frame_only) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("total");
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextDisabled("%.3f", static_cast<double>(total));
+            }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Each pass is the GPU time since the one before it; the first holds the frame's uploads.");
+        ImGui::PushTextWrapPos(0.0f);
+        if (frame_only)
+            ImGui::TextDisabled("Metal measures elapsed GPU time for the frame command buffer. "
+                                "Waiting for a drawable and presenting it happen separately.");
+        else if (gpu_sections_.frames())
+            ImGui::TextDisabled("Each pass measures GPU time since the previous timestamp. "
+                                "The first includes the frame's uploads.");
+        ImGui::PopTextWrapPos();
     }
 
     if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen) && ImGui::BeginTable("render", 2, kTable)) {
@@ -709,8 +870,8 @@ void PerfUi::draw(const PerfInputs& in) {
             row("Objects", "%zu prepared, %zu over limit (%zu in view)", in.objects->prepared, in.objects->dropped,
                 in.objects->dropped_visible);
         if (in.actors) {
-            row("Actors", "%zu instances (%zu not posed), %zu draws, %.2f ms CPU", in.actors->instances,
-                in.actors->unposed, in.actors->draws, in.actors->cpu_ms);
+            row("Actors", "%zu instances (%zu not posed, %zu hidden), %zu draws, %.2f ms CPU", in.actors->instances,
+                in.actors->unposed, in.actors->hidden, in.actors->draws, in.actors->cpu_ms);
             row("  models", "%zu uploaded, %zu textures (%zu missing)", in.actors->models, in.actors->textures,
                 in.actors->missing_textures);
             const auto& lookups = in.actors->model_lookups;
@@ -731,9 +892,10 @@ void PerfUi::draw(const PerfInputs& in) {
         if (in.shared_files) {
             const auto cache = in.shared_files->stats();
             row("Shared asset backing", "%s", bytes_text(static_cast<double>(cache.mapped_bytes)).c_str());
-            row("Shared asset loads", "%llu hits, %llu built, %llu private fallbacks, %llu evicted",
+            row("Shared asset loads", "%llu hits, %llu built, %llu private fallbacks, %llu evicted, %llu hashed",
                 static_cast<unsigned long long>(cache.hits), static_cast<unsigned long long>(cache.builds),
-                static_cast<unsigned long long>(cache.fallbacks), static_cast<unsigned long long>(cache.evictions));
+                static_cast<unsigned long long>(cache.fallbacks), static_cast<unsigned long long>(cache.evictions),
+                static_cast<unsigned long long>(cache.hashes));
         }
         if (in.gpu) {
             row("GPU", "%s", in.gpu->gpu_name().c_str());

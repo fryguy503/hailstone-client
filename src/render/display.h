@@ -32,6 +32,11 @@ struct FrameTarget {
     const rhi::Effects* effects = nullptr;
     const rhi::Rings* rings = nullptr; // the target rings (render/target_ring.h), borrowed until presented
     const rhi::Flora* flora = nullptr; // the flora (render/portable_flora.h), borrowed until presented
+    const rhi::Actors* actors = nullptr; // the characters (render/portable_actors.h), borrowed until presented
+    const rhi::Zone* zone = nullptr;     // the zone (render/zone_draw_plan.h), borrowed until presented
+    const rhi::Objects* objects = nullptr; // the world's objects (render/object_plan.h), borrowed until presented
+    const rhi::Particles* particles = nullptr; // the particle layers' streams (render/particle_build.h), borrowed
+    rhi::Hud hud{}; // the HUD kept between repaints (ui::ImGuiLayer::render), with a module that caches it
     float clear[4]{0, 0, 0, 1};
 };
 
@@ -66,6 +71,9 @@ public:
     void set_vsync(Vsync mode);
     Vsync vsync() const;
     void set_scene_options(const SceneOptions& options, const std::filesystem::path& shaders);
+    // Whether the modern lighting needs the sun's shadow map in the zone in play (render/sun_shadow_need.h); outside
+    // a recorded frame. Nothing for a portable renderer, which keeps its own.
+    void need_sun_shadow_map(bool needed);
     const SceneOptions& scene_options() const;
     const UpscalerProvider* upscaler_provider() const;
     const UpscalerProvider* active_upscaler_provider() const;
@@ -80,6 +88,8 @@ public:
     std::uint64_t gpu_sections_serial() const;
     std::uint64_t frames_begun() const;
     Extent swapchain_extent() const;
+    Extent scene_extent() const;
+    std::uint32_t scene_samples() const;
     Extent swapchain_made_for() const;
     ViewRect active_scene_rect() const;
     void set_scene_rect(ViewRect rect);

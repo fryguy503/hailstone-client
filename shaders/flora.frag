@@ -9,7 +9,9 @@
 // the roots, into the haze. Classic: the scene's one light.
 
 #include "lighting.glsl"
+#ifndef HAILSTONE_OPENGL
 #include "coverage.glsl"
+#endif
 
 // render/scene_lighting.h SceneLighting.
 layout(std430, set = 0, binding = 0) readonly buffer Lighting {
@@ -28,12 +30,16 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
 layout(set = 0, binding = 2) uniform texture2D flora_images[HAILSTONE_FLORA_TEXTURES];
 layout(set = 0, binding = 3) uniform sampler flora_sampler;
 #define FLORA_TEXTURE(slot, uv) texture(sampler2D(flora_images[nonuniformEXT(slot)], flora_sampler), uv)
+#elif defined(HAILSTONE_OPENGL)
+// The OpenGL module draws one picture's plants at a time: its shaders cannot choose a texture by number.
+uniform sampler2D picture;
+#define FLORA_TEXTURE(slot, uv) texture(picture, uv)
 #else
 layout(set = 0, binding = 2) uniform sampler2D textures[];
 #define FLORA_TEXTURE(slot, uv) texture(textures[nonuniformEXT(slot)], uv)
 #endif
 
-layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
+#include "blade_shadow.glsl"
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_light;
@@ -54,20 +60,6 @@ layout(location = 1) out vec2 o_motion; // the plants' own motion in the wind (r
 #include "motion.glsl"
 #endif
 
-// The sun's shadow at a blade: shadow_visibility's cascade and fade with one hardware-filtered comparison (grass is
-// small and drawn by the thousand; its 3 x 3 grid would cost nine).
-float blade_shadow(vec3 p) {
-    if (lighting.shadow_params.x < 0.5) return 1.0;
-    vec4 splits = lighting.shadow_splits;
-    float depth = dot(p - lighting.shadow_origin.xyz, lighting.shadow_forward.xyz);
-    int c = depth < splits.x ? 0 : depth < splits.y ? 1 : depth < splits.z ? 2 : depth < splits.w ? 3 : 4;
-    if (c > 3) return 1.0;
-    vec4 s = lighting.shadow_view_proj[c] * vec4(p + vec3(0.0, 0.0, lighting.shadow_texel[c] * 1.5), 1.0);
-    vec3 q = s.xyz / s.w;
-    float lit = texture(shadow_map, vec4(q.xy * 0.5 + 0.5, float(c), q.z));
-    return mix(lit, 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
-}
-
 void main() {
 #ifdef HAILSTONE_SCENE_MOTION
     o_motion = motion_uv(v_now, v_then);
@@ -79,10 +71,14 @@ void main() {
     vec4 c = FLORA_TEXTURE(v_texture, v_uv);
     // Thin silhouettes get fractional coverage rather than flickering between
     // fully opaque and absent as the wind moves a blade across a pixel.
+#ifdef HAILSTONE_OPENGL
+    if (c.a < 0.5) discard; // one sample a pixel, and no sample mask in GLSL 3.30
+#else
     gl_SampleMask[0] = -1;
     if (frame.params.y > 1.0) {
         gl_SampleMask[0] = coverage_sample_mask(alpha_coverage(c.a, 0.5), gl_FragCoord.xy, int(frame.params.y));
     } else if (c.a < 0.5) discard;
+#endif
     vec3 albedo = to_linear(c.rgb) * v_tint;
     if (frame.classic.w < 0.5) {
         o_color = vec4(classic_output(albedo * v_light), 1.0);

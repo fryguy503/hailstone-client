@@ -3,7 +3,7 @@
 // One HTTP(S) GET, for the updater (app/updater.h): the system's own HTTPS, so Hailstone ships no TLS library and
 // uses the system's certificates. Windows: WinHTTP. Linux and macOS: the system's libcurl, loaded at run time
 // (libcurl.so.4, /usr/lib/libcurl.4.dylib); without it there is no fetching (http_available() says why) and the
-// client goes on without updates.
+// client goes on without updates. A browser: the gateway that serves the page, https and GitHub alone (docs/web.md).
 
 #include <cstddef>
 #include <cstdint>

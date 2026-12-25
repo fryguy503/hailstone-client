@@ -72,12 +72,16 @@ void ClientApp::recover_device() {
 }
 
 GraphicsApply ClientApp::graphics_apply_now() const {
-    if (display_.portable() || !graphics_at_start_) return GraphicsApply::None; // it takes them at the next start
-    return graphics_apply_state(*graphics_at_start_, restart_graphics(config_, render::kMaxMsaa), safe_graphics_);
+    if (!graphics_at_start_) return GraphicsApply::None;
+    const auto saved = restart_graphics(config_, render::kMaxMsaa);
+    // A renderer module (Direct3D 12, OpenGL) is made again the same way (Display::recreate restarts it and it puts back
+    // what it holds), but takes neither ray-traced light nor an upscaler add-on: a change in those alone is none.
+    if (display_.portable()) return graphics_apply_state(portable_graphics(*graphics_at_start_),
+                                                         portable_graphics(saved), safe_graphics_);
+    return graphics_apply_state(*graphics_at_start_, saved, safe_graphics_);
 }
 
 bool ClientApp::request_graphics_apply() {
-    if (display_.portable()) return false;
     if (graphics_apply_requested_ || display_.device_lost() || graphics_apply_now() != GraphicsApply::Ready) return false;
     const auto next = restart_graphics(config_, render::kMaxMsaa);
     if (const auto problem = proposed_upscaler_problem(next.provider); !problem.empty()) {

@@ -1,4 +1,5 @@
 #include "platform/shared_file.h"
+#include "platform/file_lock.h"
 
 #include <algorithm>
 #include <atomic>
@@ -27,7 +28,6 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
-#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -213,6 +213,9 @@ bool private_group_of_owner(uid_t uid, gid_t gid) {
 bool directory_at(const std::filesystem::path& path, bool private_leaf) {
     struct stat info{};
     if (::lstat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return false;
+#ifdef __EMSCRIPTEN__
+    return true; // a browser's storage is this page's alone, and the modes it shows are made up
+#endif
     if (private_leaf) return info.st_uid == ::geteuid() && (info.st_mode & 0077) == 0;
     // Root-owned ancestors and sticky temp directories are normal. An arbitrary writable ancestor is not.
     if (info.st_uid != ::geteuid() && info.st_uid != 0) return false;
@@ -363,7 +366,7 @@ std::optional<ScopedFileLock> ScopedFileLock::try_acquire(const std::filesystem:
     struct stat info{};
     if (::fstat(file, &info) != 0 || !S_ISREG(info.st_mode)) return std::nullopt;
     if (priv && (info.st_uid != ::geteuid() || (info.st_mode & 0077) != 0)) return std::nullopt;
-    if (::flock(file, (mode == FileLockMode::Exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) return std::nullopt;
+    if (lock_open_file(file, (mode == FileLockMode::Exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) return std::nullopt;
 #endif
     return result;
 }

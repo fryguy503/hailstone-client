@@ -1,5 +1,6 @@
 #include "render/scene_recorder.h"
 
+#include "core/profile.h"
 #include "core/worker_pool.h"
 #include "render/debug_labels.h"
 #include "render/vk_util.h"
@@ -111,8 +112,11 @@ void SceneRecorder::record(const FrameInfo& frame) {
             do {
                 targets_[target].state(q.cmd);
                 const char* name = jobs_[j].label;
+                const core::profile::Zone zone(name ? name : "scene job");
                 if (name) begin_debug_label(q.cmd, name);
+                const int counted = vk_.pass_counters().begin_part(q.cmd, name ? name : targets_[target].pass);
                 jobs_[j].job(own);
+                vk_.pass_counters().end_part(q.cmd, counted);
                 if (name) end_debug_label(q.cmd);
             } while (lanes_.continues(++j));
             vk_check(vkEndCommandBuffer(q.cmd), "vkEndCommandBuffer (scene)");

@@ -224,6 +224,8 @@ bool contains_legacy_digest(std::string_view digests, const Sha256Digest& hash) 
 constexpr const char* kExt = ".dll";
 #elif defined(__APPLE__)
 constexpr const char* kExt = ".dylib";
+#elif defined(__EMSCRIPTEN__)
+constexpr const char* kExt = ".wasm";
 #else
 constexpr const char* kExt = ".so";
 #endif
@@ -499,6 +501,7 @@ struct Loaded {
     net::AppPacket* current_packet = nullptr;
     CallbackProfile profile;
     int busy = 0;              // inside one of its callbacks
+    int saying = 0;            // inside a line of the client's about it (notice)
     // Its own bulk buffer (acquire_bulk_buffer): HS_BULK_BUFFER_SIZE bytes, made at its first acquire, never zeroed,
     // freed with it. bulk_held_at is the callback depth (busy) it was acquired at, 0 while not held: a release in a
     // deeper (nested) callback leaves it held, and it goes back when the callback it was acquired in returns (Busy).
@@ -537,14 +540,28 @@ struct Loaded {
     bool can(std::uint32_t cap) const { return (caps & cap) == cap; }
     // Dear ImGui's 1.92 changed the context a plugin shares with the client: ABI 4 is the first built for it.
     bool imgui_compatible() const { return built_abi >= 4 && imgui_layout_matches; }
-    void denied(const char* what, std::uint32_t cap) const {
-        host->say(std::format("[Plugin] {}: {} needs the server's '{}' permission", name, what, caps_text(cap)));
+    // A line of the client's own about this plugin. It is shown at once, and the chat hooks run on it: this plugin is
+    // not called with it (load_file), as a chat callback that fails or is refused something would bring on the
+    // next line from inside itself until the stack ran out. The plugin counts as busy meanwhile, so another one's
+    // callback cannot unload it under the call that said the line.
+    void notice(const std::string& text) {
+        struct Saying {
+            Loaded& l;
+            explicit Saying(Loaded& of) : l(of) { ++l.busy, ++l.saying; }
+            ~Saying() { --l.saying, --l.busy; }
+        } said{*this};
+        host->say(text);
+    }
+    void denied(const char* what, std::uint32_t cap) {
+        notice(std::format("[Plugin] {}: {} needs the server's '{}' permission", name, what, caps_text(cap)));
     }
     void threw(const char* where, const char* what) {
         if (std::find(threw_at.begin(), threw_at.end(), where) != threw_at.end()) return;
-        if (threw_at.empty()) host->say(std::format("[Plugin] {}: {} failed with an error (see the log)", name, where));
+        // Noted before the line: it runs other plugins' and scripts' callbacks, which may call this one again.
         threw_at.emplace_back(where);
         log::warn("plugin {}: {} let an exception out: {}", name, where, what);
+        if (threw_at.size() == 1)
+            notice(std::format("[Plugin] {}: {} failed with an error (see the log)", name, where));
     }
 };
 
@@ -1006,7 +1023,7 @@ int h_add_command(void* h, const char* name, HailstoneCommandFn fn, void* user) 
         return 0;
     }
     if (l.host->env.hooks->reserved_command(name)) {
-        l.host->say(std::format("[Plugin] {}: AddCommand({}) refused: it is the client's own command", l.name, name));
+        l.notice(std::format("[Plugin] {}: AddCommand({}) refused: it is the client's own command", l.name, name));
         return 0;
     }
     Loaded* lp = &l;
@@ -1120,13 +1137,14 @@ void* h_imgui_context(void* h) {
 
 static_assert(HAILSTONE_UI_ICON_SPELL == static_cast<int>(UiIconKind::Spell));
 static_assert(HAILSTONE_UI_ICON_GEM == static_cast<int>(UiIconKind::Gem));
+static_assert(HAILSTONE_UI_ICON_ITEM == static_cast<int>(UiIconKind::Item));
 
 // For the plugin's own ImGui drawing: so the same gate as imgui_context, which that drawing needs.
 int h_ui_icon(void* h, std::int32_t kind, std::int32_t icon, HailstoneUiImage* out) {
     Loaded& l = Loaded::of(h);
     if (!out || out->size < sizeof(HailstoneUiImage) || !l.can(kCapUi) || !l.imgui_compatible()) return 0;
     if (!l.host->env.ui_icon) return 0;
-    if (kind != HAILSTONE_UI_ICON_SPELL && kind != HAILSTONE_UI_ICON_GEM) return 0;
+    if (kind != HAILSTONE_UI_ICON_SPELL && kind != HAILSTONE_UI_ICON_GEM && kind != HAILSTONE_UI_ICON_ITEM) return 0;
     const auto image = l.host->env.ui_icon(static_cast<UiIconKind>(kind), icon);
     if (!image || !image->texture) return 0;
     *out = {sizeof(HailstoneUiImage), image->texture, image->u0, image->v0, image->u1, image->v1};
@@ -3736,7 +3754,7 @@ std::uint32_t h_web_open(void* h, const char* url, int width, int height) {
     if (!w || !url) return 0;
     std::string why;
     const std::uint32_t id = w->open(web_owner(l), l.caps, url, width, height, &why);
-    if (!id) l.host->say(std::format("[Plugin] {}: {}", l.name, why));
+    if (!id) l.notice(std::format("[Plugin] {}: {}", l.name, why));
     return id;
 }
 int h_web_navigate(void* h, std::uint32_t tab, const char* url) {
@@ -3745,7 +3763,7 @@ int h_web_navigate(void* h, std::uint32_t tab, const char* url) {
     if (!w || !url) return 0;
     std::string why;
     if (w->navigate(web_owner(l), l.caps, tab, url, &why)) return 1;
-    l.host->say(std::format("[Plugin] {}: {}", l.name, why));
+    l.notice(std::format("[Plugin] {}: {}", l.name, why));
     return 0;
 }
 int h_web_nav(void* h, std::uint32_t tab, const char* action) {
@@ -4480,6 +4498,18 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
         return refuse(name +
                       " is not a Hailstone plugin (missing hailstone_plugin_abi or hailstone_plugin_set_host; rebuild with HAILSTONE_PLUGIN)");
     }
+#if defined(__EMSCRIPTEN__)
+    // It shares this program's C and C++ libraries, whose insides change between Emscripten's versions.
+    auto toolchain = symbol<std::uint32_t (*)()>(p.lib, "hailstone_plugin_emscripten");
+    if (const std::uint32_t built = toolchain ? toolchain() : 0; built != HAILSTONE_EMSCRIPTEN_VERSION) {
+        platform::unload_library(p.lib);
+        constexpr auto version = [](std::uint32_t v) {
+            return v ? std::format("Emscripten {}.{}.{}", v / 10000, v / 100 % 100, v % 100) : std::string("an unknown Emscripten");
+        };
+        return refuse(std::format("{} was built with {}, this client needs {}", name, version(built),
+                                  version(HAILSTONE_EMSCRIPTEN_VERSION)));
+    }
+#endif
     // Older ABIs load (the tables only grow at their end); a newer one needs a newer client.
     std::uint32_t got = 0;
     if (!guarded(p, "hailstone_plugin_abi", [&] { got = abi(); return true; })) {
@@ -4707,7 +4737,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     if (p.incoming_chat || p.filter_chat || p.plugin_script_chat) {
         if (p.can(kCapEvents)) {
             hooks.on_chat(p.owner, scoped([lp](ChatLine& line) {
-                if (!lp->can(kCapEvents)) return Flow::Continue;
+                if (!lp->can(kCapEvents) || lp->saying) return Flow::Continue; // (Loaded::notice)
                 // A line a script or plugin wrote is not incoming chat: a plugin that acts on "Bob tells you, ..."
                 // would act on whatever another add-on printed. It goes to OnIncomingPluginScriptChat instead, as
                 // MQ's own lines go to OnWriteChatColor: the plugin's own lines too, as there, but not one it writes

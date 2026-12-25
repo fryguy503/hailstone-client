@@ -164,6 +164,42 @@ def check_notes(url):
     return url
 
 
+def add_to_manifest(out, version, platform, notes, packages):
+    """Puts the platform's packages, (component, file in out, needs), in place of its old lines. The manifest's path."""
+    if notes:
+        check_notes(notes)
+    manifest = os.path.join(out, MANIFEST)
+    kept = []
+    if os.path.exists(manifest):
+        for line in open(manifest, encoding="utf-8"):
+            w = line.split()
+            if not w or w[0] in ("hailstone-update", "signature"):
+                continue
+            if w[0] == "version":
+                if len(w) != 2:
+                    sys.exit(f"{manifest}: \"{line.strip()}\" is not a version line (version <version>)")
+                if w[1:] != [version]:
+                    sys.exit(f"{manifest} is for {' '.join(w[1:])}, not {version}")
+                continue
+            if w[0] == "notes":
+                notes = notes or (w[1] if len(w) > 1 else "")
+                continue
+            if w[0] == "package" and len(w) > 1 and w[1] == platform:
+                continue
+            kept.append(line.rstrip("\n"))
+    lines = ["hailstone-update 1", f"version {version}"]
+    if notes:
+        lines.append(f"notes {notes}")
+    lines += kept
+    for component, file, needs in packages:
+        path = os.path.join(out, file)
+        line = f"package {platform} {component} {os.path.getsize(path)} {digest(path)} {file}"
+        lines.append(line + (f" {needs}" if needs else ""))
+    with open(manifest, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    return manifest
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", required=True)
@@ -197,35 +233,7 @@ def main():
     make_zip(os.path.join(a.out, file), a.dist, everything)
     packages = [("core", file, "")]  # (component, file, needs)
 
-    manifest = os.path.join(a.out, MANIFEST)
-    kept, notes = [], a.notes
-    if os.path.exists(manifest):
-        for line in open(manifest, encoding="utf-8"):
-            w = line.split()
-            if not w or w[0] in ("hailstone-update", "signature"):
-                continue
-            if w[0] == "version":
-                if len(w) != 2:
-                    sys.exit(f"{manifest}: \"{line.strip()}\" is not a version line (version <version>)")
-                if w[1:] != [a.version]:
-                    sys.exit(f"{manifest} is for {' '.join(w[1:])}, not {a.version}")
-                continue
-            if w[0] == "notes":
-                notes = notes or (w[1] if len(w) > 1 else "")
-                continue
-            if w[0] == "package" and len(w) > 1 and w[1] == a.platform:
-                continue
-            kept.append(line.rstrip("\n"))
-    lines = ["hailstone-update 1", f"version {a.version}"]
-    if notes:
-        lines.append(f"notes {notes}")
-    lines += kept
-    for component, file, needs in packages:
-        path = os.path.join(a.out, file)
-        line = f"package {a.platform} {component} {os.path.getsize(path)} {digest(path)} {file}"
-        lines.append(line + (f" {needs}" if needs else ""))
-    with open(manifest, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
+    manifest = add_to_manifest(a.out, a.version, a.platform, a.notes, packages)
     for component, file, _ in packages:
         print(f"{component}: {os.path.join(a.out, file)}")
     print(f"{manifest}: not signed yet (tools/hailstone_sign sign <key> {manifest})")

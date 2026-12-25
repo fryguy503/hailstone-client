@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include "assets/wld.h"
 #include "assets/zone.h"
 #include "core/byte_io.h"
+#include "core/worker_pool.h"
 #include "game_files.h"
 #include "scratch_dir.h"
 #include "wld_fixtures.h"
@@ -194,6 +196,54 @@ TEST_CASE("build_mesh resolves runs positionally across empty slots and groups t
         CHECK(m.parts[1].index_count == 6);
         CHECK(m.indices == std::vector<std::uint32_t>{1, 2, 3, 0, 1, 2, 0, 2, 3});
     }
+}
+
+TEST_CASE("WldFile::parse with a pool reads the meshes and the errors one thread reads, in the same order") {
+    WldBuilder b;
+    const auto palette = b.add(kMaterialPalette, b.str("ZONE_MP"), refs({}));
+    ByteWriter only_name;
+    only_name.le(std::int32_t{0});
+    const auto truncated = only_name.take();
+    constexpr int kMeshes = 200;
+    for (int i = 0; i < kMeshes; ++i) {
+        b.add(kMeshDef, b.str("R" + std::to_string(i) + "_DMSPRITEDEF"), mesh(palette, true));
+        // Damaged fragments between them: a mesh, and one the walk itself reads.
+        if (i % 50 == 20) b.add_raw(kMeshDef, truncated);
+        if (i % 50 == 30) b.add_raw(0x2d, truncated);
+    }
+    const auto data = b.build(wld::kVersionNew);
+    core::WorkerPool pool(3);
+    const auto one = wld::WldFile::parse(data);
+    const auto many = wld::WldFile::parse(data, "<memory>", &pool);
+    REQUIRE(one.errors().size() == 8);
+    REQUIRE(many.errors().size() == one.errors().size());
+    for (std::size_t i = 0; i < one.errors().size(); ++i) {
+        CHECK(many.errors()[i].index == one.errors()[i].index);
+        CHECK(many.errors()[i].type == one.errors()[i].type);
+        CHECK(many.errors()[i].what == one.errors()[i].what);
+    }
+    REQUIRE(many.fragments().size() == one.fragments().size());
+    std::size_t meshes = 0;
+    for (std::size_t i = 0; i < one.fragments().size(); ++i) {
+        const auto &a = one.fragments()[i], &c = many.fragments()[i];
+        CHECK(a.name == c.name);
+        CHECK(a.type == c.type);
+        const auto *ma = a.get<wld::MeshDef>(), *mc = c.get<wld::MeshDef>();
+        REQUIRE((ma == nullptr) == (mc == nullptr));
+        if (!ma) continue;
+        ++meshes;
+        CHECK(ma->material_list == mc->material_list);
+        CHECK(ma->positions == mc->positions);
+        CHECK(ma->uvs == mc->uvs);
+        CHECK(ma->colors == mc->colors);
+        CHECK(ma->normals == mc->normals);
+        CHECK(ma->center == mc->center);
+        const auto same = [](const wld::Polygon& p, const wld::Polygon& q) { return p.flags == q.flags && p.v == q.v; };
+        CHECK(std::ranges::equal(ma->polygons, mc->polygons, same));
+        CHECK(ma->render_groups == mc->render_groups);
+    }
+    CHECK(meshes == kMeshes);
+    CHECK(many.find("R7_DMSPRITEDEF") == &many.fragments()[8]);
 }
 
 TEST_CASE("build_mesh over a palette of millions of slots builds only the slots its runs name") {
@@ -481,6 +531,31 @@ TEST_CASE("load_classic_zone reads StartWorldDisplay's object archives" * doctes
     CHECK(guka.objects.contains("GKPORTAL701E_ACTORDEF"));
     // Not in other zones.
     CHECK_FALSE(grobb.objects.contains("GKPORTAL701E_ACTORDEF"));
+}
+
+TEST_CASE("load_classic_zone keeps the region meshes in the file's order" * doctest::skip(!hailstone::test::game_dir())) {
+    const auto& game = *hailstone::test::game_dir();
+    const auto zone = load_classic_zone(game, "qeynos2");
+    const auto path = game.find("qeynos2.s3d");
+    REQUIRE(path);
+    const auto data = PfsArchive::open(*path).read("qeynos2.wld");
+    REQUIRE(data);
+    const auto w = wld::WldFile::parse(*data);
+    std::size_t at = 0;
+    for (const auto& f : w.fragments()) {
+        const auto* def = f.get<wld::MeshDef>();
+        if (!def || at >= zone.terrain.size() || zone.terrain[at].name != f.name) continue; // an actor's
+        const auto alone = wld::build_mesh(w, *def, f.name);
+        CHECK(zone.terrain[at].indices == alone.indices);
+        const auto same = [](const Vertex& a, const Vertex& b) {
+            return a.position == b.position && a.normal == b.normal && a.uv == b.uv;
+        };
+        CHECK(std::ranges::equal(zone.terrain[at].vertices, alone.vertices, same));
+        CHECK(zone.terrain[at].parts.size() == alone.parts.size());
+        ++at;
+    }
+    CHECK(at > 100);
+    CHECK(at == zone.terrain.size());
 }
 
 TEST_CASE("load_classic_zone reports a missing zone" * doctest::skip(!hailstone::test::game_dir())) {

@@ -20,6 +20,8 @@
 #include "net/player_packets.h"
 #include "net/server_files.h"
 #include "net/server_files_packets.h"
+#include "net/settings_packets.h"
+#include "net/tribute_packets.h"
 #include "net/zone_packets.h"
 #include "scratch_dir.h"
 #include "server_files_fixture.h"
@@ -27,6 +29,7 @@
 namespace fs = std::filesystem;
 using namespace hailstone;
 using net::ServerFileSync;
+using namespace std::chrono_literals;
 
 namespace {
 struct TempDir {
@@ -502,7 +505,8 @@ TEST_CASE("server files: GM command policy needs current EQEmu account status") 
             return packet.opcode == net::kOpHailstoneSettingsRequest;
         });
     };
-    REQUIRE(rig.until([&] { return requests() == 1; }));
+    // One while the login waits for the file list (is the script there?), one at the zone-in.
+    REQUIRE(rig.until([&] { return requests() == 2; }));
     REQUIRE(apply_rank(std::nullopt)); // Legacy replies carry no rank.
     rig.conn.send_command("/exampleaddon");
     CHECK(runs == 0);
@@ -519,13 +523,217 @@ TEST_CASE("server files: GM command policy needs current EQEmu account status") 
     REQUIRE(apply_rank(250));
     clock.hold();
     clock.advance(std::chrono::seconds(31));
-    REQUIRE(rig.until([&] { return requests() == 2; }));
-    rig.conn.send_command("/exampleaddon");
-    CHECK(runs == 2);
-    clock.advance(std::chrono::seconds(30));
     REQUIRE(rig.until([&] { return requests() == 3; }));
     rig.conn.send_command("/exampleaddon");
     CHECK(runs == 2);
+    clock.advance(std::chrono::seconds(30));
+    REQUIRE(rig.until([&] { return requests() == 4; }));
+    rig.conn.send_command("/exampleaddon");
+    CHECK(runs == 2);
+}
+
+namespace {
+// A zone's answers while the client is connecting, each request answered in the order it came: the script's (the file
+// list and the settings, `script`), then EQEmu's own (the tributes, `tributes`).
+struct ConnectingZone {
+    FakeServer files;
+    bool script = false;
+    bool tributes = true;
+    bool hold_list = false; // the script's list is kept back until this is false; the rest is answered
+    std::size_t next = 0;
+    std::deque<net::AppPacket> held;
+
+    void step(test::MockEqServer& server) {
+        while (next < server.zone_log.size()) {
+            const net::AppPacket request = server.zone_log[next++];
+            if (request.opcode == net::kOpHsFilesRequest) {
+                if (script) files.receive(request);
+                while (!files.replies.empty()) {
+                    held.push_back(files.replies.front());
+                    files.replies.pop_front();
+                }
+                send_held(server);
+            } else if (request.opcode == net::kOpHailstoneSettingsRequest) {
+                if (script) server.zone.send_reliable(net::encode(net::HailstoneSettings{}));
+            } else if (tributes && net::from_wire(request.opcode) == net::Op::SendTributes) {
+                net::TributeAbility tribute;
+                tribute.id = 1;
+                tribute.name = "A tribute";
+                server.zone.send_reliable(net::encode(tribute));
+            }
+        }
+        send_held(server);
+    }
+    void send_held(test::MockEqServer& server) {
+        if (hold_list) return;
+        while (!held.empty()) {
+            server.zone.send_reliable(held.front());
+            held.pop_front();
+        }
+    }
+};
+
+void serve(test::Rig& rig, ConnectingZone& zone) {
+    rig.on_step = [&rig, &zone] { zone.step(rig.server); };
+}
+
+std::size_t count_raw(const test::Rig& rig, std::uint16_t opcode) {
+    return static_cast<std::size_t>(std::ranges::count(rig.server.zone_log, opcode, &net::AppPacket::opcode));
+}
+
+// Well under ServerFileSync::kListTimeout, and far above what the mock's zone-in takes.
+constexpr std::chrono::milliseconds kNoWait{2500};
+} // namespace
+
+TEST_CASE("server files: a login does not wait on a server without the script") {
+    for (const bool saved : {true, false}) {
+        CAPTURE(saved);
+        test::ScratchDir profile("no_script_login");
+        auto options = test::quick_options();
+        (saved ? options.server_files_dir : options.server_access_dir) = profile.path();
+        // The second login is as the first: nothing is remembered of a server that has no files.
+        for (int login = 0; login < 2; ++login) {
+            CAPTURE(login);
+            ConnectingZone zone;
+            test::Rig rig(test::MockConfig::standard(), options);
+            serve(rig, zone);
+            REQUIRE(rig.to_character_select());
+            rig.conn.enter_world("Gennro");
+            REQUIRE(rig.until_state(net::ConnectionState::InZone, kNoWait));
+            CHECK(count_raw(rig, net::kOpHsFilesRequest) == 1);
+            CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::SendTributes) == 1);
+            CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::RequestGuildTributes) == 1);
+            CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::ReqClientSpawn) == 1);
+            CHECK(rig.conn.tribute().abilities.size() == 1);
+            REQUIRE(rig.conn.server_rules());
+            CHECK_FALSE(rig.conn.server_rules()->provisional);
+            CHECK_FALSE(fs::exists(profile.path() / "server_files.txt"));
+        }
+    }
+}
+
+TEST_CASE("server files: a login still waits when nothing shows that the script is absent") {
+    test::ScratchDir profile("no_script_unknown");
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    auto config = test::MockConfig::standard();
+    ConnectingZone zone;
+    SUBCASE("a server that has no tributes") { zone.tributes = false; }
+    SUBCASE("a world with Hailstone's handshake") {
+        config.hailstone_hello = net::ServerHello{.protocol = 1, .min_client_protocol = 1};
+    }
+    SUBCASE("a server that sent files before") { write(profile.path() / "server_files.txt", ""); }
+    test::Rig rig(config, options);
+    serve(rig, zone);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until([&] { return count_raw(rig, net::kOpHsFilesRequest) == 1; }));
+    rig.run_for(500ms);
+    CHECK(rig.conn.server_files_download());
+    CHECK(rig.conn.state() == net::ConnectionState::ZoneEntering);
+    CHECK_FALSE(rig.conn.take_zone_to_load());
+}
+
+TEST_CASE("server files: the script's files come before the zone, in time, late or in parts") {
+    test::ScratchDir profile("script_login");
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    ConnectingZone zone;
+    zone.script = true;
+    zone.files.files["hailstone.cfg"] = "[commands]\nblock = /who\n";
+    zone.files.files["spells_us.txt"] = "the server's spells";
+    zone.files.files["graphics.txt"] = "the server's graphics";
+    SUBCASE("in time, a page at a time") { zone.files.page = 1; }
+    SUBCASE("the list after the other answers") { zone.hold_list = true; }
+    SUBCASE("half: a piece is asked for again") { zone.files.drop = {2}; }
+    test::Rig rig(test::MockConfig::standard(), options);
+    serve(rig, zone);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro");
+    if (zone.hold_list) {
+        REQUIRE(rig.until([&] { return !rig.conn.tribute().abilities.empty(); }));
+        rig.run_for(100ms);
+        CHECK(rig.conn.server_files_download());
+        CHECK_FALSE(rig.conn.take_zone_to_load());
+        CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::ReqClientSpawn) == 0);
+        zone.hold_list = false;
+    }
+    REQUIRE(rig.until_state(net::ConnectionState::InZone));
+    CHECK(read(profile.path() / "assets/spells_us.txt") == "the server's spells");
+    CHECK(read(profile.path() / "assets/graphics.txt") == "the server's graphics");
+    CHECK(rig.conn.take_server_files_changed());
+    REQUIRE(rig.conn.server_rules());
+    CHECK(rig.conn.server_rules()->commands.enabled);
+    CHECK(test::MockEqServer::count(rig.server.zone_log, net::Op::SendTributes) == 1);
+}
+
+TEST_CASE("server files: the script answers that it has none") {
+    test::ScratchDir profile("script_no_files");
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    ConnectingZone zone;
+    zone.script = true;
+    test::Rig rig(test::MockConfig::standard(), options);
+    serve(rig, zone);
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world("Gennro");
+    REQUIRE(rig.until_state(net::ConnectionState::InZone, kNoWait));
+    CHECK_FALSE(rig.conn.take_server_files_changed());
+}
+
+TEST_CASE("server files: a list that comes after the wait is remembered for the next login") {
+    TempDir dir("late_list");
+    FakeServer server;
+    server.files["spells_us.txt"] = "the server's spells";
+    const auto now = ServerFileSync::Clock::now();
+    ServerFileSync sync(dir.path / "profile", [&](net::AppPacket p) { server.receive(p); });
+    sync.start(now);
+    REQUIRE(sync.may_end_early());
+    sync.end_unanswered();
+    REQUIRE(sync.finished());
+    CHECK_FALSE(sync.may_end_early());
+    REQUIRE(server.replies.size() == 1);
+    const auto late = net::decode_server_files(server.replies.front());
+    server.replies.clear();
+    REQUIRE(late);
+    sync.note_late(*late);
+    CHECK(sync.state() == ServerFileSync::State::NoAnswer);
+    CHECK_FALSE(fs::exists(dir.path / "profile/assets/spells_us.txt"));
+
+    // The next login: the longer wait of a known server, and the files.
+    ServerFileSync next(dir.path / "profile", [&](net::AppPacket p) { server.receive(p); });
+    next.start(now);
+    CHECK_FALSE(next.may_end_early());
+    next.update(now + ServerFileSync::kListTimeout + std::chrono::seconds(1));
+    CHECK_FALSE(next.finished());
+    drive(next, server, nullptr, false);
+    CHECK(next.state() == ServerFileSync::State::Done);
+    CHECK(read(dir.path / "profile/assets/spells_us.txt") == "the server's spells");
+}
+
+TEST_CASE("server files: a list that comes in play makes the next login wait for it") {
+    test::ScratchDir profile("late_list_login");
+    auto options = test::quick_options();
+    options.server_files_dir = profile.path();
+    {
+        ConnectingZone zone; // answers the tributes alone, so the wait ends early
+        test::Rig rig(test::MockConfig::standard(), options);
+        serve(rig, zone);
+        REQUIRE(rig.to_character_select());
+        rig.conn.enter_world("Gennro");
+        REQUIRE(rig.until_state(net::ConnectionState::InZone, kNoWait));
+        CHECK_FALSE(fs::exists(profile.path() / "server_files.txt"));
+        net::ServerFilesPage page{1, 1, 0, {{4, sha256("abcd"), "spells_us.txt"}}};
+        rig.server.zone.send_reliable(net::encode(page));
+        REQUIRE(rig.until([&] {
+            core::file_writer().settle(profile.path() / "server_files.txt");
+            return fs::exists(profile.path() / "server_files.txt");
+        }));
+        CHECK_FALSE(rig.conn.take_server_files_changed());
+    }
+    ServerFileSync next(profile.path(), [](net::AppPacket) {});
+    next.start(ServerFileSync::Clock::now());
+    CHECK_FALSE(next.may_end_early());
 }
 
 TEST_CASE("server files: packets round trip") {
@@ -882,6 +1090,18 @@ TEST_CASE("server files: where each file goes; scripts and this platform's plugi
     CHECK_FALSE(server_file_destination("plugins/x.exe", &other));
     CHECK_FALSE(other);
     CHECK_FALSE(server_file_destination("../hailstone.cfg"));
+
+    // The browser build takes its own folder and .wasm libraries; this build skips the folder.
+    const std::string_view web = "web-wasm32";
+    CHECK(server_file_destination("plugins/web-wasm32/MQ2Hud/MQ2Hud.wasm", &other, web) == "plugins/MQ2Hud/MQ2Hud.wasm");
+    CHECK(server_file_destination("plugins/MQ2Hud/MQ2Hud.ini", &other, web) == "plugins/MQ2Hud/MQ2Hud.ini");
+    CHECK_FALSE(server_file_destination("plugins/linux-x64/MQ2Hud/MQ2Hud.so", &other, web));
+    CHECK(other);
+    CHECK_FALSE(server_file_destination("plugins/MQ2Hud/MQ2Hud.so", &other, web));
+    CHECK(other);
+    CHECK_FALSE(server_file_destination("plugins/web-wasm32/MQ2Hud/MQ2Hud.wasm", &other));
+    CHECK(other);
+    CHECK(server_file_destination("plugins/MQ2Hud/filter.wasm", &other) == "plugins/MQ2Hud/filter.wasm"); // data
 }
 
 TEST_CASE("server files: hailstone.cfg, scripts and plugins land beside assets/; only assets count as changed") {

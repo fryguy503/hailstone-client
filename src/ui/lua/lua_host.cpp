@@ -33,6 +33,7 @@
 #include "core/frame_sections.h"
 #include "core/log.h"
 #include "core/lua_keep.h"
+#include "core/profile.h"
 #include "core/ui_revision.h"
 #include "ui/layout_profile.h"
 #include "ui/ui_textures.h"
@@ -100,14 +101,15 @@ char kMaintenanceHost;
 
 // The collector runs in Lua's generational mode (collect_garbage sets it up once the scripts have loaded): the
 // windows make a few hundred KB of garbage a frame over a live heap of tens of MB, nearly all of it dead by the next
-// frame, which the minor collections take as the allocations run. The major collections are the host's: LuaUi::frame
-// runs one between the windows' draws, a whole mark and sweep at once (lgc.c fullgen), timed, when the heap reaches
-// kGcMajorTrigger times what was live after the last. Lua's own would start once the objects the minor collections
-// made old pass 70 % of the live heap (minormajor, lgc.c checkminormajor) and then run incrementally inside the windows' draws
-// (major mode, KGC_GENMAJOR), untimed and charged to whichever window allocates; minormajor is set far higher
-// (kGcLuaMajorMul) so that the host's always come first. Before, the
-// incremental collector ran in a 1 ms slice a frame, and its catch-up finished a whole cycle in one frame when the
-// slices fell behind (pauses of up to 40 ms).
+// frame, which the minor collections take as the allocations run. The major collections are the host's, spread over
+// many frames (collect_garbage): a cycle is the sweep that LUA_GCINC enters, which whitens the whole heap, and then
+// a whole mark and sweep, a LUA_GCSTEP at a time (kGcStepBudget a frame) with the collector stopped in between so
+// the windows' draws do no collector work. Before, each was one whole mark and sweep between two frames' draws
+// (lgc.c fullgen), a 30 ms pause at 21 MB live and more, and one frame in it was presented late. Lua's own majors
+// would start once the objects the minor collections made old pass 70 % of the live heap (minormajor,
+// lgc.c checkminormajor) and then run incrementally inside the windows' draws (major mode, KGC_GENMAJOR), untimed
+// and charged to whichever window allocates; minormajor is set far higher (kGcLuaMajorMul) so that the host's always
+// come first.
 // The state's memory and the time a piece of code may run (LuaUi::Impl::alloc, budget_hook), well above what the
 // packs use (tens of MB; a window's draw takes well under a millisecond, loading the largest file a few): a window
 // or plugin that loops forever or keeps allocating is stopped with an error, and its window is turned off, instead of
@@ -126,8 +128,8 @@ constexpr std::size_t kPluginSettings = 1024;
 constexpr std::size_t kPluginSettingKey = 256, kPluginSettingValue = 16384;
 constexpr std::size_t kPluginWindows = 128;
 constexpr std::size_t kPluginSections = 512; // plugin windows' timed sections kept by name, all plugins together
-// LuaUi::frame runs a major collection when the heap reaches this many times what was live after the last one: the
-// old generation's bound (minor collections free only what died young). Three times: the old incremental cycle
+// LuaUi::frame begins a major collection when the heap reaches this many times what was live after the last one:
+// the old generation's bound (minor collections free only what died young). Three times: the old incremental cycle
 // started at twice and finished at once by four.
 constexpr int kGcMajorTrigger = 3;
 // Lua's own majors (LUA_GCPMINORMAJOR): once the objects minor collections made old reach this percentage of what
@@ -136,7 +138,17 @@ constexpr int kGcMajorTrigger = 3;
 // over eleven. (0 would turn Lua's own off, and with it the bound on a heap that grows that fast.)
 constexpr int kGcLuaMajorMul = 1000;
 constexpr int kGcMinorMul = 20; // Lua's default (LUAI_GENMINORMUL): a minor collection each 20 % the heap grows
-// A major collection this long or longer is logged.
+// The major collection spread over the frames' steps: LUA_GCPSTEPSIZE (bytes of allocation per basic step, lgc.c
+// incstep) small enough that one LUA_GCSTEP stays well under a frame's share, kGcStepBudget: some 250 work units,
+// about a dozen sweep batches of GCSWEEPMAX objects or as many marked objects. The single object the atomic step or
+// a propagatemark handles is indivisible, so a huge table is one step longer.
+constexpr int kGcStepBytes = 1024;
+constexpr auto kGcStepBudget = std::chrono::milliseconds(1);
+// A cycle cut short and finished at once as the whole collection used to be when the heap reaches this many times
+// the live heap or the cycle has taken this long (the windows allocating far more than they let go).
+constexpr int kGcCycleHeapMul = 5;
+constexpr auto kGcCycleMaxTime = std::chrono::seconds(20);
+// A major collection whose longest single pause was this long or longer is logged.
 constexpr float kGcMajorLogMs = 8.0f;
 constexpr std::array<std::string_view, 6> kBuiltinManagedFrames{
     "Player", "Target", "Pet", "Party", "Cast", "Extended Targets"};
@@ -265,27 +277,142 @@ struct LuaUi::Impl {
     Clock::duration pack_budget = kPackBudget, plugin_budget = kPluginBudget;
     int live_kb = 0; // the live heap the last full collection found (0: none yet)
 
-    // Once the scripts have loaded, the generational collector; after that, a major collection (timed) when the heap
+    // The spread-out major collection (collect_garbage): the sweep LUA_GCINC enters (its GCSpause is not the end),
+    // then the whole mark and sweep after it. kBetween is the pause between the two. kNone outside a cycle.
+    enum class GcCycle { kNone, kSweepAll, kBetween, kMarkSweep };
+    GcCycle gc_cycle = GcCycle::kNone;
+    Clock::time_point gc_cycle_began;
+    int gc_cycle_heap_kb = 0; // the heap at the trigger (the log)
+    double gc_cycle_total_ms = 0.0;   // its part of the frame time so far, the last switch included
+    double gc_cycle_longest_ms = 0.0; // its longest single pause (a step, the trigger, or the last switch)
+    int gc_cycle_frames = 0;
+
+    // Once the scripts have loaded, the generational collector; after that, a major collection when the heap
     // reaches kGcMajorTrigger times the live heap, or when Lua has shifted to major collections of its own
-    // (gc_left_generational), so that none of them run untimed inside a window's draw.
+    // (gc_left_generational), so that none of them run untimed inside a window's draw. The heap-triggered one is
+    // spread over the frames' steps (kGcStepBudget a frame) with the collector stopped in between, so the windows'
+    // draws do no collector work; Lua's own shift is put back at once, as before.
     void collect_garbage() {
         auto live = [&] { return std::max(1, static_cast<int>(gc_live_bytes(L) >> 10)); };
         if (live_kb == 0) { // the scripts as loaded: their loading's garbage goes, and what stays is the old generation
             lua_gc(L, LUA_GCPARAM, LUA_GCPMINORMUL, kGcMinorMul);
             lua_gc(L, LUA_GCPARAM, LUA_GCPMINORMAJOR, kGcLuaMajorMul);
+            lua_gc(L, LUA_GCPARAM, LUA_GCPSTEPSIZE, kGcStepBytes);
             gc_full_generational(L); // (from incremental: the switch to generational is the full collection)
             live_kb = live();
             return;
         }
         const int kb = lua_gc(L, LUA_GCCOUNT);
+        if (core::profile::sampling()) core::profile::plot_memory("UI Lua heap", static_cast<std::uint64_t>(kb) * 1024);
+        if (gc_cycle != GcCycle::kNone) { // (gc_left_generational is true in our cycle too: it is no reason to stop)
+            step_gc_cycle();
+            return;
+        }
         if (kb < live_kb * kGcMajorTrigger && !gc_left_generational(L)) return;
+        if (gc_left_generational(L)) { // Lua's own major mode: put it back in full at once, as before
+            const auto began = Clock::now();
+            gc_full_generational(L);
+            live_kb = live();
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+            core::frame_sections::add("Lua GC major", static_cast<float>(ms));
+            if (ms >= kGcMajorLogMs)
+                log::info("ui: Lua major collection took {:.1f} ms (heap {} KB, live {} KB)", ms, kb, live_kb);
+            return;
+        }
+        begin_gc_cycle(kb);
+        step_gc_cycle();
+    }
+
+    // Starts a cycle at the heap's trigger: LUA_GCINC (minor2inc) goes straight to the sweep that whitens the whole
+    // heap, then the collector is stopped so that only our steps run it (until the cycle's end).
+    void begin_gc_cycle(int kb) {
         const auto began = Clock::now();
+        lua_gc(L, LUA_GCINC);
+        lua_gc(L, LUA_GCSTOP);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+        gc_cycle = GcCycle::kSweepAll;
+        gc_cycle_began = began;
+        gc_cycle_heap_kb = kb;
+        gc_cycle_total_ms = ms;
+        gc_cycle_longest_ms = ms;
+        gc_cycle_frames = 0;
+    }
+
+    // Moves the cycle on from the collector's place: the sweep-all is over at its GCSpause (kBetween), and the
+    // mark and sweep is over at its own GCSpause (true); it begins when the collector marks or, its mark and atomic
+    // having gone by inside one step of a tiny heap, sweeps. Since the state is what moves it along, a plugin's
+    // collectgarbage("step") between frames or an emergency full collection (lmem.c tryagain, lgc.c luaC_fullgc)
+    // cannot make the host miss where the cycle is: either leaves the collector at a GCSpause, kBetween's or the
+    // cycle's end.
+    bool advance_gc_cycle() {
+        const GcPlace place = gc_place(L);
+        if (place == GcPlace::kPause) {
+            if (gc_cycle == GcCycle::kSweepAll) gc_cycle = GcCycle::kBetween; // the sweep-all's GCSpause is not the end
+            else if (gc_cycle == GcCycle::kMarkSweep) return true;
+        } else if (place == GcPlace::kMark) {
+            gc_cycle = GcCycle::kMarkSweep; // only the mark and sweep marks
+        } else if (gc_cycle == GcCycle::kBetween) {
+            gc_cycle = GcCycle::kMarkSweep; // its mark and atomic went by in one step: the sweep follows
+        }
+        return false;
+    }
+
+    // One frame's share of the cycle: one basic step of kGcStepBytes (LUA_GCPSTEPSIZE) a call, until kGcStepBudget
+    // has passed or the cycle ends. The call's size is zero so that each one runs a step: lapi.c only takes the size
+    // off the collector's debt, and setpause leaves that at 2.5 times the bytes made old at the sweep-all's GCSpause
+    // (luaC_step leaves 20000 while stopped), so a few bytes would be idle calls for frames. Zero forces one step.
+    void step_gc_cycle() {
+        if (advance_gc_cycle()) {
+            finish_gc_cycle();
+            return;
+        }
+        // Before the atomic step: a live table at the head of allgc, so that its entersweep -> sweeptolive stops at
+        // once instead of freeing the frames' dead garbage in one pause (gc_anchor in lua_gc_live.h).
+        if (gc_place(L) != GcPlace::kSweep) gc_anchor(L);
+        ++gc_cycle_frames;
+        const auto frame_begin = Clock::now();
+        double frame_ms = 0.0;
+        bool finished = false;
+        while (Clock::now() - frame_begin < kGcStepBudget) {
+            const auto step_begin = Clock::now();
+            lua_gc(L, LUA_GCSTEP, std::size_t{0}); // (zero forces one basic step; a size_t to lapi.c)
+            const double step_ms = std::chrono::duration<double, std::milli>(Clock::now() - step_begin).count();
+            frame_ms += step_ms;
+            gc_cycle_total_ms += step_ms;
+            gc_cycle_longest_ms = std::max(gc_cycle_longest_ms, step_ms);
+            if (advance_gc_cycle()) {
+                finished = true;
+                break;
+            }
+            // Safety: the windows allocating far more than they let go, or a cycle that does not end: finish at
+            // once, as the whole collection used to be, rather than hold the heap up to kGcCycleHeapMul times live.
+            const bool over_heap = lua_gc(L, LUA_GCCOUNT) >= live_kb * kGcCycleHeapMul;
+            if (over_heap || Clock::now() - gc_cycle_began > kGcCycleMaxTime) {
+                finished = true;
+                break;
+            }
+        }
+        core::frame_sections::add("Lua GC step", static_cast<float>(frame_ms));
+        if (finished) finish_gc_cycle();
+    }
+
+    // Ends the cycle (done or cut short at once): the anchor goes, the collector runs again and back in generational
+    // mode on the swept heap, whose live set the switch marks in one pause (entergen) that cannot be cut up.
+    void finish_gc_cycle() {
+        gc_cycle = GcCycle::kNone;
+        gc_remove_anchor(L);
+        const auto began = Clock::now();
+        lua_gc(L, LUA_GCRESTART);
         gc_full_generational(L);
-        live_kb = live();
-        const float ms = std::chrono::duration<float, std::milli>(Clock::now() - began).count();
-        core::frame_sections::add("Lua GC major", ms);
-        if (ms >= kGcMajorLogMs)
-            log::info("ui: Lua major collection took {:.1f} ms (heap {} KB, live {} KB)", ms, kb, live_kb);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+        gc_cycle_total_ms += ms;
+        gc_cycle_longest_ms = std::max(gc_cycle_longest_ms, ms);
+        live_kb = std::max(1, static_cast<int>(gc_live_bytes(L) >> 10));
+        core::frame_sections::add("Lua GC major", static_cast<float>(ms));
+        if (gc_cycle_longest_ms >= kGcMajorLogMs)
+            log::info("ui: Lua major collection over {} frames took {:.1f} ms, longest pause {:.1f} ms "
+                      "(heap {} KB, live {} KB)",
+                      gc_cycle_frames, gc_cycle_total_ms, gc_cycle_longest_ms, gc_cycle_heap_kb, live_kb);
     }
 
     static Impl& of(lua_State* L) {
@@ -656,6 +783,7 @@ struct LuaUi::Impl {
     }
 
     void load_file(Script& s) {
+        const core::profile::Zone timed("load Lua script");
         if (callback_generations.contains(s.file)) clear_frame_shared(L);
         image_scopes.erase(s.tag);
         callback_generations[s.file]=std::make_shared<int>(0);
@@ -859,6 +987,7 @@ struct LuaUi::Impl {
     }
 
     void scan_folder(const std::string& tag, const fs::path& folder, bool force_all) {
+        const core::profile::Zone timed("scan Lua folder");
         apply_listing(tag, list_folder(tag, folder, bases, entries), force_all);
     }
 
@@ -1649,9 +1778,10 @@ int lua_load_text(lua_State* L) {
 
 int read_only_write(lua_State* L) { return luaL_error(L, "this table is the UI's: it cannot be changed here"); }
 
-// collectgarbage for a plugin's code: "count" and "step" only (a step of the usual size). The collector's pacing is
-// the host's (LuaUi::Impl::collect_garbage): stopping it, a full cycle every frame or other parameters are not a
-// plugin's to set.
+// collectgarbage for a plugin's code: "count" and "step" only (one basic step of the host's size, kGcStepBytes;
+// during the host's spread-out cycle it advances that cycle, whose state the host reads, so it cannot end it early).
+// The collector's pacing is the host's (LuaUi::Impl::collect_garbage): stopping it, a full cycle every frame or
+// other parameters are not a plugin's to set.
 int plugin_collectgarbage(lua_State* L) {
     const std::string_view opt = luaL_optstring(L, 1, "collect");
     if (opt == "count") {
@@ -2947,12 +3077,12 @@ void LuaUi::set_folders(std::vector<Folder> folders) {
     impl_->maintain_callbacks();
 }
 
-void LuaUi::frame(bool draw) {
+void LuaUi::frame(bool draw, std::chrono::steady_clock::time_point paint_at) {
     Impl& m = *impl_;
     ++m.managed_frame_stamp; // (a kept window's managed rects are stamped again as it is kept: restamp_managed_rects)
     lua_State* L = m.L;
     if (draw) expire_frame_shared(L);
-    core::frame_sections::Lap lap;
+    core::frame_sections::Lap lap("Lua script scan");
     core::lua_scratch_new_generation(); // (no Lua runs here: a scratch box still held was left by a raise)
     if (m.scripts.empty() && m.last_scan == Clock::time_point{}) {
         m.last_scan = Clock::now();
@@ -2982,7 +3112,7 @@ void LuaUi::frame(bool draw) {
     // (window_replay.h, docs/dev-ui.md "UI refresh rate").
     const bool caching = draw && m.paint_cache;
     const bool replaying = caching && m.replay_allowed && !m.replay_stale;
-    const Clock::time_point paint_now = Clock::now();
+    const Clock::time_point paint_now = paint_at;
     const std::uint64_t texture_removals = texture_id_removals();
     if (draw) {
         m.replay_stale = false;
@@ -3003,6 +3133,8 @@ void LuaUi::frame(bool draw) {
         if (!w.enabled || w.failed || (i < m.window_coverage.size() && m.window_coverage[i])) continue;
         if (m.window_filter && !m.window_filter(w.name, w.tag)) continue;
         const PaintRevisions paint_before = m.revisions_for(w.tag);
+        static constexpr const char* kKept = "Lua windows kept"; // one address (names match by it)
+        if (replaying) lap.begin(kKept);
         if (replaying && !(w.paint.classes & m.input_reads) &&
             !paint_inputs_changed(w.paint, paint_before, paint_now) &&
             can_replay(w.paint, texture_removals, m.last_interaction) && replay(w.paint)) {
@@ -3010,10 +3142,10 @@ void LuaUi::frame(bool draw) {
             ++m.paint_stats.kept;
             m.restamp_managed_rects(w.name);
             if (m.paint_listener) m.paint_listener(w.name, true);
-            static constexpr const char* kKept = "Lua windows kept"; // one address (names match by it)
             lap.mark(kKept);
             continue;
         }
+        lap.begin(w.section); // (null before its first draw has named it: no block yet)
         // What its last draw published (managed rects, replaced screens) is published again by this one, or dropped.
         m.release_managed_rects(w.name);
         if (m.paint_listener) m.paint_listener(w.name, false);
@@ -3067,11 +3199,12 @@ void LuaUi::frame(bool draw) {
         lap.mark(drawn.section);
         core::frame_sections::add_bytes(drawn.section, m.allocated - allocated_before);
     }
+    lap.begin("Lua errors, settings");
     if (draw) m.paint_last = ImGui::GetCurrentContext() ? GImGui->WindowsActiveCount : 0;
     if (draw) m.last_interaction = current_interaction();
     if (draw) m.draw_errors();
     m.save_settings_if_due();
-    lap.mark("Lua errors, settings");
+    lap.mark("Lua errors, settings", "Lua garbage collection");
     m.collect_garbage();
     lap.mark("Lua garbage collection");
 }

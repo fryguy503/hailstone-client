@@ -35,6 +35,8 @@ BenchStats bench_stats(const std::vector<float>& frame_ms);
 
 struct BenchCrowd {
     std::uint64_t spawns = 0, instances = 0, draws = 0;
+    // The characters and draws left out behind the zone, and the frames that tested for them (render/depth_tiles.h).
+    std::uint64_t hidden = 0, hidden_draws = 0, hidden_tested = 0;
     std::string line(std::size_t frames) const;
 };
 

@@ -39,6 +39,8 @@
 #include "assets/object_animation.h"
 #include "core/shared_file_cache.h"
 
+namespace hailstone::core { class WorkerPool; }
+
 namespace hailstone::assets::wld {
 
 constexpr std::uint32_t kMagic = 0x54503d02;
@@ -490,7 +492,10 @@ public:
     // Throws std::runtime_error when the header or the fragment framing is
     // malformed. A fragment whose payload does not fit its declared size is
     // kept as an empty entry and listed in errors().
-    static WldFile parse(std::span<const std::byte> data, std::string label = "<memory>");
+    // With a `pool` the meshes (0x36), nearly all of a zone's bytes, are decoded on its workers too; the result is the
+    // same.
+    static WldFile parse(std::span<const std::byte> data, std::string label = "<memory>",
+                         core::WorkerPool* pool = nullptr);
     // A mapped snapshot (the shared cache's) keeps its encoded tracks as read-only views into the mapping. Private
     // bytes are decoded as parse(span) does and freed on return, unless `keep_private` (the fuzzers, to reach the
     // encoded-key reader without a cache).
@@ -501,7 +506,8 @@ public:
     static WldFile deferred(std::function<std::vector<std::byte>()> loader, std::string label);
     // A loader returning mapped bytes lets decoded tracks, and models built from them, keep encoded views.
     static WldFile deferred(std::function<ImmutableFileBytes()> loader, std::string label);
-    using IndexVisitor = std::function<void(Ref, std::uint32_t, const std::string&, const TrackRef*)>;
+    // A name view lives as long as the WLD; for a deferred one, as long as any copy of it.
+    using IndexVisitor = std::function<void(Ref, std::uint32_t, std::string_view, const TrackRef*)>;
     // Only successfully decoded named character resource types (0x13, 0x14, 0x30, 0x36), in fragment order.
     void visit_character_index(const IndexVisitor& visitor) const;
     bool materialized() const;
@@ -535,6 +541,9 @@ public:
     // CharacterLibrary (a model, a dressing) does not inflate and parse global_chr.wld once more for each model. A
     // WLD that is destroyed leaves the set. 0 turns retention off (released as the last lease ends).
     static constexpr std::size_t kDefaultRetainBudget = std::size_t{128} << 20;
+    // While a loading screen is up: the models and looks of the Bazaar's crowd use 146 MiB, so with this none of it is
+    // decoded twice in one load.
+    static constexpr std::size_t kLoadingRetainBudget = std::size_t{160} << 20;
     static void set_retain_budget(std::size_t bytes); // releases at once what no longer fits
     static std::size_t retain_budget();
     static std::size_t retained_total(); // the estimated bytes held by the retained set now
@@ -577,7 +586,8 @@ public:
 private:
     std::shared_ptr<Deferred> deferred_;
     const WldFile& decoded() const;
-    static WldFile parse_impl(std::span<const std::byte> data, std::string label, ImmutableFileBytes backing);
+    static WldFile parse_impl(std::span<const std::byte> data, std::string label, ImmutableFileBytes backing,
+                              core::WorkerPool* pool = nullptr);
     ImmutableFileBytes backing_;
     std::string label_;
     bool new_format_ = false;

@@ -381,6 +381,38 @@ TEST_CASE("addon_install: a plugin's package: one library of this platform, name
     }
 }
 
+TEST_CASE("addon_install: the browser build's package") {
+    test::ScratchDir dir("addon_web");
+    const AddonManifest m = manifest("MQ2Hud", AddonKind::Plugin);
+    auto unpack_web = [&](const std::map<std::string, std::string>& files, std::string* why) {
+        put_file(dir.path() / "web.zip", zip_of(files));
+        return unpack_addon(dir.path(), m, dir.path() / "web.zip", "web-wasm32", why);
+    };
+    const std::string lib = library_for("web-wasm32");
+    std::string why;
+    const auto files = unpack_web({{"MQ2Hud.wasm", lib}, {"ui/modern/hud.lua", "x = 1\n"}, {"hud.ini", "[a]\n"}}, &why);
+    REQUIRE_MESSAGE(files, why);
+    CHECK(files->size() == 3);
+    for (const auto& [bad, reason] : std::vector<std::pair<std::map<std::string, std::string>, const char*>>{
+             {{{"MQ2Hud.so", library_for("linux-x64")}}, "another platform"},
+             {{{"MQ2Hud.wasm", library_for("linux-x64")}}, "not a library for web-wasm32"},
+             {{{"MQ2Hud.wasm", lib}, {"other/x.wasm", lib}}, "top"},
+         }) {
+        CHECK_FALSE(unpack_web(bad, &why));
+        CHECK_MESSAGE(why.find(reason) != std::string::npos, why);
+    }
+    // Its declared capabilities hold it there as they hold a .so.
+    InstalledAddon a;
+    a.name = "MQ2Hud";
+    a.kind = AddonKind::Plugin;
+    a.caps = 1;
+    a.files = *files;
+    const auto ceilings = addon_ceilings(std::vector<InstalledAddon>{a});
+    REQUIRE(ceilings.size() == 1);
+    CHECK(ceilings[0].kind == plugin::FileKind::Plugin);
+    CHECK(ceilings[0].caps == 1);
+}
+
 TEST_CASE("addon_install: install, update and remove keep the player's own files") {
     test::ScratchDir dir("addon_apply");
     const fs::path folder = addon_folder(dir.path(), AddonKind::Script, "autoloot");

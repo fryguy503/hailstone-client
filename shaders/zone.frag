@@ -1,6 +1,9 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_SHADOW_LEVEL_ZERO
+#extension GL_EXT_texture_shadow_lod : require
+#endif
 
 #include "texture_indexing.glsl"
 
@@ -8,6 +11,7 @@
 #include "coverage.glsl"
 #include "weather.glsl"
 #include "zone_surface.glsl"
+#include "detail_fade.glsl"
 
 // Zone geometry pixels by the original's effect:
 //   0 classic region effects (RegionC1 / RegionOld*): texture x lit colour
@@ -17,7 +21,7 @@
 //   6 a classic region's detail pass (RegionOldDetailSingle / RegionOldDetailPalette): texture x lit colour,
 //     alpha the pass's vertex alpha (v_color2.a), the texture's alpha not read
 
-layout(set = 0, binding = 0) uniform sampler2D textures[];
+#include "zone_textures.glsl"
 layout(set = 2, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
 layout(set = 2, binding = 1) uniform sampler2D scene_color; // VkContext::begin_translucent's copies (kWaterCopies)
 layout(set = 2, binding = 2) uniform sampler2D scene_depth;
@@ -55,9 +59,10 @@ layout(location = 4) in vec4 v_color;
 layout(location = 5) in vec4 v_color2;
 layout(location = 6) in vec3 v_normal;
 layout(location = 7) in float v_fog; // oFog (zone.vert)
-layout(location = 8) in vec3 v_point;
+layout(location = 8) in vec3 v_point; // the MPL point light term (in v_light; modern light), or the classic detail
+                                      // layer's light for ground that reads its layers itself (plain classic)
 layout(location = 9) in vec3 v_rest; // the plants at rest, as the lights' shadow cubes hold them (point_shadow_at)
-layout(location = 10) flat in float v_lod_distance; // zone.vert: a level of detail's fades
+layout(location = 10) flat in vec3 v_flat; // zone.vert: x a level of detail's fades, yz the ground's detail layers
 
 #ifdef HAILSTONE_SCENE_MOTION
 layout(location = 11) in vec4 v_now;
@@ -80,6 +85,8 @@ layout(location = 2) out float o_reactive; // the blended and additive passes' (
 // HAILSTONE_ZONE_LIGHT). It has no discard and writes no sample mask (the pre-pass made those cuts, and a sample mask
 // would hold some drivers' rate at 1 x 1). kLightFetched: this one reads that light at its pixel
 // (zone_light) and adds the sun's direct term and its shadow at full rate (fetched_light).
+// With both constants false, the same mask-free build also shades solid opaque draws in full. Their depth
+// can be tested and written before lighting because no pixel can be discarded (ZoneRenderer::depth_is_solid).
 layout(constant_id = 2) const bool kLightOnly = false;
 layout(constant_id = 3) const bool kLightFetched = false;
 
@@ -100,9 +107,10 @@ const uint kGlow = 262144u;         // blue channel of slot 1
 const uint kAdditiveGlow = 524288u; // AddAlpha surfaces emit into modern HDR
 const uint kMplCoverage = 4194304u; // classic effect mode only, slot 4
 const uint kNaturalGround = 8388608u;
+const uint kGroundLayers = 16777216u; // the ground shows its detail layers itself (ground_layers)
 const uint kLandSplat = 2097152u;   // render/zone_renderer.cpp: the land's rock (slot 1) and sand (slot 2) by v_uv2
 
-vec4 tex(uint i, vec2 uv) { return texture(textures[nonuniformEXT(i)], uv); }
+vec4 tex(uint i, vec2 uv) { return texture(ZONE_TEXTURE(nonuniformEXT(i)), uv); }
 
 // The light of the pixel: classic, the lit vertex colour v0 (display values); modern, the linear HDR light.
 bool g_modern;
@@ -143,8 +151,7 @@ void zone_point_lights(vec3 p, vec3 n, float wrap, out vec3 display, out vec3 po
         float facing = clamp((dot(n, d * inversesqrt(max(d2, 1e-6))) + wrap) / (1.0 + wrap), 0.0, 1.0);
         if (facing <= 0.0) continue; // every term below is x facing: its shadow need not be looked up
         int entry = lamp_shadows.entries[index];
-        float shadow = point_shadow_at(point_map, scene.point_shadow_light, scene.point_shadow_slot,
-                                       scene.point_shadow_params, entry, l.position_radius, v_rest, n);
+        float shadow = point_shadow_at(point_map, scene.point_shadow_params, entry, l.position_radius, v_rest, n);
         // This frame's linear colour and flicker (zone_lamps.comp).
         vec4 lamp = lamp_constants.lamps[index].zone;
         float f = lamp.a * shadow;
@@ -198,7 +205,7 @@ vec3 scattered_sun(vec3 p) {
         int layer = z < splits.x ? 0 : z < splits.y ? 1 : z < splits.z ? 2 : 3;
         vec4 s = scene.shadow_view_proj[layer] * vec4(q, 1.0);
         vec3 ndc = s.xyz / s.w;
-        float lit = texture(shadow_map, vec4(ndc.xy * 0.5 + 0.5, float(layer), ndc.z));
+        float lit = SHADOW_COMPARE(shadow_map, vec4(ndc.xy * 0.5 + 0.5, float(layer), ndc.z));
         lit_air += cloud_light_at(q) * mix(lit, 1.0, smoothstep(splits.w * 0.85, splits.w, z));
     }
     return scene.light.rgb * (0.025 * phase * (1.0 - exp(-span * 0.009)) * lit_air / 6.0);
@@ -209,7 +216,7 @@ float sun_facing(vec3 n, vec3 sn, bool foliage) {
     float ndl = dot(sn, scene.to_light.xyz);
     // Alpha-tested leaves and grass let light through: wrapped, never fully dark on the far side.
     ndl = foliage ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
-    g_shadow = shadow_visibility(shadow_map, water_map, scene.shadow_view_proj, scene.shadow_splits, scene.shadow_texel,
+    g_shadow = shadow_visibility(shadow_map, water_map, scene.shadow_splits, scene.shadow_texel,
                                  scene.shadow_params, scene.shadow_origin, scene.shadow_forward, v_world, n) *
                g_relief_shadow;
     if (enhanced()) {
@@ -267,8 +274,7 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
     for (int i = 0; i < count; ++i)
         add_prepared_scene_light(light, carried_sum, carried_top, scene.carried, i, scene.lights[i],
                                  scene_light_reach(scene, i), v_world, sn, foliage ? 0.5 : 0.0, point_map,
-                                 scene.point_shadow_light, scene.point_shadow_slot, scene.point_shadow_params, v_rest,
-                                 n);
+                                 scene.point_shadow_params, v_rest, n);
     return light + ray_bounce(v_world, sn) + carried_light_total(carried_sum, carried_top, scene.carried);
 }
 
@@ -335,7 +341,7 @@ vec2 wave_slope(vec2 p, float t, float footprint) {
         float fi = float(i);
         float len = 18.0 * pow(0.73, fi);
         // Spread about the wind by the golden angle's fractions; every fourth runs across it.
-        float angle = (fract(fi * 0.618034 + 0.31) - 0.5) * 2.4 + (i % 4 == 3 ? 1.4 : 0.0);
+        float angle = (fract(fi * 0.618034 + 0.31) - 0.5) * 2.4 + ((i & 3) == 3 ? 1.4 : 0.0);
         vec2 d = wind * cos(angle) + across * sin(angle);
         float k = 6.2831853 / len;
         float fade = 1.0 - smoothstep(0.25, 1.0, footprint * 4.0 / len);
@@ -375,7 +381,7 @@ vec2 octahedral_uv(vec3 d) {
 // What a water reflects where the screen does not show it: its material's own environment (kEnvMap: a cave's, a
 // volcano's), else the sky.
 vec3 water_environment(vec3 r, uint flags) {
-    if ((flags & kEnvMap) != 0u) return to_linear(textureLod(textures[nonuniformEXT(pc.tex.z)], octahedral_uv(r), 0.5).rgb);
+    if ((flags & kEnvMap) != 0u) return to_linear(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.z)), octahedral_uv(r), 0.5).rgb);
     return sky_reflection(normalize(vec3(r.xy, max(r.z, 0.02))));
 }
 
@@ -521,7 +527,7 @@ vec3 modern_water(vec3 albedo, inout float alpha, uint flags, vec3 tint) {
             if (scene.special_ambient.w > 0.0 && abs(v_world.z - scene.direction.w) < 0.5) {
                 float clip_w;
                 vec2 uv = screen_uv(v_world, clip_w) + n.xy * 0.02;
-                vec4 mirror = textureLod(textures[nonuniformEXT(uint(scene.special_ambient.w))],
+                vec4 mirror = textureLod(ZONE_TEXTURE(nonuniformEXT(uint(scene.special_ambient.w))),
                                          clamp(uv, 0.002, 0.998), 0.0);
                 // Premultiplied against transparent black. Leave the sky in uncovered pixels.
                 reflected = reflected * (1.0 - mirror.a) + mirror.rgb * 4.0;
@@ -670,7 +676,7 @@ const float kReliefDepth = 0.6;
 const float kReliefNear = 120.0, kReliefFar = 260.0;
 const float kReliefShadow = 0.8; // the most of the sun a relief's own shadow takes
 float relief_height(uint slot, vec2 uv, vec2 dx, vec2 dy) {
-    return textureGrad(textures[nonuniformEXT(slot)], uv, dx, dy).r;
+    return textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv, dx, dy).r;
 }
 void relief(uint slot, vec3 n) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
@@ -773,6 +779,19 @@ vec3 terrain_detail(uint slot, vec2 uv) {
         vec2 grid = v_world.xy * 0.043;
         vec2 cell = floor(grid), f = fract(grid);
         float side = step(1.0, f.x + f.y);
+#ifdef HAILSTONE_FXC
+        // The three corners written out (Direct3D 12's build): FXC keeps a loop over a local array, in indexable
+        // memory, at each of this function's places.
+        vec3 w = abs(vec3(1.0 - f.x - f.y, f.x - side, f.y - side));
+        if (side > 0.5) w.yz = w.zy;
+        w *= w;
+        w /= dot(w, vec3(1.0));
+        vec2 dx = dFdx(uv) * exp2(far_mix), dy = dFdy(uv) * exp2(far_mix);
+        const mat2 jitter = mat2(0.273, 0.413, 0.677, 0.317);
+        return w.x * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + fract((cell + side) * jitter), dx, dy).rgb +
+               w.y * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + fract((cell + vec2(1, 0)) * jitter), dx, dy).rgb +
+               w.z * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + fract((cell + vec2(0, 1)) * jitter), dx, dy).rgb;
+#else
         vec2 corners[3] = vec2[3](cell + side, cell + vec2(1, 0), cell + vec2(0, 1));
         vec3 w = abs(vec3(1.0 - f.x - f.y, f.x - side, f.y - side));
         if (side > 0.5) w.yz = w.zy;
@@ -782,17 +801,139 @@ vec3 terrain_detail(uint slot, vec2 uv) {
         vec3 result = vec3(0.0);
         for (int i = 0; i < 3; ++i) {
             vec2 shift = fract(corners[i] * mat2(0.273, 0.413, 0.677, 0.317));
-            result += w[i] * textureGrad(textures[nonuniformEXT(slot)], uv + shift, dx, dy).rgb;
+            result += w[i] * textureGrad(ZONE_TEXTURE(nonuniformEXT(slot)), uv + shift, dx, dy).rgb;
         }
         return result;
+#endif
     }
-    vec3 base = texture(textures[nonuniformEXT(slot)], uv, far_mix).rgb;
+    vec3 base = texture(ZONE_TEXTURE(nonuniformEXT(slot)), uv, far_mix).rgb;
     vec2 rotated = mat2(0.6, 0.8, -0.8, 0.6) * uv * 0.72;
     float w = smoothstep(0.25, 0.75, value_noise(v_world.xy * 0.026));
-    return mix(base, texture(textures[nonuniformEXT(slot)], rotated, far_mix).rgb, w * mix(0.65, 0.32, far_mix));
+    return mix(base, texture(ZONE_TEXTURE(nonuniformEXT(slot)), rotated, far_mix).rgb, w * mix(0.65, 0.32, far_mix));
+}
+
+// The ground's detail layers in its own pixel (kGroundLayers), so the ground under them is lit once: what drawing
+// each layer over it (mode 6) gives. The modern lighting reads them here, in linear light (`ground` linear; `bare`
+// what is left of it, `strongest` the largest weight, below 0: no layer shows); the classic lighting reads them at
+// the end of main (`classic_ground_layers`), as the scene holds its values. The Direct3D 12 module
+// (HAILSTONE_ZONE_IMAGES) reads the same table (rhi::Zone::ground_layers, t2 space3).
+struct GroundLayer { // render/ground_layers.h
+    vec4 box;        // min x, min y, max x, max y
+    uint slot;
+    float uv_scale;
+    uint pad0, pad1;
+};
+layout(std430, set = 3, binding = 2) readonly buffer GroundLayers { GroundLayer layers[]; } ground_table;
+
+// pack_ground_layers undone.
+uvec3 ground_layer_numbers(vec2 numbers) {
+    uvec2 n = uvec2(numbers);
+    return uvec3(n.x & 0xffffu, (n.x >> 16) | ((n.y >> 16) << 8), n.y & 0xffffu);
+}
+
+#ifdef HAILSTONE_FXC
+// A layer's slot comes from its triangle (v_flat), not the draw: read with the real non-uniform mark, which
+// zone_textures.glsl takes off every other read in this build (NonUniformResourceIndex in Direct3D 12's).
+#undef nonuniformEXT
+vec4 zone_texture_varying(uint i, vec2 uv) { return texture(ZONE_TEXTURE(nonuniformEXT(i)), uv); }
+#define nonuniformEXT(i) (i)
+
+// One layer of ground_layers, its corner weight `corner` (Direct3D 12's build).
+void ground_layer(uint number, float corner, inout vec3 ground, inout float bare, inout float strongest) {
+    GroundLayer l = ground_table.layers[number];
+    float fade = detail_fade(l.box.xy, l.box.zw, scene.camera_pos.xy, scene.fog.y);
+    if (fade <= 0.0) return;
+    float weight = corner * fade;
+    ground = mix(ground, to_linear(zone_texture_varying(l.slot, v_uv * l.uv_scale).rgb), weight);
+    bare *= 1.0 - weight;
+    strongest = max(strongest, weight);
+}
+#endif
+
+vec3 ground_layers(vec3 ground, out float bare, out float strongest) {
+    bare = 1.0;
+    strongest = -1.0;
+    uvec3 numbers = ground_layer_numbers(v_flat.yz);
+#ifdef HAILSTONE_FXC
+    // The three layers written out: FXC keeps a loop's indexed vectors in indexable memory.
+    if (numbers.x != 0u) {
+        ground_layer(numbers.x, v_color2.x, ground, bare, strongest);
+        if (numbers.y != 0u) {
+            ground_layer(numbers.y, v_color2.y, ground, bare, strongest);
+            if (numbers.z != 0u) ground_layer(numbers.z, v_color2.z, ground, bare, strongest);
+        }
+    }
+#else
+    for (int i = 0; i < 3 && numbers[i] != 0u; ++i) {
+        GroundLayer l = ground_table.layers[numbers[i]];
+        float fade = detail_fade(l.box.xy, l.box.zw, scene.camera_pos.xy, scene.fog.y);
+        // Both conditions are the same over the whole triangle, so its pixels' differences still pick the mip level.
+        if (fade <= 0.0) continue;
+        float weight = v_color2[i] * fade;
+        ground = mix(ground, to_linear(tex(l.slot, v_uv * l.uv_scale).rgb), weight);
+        bare *= 1.0 - weight;
+        strongest = max(strongest, weight);
+    }
+#endif
+    return ground;
+}
+
+// A classic layer's colour `c` (display values) as the scene holds it: linear, or as it is in the Direct3D 12
+// module's classic scene (HAILSTONE_DISPLAY_CLASSIC), which holds display values and where mode 6 blended them there.
+vec3 classic_layer_value(vec3 c) {
+#ifdef HAILSTONE_DISPLAY_CLASSIC
+    return c;
+#else
+    return to_linear(c);
+#endif
+}
+
+#ifdef HAILSTONE_FXC
+// One layer of classic_ground_layers, its corner weight `corner` (Direct3D 12's build).
+void classic_ground_layer(uint number, float corner, vec3 light, bool fogged, inout vec3 ground,
+                          inout float strongest) {
+    GroundLayer l = ground_table.layers[number];
+    float fade = detail_fade(l.box.xy, l.box.zw, scene.camera_pos.xy, scene.fog.y);
+    if (fade <= 0.0) return;
+    float weight = corner * fade;
+    vec3 c = zone_texture_varying(l.slot, v_uv * l.uv_scale).rgb * light;
+    if (fogged) c = mix(scene.fog_color.rgb, c, v_fog);
+    ground = mix(ground, classic_layer_value(c), weight);
+    strongest = max(strongest, weight);
+}
+#endif
+
+// The same layers in the classic lighting, as mode 6 drew them: lit in display values by `light` and mixed with the
+// fog there, then blended over the finished ground pixel by weight x fade.
+vec3 classic_ground_layers(vec3 ground, vec3 light, bool fogged, out float strongest) {
+    strongest = -1.0;
+    uvec3 numbers = ground_layer_numbers(v_flat.yz);
+#ifdef HAILSTONE_FXC
+    // The three layers written out: FXC keeps a loop's indexed vectors in indexable memory.
+    if (numbers.x != 0u) {
+        classic_ground_layer(numbers.x, v_color2.x, light, fogged, ground, strongest);
+        if (numbers.y != 0u) {
+            classic_ground_layer(numbers.y, v_color2.y, light, fogged, ground, strongest);
+            if (numbers.z != 0u) classic_ground_layer(numbers.z, v_color2.z, light, fogged, ground, strongest);
+        }
+    }
+#else
+    for (int i = 0; i < 3 && numbers[i] != 0u; ++i) {
+        GroundLayer l = ground_table.layers[numbers[i]];
+        float fade = detail_fade(l.box.xy, l.box.zw, scene.camera_pos.xy, scene.fog.y);
+        if (fade <= 0.0) continue;
+        float weight = v_color2[i] * fade;
+        vec3 c = tex(l.slot, v_uv * l.uv_scale).rgb * light;
+        if (fogged) c = mix(scene.fog_color.rgb, c, v_fog);
+        ground = mix(ground, classic_layer_value(c), weight);
+        strongest = max(strongest, weight);
+    }
+#endif
+    return ground;
 }
 
 void main() {
+#ifndef HAILSTONE_ZONE_LIGHT
     // The isometric camera's cut (game/iso_occlusion.h). The depth pre-pass (zone_depth.frag) must discard every pixel
     // this shader discards, here and at the alpha test below: the colour pass over it tests depth equal and writes
     // none (tests/depth_prepass_test.cpp checks the two call the same discard helpers).
@@ -802,12 +943,19 @@ void main() {
         discard;
     // A level of detail in its fade into the next (render/lod_bands.h): each sample shows one of the two. Its mask
     // is combined with the alpha test below, as in zone_depth.frag.
-    int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_lod_distance, pc.extra3, gl_FragCoord.xy);
+    int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_flat.x, pc.extra3, gl_FragCoord.xy);
     if (!kLightOnly && lod_samples == 0) discard;
+#endif
     uint mode = pc.tex2.y;
     uint flags = pc.tex2.z;
     bool unlit = (flags & kUnlit) != 0u;
+#ifdef HAILSTONE_ZONE_LIGHT
+    // Both users of this build draw only opaque Modern scenery (in_depth_prepass). Leave the blended
+    // materials out so the solid pipeline does not carry the water march or its scene texture bindings.
+    g_modern = true;
+#else
     g_modern = scene.params.x > 0.5;
+#endif
     float len = length(v_normal);
     vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
     v_uv = v_uv_in;
@@ -851,6 +999,8 @@ void main() {
     if (ground_fx && (mode == 1u || mode == 4u))
         grain_weight = 2.0 * fbm2(v_world.xy * 0.42) - 1.0;
     float alpha;
+    float bare_ground = 1.0; // the share of the ground its detail layers leave (ground_layers)
+    float strongest_layer = -1.0;
     if (mode == 1u) {
         // Terrain_*Detail: rgb = 2 v0 v1 ColorMap (detail blend), a = ColorMap.a.
         vec4 cmap = tex(pc.tex.x, v_uv);
@@ -874,6 +1024,7 @@ void main() {
         // NoDetail is a fixed-function technique (DX6, no pixel shader): ColorMap x v0.
         color = n == 0 ? lit(cmap.rgb) : lit(2.0 * v_color2.rgb * cmap.rgb * detail);
         alpha = cmap.a;
+#ifndef HAILSTONE_ZONE_LIGHT
     } else if (mode == 2u) {
         // RegionWaterFall PS11: rgb = Diffuse0(t0).rgb x v0, a = Diffuse0(t1).a.
         vec2 t0 = v_uv + pc.slide.xy * k;
@@ -885,8 +1036,8 @@ void main() {
             // is clear (black in most falls) under a sheet the alpha says is there: dark curtains in the water. The
             // colour of the water is the texture's own where it shows, else its average; the sheet is a little
             // brighter where it is thick (white water) and glints.
-            vec3 average = textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb /
-                           max(textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).a, 0.05);
+            vec3 average = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb /
+                           max(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).a, 0.05);
             vec3 water = (c0.rgb * c0.a + c1.rgb * c1.a + min(average, vec3(1.0)) * 0.15) / (c0.a + c1.a + 0.15);
             color = lit(water) * (1.0 + 0.35 * c0.a * c1.a);
             vec3 view = normalize(scene.camera_pos.xyz - v_world);
@@ -895,6 +1046,7 @@ void main() {
         } else {
             color = lit(c0.rgb);
         }
+#endif
     } else if (mode == 3u) {
         // RegionLava PS14 with PointLight0 = 0 (single pass):
         // c = Diffuse0(A) v0, rgb = lerp(2 Diffuse1(B), c, Diffuse0(A).a), a = 1.
@@ -902,7 +1054,7 @@ void main() {
         vec3 d1 = tex(pc.tex.y, v_uv + pc.slide.zw * k).rgb;
         // The class draws lava and other slow-moving surfaces (energy, slime, mist): the modern lighting makes a
         // fire-coloured one lava (or one its texture's name calls lava, kMolten).
-        vec3 average = textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb;
+        vec3 average = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb;
         if (g_modern && ((flags & kMolten) != 0u || warm(average)))
             color = modern_lava(mix(min(2.0 * d1, vec3(1.0)), d0.rgb, d0.a), 1.0 - d0.a,
                                 v_world.xy * 0.045 + (pc.slide.xy + pc.slide.zw) * k * 0.5);
@@ -917,6 +1069,7 @@ void main() {
         float shift = terrain_transfer(v_uv2.x, v_uv2.y, grain_weight);
         color = lit((d1 * (v_uv2.x + shift) + d2 * (v_uv2.y - shift)) * 2.0 * cov * v_color.rgb);
         alpha = 1.0;
+#ifndef HAILSTONE_ZONE_LIGHT
     } else if (mode == 5u) {
         // RegionWater PS20 without the cube-map reflection (the scene SkyCube
         // is not built): two scrolling normal samples, Fresnel, the water
@@ -948,7 +1101,7 @@ void main() {
             // The water's colour: its two water colours, or where both are black (bloodfalls) the diffuse map's.
             vec3 albedo = mix(pc.extra2.rgb, pc.extra3.rgb, 0.5);
             if (dot(albedo, vec3(1.0)) < 0.03 && pc.tex.x != pc.tex.y)
-                albedo = textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb;
+                albedo = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb;
             // The reflection colour, as strong as the material reflects (white, at least half, for plain water).
             vec3 tint = mix(vec3(1.0), pc.extra4.rgb, clamp(pc.extra4.a, 0.0, 1.0));
             // A steep surface is a fall, not a level body of water.
@@ -967,6 +1120,7 @@ void main() {
         // COLOROP MODULATE (texture x diffuse); ALPHAOP MODULATE of TEXTUREFACTOR (0xff) and the diffuse alpha.
         color = lit(tex(pc.tex.x, v_uv).rgb);
         alpha = v_color2.a;
+#endif
     } else {
         vec4 t = tex(pc.tex.x, v_uv);
         if ((flags & kMplCoverage) != 0u)
@@ -976,7 +1130,7 @@ void main() {
         if ((flags & kLandSplat) != 0u) {
             if (enhanced() || scene.detail.x > 0.5) t.rgb = terrain_detail(pc.tex.x, v_uv);
             // The ground's repeat broken up: the texture over itself at a fifteenth of its scale, as a light and dark.
-            vec3 ground_average = max(textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb, vec3(0.02));
+            vec3 ground_average = max(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb, vec3(0.02));
             t.rgb *= mix(vec3(1.0), clamp(tex(pc.tex.x, v_uv * 0.067).rgb / ground_average, 0.6, 1.5), 0.55);
             // The rock at its own scale (params.z), mapped from all three axes and blended by how the surface faces each
             // (not switched between them: a switch drew a seam along every slope that turned past 45 degrees), twice, the
@@ -996,20 +1150,20 @@ void main() {
                 vec3 w2 = vec3(turn * v_world.xy, v_world.z) * 0.63 + vec3(311.0, 173.0, 0.0);
                 vec3 w2x = vec3(turn * dwx.xy, dwx.z) * 0.63, w2y = vec3(turn * dwy.xy, dwy.z) * 0.63;
                 #define ROCK(w, gx, gy) \
-                    (textureGrad(textures[nonuniformEXT(pc.tex.y)], (w).yz * scale, (gx).yz * scale, (gy).yz * scale).rgb * tw.x + \
-                     textureGrad(textures[nonuniformEXT(pc.tex.y)], (w).xz * scale, (gx).xz * scale, (gy).xz * scale).rgb * tw.y + \
-                     textureGrad(textures[nonuniformEXT(pc.tex.y)], (w).xy * scale, (gx).xy * scale, (gy).xy * scale).rgb * tw.z)
+                    (textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), (w).yz * scale, (gx).yz * scale, (gy).yz * scale).rgb * tw.x + \
+                     textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), (w).xz * scale, (gx).xz * scale, (gy).xz * scale).rgb * tw.y + \
+                     textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), (w).xy * scale, (gx).xy * scale, (gy).xy * scale).rgb * tw.z)
                 vec3 rock_a = ROCK(v_world, dwx, dwy);
                 vec3 rock_b = ROCK(w2, w2x, w2y);
                 #undef ROCK
                 float swirl = 0.5 + 0.5 * sin(v_world.x * 0.0017 + 1.3 * sin(v_world.y * 0.0011)) *
                                         sin(v_world.y * 0.0013 + 1.1 * sin(v_world.x * 0.0009));
                 rock = mix(rock_a, rock_b, smoothstep(0.25, 0.75, swirl));
-                vec3 rock_average = max(textureLod(textures[nonuniformEXT(pc.tex.y)], vec2(0.5), 14.0).rgb, vec3(0.02));
+                vec3 rock_average = max(textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.y)), vec2(0.5), 14.0).rgb, vec3(0.02));
                 rock = mix(rock_average, rock, 0.55);
             }
             if (v_uv2.y > 0.05) {
-                sand = textureGrad(textures[nonuniformEXT(pc.tex.z)], v_uv, dFdx(v_uv), dFdy(v_uv)).rgb;
+                sand = textureGrad(ZONE_TEXTURE(nonuniformEXT(pc.tex.z)), v_uv, dFdx(v_uv), dFdy(v_uv)).rgb;
                 if (pc.tex.z == pc.tex.x) sand = vec3(dot(sand, vec3(0.33))) * vec3(1.55, 1.42, 1.15);
             }
             // The edges broken up by the light and dark between the ground and the rock (none where no rock was taken).
@@ -1050,7 +1204,10 @@ void main() {
             float grain = value_noise(v_world.xy * 0.57) - 0.5;
             t.rgb *= 1.0 + cover * (vec3(0.20, 0.13, 0.065) * broad + 0.055 * grain);
         }
-        color = lit(t.rgb);
+        if (g_modern && (flags & kGroundLayers) != 0u)
+            color = ground_layers(to_linear(t.rgb), bare_ground, strongest_layer) * g_light;
+        else
+            color = lit(t.rgb);
         alpha = t.a;
         // The sun's or moon's highlight, shadowed, by the sky's share of the light (v_color.a).
         if (mapped && pc.tex2.w != 0u) {
@@ -1066,11 +1223,14 @@ void main() {
             }
             color += pack_specular(sn, V, scene.to_light.xyz, scene.light.rgb * (g_shadow * v_color.a), roughness);
         }
+#ifndef HAILSTONE_ZONE_LIGHT
         if (g_modern && (flags & kWaterSurface) != 0u) {
             // The texture's average (its last mip) is the water's colour, a little of the texture itself kept.
-            vec3 average = textureLod(textures[nonuniformEXT(pc.tex.x)], v_uv, 14.0).rgb;
+            vec3 average = textureLod(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv, 14.0).rgb;
             color = modern_water(to_linear(mix(average, t.rgb, 0.3)), alpha, flags, vec3(1.0));
-        } else if (g_modern && (flags & kLavaSurface) != 0u) {
+        } else
+#endif
+        if (g_modern && (flags & kLavaSurface) != 0u) {
             color = modern_lava(t.rgb, 0.0, v_world.xy * 0.045);
         }
     }
@@ -1086,7 +1246,8 @@ void main() {
             vec4 mark = scene.marks[i], axis = scene.mark_axes[i];
             vec3 d = v_world - mark.xyz;
             if (abs(d.z) > 0.65 || dot(d.xy, d.xy) > 9.0) continue;
-            float fade = (1.0 - smoothstep(0.2, 0.65, abs(d.z))) * (1.0 - smoothstep(0.0, 4.0, mark.w));
+            float fade = (1.0 - smoothstep(0.2, 0.65, abs(d.z))) * (1.0 - smoothstep(0.0, 4.0, mark.w)) *
+                         bare_ground; // the layers lie over the marks
             if (axis.w > 0.5) {
                 float r = length(d.xy) / axis.z;
                 float ring = r - smoothstep(0.0, 0.5, mark.w);
@@ -1113,11 +1274,11 @@ void main() {
 #endif
     // Alpha test, GREATEREQUAL against the reference (0 = off), or coverage when multisampled.
     float out_alpha;
-    if (!alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)) discard;
-    // Write every surviving path's coverage explicitly, including the alpha-tested edges under MSAA. Not in the light
-    // pass's own build (zone_light.frag, kLightOnly returns before this): a sample mask the shader writes at all, even
-    // where it is never reached, holds RADV's shading rate at 1 x 1.
+    bool keep = alpha_test(alpha, pc.params.x, pc.params.y, out_alpha);
+    // The solid draws also use out_alpha, but always cover every sample. Writing a mask even on an unused path
+    // can prevent early depth writes and holds RADV's shading rate at 1 x 1 in the light pass.
 #ifndef HAILSTONE_ZONE_LIGHT
+    if (!keep) discard;
     gl_SampleMask[0] = lod_samples & alpha_coverage_samples(out_alpha, gl_FragCoord.xy);
 #endif
     // The modern water over the copies is the whole result (it blends the floor itself).
@@ -1131,7 +1292,19 @@ void main() {
                                    scene.light, scene.haze_color.rgb, scene.time.x, caustic_hash(gl_FragCoord.xy));
     } else {
         if ((flags & kNoFog) == 0u) color = mix(scene.fog_color.rgb, color, v_fog);
+#ifndef HAILSTONE_DISPLAY_CLASSIC
+        // The Direct3D 12 module's classic scene holds display values (lighting.glsl classic_output): left as they are.
         color = to_linear(color);
+#endif
+        if ((flags & kGroundLayers) != 0u) {
+            // The detail layers as mode 6 drew them, last over the finished ground (footprints stay under them).
+            vec3 layer_light = unlit ? vec3(1.0) : v_point;
+            if (!unlit && scene.ambient.w > 0.5)
+                layer_light = classic_region_light(v_color.rgb, 1.0, len > 1e-6 ? n : vec3(0.0), scene.ambient.rgb,
+                                                   scene.special_ambient.rgb, scene.bounce.rgb, scene.directional.rgb,
+                                                   scene.direction.xyz);
+            color = classic_ground_layers(color, layer_light, (flags & kNoFog) == 0u, strongest_layer);
+        }
     }
     o_color = vec4(color, out_alpha);
 #ifdef HAILSTONE_SCENE_MOTION
@@ -1142,5 +1315,8 @@ void main() {
     // A terrain overlay blends by its mask. Bright colour under zero alpha contributes nothing to the scene.
     vec4 visible = mode == 1u ? vec4(color * out_alpha, out_alpha) : o_color;
     o_reactive = reactive_of(visible) * (watery ? water_response : 1.0);
+    // Ground under a detail layer is marked as the drawn layer marked it (SceneOutput::MotionMark), bare ground not.
+    if ((flags & kGroundLayers) != 0u)
+        o_reactive = strongest_layer < 0.0 ? 0.0 : reactive_of(vec4(color, strongest_layer));
 #endif
 }

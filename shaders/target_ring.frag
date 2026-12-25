@@ -36,14 +36,20 @@ const float kTau = 6.28318530718;
 
 // The depth it writes is reverse Z, as the scene's. The portable scene (Direct3D 12, HAILSTONE_CONVENTIONAL_DEPTH)
 // clears to 1 and tests less or equal: there it writes 1 - that. scene_depth is reverse Z in both (the Direct3D 12
-// module's copy is rhi_reverse.frag's).
+// module's copy is rhi_reverse.frag's); the OpenGL module's copy is the scene's own depth, turned round as it is read.
 #ifdef HAILSTONE_CONVENTIONAL_DEPTH
 #define RING_DEPTH(d) (1.0 - (d))
 #else
 #define RING_DEPTH(d) (d)
 #endif
+#ifdef HAILSTONE_OPENGL
+#define SCENE_DEPTH(uv) (1.0 - texture(scene_depth, uv).r)
+#else
+#define SCENE_DEPTH(uv) texture(scene_depth, uv).r
+#endif
 
 vec3 to_linear(vec3 c) {
+    c = max(c, vec3(0.0)); // as lighting.glsl's; FXC warns of a pow of a negative value (X3571) without it
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
@@ -82,7 +88,7 @@ void main() {
     vec3 ray = v_world - cam;
     float ray_d = dot(ray, pc.forward.xyz);
     vec2 suv = gl_FragCoord.xy * pc.screen.zw;
-    float sd = texture(scene_depth, suv).r;
+    float sd = SCENE_DEPTH(suv);
     bool has_scene = sd > 0.0; // reverse Z: the sky is 0
     float scene_d = has_scene ? pc.screen.y / (sd + pc.screen.x) : 1e9;
     vec3 p = cam + ray * (scene_d / max(ray_d, 1e-4));

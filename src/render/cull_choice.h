@@ -14,7 +14,10 @@ struct CullResult { std::uint64_t frame = 0, sent = 0, kept = 0; }; // a finishe
 // The selection's cost in triangles of one pass, from Umbral at 4K on an RX 7900 GRE: 0.122 ms with 40,803 chunks, at
 // the 0.32 ns a hidden triangle saved there.
 inline constexpr double kCullPerPixel = 0.018, kCullPerChunk = 5.8;
-inline constexpr double kCullStart = 2.0, kCullStop = 1.25; // times the cost that the hidden triangles must reach
+// Times the selection's cost. kCullStart: the load (pre-pass triangles times their weight) that lets a try start.
+// kCullStop: the hidden triangles times their weight, both to stay on after a try and while on. kCullStartShare and
+// kCullStopShare: the share of the triangles sent that were hidden, to stay on after a try and while on.
+inline constexpr double kCullStart = 1.5, kCullStop = 0.75, kCullStartShare = 0.5, kCullStopShare = 0.4;
 // Where the pre-pass leaves hidden blocks out too (the second round, render/zone_renderer.h): a triangle saved there
 // weighs this much of one saved in the light or colour pass, and the second round costs this many triangles a chunk
 // (0.04 ms at the umbral figures above).
@@ -76,7 +79,7 @@ private:
             if (result && result->frame >= since_) {
                 judged_ = *result;
                 since_ = result->frame;
-                if (hidden(*result, weight) >= kCullStart * cost) {
+                if (hidden_share(*result) >= kCullStartShare && hidden(*result, weight) >= kCullStop * cost) {
                     state_ = State::On;
                     poor_ = 0;
                     event_ = Event::On;
@@ -92,7 +95,8 @@ private:
         }
         if (result && result->frame > since_) {
             since_ = result->frame;
-            poor_ = hidden(*result, weight) < kCullStop * cost ? poor_ + 1 : 0;
+            const bool poor = hidden_share(*result) < kCullStopShare || hidden(*result, weight) < kCullStop * cost;
+            poor_ = poor ? poor_ + 1 : 0;
             if (poor_ >= kCullPoorResults) {
                 judged_ = *result;
                 stop(Event::Off, drawn, seconds);
@@ -102,6 +106,9 @@ private:
         return true;
     }
 
+    static double hidden_share(const CullResult& r) {
+        return r.sent && r.kept < r.sent ? static_cast<double>(r.sent - r.kept) / static_cast<double>(r.sent) : 0.0;
+    }
     static double hidden(const CullResult& r, double weight) {
         return r.sent > r.kept ? static_cast<double>(r.sent - r.kept) * weight : 0.0;
     }

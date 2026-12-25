@@ -48,6 +48,7 @@
 #include "core/frame_sections.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 #include "game/scene_fog.h"
 #include "game/light_list.h"
 #include "game/option_commands.h"
@@ -64,6 +65,7 @@
 #include "game/sky_clock.h"
 #include "render/camera.h"
 #include "core/file_writer.h"
+#include "core/worker_pool.h"
 #include "core/png_write.h"
 #include "render/portable_zone.h"
 #include "render/portable_actors.h"
@@ -154,7 +156,7 @@ hailstone::game::SkyClock viewer_clock(const Options& opts) {
 }
 
 hailstone::game::SceneFogFrame viewer_environment(hailstone::game::SceneFog& scene_fog, float sky_hour,
-        const Options& opts, const std::optional<hailstone::assets::Zone>& zone,
+        const Options& opts, const std::unique_ptr<hailstone::assets::Zone>& zone,
         const hailstone::render::FlyCamera& camera, std::uint8_t& camera_region) {
     using namespace hailstone;
     game::SceneFogInput in;
@@ -187,14 +189,29 @@ hailstone::game::SceneLight viewer_light(const hailstone::game::ZoneFogInput& vi
     return game::compute_scene_light(light);
 }
 
+void log_zone_loaded(const hailstone::assets::Zone& zone, std::chrono::steady_clock::duration time) {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(time);
+    hailstone::log::info("loaded {}: {} terrain meshes, {} objects, {} placements, {} lights in {} ms; bounds {:.0f} {:.0f} "
+                         "{:.0f} to {:.0f} {:.0f} {:.0f}",
+                         zone.name, zone.terrain.size(), zone.objects.size(), zone.placements.size(),
+                         zone.lights.size(), ms.count(), zone.bounds_min.x, zone.bounds_min.y, zone.bounds_min.z,
+                         zone.bounds_max.x, zone.bounds_max.y, zone.bounds_max.z);
+}
+
 int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& choice,
-                        std::optional<hailstone::assets::Zone>& zone, hailstone::platform::WindowDesc desc) {
+                        std::unique_ptr<hailstone::assets::Zone>& zone, hailstone::platform::WindowDesc desc) {
     using namespace hailstone;
     using Clock = std::chrono::steady_clock;
     platform::Window window(choice.window(desc));
     app::apply_window_icon(window);
     auto renderer = choice.start(window, !opts.no_vsync, opts.validation);
     renderer->set_msaa(opts.scene.msaa);
+    // The client's worker threads, which skin the characters: a crowd costs here what it costs in play.
+    struct Workers {
+        core::WorkerPool pool{core::default_worker_count()};
+        Workers() { core::set_workers(&pool); }
+        ~Workers() { core::set_workers(nullptr); }
+    } workers;
     const auto viewer_fog = viewer_fog_input(opts);
     game::SceneFog scene_fog;
     scene_fog.set_zone(viewer_fog, opts.sky > 0);
@@ -332,8 +349,10 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                                std::chrono::duration<double>(now - start).count();
         if (!limit && !opts.bench_frames)
             update_camera(camera, window, dt, !layer || !layer->wants_mouse(), !layer || !layer->wants_keyboard());
-        camera.position += opts.fly * dt;
-        camera.yaw += glm::radians(opts.pan) * dt;
+        if (frame >= opts.hold) {
+            camera.position += opts.fly * dt;
+            camera.yaw += glm::radians(opts.pan) * dt;
+        }
         std::uint32_t width = 0, height = 0;
         window.framebuffer_size(width, height);
         if (!width || !height) continue;
@@ -344,6 +363,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         const float clear[4]{background.x, background.y, background.z, 1.0f};
         const render::rhi::Effects* passes = nullptr;
         const render::rhi::Flora* flora = nullptr;
+        const render::rhi::Actors* actors = nullptr;
         if (scene) {
             const auto scene_light = viewer_light(viewer_fog, sky_hour, *zone, fog_frame);
             scene->set_scene_light(scene_light);
@@ -377,7 +397,11 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             if (foliage && !waiting && frame + 1 == limit && !opts.screenshot.empty())
                 foliage->prewarm(vp, camera.position);
             if (crowd) {
-                crowd->actors->append(draws, vp, camera.position, crowd->world, 0, seconds, opts.modern);
+                // Every character casts (no shadow clip), posed for the sun out of view with modern lighting.
+                crowd->actors->set_shadow_reach(camera.position, 0.0f, opts.modern);
+                crowd->actors->set_zone_lights(zone->lights);
+                crowd->actors->append(vp, camera.position, crowd->world, 0, seconds);
+                crowd->actors->draws(draws, opts.modern); // a module without rhi::Actors: skinned on the CPU
                 if (waiting && crowd->actors->ready()) {
                     crowd->dressing = false;
                     log::info("Renderer crowd ready with {} instances", crowd->actors->instances());
@@ -434,17 +458,42 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 atmosphere.far_plane = far_plane;
                 atmosphere.shafts = fog_frame.sky;
                 passes = effects.compose(draws, *scene, instances, camera, proj, w, h, seconds, scene_options,
-                                         lighting, grade, day, look.storm, atmosphere);
+                                         lighting, grade, day, look.storm, atmosphere, crowd != nullptr);
+                // The flora's and the characters' lighting as the client's (client_app_portable.cpp).
+                lighting.wind = render::wind_at(seconds, look.storm);
+                // The scene's pixels at the render scale (PortableEffects::scene_pixels), not the window's.
+                render::set_screen(lighting, camera.near_plane, far_plane,
+                                   effects.scene_pixels(static_cast<std::uint32_t>(w)),
+                                   effects.scene_pixels(static_cast<std::uint32_t>(h)), seconds);
+                effects.atlas_shadows(lighting);
                 if (foliage) {
                     // The flora as the client draws it (render/portable_flora.h), after every solid draw.
-                    lighting.wind = render::wind_at(seconds, look.storm);
-                    render::set_screen(lighting, camera.near_plane, far_plane, static_cast<std::uint32_t>(w),
-                                       static_cast<std::uint32_t>(h), seconds);
-                    effects.atlas_shadows(lighting);
                     flora = foliage->build(vp, camera.position, seconds, lighting, true,
                                            scene_options.quality.materials);
                     foliage->set_draw_at(effects.blended_begin());
                 }
+                if (crowd) {
+                    render::ActorScene actor_scene;
+                    actor_scene.lighting = &lighting;
+                    actor_scene.view = fog_frame.view;
+                    actor_scene.opaque_at = effects.composed_before(instances);
+                    actor_scene.translucent_at = effects.blended_begin();
+                    actor_scene.cascades = effects.shadow_views();
+                    actor_scene.mirror = effects.mirror_view();
+                    actor_scene.lamps = scene_options.actor_lamps;
+                    actor_scene.materials = scene_options.quality.materials;
+                    actors = crowd->actors->finish(actor_scene);
+                }
+            } else if (crowd) {
+                // The classic lighting: the scene's one light (as the client's classic flora and characters).
+                const auto classic = render::make_scene_lighting(scene_light, {}, 0, render::LightingMode::Classic,
+                                                                 render::daylight(sky_hour, outdoor, phase, blood));
+                render::ActorScene actor_scene;
+                actor_scene.lighting = &classic;
+                actor_scene.view = fog_frame.view;
+                actor_scene.opaque_at = static_cast<std::uint32_t>(instances);
+                actor_scene.translucent_at = actor_scene.opaque_at;
+                actors = crowd->actors->finish(actor_scene);
             }
         }
         if (layer) {
@@ -457,7 +506,8 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         }
         const bool capture = !waiting && frame + 1 == limit && !opts.screenshot.empty();
         if (capture) pixels.resize(std::size_t(width) * height * 4);
-        if (!renderer->present(width, height, draws, clear, pixels, passes, nullptr, flora) || waiting) continue;
+        if (!renderer->present(width, height, draws, clear, pixels, passes, nullptr, flora, actors) || waiting)
+            continue;
         presented = Clock::now();
         ++frame;
         if (capture) {
@@ -500,23 +550,22 @@ std::vector<app::TourStop> read_tour(const Options& o) {
 int run_zone(Options& opts, render::RendererChoice& choice) {
     const std::vector<app::TourStop> tour = read_tour(opts); // before the zone's load: a bad file fails at once
     if (!tour.empty() && choice.portable()) throw std::runtime_error("--tour needs the Vulkan renderer.");
-    std::optional<assets::Zone> zone;
-    if (!opts.zone.empty()) {
-        if (opts.game_dir.empty()) throw std::runtime_error("--zone needs --game-dir or EQ_GAME_DIR");
+    // --worker-threads: the client's pool (ClientApp::run). Made first, so it outlives the renderers.
+    core::WorkerPool workers(opts.worker_threads < 0 ? core::default_worker_count()
+                                                     : static_cast<unsigned>(opts.worker_threads));
+    if (workers.workers() > 0) core::set_workers(&workers);
+    std::unique_ptr<assets::Zone> zone;
+    if (!opts.zone.empty() && opts.game_dir.empty()) throw std::runtime_error("--zone needs --game-dir or EQ_GAME_DIR");
+    if (!opts.zone.empty() && choice.portable()) { // run_scene_viewer loads its own (app/zone_prepare.h)
         GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
         auto t0 = std::chrono::steady_clock::now();
-        zone = assets::load_zone(game, opts.zone);
+        zone = std::make_unique<assets::Zone>(assets::load_zone(game, opts.zone));
         if (!opts.no_smooth_ground) {
             const auto r = assets::refine_ground(*zone);
             log::info("smoothed ground: {} triangles drawn as {}, {} curved edges, at most {:.2f} units off",
                       r.ground_triangles, r.triangles, r.curved_edges, r.max_offset);
         }
-        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
-        log::info("loaded {}: {} terrain meshes, {} objects, {} placements, {} lights in {} ms; bounds {:.0f} {:.0f} "
-                  "{:.0f} to {:.0f} {:.0f} {:.0f}",
-                  zone->name, zone->terrain.size(), zone->objects.size(), zone->placements.size(),
-                  zone->lights.size(), ms.count(), zone->bounds_min.x, zone->bounds_min.y, zone->bounds_min.z,
-                  zone->bounds_max.x, zone->bounds_max.y, zone->bounds_max.z);
+        log_zone_loaded(*zone, std::chrono::steady_clock::now() - t0);
     }
 
     platform::WindowDesc window_desc;

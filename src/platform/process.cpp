@@ -1,4 +1,5 @@
 #include "platform/process.h"
+#include "platform/file_lock.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -22,7 +23,6 @@
 #include <io.h>
 #else
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -121,7 +121,7 @@ bool hold_lock_file(const std::filesystem::path& lock) {
 #else
     int fd = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (fd < 0) return true; // no lock possible (a read-only folder)
-    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    if (lock_open_file(fd, LOCK_EX | LOCK_NB) != 0) {
         ::close(fd);
         return false;
     }
@@ -146,7 +146,7 @@ bool HeldLock::take(const std::filesystem::path& lock, std::string& error) {
         error = std::format("cannot open it (errno {})", errno);
         return false;
     }
-    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    if (lock_open_file(fd, LOCK_EX | LOCK_NB) != 0) {
         ::close(fd);
         error = "another process holds it";
         return false;
@@ -178,7 +178,7 @@ bool lock_file_held(const std::filesystem::path& lock) {
 #else
     const int fd = ::open(lock.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    const bool held = ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    const bool held = lock_open_file(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
     ::close(fd); // (and the lock with it, when this took it)
     return held;
 #endif

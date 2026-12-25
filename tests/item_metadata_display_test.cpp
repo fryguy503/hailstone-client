@@ -16,6 +16,7 @@
 #include "app/lua_ui.h"
 #include "core/game_dir.h"
 #include "game/character_property_sets.h"
+#include "game/dbstr_types.h"
 #include "game/eq_strings.h"
 #include "game/item_display.h"
 #include "game/server_ext.h"
@@ -94,6 +95,29 @@ struct PresentationLua {
 };
 } // namespace
 
+TEST_CASE("Item presentation: bane damage names the target race on items and augments") {
+    auto s = strings();
+    s.set(0xbce, "Bane Dmg: %1 %2");
+    s.set_db(217, game::eRaceName, "Shissar");
+    game::ItemDisplayContext context;
+    context.strings = &s;
+    net::Item item;
+    item.bane_dmg_race = 217;
+    item.bane_dmg_race_amt = 8;
+    auto description = [&] { return stml_without_colors(game::build_item_display(item, context).description); };
+    CHECK(description().find("Bane Dmg: Shissar 8<BR>") != std::string::npos);
+
+    net::Item augment;
+    augment.bane_dmg_race = 65001;
+    augment.bane_dmg_race_amt = 3;
+    item.contents.push_back({0, augment});
+    s.set_db(65001, game::eRaceName, "Guard <Elite> & Scout");
+    CHECK(description().find("Bane Dmg: Guard &lt;Elite&gt; &amp; Scout 3<BR>") != std::string::npos);
+
+    s.erase_db(65001, game::eRaceName);
+    CHECK(description().find("Bane Dmg: Race 65001 3<BR>") != std::string::npos);
+}
+
 TEST_CASE("Item presentation: bane damage uses the localized label of the property set") {
     test::ScratchDir scratch("item_bane_property_set");
     std::filesystem::create_directory(scratch.path() / "Resources");
@@ -116,6 +140,14 @@ TEST_CASE("Item presentation: bane damage uses the localized label of the proper
     item.bane_dmg_body = 700;
     item.bane_dmg_amt = 5;
     CHECK(stml_without_colors(game::build_item_display(item, context).description).find("Bane: Draconian +5") != std::string::npos);
+
+    s.set(0xbd0, "Bane: %1, %2 %3");
+    s.set_db(530, game::eRaceName, "Dragon");
+    auto combined = item;
+    combined.bane_dmg_race = 530;
+    combined.bane_dmg_race_amt = 8;
+    const auto text = stml_without_colors(game::build_item_display(combined, context).description);
+    CHECK(text.find("Bane: Draconian, Dragon 8") != std::string::npos);
 
     item.bane_dmg_body = 701;
     CHECK(stml_without_colors(game::build_item_display(item, context).description).find("Bane: Unknown creature +5") != std::string::npos);

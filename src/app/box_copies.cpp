@@ -10,6 +10,7 @@
 #include "core/loop_wake.h"
 #include "core/ui_revision.h"
 #include "net/box_link.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::app {
 
@@ -364,6 +365,7 @@ std::unique_ptr<BoxCopies> BoxCopies::open(const GameDir& game, net::ConnectionO
     if (!w->link) return nullptr;
     detail::BoxCopiesWorker& worker = *w;
     worker.thread = std::thread([&worker] {
+        platform::name_thread("box copies");
         try {
             worker.run();
         } catch (const std::exception& e) {

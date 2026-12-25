@@ -864,7 +864,7 @@ build comes with one. The workflow is kept, so it can be started as below.
 4. an ad hoc signature on every Mach-O file of the install (Apple Silicon runs no unsigned code, and rpath edits can
    leave the linker's signature stale).
 
-It fails when the binary needs a library outside the system's and its own folder. The artifact,
+It fails when the binary or a renderer needs a library outside the system's and its own folder. The artifact,
 `hailstone-macos-arm64`, is the installed folder as a tar (which keeps the executable bits a zip drops).
 
 Start it from the Actions tab, with `gh workflow run macos.yml -f ref=<commit or tag>`, or by pushing a
@@ -876,7 +876,9 @@ The build:
 - sets `CMAKE_OSX_DEPLOYMENT_TARGET` to 13.3 (the first macOS whose libc++ formats floating-point numbers);
 - builds the native Metal module and its shader library using Xcode, checks their installation and checks the
   module's linked libraries for Vulkan dependencies (docs/graphics.md "Metal"). It runs the hidden-window
-  GPU test with API validation when the runner exposes a compatible Metal device.
+  GPU test with API validation when the runner exposes a compatible Metal device. Use `-f metal=false` to
+  omit the Metal build. The general tests run independently with a physical temporary path because file
+  locks reject symlinked ancestors. A failed drawing check or general suite blocks installation.
 - fetches MoltenVK's prebuilt release for Vulkan (cmake/Dependencies.cmake);
 - leaves the in-game browser out (CEF needs app bundles there).
 

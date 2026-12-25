@@ -494,7 +494,8 @@ TEST_CASE("shared animation tracks: character resource indices survive deferred 
         REQUIRE(file.good());
     }
     GameDir game(root);
-    game.set_shared_file_cache(std::make_shared<SharedFileCache>(SharedFileCache::Options{root / "cache"}));
+    const auto cache = std::make_shared<SharedFileCache>(SharedFileCache::Options{root / "cache"});
+    game.set_shared_file_cache(cache);
     const auto archive = load_character_archive(game, "fixture_chr.s3d");
     REQUIRE(archive);
     REQUIRE(archive->wlds.size() == 1);
@@ -508,6 +509,7 @@ TEST_CASE("shared animation tracks: character resource indices survive deferred 
     CHECK_FALSE(deferred.materialized());
     CHECK(deferred.decode_stats().decodes >= 2);
     CHECK(deferred.decode_stats().releases >= 2);
+    CHECK(cache->stats().hashes == 1); // the index's own read; every decode since took the bytes by their key
     for (const auto& [name, clip] : again.clips) {
         const auto& previous = first.clips.at(name);
         REQUIRE(clip.tracks.size() == previous.tracks.size());

@@ -4,14 +4,17 @@
 // loading screen (ProcessGame's zone-in runs to "Initialization complete." with the zone, its actors and the UI built),
 // so nothing appears afterwards. This client builds some of it as the
 // world is first drawn: the characters' appearances (built on render::ActorRenderer's worker, put up within its build
-// budget), the light shadows' cubes one a frame (render::kPointShadowBuildsPerFrame), the UI pack's windows on their
-// first frame. So once the network's zone-in is done (OP_ClientReady sent) the game runs and draws as usual behind the
-// loading screen until those are done, for at least kMinFrames frames and at most kTimeout seconds (a model or texture
-// that never comes cannot keep the player out). The connection is polled every frame meanwhile, as always.
+// budget), the light shadows' cubes (one a frame behind the cover, a few faces a frame otherwise), the UI pack's
+// windows on their first frame. So once the network's zone-in is done (OP_ClientReady sent) the game runs and draws
+// as usual behind the loading screen until those are done, for at least kMinFrames frames and at most kTimeout
+// seconds (a model or texture that never comes cannot keep the player out). The connection is polled every frame
+// meanwhile, as always.
 
 #include <algorithm>
 #include <cstddef>
 #include <string>
+
+#include "assets/wld.h"
 
 namespace hailstone::app {
 
@@ -24,11 +27,18 @@ inline bool ui_mouse_locked(bool in_game, bool interface_locked, bool settling, 
 // What a frame drawn behind the loading screen still left undone.
 struct ZoneSettleFrame {
     std::size_t actors_waiting = 0; // spawns in view drawn without their appearance (ActorRenderer stats, undressed)
-    std::size_t shadow_builds = 0;  // light shadow cubes drawn this frame (render::plan_point_shadows' builds)
+    std::size_t shadow_builds = 0;  // light shadow cubes being drawn this frame (render::point_shadows.h)
     bool scene = false;             // the world was drawn (the zone, its objects, flora, sky, spawns)
     bool ui = false;                // the UI pack ran its in-game frame
     std::size_t objects_waiting = 0; // visible world models still streaming
 };
+
+// The room for decoded character WLDs (assets::wld::WldFile::set_retain_budget): more behind a loading screen, whether
+// the zone loads there or settles, and the usual amount everywhere else, however the loading screen went.
+inline std::size_t character_file_room(bool loading_screen, bool settling) {
+    using assets::wld::WldFile;
+    return loading_screen || settling ? WldFile::kLoadingRetainBudget : WldFile::kDefaultRetainBudget;
+}
 
 class ZoneSettle {
 public:

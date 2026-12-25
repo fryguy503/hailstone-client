@@ -13,6 +13,7 @@
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "core/worker_pool.h"
+#include "game/breath.h"
 #include "game/mechanics/anim_select.h"
 #include "render/particle_renderer.h"
 
@@ -34,7 +35,9 @@ std::string_view triggered_clip(std::int32_t animation) {
 
 ActorEmitters::ActorEmitters(std::vector<assets::EmitterDefinition> definitions, game::HeightTables heights,
                              bool async)
-    : particles_(std::move(definitions)), heights_(std::move(heights)), async_(async) {}
+    : particles_(std::move(definitions)), heights_(std::move(heights)), async_(async) {
+    add_breath();
+}
 
 ActorEmitters::ActorEmitters(const GameDir& game, bool scene)
     : game_(&game), scene_(scene), async_(scene) {
@@ -43,6 +46,7 @@ ActorEmitters::ActorEmitters(const GameDir& game, bool scene)
     } catch (const std::exception& e) {
         log::warn("actor emitters: {}", e.what());
     }
+    add_breath();
     const auto& ini = game.client_defaults();
     auto value = [&](std::string_view key) -> std::optional<float> {
         auto v = ini.get("Defaults", key);
@@ -106,7 +110,7 @@ std::optional<game::EmitterAttachment> ActorEmitters::attach(std::uint32_t id, s
     if (i >= kEffectPointBase) {
         // A level-up effect's emitter: its spell point on the spawn as drawn.
         glm::mat4 m;
-        if (!point_world_ || !point_world_(id, i - kEffectPointBase, m)) return std::nullopt;
+        if (!point_matrix(id, i - kEffectPointBase, m)) return std::nullopt;
         game::EmitterAttachment at;
         at.position = glm::vec3(m[3]);
         at.axes = glm::mat3(m);
@@ -181,18 +185,70 @@ bool ActorEmitters::start_effect(const Effect& effect) {
 }
 
 void ActorEmitters::prune_effects(const std::function<bool(std::uint32_t id)>& alive) {
-    if (effects_.empty()) return;
+    if (effects_.empty() && puffs_.empty()) return;
     finish();
     std::vector<std::uint32_t> gone;
-    std::erase_if(effects_, [&](const RunningEffect& e) {
+    auto prune = [&](const RunningEffect& e) {
         const bool running = particles_.has(e.key);
         if (!running) return true; // ended on its own
         if (alive && alive(e.actor)) return false;
         gone.push_back(e.key);
         return true;
-    });
+    };
+    std::erase_if(effects_, prune);
+    std::erase_if(puffs_, prune);
     std::sort(gone.begin(), gone.end());
     particles_.stop_keys(gone);
+}
+
+void ActorEmitters::add_breath() {
+    const auto& definitions = particles_.definitions();
+    if (const auto mist = game::find_breath_mist(definitions))
+        breath_ = particles_.add_definition(game::breath_definition(definitions[*mist]));
+}
+
+bool ActorEmitters::point_matrix(std::uint32_t id, int point, glm::mat4& world) const {
+    if (point == kBreathPoint) {
+        if (breath_mouth_) return breath_mouth_(id, world);
+        point = kMouthPoint;
+    }
+    return point_world_ && point_world_(id, point, world);
+}
+
+std::optional<glm::vec3> ActorEmitters::point_position(std::uint32_t id, int point) const {
+    glm::mat4 m;
+    if (!point_matrix(id, point, m)) return std::nullopt;
+    return glm::vec3(m[3]);
+}
+
+bool ActorEmitters::start_breath(std::uint32_t actor, float strength) {
+    if (!breath_) return false;
+    finish();
+    glm::mat4 point;
+    if (!point_matrix(actor, kBreathPoint, point)) return false;
+    game::SpellEmitterRequest r;
+    r.emitter = static_cast<std::int32_t>(*breath_);
+    const auto key = next_key_++;
+    r.key = key;
+    r.duration_ms = game::kActorEmitterDurationMs; // the definition's own 0.45 s wins (a negative duration)
+    const float k = std::isfinite(strength) ? std::clamp(strength, 0.0f, 2.0f) : 1.0f;
+    r.density = settings_.density * k;
+    r.opacity = std::min(settings_.opacity * k, 1.0f);
+    r.position = glm::vec3(point[3]);
+    r.actor = actor;
+    r.bone_point = kEffectPointBase + kBreathPoint;
+    r.point_only = true;
+    r.server_effect = true; // not one of the mesh's emitters: a new mesh leaves it running
+    const std::size_t before = particles_.emitters().size();
+    particles_.create(r);
+    if (particles_.emitters().size() == before) return false; // density 0
+    while (puffs_.size() >= kMaxPuffs) {
+        const std::uint32_t oldest = puffs_.front().key;
+        particles_.stop_keys(std::span(&oldest, 1));
+        puffs_.erase(puffs_.begin());
+    }
+    puffs_.push_back({key, actor});
+    return true;
 }
 
 void ActorEmitters::replace_mesh(Live& live, const Actor& actor, bool reset_edd) {
@@ -489,10 +545,10 @@ void ActorEmitters::draw(const render::FrameInfo& frame, const glm::mat4& view_p
 }
 
 void ActorEmitters::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
-                           bool modern) {
+                           bool modern, render::PortableParticleFrame* frame) {
     finish();
-    if (portable_) portable_->append(draws, view_proj, view, particles_, modern);
-    if (cloud_portable_) cloud_portable_->append(draws, view_proj, view, clouds_, modern);
+    if (portable_) portable_->append(draws, view_proj, view, particles_, modern, {}, frame);
+    if (cloud_portable_) cloud_portable_->append(draws, view_proj, view, clouds_, modern, {}, frame);
 }
 
 void ActorEmitters::wait_idle() {
@@ -524,6 +580,7 @@ void ActorEmitters::clear() {
     cloud_indexes_.clear();
     cloud_definitions_.clear();
     effects_.clear();
+    puffs_.clear();
     live_.clear();
 }
 

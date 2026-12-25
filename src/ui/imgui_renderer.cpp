@@ -98,66 +98,93 @@ void ImGuiRenderer::update(ImTextureData& texture) {
 }
 
 void ImGuiRenderer::append(const ImDrawData& data, std::vector<Draw>& draws) {
-    release_mesh();
-    if (data.Textures)
-        for (auto* texture : *data.Textures) update(*texture);
-    if (data.TotalVtxCount <= 0 || data.TotalIdxCount <= 0 || data.DisplaySize.x <= 0 || data.DisplaySize.y <= 0 ||
-        data.FramebufferScale.x <= 0 || data.FramebufferScale.y <= 0)
-        return;
+    const ImDrawData* parts[] = {&data};
+    append(parts, draws, {});
+}
 
-    // One upload of each kind for the entire UI. ImDrawIdx stays relative to
-    // its own list and VtxOffset, including meshes that crossed a 16-bit boundary.
+void ImGuiRenderer::append(std::span<const ImDrawData* const> parts, std::vector<Draw>& draws,
+                           std::span<std::size_t> part_ends) {
+    release_mesh();
+    const auto start = draws.size();
+    for (auto& end : part_ends) end = start;
+    const ImDrawData* shape = nullptr; // the part whose display (size, position, scale) the draws are placed in
+    int vertex_count = 0, index_count = 0;
+    for (const auto* data : parts) {
+        if (!data) continue;
+        if (data->Textures)
+            for (auto* texture : *data->Textures) update(*texture);
+        if (data->TotalVtxCount <= 0 || data->TotalIdxCount <= 0 || data->DisplaySize.x <= 0 ||
+            data->DisplaySize.y <= 0 || data->FramebufferScale.x <= 0 || data->FramebufferScale.y <= 0)
+            continue;
+        if (!shape) shape = data;
+        vertex_count += data->TotalVtxCount;
+        index_count += data->TotalIdxCount;
+    }
+    if (!shape) return;
+
+    // One upload of each kind for the entire UI, every part's lists in turn. ImDrawIdx stays relative to its own list
+    // and VtxOffset, including meshes that crossed a 16-bit boundary.
     vertices_.clear();
     indices_.clear();
-    vertices_.reserve(static_cast<std::size_t>(data.TotalVtxCount));
-    indices_.reserve(static_cast<std::size_t>(data.TotalIdxCount));
-    for (const auto* list : data.CmdLists) {
-        for (const ImDrawVert& v : list->VtxBuffer) {
-            vertices_.push_back({v.pos.x, v.pos.y, 0.5f, v.uv.x, v.uv.y,
-                                 static_cast<std::uint8_t>(v.col >> IM_COL32_R_SHIFT),
-                                 static_cast<std::uint8_t>(v.col >> IM_COL32_G_SHIFT),
-                                 static_cast<std::uint8_t>(v.col >> IM_COL32_B_SHIFT),
-                                 static_cast<std::uint8_t>(v.col >> IM_COL32_A_SHIFT)});
+    vertices_.reserve(static_cast<std::size_t>(vertex_count));
+    indices_.reserve(static_cast<std::size_t>(index_count));
+    const auto drawn = [](const ImDrawData* data) { return data && data->TotalVtxCount > 0 && data->TotalIdxCount > 0; };
+    for (const auto* data : parts) {
+        if (!drawn(data)) continue;
+        for (const auto* list : data->CmdLists) {
+            for (const ImDrawVert& v : list->VtxBuffer) {
+                vertices_.push_back({v.pos.x, v.pos.y, 0.5f, v.uv.x, v.uv.y,
+                                     static_cast<std::uint8_t>(v.col >> IM_COL32_R_SHIFT),
+                                     static_cast<std::uint8_t>(v.col >> IM_COL32_G_SHIFT),
+                                     static_cast<std::uint8_t>(v.col >> IM_COL32_B_SHIFT),
+                                     static_cast<std::uint8_t>(v.col >> IM_COL32_A_SHIFT)});
+            }
+            for (ImDrawIdx index : list->IdxBuffer) indices_.push_back(index);
         }
-        for (ImDrawIdx index : list->IdxBuffer) indices_.push_back(index);
     }
-    vertex_buffer_ = renderer_.vertices(vertices_);
-    index_buffer_ = renderer_.indices(indices_);
+    vertex_buffer_ = renderer_.frame_vertices(vertices_);
+    index_buffer_ = renderer_.frame_indices(indices_);
     Draw draw{};
     draw.vertices = vertex_buffer_;
     draw.indices = index_buffer_;
     draw.blend = Blend::Overlay;
-    draw.transform[0] = 2.0f / data.DisplaySize.x;
-    draw.transform[5] = -2.0f / data.DisplaySize.y;
+    draw.transform[0] = 2.0f / shape->DisplaySize.x;
+    draw.transform[5] = -2.0f / shape->DisplaySize.y;
     draw.transform[10] = draw.transform[15] = 1.0f;
-    draw.transform[12] = -1.0f - data.DisplayPos.x * draw.transform[0];
-    draw.transform[13] = 1.0f - data.DisplayPos.y * draw.transform[5];
+    draw.transform[12] = -1.0f - shape->DisplayPos.x * draw.transform[0];
+    draw.transform[13] = 1.0f - shape->DisplayPos.y * draw.transform[5];
     std::uint32_t base_vertex = 0, base_index = 0;
-    for (const auto* list : data.CmdLists) {
-        for (const ImDrawCmd& cmd : list->CmdBuffer) {
-            if (cmd.UserCallback) {
+    for (std::size_t part = 0; part < parts.size(); ++part) {
+        const auto* data = parts[part];
+        if (drawn(data)) {
+            for (const auto* list : data->CmdLists) {
+                for (const ImDrawCmd& cmd : list->CmdBuffer) {
+                    if (cmd.UserCallback) {
 #ifndef IMGUI_DISABLE_OBSOLETE_FUNCTIONS
-                if (cmd.UserCallback == ImDrawCallback_ResetRenderState) continue;
+                        if (cmd.UserCallback == ImDrawCallback_ResetRenderState) continue;
 #endif
-                cmd.UserCallback(list, &cmd);
-                continue;
+                        cmd.UserCallback(list, &cmd);
+                        continue;
+                    }
+                    if (!cmd.ElemCount || !scissor(draw, *data, cmd.ClipRect)) continue;
+                    // Cached lists can retain an old atlas pointer or a retired image.
+                    const auto& ref = cmd.TexRef;
+                    const auto id = !ref._TexData ? ref._TexID :
+                        imgui_draw_texture(ref, data->Textures, [this](const ImTextureData& t) {
+                            return t.BackendUserData == this ? t.GetTexID() : ImTextureID_Invalid;
+                        });
+                    draw.texture = {id};
+                    if (!renderer_.has_texture(draw.texture)) continue;
+                    draw.vertex_offset = static_cast<std::int32_t>(base_vertex + cmd.VtxOffset);
+                    draw.first_index = base_index + cmd.IdxOffset;
+                    draw.index_count = cmd.ElemCount;
+                    draws.push_back(draw);
+                }
+                base_vertex += static_cast<std::uint32_t>(list->VtxBuffer.Size);
+                base_index += static_cast<std::uint32_t>(list->IdxBuffer.Size);
             }
-            if (!cmd.ElemCount || !scissor(draw, data, cmd.ClipRect)) continue;
-            // Cached lists can retain an old atlas pointer or a retired image.
-            const auto& ref = cmd.TexRef;
-            const auto id = !ref._TexData ? ref._TexID :
-                imgui_draw_texture(ref, data.Textures, [this](const ImTextureData& t) {
-                    return t.BackendUserData == this ? t.GetTexID() : ImTextureID_Invalid;
-                });
-            draw.texture = {id};
-            if (!renderer_.has_texture(draw.texture)) continue;
-            draw.vertex_offset = static_cast<std::int32_t>(base_vertex + cmd.VtxOffset);
-            draw.first_index = base_index + cmd.IdxOffset;
-            draw.index_count = cmd.ElemCount;
-            draws.push_back(draw);
         }
-        base_vertex += static_cast<std::uint32_t>(list->VtxBuffer.Size);
-        base_index += static_cast<std::uint32_t>(list->IdxBuffer.Size);
+        if (part < part_ends.size()) part_ends[part] = draws.size();
     }
 }
 

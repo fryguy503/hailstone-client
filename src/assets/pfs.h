@@ -26,6 +26,7 @@
 #include "platform/mapped_file.h"
 
 namespace hailstone { class GameDir; }
+namespace hailstone::core { class WorkerPool; }
 
 namespace hailstone::assets {
 
@@ -57,8 +58,9 @@ public:
     const std::vector<std::string>& names() const { return names_; }
     bool contains(std::string_view name) const;
 
-    // Inflated contents of a file (name matched case-insensitively).
-    std::optional<std::vector<std::byte>> read(std::string_view name) const;
+    // Inflated contents of a file (name matched case-insensitively). With a `pool` a large member's blocks are shared
+    // over its workers and the calling thread; the bytes, and what is refused, are the same.
+    std::optional<std::vector<std::byte>> read(std::string_view name, core::WorkerPool* pool = nullptr) const;
     // The first min(max, size) bytes of a file, inflating no more of it than that (a magic test before reading a
     // whole member). Throws on a malformed file as read() does, over what it inflates.
     std::optional<std::vector<std::byte>> read_prefix(std::string_view name, std::size_t max) const;
@@ -94,7 +96,7 @@ private:
     };
 
     void parse_index();
-    std::vector<std::byte> inflate_entry(const Entry& e) const;
+    std::vector<std::byte> inflate_entry(const Entry& e, core::WorkerPool* pool = nullptr) const;
     std::span<const std::byte> bytes() const { return storage_ ? storage_->view() : std::span<const std::byte>{}; }
     // `size` bytes of the archive from `offset`: a view of a buffer in memory, or for a mapped file a guarded copy into
     // `scratch` (a file truncated under the mapping throws there instead of faulting in a parser). Throws

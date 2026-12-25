@@ -26,4 +26,8 @@ Op from_wire(std::uint16_t wire);
 // "SendLoginInfo" etc.; "Unknown" for out-of-range values.
 const char* op_name(Op op);
 
+// The name a packet's handling has on a profiler's timeline (core/profile.h): "packet ClientUpdate", and one name for
+// every value outside the table (Hailstone's own packets too). For the process's life.
+const char* packet_mark(std::uint16_t wire);
+
 } // namespace hailstone::net

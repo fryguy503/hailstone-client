@@ -49,6 +49,9 @@
 #include "hailstone_nameplates.h"
 #include "hailstone_ui_contribution.h"
 #include "hailstone_world_geometry.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/version.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,13 +64,25 @@ extern "C" {
 #else
 #define HAILSTONE_EXPORT __attribute__((visibility("default")))
 #endif
+/* The browser build (docs/web.md "Plugins") has one table for the exported data of every loaded library, and the first
+ * one's stays in it: an exported `host` would be the first plugin's in all of them. A plugin there also shares the
+ * client's C and C++ libraries, so the client asks which Emscripten it was built with and takes only its own. */
+#if defined(__EMSCRIPTEN__)
+#define HAILSTONE_HOST_LOCAL __attribute__((visibility("hidden")))
+#define HAILSTONE_EMSCRIPTEN_VERSION (__EMSCRIPTEN_MAJOR__ * 10000 + __EMSCRIPTEN_MINOR__ * 100 + __EMSCRIPTEN_TINY__)
+#define HAILSTONE_PLUGIN_TOOLCHAIN                                                                                     \
+    HAILSTONE_API uint32_t hailstone_plugin_emscripten(void) { return HAILSTONE_EMSCRIPTEN_VERSION; }
+#else
+#define HAILSTONE_HOST_LOCAL
+#define HAILSTONE_PLUGIN_TOOLCHAIN
+#endif
 /* An exported callback, with C names in a C++ plugin too: HAILSTONE_API void OnPulse(void) { ... } */
 #ifdef __cplusplus
 #define HAILSTONE_EXTERN_C extern "C"
-#define HAILSTONE_HOST_GLOBAL extern "C" { const PluginHostApi* host = 0; }
+#define HAILSTONE_HOST_GLOBAL extern "C" { HAILSTONE_HOST_LOCAL const PluginHostApi* host = 0; }
 #else
 #define HAILSTONE_EXTERN_C
-#define HAILSTONE_HOST_GLOBAL const PluginHostApi* host = 0;
+#define HAILSTONE_HOST_GLOBAL HAILSTONE_HOST_LOCAL const PluginHostApi* host = 0;
 #endif
 #define HAILSTONE_API HAILSTONE_EXTERN_C HAILSTONE_EXPORT
 
@@ -771,6 +786,7 @@ typedef struct HailstoneLargeDialog {
 /* ui_icon's kinds: which of the stock UI's icon sheets. */
 #define HAILSTONE_UI_ICON_SPELL 1 /* A_SpellIcons (spells01.tga ..., 40 x 40 cells): a spell's spell_icon */
 #define HAILSTONE_UI_ICON_GEM 2   /* A_SpellGems (gemicons01.tga ..., 24 x 24 cells): a spell's gem_icon */
+#define HAILSTONE_UI_ICON_ITEM 3  /* A_DragItem (dragitemN.dds ..., 6 x 6 cells of 40 px): an item's Icon */
 
 /* ui_font's kinds. */
 #define HAILSTONE_UI_FONT_EQ 1 /* EverQuest's font table, 0 .. 10 (MacroQuest's GetEQImFont) */
@@ -1600,7 +1616,7 @@ enum HS_AbilityKinds {
 
 #ifndef HAILSTONE_HOST /* the rest is for plugins; the client defines HAILSTONE_HOST */
 
-extern const PluginHostApi* host;
+extern HAILSTONE_HOST_LOCAL const PluginHostApi* host;
 
 /* In one C++ source file after including imgui.h, alongside HAILSTONE_PLUGIN. An incompatible
  * build keeps non-ImGui services but receives no shared context or OnUpdateImGui callbacks.
@@ -1616,6 +1632,7 @@ extern const PluginHostApi* host;
  * global. */
 #define HAILSTONE_PLUGIN                                                                                               \
     HAILSTONE_HOST_GLOBAL                                                                                              \
+    HAILSTONE_PLUGIN_TOOLCHAIN                                                                                         \
     HAILSTONE_API uint32_t hailstone_plugin_abi(void) { return HAILSTONE_PLUGIN_ABI; }                                 \
     HAILSTONE_API void hailstone_plugin_set_host(const PluginHostApi* h) { host = h; }
 

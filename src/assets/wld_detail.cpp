@@ -116,12 +116,15 @@ std::vector<DetailBatch> detail_batches(const Mesh& mesh, std::uint32_t material
     if (m.detail_layers.empty()) return out;
     // The material's triangles, in mesh order.
     std::vector<std::array<std::uint32_t, 3>> tris;
+    std::vector<std::uint32_t> numbers; // each one's in the mesh
     for (const auto& part : mesh.parts) {
         if (part.material != material) continue;
         for (std::uint32_t i = 0; i + 2 < part.index_count; i += 3) {
             const std::uint32_t* t = &mesh.indices[part.first_index + i];
-            if (t[0] < mesh.vertices.size() && t[1] < mesh.vertices.size() && t[2] < mesh.vertices.size())
+            if (t[0] < mesh.vertices.size() && t[1] < mesh.vertices.size() && t[2] < mesh.vertices.size()) {
                 tris.push_back({t[0], t[1], t[2]});
+                numbers.push_back((part.first_index + i) / 3);
+            }
         }
     }
     if (tris.empty()) return out;
@@ -143,6 +146,7 @@ std::vector<DetailBatch> detail_batches(const Mesh& mesh, std::uint32_t material
             grow(b.box, t);
             b.indices.insert(b.indices.end(), t.begin(), t.end());
         }
+        b.triangles = std::move(numbers);
         out.push_back(std::move(b));
         return out;
     }
@@ -173,6 +177,7 @@ std::vector<DetailBatch> detail_batches(const Mesh& mesh, std::uint32_t material
                 into->box = tri;
             }
             into->indices.insert(into->indices.end(), t.begin(), t.end());
+            into->triangles.push_back(numbers[static_cast<std::size_t>(tris.rend() - it) - 1]);
         }
     }
     out.assign(std::make_move_iterator(batches.rbegin()), std::make_move_iterator(batches.rend()));

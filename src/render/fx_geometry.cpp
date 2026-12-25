@@ -6,6 +6,14 @@
 
 namespace hailstone::render {
 
+bool fire_in_view(const FireSource& f, const glm::mat4& view_proj, const glm::vec3& eye, float range) {
+    const glm::vec3 d = f.base - eye;
+    if (glm::dot(d, d) > range * range) return false;
+    const float reach = f.height * 1.8f + f.width;
+    const glm::vec4 c = view_proj * glm::vec4(f.base + glm::vec3(0.0f, 0.0f, f.height * 0.6f), 1.0f);
+    return !(c.w < -reach);
+}
+
 void add_fire_sources(const assets::ZoneFire& fire, std::vector<FireSource>& out) {
     FireSource s;
     s.base = fire.base;

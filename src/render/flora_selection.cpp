@@ -145,7 +145,7 @@ FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, cons
     const auto& flora = zone_.flora;
     if (flora.empty()) return selected;
     std::optional<core::frame_sections::Lap> lap;
-    if (sections) lap.emplace();
+    if (sections) lap.emplace("grass tiles");
     const std::uint32_t capacity = static_cast<std::uint32_t>(std::min<std::size_t>(out_span.size(), kMaxPlants));
     FloraPlant* out = out_span.data();
     for (auto& step : lawn_) step.clear();
@@ -167,7 +167,7 @@ FloraSelection::Selected FloraSelection::select(const glm::mat4& view_proj, cons
     }
     std::sort(near_tiles_.begin(), near_tiles_.end());
     if (flora.grower) grow_tiles(camera);
-    if (lap) lap->mark("grass tiles");
+    if (lap) lap->mark("grass tiles", "grass plants");
     for (const auto& [tile_d2, t] : near_tiles_) {
         const auto& tile = flora.tiles[t];
         if (count + lawn_count >= capacity) break;

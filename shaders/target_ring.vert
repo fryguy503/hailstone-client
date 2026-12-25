@@ -26,11 +26,13 @@ layout(location = 5) flat out vec4 v_cues;
 
 void main() {
     // Six faces of two triangles: the face's axis and side, then the two other axes' corners.
-    int face = gl_VertexIndex / 6, corner = gl_VertexIndex % 6;
+    // Unsigned: the index is never negative, and Direct3D's compiler warns of a signed divide (X3556).
+    uint index = uint(gl_VertexIndex);
+    int face = int(index / 6u), corner = int(index % 6u);
     const vec2 quad[6] = vec2[6](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
     vec2 q = quad[corner];
     float side = (face & 1) == 0 ? -1.0 : 1.0;
-    int axis = face / 2;
+    int axis = face >> 1;
     vec3 unit = axis == 0 ? vec3(side, q.x, q.y) : axis == 1 ? vec3(q.x, side, q.y) : vec3(q.x, q.y, side);
     vec3 normal = axis == 0 ? vec3(side, 0, 0) : axis == 1 ? vec3(0, side, 0) : vec3(0, 0, side);
     // Room for the sweep (from 1.6 radii in), the halo and the facing notch outside the band.

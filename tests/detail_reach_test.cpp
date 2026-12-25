@@ -95,10 +95,10 @@ TEST_CASE("detail reach: a prepared zone's far patch is left out") {
 }
 
 TEST_CASE("detail reach: the shader's reach is the one the CPU uses") {
-    std::ifstream in(HAILSTONE_SOURCE_DIR "/shaders/zone.vert", std::ios::binary);
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/shaders/detail_fade.glsl", std::ios::binary);
     REQUIRE(in);
     const std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    CHECK(code.find("d < min(600.0, scene.fog.y * 1.414)") != std::string::npos);
+    CHECK(code.find("d < min(600.0, fog_end * 1.414)") != std::string::npos);
     CHECK(render::kDetailReach == 600.0f);
     CHECK(render::kDetailFogReach == 1.414f);
 }

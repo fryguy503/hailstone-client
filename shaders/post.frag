@@ -134,13 +134,13 @@ vec3 sun_shafts(ivec2 p) {
 #endif
 
 vec3 zone_color_effects(vec3 color) {
-    const uint effects = pc.zone_effects.x;
-    const vec4 strength = vec4(effects & 255u, (effects >> 8) & 255u, (effects >> 16) & 255u, effects >> 24) / 255.0;
+    uint effects = pc.zone_effects.x;
+    vec4 strength = vec4(effects & 255u, (effects >> 8) & 255u, (effects >> 16) & 255u, effects >> 24) / 255.0;
     const vec3 mono = vec3(0.2125, 0.7154, 0.0721);
     if (strength.x > 0.0)
         color = mix(color, vec3(dot(color, mono)), strength.x);
     if (strength.y > 0.0) {
-        const uint tint = pc.zone_effects.z;
+        uint tint = pc.zone_effects.z;
         vec3 tint_rgb = vec3((tint >> 16) & 255u, (tint >> 8) & 255u, tint & 255u) / 255.0;
         color = mix(color, dot(color, mono) * tint_rgb, strength.y);
     }

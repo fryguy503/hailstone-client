@@ -128,7 +128,7 @@ void track(lua_State* L, int t, int seen, const std::string& prefix, const Class
 constexpr std::string_view kPureUi[] = {
     "Begin", "End", "BeginChild", "EndChild", "SetNextWindowSize", "SetNextWindowPos", "SetNextWindowSizeConstraints",
     "SetNextWindowBgAlpha", "SetNextWindowCollapsed", "IsWindowCollapsed", "SetWindowFontScale", "Text",
-    "TextColored", "TextDisabled", "TextWrapped", "SeparatorText", "LabelText", "BulletText", "CalcTextSize",
+    "TextColored", "TextDisabled", "TextWrapped", "SeparatorText", "LabelText", "BulletText", "CalcTextSize", "TextRows",
     "Button", "SmallButton", "InvisibleButton", "EdgeButton", "Selectable", "Checkbox", "SliderFloat", "SliderInt",
     "ColorButton", "ColorPicker3", "ColorEdit3", "InputText", "InputTextWithHint", "InputTextMultiline",
     "BeginCombo", "EndCombo", "SetItemDefaultFocus", "IsItemDeactivatedAfterEdit", "ProgressBar",

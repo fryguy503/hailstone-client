@@ -271,9 +271,21 @@ function M.new(look)
     local rows = objectiveOrder(components)
     if known > 0 then muted(fulfilled .. " of " .. known .. " known objectives satisfied") end
     if #rows == 0 then muted("No objective information has been received.") end
-    local comparison = {}
-    for _, component in ipairs(other and other.components or {}) do
-      comparison[component.type .. ":" .. component.id] = component
+    -- The other player's component for each of ours, by our position. Two objectives may have one id: the first is
+    -- compared with their first, the second with their second.
+    local compared = {}
+    if other then
+      local theirs, used = {}, {}
+      for _, component in ipairs(other.components or {}) do
+        local key = component.type .. ":" .. component.id
+        theirs[key] = theirs[key] or {}
+        theirs[key][#theirs[key] + 1] = component
+      end
+      for position, component in ipairs(components) do
+        local key = component.type .. ":" .. component.id
+        used[key] = (used[key] or 0) + 1
+        compared[position] = theirs[key] and theirs[key][used[key]]
+      end
     end
     local columns = other and width >= 460 * scale
     if other then
@@ -298,8 +310,8 @@ function M.new(look)
       if component.type == 3 then muted("Additional information") else objectiveProgress(component, scale) end
       if other and component.type ~= 3 then
         if tableOpen then ui.TableNextColumn(); ui.Spacing() else muted(other.name or "Comparison") end
-        local compared = comparison[component.type .. ":" .. component.id]
-        if compared then objectiveProgress(compared, scale) else muted("Progress unavailable") end
+        local theirs = compared[position]
+        if theirs then objectiveProgress(theirs, scale) else muted("Progress unavailable") end
       end
       if not tableOpen then ui.Separator() end
     end

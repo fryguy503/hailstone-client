@@ -9,6 +9,7 @@
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 
 namespace hailstone::assets {
 
@@ -21,6 +22,16 @@ constexpr std::uint64_t kMaxDeflateRatio = 1032;
 // stock member (theater.eqg's) is about 37 MB and the largest name table about 100 KB.
 constexpr std::uint32_t kMaxMemberSize = 256u << 20;
 constexpr std::uint32_t kMaxNameTableSize = 16u << 20;
+// A member is unpacked on several threads from this size on, when none of its blocks is larger than kMaxSharedBlock
+// (every stock block is 8 KB); a thread takes kBlocksATurn at a time.
+constexpr std::uint32_t kMinSharedMember = 1u << 20;
+constexpr std::uint32_t kMaxSharedBlock = 64u << 10;
+// The most blocks kept in a list for the threads: twice what the largest member has in 8 KB blocks. Damaged headers
+// can name blocks of nothing without end; such a member is read on one thread, which keeps no list.
+constexpr std::size_t kMaxSharedBlocks = 2 * (kMaxMemberSize / 8192);
+constexpr std::size_t kBlocksATurn = 32;
+// The most room asked for before any of a member's bytes are unpacked.
+constexpr std::size_t kFirstReserve = std::size_t{16} << 20;
 
 constexpr std::array<std::uint32_t, 256> make_crc_table() {
     std::array<std::uint32_t, 256> t{};
@@ -86,6 +97,37 @@ void inflate_prefix(std::span<const std::byte> in, std::span<std::byte> out) {
     inflateEnd(&z);
     if (!full) throw std::runtime_error("zlib block is shorter than its declared size");
 }
+
+// One block of a member: where its zlib stream starts among the member's compressed bytes, where its bytes go in the
+// unpacked member, and both sizes.
+struct Block {
+    std::size_t from = 0, to = 0;
+    std::uint32_t deflated = 0, inflated = 0;
+};
+
+// Unpacks `blocks`, a whole member's in order, on the pool's workers and the calling thread. Each block is a zlib
+// stream of its own and writes only its own range. The buffer grows a round at a time, by no more than what the rounds
+// before it have really unpacked, so that junk that declares much is refused before it takes the room (as
+// inflate_append does).
+std::vector<std::byte> inflate_shared(std::span<const std::byte> in, std::span<const Block> blocks, std::size_t size,
+                                      core::WorkerPool& pool) {
+    std::vector<std::byte> out;
+    out.reserve(std::min(size, kFirstReserve));
+    for (std::size_t first = 0; first < blocks.size();) {
+        const std::size_t limit = out.size() + std::max<std::size_t>(kMinSharedMember, out.size());
+        std::size_t last = first, end = out.size();
+        for (; last < blocks.size() && blocks[last].to + blocks[last].inflated <= limit; ++last)
+            end = blocks[last].to + blocks[last].inflated;
+        out.resize(end);
+        pool.parallel_for(last - first, kBlocksATurn, [&](std::size_t begin, std::size_t stop) {
+            for (const Block& b : blocks.subspan(first + begin, stop - begin))
+                zlib_inflate(in.subspan(b.from, b.deflated), std::span(out).subspan(b.to, b.inflated));
+        });
+        first = last;
+    }
+    return out;
+}
+
 // The buffer a read copies a mapped archive's bytes into (PfsArchive::span_at). Each thread keeps one between reads, so
 // a zone load does not fault in fresh pages for every member; one grown past kKeptScratch is let go after its read.
 constexpr std::size_t kKeptScratch = 4u << 20;
@@ -261,10 +303,10 @@ void PfsArchive::parse_index() {
 
 bool PfsArchive::contains(std::string_view name) const { return by_name_.contains(GameDir::normalize(name)); }
 
-std::optional<std::vector<std::byte>> PfsArchive::read(std::string_view name) const {
+std::optional<std::vector<std::byte>> PfsArchive::read(std::string_view name, core::WorkerPool* pool) const {
     auto it = by_name_.find(GameDir::normalize(name));
     if (it == by_name_.end()) return std::nullopt;
-    return inflate_entry(it->second);
+    return inflate_entry(it->second, pool);
 }
 
 std::optional<std::vector<std::byte>> PfsArchive::read_prefix(std::string_view name, std::size_t max) const {
@@ -293,29 +335,35 @@ std::optional<std::vector<std::byte>> PfsArchive::read_prefix(std::string_view n
     return out;
 }
 
-std::vector<std::byte> PfsArchive::inflate_entry(const Entry& e) const {
+std::vector<std::byte> PfsArchive::inflate_entry(const Entry& e, core::WorkerPool* pool) const {
     // The block headers are walked before anything is allocated, so the size a file declares is trusted only as far
     // as its compressed bytes back it: each block expands by at most kMaxDeflateRatio, and the blocks add up to
     // exactly the file's size.
     if (e.size > kMaxMemberSize) throw std::runtime_error(label_ + ": PFS file is larger than any game file");
     Scratch scratch;
     std::uint64_t end = e.offset;
-    for (std::uint64_t total = 0; total < e.size;) {
+    bool shared = pool && pool->workers() > 0 && e.size >= kMinSharedMember;
+    std::vector<Block> blocks; // when shared
+    for (std::size_t total = 0; total < e.size;) {
         ByteReader h(span_at(end, 8, scratch.bytes));
         auto deflated = h.le<std::uint32_t>();
         auto inflated = h.le<std::uint32_t>();
         if (inflated > e.size - total) throw std::runtime_error(label_ + ": PFS block overruns its file");
         if (inflated > std::uint64_t{deflated} * kMaxDeflateRatio)
             throw std::runtime_error(label_ + ": PFS block is larger than its compressed bytes can hold");
+        shared = shared && inflated <= kMaxSharedBlock && blocks.size() < kMaxSharedBlocks;
+        if (shared) blocks.push_back({static_cast<std::size_t>(end + 8 - e.offset), total, deflated, inflated});
         end += 8 + std::uint64_t{deflated};
         total += inflated;
     }
     // The member's blocks in one piece: for a mapped file a private copy of its compressed bytes, which the walk below
     // and zlib read without meeting the mapping again.
-    ByteReader r(span_at(e.offset, end - e.offset, scratch.bytes));
+    const std::span<const std::byte> packed = span_at(e.offset, end - e.offset, scratch.bytes);
+    if (shared) return inflate_shared(packed, blocks, e.size, *pool);
+    ByteReader r(packed);
     // Even within the ratio, ~4 MB of compressed junk can declare 4 GB, so memory follows the bytes zlib writes.
     std::vector<std::byte> out;
-    out.reserve(std::min<std::size_t>(e.size, std::size_t{16} << 20));
+    out.reserve(std::min<std::size_t>(e.size, kFirstReserve));
     while (out.size() < e.size) {
         auto deflated = r.le<std::uint32_t>();
         auto inflated = r.le<std::uint32_t>();

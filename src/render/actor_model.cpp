@@ -88,7 +88,7 @@ std::optional<ActorModelQueue::Choice> ActorModelQueue::lookup(
         return Result{std::move(c), Ms(std::chrono::steady_clock::now() - start).count()};
     };
     if (defer) {
-        if (!jobs_) jobs_ = std::make_unique<core::LatestJobs<std::uint32_t, Result>>();
+        if (!jobs_) jobs_ = std::make_unique<core::LatestJobs<std::uint32_t, Result>>("actor models");
         jobs_->submit(key, std::move(build), urgency);
         return std::nullopt;
     }

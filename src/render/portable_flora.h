@@ -1,6 +1,6 @@
 #pragma once
 
-// The flora and the lawn for the renderer module (Direct3D 12): the same plants as Vulkan's render::FloraRenderer
+// The flora and the lawn for the renderer modules (Direct3D 12, OpenGL): the same plants as Vulkan's render::FloraRenderer
 // (render::FloraSelection chooses them), handed to the module as rhi::Flora, which draws them with the same shaders
 // (flora.vert, flora.frag, lawn.vert, lawn.frag).
 

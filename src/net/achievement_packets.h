@@ -58,6 +58,8 @@ struct AchievementDefinition {
     std::uint32_t icon_id = 0, version = 0;
     bool persistent = false;
     std::array<std::vector<AchievementComponent>, 4> components;
+    // By id, the first component of it in each vector. A server may give one id to two components: those keep their
+    // own places in `components`, which the state's bits and a link's counts go by.
     std::array<std::unordered_map<std::uint32_t, std::size_t>, 4> component_indices;
     std::uint32_t points = 0;
     bool has_reward = false;
@@ -113,7 +115,10 @@ struct AchievementGuild {
 };
 struct AchievementWindow {};
 
-std::optional<AchievementCatalog> decode_achievement_catalog(const AppPacket& p);
+// The list as RoF2 shows it: an odd entry (an id used twice, a category or achievement that is not there) never costs
+// the rest. Refused is only what cannot be read whole within the ceilings above. `reason`, when given, then gets the
+// check, the entry's number and id and its byte in the inflated list: numbers only, never the server's text.
+std::optional<AchievementCatalog> decode_achievement_catalog(const AppPacket& p, std::string* reason = nullptr);
 std::optional<AchievementPrimary> decode_achievement_primary(const AppPacket& p,
                                                            const AchievementCatalog* catalog = nullptr);
 std::optional<std::vector<AchievementProgress>> decode_achievement_progress(const AppPacket& p);

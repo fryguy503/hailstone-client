@@ -8,6 +8,7 @@
 #include <regex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/common.hpp>
@@ -27,6 +28,7 @@ using glm::clamp;
 using glm::dot;
 using glm::floor;
 using glm::fract;
+using glm::uint;
 #include "../shaders/sample_coverage.glsl"
 } // namespace sample_coverage_test
 
@@ -85,6 +87,18 @@ std::vector<std::string> sample_mask_writes(const std::string& source) {
 }
 
 } // namespace
+
+TEST_CASE("Modern lighting: shadow helpers take the selected entry without copying uniform arrays") {
+    // An array parameter makes SPIRV-Cross materialize all entries in thread
+    // storage, even when the pixel is outside the selected lamp's reach.
+    const auto grid = strip_comments(read_shader("light_grid.glsl"));
+    const auto code = strip_comments(read_shader("lighting.glsl")) + grid;
+    const std::regex array_parameter(R"(\b(?:mat4|vec4)\s+\w+\s*\[\s*(?:4|8)\s*\]\s*[,)])");
+    CHECK_FALSE(std::regex_search(code, array_parameter));
+    CHECK(grid.find("shadow_view_proj[cascade]") != std::string::npos);
+    CHECK(grid.find("point_shadow_slot[entry].xy") != std::string::npos);
+    CHECK(grid.find("point_shadow_light[entry].w") != std::string::npos);
+}
 
 TEST_CASE("terrain reactive brightness follows the overlay alpha without changing scene color or additive draws") {
     const auto code = strip_comments(read_shader("zone.frag"));
@@ -148,7 +162,7 @@ TEST_CASE("depth pre-pass: the light pass's zone.frag discards nothing before it
     CHECK(discards > 0);
 }
 
-TEST_CASE("depth pre-pass: the light pass's build of zone.frag writes no sample mask") {
+TEST_CASE("depth pre-pass: the solid and light passes cannot discard pixels or mask samples") {
     // zone.frag as the light pass's build sees it: each `#ifndef HAILSTONE_ZONE_LIGHT` block left out (a block of
     // its own, with no #if, #else or #elif inside); no sample mask may be left anywhere.
     std::string light = strip_comments(read_shader("zone.frag"));
@@ -166,6 +180,9 @@ TEST_CASE("depth pre-pass: the light pass's build of zone.frag writes no sample 
     }
     CHECK(blocks > 0);
     CHECK(light.find("gl_SampleMask") == std::string::npos);
+    CHECK(light.find("discard;") == std::string::npos);
+    CHECK(light.find("alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)") != std::string::npos);
+    CHECK(light.find("o_color = vec4(color, out_alpha)") != std::string::npos);
     std::ifstream in(HAILSTONE_SOURCE_DIR "/CMakeLists.txt", std::ios::binary);
     REQUIRE(in);
     const std::string cmake{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -246,6 +263,22 @@ TEST_CASE("lawn: a zero-height blade does not divide by its height") {
     CHECK(std::distance(std::sregex_iterator(code.begin(), code.end(), divide), std::sregex_iterator()) == 1);
 }
 
+// The lamps' shadows on the grass and the plants: one place a blade or plant, its root, so its vertices agree, and the
+// Direct3D 12 build, which has no light shadow cubes, never names the map.
+TEST_CASE("plants: the lamps' shadow is looked up at the root, and left out without the cubes") {
+    const std::regex off(R"(#ifndef HAILSTONE_NO_LAMP_SHADOWS[\s\S]*?#endif)");
+    for (const auto& plant : {std::pair{"lawn.vert", "root"}, std::pair{"flora.vert", "foot"}}) {
+        const char* name = plant.first;
+        const char* root = plant.second;
+        CAPTURE(name);
+        const std::string code = strip_comments(read_shader(name));
+        const std::regex lookup(std::string(R"(plant_shadowed_light\(c, point_map,[^;]*)") +
+                                R"(lighting\.lights\[i\],\s*)" + root + R"(,\s*shadow_share\);)");
+        CHECK(std::regex_search(code, lookup));
+        CHECK(std::regex_replace(code, off, "").find("point_map") == std::string::npos);
+    }
+}
+
 // display.depth_prepass is switched in the game (the Options window, ZoneRenderer::set_depth_prepass) from one frame
 // to the next: a zone builds the pre-pass's pipelines whether it is on or not, and draws it only when it is.
 TEST_CASE("depth pre-pass: drawn when switched on, its pipelines built, in the modern lighting") {
@@ -304,6 +337,23 @@ TEST_CASE("depth pre-pass: the ways the depth shader drops or masks a pixel are 
     for (auto at = code.find("discard;"); at != std::string::npos; at = code.find("discard;", at + 1)) ++discards;
     CHECK(discards == 3);
     CHECK(sample_mask_writes(source).size() == 1);
+}
+
+// A new way for zone.vert to move a vertex with time must also be weighed in ZoneRenderer::list_unsteady_chunks: the
+// hidden characters are tested against a depth of an earlier frame.
+TEST_CASE("depth pre-pass: the ways the zone's vertices move by themselves are the known three") {
+    const std::string code = strip_comments(read_shader("zone.vert"));
+    const std::regex call(R"((\w+)\([^()]*scene\.time\b)");
+    std::set<std::string> movers;
+    std::size_t calls = 0, uses = 0;
+    for (auto it = std::sregex_iterator(code.begin(), code.end(), call); it != std::sregex_iterator(); ++it, ++calls)
+        movers.insert((*it)[1].str());
+    for (auto at = code.find("scene.time"); at != std::string::npos; at = code.find("scene.time", at + 1)) ++uses;
+    CHECK(movers == std::set<std::string>{"scenery_position", "wind_offset"});
+    CHECK(calls == uses);
+    // The third: an animated object's rows, written each frame (animate_instances).
+    CHECK(code.find("instance_point(motion_point(in_position, motion, 0)") != std::string::npos);
+    CHECK(code.find("gl_Position = scene.view_proj * vec4(p, 1.0);") != std::string::npos);
 }
 
 TEST_CASE("depth pre-pass: a solid draw's sample mask is every sample, as with no pixel shader") {

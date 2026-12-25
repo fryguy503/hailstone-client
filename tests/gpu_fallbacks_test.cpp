@@ -20,7 +20,7 @@ TEST_CASE("GPU fallbacks: each word forces its fallback alone") {
     CHECK(only("depth-stencil").depth_stencil);
     CHECK(only("depth-d24").depth_d24);
     CHECK(only("non-coherent").non_coherent);
-    CHECK(only("shadow-d16").shadow_d16);
+    CHECK(only("shadow-d32").shadow_d32);
     CHECK(only("no-bc").no_bc);
     CHECK(only("no-mip-blit").no_mip_blit);
     CHECK(only("no-update-after-bind").no_update_after_bind);
@@ -45,7 +45,7 @@ TEST_CASE("GPU fallbacks: lists, all and unknown words") {
 
     const GpuFallbacks all = parse_gpu_fallbacks("all").forced;
     CHECK(gpu_fallback_names(all) ==
-          "depth-stencil, non-coherent, shadow-d16, no-bc, no-mip-blit, no-update-after-bind, no-independent-blend, "
+          "depth-stencil, non-coherent, shadow-d32, no-bc, no-mip-blit, no-update-after-bind, no-independent-blend, "
           "no-shading-rate");
     CHECK_FALSE(all.depth_d24); // most desktop GPUs lack D24; asked for by name only
 
@@ -94,6 +94,30 @@ TEST_CASE("GPU fallbacks: the depth format") {
         const DepthChoice no_stencil = choose_depth_format(only_d32, stencil);
         CHECK(no_stencil.format == DepthCandidate::D32);
         CHECK(no_stencil.note.find("depth-stencil cannot be forced") != std::string::npos);
+    }
+}
+
+TEST_CASE("GPU fallbacks: the shadow maps' format") {
+    const std::array<bool, 2> both{true, true};
+    const std::array<bool, 2> only_d16{true, false};
+    const std::array<bool, 2> only_d32{false, true};
+    const std::array<bool, 2> neither{false, false};
+    GpuFallbacks none;
+    GpuFallbacks d32;
+    d32.shadow_d32 = true;
+    SUBCASE("unforced: D16 first, then D32 where D16 is not usable") {
+        CHECK(choose_shadow_format(both, none) == ShadowCandidate::D16);
+        CHECK(choose_shadow_format(only_d16, none) == ShadowCandidate::D16);
+        CHECK(choose_shadow_format(only_d32, none) == ShadowCandidate::D32);
+    }
+    SUBCASE("none usable: D16 as before") {
+        CHECK(choose_shadow_format(neither, none) == ShadowCandidate::D16);
+        CHECK(choose_shadow_format(neither, d32) == ShadowCandidate::D16);
+    }
+    SUBCASE("shadow-d32 takes D32 where the GPU has it") {
+        CHECK(choose_shadow_format(both, d32) == ShadowCandidate::D32);
+        CHECK(choose_shadow_format(only_d32, d32) == ShadowCandidate::D32);
+        CHECK(choose_shadow_format(only_d16, d32) == ShadowCandidate::D16);
     }
 }
 

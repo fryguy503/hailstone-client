@@ -1,6 +1,7 @@
 #include "net/merchant_packets.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "net/commerce_compat_packets.h"
 #include "net/packet_io.h"

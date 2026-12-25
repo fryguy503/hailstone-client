@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "core/gpu_memory.h"
 #include "hailstone_world_geometry.h"
 #include "render/vk_util.h"
 #include "render/scene_shader.h"
@@ -90,6 +91,7 @@ std::optional<glm::vec4> screen_bounds(const HailstoneWorldDecal& decal, glm::ve
 } // namespace
 
 WorldDecalRenderer::WorldDecalRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     try {
         for (std::size_t i = 0; i < instances_.size(); ++i) {
             VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};

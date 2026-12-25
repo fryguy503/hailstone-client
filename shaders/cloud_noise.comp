@@ -9,6 +9,14 @@
 // After Schneider's cloud system for Horizon Zero Dawn (SIGGRAPH 2015, "The Real-time Volumetric Cloudscapes of
 // Horizon: Zero Dawn"); the noise functions are this file's own.
 
+#ifdef HAILSTONE_OPENGL
+// The OpenGL module has no compute shaders: it draws each layer of each image.
+layout(location = 0) out vec4 o_color;
+layout(push_constant) uniform Push {
+    uint mode;
+    uint layer;
+} pc;
+#else
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
 layout(binding = 0, rgba8) uniform writeonly image3D u_shape;
@@ -18,6 +26,7 @@ layout(binding = 2, rgba8) uniform writeonly image2D u_weather;
 layout(push_constant) uniform Push {
     uint mode;
 } pc;
+#endif
 
 // Jarzynski and Olano's pcg3d ("Hash Functions for GPU Rendering", JCGT 2020).
 uvec3 pcg3d(uvec3 v) {
@@ -98,29 +107,45 @@ float remap(float v, float lo, float hi, float new_lo, float new_hi) {
     return new_lo + (v - lo) / max(hi - lo, 1e-5) * (new_hi - new_lo);
 }
 
+vec4 shape_at(ivec3 id) {
+    vec3 p = (vec3(id) + 0.5) / 128.0;
+    float worley4 = worley_fbm(p, 4, 11u);
+    float perlin = gradient_fbm(p, 4, 4, 3u);
+    // Stretched about its middle: fbm piles up round 0.5, and the clouds need its whole range.
+    perlin = clamp((perlin - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+    float perlin_worley = clamp(remap(perlin, 0.0, 1.0, worley4, 1.0), 0.0, 1.0);
+    return vec4(perlin_worley, worley4, worley_fbm(p, 8, 21u), worley_fbm(p, 16, 31u));
+}
+
+vec4 detail_at(ivec3 id) {
+    vec3 p = (vec3(id) + 0.5) / 32.0;
+    return vec4(worley_fbm(p, 2, 41u), worley_fbm(p, 4, 51u), worley_fbm(p, 8, 61u), 1.0);
+}
+
+vec4 weather_at(ivec2 id) {
+    vec3 p = vec3((vec2(id) + 0.5) / 512.0, 0.37);
+    // Where cloud grows: broad gradient noise, broken up by cells so the gaps between clouds are rounded.
+    float broad = gradient_fbm(p, 4, 5, 71u);
+    float cells = worley(p, 12, 81u);
+    float cover = clamp((broad - 0.5) * 2.2 + 0.5, 0.0, 1.0) * mix(0.75, 1.0, cells);
+    float type = clamp((gradient_fbm(p, 3, 3, 91u) - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+    return vec4(cover, type, 0.0, 1.0);
+}
+
+#ifdef HAILSTONE_OPENGL
+void main() {
+    ivec3 id = ivec3(gl_FragCoord.xy, pc.layer);
+    o_color = pc.mode == 0u ? shape_at(id) : pc.mode == 1u ? detail_at(id) : weather_at(id.xy);
+}
+#else
 void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID);
     if (pc.mode == 0u) {
-        if (any(greaterThanEqual(id, ivec3(128)))) return;
-        vec3 p = (vec3(id) + 0.5) / 128.0;
-        float worley4 = worley_fbm(p, 4, 11u);
-        float perlin = gradient_fbm(p, 4, 4, 3u);
-        // Stretched about its middle: fbm piles up round 0.5, and the clouds need its whole range.
-        perlin = clamp((perlin - 0.5) * 2.0 + 0.5, 0.0, 1.0);
-        float perlin_worley = clamp(remap(perlin, 0.0, 1.0, worley4, 1.0), 0.0, 1.0);
-        imageStore(u_shape, id, vec4(perlin_worley, worley4, worley_fbm(p, 8, 21u), worley_fbm(p, 16, 31u)));
+        if (all(lessThan(id, ivec3(128)))) imageStore(u_shape, id, shape_at(id));
     } else if (pc.mode == 1u) {
-        if (any(greaterThanEqual(id, ivec3(32)))) return;
-        vec3 p = (vec3(id) + 0.5) / 32.0;
-        imageStore(u_detail, id, vec4(worley_fbm(p, 2, 41u), worley_fbm(p, 4, 51u), worley_fbm(p, 8, 61u), 1.0));
-    } else {
-        if (id.z != 0 || any(greaterThanEqual(id.xy, ivec2(512)))) return;
-        vec3 p = vec3((vec2(id.xy) + 0.5) / 512.0, 0.37);
-        // Where cloud grows: broad gradient noise, broken up by cells so the gaps between clouds are rounded.
-        float broad = gradient_fbm(p, 4, 5, 71u);
-        float cells = worley(p, 12, 81u);
-        float cover = clamp((broad - 0.5) * 2.2 + 0.5, 0.0, 1.0) * mix(0.75, 1.0, cells);
-        float type = clamp((gradient_fbm(p, 3, 3, 91u) - 0.5) * 2.0 + 0.5, 0.0, 1.0);
-        imageStore(u_weather, id.xy, vec4(cover, type, 0.0, 1.0));
+        if (all(lessThan(id, ivec3(32)))) imageStore(u_detail, id, detail_at(id));
+    } else if (id.z == 0 && all(lessThan(id.xy, ivec2(512)))) {
+        imageStore(u_weather, id.xy, weather_at(id.xy));
     }
 }
+#endif

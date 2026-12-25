@@ -28,7 +28,7 @@
 #define HAILSTONE_HAVE_BACKTRACE 1
 #endif
 #include <fcntl.h>
-#if !defined(__APPLE__) && __has_include(<link.h>)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && __has_include(<link.h>)
 #include <link.h>
 #define HAILSTONE_HAVE_PHDR 1
 #endif

@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "core/atomic_file.h"
+#include "core/binary_header.h"
 #include "core/file_writer.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
@@ -35,19 +36,19 @@ std::string lower(std::string_view s) {
 constexpr std::array kRefused{".exe", ".dll", ".so",  ".dylib", ".com", ".bat", ".cmd", ".ps1", ".sh", ".asi",
                               ".flt", ".lua", ".py",  ".js",    ".vbs", ".scr", ".msi", ".jar", ".app"};
 constexpr std::array kLibraries{".dll", ".so", ".dylib"};
-constexpr std::array kPlatforms{"windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64"};
+constexpr std::array kPlatforms{"windows-x64", "windows-arm64", "linux-x64",  "linux-arm64",
+                                "macos-x64",   "macos-arm64",   "web-wasm32"};
 
 #if defined(_WIN32)
-constexpr std::string_view kLibrary = ".dll";
 #define HAILSTONE_OS "windows"
 #elif defined(__APPLE__)
-constexpr std::string_view kLibrary = ".dylib";
 #define HAILSTONE_OS "macos"
 #else
-constexpr std::string_view kLibrary = ".so";
 #define HAILSTONE_OS "linux"
 #endif
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__EMSCRIPTEN__)
+constexpr std::string_view kPlatform = "web-wasm32";
+#elif defined(__aarch64__) || defined(_M_ARM64)
 constexpr std::string_view kPlatform = HAILSTONE_OS "-arm64";
 #else
 constexpr std::string_view kPlatform = HAILSTONE_OS "-x64";
@@ -177,7 +178,8 @@ bool is_safe_file_path_shape(std::string_view path) { return is_safe_path_shape(
 
 std::string_view plugin_platform() { return kPlatform; }
 
-std::optional<std::string> server_file_destination(std::string_view path, bool* other_platform) {
+std::optional<std::string> server_file_destination(std::string_view path, bool* other_platform,
+                                                   std::string_view platform) {
     if (other_platform) *other_platform = false;
     if (!is_safe_path_shape(path)) return std::nullopt;
     std::string low = lower(path);
@@ -194,14 +196,16 @@ std::optional<std::string> server_file_destination(std::string_view path, bool* 
         std::string folder = lower(rest.substr(0, rest.find('/')));
         if (rest.find('/') != std::string::npos &&
             std::find(kPlatforms.begin(), kPlatforms.end(), std::string_view(folder)) != kPlatforms.end()) {
-            if (folder != kPlatform) {
+            if (folder != platform) {
                 if (other_platform) *other_platform = true;
                 return std::nullopt;
             }
             rest.erase(0, folder.size() + 1);
         }
+        // A .wasm is a library only in the browser build; elsewhere it is data, as it always was.
+        const std::string_view library = plugin_extension(platform);
+        if (name.size() > library.size() && !library.empty() && name.ends_with(library)) return "plugins/" + rest;
         if (std::string_view lib = ext_in(name, kLibraries); !lib.empty()) {
-            if (lib == kLibrary) return "plugins/" + rest;
             if (other_platform) *other_platform = true;
             return std::nullopt;
         }
@@ -400,9 +404,30 @@ void ServerFileSync::start(Clock::time_point now) {
     list_.clear();
     list_id_ = total_ = 0;
     last_reply_ = now;
+    core::file_writer().settle(record_file()); // note_late's save may still be queued
     std::error_code ec;
     list_timeout_ = fs::exists(record_file(), ec) ? Clock::duration(kKnownListTimeout) : Clock::duration(kListTimeout);
     send_(encode_server_files_list_request(0));
+}
+
+bool ServerFileSync::may_end_early() const {
+    return state_ == State::Listing && list_.empty() && restarts_ == 0 && list_timeout_ == Clock::duration(kListTimeout);
+}
+
+void ServerFileSync::end_unanswered() {
+    log::info("server files: no answer (a server without Hailstone's script)");
+    state_ = State::NoAnswer;
+}
+
+void ServerFileSync::note_late(const ServerFilesReply& reply) {
+    const auto* page = std::get_if<ServerFilesPage>(&reply);
+    // The known list's timeout: there is a record already (start), or this has made one.
+    const bool recorded = list_timeout_ == Clock::duration(kKnownListTimeout);
+    if (state_ != State::NoAnswer || !page || page->total == 0 || recorded) return;
+    log::warn("server files: the server's list came too late; the next login waits longer for it");
+    list_timeout_ = kKnownListTimeout;
+    record_.clear();
+    core::file_writer().replace(record_file(), record_text()); // in play: the frame does not wait for the disk
 }
 
 void ServerFileSync::fail(std::string message) {
@@ -594,15 +619,19 @@ void ServerFileSync::load_record() {
     }
 }
 
+std::string ServerFileSync::record_text() const {
+    std::string text(kRecordHeader);
+    text += "\n# The files Hailstone downloaded from this server: SHA-256, size, modification time, path.\n";
+    for (const auto& [key, r] : record_) text += std::format("{} {} {} {}\n", to_hex(r.sha256), r.size, r.time, r.path);
+    return text;
+}
+
 void ServerFileSync::save_record() const {
     fs::path tmp = record_file();
     tmp += ".tmp";
     {
         std::ofstream out(tmp, std::ios::trunc);
-        out << kRecordHeader
-            << "\n# The files Hailstone downloaded from this server: SHA-256, size, modification time, path.\n";
-        for (const auto& [key, r] : record_)
-            out << to_hex(r.sha256) << ' ' << r.size << ' ' << r.time << ' ' << r.path << '\n';
+        out << record_text();
     }
     std::error_code ec;
     fs::rename(tmp, record_file(), ec);
@@ -989,8 +1018,7 @@ void ServerFileSync::update(Clock::time_point now) {
         return;
     }
     if (state_ == State::Listing && now - last_reply_ > list_timeout_) {
-        log::info("server files: no answer (a server without Hailstone's script)");
-        state_ = State::NoAnswer;
+        end_unanswered();
     }
     if (state_ == State::Downloading && !rehash_.empty()) {
         rehash();

@@ -235,7 +235,7 @@ if [ "$gpu_fallbacks" = 1 ] && [ -n "${EQ_GAME_DIR:-}" ]; then
      nice cmake --build build-perf -j "$jobs" --target hailstone > "$logs/fallbacks-build.log" 2>&1; then
     mkdir -p "$logs/fallbacks"
     drawn=0 warnings=0 bad=() unforced=()
-    for word in none depth-stencil depth-d24 non-coherent shadow-d16 no-bc no-mip-blit no-update-after-bind \
+    for word in none depth-stencil depth-d24 non-coherent shadow-d32 no-bc no-mip-blit no-update-after-bind \
                 no-independent-blend no-shading-rate; do
       log=$logs/fallbacks/$word.log
       forced=()

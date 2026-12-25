@@ -67,8 +67,15 @@ CAPS = {"read", "commands", "target", "actions", "move", "chat", "events", "ui",
         "web", "all"}
 PROGRAMS = (".exe", ".dll", ".so", ".dylib", ".com", ".bat", ".cmd", ".ps1", ".sh", ".asi", ".flt", ".py", ".js",
             ".vbs", ".scr", ".msi", ".jar", ".app")
-LIBRARY = {"linux": ".so", "windows": ".dll", "macos": ".dylib"}
+LIBRARY = {"linux": ".so", "windows": ".dll", "macos": ".dylib", "web": ".wasm"}
 VERSIONED_SO = re.compile(r"^[^/]+\.so(\.[0-9]+)+$")
+
+
+def is_side_module(path):
+    """core/binary_header.cpp wasm(): version 1, and "dylink.0" the first section."""
+    with open(path, "rb") as f:
+        head = f.read(32)
+    return re.match(rb"\0asm\x01\0\0\0\0[\x80-\xff]{0,4}[\0-\x7f]\x08dylink\.0", head, re.DOTALL) is not None
 
 
 def tool_program(name, platform):
@@ -269,6 +276,11 @@ def check(name, kind, files, platform, folder=None, bundles=()):
     lib = LIBRARY.get(platform.split("-", 1)[0])
     if not lib:
         sys.exit(f"{platform}: not a platform Hailstone has plugins for")
+    if lib == ".wasm":
+        if platform != "web-wasm32":
+            sys.exit(f"{platform}: the browser build's platform is web-wasm32")
+        if kind != "plugin":
+            sys.exit(f"{platform}: a browser runs plugins, no {kind}")
     if kind == "upscaler":
         provider = f"{name}{lib}"
         if provider not in files:
@@ -325,6 +337,8 @@ def check(name, kind, files, platform, folder=None, bundles=()):
     # In any case, as the client compares a plugin's library with its name (HSMono.dll for hsmono).
     if [f.lower() for f in libs] not in ([f"{name}{lib}".lower()], [f"lib{name}{lib}".lower()]):
         sys.exit(f"{platform}: the package has exactly one library at its top, {name}{lib} (found {libs or 'none'})")
+    if lib == ".wasm" and not is_side_module(os.path.join(folder, libs[0])):
+        sys.exit(f"{platform}: {libs[0]} is not a WebAssembly side module (docs/web.md \"Plugins\")")
     for f in files:
         low = f.lower()
         if low.endswith(".lua") and not low.startswith("ui/"):

@@ -6,6 +6,7 @@
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/shared_file_cache.h"
+#include "core/worker_pool.h"
 #include "fuzz_support.h"
 #include "game_files.h"
 #include "pfs_fixtures.h"
@@ -196,6 +197,117 @@ TEST_CASE("PfsArchive refuses a member or name table larger than any game file")
     auto table = archive;
     put_u32(table, first_entry_at(table) + 12 + 8, 0x02000000u);
     CHECK_THROWS_WITH(PfsArchive::from_memory(table), doctest::Contains("name table is too large"));
+}
+
+TEST_CASE("PfsArchive::read with a pool: the bytes and the refusals of one thread") {
+    using namespace hailstone::test::pfs_fixtures;
+    hailstone::core::WorkerPool pool(3);
+    std::vector<std::byte> data((5u << 20) + 123);
+    std::uint32_t x = 1;
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        if (i % 3 == 0) x = x * 1664525u + 1013904223u;
+        data[i] = static_cast<std::byte>(x >> 24);
+    }
+    // The stock block, the largest a thread shares, one past it (read on one thread) and an odd size.
+    for (const std::size_t block : {std::size_t{8192}, std::size_t{64 << 10}, std::size_t{(64 << 10) + 1}, std::size_t{4099}}) {
+        CAPTURE(block);
+        const auto a = PfsArchive::from_memory(make_pfs({{"small.txt", {std::byte{'A'}}}, {"zone.wld", data}}, block));
+        CHECK(a.read("zone.wld", &pool).value() == data);
+        CHECK(a.read("small.txt", &pool).value() == std::vector<std::byte>{std::byte{'A'}});
+        CHECK_FALSE(a.read("missing.wld", &pool));
+    }
+    hailstone::core::WorkerPool none(0);
+    auto archive = make_pfs({{"zone.wld", data}}, 8192);
+    CHECK(PfsArchive::from_memory(archive).read("zone.wld", &none).value() == data);
+
+    // One damaged block, far into the member.
+    std::size_t at = 12;
+    hailstone::ByteReader r(archive);
+    for (int i = 0; i < 500; ++i) {
+        r.seek(at);
+        at += 8 + r.le<std::uint32_t>();
+    }
+    archive[at + 8] = std::byte{0xff}; // its zlib header
+    const auto damaged = PfsArchive::from_memory(archive);
+    CHECK_THROWS_WITH(damaged.read("zone.wld", &pool), doctest::Contains("declared size"));
+    CHECK_THROWS_WITH(damaged.read("zone.wld"), doctest::Contains("declared size"));
+}
+
+TEST_CASE("PfsArchive::read with a pool: junk blocks that declare much are refused before the room is taken") {
+    using namespace hailstone::test::pfs_fixtures;
+    // Each block of about 12 bytes declares all that the ratio allows, about 100 MB in all; the guard throws above 64 MB.
+    constexpr std::size_t kBlocks = 8000;
+    constexpr std::uint32_t kBlock = 64u << 10;
+    auto archive = make_pfs({{"a.wld", std::vector<std::byte>(kBlocks * 100, std::byte{'a'})}}, 100);
+    std::size_t at = 12;
+    hailstone::ByteReader r(archive);
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+        r.seek(at);
+        const auto deflated = r.le<std::uint32_t>();
+        put_u32(archive, at + 4, std::min(kBlock, deflated * 1032));
+        at += 8 + deflated;
+    }
+    hailstone::ByteReader first(archive);
+    first.seek(12);
+    const std::uint32_t declared = std::min(kBlock, first.le<std::uint32_t>() * 1032);
+    put_u32(archive, first_entry_at(archive) + 8, static_cast<std::uint32_t>(kBlocks * declared));
+    const auto a = PfsArchive::from_memory(archive);
+    hailstone::core::WorkerPool pool(3);
+    hailstone::fuzz::arm_allocation_guard(true);
+    bool refused = false, allocated = false;
+    try {
+        (void)a.read("a.wld", &pool);
+    } catch (const hailstone::fuzz::HugeAllocation&) {
+        allocated = true;
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    hailstone::fuzz::arm_allocation_guard(false);
+    CHECK(refused);
+    CHECK_FALSE(allocated);
+}
+
+TEST_CASE("PfsArchive::read with a pool: headers of empty blocks without end take no memory") {
+    using namespace hailstone::test::pfs_fixtures;
+    // A member that says it is 2 MB, its one real block of 100 bytes, then zeros: each 8 of them a block of nothing.
+    // A list of them all would ask for about 100 MB at once; the guard throws above 64 MB.
+    constexpr std::size_t kZeros = std::size_t{20} << 20;
+    const auto packed = deflate_blocks(std::vector<std::byte>(100, std::byte{'a'}), 100);
+    hailstone::ByteWriter names;
+    names.le<std::uint32_t>(1);
+    names.le<std::uint32_t>(6);
+    names.fixed_string("a.wld", 6);
+    const auto table = deflate_blocks(names.data(), 3000);
+    const auto table_at = static_cast<std::uint32_t>(12 + packed.size() + kZeros);
+    hailstone::ByteWriter w;
+    w.le<std::uint32_t>(static_cast<std::uint32_t>(table_at + table.size()));
+    w.le<std::uint32_t>(0x20534650);
+    w.le<std::uint32_t>(0x20000);
+    w.bytes(packed);
+    w.bytes(std::vector<std::byte>(kZeros));
+    w.bytes(table);
+    w.le<std::uint32_t>(2);
+    w.le<std::uint32_t>(hailstone::assets::pfs_name_crc("a.wld"));
+    w.le<std::uint32_t>(12);
+    w.le<std::uint32_t>(2u << 20);
+    w.le<std::uint32_t>(0x61580ac9u);
+    w.le<std::uint32_t>(table_at);
+    w.le<std::uint32_t>(static_cast<std::uint32_t>(names.size()));
+    const auto a = PfsArchive::from_memory(w.take());
+    REQUIRE(a.contains("a.wld"));
+    hailstone::core::WorkerPool pool(3);
+    hailstone::fuzz::arm_allocation_guard(true);
+    bool refused = false, allocated = false;
+    try {
+        (void)a.read("a.wld", &pool);
+    } catch (const hailstone::fuzz::HugeAllocation&) {
+        allocated = true;
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    hailstone::fuzz::arm_allocation_guard(false);
+    CHECK(refused);
+    CHECK_FALSE(allocated);
 }
 
 TEST_CASE("PfsArchive::read_prefix inflates a member's first bytes only, across its blocks") {

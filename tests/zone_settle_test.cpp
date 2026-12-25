@@ -105,3 +105,17 @@ TEST_CASE("zone settle: a model that never dresses cannot keep the loading scree
     CHECK_FALSE(s.timed_out());
     CHECK(s.frames() == 0);
 }
+
+TEST_CASE("zone settle: character files have more room only while a loading screen is up") {
+    using hailstone::assets::wld::WldFile;
+    CHECK(WldFile::kLoadingRetainBudget > WldFile::kDefaultRetainBudget);
+    CHECK(character_file_room(true, false) == WldFile::kLoadingRetainBudget);
+    CHECK(character_file_room(false, true) == WldFile::kLoadingRetainBudget);
+    // Play, the login screen after a lost link, character select: whatever ended the load.
+    CHECK(character_file_room(false, false) == WldFile::kDefaultRetainBudget);
+    ZoneSettle settle;
+    settle.begin(0.0);
+    CHECK(character_file_room(false, settle.active()) == WldFile::kLoadingRetainBudget);
+    settle.cancel();
+    CHECK(character_file_room(false, settle.active()) == WldFile::kDefaultRetainBudget);
+}

@@ -131,8 +131,16 @@ bool ShadowCutout::changed(std::uint64_t before_ms, std::uint64_t now_ms) const 
     return texture_frame(before_ms, delay_ms, frames) != texture_frame(now_ms, delay_ms, frames);
 }
 
+bool PointShadows::Slot::live_in_view(std::span<const assets::PointLight> lights,
+                                     const std::optional<glm::mat4>& view_proj) const {
+    if (!live) return false;
+    const auto& lamp = lights[static_cast<std::size_t>(light)];
+    return !view_proj || point_shadow_in_view(*view_proj, lamp.position, lamp.radius);
+}
+
 void PointShadows::mark_built(std::uint32_t slot, std::uint64_t texture_ms, std::span<const ShadowCutout> cutouts,
                               std::span<const PointShadowChunk> moving) {
+    if (build_ && build_->slot == slot) build_.reset();
     auto& s = slots_[slot];
     s.built = true;
     s.texture_ms = texture_ms;
@@ -145,7 +153,7 @@ void PointShadows::mark_built(std::uint32_t slot, std::uint64_t texture_ms, std:
 
 std::span<const float> PointShadows::occluder(std::uint32_t slot, std::uint64_t texture_ms) const {
     const Slot& s = slots_[slot];
-    if (!s.built) return {};
+    if (!s.built || refreshing(slot)) return {}; // a refresh has no occluder until read back anew
     for (const auto& cutout : s.cutouts)
         if (cutout.changed(s.texture_ms, texture_ms)) return {};
     return s.occluder;
@@ -153,7 +161,7 @@ std::span<const float> PointShadows::occluder(std::uint32_t slot, std::uint64_t 
 
 std::optional<std::uint32_t> PointShadows::unread_slot() const {
     for (std::uint32_t i = 0; i < slot_count(); ++i)
-        if (slots_[i].built && slots_[i].occluder.empty()) return i;
+        if (slots_[i].built && slots_[i].occluder.empty() && !(build_ && build_->slot == i)) return i;
     return std::nullopt;
 }
 
@@ -312,7 +320,7 @@ bool point_shadow_hidden(std::span<const float> occluder, const glm::vec3& light
 }
 
 std::optional<std::uint32_t> PointShadows::cutout_refresh(std::uint64_t texture_ms, std::size_t scheduled) {
-    if (scheduled >= kPointShadowBuildsPerFrame) return std::nullopt;
+    if (scheduled > 0 || build_) return std::nullopt; // one cube under way at a time; new lamps first
     for (std::uint32_t i = 0; i < slot_count(); ++i) {
         const auto slot = (refresh_from_ + i) % slot_count();
         const auto& s = slots_[slot];
@@ -320,6 +328,9 @@ std::optional<std::uint32_t> PointShadows::cutout_refresh(std::uint64_t texture_
         for (const auto& cutout : s.cutouts) {
             if (!cutout.changed(s.texture_ms, texture_ms)) continue;
             refresh_from_ = slot + 1;
+            build_ = CubeBuild{slot, 0, 0, true, false};
+            last_completed_.reset();
+            slots_[slot].touched = PointShadowTouched{}; // the live cube copies the cache whole while it changes
             return slot;
         }
     }
@@ -334,6 +345,8 @@ void PointShadows::resize(std::uint32_t slots) {
     carried_slots_ = dynamic.carried;
     slots_.assign(total_ - dynamic.carried - dynamic.spells, Slot{});
     dynamic_.assign(dynamic.carried + dynamic.spells, DynamicSlot{});
+    build_.reset();
+    last_completed_.reset();
 }
 
 void PointShadows::reset() {
@@ -341,12 +354,54 @@ void PointShadows::reset() {
     keys_.clear();
     for (Slot& s : slots_) s = Slot{};
     for (DynamicSlot& s : dynamic_) s = DynamicSlot{};
+    build_.reset();
+    last_completed_.reset();
+}
+
+void PointShadows::new_map(std::uint32_t generation) {
+    if (map == generation) return;
+    map = generation;
+    reset();
+}
+
+void PointShadows::sync_frames(std::uint64_t abandoned_frames) {
+    if (abandoned_frames == abandoned) {
+        last_completed_.reset(); // its frame was submitted
+        return;
+    }
+    abandoned = abandoned_frames;
+    forget_touched();
+    if (build_) {
+        build_->next_face = 0;
+        build_->texture_ms = 0;
+        build_->started = false;
+    }
+    if (last_completed_) {
+        const CompletedBuild done = *last_completed_;
+        last_completed_.reset();
+        build_ = CubeBuild{done.slot, 0, 0, done.refresh, false};
+        if (!done.refresh) slots_[done.slot].built = false;
+        slots_[done.slot].touched = PointShadowTouched{};
+    }
 }
 
 void PointShadows::refresh_lamps(std::span<const assets::PointLight> lights, std::size_t first_changed) {
     keys_ = point_shadow_keys(lights);
-    for (Slot& s : slots_)
-        if (s.light >= 0 && static_cast<std::size_t>(s.light) >= first_changed) s = Slot{};
+    for (std::uint32_t i = 0; i < slots_.size(); ++i) {
+        Slot& s = slots_[i];
+        if (s.light >= 0 && static_cast<std::size_t>(s.light) >= first_changed) {
+            s = Slot{};
+            if (build_ && build_->slot == i) build_.reset();
+            if (last_completed_ && last_completed_->slot == i) last_completed_.reset();
+        }
+    }
+    if (build_) {
+        // The work under way ends cleanly: its cube starts again at face 0.
+        build_->next_face = 0;
+        build_->texture_ms = 0;
+        build_->started = false;
+        if (build_->refresh) slots_[build_->slot].touched = PointShadowTouched{};
+    }
 }
 
 void PointShadows::set_dynamic(const DynamicShadowLights& lights, const glm::vec3& camera) {
@@ -386,6 +441,12 @@ void PointShadows::set_dynamic(const DynamicShadowLights& lights, const glm::vec
         take(s, *best);
         s.skip_around = true;
     }
+}
+
+float actor_shadow_near(const glm::vec3& light, const glm::vec3& center, float inside) {
+    if (!(inside > 0.0f)) return kPointShadowNear;
+    const float apart = glm::length(glm::vec2(center) - glm::vec2(light)) / inside;
+    return glm::mix(kPointShadowNear, kActorShadowNear, glm::smoothstep(kActorShadowInside, kActorShadowBeside, apart));
 }
 
 bool same_shadow_light(const glm::vec4& a, const glm::vec4& b) {
@@ -469,6 +530,8 @@ std::vector<std::uint32_t> PointShadows::update(std::span<const assets::PointLig
     if (keys_.size() != lights.size()) {
         keys_ = point_shadow_keys(lights);
         for (Slot& s : slots_) s = Slot{};
+        build_.reset();
+        last_completed_.reset();
     }
     // Keep at most eight distinct keys, best first. Lights at the same spot retain their own colours in
     // the scene, but only their brightest score competes for a cube. Preserve the chosen cube's origin.
@@ -504,31 +567,70 @@ std::vector<std::uint32_t> PointShadows::update(std::span<const assets::PointLig
     }
     const std::span<const Candidate> candidates(best.data(), keep);
     // Slots whose light is no longer chosen are freed; the chosen lights without a slot take the free ones.
-    for (Slot& s : slots_)
+    for (std::uint32_t i = 0; i < slots_.size(); ++i) {
+        Slot& s = slots_[i];
         if (s.light >= 0 && std::none_of(candidates.begin(), candidates.end(),
-                                         [&](const Candidate& c) { return c.light == s.light; }))
+                                         [&](const Candidate& c) { return c.light == s.light; })) {
             s = Slot{};
+            if (build_ && build_->slot == i) build_.reset();
+            if (last_completed_ && last_completed_->slot == i) last_completed_.reset();
+        }
+    }
     for (const Candidate& c : candidates) {
         if (std::any_of(slots_.begin(), slots_.end(), [&](const Slot& s) { return s.light == c.light; })) continue;
-        for (Slot& s : slots_)
-            if (s.light < 0) {
-                s = Slot{};
-                s.light = c.light;
+        for (std::uint32_t i = 0; i < slots_.size(); ++i)
+            if (slots_[i].light < 0) {
+                slots_[i] = Slot{};
+                slots_[i].light = c.light;
+                if (build_ && build_->slot == i) build_.reset();
+                if (last_completed_ && last_completed_->slot == i) last_completed_.reset();
                 break;
             }
     }
-    // The cubes to draw: the unbuilt slots, nearest light first.
-    for (std::uint32_t i = 0; i < slots_.size(); ++i)
-        if (slots_[i].light >= 0 && !slots_[i].built) builds.push_back(i);
-    std::sort(builds.begin(), builds.end(), [&](std::uint32_t a, std::uint32_t b) {
-        return glm::length(lights[static_cast<std::size_t>(slots_[a].light)].position - camera) <
-               glm::length(lights[static_cast<std::size_t>(slots_[b].light)].position - camera);
-    });
-    if (builds.size() > kPointShadowBuildsPerFrame) builds.resize(kPointShadowBuildsPerFrame);
+    // One cube under way at a time: start the nearest unbuilt slot when none is.
+    if (!build_) {
+        std::vector<std::uint32_t> unbuilt;
+        for (std::uint32_t i = 0; i < slots_.size(); ++i)
+            if (slots_[i].light >= 0 && !slots_[i].built) unbuilt.push_back(i);
+        std::sort(unbuilt.begin(), unbuilt.end(), [&](std::uint32_t a, std::uint32_t b) {
+            return glm::length(lights[static_cast<std::size_t>(slots_[a].light)].position - camera) <
+                   glm::length(lights[static_cast<std::size_t>(slots_[b].light)].position - camera);
+        });
+        if (!unbuilt.empty()) {
+            build_ = CubeBuild{unbuilt.front(), 0, 0, false, false};
+            last_completed_.reset();
+        }
+    }
+    if (build_) builds.push_back(build_->slot);
     // A built shadow fades in over a quarter second, so a cube arriving does not pop.
     for (Slot& s : slots_)
         s.strength = s.built ? std::min(s.strength + dt * 4.0f, 1.0f) : 0.0f;
     return builds;
+}
+
+std::optional<PointShadows::CubeFaces> PointShadows::next_cube_faces(std::uint64_t texture_ms) {
+    if (!build_ || build_->next_face >= kPointShadowFaces) return std::nullopt;
+    if (!build_->started) {
+        build_->texture_ms = texture_ms;
+        build_->started = true;
+    }
+    const std::uint32_t per_frame = all_faces_ ? kPointShadowFaces : kPointShadowFacesPerFrame;
+    const std::uint32_t count = std::min(per_frame, kPointShadowFaces - build_->next_face);
+    // A frame that redraws a cache face must copy the live cube whole: it still holds the old cache.
+    slots_[build_->slot].touched = PointShadowTouched{};
+    return CubeFaces{build_->slot, build_->next_face, count, build_->refresh};
+}
+
+void PointShadows::finish_cube_faces(std::uint32_t faces, std::span<const ShadowCutout> cutouts,
+                                     std::span<const PointShadowChunk> moving) {
+    if (!build_ || faces == 0) return;
+    const std::uint32_t remaining = kPointShadowFaces - build_->next_face;
+    build_->next_face += std::min(faces, remaining);
+    if (build_->next_face < kPointShadowFaces) return;
+    const CubeBuild done = *build_;
+    build_.reset();
+    mark_built(done.slot, done.texture_ms, cutouts, moving);
+    last_completed_ = CompletedBuild{done.slot, done.refresh};
 }
 
 PointShadowReach PointShadows::caster_reach(std::span<const assets::PointLight> lights) const {

@@ -9,8 +9,37 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 namespace hailstone::game {
+
+// /debug_timeday's argument as a sky hour (SkyClock::hour's 1.0 .. 24.99): "14" or "14:30" on a 24-hour clock (0 and
+// 24 both midnight), into `hour`; "off" or nothing clears it. False, leaving `hour` alone, for anything else.
+inline bool parse_sky_hour(std::string_view text, std::optional<float>& hour) {
+    while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+    while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+    if (text.empty() || text == "off") {
+        hour.reset();
+        return true;
+    }
+    const auto number = [](std::string_view digits, int most, int& out) {
+        if (digits.empty() || digits.size() > 2) return false;
+        out = 0;
+        for (const char c : digits) {
+            if (c < '0' || c > '9') return false;
+            out = out * 10 + (c - '0');
+        }
+        return out <= most;
+    };
+    const auto colon = text.find(':');
+    int h = 0, m = 0;
+    if (!number(text.substr(0, colon), 24, h)) return false;
+    if (colon != std::string_view::npos && !number(text.substr(colon + 1), 59, m)) return false;
+    if (h == 24 && m > 0) return false;
+    hour = static_cast<float>(h == 0 ? 24 : h) + static_cast<float>(m) / 60.0f;
+    return true;
+}
 
 class SkyClock {
 public:

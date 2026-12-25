@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <span>
 
 #include <glm/glm.hpp>
 
@@ -14,6 +17,12 @@ namespace hailstone::render {
 
 inline constexpr float kGroundPixelError = 1.0f; // the limit, in rendered pixels
 inline constexpr float kGroundCoarser = 0.9f;    // of the limit, to go coarser: no flicker on a border
+
+// The limit in use: kGroundPixelError, or HAILSTONE_GROUND_PIXELS from the environment (0 draws level 0 everywhere).
+inline float ground_pixel_limit() {
+    const char* limit = std::getenv("HAILSTONE_GROUND_PIXELS");
+    return limit ? static_cast<float>(std::atof(limit)) : kGroundPixelError;
+}
 
 // A chunk without ground levels.
 inline constexpr std::uint32_t kNoGroundCell = 0xffffffffu;
@@ -50,6 +59,23 @@ inline std::uint8_t ground_level(const GroundCell& cell, const glm::vec3& eye, f
         if (pixels * cell.error[level - 1] <= allowed * distance) return level;
     }
     return 0;
+}
+
+// Each block's level this frame into `levels` (by block, as `cells`; each holds the level drawn before), seen from
+// `eye` with `view_proj` on a `height` pixels high picture. Both renderers choose them so (ZoneRenderer, the
+// renderer modules' zone: render/portable_zone_gpu.cpp). Returns how many changed: their ground's depth is another.
+inline std::size_t choose_ground_levels(std::span<const GroundCell> cells, const glm::vec3& eye,
+                                        const glm::mat4& view_proj, float height, float limit,
+                                        std::span<std::uint8_t> levels) {
+    const float pixels = pixels_per_unit(view_proj, height);
+    const std::size_t count = std::min(cells.size(), levels.size());
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint8_t level = ground_level(cells[i], eye, pixels, limit, levels[i]);
+        changed += level != levels[i];
+        levels[i] = level;
+    }
+    return changed;
 }
 
 } // namespace hailstone::render

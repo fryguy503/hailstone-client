@@ -24,7 +24,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
     vec4 pushers[8];
 } frame;
 
-layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
+#include "blade_shadow.glsl"
 
 layout(location = 0) in vec3 v_light;
 layout(location = 1) in vec3 v_world;
@@ -45,19 +45,6 @@ layout(location = 1) out vec2 o_motion; // the plants' own motion in the wind (r
 #define MOTION_SET 1
 #include "motion.glsl"
 #endif
-
-// flora.frag's blade_shadow: one hardware-filtered comparison.
-float blade_shadow(vec3 p) {
-    if (lighting.shadow_params.x < 0.5) return 1.0;
-    vec4 splits = lighting.shadow_splits;
-    float depth = dot(p - lighting.shadow_origin.xyz, lighting.shadow_forward.xyz);
-    int c = depth < splits.x ? 0 : depth < splits.y ? 1 : depth < splits.z ? 2 : depth < splits.w ? 3 : 4;
-    if (c > 3) return 1.0;
-    vec4 s = lighting.shadow_view_proj[c] * vec4(p + vec3(0.0, 0.0, lighting.shadow_texel[c] * 1.5), 1.0);
-    vec3 q = s.xyz / s.w;
-    float lit = texture(shadow_map, vec4(q.xy * 0.5 + 0.5, float(c), q.z));
-    return mix(lit, 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
-}
 
 void main() {
 #ifdef HAILSTONE_SCENE_MOTION

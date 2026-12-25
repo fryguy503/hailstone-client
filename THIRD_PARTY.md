@@ -18,6 +18,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | glm | MIT (Happy Bunny) | maths |
 | zlib (the system's, else zlib-ng 2.2.4 built zlib-compatible: github.com/zlib-ng/zlib-ng) | zlib | PFS archives, the session layer's compression, PNG and zip reading and writing |
 | doctest | MIT | tests only |
+| Go's standard library and runtime (go.dev) | BSD-3-Clause ([license](licenses/go.txt)) | the browser build's launcher alone (`web/launcher`) |
 | libzmq (github.com/zeromq/libzmq, v4.3.5), built static without CURVE, libsodium or drafts | MPL-2.0 | the scripts' actors between the clients on one machine (`src/platform/zmq_pubsub.cpp`); `-DHAILSTONE_ACTORS_ZMQ=OFF` builds without it |
 | Dear ImGui (github.com/ocornut/imgui, v1.93.0, with its SDL3 and Vulkan backends) | MIT | the immediate-mode UI the Lua UI packs and the developer screens draw with |
 | netImgui (github.com/sammyfreg/netImgui, v1.13 at 264e5f4a), copyright 2021 Sammy Fatnassi | MIT | its draw frame command (`NetImgui_CmdPackets_DrawFrame.cpp`, built from a patched build-local copy, cmake/Dependencies.cmake): a headless box's windows sent to the display; `src/ui/remote_frame.cpp` reads its packed frames after its `DecompressData` and its server's `ProcessCmdDrawFrame`, with bounds checks of its own |
@@ -33,6 +34,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | SQLite 3.54.1 (sqlite.org, the amalgamation `sqlite-amalgamation-3540100.zip`) | public domain | the MQ-style scripts' databases (`require('lsqlite3')`, `src/mq/lua_mq_sqlite.cpp`) |
 | lsqlite3 0.9.6 (`third_party/lsqlite3`, from lua.sqlite.org, check-in fc2c936; changed, see note), copyright 2002-2016 Tiago Dionizio, Doug Currie | MIT | the MQ-style scripts' `require('lsqlite3')` |
 | meshoptimizer (github.com/zeux/meshoptimizer, tag v1.3) | MIT ([license](licenses/meshoptimizer.txt)) | vertex cache and fetch ordering for zone geometry |
+| Tracy (github.com/wolfpld/tracy, tag v0.15.1), copyright 2017-2026 Bartosz Taudul | BSD-3-Clause ([license](licenses/tracy.txt)) | the profiler of a developer's `-DHAILSTONE_TRACY=ON` build (`src/core/profile.cpp`); in no release |
 | Recast Navigation (github.com/recastnavigation/recastnavigation, tag v1.6.0) | zlib | navigation meshes and path queries (`src/nav`) |
 | cgltf (github.com/jkuhlmann/cgltf, v1.15) | MIT | binary glTF reading for replacement models (`src/assets/gltf_mesh.cpp`) |
 | bzip2 (sourceware.org/bzip2, 1.0.8) | bzip2 licence (BSD-style) | bzip2-compressed MPQ sectors (`src/assets/mpq/mpq.cpp`), with the M2 models extension only (`cmake/extensions/m2.cmake`) |
@@ -42,6 +44,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | AMD FidelityFX FSR 1 (`third_party/fsr1`: `ffx_a.h`, `ffx_fsr1.h` from github.com/GPUOpen-Effects/FidelityFX-FSR, commit a21ffb8) | MIT | the render scale's upscale and sharpening (`shaders/fsr_easu.frag`, `fsr_rcas.frag`) |
 | SMAA (`third_party/smaa`: `SMAA.hlsl`, `AreaTex.h`, `SearchTex.h` from github.com/iryoku/smaa, commit 71c806a), copyright 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez | MIT | the SMAA anti-aliasing option's three passes and their two precomputed textures (`shaders/smaa_*.frag`, `src/render/smaa.cpp`) |
 | AMD FidelityFX SDK v1.1.4, the FSR 3.1 upscaler's GLSL (`third_party/fidelityfx`, github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, commit c6efa6b; see note) | MIT | the FSR 3.1 upscaler (`display.upscaler = fsr3`) |
+| AMD ADLX SDK headers (`third_party/adlx`: `ADLX.h` and the six headers it and `IPerformanceMonitoring.h` include, from github.com/GPUOpen-LibrariesAndSDKs/ADLX, commit 58f816d), copyright Advanced Micro Devices, Inc. | MIT | reading a Radeon card's board power, clock and load on Windows for `/debug_perf_gather` (`src/platform/gpu_power.cpp`); `amdadlx64.dll` comes with AMD's driver and is loaded at run time |
 | CEF, the Chromium Embedded Framework (cef-builds.spotifycdn.com, 156.0.14+g4fa4ab5+chromium-156.0.8078.48, minimal binary builds) | BSD-3-Clause; Chromium's own components under their licences (see note) | the in-game browser's helper (`tools/hailstone-web`, docs/browser.md) |
 | Monocypher (github.com/LoupVaillant/Monocypher, tag 4.0.2) | BSD-2-Clause or CC0-1.0 | Ed25519 signatures of the update manifest (`src/core/ed25519.cpp`, docs/updater.md) |
 | libcurl (the system's own: `libcurl.so.4`, `/usr/lib/libcurl.4.dylib`) | curl (MIT/X-style) | the updater's HTTPS on Linux and macOS (`src/platform/http_get.cpp`), loaded at run time (see note) |

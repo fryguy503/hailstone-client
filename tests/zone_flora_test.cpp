@@ -21,9 +21,11 @@
 #include "assets/zone_flora.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 #include "render/culling.h"
 #include "render/flora_renderer.h"
 #include "render/scene_lighting.h"
+#include "render/zone_renderer.h"
 #include "game_files.h"
 #include "scratch_dir.h"
 
@@ -1164,6 +1166,79 @@ TEST_CASE("zone flora: a single load supplies the zone and the land as Horizon h
     CHECK(native.flora.empty());
 }
 
+TEST_CASE("zone flora: plants made on a worker thread are the ones made at once") {
+    test::ScratchDir dir("zone_flora_worker");
+    std::ofstream(dir.path() / "default.txt") << "donor absent.eqg\nground grass* 0 lawn\n";
+    const GameDir game(dir.path());
+    Zone direct;
+    direct.name = "test";
+    direct.terrain.push_back(square("grass.bmp", 128.0f));
+    auto land = std::make_shared<FloraExtraGround>();
+    land->texture = "grass.bmp";
+    land->density = 0.01f;
+    land->triangles = {{128, 0, 0}, {256, 0, 0}, {256, 128, 0}, {128, 0, 0}, {128, 128, 0}, {256, 128, 0}};
+    const Zone bare = direct;
+    const std::size_t tiles = add_zone_flora(game, direct, dir.path(), true, land.get());
+    REQUIRE(tiles > 0);
+    core::WorkerPool two(2), none(0);
+    for (core::WorkerPool* pool : {&two, &none, static_cast<core::WorkerPool*>(nullptr)}) {
+        Zone zone = bare;
+        {
+            ZoneFloraTask left(pool); // the zone is left before the plants are wanted
+            left.start(game, zone, dir.path(), true, land);
+        }
+        CHECK(zone.flora.empty());
+        ZoneFloraTask task(pool);
+        CHECK_FALSE(task.started());
+        task.start(game, zone, dir.path(), true, land);
+        task.start(game, zone, dir.path(), true, nullptr); // the first one counts
+        CHECK(task.started());
+        CHECK(task.finish(zone) == tiles);
+        REQUIRE(zone.flora.grower);
+        REQUIRE(zone.flora.tiles.size() == direct.flora.tiles.size());
+        CHECK(zone.flora.tile_size == direct.flora.tile_size);
+        for (std::size_t t = 0; t < tiles; ++t) {
+            CHECK(zone.flora.tiles[t].min == direct.flora.tiles[t].min);
+            std::vector<FloraInstance> a, b;
+            direct.flora.grower->grow(t, a);
+            zone.flora.grower->grow(t, b);
+            REQUIRE(a.size() == b.size());
+            bool same = true;
+            for (std::size_t i = 0; i < a.size(); ++i)
+                same = same && a[i].position == b[i].position && a[i].width == b[i].width &&
+                       a[i].height == b[i].height && a[i].rotation == b[i].rotation && a[i].color == b[i].color &&
+                       a[i].definition == b[i].definition && a[i].slope == b[i].slope && a[i].cover == b[i].cover;
+            CHECK(same);
+        }
+    }
+    // Never started, and a zone that grows nothing.
+    Zone zone = bare;
+    ZoneFloraTask idle(&two);
+    CHECK(idle.finish(zone) == 0);
+    zone.terrain.clear();
+    ZoneFloraTask nothing(&two);
+    nothing.start(game, zone, dir.path(), true, land);
+    CHECK(nothing.finish(zone) == 0);
+    CHECK(zone.flora.empty());
+}
+
+TEST_CASE("zone flora: preparing a zone tells once when its land is final") {
+    Zone zone;
+    zone.name = "test";
+    zone.terrain.push_back(square("grass.bmp", 128.0f));
+    int calls = 0;
+    std::shared_ptr<const render::HorizonBuild> told;
+    render::ZoneRenderOptions options;
+    options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& land) {
+        ++calls;
+        told = land;
+    };
+    const auto prepared = render::ZoneRenderer::prepare(zone, options, 8);
+    REQUIRE(prepared);
+    CHECK(calls == 1);
+    CHECK(told == render::ZoneRenderer::prepared_land(*prepared).build);
+}
+
 TEST_CASE("zone flora: extra ground past the zone (the land by its edge) grows as the zone's of its texture") {
     Zone zone;
     zone.name = "test";
@@ -1211,6 +1286,7 @@ namespace lawn_shape_test {
 using glm::clamp;
 using glm::mix;
 using glm::smoothstep;
+using glm::uint;
 #include "../shaders/lawn_shape.glsl"
 } // namespace lawn_shape_test
 
@@ -1370,6 +1446,46 @@ void check_stands_as_drawn(const Zone& zone, std::size_t pieces, std::size_t lev
     CHECK(drawn.ground_tally().tried == 0);
 }
 
+// Every tile and every plant of two growers equal in all fields.
+void check_same_plants(const ZoneFloraGrower& a, const ZoneFloraGrower& b) {
+    CHECK(a.tiles() == b.tiles());
+    CHECK(a.triangles() == b.triangles());
+    CHECK(a.level() == b.level());
+    REQUIRE(a.tiles().size() == b.tiles().size());
+    for (std::size_t t = 0; t < a.tiles().size(); ++t) {
+        std::vector<FloraInstance> pa, pb;
+        a.grow(t, pa);
+        b.grow(t, pb);
+        REQUIRE(pa.size() == pb.size());
+        bool same = true;
+        for (std::size_t i = 0; i < pa.size(); ++i)
+            same = same && pa[i].position == pb[i].position && pa[i].width == pb[i].width &&
+                   pa[i].height == pb[i].height && pa[i].rotation == pb[i].rotation && pa[i].color == pb[i].color &&
+                   pa[i].definition == pb[i].definition && pa[i].slope == pb[i].slope && pa[i].cover == pb[i].cover;
+        CHECK(same);
+    }
+}
+
+// Gives every triangle of the drawn ground, level 0 and coarser, three vertices of its own.
+void unshare_drawn_ground(Zone& zone) {
+    for (std::size_t mi = 0; mi < zone.draw_terrain.size(); ++mi) {
+        Mesh& mesh = zone.draw_terrain[mi];
+        std::vector<Vertex> vertices;
+        auto expand = [&](std::vector<std::uint32_t>& indices) {
+            for (std::size_t i = 0; i + 3 <= indices.size(); i += 3) {
+                const std::uint32_t old[3] = {indices[i], indices[i + 1], indices[i + 2]};
+                for (int k = 0; k < 3; ++k) {
+                    vertices.push_back(mesh.vertices[old[k]]);
+                    indices[i + k] = static_cast<std::uint32_t>(vertices.size() - 1);
+                }
+            }
+        };
+        expand(mesh.indices);
+        for (auto& level : zone.draw_terrain_levels[mi]) expand(level.indices);
+        mesh.vertices = std::move(vertices);
+    }
+}
+
 } // namespace
 
 TEST_CASE("zone flora: on a coarser level the plants stand on the drawn ground, over a bulge and a hollow") {
@@ -1401,6 +1517,114 @@ TEST_CASE("zone flora: a coarser level's plants keep to their own floor, closer 
     add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.0f; }, 0.2f, 0.2f);
     add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.6f; }, -0.2f, -0.2f);
     check_stands_as_drawn(zone, 2 * kLevel0 - 1, 1);
+}
+
+TEST_CASE("zone flora: corners shared by triangles or not give the same plants") {
+    const auto rules = parse_zone_flora_rules("ground grass* 10 lawn grass\n");
+    const std::vector<eqg::FloraDefinition> defs = {definition("grass", 2.0f)};
+    Zone zone;
+    add_levelled(zone, {0, 0}, [](glm::vec2) { return 0.0f; }, 0.0f, 0.0f);
+    // A roof over part of the ground.
+    Mesh roof = square("roof.bmp", 50.0f);
+    for (auto& v : roof.vertices) {
+        v.position.y *= 2.0f;
+        v.position.z = 20.0f;
+    }
+    zone.terrain.push_back(roof);
+    zone.draw_terrain.push_back(roof);
+    zone.draw_terrain_levels.emplace_back();
+    zone.draw_terrain_error.emplace_back();
+    // A ground triangle large enough to be split, beside the first.
+    Mesh big;
+    for (const glm::vec3 p : {glm::vec3(256, 0, 0), glm::vec3(384, 0, 0), glm::vec3(384, 128, 0)}) {
+        Vertex v;
+        v.position = p;
+        v.normal = {0, 0, 1};
+        big.vertices.push_back(v);
+    }
+    big.indices = {0, 1, 2};
+    Material grass_material;
+    grass_material.frames = {"grass.bmp"};
+    big.materials.push_back(grass_material);
+    big.parts = {{0, 3, 0, true}};
+    zone.terrain.push_back(big);
+    zone.draw_terrain.push_back(big);
+    auto& big_levels = zone.draw_terrain_levels.emplace_back();
+    for (auto& level : big_levels) {
+        level.indices = {0, 1, 2};
+        level.source = {0};
+        level.parts = {{0, 3, 0, true}};
+    }
+    std::vector<std::array<float, Zone::kCoarseGround>> big_error(1, {0.4f, 0.9f});
+    zone.draw_terrain_error.push_back(std::move(big_error));
+    FloraExtraGround extra;
+    extra.texture = "grass.bmp";
+    extra.density = 0.01f;
+    extra.triangles = {{128, 0, 0}, {256, 0, 0}, {256, 128, 0}};
+    Zone unshared = zone;
+    unshare_drawn_ground(unshared);
+
+    const ZoneFloraGrower shared_grower(zone, rules, defs, {}, &extra);
+    const ZoneFloraGrower unshared_grower(unshared, rules, defs, {}, &extra);
+    REQUIRE(shared_grower.level() == 0);
+    check_same_plants(shared_grower, unshared_grower);
+    std::size_t grown = 0;
+    for (std::size_t t = 0; t < shared_grower.tiles().size(); ++t) {
+        std::vector<FloraInstance> plants;
+        shared_grower.grow(t, plants);
+        grown += plants.size();
+    }
+    CHECK(grown > 0);
+
+    // Forced to level 1: 512 triangles of the levelled ground and four pieces of the big one.
+    constexpr std::size_t kLevel1Pieces = kLevel1 + 4;
+    const ZoneFloraGrower shared_coarse(zone, rules, defs, {}, nullptr, {.pieces = kLevel1Pieces});
+    const ZoneFloraGrower unshared_coarse(unshared, rules, defs, {}, nullptr, {.pieces = kLevel1Pieces});
+    REQUIRE(shared_coarse.level() == 1);
+    check_same_plants(shared_coarse, unshared_coarse);
+}
+
+TEST_CASE("zone flora: a refused triangle between two good ones adds nothing") {
+    const auto rules = parse_zone_flora_rules("ground grass* 10 grass\n");
+    const std::vector<eqg::FloraDefinition> defs = {definition("grass", 2.0f)};
+    Mesh mesh;
+    Material grass_material;
+    grass_material.frames = {"grass.bmp"};
+    mesh.materials.push_back(grass_material);
+    auto add_vertex = [&](glm::vec3 p) {
+        Vertex v;
+        v.position = p;
+        v.normal = {0, 0, 1};
+        mesh.vertices.push_back(v);
+        return static_cast<std::uint32_t>(mesh.vertices.size() - 1);
+    };
+    // Two good squares of 64 units each, with shared corners.
+    const std::uint32_t a0 = add_vertex({0, 0, 0}), a1 = add_vertex({64, 0, 0}), a2 = add_vertex({64, 64, 0}),
+                       a3 = add_vertex({0, 64, 0});
+    const std::uint32_t wall_top = add_vertex({64, 0, 10}); // a vertical wall on the first square's edge
+    const std::uint32_t b0 = add_vertex({192, 0, 0}), b1 = add_vertex({256, 0, 0}), b2 = add_vertex({256, 64, 0}),
+                       b3 = add_vertex({192, 64, 0});
+    const std::uint32_t bad = add_vertex({128, 0, std::numeric_limits<float>::quiet_NaN()});
+    const std::uint32_t bad2 = add_vertex({128, 64, 0});
+    const std::uint32_t x = static_cast<std::uint32_t>(mesh.vertices.size()); // out of range: refused
+    mesh.indices = {a0, a1, a2, a0, a2, a3, a1, wall_top, a2, b0, b1, b2, bad, b0, bad2, b0, b2, b3};
+    mesh.parts = {{0, static_cast<std::uint32_t>(mesh.indices.size()), 0, true}};
+    Zone refused;
+    refused.terrain.push_back(mesh);
+    Zone plain = refused;
+    // The same triangle numbers: the refused slots are out of range, so every good triangle keeps its seed.
+    plain.terrain[0].indices = {a0, a1, a2, a0, a2, a3, x, x, x, b0, b1, b2, x, x, x, b0, b2, b3};
+    const ZoneFloraGrower refused_grower(refused, rules, defs, {});
+    const ZoneFloraGrower plain_grower(plain, rules, defs, {});
+    CHECK(refused_grower.triangles() == 4);
+    check_same_plants(refused_grower, plain_grower);
+    // Every plant of every tile: the squares lie east of the first tile, so tile 0 alone grows nothing.
+    const auto plants = grow_all(refused_grower);
+    REQUIRE(!plants.empty());
+    std::size_t first = 0, second = 0;
+    for (const auto& [at, p] : plants) (p.position.x < 128.0f ? first : second) += 1;
+    CHECK(first > 0);
+    CHECK(second > 0);
 }
 
 TEST_CASE("zone flora: no drawn ground within a piece's margin grows nothing, and is counted") {

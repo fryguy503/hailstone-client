@@ -180,11 +180,16 @@ public:
 
     // A bulk download (net/server_files.h): the small packets out, acks and requests, go at the next service pass
     // instead of waiting out the multi-buffer's hold_time, so the server's pieces are asked for and acknowledged
-    // at once. Off: the original's hold.
+    // at once. Also a world link's last packet (GameConnection::reset_for_zone_change). Off: the original's hold.
     virtual void set_no_hold(bool) {}
     // Sends what waits in the multi-buffer now, without waiting out its hold (Hailstone's: the stop's position
     // update, GameConnection::set_send_stop_at_once).
     virtual void flush_held() {}
+    // The link hands its queue over now and goes back to holding (Hailstone's): the reliable packets the channel
+    // still holds (a send made before the session connected, or one the window held) go out, then the multi-buffer,
+    // both at once instead of at the next service pass and after hold_time, and the link holds as before. For a
+    // message the other side waits for before its next step: a zone change's and a login's (GameConnection::hand_over).
+    virtual void send_queue_now() {}
 
     // Testing (app/input_script.h's droplink): from now on nothing goes out or comes in, as when the network goes
     // away, so the link dies by the idle timeout as a real link death would.

@@ -254,6 +254,11 @@ TEST_CASE("temporal: scene pipelines' blend states for the motion and reactive a
     CHECK(glow.states[2].colorWriteMask == VK_COLOR_COMPONENT_R_BIT);
     CHECK(glow.states[2].colorBlendOp == VK_BLEND_OP_MAX);
     // The sky, the spawns' boxes: neither.
+    const SceneBlends mark = make_scene_blends(color, SceneOutput::MotionMark, true); // opaque: no depth in blue
+    CHECK(mark.states[1].colorWriteMask == motion.states[1].colorWriteMask);
+    CHECK(mark.states[1].blendEnable == VK_FALSE);
+    CHECK(mark.states[2].colorWriteMask == reactive.states[2].colorWriteMask);
+    CHECK(mark.states[2].colorBlendOp == VK_BLEND_OP_MAX);
     const SceneBlends nothing = make_scene_blends(color, SceneOutput::Nothing, true);
     CHECK(nothing.count == 3);
     CHECK(nothing.states[1].colorWriteMask == 0u);

@@ -55,7 +55,7 @@ using net::GameConnection;
 struct Types {
     const Type *spawn, *character, *cls, *race, *heading, *spell, *buff, *timestamp, *item, *zone, *group, *member,
         *everquest, *macroquest, *hailstone, *window, *plugin, *time, *gametime, *navigation, *stick, *debuff, *moveto, *moveutils,
-        *bandolier, *bandolier_item, *advpath, *target, *xtarget, *altability, *aug, *ticks, *body, *raid, *raidmember, *corpse, *pet, *invslot, *merchant, *door, *mercenary, *aura, *lua, *luainfo, *skill, *cursor_attachment, *itemspell, *deity;
+        *bandolier, *bandolier_item, *advpath, *target, *xtarget, *altability, *aug, *ticks, *body, *raid, *raidmember, *corpse, *pet, *invslot, *merchant, *door, *grounditem, *mercenary, *aura, *lua, *luainfo, *skill, *cursor_attachment, *itemspell, *deity;
 };
 
 Types g; // set once by register_game_tlos (the types live in the registry that registered them)
@@ -2798,6 +2798,54 @@ void register_e3_members4() {
         return p ? heading_value(heading_between(spawn_position(*p), d.world_position())) : V::nil();
     });
 
+    // ---- grounditem (MQ's GroundItemType): an OP_GroundSpawn temporary (type 1), by drop id. ${ItemTarget} is
+    // /itemtarget's; the ground count is in register_game_tlos.
+    Type& gi = const_cast<Type&>(*g.grounditem);
+    auto item_of = [](const Context& c, const Value& v) -> const game::GroundObject* {
+        return c.conn ? c.conn->ground_object(static_cast<std::uint32_t>(v.i)) : nullptr;
+    };
+    gi.to_value = [item_of](const Context& c, const Value& v) { return item_of(c, v) ? V::integer(v.i) : V::nil(); };
+    auto im = [item_of](const char* name, auto fn) {
+        add(g.grounditem, name, [item_of, fn](const Context& c, const Value& v, std::string_view index) -> V {
+            const game::GroundObject* o = item_of(c, v);
+            return o ? fn(c, *o, index) : V::nil();
+        });
+    };
+    im("ID", [](const Context&, const game::GroundObject& o, std::string_view) { return V::integer(o.drop_id); });
+    im("Name", [](const Context&, const game::GroundObject& o, std::string_view) { return V::string(o.name); });
+    im("X", [](const Context&, const game::GroundObject& o, std::string_view) {
+        return V::number(game::world_to_server(o.position).x);
+    });
+    im("Y", [](const Context&, const game::GroundObject& o, std::string_view) {
+        return V::number(game::world_to_server(o.position).y);
+    });
+    im("Z", [](const Context&, const game::GroundObject& o, std::string_view) {
+        return V::number(game::world_to_server(o.position).z);
+    });
+    im("Heading", [](const Context&, const game::GroundObject& o, std::string_view) {
+        return heading_value(eq_heading_to_degrees(o.heading));
+    });
+    im("IsTargeted", [](const Context& c, const game::GroundObject& o, std::string_view) {
+        return V::boolean(c.conn->item_target() == o.drop_id);
+    });
+    auto item_distance = [](const Context& c, const game::GroundObject& o, bool flat) -> V {
+        const game::Spawn* p = me(c);
+        if (!p) return V::nil();
+        glm::vec3 to = o.position - spawn_position(*p);
+        if (flat) to.z = 0;
+        return V::number(glm::length(to));
+    };
+    im("Distance", [item_distance](const Context& c, const game::GroundObject& o, std::string_view) {
+        return item_distance(c, o, true);
+    });
+    im("Distance3D", [item_distance](const Context& c, const game::GroundObject& o, std::string_view) {
+        return item_distance(c, o, false);
+    });
+    im("HeadingTo", [](const Context& c, const game::GroundObject& o, std::string_view) -> V {
+        const game::Spawn* p = me(c);
+        return p ? heading_value(heading_between(spawn_position(*p), o.position)) : V::nil();
+    });
+
     // ---- mercenary (MQ2MercenaryType): the player's; its plain value its state. Other members are its spawn's.
     Type& merc = const_cast<Type&>(*g.mercenary);
     merc.parent = g.spawn;
@@ -4880,7 +4928,7 @@ static void register_completion_types(Registry& r) {
     for (auto owner : {g.spawn, g.character, g.member, g.raidmember, g.item, g.itemspell, g.buff, g.spell, g.aug,
                        g.cls, g.race, g.zone, g.heading, g.altability, g.target, g.pet, g.xtarget, g.aura, g.window,
                        g.lua, g.luainfo, g.invslot, g.merchant, g.corpse, g.cursor_attachment, g.skill, g.plugin,
-                       g.deity, g.body, g.bandolier, g.bandolier_item, g.door}) {
+                       g.deity, g.body, g.bandolier, g.bandolier_item, g.door, g.grounditem}) {
         declare(owner, r.string_type(), {"Name", "CleanName", "DisplayName", "ShortName", "Surname", "Title", "Suffix"});
         declare(owner, r.int_type(), {"ID"});
     }
@@ -4931,6 +4979,7 @@ void register_game_tlos(Registry& r) {
     g.invslot = &r.type("invslot");
     g.merchant = &r.type("merchant");
     g.door = &r.type("switch");
+    g.grounditem = &r.type("grounditem");
     g.mercenary = &r.type("mercenary");
     g.aura = &r.type("auratype");
     g.lua = &r.type("lua");
@@ -5198,6 +5247,18 @@ void register_game_tlos(Registry& r) {
         auto id = c.conn->door_target();
         return id && c.conn->door(*id) ? V::object(g.door, *id) : V::nil();
     }, "The door you have targeted.");
+    r.add_tlo("ItemTarget", [](const Context& c, std::string_view) -> V {
+        if (!c.conn) return V::nil();
+        auto id = c.conn->item_target();
+        return id && c.conn->ground_object(*id) ? V::object(g.grounditem, *id) : V::nil();
+    }, "The ground item you have targeted.");
+    r.add_tlo("GroundItemCount", [](const Context& c, std::string_view) -> V {
+        if (!c.conn) return V::integer(0);
+        std::int64_t n = 0;
+        for (const game::GroundObject& o : c.conn->ground_objects())
+            if (o.type == 1) ++n;
+        return V::integer(n);
+    }, "The number of ground items (pickups) in the zone.");
     r.add_tlo("Mercenary", [](const Context& c, std::string_view) -> V { return c.conn ? V::object(g.mercenary, 0) : V::nil(); },
               "Your mercenary and its state.");
     r.add_tlo("Raid", [](const Context& c, std::string_view) -> V { return c.conn ? V::object(g.raid, 0) : V::nil(); },

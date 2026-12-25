@@ -12,6 +12,10 @@ on:
         description: The commit, tag or branch to build
         required: false
         default: ''
+      metal:
+        description: Build the experimental Metal renderer too, and try its drawing test
+        type: boolean
+        default: true
   push:
     branches: ['macos/**']
 
@@ -19,8 +23,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.ref }}-${{ inputs.ref }}
+  group: macos-${{ github.ref }}-${{ inputs.ref }}-${{ inputs.metal }}
   cancel-in-progress: true
+
+env:
+  # A push has no inputs: it builds Metal.
+  METAL: ${{ github.event_name == 'workflow_dispatch' && !inputs.metal && 'OFF' || 'ON' }}
 
 jobs:
   build:
@@ -42,22 +50,20 @@ jobs:
       - name: Install tools
         run: |
           brew install ninja glslang
-          if ! xcrun --sdk macosx metal --version; then
+          if [[ "$METAL" == ON ]] && ! xcrun --sdk macosx metal --version; then
             xcodebuild -downloadComponent MetalToolchain
           fi
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=$METAL
 
       - name: Build
+        id: build
         run: cmake --build build -- -k 0 # every error in one run
 
-      # No game folder or recorded vectors here: the tests that need them pass without checking anything.
-      - name: Test
-        run: build/hailstone_tests
-
-      # Hosted VMs may have no qualifying GPU. Only skip for that case.
+      # The virtual GPU may lack the features required by the full scene.
       - name: Exercise the native renderer when the runner exposes Metal
+        if: env.METAL == 'ON'
         run: |
           supported=$(xcrun swift -e '
             import Metal
@@ -70,6 +76,15 @@ jobs:
           else
             echo "No compatible Metal GPU on this runner. Skipping GPU tests."
           fi
+
+      # Report the suite separately even if the drawing check failed. No game files or recorded vectors here.
+      - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          # File lock tests reject symlinked ancestors in the system temp path.
+          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
+          export TMPDIR="$(cd "$scratch" && pwd -P)"
+          build/hailstone_tests
 
       - name: Install
         run: cmake --install build --prefix dist/hailstone
@@ -86,21 +101,24 @@ jobs:
             fi
           done
 
-      # Every library the client loads at start is the system's or one beside it.
-      - name: Check the binary's libraries
+      # Every library the client and its renderers load is the system's or one beside it.
+      - name: Check the binaries' libraries
         run: |
-          test -s dist/hailstone/shaders/hailstone.metallib
-          module=dist/hailstone/renderers/hailstone_metal.dylib
-          otool -L "$module"
-          otool -L "$module" | grep -F '/Metal.framework/'
-          if otool -L "$module" | grep -Ei 'moltenvk|vulkan'; then
-            echo "unexpected Vulkan dependency in Metal module"; exit 1
+          if [[ "$METAL" == ON ]]; then
+            test -s dist/hailstone/shaders/hailstone.metallib
+            module=dist/hailstone/renderers/hailstone_metal.dylib
+            otool -L "$module" | grep -F '/Metal.framework/'
+            if otool -L "$module" | grep -Ei 'moltenvk|vulkan'; then
+              echo "Unexpected Vulkan dependency in Metal module"; exit 1
+            fi
           fi
-          otool -L dist/hailstone/hailstone
-          if otool -L dist/hailstone/hailstone | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/)'; then
-            echo "a library outside the system and the folder"; exit 1
-          fi
-          ls -l dist/hailstone
+          for binary in dist/hailstone/hailstone dist/hailstone/renderers/*.dylib; do
+            otool -L "$binary"
+            if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/|@loader_path/)'; then
+              echo "$binary: a library outside the system and the folder"; exit 1
+            fi
+          done
+          ls -l dist/hailstone dist/hailstone/renderers
 
       # A tar, since an artifact's zip drops the files' Unix permissions (the executable bit).
       - name: Pack

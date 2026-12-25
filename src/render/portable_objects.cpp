@@ -20,6 +20,7 @@
 #include "render/caster_bounds.h"
 #include "render/culling.h"
 #include "render/material_state.h"
+#include "render/portable_objects_gpu.h"
 #include "render/renderer.h"
 
 namespace hailstone::render {
@@ -206,21 +207,40 @@ struct PortableObjects::Data {
 
 PortableObjects::PortableObjects(Renderer& renderer) : PortableObjects(renderer, core::file_writer()) {}
 PortableObjects::PortableObjects(Renderer& renderer, core::FileWriter& files)
-    : data_(std::make_unique<Data>(renderer, files)) {}
+    : data_(std::make_unique<Data>(renderer, files)) {
+    if (renderer.draws_objects()) gpu_ = std::make_unique<Gpu>(renderer, files);
+}
 PortableObjects::~PortableObjects() = default;
 
 void PortableObjects::clear_models() {
+    if (gpu_) gpu_ = std::make_unique<Gpu>(data_->renderer, data_->files);
     data_ = std::make_unique<Data>(data_->renderer, data_->files);
 }
 
 bool PortableObjects::drawable(int handle) const {
-    return handle >= 0 && static_cast<std::size_t>(handle) < data_->models.size() &&
-           data_->models[static_cast<std::size_t>(handle)].ib.id != 0;
+    if (handle < 0) return false;
+    const auto index = static_cast<std::size_t>(handle);
+    if (gpu_) return index < gpu_->models.size() && gpu_->models[index].drawable();
+    return index < data_->models.size() && data_->models[index].ib.id != 0;
 }
 
-std::size_t PortableObjects::visible_pending() const { return data_->waiting; }
+std::size_t PortableObjects::visible_pending() const { return gpu_ ? gpu_->pending_visible : data_->waiting; }
+
+void PortableObjects::set_zone_lights(std::span<const assets::PointLight> lights) {
+    if (gpu_) gpu_->set_zone_lights(lights);
+}
+
+const rhi::Objects* PortableObjects::finish(const PortableObjectsScene& scene) {
+    return gpu_ ? gpu_finish(*gpu_, scene) : nullptr;
+}
 
 int PortableObjects::stream_model(assets::Mesh mesh, FileReader read, float radius) {
+    if (gpu_) {
+        if (mesh.indices.empty() || mesh.vertices.empty() ||
+            gpu_->models.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            return -1;
+        return gpu_->add(std::move(mesh), std::move(read), radius);
+    }
     if (mesh.indices.empty() || mesh.vertices.empty() || data_->models.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
         return -1;
     Model model;
@@ -265,14 +285,71 @@ int PortableObjects::stream_model(assets::Mesh mesh, FileReader read, float radi
 }
 
 void PortableObjects::place(int handle, const glm::mat4& transform, Preview preview, bool transient) {
-    if (handle < 0 || static_cast<std::size_t>(handle) >= data_->models.size()) return;
+    const auto count = gpu_ ? gpu_->models.size() : data_->models.size();
+    if (handle < 0 || static_cast<std::size_t>(handle) >= count) return;
     data_->placements.push_back({static_cast<std::size_t>(handle), transform, preview, transient});
+}
+
+bool PortableObjects::in_lamp_reach(const glm::vec3& light, float radius) const {
+    if (!gpu_) return false;
+    return std::any_of(gpu_->instances.begin(), gpu_->instances.end(), [&](const auto& instance) {
+        const auto& model = gpu_->models[static_cast<std::size_t>(instance.model)];
+        return instance.placement_preview == ObjectPlacementPreview::None && model.casts &&
+               sphere_in_reach(transform_sphere(instance.transform, model.bounds), light, radius);
+    });
+}
+
+std::uint64_t PortableObjects::shadow_signature(const Frustum& view, double seconds) const {
+    if (!gpu_) return 0;
+    const auto ms = static_cast<std::uint64_t>(std::max(0.0, seconds) * 1000.0);
+    std::uint64_t signature = 0;
+    for (const auto& instance : gpu_->instances) {
+        const auto& model = gpu_->models[static_cast<std::size_t>(instance.model)];
+        if (instance.placement_preview != ObjectPlacementPreview::None || !model.casts) continue;
+        const auto bounds = transform_sphere(instance.transform, model.bounds);
+        if (box_in_frustum(view, sphere_box(bounds.center, bounds.radius)))
+            signature += object_shadow_hash(model, instance.transform, ms);
+    }
+    return signature;
 }
 
 void PortableObjects::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, const glm::vec3& eye, double seconds,
                              bool modern) {
     auto& d = *data_;
     const auto frustum = frustum_from(vp);
+    if (gpu_) {
+        // The module draws them (finish): rank the models to read, read them, and keep the placements for finish.
+        auto& g = *gpu_;
+        d.fires.clear();
+        for (const auto& p : d.placements) {
+            auto& model = g.models[p.model];
+            const auto bounds = transform_sphere(p.transform, model.bounds);
+            const bool visible = box_in_frustum(frustum, sphere_box(bounds.center, bounds.radius));
+            const bool urgent = p.transient || p.preview != Preview::None;
+            model.priority = std::max(model.priority, !visible ? 1 : urgent ? 3 : 2);
+        }
+        g.advance();
+        g.instances.clear();
+        for (const auto& p : d.placements) {
+            const auto& model = g.models[p.model];
+            if (!model.drawable()) continue;
+            // Offscreen torches can light visible walls. The placement ghost glows only by itself.
+            if (modern) {
+                for (const auto& box : model.flames) {
+                    auto& fire = d.fires.emplace_back(assets::place_flame(box, p.transform));
+                    fire.visual_only = p.preview != Preview::None;
+                }
+            }
+            ObjectInstance instance;
+            instance.model = static_cast<int>(p.model);
+            instance.transform = p.transform;
+            instance.placement_preview = static_cast<ObjectPlacementPreview>(p.preview);
+            instance.transient = p.transient;
+            g.instances.push_back(instance);
+        }
+        d.placements.clear();
+        return;
+    }
     for (auto& p : d.placements) {
         auto& model = d.models[p.model];
         const auto bounds = transform_sphere(p.transform, {glm::vec3(0), model.radius});

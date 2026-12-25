@@ -23,6 +23,13 @@ struct FireSource {
     float recolor = 0.0f;   // how far the tint takes it: 0 ordinary fire, 1 wholly the tint
 };
 
+// The fire pass's choice (render/fire_renderer.h): a flame within `range` of `eye` and not wholly behind it in
+// `view_proj` (its quad reaches at most 1.8 heights and its width out from its foot).
+bool fire_in_view(const FireSource& f, const glm::mat4& view_proj, const glm::vec3& eye, float range);
+// The water's reflection at `height` (ZoneRenderer::prepare_reflection) takes a flame whose quad (fire.vert's, up to
+// 1.7 heights) reaches above the water; fire.frag cuts what lies under it.
+inline bool fire_reflected(const FireSource& f, float height) { return f.base.z + f.height * 1.7f > height; }
+
 // A zone's fire (assets/zone_fires.h) as flames, appended to `out`: its hue's tint, a seed from where it stands. A
 // wide fire (a campfire, a brazier) burns as a middle flame with smaller tongues round it rather than one broad one.
 void add_fire_sources(const assets::ZoneFire& fire, std::vector<FireSource>& out);

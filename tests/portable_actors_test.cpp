@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <unordered_set>
@@ -13,6 +14,7 @@
 #include "game/world_state.h"
 #include "game_files.h"
 #include "app/drawn_actors.h"
+#include "render/actor_constants.h"
 #include "render/actor_draw.h"
 #include "render/portable_actors.h"
 #include "portable_actor_fixtures.h"
@@ -29,15 +31,16 @@ TEST_CASE("Portable actor jobs share a dressed mesh and retire resources on desp
     auto world = std::make_unique<game::WorldState>();
     human(*world, 1);
     human(*world, 2);
-    std::vector<rhi::Draw> draws;
     PortableActors actors(renderer, library());
+    CHECK(trace.textures == 1); // the table's white slot
+    const rhi::Actors* frame_actors = nullptr;
     auto frame = [&](double seconds, std::uint32_t hidden = 0) {
-        draws.clear();
-        actors.append(draws, glm::mat4(1), glm::vec3(0), *world, hidden, seconds);
+        actors.append(glm::mat4(1), glm::vec3(0), *world, hidden, seconds);
+        frame_actors = finish(actors);
     };
     frame(0);
     CHECK_FALSE(actors.ready());
-    CHECK(draws.empty());
+    CHECK_FALSE(frame_actors);
     actors.wait_idle();
     frame(0); // The model is available. Dressing runs separately.
     CHECK_FALSE(actors.ready());
@@ -45,30 +48,43 @@ TEST_CASE("Portable actor jobs share a dressed mesh and retire resources on desp
     frame(0);
     REQUIRE(actors.ready());
     REQUIRE(actors.instances() == 2);
-    REQUIRE_FALSE(draws.empty());
-    CHECK(trace.buffers == 2); // One shared index buffer, one skinned vertex buffer.
-    CHECK(trace.textures == 2);
-    CHECK(draws.front().vertices.id == draws.back().vertices.id);
-    CHECK(draws.front().indices.id == draws.back().indices.id);
-    CHECK(draws.front().vertex_offset != draws.back().vertex_offset);
-    const auto texture = draws.front().texture;
-    const auto indices = draws.front().indices;
-    const auto vertex = trace.vertices.front();
-    const float clear[4]{};
-    CHECK(renderer.present(16, 16, draws, clear));
+    REQUIRE(frame_actors);
+    // The dressed mesh goes up once (its vertices and indices) and is skinned on the GPU: nothing per frame.
+    CHECK(trace.buffers == 2);
+    CHECK(trace.raw == 1);
+    CHECK(trace.textures == 1); // the fixture's bitmaps are absent: its parts draw slot 0
+    REQUIRE(present(renderer, frame_actors));
+    REQUIRE(trace.parts.size() >= 2);
+    CHECK(trace.opaque.count == trace.parts.size()); // all opaque
+    const auto& a = trace.parts.front();
+    const auto& b = trace.parts.back();
+    CHECK(a.vertices.id == b.vertices.id);
+    CHECK(a.indices.id == b.indices.id);
+    ActorPush first{}, last{};
+    std::memcpy(&first, a.push, sizeof(first));
+    std::memcpy(&last, b.push, sizeof(last));
+    CHECK(first.bone_offset != last.bone_offset); // each instance its own slice of the frame's bones
+    CHECK((first.texture & 0xffffu) == 0);
+    REQUIRE(trace.bones.size() >= 2);
 
-    auto& first = world->spawns.at(1);
-    first.display_valid = true;
-    first.display_position.x = 2;
+    auto& spawn = world->spawns.at(1);
+    spawn.display_valid = true;
+    spawn.display_position.x = 2;
     const std::unordered_set<std::uint32_t> invisible{2};
     actors.set_hidden_spawns(&invisible);
+    const auto before = trace.bones;
     frame(0.2);
     REQUIRE(actors.instances() == 1);
-    REQUIRE_FALSE(draws.empty());
-    CHECK(draws.front().indices.id == indices.id);
-    CHECK(draws.front().texture.id != texture.id);
-    CHECK(trace.vertices.front().x == doctest::Approx(vertex.x + 2));
+    REQUIRE(frame_actors);
+    REQUIRE(present(renderer, frame_actors));
+    CHECK(trace.parts.front().indices.id == a.indices.id);
     CHECK(trace.buffers == 2);
+    REQUIRE_FALSE(trace.bones.empty());
+    // Its bones carry its place (actor.vert reads them placed in the world): moved 2 along x.
+    bool moved = false;
+    for (const auto& bone : before)
+        moved = moved || std::abs(trace.bones.front()[3].x - (bone[3].x + 2.0f)) < 1e-4f;
+    CHECK(moved);
     CHECK(actors.drawn_model(2) == nullptr);
     SpawnPose pose;
     REQUIRE(actors.spawn_pose(1, pose));
@@ -79,16 +95,22 @@ TEST_CASE("Portable actor jobs share a dressed mesh and retire resources on desp
     CHECK(pose.triangles.front().x == doctest::Approx(triangles.front().x + 2));
 
     actors.set_hidden_spawns(nullptr);
-    first.display_position.x = 10000;
+    spawn.display_position.x = 10000;
     frame(0.3, 2);
     CHECK(actors.instances() == 0);
-    CHECK(draws.empty());
-    CHECK(trace.buffers == 1); // Offscreen keeps its geometry.
+    CHECK_FALSE(frame_actors);
+    CHECK(trace.buffers == 2); // Offscreen keeps its geometry.
     glm::vec3 center{};
     float radius = 0;
     REQUIRE(actors.spawn_bounds(1, center, radius));
     CHECK(center.x == doctest::Approx(10000));
     CHECK(radius > 0);
+    // Within the shadow clip, with the sun's shadows drawn, it is posed (not seen) for them.
+    actors.set_shadow_reach(glm::vec3(0), 20000, true);
+    frame(0.32, 2);
+    CHECK(actors.instances() == 0);
+    CHECK_FALSE(frame_actors); // no cascades given: nothing to draw it into
+    actors.set_shadow_reach(glm::vec3(0), 0, false);
     actors.set_actor_clip(100);
     frame(0.35, 2);
     CHECK_FALSE(actors.spawn_bounds(1, center, radius));
@@ -96,8 +118,7 @@ TEST_CASE("Portable actor jobs share a dressed mesh and retire resources on desp
     world->spawns.clear();
     frame(0.4);
     CHECK(trace.buffers == 0);
-    CHECK(trace.textures == 0);
-    CHECK_FALSE(renderer.has_texture(texture));
+    CHECK(trace.textures == 1);
 }
 
 TEST_CASE("Portable model tools pose explicit meshes synchronously and share their uploads") {
@@ -118,36 +139,37 @@ TEST_CASE("Portable model tools pose explicit meshes synchronously and share the
         subjects[1].attached = true;
         subjects[1].parent[3].x = 3.0f;
         subjects[1].alpha = 0.5f;
-        std::vector<rhi::Draw> draws;
-        actors.append_models(draws, glm::mat4(1), subjects, 0, true);
+        actors.append_models(glm::mat4(1), glm::vec3(0), subjects, 0);
         REQUIRE(actors.instances() == 2);
-        REQUIRE(draws.size() >= 2);
-        CHECK(draws.front().light[15] == 4.0f);
-        CHECK(draws.front().indices.id == draws.back().indices.id);
-        CHECK(draws.front().blend == rhi::Blend::Opaque);
-        CHECK(draws.back().blend == rhi::Blend::Alpha);
-        const auto offset = static_cast<std::size_t>(draws.back().vertex_offset);
-        REQUIRE(offset > 0);
-        REQUIRE(offset < trace.vertices.size());
-        CHECK(trace.vertices[offset].x == doctest::Approx(trace.vertices.front().x + 3.0f));
-        CHECK(trace.vertices[offset].a == 128);
+        REQUIRE(present(renderer, finish(actors)));
+        // The faded one draws its opaque parts blended, at its opacity (ActorRenderer::record's pass_part_range).
+        REQUIRE(trace.opaque.count > 0);
+        REQUIRE(trace.translucent.count == trace.opaque.count);
+        const auto& opaque = trace.parts[trace.opaque.first];
+        const auto& faded = trace.parts[trace.translucent.first];
+        CHECK(opaque.pass == 0);
+        CHECK(faded.pass == 1);
+        CHECK(opaque.indices.id == faded.indices.id);
+        // The culling ActorRenderer's colour passes set: a WLD model's winding, the part's own sidedness.
+        CHECK(opaque.front_ccw == 0);
+        CHECK(opaque.two_sided == faded.two_sided);
+        ActorPush a{}, b{};
+        std::memcpy(&a, opaque.push, sizeof(a));
+        std::memcpy(&b, faded.push, sizeof(b));
+        CHECK(a.material.y == doctest::Approx(1.0f));
+        CHECK(b.material.y == doctest::Approx(0.5f));
+        REQUIRE(b.bone_offset < trace.bones.size());
+        CHECK(trace.bones[b.bone_offset][3].x == doctest::Approx(trace.bones[a.bone_offset][3].x + 3.0f));
         CHECK(trace.buffers == 2);
-        CHECK(trace.textures == 2);
-        const auto indices = draws.front().indices.id;
-        const auto texture = draws.front().texture.id;
-        const float clear[4]{};
-        REQUIRE(renderer.present(16, 16, draws, clear));
-        subjects[1].mesh = nullptr;
-        draws.clear();
-        actors.append_models(draws, glm::mat4(1), subjects, 0.2, false);
+        CHECK(trace.textures == 1);
+        const auto indices = opaque.indices.id;
+        subjects[1].mesh = nullptr; // the model's own mesh, made here
+        actors.append_models(glm::mat4(1), glm::vec3(0), subjects, 0.2);
         REQUIRE(actors.instances() == 2);
-        REQUIRE(draws.size() >= 2);
-        CHECK(draws.front().indices.id == indices);
-        CHECK(draws.front().texture.id != texture);
-        CHECK(draws.front().light[15] == 0.0f);
-        CHECK(trace.textures == 2);
-        CHECK(trace.buffers == 3);
-        REQUIRE(renderer.present(16, 16, draws, clear));
+        REQUIRE(present(renderer, finish(actors)));
+        CHECK(trace.parts[trace.opaque.first].indices.id == indices);
+        CHECK(trace.buffers == 4);
+        CHECK(trace.textures == 1);
     }
     CHECK(trace.buffers == 0);
     CHECK(trace.textures == 0);
@@ -159,15 +181,13 @@ TEST_CASE("Portable actors tell the actors' effects their dressed mesh, pose and
     auto world = std::make_unique<game::WorldState>();
     human(*world, 1);
     world->spawns.at(1).heights.model_scale = 2;
-    std::vector<rhi::Draw> draws;
     PortableActors actors(renderer, library());
     const app::PortableDrawnActors effects(actors);
     app::DrawnActors::Drawn drawn;
     CHECK_FALSE(actors.drawn_mesh(1));
     CHECK_FALSE(effects.drawn(1, drawn));
     for (int i = 0; i < 3; ++i) {
-        draws.clear();
-        actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0.1 * i);
+        actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0.1 * i);
         actors.wait_idle();
     }
     REQUIRE(actors.drawn_model(1));
@@ -178,6 +198,7 @@ TEST_CASE("Portable actors tell the actors' effects their dressed mesh, pose and
     CHECK(drawn.standing == actors.drawn_standing(1));
     CHECK(drawn.standing); // standing still, in its rest or stand clip
     CHECK(drawn.alpha == 1.0f);
+    CHECK(actors.drawn_alpha(1) == 1.0f);
     CHECK_FALSE(drawn.hands);
 
     const assets::AnimationClip* clip = nullptr;
@@ -209,8 +230,7 @@ TEST_CASE("Portable actors tell the actors' effects their dressed mesh, pose and
 
     // Gone from the world: nothing to hang effects on.
     world->spawns.clear();
-    draws.clear();
-    actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 1);
+    actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 1);
     CHECK_FALSE(actors.drawn_mesh(1));
     CHECK_FALSE(actors.drawn_standing(1));
     CHECK_FALSE(effects.clip(1, clip, time, loop, scale, from));
@@ -221,21 +241,20 @@ TEST_CASE("Portable actor jobs ignore cancelled spawns and settle missing models
     auto renderer = trace.renderer();
     auto world = std::make_unique<game::WorldState>();
     human(*world, 5);
-    std::vector<rhi::Draw> draws;
     PortableActors actors(renderer, std::make_shared<assets::CharacterLibrary>());
-    actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0);
+    actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0);
     CHECK_FALSE(actors.ready());
     actors.wait_idle();
-    actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 5, 0);
+    actors.append(glm::mat4(1), glm::vec3(0), *world, 5, 0);
     CHECK(actors.ready());
     world->spawns.at(5).incarnation++;
-    actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0);
+    actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0);
     actors.wait_idle();
-    actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0);
+    actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0);
     CHECK(actors.ready());
-    CHECK(draws.empty());
+    CHECK_FALSE(finish(actors));
     CHECK(trace.buffers == 0);
-    CHECK(trace.textures == 0);
+    CHECK(trace.textures == 1); // the white slot alone
 }
 
 TEST_CASE("Portable actors animate a dressed game character" * doctest::skip(!test::game_dir())) {
@@ -254,22 +273,19 @@ TEST_CASE("Portable actors animate a dressed game character" * doctest::skip(!te
         const auto choice = actors.inspect(s);
         REQUIRE(choice.model);
         CHECK_FALSE(choice.human_fallback);
-        std::vector<rhi::Draw> draws;
-        actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0);
+        actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0);
         actors.wait_idle();
-        actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0);
+        actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0);
         REQUIRE(actors.instances() == 1);
-        REQUIRE_FALSE(draws.empty());
-        const auto initial = trace.vertices;
-        draws.clear();
-        actors.append(draws, glm::mat4(1), glm::vec3(0), *world, 0, 0.15);
-        REQUIRE(initial.size() == trace.vertices.size());
+        REQUIRE(present(renderer, finish(actors)));
+        REQUIRE_FALSE(trace.parts.empty());
+        CHECK(trace.texture_count > 1); // its textures have slots of their own
+        const auto initial = trace.bones;
+        actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0.15);
+        REQUIRE(present(renderer, finish(actors)));
+        REQUIRE(initial.size() == trace.bones.size());
         bool moved = false;
-        for (std::size_t i = 0; i < initial.size(); ++i) {
-            const auto& a = initial[i];
-            const auto& b = trace.vertices[i];
-            if (a.x != b.x || a.y != b.y || a.z != b.z) moved = true;
-        }
+        for (std::size_t i = 0; i < initial.size(); ++i) moved = moved || initial[i] != trace.bones[i];
         CHECK(moved);
     }
     CHECK(trace.buffers == 0);
@@ -301,4 +317,111 @@ TEST_CASE("A spawn's model is placed where it stands, turned its way, for a pose
     draw = actor_spawn_draw(spawn, *model, nullptr);
     CHECK(draw.position == glm::vec3(1, 2, 3));
     CHECK(draw.yaw == 0.0f);
+}
+
+TEST_CASE("Portable actors skin on the CPU for a module that does not draw rhi::Actors") {
+    Trace trace;
+    auto renderer = trace.renderer(false); // as the OpenGL module
+    REQUIRE_FALSE(renderer.draws_actors());
+    auto world = std::make_unique<game::WorldState>();
+    human(*world, 1);
+    human(*world, 2);
+    std::vector<rhi::Draw> draws;
+    PortableActors actors(renderer, library());
+    std::vector<assets::PointLight> lights(1);
+    lights[0].radius = 10;
+    actors.set_zone_lights(lights); // no grid for it: its draws carry their light in the vertex
+    auto frame = [&](double seconds) {
+        draws.clear();
+        actors.append(glm::mat4(1), glm::vec3(0), *world, 0, seconds);
+        actors.draws(draws, false);
+        CHECK_FALSE(finish(actors)); // never an rhi::Actors for it
+    };
+    for (int i = 0; i < 3; ++i) {
+        frame(0);
+        actors.wait_idle();
+    }
+    frame(0);
+    REQUIRE(actors.instances() == 2);
+    REQUIRE_FALSE(draws.empty());
+    CHECK(trace.raw == 0);
+    CHECK(trace.buffers == 3); // the mesh's own indices, the frame's skinned vertices and the crowd's indices
+    CHECK(trace.textures == 2); // the white fallbacks of the fixture's two absent bitmaps
+    // Both wear the same picture: one draw, the second character's indices after the first's, on its own vertices.
+    REQUIRE(draws.size() == 1);
+    CHECK(draws.front().vertex_offset == 0);
+    CHECK(draws.front().first_index == 0);
+    REQUIRE(draws.front().index_count == trace.indices.size());
+    REQUIRE(trace.indices.size() % 2 == 0);
+    const auto each = trace.indices.size() / 2, body = trace.vertices.size() / 2;
+    const bool ascending = trace.indices[0] < trace.indices[each];
+    for (std::size_t i = 0; i < each; ++i) {
+        const auto low = trace.indices[ascending ? i : each + i], high = trace.indices[ascending ? each + i : i];
+        CHECK(low < body);
+        CHECK(high == low + body);
+    }
+    const auto texture = draws.front().texture;
+    const float clear[4]{};
+    CHECK(renderer.present(16, 16, draws, clear));
+    const auto vertex = trace.vertices.front();
+    auto& spawn = world->spawns.at(1);
+    spawn.display_valid = true;
+    spawn.display_position.x = 2;
+    const std::unordered_set<std::uint32_t> invisible{2};
+    actors.set_hidden_spawns(&invisible);
+    frame(0.2);
+    REQUIRE(actors.instances() == 1);
+    CHECK(trace.vertices.front().x == doctest::Approx(vertex.x + 2));
+    REQUIRE(draws.size() == 1);
+    CHECK(draws.front().index_count == each);
+    CHECK(draws.front().texture.id != texture.id); // the picture's next frame
+    CHECK(trace.buffers == 3);
+    spawn.display_position.x = 10000;
+    frame(0.3);
+    CHECK(draws.empty());
+    CHECK(trace.buffers == 1); // offscreen keeps its mesh's indices
+    world->spawns.clear();
+    frame(0.4);
+    CHECK(draws.empty());
+    CHECK(trace.buffers == 0);
+    CHECK(trace.textures == 0);
+}
+
+TEST_CASE("Portable models on the CPU: a faded one is drawn blended from its own mesh's indices") {
+    Trace trace;
+    auto renderer = trace.renderer(false);
+    auto world = std::make_unique<game::WorldState>();
+    human(*world, 1);
+    {
+        PortableActors actors(renderer, library());
+        const auto model = actors.inspect(world->spawns.at(1)).model;
+        REQUIRE(model);
+        const auto mesh = model->default_mesh();
+        ActorDraw first;
+        first.model = model.get();
+        first.mesh = &mesh;
+        first.clip = &model->first_clip({"P01", "O01"});
+        std::array<ActorDraw, 2> subjects{first, first};
+        subjects[1].attached = true;
+        subjects[1].parent[3].x = 3.0f;
+        subjects[1].alpha = 0.5f;
+        std::vector<rhi::Draw> draws;
+        actors.append_models(glm::mat4(1), glm::vec3(0), subjects, 0);
+        actors.draws(draws, true);
+        REQUIRE(actors.instances() == 2);
+        REQUIRE(draws.size() >= 2);
+        CHECK(draws.front().light[15] == 4.0f);
+        CHECK(draws.front().indices.id != draws.back().indices.id);
+        CHECK(draws.front().vertex_offset == 0);
+        CHECK(draws.front().blend == rhi::Blend::Opaque);
+        CHECK(draws.back().blend == rhi::Blend::Alpha);
+        const auto offset = static_cast<std::size_t>(draws.back().vertex_offset);
+        REQUIRE(offset > 0);
+        REQUIRE(offset < trace.vertices.size());
+        CHECK(trace.vertices[offset].x == doctest::Approx(trace.vertices.front().x + 3.0f));
+        CHECK(trace.vertices[offset].a == 128);
+        CHECK(trace.buffers == 3);
+    }
+    CHECK(trace.buffers == 0);
+    CHECK(trace.textures == 0);
 }

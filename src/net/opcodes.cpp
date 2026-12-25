@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <string>
 #include <utility>
 
 namespace hailstone::net {
@@ -61,6 +62,16 @@ Op from_wire(std::uint16_t wire) {
 const char* op_name(Op op) {
     auto i = static_cast<std::size_t>(op);
     return i < std::size(kTable) ? kTable[i].name : "Unknown";
+}
+
+const char* packet_mark(std::uint16_t wire) {
+    static const auto names = [] {
+        std::array<std::string, std::size(kTable)> out;
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::string("packet ") + kTable[i].name;
+        return out;
+    }();
+    const Op op = from_wire(wire);
+    return op == Op::Unknown ? "packet of another kind" : names[static_cast<std::size_t>(op)].c_str();
 }
 
 } // namespace hailstone::net

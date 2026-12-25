@@ -45,9 +45,16 @@
 #include "core/extensions.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "core/wipe.h"
+#include "core/worker_pool.h"
 #include "game/scene_fog.h"
 #include "game/option_commands.h"
+#if defined(__EMSCRIPTEN__)
+#include "core/program_thread.h"
+#include "platform/web/launcher_folder.h"
+#include "platform/web/picked_folder.h"
+#endif
 #include "render/actor_surface.h"
 #include "render/scene_lighting.h"
 #include "core/old_ui_settings.h"
@@ -299,6 +306,7 @@ void usage() {
         "                     (0 cast, 2 impact) on every model every 3 s, on their spell points, at full\n"
         "                     density and opacity; --spell-id N plays it as EQ spell N (an M2 pack's\n"
         "                     [spell N] looks);\n"
+        "                     --breath: the models breathe out puffs as in the cold (display.breath)\n"
         "                     --armor-min-brightness P, --dye-boost P: display.armor_min_brightness (0..50)\n"
         "                     and display.dye_boost (0..100), percent, 0 off\n"
         "  --model-batch FILE pictures of an extension's looks: each job of FILE (m2races --images writes\n"
@@ -324,8 +332,8 @@ void usage() {
         "  --bench N          once the zone has settled, time N frames, log one \"bench:\" line (frame time\n"
         "                     percentiles, hitches, memory) and quit; viewer and client (tools/perf_track.py)\n"
         "  --bench-settle S   seconds the zone must be ready before --bench times (viewer 2, client 10)\n"
-        "  --renderer NAME    vulkan (default) or an experimental renderer, metal (macOS),\n"
-        "                     dx12 (Windows) or opengl\n"
+        "  --renderer NAME   vulkan (default), or the experimental dx12 (Windows), opengl (Windows,\n"
+        "                    Linux) or metal (macOS, in a build that has it)\n"
         "  --no-vsync         present without waiting for the display (measuring frame times; the client: for\n"
         "                     this run, display.vsync off)\n"
         "  --frame-dt S       the viewer's clock moves S seconds each frame, not with the wall clock (screenshots\n"
@@ -341,11 +349,16 @@ void usage() {
         "                     TAG.png (or TAG-N.png) without dither\n"
         "  --pan D            viewer: the camera turns D degrees a second (positive to the left; with --frame-dt,\n"
         "                     the sky's clouds carried over from frame to frame as the view turns)\n"
+        "  --hold N           viewer: --fly and --pan start after N frames (a view that leaves its stop)\n"
         "  --crowd N          viewer, --lighting modern: N NPCs (at most 1000) in rows in front of the camera, drawn\n"
         "                     as the client draws its spawns (animation, shadows); --frames and --bench count\n"
         "                     from when they are dressed, and the log gives their CPU time (\"crowd cpu:\")\n"
         "  --crowd-lights N   viewer, with --crowd: its first N NPCs (the nearest rows) carry a light, the carried\n"
         "                     light types 1 to 15 in turn, lit as the client lights other carriers' lights\n"
+        "  --zone-ahead MS    viewer: load the zone as a zone change does (zone.load_ahead): prepared on a thread while\n"
+        "                     the loading screen shows for MS milliseconds, the rest after it; the log has the times\n"
+        "  --worker-threads N viewer: the frame's worker threads, as display.worker_threads (-1 as many as the\n"
+        "                     client takes); 0, the default: none\n"
         "  --verbose          debug logging\n"
         "viewer controls: hold right mouse to look, WASD move, Space/Ctrl up/down, Shift faster, Esc quit\n");
 }
@@ -748,6 +761,9 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--pan")) {
                 need(1);
                 o.pan = std::strtof(argv[++i], nullptr);
+            } else if (arg("--hold")) {
+                need(1);
+                o.hold = std::max(0, std::atoi(argv[++i]));
             } else if (arg("--tour")) {
                 need(1);
                 o.tour = argv[++i];
@@ -757,6 +773,12 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--crowd-lights")) {
                 need(1);
                 o.crowd_lights = std::clamp(std::atoi(argv[++i]), 0, hailstone::app::kMaxCrowd);
+            } else if (arg("--zone-ahead")) {
+                need(1);
+                o.zone_ahead_ms = std::clamp(std::atoi(argv[++i]), 0, 60000);
+            } else if (arg("--worker-threads")) {
+                need(1);
+                o.worker_threads = std::clamp(std::atoi(argv[++i]), -1, hailstone::core::kMaxWorkerThreads);
             } else if (arg("--auto-accept")) {
                 o.auto_accept_invite = true;
             } else if (arg("--max-fps")) {
@@ -824,6 +846,8 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--spell-stage")) {
                 need(1);
                 o.model.spell_stage = std::atoi(argv[++i]);
+            } else if (arg("--breath")) {
+                o.model.breath = true;
             } else if (arg("--spell-id")) {
                 need(1);
                 o.model.spell_id = std::atoi(argv[++i]);
@@ -881,6 +905,17 @@ int main(int argc, char** argv) {
     using namespace hailstone;
     // Windows: no DLL from the current folder or PATH for what is loaded by name (platform/shared_library.h).
     platform::restrict_dll_search();
+#if defined(__EMSCRIPTEN__)
+    core::set_program_thread();
+    // The folder the player picked on the page (web/hailstone.js passes --game-dir /game).
+    platform::mount_picked_folder("/game");
+    if (platform::mount_launcher_folder("/data")) {
+        platform::use_data_dir("/data", "the launcher's folder");
+    } else {
+        const bool kept = platform::mount_browser_storage("/data");
+        platform::use_data_dir("/data", kept ? "the browser's storage" : "in memory: this browser keeps nothing");
+    }
+#endif
     // An error that ends the run is shown in a dialog too (app/startup_error.h), but not in the test drives that stop
     // after some frames, which nobody is there to close.
     bool error_dialog = true;
@@ -912,6 +947,7 @@ int main(int argc, char** argv) {
         if (!log::open_run_log(platform::logs_dir(), viewer ? "viewer" : "hailstone"))
             log::warn("could not create a log file in {}", path_utf8(platform::logs_dir()));
         log_written = log::file_path();
+        core::profile::log_start();
         log::info("data folder {}: {}", platform::data_dir().string(), platform::data_dir_reason());
         // A crash leaves logs/crash-<time>.txt with the last log lines (platform/crash_log.h).
         platform::install_crash_handler(platform::logs_dir());
@@ -1009,6 +1045,10 @@ int main(int argc, char** argv) {
             // before it installs (app/updater.h kBoxChildArg).
             c.updates =
                 app::run_has_updates(opts.frames + opts.bench_frames, !opts.screenshot.empty(), opts.box_child);
+            c.addons = c.updates;
+#if defined(__EMSCRIPTEN__)
+            c.updates = false; // its launcher or its site does (docs/web.md "Updates")
+#endif
             c.box_child = opts.box_child;
             c.no_enter = opts.no_enter;
             // While it runs, a player's run (a box set's window too) holds a claim on the folder: no other Hailstone

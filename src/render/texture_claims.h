@@ -3,14 +3,16 @@
 // Which character textures are read already or being read (render::ActorRenderer's appearance jobs and its main
 // thread), so each is decoded once, on the worker where it can be.
 //
-// A job claims a key before it reads the texture; the claim holds while its result waits to be installed. A result
-// that is dropped (the spawn changed again or left, the job was superseded) gives its claims back through its
+// A job claims all its keys before it reads their textures; the claim holds while its result waits to be installed. A
+// result that is dropped (the spawn changed again or left, the job was superseded) gives its claims back through its
 // ClaimHold, so the next job that needs the texture reads it rather than the main thread. A key whose texture has a
-// slot is installed: claimed until eviction. A key claimed but not installed is pending: some job is reading it or holds it
-// read, and an appearance that needs it can wait a frame for it (ActorRenderer::prepare_spawns).
+// slot is installed: claimed until eviction. A key claimed but not installed is pending: some job is reading it or
+// holds it read, and an appearance that needs it can wait a frame for it. One it needs that nobody has any more sends
+// it back to the worker (render::dress_step).
 
-#include <memory>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -18,6 +20,8 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "core/profile.h"
 
 namespace hailstone::render {
 
@@ -29,21 +33,29 @@ public:
         return acquire(key).has_value();
     }
     std::optional<std::uint64_t> acquire(const std::string& key) {
-        std::lock_guard lock(mutex_);
+        const Lock lock(mutex_);
         if (keys_.contains(key)) return std::nullopt;
         const auto generation = ++generation_;
         keys_.emplace(key, generation);
         return generation;
     }
+    // Claims those of `keys` not claimed yet, all at once: their positions in it and their generations.
+    std::vector<std::pair<std::size_t, std::uint64_t>> acquire_all(const std::vector<std::string>& keys) {
+        std::vector<std::pair<std::size_t, std::uint64_t>> got;
+        const Lock lock(mutex_);
+        for (std::size_t i = 0; i < keys.size(); ++i)
+            if (keys_.try_emplace(keys[i], generation_ + 1).second) got.emplace_back(i, ++generation_);
+        return got;
+    }
     // A claim given up before its texture was installed: the next claim gets it. An installed key stays.
     void release(const std::string& key, std::uint64_t generation) {
-        std::lock_guard lock(mutex_);
+        const Lock lock(mutex_);
         auto it = keys_.find(key);
         if (it != keys_.end() && it->second == generation && !installed_.contains(key)) keys_.erase(it);
     }
     // The texture has its slot.
     void installed(const std::string& key) {
-        std::lock_guard lock(mutex_);
+        const Lock lock(mutex_);
         if (!keys_.contains(key)) keys_.emplace(key, ++generation_);
         installed_.insert(key);
     }
@@ -51,17 +63,20 @@ public:
     // Generations keep an old result's later destruction from giving back a
     // replacement job's claim for the same key.
     void evicted(const std::string& key) {
-        std::lock_guard lock(mutex_);
+        const Lock lock(mutex_);
         installed_.erase(key);
         keys_.erase(key);
     }
     // Claimed by a job whose texture is not installed yet.
     bool pending(const std::string& key) const {
-        std::lock_guard lock(mutex_);
+        const Lock lock(mutex_);
         return keys_.contains(key) && !installed_.contains(key);
     }
 
 private:
+    struct Lock : core::profile::LockGuard<std::mutex> {
+        explicit Lock(std::mutex& mutex) : LockGuard(mutex, "wait for the texture claims") {}
+    };
     mutable std::mutex mutex_;
     std::unordered_map<std::string, std::uint64_t> keys_;
     std::unordered_set<std::string> installed_;
@@ -98,6 +113,18 @@ public:
         if (!generation) return false;
         keys_.emplace_back(key, *generation);
         return true;
+    }
+
+    // Claims every one of `keys` it can in one step and returns their positions. A job claims all it needs this way:
+    // it then waits only for jobs that claimed before it, so no two jobs made side by side wait for each other.
+    std::vector<std::size_t> claim_all(const std::vector<std::string>& keys) {
+        std::vector<std::size_t> mine;
+        if (!claims_) return mine;
+        for (const auto& [index, generation] : claims_->acquire_all(keys)) {
+            keys_.emplace_back(keys[index], generation);
+            mine.push_back(index);
+        }
+        return mine;
     }
 
 private:

@@ -20,6 +20,7 @@
 #include "render/readback.h"
 #include "render/renderer.h"
 #include "render/renderer_choice.h"
+#include "render/scene_lighting.h"
 
 namespace hailstone::app {
 namespace {
@@ -112,9 +113,8 @@ public:
             zone_->append(draws_, vp, eye, static_cast<std::uint64_t>(data.seconds * 1000.0),
                           modern ? render::ScenePass::Lit : render::ScenePass::Classic);
         const auto first_actor = draws_.size();
-        actors_->append_models(draws_, vp, data.draws, data.seconds, modern);
-        if (data.report)
-            log::info("actors: {} instances, {} draws", actors_->instances(), draws_.size() - first_actor);
+        actors_->append_models(vp, eye, data.draws, data.seconds);
+        actors_->draws(draws_, modern); // a module without rhi::Actors: skinned on the CPU
         if (emitters_) {
             sprites_->append(draws_, vp, view, emitters_->simulation(), modern);
             clouds_->append(draws_, vp, view, emitters_->cloud_simulation(), modern);
@@ -125,14 +125,39 @@ public:
         const render::rhi::Effects* passes = nullptr;
         if (modern)
             passes = effects_.compose(draws_, *zone_, first_actor, camera, projection, w, h, data.seconds,
-                                      scene_.viewer->scene, *data.lighting, {}, *data.sky, 0.0f);
+                                      scene_.viewer->scene, *data.lighting, {}, *data.sky, 0.0f, {}, true);
+        // The characters (render/portable_actors.h), in the viewer's lighting: the modern one with the frame's shadow
+        // atlas, else the classic full bright one with its armour floor.
+        render::SceneLighting lighting = modern ? *data.lighting
+                                                : scene_.viewer ? scene_.viewer->classic_lighting()
+                                                                : render::classic_full_bright();
+        render::ActorScene actor_scene;
+        actor_scene.lighting = &lighting;
+        actor_scene.view = data.view;
+        actor_scene.opaque_at = static_cast<std::uint32_t>(first_actor);
+        actor_scene.translucent_at = actor_scene.opaque_at;
+        if (passes) {
+            effects_.atlas_shadows(lighting);
+            actor_scene.opaque_at = effects_.composed_before(first_actor);
+            actor_scene.translucent_at = effects_.blended_begin();
+            actor_scene.cascades = effects_.shadow_views();
+            actor_scene.mirror = effects_.mirror_view();
+        }
+        if (scene_.viewer) {
+            actor_scene.dye_boost = scene_.viewer->dye_boost;
+            actor_scene.materials = modern && scene_.viewer->scene.quality.materials;
+        }
+        const auto* actors = actors_->finish(actor_scene);
+        if (data.report)
+            log::info("actors: {} instances, {} parts", actors_->instances(), actors ? actors->part_count : 0u);
 
         const auto& bg = data.view.fog_color;
         const float clear[]{bg.r, bg.g, bg.b, 1.0f};
         std::vector<std::byte> rgba;
         if (capture.requested()) rgba.resize(std::size_t{size_.width} * size_.height * 4);
         const auto pixels = std::span(reinterpret_cast<std::uint8_t*>(rgba.data()), rgba.size());
-        if (!renderer_->present(size_.width, size_.height, draws_, clear, pixels, passes)) return false;
+        if (!renderer_->present(size_.width, size_.height, draws_, clear, pixels, passes, nullptr, nullptr, actors))
+            return false;
         if (!rgba.empty()) deliver(std::move(capture), std::move(rgba), size_);
         return true;
     }

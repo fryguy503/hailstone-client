@@ -12,7 +12,7 @@
 #include "lighting.glsl"
 #include "coverage.glsl"
 
-layout(set = 0, binding = 0) uniform sampler2D textures[];
+#include "zone_textures.glsl"
 
 // zone.frag's Scene block, for the isometric camera's cut.
 layout(set = 1, binding = 0) uniform Scene {
@@ -38,7 +38,21 @@ layout(push_constant) uniform Push {
 // reach no input here; they are kept, since one vertex shader for both passes is what keeps their depth identical.
 layout(location = 0) in vec2 v_uv;
 layout(location = 2) in vec3 v_world; // zone.vert
-layout(location = 10) flat in float v_lod_distance;
+layout(location = 10) flat in vec3 v_flat; // x: the distance a level of detail fades by
+#ifdef HAILSTONE_ALL_ZONE_INPUTS
+// Direct3D 12 (cmake/D3D12Shaders.cmake) links a vertex shader's outputs to the pixel shader's inputs register by
+// register, so it refuses a pipeline whose pixel shader takes only some of them. There, the rest of zone.vert's outputs
+// that zone.frag takes too are read here, into the colour the pre-pass writes none of.
+layout(location = 1) in vec4 v_light;
+layout(location = 3) in vec2 v_uv2;
+layout(location = 4) in vec4 v_color;
+layout(location = 5) in vec4 v_color2;
+layout(location = 6) in vec3 v_normal;
+layout(location = 7) in float v_fog;
+layout(location = 8) in vec3 v_point;
+layout(location = 9) in vec3 v_rest;
+layout(location = 13) in vec4 v_tangent;
+#endif
 
 layout(location = 0) out vec4 o_color; // coverage is written explicitly to gl_SampleMask below
 
@@ -52,7 +66,7 @@ void main() {
     if (reveal_discard(v_world, gl_FragCoord.xy, scene.reveal_origin, scene.reveal_axis, scene.reveal_shape,
                        scene.reveal_roof))
         discard;
-    int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_lod_distance, pc.extra3, gl_FragCoord.xy);
+    int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_flat.x, pc.extra3, gl_FragCoord.xy);
     if (lod_samples == 0) discard;
     // The alpha zone.frag tests, for the effects the opaque pass draws (render/material_state.h): 1 for the lava and
     // the region terrain, else the texture's. The waterfall, the water and the detail pass, whose alpha is another,
@@ -60,9 +74,15 @@ void main() {
     uint mode = pc.tex2.y;
     float alpha = 1.0;
     if (pc.params.x > 0.0 && mode != kModeLava && mode != kModeRegionTerrain)
-        alpha = texture(textures[nonuniformEXT(pc.tex.x)], v_uv).a;
+        alpha = texture(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv).a;
     float out_alpha;
     if (!alpha_test(alpha, pc.params.x, pc.params.y, out_alpha)) discard;
     gl_SampleMask[0] = lod_samples & alpha_coverage_samples(out_alpha, gl_FragCoord.xy);
+#ifdef HAILSTONE_ALL_ZONE_INPUTS
+    o_color = vec4(v_light.x + v_uv2.x + v_color.x + v_color2.x + v_normal.x + v_fog + v_point.x + v_rest.x +
+                       v_tangent.x,
+                   0.0, 0.0, out_alpha);
+#else
     o_color = vec4(0.0, 0.0, 0.0, out_alpha);
+#endif
 }

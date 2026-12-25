@@ -10,6 +10,8 @@
 #include "app/frame_pace.h"
 #include "app/ui_refresh_option.h"
 #include "app/addon_install.h"
+#include "platform/child_processes.h"
+#include "platform/executable_path.h"
 #include "assets/animation_packs.h"
 #include "assets/mesh_tangents.h"
 #include "audio/individual_sounds.h"
@@ -87,6 +89,20 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
             if (saved == choices[i].key) return static_cast<int>(i);
         return -1; // one removed since it was chosen
     }
+    // The renderer saved since the start, which takes a restart (restart_client): 0 none changed, 1 a restart comes
+    // back into the world as this character, 2 at character select, 3 at the login screen (no saved password, a
+    // launcher ticket), 4 it cannot be done from here (a box set's window: its launcher starts it again).
+    if (name == "renderer_restart") {
+        if (config_.get_string("display.renderer", std::string(render::kDefaultRenderer)) == renderer_saved_at_start_)
+            return 0;
+        if (opts_.box_child) return 4;
+        switch (restart_resume(restart_login())) {
+        case RestartResume::World: return 1;
+        case RestartResume::CharacterSelect: return 2;
+        case RestartResume::LoginScreen: return 3;
+        }
+        return 3;
+    }
     if (name == "vsync") return static_cast<int>(display_.vsync());
     if (name == "max_fps") return opts_.max_fps;
     if (name == "background_fps") return background_fps_;
@@ -158,6 +174,9 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
         const auto& choices = choice_.menu();
         if (value < 0 || static_cast<std::size_t>(value) >= choices.size()) return true;
         config_.set("display.renderer", std::string(choices[static_cast<std::size_t>(value)].key));
+    } else if (name == "restart_renderer") {
+        // The Options window's restart, after its warning: this client closes, another starts with the new renderer.
+        if (value != 0) restart_client();
     } else if (name == "vsync") {
         int v = std::clamp(value, 0, 2);
         config_.set("display.vsync", kVsyncModes[v]);
@@ -430,6 +449,50 @@ void ClientApp::apply_light_tweaks(const LightTweaks& v) {
     set_display_option("carried_light_stacking", v.carried_light_stacking);
     set_display_option("infravision_strength", v.infravision_strength);
     set_display_option("ultravision_strength", v.ultravision_strength);
+}
+
+RestartLogin ClientApp::restart_login() const {
+    RestartLogin login;
+    login.server_id = server_profile_.id;
+    login.account = login_view_.username;
+    login.ticket = opts_.login_launch.token_requested;
+    // As ui::pick_account finds it again: the account saved with Save password, where passwords can be saved. (Not
+    // read from the keyring here: the Options window asks every frame.)
+    for (const auto& account : login_view_.accounts)
+        if (iequals(account.username, login.account))
+            login.password_saved = account.save_password && ui::can_save_passwords(login_view_);
+    if (screen_ == Screen::InGame && conn_) {
+        login.character = conn_->character_name();
+        login.world = char_view_.server_name;
+    }
+    return login;
+}
+
+bool ClientApp::restart_client() {
+    // Only for what it is offered for: a renderer saved since the start, and not in a box set's window.
+    if (opts_.box_child || video_option("renderer_restart").value_or(0) == 0) return false;
+    const auto exe = platform::process_executable_path();
+    if (!exe) {
+        log::warn("Restart: this program's own file was not found");
+        game_view_.chat.add(ui::ChatChannel::Error, "[Hailstone] Could not restart: start Hailstone again yourself.");
+        return false;
+    }
+    const RestartLogin login = restart_login();
+    flush_config(); // the new process reads the renderer from hailstone.ini
+    std::string error;
+    platform::ChildProcesses starter; // forgets it on the way out: it goes on running
+    if (!starter.start(restart_args(*exe, login, opts_.game_dir, opts_.classic_dir), error)) {
+        log::warn("Restart: could not start Hailstone again: {}", error);
+        game_view_.chat.add(ui::ChatChannel::Error, "[Hailstone] Could not restart: " + error);
+        return false;
+    }
+    const auto resume = restart_resume(login);
+    log::info("Restart: Hailstone starts again with the renderer {} ({}); this one closes",
+              config_.get_string("display.renderer", std::string(render::kDefaultRenderer)),
+              resume == RestartResume::World ? "into the world as " + login.character
+              : resume == RestartResume::CharacterSelect ? "at character select" : "at the login screen");
+    quit_ = true;
+    return true;
 }
 
 std::vector<std::string> ClientApp::option_choices(std::string_view name) const {
@@ -1136,6 +1199,7 @@ void ClientApp::apply_settings() {
     horizon_hills_ = config_.get_bool("display.horizon_hills", true);
     relief_ = config_.get_bool("display.relief", true);
     volumetric_clouds_ = config_.get_bool("display.volumetric_clouds", true);
+    breath_ = config_.get_bool("display.breath", true);
     ambient_light_ = std::clamp(config_.get_int("display.ambient_light", 100), 0, 100);
     armor_min_brightness_ =
         std::clamp(config_.get_int("display.armor_min_brightness", 0), 0, render::kMaxArmorMinBrightness);

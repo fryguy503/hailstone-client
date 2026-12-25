@@ -11,7 +11,7 @@
 #include "sky_scatter.glsl"
 
 // True: march at each pixel, without the table (SkyFrame::march, or no table). HAILSTONE_SKY_MARCH_ONLY: the build for a
-// renderer that makes no table (cmake/D3D12Shaders.cmake).
+// renderer that makes no table (the OpenGL module, src/render/opengl/backend.cpp).
 #ifdef HAILSTONE_SKY_MARCH_ONLY
 const bool kMarch = true;
 #else

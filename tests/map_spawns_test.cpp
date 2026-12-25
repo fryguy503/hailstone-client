@@ -26,6 +26,7 @@
 #include "ui/text_floor.h"
 #include "app/guide_path.h"
 #include "app/lua_ui.h"
+#include "app/lua_ui_map_clock.h"
 #include "core/file_writer.h"
 #include "game/map_data.h"
 #include "game/server_ext.h"
@@ -35,6 +36,7 @@
 #include "mq_test_world.h"
 #include "scratch_dir.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
 
 using namespace hailstone;
 
@@ -164,6 +166,8 @@ struct MarkerRig {
     mq_test::World world;
     test::ScratchDir scratch{"map_marker_filter"};
     ImGuiContext* context = nullptr;
+    // Every draw looks at the spawns anew, unless a test sets the step to 0 and the time itself.
+    app::ScopedMapClockForTest clock{std::chrono::seconds(1)};
     app::UiHost host;
     mq::MapFilters filters;
     std::unique_ptr<app::UiApi> api;
@@ -218,6 +222,7 @@ struct MarkerRig {
 } // namespace
 
 TEST_CASE("Map spawns: a plugin's marks on the minimap, the zone map and the map window") {
+    app::ScopedMapClockForTest clock{std::chrono::seconds(1)}; // every draw is a new look
     auto ext = std::make_shared<ShowRat>();
     net::ConnectionOptions opts;
     opts.plugins = ext;
@@ -1382,4 +1387,338 @@ TEST_CASE("Map clicks: the QoL tab's click targets the NPC under it, Shift + cli
     map_frame(r.L, draw + "; ok, why = hs.MapWalkTo(300, 200, true)");
     CHECK_FALSE(global_true(r.L, "ok"));
     CHECK(walked_points.size() == 1);
+}
+
+namespace {
+
+// One NPC, the rat, in the mark colour's /mapfilter colour, on a clock that stands still between the test's steps.
+struct PacedRig : MarkerRig {
+    static constexpr ImU32 kRat = IM_COL32(0x12, 0x34, 0x56, 0);
+    game::WorldState& state;
+
+    explicit PacedRig(std::shared_ptr<game::ServerExtension> extension = {})
+        : MarkerRig(std::move(extension)), state(net::GameConnectionTestAccess::world(*world.conn)) {
+        clock.step = {};
+        state.target_id = 0;
+        state.spawns.at(11).is_npc = state.spawns.at(13).is_npc = false;
+        filters.set_enabled(mq::MapFilter::Npc, true);
+        filters.set_color(mq::MapFilter::Npc, 0x123456);
+        put(10, {0.0f, 100.0f, 0.0f});
+    }
+    void put(std::uint32_t id, glm::vec3 server) {
+        auto& spawn = state.spawns.at(id);
+        spawn.position = game::server_to_world(server);
+        spawn.display_valid = false;
+    }
+    void pass(int ms) { clock.now += std::chrono::milliseconds(ms); }
+    int count(const std::string& draw, ImU32 rgb = kRat) { return marked_vertices(L, draw, rgb); }
+    ImVec2 at(const std::string& draw, ImU32 rgb = kRat) {
+        ImVec2 center{};
+        REQUIRE(marked_vertices(L, draw, rgb, &center) > 0);
+        return center;
+    }
+};
+
+float apart(ImVec2 a, ImVec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+} // namespace
+
+TEST_CASE("Map pace: a mob's mark keeps its place for a quarter of a second on every view") {
+    for (const bool plugin : {false, true}) for (const auto& draw : kMapDraws) {
+        CAPTURE(plugin);
+        CAPTURE(draw);
+        auto filter = std::make_shared<MarkerFilter>();
+        filter->marks = plugin; // the plugin's own mark, else /mapfilter's
+        PacedRig r(filter);
+        if (plugin) r.filters.set_enabled(mq::MapFilter::Npc, false);
+        else r.filters.set_enabled(mq::MapFilter::Vector, true);
+        const ImVec2 first = r.at(draw);
+        r.put(10, {0.0f, 200.0f, 0.0f});
+        r.pass(249);
+        CHECK(apart(r.at(draw), first) < 0.01f);
+        r.pass(1);
+        const ImVec2 second = r.at(draw);
+        CHECK(apart(second, first) > 5.0f);
+        // A mob that is gone goes at the next look.
+        r.state.spawns.erase(10);
+        r.pass(250);
+        CHECK(r.count(draw) == 0);
+    }
+}
+
+TEST_CASE("Map pace: ground marks keep the same pace") {
+    PacedRig r;
+    auto& ground = net::GameConnectionTestAccess::ground_objects(*r.world.conn);
+    game::GroundObject object;
+    object.drop_id = 99;
+    object.name = "IT63_ACTORDEF";
+    object.position = game::server_to_world({10.0f, 0.0f, 0.0f});
+    ground.push_back(object);
+    r.filters.set_enabled(mq::MapFilter::Ground, true);
+    constexpr ImU32 kGround = IM_COL32(0xc0, 0xc0, 0xc0, 0);
+    for (const auto& draw : kMapDraws) CHECK(r.count(draw, kGround) > 0);
+    ground.clear();
+    r.pass(249);
+    for (const auto& draw : kMapDraws) CHECK(r.count(draw, kGround) > 0);
+    r.pass(1);
+    for (const auto& draw : kMapDraws) CHECK(r.count(draw, kGround) == 0);
+}
+
+TEST_CASE("Map pace: the map, the player and the group move at every draw") {
+    PacedRig r;
+    const std::string minimap = "hs.DrawMinimap(300, 250, 100, 500)"; // 0.2 pixels a map unit
+    const ImVec2 rat = r.at(minimap), member = r.at(minimap, kGroupRgb);
+    // The player walks: the kept mark moves with the map. The member stands still, and so moves on it as far.
+    r.host.feet[0] += 10.0f;
+    const ImVec2 rat_after = r.at(minimap), member_after = r.at(minimap, kGroupRgb);
+    CHECK(apart(rat_after, rat) == doctest::Approx(2.0f).epsilon(0.05));
+    CHECK(apart(member_after, member) == doctest::Approx(2.0f).epsilon(0.05));
+    // The member walks: at once, also when /mapfilter draws its mark.
+    for (const bool filtered : {false, true}) {
+        CAPTURE(filtered);
+        r.filters.set_enabled(mq::MapFilter::Pc, filtered);
+        r.filters.set_enabled(mq::MapFilter::Group, filtered);
+        r.filters.set_color(mq::MapFilter::Group, 0x4a91d2); // kGroupRgb
+        for (const auto& draw : kMapDraws) {
+            CAPTURE(draw);
+            r.put(12, {0.0f, -20.0f, 0.0f});
+            const ImVec2 before = r.at(draw, kGroupRgb);
+            r.put(12, {0.0f, -220.0f, 0.0f});
+            CHECK(apart(r.at(draw, kGroupRgb), before) > 5.0f);
+        }
+    }
+
+    // The target line runs from the player as they are now to the target's kept mark.
+    r.state.target_id = 10;
+    r.filters.set_enabled(mq::MapFilter::Target, true);
+    r.filters.set_enabled(mq::MapFilter::TargetLine, true);
+    constexpr ImU32 kLine = IM_COL32(0x80, 0, 0, 0);
+    const std::string zone_map = kMapDraws[1];
+    const ImVec2 line = r.at(zone_map, kLine);
+    r.put(10, {0.0f, 400.0f, 0.0f});
+    CHECK(apart(r.at(zone_map, kLine), line) < 0.01f);
+    r.state.spawns.at(1).position = game::server_to_world({100.0f, 0.0f, 0.0f});
+    CHECK(apart(r.at(zone_map, kLine), line) > 5.0f);
+}
+
+TEST_CASE("Map pace: a new target, filter, colour, zone and vanilla mode show at once") {
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        PacedRig r;
+        constexpr ImU32 kTarget = IM_COL32(0xc0, 0, 0, 0), kNew = IM_COL32(0x65, 0x43, 0x21, 0);
+        r.filters.set_enabled(mq::MapFilter::Target, true);
+        REQUIRE(r.count(draw) > 0);
+        CHECK(r.count(draw, kTarget) == 0);
+        r.state.target_id = 10;
+        CHECK(r.count(draw, kTarget) > 0);
+        CHECK(r.count(draw) == 0);
+        r.state.target_id = 0;
+        CHECK(r.count(draw) > 0);
+        r.filters.set_color(mq::MapFilter::Npc, 0x654321);
+        CHECK(r.count(draw) == 0);
+        CHECK(r.count(draw, kNew) > 0);
+        r.filters.set_enabled(mq::MapFilter::Npc, false);
+        CHECK(r.count(draw, kNew) == 0);
+        r.filters.set_enabled(mq::MapFilter::Npc, true);
+        CHECK(r.count(draw, kNew) > 0);
+        r.filters.set_held(mq::MapFilter::Npc, true); // the server's [qol]
+        CHECK(r.count(draw, kNew) == 0);
+        r.filters.set_held(mq::MapFilter::Npc, false);
+        r.filters.set_vanilla_locked(true);
+        CHECK(r.count(draw, kNew) == 0);
+        r.filters.set_vanilla_locked(false);
+        CHECK(r.count(draw, kNew) > 0);
+        // Another zone entry: no mark of the last one, even by the same id.
+        ++r.state.spawns.at(1).incarnation;
+        r.put(10, {5000.0f, 5000.0f, 0.0f});
+        r.state.spawns.at(10).is_npc = false;
+        CHECK(r.count(draw, kNew) == 0);
+    }
+}
+
+TEST_CASE("Map pace: another layer, another map and the labels show at once") {
+    PacedRig r;
+    const std::string zone_map = kMapDraws[1], unlabelled = "hs.UI.map.DrawZone(0, 0, 600, 500, 1, 0, 0, false)";
+    const int with_label = r.count(zone_map);
+    CHECK(r.count(unlabelled) < with_label);
+    CHECK(r.count(zone_map) == with_label);
+    // The marks are on the active layer: hidden with it, back with a shown one.
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_Layer1ActiveButton"));
+    CHECK(r.count(zone_map) > 0);
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_Layer1Button"));
+    CHECK(r.count(zone_map) == 0);
+    REQUIRE(r.api->click_child("MapViewWnd", "MVW_Layer0ActiveButton"));
+    CHECK(r.count(zone_map) > 0);
+    REQUIRE(luaL_dostring(r.L, "hs.ShowZoneMap('qeynos')") == LUA_OK);
+    for (const auto& draw : kMapDraws) CHECK(r.count(draw) == 0);
+}
+
+TEST_CASE("Map pace: what the server hides goes at once") {
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        auto filter = std::make_shared<MarkerFilter>();
+        PacedRig r(filter);
+        auto restore = [&] { // what it shows again may wait for the next look
+            r.pass(250);
+            REQUIRE(r.count(draw) > 0);
+        };
+        restore();
+        for (const std::uint32_t flags : {std::uint32_t{game::MapPolicyHideStockNpcs},
+                                          std::uint32_t{game::MapPolicyDisableNpcFind},
+                                          std::uint32_t{game::MapPolicyCustomSpawns},
+                                          std::uint32_t{game::MapPolicyServerNpcFindOnly}}) {
+            CAPTURE(flags);
+            filter->flags = flags;
+            CHECK(r.count(draw) == 0);
+            filter->flags = 0;
+            restore();
+        }
+        // The hooks' answers change without a word from the policy.
+        filter->deny_npcs = true;
+        CHECK(r.count(draw) == 0);
+        filter->deny_npcs = false;
+        restore();
+        filter->deny_find = true;
+        CHECK(r.count(draw) == 0);
+        filter->deny_find = false;
+        restore();
+        // The group's marks are asked about at every draw too.
+        CHECK(r.count(draw, kGroupRgb) > 0);
+        filter->deny_group = true;
+        CHECK(r.count(draw, kGroupRgb) == 0);
+        filter->deny_group = false;
+
+        // A plugin's own mark, withdrawn or denied.
+        r.filters.set_enabled(mq::MapFilter::Npc, false);
+        filter->marks = true;
+        restore();
+        filter->marks = false;
+        CHECK(r.count(draw) == 0);
+        filter->marks = true;
+        restore();
+        filter->deny_npcs = true;
+        CHECK(r.count(draw) == 0);
+        filter->deny_npcs = false;
+        restore();
+        filter->on_visible = [](const auto&) { throw std::runtime_error("filter failed"); };
+        CHECK(r.count(draw) == 0);
+    }
+}
+
+TEST_CASE("Map pace: an NPC the server takes off its Find list goes at once, hooks or not") {
+    for (const bool hooks : {false, true}) for (const auto& draw : kMapDraws) {
+        CAPTURE(hooks);
+        CAPTURE(draw);
+        auto filter = std::make_shared<MarkerFilter>();
+        filter->no_hooks = !hooks;
+        filter->flags = game::MapPolicyServerNpcFindOnly;
+        PacedRig r(filter);
+        net::FindableNpc listed;
+        listed.spawn_id = 10;
+        r.world.conn->receive_zone_packet_for_test(net::encode_findable_npc(listed));
+        REQUIRE(r.count(draw) > 0);
+        listed.remove = true;
+        r.world.conn->receive_zone_packet_for_test(net::encode_findable_npc(listed));
+        CHECK(r.count(draw) == 0);
+    }
+}
+
+TEST_CASE("Map pace: between two looks only the marked spawns are asked about") {
+    auto filter = std::make_shared<MarkerFilter>();
+    filter->marks = true;
+    PacedRig r(filter);
+    r.filters.set_enabled(mq::MapFilter::Npc, false);
+    const std::string zone_map = kMapDraws[1];
+    filter->mark_queries = 0;
+    REQUIRE(r.count(zone_map) > 0);
+    CHECK(filter->mark_queries == 4); // every spawn but the player
+    filter->mark_queries = 0;
+    CHECK(r.count(zone_map) > 0);
+    CHECK(filter->mark_queries == 2); // the rat and the group member
+}
+
+TEST_CASE("Map pace: the minimap's marks come and go at its ring while the player walks") {
+    for (const bool plugin : {false, true}) {
+        CAPTURE(plugin);
+        auto filter = std::make_shared<MarkerFilter>();
+        filter->marks = plugin;
+        PacedRig r(filter);
+        if (plugin) r.filters.set_enabled(mq::MapFilter::Npc, false);
+        else r.filters.set_marker(mq::MapFilter::Npc, mq::MapMarker::Square, 40); // its near side reaches in
+        const std::string minimap = "hs.DrawMinimap(300, 250, 100, 100)"; // a pixel a map unit
+        const glm::vec3 feet = game::server_to_world({0.0f, 0.0f, 0.0f});
+        auto walk = [&](float x) {
+            const glm::vec3 to = feet + game::server_to_world({0.0f, x, 0.0f});
+            r.host.feet[0] = to.x; r.host.feet[1] = to.y; r.host.feet[2] = to.z;
+        };
+        r.put(10, {0.0f, 110.0f, 0.0f});
+        CHECK(r.count(minimap) == 0); // 10 units past the ring: known, not shown
+        walk(15.0f);
+        CHECK(r.count(minimap) > 0); // no look was due
+        walk(5.0f);
+        CHECK(r.count(minimap) == 0);
+        // Farther than the margin in one go (a teleport), or a wider range: a look at once.
+        r.put(10, {0.0f, 400.0f, 0.0f});
+        walk(350.0f);
+        CHECK(r.count(minimap) > 0);
+        walk(0.0f);
+        CHECK(r.count(minimap) == 0);
+        CHECK(r.count("hs.DrawMinimap(300, 250, 100, 500)") > 0);
+    }
+}
+
+TEST_CASE("Map pace: the target's marker still reaches into the minimap from just outside its ring") {
+    PacedRig r;
+    constexpr ImU32 kTarget = IM_COL32(0xc0, 0, 0, 0);
+    r.filters.set_enabled(mq::MapFilter::Target, true);
+    r.filters.set_marker(mq::MapFilter::Npc, mq::MapMarker::Square, 40);
+    r.put(10, {0.0f, 110.0f, 0.0f});
+    const std::string minimap = "hs.DrawMinimap(300, 250, 100, 100)";
+    CHECK(r.count(minimap) == 0); // another mob's marker goes with its mark
+    r.state.target_id = 10;
+    CHECK(r.count(minimap, kTarget) > 0);
+}
+
+TEST_CASE("Map pace: each map keeps its own marks, and one opened again shows the present") {
+    PacedRig r;
+    const std::string minimap = kMapDraws[2], zone_map = kMapDraws[1];
+    const ImVec2 mini = r.at(minimap);
+    r.pass(100);
+    const ImVec2 zone = r.at(zone_map);
+    r.put(10, {0.0f, 200.0f, 0.0f});
+    r.pass(150);
+    CHECK(apart(r.at(minimap), mini) > 5.0f);
+    CHECK(apart(r.at(zone_map), zone) < 0.01f);
+    r.pass(100);
+    CHECK(apart(r.at(zone_map), zone) > 5.0f);
+    r.state.spawns.erase(10); // while the zone map is closed
+    r.pass(5000);
+    CHECK(r.count(zone_map) == 0);
+}
+
+TEST_CASE("Map pace: a mob that is gone cannot be clicked at its kept mark") {
+    PacedRig r;
+    r.put(10, {0.0f, 0.0f, 0.0f}); // the minimap's centre
+    const std::string pick = kMapDraws[2] + "; npc = hs.MapNpcAt(300, 250, true)";
+    map_frame(r.L, pick);
+    CHECK(global_number(r.L, "npc") == 10);
+    r.state.spawns.erase(10);
+    map_frame(r.L, pick);
+    CHECK(global_number(r.L, "npc") == -1);
+}
+
+TEST_CASE("Map pace: a draw with kept places asks a cached HUD for the look that is due") {
+    using Clock = std::chrono::steady_clock;
+    PacedRig r;
+    auto redraw_at = [&] {
+        ui::lua::paint::Recording recording;
+        r.count(kMapDraws[2]);
+        return recording.redraw_at();
+    };
+    CHECK(redraw_at() == Clock::time_point::max()); // a look: what it shows is the present
+    r.pass(100);
+    const auto before = Clock::now();
+    const auto at = redraw_at();
+    CHECK(at >= before + std::chrono::milliseconds(150));
+    CHECK(at <= Clock::now() + std::chrono::milliseconds(150));
 }

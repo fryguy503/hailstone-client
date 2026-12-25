@@ -55,12 +55,12 @@ namespace detail {
 
 struct NameHash {
     std::size_t operator()(std::string_view name) const noexcept {
-        std::size_t h = 1469598103934665603ull;
+        std::uint64_t h = 1469598103934665603ull;
         for (char c : name) {
             h ^= static_cast<unsigned char>(ascii_lower(c));
             h *= 1099511628211ull;
         }
-        return h;
+        return static_cast<std::size_t>(h);
     }
 };
 

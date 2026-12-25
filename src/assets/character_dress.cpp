@@ -746,6 +746,11 @@ std::optional<Image> CharacterLibrary::texture(std::string_view name, bool maske
 std::optional<Image> CharacterLibrary::texture_map(std::string_view name, TextureMap map,
                                                    std::string_view item_archive) const {
     if (name.starts_with("layers:")) return std::nullopt;
+    if (!texture_maps_possible()) {
+        // Nothing to find, so the game's file is not unpacked for it. The name is noted all the same (CharacterLookups).
+        files().contains(lower(name));
+        return std::nullopt;
+    }
     return decode_texture_map(name, read_file(name, item_archive), map, true);
 }
 

@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "lighting.glsl"
+#include "detail_fade.glsl"
 
 // Zone geometry. Per-frame constants in the Scene block (set 1), per-draw
 // ones in push constants; see render/zone_renderer.cpp and docs/graphics.md.
@@ -60,9 +61,12 @@ layout(location = 4) out vec4 v_color;
 layout(location = 5) out vec4 v_color2;
 layout(location = 6) out vec3 v_normal;
 layout(location = 7) out float v_fog;
-layout(location = 8) out vec3 v_point; // the MPL point light term (in v_light; zone.frag's modern light)
+layout(location = 8) out vec3 v_point; // the MPL point light term (in v_light; zone.frag's modern light), or the
+                                       // classic detail layer's light for ground that reads its layers itself
 layout(location = 9) out vec3 v_rest;  // the position without the wind: the lights' shadow cubes are drawn so
-layout(location = 10) flat out float v_lod_distance; // an instanced model's placement's from the camera (its fades)
+// x: an instanced model's placement's distance from the camera (its fades); yz: the ground's detail layers
+// (render/ground_layers.h), whole numbers that must not be interpolated.
+layout(location = 10) flat out vec3 v_flat;
 #ifdef HAILSTONE_SCENE_MOTION
 layout(location = 11) out vec4 v_now;  // the motion (shaders/motion.glsl): this frame's place, unjittered
 layout(location = 12) out vec4 v_then; // and the last frame's (the wind a frame ago; the zone stands still)
@@ -92,6 +96,7 @@ float fog_factor(vec3 p) {
 
 const uint kFlagMultiPass = 4u; // add the lights.wld point lights (MPL path)
 const uint kModeWldDetail = 6u;  // a classic region's detail pass (zone.frag)
+const uint kGroundLayers = 16777216u; // the ground shows its detail layers itself (zone.frag)
 
 // Undo assets::octahedral_uv after signed normalized vertex fetch. instance_normal normalizes the result.
 vec3 zone_normal(vec2 p) {
@@ -135,23 +140,21 @@ void main() {
     v_point = (pc.tex2.z & kFlagMultiPass) != 0u ? in_light_or_sway.xyz : vec3(0.0);
     rgb += v_point;
     v_light = vec4(rgb, 1.0);
+    // The ground reads its detail layers itself: in the plain classic lighting the layers are lit with alpha 1 and no
+    // point lights (the old mode 6), so the ground pixel needs that light for them.
+    if ((pc.tex2.z & kGroundLayers) != 0u && scene.params.x <= 0.5 && scene.ambient.w <= 0.5)
+        v_point = classic_region_light(color.rgb, 1.0, n, scene.ambient.rgb, scene.special_ambient.rgb, scene.bounce.rgb,
+                                       scene.directional.rgb, scene.direction.xyz);
     vec4 sway = instance_sway(zone_sway(), in_row0, in_row1, in_normal_row0.w);
     vec3 p = scenery_position(position, scene.time.x) + wind_offset(position, sway, scene.wind, scene.time.x);
     if (pc.tex2.y == kModeWldDetail) {
-        // The batch's TEXTUREFACTOR alpha (the region draw, 0x10018e2e): d = how far the camera is outside the
-        // batch's box along x plus along y (box: in_uv2 min x, min y; in_point_light max x, max y); drawn while
-        // d < min(600, FogEnd x 1.414), alpha min(160, round((1 - d / 600) x 255)); the pass's alpha is it x the
-        // vertex alpha.
-        vec2 c = scene.camera_pos.xy;
-        vec2 lo = in_uv2, hi = in_light_or_sway.xy;
-        float d = max(lo.x - c.x, 0.0) + max(c.x - hi.x, 0.0) + max(lo.y - c.y, 0.0) + max(c.y - hi.y, 0.0);
-        float factor = d < min(600.0, scene.fog.y * 1.414) ? min(160.0, roundEven((1.0 - d * 0.0016666667) * 255.0))
-                                                           : 0.0;
-        v_color2.a = in_color2.a * factor / 255.0;
+        // The pass's alpha is the batch's fade x the vertex alpha. The batch's box: in_uv2 min x, min y;
+        // in_light_or_sway max x, max y.
+        v_color2.a = in_color2.a * detail_fade(in_uv2, in_light_or_sway.xy, scene.camera_pos.xy, scene.fog.y);
     }
     v_world = p;
     v_rest = position;
-    v_lod_distance = distance(scene.camera_pos.xyz, vec3(in_row0.w, in_row1.w, in_row2.w));
+    v_flat = vec3(distance(scene.camera_pos.xyz, vec3(in_row0.w, in_row1.w, in_row2.w)), in_uv2);
     v_fog = fog_factor(p);
     gl_Position = scene.view_proj * vec4(p, 1.0);
 #ifdef HAILSTONE_SCENE_MOTION

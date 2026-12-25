@@ -7,10 +7,14 @@
 #include <memory>
 #include <vector>
 
+#include <glm/glm.hpp>
+
 #include "assets/character.h"
 #include "game/world_state.h"
 #include "pfs_fixtures.h"
+#include "render/portable_actors.h"
 #include "render/renderer.h"
+#include "render/scene_lighting.h"
 #include "wld_fixtures.h"
 
 namespace hailstone::test::portable_actor_fixtures {
@@ -59,18 +63,32 @@ inline std::shared_ptr<const assets::CharacterLibrary> library() {
 
 struct Trace {
     std::uint64_t next = 1;
-    int buffers = 0, textures = 0;
+    int buffers = 0, textures = 0, raw = 0;
     std::vector<rhi::Vertex> vertices;
+    std::vector<std::uint32_t> indices; // the last index upload
+    // The last frame's characters as the device was given them (rhi::Actors), copied; `actor_frames` the frames that
+    // had any.
+    int actor_frames = 0;
+    std::vector<rhi::ActorPart> parts;
+    rhi::ActorRange opaque, translucent;
+    std::vector<glm::mat4> bones;
+    std::vector<std::byte> lighting;
+    std::uint32_t texture_count = 0;
 
     static rhi::Device* create(const rhi::DeviceOptions& options, rhi::Error&) {
         return new rhi::Device{
             options.sdl_window,
             [](void* p, rhi::BufferKind kind, const void* data, std::uint64_t bytes, rhi::Error&) {
                 auto& t = *static_cast<Trace*>(p);
-                if (kind == rhi::BufferKind::Vertex) {
+                if (kind == rhi::BufferKind::Vertex || kind == rhi::BufferKind::FrameVertex) {
                     t.vertices.resize(static_cast<std::size_t>(bytes / sizeof(rhi::Vertex)));
                     std::memcpy(t.vertices.data(), data, static_cast<std::size_t>(bytes));
                 }
+                if (kind == rhi::BufferKind::Index || kind == rhi::BufferKind::FrameIndex) {
+                    t.indices.resize(static_cast<std::size_t>(bytes / sizeof(std::uint32_t)));
+                    std::memcpy(t.indices.data(), data, static_cast<std::size_t>(bytes));
+                }
+                if (kind == rhi::BufferKind::Raw) ++t.raw;
                 ++t.buffers;
                 return rhi::Buffer{t.next++};
             },
@@ -81,18 +99,48 @@ struct Trace {
             },
             [](void* p, rhi::Buffer) { --static_cast<Trace*>(p)->buffers; },
             [](void* p, rhi::Texture) { --static_cast<Trace*>(p)->textures; },
-            [](void*, const rhi::Frame&, rhi::Error&) { return rhi::Status::Ok; }
+            [](void* p, const rhi::Frame& frame, rhi::Error&) {
+                auto& t = *static_cast<Trace*>(p);
+                if (const auto* a = frame.actors) {
+                    ++t.actor_frames;
+                    t.parts.assign(a->parts, a->parts + a->part_count);
+                    t.opaque = a->opaque;
+                    t.translucent = a->translucent;
+                    t.bones.resize(a->bone_bytes / sizeof(glm::mat4));
+                    std::memcpy(t.bones.data(), a->bones, a->bone_bytes);
+                    const auto* lighting = static_cast<const std::byte*>(a->lighting);
+                    t.lighting.assign(lighting, lighting + a->lighting_bytes);
+                    t.texture_count = a->texture_count;
+                }
+                return rhi::Status::Ok;
+            }
         };
     }
 
-    Renderer renderer() {
+    // A module that draws rhi::Actors (`actors`), as the Direct3D 12 one, or not, as the OpenGL one.
+    Renderer renderer(bool actors = true) {
         const rhi::Backend backend{rhi::kVersion, "test", "actor", create,
-                                   [](rhi::Device* device) { delete device; }};
+                                   [](rhi::Device* device) { delete device; },
+                                   rhi::Surface::Native, actors ? rhi::kDrawsActors : 0u};
         rhi::DeviceOptions options{};
         options.sdl_window = this;
         return Renderer(backend, options);
     }
 };
+
+// A frame's characters in the classic lighting, all of them opaque before the frame's first draw.
+inline const rhi::Actors* finish(PortableActors& actors) {
+    static const SceneLighting lighting = classic_full_bright();
+    ActorScene scene;
+    scene.lighting = &lighting;
+    return actors.finish(scene);
+}
+
+// Submits `actors` (and no draws) to the trace's device.
+inline bool present(Renderer& renderer, const rhi::Actors* actors) {
+    const float clear[4]{};
+    return renderer.present(16, 16, {}, clear, {}, nullptr, nullptr, nullptr, actors);
+}
 
 inline void human(game::WorldState& world, std::uint32_t id) {
     auto& spawn = world.spawns[id];

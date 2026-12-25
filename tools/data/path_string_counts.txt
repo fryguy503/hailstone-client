@@ -46,7 +46,7 @@
 5 src/plugin/native_plugins.cpp
 2 src/render/pipeline_cache.cpp
 3 src/render/spirv_file.cpp
-2 src/render/zone_renderer.cpp
+1 src/render/zone_renderer.cpp
 5 src/texpack/materials.cpp
 1 src/texpack/model_catalog.cpp
 3 src/texpack/pack_job.cpp

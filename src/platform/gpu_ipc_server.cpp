@@ -4,6 +4,7 @@
 
 #include "core/byte_io.h"
 #include "platform/gpu_ipc_internal.h"
+#include "platform/thread_name.h"
 
 #include <algorithm>
 #include <array>
@@ -305,7 +306,10 @@ std::unique_ptr<GpuIpcServer> GpuIpcServer::start(GpuIpcSession session, Handler
     }
     try {
         for (const auto& pipe : impl->pipes)
-            impl->workers.emplace_back([state = impl.get(), handle = pipe.get()] { state->worker(handle); });
+            impl->workers.emplace_back([state = impl.get(), handle = pipe.get()] {
+                name_thread("gpu broker");
+                state->worker(handle);
+            });
     } catch (...) { impl->stop(); throw; }
     return std::unique_ptr<GpuIpcServer>(new GpuIpcServer(std::move(impl)));
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -321,7 +325,10 @@ std::unique_ptr<GpuIpcServer> GpuIpcServer::start(GpuIpcSession session, Handler
     if (::bind(impl->socket.fd, address.ptr(), address.size) ||
         ::listen(impl->socket.fd, static_cast<int>(max_peers))) transport_failure();
     for (std::size_t i = 0; i < max_peers; ++i)
-        impl->workers.emplace_back([state = impl.get()] { state->worker(); });
+        impl->workers.emplace_back([state = impl.get()] {
+            name_thread("gpu broker");
+            state->worker();
+        });
     return std::unique_ptr<GpuIpcServer>(new GpuIpcServer(std::move(impl)));
 #else
     (void)disconnect;

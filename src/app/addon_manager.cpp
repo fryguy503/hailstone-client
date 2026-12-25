@@ -20,6 +20,7 @@
 #include "plugin/native_plugins.h"
 #include "plugin/policy.h"
 #include "platform/crash_log.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::app {
 
@@ -131,6 +132,7 @@ void AddonManager::post(std::function<void()> job) {
 }
 
 void AddonManager::run() {
+    platform::name_thread("add-ons");
     platform::CrashStack crash_stack;
     for (;;) {
         std::function<void()> job;
@@ -1200,6 +1202,7 @@ bool AddonManager::start_moving_locked(std::function<void()> job) {
     if (mover_.joinable()) mover_.join();
     status_.moving = true;
     mover_ = std::thread([this, job = std::move(job)] {
+        platform::name_thread("add-on install");
         platform::CrashStack crash_stack;
         if (env_.on_move) env_.on_move();
         job();

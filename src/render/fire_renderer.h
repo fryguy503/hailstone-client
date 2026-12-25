@@ -38,15 +38,28 @@ public:
     virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, double seconds,
                       std::span<const FireSource> fires, const SceneLighting& lighting, float range = 1500.0f,
                       float glow = 1.0f);
+    // The same flames in the water's reflection at `height`, inside ZoneRenderer::prepare_reflection's pass (its
+    // MirrorDraw): `view_proj` the mirrored view, `camera` the eye (mirrored here). Those wholly under the water are
+    // left out and fire.frag cuts the rest at its surface; nothing fades them against the scene (the reflection has no
+    // depth copy). Hailstone's: the original's water reflects nothing.
+    virtual void draw_reflection(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
+                                 double seconds, std::span<const FireSource> fires, const SceneLighting& lighting,
+                                 float height, float range = 1500.0f, float glow = 1.0f);
 
 private:
     void create_pipeline(const std::filesystem::path& shader_dir);
+    // The flames `fires` that draw() (or with `mirror`, draw_reflection) shows, written at the frame's part of the
+    // instance buffer; returns how many.
+    std::uint32_t write_instances(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
+                                  std::span<const FireSource> fires, float range, const float* mirror);
 
     VkContext& vk_;
+    // Each frame's instances: draw()'s first, draw_reflection()'s after kMaxFires.
     std::array<Buffer, VkContext::kFramesInFlight> instances_{};
     std::array<void*, VkContext::kFramesInFlight> mapped_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+    VkPipeline mirror_pipeline_ = VK_NULL_HANDLE; // with SceneOptions' reflections: the water mirror's target
 };
 
 } // namespace hailstone::render

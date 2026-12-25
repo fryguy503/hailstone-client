@@ -62,7 +62,7 @@ for _,pack in ipairs({"modern","gamepad"})do
   setmetatable(T.font,{__call=no,__index=function()return 1 end})
   local pad=setmetatable({down=function()return false end,pressed=function()return false end,
     menuPressed=function()return false end,focused=function()return false end},{__index=function()return no end})
-  local S=setmetatable({DrawLines=no,UpdateLines=no,AppendLines=no,fontKey=function()return "font"end},{__index=function()return no end})
+  local S=setmetatable({DrawLines=no,UpdateLines=no,AppendLines=no,KnownHeight=zero,fontKey=function()return "font"end},{__index=function()return no end})
   local W={T=T,pad=pad,NoNav=0,shown=function()return true end,begin=function()return true end,
     area=function()return 0,0,1500,900,1500,900 end,finish=function()return false end,pressed=function()return false end}
   local enum=setmetatable({},{__index=function()return 0 end})
@@ -87,7 +87,7 @@ for _,pack in ipairs({"modern","gamepad"})do
       local accepted=enter;enter=false;return text,accepted==true
     end,
     SetTooltip=function(text)errorText=text end,TextWrapped=function(text)errorText=text end,
-    Col=enum,StyleVar=enum,Mouse=enum,Key=enum,InputTextFlags=enum,HoveredFlags=enum,ButtonFlags=enum,
+    Col=enum,StyleVar=enum,Mouse=enum,Key=enum,InputTextFlags=enum,HoveredFlags=enum,ButtonFlags=enum,WindowFlags=enum,
   },{__index=function()return no end})
   local chatWindow={slot=1,title="Main",main=true,tab=1,tabs={{title="Main"}}}
   hs=setmetatable({InGame=function()return true end,UiReady=function()return true end,

@@ -45,7 +45,17 @@ ui_api() {
   run python3 -m unittest discover -s tests -p 'test_make_addon_simple.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_autoload.py'
   run python3 -m unittest discover -s tests -p 'test_make_addon_dependencies.py'
+  run python3 -m unittest discover -s tests -p 'test_web_gateway.py'
+  run python3 -m unittest discover -s tests -p 'test_package_web.py'
+  # The browser build's launcher (docs/web.md). CI's runners have Go.
+  if command -v go >/dev/null; then
+    run go -C web/launcher vet ./...
+    run go -C web/launcher test ./...
+  else
+    echo "checks.sh: no Go: web/launcher NOT checked"
+  fi
   run python3 -m unittest discover -s tests -p 'test_make_addon_hosted.py'
+  run python3 -m unittest discover -s tests -p 'test_make_addon_web.py'
   run python3 -m unittest discover -s tests -p 'test_release_tools.py'
   run python3 -m unittest discover -s tests -p 'test_make_update.py'
   run python3 -m unittest discover -s tests -p 'test_perf_track.py'

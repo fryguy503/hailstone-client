@@ -18,6 +18,7 @@
 #include "platform/crash_log.h"
 #include "platform/durable_file.h"
 #include "platform/private_file.h"
+#include "platform/thread_name.h"
 
 #ifndef HAILSTONE_UPDATE_FEED
 #define HAILSTONE_UPDATE_FEED ""
@@ -247,6 +248,7 @@ void Updater::start(void (Updater::*job)()) {
     if (busy_.exchange(true)) return;
     if (worker_.joinable()) worker_.join();
     worker_ = std::thread([this, job] {
+        platform::name_thread("updater");
         platform::CrashStack crash_stack;
         (this->*job)();
         busy_ = false;

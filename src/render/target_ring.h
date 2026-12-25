@@ -1,7 +1,7 @@
 #pragma once
 
 // The rings at the target's feet (game/target_indicator.h; docs/graphics.md "The target ring"), as either renderer takes
-// them: Vulkan's render::TargetRingRenderer and the Direct3D 12 module (rhi::Rings), each through target_ring.vert and
+// them: Vulkan's render::TargetRingRenderer and the renderer modules (rhi::Rings), each through target_ring.vert and
 // target_ring.frag.
 
 #include <array>
@@ -52,7 +52,7 @@ struct TargetRingBatch {
 // The ring as the shaders take it (target_ring.vert's instance attributes). The height range round the feet grows with
 // the radius: a slope under a large target needs more; a cliff's foot or a lower floor uses the level ring.
 rhi::Ring ring_instance(const TargetRing& ring);
-// The Direct3D 12 module's ring block for `batch` seen from `view`, its depth copied before draw `world_end` and the
+// The renderer modules' ring block for `batch` seen from `view`, its depth copied before draw `world_end` and the
 // rings drawn before draw `draw_at` (rhi::Rings).
 void fill_rings(const TargetRingView& view, const TargetRingBatch& batch, std::uint32_t world_end,
                 std::uint32_t draw_at, rhi::Rings& out);

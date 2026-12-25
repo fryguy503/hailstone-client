@@ -54,7 +54,8 @@ public:
                    CollisionSource collision = {});
     void set_portable_actors(const render::PortableActors* actors) { portable_actors_ = actors; }
     void update_viewer(int effect, const glm::vec3& position, double seconds, float dt);
-    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern);
+    void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view, bool modern,
+                render::PortableParticleFrame* frame = nullptr);
     // The same gameplay-to-emitter runtime without a GPU; useful to offline tools and protocol integration tests.
     SpellParticles(std::vector<assets::EmitterDefinition> definitions, std::vector<assets::SpellEffect> effects,
                    CollisionSource collision = {});
@@ -121,6 +122,9 @@ public:
     }
     // The same from the portable actors set_portable_actors gave (Direct3D 12).
     std::optional<glm::mat4> spell_point_world(std::uint32_t id, int point) { return point_world(nullptr, id, point); }
+    // Hailstone: where breath starts (game/breath.h breath_mouth_drop): the mouth point, lowered on a classic HUM or HUF
+    // whose SPOffsets.ini section sets no ZOffset. `actors` null: the portable actors'.
+    std::optional<glm::mat4> breath_mouth_world(const render::ActorRenderer* actors, std::uint32_t id);
     // The strongest lights round the camera (game::particle_lights).
     std::vector<game::LightSource> lights(std::size_t max, const glm::vec3& camera) const;
     // The Find window's guide path (app/guide_path.h) to draw, the player first; empty: none.

@@ -8,7 +8,8 @@
 //   it wait out the interval and go together. The file stays open until close().
 // - replace: a file's whole new text, saved as core/atomic_file.h saves it (a temporary file, synced, renamed over
 //   the old one). The latest text for a path wins over one not yet written, and text the file already holds is not
-//   written again. A save that fails is tried again a few times.
+//   written again. A save that fails is tried again a few times, or until it is saved (Retries), but never over a
+//   file that has changed since: what another client or program has written there is newer.
 // - post / run: a job of the caller's own (a read-back merge), in order with the writes.
 // - read: a job that only reads (a folder listing, a poll of another program's file), on a second thread of its own,
 //   so a slow disk or network folder under a scan holds up neither the saves nor the frame's waits for them.
@@ -34,6 +35,14 @@
 
 namespace hailstone::core {
 
+// A file as it stands on the disk, to see whether it changes.
+struct FileStamp {
+    bool exists = false; // a file, not a folder
+    std::uintmax_t size = 0;
+    std::filesystem::file_time_type mtime{};
+    bool operator==(const FileStamp&) const = default;
+};
+
 class FileWriter {
 public:
     using Clock = std::chrono::steady_clock;
@@ -49,8 +58,13 @@ public:
     // `path`'s file is closed once what was appended to it before is out (it may then be moved or deleted).
     void close(const std::filesystem::path& path);
 
+    // How long a save that failed is tried again. Few: about half a minute, for a text that means nothing later (a
+    // command, a status) or that its owner saves again. UntilSaved: as long as the writer runs, in the end once a
+    // minute.
+    enum class Retries : std::uint8_t { Few, UntilSaved };
     // `path` gets `text` as its whole content (see above), after the lines appended to it before. Copies only.
-    void replace(const std::filesystem::path& path, std::string text);
+    // False when it was not taken: a read-only folder's file, or (once stopped, when it saves here) a failed save.
+    bool replace(const std::filesystem::path& path, std::string text, Retries retries = Retries::Few);
 
     // replace(), waiting for the save: true once the file holds `text`. From a job on the file thread (or once
     // stopped) it saves there and then, so a job can compute a file's text and save it in one step. Not retried.
@@ -94,11 +108,17 @@ public:
     // when it had none, or the text was there). The thread works in order, so the jobs handed over before `path`'s
     // still go first.
     bool flush(const std::filesystem::path& path);
+    // How `path`'s last replace stands, without waiting: for a caller that hands a save over and reports a failure
+    // later. Done also when there was none. Lost: given up. Overtaken: given up as the file has changed since the
+    // first try, and keeps what it holds now.
+    enum class SaveState : std::uint8_t { Done, Waiting, Retrying, Lost, Overtaken };
+    SaveState save_state(const std::filesystem::path& path) const;
     // Before reading `path`: flush(path), so a load never reads the text from before a save that is on its way.
     // Costs a lock when nothing for it is pending.
     void settle(const std::filesystem::path& path);
     // The text `path` will hold once the queue reaches it, when that is known without waiting: its last pending
     // change is a replace still in the queue (not appended lines, a job of its own, or one the thread is writing).
+    // A save that failed and is tried again counts as in the queue.
     // Then a read takes it instead of settle(), so a load right after a save waits for nothing.
     std::optional<std::string> queued_text(const std::filesystem::path& path) const;
 
@@ -119,6 +139,7 @@ public:
         std::uint64_t appended = 0;  // bytes appended
         std::uint64_t jobs = 0;      // post / run jobs
         std::uint64_t reads = 0;     // read jobs
+        std::uint64_t waits = 0;     // flushes that had something to wait for
     };
     Stats stats() const;
 
@@ -126,6 +147,8 @@ public:
     // write to a stream opened for reading only fails and sets the error).
     std::FILE* stream_for_test(const std::filesystem::path& path);
     void fail_for_test(const std::filesystem::path& path);
+    // Tests: tries every save that waits for its next try now, and waits for them.
+    void retry_for_test();
 
 private:
     enum class Kind : std::uint8_t { Append, Close, Replace, Run };
@@ -136,6 +159,8 @@ private:
         std::function<void()> fn;
         int attempt = 0; // Replace: tries already failed
         std::uint64_t id = 0; // in the order handed over (push_locked); a superseded text keeps its job's
+        Retries retries = Retries::Few; // Replace
+        std::optional<FileStamp> before = std::nullopt; // Replace: the file at the first try (none: not known)
     };
     struct Busy {
         std::filesystem::path path;
@@ -147,10 +172,12 @@ private:
     };
     struct Failed {
         std::filesystem::path path;
-        std::string text;
+        std::string text; // empty once it is not tried again
         int attempt = 0;
-        Clock::time_point retry_at;
-        bool given_up = false;
+        Retries retries = Retries::Few;
+        std::optional<FileStamp> before = std::nullopt;
+        SaveState state = SaveState::Retrying; // or Lost, Overtaken
+        Clock::time_point retry_at{};
     };
     struct Written {
         std::filesystem::path path;
@@ -172,12 +199,14 @@ private:
     void promote_staged_locked();
     void promote_staged_locked(const std::filesystem::path& path);
     std::uint64_t last_job_locked(const std::filesystem::path& path) const; // 0: none to wait for
+    void requeue_failed_locked(bool all); // the failed saves whose next try is due, or all of them
     void process(std::vector<Job>& jobs);
+    SaveState try_replace(Job& job); // Done, Retrying (it failed) or Overtaken
     bool do_replace(const std::filesystem::path& path, const std::string& text);
     void do_append(const std::filesystem::path& path, const std::string& text);
     void do_close(const std::filesystem::path& path);
     void do_run(const std::function<void()>& fn);
-    void finish_replace(Job& job, bool ok);
+    void finish_replace(Job& job, SaveState result); // try_replace's
     void flush_open_files();
     void close_all_files();
     bool queued_replace_locked(const std::filesystem::path& path) const;

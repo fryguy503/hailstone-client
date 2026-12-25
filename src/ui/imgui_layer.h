@@ -168,8 +168,10 @@ public:
     // Call before VkContext::end_frame. If the frame was skipped, call
     // end_frame_without_render() instead so ImGui's frame is closed.
     void render(const render::FrameInfo& frame, bool cached = false);
-    // Append UI after the scene. Present these draws before starting another UI frame.
-    void render(std::vector<render::rhi::Draw>& draws);
+    // Append UI after the scene. Present these draws before starting another UI frame. With `cached` (a module that
+    // keeps the HUD, app/hud_refresh.h) the HUD's draws come only on a frame that paints it, between the live
+    // overlays' (start_live_overlays), and the result says which they are; else every draw is the UI's to draw.
+    render::rhi::Hud render(std::vector<render::rhi::Draw>& draws, bool cached = false);
     void end_frame_without_render();
     // The Vulkan backend on the context's device: let go before a lost device is torn down, made again on the new one
     // (ClientApp::recover_device). The ImGui context, its windows and settings stay; render must not be called while

@@ -109,6 +109,8 @@ std::string_view shared_library_suffix() {
     return ".dll";
 #elif defined(__APPLE__)
     return ".dylib";
+#elif defined(__EMSCRIPTEN__)
+    return ".wasm";
 #else
     return ".so";
 #endif

@@ -20,6 +20,7 @@
 #include "net/reliable_channel.h"
 #include "net/session_codec.h"
 #include "platform/crash_log.h"
+#include "platform/thread_name.h"
 #include "platform/udp_socket.h"
 
 // Client side of the SOE session protocol. Wire format and timings:
@@ -244,6 +245,17 @@ public:
         if (state_ == SessionState::Connected || state_ == SessionState::Disconnecting) flush_multi();
     }
 
+    void send_queue_now() override {
+        std::lock_guard lock(mutex_);
+        if (state_ != SessionState::Connected && state_ != SessionState::Disconnecting) return;
+        // The pass is asked for now: a wake time the channel set for later is no reason to skip it. Nothing is resent
+        // before its own timeout (reliable_give_time's cutoff), so only what waits goes.
+        channel_.wake_time = 0;
+        const auto now = now_();
+        pump_reliable(now); // the channel's packets, not only what the multi-buffer holds
+        flush_multi();
+    }
+
     void disconnect() override {
         bool join = false;
         {
@@ -304,6 +316,7 @@ private:
 
     // UdpManagerThread: service the session every service_interval until it closes.
     void service_loop() {
+        platform::name_thread("network");
         platform::CrashStack crash_stack;
         std::unique_lock lock(mutex_);
         while (!stop_ && state_ != SessionState::Disconnected) {

@@ -52,7 +52,10 @@ SCENES = {
 # Keep the default set comparable across all backends. Select the native feature
 # probes explicitly. The moving views exercise temporal history, not just resolve.
 DEFAULT_SCENES = tuple(SCENES)
+# Fixed overlook across the city. Standing at the zone origin puts the camera against a wall.
+POK = "--zone poknowledge --pos -220 -220 50 --look 45 -12 --time 12 --no-dither"
 SCENES.update({
+    "pok": POK, "pok_1x": POK, "pok_depth": POK, "pok_smooth": POK,
     "taa": SCENES["rain"] + " --pan 6",
     "fsr1": SCENES["harbor"] + " --pan 6",
     "fsr3": SCENES["harbor"] + " --pan 6",
@@ -62,7 +65,11 @@ SCENES.update({
     "crowd_still": SCENES["crowd"] + " --no-dither",
 })
 DEFAULT_OPTIONS = "--lighting modern --msaa 4 --shadows 2048"
+POK_1X = "--lighting modern --msaa 1 --shadows 0 --light-shadows 0"
 OPTIONS = {
+    "pok_1x": POK_1X,
+    "pok_depth": POK_1X + " --depth-prepass",
+    "pok_smooth": "--lighting smooth --msaa 1",
     "taa": "--lighting modern --msaa 1 --shadows 2048 --upscaler taa",
     "fsr1": "--lighting modern --msaa 1 --shadows 2048 --upscaler fsr1 --render-scale 67",
     "fsr3": "--lighting modern --msaa 1 --shadows 2048 --upscaler fsr3 --render-scale 67",
@@ -72,6 +79,10 @@ OPTIONS = {
 QUALITY = {"HAILSTONE_LIGHTING_PLUS": "1", "HAILSTONE_WORLD_LIGHT": "1", "HAILSTONE_WORLD_FX": "1"}
 ROLES = ("reference", "candidate")
 TITLES = {"hills": "Qeynos Hills", "harbor": "Oasis coastline", "water": "Shoreline",
+          "pok": "Plane of Knowledge · Modern, 4× MSAA",
+          "pok_1x": "Plane of Knowledge · Modern, MSAA and shadows off",
+          "pok_depth": "Plane of Knowledge · Modern, MSAA and shadows off, depth pre-pass on",
+          "pok_smooth": "Plane of Knowledge · Smooth, MSAA off",
           "rain": "Rain over Qeynos Hills", "crowd": "Bazaar crowd", "spell": "Spell at night",
           "fire": "Fire and bolt", "ui": "Game UI", "taa": "Rain · TAA in motion",
           "fsr1": "Coast · FSR 1 at 67% in motion",

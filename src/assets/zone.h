@@ -134,6 +134,8 @@ bool is_revamped_zone_name(std::string_view name);
 // word from the server: a neighbour zone loaded ahead, the viewers). Whatever the test keeps (safe_point_test's
 // collision mesh) is the .eqg's: the caller keeps it only when the returned zone is from_eqg.
 using RevampedZoneTest = std::function<bool(const Zone&)>;
+// Whether load_zone's result for `name` depends on that test, so on what the server says of the zone.
+bool zone_needs_safe_point(const GameDir& game, std::string_view name);
 
 // The zone as the original picks it: EQG when <name>.eqg exists, else classic (with is_eqg_zone's and
 // is_revamped_zone_name's changes, and the RevampedZoneTest's choice between a revamped zone's two files).

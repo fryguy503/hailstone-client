@@ -14,6 +14,7 @@ namespace hailstone::app::client_internal {
 
 void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target, core::frame_sections::Lap& lap) {
     auto& vk_ = render::SceneBindings::context(display_);
+    if (zone_renderer_) vk_.set_water_copy(zone_renderer_->has_water()); // no water: no copy of the opaque scene
     auto* f = &target;
     const bool in_game = input.in_game, pre_game = input.pre_game;
     const auto now = input.now;
@@ -25,7 +26,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     const float brightness = input.brightness, haze_scale = input.haze_scale;
     glm::vec4 horizon_haze(0.0f); // the sky's blend into the haze (render::SkyFrame)
     std::optional<render::ZoneFogView> zone_fog; // the fog past the zone's edge this frame (render/zone_fog.h)
-    // The last of Prepare after Wait (PerfUi::mark adds up): recording starts here.
+    // The last of Prepare after Begin frame (PerfUi::mark adds up): recording starts here.
     perf_ui_.mark(FramePhase::Prepare);
     if (!in_game && automation_) automation_->world_unavailable();
     const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's clz
@@ -91,6 +92,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 auto upload = render::make_scene_resource<render::UploadBatch>(vk_);
                 auto& actor_upload = *upload;
                 if (actor_renderer_) {
+                    lap.begin("actors animate_spawns");
                     // The actor clip uses the original Yon even with the modern lighting's longer view.
                     actor_renderer_->set_actor_clip(game::actor_clip_distance(actor_clip_plane_, view_.far_plane));
                     actor_renderer_->set_dye_boost(dye_boost_);
@@ -110,9 +112,10 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                                                     housing_preview ? &*housing_preview : nullptr);
                     lap.mark("actors animate_spawns");
                 }
+                lap.begin("objects prepare");
                 // Use this frame's door and ground-object transforms for both illumination and drawing.
                 if (world_objects_) world_objects_->prepare(*f, &plain_vp);
-                lap.mark("objects prepare");
+                lap.mark("objects prepare", "attached particles step");
 
                 emitter_view_proj_ = plain_vp;
                 // The emitters see the game camera: the shake is only in the image.
@@ -132,12 +135,14 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     point_builds = point_shadows_.update(zone_->lights, camera_.position, dt, sky);
                 }
                 if (actor_renderer_) {
+                    lap.begin("actors prepare_spawns");
                     const auto reach = light_shadows && !shadows ? point_shadows_.caster_reach(zone_->lights)
                                                                  : render::PointShadowReach{};
                     actor_renderer_->set_pose_view(plain_vp, shadows, reach);
                     actor_renderer_->pose_spawns(*f, actor_upload, /*defer_lighting=*/true);
                     lap.mark("actors prepare_spawns");
                 }
+                lap.begin("plan point shadows");
                 // The isometric camera's cut through what stands in front of the player (game/iso_occlusion.h).
                 lighting.reveal_origin = reveal.origin;
                 lighting.reveal_axis = reveal.axis;
@@ -156,7 +161,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     sun_shadows_->plan(
                         vk_, shadow_view, glm::vec3(lighting.to_light), std::min(shadow_distance, lit.far_plane),
                         *zone_renderer_, actor_renderer_.get(), objects, render::wind_at(t, weather_look_.storm),
-                        lighting);
+                        dt, lighting);
                 } else {
                     sun_shadows_->invalidate();
                 }
@@ -234,11 +239,14 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                                                 zone_renderer_->shadow_texture_ms());
                 lap.mark("plan point shadows");
                 settle_frame_.shadow_builds = point_builds.size();
+                // Behind the loading screen every cube draws its six faces a frame, so loading does not wait longer.
+                point_shadows_.set_all_faces_per_frame(zone_settling());
                 if (zone_renderer_) {
                     zone_renderer_->update_ray_light(*f, lighting);
                     zone_renderer_->set_lighting(lighting);
                     zone_renderer_->share_light_grid(*f);
                     zone_renderer_->set_depth_prepass(vk_.scene_options().depth_prepass);
+                    zone_renderer_->set_light_force(zone_light_force_);
                     zone_renderer_->set_lod_scale(static_cast<float>(tree_detail_) / 100.0f);
                     zone_renderer_->set_relief(relief_);
                 }
@@ -292,6 +300,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                                            actor_renderer_.get(), objects, shadows ? &sun_shadows_->work() : nullptr,
                                            draw_cover, draw_water, &lap);
                 cover_drawn_ = covering;
+                lap.begin("draw point shadows");
                 vk_.gpu_pass(*f, "light shadows");
                 if (light_shadows)
                     vk_.services().draw_point_shadows(vk_, *f, point_shadows_, zone_->lights, point_builds, *zone_renderer_,
@@ -303,6 +312,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         }
     };
     const auto prepare_previews = [&] {
+        lap.begin("item preview record");
         vk_.gpu_pass(*f, "item previews, browser");
         for (auto& slot : previews_)
             if (slot.view) slot.view->record(*f); // the item previews' own passes (their images)
@@ -358,6 +368,9 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         }
         vk_.gpu_mark(*f, "sky prepare (clouds)"); // as the zone viewer's
     };
+    // The same jittered view drives reflections, the water snapshot and the scene's draws.
+    const glm::mat4 proj = render::jittered(plain_proj, vk_.projection_jitter());
+    const glm::mat4 vp = proj * camera_.view();
     const auto prepare_reflection = [&] {
         // The temporal upscaler follows the plain camera (render/temporal.h); begin_scene hands it to the scene's
         // shaders for their own motion, so it is given first.
@@ -365,12 +378,29 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         // The scene's draws go into secondary command buffers recorded on the workers (SceneRecorder), or inline.
         // While it records in parallel, the laps below (frame_sections) time only the queuing ("... queued"); the
         // recording itself is in "scene record (opaque)" and "scene record".
-        if (scene && modern && zone_renderer_)
-            zone_renderer_->prepare_reflection(*f, render::jittered(plain_proj, vk_.projection_jitter()) * camera_.view(),
+        if (scene && modern && zone_renderer_) {
+            // The flames burn in the water's reflection too (the list prepare_lighting chose).
+            const auto fires_in_mirror = [&](const render::FrameInfo& fr, const glm::mat4& mirrored,
+                                             float water_height) {
+                if (fire_renderer_)
+                    fire_renderer_->draw_reflection(fr, mirrored, camera_.position, t, frame_fire_list_,
+                                                    frame_lighting_, water_height, std::min(lit.far_plane, 1500.0f),
+                                                    render::kParticleGlow);
+            };
+            zone_renderer_->prepare_reflection(*f, vp,
                                                camera_.position, sky_drawn ? sky_renderer_->cloud_shade() : VkDescriptorImageInfo{},
-                                               actor_renderer_.get(), world_objects_ ? world_objects_->renderer() : nullptr);
+                                               actor_renderer_.get(), world_objects_ ? world_objects_->renderer() : nullptr,
+                                               fires_in_mirror);
+        }
     };
     const auto begin = [&] {
+        if (scene) {
+            const bool distant = in_game && modern && outdoor && horizon_hills_ &&
+                                 (!sky_renderer_ || sky_renderer_->has_atmosphere());
+            if (zone_renderer_) zone_renderer_->set_distant(distant);
+            if (flora_renderer_) flora_renderer_->set_distant(distant);
+            f->depth_only_snapshot = modern && (!zone_renderer_ || !zone_renderer_->water_in_view(vp));
+        }
         rec.begin_frame(*f, scene && parallel_record_);
         // The loading screen's backdrop is black (ui::loading_overlay's too, while the zone settles behind it).
         vk_.begin_scene(*f, screen_ == Screen::Loading ? glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)
@@ -403,16 +433,11 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     if (scene && modern && outdoor && input.show_sky) {
         render::Daylight sun = render::daylight(sky_hour, true, moon_phase_, blood_moon_);
         render::apply_storm(sun, weather_look_.storm);
-        glm::mat4 vp = camera_.projection(width, height, lit.far_plane) * camera_.view();
-        render::SunShafts shafts = render::sun_shafts_for(vp, sun.to_sun, sun.light * 0.35f);
+        render::SunShafts shafts = render::sun_shafts_for(plain_vp, sun.to_sun, sun.light * 0.35f);
         shafts.strength *= 1.0f - weather_look_.storm;
         vk_.set_sun_shafts(shafts);
     }
     if (scene) {
-        // The view as picking, the name plates and the map overlay take it; the scene is drawn through it moved by
-        // the temporal upscaler's jitter (none without it), which follows the plain one (render/temporal.h).
-        glm::mat4 proj = render::jittered(plain_proj, vk_.projection_jitter());
-        glm::mat4 vp = proj * camera_.view();
         // Each draw is a job of the scene recorder, in a lane by what it touches (render/scene_recorder.h): a
         // renderer's own draws in its lane; the characters, the spawn boxes and the markers, which ask the
         // character renderer's caches, in one. Nothing they read changes before rec.flush.
@@ -440,14 +465,9 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         const auto scene_pass = [&](const render::FrameInfo& fr, const char* name) {
             if (!rec.active()) vk_.gpu_pass(fr, name);
         };
-        // The land round an outdoor zone (render/horizon.h), under an open sky or none (not the planes' and
-        // Luclin's painted skies). Set before the first draw is queued: a queued draw runs at rec.flush and reads
-        // the zone renderer's state then.
-        const bool distant = in_game && modern && outdoor && horizon_hills_ &&
-                             (!sky_renderer_ || sky_renderer_->has_atmosphere());
-        if (zone_renderer_) zone_renderer_->set_distant(distant);
-        if (flora_renderer_) flora_renderer_->set_distant(distant);
         const auto draw_background = [&] {
+            const char* const section = rec.active() ? "sky queued" : "sky";
+            lap.begin(section);
             scene_pass(*f, "sky");
             if (sky_drawn)
                 rec.add(*f, sky_renderer_.get(), [&](const render::FrameInfo& fr) {
@@ -456,7 +476,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             // Where no sky is drawn, the modern haze; under water, the water.
             if (zone_renderer_ && (under_water || (modern && !sky_drawn)))
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) { zone_renderer_->draw_backdrop(fr, vp); });
-            lap.mark(rec.active() ? "sky queued" : "sky");
+            lap.mark(section);
             scene_mark(*f, "sky");
         };
         // The modern water reads the opaque world: the zone's other draws wait for VkContext::begin_translucent.
@@ -481,6 +501,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 rec.flush(*f);
                 zone_renderer_->draw_light(*f, vp, camera_.position, lit, t);
             }
+            if (rec.active()) lap.begin("zone queued"); // (drawn at once, it has the renderer's own "zone draw")
             scene_pass(*f, "zone");
             if (zone_renderer_)
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
@@ -514,6 +535,15 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                         scene_mark(*f, "zone depth late");
                     }
                 }
+                if (actor_renderer_) {
+                    // The characters the zone hides are not drawn while the view stands still (render/depth_tiles.h).
+                    if (prepass && zone_renderer_->wants_depth_tiles(*f, vp, camera_.position,
+                                                                     actor_renderer_->scene_draws())) {
+                        rec.flush(*f);
+                        zone_renderer_->capture_depth_tiles(*f, vp);
+                    }
+                    actor_renderer_->set_zone_depth(zone_renderer_->still_depth());
+                }
                 if (clouds_after_depth && sky_renderer_->clouds_waiting()) {
                     rec.flush(*f);
                     vk_.after_zone_depth(
@@ -522,6 +552,8 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             }
         };
         const auto objects_and_decals = [&] {
+            const char* const section = rec.active() ? "objects queued" : "objects draw";
+            lap.begin(section);
             scene_pass(*f, "objects");
             if (world_objects_ && world_objects_->has_instances()) {
                 world_objects_->set_brightness(brightness);
@@ -529,7 +561,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     world_objects_->draw(fr, vp, camera_.position, lit, render::ObjectPhase::Opaque);
                 });
             }
-            lap.mark(rec.active() ? "objects queued" : "objects draw");
+            lap.mark(section);
             scene_mark(*f, "objects");
             world_triangles = in_game && record_world_geometry(vp);
             rings = in_game && ui_.visible() && target_ring_renderer_ &&
@@ -552,6 +584,8 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             }
         };
         const auto actors = [&] {
+            const char* const section = rec.active() ? "actors queued" : "actors draw";
+            lap.begin(section);
             scene_pass(*f, "actors");
             // The isometric camera's silhouette of the player (and its mount), where the zone or an object still
             // hides them: before the characters, which cover it where the player is in sight.
@@ -571,8 +605,10 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     modelled = &actor_renderer_->draw_prepared(fr, vp, camera_.position, lit, render::ActorPhase::Opaque);
                 });
-            lap.mark(rec.active() ? "actors queued" : "actors draw");
+            lap.mark(section);
             scene_mark(*f, "actors");
+            const char* const boxes = rec.active() ? "spawns queued" : "spawns draw";
+            lap.begin(boxes);
             scene_pass(*f, "spawns");
             if (in_game) {
                 const auto hidden = hidden_spawn();
@@ -580,7 +616,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     spawn_renderer_->draw(fr, vp, camera_.position, lit, conn_->world(), hidden, modelled);
                 });
             }
-            lap.mark(rec.active() ? "spawns queued" : "spawns draw");
+            lap.mark(boxes);
             scene_mark(*f, "spawns");
         };
         const auto markers = [&] {
@@ -596,11 +632,13 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             }
         };
         const auto snapshot = [&] {
+            lap.begin("scene record (opaque)");
             rec.flush(*f); // the opaque world, before its copies are taken
             lap.mark("scene record (opaque)");
-            vk_.begin_translucent(*f, zone_renderer_ && zone_renderer_->water_in_view(vp));
+            vk_.begin_translucent(*f);
         };
         const auto foliage = [&] {
+            if (rec.active()) lap.begin("flora queued"); // (drawn at once, it has the renderer's own "flora draw")
             scene_pass(*f, "depth copy, flora");
             if (flora_renderer_ && grass_) {
                 // frame_sections is the main thread's: a worker job records the grass without them.
@@ -612,7 +650,11 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             lap.mark(rec.active() ? "flora queued" : "flora draw");
             scene_mark(*f, "depth copy, flora");
         };
+        // One lap over translucent and effects, which run one after the other.
+        const char* const translucent_section = rec.active() ? "translucent, weather, particles queued"
+                                                             : "translucent, weather, particles";
         const auto translucent = [&] {
+            lap.begin(translucent_section);
             scene_pass(*f, "translucent, weather, particles");
             if (world_objects_)
                 rec.add(*f, world_objects_.get(), [&](const render::FrameInfo& fr) {
@@ -681,27 +723,30 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     spell_particles_->draw(fr, vp, camera_.view(), modern ? render::kParticleGlow : 1.0f,
                                            particle_lighting);
                 });
-            lap.mark(rec.active() ? "translucent, weather, particles queued" : "translucent, weather, particles");
+            lap.mark(translucent_section);
             scene_mark(*f, "translucent, weather, particles");
         };
         const auto finish = [&] {
+            lap.begin("scene record");
             rec.flush(*f); // before the name plates read the characters' poses, and before the scene ends
             report_world_geometry();
             lap.mark("scene record");
             if (in_game) { // character select draws no target, names or picking
                 if (ui_.visible()) {
+                    lap.begin("nameplates");
                     if (nav_ && nav_->overlay())
                         nav_->draw_overlay(ui_.world_draw_list(), plain_vp,
                                            glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h));
                     draw_nameplates(*f, plain_vp, vp, {f->extent.width, f->extent.height}, lit.far_plane, dt, t);
-                    lap.mark("nameplates");
+                    lap.mark("nameplates", "text overlay");
                     if (!chat_bubbles_.empty()) draw_chat_bubbles(plain_vp, now);
                     draw_text_overlay();
                     draw_resume_banner();
-                    lap.mark("text overlay");
+                    lap.mark("text overlay", "box windows");
                     draw_box_windows(); // (over the plates, under the display's own windows)
                     lap.mark("box windows");
                 }
+                lap.begin("scene other");
                 // The camera as CCamera::GetScreenRay reads it, in the 3D view's window (mouse) coordinates. Picking
                 // and its line of sight keep the true camera: the frame's shake is only in the image.
                 camera_.position = unshaken_camera;

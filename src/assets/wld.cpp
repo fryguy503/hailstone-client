@@ -9,10 +9,13 @@
 
 #include "core/byte_io.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 
 namespace hailstone::assets::wld {
 
 namespace {
+
+constexpr std::size_t kMeshesATurn = 16; // parse with a pool: the meshes a thread takes at a time
 
 glm::vec3 read_vec3(ByteReader& r) {
     float x = r.f32();
@@ -543,8 +546,8 @@ std::vector<std::uint8_t> decode_string_bytes(std::span<const std::byte> in) {
     return out;
 }
 
-WldFile WldFile::parse(std::span<const std::byte> data, std::string label) {
-    return parse_impl(data, std::move(label), {});
+WldFile WldFile::parse(std::span<const std::byte> data, std::string label, core::WorkerPool* pool) {
+    return parse_impl(data, std::move(label), {}, pool);
 }
 
 WldFile WldFile::parse(ImmutableFileBytes data, std::string label, bool keep_private) {
@@ -555,7 +558,8 @@ WldFile WldFile::parse(ImmutableFileBytes data, std::string label, bool keep_pri
     return parse_impl(bytes, std::move(label), std::move(data));
 }
 
-WldFile WldFile::parse_impl(std::span<const std::byte> data, std::string label, ImmutableFileBytes backing) {
+WldFile WldFile::parse_impl(std::span<const std::byte> data, std::string label, ImmutableFileBytes backing,
+                            core::WorkerPool* pool) {
     WldFile w;
     w.backing_ = std::move(backing);
     w.label_ = std::move(label);
@@ -579,6 +583,13 @@ WldFile WldFile::parse_impl(std::span<const std::byte> data, std::string label, 
         throw std::runtime_error(w.label_ + ": truncated WLD header");
     }
 
+    // With a pool: the meshes, decoded after the walk. A mesh reads its own bytes and nothing of another fragment.
+    struct LaterMesh {
+        std::size_t index;
+        ByteReader reader; // behind the fragment's name
+        std::optional<std::string> error;
+    };
+    std::vector<LaterMesh> later;
     for (std::size_t i = 0; i < fragment_count; ++i) {
         Fragment f;
         f.offset = r.position();
@@ -690,7 +701,10 @@ WldFile WldFile::parse_impl(std::span<const std::byte> data, std::string label, 
                 break;
             }
             case 0x2c: f.data = read_mesh_2c(fr); break;
-            case 0x36: f.data = read_mesh(fr, w.new_format_); break;
+            case 0x36:
+                if (pool) later.push_back({i, fr, {}});
+                else f.data = read_mesh(fr, w.new_format_);
+                break;
             default:
                 if (w.unknown_[f.type]++ == 0)
                     log::debug("{}: skipping WLD fragment type {:#04x}", w.label_, f.type);
@@ -701,6 +715,23 @@ WldFile WldFile::parse_impl(std::span<const std::byte> data, std::string label, 
             w.errors_.push_back({i, f.type, e.what()});
         }
         w.fragments_.push_back(std::move(f));
+    }
+    if (!later.empty()) {
+        pool->parallel_for(later.size(), kMeshesATurn, [&](std::size_t begin, std::size_t end) {
+            for (LaterMesh& mesh : std::span(later).subspan(begin, end - begin)) {
+                try {
+                    w.fragments_[mesh.index].data = read_mesh(mesh.reader, w.new_format_);
+                } catch (const std::out_of_range& e) {
+                    mesh.error = e.what();
+                }
+            }
+        });
+        const std::size_t walked = w.errors_.size();
+        for (LaterMesh& mesh : later)
+            if (mesh.error) w.errors_.push_back({mesh.index, w.fragments_[mesh.index].type, std::move(*mesh.error)});
+        // Each part is in the fragments' order already.
+        std::inplace_merge(w.errors_.begin(), w.errors_.begin() + static_cast<std::ptrdiff_t>(walked), w.errors_.end(),
+                           [](const Error& a, const Error& b) { return a.index < b.index; });
     }
     const auto named_count = static_cast<std::size_t>(std::count_if(w.fragments_.begin(), w.fragments_.end(),
         [](const Fragment& fragment) { return !fragment.name.empty(); }));
@@ -727,10 +758,12 @@ struct WldFile::Deferred {
     struct Entry {
         Ref ref;
         std::uint32_t type;
-        std::string name;
+        std::uint32_t name_at;
+        std::uint32_t name_size;
         TrackRef track{};
     };
     std::vector<Entry> entries;
+    std::string names; // the entries' names, one behind the other
     std::function<ImmutableFileBytes()> loader;
     mutable std::mutex mutex;
     std::unique_ptr<WldFile> parsed;
@@ -903,16 +936,22 @@ WldFile WldFile::deferred(std::function<ImmutableFileBytes()> loader, std::strin
     out.unknown_ = std::move(parsed.unknown_);
     out.deferred_ = std::make_shared<Deferred>();
     out.deferred_->loader = std::move(loader);
-    parsed.visit_character_index([&](Ref ref, std::uint32_t type, const std::string& name, const TrackRef* track) {
-        out.deferred_->entries.push_back({ref, type, name, track ? *track : TrackRef{}});
+    parsed.visit_character_index([&](Ref ref, std::uint32_t type, std::string_view name, const TrackRef* track) {
+        const auto name_at = static_cast<std::uint32_t>(out.deferred_->names.size());
+        out.deferred_->names.append(name);
+        out.deferred_->entries.push_back(
+            {ref, type, name_at, static_cast<std::uint32_t>(name.size()), track ? *track : TrackRef{}});
     });
+    out.deferred_->entries.shrink_to_fit();
+    out.deferred_->names.shrink_to_fit();
     return out;
 }
 
 void WldFile::visit_character_index(const IndexVisitor& visitor) const {
     if (deferred_) {
+        const std::string_view names = deferred_->names;
         for (const auto& e : deferred_->entries)
-            visitor(e.ref, e.type, e.name, e.type == 0x13 ? &e.track : nullptr);
+            visitor(e.ref, e.type, names.substr(e.name_at, e.name_size), e.type == 0x13 ? &e.track : nullptr);
         return;
     }
     for (std::size_t i = 0; i < fragments_.size(); ++i) {
@@ -980,8 +1019,7 @@ const Fragment* WldFile::find(std::string_view name) const {
 std::size_t WldFile::retained_bytes() const {
     if (deferred_) {
         std::lock_guard lock(deferred_->mutex);
-        std::size_t bytes = deferred_->entries.size() * sizeof(Deferred::Entry);
-        for (const auto& e : deferred_->entries) bytes += e.name.size();
+        std::size_t bytes = deferred_->entries.size() * sizeof(Deferred::Entry) + deferred_->names.size();
         if (deferred_->parsed) bytes += deferred_->parsed->retained_bytes();
         return bytes;
     }

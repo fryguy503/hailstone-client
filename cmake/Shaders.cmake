@@ -13,6 +13,7 @@ set(HAILSTONE_SHADER_RUN ${PROJECT_BINARY_DIR}/hailstone/shaders)
 # Files the shaders #include (GL_GOOGLE_include_directive): a change rebuilds every shader.
 set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_grid.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/blade_shadow.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lawn_shape.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/local_light.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/texture_indexing.glsl
@@ -23,6 +24,9 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/carried_even.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_view.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/actor_textures.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_textures.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/object_textures.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/equipment_surface.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_kernel.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_depth_mips.glsl
@@ -37,6 +41,7 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reactive.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/coverage.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/detail_fade.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sample_coverage.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/weather.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/puddle_cover.glsl

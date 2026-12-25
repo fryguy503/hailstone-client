@@ -14,6 +14,7 @@
 #include "core/config.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "platform/audio_device.h"
 
 namespace hailstone::audio {
@@ -85,6 +86,7 @@ std::uint32_t mix_ahead_frames(int mix_ahead, std::uint32_t rate) {
 
 AudioSystem::AudioSystem(const GameDir& game, AudioSettings settings, bool open_device)
     : game_(game), settings_(std::move(settings)) {
+    const core::profile::Zone timed("sounds");
     library_ = std::make_unique<SoundLibrary>(game_);
     {
         std::string assets = text_of(game_.read("soundassets.txt"));

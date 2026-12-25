@@ -144,12 +144,42 @@ bool macho_thin(std::span<const std::byte> b, std::size_t at, std::string& arch,
     return true;
 }
 
+// WebAssembly: a side module (Emscripten's SIDE_MODULE) has the custom section "dylink.0" first, as the tool
+// conventions' DynamicLinking.md has it. A program or any other module has not. The header does not tell 32-bit memory
+// from 64-bit, which a browser refuses when it loads the module.
+BinaryHeader wasm(std::span<const std::byte> b) {
+    BinaryHeader h;
+    ByteReader r(b);
+    r.skip(4);
+    if (r.le<std::uint32_t>() != 1) return h; // the version; a component's differs
+    h.format = BinaryFormat::Wasm;
+    h.archs = {"wasm32"};
+    if (r.remaining() == 0 || r.le<std::uint8_t>() != 0) return h; // a custom section's id
+    auto size = [&] { // unsigned LEB128, at most 5 bytes
+        std::uint32_t v = 0;
+        for (unsigned shift = 0; shift < 35; shift += 7) {
+            const auto byte = r.le<std::uint8_t>();
+            v |= std::uint32_t{byte & 0x7fu} << shift;
+            if (!(byte & 0x80u)) break;
+        }
+        return v;
+    };
+    constexpr std::string_view kName = "dylink.0";
+    const std::uint32_t section = size();
+    if (section > r.remaining() || size() != kName.size()) return h;
+    bool same = true;
+    for (const char c : kName) same = r.le<std::uint8_t>() == static_cast<std::uint8_t>(c) && same;
+    h.library = same;
+    return h;
+}
+
 } // namespace
 
 BinaryHeader read_binary_header(std::span<const std::byte> b) {
     try {
         if (magic(b, {0x7f, 'E', 'L', 'F'}) && b.size() >= 20) return elf(b);
         if (magic(b, {'M', 'Z'}) && b.size() >= 0x40) return pe(b);
+        if (magic(b, {0, 'a', 's', 'm'})) return wasm(b);
         if (magic(b, {0xca, 0xfe, 0xba, 0xbe}) && b.size() >= 8) {
             // A universal file: big-endian fat_header, then nfat_arch fat_arch records of 20 bytes. (Java class files
             // share the magic; their "count" is a version far above any real number of architectures.)
@@ -197,6 +227,7 @@ bool fits_platform(const BinaryHeader& h, std::string_view platform) {
     const BinaryFormat want = os == "linux" ? BinaryFormat::Elf
                               : os == "windows" ? BinaryFormat::Pe
                               : os == "macos" ? BinaryFormat::MachO
+                              : os == "web"   ? BinaryFormat::Wasm
                                               : BinaryFormat::Unknown;
     return want != BinaryFormat::Unknown && h.format == want &&
            std::find(h.archs.begin(), h.archs.end(), arch) != h.archs.end();
@@ -211,7 +242,12 @@ std::string_view plugin_extension(std::string_view platform) {
     if (platform.starts_with("linux-")) return ".so";
     if (platform.starts_with("windows-")) return ".dll";
     if (platform.starts_with("macos-")) return ".dylib";
+    if (platform.starts_with("web-")) return ".wasm";
     return {};
+}
+
+bool is_plugin_extension(std::string_view ext) {
+    return ext == ".so" || ext == ".dll" || ext == ".dylib" || ext == ".wasm";
 }
 
 } // namespace hailstone

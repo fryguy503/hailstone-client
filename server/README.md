@@ -269,7 +269,9 @@ screen) until what changed has come.
 
 The zone they enter sends the files a 32 KB piece at a time as the client asks (`OP_HsFilesRequest` 0x1434,
 `OP_HsFiles` 0x1435; layout in the client's `src/net/server_files_packets.h`). It keeps up to eight files open, so
-players fetching different files do not make it reopen them at every piece.
+players fetching different files do not make it reopen them at every piece. The script answers the list and the
+settings request in the event itself, not later from a timer: a client that gets the zone's later answers without them
+takes it that there is no script, and does not wait (`GameConnection::probe_server_script`).
 
 Rate limits:
 

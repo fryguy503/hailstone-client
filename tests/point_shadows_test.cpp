@@ -50,6 +50,32 @@ TEST_CASE("point shadow faces: the major axis picks the face, the other two over
     CHECK(std::abs(edge.ndc.y) < 1.0f);
 }
 
+TEST_CASE("point shadows: a character beside a light casts from nearer than one standing in it") {
+    const glm::vec3 light(10.0f, -20.0f, 5.0f);
+    const float inside = 3.5f; // a human's
+    const auto near_at = [&](float apart, float up) {
+        return actor_shadow_near(light, light + glm::vec3(0.6f * apart, 0.8f * apart, up), inside);
+    };
+    // In the light, at any height: the lamps' own distance.
+    CHECK(near_at(0.0f, 0.0f) == kPointShadowNear);
+    CHECK(near_at(kActorShadowInside * inside * 0.99f, -4.0f) == kPointShadowNear);
+    // Two units from a campfire and further: the small one.
+    CHECK(near_at(2.0f, -1.0f) == doctest::Approx(kActorShadowNear));
+    CHECK(near_at(40.0f, 0.0f) == doctest::Approx(kActorShadowNear));
+    // Walking up to it nothing jumps.
+    float last = near_at(3.0f, 0.0f);
+    for (float apart = 3.0f; apart >= 0.0f; apart -= 0.01f) {
+        const float now = near_at(apart, 0.0f);
+        CHECK(now >= last - 1e-5f);
+        CHECK(now - last < 0.06f);
+        last = now;
+    }
+    // A model with no size, or none that can be measured, keeps the lamps' distance.
+    CHECK(actor_shadow_near(light, light + glm::vec3(9.0f, 0.0f, 0.0f), 0.0f) == kPointShadowNear);
+    CHECK(actor_shadow_near(light, light + glm::vec3(9.0f, 0.0f, 0.0f), std::numeric_limits<float>::quiet_NaN()) ==
+          kPointShadowNear);
+}
+
 TEST_CASE("point shadow faces: a box must reach the padded projection on each face") {
     glm::vec3 light(0, 0, 0);
     // A box east of the light, above and below it.
@@ -130,7 +156,8 @@ TEST_CASE("point shadows: the brightest lights near the camera get the slots, ne
     for (const auto& s : shadows.slots()) chosen.push_back(s.light);
     CHECK(std::find(chosen.begin(), chosen.end(), 0) != chosen.end());
     CHECK(std::find(chosen.begin(), chosen.end(), 1) != chosen.end());
-    // One cube a frame (kPointShadowBuildsPerFrame), the nearest light's first, the other's the next frame.
+    // One cube under way at a time (kPointShadowFacesPerFrame faces a frame), the nearest light's first, the
+    // other's once it is built.
     REQUIRE(builds.size() == 1);
     CHECK(shadows.slots()[builds[0]].light == 0);
     shadows.mark_built(builds[0]);
@@ -642,6 +669,356 @@ TEST_CASE("point shadows: a cache's occluder belongs to the drawing it was read 
     CHECK_FALSE(shadows.unread_slot());
 }
 
+TEST_CASE("point shadows: a new cube takes three frames and nothing reads it before the sixth face") {
+    const std::vector<assets::PointLight> lights = {light_at({0, 0, 10}, 60)};
+    const ShadowCutout gears[] = {{200, 4}};
+    PointShadows shadows(1);
+    auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto slot = builds.front();
+    CHECK(shadows.slots()[slot].light == 0);
+    CHECK_FALSE(shadows.slots()[slot].built);
+    CHECK(shadows.update(lights, {}, 0.016f) == builds); // stays the cube under way until built
+    SceneLighting lighting;
+    shadows.apply(lighting, lights, {}, 512);
+    CHECK(lighting.point_shadow_params.x == 0.0f);
+    CHECK_FALSE(shadows.caster_reach(lights).reaches({0, 0, 10}, 1));
+    CHECK_FALSE(shadows.unread_slot());
+    for (std::uint32_t frame = 0; frame < 3; ++frame) {
+        const auto faces = shadows.next_cube_faces(frame == 0 ? 310 : 510);
+        REQUIRE(faces);
+        CHECK(faces->slot == slot);
+        CHECK(faces->first_face == frame * kPointShadowFacesPerFrame);
+        CHECK(faces->count == kPointShadowFacesPerFrame);
+        CHECK_FALSE(faces->refresh);
+        shadows.finish_cube_faces(faces->count, gears);
+        if (frame < 2) {
+            CHECK_FALSE(shadows.slots()[slot].built);
+            shadows.apply(lighting, lights, {}, 512);
+            CHECK(lighting.point_shadow_params.x == 0.0f);
+            CHECK_FALSE(shadows.unread_slot());
+            CHECK(shadows.occluder(slot, 310).empty());
+        }
+    }
+    CHECK(shadows.slots()[slot].built);
+    CHECK(shadows.slots()[slot].texture_ms == 310); // the start clock, not the last frame's
+    CHECK(shadows.unread_slot() == slot);
+    CHECK(shadows.update(lights, {}, 0.016f).empty());
+    CHECK(shadows.cutout_refresh(510, 0) == slot); // the cutout changed since the start
+}
+
+TEST_CASE("point shadows: several lamps build one cube at a time, nearest first") {
+    const std::vector<assets::PointLight> lights = {
+        light_at({200, 0, 0}, 60), // far
+        light_at({0, 0, 0}, 60),   // nearest
+        light_at({100, 0, 0}, 60), // middle
+    };
+    PointShadows shadows(3);
+    auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto first = builds.front();
+    CHECK(shadows.slots()[first].light == 1);
+    for (std::uint32_t frame = 0; frame < 3; ++frame) {
+        CHECK(shadows.update(lights, {}, 0.016f) == builds);
+        const auto faces = shadows.next_cube_faces(0);
+        REQUIRE(faces);
+        CHECK(faces->slot == first);
+        CHECK(faces->first_face == frame * kPointShadowFacesPerFrame);
+        shadows.finish_cube_faces(faces->count);
+    }
+    CHECK(shadows.slots()[first].built);
+    builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto second = builds.front();
+    CHECK(second != first);
+    CHECK(shadows.slots()[second].light == 2);
+    const auto faces = shadows.next_cube_faces(0);
+    REQUIRE(faces);
+    CHECK(faces->slot == second);
+    CHECK(faces->first_face == 0);
+    CHECK(faces->count == kPointShadowFacesPerFrame);
+}
+
+TEST_CASE("point shadows: behind the loading screen a cube draws all six faces a frame") {
+    const std::vector<assets::PointLight> lights = {light_at({0, 0, 10}, 60)};
+    PointShadows shadows(1);
+    shadows.set_all_faces_per_frame(true);
+    REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+    const auto faces = shadows.next_cube_faces(100);
+    REQUIRE(faces);
+    CHECK(faces->first_face == 0);
+    CHECK(faces->count == kPointShadowFaces);
+    shadows.finish_cube_faces(faces->count);
+    CHECK(shadows.slots()[faces->slot].built);
+    CHECK(shadows.slots()[faces->slot].texture_ms == 100);
+    CHECK(shadows.update(lights, {}, 0.016f).empty());
+}
+
+TEST_CASE("point shadows: a refresh keeps the slot in use, copies whole and drops its occluder until read anew") {
+    const std::vector<assets::PointLight> lights = {light_at({5, 0, 10}, 60)};
+    const ShadowCutout gears[] = {{200, 4}};
+    PointShadows shadows(1);
+    auto builds = shadows.update(lights, {}, 0.016f);
+    REQUIRE(builds.size() == 1);
+    const auto slot = builds.front();
+    for (int frame = 0; frame < 3; ++frame) {
+        const auto faces = shadows.next_cube_faces(100);
+        REQUIRE(faces);
+        shadows.finish_cube_faces(faces->count, gears);
+    }
+    REQUIRE(shadows.slots()[slot].built);
+    const auto old_build = shadows.slots()[slot].build;
+    shadows.set_occluder(old_build, flat_occluder(0.5f));
+    CHECK(shadows.occluder(slot, 199).size() == kPointShadowOccluderSize);
+    shadows.set_live(slot, true);
+    const auto cube = shadows.cube_of(slot);
+    // The cutout changed at 300: its cube is refreshed while the slot stays in use.
+    CHECK(shadows.cutout_refresh(300, 0) == slot);
+    CHECK(shadows.slots()[slot].built);
+    CHECK(shadows.slots()[slot].touched.whole);
+    CHECK(shadows.occluder(slot, 300).empty());
+    CHECK(shadows.cube_of(slot) == cube);
+    const auto under_way = shadows.update(lights, {}, 0.016f); // the refresh still holds the settle
+    REQUIRE(under_way.size() == 1);
+    CHECK(under_way.front() == slot);
+    const auto first = shadows.next_cube_faces(300);
+    REQUIRE(first);
+    CHECK(first->refresh);
+    CHECK(first->slot == slot);
+    CHECK(first->first_face == 0);
+    CHECK(shadows.slots()[slot].touched.whole);
+    CHECK(shadows.occluder(slot, 300).empty());
+    shadows.finish_cube_faces(first->count, gears);
+    // Every frame that redraws a cache face copies the live cube whole and keeps the slot in use.
+    shadows.set_touched(slot, PointShadowTouched::none(256));
+    const auto second = shadows.next_cube_faces(300);
+    REQUIRE(second);
+    CHECK(second->first_face == kPointShadowFacesPerFrame);
+    CHECK(shadows.slots()[slot].touched.whole);
+    CHECK(shadows.slots()[slot].built);
+    CHECK(shadows.occluder(slot, 300).empty());
+    shadows.finish_cube_faces(second->count, gears);
+    // A frame that never ran starts the refresh again at face 0, still built and whole.
+    shadows.sync_frames(1);
+    const auto again = shadows.next_cube_faces(310);
+    REQUIRE(again);
+    CHECK(again->refresh);
+    CHECK(again->first_face == 0);
+    CHECK(shadows.slots()[slot].built);
+    CHECK(shadows.slots()[slot].touched.whole);
+    CHECK(shadows.occluder(slot, 310).empty());
+    for (std::uint32_t frame = 0; frame < 3; ++frame) {
+        const auto faces = frame == 0 ? again : shadows.next_cube_faces(510);
+        REQUIRE(faces);
+        CHECK(faces->first_face == frame * kPointShadowFacesPerFrame);
+        CHECK(faces->count == kPointShadowFacesPerFrame);
+        shadows.finish_cube_faces(faces->count, gears);
+    }
+    // Finished once, with the clock of the start (310), and its occluder not used until read back anew.
+    CHECK(shadows.slots()[slot].texture_ms == 310);
+    CHECK(shadows.slots()[slot].build != old_build);
+    CHECK(shadows.occluder(slot, 310).empty());
+    CHECK(shadows.unread_slot() == slot);
+    shadows.set_occluder(old_build, flat_occluder(0.5f));
+    CHECK(shadows.occluder(slot, 310).empty());
+    shadows.set_occluder(shadows.slots()[slot].build, flat_occluder(0.5f));
+    CHECK(shadows.occluder(slot, 310).size() == kPointShadowOccluderSize);
+    CHECK(shadows.occluder(slot, 510).empty()); // a cutout changed since the start counts as changed
+    CHECK(shadows.cutout_refresh(510, 0) == slot);
+}
+
+TEST_CASE("point shadows: work cut short starts again at face 0") {
+    const std::vector<assets::PointLight> lights = {light_at({0, 0, 0}, 60)};
+    auto started = [](PointShadows& shadows, const std::vector<assets::PointLight>& ls, glm::vec3 camera = {}) {
+        auto builds = shadows.update(ls, camera, 0.016f);
+        REQUIRE(builds.size() == 1);
+        const auto faces = shadows.next_cube_faces(10);
+        REQUIRE(faces);
+        REQUIRE(faces->first_face == 0);
+        REQUIRE(faces->count == kPointShadowFacesPerFrame);
+        shadows.finish_cube_faces(faces->count);
+        return builds.front();
+    };
+    auto expect_face_zero = [](PointShadows& shadows, std::optional<std::uint32_t> slot = std::nullopt) {
+        const auto faces = shadows.next_cube_faces(20);
+        REQUIRE(faces);
+        CHECK(faces->first_face == 0);
+        CHECK(faces->count == kPointShadowFacesPerFrame);
+        CHECK_FALSE(faces->refresh);
+        CHECK_FALSE(shadows.slots()[faces->slot].built);
+        if (slot) CHECK(faces->slot == *slot);
+    };
+    SUBCASE("slot given to another light") {
+        const std::vector<assets::PointLight> two = {light_at({0, 0, 0}, 60), light_at({120, 0, 0}, 60)};
+        PointShadows shadows(1);
+        const auto slot = started(shadows, two);
+        CHECK(shadows.slots()[slot].light == 0);
+        CHECK(shadows.update(two, {160, 0, 0}, 0.016f).size() == 1);
+        CHECK(shadows.slots()[slot].light == 1);
+        expect_face_zero(shadows, slot);
+    }
+    SUBCASE("reset") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        shadows.reset();
+        CHECK_FALSE(shadows.next_cube_faces(20));
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        expect_face_zero(shadows);
+    }
+    SUBCASE("resize") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        shadows.resize(1);
+        CHECK_FALSE(shadows.next_cube_faces(20));
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        expect_face_zero(shadows);
+    }
+    SUBCASE("refresh_lamps") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        shadows.refresh_lamps(lights, 0);
+        CHECK_FALSE(shadows.next_cube_faces(20));
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        expect_face_zero(shadows);
+    }
+    SUBCASE("refresh_lamps past the lamp keeps a new cube under way and restarts it") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        CHECK(shadows.slots()[0].light == 0);
+        shadows.refresh_lamps(lights, 1);
+        CHECK(shadows.slots()[0].light == 0);
+        expect_face_zero(shadows, 0);
+    }
+    SUBCASE("refresh_lamps past the lamp restarts a refresh under way at face 0") {
+        const ShadowCutout gears[] = {{200, 4}};
+        PointShadows shadows(1);
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        for (int frame = 0; frame < 3; ++frame) {
+            const auto faces = shadows.next_cube_faces(100);
+            REQUIRE(faces);
+            shadows.finish_cube_faces(faces->count, gears);
+        }
+        REQUIRE(shadows.slots()[0].built);
+        CHECK(shadows.cutout_refresh(300, 0) == 0);
+        const auto first = shadows.next_cube_faces(300);
+        REQUIRE(first);
+        REQUIRE(first->refresh);
+        shadows.finish_cube_faces(first->count, gears);
+        shadows.refresh_lamps(lights, 1);
+        CHECK(shadows.slots()[0].built);
+        CHECK(shadows.slots()[0].light == 0);
+        CHECK(shadows.occluder(0, 300).empty());
+        const auto again = shadows.next_cube_faces(310);
+        REQUIRE(again);
+        CHECK(again->refresh);
+        CHECK(again->slot == 0);
+        CHECK(again->first_face == 0);
+        CHECK(again->count == kPointShadowFacesPerFrame);
+        CHECK(shadows.slots()[0].built);
+        CHECK(shadows.slots()[0].touched.whole);
+        CHECK(shadows.occluder(0, 310).empty());
+    }
+    SUBCASE("new map") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        shadows.new_map(1);
+        CHECK_FALSE(shadows.next_cube_faces(20));
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        expect_face_zero(shadows);
+    }
+    SUBCASE("zone lamps off") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        const auto dark = render::daylight(12, false, 0, 0, 1, 0);
+        CHECK(shadows.update(lights, {}, 0.016f, dark).empty());
+        CHECK_FALSE(shadows.next_cube_faces(20));
+        REQUIRE(shadows.update(lights, {}, 0.016f, render::daylight(12, false, 0, 0, 1, 1)).size() == 1);
+        expect_face_zero(shadows);
+    }
+    SUBCASE("lamp out of range") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        CHECK(shadows.update(lights, {kPointShadowRange + 100.0f, 0, 0}, 0.016f).empty());
+        CHECK_FALSE(shadows.next_cube_faces(20));
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        expect_face_zero(shadows);
+    }
+    SUBCASE("abandoned frame") {
+        PointShadows shadows(1);
+        started(shadows, lights);
+        shadows.sync_frames(1);
+        expect_face_zero(shadows);
+    }
+}
+
+TEST_CASE("point shadows: a frame that never ran after the sixth face starts the cube again") {
+    const std::vector<assets::PointLight> lights = {light_at({0, 0, 0}, 60)};
+    const ShadowCutout gears[] = {{200, 4}};
+    SUBCASE("a new cube") {
+        PointShadows shadows(1);
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        for (int frame = 0; frame < 3; ++frame) {
+            const auto faces = shadows.next_cube_faces(100);
+            REQUIRE(faces);
+            shadows.finish_cube_faces(faces->count, gears);
+        }
+        REQUIRE(shadows.slots()[0].built);
+        shadows.sync_frames(1);
+        CHECK_FALSE(shadows.slots()[0].built);
+        const auto faces = shadows.next_cube_faces(200);
+        REQUIRE(faces);
+        CHECK_FALSE(faces->refresh);
+        CHECK(faces->slot == 0);
+        CHECK(faces->first_face == 0);
+        CHECK(faces->count == kPointShadowFacesPerFrame);
+    }
+    SUBCASE("a refresh") {
+        PointShadows shadows(1);
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        for (int frame = 0; frame < 3; ++frame) {
+            const auto faces = shadows.next_cube_faces(100);
+            REQUIRE(faces);
+            shadows.finish_cube_faces(faces->count, gears);
+        }
+        REQUIRE(shadows.slots()[0].built);
+        CHECK(shadows.cutout_refresh(300, 0) == 0);
+        for (int frame = 0; frame < 3; ++frame) {
+            const auto faces = shadows.next_cube_faces(300);
+            REQUIRE(faces);
+            REQUIRE(faces->refresh);
+            shadows.finish_cube_faces(faces->count, gears);
+        }
+        shadows.set_occluder(shadows.slots()[0].build, flat_occluder(0.5f));
+        REQUIRE(shadows.slots()[0].built);
+        shadows.sync_frames(1);
+        CHECK(shadows.slots()[0].built);
+        CHECK(shadows.occluder(0, 310).empty());
+        const auto faces = shadows.next_cube_faces(310);
+        REQUIRE(faces);
+        CHECK(faces->refresh);
+        CHECK(faces->slot == 0);
+        CHECK(faces->first_face == 0);
+        CHECK(faces->count == kPointShadowFacesPerFrame);
+        CHECK(shadows.slots()[0].built);
+        CHECK(shadows.slots()[0].touched.whole);
+        CHECK(shadows.occluder(0, 310).empty());
+    }
+    SUBCASE("a submitted frame") {
+        PointShadows shadows(1);
+        REQUIRE(shadows.update(lights, {}, 0.016f).size() == 1);
+        for (int frame = 0; frame < 3; ++frame) {
+            const auto faces = shadows.next_cube_faces(100);
+            REQUIRE(faces);
+            shadows.finish_cube_faces(faces->count, gears);
+        }
+        REQUIRE(shadows.slots()[0].built);
+        shadows.sync_frames(0); // the frame that finished it was submitted
+        shadows.sync_frames(1); // a later frame was abandoned
+        CHECK(shadows.slots()[0].built);
+        CHECK_FALSE(shadows.next_cube_faces(200));
+    }
+}
+
 namespace {
 
 // Where a point (from the light) lands in face `face`, `size` texels a side, as point_shadow_clip and the viewport put
@@ -762,6 +1139,39 @@ TEST_CASE("point shadows in view: a lamp behind or beside the view is not read, 
     const float nan = std::numeric_limits<float>::quiet_NaN();
     CHECK(point_shadow_in_view(view, {nan, 200, 30}, 40.0f));
     CHECK(point_shadow_in_view(glm::mat4(nan), {0, 200, 30}, 40.0f));
+}
+
+TEST_CASE("point shadows in view: a stationary lamp keeps its last live copy until it can light the view again") {
+    const glm::vec3 eye(100, 200, 30);
+    const auto away = view_at(eye, 0.0f);
+    const auto toward = view_at(eye, 180.0f);
+    const std::vector<assets::PointLight> lights = {light_at({0, 200, 30}, 40)};
+    const ShadowCutout cutouts[] = {{200, 4}};
+    PointShadows shadows(1);
+    REQUIRE(shadows.update(lights, eye, 0.016f).size() == 1);
+    shadows.mark_built(0, 0, cutouts);
+    const auto& slot = shadows.slots()[0];
+    CHECK_FALSE(slot.live_in_view(lights, toward));
+    shadows.set_live(0, true);
+    CHECK(slot.live_in_view(lights, toward));
+    CHECK(slot.live_in_view(lights, std::nullopt));
+    auto touched = PointShadowTouched::none(256);
+    touched.add(0, glm::vec3(10, -1, -1), glm::vec3(12, 1, 1));
+    shadows.set_touched(0, touched);
+
+    CHECK(shadows.update(lights, eye, 0.016f).empty());
+    CHECK_FALSE(slot.live_in_view(lights, away));
+    CHECK(slot.live_in_view(lights, toward));
+    CHECK_FALSE(slot.touched.whole);
+    CHECK_FALSE(slot.touched.faces[0].empty());
+
+    // An animated cutout can replace the cache even while the live overlay is skipped.
+    CHECK_FALSE(slot.live_in_view(lights, away));
+    REQUIRE(shadows.cutout_refresh(200, 0) == 0);
+    shadows.mark_built(0, 200, cutouts);
+    CHECK_FALSE(slot.live_in_view(lights, away));
+    CHECK(slot.live_in_view(lights, toward));
+    CHECK(slot.touched.whole);
 }
 
 TEST_CASE("point shadows in view: no lamp that lights a point of the image is called out of view") {

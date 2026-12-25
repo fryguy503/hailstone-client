@@ -290,6 +290,7 @@ void PortableSky::append(std::vector<rhi::Draw>& draws, const glm::mat4& project
         return;
     }
     if (!d.indices.id && d.clouds.empty()) return;
+    const auto first = draws.size();
     const auto level = assets::sky_level(hour);
     const auto palette = colors(level, std::clamp(storm, 0.0f, 1.0f));
     if (!d.mesh.empty() && (!d.vertices.id || palette != d.last)) {
@@ -307,6 +308,16 @@ void PortableSky::append(std::vector<rhi::Draw>& draws, const glm::mat4& project
     for (const auto& batch : d.batches)
         draw(draws, batch, d.vertices, d.indices, batch.layer == Layer::Bodies ? bodies : vp);
     d.append_clouds(draws, vp, seconds, 0.3f + 0.7f * assets::sky_light_level(level));
+    // Each layer a few depth steps nearer than the one before (still behind everything short of the far plane), so
+    // the later one covers it for certain. All at the far plane, they drew over each other on ties: the depth
+    // interpolated across a triangle lands a step either side of 1 here and there, so a cloud layer lost stair-stepped
+    // pieces to the dome under it that moved with the view (the Direct3D 12 module tests less-or-equal).
+    constexpr float kLayerStep = 4.0e-7f; // about seven float steps below 1
+    for (std::size_t i = first; i < draws.size(); ++i) {
+        const float scale = 1.0f - kLayerStep * static_cast<float>(i - first + 1);
+        auto* t = draws[i].transform;
+        for (int c = 0; c < 16; c += 4) t[c + 2] = t[c + 3] * scale;
+    }
 }
 
 } // namespace hailstone::render

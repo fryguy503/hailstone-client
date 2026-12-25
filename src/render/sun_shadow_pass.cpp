@@ -32,14 +32,17 @@ SunShadows::~SunShadows() = default;
 
 void SunShadows::plan(VkContext& vk, const ShadowCamera& camera, const glm::vec3& to_light, float distance,
                       const ZoneRenderer& zone, const ActorRenderer* actors, const ObjectRenderer* objects,
-                      const glm::vec4& wind, SceneLighting& lighting) {
+                      const glm::vec4& wind, float frame_dt, SceneLighting& lighting) {
     cache_.set_enabled(vk.scene_options().shadow_keep);
     const std::uint32_t size = vk.shadow_size();
     // Characters are drawn over the kept maps; else they make their cascades busy.
     const bool apart = cache_.enabled() && size >= kShadowMoverMapMin && movers_setting() != "0";
     movers_.set_redraw_worlds(movers_setting() == "redraw");
+    // What moves in a cascade: characters drawn with the world make it busy; those drawn over the maps keep their
+    // own pace. The strongest motion counts, and a crowd that did not fit (held) or a changed object is busy.
     const auto moving = [&](const Frustum& view) {
-        return (!apart && actors && actors->casts_in(view)) || zone.shadow_casters_move(view, wind);
+        const ShadowMotion motion = zone.shadow_casters_move(view, wind);
+        return !apart && actors && actors->casts_in(view) ? ShadowMotion::Busy : motion;
     };
     const auto signature = [&](const Frustum& view) { return objects ? objects->shadow_signature(view) : 0; };
     // The rectangles of the characters draw_layer draws into a cascade with this view and scissor.
@@ -53,7 +56,7 @@ void SunShadows::plan(VkContext& vk, const ShadowCamera& camera, const glm::vec3
     };
     // Before the first drawing everything counts as busy.
     std::array<ShadowCasters, kShadowCascades> casters;
-    casters.fill({true, 0});
+    casters.fill({ShadowMotion::Busy, 0});
     std::array<bool, kShadowCascades> held{};
     if (cache_.enabled() && cache_.valid())
         for (std::uint32_t c = 0; c < kShadowCascades; ++c) {
@@ -64,12 +67,14 @@ void SunShadows::plan(VkContext& vk, const ShadowCamera& camera, const glm::vec3
                 list(c, cache_.view_proj(c), cache_.scissor(c));
                 held[c] = movers_.hold(c, rects_[c], size);
             }
-            casters[c] = {unsettled || moving(view) || held[c], still};
+            const ShadowMotion motion = unsettled || held[c] ? ShadowMotion::Busy : moving(view);
+            casters[c] = {motion, still};
         }
     ShadowCascades cascades = fit_shadow_cascades(camera, to_light, distance, kShadowCasterReach, size,
                                                   cache_.padding(), cache_.room(casters));
     const std::uint32_t draw = cache_.plan(
-        cascades, to_light, size, cover_contents(zone.id(), vk.shadow_generation(), vk.abandoned_frames()), casters);
+        cascades, to_light, size, cover_contents(zone.id(), vk.shadow_generation(), vk.abandoned_frames()), casters,
+        wind.z, frame_dt);
     std::array<bool, kShadowCascades> busy{};
     if (cache_.enabled())
         for (std::uint32_t c = 0; c < kShadowCascades; ++c) {
@@ -77,10 +82,12 @@ void SunShadows::plan(VkContext& vk, const ShadowCamera& camera, const glm::vec3
             if (draw & (1u << c)) {
                 const std::uint64_t still = signature(view);
                 objects_[c].redrawn(still);
-                busy[c] = objects_[c].unsettled() || moving(view) || held[c];
-                cache_.note_drawn(c, {busy[c], still});
+                const ShadowMotion motion =
+                    objects_[c].unsettled() || held[c] ? ShadowMotion::Busy : moving(view);
+                busy[c] = motion == ShadowMotion::Busy;
+                cache_.note_drawn(c, {motion, still});
             } else {
-                busy[c] = casters[c].busy; // drawn before: worked out with this view above
+                busy[c] = casters[c].motion == ShadowMotion::Busy; // drawn before: worked out with this view above
             }
             if (apart) list(c, cascades.view_proj[c], cascades.scissor[c]);
         }

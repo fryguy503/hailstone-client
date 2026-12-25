@@ -228,6 +228,30 @@ local function detectGraphicsRow()
     option = "detect_graphics" }
 end
 
+-- The renderer saved since the start (app/client_restart.h, Option "renderer_restart": 1..3 a restart comes back in
+-- the world, at character select, at the login screen; 4 not from this window, a box set's). A asks first; A again
+-- closes the game and starts it again with the new renderer, Cancel goes back.
+local restartAsked = false
+local function restartRendererRow()
+  local state = API.settings.Option("renderer_restart") or 0
+  if state == 4 then return { note = "The renderer changes when this window starts again." } end
+  if state < 1 or state > 3 then
+    restartAsked = false
+    return nil
+  end
+  if not restartAsked then
+    return { "Change the renderer", "Restart the game", function() restartAsked = true end, option = "renderer" }
+  end
+  local back = state == 1 and "back in the world" or state == 2 and "back at character select"
+    or "back at the login screen (log in yourself)"
+  return { "Restart Hailstone now? " .. back, "Yes, restart",
+    function() restartAsked = false; API.settings.SetOption("restart_renderer", 1) end, option = "renderer" }
+end
+local function restartCancelRow()
+  if not restartAsked then return nil end
+  return { "Keep playing", "Cancel", function() restartAsked = false end, option = "renderer" }
+end
+
 -- The settings the renderer takes when it is made (the "(Apply)" rows, anti-aliasing's sample count and the upscaler;
 -- app/graphics_apply.h): Option "apply_graphics" 1 makes them now with A, upscaler add-ons included; 2 waits for a
 -- restart (the settings kept down after a lost graphics device).
@@ -944,7 +968,9 @@ local PAGES = {
     local list = table.pack(
       optionRow("Display mode", "window_mode", { "Windowed", "Borderless", "Fullscreen" }),
       resolutionRow(),
-      optionRow("Renderer on next start", "renderer", API.settings.OptionChoices("renderer")),
+      optionRow("Renderer", "renderer", API.settings.OptionChoices("renderer")),
+      restartRendererRow(),
+      restartCancelRow(),
       optionRow("Vertical sync", "vsync", { "Off", "On", "Adaptive" }),
       optionRow("Frame rate limit", "max_fps", FPS_NAMES, FPS),
       optionRow("Background frame rate", "background_fps", BG_FPS_NAMES, BG_FPS),
@@ -981,13 +1007,14 @@ local PAGES = {
       applyGraphicsRow(),
       optionRow("Half-size ambient occlusion", "ao_half", "bool"),
       optionRow("Depth pre-pass", "depth_prepass", "bool"),
-      optionRow("Coarse lamp light", "zone_light", { "Off", "2 x 1", "2 x 2" }),
+      optionRow("Coarse lamp light", "zone_light", { "Off", "Automatic, fine (2 x 1)", "Automatic (2 x 2)" }),
       optionRow("Character lamp light", "actor_lamps", { "Exact", "Fast" }),
       optionRow("Ground relief", "relief", "bool"),
       optionRow("Distance blur", "distance_blur", "bool"),
       optionRow("Horizon hills", "horizon_hills", "bool"),
       optionRow("Zone edge fog", "zone_fog", "bool"),
       optionRow("Volumetric clouds", "volumetric_clouds", "bool"),
+      optionRow("Breath in the cold", "breath", "bool"),
       tickRow("Bloom", "bloom", function(t) return pctText(t * 5) end),
       tickRow("View distance", "view_distance", function(t) return string.format("%.2fx", 1 + t * 0.25) end),
       tickRow("Far clip plane", "clip_plane", function(t) return pctText(t * 100 // 20) end),

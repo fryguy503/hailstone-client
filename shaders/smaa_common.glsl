@@ -16,7 +16,11 @@ layout(push_constant) uniform Push {
 } pc;
 
 #define SMAA_RT_METRICS pc.metrics
+#ifdef HAILSTONE_OPENGL
+#define SMAA_GLSL_3 // no fused multiply-add there
+#else
 #define SMAA_GLSL_4
+#endif
 #define SMAA_INCLUDE_VS 1
 #define SMAA_INCLUDE_PS 1
 #include "SMAA.hlsl"

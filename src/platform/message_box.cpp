@@ -5,6 +5,13 @@
 namespace hailstone::platform {
 
 void show_error_box(const std::string& title, const std::string& text) {
+#if defined(__EMSCRIPTEN__)
+    // SDL asks for the page's alert(), which a worker does not have. The page shows the log's last lines when the
+    // program stops (web/hailstone.js), and every caller logs its message too.
+    static_cast<void>(title);
+    static_cast<void>(text);
+    return;
+#endif
     // SDL needs no initialised video for this; without a window it is a top-level box.
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr);
 }

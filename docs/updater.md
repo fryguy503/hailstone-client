@@ -423,6 +423,15 @@ updater and the add-on manager otherwise run as usual.
    ```
 
    This runs the client's updater against the feed and installs into the copy.
+   The packages for a web browser (docs/web.md "The launcher") go into the same manifest, before it is signed. Build the
+   browser build of the release commit, then:
+
+   ```sh
+   tools/package_web.py --release --out release/
+   ```
+
+   This adds a `hailstone-web-<version>-<platform>.zip` for each system and its line. `try` does not install these: unpack the last
+   release's package, set `update_feed=` in its `launcher.ini` to the served manifest, and press Update now.
 6. Upload everything in `release/` to the GitHub release: each platform's zip and `hailstone-update.txt`. Releases
    are not marked as pre-releases, since the feed is the newest release that is not one.
 

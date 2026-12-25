@@ -21,7 +21,9 @@
 
 namespace hailstone::ui {
 
+#ifndef __EMSCRIPTEN__ // the 32-bit browser build runs no boxes: nothing gives a name there, and named() is false for all
 static_assert(sizeof(void*) == 8, "a named id needs a 64-bit ImTextureID (the client builds 64-bit only)");
+#endif
 
 class TextureNames {
 public:

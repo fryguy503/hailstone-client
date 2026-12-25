@@ -7,12 +7,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "core/sha256.h"
 
 namespace hailstone {
 
@@ -42,6 +45,7 @@ public:
         std::uint64_t builds = 0;
         std::uint64_t fallbacks = 0;
         std::uint64_t evictions = 0; // blobs this instance removed to keep the disk budget
+        std::uint64_t hashes = 0;    // contents hashed: sources, blobs found on disk and stored bytes
     };
 
     // The options hailstone.ini asks for: none (the cache is off) unless `mode` is "auto" and the budget is above 0.
@@ -52,9 +56,18 @@ public:
     // timestamps stay the same, and a blob found on disk is hashed once per instance before it is trusted.
     // Thread-safe.
     std::optional<ImmutableFileBytes> load(const std::filesystem::path& source);
+    // What find() knows stored bytes by.
+    struct Key {
+        Sha256Digest digest{};
+        std::uint64_t size = 0;
+    };
     // Publishes already-decoded immutable bytes by content digest; a blob found on disk is compared with them.
-    // Failed caching returns the supplied bytes privately.
-    ImmutableFileBytes store(std::vector<std::byte> bytes);
+    // Failed caching returns the supplied bytes privately. `key`, when given, is set to what find() takes, or emptied
+    // when the bytes stayed private.
+    ImmutableFileBytes store(std::vector<std::byte> bytes, std::optional<Key>* key = nullptr);
+    // The bytes stored under `key`, without making or hashing them: this instance's live mapping, else a blob on disk
+    // whose content it has already checked. nullopt otherwise (removed since, cache unavailable): store them again.
+    std::optional<ImmutableFileBytes> find(const Key& key);
     Stats stats() const;
     // Removes abandoned temporaries, then evicts the least recently used blobs this instance has not mapped until
     // the cache holds at most `target_bytes` (default: the budget). A blob another client maps stays on Windows; on
@@ -76,5 +89,12 @@ private:
     struct State;
     std::shared_ptr<State> state_;
 };
+
+// A loader for bytes that can be made again at any time and are always the same, such as a member of an open archive.
+// `make` runs on the first call; later ones take the bytes from `cache` by the key it gave, and make them again only
+// when they are gone from it. Without a cache every call makes them, privately. Copies share the key. Thread-safe when
+// `make` is.
+std::function<ImmutableFileBytes()> stored_once(std::shared_ptr<SharedFileCache> cache,
+                                                std::function<std::vector<std::byte>()> make);
 
 } // namespace hailstone

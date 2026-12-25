@@ -11,14 +11,20 @@
 
 #include "build_info.inc" // generated: the client's own stamp (build_version() is the shared runtime library's)
 
+#if defined(__EMSCRIPTEN__)
+extern "C" const hailstone::render::rhi::Backend* hailstone_draws() noexcept; // linked in: there are no modules
+#endif
+
 namespace hailstone::render {
 namespace {
 
+#if !defined(__EMSCRIPTEN__)
 // Never destroyed: see load_renderer.
 std::vector<platform::SharedLibrary>& kept_modules() {
     static auto* kept = new std::vector<platform::SharedLibrary>;
     return *kept;
 }
+#endif
 
 // Both tables start with the version, the build and the name.
 template <class Api>
@@ -54,6 +60,15 @@ std::string renderer_problem(const rhi::Backend* api, std::string_view name, std
                                  name, client_build, runtime_build);
 }
 
+#if defined(__EMSCRIPTEN__)
+LoadedRenderer load_renderer(const std::filesystem::path&, std::string_view name) {
+    LoadedRenderer out;
+    out.backend = hailstone_draws();
+    if (const auto wrong = renderer_problem(out.backend, name, HAILSTONE_BUILD_VERSION, build_version()); !wrong.empty())
+        throw std::runtime_error(std::format("renderer {} cannot be used: {}", name, wrong));
+    return out;
+}
+#else
 LoadedRenderer load_renderer(const std::filesystem::path& directory, std::string_view name) {
     // A name, never a path: hailstone.ini and the command line give it.
     if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string_view::npos)
@@ -79,5 +94,6 @@ LoadedRenderer load_renderer(const std::filesystem::path& directory, std::string
     kept_modules().push_back(std::move(library));
     return out;
 }
+#endif
 
 } // namespace hailstone::render

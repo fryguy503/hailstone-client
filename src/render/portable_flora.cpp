@@ -58,6 +58,7 @@ const rhi::Flora* PortableFlora::build(const glm::mat4& view_proj, const glm::ve
     frame_ = selection_.frame(lighting_, modern, 0);
     const FloraPush push = selection_.push(view_proj, seconds, seconds);
     static_assert(sizeof(push) == sizeof(flora_.push));
+    static_assert(sizeof(SceneLighting) <= 16384); // the OpenGL module reads it as a uniform block
     std::memcpy(flora_.push, &push, sizeof(push));
     flora_.lighting = &lighting_;
     flora_.lighting_bytes = sizeof(lighting_);

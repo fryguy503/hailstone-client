@@ -1,4 +1,7 @@
 // Common to held and dropped EQG equipment. Include after declaring the material samplers and varyings.
+#ifndef ACTOR_TEXTURE
+#define ACTOR_TEXTURE(i) textures[i] // the objects' (object.frag); the characters' is actor_textures.glsl
+#endif
 bool actor_surface_frame(vec3 n, out vec3 t, out vec3 b) {
     vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
     vec2 duv1 = dFdx(v_uv), duv2 = dFdy(v_uv);
@@ -63,7 +66,7 @@ vec3 equipment_shine(vec4 params, uvec4 slots, vec3 n, vec3 view, float sun, flo
     if ((slots.z & 2u) != 0u && slots.y != 0u) {
         vec3 r = reflect(-view, n);
         float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
-        vec3 environment = to_linear(textureLod(textures[slots.y], armor_environment_uv(r), 0.5).rgb);
+        vec3 environment = to_linear(textureLod(ACTOR_TEXTURE(slots.y), armor_environment_uv(r), 0.5).rgb);
         shine += environment * min(params.z, 1.0) * mix(0.25, 1.0, fresnel);
     }
     return shine;

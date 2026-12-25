@@ -343,6 +343,90 @@ int CalcTextSize(lua_State *L) {
 	return 2;
 }
 
+// The width of the text from `from` to `to`, as stml.lua's wrap measures a word (ImGui's CalcTextSize on the range).
+double TextRowWidth(const char *from, const char *to) { return ImGui::CalcTextSize(from, to).x; }
+
+// stml.lua's fit: the end of the longest run of word's characters, from its start and ending at a UTF-8 character's
+// end, that measures no more than room; at least its first character.
+const char *TextRowFit(const char *begin, const char *end, double room) {
+	std::vector<const char *> ends;
+	const auto size = static_cast<std::size_t>(end - begin);
+	for (std::size_t at = 0; at < size;) {
+		const auto lead = static_cast<unsigned char>(begin[at]);
+		const std::size_t length = lead >= 0xF0 ? 4u : lead >= 0xE0 ? 3u : lead >= 0xC0 ? 2u : 1u;
+		at = std::min(at + length, size);
+		ends.push_back(begin + at);
+	}
+	if (ends.empty()) return begin;
+	std::size_t lo = 0, hi = ends.size() - 1;
+	while (lo < hi) {
+		const std::size_t mid = (lo + hi + 1) / 2;
+		if (TextRowWidth(begin, ends[mid]) <= room) lo = mid; else hi = mid - 1;
+	}
+	return ends[lo];
+}
+
+// n = ui.TextRows(segments, width): the rows stml.lua's wrap gives segments (each {text, colour, link, background}, as
+// stml.Parse makes them) at width, with the font pushed now. The same words, spaces, new lines and words too wide for
+// a row, with the same widths; only the rows are counted, so no piece and no string per word is made. lib/stml.lua
+// takes a line's height from it when the line is out of sight (rows times its row step).
+int TextRows(lua_State *L) {
+	luaL_checktype(L, 1, LUA_TTABLE);
+	const double width = luaL_checknumber(L, 2);
+	double x = 0;
+	int rows = 1; // (a line with no piece still draws a row: the empty text)
+	bool first = true, broken = false;
+	for (lua_Integer s = 1;; ++s) {
+		lua_rawgeti(L, 1, s);
+		if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+		luaL_checktype(L, -1, LUA_TTABLE);
+		lua_rawgeti(L, -1, 1);
+		std::size_t length = 0;
+		const char *const text = luaL_checklstring(L, -1, &length);
+		const char *const stop = text + length;
+		const char *from = text;
+		for (;;) {
+			const char *const newline = std::find(from, stop, '\n');
+			for (const char *p = from; p < newline;) {
+				const char *const word = p;
+				while (p < newline && *p != ' ') ++p;
+				const char *const wordEnd = p;
+				while (p < newline && *p == ' ') ++p;
+				bool row = broken;
+				double ww = TextRowWidth(word, wordEnd);
+				if (!first && !row && x + ww > width && x > 0) row = true; // (wrap: next row)
+				if (row) x = 0;
+				const char *piece = word;
+				bool starts = row && !first;
+				while (ww > width) { // (too wide for any row: a row's worth at a time, each on a row of its own)
+					const char *const k = TextRowFit(piece, wordEnd, width);
+					if (k >= wordEnd) break;
+					if (starts) ++rows;
+					first = false;
+					piece = k;
+					starts = true;
+					x = 0;
+					ww = TextRowWidth(piece, wordEnd);
+				}
+				if (starts) ++rows;
+				first = false;
+				x += TextRowWidth(piece, p); // (the word and the space after it)
+				broken = false;
+			}
+			if (newline == stop) break;
+			if (broken || first) { // (an empty line: a row of its own)
+				if (!first) ++rows;
+				first = false;
+			}
+			broken = true;
+			from = newline + 1;
+		}
+		lua_pop(L, 2);
+	}
+	lua_pushinteger(L, rows);
+	return 1;
+}
+
 // --- widgets ---
 int Button(lua_State *L) { return Ret(L, ImGui::Button(S(L, 1), ImVec2(F(L, 2), F(L, 3)))); }
 int SmallButton(lua_State *L) { return Ret(L, ImGui::SmallButton(S(L, 1))); }
@@ -2025,7 +2109,7 @@ void register_ui_api(lua_State *L) {
 		{"SetNextWindowBgAlpha", SetNextWindowBgAlpha}, {"SetNextWindowCollapsed", SetNextWindowCollapsed}, {"IsWindowCollapsed", IsWindowCollapsed}, {"SetWindowFontScale", SetWindowFontScale},
 		{"Text", Text}, {"TextColored", TextColored}, {"TextDisabled", TextDisabled}, {"TextWrapped", TextWrapped},
 		{"SeparatorText", SeparatorText}, {"LabelText", LabelText}, {"BulletText", BulletText},
-		{"CalcTextSize", CalcTextSize},
+		{"CalcTextSize", CalcTextSize}, {"TextRows", TextRows},
 		{"Button", Button}, {"SmallButton", SmallButton}, {"InvisibleButton", InvisibleButton}, {"EdgeButton", EdgeButton},
 		{"Selectable", Selectable}, {"Checkbox", Checkbox}, {"SliderFloat", SliderFloat}, {"SliderInt", SliderInt},
 		{"ColorButton", ColorButton}, {"ColorPicker3", ColorPicker3}, {"ColorEdit3", ColorEdit3},
@@ -2068,7 +2152,7 @@ void register_ui_api(lua_State *L) {
 	for (const luaL_Reg* entry = fns; entry->name; ++entry) {
 		const std::string_view name(entry->name);
 		if (name == "ChatFontSize" || name == "ColorButton" || name == "ColorEdit3" || name == "ColorPicker3") continue;
-		const int requirement = name == "CalcTextSize" ? 1 : ContextOnly(name) ? 0 : 2;
+		const int requirement = (name == "CalcTextSize" || name == "TextRows") ? 1 : ContextOnly(name) ? 0 : 2;
 		lua_pushcfunction(L, entry->func);
 		lua_pushstring(L, entry->name);
 		lua_pushinteger(L, requirement);

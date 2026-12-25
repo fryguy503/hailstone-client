@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/path_utf8.h"
+#include "core/profile.h"
 #include "core/server_profile.h"
 #include "platform/local_time.h"
 #include "platform/process.h"
@@ -468,11 +469,22 @@ void console_line(std::string_view message) {
     std::fflush(stdout);
 }
 
+static core::profile::Severity severity(Level level) {
+    switch (level) {
+    case Level::Debug: return core::profile::Severity::Debug;
+    case Level::Info: return core::profile::Severity::Info;
+    case Level::Warn: return core::profile::Severity::Warning;
+    case Level::Error: break;
+    }
+    return core::profile::Severity::Error;
+}
+
 void write(Level level, std::string_view message) {
     if (level < g_level.load()) return;
     std::string escaped; // empty, so no allocation, unless the message has a control character
     message = escape_controls(message, escaped);
-    std::lock_guard lock(g_mutex);
+    core::profile::message(severity(level), message); // before the lock: it needs none
+    const core::profile::LockGuard lock(g_mutex, "wait for the log");
     char when[kStampSize];
     stamp(when);
     remember_line(when, tag(level), message);

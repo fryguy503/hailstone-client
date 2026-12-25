@@ -93,6 +93,17 @@ Navigator::Env navigator_env(NavigatorSources sources, const Config& config) {
         const WorldObjects* objects = src->objects();
         return conn && objects && door_reachable(*conn, *objects, id);
     };
+    nenv.ground_object = [src](std::uint32_t id) -> const game::GroundObject* {
+        net::GameConnection* conn = src->connection();
+        if (!conn) return nullptr;
+        for (const game::GroundObject& o : conn->ground_objects())
+            if (o.drop_id == id) return &o;
+        return nullptr;
+    };
+    nenv.click_object = [src](std::uint32_t id) {
+        net::GameConnection* conn = src->connection();
+        return conn && conn->click_object(id);
+    };
     nenv.door_in_way = [src](const glm::vec3& from, const glm::vec3& to) -> std::optional<std::uint8_t> {
         const WorldObjects* objects = src->objects();
         if (!objects) return std::nullopt;

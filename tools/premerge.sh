@@ -40,6 +40,10 @@ step "build ($build_dir, $jobs jobs)"
 if [ ! -f "$build_dir/CMakeCache.txt" ]; then
   cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 fi
+if grep -qiE '^HAILSTONE_TRACY:[A-Z]+=(ON|1|TRUE|YES|Y)$' "$build_dir/CMakeCache.txt"; then
+  echo "premerge: $build_dir is a Tracy build (HAILSTONE_TRACY=ON), not what ships: use another --build-dir" >&2
+  exit 1
+fi
 cmake --build "$build_dir" -j "$jobs"
 
 step "hailstone_tests"

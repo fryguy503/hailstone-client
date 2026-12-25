@@ -12,8 +12,26 @@
 #include "lighting.glsl"
 #include "preview_alpha.glsl"
 
+#ifdef HAILSTONE_PARTICLE_IMAGES
+// The Direct3D 12 module (render/d3d12/particle_pipelines.inc, cmake/D3D12Shaders.cmake): a fixed array of images and
+// one sampler, as shader model 5.1 takes them.
+layout(set = 0, binding = 0) uniform texture2D particle_images[HAILSTONE_PARTICLE_IMAGES];
+layout(set = 0, binding = 1) uniform sampler particle_sampler;
+#define PARTICLE_TEXTURE(i) sampler2D(particle_images[nonuniformEXT(i)], particle_sampler)
+#else
 layout(set = 0, binding = 0) uniform sampler2D textures[];
+#define PARTICLE_TEXTURE(i) textures[nonuniformEXT(i)]
+#endif
 layout(set = 1, binding = 2) uniform sampler2D scene_depth; // render/vk_context.h shadow_set: the depth copy
+
+// The scene's depth here is reverse Z; the Direct3D 12 module's (HAILSTONE_CONVENTIONAL_DEPTH) clears to 1 and tests
+// less or equal, so its fragment's depth is turned round first. scene_depth is reverse Z in both (the module's copy is
+// rhi_reverse.frag's).
+#ifdef HAILSTONE_CONVENTIONAL_DEPTH
+#define FRAGMENT_DEPTH (1.0 - gl_FragCoord.z)
+#else
+#define FRAGMENT_DEPTH gl_FragCoord.z
+#endif
 
 layout(push_constant) uniform Push {
     mat4 view_proj;
@@ -39,11 +57,11 @@ void main() {
     // unwrapped coordinates' gradients keep the seam from picking the smallest mip.
     bvec2 wrap = bvec2((v_texture & 0x40000000u) != 0u, (v_texture & 0x20000000u) != 0u);
     vec2 uv = mix(v_uv, fract(v_uv), vec2(wrap));
-    vec4 c = textureGrad(textures[nonuniformEXT(v_texture & 0x0fffffffu)], uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
+    vec4 c = textureGrad(PARTICLE_TEXTURE(v_texture & 0x0fffffffu), uv, dFdx(v_uv), dFdy(v_uv)) * v_color;
     if ((v_texture & 0x10000000u) != 0u) c.a *= 1.0 - smoothstep(0.0, 0.5, length(uv - 0.5));
     vec3 light = to_linear(c.rgb) * v_shade.rgb; // the scene target is linear
     if (pc.params.x < 0.5) {
-        o_color = vec4(light, c.a);
+        o_color = vec4(classic_output(light), c.a);
         if (pc.params.y > 0.5 && (v_texture & 0x80000000u) != 0u)
             o_color = preview_additive_particle(light * c.a);
 #ifdef HAILSTONE_SCENE_MOTION
@@ -54,7 +72,7 @@ void main() {
     // Soft where it meets the scene and as it nears the eye (reverse Z: view depth = y / (d + x)).
     float sd = texture(scene_depth, gl_FragCoord.xy * pc.screen.zw).r;
     float behind = sd > 0.0 ? pc.screen.y / (sd + pc.screen.x) : 1e6;
-    float own = pc.screen.y / (gl_FragCoord.z + pc.screen.x);
+    float own = pc.screen.y / (FRAGMENT_DEPTH + pc.screen.x);
     float soft = smoothstep(0.0, 1.0, clamp((behind - own) / v_shade.w, 0.0, 1.0)) *
                  clamp((own - 1.0) / max(v_shade.w, 1.0), 0.0, 1.0);
     if (pc.params.z > 0.5 && (v_texture & 0x80000000u) == 0u)

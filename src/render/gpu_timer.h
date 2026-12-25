@@ -36,4 +36,9 @@ struct GpuSection {
 void gpu_sections(std::span<const char* const> names, std::span<const std::uint64_t> ticks, float period_ns,
                   std::uint32_t valid_bits, std::vector<GpuSection>& out);
 
+// When each of `ticks` was, as nanoseconds on another clock that read `now_ns` when the GPU's counter read `now_tick`
+// (at or after every tick). Into `out`, as long as `ticks`.
+void gpu_times(std::span<const std::uint64_t> ticks, std::uint64_t now_tick, float period_ns, std::uint32_t valid_bits,
+               std::int64_t now_ns, std::span<std::int64_t> out);
+
 } // namespace hailstone::render

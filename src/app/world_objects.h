@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -30,7 +31,7 @@
 #include "render/rhi.h"
 
 namespace hailstone { class GameDir; }
-namespace hailstone::render { class Renderer; class PortableObjects; }
+namespace hailstone::render { class Renderer; class PortableObjects; struct PortableObjectsScene; }
 namespace hailstone::assets {
 class PfsArchive;
 struct Zone;
@@ -98,6 +99,18 @@ public:
     std::size_t visible_pending() const;
     void append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_projection, const glm::vec3& eye,
                 double seconds, bool modern = false);
+    // The renderer module draws them itself (rhi::kDrawsObjects, render/portable_objects.h): after append, give it
+    // finish_portable's rhi::Objects (null when none is drawn), the zone's lights set first with
+    // set_portable_zone_lights (it uploads their grid, on the frame's thread). finish_portable only plans, and may run
+    // on a worker beside the zone's, the characters' and the flora's (client_app_portable.cpp).
+    bool portable_draws_itself() const;
+    void set_portable_zone_lights(std::span<const assets::PointLight> zone_lights);
+    const render::rhi::Objects* finish_portable(const render::PortableObjectsScene& scene);
+    // After append, before finish_portable: the placed casters in a kept sun cascade's `view`, as a number that changes
+    // when they do (render::PortableObjects::shadow_signature).
+    std::uint64_t portable_shadow_signature(const render::Frustum& view, double seconds) const;
+    // After append: whether a placed caster stands in a lamp's reach (render::PortableObjects::in_lamp_reach).
+    bool portable_in_lamp_reach(const glm::vec3& light, float radius) const;
     // Appends flames on this frame's prepared doors, dropped items and placement ghosts.
     void prepared_fires(std::vector<assets::ZoneFire>& out) const;
     void prepare(const render::FrameInfo& frame, const glm::mat4* view_proj = nullptr);

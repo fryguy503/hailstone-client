@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "render/rhi.h"
@@ -21,6 +23,11 @@ public:
     ImGuiRenderer& operator=(const ImGuiRenderer&) = delete;
 
     void append(const ImDrawData& data, std::vector<render::rhi::Draw>& draws);
+    // Several draw lists' data in one upload (an append drops the last one's mesh), in turn: `part_ends[i]` the draws'
+    // count after part i's (the world's live overlays, the HUD, the live foreground: rhi::Hud's range). A null part
+    // adds nothing.
+    void append(std::span<const ImDrawData* const> parts, std::vector<render::rhi::Draw>& draws,
+                std::span<std::size_t> part_ends);
 
 private:
     void update(ImTextureData& texture);

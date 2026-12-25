@@ -19,6 +19,7 @@
 #include "core/ini_file.h"
 #include "core/log.h"
 #include "game/collision.h"
+#include "game/breath.h"
 #include "game/coords.h"
 #include "game/effect_hooks.h"
 #include "game/path_trail.h"
@@ -444,6 +445,19 @@ std::optional<glm::mat4> SpellParticles::point_world(const render::ActorRenderer
     glm::mat4 bone(1.0f);
     if (!bone_for(actors, id, sp.bone[static_cast<std::size_t>(point)], bone)) return std::nullopt;
     return bone * sp.local[static_cast<std::size_t>(point)];
+}
+
+std::optional<glm::mat4> SpellParticles::breath_mouth_world(const render::ActorRenderer* actors, std::uint32_t id) {
+    constexpr int kMouth = 9;
+    const auto point = point_world(actors, id, kMouth);
+    if (!point) return std::nullopt;
+    const assets::CharacterModel* model = model_for(actors, id, true);
+    const auto bone = model ? spell_points_.of(*model).bone[kMouth] : -1;
+    if (bone < 0 || static_cast<std::size_t>(bone) >= model->bone_names.size()) return point;
+    const std::string& name = model->bone_names[static_cast<std::size_t>(bone)];
+    const bool ini_z = name.size() >= 3 && sp_offsets_.get(name.substr(0, 3), "ZOffset").has_value();
+    const float drop = game::breath_mouth_drop(name, ini_z);
+    return drop == 0.0f ? *point : *point * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, drop));
 }
 
 std::optional<glm::mat4> SpellParticles::preview_point(const render::ActorDraw& draw, int point) {
@@ -1015,8 +1029,8 @@ void SpellParticles::update_viewer(int effect, const glm::vec3& position, double
 }
 
 void SpellParticles::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj,
-                            const glm::mat4& view, bool modern) {
-    if (portable_) portable_->append(draws, view_proj, view, particles_, modern);
+                            const glm::mat4& view, bool modern, render::PortableParticleFrame* frame) {
+    if (portable_) portable_->append(draws, view_proj, view, particles_, modern, {}, frame);
 }
 
 void SpellParticles::clear() {

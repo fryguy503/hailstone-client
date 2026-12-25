@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -13,10 +14,33 @@
 
 namespace hailstone::net {
 namespace {
+// Where read_catalog is, for the reason a list is refused: the entry (its number counts from 1) and, inside an
+// achievement, its component. An id is there once it has been read.
+struct CatalogPlace {
+    std::string_view kind;
+    std::size_t number = 0, total = 0, component = 0, components = 0;
+    unsigned component_type = 0;
+    std::optional<std::uint32_t> id, component_id;
+    void entry(std::string_view what, std::size_t index, std::size_t count) {
+        *this = {};
+        kind = what; number = index + 1; total = count;
+    }
+    std::string text() const {
+        if (kind.empty()) return {};
+        const auto with_id = [](const std::optional<std::uint32_t>& value) {
+            return value ? std::format(" (id {})", *value) : std::string();
+        };
+        auto result = std::format(" in {} {} of {}{}", kind, number, total, with_id(id));
+        if (component)
+            result += std::format(", type {} component {} of {}{}", component_type, component, components,
+                                  with_id(component_id));
+        return result;
+    }
+};
 struct CatalogBudget { std::size_t components = 0, associations = 0, children = 0, text = 0; };
 void count(std::size_t value, std::size_t maximum, std::size_t& used, const ByteReader& r, std::size_t minimum) {
     if (value > maximum - used || value > r.remaining() / minimum)
-        throw std::out_of_range("achievement count exceeds its bounds");
+        throw std::out_of_range(std::format("achievement count {} exceeds its bounds", value));
     used += value;
 }
 std::string string(ByteReader& r, std::size_t maximum, std::size_t& used, std::size_t total = 32u << 20) {
@@ -28,9 +52,20 @@ std::string string(ByteReader& r, std::size_t maximum, std::size_t& used, std::s
         value.push_back(static_cast<char>(c)); ++used;
     }
 }
+// A text of the list. Like RoF2 (0x7af9f0, 0x405ac0, which keep 4095 bytes), one that is too long is cut and the rest
+// of it stepped over; all texts together stay bounded.
+std::string list_text(ByteReader& r, std::size_t maximum, std::size_t& used, std::size_t total = 32u << 20) {
+    std::string value;
+    while (const auto c = r.le<std::uint8_t>()) {
+        if (value.size() == maximum) continue;
+        if (used == total) throw std::out_of_range("achievement texts exceed their bounds");
+        value.push_back(static_cast<char>(c)); ++used;
+    }
+    return value;
+}
 bool boolean(ByteReader& r) {
     const auto value = r.le<std::uint8_t>();
-    if (value > 1) throw std::out_of_range("invalid achievement boolean");
+    if (value > 1) throw std::out_of_range(std::format("achievement flag is {}, not 0 or 1", value));
     return value != 0;
 }
 AchievementStatus status(std::int16_t value) {
@@ -43,45 +78,46 @@ bool valid_player_name(std::string_view value) {
         return c >= 0x20 && c != 0x7f && c != '^' && c != '\'';
     });
 }
-void validate_categories(const AchievementCatalog& catalog) {
-    std::vector<std::uint8_t> color(catalog.categories.size());
-    std::vector<std::size_t> path;
-    for (std::size_t start = 0; start < catalog.categories.size(); ++start) {
-        auto current = start;
-        path.clear();
-        while (color[current] == 0) {
-            color[current] = 1; path.push_back(current);
-            const auto parent = catalog.categories[current].parent_id;
-            if (parent == kAchievementRootCategory) break;
-            const auto found = catalog.category_indices.find(parent);
-            if (found == catalog.category_indices.end()) throw std::out_of_range("missing achievement category parent");
-            current = found->second;
-            if (color[current] == 1) throw std::out_of_range("achievement category cycle");
-        }
-        for (const auto index : path) color[index] = 2;
+// Keeps of the categories what RoF2 shows. Its tree (0x60ece0, 0x60e9b0) starts at the categories without a parent and
+// follows the child ids, never the parent ids; an id is looked up as the first category that has it (0x405140), an
+// unknown one is passed over, and so is an achievement that is not in the list (0x402570, 0x60da30). Here a category is
+// in the tree once, at the highest place that names it, so a loop ends where RoF2 would follow it for ever; its parent
+// id is set to that place, and a category in no place goes. The achievements stay in the list either way.
+void keep_shown_categories(AchievementCatalog& catalog) {
+    auto& categories = catalog.categories;
+    std::vector<bool> placed(categories.size());
+    std::vector<std::size_t> pending;
+    for (std::size_t i = 0; i < categories.size(); ++i) {
+        const auto& category = categories[i];
+        // The root's own id cannot name a category: every category without a parent would be below it.
+        if (category.id == kAchievementRootCategory || category.parent_id != kAchievementRootCategory ||
+            catalog.category_indices.at(category.id) != i) continue;
+        placed[i] = true; pending.push_back(i);
     }
-    std::vector<bool> listed(catalog.categories.size());
-    for (const auto& category : catalog.categories) {
-        std::set<std::uint32_t> associated;
-        for (const auto& association : category.associations) {
-            if (!catalog.definition_indices.contains(association.achievement_id) ||
-                !associated.insert(association.achievement_id).second)
-                throw std::out_of_range("invalid achievement association");
-        }
-        for (const auto id : category.child_ids) {
+    for (std::size_t next = 0; next < pending.size(); ++next) {
+        auto& category = categories[pending[next]];
+        std::erase_if(category.child_ids, [&](std::uint32_t id) {
             const auto child = catalog.category_indices.find(id);
-            if (child == catalog.category_indices.end() || listed[child->second] ||
-                catalog.categories[child->second].parent_id != category.id)
-                throw std::out_of_range("invalid achievement category child");
-            listed[child->second] = true;
-        }
+            if (id == kAchievementRootCategory || child == catalog.category_indices.end() || placed[child->second])
+                return true;
+            placed[child->second] = true; pending.push_back(child->second);
+            categories[child->second].parent_id = category.id;
+            return false;
+        });
+        std::erase_if(category.associations, [&](const AchievementAssociation& association) {
+            return !catalog.definition_indices.contains(association.achievement_id);
+        });
     }
-    for (std::size_t i = 0; i < catalog.categories.size(); ++i)
-        if (catalog.categories[i].parent_id != kAchievementRootCategory && !listed[i])
-            throw std::out_of_range("unlisted achievement category child");
+    std::vector<AchievementCategory> kept;
+    catalog.category_indices.clear();
+    for (std::size_t i = 0; i < categories.size(); ++i) {
+        if (!placed[i]) continue;
+        catalog.category_indices.emplace(categories[i].id, kept.size());
+        kept.push_back(std::move(categories[i]));
+    }
+    categories = std::move(kept);
 }
-AchievementCatalog catalog_body(std::span<const std::byte> bytes) {
-    ByteReader r(bytes);
+AchievementCatalog read_catalog(ByteReader& r, CatalogPlace& place) {
     AchievementCatalog result;
     CatalogBudget budget;
     const auto categories = r.le<std::uint32_t>();
@@ -89,13 +125,13 @@ AchievementCatalog catalog_body(std::span<const std::byte> bytes) {
     result.categories.reserve(categories);
     for (std::uint32_t i = 0; i < categories; ++i) {
         AchievementCategory category;
-        category.id = r.le<std::uint32_t>(); category.parent_id = r.le<std::uint32_t>();
-        if (!category.id || category.id == kAchievementRootCategory ||
-            !result.category_indices.emplace(category.id, result.categories.size()).second)
-            throw std::out_of_range("invalid achievement category identity");
-        category.name = string(r, 4096, budget.text);
-        category.description = string(r, 16384, budget.text);
-        category.icon = string(r, 4096, budget.text);
+        place.entry("category", i, categories);
+        category.id = r.le<std::uint32_t>(); place.id = category.id;
+        category.parent_id = r.le<std::uint32_t>();
+        result.category_indices.emplace(category.id, result.categories.size()); // the first keeps the id
+        category.name = list_text(r, 4096, budget.text);
+        category.description = list_text(r, 16384, budget.text);
+        category.icon = list_text(r, 4096, budget.text);
         category.display_order = r.le<std::uint32_t>();
         const auto associations = r.le<std::uint32_t>();
         count(associations, kMaxAchievementAssociations, budget.associations, r, 9);
@@ -103,7 +139,7 @@ AchievementCatalog catalog_body(std::span<const std::byte> bytes) {
         for (std::uint32_t j = 0; j < associations; ++j) {
             AchievementAssociation association;
             association.achievement_id = r.le<std::uint32_t>();
-            association.text = string(r, 16384, budget.text);
+            association.text = list_text(r, 16384, budget.text);
             association.display_order = r.le<std::uint32_t>();
             category.associations.push_back(std::move(association));
         }
@@ -113,18 +149,21 @@ AchievementCatalog catalog_body(std::span<const std::byte> bytes) {
         for (std::uint32_t j = 0; j < children; ++j) category.child_ids.push_back(r.le<std::uint32_t>());
         result.categories.push_back(std::move(category));
     }
+    place = {};
     const auto definitions = r.le<std::uint32_t>();
     used = 0; count(definitions, kMaxAchievementDefinitions, used, r, 39);
     result.definitions.reserve(definitions);
     for (std::uint32_t i = 0; i < definitions; ++i) {
         AchievementDefinition definition;
-        definition.id = r.le<std::uint32_t>();
-        if (!result.definition_indices.emplace(definition.id, result.definitions.size()).second)
-            throw std::out_of_range("duplicate achievement identity");
-        definition.name = string(r, 4096, budget.text);
-        definition.description = string(r, 16384, budget.text);
+        place.entry("achievement", i, definitions);
+        definition.id = r.le<std::uint32_t>(); place.id = definition.id;
+        // Of two with one id both keep their place, which the state packets count by, and the first is found by the
+        // id (RoF2's 0x4026e0).
+        result.definition_indices.emplace(definition.id, result.definitions.size());
+        definition.name = list_text(r, 4096, budget.text);
+        definition.description = list_text(r, 16384, budget.text);
         definition.icon_id = r.le<std::uint32_t>();
-        definition.persistent = boolean(r); definition.version = r.le<std::uint32_t>();
+        definition.persistent = r.le<std::uint8_t>() != 0; definition.version = r.le<std::uint32_t>();
         std::size_t local_components = 0;
         for (std::uint8_t type = 0; type < 4; ++type) {
             const auto components = r.le<std::uint32_t>();
@@ -133,27 +172,72 @@ AchievementCatalog catalog_body(std::span<const std::byte> bytes) {
                 throw std::out_of_range("too many components in one achievement");
             local_components += components;
             definition.components[type].reserve(components);
+            place.component_type = type; place.components = components;
             for (std::uint32_t j = 0; j < components; ++j) {
                 AchievementComponent component;
-                component.id = r.le<std::uint32_t>(); component.type = r.le<std::uint8_t>();
-                if (component.type != type || !definition.component_indices[type].emplace(component.id, j).second)
-                    throw std::out_of_range("invalid achievement component identity");
+                place.component = j + 1; place.component_id.reset();
+                component.id = r.le<std::uint32_t>(); place.component_id = component.id;
+                r.skip(1); // its own type byte: RoF2 stores it, but the vector it is in decides (0x405ac0)
+                component.type = type;
+                // As with the achievements: both of one id keep their place, for the state's bits, and progress goes
+                // to the first in each vector (RoF2's 0x403020).
+                definition.component_indices[type].emplace(component.id, j);
                 component.required_count = r.le<std::uint32_t>();
-                component.name = string(r, 4096, budget.text);
-                component.description = string(r, 16384, budget.text);
+                component.name = list_text(r, 4096, budget.text);
+                component.description = list_text(r, 16384, budget.text);
                 component.display_order = r.le<std::uint8_t>();
                 definition.components[type].push_back(std::move(component));
             }
+            place.component = 0; place.component_id.reset();
         }
         definition.points = r.le<std::uint32_t>();
-        const auto reward = r.le<std::uint32_t>();
-        if (reward > 1) throw std::out_of_range("invalid achievement reward flag");
-        definition.has_reward = reward != 0;
+        definition.has_reward = r.le<std::uint32_t>() != 0;
         result.definitions.push_back(std::move(definition));
     }
+    place = {};
     if (!r.empty()) throw std::out_of_range("trailing achievement catalog bytes");
-    validate_categories(result);
     return result;
+}
+AchievementCatalog catalog_body(std::span<const std::byte> bytes) {
+    ByteReader r(bytes);
+    CatalogPlace place;
+    AchievementCatalog result;
+    try {
+        result = read_catalog(r, place);
+    } catch (const std::out_of_range& error) {
+        throw std::out_of_range(std::format("{}{}, byte {} of {}", error.what(), place.text(), r.position(), r.size()));
+    }
+    keep_shown_categories(result);
+    return result;
+}
+std::vector<std::byte> inflate_catalog(ByteReader& r) {
+    const auto size = r.le<std::uint32_t>();
+    if (size < 8 || size > kMaxAchievementCatalogBytes || r.empty())
+        throw std::out_of_range("invalid achievement inflate size");
+    const auto compressed = r.bytes(r.remaining());
+    // A forged size alone must not allocate tens of MiB. Grow only for bytes actually
+    // produced by the bounded inflater, and require exact input and output consumption.
+    std::vector<std::byte> inflated;
+    inflated.reserve(std::min<std::size_t>(size, 32768));
+    z_stream stream{};
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(compressed.data()));
+    stream.avail_in = static_cast<uInt>(compressed.size());
+    if (inflateInit(&stream) != Z_OK) throw std::out_of_range("cannot initialize achievement inflater");
+    struct End { z_stream* value; ~End() { inflateEnd(value); } } end{&stream};
+    std::array<std::byte, 32768> chunk{};
+    while (true) {
+        stream.next_out = reinterpret_cast<Bytef*>(chunk.data()); stream.avail_out = static_cast<uInt>(chunk.size());
+        const auto result = inflate(&stream, Z_NO_FLUSH);
+        const auto produced = chunk.size() - stream.avail_out;
+        if (produced > size - inflated.size()) throw std::out_of_range("achievement inflate exceeds declared size");
+        inflated.insert(inflated.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(produced));
+        if (result == Z_STREAM_END) break;
+        if (result != Z_OK || (produced == 0 && stream.avail_in == 0))
+            throw std::out_of_range("invalid achievement compressed stream");
+    }
+    if (stream.total_out != size || stream.avail_in != 0)
+        throw std::out_of_range("invalid achievement compressed stream");
+    return inflated;
 }
 AchievementState read_state(ByteReader& r, const AchievementDefinition& definition, bool counts) {
     AchievementState result;
@@ -215,36 +299,18 @@ const AchievementDefinition* AchievementCatalog::find(std::uint32_t id) const {
     const auto found = definition_indices.find(id);
     return found == definition_indices.end() ? nullptr : &definitions[found->second];
 }
-std::optional<AchievementCatalog> decode_achievement_catalog(const AppPacket& p) {
-    if (!packet(p, kOpAchievementDefinitions)) return std::nullopt;
-    return detail::decode_with(p, [](ByteReader& r) {
-        const auto size = r.le<std::uint32_t>();
-        if (size < 8 || size > kMaxAchievementCatalogBytes || r.empty())
-            throw std::out_of_range("invalid achievement inflate size");
-        const auto compressed = r.bytes(r.remaining());
-        // A forged size alone must not allocate tens of MiB. Grow only for bytes actually
-        // produced by the bounded inflater, and require exact input and output consumption.
-        std::vector<std::byte> inflated;
-        inflated.reserve(std::min<std::size_t>(size, 32768));
-        z_stream stream{};
-        stream.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(compressed.data()));
-        stream.avail_in = static_cast<uInt>(compressed.size());
-        if (inflateInit(&stream) != Z_OK) throw std::out_of_range("cannot initialize achievement inflater");
-        struct End { z_stream* value; ~End() { inflateEnd(value); } } end{&stream};
-        std::array<std::byte, 32768> chunk{};
-        while (true) {
-            stream.next_out = reinterpret_cast<Bytef*>(chunk.data()); stream.avail_out = static_cast<uInt>(chunk.size());
-            const auto result = inflate(&stream, Z_NO_FLUSH);
-            const auto produced = chunk.size() - stream.avail_out;
-            if (produced > size - inflated.size()) throw std::out_of_range("achievement inflate exceeds declared size");
-            inflated.insert(inflated.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(produced));
-            if (result == Z_STREAM_END) break;
-            if (result != Z_OK || (produced == 0 && stream.avail_in == 0))
-                throw std::out_of_range("invalid achievement compressed stream");
+std::optional<AchievementCatalog> decode_achievement_catalog(const AppPacket& p, std::string* reason) {
+    if (!packet(p, kOpAchievementDefinitions)) {
+        if (reason) *reason = "not an achievement list, or a larger packet than is read";
+        return std::nullopt;
+    }
+    return detail::decode_with(p, [&](ByteReader& r) {
+        try {
+            return catalog_body(inflate_catalog(r));
+        } catch (const std::exception& error) {
+            if (reason) *reason = error.what();
+            throw;
         }
-        if (stream.total_out != size || stream.avail_in != 0)
-            throw std::out_of_range("invalid achievement compressed stream");
-        return catalog_body(inflated);
     });
 }
 std::optional<AchievementPrimary> decode_achievement_primary(const AppPacket& p, const AchievementCatalog* catalog) {

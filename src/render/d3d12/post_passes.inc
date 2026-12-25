@@ -6,7 +6,7 @@ Srv Renderer::lookup(const unsigned char* bytes, UINT width, UINT height, UINT c
     for (std::size_t p = 0; p < rgba.size() / 4; ++p)
         std::copy_n(bytes + components * p, components, rgba.data() + p * 4);
     const std::uint8_t* pixels = rgba.data();
-    const auto handle = texture(width, height, &pixels, 1);
+    const auto handle = texture(kColor, width, height, &pixels, 1);
     auto view = views_->GetGPUDescriptorHandleForHeapStart();
     view.ptr += static_cast<UINT64>(resources_[static_cast<UINT>(handle.id)].size) * stride_;
     return view;
@@ -84,7 +84,7 @@ void Renderer::prepare_post(const Frame& frame) {
 }
 
 void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, Srv depth) {
-    auto* cmd = commands_.Get();
+    auto* cmd = list();
     auto& images = post_.images;
     const auto& e = *frame.effects;
     const UINT w = plan_.temporal ? frame.width : width_;
@@ -108,6 +108,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         filters_.draw(cmd, samples > 1 ? DepthCopyMs : DepthCopy, draw_to(ReverseZ, true),
                       width_, height_, 0u, depth);
         draw_to(ReverseZ, false);
+        gpu_mark("ambient occlusion depth");
         const auto reversed = images[ReverseZ].sample;
         if (p.flags & kAo) {
             const UINT image = half ? OcclusionHalf : Occlusion;
@@ -122,6 +123,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
                           ao, reversed, reversed);
             draw_to(image, false);
             occlusion = images[image].sample;
+            gpu_mark("ambient occlusion");
         }
         if (plan_.temporal && (p.flags & (kAo | kIndirect))) {
             struct PrepPush { float previous[16], depth[4], jitter[4], offset[4], sun[4]; };
@@ -132,6 +134,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
             filters_.draw(cmd, Prep, draw_to(Prepared, true), width_, height_, prep, lit, occlusion, reversed);
             draw_to(Prepared, false);
             lit = images[Prepared].sample;
+            gpu_mark("indirect light prepare");
         }
     }
     if (plan_.temporal) {
@@ -148,6 +151,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         post_.history = 1u - post_.history;
         post_.valid = true;
         lit = images[next].sample;
+        gpu_mark("temporal resolve");
     }
     if (plan_.bloom) {
         struct BloomPush {
@@ -167,6 +171,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         };
         for (UINT level = 0; level < 6; ++level) step(level, true);
         for (UINT level = 5; level-- > 0;) step(level, false);
+        gpu_mark("bloom");
     }
 
     const auto output = plan_.intermediate() ? draw_to(Graded, true) : slot.view;
@@ -197,6 +202,8 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         cmd->SetPipelineState(samples > 1 ? pipelines_.ms_post.Get() : pipelines_.post.Get());
         cmd->DrawInstanced(3, 1, 0, 0);
     }
+    // The modern post pass marches the sun shafts and the zone's fog over the full-size depth (HAILSTONE_SHAFT_MARCH).
+    gpu_mark("post (sun shafts, fog, grade)");
     if (!plan_.intermediate()) return;
     draw_to(Graded, false);
     auto source = images[Graded].sample;
@@ -220,6 +227,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
             draw_to(Blended, false);
             source = images[Blended].sample;
         }
+        gpu_mark("smaa");
     }
     if (plan_.upscale || plan_.sharpen) {
         struct FsrPush {
@@ -233,6 +241,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
             source = images[Upscaled].sample;
         }
         filters_.draw(cmd, Rcas, slot.view, frame.width, frame.height, push, source);
+        gpu_mark("upscale");
     }
     cmd->SetGraphicsRootSignature(pipelines_.root.Get());
 }

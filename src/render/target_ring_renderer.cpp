@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstring>
 
+#include "core/gpu_memory.h"
 #include "render/vk_util.h"
 #include "render/scene_shader.h"
 
@@ -35,6 +36,7 @@ static_assert(sizeof(GpuRing) == sizeof(rhi::Ring));
 } // namespace
 
 TargetRingRenderer::TargetRingRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : TargetRingRenderer(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = sizeof(GpuRing) * TargetRingBatch::kCapacity;

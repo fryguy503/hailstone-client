@@ -7,7 +7,7 @@
 // A light's shadow cube (zone_point_shadow.vert): each caster's distance from the light over its radius. Alpha-tested
 // geometry casts the shape of its texture; what is nearer the light than the near distance (its lamp) casts nothing.
 
-layout(set = 0, binding = 0) uniform sampler2D textures[];
+#include "zone_textures.glsl"
 
 layout(push_constant) uniform Push {
     uvec4 tex;
@@ -23,7 +23,7 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_light;
 
 void main() {
-    if (pc.params.x > 0.0 && texture(textures[nonuniformEXT(pc.tex.x)], v_uv).a < pc.params.x) discard;
+    if (pc.params.x > 0.0 && texture(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv).a < pc.params.x) discard;
     float dist = length(v_from_light);
     if (dist < pc.extra.y) discard;
     gl_FragDepth = dist / pc.slide.w;

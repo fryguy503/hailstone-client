@@ -12,6 +12,7 @@
 // Every vertex belongs to one node (0x36 vertex pieces) and is stored in that
 // node's space, so skinning is one bone matrix per vertex.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +44,7 @@
 #include "assets/texture.h"
 #include "assets/texture_overrides.h"
 #include "core/game_dir.h"
+#include "core/profile.h"
 #include "assets/wld.h"
 
 namespace hailstone { class GameDir; }
@@ -774,15 +776,32 @@ private:
 std::shared_ptr<const game::AppearanceData> load_appearance_data(const GameDir& game);
 
 namespace detail {
+inline constexpr int kMaxResourceLevel = 7;
 struct TrackLoc {
     const wld::WldFile* wld = nullptr;
     wld::TrackRef ref{};
     bool halves_long = false; // its archive's CharacterArchive::halves_long_tracks
+    // The resource levels the name has a definition at, one bit each.
+    std::uint8_t levels = 0;
 };
 struct FragmentLoc {
     const wld::WldFile* first = nullptr;
     wld::Ref ref = 0;
+    // The resource levels the name has a definition at, one bit each.
+    std::uint8_t levels = 0;
     const wld::Fragment* fragment() const { return first ? first->at(ref) : nullptr; }
+};
+static_assert(sizeof(void*) != 8 || (sizeof(TrackLoc) == 24 && sizeof(FragmentLoc) == 16));
+
+// A clip's code, "L01", or with a Luclin take's fourth letter, "C01A".
+struct ClipCode {
+    std::array<char, 4> letters{}; // the fourth is 0 for a code of three
+    ClipCode() = default;
+    explicit ClipCode(std::string_view code) {
+        std::copy_n(code.begin(), std::min(code.size(), letters.size()), letters.begin());
+    }
+    std::string_view view() const { return {letters.data(), letters[3] ? std::size_t{4} : std::size_t{3}}; }
+    bool operator==(const ClipCode&) const = default;
 };
 
 // CharacterLibrary's name tables over a list of archives, built archive by archive in load order (see
@@ -795,7 +814,7 @@ struct CharacterTables {
     // Every actor definition by WLD and code, not only the one found ("WOL" in wol_v2_chr.wld -> its actor).
     std::map<std::pair<const wld::WldFile*, std::string>, FragmentLoc> actor_wlds;
     // Bone track name -> clip codes that animate it ("HUMPE_TRACK" -> L01, P01 ...).
-    std::unordered_map<std::string, std::vector<std::string>> clips_by_bone;
+    std::unordered_map<std::string, std::vector<ClipCode>> clips_by_bone;
     std::unordered_map<std::string, std::size_t> files; // lower-case name -> archive index
     // "HUMHE01_DMSPRITEDEF" -> the mesh fragment.
     std::unordered_map<std::string, FragmentLoc> meshes;
@@ -806,9 +825,6 @@ struct CharacterTables {
     // these, as the graphics DLL's by-name material resources do; consulted only on a miss above.
     std::unordered_map<std::string, FragmentLoc> other_materials;
     std::unordered_map<std::string, FragmentLoc> luclin_parts; // "IT1012"
-    // The resource levels each name of actors, luclin_parts, meshes and tracks has a definition at (one bit each).
-    std::unordered_map<std::string, std::uint64_t> actor_levels, part_levels, mesh_levels;
-    std::unordered_map<std::string_view, std::uint64_t> track_levels;
 
     // Adds the archive at `index` of the library's list, at resource `level`. With `base`, these tables go on from
     // base's (base's archives come first and these hold only what the new archives add or change): a name takes
@@ -935,6 +951,19 @@ public:
     // Builds (and caches) a model; nullptr when the code has no skeletal
     // actor or the actor is malformed (logged once).
     std::shared_ptr<const CharacterModel> model(std::string_view code) const;
+    // Models built before a spawn asks for them (assets/models_ahead.h). build_ahead builds and caches one that is
+    // not here yet, without counting it as worn: model() does that when a spawn first asks. finish_ahead, once the
+    // zone's spawns have their models, lets go of those nobody asked for, except what the last zone had already
+    // (the shared cache drops that at the next zone change, as ever). The EQG store keeps
+    // those built new here longer: through the next zone change, to the one after.
+    void build_ahead(std::string_view code) const;
+    struct AheadUse {
+        std::size_t worn = 0;   // built ahead and worn
+        std::size_t unworn = 0; // built ahead and let go
+    };
+    AheadUse finish_ahead() const;
+    // The codes of the models handed out so far, sorted.
+    std::vector<std::string> worn_models() const;
     // Builds a model without the cache; throws std::runtime_error with the reason.
     CharacterModel build(std::string_view code) const;
 
@@ -964,8 +993,9 @@ public:
     bool shares(const void* p) const;
     // Thread safety: every call that reads or fills a cache (this library's, the shared cache, the EQG and
     // model-archive stores) holds this mutex, the others read only what the constructor made. So a library may be
-    // used from several threads (render::ActorRenderer dresses on a worker thread), one such call at a time. The
-    // libraries CharacterArchiveCache makes share one, as they share the caches and stores.
+    // used from several threads (render::ActorRenderer dresses on worker threads), one such call at a time. read_file
+    // and the texture calls hold it only to find the file: unpacking and decoding run side by side. The libraries
+    // CharacterArchiveCache makes share one, as they share the caches and stores.
     void set_mutex(std::shared_ptr<std::recursive_mutex> m) { mutex_ = std::move(m); }
     // The appearance tables (hero's forge, customization, NPC tints); may be null.
     void set_appearance_data(std::shared_ptr<const game::AppearanceData> data) { appearance_ = std::move(data); }
@@ -1074,10 +1104,14 @@ private:
         CharacterLookups::Names lookups;
     };
     std::shared_ptr<std::recursive_mutex> mutex_ = std::make_shared<std::recursive_mutex>(); // set_mutex
-    using Lock = std::lock_guard<std::recursive_mutex>;
+    struct Lock : core::profile::LockGuard<std::recursive_mutex> {
+        explicit Lock(std::recursive_mutex& mutex) : LockGuard(mutex, "wait for the character library") {}
+    };
+    enum class Ahead : std::uint8_t { No, Unworn, Worn }; // whether build_ahead made it, and a spawn asked since
     struct CachedModel {
         std::shared_ptr<const CharacterModel> value;
         CharacterLookups::Names lookups;
+        Ahead ahead = Ahead::No;
         // Maximum origin distance and stretch per bone. Built under the library lock on first equipment.
         std::vector<glm::vec2> reach{};
     };
@@ -1202,6 +1236,11 @@ public:
     explicit CharacterArchiveCache(bool luclin) : luclin_(luclin) {}
     // The global archives (loaded on first use) plus the zone's own.
     std::shared_ptr<const CharacterLibrary> library_for_zone(const GameDir& game, std::string_view zone);
+    // Makes the next zone's library before its load asks for it (the last zone must be let go first: its renderer
+    // asks its library what it may keep). library_for_zone hands it out once, for that zone; for another one it is
+    // dropped and the library made as ever.
+    std::shared_ptr<const CharacterLibrary> prepare(const GameDir& game, std::string_view zone);
+    void drop_prepared();
     // Load the Luclin player models (set before the first library_for_zone).
     void set_luclin(bool on) { luclin_ = on; }
     // Forgets the global archives, so the next library_for_zone reads them again (the game files' layers changed:
@@ -1209,6 +1248,9 @@ public:
     void clear() { *this = CharacterArchiveCache{luclin_}; }
 
 private:
+    std::shared_ptr<const CharacterLibrary> make_library(const GameDir& game, std::string_view zone);
+    std::shared_ptr<const CharacterLibrary> prepared_;
+    std::string prepared_zone_; // lower case
     std::shared_ptr<const CharacterArchiveIndex> globals_;
     std::shared_ptr<std::recursive_mutex> mutex_; // the libraries' (CharacterLibrary::set_mutex)
     std::shared_ptr<EqgCharacterStore> eqg_;

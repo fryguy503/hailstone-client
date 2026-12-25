@@ -16,6 +16,7 @@
 #include "platform/paths.h"
 #include "platform/window.h"
 #include "render/actor_capacity.h"
+#include "render/actor_palette.h"
 #include "render/actor_renderer.h"
 #include "render/flora_renderer.h"
 #include "render/particle_renderer.h"
@@ -175,39 +176,39 @@ TEST_CASE("Actor resources leave room for other pools and grow previews only on 
 }
 
 TEST_CASE("Actor bone overflow keeps focus and visible actors before shadow-only work in stable draw order") {
-    using R = render::ActorRenderer;
-    using P = R::PosePriority;
-    std::array<R::PoseJob, 4> jobs{{
+    using R = render::ActorPalette;
+    using P = R::Priority;
+    std::array<R::Job, 4> jobs{{
         {0, nullptr, 0, 3, false, P::Shadow},
         {1, nullptr, 0, 4, false, P::Visible},
         {2, nullptr, 0, 3, false, P::Focus},
         {3, nullptr, 0, 1, false, P::Visible},
     }};
-    CHECK(R::fit_poses(jobs, 11) == 11);
+    CHECK(R::fit(jobs, 11) == 11);
     CHECK(jobs[0].first == 0);
     CHECK(jobs[3].first == 10);
-    CHECK(R::fit_poses(jobs, 8) == 8);
+    CHECK(R::fit(jobs, 8) == 8);
     CHECK(jobs[0].first == 8);
     CHECK(jobs[1].first == 3);
     CHECK(jobs[2].first == 0);
     CHECK(jobs[3].first == 7);
-    CHECK(R::fit_poses(jobs, 4) == 4);
+    CHECK(R::fit(jobs, 4) == 4);
     CHECK(jobs[1].first == 4);
     CHECK(jobs[2].first == 0);
     CHECK(jobs[3].first == 3);
     for (std::size_t i = 0; i < jobs.size(); ++i) CHECK(jobs[i].actor == i);
 
-    std::array<R::PoseJob, 4> crowded{{
+    std::array<R::Job, 4> crowded{{
         {0, nullptr, 0, 1, false, P::Shadow},
         {1, nullptr, 0, 1, false, P::Equipment},
         {2, nullptr, 0, 1, false, P::Visible},
         {3, nullptr, 0, 1, false, P::Focus},
     }};
-    CHECK(R::fit_poses(crowded, 2) == 2);
+    CHECK(R::fit(crowded, 2) == 2);
     CHECK(crowded[1].first == 2); // only the all-clips equipment bound touched the view
     CHECK(crowded[2].first == 1);
     CHECK(crowded[3].first == 0);
-    CHECK(R::fit_poses(crowded, 3) == 3);
+    CHECK(R::fit(crowded, 3) == 3);
     CHECK(crowded[1].first == 2);
     CHECK(crowded[0].first == 3);
 }

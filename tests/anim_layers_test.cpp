@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <span>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -12,6 +13,7 @@
 #include "game/animation_types.h"
 #include "game/world_state.h"
 #include "render/actor_layers.h"
+#include "render/actor_palette.h"
 #include "render/actor_renderer.h"
 #include "render/corpse_pose.h"
 
@@ -1137,7 +1139,7 @@ TEST_CASE("Actor posing on the workers writes each instance's bones into its own
         actors[i].scale = 1.0f + 0.1f * static_cast<float>(i);
     }
     // As prepare plans them: each its slice, one after another, in the actors' order.
-    auto plan = [&](std::vector<render::ActorRenderer::PoseJob>& jobs) {
+    auto plan = [&](std::vector<render::ActorPalette::Job>& jobs) {
         jobs.clear();
         std::uint32_t used = 0;
         for (std::size_t i = 0; i < actors.size(); ++i) {
@@ -1150,7 +1152,7 @@ TEST_CASE("Actor posing on the workers writes each instance's bones into its own
         return used;
     };
     // The one-by-one pose each slice must hold.
-    auto expected = [&](const render::ActorRenderer::PoseJob& job) {
+    auto expected = [&](const render::ActorPalette::Job& job) {
         std::vector<assets::BonePose> local, previous;
         std::vector<glm::mat4> world;
         render::ActorRenderer::pose_bones(actors[job.actor], local, previous, world);
@@ -1164,9 +1166,9 @@ TEST_CASE("Actor posing on the workers writes each instance's bones into its own
         CAPTURE(workers);
         core::WorkerPool pool(workers);
         core::set_workers(&pool);
-        std::vector<render::ActorRenderer::PoseJob> jobs;
+        std::vector<render::ActorPalette::Job> jobs;
         std::vector<glm::mat4> bones(plan(jobs), untouched);
-        render::ActorRenderer::pose_instances(actors, jobs, bones);
+        render::ActorPalette::pose(actors, jobs, bones);
         core::set_workers(nullptr);
         for (const auto& job : jobs) {
             CAPTURE(job.actor);
@@ -1182,24 +1184,82 @@ TEST_CASE("Actor posing on the workers writes each instance's bones into its own
         }
     }
     // A lower animation rate still follows the spawn's movement on every frame.
-    std::vector<render::ActorRenderer::PoseJob> single{{0, &plain, 0, 3, false}};
+    std::vector<render::ActorPalette::Job> single{{0, &plain, 0, 3, false}};
     std::vector<glm::mat4> local(3), moved(3);
     single.front().local_cache = local.data();
-    render::ActorRenderer::pose_instances(actors, single, moved);
+    render::ActorPalette::pose(actors, single, moved);
     REQUIRE(single.front().posed);
     actors[0].position.x += 10.0f;
     auto want = expected(single.front());
     single.front().reuse = true;
-    render::ActorRenderer::pose_instances(actors, single, moved);
+    render::ActorPalette::pose(actors, single, moved);
     REQUIRE(single.front().posed);
     for (std::size_t b = 0; b < moved.size(); ++b) CHECK(near_mat(moved[b], want[b]));
 
     // A slice past the end of the frame's bones is not written.
-    std::vector<render::ActorRenderer::PoseJob> past{{0, &plain, 2, 3, true}};
+    std::vector<render::ActorPalette::Job> past{{0, &plain, 2, 3, true}};
     std::vector<glm::mat4> small(4, untouched);
-    render::ActorRenderer::pose_instances(actors, past, small);
+    render::ActorPalette::pose(actors, past, small);
     CHECK_FALSE(past[0].posed);
     for (const auto& m : small) CHECK(m == untouched);
+}
+
+TEST_CASE("Actor palette: the budget, the failures and the last frame's bones beside this frame's") {
+    PoseFixture f;
+    assets::CharacterMesh plain;
+    std::vector<render::ActorDraw> actors(3);
+    for (std::size_t i = 0; i < actors.size(); ++i) {
+        actors[i].model = &f.model;
+        actors[i].clip = &f.clip;
+        actors[i].position = {10.0f * static_cast<float>(i), 0.0f, 0.0f};
+        actors[i].motion_key = i + 1;
+    }
+    using Palette = render::ActorPalette;
+    Palette palette;
+    std::vector<std::size_t> rejected, failed, posed;
+    const auto frame = [&](std::uint64_t serial, bool crowd) {
+        rejected.clear();
+        failed.clear();
+        posed.clear();
+        palette.begin_frame(true, serial);
+        palette.add(0, &plain, 3, Palette::Priority::Visible);
+        // A crowd: the focus takes the whole budget (and, planned for more bones than it makes, is not posed), so the
+        // shadow-only one is left out.
+        if (crowd) palette.add(1, &plain, Palette::kMaxBones - 3, Palette::Priority::Focus);
+        palette.add(2, &plain, 3, Palette::Priority::Shadow);
+        const auto used = palette.fit([&](const Palette::Job& job) { rejected.push_back(job.actor); });
+        palette.pose(actors, [&](const Palette::Job& job, std::span<const glm::mat4> bones) {
+            CHECK(bones.size() == job.count);
+            posed.push_back(job.actor);
+        }, [&](const Palette::Job& job) { failed.push_back(job.actor); });
+        return used;
+    };
+    CHECK(frame(1, false) == 6);
+    CHECK((posed == std::vector<std::size_t>{0, 2}));
+    REQUIRE(palette.bones().size() == 6);
+    // New: the last frame's are this frame's.
+    REQUIRE(palette.previous().size() == 6);
+    for (std::size_t b = 0; b < 6; ++b) CHECK(palette.previous()[b] == palette.bones()[b]);
+    const std::vector<glm::mat4> first(palette.bones().begin(), palette.bones().end());
+    actors[0].position.x += 1.0f;
+    actors[2].position.x += 1.0f;
+    CHECK(frame(2, false) == 6);
+    for (std::size_t b = 0; b < 6; ++b) {
+        CHECK(palette.previous()[b] == first[b]);
+        CHECK_FALSE(palette.bones()[b] == first[b]); // moved
+    }
+    // A replaced spawn starts again from its own bones, though it moved.
+    actors[0].position.x += 1.0f;
+    palette.forget(1);
+    CHECK(frame(3, false) == 6);
+    for (std::size_t b = 0; b < 3; ++b) CHECK(palette.previous()[b] == palette.bones()[b]);
+    CHECK((frame(4, true) == Palette::kMaxBones));
+    CHECK((rejected == std::vector<std::size_t>{2}));
+    CHECK((failed == std::vector<std::size_t>{1}));
+    CHECK((posed == std::vector<std::size_t>{0}));
+    // Without the motion the last frame's are not kept.
+    palette.begin_frame(false, 5);
+    CHECK(palette.previous().empty());
 }
 
 TEST_CASE("A drawn actor's bones are posed once and kept until the pose is marked stale") {

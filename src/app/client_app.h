@@ -76,6 +76,7 @@ struct ClientOptions {
     // The updater (app/updater.h): on for a player's own run (main.cpp: no viewer, no test frames or screenshot),
     // and what update_at_start found (a rolled-back update), for the login screen.
     bool updates = false;
+    bool addons = false; // add-ons and the server list are fetched (docs/addons.md): with updates, and in a browser
     std::string update_note;
     bool box_child = false; // started by a box set's first window (app/updater.h kBoxChildArg): no updates here
                             // nor the focus taken as it opens; with --account it reports its state (core/box_status.h)

@@ -100,9 +100,18 @@ ShadowCascades fit_shadow_cascades(const ShadowCamera& camera, const glm::vec3& 
 // The cascades kept between frames (docs/graphics.md "Culling: kept sun cascades"). A map is drawn again when what it
 // shows changes: the camera reads past the scissor it was drawn in, its casters changed, or the light turned far
 // enough to move a shadow (the farthest cascade: turned at all, at its interval). While something in it moves (busy)
-// it is drawn every kShadowCascadeInterval[c] frames, the two far ones on different frames. In between the shaders
-// read the map with the view it was drawn with, so the map and its view agree.
+// it is drawn every kShadowCascadeInterval[c] frames, the two far ones on different frames. While only plants sway it
+// is drawn every kShadowSwayInterval[c] frames in calm air, kShadowStormInterval[c] from kShadowStrongWind on, counted
+// in seconds so lower frame rates keep the same steps (never more than those values). In between the shaders read the
+// map with the view it was drawn with, so the map and its view agree.
 inline constexpr std::array<std::uint32_t, kShadowCascades> kShadowCascadeInterval{1, 1, 2, 4};
+// How often a cascade is drawn while only plants sway in it: in calm air, and from kShadowStrongWind on.
+inline constexpr std::array<std::uint32_t, kShadowCascades> kShadowSwayInterval{2, 4, 8, 16};
+inline constexpr std::array<std::uint32_t, kShadowCascades> kShadowStormInterval{1, 2, 4, 8};
+inline constexpr float kShadowStrongWind = 0.5f; // SceneLighting::wind.z; calm is 0.3, a full storm 1
+inline constexpr float kShadowSwayReferenceFps = 144.0f; // the sway intervals are in frames at this rate
+// The frame time is averaged over this many frames before the sway intervals are scaled by it.
+inline constexpr std::uint32_t kShadowFrameAverage = 30;
 // The far cascades' views are this much wider than their slices: room for the camera to move or turn a little.
 inline constexpr std::array<float, kShadowCascades> kShadowCascadePadding{0.0f, 0.0f, 0.08f, 0.08f};
 // The cascades without padding (their texels stay as they are) have that room in their scissor alone while nothing
@@ -116,10 +125,14 @@ inline constexpr std::uint32_t kShadowKeepFrames = 240;  // a map is not older, 
 // kShadowSunStep texels.
 float shadow_sun_step(float texel_world, const glm::vec3& to_light);
 
+// What moves in a cascade's kept view: nothing, only plants swaying in the wind, or something busy (an animated part,
+// a character where they are not drawn apart, a changed object, or a crowd that does not fit). The strongest counts.
+enum class ShadowMotion : std::uint8_t { None, Sway, Busy };
+
 // What stands in a cascade's kept view.
 struct ShadowCasters {
-    bool busy = false;       // something in it moves
-    std::uint64_t still = 0; // a number that changes when what stands in it does
+    ShadowMotion motion = ShadowMotion::None; // what moves in it
+    std::uint64_t still = 0;                  // a number that changes when what stands in it does
 };
 
 // Whether what stands in a cascade's kept view has settled: busy for kShadowSettleFrames frames from a change, so a
@@ -157,7 +170,7 @@ public:
     // The padding for this frame's fit_shadow_cascades: kShadowCascadePadding when keeping, else none.
     const std::array<float, kShadowCascades>& padding() const;
     // The room for this frame's fit_shadow_cascades: kShadowKeepRoom for a kept cascade without padding that is not
-    // busy.
+    // busy (a swaying one included).
     std::array<float, kShadowCascades> room(const std::array<ShadowCasters, kShadowCascades>& casters) const;
     void set_enabled(bool on);
     bool enabled() const { return enabled_; }
@@ -170,10 +183,12 @@ public:
 
     // Given this frame's fitted cascades (fitted with padding() and room()), the cascades to draw, a bit each; the
     // ones not drawn get the views and scissors their maps were drawn with. `contents`: what the maps show
-    // (cover_contents' zone, shadow map and abandoned frames); a change draws them all. `casters`: what stands in each
-    // kept_view.
+    // (cover_contents' zone, shadow map and abandoned frames); a change draws them all. `casters`: what stands and
+    // moves in each kept_view. `wind`: this frame's strength (SceneLighting::wind.z), which sets a swaying cascade's
+    // pace. `frame_dt`: this frame's seconds, averaged for that pace; zero or less leaves the average as it was.
     std::uint32_t plan(ShadowCascades& fitted, const glm::vec3& to_light, std::uint32_t map_size,
-                       std::uint64_t contents, const std::array<ShadowCasters, kShadowCascades>& casters = {});
+                       std::uint64_t contents, const std::array<ShadowCasters, kShadowCascades>& casters = {},
+                       float wind = 0.0f, float frame_dt = 0.0f);
     // What stands in a cascade that plan() chose to draw, worked out with its new kept_view.
     void note_drawn(std::uint32_t c, const ShadowCasters& casters) { held_[c] = casters; }
     // No shadows drawn this frame: every cascade is drawn afresh next time.
@@ -192,6 +207,7 @@ private:
     std::array<ShadowRect, kShadowCascades> scissor_{};
     std::array<std::uint64_t, kShadowCascades> drawn_{};
     std::array<ShadowCasters, kShadowCascades> held_{}; // what each map was drawn with
+    float frame_seconds_ = 0.0f; // frame time averaged over kShadowFrameAverage frames, for the sway intervals
     ShadowRedrawCounts redraws_;
 };
 

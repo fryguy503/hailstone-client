@@ -110,7 +110,13 @@ void MappedFile::read(std::size_t offset, std::span<std::byte> out) const {
 #if !defined(_WIN32)
     ensure_guard();
 #endif
+#if defined(__EMSCRIPTEN__)
+    // Mapping a file would copy all of it into memory here, so the "view" is an open file, read where it is asked for.
+    const int fd = static_cast<int>(reinterpret_cast<std::intptr_t>(view_)) - 1;
+    if (::pread(fd, out.data(), out.size(), static_cast<off_t>(offset)) != static_cast<ssize_t>(out.size()))
+#else
     if (!guarded_copy(out.data(), view_bytes_ + offset, out.size()))
+#endif
         throw std::runtime_error("a mapped file could not be read (truncated by another program, or a read error)");
 }
 
@@ -160,7 +166,11 @@ void MappedFile::reset() noexcept {
     }
 #else
     if (view_ != nullptr) {
+#if defined(__EMSCRIPTEN__)
+        ::close(static_cast<int>(reinterpret_cast<std::intptr_t>(view_)) - 1);
+#else
         ::munmap(view_, size_);
+#endif
         view_ = nullptr;
         view_bytes_ = nullptr;
     }
@@ -222,6 +232,12 @@ MappedFile MappedFile::open(const std::filesystem::path& path) {
         throw std::runtime_error("cannot map " + path.string());
     }
     const std::size_t size = static_cast<std::size_t>(st.st_size);
+#if defined(__EMSCRIPTEN__)
+    MappedFile held;
+    held.view_ = reinterpret_cast<void*>(static_cast<std::intptr_t>(fd) + 1); // read() and reset()
+    held.size_ = size;
+    return held;
+#else
     void* view = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (view == MAP_FAILED) {
         ::close(fd);
@@ -234,6 +250,7 @@ MappedFile MappedFile::open(const std::filesystem::path& path) {
     out.view_ = view;
     out.size_ = size;
     return out;
+#endif
 #endif
 }
 

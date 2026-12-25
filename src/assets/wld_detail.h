@@ -60,6 +60,7 @@ struct DetailBatch {
     std::size_t layer = 0;
     glm::vec4 box{0.0f};
     std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> triangles; // each one's number in the mesh (its place in Mesh::indices over 3)
 };
 
 // The detail batches of material slot `material` of a region mesh, as 0x10019780 builds them. A single detail is

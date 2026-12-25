@@ -22,8 +22,8 @@ struct GpuFallbacks {
     // Host-visible memory as non-coherent: VMA is shown every memory type without HOST_COHERENT, so it aligns
     // host-visible allocations to nonCoherentAtomSize and every vmaFlushAllocation calls vkFlushMappedMemoryRanges.
     bool non_coherent = false;
-    // Shadow maps in D16_UNORM, as a GPU without linearly filtered D32_SFLOAT has them.
-    bool shadow_d16 = false;
+    // Shadow maps in D32_SFLOAT, as a GPU without linearly filtered D16_UNORM has them.
+    bool shadow_d32 = false;
     bool no_bc = false;                   // DeviceCaps::bc_textures off: BC textures decoded to RGBA8 on the CPU
     bool no_mip_blit = false;             // DeviceCaps::srgb_mip_blit off: mips built on the CPU
     bool no_update_after_bind = false;    // DeviceCaps::update_after_bind off: the texture arrays' plain limits
@@ -31,7 +31,7 @@ struct GpuFallbacks {
     bool no_shading_rate = false;         // DeviceCaps::shading_rate off: the zone's light in its colour pass
 
     bool any() const {
-        return depth_stencil || depth_d24 || non_coherent || shadow_d16 || no_bc || no_mip_blit ||
+        return depth_stencil || depth_d24 || non_coherent || shadow_d32 || no_bc || no_mip_blit ||
                no_update_after_bind || no_independent_blend || no_shading_rate;
     }
 };
@@ -41,7 +41,7 @@ struct GpuFallbackParse {
     std::vector<std::string> unknown; // words that name no fallback, to be logged
 };
 
-// The setting's words, separated by commas or spaces: depth-stencil, depth-d24, non-coherent, shadow-d16, no-bc,
+// The setting's words, separated by commas or spaces: depth-stencil, depth-d24, non-coherent, shadow-d32, no-bc,
 // no-mip-blit, no-update-after-bind, no-independent-blend, no-shading-rate, or all (every one but depth-d24, which
 // most desktop GPUs lack).
 GpuFallbackParse parse_gpu_fallbacks(std::string_view text);
@@ -65,6 +65,14 @@ struct DepthChoice {
 DepthChoice choose_depth_format(const std::array<bool, 3>& usable, const GpuFallbacks& forced);
 
 std::string_view depth_candidate_name(DepthCandidate format);
+
+// The shadow map formats in VkContext's order of preference.
+enum class ShadowCandidate : std::uint8_t { D16, D32 };
+inline constexpr std::array<ShadowCandidate, 2> kShadowCandidates{ShadowCandidate::D16, ShadowCandidate::D32};
+
+// The shadow format from which of kShadowCandidates the GPU can attach, sample and filter linearly (`usable`, in
+// that order). A forced shadow-d32 takes D32 where the GPU has it.
+ShadowCandidate choose_shadow_format(const std::array<bool, 2>& usable, const GpuFallbacks& forced);
 
 // A memory type's property flags as VMA is shown them: HOST_COHERENT (Vulkan's 0x4) dropped under non_coherent.
 inline constexpr std::uint32_t kHostCoherentBit = 0x4;

@@ -8,7 +8,10 @@
 #include "core/atomic_file.h"
 #include "core/log.h"
 #include "core/path_utf8.h"
+#include "core/profile.h"
+#include "core/program_thread.h"
 #include "platform/process.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::core {
 
@@ -16,13 +19,33 @@ namespace {
 constexpr std::size_t kFileBuffer = 64 * 1024;
 constexpr std::size_t kMaxOpenFiles = 8;
 // A save that failed (a full disk, a file another program holds) is tried again after 2, 4, 8 and 16 s, then given
-// up with a warning; a newer text for the path starts over.
-constexpr int kMaxAttempts = 5;
+// up with a warning (Retries::Few) or tried once a minute (UntilSaved); a newer text for the path starts over.
+constexpr int kQuickAttempts = 5;
+constexpr std::chrono::seconds kSlowRetry{60};
+
+std::chrono::seconds retry_wait(int attempts) {
+    return attempts < kQuickAttempts ? std::chrono::seconds(1 << attempts) : kSlowRetry;
+}
+
+// nullopt: the disk does not say (no right to look, a read error).
+std::optional<FileStamp> stamp_of(const std::filesystem::path& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::file_type type = fs::status(path, ec).type();
+    if (type == fs::file_type::none || type == fs::file_type::unknown) return std::nullopt;
+    FileStamp stamp;
+    if (type != fs::file_type::regular) return stamp;
+    stamp.exists = true;
+    stamp.size = fs::file_size(path, ec);
+    if (!ec) stamp.mtime = fs::last_write_time(path, ec);
+    return ec ? std::nullopt : std::optional(stamp);
+}
 
 std::size_t text_hash(std::string_view text) { return std::hash<std::string_view>{}(text); }
 
-// The thread that started the program (taken before main runs): the frame's.
-const std::thread::id g_program_thread = std::this_thread::get_id();
+constexpr const char* kQueueWait = "wait for the file writer's queue"; // zones (core/profile.h)
+constexpr const char* kFileWait = "wait for a file being written";
+
 std::mutex g_frame_writes_mutex;
 FrameThreadWrites g_frame_writes;
 std::vector<std::string> g_frame_writes_named; // the files already named in the log
@@ -30,7 +53,7 @@ constexpr std::size_t kNamedLimit = 64;
 } // namespace
 
 void note_file_write(const std::filesystem::path& path) {
-    if (std::this_thread::get_id() != g_program_thread) return;
+    if (!on_program_thread()) return;
     const std::string name = path_utf8(path);
     bool first = false;
     {
@@ -58,7 +81,7 @@ void FileWriter::CloseFile::operator()(std::FILE* f) const noexcept {
 FileWriter::FileWriter(std::chrono::milliseconds append_interval) : append_interval_(append_interval) {
     thread_ = std::thread([this] { run_thread(); });
     {
-        std::lock_guard lock(mutex_);
+        const profile::LockGuard lock(mutex_, kQueueWait);
         thread_id_ = thread_.get_id();
     }
     reader_ = std::thread([this] { run_reader(); });
@@ -72,21 +95,22 @@ void FileWriter::stop() {
     // The reader first: a read may wait for a save (settle), never a save for a read.
     stop_reader();
     {
-        std::lock_guard lock(mutex_);
+        const profile::LockGuard lock(mutex_, kQueueWait);
         if (!thread_.joinable()) return;
         stop_ = true;
     }
+    const profile::Zone timed("wait for the file writer");
     wake_.notify_all();
     thread_.join();
 }
 
 bool FileWriter::stopped() const {
-    std::lock_guard lock(mutex_);
+    const profile::LockGuard lock(mutex_, kQueueWait);
     return stopped_;
 }
 
 bool FileWriter::on_file_thread() const {
-    std::lock_guard lock(mutex_);
+    const profile::LockGuard lock(mutex_, kQueueWait);
     return std::this_thread::get_id() == thread_id_;
 }
 
@@ -96,7 +120,7 @@ bool FileWriter::on_reader_thread() const {
 }
 
 FileWriter::Stats FileWriter::stats() const {
-    std::lock_guard lock(mutex_);
+    const profile::LockGuard lock(mutex_, kQueueWait);
     return stats_;
 }
 
@@ -136,7 +160,7 @@ bool FileWriter::queued_replace_locked(const std::filesystem::path& path) const 
 }
 
 void FileWriter::set_read_only_folder(const std::filesystem::path& folder) {
-    std::lock_guard lock(mutex_);
+    const profile::LockGuard lock(mutex_, kQueueWait);
     read_only_folder_ = folder.empty() ? std::filesystem::path() : folder.lexically_normal();
     refused_logged_.clear();
     if (!folder.empty()) log::info("file: {} is read only here (another process writes it)", path_utf8(folder));
@@ -161,12 +185,12 @@ bool FileWriter::refused_locked(const std::filesystem::path& path) {
 void FileWriter::append(const std::filesystem::path& path, std::string text) {
     if (text.empty()) return;
     {
-        std::unique_lock lock(mutex_);
+        auto lock = profile::unique_lock(mutex_, kQueueWait);
         if (refused_locked(path)) return;
         if (stopped_) {
             stats_.appended += text.size();
             lock.unlock();
-            std::lock_guard file_lock(file_mutex_);
+            const profile::LockGuard file_lock(file_mutex_, kFileWait);
             do_append(path, text);
             flush_open_files();
             return;
@@ -186,10 +210,10 @@ void FileWriter::append(const std::filesystem::path& path, std::string text) {
 
 void FileWriter::close(const std::filesystem::path& path) {
     {
-        std::unique_lock lock(mutex_);
+        auto lock = profile::unique_lock(mutex_, kQueueWait);
         if (stopped_) {
             lock.unlock();
-            std::lock_guard file_lock(file_mutex_);
+            const profile::LockGuard file_lock(file_mutex_, kFileWait);
             do_close(path);
             return;
         }
@@ -199,22 +223,22 @@ void FileWriter::close(const std::filesystem::path& path) {
     wake_.notify_all();
 }
 
-void FileWriter::replace(const std::filesystem::path& path, std::string text) {
+bool FileWriter::replace(const std::filesystem::path& path, std::string text, Retries retries) {
     {
-        std::unique_lock lock(mutex_);
-        if (refused_locked(path)) return;
+        auto lock = profile::unique_lock(mutex_, kQueueWait);
+        if (refused_locked(path)) return false;
         // A newer text supersedes one waiting for a retry.
         std::erase_if(failed_, [&](const Failed& f) { return f.path == path; });
         if (stopped_) {
             lock.unlock();
             Job job{Kind::Replace, path, std::move(text), {}, 0};
-            bool ok;
+            SaveState result;
             {
-                std::lock_guard file_lock(file_mutex_);
-                ok = do_replace(job.path, job.text);
+                const profile::LockGuard file_lock(file_mutex_, kFileWait);
+                result = try_replace(job);
             }
-            finish_replace(job, ok);
-            return;
+            finish_replace(job, result);
+            return result == SaveState::Done;
         }
         // Lines appended to the file before go in first (the new text replaces them with the file).
         if (std::any_of(staged_.begin(), staged_.end(), [&](const Staged& s) { return s.path == path; }))
@@ -225,32 +249,36 @@ void FileWriter::replace(const std::filesystem::path& path, std::string text) {
         if (it != queue_.rend() && it->kind == Kind::Replace) {
             it->text = std::move(text);
             it->attempt = 0;
+            it->before.reset(); // (it may have been a retry: this is a first try)
+            it->retries = retries;
             ++stats_.coalesced;
-            return;
+            return true;
         }
-        push_locked({Kind::Replace, path, std::move(text), {}, 0});
+        Job job{Kind::Replace, path, std::move(text), {}, 0};
+        job.retries = retries;
+        push_locked(std::move(job));
     }
     wake_.notify_all();
+    return true;
 }
 
 bool FileWriter::replace_now(const std::filesystem::path& path, std::string text) {
     {
-        std::unique_lock lock(mutex_);
+        auto lock = profile::unique_lock(mutex_, kQueueWait);
         if (refused_locked(path)) return false;
         if (!stopped_ && std::this_thread::get_id() != thread_id_) {
             lock.unlock();
-            replace(path, std::move(text));
-            return flush(path);
+            return replace(path, std::move(text)) && flush(path);
         }
         std::erase_if(failed_, [&](const Failed& f) { return f.path == path; });
     }
     bool ok;
     {
-        std::lock_guard file_lock(file_mutex_);
+        const profile::LockGuard file_lock(file_mutex_, kFileWait);
         ok = do_replace(path, text);
     }
     if (!ok) {
-        std::lock_guard lock(mutex_);
+        const profile::LockGuard lock(mutex_, kQueueWait);
         ++stats_.failed;
     }
     return ok;
@@ -258,7 +286,7 @@ bool FileWriter::replace_now(const std::filesystem::path& path, std::string text
 
 void FileWriter::post(const std::filesystem::path& path, std::function<void()> job) {
     {
-        std::unique_lock lock(mutex_);
+        auto lock = profile::unique_lock(mutex_, kQueueWait);
         if (!path.empty() && refused_locked(path)) return;
         ++stats_.jobs;
         if (stopped_) {
@@ -273,7 +301,7 @@ void FileWriter::post(const std::filesystem::path& path, std::function<void()> j
 
 void FileWriter::post_read(std::function<void()> job) {
     {
-        std::lock_guard lock(mutex_);
+        const profile::LockGuard lock(mutex_, kQueueWait);
         ++stats_.reads;
     }
     {
@@ -289,20 +317,24 @@ void FileWriter::post_read(std::function<void()> job) {
 }
 
 void FileWriter::flush() {
-    std::unique_lock lock(mutex_);
+    auto lock = profile::unique_lock(mutex_, kQueueWait);
     if (stopped_ || std::this_thread::get_id() == thread_id_) return;
     promote_staged_locked();
     const std::uint64_t target = queued_;
+    if (done_ < target) ++stats_.waits;
     flush_now_ = true;
     wake_.notify_all();
+    const profile::Zone timed("wait for the file writer");
     done_cv_.wait(lock, [&] { return done_ >= target || stopped_; });
 }
 
 bool FileWriter::flush(const std::filesystem::path& path) {
-    std::unique_lock lock(mutex_);
+    auto lock = profile::unique_lock(mutex_, kQueueWait);
     if (!stopped_ && std::this_thread::get_id() != thread_id_) {
         promote_staged_locked(path); // (its lines only: the other files' wait out their interval)
         if (const std::uint64_t target = last_job_locked(path)) {
+            if (done_ < target) ++stats_.waits;
+            const profile::Zone timed("wait for the file writer");
             wake_.notify_all();
             done_cv_.wait(lock, [&] { return done_ >= target || stopped_; });
         }
@@ -310,36 +342,55 @@ bool FileWriter::flush(const std::filesystem::path& path) {
     return std::none_of(failed_.begin(), failed_.end(), [&](const Failed& f) { return f.path == path; });
 }
 
+FileWriter::SaveState FileWriter::save_state(const std::filesystem::path& path) const {
+    const profile::LockGuard lock(mutex_, kQueueWait);
+    if (last_job_locked(path) > done_) return SaveState::Waiting;
+    const auto it = std::find_if(failed_.begin(), failed_.end(), [&](const Failed& f) { return f.path == path; });
+    return it == failed_.end() ? SaveState::Done : it->state;
+}
+
 void FileWriter::settle(const std::filesystem::path& path) { (void)flush(path); }
 
 std::optional<std::string> FileWriter::queued_text(const std::filesystem::path& path) const {
-    std::lock_guard lock(mutex_);
+    const profile::LockGuard lock(mutex_, kQueueWait);
     if (stopped_ || std::this_thread::get_id() == thread_id_) return std::nullopt;
-    if (std::any_of(busy_.begin(), busy_.end(), [&](const Busy& b) { return b.path == path; }) ||
+    // (busy_ stays until the thread's whole batch is done: a save in it that has just failed is known already)
+    if (std::any_of(busy_.begin(), busy_.end(), [&](const Busy& b) { return b.path == path && b.id > done_; }) ||
         std::any_of(staged_.begin(), staged_.end(), [&](const Staged& s) { return s.path == path; }))
         return std::nullopt;
     const Job* last = nullptr;
     for (const Job& j : queue_)
         if (j.kind != Kind::Close && j.path == path) last = &j;
-    if (!last || last->kind != Kind::Replace) return std::nullopt;
-    return last->text;
+    if (last) return last->kind == Kind::Replace ? std::optional(last->text) : std::nullopt;
+    const auto failed = std::find_if(failed_.begin(), failed_.end(), [&](const Failed& f) { return f.path == path; });
+    if (failed == failed_.end() || failed->state != SaveState::Retrying) return std::nullopt;
+    return failed->text;
 }
 
 // ---------------------------------------------------------------- the thread
 
-void FileWriter::run_thread() {
-    std::unique_lock lock(mutex_);
-    for (;;) {
-        const auto now = Clock::now();
-        if (!staged_.empty() && (stop_ || flush_now_ || now >= append_due_)) promote_staged_locked();
-        for (auto it = failed_.begin(); it != failed_.end();) {
-            if (!it->given_up && (stop_ || now >= it->retry_at) && !queued_replace_locked(it->path)) {
-                push_locked({Kind::Replace, std::move(it->path), std::move(it->text), {}, it->attempt});
-                it = failed_.erase(it);
-            } else {
-                ++it;
-            }
+void FileWriter::requeue_failed_locked(bool all) {
+    const auto now = Clock::now();
+    for (auto it = failed_.begin(); it != failed_.end();) {
+        const bool due = it->state == SaveState::Retrying && (all || now >= it->retry_at);
+        if (!due || queued_replace_locked(it->path)) {
+            ++it;
+            continue;
         }
+        Job job{Kind::Replace, std::move(it->path), std::move(it->text), {}, it->attempt};
+        job.retries = it->retries;
+        job.before = it->before;
+        push_locked(std::move(job));
+        it = failed_.erase(it);
+    }
+}
+
+void FileWriter::run_thread() {
+    platform::name_thread("file writer");
+    auto lock = profile::unique_lock(mutex_, kQueueWait);
+    for (;;) {
+        if (!staged_.empty() && (stop_ || flush_now_ || Clock::now() >= append_due_)) promote_staged_locked();
+        requeue_failed_locked(stop_);
         flush_now_ = false;
         rearm_ = false;
         if (!queue_.empty()) {
@@ -361,20 +412,21 @@ void FileWriter::run_thread() {
         auto deadline = Clock::time_point::max();
         if (!staged_.empty()) deadline = std::min(deadline, append_due_);
         for (const Failed& f : failed_)
-            if (!f.given_up) deadline = std::min(deadline, f.retry_at);
+            if (f.state == SaveState::Retrying) deadline = std::min(deadline, f.retry_at);
         auto ready = [&] { return stop_ || flush_now_ || rearm_ || !queue_.empty(); };
         if (deadline == Clock::time_point::max()) wake_.wait(lock, ready);
         else wake_.wait_until(lock, deadline, ready);
     }
     done_cv_.notify_all();
     lock.unlock();
-    std::lock_guard file_lock(file_mutex_);
+    const profile::LockGuard file_lock(file_mutex_, kFileWait);
     close_all_files();
 }
 
 // The reader: read jobs in the order handed over, apart from the writes. Drained at stop, so no future the frame
 // polls is left without its result.
 void FileWriter::run_reader() {
+    platform::name_thread("file reader");
     std::vector<std::function<void()>> batch;
     std::unique_lock lock(read_mutex_);
     for (;;) {
@@ -407,7 +459,7 @@ void FileWriter::process(std::vector<Job>& jobs) {
     bool appended = false;
     auto mark_done = [this](std::uint64_t id) {
         {
-            std::lock_guard lock(mutex_);
+            const profile::LockGuard lock(mutex_, kQueueWait);
             done_ = id;
         }
         done_cv_.notify_all();
@@ -418,26 +470,26 @@ void FileWriter::process(std::vector<Job>& jobs) {
             do_run(job.fn);
             break;
         case Kind::Replace: {
-            bool ok;
+            SaveState result;
             {
-                std::lock_guard file_lock(file_mutex_);
-                ok = do_replace(job.path, job.text);
+                const profile::LockGuard file_lock(file_mutex_, kFileWait);
+                result = try_replace(job);
             }
-            finish_replace(job, ok);
+            finish_replace(job, result);
             break;
         }
         case Kind::Append: {
-            std::lock_guard file_lock(file_mutex_);
+            const profile::LockGuard file_lock(file_mutex_, kFileWait);
             do_append(job.path, job.text);
             appended = true;
             {
-                std::lock_guard lock(mutex_);
+                const profile::LockGuard lock(mutex_, kQueueWait);
                 stats_.appended += job.text.size();
             }
             break;
         }
         case Kind::Close: {
-            std::lock_guard file_lock(file_mutex_);
+            const profile::LockGuard file_lock(file_mutex_, kFileWait);
             do_close(job.path);
             break;
         }
@@ -446,7 +498,7 @@ void FileWriter::process(std::vector<Job>& jobs) {
     }
     if (appended) {
         {
-            std::lock_guard file_lock(file_mutex_);
+            const profile::LockGuard file_lock(file_mutex_, kFileWait);
             flush_open_files();
         }
         mark_done(jobs.back().id);
@@ -454,6 +506,7 @@ void FileWriter::process(std::vector<Job>& jobs) {
 }
 
 void FileWriter::do_run(const std::function<void()>& fn) {
+    const profile::Zone timed("file job");
     try {
         if (fn) fn();
     } catch (const std::exception& e) {
@@ -463,9 +516,26 @@ void FileWriter::do_run(const std::function<void()>& fn) {
     }
 }
 
+// A retry brings a text from before. When the file has changed since the first try (another client, another program,
+// lines appended here), what it holds is newer and stays. A file that is gone is no newer text: it is saved again.
+// Where the first try could not look at the file, the first look after it counts.
+FileWriter::SaveState FileWriter::try_replace(Job& job) {
+    do_close(job.path); // (lines appended and not flushed yet count)
+    const auto now = stamp_of(job.path);
+    if (!now && job.attempt > 0) return SaveState::Retrying; // (it may be newer: not written blindly)
+    if (!job.before) {
+        job.before = now;
+    } else if (now && now->exists && *now != *job.before) {
+        const auto held = read_text_file(job.path);
+        return held && *held == job.text ? SaveState::Done : SaveState::Overtaken;
+    }
+    return do_replace(job.path, job.text) ? SaveState::Done : SaveState::Retrying;
+}
+
 // The file already holding `text` is not written again: by what this writer last saved there (when its size and time
 // are still the same), else by reading it, which costs far less than a synced save.
 bool FileWriter::do_replace(const std::filesystem::path& path, const std::string& text) {
+    const profile::Zone timed("save file");
     namespace fs = std::filesystem;
     // An append file open on the path would go on writing to the replaced file (POSIX) or block the rename
     // (Windows): closed first; the next append opens the new one.
@@ -488,7 +558,7 @@ bool FileWriter::do_replace(const std::filesystem::path& path, const std::string
             it->hash = hash;
             it->size = size;
             it->mtime = ec ? fs::file_time_type{} : mtime;
-            std::lock_guard lock(mutex_);
+            const profile::LockGuard lock(mutex_, kQueueWait);
             ++stats_.unchanged;
             return true;
         }
@@ -499,29 +569,33 @@ bool FileWriter::do_replace(const std::filesystem::path& path, const std::string
     it->size = text.size();
     it->mtime = fs::last_write_time(path, ec);
     if (ec) it->mtime = {};
-    std::lock_guard lock(mutex_);
+    const profile::LockGuard lock(mutex_, kQueueWait);
     ++stats_.replaced;
     return true;
 }
 
-void FileWriter::finish_replace(Job& job, bool ok) {
-    std::lock_guard lock(mutex_);
+void FileWriter::finish_replace(Job& job, SaveState result) {
+    const profile::LockGuard lock(mutex_, kQueueWait);
     // Two snapshots can now share a batch. Never retry the earlier one over the later one.
     std::erase_if(failed_, [&](const Failed& f) { return f.path == job.path; });
-    if (ok) return;
-    ++stats_.failed;
+    if (result == SaveState::Done) return;
+    if (result == SaveState::Retrying) ++stats_.failed;
     if (queued_replace_locked(job.path)) return; // a newer text is on its way
-    Failed f{std::move(job.path), std::move(job.text), job.attempt + 1, {}, false};
-    if (stop_ || stopped_ || f.attempt >= kMaxAttempts) {
-        f.given_up = true;
+    Failed f{std::move(job.path), std::move(job.text), job.attempt + 1, job.retries, job.before, result, {}};
+    if (result == SaveState::Overtaken) {
+        log::warn("did not save {}: it has changed since the save that failed, and stays as it is", path_utf8(f.path));
+    } else if (stop_ || stopped_ || (f.retries == Retries::Few && f.attempt >= kQuickAttempts)) {
+        f.state = SaveState::Lost;
         log::warn("gave up saving {}", path_utf8(f.path));
     } else {
-        f.retry_at = Clock::now() + std::chrono::seconds(1 << f.attempt);
+        f.retry_at = Clock::now() + retry_wait(f.attempt);
     }
+    if (f.state != SaveState::Retrying) f.text = {};
     failed_.push_back(std::move(f));
 }
 
 void FileWriter::do_append(const std::filesystem::path& path, const std::string& text) {
+    const profile::Zone timed("append to file");
     auto it = std::find_if(open_.begin(), open_.end(), [&](const OpenFile& o) { return o.path == path; });
     if (it == open_.end() || !it->file || std::ferror(it->file.get())) {
         // (A file that failed is opened again: the folder may have gone, or the disk filled.)
@@ -544,6 +618,7 @@ void FileWriter::do_close(const std::filesystem::path& path) {
 }
 
 void FileWriter::flush_open_files() {
+    const profile::Zone timed("flush files");
     for (OpenFile& o : open_)
         if (o.file) std::fflush(o.file.get());
 }
@@ -553,17 +628,25 @@ void FileWriter::close_all_files() { open_.clear(); }
 // ---------------------------------------------------------------- tests
 
 std::FILE* FileWriter::stream_for_test(const std::filesystem::path& path) {
-    std::lock_guard file_lock(file_mutex_);
+    const profile::LockGuard file_lock(file_mutex_, kFileWait);
     auto it = std::find_if(open_.begin(), open_.end(), [&](const OpenFile& o) { return o.path == path; });
     return it == open_.end() ? nullptr : it->file.get();
 }
 
 void FileWriter::fail_for_test(const std::filesystem::path& path) {
-    std::lock_guard file_lock(file_mutex_);
+    const profile::LockGuard file_lock(file_mutex_, kFileWait);
     auto it = std::find_if(open_.begin(), open_.end(), [&](const OpenFile& o) { return o.path == path; });
     if (it == open_.end()) return;
     it->file.reset(platform::open_c_file(path, "rb"));
     if (it->file) std::fputc('x', it->file.get());
+}
+
+void FileWriter::retry_for_test() {
+    {
+        const profile::LockGuard lock(mutex_, kQueueWait);
+        requeue_failed_locked(true);
+    }
+    flush();
 }
 
 FileWriter& file_writer() {

@@ -2629,6 +2629,10 @@ Spell eligibility, visibility and targeting use property membership. The item wi
 the set's first member property found in CEverQuest::GetBodyTypeDesc's order (@0x515660, via 0x5159b0); an unknown
 set is eqstr 2455. Without the file or the string, it names the raw ID.
 
+For bane damage on an item or augment, the item window names the target race the same way as `/who`. Playable races
+use the client's names. Other races use `dbstr_us.txt` type 11, including server overrides. A missing name or
+`UNKNOWN RACE` falls back to the client's name for that race, then to `Race <id>` if no name is available.
+
 #### AFK
 
 The zone owns the idle and AFK timers.

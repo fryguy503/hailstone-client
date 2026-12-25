@@ -20,6 +20,9 @@
 ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode keycode, SDL_Scancode scancode);
 
 #include "core/log.h"
+#if defined(__EMSCRIPTEN__)
+#include "platform/web/web_clipboard.h"
+#endif
 #include "platform/window.h"
 #include "render/scene_services.h"
 #include "render/vk_context.h"
@@ -292,24 +295,31 @@ struct ImGuiLayer::LiveOverlays {
         }
     }
 
-    void draw(SceneImGui& backend, ImDrawList& list, const render::FrameInfo& frame) {
-        if (list.VtxBuffer.empty()) return;
+    // `list` alone as draw data, in `out`; false when it has nothing to draw.
+    bool fill(ImDrawData& out, ImDrawList& list) {
+        if (list.VtxBuffer.empty()) return false;
         const auto& viewport = *ImGui::GetMainViewport();
-        data.Clear();
-        data.Valid = true;
-        data.DisplayPos = viewport.Pos;
-        data.DisplaySize = viewport.Size;
-        data.FramebufferScale = viewport.FramebufferScale;
+        out.Clear();
+        out.Valid = true;
+        out.DisplayPos = viewport.Pos;
+        out.DisplaySize = viewport.Size;
+        out.FramebufferScale = viewport.FramebufferScale;
         // A frame that kept the HUD can draw overlays before EndFrame publishes the backend's texture list.
         // Use the live atlas list so the backend sees both newly grown pages and pages removed by NewFrame, and the
         // registered user textures (a headless box's fonts, app/box_remote_draw.h), which the draw guard
         // (ui/imgui_draw_texture.h) draws only when they are in the list.
         textures = ImGui::GetIO().Fonts->TexList;
         for (ImTextureData* t : ImGui::GetCurrentContext()->UserTextures) textures.push_back(t);
-        data.Textures = &textures;
-        data.AddDrawList(&list);
-        backend.draw(data, frame);
+        out.Textures = &textures;
+        out.AddDrawList(&list);
+        return true;
     }
+
+    void draw(SceneImGui& backend, ImDrawList& list, const render::FrameInfo& frame) {
+        if (fill(data, list)) backend.draw(data, frame);
+    }
+
+    ImDrawData foreground_data; // the module's: the world's list in `data`, the foreground's here (one upload)
 };
 
 // Each at the UI font's size (a chat tab pushes it at its chat font's). A file the rasteriser cannot parse has no
@@ -483,6 +493,17 @@ void ImGuiLayer::init(const ImGuiLayerDesc& desc) {
     const bool sdl = vulkan_ ? ImGui_ImplSDL3_InitForVulkan(window_.sdl_window())
                              : ImGui_ImplSDL3_InitForOther(window_.sdl_window());
     if (!sdl) throw std::runtime_error("ImGui SDL3 initialisation failed");
+#if defined(__EMSCRIPTEN__)
+    platform::start_web_clipboard();
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        platform::set_web_clipboard(text);
+    };
+    ImGui::GetPlatformIO().Platform_GetClipboardTextFn = [](ImGuiContext*) {
+        static std::string text; // ImGui reads it before the next call
+        text = platform::web_clipboard();
+        return text.c_str();
+    };
+#endif
     window_.set_event_listener([this](const SDL_Event& ev) {
         if (!offered_to_takers(ev)) ImGui_ImplSDL3_ProcessEvent(&ev);
         switch (ev.type) {
@@ -890,7 +911,7 @@ std::string ImGuiLayer::debug_state() const {
 }
 
 void ImGuiLayer::start_live_overlays(bool cached) {
-    live_overlays_active_ = cached && vulkan_ != nullptr;
+    live_overlays_active_ = cached && (vulkan_ != nullptr || portable_ != nullptr);
     if (!live_overlays_active_) return;
     if (!live_overlays_) live_overlays_ = std::make_unique<LiveOverlays>();
     live_overlays_->reset();
@@ -935,11 +956,27 @@ void ImGuiLayer::render(const render::FrameInfo& frame, bool cached) {
     live_overlays_->draw(*vulkan_->backend, live_overlays_->foreground, frame);
 }
 
-void ImGuiLayer::render(std::vector<render::rhi::Draw>& draws) {
+render::rhi::Hud ImGuiLayer::render(std::vector<render::rhi::Draw>& draws, bool cached) {
     if (!portable_) throw std::logic_error("Portable ImGui renderer is not attached");
     const bool draw = frame_open_ && visibility_.finish_frame(true);
     frame_open_ = false;
-    if (draw) portable_->append(*ImGui::GetDrawData(), draws);
+    ImDrawData* data = draw ? ImGui::GetDrawData() : nullptr;
+    if (!cached || !live_overlays_active_) {
+        if (data) portable_->append(*data, draws);
+        return {};
+    }
+    // As the Vulkan path draws a kept HUD (render(frame, cached)): the world's live overlays, the HUD when it is
+    // painted (the module keeps it, rhi::Hud), the live foreground; one upload.
+    auto& live = *live_overlays_;
+    const ImDrawData* parts[] = {live.fill(live.data, live.world) ? &live.data : nullptr, data,
+                                 live.fill(live.foreground_data, live.foreground) ? &live.foreground_data : nullptr};
+    std::size_t ends[3]{};
+    portable_->append(parts, draws, ends);
+    render::rhi::Hud hud;
+    hud.mode = data ? render::rhi::kHudRepaint : render::rhi::kHudReuse;
+    hud.first = static_cast<std::uint32_t>(ends[0]);
+    hud.count = data ? static_cast<std::uint32_t>(ends[1] - ends[0]) : 0u;
+    return hud;
 }
 
 void ImGuiLayer::end_frame_without_render() {

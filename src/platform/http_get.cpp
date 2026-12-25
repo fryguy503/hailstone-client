@@ -1,4 +1,7 @@
+#ifndef __EMSCRIPTEN__ // a browser asks the gateway: platform/web/web_http.cpp
+
 #include "platform/http_get.h"
+#include "platform/thread_name.h"
 
 #include <algorithm>
 #include <string_view>
@@ -95,6 +98,7 @@ public:
     Request(HINTERNET h, const std::function<bool()>& cancelled) : h_(h), cancelled_(cancelled) {
         if (!h_ || !cancelled_) return;
         thread_ = std::thread([this] {
+            name_thread("http");
             std::unique_lock lock(mutex_);
             while (!finished_) {
                 if (!stop_ && cancelled_()) stop_ = true;
@@ -566,3 +570,5 @@ HttpGetResult http_get(const std::string& url, const HttpGetOptions& options,
 #endif
 
 } // namespace hailstone::platform
+
+#endif // __EMSCRIPTEN__

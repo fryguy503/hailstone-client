@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/profile.h"
+
 namespace hailstone::core::frame_sections {
 
 using Entry = std::pair<const char*, float>; // a name with static storage, milliseconds
@@ -21,6 +23,7 @@ std::vector<Entry>& current();
 
 // Adds `ms` to the section `name` (the same name twice in a frame adds up).
 inline void add(const char* name, float ms) {
+    profile::plot(name, ms);
     for (auto& e : current())
         if (e.first == name) {
             e.second += ms;
@@ -104,7 +107,7 @@ inline const char* named(std::string_view prefix, std::string_view name, std::st
 // Charges the time from its making to its end to `name` (null: nothing); code left by an exception is timed too.
 class Timed {
 public:
-    explicit Timed(const char* name) : name_(name) {
+    explicit Timed(const char* name) : zone_(name), name_(name) {
         if (name_) start_ = std::chrono::steady_clock::now();
     }
     ~Timed() {
@@ -114,20 +117,44 @@ public:
     Timed& operator=(const Timed&) = delete;
 
 private:
+    [[no_unique_address]] profile::Zone zone_; // the same on a profiler's timeline
     const char* name_;
     std::chrono::steady_clock::time_point start_{};
 };
 
 // Times a run of code in laps: mark(name) charges the time since the last mark (or the Lap's start) to `name`.
+//
+// On a profiler's timeline a lap is a block only when its name is told at its start: to the constructor, as mark's
+// `next`, or to begin() where a condition decides what comes next. That name changes no time and no section. Blocks
+// nest with the zones round them: a function that makes a zone and then marks a caller's Lap needs that Lap without an
+// open block when it is called, and leaves it so.
 class Lap {
 public:
+    Lap() = default;
+    explicit Lap(const char* first) { block_.next(first); }
+    // The block from here to the next mark or begin, which end it; null: none.
+    void begin(const char* name) {
+        block_.end();
+        if (name) block_.next(name);
+    }
+    // As a new Lap: the time since the last mark is nobody's.
+    void restart() {
+        block_.end();
+        last_ = std::chrono::steady_clock::now();
+    }
     void mark(const char* name) {
+        block_.end();
         auto now = std::chrono::steady_clock::now();
         add(name, std::chrono::duration<float, std::milli>(now - last_).count());
         last_ = now;
     }
+    void mark(const char* name, const char* next) {
+        mark(name);
+        block_.next(next);
+    }
 
 private:
+    [[no_unique_address]] profile::Steps block_;
     std::chrono::steady_clock::time_point last_ = std::chrono::steady_clock::now();
 };
 

@@ -269,6 +269,7 @@ void GameConnection::finish_content_sync() {
         !zone_reentry_) {
         status_ = "Entering the world as " + world_entry_request_->name;
         send_world(encode(*world_entry_request_));
+        hand_over(world_session_.get());
     }
     // A notice that came meanwhile names a version the transfer did not reach: one more, on the same stream.
     const auto notice = std::exchange(content_notice_, std::nullopt);

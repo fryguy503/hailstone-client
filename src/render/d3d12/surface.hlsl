@@ -92,6 +92,7 @@ SamplerState linearClamp : register(s2);
 float3 readMirror(float2 uv) { return mirrorTarget.SampleLevel(linearClamp, uv, 0).rgb; }
 #define HAILSTONE_MIRROR_COVERAGE
 float4 readCoveredMirror(float2 uv) { return mirrorTarget.SampleLevel(linearClamp, uv, 0); }
+float readCloudShade(float2 uv) { return cloudShade.SampleLevel(linearClamp, uv, 0).r; }
 float3 readScene(float2 uv) { return sceneTarget.SampleLevel(linearClamp, uv, 0).rgb; }
 float3 readWaterAverage() { return tex.SampleLevel(repeatSampler, float2(0.5, 0.5), 14.0).rgb; }
 #ifdef HAILSTONE_WATER_CAPTURE
@@ -172,8 +173,14 @@ float4 surfaceCutout(SurfacePixel p, out uint coverage : SV_Coverage) : SV_Targe
 }
 // Evaluate PortableFx's two-texel ramp directly. The shared shader still
 // owns the shape, light, animation and haze of both procedural passes.
+// In the water's reflection (surface 27, PortableEffects::compose) a flame is cut at the water and holds a quarter of
+// its light, as the module's zone mirror holds it (zone_mirror.frag) for zone.frag to read back four times over.
 float4 firePixel(SurfacePixel p) : SV_Target {
-    return shadeFx(float4(p.uv * 2.0 - 0.5, 0, 1), p.tint, p.world, p.normalSky, 11.0);
+    bool mirror = p.kind > 16.0;
+    if (mirror && p.world.z < env[6].x) discard;
+    float4 color = shadeFx(float4(p.uv * 2.0 - 0.5, 0, 1), p.tint, p.world, p.normalSky, 11.0);
+    if (mirror) color.rgb *= 0.25;
+    return color;
 }
 float4 spellPixel(SurfacePixel p) : SV_Target {
     return shadeFx(float4(p.uv * 2.0 - 0.5, 0, 1), p.tint, p.world, p.normalSky, 12.0);

@@ -86,6 +86,23 @@ TEST_CASE("graphics apply: what Apply can do") {
     CHECK(app::graphics_apply_state(running, running, true) == GraphicsApply::None);
 }
 
+TEST_CASE("graphics apply: a renderer module applies what it takes, not ray-traced light or an upscaler add-on") {
+    const auto running = app::restart_graphics(config("display.msaa=4\ndisplay.upscaler=xess\n"), 4);
+    auto changed = running;
+    changed.ray_light = !changed.ray_light;
+    changed.provider = "fsr4";
+    CHECK(app::graphics_apply_state(running, changed, false) == GraphicsApply::Ready); // Vulkan's
+    CHECK(app::graphics_apply_state(app::portable_graphics(running), app::portable_graphics(changed), false) ==
+          GraphicsApply::None);
+    changed.msaa = 1;
+    CHECK(app::graphics_apply_state(app::portable_graphics(running), app::portable_graphics(changed), false) ==
+          GraphicsApply::Ready);
+    changed = running;
+    changed.quality.reflections = !changed.quality.reflections;
+    CHECK(app::graphics_apply_state(app::portable_graphics(running), app::portable_graphics(changed), false) ==
+          GraphicsApply::Ready);
+}
+
 TEST_CASE("graphics apply: changing only the provider is pending until Apply") {
     auto c = config("display.upscaler=xess\n");
     const auto running = app::restart_graphics(c, 4);

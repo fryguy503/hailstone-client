@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "core/gpu_memory.h"
 #include "core/log.h"
 #include "render/pipeline_objects.h"
 
@@ -20,6 +21,7 @@ static_assert(sizeof(Push) == 112);
 constexpr unsigned kBindings = 8;
 
 Buffer storage(VmaAllocator allocator, VkDeviceSize bytes, VkBufferUsageFlags extra, void** mapped = nullptr) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Zone);
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = bytes;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | extra;

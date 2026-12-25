@@ -35,7 +35,7 @@ struct Trace {
         this,
         [](void* self, render::rhi::BufferKind kind, const void* data, std::uint64_t bytes, render::rhi::Error&) {
             auto& trace = *static_cast<Trace*>(self);
-            if (kind == render::rhi::BufferKind::Vertex) {
+            if (kind == render::rhi::BufferKind::Vertex || kind == render::rhi::BufferKind::FrameVertex) {
                 trace.vertices.resize(static_cast<std::size_t>(bytes / sizeof(render::rhi::Vertex)));
                 std::memcpy(trace.vertices.data(), data, static_cast<std::size_t>(bytes));
             }

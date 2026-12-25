@@ -32,6 +32,7 @@
 #include "render/target_ring_renderer.h"
 #include "render/zone_renderer.h"
 #include "render/ambient_probe.h"
+#include "render/depth_tiles_pass.h"
 #include "render/zone_visibility.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
@@ -822,6 +823,65 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         // The counts come with what the slot's previous use was made with.
         CHECK(last.sent == 100);
         CHECK(last.frame == first_frame);
+    }
+    SUBCASE("Depth tiles: the shader keeps the farthest depth of each tile, read back when its frame slot returns") {
+        options.msaa = 1;
+        options.modern_lighting = true;
+        vk.set_scene_options(options, shaders);
+        render::DepthTilesPass pass(vk, shaders);
+        render::DepthTiles tiles;
+        const glm::mat4 view(3.0f);
+        std::vector<float> expected;
+        VkExtent2D extent{};
+        std::uint64_t number = 0;
+        auto result = render::DepthTilesPass::Result::Waiting;
+        for (unsigned i = 0; i <= render::VkContext::kFramesInFlight; ++i) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            if (i) {
+                result = pass.collect(*frame, number, tiles);
+                CHECK((result == render::DepthTilesPass::Result::Taken) == (i == render::VkContext::kFramesInFlight));
+                CHECK(pass.collect(*frame, number + 100, tiles) == render::DepthTilesPass::Result::Failed);
+            }
+            vk.begin_scene(*frame, glm::vec4(0));
+            if (i == 0) {
+                extent = frame->extent;
+                number = vk.frames_begun();
+                // Rectangles that start and end within tiles, one of a single pixel and one to the last pixel.
+                struct Patch { std::int32_t x, y; std::uint32_t w, h; float depth; };
+                const Patch patches[] = {{0, 0, extent.width, extent.height, 0.75f}, {3, 5, 30, 9, 0.5f},
+                                         {41, 17, 1, 1, 0.25f}, {8, 24, 8, 8, 0.875f},
+                                         {static_cast<std::int32_t>(extent.width) - 1,
+                                          static_cast<std::int32_t>(extent.height) - 1, 1, 1, 0.125f}};
+                std::vector<float> pixels(std::size_t{extent.width} * extent.height);
+                for (const Patch& p : patches) {
+                    VkClearAttachment attachment{};
+                    attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                    attachment.clearValue.depthStencil.depth = p.depth;
+                    const VkClearRect rect{{{p.x, p.y}, {p.w, p.h}}, 0, 1};
+                    vkCmdClearAttachments(frame->cmd, 1, &attachment, 1, &rect);
+                    for (std::uint32_t y = 0; y < p.h; ++y)
+                        for (std::uint32_t x = 0; x < p.w; ++x)
+                            pixels[(static_cast<std::size_t>(p.y) + y) * extent.width +
+                                   static_cast<std::size_t>(p.x) + x] = p.depth;
+                }
+                const std::size_t across = render::DepthTiles::across(extent.width);
+                expected.assign(render::DepthTiles::count(extent.width, extent.height), 1.0f);
+                for (std::uint32_t y = 0; y < extent.height; ++y)
+                    for (std::uint32_t x = 0; x < extent.width; ++x) {
+                        float& t = expected[y / render::DepthTiles::kTile * across + x / render::DepthTiles::kTile];
+                        t = std::min(t, pixels[std::size_t{y} * extent.width + x]);
+                    }
+                REQUIRE(vk.after_zone_depth(*frame, [&](VkDescriptorImageInfo depth) {
+                    pass.record(*frame, depth, view);
+                }));
+            }
+            REQUIRE(vk.end_frame(*frame).submitted);
+        }
+        REQUIRE(result == render::DepthTilesPass::Result::Taken);
+        CHECK(tiles.view_proj() == view);
+        CHECK(std::vector<float>(tiles.tiles().begin(), tiles.tiles().end()) == expected);
     }
     SUBCASE("Two-round culling misses nothing: first frames, a camera jump, a frame without its test") {
         options.msaa = 1;

@@ -13,7 +13,9 @@
 #include "core/byte_io.h"
 #include "game_files.h"
 #include "render/gpu.h"
+#include "render/particle_renderer.h"
 #include "render/particle_textures.h"
+#include "render/zone_renderer.h"
 #include "scratch_dir.h"
 #include "ui/ui_textures.h"
 
@@ -1113,6 +1115,90 @@ TEST_CASE("The GPU builds a texture's mips only where they come out as the CPU's
     REQUIRE(prepare_texture_image(pot, TextureUse::Color, false).has_value());
 }
 
+TEST_CASE("Zone texture levels come out the same from one thread and from four") {
+    using namespace hailstone::render;
+    const auto with_alpha = [](Image image, auto alpha) {
+        for (std::size_t i = 3; i < image.mips[0].size(); i += 4)
+            image.mips[0][i] = static_cast<std::byte>(alpha(i / 4));
+        return image;
+    };
+    const auto cutout = [](std::size_t texel) { return texel % 3 ? 255 : 0; };
+    const auto see_through = [](std::size_t texel) { return static_cast<int>(texel * 7 % 256); };
+    auto keyed = opaque_image(16, 8, 7);
+    for (std::size_t i = 0; i < 16 * 4; i += 4) {
+        keyed.mips[0][i] = std::byte{0};
+        keyed.mips[0][i + 1] = keyed.mips[0][i + 2] = std::byte{0xff};
+        keyed.mips[0][i + 3] = std::byte{0};
+    }
+    auto keyed_odd = opaque_image(13, 7, 10);
+    for (auto& level : keyed_odd.mips)
+        for (std::size_t i = 0; i < level.size(); i += 4) {
+            level[i] = std::byte{0};
+            level[i + 1] = level[i + 2] = std::byte{0xff};
+            level[i + 3] = std::byte{0};
+        }
+    auto keyed_chain = keyed;
+    for (auto [w, h] : {std::pair{8u, 4u}, std::pair{4u, 2u}, std::pair{2u, 1u}, std::pair{1u, 1u}})
+        keyed_chain.mips.push_back(std::vector<std::byte>(std::size_t(w) * h * 4, std::byte{0x33}));
+    keyed_chain.mips.back() = {std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+    struct Case {
+        const char* name;
+        Image image;
+    };
+    const std::vector<Case> cases{
+        {"opaque", opaque_image(16, 8, 1)},
+        {"opaque, odd size", opaque_image(13, 7, 2)},
+        {"cut-out", with_alpha(opaque_image(16, 8, 3), cutout)},
+        {"cut-out, odd size", with_alpha(opaque_image(13, 7, 4), cutout)},
+        {"see-through", with_alpha(opaque_image(16, 8, 5), see_through)},
+        {"see-through, odd size", with_alpha(opaque_image(13, 7, 6), see_through)},
+        {"colour key", keyed},
+        {"colour key, odd size", keyed_odd},
+        {"colour key, own levels", keyed_chain},
+        {"one texel", opaque_image(1, 1, 9)},
+    };
+    for (const auto use : {TextureUse::Color, TextureUse::OpaqueColor, TextureUse::Data}) {
+        for (const bool gpu_mips : {true, false}) {
+            CAPTURE(use);
+            CAPTURE(gpu_mips);
+            std::vector<ZoneTextureImage> one, four;
+            for (const auto& entry : cases) {
+                one.push_back({entry.image, use});
+                four.push_back({entry.image, use});
+            }
+            prepare_zone_texture_levels(one, gpu_mips, 1);
+            prepare_zone_texture_levels(four, gpu_mips, 4);
+            REQUIRE(one.size() == four.size());
+            for (std::size_t i = 0; i < one.size(); ++i) {
+                CAPTURE(cases[i].name);
+                const auto expected = prepare_texture_image(cases[i].image, use, gpu_mips).value_or(cases[i].image);
+                CHECK(four[i].use == one[i].use);
+                CHECK(four[i].levels_final == one[i].levels_final);
+                CHECK(four[i].ray_tint == one[i].ray_tint);
+                CHECK(four[i].image.format == one[i].image.format);
+                CHECK(four[i].image.width == one[i].image.width);
+                CHECK(four[i].image.height == one[i].image.height);
+                CHECK(four[i].image.mips == one[i].image.mips);
+                CHECK(one[i].image.mips == expected.mips);
+                CHECK(four[i].levels_final == (four[i].image.mips.size() > 1));
+                if (std::string(cases[i].name) == "opaque") CHECK(one[i].ray_tint == 0x808080);
+                if (std::string(cases[i].name) == "colour key, own levels") CHECK(one[i].ray_tint == 0x0000ff);
+                // Nothing is left for the upload to build on the main thread.
+                const auto upload_use = four[i].levels_final ? TextureUse::Data : four[i].use;
+                CHECK_FALSE(prepare_texture_image(four[i].image, upload_use).has_value());
+            }
+        }
+    }
+    Image short_level = opaque_image(16, 8, 11);
+    short_level.mips[0].resize(4);
+    std::vector<ZoneTextureImage> broken{{short_level, TextureUse::Color}};
+    prepare_zone_texture_levels(broken, false, 4);
+    CHECK(broken[0].image.mips.size() == 1);
+    CHECK(broken[0].image.mips[0].size() == 4);
+    CHECK_FALSE(broken[0].levels_final);
+    CHECK(broken[0].ray_tint == 0x808080);
+}
+
 TEST_CASE("Immutable external textures finish colour mips before the UNORM upload") {
     // The private path leaves this eligible opaque chain for an sRGB image blit. The shared path exports an UNORM
     // image, so its actual preparation entry point must supply final linear-light mip bytes instead.
@@ -1141,6 +1227,96 @@ TEST_CASE("Immutable external textures finish colour mips before the UNORM uploa
     CHECK(decoded->format == hailstone::assets::PixelFormat::RGBA8);
     CHECK(decoded->mips == hailstone::assets::to_rgba8(bc).mips);
     CHECK(bc.format == hailstone::assets::PixelFormat::BC1);
+}
+
+TEST_CASE("A particle texture's levels come out of the loader as the upload would have made them") {
+    using namespace hailstone::render;
+    const auto with_alpha = [](Image image, auto alpha) {
+        for (std::size_t i = 3; i < image.mips[0].size(); i += 4)
+            image.mips[0][i] = static_cast<std::byte>(alpha(i / 4));
+        return image;
+    };
+    const auto cutout = [](std::size_t texel) { return texel % 3 ? 255 : 0; };
+    const auto see_through = [](std::size_t texel) { return static_cast<int>(texel * 7 % 256); };
+    // Its own levels: kept as they are, unless it is painted on a colour key (cyan) that has to come out of them.
+    const auto own_levels = [](Image image) {
+        image.mips.push_back(std::vector<std::byte>(image.mips[0].size() / 4, std::byte{0x55}));
+        return image;
+    };
+    auto keyed = opaque_image(16, 8, 7);
+    for (std::size_t i = 0; i < 16 * 4; i += 4) {
+        keyed.mips[0][i] = std::byte{0};
+        keyed.mips[0][i + 1] = keyed.mips[0][i + 2] = std::byte{0xff};
+        keyed.mips[0][i + 3] = std::byte{0};
+    }
+    // BC3, 8x4: a clear block in one colour beside an opaque red one, and one block for its own 4x2 level.
+    const auto bc3 = [](std::uint16_t clear_color, bool levels) {
+        ByteWriter blocks;
+        const auto block = [&](std::uint8_t alpha, std::uint16_t color) {
+            blocks.le(alpha);
+            blocks.le(alpha);
+            blocks.zeros(6);
+            blocks.le(color);
+            blocks.le(color);
+            blocks.zeros(4);
+        };
+        block(0, clear_color);
+        block(255, 0xf800);
+        Image image;
+        image.width = 8;
+        image.height = 4;
+        image.format = PixelFormat::BC3;
+        image.mips.push_back(blocks.take());
+        if (levels) image.mips.push_back({image.mips[0].begin(), image.mips[0].begin() + 16});
+        return image;
+    };
+    const Image bc_keyed = bc3(0x07ff, true), bc_plain = bc3(0, true);
+    for (const Image& image : {keyed, bc_keyed}) {
+        Image level0 = image;
+        level0.mips.resize(1);
+        level0 = to_rgba8(level0);
+        REQUIRE(remove_color_key(level0));
+    }
+    const std::vector<std::pair<const char*, Image>> images{
+        {"opaque", opaque_image(16, 8, 1)},
+        {"opaque, odd size", opaque_image(13, 7, 2)},
+        {"cut-out", with_alpha(opaque_image(16, 8, 3), cutout)},
+        {"cut-out, odd size", with_alpha(opaque_image(13, 7, 4), cutout)},
+        {"see-through", with_alpha(opaque_image(16, 8, 5), see_through)},
+        {"see-through, odd size", with_alpha(opaque_image(13, 7, 6), see_through)},
+        {"colour key", keyed},
+        {"colour key, own levels", own_levels(keyed)},
+        {"own levels", own_levels(with_alpha(opaque_image(16, 8, 8), see_through))},
+        {"BC3, one level", bc3(0, false)},
+        {"BC3, colour key, own levels", bc_keyed},
+        {"BC3, own levels", bc_plain},
+        {"one texel", opaque_image(1, 1, 9)},
+    };
+    for (const auto& entry : images) {
+        const char* name = entry.first;
+        const Image& image = entry.second;
+        for (const bool gpu_mips : {true, false}) {
+            CAPTURE(name);
+            CAPTURE(gpu_mips);
+            const Image expected = prepare_texture_image(image, TextureUse::Color, gpu_mips).value_or(image);
+            LoadedParticleTexture texture;
+            texture.image = image;
+            prepare_particle_levels(texture, gpu_mips);
+            REQUIRE(texture.image);
+            CHECK(texture.image->format == expected.format);
+            CHECK(texture.image->width == expected.width);
+            CHECK(texture.image->height == expected.height);
+            CHECK(texture.image->mips == expected.mips);
+            // Nothing is left for the upload to build on the main thread: only the GPU's own levels.
+            const auto use = texture.levels_final ? TextureUse::Data : TextureUse::Color;
+            CHECK_FALSE(prepare_texture_image(*texture.image, use).has_value());
+            CHECK(gpu_builds_mips(*texture.image, use) == (gpu_mips && gpu_builds_mips(image, TextureUse::Color)));
+        }
+    }
+    LoadedParticleTexture missing;
+    prepare_particle_levels(missing, true);
+    CHECK_FALSE(missing.image);
+    CHECK_FALSE(missing.levels_final);
 }
 
 TEST_CASE("An sRGB blit chain of an opaque texture matches assets::build_color_mips") {

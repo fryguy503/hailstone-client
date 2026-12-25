@@ -13,7 +13,9 @@ ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure
 ```
 
 `HAILSTONE_SANITIZE` adds `-fsanitize=address,undefined -fno-sanitize-recover=undefined` to every target (GCC or
-Clang), so a finding aborts the test with a stack trace. The findings below came from the fuzz tests; the rest of the
+Clang), so a finding aborts the test with a stack trace. UBSan's `vptr` check is off (`-fno-sanitize=vptr`): it makes
+every caller name a class's typeinfo, and the renderers' classes have theirs only in the renderer module, which the
+client loads at run time and does not link. The findings below came from the fuzz tests; the rest of the
 suite ran clean.
 
 The lookup collector's per-thread pointer is `constinit thread_local` (null in every new thread, no dynamic

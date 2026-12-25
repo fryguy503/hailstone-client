@@ -78,6 +78,14 @@ enum class GraphicsApply : std::uint8_t {
     NeedsRestart, // they wait for the next start (below)
 };
 
+// What a renderer module (Direct3D 12, OpenGL) takes of them: neither ray-traced light (the Vulkan device's) nor an
+// upscaler add-on (the module has its own upscaling, by the mode).
+inline RestartGraphics portable_graphics(RestartGraphics g) {
+    g.ray_light = false;
+    g.provider.clear();
+    return g;
+}
+
 // What Apply can do with the saved settings against the running ones. An upscaler add-on is no exception: the
 // renderer made again unloads the running one and loads the one display.upscaler names, from its first call
 // (ClientApp::rebuild_device). Safe graphics (a second lost device soon after the first) wait for a restart:

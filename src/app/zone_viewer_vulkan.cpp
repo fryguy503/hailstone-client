@@ -27,6 +27,8 @@
 #include "app/viewer_weather.h"
 #include "app/ui_demo.h"
 #include "app/zone_particles.h"
+#include "app/zone_ahead.h"
+#include "app/zone_prepare.h"
 #include "app/spell_bolts.h"
 #include "game/spells.h"
 #include "assets/ground_refine.h"
@@ -43,6 +45,7 @@
 #include "core/frame_sections.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "game/scene_fog.h"
 #include "game/light_list.h"
 #include "game/option_commands.h"
@@ -79,6 +82,7 @@
 #include "app/nameplate_layer.h"
 #include "ui/scene_services.h"
 #include "app/plate_test.h"
+#include "app/play_stage.h"
 #include "game/collision.h"
 #include "game/zone_names.h"
 #include "game/sky_colours.h"
@@ -102,6 +106,7 @@ struct SceneCrowd : CrowdScene {
     double lamp_sum = 0.0;
     hailstone::render::ActorLampCounts lamp_counts;
     int timed_frames = 0;
+    std::uint64_t hidden_sum = 0, hidden_draws_sum = 0, hidden_tested = 0, hidden_frames = 0;
 
     // The client's calls before the lighting: the actor clip, the shadows' reach, the camera, then animate_spawns.
     void animate(hailstone::render::VkContext& vk, const hailstone::render::FlyCamera& camera,
@@ -135,6 +140,13 @@ struct SceneCrowd : CrowdScene {
         actors->upload_lighting(f);
         light_ms = Ms(Clock::now() - t0).count();
     }
+    // The crowd is dressed as the client dresses one behind its loading screen, then drawn as in play.
+    void set_dressing(bool on) {
+        using hailstone::render::ActorRenderer;
+        dressing = on;
+        actors->set_build_budget_ms(on ? ActorRenderer::kLoadingBuildBudgetMs : ActorRenderer::kBuildBudgetMs);
+        actors->set_dress_helpers(on);
+    }
     // After the frame's actor work: whether the crowd is dressed now, and its time when the frame is `timed`.
     void end_frame(bool timed) {
         using namespace hailstone;
@@ -143,10 +155,10 @@ struct SceneCrowd : CrowdScene {
             const auto& s = actors->stats();
             const double waited = std::chrono::duration<double>(Clock::now() - dress_start).count();
             if (app::crowd_dressed(s.instances, s.undressed, s.model_lookups.pending)) {
-                dressing = false;
-                log::info("crowd: dressed after {} frames ({:.1f} s)", dress_frames, waited);
+                set_dressing(false);
+                log::info("crowd: dressed after {} frames ({:.2f} s)", dress_frames, waited);
             } else if (waited > kCrowdDressSeconds) {
-                dressing = false;
+                set_dressing(false);
                 log::warn("crowd: after {:.0f} s, {} spawns still wait for their look and {} model lookups are pending; "
                           "timing starts anyway",
                           waited, s.undressed, s.model_lookups.pending);
@@ -160,6 +172,14 @@ struct SceneCrowd : CrowdScene {
         lamp_sum += actors->stats().lamp_ms;
         lamp_counts.add(actors->stats().lamps);
         ++timed_frames;
+    }
+    // After a timed frame's draws: what the zone hid (render/depth_tiles.h).
+    void count_hidden() {
+        const auto& s = actors->stats();
+        hidden_sum += s.hidden;
+        hidden_draws_sum += s.hidden_draws;
+        hidden_tested += s.hidden_tested;
+        ++hidden_frames;
     }
     void log_time() const {
         using namespace hailstone;
@@ -180,11 +200,58 @@ struct SceneCrowd : CrowdScene {
         const auto& s = actors->stats();
         log::info("crowd: the last frame prepared {} instances ({} not posed) in {} draws, {} meshes on the GPU",
                   s.instances, s.unposed, s.draws, s.models);
+        const double drawn = static_cast<double>(std::max<std::uint64_t>(hidden_frames, 1));
+        log::info("crowd hidden: {:.1f} characters and {:.1f} draws a frame, tested in {:.1f} % of the frames",
+                  static_cast<double>(hidden_sum) / drawn, static_cast<double>(hidden_draws_sum) / drawn,
+                  100.0 * static_cast<double>(hidden_tested) / drawn);
     }
 };
 
-int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optional<assets::Zone>& zone,
+// The zone as the client loads it (ClientApp::load_zone), with the plants on a worker (--worker-threads) once the land
+// they grow on is there.
+std::unique_ptr<PreparedZone> prepare_viewer_zone(render::VkContext& vk, const Options& opts, const GameDir& game) {
+    ZoneInputs in;
+    in.zone = opts.zone;
+    in.smooth_ground = !opts.no_smooth_ground;
+    in.world = opts.zone_ahead_ms >= 0; // the viewer needs none of it: the load's cost is what is wanted then
+    in.ambient_probe = opts.modern && opts.scene.quality.world_light;
+    in.device = vk.services().zone_device_inputs(vk);
+    in.options = vk.services().zone_render_options(game);
+    in.options.land_trees = !opts.no_land_trees;
+    in.options.terrain_cache = app::terrain_cache_path("viewer", opts.zone);
+    in.options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
+    ZonePrepareHooks hooks;
+    const int time_type = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as viewer_fog_input
+    const bool outdoor = time_type == 1 || time_type == 2 || time_type == 5;
+    if (opts.modern && !opts.no_grass)
+        hooks.land_ready = [&](PreparedZone& p) { p.start_flora(game, platform::flora_dir(), outdoor); };
+    const auto began = std::chrono::steady_clock::now();
+    std::unique_ptr<PreparedZone> prepared;
+    if (opts.zone_ahead_ms >= 0) {
+        // --zone-ahead: the server's part of a zone change, with frames at about a game's rate, then the load.
+        constexpr auto kFrame = std::chrono::milliseconds(7);
+        ZoneAhead ahead;
+        ahead.start(in, game, vk.services().prepare_zone, core::workers());
+        const auto until = began + std::chrono::milliseconds(opts.zone_ahead_ms);
+        while (std::chrono::steady_clock::now() < until) {
+            if (const auto frame = vk.begin_frame(glm::vec4(0.0f))) vk.end_frame(*frame);
+            std::this_thread::sleep_for(kFrame);
+        }
+        prepared = ahead.take(in, hooks.land_ready);
+    } else {
+        prepared = prepare_zone(in, game, vk.services().prepare_zone, core::workers(), hooks);
+    }
+    log_zone_loaded(*prepared->zone, std::chrono::steady_clock::now() - began);
+    return prepared;
+}
+
+int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::unique_ptr<assets::Zone>& zone,
                      platform::WindowDesc window_desc, const std::vector<app::TourStop>& tour) {
+    // As the client's (ClientApp::tell_play_section): the load, then the zone from the first frame on.
+    core::profile::Section section(core::profile::SectionKind::Stage);
+    section.set("loading");
+    core::profile::Steps load;
+    load.next("zone load");
     platform::Window window(window_desc);
     app::apply_window_icon(window);
     const auto& api = pipeline.services();
@@ -205,10 +272,17 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     const auto make_particles = [&] {
         zone_particles = std::make_unique<app::ZoneParticles>(vk, zone_fx_game, shader_dir, *zone);
     };
-    if (zone) {
-        make_particles();
-        auto fires = assets::merge_fires(assets::placement_fires(*zone), zone_particles->fires());
-        std::size_t lights = assets::add_fire_lights(*zone, fires);
+    // Its workers read the zone until each is waited for below; destroyed first, it waits for them.
+    std::unique_ptr<PreparedZone> prepared;
+    std::chrono::steady_clock::time_point load_began;
+    if (!opts.zone.empty()) {
+        load_began = std::chrono::steady_clock::now();
+        prepared = prepare_viewer_zone(vk, opts, zone_fx_game);
+        zone = std::move(prepared->zone);
+        zone_particles = std::move(prepared->particles);
+        zone_particles->make_renderer(vk, zone_fx_game, shader_dir);
+        const auto fires = assets::merge_fires(prepared->mesh_fires, zone_particles->fires());
+        const auto lights = prepared->fire_lights;
         for (const auto& fire : fires) render::add_fire_sources(fire, opts.fires);
         log::info("zone fires: {} flames, {} lights added for them", fires.size(), lights);
         if (opts.modern && !opts.no_fire) fire_renderer = render::make_scene_resource<render::FireRenderer>(vk, shader_dir);
@@ -220,7 +294,10 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
     render::WorldDetail world_detail;
     render::ProbeBlend ambient_blend;
     render::AmbientProbe ambient;
-    if (zone && opts.modern && opts.scene.quality.world_light) ambient = render::AmbientProbe(*zone);
+    if (prepared) {
+        prepared->probe_task.wait();
+        if (prepared->probe) ambient = std::move(*prepared->probe);
+    }
     std::unique_ptr<render::ZoneRenderer> zone_renderer;
     std::shared_ptr<const render::HorizonBuild> zone_fog_build; // the land its fog field was made from
     render::ZoneFogField zone_fog_field;                        // that field
@@ -239,23 +316,27 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         }
     };
     if (zone) {
-        const GameDir game = open_game_dir(opts.game_dir, opts.classic_dir);
-        auto options = pipeline.services().zone_render_options(game);
-        options.land_trees = !opts.no_land_trees;
-        options.terrain_cache = app::terrain_cache_path("viewer", zone->name);
-        options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
-        zone_renderer = render::make_scene_resource<render::ZoneRenderer>(vk, *zone, shader_dir, options);
+        zone_renderer = render::make_scene_resource<render::ZoneRenderer>(vk, std::move(prepared->build), shader_dir);
         zone_renderer->set_hide_flames(opts.modern);
         zone_renderer->set_lod_scale(opts.tree_detail);
         zone_renderer->set_relief(!opts.no_relief);
         if (opts.modern && !opts.no_grass) {
-            const int tt = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as the fog below
-            const auto& land = zone_renderer->horizon_build();
-            assets::add_zone_flora(game, *zone, platform::flora_dir(), tt == 1 || tt == 2 || tt == 5,
-                                   land ? &land->lawn : nullptr);
+            prepared->flora.finish(*zone);
             if (!zone->flora.empty()) make_flora();
         }
+        if (opts.zone_ahead_ms >= 0) {
+            // What the client waits for, too.
+            prepared->collision_task.wait();
+            prepared->visual_task.wait();
+            prepared->animated_task.wait();
+            prepared->ladders_task.wait();
+        }
+        prepared.reset();
         assets::release_drawn_ground(*zone); // the renderer and the flora have read it
+        if (opts.zone_ahead_ms >= 0)
+            log::info("zone ahead: {} loaded {} ms after the server's {} ms", opts.zone,
+                      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - load_began)
+                              .count() - opts.zone_ahead_ms, opts.zone_ahead_ms);
         const auto& s = zone_renderer->stats();
         log::info("zone renderer: {} triangles, {} draws in {} chunks, {} textures ({} missing)", s.triangles,
                   s.draws, s.chunks, s.textures, s.missing_textures);
@@ -271,6 +352,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             return render::make_scene_resource<render::ActorRenderer>(vk, library, shader_dir);
         });
         else log::warn("--crowd needs --lighting modern; no crowd is drawn");
+        if (crowd) crowd->set_dressing(crowd->dressing);
     }
 
     // Without a server: --zone-fog's OP_NewZone values, else the client's no-fog fallback (no fog clips:
@@ -506,7 +588,11 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         gpu_serial = vk.gpu_sections_serial();
     };
 
+    load.end();
     for (int frame = 0; window.poll_events(); ++frame) {
+        core::profile::frame_mark();
+        if (core::profile::connected())
+            section.set(app::stage_name(app::PlayStage::Zone, opts.zone).c_str());
         // --tour: between two stops the frame count stays at 0 and the clock still, until the last stop's GPU times
         // are read back and the frame patterns stand as at a new run's start.
         if (tour_holding) {
@@ -630,8 +716,10 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         // moves while the window has the focus would move the camera.
         if (!opts.frames && !opts.bench_frames && tour.empty())
             update_camera(camera, window, dt, !ui_mouse || window.input().right_button, !ui_keys);
-        camera.position += opts.fly * dt;
-        camera.yaw += glm::radians(opts.pan) * dt;
+        if (frame >= opts.hold) {
+            camera.position += opts.fly * dt;
+            camera.yaw += glm::radians(opts.pan) * dt;
+        }
 
         if (ui_layer) {
             ui_layer->new_frame();
@@ -702,6 +790,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
         const auto fog_frame = viewer_environment(scene_fog, sky_hour, opts, zone, camera, camera_region);
         view = fog_frame.view;
         vk.set_gpu_timing(opts.gpu_timing);
+        if (zone_renderer) vk.set_water_copy(zone_renderer->has_water());
         auto f = vk.begin_frame_commands();
         if (!f) {
             if (ui_layer) ui_layer->end_frame_without_render();
@@ -826,7 +915,8 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                         shadow_view.jitter_ndc = vk.projection_jitter();
                         sun_shadows->plan(
                             vk, shadow_view, sky.to_light, std::min(render::kShadowDistance, draw_view.far_plane),
-                            *zone_renderer, crowd ? crowd->actors.get() : nullptr, nullptr, lighting.wind, lighting);
+                            *zone_renderer, crowd ? crowd->actors.get() : nullptr, nullptr, lighting.wind, dt,
+                            lighting);
                     }
                     // After the sun shadows, whose set_shadows would drop the soft edges it asks for.
                     world_detail.update(lighting, ambient, camera.position, opts.scene.quality, outdoor, dt);
@@ -899,18 +989,34 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             }
             vk.gpu_mark(*f, "sky prepare (clouds)");
         };
+        const glm::mat4 plain_proj = camera.projection(width, height, draw_view.far_plane);
+        const glm::mat4 proj = render::jittered(plain_proj, vk.projection_jitter());
+        const glm::mat4 vp = proj * camera.view();
         const auto reflection = [&] {
             // The plain camera first: begin_scene hands it to the scene's shaders for their own motion.
-            if (zone_renderer) vk.set_temporal_view(camera.view(), camera.projection(width, height, draw_view.far_plane));
+            if (zone_renderer) vk.set_temporal_view(camera.view(), plain_proj);
             if (opts.frame_dt > 0.0f) vk.set_temporal_frame_seconds(opts.frame_dt);
             if (zone_renderer && opts.modern) {
-                const auto projection = camera.projection(width, height, draw_view.far_plane);
-                zone_renderer->prepare_reflection(*f, render::jittered(projection, vk.projection_jitter()) * camera.view(),
+                const auto fires_in_mirror = [&](const render::FrameInfo& fr, const glm::mat4& mirrored,
+                                                 float water_height) {
+                    if (fire_renderer)
+                        fire_renderer->draw_reflection(fr, mirrored, camera.position, t, opts.fires, frame_lighting,
+                                                       water_height, 1500.0f, render::kParticleGlow);
+                };
+                zone_renderer->prepare_reflection(*f, vp,
                                                   camera.position, sky_renderer && fog_frame.sky
-                                                                       ? sky_renderer->cloud_shade() : VkDescriptorImageInfo{});
+                                                                       ? sky_renderer->cloud_shade() : VkDescriptorImageInfo{},
+                                                  nullptr, nullptr, fires_in_mirror);
             }
         };
         const auto begin_scene = [&] {
+            if (zone_renderer) {
+                const bool distant = opts.modern && outdoor && !opts.no_horizon &&
+                                     (!sky_renderer || sky_renderer->has_atmosphere());
+                zone_renderer->set_distant(distant);
+                if (flora_renderer) flora_renderer->set_distant(distant);
+                f->depth_only_snapshot = opts.modern && !zone_renderer->water_in_view(vp);
+            }
             vk.begin_scene(*f, glm::vec4(water_color                                               ? *water_color
                                          : zone && opts.modern && render::horizon_open_below(zone->name) ? render::open_sky_below(render::daylight(sky_hour, true, moon_phase, blood_moon).to_sun)
                                                                                                  : view.fog_color,
@@ -940,24 +1046,14 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             if (fog_frame.sky) {
                 render::Daylight sun = render::daylight(sky_hour, true, moon_phase, blood_moon);
                 render::apply_storm(sun, weather_look.storm);
-                glm::mat4 vp = camera.projection(width, height, draw_view.far_plane) * camera.view();
-                render::SunShafts shafts = render::sun_shafts_for(vp, sun.to_sun, sun.light * 0.35f);
+                render::SunShafts shafts = render::sun_shafts_for(plain_proj * camera.view(), sun.to_sun, sun.light * 0.35f);
                 shafts.strength *= 1.0f - weather_look.storm;
                 vk.set_sun_shafts(shafts);
             }
         }
         if (zone_renderer) {
-            // Drawn through the temporal upscaler's jitter (none without it), which follows the plain view.
-            const glm::mat4 plain_proj = camera.projection(width, height, draw_view.far_plane);
-            glm::mat4 proj = hailstone::render::jittered(plain_proj, vk.projection_jitter());
-            glm::mat4 vp = proj * camera.view();
             const bool sky_drawn = sky_renderer && fog_frame.sky;
             const bool backdrop_drawn = water_color || (opts.modern && !sky_drawn);
-            // The land round an outdoor zone, under an open sky or none (not the planes' painted skies).
-            const bool distant = opts.modern && outdoor && !opts.no_horizon &&
-                                 (!sky_renderer || sky_renderer->has_atmosphere());
-            zone_renderer->set_distant(distant);
-            if (flora_renderer) flora_renderer->set_distant(distant);
             const auto draw_background = [&] {
                 if (opts.modern) vk.gpu_pass(*f, "sky");
                 if (sky_drawn) sky_renderer->draw(*f, proj, camera.view(), sky_frame);
@@ -975,6 +1071,11 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                     vk.gpu_pass(*f, "zone depth late");
                     zone_renderer->draw_depth_late(*f, vp, camera.position, draw_view, t);
                     vk.gpu_mark(*f, "zone depth late");
+                }
+                if (crowd) {
+                    if (zone_renderer->wants_depth_tiles(*f, vp, camera.position, crowd->actors->scene_draws()))
+                        zone_renderer->capture_depth_tiles(*f, vp);
+                    crowd->actors->set_zone_depth(zone_renderer->still_depth());
                 }
                 if (clouds_after_depth && sky_renderer->clouds_waiting())
                     vk.after_zone_depth(
@@ -1007,7 +1108,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
                 if (flora_renderer) flora_drawn = flora_renderer->draw(*f, vp, camera.position, t, frame_lighting, true);
                 vk.gpu_mark(*f, "flora");
             };
-            const auto snapshot = [&] { vk.begin_translucent(*f, zone_renderer->water_in_view(vp)); };
+            const auto snapshot = [&] { vk.begin_translucent(*f); };
             const auto translucent = [&] {
                 if (!opts.modern) return;
                 if (crowd) {
@@ -1085,6 +1186,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::optio
             plate_ui->render(*f);
         }
         if (ui_layer) ui_layer->render(*f);
+        if (crowd && !crowd_waiting && (!opts.frames || frame >= timed_from)) crowd->count_hidden();
         const auto outcome = vk.end_frame(*f);
         if (opts.frames && frame >= timed_from && outcome.generated) ++generated_frames;
         // The frames read back since (a frame or two behind), from the timed ones on.

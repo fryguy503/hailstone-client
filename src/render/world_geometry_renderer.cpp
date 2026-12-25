@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "core/gpu_memory.h"
 #include "render/vk_util.h"
 #include "render/scene_shader.h"
 
@@ -48,6 +49,7 @@ bool world_geometry_view_valid(const glm::mat4& matrix) {
 }
 
 WorldGeometryRenderer::WorldGeometryRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     try {
         for (std::size_t index = 0; index < vertices_.size(); ++index) {
             VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};

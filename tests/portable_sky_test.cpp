@@ -87,10 +87,18 @@ TEST_CASE("Portable sky stays at far depth and follows time, weather and camera 
         CHECK(draws[0].blend == rhi::Blend::Alpha);
         CHECK(draws[1].blend == rhi::Blend::Additive);
         CHECK(draws[2].blend == rhi::Blend::Opaque);
+        // At the far plane, each layer a little nearer than the one before (no ties between them).
+        float previous = 1.0f;
         for (const auto& draw : draws) {
             CHECK(draw.transform[12] == 0);
             CHECK(draw.transform[13] == 0);
-            for (int i = 0; i < 16; i += 4) CHECK(draw.transform[i + 2] == draw.transform[i + 3]);
+            float scale = 1.0f;
+            for (int i = 12; i >= 0; i -= 4)
+                if (draw.transform[i + 3] != 0.0f) scale = draw.transform[i + 2] / draw.transform[i + 3];
+            CHECK(scale < previous);
+            CHECK(scale > 0.9999f);
+            for (int i = 0; i < 16; i += 4) CHECK(draw.transform[i + 2] == doctest::Approx(draw.transform[i + 3] * scale));
+            previous = scale;
         }
         CHECK(draws[1].transform[5] == doctest::Approx(-1.0f));
         REQUIRE(trace.vertices.size() == 9);

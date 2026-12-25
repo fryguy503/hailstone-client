@@ -61,8 +61,27 @@ void horizon_destination(HorizonSkyline& sky, glm::vec2 exit, std::string_view d
 // The open air's visibility, from the eased haze length. Zero beyond the rings or in thick fog.
 float horizon_visibility(const HorizonSkyline& sky, glm::vec3 eye, float haze_length, float storm);
 
+// How many threads the functions below measure a zone's triangles on, the caller's among them: at most this many, and
+// at most half the hardware's. The result is the same bit for bit on any number.
+inline constexpr unsigned kHorizonThreads = 4;
+unsigned horizon_threads();
+
 // The land round the zone from its terrain (the liquid triangles do not count).
-HorizonLand horizon_land(std::span<const HorizonTriangle> triangles, float seed);
+HorizonLand horizon_land(std::span<const HorizonTriangle> triangles, float seed, unsigned threads = horizon_threads());
+
+// The zone's surfaces seen from above, on a grid of `cell` squares over all of its triangles: at the middle of each
+// square its highest water and its lowest solid surface, NaN where there is none. A wall marks nothing.
+struct HorizonSurfaces {
+    glm::vec2 lo{0.0f};
+    float cell = 1.0f;
+    int nx = 1, ny = 1;
+    std::vector<float> water, lowest;
+    // The square under `p`, the nearest one when it lies outside.
+    std::size_t at(glm::vec2 p) const;
+};
+inline constexpr float kHorizonMaxSurfaces = 4096.0f; // squares a side
+HorizonSurfaces horizon_surfaces(std::span<const HorizonTriangle> triangles, float cell,
+                                 unsigned threads = horizon_threads());
 
 // A zone's seed for its land, from its short name: the same hills every visit, different from zone to zone.
 float horizon_seed(std::string_view zone);
@@ -152,7 +171,8 @@ struct HorizonField {
 };
 
 // The field of the zone's terrain; not valid when `land` is not.
-HorizonField horizon_field(std::span<const HorizonTriangle> triangles, const HorizonLand& land);
+HorizonField horizon_field(std::span<const HorizonTriangle> triangles, const HorizonLand& land,
+                           unsigned threads = horizon_threads());
 
 // How wide a stretch of the zone's edge must be water to be a shore the sea goes on from (horizon_field), and how
 // far in from the edge its water may lie behind a wall or a quay.

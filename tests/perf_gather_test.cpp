@@ -1,0 +1,168 @@
+// app/perf_gather.h: /debug_perf_gather's steps, their timing, sums and report; platform/gpu_power.h's sums.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "app/perf_gather.h"
+#include "platform/gpu_power.h"
+#include "render/rhi.h"
+
+using namespace hailstone;
+using namespace std::chrono_literals;
+
+TEST_CASE("Perf gather: the steps, the module's passes left out only with a module, Apply's last") {
+    const auto vulkan = app::perf_gather_steps(false);
+    const auto module = app::perf_gather_steps(true);
+    REQUIRE_FALSE(vulkan.empty());
+    CHECK(vulkan.front().name == "baseline");
+    CHECK(vulkan.front().options.empty());
+    CHECK(vulkan.front().skip == 0);
+    CHECK(std::none_of(vulkan.begin(), vulkan.end(), [](const auto& s) { return s.skip != 0; }));
+    CHECK(module.size() > vulkan.size());
+    std::set<std::string> names;
+    bool applying = false;
+    for (const auto& step : module) {
+        CHECK(names.insert(step.name).second); // each named once
+        // The steps that need Apply come after every other.
+        if (step.apply) applying = true;
+        else CHECK_FALSE(applying);
+    }
+    CHECK(applying);
+    const auto actors = std::find_if(module.begin(), module.end(), [](const auto& s) { return s.name == "skip actors"; });
+    REQUIRE(actors != module.end());
+    CHECK(actors->skip == render::rhi::kSkipActors);
+    // Coarse Lamp Light's pass forced on (with the option at 2 x 2) and off, with either renderer.
+    for (const auto* steps : {&vulkan, &module}) {
+        const auto on = std::find_if(steps->begin(), steps->end(),
+                                     [](const auto& s) { return s.zone_light == render::ZoneLightForce::On; });
+        REQUIRE(on != steps->end());
+        REQUIRE(on->options.size() == 1);
+        CHECK(on->options[0] == std::pair<std::string, int>{"zone_light", 2});
+        CHECK(std::any_of(steps->begin(), steps->end(),
+                          [](const auto& s) { return s.zone_light == render::ZoneLightForce::Off; }));
+    }
+    CHECK(vulkan.front().zone_light == render::ZoneLightForce::Auto);
+}
+
+TEST_CASE("Perf gather: a turned-over option goes off where it was on, else to its step's value") {
+    CHECK(app::perf_gather_value(app::kPerfGatherFlip, 1) == 0);
+    CHECK(app::perf_gather_value(app::kPerfGatherFlip, 0) == 1);
+    CHECK(app::perf_gather_value(-2, 2) == 0); // Coarse Lamp Light at 2 x 2: off
+    CHECK(app::perf_gather_value(-2, 1) == 0); // at 2 x 1: off
+    CHECK(app::perf_gather_value(-2, 0) == 2); // off: 2 x 2
+    CHECK(app::perf_gather_value(3, 0) == 3);  // a plain value as it is
+    CHECK(app::perf_gather_value(0, 1) == 0);
+}
+
+TEST_CASE("Perf gather: each step settles, is measured, and its sums become a row") {
+    using Clock = app::PerfGather::Clock;
+    using Event = app::PerfGather::Event;
+    std::vector<app::PerfGatherStep> steps{{"first", {}, 0, false}, {"applied", {{"world_light", 1}}, 0, true},
+                                           {"after", {}, 0, false}};
+    app::PerfGather gather;
+    const Clock::time_point t0{};
+    gather.start(steps, t0, {4s, 10s, 6s});
+    REQUIRE(gather.active());
+    CHECK(gather.tick(t0) == Event::Enter);
+    CHECK(gather.step() == 0);
+    CHECK(gather.tick(t0 + 3s) == Event::None);
+    gather.add_frame(10.0f); // settling: not counted
+    CHECK(gather.tick(t0 + 4s) == Event::Measure);
+    CHECK(gather.measuring());
+    for (int i = 0; i < 4; ++i) gather.add_frame(5.0f);
+    gather.add_frame(-1.0f); // nonsense: not counted
+    const std::array<render::GpuSection, 2> a{{{"zone", 1.0f}, {"sky", 0.5f}}};
+    const std::array<render::GpuSection, 2> b{{{"zone", 2.0f}, {"actors", 1.0f}}};
+    gather.add_gpu(a);
+    gather.add_gpu(b);
+    CHECK(gather.tick(t0 + 9s) == Event::None);
+    CHECK(gather.tick(t0 + 10s) == Event::EndStep);
+    CHECK(gather.tick(t0 + 11s) == Event::None); // waiting for end_step
+    platform::GpuPowerAverage power;
+    power.samples = 10;
+    power.mean.board_watts = 280.0;
+    power.board_min = 270.0;
+    power.board_max = 290.0;
+    gather.end_step(power);
+    REQUIRE(gather.results().size() == 1);
+    const auto& r = gather.results()[0];
+    CHECK(r.step == "first");
+    CHECK(r.frames == 4);
+    CHECK(r.mean_ms == doctest::Approx(5.0));
+    CHECK(r.fps == doctest::Approx(200.0));
+    CHECK(r.gpu_ms == doctest::Approx(2.25)); // (1.5 + 3.0) / 2
+    REQUIRE(r.passes.size() == 3);
+    CHECK(r.passes[0].first == "zone");
+    CHECK(r.passes[0].second == doctest::Approx(1.5));
+    CHECK(r.passes[2].first == "actors");
+    CHECK(r.passes[2].second == doctest::Approx(0.5));
+
+    // A step that needs Apply settles longer, and so does the one after it (its change put back with Apply).
+    const auto t1 = t0 + 20s;
+    CHECK(gather.tick(t1) == Event::Enter);
+    CHECK(gather.step() == 1);
+    CHECK(gather.tick(t1 + 9s) == Event::None);
+    CHECK(gather.tick(t1 + 10s) == Event::Measure);
+    CHECK(gather.tick(t1 + 16s) == Event::EndStep);
+    gather.end_step({});
+    const auto t2 = t1 + 20s;
+    CHECK(gather.tick(t2) == Event::Enter);
+    CHECK(gather.tick(t2 + 9s) == Event::None);
+    CHECK(gather.tick(t2 + 10s) == Event::Measure);
+    CHECK(gather.tick(t2 + 16s) == Event::EndStep);
+    gather.end_step({});
+    CHECK(gather.tick(t2 + 17s) == Event::Finish);
+    CHECK_FALSE(gather.active());
+    CHECK(gather.tick(t2 + 18s) == Event::None);
+    CHECK(gather.results().size() == 3);
+    CHECK(gather.results()[1].frames == 0);
+    CHECK(gather.results()[1].gpu_ms < 0.0); // no GPU frame read back
+
+    // The report: the header, a row a step against the first's power, then the passes.
+    const std::array<std::string, 1> header{"renderer test"};
+    const auto lines = gather.report(header);
+    REQUIRE(lines.size() >= 5);
+    CHECK(lines[0] == "renderer test");
+    CHECK(lines[2].starts_with("first | 200.0 | 5.00 / 5.00 | 2.25 | 280 (270-290) | +0 | - |"));
+    CHECK(lines[3].starts_with("applied | 0.0 |"));
+    CHECK(lines[3].find("| - | - |") != std::string::npos); // no power read: no figure, no difference
+    CHECK(lines.back().starts_with("passes, first: zone 1.50; sky 0.25; actors 0.50;"));
+}
+
+TEST_CASE("Perf gather: stopped, it asks for nothing more") {
+    app::PerfGather gather;
+    gather.start({{"only", {}, 0, false}}, {});
+    CHECK(gather.tick({}) == app::PerfGather::Event::Enter);
+    gather.stop();
+    CHECK_FALSE(gather.active());
+    CHECK(gather.tick(app::PerfGather::Clock::time_point{} + 60s) == app::PerfGather::Event::None);
+    app::PerfGather empty;
+    empty.start({}, {});
+    CHECK_FALSE(empty.active());
+}
+
+TEST_CASE("GPU power: the readings' means, each over the readings that had it, and the board's range") {
+    platform::GpuPowerAccumulator sums;
+    CHECK(sums.take().samples == 0);
+    sums.add({200.0, 150.0, 2500.0, 60.0});
+    sums.add({300.0, -1.0, 2700.0, -1.0}); // no chip power, no load
+    sums.add({-1.0, -1.0, -1.0, -1.0});    // nothing read
+    const auto a = sums.take();
+    CHECK(a.samples == 3);
+    CHECK(a.mean.board_watts == doctest::Approx(250.0));
+    CHECK(a.mean.chip_watts == doctest::Approx(150.0));
+    CHECK(a.mean.clock_mhz == doctest::Approx(2600.0));
+    CHECK(a.mean.load_percent == doctest::Approx(60.0));
+    CHECK(a.board_min == doctest::Approx(200.0));
+    CHECK(a.board_max == doctest::Approx(300.0));
+    // Taken: started again.
+    const auto b = sums.take();
+    CHECK(b.samples == 0);
+    CHECK(b.mean.board_watts < 0.0);
+    CHECK(b.board_min < 0.0);
+}

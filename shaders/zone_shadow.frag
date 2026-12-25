@@ -6,7 +6,7 @@
 
 // Alpha-tested zone geometry (leaves, fences) casts the shape of its texture (zone_shadow.vert).
 
-layout(set = 0, binding = 0) uniform sampler2D textures[];
+#include "zone_textures.glsl"
 
 layout(push_constant) uniform Push {
     uvec4 tex;
@@ -21,5 +21,5 @@ layout(push_constant) uniform Push {
 layout(location = 0) in vec2 v_uv;
 
 void main() {
-    if (pc.params.x > 0.0 && texture(textures[nonuniformEXT(pc.tex.x)], v_uv).a < pc.params.x) discard;
+    if (pc.params.x > 0.0 && texture(ZONE_TEXTURE(nonuniformEXT(pc.tex.x)), v_uv).a < pc.params.x) discard;
 }

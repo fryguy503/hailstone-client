@@ -565,13 +565,64 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   (docs/graphics.md "Renderer modules").
 - [x] An experimental Direct3D 12 renderer for Windows, chosen in the settings, with a fallback to Vulkan when its device
   cannot start (docs/graphics.md "Direct3D 12").
-- [ ] Direct3D 12: play it on real Windows machines, then close the gaps in its table that matter (docs/unknowns.md
-  "Experimental rendering").
+- [ ] Direct3D 12: parity with Vulkan (docs/graphics.md "Direct3D 12", its table of gaps; docs/unknowns.md
+  "Experimental rendering"). Measure each with `/debug_perf_gather` on both renderers in the same place. Done so far:
+  the depth pre-pass, the late sky, pass timings, Coarse Lamp Light, the sky's scattering table, kept sun cascades,
+  coarser far ground, empty leaf triangles left out.
+  - Performance, what Vulkan does to save GPU time that Direct3D 12 does not:
+    - [ ] The zone's shaders through DXC at shader model 6: FXC's build of zone.frag still takes about 1.4 times
+      Vulkan's GPU cycles (after `HAILSTONE_FXC`).
+    - [x] Ground that reads its own detail layers (`render/ground_layers.h`, `zone.frag` `kGroundLayers`): the
+      layers are no longer drawn over it (Jaggedpine's zone pass 0.94 -> 0.49 ms with Vulkan).
+    - [x] Swaying plants' sun cascades drawn every few frames (`ShadowMotion::Sway`), at the wind's pace.
+    - [ ] Characters wholly behind a wall not drawn while the view stands still (`render/depth_tiles.h`).
+    - [ ] The clouds' mask of the tiles that show sky; the clouds are marched over the whole image.
+    - [ ] The sun shafts in passes of their own; the post pass marches them at full size.
+    - [ ] GPU visibility culling of the zone, and texture streaming.
+    - [ ] Animation detail by distance (`animation_lod`).
+    - [ ] Coarse Lamp Light's lamp light weighed at twice its work with Vulkan too, as with Direct3D 12
+      (`kZoneLightModuleWeight`). On Windows (RX 7900 XT, at a frame cap) it saved power in Freeport's temple with
+      Vulkan; it needs figures from RADV or another card, and West Commonlands rechecked on Linux, before Vulkan
+      takes it.
+  - Shared code, not GPU work, that each renderer still does its own way:
+    - [x] Characters' looks: the Vulkan renderer's appearance jobs (`render/actor_dress_queue.h`,
+      `render/texture_claims.h`: up to four threads behind the loading screen, missing textures in the background,
+      textures read without waiting for models) against `render/portable_actors.cpp`'s own single-thread loader.
+      - [x] Step 1: the CPU half moved out of `ActorRenderer` into `render/actor_looks.h` (`render::ActorLooks`).
+      - [x] Step 2: `PortableActors` takes its looks from `ActorLooks` and puts the plans up through the module
+        (the GPU path; OpenGL's CPU-skinned path and the model viewers keep their own loader).
+      - [x] Step 3: one particle texture registry and loader for both renderers (`render::ParticleTextures`).
+    - [ ] Zone texture mip levels made during the zone build, on the workers; the module's zone prepares them as it
+      uploads (`render/portable_zone_gpu.cpp` `make_gpu`).
+    - [x] Particle textures: one registry and loader for both (`render/particle_textures.h`
+      `render::ParticleTextures`); each renderer only puts the finished images up.
+  - The picture, what Vulkan draws that Direct3D 12 does not:
+    - [ ] Lamp shadows, with the characters' whole shadow by a fire and the grass and plants taking them
+      (docs/graphics.md "Light shadows: a renderer module's"):
+      - [x] The zone lights' cached cubes of the zone, read by the zone, the characters and the objects.
+      - [x] Live cubes: the characters, the world's objects and an animated object's moving parts drawn over the
+        cache copied into the live cube.
+      - [x] The lights that move (the carried light, the spells') in their own slots.
+      - [x] The occluder read back (characters hidden in a cache left out); the grass and plants taking the shadows.
+      - [ ] Not planned unless measured: copying back only the touched rectangles. Direct3D 12 copies a depth
+        image's whole layers only, so it takes a pass that writes depth; a whole cube at 512 texels is 3 MB.
+      - [x] The moving fires' lights: the module's zone grid is made again when they change
+        (`PortableZone::refresh_lights`, as Vulkan's `refresh_light_grid`).
+    - [ ] The light probe grid and ray-traced light.
+    - [ ] Motion for each character (TAA follows the camera alone), FSR 3 and frame generation.
+    - [ ] Marks on the ground (footprints, ripples) and add-on geometry.
+    - [x] The world's objects' and doors' full materials and wetness: they have had Vulkan's build, plan and
+      object.frag, with the light grid, since `b0fcdf70` and `5295cdaf`; the gap table had not said so.
+    - [ ] First-person items' particles and glows; 3D item previews; nameplates hidden by depth.
+    - [x] The fires in the water's planar reflection (Vulkan's `FireRenderer::draw_reflection`; the module's from
+      `PortableEffects::compose`'s mirrored flame draws, docs/graphics.md "Fire").
 - [x] An experimental OpenGL renderer for Windows and Linux, with the same fallback (docs/graphics.md "OpenGL").
-- [ ] OpenGL: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`). It lost its grass when the plants moved from
-  the draw list into the module; the shared shaders read storage buffers, which OpenGL 3.3 does not have.
-- [x] An experimental native Metal scene module for Apple Silicon (pull request #513, docs/graphics.md "Metal").
-- [ ] Validate the Metal build and compare its output and frame times with Vulkan on a Mac (docs/unknowns.md "Metal").
+- [x] OpenGL: draw the grass and the target ring (`rhi::Flora`, `rhi::Rings`), in the browser too.
+- [x] A native Metal scene renderer for Apple Silicon, including grass, target rings and GPU skinning (docs/graphics.md "Metal").
+- [x] Reduce Modern shadow, AO and MSAA work and separate GPU frame time from CPU waits on Metal.
+- [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
+- [ ] OpenGL: draw the characters as `rhi::Actors`. They are still skinned on the CPU (`PortableActors::draws`).
+  The shared shaders read storage buffers, which OpenGL 3.3 does not have.
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.
@@ -854,6 +905,7 @@ The lists below name only what is still missing (checked against the registered 
 
 ## 3. UI
 
+- [ ] Chat tab switch: the switch frame's scroll (docs/unknowns.md "Chat output"). Measure it on a built client before choosing a scroll model.
 - [ ] The C++ spell windows' icons (`ui/spell_windows.cpp` `SpellIconCache`) read stock RoF2's 7 `spells01..07.tga`
   from `uifiles/default` only; the Lua packs' (`UiTextures::spell_icon`) take as many sheets as the UI's
   `A_SpellIcons` lists, so a server UI with more sheets shows its later icons in the packs only.
@@ -1019,6 +1071,30 @@ The lists below name only what is still missing (checked against the registered 
   map and the minimap; the minimap's closer zoom steps (40 to 100).
 - [x] Spell Slot Details: damage per mana, the resist type, an item's proc rate and required level, the damage/delay
   ratio; the item window's generated effect slots follow the switch too.
+
+## Browser build (docs/web.md)
+- [x] The client compiled to WebAssembly, its zone viewer in Chromium on WebGL 2, reading the player's own folder.
+- [x] A gateway between the browser and a server's UDP (`web/serve.py`), and `platform::UdpSocket` over it; login and play.
+- [x] Resizing the page, full screen, a hidden tab, the clipboard, a lost gateway and 16 zones in a row in a browser.
+- [x] Crowds: characters drawn in batches by texture, skinned on the worker threads.
+- [ ] A real gamepad in a browser (only a made-up one was tried), and a session of several hours.
+- [ ] The gateway in front of players on other computers (HTTPS through a proxy, `--allow`): not tried.
+- [x] Remember the picked folder between visits where the browser can (Chromium's directory picker).
+- [ ] Memory: `render::Renderer` keeps a copy of every texture for a lost device. Measure the largest zones and raids.
+- [ ] Firefox, Safari and Windows: not tried.
+- [x] Compiled plugins loaded as WebAssembly side modules (docs/web.md "Plugins").
+- [x] Add-on packages for a browser: `web-wasm32` in the manifest, `make_addon.py`, the library's header check and a
+  server's files.
+- [x] Add-on and server list downloads in a browser, through the gateway (docs/web.md "Downloads").
+- [x] A launcher for players (`web/launcher`, `tools/package_web.py`): the page in the player's own browser, with the settings
+  and the game folder on the disk (docs/web.md "The launcher").
+- [ ] The launcher on a Mac and on Windows itself: the start, the folder dialog, the browser's window. Only Linux and Wine were tried.
+- [ ] The launcher in Firefox and Safari: login and play (Firefox: the zone viewer runs).
+- [x] The launcher's own updates (docs/web.md "Updates"). Tried on Linux and under Wine; a real Mac and Windows are open.
+- [ ] The first release with the web packages in its manifest (docs/updater.md "Making a release").
+- [ ] An icon for `Hailstone.exe`, and a signed macOS app.
+- [ ] The m2 table definitions (`m2/db2/dbdef/`) in the launcher's packages.
+- [ ] `-DHAILSTONE_M2=OFF` does not link (any platform to be checked): `actor_draw.cpp` and `actor_layers.cpp` call M2 functions.
 
 ## Isometric camera (docs/isometric.md)
 - [x] The camera (type 7): pitch, field of view, free turn, zoom, easing; fog, far plane, region and shadow cascades measured from the player; `/camera`.
@@ -1266,7 +1342,7 @@ Voice macros and audio triggers; the commercial-service windows (the marketplace
 - [ ] **The character archives: the largest single term in the client's memory.**
   - The 135 global character archives cost about 926 MB (the log's `zone load: start: 345 MB`, then `zone load: start: 1271 MB` after them).
   - Archives in the game folder are mapped read-only, so only the index is private; overlay archives are still read into the heap (docs/hardening.md "Mapped game archives").
-  - Character WLDs keep a compact resource index and decode on first use; a decoded WLD whose last reader is done stays in a retained set of 128 MiB (least recently released out first).
+  - Character WLDs keep a compact resource index and decode on first use; a decoded WLD whose last reader is done stays in a retained set of 128 MiB, 160 MiB behind a loading screen (least recently released out first).
   - The archive-bytes / parsed split of that 926 MB is unmeasured.
   - Next:
     - measure fresh and repeated-zone memory and decode counts with the retained set, and pick its budget from that;

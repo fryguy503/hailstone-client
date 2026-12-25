@@ -1,0 +1,29 @@
+#version 450
+// The zone's depth as the farthest of each 8 x 8 pixels, into a buffer the CPU reads (render/depth_tiles_pass.h).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D depth_map;
+layout(std430, set = 0, binding = 1) writeonly buffer Tiles {
+    uint stamp; // the frame that wrote them
+    float tiles[];
+};
+layout(push_constant) uniform Push {
+    uvec2 size; // in pixels
+    uint stamp;
+} pc;
+
+shared float values[64];
+
+void main() {
+    const uvec2 pixel = gl_GlobalInvocationID.xy;
+    const uint lane = gl_LocalInvocationIndex;
+    // Reverse Z: the least depth is the farthest. Past the picture's edge nothing counts.
+    values[lane] = all(lessThan(pixel, pc.size)) ? texelFetch(depth_map, ivec2(pixel), 0).r : 1.0;
+    for (uint n = 32u; n > 0u; n >>= 1) {
+        barrier();
+        if (lane < n) values[lane] = min(values[lane], values[lane + n]);
+    }
+    if (lane != 0u) return;
+    tiles[gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x] = values[0];
+    if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u) stamp = pc.stamp;
+}

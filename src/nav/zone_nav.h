@@ -25,13 +25,17 @@ public:
         int threads = 2;                  // tile builders
         std::filesystem::path cache_file; // empty: no cache
         float area_lift = 2.0f;           // how far above a polygon its area is looked up (a standing body's middle)
+        bool hold_builders = false;       // the builders wait for start_builders (a mesh made ahead of its use)
     };
-    // `classify` gives a world point's area (from the zone's regions); main thread only.
+    // `classify` gives a world point's area (from the zone's regions). It is called on the thread that makes this, then
+    // on the one that calls update or finish.
     ZoneNav(std::shared_ptr<const InputGeometry> geo, Config cfg, std::function<Area(const glm::vec3&)> classify);
     ~ZoneNav();
     ZoneNav(const ZoneNav&) = delete;
     ZoneNav& operator=(const ZoneNav&) = delete;
 
+    // With Config::hold_builders: the tiles the cache did not have start to be built. Does nothing the second time.
+    void start_builders();
     // Main thread, once a frame: adds the tiles built since, and moves the builders' attention to `focus` (world).
     void update(const glm::vec3& focus);
     // Waits until every tile is built and added (tests and tools).
@@ -62,6 +66,7 @@ private:
     NavMesh mesh_;
     CacheHeader header_;
     bool from_cache_ = false;
+    bool builders_due_ = false;           // tiles to build, and no builder started yet
     std::size_t total_ = 0;
 
     mutable std::mutex mutex_;

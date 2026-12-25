@@ -12,7 +12,7 @@ layout(constant_id = 1) const int kSceneSamples = 1;
 // The samples of a pixel a level of detail covers in its fades (render/lod_bands.h lod_presence), as gl_SampleMask:
 // all of them outside its fades, none where it is gone. `band`: its near and far ends as the scene sees them and the
 // fade's share of the distance (kLodFade); `dist`: the placement's distance from the camera (zone.vert
-// v_lod_distance). Where two levels meet, the one fading out takes the samples below a split and the one fading in
+// v_flat.x). Where two levels meet, the one fading out takes the samples below a split and the one fading in
 // those from it, the split at the share fading out plus the pixel's noise, so every sample shows exactly one of the
 // two; the samples are then turned by the noise, the same in both, so neighbouring pixels share them out unalike.
 // With one sample a pixel, it is a dither.
@@ -26,7 +26,7 @@ int lod_fade_samples(bool fading, float dist, vec4 band, vec2 frag) {
     int keep_below = clamp(int(floor(fade_out * float(count) + n)), 0, count);
     int keep_from = clamp(int(floor((1.0 - fade_in) * float(count) + n)), 0, count);
     int mask = ((1 << keep_below) - 1) & ~((1 << keep_from) - 1);
-    int turn = int(fract(n * 7.0) * float(count)) % count;
+    int turn = int(uint(fract(n * 7.0) * float(count)) % uint(count)); // unsigned: no signed modulus (FXC X3556)
     int all = (1 << count) - 1;
     return ((mask << turn) | (mask >> (count - turn))) & all;
 }

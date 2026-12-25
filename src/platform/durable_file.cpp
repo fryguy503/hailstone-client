@@ -113,6 +113,15 @@ bool write_all(HANDLE h, std::string_view text) {
 
 } // namespace
 
+bool may_create_files(const std::filesystem::path& folder) {
+#if defined(_WIN32)
+    (void)folder;
+    return true;
+#else
+    return ::access(folder.c_str(), W_OK | X_OK) == 0;
+#endif
+}
+
 bool sync_file(const std::filesystem::path& path) {
 #if defined(_WIN32)
     // FlushFileBuffers needs write access; the sharing lets it work beside a reader.

@@ -152,8 +152,8 @@ void ActorGlows::draw(const render::FrameInfo& frame, const glm::mat4& view_proj
 }
 
 void ActorGlows::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
-                        bool modern) {
-    if (portable_ && !live_.empty()) portable_->append(draws, view_proj, view, particles_, modern);
+                        bool modern, render::PortableParticleFrame* frame) {
+    if (portable_ && !live_.empty()) portable_->append(draws, view_proj, view, particles_, modern, {}, frame);
 }
 
 void ActorGlows::wait_idle() {

@@ -9,7 +9,7 @@ int coverage_sample_mask(float alpha, vec2 frag, int count) {
     float n = fract(52.9829189f * fract(dot(vec2(frag.y, frag.x) + vec2(17.0f, 53.0f), vec2(0.06711056f, 0.00583715f))));
     int keep = clamp(int(floor(clamp(alpha, 0.0f, 1.0f) * float(count) + n)), 0, count);
     int mask = (1 << keep) - 1;
-    int turn = int(fract(n * 7.0f) * float(count)) % count;
+    int turn = int(uint(fract(n * 7.0f) * float(count)) % uint(count)); // unsigned: no signed modulus (FXC X3556)
     int all = (1 << count) - 1;
     return ((mask << turn) | (mask >> (count - turn))) & all;
 }

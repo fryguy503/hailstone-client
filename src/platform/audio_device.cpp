@@ -1,6 +1,7 @@
 #include "platform/audio_device.h"
 
 #include <algorithm>
+#include <bit>
 #include <string>
 
 #include <SDL3/SDL.h>
@@ -19,6 +20,10 @@ std::unique_ptr<AudioDevice> AudioDevice::open(Render render, std::uint32_t rate
     spec.format = SDL_AUDIO_F32;
     spec.channels = 2;
     spec.freq = static_cast<int>(rate);
+#ifdef __EMSCRIPTEN__
+    // A browser takes only powers of two from 256 to 16384, and SDL doubles what it is asked for there.
+    if (buffer_frames > 0) buffer_frames = std::bit_ceil(std::clamp(buffer_frames, 256u, 16384u)) / 2;
+#endif
     // Read when the device is opened (a later open with another size reopens it with that size).
     if (buffer_frames > 0) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(buffer_frames).c_str());
     else SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);

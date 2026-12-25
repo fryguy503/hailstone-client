@@ -418,7 +418,7 @@ struct PortableHorizon::Data {
         float kind;
     };
     Renderer& renderer;
-    core::LatestJobs<int, Prepared> job;
+    core::LatestJobs<int, Prepared> job{"horizon"};
     bool finished = false;
     std::vector<Batch> batches;
     std::vector<Uploaded> materials;

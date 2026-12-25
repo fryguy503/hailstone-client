@@ -1,6 +1,7 @@
 // render/ground_levels.h: the level of the smoothed ground a block is drawn at.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -71,4 +72,30 @@ TEST_CASE("ground levels: what is not a number draws level 0") {
     CHECK(ground_level(kCell, {5000, 64, 5}, 0.0f, 1.0f, 0) == 0);
     const GroundCell broken{kCell.box, {kNan, kNan}, 0.0f};
     CHECK(level_at(5000, 0, 1.0f, broken) == 0);
+}
+
+TEST_CASE("ground levels: each block of a frame is chosen from the level it was drawn at before") {
+    // A view whose picture gives kPixels a unit at distance 1 (pixels_per_unit): row 1's scale on 2 x 1558 rows.
+    glm::mat4 view_proj(1.0f);
+    constexpr float kHeight = 2.0f * 1558.0f;
+    REQUIRE(pixels_per_unit(view_proj, kHeight) == doctest::Approx(1558.0f));
+    view_proj[1][1] = 2.0f;
+    REQUIRE(pixels_per_unit(view_proj, kHeight) == doctest::Approx(kPixels));
+    const std::array cells{kCell, kCell};
+    // Both 660 units away: under 0.9 of the limit for level 1, over the limit itself.
+    std::array<std::uint8_t, 2> levels{0, 1};
+    const glm::vec3 eye{128.0f + 660.0f, 64.0f, 5.0f};
+    CHECK(choose_ground_levels(cells, eye, view_proj, kHeight, kGroundPixelError, levels) == 0);
+    CHECK(levels[0] == 0); // not yet coarser
+    CHECK(levels[1] == 1); // stays where it was
+    // Far off both go to level 2; with no picture both to level 0.
+    CHECK(choose_ground_levels(cells, {128.0f + 5000.0f, 64.0f, 5.0f}, view_proj, kHeight, kGroundPixelError,
+                               levels) == 2);
+    CHECK(levels == std::array<std::uint8_t, 2>{2, 2});
+    choose_ground_levels(cells, eye, view_proj, 0.0f, kGroundPixelError, levels);
+    CHECK(levels == std::array<std::uint8_t, 2>{0, 0});
+    // Fewer levels than blocks (or the other way round): only those both have are chosen.
+    std::array<std::uint8_t, 1> one{0};
+    choose_ground_levels(cells, {128.0f + 5000.0f, 64.0f, 5.0f}, view_proj, kHeight, kGroundPixelError, one);
+    CHECK(one[0] == 2);
 }

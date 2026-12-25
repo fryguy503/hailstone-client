@@ -11,12 +11,15 @@
 
 #include "actor_view.glsl"
 
+#include "actor_textures.glsl"
+#ifndef HAILSTONE_ACTOR_IMAGES
 layout(set = 0, binding = 3) uniform sampler2D textures[];
+#endif
 
 layout(location = 0) in vec2 v_uv;
 
 void main() {
     if (pc.material.x > 0.0 &&
-        actor_shadow_alpha(textures[pc.texture_index], uint(pc.material.z), v_uv) < pc.material.x)
+        actor_shadow_alpha(ACTOR_IMAGE(pc.texture_index), uint(pc.material.z), v_uv) < pc.material.x)
         discard;
 }

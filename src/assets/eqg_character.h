@@ -209,6 +209,9 @@ public:
     // A model texture "c_<code>_..." opens <code>.eqg first and is read from
     // it when it has one (texture_owner).
     std::optional<std::vector<std::byte>> read_file(std::string_view name, std::string_view item_archive = {});
+    // The archive read_file would read `name` from, or nullptr. Looked up with the libraries' mutex held, it can be
+    // read without: an archive never changes once opened.
+    std::shared_ptr<const PfsArchive> file_archive(std::string_view name, std::string_view item_archive = {});
     bool has_file(std::string_view name);
     // The parsed mesh file of a loaded model, or nullptr.
     std::shared_ptr<const eqg_character::MeshFile> mesh_file(std::string_view code) const;

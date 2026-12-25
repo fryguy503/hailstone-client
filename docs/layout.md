@@ -18,8 +18,9 @@ hailstone/
   hailstone(.exe)            the binary
   hailstone_runtime, imgui   shipped: the shared libraries the program and its renderer both use (.dll, or lib*.so and
                              lib*.dylib), with SDL3's; replaced by an update
-  renderers/                 shipped: hailstone_vulkan, hailstone_metal (macOS), hailstone_opengl (Linux and Windows)
-                             and hailstone_dx12 (Windows). The modules only run with the program of the same build.
+  renderers/                 hailstone_vulkan, hailstone_metal (Apple Silicon), hailstone_opengl (Linux and Windows)
+                             and hailstone_dx12 (Windows). The modules require the program from the same build
+                             (docs/graphics.md "Renderer modules").
   shaders/                   shipped SPIR-V and, for Metal, hailstone.metallib. An update replaces both folders.
   icons/                     shipped: hailstone.png, the window and taskbar icon (hailstone-crest.png, the full crest;
                              on Windows the icon is built into hailstone.exe instead, cmake/windows/hailstone.ico)
@@ -52,6 +53,11 @@ hailstone/
                              the pre-game and loading screens, used unless the server's
                              servers/<profile>/assets/loadingbackgrounds/ has any (src/ui/screen_pictures.h); made beside
                              the UI packs, so under HAILSTONE_DATA_DIR it stays in the install's ui/
+  Hailstone(.exe, .app), program/, launcher.ini, launcher.run,
+  launcher.update/
+                             only in the package for a web browser (docs/web.md "The launcher"), in place of the binary and
+                             its libraries: the launcher, the page's files, its settings (the browser, the game folder),
+                             the running one's address, and an update while it is installed
   browser/                   the in-game browser's helper and CEF's files (docs/browser.md); replaced by an update
   hailstone.ini              the client's settings (core/config.h); a character in the world has its own (below)
   hailstone-windows.ini      Dear ImGui's own window positions outside the world (the login and character select
@@ -187,7 +193,9 @@ hailstone/
                              the compiled Vulkan pipelines, cache/navmesh/<server>/<zone>.navmesh the zones'
                              navigation meshes (docs/navigation.md), cache/terrain/<server>/<zone>.bin the land's
                              worn terrain round a zone (docs/graphics.md "Horizon hills"; the viewer's under
-                             cache/terrain/viewer/), cache/box/<server>/ a running box set's status and command files
+                             cache/terrain/viewer/), cache/models/<server>/<zone>.txt the
+                             character models worn there last (docs/graphics.md "Models ahead"),
+                             cache/box/<server>/ a running box set's status and command files
                              ("Box sets" below), cache/asset_folder_hashes.txt the asset folder's file hashes for every
                              server ("Server files" below). Up to 0.7 the neighbour zones, the world atlas and the distant
                              copies kept cache/horizon/, cache/atlas/ and cache/proxies/ here; nothing reads them
@@ -265,7 +273,8 @@ The client writes its files on one thread of their own (`core/file_writer.h`), n
 (`hailstone.ini`, the UI's ini files, the Lua UI's settings, `hotbuttons.ini`), the character's lists (the bank
 snapshot, kept items, notes, address books, map layers and zone links), the box status files and the logs (`/log`,
 the barter log, the chat history). A file is saved whole through a new file renamed over the old one, and not at
-all when it already holds that text; a save that fails is tried again a few times. Appended lines go out in a batch
+all when it already holds that text; a save that fails is tried again a few times (a script's `mq.pickle` until it is
+saved), but not once another client or program has changed the file since. Appended lines go out in a batch
 at most once a second. The writer combines queued saves of a file until an append, a close or a posted job
 comes between them.
 
@@ -276,7 +285,8 @@ changed. A read of a file with a save on its way takes the queued text, or waits
 known yet (lines still to append, a job of its own). Only an editor's explicit save and the exit wait for the
 thread, and a save waits only for its own file's jobs (and those handed over before them), not for later ones or
 other files' lines; the saves made while playing (hot buttons and their sets, chat filters and colours, autosplit,
-the account notes at character select) are handed over and a failure is logged and tried again. `/debug_hudstats`
+the account notes at character select, a script's `mq.pickle`) are handed over and a failure is logged and tried again
+(for `mq.pickle` the player is told in the chat too). `/debug_hudstats`
 shows the threads' counts and any save still made on the frame's thread.
 
 Modern saves **Full right-click menus** in the character's `UI.ini` under `[ChatManager]`. With
@@ -304,7 +314,8 @@ What it shares:
 Model geometry, collision, other inflated members, textures and game state stay per client.
 
 Cache files are named by their content's SHA-256, written once (0400 on POSIX) and never changed. A client checks a
-file it did not write once before trusting it, and loads privately (as with the cache off) when the cache cannot
+file it did not write once before trusting it, asks for a character WLD it decodes again by its key, without inflating
+and hashing it once more, and loads privately (as with the cache off) when the cache cannot
 serve: unavailable, unsafe permissions or links, a damaged file, a full budget, or another client publishing for more
 than 250 ms.
 
@@ -318,8 +329,8 @@ deletes the cache's files (finished and temporary) and removes the key, whatever
 another running client maps stays on Windows; on Linux and macOS only its name goes, as with a trim. The log says
 whether all of it went (`app/shared_memory_options.h`, `SharedFileCache::clear`).
 
-The performance window (Ctrl+Shift+P) shows the mapped backing and the cache's hit, build, fallback and eviction
-counts (mapped bytes are address space, not resident memory). Design and measurements:
+The performance window (Ctrl+Shift+P) shows the mapped backing and the cache's hit, build, fallback, eviction
+and hash counts (mapped bytes are address space, not resident memory). Design and measurements:
 [Shared asset memory](research/shared-asset-memory.md). The Windows experiment that shares GPU textures is in
 [graphics.md](graphics.md#shared-gpu-textures-experimental-windows).
 
@@ -728,12 +739,16 @@ A file of `assets/` that the asset folder already has, the same size and SHA-256
 
 A broken-off download keeps the complete files for the next try and leaves the folder as it was.
 
-A server without the script does not answer. After 5 s (30 s for a server that sent files before, whose zone may be
-hashing new ones) the zone-in goes on with what is there.
+A server without the script does not answer. The client finds that out from the order of the zone's other answers
+(`GameConnection::probe_server_script`): after the list it asks for the script's settings, then for the tributes, which
+EQEmu itself answers. A tribute answer with no list and no settings before it means no script, and the zone-in goes on
+at once. Otherwise it goes on after 5 s, with what is there: a server without tributes, or one whose world sent
+Hailstone's handshake. A server that sent files before always gets 30 s, since its zone may be hashing new ones. A list
+that comes after the wait has ended is not used, but the next login waits the 30 s for it.
 
 A login without a saved server (a `--user` test login, or a launcher's login) downloads nothing but the server's
 `hailstone.cfg`, at most 1 MB, into `servers/<profile>/.admission/`, only to read `[client] deny` (docs/plugins.md). It
-waits for the list as above, so on a server without the script its first zone-in also takes the 5 s. `hailstone.cfg`
+waits for the list as above. `hailstone.cfg`
 is hashed again at every login, so a copy edited by hand is replaced by the server's.
 
 #### What it trusts

@@ -14,6 +14,9 @@
 
 #include "core/ascii_case.h"
 #include "core/byte_io.h"
+#include "core/profile.h"
+#include "core/worker_pool.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::render {
 
@@ -109,6 +112,93 @@ void mark(HorizonField& g, const glm::vec3& p, bool liquid) {
         g.zmin[i] = std::min(g.zmin[i], p.z);
         g.zmax[i] = std::max(g.zmax[i], p.z);
     }
+}
+
+bool within(const glm::vec3& p, glm::vec2 lo, glm::vec2 hi) {
+    return p.x >= lo.x && p.y >= lo.y && p.x <= hi.x && p.y <= hi.y;
+}
+
+// Each triangle with a corner within keep_lo..keep_hi onto the squares: along its edges (a wall's top and foot), and
+// at the squares' centres inside it. `water_levels`: the water triangles' heights.
+void mark_triangles(HorizonField& g, std::span<const HorizonTriangle> triangles, glm::vec2 keep_lo, glm::vec2 keep_hi,
+                    std::vector<float>& water_levels) {
+    for (const auto& t : triangles) {
+        if (!finite(t.a) || !finite(t.b) || !finite(t.c)) continue;
+        if (!within(t.a, keep_lo, keep_hi) && !within(t.b, keep_lo, keep_hi) && !within(t.c, keep_lo, keep_hi))
+            continue;
+        const glm::vec3 corners[3] = {t.a, t.b, t.c};
+        for (int e = 0; e < 3; ++e) {
+            const glm::vec3 a = corners[e], b = corners[(e + 1) % 3];
+            const float len = glm::length(glm::vec2(b - a));
+            const int steps = std::max(1, static_cast<int>(std::ceil(len / (0.5f * g.cell))));
+            for (int s = 0; s <= steps; ++s)
+                mark(g, glm::mix(a, b, static_cast<float>(s) / static_cast<float>(steps)), t.liquid);
+        }
+        const glm::vec2 a(t.a), b(t.b), c(t.c);
+        const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if (std::abs(area) < 1.0f) continue;
+        const glm::vec2 tlo = glm::min(a, glm::min(b, c)), thi = glm::max(a, glm::max(b, c));
+        const int x0 = std::max(0, static_cast<int>(std::floor((tlo.x - g.lo.x) / g.cell)));
+        const int y0 = std::max(0, static_cast<int>(std::floor((tlo.y - g.lo.y) / g.cell)));
+        const int x1 = std::min(g.nx - 1, static_cast<int>(std::floor((thi.x - g.lo.x) / g.cell)));
+        const int y1 = std::min(g.ny - 1, static_cast<int>(std::floor((thi.y - g.lo.y) / g.cell)));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                const glm::vec2 p = g.lo + (glm::vec2(static_cast<float>(x), static_cast<float>(y)) + 0.5f) * g.cell;
+                const float w1 = ((p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)) / area;
+                const float w2 = ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) / area;
+                const float w0 = 1.0f - w1 - w2;
+                if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+                mark(g, glm::vec3(p, w0 * t.a.z + w1 * t.b.z + w2 * t.c.z), t.liquid);
+                if (t.liquid) g.wet_middle[g.at(x, y)] = 1;
+            }
+        if (t.liquid) water_levels.push_back((t.a.z + t.b.z + t.c.z) / 3.0f);
+    }
+}
+
+// A thread's run of triangles is at least this long: under it, starting the thread costs more than it saves.
+constexpr std::size_t kMinRun = 16384;
+
+std::size_t run_count(std::size_t triangles, unsigned threads) {
+    return std::clamp<std::size_t>(triangles / kMinRun, 1, std::max(1u, threads));
+}
+
+// Calls fn(run, its triangles) for `triangles` cut into `runs` runs, a thread each. Joined in the runs' order, what
+// they found is what one pass finds.
+template <class Fn>
+void for_runs(std::span<const HorizonTriangle> triangles, std::size_t runs, const Fn& fn) {
+    core::WorkerPool pool(static_cast<unsigned>(runs) - 1);
+    pool.parallel_for(runs, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t r = begin; r < end; ++r) {
+            const std::size_t from = triangles.size() * r / runs, to = triangles.size() * (r + 1) / runs;
+            fn(r, triangles.subspan(from, to - from));
+        }
+    });
+}
+
+// The extent of the triangles' corners that `counts` accepts; lo over hi when there are none.
+struct Extent {
+    glm::vec2 lo{std::numeric_limits<float>::infinity()}, hi{-std::numeric_limits<float>::infinity()};
+};
+template <class Counts>
+Extent extent_of(std::span<const HorizonTriangle> triangles, std::size_t runs, const Counts& counts) {
+    std::vector<Extent> found(runs);
+    for_runs(triangles, runs, [&](std::size_t r, std::span<const HorizonTriangle> run) {
+        Extent e;
+        for (const auto& t : run)
+            for (const glm::vec3* p : {&t.a, &t.b, &t.c})
+                if (counts(*p)) {
+                    e.lo = glm::min(e.lo, glm::vec2(*p));
+                    e.hi = glm::max(e.hi, glm::vec2(*p));
+                }
+        found[r] = e;
+    });
+    Extent out;
+    for (const Extent& e : found) {
+        out.lo = glm::min(out.lo, e.lo);
+        out.hi = glm::max(out.hi, e.hi);
+    }
+    return out;
 }
 
 // Past the ground (the squares `off` it), how much of the nearest stretch of its edge is water, 0..1. A square takes
@@ -235,7 +325,10 @@ Point land_point(const HorizonField& g, const Shape& k, glm::vec2 p) {
 
 } // namespace
 
-HorizonLand horizon_land(std::span<const HorizonTriangle> triangles, float seed) {
+unsigned horizon_threads() { return std::clamp(std::thread::hardware_concurrency() / 2, 1u, kHorizonThreads); }
+
+HorizonLand horizon_land(std::span<const HorizonTriangle> triangles, float seed, unsigned threads) {
+    const core::profile::Zone timed("land edges");
     HorizonLand out;
     out.seed = seed;
     std::vector<std::pair<float, float>> xs, ys, zs;
@@ -254,15 +347,90 @@ HorizonLand horizon_land(std::span<const HorizonTriangle> triangles, float seed)
         zs.emplace_back(mid.z, area);
     }
     if (level_area < kHorizonMinArea) return out;
-    out.lo = {weighted_percentile(xs, level_area, kHorizonExtentCut),
-              weighted_percentile(ys, level_area, kHorizonExtentCut)};
-    out.hi = {weighted_percentile(xs, level_area, 1.0f - kHorizonExtentCut),
-              weighted_percentile(ys, level_area, 1.0f - kHorizonExtentCut)};
-    const float z10 = weighted_percentile(zs, level_area, 0.1f);
-    out.ground = weighted_percentile(zs, level_area, 0.5f);
-    const float z90 = weighted_percentile(zs, level_area, 0.9f);
+    // Each axis on a thread: its percentiles one after the other, for equal values come to lie in another order with
+    // every sort, and the running sum's last bits with them.
+    glm::vec2 lo(0.0f), hi(0.0f);
+    float z10 = 0.0f, z90 = 0.0f;
+    auto measure = [&](std::size_t axis) {
+        if (axis < 2) {
+            auto& samples = axis == 0 ? xs : ys;
+            const auto a = static_cast<glm::vec2::length_type>(axis);
+            lo[a] = weighted_percentile(samples, level_area, kHorizonExtentCut);
+            hi[a] = weighted_percentile(samples, level_area, 1.0f - kHorizonExtentCut);
+            return;
+        }
+        z10 = weighted_percentile(zs, level_area, 0.1f);
+        out.ground = weighted_percentile(zs, level_area, 0.5f);
+        z90 = weighted_percentile(zs, level_area, 0.9f);
+    };
+    core::WorkerPool pool(static_cast<unsigned>(std::min<std::size_t>(run_count(zs.size(), threads), 3)) - 1);
+    pool.parallel_for(3, 1, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t axis = begin; axis < end; ++axis) measure(axis);
+    });
+    out.lo = lo;
+    out.hi = hi;
     out.relief = std::clamp(z90 - z10, kHorizonMinRelief, kHorizonMaxRelief);
     out.valid = true;
+    return out;
+}
+
+std::size_t HorizonSurfaces::at(glm::vec2 p) const {
+    const int x = std::clamp(static_cast<int>((p.x - lo.x) / cell), 0, nx - 1);
+    const int y = std::clamp(static_cast<int>((p.y - lo.y) / cell), 0, ny - 1);
+    return static_cast<std::size_t>(y) * static_cast<std::size_t>(nx) + static_cast<std::size_t>(x);
+}
+
+HorizonSurfaces horizon_surfaces(std::span<const HorizonTriangle> triangles, float cell, unsigned threads) {
+    HorizonSurfaces out;
+    out.cell = cell;
+    out.water = out.lowest = {std::numeric_limits<float>::quiet_NaN()};
+    if (triangles.empty()) return out;
+    const std::size_t most = run_count(triangles.size(), threads);
+    const auto [lo, hi] = extent_of(triangles, most, [](const glm::vec3&) { return true; });
+    const auto squares = [&](float a, float b) {
+        return static_cast<int>(std::clamp(std::ceil((b - a) / cell) + 1.0f, 1.0f, kHorizonMaxSurfaces));
+    };
+    out.lo = lo;
+    out.nx = squares(lo.x, hi.x);
+    out.ny = squares(lo.y, hi.y);
+    const std::size_t cells = static_cast<std::size_t>(out.nx) * static_cast<std::size_t>(out.ny);
+    out.water.assign(cells, std::numeric_limits<float>::quiet_NaN());
+    out.lowest = out.water;
+    const auto raise = [](float& square, float z) { square = std::isnan(square) ? z : std::max(square, z); };
+    const auto lower = [](float& square, float z) { square = std::isnan(square) ? z : std::min(square, z); };
+    // Each run onto a grid of its own, the first onto the result's; then joined.
+    const std::size_t runs = std::clamp<std::size_t>(triangles.size() / cells, 1, most);
+    std::vector<HorizonSurfaces> more(runs - 1, out);
+    for_runs(triangles, runs, [&](std::size_t r, std::span<const HorizonTriangle> run) {
+        HorizonSurfaces& g = r == 0 ? out : more[r - 1];
+        for (const auto& t : run) {
+            const glm::vec2 pa(t.a), pb(t.b), pc(t.c);
+            const float det = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+            if (!(std::abs(det) > 1e-3f)) continue;
+            const glm::vec2 a = glm::min(glm::min(pa, pb), pc), b = glm::max(glm::max(pa, pb), pc);
+            const int x0 = static_cast<int>(std::floor((a.x - g.lo.x) / cell));
+            const int x1 = static_cast<int>(std::floor((b.x - g.lo.x) / cell));
+            const int y0 = static_cast<int>(std::floor((a.y - g.lo.y) / cell));
+            const int y1 = static_cast<int>(std::floor((b.y - g.lo.y) / cell));
+            for (int y = std::max(y0, 0); y <= std::min(y1, g.ny - 1); ++y)
+                for (int x = std::max(x0, 0); x <= std::min(x1, g.nx - 1); ++x) {
+                    const glm::vec2 p = g.lo + (glm::vec2(static_cast<float>(x), static_cast<float>(y)) + 0.5f) * cell;
+                    const float w1 = ((p.x - pa.x) * (pc.y - pa.y) - (p.y - pa.y) * (pc.x - pa.x)) / det;
+                    const float w2 = ((pb.x - pa.x) * (p.y - pa.y) - (pb.y - pa.y) * (p.x - pa.x)) / det;
+                    if (w1 < 0.0f || w2 < 0.0f || w1 + w2 > 1.0f) continue;
+                    const float z = t.a.z + w1 * (t.b.z - t.a.z) + w2 * (t.c.z - t.a.z);
+                    const std::size_t c = static_cast<std::size_t>(y) * static_cast<std::size_t>(g.nx) +
+                                          static_cast<std::size_t>(x);
+                    if (t.liquid) raise(g.water[c], z);
+                    else lower(g.lowest[c], z);
+                }
+        }
+    });
+    for (const HorizonSurfaces& part : more)
+        for (std::size_t i = 0; i < cells; ++i) {
+            if (!std::isnan(part.water[i])) raise(out.water[i], part.water[i]);
+            if (!std::isnan(part.lowest[i])) lower(out.lowest[i], part.lowest[i]);
+        }
     return out;
 }
 
@@ -472,7 +640,8 @@ std::int64_t HorizonField::mesh_square(glm::vec2 p) const {
     return static_cast<std::int64_t>(r) * static_cast<std::int64_t>(xs.size()) + c;
 }
 
-HorizonField horizon_field(std::span<const HorizonTriangle> triangles, const HorizonLand& land) {
+HorizonField horizon_field(std::span<const HorizonTriangle> triangles, const HorizonLand& land, unsigned threads) {
+    const core::profile::Zone timed("land field");
     HorizonField g;
     g.land = land;
     if (!land.valid) return g;
@@ -480,16 +649,9 @@ HorizonField horizon_field(std::span<const HorizonTriangle> triangles, const Hor
 
     // The grid: round the zone's terrain, strays left out, with a border of empty squares.
     const glm::vec2 keep_lo = land.lo - kHorizonStray, keep_hi = land.hi + kHorizonStray;
-    auto kept = [&](const glm::vec3& p) {
-        return p.x >= keep_lo.x && p.y >= keep_lo.y && p.x <= keep_hi.x && p.y <= keep_hi.y;
-    };
-    glm::vec2 lo(inf), hi(-inf);
-    for (const auto& t : triangles)
-        for (const glm::vec3* p : {&t.a, &t.b, &t.c})
-            if (finite(*p) && kept(*p)) {
-                lo = glm::min(lo, glm::vec2(*p));
-                hi = glm::max(hi, glm::vec2(*p));
-            }
+    const auto [lo, hi] = extent_of(triangles, run_count(triangles.size(), threads), [&](const glm::vec3& p) {
+        return finite(p) && within(p, keep_lo, keep_hi);
+    });
     if (!(lo.x <= hi.x)) {
         g.land.valid = false;
         return g;
@@ -506,38 +668,25 @@ HorizonField horizon_field(std::span<const HorizonTriangle> triangles, const Hor
     g.wet.assign(cells, 0);
     g.wet_middle.assign(cells, 0);
 
-    // Each triangle onto the squares: along its edges (a wall's top and foot), and at the squares' centres inside it.
-    std::vector<float> water_levels;
-    for (const auto& t : triangles) {
-        if (!finite(t.a) || !finite(t.b) || !finite(t.c)) continue;
-        if (!kept(t.a) && !kept(t.b) && !kept(t.c)) continue;
-        const glm::vec3 corners[3] = {t.a, t.b, t.c};
-        for (int e = 0; e < 3; ++e) {
-            const glm::vec3 a = corners[e], b = corners[(e + 1) % 3];
-            const float len = glm::length(glm::vec2(b - a));
-            const int steps = std::max(1, static_cast<int>(std::ceil(len / (0.5f * g.cell))));
-            for (int s = 0; s <= steps; ++s)
-                mark(g, glm::mix(a, b, static_cast<float>(s) / static_cast<float>(steps)), t.liquid);
+    // Each run of triangles onto squares of its own, the first onto the field's; then joined.
+    const std::size_t runs = std::clamp<std::size_t>(triangles.size() / cells, 1, run_count(triangles.size(), threads));
+    std::vector<HorizonField> more(runs - 1, g);
+    std::vector<std::vector<float>> levels(runs);
+    for_runs(triangles, runs, [&](std::size_t r, std::span<const HorizonTriangle> run) {
+        mark_triangles(r == 0 ? g : more[r - 1], run, keep_lo, keep_hi, levels[r]);
+    });
+    std::vector<float> water_levels = std::move(levels.front());
+    for (std::size_t r = 1; r < runs; ++r) {
+        const HorizonField& part = more[r - 1];
+        for (std::size_t i = 0; i < cells; ++i) {
+            g.zmin[i] = std::min(g.zmin[i], part.zmin[i]);
+            g.zmax[i] = std::max(g.zmax[i], part.zmax[i]);
+            g.water[i] = std::max(g.water[i], part.water[i]);
+            g.dry[i] |= part.dry[i];
+            g.wet[i] |= part.wet[i];
+            g.wet_middle[i] |= part.wet_middle[i];
         }
-        const glm::vec2 a(t.a), b(t.b), c(t.c);
-        const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-        if (std::abs(area) < 1.0f) continue;
-        const glm::vec2 tlo = glm::min(a, glm::min(b, c)), thi = glm::max(a, glm::max(b, c));
-        const int x0 = std::max(0, static_cast<int>(std::floor((tlo.x - g.lo.x) / g.cell)));
-        const int y0 = std::max(0, static_cast<int>(std::floor((tlo.y - g.lo.y) / g.cell)));
-        const int x1 = std::min(g.nx - 1, static_cast<int>(std::floor((thi.x - g.lo.x) / g.cell)));
-        const int y1 = std::min(g.ny - 1, static_cast<int>(std::floor((thi.y - g.lo.y) / g.cell)));
-        for (int y = y0; y <= y1; ++y)
-            for (int x = x0; x <= x1; ++x) {
-                const glm::vec2 p = g.lo + (glm::vec2(static_cast<float>(x), static_cast<float>(y)) + 0.5f) * g.cell;
-                const float w1 = ((p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)) / area;
-                const float w2 = ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) / area;
-                const float w0 = 1.0f - w1 - w2;
-                if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
-                mark(g, glm::vec3(p, w0 * t.a.z + w1 * t.b.z + w2 * t.c.z), t.liquid);
-                if (t.liquid) g.wet_middle[g.at(x, y)] = 1;
-            }
-        if (t.liquid) water_levels.push_back((t.a.z + t.b.z + t.c.z) / 3.0f);
+        water_levels.insert(water_levels.end(), levels[r].begin(), levels[r].end());
     }
     g.has_water = !water_levels.empty();
     if (g.has_water) {
@@ -735,7 +884,11 @@ HorizonTerrain horizon_terrain(const HorizonField& g) {
         const int threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 8);
         std::vector<std::thread> pool;
         const int per = (ny + threads - 1) / threads;
-        for (int k0 = per; k0 < ny; k0 += per) pool.emplace_back(rows, k0, std::min(ny, k0 + per));
+        for (int k0 = per; k0 < ny; k0 += per)
+            pool.emplace_back([&rows, k0, k1 = std::min(ny, k0 + per)] {
+                platform::name_thread("horizon");
+                rows(k0, k1);
+            });
         rows(0, std::min(ny, per));
         for (auto& th : pool) th.join();
     }

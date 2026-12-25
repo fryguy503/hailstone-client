@@ -16,7 +16,8 @@ second by day. Part of the cause was a sky that almost nobody could see.
 
 You need a graphics card, your own game folder and a Release build, which is the fast kind. You do not need a server,
 or any experience with profiling. Look at [GPU performance](gpu-performance.md) before you start. It lists earlier
-attempts and their results.
+attempts and their results. Is it a loading screen that takes long, or a stutter now and then? Then go to
+[Loading and hitches](loading-and-hitches.md).
 
 ## Which view do you measure?
 
@@ -156,6 +157,12 @@ In RenderDoc's own window, look in this order:
 RenderDoc can show a time for each draw, but it measures its own replay of the frame, not the game. Take times from
 `--gpu-timing`. Its counting can also add some pixel runs, so read "pixel" as "at most this many".
 
+**A quick check: divide a pass's pixels by the window's.** More than 1 means that something is drawn over something
+else. Later we found this in the forest zone Jaggedpine. The zone took 13.2 million pixels in a window of 7.8 million,
+although the depth pre-pass was on. The detail textures on the ground were drawn over it, and each of those pixels
+worked out all its light again. Lit once, the zone took 7.6 million. In the zone viewer that saved about
+11 W at 144 frames per second.
+
 For the sky, this was enough for a guess. If nothing stands out in your table, read the next section before you guess.
 
 ## What is the card waiting for? AMD's profiler (RGP)
@@ -163,6 +170,12 @@ For the sky, this was enough for a guess. If nothing stands out in your table, r
 You know what a pass draws, but not always why that takes long. The Radeon GPU Profiler, or RGP, shows how busy the
 parts of an AMD card are during one frame. It is free: [download it from AMD](https://gpuopen.com/rgp/) for Windows or
 Linux. Do you have a good guess already? Then you can skip this section.
+
+> **Save your own work first.** One of our recordings hung the graphics card: a black screen, and only the power
+> button helped (RX 7900 GRE, Mesa 26.3.2, Linux 7.3.9, December 2026). Others before it went well. It happened
+> in the second in which the file was saved, in the part of the card that writes such recordings. We do not know why.
+> So record only when you need the reason, with no other work open, and never on somebody else's computer without
+> asking.
 
 **On Linux,** Mesa, the usual graphics driver, can record the file by itself. This records one frame:
 
@@ -260,9 +273,11 @@ account data. Never put one in the repository or an issue. Share your steps and 
 | `--gpu-timing` | the time of each pass | why a pass is slow |
 | [Performance window](../dev-ui.md#the-performance-window) | the same, live in the client | the same moment twice |
 | RenderDoc | what is drawn, and how often | real times |
+| A [Tracy build](loading-and-hitches.md#one-stutter-followed-with-tracy) | a whole session: each frame, all threads, the waits, and with Vulkan each pass's time, triangles and pixels | why a pass is slow |
 | RGP | what the card waits for | real times |
 | `RADV_DEBUG=shaderstats` | the size of each compiled shader, on Linux with AMD | how often it runs |
 | `power1_average` in the card's `hwmon` folder | power in microwatts, on Linux with AMD | which pass uses it |
+| `/debug_perf_gather` in the client ([commands](../commands.md)) | the card's power, clock and frame against a list of settings and, with Direct3D 12, passes left out, all in one run (AMD's ADLX on Windows, `hwmon` on Linux) | why a setting costs what it does |
 
 - **Another moment:** set `MESA_VK_TRACE_TRIGGER` to a file name, and RGP recording starts when that file appears.
 - **No graphics card at hand:** in a script, `capture.GetStructuredData()` lists every recorded call without a replay.

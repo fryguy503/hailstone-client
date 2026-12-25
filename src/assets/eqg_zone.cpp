@@ -32,6 +32,7 @@
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/profile.h"
 
 namespace hailstone::assets {
 
@@ -1260,15 +1261,33 @@ Zone load_eqg_zone(const GameDir& game, std::string_view name_view, const ZoneLo
     return zone;
 }
 
+namespace {
+// load_zone's two uses of the RevampedZoneTest, by the lower-case name.
+bool is_unconfirmed_revamp(const GameDir& game, const std::string& lname) {
+    return is_revamped_zone_name(lname) && is_eqg_zone(game, lname) && !game.from_overlay(lname + ".eqg") &&
+           is_live_asset_folder(game);
+}
+bool has_both_revamp_files(const GameDir& game, const std::string& lname) {
+    return is_revamped_zone_name(lname) && !is_eqg_zone(game, lname) && game.exists(lname + ".eqg") &&
+           is_live_asset_folder(game) && !game.from_overlay(lname + ".s3d");
+}
+} // namespace
+
+bool zone_needs_safe_point(const GameDir& game, std::string_view name) {
+    const std::string lname = lower(std::string(name));
+    return is_unconfirmed_revamp(game, lname) ||
+           (has_both_revamp_files(game, lname) && !game.from_overlay(lname + ".eqg"));
+}
+
 Zone load_zone(const GameDir& game, std::string_view name, const ZoneLoadCancel& cancel,
                const RevampedZoneTest& revamped_test) {
+    const core::profile::Zone timed("zone files");
     if (cancel && cancel()) throw ZoneLoadCancelled();
     // A revamped zone with only the live client's new .eqg: refused unless the server's own files bring it or the
     // test shows the server runs it (game/revamped_zone.h). A RoF2 server may place its spawns on the old geometry
     // (PEQ's Bazaar version 0) or on the revamp (version 1); the original loads the .eqg by name either way.
     const std::string lname = lower(std::string(name));
-    const bool unconfirmed_revamp = is_revamped_zone_name(lname) && is_eqg_zone(game, lname) &&
-                                    !game.from_overlay(lname + ".eqg") && is_live_asset_folder(game);
+    const bool unconfirmed_revamp = is_unconfirmed_revamp(game, lname);
     auto refuse = [&](const std::string& why) {
         return std::runtime_error("zone archive " + lname + ".s3d not found (the live client's " + lname +
                                   ".eqg is a revamped zone" + why + ": the server's assets folder needs the RoF2 " +
@@ -1278,9 +1297,7 @@ Zone load_zone(const GameDir& game, std::string_view name, const ZoneLoadCancel&
     // A revamped zone with both files in a live folder (arena, nektulos): the .s3d is the old zone, the .eqg the
     // revamp, and the server may run either (PEQ's Nektulos version 0 or 1). The same test picks; when it fails, or
     // without word from the server, the .s3d loads as before. Files the server's assets bring decide alone.
-    const bool both_files = is_revamped_zone_name(lname) && !is_eqg_zone(game, lname) &&
-                            game.exists(lname + ".eqg") && is_live_asset_folder(game) &&
-                            !game.from_overlay(lname + ".s3d");
+    const bool both_files = has_both_revamp_files(game, lname);
     std::optional<Zone> chosen;
     if (both_files && game.from_overlay(lname + ".eqg")) {
         chosen = load_eqg_zone(game, name, cancel);

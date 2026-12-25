@@ -24,7 +24,7 @@ namespace hailstone {
 namespace {
 
 struct CacheCounters {
-    std::atomic<std::uint64_t> mapped_bytes{0}, hits{0}, builds{0}, fallbacks{0}, evictions{0};
+    std::atomic<std::uint64_t> mapped_bytes{0}, hits{0}, builds{0}, fallbacks{0}, evictions{0}, hashes{0};
 };
 
 struct CloseSource {
@@ -324,6 +324,7 @@ std::optional<ImmutableFileBytes> SharedFileCache::load(const std::filesystem::p
         if (it != state->sources.end() && it->second.stamp == *stamp) digest = it->second.digest;
     }
     if (!digest) {
+        state->counters->hashes.fetch_add(1, std::memory_order_relaxed);
         digest = stream_source(file.get(), stamp->size);
         if (!digest || platform::file_stamp(file.get()) != stamp) return fallback();
         std::error_code ec;
@@ -339,6 +340,7 @@ std::optional<ImmutableFileBytes> SharedFileCache::load(const std::filesystem::p
             std::lock_guard guard(state->mutex);
             if (state->verified.contains(blob)) return true;
         }
+        state->counters->hashes.fetch_add(1, std::memory_order_relaxed);
         if (sha256(bytes) != *digest) return false;
         std::lock_guard guard(state->mutex);
         state->verified.insert(blob);
@@ -346,6 +348,7 @@ std::optional<ImmutableFileBytes> SharedFileCache::load(const std::filesystem::p
     };
     const State::Write write = [&](platform::CacheTempFile& temporary) {
         if (std::fseek(file.get(), 0, SEEK_SET) != 0) return false;
+        state->counters->hashes.fetch_add(1, std::memory_order_relaxed);
         const auto captured = stream_source(file.get(), stamp->size, &temporary);
         return captured && *captured == *digest && platform::file_stamp(file.get()) == stamp;
     };
@@ -357,31 +360,78 @@ std::optional<ImmutableFileBytes> SharedFileCache::load(const std::filesystem::p
     return std::nullopt;
 }
 
-ImmutableFileBytes SharedFileCache::store(std::vector<std::byte> bytes) try {
+ImmutableFileBytes SharedFileCache::store(std::vector<std::byte> bytes, std::optional<Key>* stored) try {
+    if (stored) stored->reset();
     const auto state = state_;
     auto fallback = [&]() {
         state->counters->fallbacks.fetch_add(1, std::memory_order_relaxed);
         return ImmutableFileBytes::owned(std::move(bytes));
     };
     if (bytes.empty() || bytes.size() > state->options.budget_bytes || !state->prepare()) return fallback();
-    const std::string key = to_hex(sha256(bytes));
+    state->counters->hashes.fetch_add(1, std::memory_order_relaxed);
+    const Sha256Digest digest = sha256(bytes);
+    const std::string key = to_hex(digest);
     // The caller still holds the bytes, so a comparison verifies a blob found on disk more cheaply than a hash.
-    const State::Verify verify = [&](const std::string&, std::span<const std::byte> mapped) {
-        return std::equal(mapped.begin(), mapped.end(), bytes.begin(), bytes.end());
+    const State::Verify verify = [&](const std::string& blob, std::span<const std::byte> mapped) {
+        if (!std::equal(mapped.begin(), mapped.end(), bytes.begin(), bytes.end())) return false;
+        std::lock_guard guard(state->mutex);
+        state->verified.insert(blob);
+        return true;
     };
     const State::Write write = [&](platform::CacheTempFile& temporary) { return temporary.write(bytes); };
-    if (auto result = state->acquire(key, bytes.size(), verify, write)) return std::move(*result);
+    if (auto result = state->acquire(key, bytes.size(), verify, write)) {
+        if (stored) *stored = Key{digest, bytes.size()};
+        return std::move(*result);
+    }
     return fallback();
 } catch (const std::filesystem::filesystem_error&) {
     state_->counters->fallbacks.fetch_add(1, std::memory_order_relaxed);
     return ImmutableFileBytes::owned(std::move(bytes));
 }
 
+std::optional<ImmutableFileBytes> SharedFileCache::find(const Key& wanted) try {
+    const auto state = state_;
+    if (!state->prepare()) return std::nullopt;
+    const std::string key = to_hex(wanted.digest);
+    if (auto bytes = state->live_hit(key)) return bytes;
+    const State::Verify verify = [&](const std::string& blob, std::span<const std::byte>) {
+        std::lock_guard guard(state->mutex);
+        return state->verified.contains(blob);
+    };
+    return state->hit(state->options.directory / (key + ".blob"), key, wanted.size, verify);
+} catch (const std::filesystem::filesystem_error&) {
+    return std::nullopt;
+}
+
+std::function<ImmutableFileBytes()> stored_once(std::shared_ptr<SharedFileCache> cache,
+                                                std::function<std::vector<std::byte>()> make) {
+    if (!cache) return [make = std::move(make)] { return ImmutableFileBytes::owned(make()); };
+    struct Kept {
+        std::mutex mutex;
+        std::optional<SharedFileCache::Key> key;
+    };
+    return [cache = std::move(cache), make = std::move(make), kept = std::make_shared<Kept>()] {
+        std::optional<SharedFileCache::Key> key;
+        {
+            std::lock_guard guard(kept->mutex);
+            key = kept->key;
+        }
+        if (key)
+            if (auto bytes = cache->find(*key)) return std::move(*bytes);
+        auto bytes = cache->store(make(), &key);
+        if (key) {
+            std::lock_guard guard(kept->mutex);
+            kept->key = key;
+        }
+        return bytes;
+    };
+}
+
 SharedFileCache::Stats SharedFileCache::stats() const {
     const auto& c = *state_->counters;
     return {c.mapped_bytes.load(std::memory_order_relaxed), c.hits.load(std::memory_order_relaxed),
             c.builds.load(std::memory_order_relaxed), c.fallbacks.load(std::memory_order_relaxed),
-            c.evictions.load(std::memory_order_relaxed)};
+            c.evictions.load(std::memory_order_relaxed), c.hashes.load(std::memory_order_relaxed)};
 }
 
 bool SharedFileCache::trim() { return trim(state_->options.budget_bytes); }

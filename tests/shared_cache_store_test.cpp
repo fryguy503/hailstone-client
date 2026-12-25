@@ -1,11 +1,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "core/shared_file_cache.h"
@@ -23,6 +25,13 @@ std::string contents(const ImmutableFileBytes& bytes) {
     const auto data = bytes.bytes();
     if (data.empty()) return {};
     return {reinterpret_cast<const char*>(data.data()), data.size()};
+}
+
+std::filesystem::path only_blob(const std::filesystem::path& cache) {
+    std::filesystem::path blob;
+    for (const auto& entry : std::filesystem::directory_iterator(cache))
+        if (entry.path().extension() == ".blob") blob = entry.path();
+    return blob;
 }
 } // namespace
 
@@ -124,4 +133,119 @@ TEST_CASE("shared cache store: corrupt existing snapshots are never replaced und
     std::string disk(9, '\0');
     read_back.read(disk.data(), static_cast<std::streamsize>(disk.size()));
     CHECK(disk == "corrupted");
+}
+
+TEST_CASE("shared cache store: a key finds its bytes only while this instance can trust them") {
+    test::ScratchDir dir("shared_store_find");
+    const auto cache_path = std::filesystem::canonical(dir.path()) / "cache";
+    std::optional<SharedFileCache::Key> key;
+    SharedFileCache cache({cache_path, 1024});
+    {
+        const auto stored = cache.store(payload("found by its key"), &key);
+        REQUIRE(stored.mapped());
+        REQUIRE(key);
+        CHECK(key->size == stored.bytes().size());
+        const auto live = cache.find(*key);
+        REQUIRE(live);
+        CHECK(live->bytes().data() == stored.bytes().data());
+    }
+    // Nobody maps it now: the blob on disk serves, which this instance wrote.
+    const auto hashes = cache.stats().hashes;
+    {
+        const auto mapped = cache.find(*key);
+        REQUIRE(mapped);
+        CHECK(mapped->mapped());
+        CHECK(contents(*mapped) == "found by its key");
+    }
+    CHECK(cache.stats().hashes == hashes);
+    auto shorter = *key;
+    --shorter.size;
+    CHECK_FALSE(cache.find(shorter));
+
+    // Another instance has not checked that blob yet: not by its key, until it stored the same bytes itself.
+    SharedFileCache other({cache_path, 1024});
+    CHECK_FALSE(other.find(*key));
+    CHECK(other.store(payload("found by its key")).mapped());
+    CHECK(other.find(*key));
+
+    CHECK(cache.trim(0));
+    CHECK_FALSE(cache.find(*key));
+
+    SharedFileCache disabled({cache_path / "disabled", 0});
+    CHECK_FALSE(disabled.store(payload("private"), &key).mapped());
+    CHECK_FALSE(key);
+}
+
+TEST_CASE("shared cache store: bytes stored once are neither made nor hashed again") {
+    test::ScratchDir dir("shared_store_once");
+    const auto cache_path = std::filesystem::canonical(dir.path()) / "cache";
+    auto cache = std::make_shared<SharedFileCache>(SharedFileCache::Options{cache_path, 1024});
+    std::atomic<int> made{0};
+    const auto loader = stored_once(cache, [&made] {
+        ++made;
+        return payload("unpacked member");
+    });
+    CHECK(contents(loader()) == "unpacked member");
+    CHECK(made == 1);
+    CHECK(cache->stats().hashes == 1);
+    const auto copy = loader; // shares the key
+    for (int i = 0; i < 3; ++i) {
+        const auto again = copy();
+        CHECK(again.mapped());
+        CHECK(contents(again) == "unpacked member");
+    }
+    CHECK(made == 1);
+    CHECK(cache->stats().hashes == 1);
+
+    // A trim between two calls takes the blob: it is made again, once.
+    CHECK(cache->trim(0));
+    CHECK(only_blob(cache_path).empty());
+    CHECK(contents(loader()) == "unpacked member");
+    CHECK(contents(loader()) == "unpacked member");
+    CHECK(made == 2);
+    CHECK(cache->stats().hashes == 2);
+    CHECK_FALSE(only_blob(cache_path).empty());
+
+    // Removed from outside, as another client's trim does.
+    CHECK(std::filesystem::remove(only_blob(cache_path)));
+    CHECK(contents(loader()) == "unpacked member");
+    CHECK(made == 3);
+}
+
+TEST_CASE("shared cache store: without a usable cache the bytes are made at each call") {
+    test::ScratchDir dir("shared_store_once_private");
+    int made = 0;
+    const auto make = [&made] {
+        ++made;
+        return payload("private member");
+    };
+    const auto off = stored_once(nullptr, make);
+    for (int i = 0; i < 2; ++i) {
+        const auto bytes = off();
+        CHECK_FALSE(bytes.mapped());
+        CHECK(contents(bytes) == "private member");
+    }
+    CHECK(made == 2);
+    const auto small = stored_once(std::make_shared<SharedFileCache>(SharedFileCache::Options{
+        std::filesystem::canonical(dir.path()) / "cache", 4}), make);
+    for (int i = 0; i < 2; ++i) CHECK(contents(small()) == "private member");
+    CHECK(made == 4);
+}
+
+TEST_CASE("shared cache store: several threads load bytes stored once while trims take them away") {
+    test::ScratchDir dir("shared_store_once_threads");
+    const auto cache_path = std::filesystem::canonical(dir.path()) / "cache";
+    auto cache = std::make_shared<SharedFileCache>(SharedFileCache::Options{cache_path, 1024});
+    const auto loader = stored_once(cache, [] { return payload("read by many threads"); });
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < 50; ++i) {
+                if (t == 0 && i % 10 == 9) (void)cache->trim(0);
+                if (contents(loader()) != "read by many threads") ++wrong;
+            }
+        });
+    for (auto& thread : threads) thread.join();
+    CHECK(wrong == 0);
 }

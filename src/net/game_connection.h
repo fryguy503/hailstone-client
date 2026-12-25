@@ -37,6 +37,7 @@
 #include "core/character_files.h"
 #include "core/process_serial.h"
 #include "core/server_profile.h"
+#include "core/profile.h"
 #include "core/ui_revision.h"
 #include "game/alt_adv.h"
 #include "game/animation_types.h"
@@ -285,6 +286,20 @@ enum class ConnectionState : std::uint8_t {
 };
 
 const char* to_string(ConnectionState state);
+
+// What the client waits for from the server in `state`, as a section of a profiler's timeline (core::profile::Section);
+// null: nothing. The client works in these too (ZoneEntering handles what comes in), so it is the longest it waited.
+constexpr const char* server_wait(ConnectionState state) {
+    switch (state) {
+    case ConnectionState::WorldConnecting: return "wait: world server";
+    case ConnectionState::WorldAuth: return "wait: character list";
+    case ConnectionState::EnteringWorld: return "wait: zone server's address";
+    case ConnectionState::ZoneConnecting: return "wait: zone server";
+    case ConnectionState::ZoneEntering: return "wait: zone entry";
+    case ConnectionState::Zoning: return "wait: leaving the zone";
+    default: return nullptr;
+    }
+}
 
 // Something the client plays a sound for (audio/; the wave each gets is
 // game/sound_rules.h). Taken once a frame with take_sound_cues().
@@ -862,6 +877,12 @@ public:
     std::optional<std::string> take_zone_to_load();
     // A zone the server put us in that take_zone_to_load has not handed over yet.
     bool zone_to_load_pending() const { return zone_to_load_.has_value(); }
+    // The zone the server agreed to send us to, once, before OP_NewZone: from OP_ZoneChange's success, or at a login
+    // from world's OP_ZoneServerInfo with the character's zone in the list. Only a hint to work ahead: OP_NewZone may
+    // name another zone, and take_zone_to_load alone decides.
+    std::optional<std::string> take_announced_zone();
+    // True from then (also once taken) until OP_NewZone, or until it is called off: refused, link lost, disconnected.
+    bool zone_announced() const { return zone_announced_; }
     // The server's client files coming at the first zone-in (ConnectionOptions::server_files_dir), for the loading
     // screen: null when they are not coming now.
     const ServerFileSync* server_files_download() const {
@@ -2773,6 +2794,11 @@ public:
     std::optional<std::uint8_t> door_target() const { return door_target_; }
     void set_door_target(std::optional<std::uint8_t> id) { door_target_ = id; }
     const game::Door* door(std::uint8_t id) const;
+    // MQ's ground item target (/itemtarget, the ItemTarget TLO): a ground object's drop id, or none. The zone's
+    // ground objects going clear it.
+    std::optional<std::uint32_t> item_target() const { return item_target_; }
+    void set_item_target(std::optional<std::uint32_t> id) { item_target_ = id; }
+    const game::GroundObject* ground_object(std::uint32_t drop_id) const;
     const std::vector<game::GroundObject>& ground_objects() const { return ground_objects_; }
     const std::unordered_map<std::uint32_t, game::GroundObject>& loose_coins() const { return loose_coins_; }
     const std::vector<game::NamedSceneObject>& named_scene_objects() const { return named_scene_objects_; }
@@ -3885,6 +3911,11 @@ private:
     // Through the plugins' outgoing packet hooks (ConnectionOptions::hooks).
     void send_world(const AppPacket& p);
     bool send_zone(const AppPacket& p, bool reliable = true, const std::function<bool()>& still_current = {});
+    // A message the other side waits for before its next step: that link hands its queue over now instead of at
+    // the next service pass and after the multi-buffer's hold (Session::send_queue_now), then holds as before.
+    // From the click on a zone line to the first spawn in the new zone every such step does, and the world login
+    // (docs/protocol/session.md).
+    void hand_over(Session* link);
     // The hook bus's game state, zoning and spawn events, from the state changes since the last update.
     void raise_hook_events();
     void send_checksums();
@@ -4420,6 +4451,7 @@ private:
     std::vector<std::uint32_t> hook_spawns_; // the spawn ids last raised, sorted
     std::vector<std::uint32_t> hook_spawns_scratch_; // raise_hook_events' buffer for the next list
     ConnectionState state_ = ConnectionState::Idle;
+    [[no_unique_address]] core::profile::Section server_wait_{core::profile::SectionKind::ServerWait};
     std::string error_;
     std::string status_;
 
@@ -4462,6 +4494,7 @@ private:
     void leave_zone_dropped();
     std::optional<Membership> membership_;
     std::optional<MembershipDetails> membership_details_;
+    void request_tributes();
     bool tributes_requested_ = false; // Tribute_SendPendingRequests' flags (+0x1c, +0x60): once per session
 
     std::vector<CharacterSelectEntry> characters_;
@@ -4510,10 +4543,18 @@ private:
     // OP_ClientReady, when the server would ignore the packet; it is published once the zone is ready.
     bool instrument_published_ = false;
     std::optional<std::string> zone_to_load_;
+    std::optional<std::string> announced_zone_; // take_announced_zone
+    bool zone_announced_ = false;
+    void announce_zone(std::uint32_t zone_id);
+    void call_off_zone();
     // The server's client files (net/server_files.h): asked at the first zone-in; the zone-in waits for them.
     std::unique_ptr<ServerFileSync> server_files_;
     bool server_files_changed_ = false;
     void finish_server_files();
+    // Finds out whether the zone runs Hailstone's script, so that a login there does not wait for files in vain.
+    void probe_server_script();
+    void note_connecting_answer();
+    bool script_probe_sent_ = false;
     std::deque<ChatEvent> chat_;
     std::size_t queued_chat_bytes_ = 0;
     std::uint64_t skipped_chat_events_ = 0;
@@ -4771,6 +4812,7 @@ private:
     // Doors and ground objects.
     std::vector<game::Door> doors_;
     std::optional<std::uint8_t> door_target_; // door_target
+    std::optional<std::uint32_t> item_target_; // item_target
     // OP_FindPersonRequest reservations and transmitted requests. Unsent reservations cannot own a reply or a
     // timeout; transmitted requests take the replies in the order sent (see path_reply). A discarded one (its owner
     // stopped or replaced it) still takes its reply, so the later ones keep theirs.

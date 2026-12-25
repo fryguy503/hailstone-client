@@ -1,4 +1,5 @@
 #include "platform/udp_socket.h"
+#include "platform/thread_name.h"
 
 #include <algorithm>
 #include <atomic>
@@ -96,6 +97,7 @@ using SockLen = socklen_t;
 
 bool ensure_init() { return true; }
 std::atomic<bool> lookups_left_running{false};
+#ifndef __EMSCRIPTEN__ // no sockets there, only numeric addresses read by getaddrinfo
 int last_socket_error() { return errno; }
 bool would_block(int e) { return e == EAGAIN || e == EWOULDBLOCK; }
 bool transient(int e) { return e == ECONNREFUSED || e == EINTR; }
@@ -119,8 +121,10 @@ NativeSocket open_socket(int af, int type, int protocol) {
     }
     return plain;
 }
+#endif // __EMSCRIPTEN__
 #endif
 
+#ifndef __EMSCRIPTEN__
 NativeSocket native(std::intptr_t h) { return static_cast<NativeSocket>(h); }
 std::intptr_t widen(NativeSocket s) { return static_cast<std::intptr_t>(s); }
 bool valid(std::intptr_t h) { return native(h) != kInvalid; }
@@ -143,6 +147,7 @@ SockLen to_sockaddr(const Endpoint& ep, sockaddr_storage& ss) {
     std::memcpy(&ss, &sin6, sizeof sin6);
     return static_cast<SockLen>(sizeof sin6);
 }
+#endif
 
 std::optional<Endpoint> from_sockaddr(const sockaddr* sa) {
     Endpoint ep;
@@ -235,9 +240,11 @@ std::vector<Endpoint> lookup(const std::string& host, std::uint16_t port, std::s
 
 } // namespace
 
+#ifndef __EMSCRIPTEN__ // a browser asks the gateway (platform/web/web_udp.cpp)
 std::vector<Endpoint> resolve(const std::string& host, std::uint16_t port, std::string& error) {
     return lookup(host, port, error, false);
 }
+#endif
 
 std::optional<Endpoint> numeric_endpoint(const std::string& host, std::uint16_t port) {
     if (host.empty()) return std::nullopt;
@@ -296,6 +303,7 @@ public:
         e.done = done;
         // The thread holds the queue's state, not this, so a thread left running at exit outlives it safely.
         e.thread = std::thread([fn = std::move(fn), done, shared = shared_]() mutable {
+            name_thread("name lookup");
             for (;;) {
                 fn();
                 std::lock_guard held(shared->mutex);
@@ -335,6 +343,8 @@ void resolve_async(std::string host, std::uint16_t port,
         done(std::move(endpoints), std::move(error));
     });
 }
+
+#ifndef __EMSCRIPTEN__ // a browser has no UDP: platform/web/web_udp.cpp goes through the gateway
 
 UdpSocket::~UdpSocket() { close(); }
 
@@ -500,5 +510,7 @@ bool wait_socket_readable(std::intptr_t handle, std::chrono::milliseconds timeou
     return ::poll(&pfd, 1, static_cast<int>(timeout.count())) > 0;
 #endif
 }
+
+#endif // __EMSCRIPTEN__
 
 } // namespace hailstone::platform

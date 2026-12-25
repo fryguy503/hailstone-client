@@ -441,6 +441,18 @@ TEST_CASE("binary_header: a library's platform from its header") {
     CHECK(binary_fits_platform(h, "macos-arm64"));
     CHECK(binary_fits_platform(h, "macos-x64"));
 
+    // A WebAssembly side module, a plain module, one cut off in its header, a section longer than the file.
+    const std::vector<std::byte> side = bytes(
+        {0, 'a', 's', 'm', 1, 0, 0, 0, 0, 0x8f, 0x80, 0x80, 0x80, 0, 8, 'd', 'y', 'l', 'i', 'n', 'k', '.', '0'}, 64);
+    CHECK(check(side, "web-wasm32"));
+    CHECK_FALSE(check(side, "linux-x64"));
+    CHECK_FALSE(check(elf(3, 62), "web-wasm32"));
+    CHECK_FALSE(check(bytes({0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0}, 64), "web-wasm32"));
+    for (std::size_t n = 0; n < 23; ++n)
+        CHECK_FALSE(check(std::vector<std::byte>(side.begin(), side.begin() + static_cast<std::ptrdiff_t>(n)), "web-wasm32"));
+    CHECK_FALSE(check(bytes({0, 'a', 's', 'm', 1, 0, 0, 0, 0, 0x7f, 8, 'd', 'y', 'l', 'i', 'n', 'k', '.', '0'}), "web-wasm32"));
+    CHECK_FALSE(program_fits_platform(read_binary_header(side), "web-wasm32"));
+
     // Offsets past the end, a PE pointer out of the file, text.
     auto broken = pe(0x8664, 0x2022);
     put32(broken, 0x3c, 0xfffffff0);
@@ -454,6 +466,7 @@ TEST_CASE("binary_header: a library's platform from its header") {
     CHECK(plugin_extension("linux-x64") == ".so"sv);
     CHECK(plugin_extension("windows-arm64") == ".dll"sv);
     CHECK(plugin_extension("macos-arm64") == ".dylib"sv);
+    CHECK(plugin_extension("web-wasm32") == ".wasm"sv);
     CHECK(plugin_extension("").empty());
 }
 

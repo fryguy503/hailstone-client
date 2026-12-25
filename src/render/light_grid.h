@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -112,6 +113,14 @@ void LightGrid::slices_in(glm::uvec2 list, const glm::vec2& lo, const glm::vec2&
                 visit(std::span(indices).subspan(slice.x, slice.y));
             }
 }
+
+// The zone's lights as shaders/light_grid.glsl's ZoneLights reads them (binding 1 of the scene set): a header (the
+// grid's origin and 1 / cell; its width, height and the light count), then each light (render::GpuPointLight) with its
+// shadow key (`keys`, one per light; render/point_shadows.h) in color.w.
+std::vector<std::byte> light_grid_lights(const LightGrid& grid, std::span<const assets::PointLight> lights,
+                                         std::span<const float> keys);
+// Gives an empty grid's cells and indices one element each: each of the grid's buffers holds at least one.
+void pad_light_grid(LightGrid& grid);
 
 // Flat grids (and the fallback at the subdivision budget) keep the lights nearest the centre. A refined grid
 // spends at most kMaxGridCells further cells on crowded rooms. Each pixel still sees at most max_per_cell.

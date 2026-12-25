@@ -259,6 +259,17 @@ class Runs(unittest.TestCase):
             self.assertEqual(left[1:-1], right[3:-1])
             self.assertEqual(left.count("--msaa"), 1)
         commands = [" ".join(cmd) for cmd in self.calls]
+        pok = [cmd for cmd in commands if "--zone poknowledge " in cmd]
+        self.assertEqual(len(pok), 8)
+        for cmd in pok:
+            self.assertIn(parity.POK, cmd)
+            self.assertIn("--pos -220 -220 50 --look 45 -12", cmd)
+            self.assertNotIn("--stand", cmd)
+        for mode in ("modern --msaa 4", "smooth --msaa 1"):
+            self.assertEqual(sum(f"--lighting {mode}" in cmd for cmd in pok), 2)
+        modern = [cmd for cmd in pok if "--lighting modern --msaa 1 --shadows 0 --light-shadows 0" in cmd]
+        self.assertEqual(len(modern), 4)
+        self.assertEqual(sum("--depth-prepass" in cmd for cmd in modern), 2)
         for flag in ("--smaa ultra", "--upscaler taa", "--upscaler fsr3", "--upscaler fsr1 --render-scale 67",
                      "--lighting classic",
                      "--plate-test", "--no-dither"):
@@ -272,13 +283,20 @@ class Runs(unittest.TestCase):
         self.assertIn(report["scenes"]["fsr3"]["fallback"], page)
         self.assertIn("Direct3D 12 is experimental", page)
 
-    def test_opengl_probes_name_their_fallbacks(self):
-        self.assertEqual(self.main("--scene", "taa", "--scene", "smaa", "--renderer", "opengl"), 0, self.output.getvalue())
+    def fallbacks_are_named(self, renderer, title):
+        self.assertEqual(self.main("--scene", "taa", "--scene", "smaa", "--renderer", renderer), 0, self.output.getvalue())
         report = json.loads((self.out / "summary.json").read_text(encoding="utf-8"))
         page = (self.out / "report.html").read_text(encoding="utf-8")
         for scene in ("taa", "smaa"):
             self.assertIn(report["scenes"][scene]["fallback"], page)
-        self.assertIn("OpenGL is experimental", page)
+        self.assertIn(f"{title} is experimental", page)
+
+    def test_opengl_probes_name_their_fallbacks(self):
+        self.fallbacks_are_named("opengl", "OpenGL")
+
+    def test_metal_probes_use_the_full_scene(self):
+        for scene in ("taa", "smaa", "pok_depth"):
+            self.assertEqual(parity.probe_notes("metal", scene), {})
 
     def test_never_write_inside_game_folder_or_reuse_old_results(self):
         self.out.mkdir()

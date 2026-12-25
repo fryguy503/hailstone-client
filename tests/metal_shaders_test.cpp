@@ -54,6 +54,7 @@ TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arra
         CHECK(array.sampler == array.count);
     };
     check_array("hs_zone_frag", 0);
+    check_array("hs_zone_light_frag", 0);
     check_array("hs_motion_zone_frag", 0);
     check_array("hs_actor_frag", 3);
     check_array("hs_actor_preview_frag", 3);
@@ -67,10 +68,35 @@ TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arra
     CHECK(descriptor("hs_smaa_weights_ultra_frag", 0, 0).count == 1);
 }
 
+TEST_CASE("Metal solid scenery needs neither of the scene copies used by water") {
+    for (std::uint32_t binding : {1u, 2u}) {
+        CHECK_NOTHROW(descriptor("hs_zone_frag", 2, binding));
+        CHECK_THROWS_AS(descriptor("hs_zone_light_frag", 2, binding), std::runtime_error);
+    }
+}
+
+TEST_CASE("Metal keeps the ground layer buffer and both plant vertex shadow maps") {
+    for (const auto* name : {"hs_zone_frag", "hs_zone_light_frag", "hs_motion_zone_frag"}) {
+        CAPTURE(name);
+        CHECK_NOTHROW(descriptor(name, 3, 2));
+    }
+    for (const auto* name : {"hs_flora_vert", "hs_lawn_vert"}) {
+        CAPTURE(name);
+        const auto& map = descriptor(name, 1, 4);
+        CHECK(map.count == 1);
+        CHECK_FALSE(map.argument);
+        CHECK(map.sampler != UINT32_MAX);
+    }
+}
+
 TEST_CASE("Metal reserves independent push and buffer length slots and preserves compute threadgroup shapes") {
     const auto& actor = shader_named("hs_motion_actor_vert");
     CHECK(actor.push == 18);
     CHECK(actor.sizes == 19);
+    const auto& tiles = shader_named("hs_depth_tiles_comp");
+    CHECK(tiles.x == 8);
+    CHECK(tiles.y == 8);
+    CHECK(tiles.z == 1);
     const auto& clouds = shader_named("hs_cloud_noise_comp");
     CHECK(clouds.x == 4);
     CHECK(clouds.y == 4);

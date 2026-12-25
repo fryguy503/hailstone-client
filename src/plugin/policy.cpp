@@ -7,13 +7,13 @@
 #include <format>
 #include <fstream>
 #include <iterator>
-#include <thread>
 #include <utility>
 
 #include "core/ascii_case.h"
 #include "core/addon_source.h"
 #include "core/ini_file.h"
 #include "core/log.h"
+#include "core/program_thread.h"
 #include "game/slash_commands.h"
 
 namespace hailstone::plugin {
@@ -156,12 +156,10 @@ namespace {
 std::uint32_t g_caller_caps = kCapAll;
 std::string g_caller_name;
 const CallerScope* g_tlo_scope = nullptr;
-// Set during the program's static initialisation, which runs on the thread that starts it.
-const std::thread::id g_main_thread = std::this_thread::get_id();
 thread_local bool t_lent = false; // a ThreadLent is live on this thread
 } // namespace
 
-bool on_main_thread() { return t_lent || std::this_thread::get_id() == g_main_thread; }
+bool on_main_thread() { return t_lent || core::on_program_thread(); }
 bool on_lent_thread() { return t_lent; }
 
 ThreadLent::ThreadLent() : prev_(t_lent) { t_lent = true; }

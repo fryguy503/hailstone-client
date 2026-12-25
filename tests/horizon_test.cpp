@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <span>
@@ -112,6 +113,56 @@ TEST_CASE("horizon: too little level ground gives no land") {
     CHECK_FALSE(render::horizon_land(tris, 0.0f).valid);
     const auto land = render::horizon_land(tris, 0.0f);
     CHECK(render::horizon_mesh(tris, land).empty());
+}
+
+TEST_CASE("horizon: the zone measures the same on one thread and on four") {
+    // Enough triangles for four runs: rolling ground with equal heights and corners, a lake in it, a bridge over it.
+    std::vector<HorizonTriangle> t;
+    const auto height = [](float x, float y) { return std::floor(8.0f * std::sin(x / 300.0f) * std::cos(y / 410.0f)); };
+    add_grid(t, -2000, -1500, 2000, 1500, 16, height);
+    add_grid(t, 200, 100, 900, 700, 32, [](float, float) { return 3.0f; }, true);
+    add_grid(t, 300, 300, 1100, 364, 16, [](float, float) { return 60.0f; });
+    const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+    };
+    const auto one = render::horizon_land(t, 5.0f, 1), four = render::horizon_land(t, 5.0f, 4);
+    REQUIRE(one.valid);
+    CHECK(one.lo == four.lo);
+    CHECK(one.hi == four.hi);
+    CHECK(one.ground == four.ground);
+    CHECK(one.relief == four.relief);
+    const auto f1 = render::horizon_field(t, one, 1), f4 = render::horizon_field(t, one, 4);
+    REQUIRE(f1.has_water);
+    CHECK(f1.lo == f4.lo);
+    CHECK(f1.nx == f4.nx);
+    CHECK(f1.water_level == f4.water_level);
+    CHECK(same(f1.zmin, f4.zmin));
+    CHECK(same(f1.zmax, f4.zmax));
+    CHECK(same(f1.water, f4.water));
+    CHECK(f1.dry == f4.dry);
+    CHECK(f1.wet == f4.wet);
+    CHECK(f1.wet_middle == f4.wet_middle);
+    CHECK(same(f1.under, f4.under));
+    const auto s1 = render::horizon_surfaces(t, 32.0f, 1), s4 = render::horizon_surfaces(t, 32.0f, 4);
+    CHECK(s1.lo == s4.lo);
+    CHECK(same(s1.water, s4.water));
+    CHECK(same(s1.lowest, s4.lowest));
+}
+
+TEST_CASE("horizon: the surfaces from above are the highest water and the lowest ground") {
+    std::vector<HorizonTriangle> t;
+    add_square(t, 0, 0, 128, 128, 10);
+    add_square(t, 0, 0, 64, 128, 50); // a roof over half of it
+    add_square(t, 64, 0, 128, 128, 20, false, true);
+    add_square(t, 64, 0, 128, 128, 25, false, true);
+    t.push_back({{0, 0, -90}, {128, 0, -90}, {128, 0, 90}, false}); // a wall
+    const auto s = render::horizon_surfaces(t, 16.0f);
+    CHECK(s.lowest[s.at({24, 40})] == 10.0f);
+    CHECK(std::isnan(s.water[s.at({24, 40})]));
+    CHECK(s.lowest[s.at({104, 40})] == 10.0f);
+    CHECK(s.water[s.at({104, 40})] == 25.0f);
+    CHECK(s.at({-500, -500}) == 0);
+    CHECK(std::isnan(render::horizon_surfaces({}, 16.0f).lowest[0]));
 }
 
 TEST_CASE("horizon: each zone's seed is its own and the same every time") {

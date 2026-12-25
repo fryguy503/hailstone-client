@@ -14,14 +14,14 @@ GpuFallbackParse parse_gpu_fallbacks(std::string_view text) {
         if (word == "depth-stencil") f.depth_stencil = true;
         else if (word == "depth-d24") f.depth_d24 = true;
         else if (word == "non-coherent") f.non_coherent = true;
-        else if (word == "shadow-d16") f.shadow_d16 = true;
+        else if (word == "shadow-d32") f.shadow_d32 = true;
         else if (word == "no-bc") f.no_bc = true;
         else if (word == "no-mip-blit") f.no_mip_blit = true;
         else if (word == "no-update-after-bind") f.no_update_after_bind = true;
         else if (word == "no-independent-blend") f.no_independent_blend = true;
         else if (word == "no-shading-rate") f.no_shading_rate = true;
         else if (word == "all") {
-            f.depth_stencil = f.non_coherent = f.shadow_d16 = f.no_bc = f.no_mip_blit = f.no_update_after_bind =
+            f.depth_stencil = f.non_coherent = f.shadow_d32 = f.no_bc = f.no_mip_blit = f.no_update_after_bind =
                 f.no_independent_blend = f.no_shading_rate = true;
         } else {
             out.unknown.emplace_back(word);
@@ -40,7 +40,7 @@ std::string gpu_fallback_names(const GpuFallbacks& f) {
     add(f.depth_stencil, "depth-stencil");
     add(f.depth_d24, "depth-d24");
     add(f.non_coherent, "non-coherent");
-    add(f.shadow_d16, "shadow-d16");
+    add(f.shadow_d32, "shadow-d32");
     add(f.no_bc, "no-bc");
     add(f.no_mip_blit, "no-mip-blit");
     add(f.no_update_after_bind, "no-update-after-bind");
@@ -85,6 +85,13 @@ DepthChoice choose_depth_format(const std::array<bool, 3>& usable, const GpuFall
     if (!note.empty())
         choice.note = note + "; using " + (choice.format ? std::string(depth_candidate_name(*choice.format)) : "none");
     return choice;
+}
+
+ShadowCandidate choose_shadow_format(const std::array<bool, 2>& usable, const GpuFallbacks& forced) {
+    if (forced.shadow_d32 && usable[1]) return ShadowCandidate::D32;
+    if (usable[0]) return ShadowCandidate::D16;
+    if (usable[1]) return ShadowCandidate::D32;
+    return ShadowCandidate::D16;
 }
 
 } // namespace hailstone::render

@@ -12,6 +12,7 @@
 #include <numbers>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <unordered_set>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -23,6 +24,7 @@
 #include "core/asset_folder.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "core/worker_pool.h"
 #include "game/zone_names.h"
 
 namespace hailstone::assets {
@@ -383,10 +385,14 @@ std::shared_ptr<const PfsArchive> open_archive(const GameDir& game, const std::s
         *path, PfsArchive::storage_for(game, *path), game.shared_file_cache()));
 }
 
-wld::WldFile parse_member(const PfsArchive& archive, std::string_view member) {
-    auto data = archive.read(member);
+// The threads a classic zone's files are unpacked and read on, at most half the hardware's.
+constexpr unsigned kZoneFileThreads = 4;
+constexpr std::size_t kRegionMeshesATurn = 16;
+
+wld::WldFile parse_member(const PfsArchive& archive, std::string_view member, core::WorkerPool& pool) {
+    auto data = archive.read(member, &pool);
     if (!data) throw std::runtime_error(archive.label() + ": missing " + std::string(member));
-    return wld::WldFile::parse(*data, archive.label() + ":" + std::string(member));
+    return wld::WldFile::parse(*data, archive.label() + ":" + std::string(member), &pool);
 }
 
 // The particle nodes of each actor (upper-case name) and where the zone's
@@ -628,6 +634,7 @@ Zone load_classic_zone(const GameDir& game, std::string_view name_view, const Zo
         }
     check();
 
+    core::WorkerPool pool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, kZoneFileThreads) - 1);
     ActorParticles particles;
     std::unordered_set<std::string> same_textures; // use_own_textures' memo
     // Object meshes: every WLD in the object archives, then any actor
@@ -636,20 +643,28 @@ Zone load_classic_zone(const GameDir& game, std::string_view name_view, const Zo
         for (const auto& member : a->names())
             if (member.size() > 4 && member.ends_with(".wld")) {
                 check();
-                add_actor_defs(zone, parse_member(*a, member), particles, a.get(), &same_textures);
+                add_actor_defs(zone, parse_member(*a, member, pool), particles, a.get(), &same_textures);
             }
 
     check();
-    auto terrain = parse_member(*main, name + ".wld");
+    auto terrain = parse_member(*main, name + ".wld", pool);
     auto used = add_actor_defs(zone, terrain, particles);
+    // The region meshes in the fragments' order, built on the threads: each reads the parsed WLD and writes its own.
+    std::vector<const wld::Fragment*> regions;
     for (const auto& f : terrain.fragments())
-        if (const auto* md = f.get<wld::MeshDef>(); md && !used.contains(&f)) {
-            zone.terrain.push_back(wld::build_mesh(terrain, *md, f.name));
+        if (f.get<wld::MeshDef>() && !used.contains(&f)) regions.push_back(&f);
+    zone.terrain.resize(regions.size());
+    pool.parallel_for(regions.size(), kRegionMeshesATurn, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+            const auto& md = regions[i]->as<wld::MeshDef>();
+            Mesh& mesh = zone.terrain[i];
+            mesh = wld::build_mesh(terrain, md, regions[i]->name);
             // A region mesh without colours: CTerrain::AddWldRegionMesh @0x1001f630 gives every vertex 0xFF1F1F1F
             // (the float -2.1150884e38 it stores), dark grey with full alpha.
-            if (md->colors.empty())
-                for (auto& v : zone.terrain.back().vertices) v.color = 0xff1f1f1fu;
+            if (md.colors.empty())
+                for (auto& v : mesh.vertices) v.color = 0xff1f1f1fu;
         }
+    });
     zone.regions = ZoneRegions::from_wld(terrain);
     for (const auto& f : terrain.fragments())
         if (const auto* g = f.get<wld::GlobalAmbient>()) {
@@ -660,7 +675,7 @@ Zone load_classic_zone(const GameDir& game, std::string_view name_view, const Zo
 
     check();
     if (main->contains("objects.wld")) {
-        auto objects = parse_member(*main, "objects.wld");
+        auto objects = parse_member(*main, "objects.wld", pool);
         std::size_t missing = 0;
         for (const auto& f : objects.fragments()) {
             const auto* inst = f.get<wld::ActorInstance>();
@@ -696,7 +711,7 @@ Zone load_classic_zone(const GameDir& game, std::string_view name_view, const Zo
     }
 
     if (main->contains("lights.wld")) {
-        auto lights = parse_member(*main, "lights.wld");
+        auto lights = parse_member(*main, "lights.wld", pool);
         for (const auto& f : lights.fragments()) {
             const auto* pl = f.get<wld::PointLight>();
             if (!pl) continue;

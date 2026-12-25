@@ -3,19 +3,36 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <fstream>
+#include <future>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
 #include <thread>
+#include <type_traits>
+#include <unordered_set>
 
 #include "assets/character.h"
 #include "assets/character_hands.h"
 #include "assets/item_model_hooks.h"
+#include "assets/models_ahead.h"
 #include "assets/texture_overrides.h"
+#include "core/worker_pool.h"
 #include "game/appearance.h"
 #include "game/appearance_data.h"
 #include "game/spawn_heights.h"
+#include "render/actor_dress_queue.h"
 #include "render/actor_renderer.h"
+#include "render/gpu.h"
+#include "render/texture_claims.h"
 #include "game_files.h"
 #include "pfs_fixtures.h"
 #include "scratch_dir.h"
@@ -613,6 +630,600 @@ TEST_CASE("character libraries: one zone's dressed on a worker thread while the 
     CHECK(zone->dress(*zone->model("AAA"), look) == first); // the library's own cache, not another zone's
 }
 
+TEST_CASE("character libraries: a file is read while another thread holds the library's mutex") {
+    test::ScratchDir dir("chr-read-unlocked");
+    auto write = [&](const std::string& name, const std::vector<std::byte>& bytes) {
+        std::ofstream(dir.path() / name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    write("global_chr.s3d", archive_bytes("global_chr.s3d", {"AAA"}, {"a.bmp", "both.bmp"}, std::byte{1}));
+    write("tst_chr.s3d", archive_bytes("tst_chr.s3d", {"BBB"}, {"b.bmp", "both.bmp"}, std::byte{3}));
+    const std::vector<std::byte> eqg_file(8, std::byte{5});
+    write("pma.eqg", make_pfs({{"c_pma_bd_s02_c.dds", eqg_file}, {"other.dds", eqg_file}}));
+    GameDir game(dir.path());
+    CharacterArchiveCache cache(false);
+    auto shared = cache.library_for_zone(game, "tst");
+    CharacterLibrary lib = *shared;
+    auto mutex = std::make_shared<std::recursive_mutex>();
+    lib.set_mutex(mutex);
+
+    // A global archive's, the zone's, and the first of the two for a name both have.
+    std::vector<std::optional<std::vector<std::byte>>> read;
+    std::unique_lock held(*mutex);
+    auto reader = std::async(std::launch::async, [&] {
+        for (const char* name : {"A.BMP", "b.bmp", "both.bmp"}) read.push_back(lib.read_file(name));
+    });
+    const bool done = reader.wait_for(std::chrono::seconds(20)) == std::future_status::ready;
+    held.unlock(); // before the check, so a reader that does wait can end
+    reader.get();
+    CHECK(done);
+    REQUIRE(read.size() == 3);
+    CHECK(read[0] == std::vector<std::byte>(8, std::byte{1}));
+    CHECK(read[1] == std::vector<std::byte>(8, std::byte{3}));
+    CHECK(read[2] == std::vector<std::byte>(8, std::byte{1}));
+
+    // An EQG archive's: its own model's texture opens it, then its other members are found, by the item's archive too.
+    CHECK_FALSE(lib.read_file("other.dds"));
+    CHECK(lib.read_file("C_PMA_bd_s02_c.dds") == eqg_file);
+    CHECK(lib.read_file("other.dds") == eqg_file);
+    CHECK(lib.read_file("Other.dds", "pma.eqg") == eqg_file);
+    CHECK_FALSE(lib.read_file("missing.dds", "pma.eqg"));
+    CHECK_FALSE(lib.read_file("missing.dds"));
+}
+
+TEST_CASE("character libraries: without a texture pack no map is looked for, and its name is still noted") {
+    REQUIRE(texture_overrides().size() == 0);
+    CHECK_FALSE(texture_maps_possible());
+    CharacterLibrary lib({archive("global_chr.s3d", {"a.bmp"})});
+    CharacterLookups rec;
+    CHECK_FALSE(lib.texture_map("A.bmp", TextureMap::Normal));
+    CHECK(has(rec.names(), "fa.bmp"));
+
+    test::ScratchDir pack("chr-no-maps");
+    std::ofstream(pack.path() / "a.n.png") << "x";
+    texture_overrides().set_folder(pack.path());
+    CHECK(texture_maps_possible());
+    texture_overrides().set_material_maps(false);
+    CHECK_FALSE(texture_maps_possible());
+    texture_overrides().set_material_maps(true);
+    texture_overrides().set_folder({});
+    CHECK_FALSE(texture_maps_possible());
+}
+
+namespace {
+
+// FNV-1a over everything a look is made of, so two makings of it can be compared byte for byte.
+class Digest {
+public:
+    void bytes(const void* data, std::size_t size) {
+        const auto* p = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) hash_ = (hash_ ^ p[i]) * 0x100000001b3ull;
+    }
+    template <class T> void value(const T& v) requires(std::is_arithmetic_v<T> || std::is_enum_v<T>) {
+        bytes(&v, sizeof v);
+    }
+    void text(const std::string& s) {
+        value(s.size());
+        bytes(s.data(), s.size());
+    }
+    template <class T> void list(const std::vector<T>& v) {
+        value(v.size());
+        bytes(v.data(), v.size() * sizeof(T));
+    }
+    std::uint64_t get() const { return hash_; }
+
+private:
+    std::uint64_t hash_ = 0xcbf29ce484222325ull;
+};
+
+std::uint64_t mesh_digest(const CharacterMesh& mesh) {
+    static_assert(sizeof(SkinnedVertex) == 80); // no padding
+    Digest d;
+    d.list(mesh.vertices);
+    d.list(mesh.indices);
+    d.list(mesh.tints);
+    d.value(mesh.held_reach);
+    d.value(mesh.first_held_vertex);
+    d.value(mesh.parts.size());
+    for (const auto& p : mesh.parts) {
+        d.value(p.first_index);
+        d.value(p.index_count);
+        d.value(p.material);
+    }
+    d.value(mesh.materials.size());
+    for (const auto& m : mesh.materials) {
+        d.text(m.name);
+        d.text(m.tint_layer);
+        d.value(m.blend);
+        d.value(m.frames.size());
+        for (const auto& f : m.frames) d.text(f);
+    }
+    d.value(mesh.skin_bindings.size());
+    for (const auto& b : mesh.skin_bindings) {
+        d.value(b.host_bone);
+        d.bytes(&b.local, sizeof b.local);
+    }
+    d.value(mesh.emitters.size());
+    for (const auto& e : mesh.emitters) {
+        d.value(e.bone);
+        d.bytes(&e.local, sizeof e.local);
+        d.value(e.held_item);
+        d.text(e.model_code);
+        d.text(e.emitter.point);
+        d.value(e.secondary);
+        d.value(e.cloud != nullptr);
+    }
+    return d.get();
+}
+
+struct MadeLook {
+    std::uint64_t mesh = 0;
+    std::map<std::string, std::uint64_t> textures; // those this look claimed, ready for the GPU
+};
+
+// What render::dress_actor_look (render/actor_looks.h) does to the library, digested.
+MadeLook make_look(const CharacterLibrary& lib, const CharacterModel& model, const game::Appearance& look,
+                   render::TextureClaims& claims) {
+    MadeLook made;
+    const auto mesh = lib.dress(model, look);
+    if (!mesh) return made;
+    made.mesh = mesh_digest(*mesh);
+    std::vector<std::string> keys;
+    std::vector<std::pair<std::string, bool>> textures; // the file, and whether its palette index 0 is cut out
+    for (const auto& m : mesh->materials)
+        for (const auto& frame : m.frames) {
+            textures.emplace_back(frame, m.blend == BlendMode::Masked);
+            keys.push_back(frame + (textures.back().second ? "#m" : ""));
+        }
+    for (const auto& [i, generation] : claims.acquire_all(keys)) {
+        auto image = lib.texture(textures[i].first, textures[i].second);
+        if (image)
+            if (auto ready = render::prepare_texture_image(*image, render::TextureUse::Color)) image = std::move(ready);
+        Digest d;
+        d.value(image.has_value());
+        if (image) {
+            d.value(image->width);
+            d.value(image->height);
+            d.value(image->format);
+            for (const auto& mip : image->mips) d.list(mip);
+        }
+        made.textures.emplace(keys[i], d.get());
+    }
+    return made;
+}
+
+struct MadeCrowd {
+    std::vector<std::uint64_t> meshes; // by look, in the order asked for
+    std::map<std::string, std::uint64_t> textures;
+    std::size_t repeated = 0; // textures made more than once
+    bool operator==(const MadeCrowd&) const = default;
+};
+
+// `codes` in `looks` each from a fresh cache, through the renderer's queue with a pool of `workers` helping it.
+MadeCrowd make_crowd(const GameDir& game, const char* zone, bool luclin, std::span<const char* const> codes,
+                     std::span<const game::Appearance> looks, unsigned workers) {
+    using Queue = render::ActorDressQueue<MadeLook>;
+    CharacterArchiveCache cache(luclin);
+    const auto lib = cache.library_for_zone(game, zone);
+    core::WorkerPool pool(workers);
+    core::set_workers(&pool); // until the pool goes
+    const auto claims = std::make_shared<render::TextureClaims>();
+    Queue::Ready ready;
+    Queue queue(ready);
+    queue.set_helpers(render::dress_helper_count(workers));
+    std::uint32_t id = 0;
+    for (const char* code : codes) {
+        const auto model = lib->model(code); // while the looks before it are made
+        if (!model) continue;
+        for (const auto& look : looks)
+            queue.submit(id++, model, look,
+                         [lib, model, look, claims] { return make_look(*lib, *model, look, *claims); },
+                         core::JobPriority::Normal);
+    }
+    queue.wait_idle();
+    queue.poll();
+    MadeCrowd out;
+    std::unordered_set<const MadeLook*> seen; // two looks alike share one
+    for (std::uint32_t i = 0; i < id; ++i) {
+        const auto it = ready.find(i);
+        out.meshes.push_back(it == ready.end() ? 0 : it->second->mesh);
+        if (it == ready.end() || !seen.insert(it->second.get()).second) continue;
+        for (const auto& t : it->second->textures)
+            if (!out.textures.insert(t).second) ++out.repeated;
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("character looks: the same from one thread and from several, on made-up archives") {
+    test::ScratchDir dir("chr-looks");
+    auto bytes = archive_bytes("global_chr.s3d", {"AAA", "BBB", "CCC", "IT5"}, {"a.bmp"}, std::byte{1});
+    std::ofstream(dir.path() / "global_chr.s3d", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    GameDir game(dir.path());
+    std::vector<game::Appearance> looks(20);
+    for (std::size_t i = 0; i < looks.size(); ++i) looks[i].texture = static_cast<std::uint8_t>(i);
+    const char* const codes[] = {"AAA", "BBB", "CCC"};
+    const auto one = make_crowd(game, "tst", false, codes, looks, 0);
+    REQUIRE(one.meshes.size() == 60);
+    CHECK(std::none_of(one.meshes.begin(), one.meshes.end(), [](std::uint64_t m) { return m == 0; }));
+    CHECK(one.repeated == 0);
+    for (unsigned workers : {1u, 3u, 6u}) CHECK(make_crowd(game, "tst", false, codes, looks, workers) == one);
+}
+
+TEST_CASE("character looks: the game's own, the same from one thread and from several" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    const auto& game = *hailstone::test::game_dir();
+    constexpr std::array<std::uint32_t, 5> kHeld{0, 1, 10, 27, 63};
+    constexpr std::array<std::uint32_t, 3> kOffhand{0, 200, 202};
+    std::vector<game::Appearance> looks(8);
+    for (std::size_t i = 0; i < looks.size(); ++i) {
+        auto& look = looks[i];
+        look.texture = static_cast<std::uint8_t>(i % 4);
+        look.helm = look.face = look.texture;
+        for (std::size_t slot = game::kSlotChest; slot < game::kSlotPrimary; ++slot) {
+            look.material[slot] = static_cast<std::uint32_t>(i % 4);
+            look.tint[slot] = i < 4 ? 0u : 0xff000000u | static_cast<std::uint32_t>(i * 0x1b2d17u);
+        }
+        look.material[game::kSlotPrimary] = kHeld[i % kHeld.size()];
+        look.material[game::kSlotSecondary] = kOffhand[i % kOffhand.size()];
+    }
+    const char* const codes[] = {"HUM", "HUF", "ELM", "DAF", "BAM", "BAF", "OGF", "TRM", "GNM", "IKM", "KEM", "SKE"};
+    const auto one = make_crowd(game, "qeynos2", true, codes, looks, 0);
+    CHECK(one.meshes.size() >= 80);
+    CHECK(one.textures.size() > 50);
+    for (unsigned workers : {1u, 3u, 6u}) CHECK(make_crowd(game, "qeynos2", true, codes, looks, workers) == one);
+}
+
+namespace {
+
+struct MadeAhead {
+    std::map<std::string, std::uint64_t> models;
+    std::vector<std::uint64_t> meshes;
+    std::map<std::string, std::uint64_t> textures;
+    bool operator==(const MadeAhead&) const = default;
+};
+
+std::uint64_t model_digest(const CharacterModel& model) {
+    Digest d;
+    d.text(model.code);
+    d.text(model.source);
+    for (const auto& name : model.bone_names) d.text(name);
+    d.list(model.parents);
+    d.list(model.vertices);
+    d.list(model.indices);
+    for (const auto& m : model.materials) {
+        d.text(m.name);
+        for (const auto& f : m.frames) d.text(f);
+    }
+    d.value(model.clips.size());
+    for (const auto& [code, clip] : model.clips) {
+        d.text(code);
+        d.value(clip.frame_ms);
+        d.value(clip.frame_count);
+        d.value(clip.borrowed);
+        for (const auto& track : clip.tracks) {
+            d.value(track.size());
+            if (track.empty()) continue;
+            for (const std::size_t i : {std::size_t{0}, track.size() / 2, track.size() - 1}) {
+                const BonePose key = track[i];
+                d.bytes(&key, sizeof key);
+            }
+        }
+    }
+    return d.get();
+}
+
+// `codes` as the client dresses them, with `ahead` built first on a thread of its own.
+MadeAhead make_after(const GameDir& game, const char* zone, std::span<const std::string> codes,
+                     std::span<const game::Appearance> looks, std::vector<std::string> ahead) {
+    CharacterArchiveCache cache(true);
+    if (!ahead.empty()) {
+        ModelsAhead builder;
+        const auto prepared = cache.prepare(game, zone);
+        builder.start(prepared, std::move(ahead));
+        builder.finish();
+        CHECK(prepared->cache_memory().models > 40); // built before anything asks
+    }
+    const auto lib = cache.library_for_zone(game, zone);
+    render::TextureClaims claims;
+    MadeAhead out;
+    for (const auto& code : codes) {
+        const auto model = lib->model(code);
+        if (!model) continue;
+        out.models[code] = model_digest(*model);
+        for (const auto& look : looks) {
+            auto made = make_look(*lib, *model, look, claims);
+            out.meshes.push_back(made.mesh);
+            out.textures.merge(made.textures);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("models ahead: the game's own models and looks are the same, whatever the order they are built in" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    const auto& game = *hailstone::test::game_dir();
+    // The models a full Bazaar wears.
+    std::vector<std::string> codes{
+        "HIM", "BAM", "DWM", "KEM", "BAF", "OGM", "IKM", "IVM", "TRF", "HOM", "ELF", "SPT", "HUF", "ERM", "IKF",
+        "TEL", "HIF", "ELM", "BNM", "BRI", "DAF", "GNM", "ERF", "DKE", "HUM", "DWF", "XHM", "DAM", "AEL", "CDM",
+        "HOF", "FRF", "GNF", "KEF", "HAM", "FRM", "HAF", "TRM", "OGF", "PHX", "SKT", "WOL", "FKN", "DRG", "WEL",
+        "CHT", "TIG", "CDF", "SCC", "WOE", "BSG", "SCU", "ARO", "BAL", "ELE", "T05", "MMV"};
+    std::vector<game::Appearance> looks(2);
+    looks[1].texture = 1;
+    for (std::size_t slot = game::kSlotChest; slot < game::kSlotPrimary; ++slot) looks[1].material[slot] = 1;
+    looks[1].material[game::kSlotPrimary] = 10;
+    const auto today = make_after(game, "bazaar", codes, looks, {});
+    CHECK(today.models.size() > 40);
+    CHECK(today.textures.size() > 50);
+    const std::vector<std::string> reversed(codes.rbegin(), codes.rend());
+    CHECK(make_after(game, "bazaar", codes, looks, codes) == today);
+    CHECK(make_after(game, "bazaar", codes, looks, reversed) == today);
+}
+
+TEST_CASE("models ahead: a prepared library is handed out once, for its own zone") {
+    test::ScratchDir dir("chr-prepared");
+    const auto bytes = archive_bytes("global_chr.s3d", {"AAA", "BBB"}, {"a.bmp"}, std::byte{1});
+    std::ofstream(dir.path() / "global_chr.s3d", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    GameDir game(dir.path());
+    CharacterArchiveCache cache(false);
+    const auto last = cache.library_for_zone(game, "first");
+    const auto kept = last->model("AAA");
+    REQUIRE(kept);
+
+    SUBCASE("the zone announced: the same library, and what the last zone wore is still shared") {
+        const auto ahead = cache.prepare(game, "Second");
+        const auto zone = cache.library_for_zone(game, "second");
+        CHECK(zone == ahead);
+        CHECK(zone->shares(kept.get())); // one change of zone, not two
+        CHECK(zone->model("AAA") == kept);
+        CHECK(cache.library_for_zone(game, "second") != ahead); // once
+    }
+    SUBCASE("another zone: its own library") {
+        const auto ahead = cache.prepare(game, "second");
+        const auto zone = cache.library_for_zone(game, "third");
+        CHECK(zone != ahead);
+        CHECK(zone->model("AAA"));
+        CHECK(cache.library_for_zone(game, "second") != ahead); // dropped
+    }
+    SUBCASE("called off, or the game files changed") {
+        auto ahead = cache.prepare(game, "second");
+        SUBCASE("dropped") { cache.drop_prepared(); }
+        SUBCASE("cleared") { cache.clear(); }
+        CHECK(cache.library_for_zone(game, "second") != ahead);
+    }
+}
+
+TEST_CASE("models ahead: one a spawn wears counts as worn, one nobody wears goes") {
+    test::ScratchDir dir("chr-ahead");
+    const auto bytes = archive_bytes("global_chr.s3d", {"AAA", "BBB", "CCC", "DDD"}, {"a.bmp"}, std::byte{1});
+    std::ofstream(dir.path() / "global_chr.s3d", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    GameDir game(dir.path());
+    CharacterArchiveCache cache(false);
+    const auto first = cache.library_for_zone(game, "first");
+    const auto last_zones = first->model("AAA");
+    REQUIRE(last_zones);
+
+    const auto zone = cache.prepare(game, "second");
+    ModelsAhead builder;
+    builder.start(zone, {"AAA", "bbb", "CCC", "GONE"});
+    builder.finish();
+    CHECK(zone->worn_models().empty());
+    CHECK(zone->cache_memory().models == 3);
+    REQUIRE(cache.library_for_zone(game, "second") == zone);
+
+    const auto worn = zone->model("BBB");
+    REQUIRE(worn);
+    CHECK(zone->model("DDD")); // not on the list: built as a spawn asks
+    zone->build_ahead("DDD");  // (worn already: stays so)
+    CHECK(zone->worn_models() == std::vector<std::string>{"BBB", "DDD"});
+    const auto use = zone->finish_ahead();
+    CHECK(use.worn == 1);
+    CHECK(use.unworn == 3); // AAA, CCC and the one that is gone
+    CHECK(zone->model("BBB") == worn);
+    CHECK_FALSE(zone->has_model("GONE"));
+    CHECK(zone->cache_memory().models == 3); // CCC is gone; AAA is the last zone's, still shared
+    CHECK(zone->shares(last_zones.get()));
+
+    // The next zone change: what was worn stays, what only the zone before it wore goes.
+    const auto next = cache.library_for_zone(game, "third");
+    CHECK(next->shares(worn.get()));
+    CHECK_FALSE(next->shares(last_zones.get()));
+}
+
+TEST_CASE("models ahead: held, the builder begins nothing until it is released, and a held one can be stopped") {
+    test::ScratchDir dir("chr-ahead-hold");
+    const auto bytes = archive_bytes("global_chr.s3d", {"AAA", "BBB"}, {"a.bmp"}, std::byte{1});
+    std::ofstream(dir.path() / "global_chr.s3d", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    GameDir game(dir.path());
+    CharacterArchiveCache cache(false);
+    const auto lib = cache.library_for_zone(game, "tst");
+    ModelsAhead builder;
+    builder.hold();
+    builder.start(lib, {"AAA", "BBB"});
+    CHECK(lib->finish_ahead().unworn == 0); // (a builder that ignores the hold may be late, and pass here)
+    SUBCASE("released") {
+        builder.release();
+        builder.finish();
+        CHECK(lib->finish_ahead().unworn == 2);
+        CHECK(lib->model("BBB"));
+    }
+    SUBCASE("stopped") {
+        builder.stop();
+        CHECK(lib->model("AAA"));
+    }
+}
+
+TEST_CASE("models ahead: stopped halfway, the rest is built when asked for") {
+    test::ScratchDir dir("chr-ahead-stop");
+    const auto bytes = archive_bytes("global_chr.s3d", {"AAA", "BBB"}, {"a.bmp"}, std::byte{1});
+    std::ofstream(dir.path() / "global_chr.s3d", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    GameDir game(dir.path());
+    CharacterArchiveCache cache(false);
+    CharacterLibrary lib = *cache.library_for_zone(game, "tst");
+    auto mutex = std::make_shared<std::recursive_mutex>();
+    lib.set_mutex(mutex);
+    const auto held_up = std::make_shared<const CharacterLibrary>(std::move(lib));
+    ModelsAhead builder;
+    {
+        std::unique_lock held(*mutex); // the first model cannot end before the stop is asked
+        builder.start(held_up, {"AAA", "BBB"});
+        builder.request_stop();
+    }
+    builder.stop();
+    CHECK(held_up->finish_ahead().unworn <= 1); // the one in hand at most
+    CHECK(held_up->model("AAA"));
+    CHECK(held_up->model("BBB"));
+}
+
+TEST_CASE("character libraries: two threads asking at once for a model and its look get the same ones") {
+    test::ScratchDir dir("chr-at-once");
+    auto bytes = archive_bytes("global_chr.s3d", {"AAA"}, {"a.bmp"}, std::byte{1});
+    std::ofstream(dir.path() / "global_chr.s3d", std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    GameDir game(dir.path());
+    for (int round = 0; round < 20; ++round) {
+        CharacterArchiveCache cache(false);
+        const auto lib = cache.library_for_zone(game, "tst");
+        std::atomic<int> waiting{2};
+        auto ask = [&] {
+            --waiting;
+            while (waiting > 0) std::this_thread::yield();
+            auto model = lib->model("AAA");
+            return std::pair{model, model ? lib->dress(*model, {}) : nullptr};
+        };
+        auto other = std::async(std::launch::async, ask);
+        const auto mine = ask();
+        const auto theirs = other.get();
+        REQUIRE(mine.first);
+        REQUIRE(mine.second);
+        CHECK(mine == theirs);
+    }
+}
+
+TEST_CASE("texture claims: of two jobs claiming the same textures at once, only the later waits") {
+    // Each job lists the shared textures in the opposite order. Claimed one by one, each could hold what the other
+    // needs, and both would wait for as long as an appearance may.
+    std::vector<std::string> forward, backward;
+    for (int i = 0; i < 64; ++i) forward.push_back("t" + std::to_string(i));
+    backward.assign(forward.rbegin(), forward.rend());
+    for (int round = 0; round < 200; ++round) {
+        const auto claims = std::make_shared<render::TextureClaims>();
+        std::atomic<int> waiting{2};
+        auto job = [&](const std::vector<std::string>& keys) {
+            render::ClaimHold hold(claims);
+            --waiting;
+            while (waiting > 0) std::this_thread::yield();
+            auto mine = hold.claim_all(keys);
+            return std::pair{std::move(mine), std::move(hold)};
+        };
+        auto other = std::async(std::launch::async, [&] { return job(backward); });
+        auto a = job(forward);
+        auto b = other.get();
+        const bool one_has_all = (a.first.size() == 64 && b.first.empty()) || (b.first.size() == 64 && a.first.empty());
+        CHECK(one_has_all);
+    }
+    // A key listed twice is claimed once; given back, the next job gets it.
+    const auto claims = std::make_shared<render::TextureClaims>();
+    {
+        render::ClaimHold hold(claims);
+        CHECK(hold.claim_all({"a", "b", "a"}) == std::vector<std::size_t>{0, 1});
+        CHECK(claims->pending("a"));
+        CHECK(render::ClaimHold(claims).claim_all({"b", "c"}) == std::vector<std::size_t>{1});
+    }
+    CHECK_FALSE(claims->pending("a"));
+    CHECK(claims->claim("b"));
+}
+
+TEST_CASE("actor appearance jobs: workers help only while they may, half of the pool at most") {
+    CHECK(render::dress_helper_count(0) == 0);
+    CHECK(render::dress_helper_count(1) == 0); // two hardware threads: as before
+    CHECK(render::dress_helper_count(3) == 1);
+    CHECK(render::dress_helper_count(6) == 3);
+    CHECK(render::dress_helper_count(16) == 3);
+
+    using Queue = render::ActorDressQueue<int>;
+    core::WorkerPool pool(6);
+    core::set_workers(&pool);
+    const auto model = std::make_shared<CharacterModel>();
+    std::atomic<int> running{0}, most{0};
+    Queue::Ready ready;
+    Queue queue(ready);
+    std::uint32_t id = 0;
+    auto submit = [&](int jobs) {
+        for (int i = 0; i < jobs; ++i) {
+            game::Appearance look;
+            look.tint[game::kSlotChest] = ++id;
+            queue.submit(id, model, look, [&] {
+                const int now = ++running;
+                for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {}
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                --running;
+                return 1;
+            }, core::JobPriority::Normal);
+        }
+    };
+    submit(20); // no helpers unless asked for: one at a time
+    queue.wait_idle();
+    CHECK(most == 1);
+    queue.set_helpers(3);
+    submit(60);
+    queue.wait_idle();
+    CHECK(most > 1);
+    CHECK(most <= 4);
+    submit(60);
+    queue.set_helpers(0); // the loading screen went with looks still queued
+    // Each helper ends with the job it has; from then on the queue's own thread is alone.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    submit(20);
+    most = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    most = 0;
+    queue.wait_idle();
+    CHECK(most <= 1);
+    queue.poll();
+    CHECK(ready.size() == 160);
+}
+
+TEST_CASE("actor appearance jobs: a queue dropped with jobs waiting runs none of them on the owner's thread") {
+    using Queue = render::ActorDressQueue<int>;
+    core::WorkerPool pool(3);
+    core::set_workers(&pool);
+    // The pool's workers are held, so the queue's helpers are still waiting for one when the queue goes.
+    std::promise<void> open;
+    const auto opened = open.get_future().share();
+    std::vector<core::WorkerPool::Task> busy;
+    for (int i = 0; i < 3; ++i) busy.push_back(pool.run([opened] { opened.wait(); }));
+    const auto model = std::make_shared<CharacterModel>();
+    const auto owner = std::this_thread::get_id();
+    std::atomic<int> here{0}, elsewhere{0};
+    {
+        Queue::Ready ready;
+        Queue queue(ready);
+        queue.set_helpers(3);
+        for (std::uint32_t id = 1; id <= 200; ++id) {
+            game::Appearance look;
+            look.tint[game::kSlotChest] = id;
+            queue.submit(id, model, look, [&] {
+                ++(std::this_thread::get_id() == owner ? here : elsewhere);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return 1;
+            }, core::JobPriority::Normal);
+        }
+    }
+    CHECK(here == 0);
+    CHECK(elsewhere < 200);
+    open.set_value();
+}
+
 TEST_CASE("Only items the rig can attach distinguish a shared appearance") {
     CharacterLibrary lib({actor_archive("global_chr.s3d", {"AAA", "IT5"}, {}, std::byte{1})});
     const auto model = lib.model("AAA");
@@ -971,6 +1582,95 @@ TEST_CASE("actor appearance jobs: one preparation serves a crowd across cancella
     queue.poll();
     CHECK(ready.empty());
     CHECK_FALSE(queue.prioritize_pending(1, JobPriority::Normal));
+}
+
+TEST_CASE("actor appearance jobs: a look that misses textures waits, then goes back to the worker, and ends") {
+    using render::DressStep;
+    CHECK(render::dress_step(false, false, 0, 0) == DressStep::Install);
+    CHECK(render::dress_step(false, true, 0, 0) == DressStep::Wait);
+    CHECK(render::dress_step(true, false, 0, 0) == DressStep::Fetch); // nobody reads it: no use waiting
+    CHECK(render::dress_step(true, true, 0, 0) == DressStep::Fetch);
+    // The other job never has it installed: this look reads its own.
+    CHECK(render::dress_step(false, true, render::kMaxDressDefer, 0) == DressStep::Fetch);
+    // Whatever keeps going missing, it is installed in the end.
+    for (const bool unclaimed : {false, true}) {
+        CAPTURE(unclaimed);
+        int deferred = 0, fetches = 0;
+        for (;;) {
+            const auto step = render::dress_step(unclaimed, !unclaimed, deferred, fetches);
+            if (step == DressStep::Install) break;
+            ++(step == DressStep::Wait ? deferred : fetches);
+            REQUIRE(deferred + fetches <= render::kMaxDressDefer + render::kMaxDressFetches);
+        }
+        CHECK(fetches == render::kMaxDressFetches);
+    }
+}
+
+TEST_CASE("actor appearance jobs: a finished look sent back serves every subscriber once more") {
+    using Queue = render::ActorDressQueue<int>;
+    using core::JobPriority;
+    const auto model = std::make_shared<CharacterModel>();
+    const game::Appearance look;
+    Queue::Ready ready;
+    Queue queue(ready);
+    const auto finish = [&] {
+        queue.wait_idle();
+        queue.poll();
+    };
+    queue.redo(1, [] { return 9; }, JobPriority::Normal); // nothing asked for: nothing happens
+    queue.submit(1, model, look, [] { return 1; }, JobPriority::Normal);
+    queue.submit(2, model, look, [] { return 1; }, JobPriority::Normal);
+    finish();
+    REQUIRE(ready.size() == 2);
+    queue.redo(1, [value = *ready.at(1)] { return value + 1; }, JobPriority::Normal);
+    CHECK(ready.empty());
+    CHECK(queue.prioritize_pending(2, JobPriority::High)); // still on its way for the other
+    queue.submit(3, model, look, [] { return 9; }, JobPriority::Normal); // a late one joins it
+    queue.cancel(1);
+    finish();
+    CHECK(ready.size() == 2);
+    CHECK(*ready.at(2) == 2);
+    CHECK(ready.at(2) == ready.at(3));
+    // The job fails: the spawn is no longer pending, and its look can be asked for anew.
+    queue.redo(2, []() -> int { throw std::runtime_error("no memory"); }, JobPriority::Normal);
+    finish();
+    CHECK(ready.empty());
+    CHECK_FALSE(queue.prioritize_pending(2, JobPriority::Normal));
+    CHECK_FALSE(queue.prioritize_pending(3, JobPriority::Normal));
+    queue.submit(2, model, look, [] { return 5; }, JobPriority::Normal);
+    finish();
+    CHECK(*ready.at(2) == 5);
+}
+
+TEST_CASE("actor appearance jobs: a look finds the textures free that one replaced while it was made had claimed") {
+    using Queue = render::ActorDressQueue<render::ClaimHold>;
+    using core::JobPriority;
+    const auto model = std::make_shared<CharacterModel>();
+    game::Appearance first, second;
+    second.tint[1] = 1; // an equipment packet: the same textures, another tint
+    const auto claims = std::make_shared<render::TextureClaims>();
+    Queue::Ready ready;
+    Queue queue(ready);
+    std::promise<void> started, replaced;
+    const auto is_started = started.get_future();
+    const auto is_replaced = replaced.get_future();
+    std::size_t got = 0;
+    queue.submit(1, model, first, [&] {
+        render::ClaimHold hold(claims);
+        hold.claim_all({"body", "arms"});
+        started.set_value();
+        is_replaced.wait();
+        return hold;
+    }, JobPriority::Normal);
+    is_started.wait();
+    queue.submit(1, model, second, [&] {
+        render::ClaimHold hold(claims);
+        got = hold.claim_all({"body", "arms"}).size();
+        return hold;
+    }, JobPriority::Normal);
+    replaced.set_value();
+    queue.wait_idle();
+    CHECK(got == 2); // read on the worker, not left to the render thread
 }
 
 TEST_CASE("actor models: player and target first, then in-range actors, keeping hidden geometry requests") {

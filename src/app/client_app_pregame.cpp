@@ -17,6 +17,7 @@
 #include "app/client_app_internal.h"
 
 #include "app/customization_actor.h"
+#include "core/profile.h"
 #include "game/appearance.h"
 #include "game/player_customization.h"
 #include "game/spawn_heights.h"
@@ -37,13 +38,14 @@ game::Spawn* ClientApp::model_player() {
 }
 
 void ClientApp::load_pre_game_scene() {
+    const core::profile::Zone timed("character select scene");
     log::info("character select: loading the scene ({})", kCharSelectZone);
     load_zone(kCharSelectZone);
     if (!display_.can_build_scene()) {
         loaded_zone_name_.clear(); // update_pre_game recreates the whole selection scene after recovery
         return;
     }
-    pre_game_loaded_ = zone_.has_value();
+    pre_game_loaded_ = zone_ != nullptr;
     // DoCharacterSelection: WorldData_SetTime(12, 0), the sun light, SetYon(2500), fog 150 .. 2500 in grey 200,
     // shadows off (the original's; the modern lighting keeps its own).
     game::ZoneFogInput fog;

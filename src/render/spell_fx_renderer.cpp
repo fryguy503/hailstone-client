@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "core/gpu_memory.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
 #include "render/scene_shader.h"
@@ -39,6 +40,7 @@ VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
 } // namespace
 
 SpellFxRenderer::SpellFxRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = sizeof(GpuPiece) * kMaxPieces;

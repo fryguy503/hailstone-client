@@ -47,6 +47,7 @@
 #include <imgui.h>
 #include <lua.hpp>
 
+#include "app/lua_ui_map_clock.h"
 #include "app/lua_ui_map_io.h"
 #include "app/lua_ui_map_overlay.h"
 #include "app/lua_ui_windows.h"
@@ -272,6 +273,10 @@ struct MapLineBounds {
     }
 };
 
+struct MapKeep; // the spawns' marks a view keeps between two looks (below, map_markers)
+// The views with marks of their own; the first two are also MapState::pick_views' entries.
+enum MapViewIndex : std::size_t { kZoneMapView = 0, kMinimapView = 1, kMapWindowView = 2, kMapViews = 3 };
+
 struct MapState {
     core::FileWriter& files = ScopedMapFilesForTest::current();
     game::MapView view;
@@ -351,6 +356,7 @@ struct MapState {
         bool own_zone = false;
     };
     std::array<PickView, 2> pick_views;
+    std::array<std::shared_ptr<MapKeep>, kMapViews> keeps; // by MapViewIndex, made at a view's first draw
 
     // CMapViewWnd's constructor: the zone box +-1000 at zoom 0 (range 200), then SetZoom(2) (range 1000), which
     // later zones keep (SetZoneExtents keeps the range while zoomed).
@@ -1317,24 +1323,25 @@ glm::vec3 spawn_map(const game::Spawn& s) {
 }
 
 // The spawns a server's plugin shows on the maps (ServerExtension::map_spawn; the stock maps show none), each with
-// its place in map coordinates. The plugin starts from the con colour and the name. With `in_view`, only the spawns
-// whose place it keeps are asked about: the minimap draws a mark only inside its circle, and asking the plugin about
-// every spawn in a busy zone each frame cost a few milliseconds.
+// its place in map coordinates. The plugin starts from the con colour and the name. For the minimap only the spawns
+// in and just round its circle are asked about: it draws a mark only inside, and asking the plugin about every spawn
+// in a busy zone each frame cost a few milliseconds.
+// (`from`, here and in FilteredSpawn: the actor's place in the collection's list, map_markers.)
 struct SpawnMark {
     net::GameConnection::ActorRef actor;
     game::MapSpawnMark mark;
     glm::vec3 at{0.0f};
+    std::size_t from = 0;
 };
-// A mark keeps of its spawn only what the maps read, not the whole record: every mark is filled in again each frame,
-// and a copy of game::Spawn (800 bytes and its strings and lists) per NPC in view, with /mapfilter npc on in a busy
-// zone, was a cost the minimap paid every frame.
+// A mark keeps of its spawn only what the maps read, not the whole record: a copy of game::Spawn (800 bytes and its
+// strings and lists) per NPC in view, with /mapfilter npc on in a busy zone, was a cost the minimap paid every frame.
 struct GroupSpawn {
     net::GameConnection::ActorRef actor;
     glm::vec3 at{0.0f};  // map coordinates (spawn_map)
     std::string name;    // as sent: the hover label
 };
-// The filter geometry's inputs (add_filter_geometry): the direction arrow, the marker's turn, the target's melee
-// circle.
+// The filter geometry's inputs (add_mark_geometry, add_target_geometry): the direction arrow, the marker's turn, the
+// target's melee circle.
 struct MarkMotion {
     glm::vec3 velocity{0.0f};
     float speed_run = 0.0f, heading = 0.0f;
@@ -1351,6 +1358,7 @@ struct FilteredSpawn {
     mq::MapFilter marker_filter = mq::MapFilter::Invalid;
     bool target = false;
     bool npc_allowed = false; // a living NPC passed the server's NPC map policy (map_markers)
+    std::size_t from = 0;
 };
 struct GroundMark {
     std::uint32_t drop_id = 0;
@@ -1361,6 +1369,9 @@ struct GroundMark {
 struct MapFilterLine {
     glm::vec3 start{0.0f}, end{0.0f};
     std::uint32_t rgb = 0;
+    // The place of the mark it belongs to: the minimap leaves it out with a mark that lies outside its circle. None
+    // for the target's own lines, which reach in from outside.
+    std::optional<glm::vec3> mark_at = std::nullopt;
 };
 struct MapFilterCircle {
     glm::vec3 center{0.0f};
@@ -1377,6 +1388,54 @@ struct MapMarkers {
     int layer = 0;
 };
 
+// How long a map keeps the places of the spawns it marks before it looks them up again. The map itself, the player,
+// the group and what a server hides are read at every draw (map_markers).
+constexpr std::chrono::milliseconds kMapLook{250};
+// The minimap looks this many map units past its circle, so a player who moves between two looks (100 units a second,
+// faster than any mount) finds the marks at the new edge. Past it, the map looks again at once.
+constexpr float kMapLookMargin = 25.0f;
+
+// The policy's flags join its revision: a provider need not advance the revision when only its flags change.
+using MapSourceStamp = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t>;
+
+// What the kept marks were made under. Any difference and the map looks again at once, whatever the clock says.
+struct MapKeepKey {
+    using ActorRef = net::GameConnection::ActorRef;
+    std::uint64_t context = 0; // of the connection too: no two in this process have the same (interaction_context)
+    MapSourceStamp stamp{};
+    std::string zone;
+    std::uint32_t target_id = 0;
+    std::optional<ActorRef> target;
+    std::array<std::optional<ActorRef>, game::kGroupSlots> group{};
+    const mq::MapFilters* filters = nullptr;
+    std::uint64_t filters_revision = 0;
+    int active_layer = 0;
+    bool grouped = false, hooks = false, npc_level = false;
+    int player_level = 0; // the consider colours
+    std::int32_t pvp_rules = 0;
+    bool operator==(const MapKeepKey&) const = default;
+};
+
+// One view's marks between two looks. Only owned values and issued actor references: the world may change under it.
+struct MapKeep {
+    // A marked spawn as the look found it.
+    struct Place {
+        net::GameConnection::ActorRef actor;
+        glm::vec3 at{0.0f};
+        MarkMotion motion;
+    };
+    bool valid = false;
+    std::chrono::steady_clock::time_point looked{};
+    MapKeepKey key;
+    glm::vec2 center{0.0f};
+    float radius = 0.0f; // > 0: only the spawns this near `center` were marked (the minimap)
+    // The marks as last drawn. The kept ones come first: this many of each list. After them the group members', which
+    // are looked up at every draw.
+    MapMarkers marks;
+    std::size_t custom = 0, filtered = 0, lines = 0;
+    std::vector<Place> places; // the kept marks' spawns in the marks' order, when hooks must be asked at every draw
+};
+
 constexpr int kMapCircleSegments = 36;
 constexpr float kMapDegreesToRadians = glm::pi<float>() / 180.0f;
 constexpr float kMapCircleStep = 360.0f / static_cast<float>(kMapCircleSegments);
@@ -1390,11 +1449,11 @@ constexpr float kMapRingStartDegrees = 22.5f;
 constexpr float kMapRingStepDegrees = 45.0f;
 
 void append_map_marker(std::vector<MapFilterLine>& lines, glm::vec3 center, mq::MapMarker shape, int size,
-                       float heading, std::uint32_t rgb) {
+                       float heading, std::uint32_t rgb, std::optional<glm::vec3> mark_at) {
     if (shape == mq::MapMarker::None) return;
     const float side = static_cast<float>(std::max(size, mq::kMapFilterMinMarkerSize));
     const auto add = [&](glm::vec2 a, glm::vec2 b) {
-        lines.push_back({center + glm::vec3(a, 0.0f), center + glm::vec3(b, 0.0f), rgb});
+        lines.push_back({center + glm::vec3(a, 0.0f), center + glm::vec3(b, 0.0f), rgb, mark_at});
     };
     if (shape == mq::MapMarker::Square) {
         const float h = side * 0.5f;
@@ -1437,9 +1496,12 @@ game::mechanics::SkillActor map_melee_actor(const MarkMotion& spawn) {
     return actor;
 }
 
-void add_filter_geometry(const net::GameConnection& connection, const mq::MapFilters& filters, MapMarkers& markers) {
+// The vectors and markers of the filter marks from `first` up to `last`.
+void add_mark_geometry(const mq::MapFilters& filters, MapMarkers& markers, std::size_t first, std::size_t last) {
     if (!filters.enabled(mq::MapFilter::All)) return;
-    for (const auto& spawn : markers.filtered) {
+    for (std::size_t i = first; i < last; ++i) {
+        const auto& spawn = markers.filtered[i];
+        const auto mark_at = spawn.target ? std::nullopt : std::optional(spawn.at);
         if (filters.enabled(mq::MapFilter::Vector)) {
             glm::vec2 delta;
             if (spawn.motion.speed_run > 0.0f) {
@@ -1450,14 +1512,21 @@ void add_filter_geometry(const net::GameConnection& connection, const mq::MapFil
                 delta = {-std::sin(angle), -std::cos(angle)};
             }
             if (glm::dot(delta, delta) > 0.0f)
-                markers.lines.push_back({spawn.at, spawn.at + glm::vec3(delta * kMapVectorLength, 0.0f), spawn.mark.rgb});
+                markers.lines.push_back({spawn.at, spawn.at + glm::vec3(delta * kMapVectorLength, 0.0f), spawn.mark.rgb,
+                                         mark_at});
         }
         if (filters.enabled(mq::MapFilter::Marker)) {
             const auto& state = filters.state(spawn.marker_filter);
-            append_map_marker(markers.lines, spawn.at, state.marker, state.marker_size, spawn.motion.heading, spawn.mark.rgb);
+            append_map_marker(markers.lines, spawn.at, state.marker, state.marker_size, spawn.motion.heading,
+                              spawn.mark.rgb, mark_at);
         }
     }
+}
 
+// The player's circles, and the line to the target and its circles: from the player's place now to the target's mark
+// as it is drawn.
+void add_target_geometry(const net::GameConnection& connection, const mq::MapFilters& filters, MapMarkers& markers) {
+    if (!filters.enabled(mq::MapFilter::All)) return;
     const game::Spawn* player = connection.world().player();
     if (!player) return;
     const glm::vec3 me = game::world_to_map(mq::spawn_position(*player));
@@ -1472,7 +1541,7 @@ void add_filter_geometry(const net::GameConnection& connection, const mq::MapFil
                                      [](const FilteredSpawn& spawn) { return spawn.target; });
     if (target == markers.filtered.end()) return;
     if (filters.enabled(mq::MapFilter::TargetLine))
-        markers.lines.push_back({me, target->at, filters.state(mq::MapFilter::TargetLine).rgb});
+        markers.lines.push_back({me, target->at, filters.state(mq::MapFilter::TargetLine).rgb, std::nullopt});
     if (filters.enabled(mq::MapFilter::TargetRadius))
         circle(mq::MapFilter::TargetRadius, target->at, filters.state(mq::MapFilter::TargetRadius).radius);
     if (filters.enabled(mq::MapFilter::TargetMelee)) {
@@ -1484,28 +1553,43 @@ void add_filter_geometry(const net::GameConnection& connection, const mq::MapFil
 // Collect every marker source before drawing. Providers may synchronously change the world, roster or their own
 // permissions: only owned values and issued actor references cross those calls. The local player's direct marker
 // never enters this path, and MARKER admission does not consult Find/navigation flags.
-MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, bool show_group, bool show_custom,
-                       const std::function<bool(const glm::vec3&)>& in_view = {}) {
+//
+// The spawns' places are looked up every kMapLook and kept in the view's MapKeep, in map units, so the marks move with
+// the map in between; at once when anything in MapKeepKey changes. At every draw: the group members, the target line's
+// start and the player's circles, and the server's word on each kept mark (map_visible, NPC Find and map_spawn), since
+// a provider may change its answer without a new revision and what it hides may not stay in view.
+//
+// `reach` > 0: only the marks within this many map units of `from` can show (the minimap's circle). The answer may hold
+// some just past it, which the draw leaves out. It stays valid until the view's next call.
+const MapMarkers& map_markers(UiHost& h, MapState& s, MapViewIndex view, float reach = 0.0f, glm::vec2 from = {}) {
+    static const MapMarkers none;
     static thread_local bool collecting = false;
-    if (!h.conn || collecting || (h.map_filters && h.map_filters->vanilla_mode())) return {};
+    if (collecting) return none; // a provider's own draw: the outer collection may be using this view's marks
+    auto& slot = s.keeps[view];
+    if (!slot) slot = std::make_shared<MapKeep>();
+    const auto keep_owner = slot; // a provider may end the state while it runs
+    MapKeep& keep = *keep_owner;
+    const bool was_valid = std::exchange(keep.valid, false); // until this collection ends well
+    mq::MapFilters* const filters = h.map_filters;
+    if (!h.conn || (filters && filters->vanilla_mode())) return none;
+    const int active_layer = s.view.active_layer;
+    const bool show_group = s.view.show_group;
     collecting = true;
     struct Finish { ~Finish() { collecting = false; } } finish;
     try {
         const net::GameConnection& c = *h.conn;
         const auto context = c.interaction_context();
         auto current = [&] { return h.conn == &c && c.interaction_context() == context; };
-        // The policy's flags join its revision: a provider need not advance the revision when only its flags change.
-        using SourceStamp = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t>;
-        auto source = [&]() -> std::optional<SourceStamp> {
+        auto source = [&]() -> std::optional<MapSourceStamp> {
             if (!current()) return std::nullopt;
             const auto policy = c.server_ext().map_policy(c);
             if (!current()) return std::nullopt;
             const auto life = c.server_ext().lifecycle_revision(c);
             if (!current()) return std::nullopt;
-            return SourceStamp{policy.revision, life, policy.flags};
+            return MapSourceStamp{policy.revision, life, policy.flags};
         };
         const auto stamp = source();
-        if (!stamp) return {};
+        if (!stamp) return none;
         // /mapfilter's marks for living NPCs follow the server's NPC map policy as the packs' Find overlays do: none
         // when it hides stock NPCs, disables NPC Find or supplies its own spawn marks; only listed NPCs with
         // server-only Find; and each one through the Find visibility hook. The current target is exempt (the player
@@ -1517,12 +1601,6 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
         auto policy_npc = [](const std::optional<mq::MapFilterMark>& mark, const game::Spawn& sp) {
             return mark && !mark->is_target() && sp.is_npc && !sp.is_corpse;
         };
-        std::optional<mq::SpawnSearchMatcher> custom_matcher;
-        if (filters && filters->custom_enabled() && filters->custom_search()) {
-            mq::SearchSources search_sources = mq::sources_of(c);
-            if (h.tlo_context) search_sources.can_see = h.tlo_context().can_see;
-            custom_matcher.emplace(*filters->custom_search(), c.world(), search_sources);
-        }
         std::array<std::string, game::kGroupSlots> names{};
         const bool grouped = show_group && c.group().active;
         if (grouped)
@@ -1538,27 +1616,104 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
                 return !name.empty() && iequals(name, sp.name);
             });
         };
-        std::vector<net::GameConnection::ActorRef> actors;
-        for (const auto& [id, sp] : c.world().spawns) {
-            (void)sp;
-            if (id == c.world().player_id) continue;
-            if (auto actor = c.captureActorRef(id)) actors.push_back(*actor);
-        }
-        // Keep the roster's slot order and its first matching actor, including when two actors share a name.
+        // The roster's slot order and its first matching actor each, including when two actors share a name.
         std::array<std::optional<net::GameConnection::ActorRef>, game::kGroupSlots> group_actors{};
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            if (names[i].empty()) continue;
-            for (const auto& actor : actors)
-                if (iequals(names[i], c.world().spawns.at(actor.id).name)) {
-                    group_actors[i] = actor;
-                    break;
-                }
-        }
+        if (grouped)
+            for (const auto& [id, sp] : c.world().spawns) {
+                if (id == c.world().player_id) continue;
+                for (std::size_t i = 0; i < names.size(); ++i)
+                    if (!group_actors[i] && !names[i].empty() && iequals(names[i], sp.name))
+                        group_actors[i] = c.captureActorRef(id);
+            }
+        auto group_actor = [&](const net::GameConnection::ActorRef& actor) {
+            return std::any_of(group_actors.begin(), group_actors.end(),
+                               [&](const auto& candidate) { return candidate && *candidate == actor; });
+        };
         auto lookup = [&](const net::GameConnection::ActorRef& actor) -> const game::Spawn* {
             if (!current() || !c.matches(actor)) return nullptr;
             return &c.world().spawns.at(actor.id);
         };
         const bool npc_level = h.get_option && h.get_option("qol_npc_level") > 0; // the QoL tab's NPC level
+        // Whether a plugin's or script's map_visible or map_spawn can answer (ServerExtension::map_hooks). Without
+        // one, nothing in the loop below runs a provider's code: the live spawn is read in place (nothing can change
+        // the world under it), and no spawn is asked for a custom mark, the stock answer being none. With one, each
+        // provider call is given an owned copy and the spawn is looked up again after it. Either way a mark takes only
+        // the fields it needs, in the checks after the final source query: copies of every spawn in view each
+        // frame were the minimap's hitches in a busy zone.
+        const bool hooks = c.server_ext().map_hooks(c);
+        if (!current()) return none;
+
+        MapKeepKey key;
+        key.context = context;
+        key.stamp = *stamp;
+        key.zone = s.zone;
+        key.target_id = c.world().target_id;
+        key.target = c.captureActorRef(key.target_id);
+        key.group = group_actors;
+        key.filters = filters;
+        key.filters_revision = filters ? filters->revision() : 0;
+        key.active_layer = active_layer;
+        key.grouped = grouped;
+        key.hooks = hooks;
+        key.npc_level = npc_level;
+        key.player_level = static_cast<int>(c.player_status().level);
+        key.pvp_rules = c.pvp_rules();
+        const auto now = ScopedMapClockForTest::read();
+        // With server-only Find the server's list decides, and it changes without the policy.
+        constexpr std::uint32_t kMaxListedId = 0xffff; // the list's ids are 16 bits
+        auto listed = [&](std::uint32_t id) { return id <= kMaxListedId && c.findable_npcs().contains(id); };
+        auto unlisted = [&](const FilteredSpawn& f) { return f.npc_allowed && !listed(f.actor.id); };
+        const bool in_reach = reach > 0.0f
+            ? keep.radius > 0.0f && glm::distance(from, keep.center) + reach <= keep.radius
+            : keep.radius <= 0.0f;
+        const bool in_time = now >= keep.looked && now - keep.looked < kMapLook;
+        const bool kept = was_valid && in_time && in_reach && keep.key == key &&
+            !(npc_server_only && std::any_of(keep.marks.filtered.begin(), keep.marks.filtered.end(), unlisted));
+        if (!kept) {
+            keep.looked = now;
+            keep.key = std::move(key);
+            keep.center = from;
+            keep.radius = reach > 0.0f ? reach + kMapLookMargin : 0.0f;
+            keep.custom = keep.filtered = keep.lines = 0;
+            keep.places.clear();
+        } else if (hooks) {
+            keep.custom = keep.filtered = keep.lines = 0; // asked about again below, at their kept places
+        }
+        auto in_view = [&](const glm::vec3& at) {
+            return keep.radius <= 0.0f || glm::distance(glm::vec2(at), keep.center) <= keep.radius;
+        };
+
+        // The spawns to go over: at a look every one; between two looks the group members, and with hooks the marked
+        // ones, each at its kept place. The group members come last, so what is kept is the front of every list.
+        struct Candidate {
+            net::GameConnection::ActorRef actor;
+            const MapKeep::Place* kept = nullptr;
+            bool group = false;
+        };
+        std::vector<Candidate> actors;
+        if (!kept) {
+            for (const auto& [id, sp] : c.world().spawns) {
+                (void)sp;
+                if (id == c.world().player_id) continue;
+                if (auto actor = c.captureActorRef(id); actor && !group_actor(*actor)) actors.push_back({*actor});
+            }
+        } else if (hooks) {
+            for (const auto& place : keep.places) actors.push_back({place.actor, &place});
+        }
+        for (const auto& member_actor : group_actors)
+            if (member_actor && std::none_of(actors.begin(), actors.end(), [&](const Candidate& known) {
+                    return known.actor == *member_actor; // (two slots of one name)
+                }))
+                actors.push_back({*member_actor, nullptr, true});
+        auto place_of = [](const Candidate& candidate, const game::Spawn& sp) {
+            return candidate.kept ? candidate.kept->at : spawn_map(sp);
+        };
+        std::optional<mq::SpawnSearchMatcher> custom_matcher;
+        if (!actors.empty() && filters && filters->custom_enabled() && filters->custom_search()) {
+            mq::SearchSources search_sources = mq::sources_of(c);
+            if (h.tlo_context) search_sources.can_see = h.tlo_context().can_see;
+            custom_matcher.emplace(*filters->custom_search(), c.world(), search_sources);
+        }
         auto filter_input = [&](const game::Spawn& sp, bool group) {
             mq::MapFilterSpawnInput input;
             input.npc_level = npc_level;
@@ -1569,27 +1724,26 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
             input.custom = custom_matcher ? &*custom_matcher : nullptr;
             return input;
         };
-        // Whether a plugin's or script's map_visible or map_spawn can answer (ServerExtension::map_hooks). Without
-        // one, nothing in the loop below runs a provider's code: the live spawn is read in place (nothing can change
-        // the world under it), and no spawn is asked for a custom mark, the stock answer being none. With one, each
-        // provider call is given an owned copy and the spawn is looked up again after it. Either way a mark takes only
-        // the fields it needs, in the checks after the final source query: copies of every spawn in view each
-        // frame were the minimap's hitches in a busy zone.
-        const bool hooks = c.server_ext().map_hooks(c);
-        if (!current()) return {};
-        MapMarkers out;
+        MapMarkers out = std::move(keep.marks); // (its lists keep their memory from draw to draw)
+        keep.marks = {};
         out.layer = active_layer;
-        for (const auto& actor : actors) {
+        out.group.clear();
+        out.circles.clear();
+        out.custom.resize(keep.custom);
+        out.filtered.resize(keep.filtered);
+        out.lines.resize(keep.lines);
+        if (!kept) out.ground.clear();
+        for (std::size_t from_index = 0; from_index < actors.size(); ++from_index) {
+            const Candidate& candidate = actors[from_index];
+            const auto& actor = candidate.actor;
             const game::Spawn* live = lookup(actor);
             if (!live) continue;
-            const bool visible = !in_view || in_view(spawn_map(*live));
+            const bool visible = in_view(place_of(candidate, *live));
             const bool is_target = live->id == c.world().target_id;
             // Offscreen non-targets cannot contribute marker geometry.
             if (!visible && !is_target) continue;
-            const bool group = std::any_of(group_actors.begin(), group_actors.end(), [&](const auto& candidate) {
-                return candidate && *candidate == actor;
-            });
-            const bool custom = hooks && show_custom && visible;
+            const bool group = candidate.group;
+            const bool custom = hooks && visible;
             std::optional<mq::MapFilterMark> filtered;
             // The current target also feeds TargetLine/TargetRadius/TargetMelee when it is outside the minimap's
             // circle: those lines and arcs can still cross into view. Its own dot and label remain clipped.
@@ -1610,7 +1764,7 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
                 npc_allowed = npc_check && allowed && npc_marks && c.npc_find_visible(asked.id, npc_server_only);
                 live = lookup(actor);
                 if (!live || !allowed) continue;
-                admitted_visible = !in_view || in_view(spawn_map(*live));
+                admitted_visible = in_view(place_of(candidate, *live));
                 if (filters && (admitted_visible || live->id == c.world().target_id)) {
                     filtered = filters->spawn_mark(*live, filter_input(*live, group));
                     if (filtered && !admitted_visible && !filtered->is_target()) filtered.reset();
@@ -1643,18 +1797,18 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
                 m.rgb = filtered->rgb;
                 m.layer = active_layer;
                 m.label = std::move(filtered->label);
-                out.filtered.push_back({actor, {}, std::move(m), spawn_map(*live), filtered->marker_filter,
-                                        filtered->is_target(), npc_allowed});
+                out.filtered.push_back({actor, {}, std::move(m), place_of(candidate, *live),
+                                        filtered->marker_filter, filtered->is_target(), npc_allowed, from_index});
             }
             if (mark) {
-                const glm::vec3 mark_at = spawn_map(*live);
-                if (!in_view || in_view(mark_at)) out.custom.push_back({actor, std::move(*mark), mark_at});
+                const glm::vec3 mark_at = place_of(candidate, *live);
+                if (in_view(mark_at)) out.custom.push_back({actor, std::move(*mark), mark_at, from_index});
             }
         }
-        if (filters && filters->ground_visible()) {
+        if (!kept && filters && filters->ground_visible()) {
             for (const auto& object : c.ground_objects()) {
                 const glm::vec3 at = game::world_to_map(object.position);
-                if (in_view && !in_view(at)) continue;
+                if (!in_view(at)) continue;
                 game::MapSpawnMark mark;
                 mark.rgb = filters->state(mq::MapFilter::Ground).rgb;
                 mark.layer = active_layer;
@@ -1664,7 +1818,7 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
         }
         // The final source query can itself reenter. Validate context, actors and roster after it, without any
         // further provider calls, so a later member's callback cannot leave an earlier member's stale snapshot.
-        if (!current() || source() != stamp || !current()) return {};
+        if (!current() || source() != stamp || !current()) return none;
         if (!same_group()) out.group.clear();
         // Nothing below calls a provider, so a looked-up spawn stays valid while it is read. A mark takes the few
         // fields it needs (GroupSpawn, MarkMotion), not a copy of the spawn.
@@ -1684,49 +1838,84 @@ MapMarkers map_markers(UiHost& h, mq::MapFilters* filters, int active_layer, boo
             if (found != out.group.end()) ordered.push_back(*found);
         }
         out.group = std::move(ordered);
-        std::erase_if(out.custom, [&](SpawnMark& m) {
+        // Of the lists with kept marks only the part collected now.
+        auto erase_new_if = [](auto& list, std::size_t first, auto&& gone) {
+            list.erase(std::remove_if(list.begin() + static_cast<std::ptrdiff_t>(first), list.end(), gone), list.end());
+        };
+        erase_new_if(out.custom, keep.custom, [&](SpawnMark& m) {
             const game::Spawn* sp = lookup(m.actor);
             if (!sp) return true;
-            m.at = spawn_map(*sp);
-            return in_view && !in_view(m.at);
+            m.at = place_of(actors[m.from], *sp);
+            return !in_view(m.at);
         });
-        std::erase_if(out.filtered, [&](FilteredSpawn& f) {
+        erase_new_if(out.filtered, keep.filtered, [&](FilteredSpawn& f) {
             const game::Spawn* sp = lookup(f.actor);
             if (!sp) return true;
-            f.motion = MarkMotion::of(*sp);
-            f.at = spawn_map(*sp);
+            const Candidate& candidate = actors[f.from];
+            f.motion = candidate.kept ? candidate.kept->motion : MarkMotion::of(*sp);
+            f.at = place_of(candidate, *sp);
             if (!filters) return true;
             const auto mark = filters->spawn_mark(*sp, filter_input(*sp, same_group() && member(*sp)));
             if (!mark) return true;
             if (policy_npc(mark, *sp) &&
-                (!f.npc_allowed || (npc_server_only && (sp->id > 0xffff || !c.findable_npcs().contains(sp->id)))))
+                (!f.npc_allowed || (npc_server_only && !listed(sp->id))))
                 return true;
             f.mark.rgb = mark->rgb;
             f.mark.label = std::move(mark->label);
             f.marker_filter = mark->marker_filter;
             f.target = mark->is_target();
-            return !f.target && in_view && !in_view(f.at);
+            return !f.target && !in_view(f.at);
         });
         // One table of the current ground objects for every mark, not a scan of them per mark. Nothing below calls
         // a provider, so the pointers stay valid. (The first object with an id wins, as a scan would find it.)
         std::unordered_map<std::uint32_t, const game::GroundObject*> ground_now;
-        if (!out.ground.empty()) {
+        if (!kept && !out.ground.empty()) {
             ground_now.reserve(c.ground_objects().size());
             for (const auto& object : c.ground_objects()) ground_now.emplace(object.drop_id, &object);
         }
-        std::erase_if(out.ground, [&](GroundMark& g) {
+        if (!kept) std::erase_if(out.ground, [&](GroundMark& g) {
             const auto found = ground_now.find(g.drop_id);
             if (found == ground_now.end()) return true;
             g.object = *found->second;
             g.at = game::world_to_map(g.object.position);
             g.mark.label = mq::MapFilters::ground_label(g.object);
-            return in_view && !in_view(g.at);
+            return !in_view(g.at);
         });
-        if (filters) add_filter_geometry(c, *filters, out);
-        return out;
+        // What the next draws keep: the marks before the first group member's.
+        auto kept_part = [&](const auto& list) {
+            return static_cast<std::size_t>(std::find_if(list.begin(), list.end(), [&](const auto& m) {
+                return m.from < actors.size() && actors[m.from].group;
+            }) - list.begin());
+        };
+        if (!kept || hooks) {
+            keep.custom = kept_part(out.custom);
+            keep.filtered = kept_part(out.filtered);
+            if (filters) add_mark_geometry(*filters, out, 0, keep.filtered);
+            keep.lines = out.lines.size();
+        }
+        if (!kept && hooks) {
+            std::vector<bool> marked(actors.size());
+            for (std::size_t i = 0; i < keep.custom; ++i) marked[out.custom[i].from] = true;
+            for (std::size_t i = 0; i < keep.filtered; ++i) marked[out.filtered[i].from] = true;
+            for (std::size_t i = 0; i < actors.size(); ++i) {
+                if (!marked[i]) continue;
+                if (const game::Spawn* sp = lookup(actors[i].actor))
+                    keep.places.push_back({actors[i].actor, spawn_map(*sp), MarkMotion::of(*sp)});
+            }
+        }
+        if (filters) {
+            add_mark_geometry(*filters, out, keep.filtered, out.filtered.size());
+            add_target_geometry(c, *filters, out);
+        }
+        keep.marks = std::move(out);
+        keep.valid = true;
+        // A cached HUD draws this window again only when something moves. The mob that moved last may stand still by
+        // now, and these places are from before that: ask for the look that is due.
+        if (kept) ui::lua::paint::note_redraw_in(keep.looked + kMapLook - now);
+        return keep.marks;
     } catch (...) {
         // A failing provider cannot unwind through a Lua draw entrypoint or turn a failed filter into allowance.
-        return {};
+        return none;
     }
 }
 
@@ -1856,7 +2045,8 @@ int DrawMap(lua_State* L) {
     const auto* path = s.path(h);
     const bool have_path = path != nullptr;
     const auto find_points = path ? path->points() : std::vector<glm::vec3>{};
-    auto markers = v.current_zone && me ? map_markers(h, h.map_filters, v.active_layer, v.show_group, true) : MapMarkers{};
+    static const MapMarkers no_markers;
+    const MapMarkers& markers = v.current_zone && me ? map_markers(h, s, kMapWindowView) : no_markers;
     const auto& members = markers.group;
     const auto& marks = markers.custom;
     const GroupSpawn* hover_member = nullptr;
@@ -2170,7 +2360,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         dl->AddLine(at(a + d * t0), at(a + d * t1), col, width);
     };
     // Its parts' time in the frame's sections (the hitch log), inside the window's own.
-    core::frame_sections::Lap lap;
+    core::frame_sections::Lap lap("map marker collection");
     auto& v = s.view;
     // Another zone's map (an atlas zone link, hs.ShowZoneMap) is drawn without the player, the find path and the
     // height fade, which belong to the player's zone.
@@ -2184,12 +2374,11 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     auto out_of_reach = [&](const glm::vec3& a, const glm::vec3& b) {
         return reach > 0.0f && bounds.excludes(a, b);
     };
-    auto in_circle = [&](const glm::vec3& m) { return inside(zv.P(m.x, m.y)); };
-    const auto markers = !vanilla && v.current_zone
-        ? map_markers(h, h.map_filters, v.active_layer, v.show_group, true,
-                      r > 0.0f ? std::function<bool(const glm::vec3&)>(in_circle) : nullptr)
-        : MapMarkers{};
-    lap.mark("map marker collection");
+    static const MapMarkers no_markers;
+    const MapMarkers& markers = !vanilla && v.current_zone
+        ? map_markers(h, s, r > 0.0f ? kMinimapView : kZoneMapView, zv.reach, zv.reach_from)
+        : no_markers;
+    lap.mark("map marker collection", "map view lines");
     const auto draw_line = [&](const game::MapLine& l) {
         if (!out_of_reach(l.start, l.end) && v.line_shown(l, feet))
             seg(zv.P(l.start.x, l.start.y), zv.P(l.end.x, l.end.y), faded(ink(l.color), v.z_fade(l.start.z, l.end.z, feet)), w);
@@ -2199,7 +2388,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     } else {
         for (const auto& line : v.lines) draw_line(line);
     }
-    lap.mark("map view lines");
+    lap.mark("map view lines", "map filter geometry");
     const ImVec2 mouse = ImGui::GetMousePos();
     const ImVec2 clip_min = dl->GetClipRectMin(), clip_max = dl->GetClipRectMax();
     const auto in_clip = [&](ImVec2 p) {
@@ -2240,6 +2429,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     if (v.layer_shown(markers.layer)) {
         for (const auto& overlay : markers.lines) {
             if (out_of_reach(overlay.start, overlay.end)) continue;
+            if (r > 0.0f && overlay.mark_at && !inside(zv.P(overlay.mark_at->x, overlay.mark_at->y))) continue;
             if (!v.z_shown(overlay.start.z, overlay.end.z, feet)) continue;
             seg(zv.P(overlay.start.x, overlay.start.y), zv.P(overlay.end.x, overlay.end.y),
                 faded(color(overlay.rgb, 255), v.z_fade(overlay.start.z, overlay.end.z, feet)), w);
@@ -2258,7 +2448,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
             }
         }
     }
-    lap.mark("map filter geometry");
+    lap.mark("map filter geometry", "map view labels, path, compass");
     const float label_hit_radius = std::max(5.0f, 2.5f * w);
     std::optional<ImVec2> selected_at;
     if (zv.labels && normal_labels) {
@@ -2326,7 +2516,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
             dl->AddQuadFilled(ImVec2(c.x, c.y - d), ImVec2(c.x + d, c.y), ImVec2(c.x, c.y + d), ImVec2(c.x - d, c.y),
                               IM_COL32(64, 255, 64, 255));
         }
-    lap.mark("map view labels, path, compass");
+    lap.mark("map view labels, path, compass", "map view filter marks");
     auto draw_filtered_mark = [&](const auto& mk) {
         if (!mark_shown(v, mk, feet)) return;
         const glm::vec2 p = zv.P(mk.at.x, mk.at.y);
@@ -2334,7 +2524,9 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
         const ImVec2 q = at(p);
         // A living NPC's mark (one the server's NPC map policy let through, or the target's) can be clicked.
         if constexpr (requires { mk.npc_allowed; })
-            if (pick && (mk.npc_allowed || (mk.target && mk.marker_filter == mq::MapFilter::Npc)))
+            // Not one that is gone since the map last looked.
+            if (pick && (mk.npc_allowed || (mk.target && mk.marker_filter == mq::MapFilter::Npc)) &&
+                h.conn && h.conn->matches(mk.actor))
                 pick->npcs.push_back({mk.actor.id, q.x, q.y});
         const float fade = v.z_fade(mk.at.z, feet);
         const ImU32 col = faded(color(mk.mark.rgb, 255), fade);
@@ -2349,7 +2541,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     };
     for (const auto& mk : markers.filtered) draw_filtered_mark(mk);
     for (const auto& mk : markers.ground) draw_filtered_mark(mk);
-    lap.mark("map view filter marks");
+    lap.mark("map view filter marks", "map view spawn marks");
 
     // Not while a button is held: the canvas pans or drags then, and the tooltip would follow the pointer.
     const bool hover_markers = zv.hovered && !zv.labels && in_clip(mouse) && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
@@ -2451,7 +2643,7 @@ int DrawMinimap(lua_State* L) {
     };
     zv.reach = range; // the circle's radius r is `range` map units, however the map turns
     zv.reach_from = glm::vec2(me->x, me->y);
-    zv.pick_view = 1;
+    zv.pick_view = kMinimapView;
     zv.mapping = {glm::vec2(cx, cy), glm::vec2(me->x, me->y), k, sn, cs};
     draw_zone_view(s, h, zv);
     MapOverlayView overlay;
@@ -2532,7 +2724,7 @@ int DrawZoneMap(lua_State* L) {
     zv.select_label = hovered && select_label && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
     zv.select_center = select_center;
     zv.P = [&](float x, float y) { return glm::vec2((x - cx) * k, (y - cy) * k); };
-    zv.pick_view = 0;
+    zv.pick_view = kZoneMapView;
     zv.mapping = {glm::vec2(zv.c.x, zv.c.y), glm::vec2(cx, cy), k, 0.0f, 1.0f};
     ImGui::GetWindowDrawList()->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
     draw_zone_view(s, h, zv);

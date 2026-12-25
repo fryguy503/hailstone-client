@@ -2,21 +2,27 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
 
 #include "core/file_writer.h"
 #include "platform/paths.h"
 #include "platform/window.h"
+#include "render/flora_selection.h"
 #include "render/fx_geometry.h"
 #include "render/portable_fx.h"
 #include "render/renderer.h"
 #include "render/renderer_choice.h"
+#include "render/scene_lighting.h"
+#include "render/target_ring.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
 
@@ -30,7 +36,7 @@ struct Capture {
     std::vector<std::uint8_t> pixels;
 
     void present(platform::Window& window, render::Renderer& renderer, std::span<const Draw> draws,
-                 const Effects* effects = nullptr) {
+                 const Effects* effects = nullptr, const Rings* rings = nullptr, const Flora* flora = nullptr) {
         constexpr float clear[]{0, 0, 0, 1};
         // A swapchain awaiting recreation can skip a frame after changing the window size.
         for (int attempt = 0; attempt < 8; ++attempt) {
@@ -39,7 +45,7 @@ struct Capture {
             REQUIRE(w >= 32);
             REQUIRE(h >= 32);
             pixels.assign(std::size_t{w} * h * 4, 0);
-            if (renderer.present(w, h, draws, clear, pixels, effects)) return;
+            if (renderer.present(w, h, draws, clear, pixels, effects, rings, flora)) return;
         }
         FAIL("No frame presented");
     }
@@ -228,7 +234,7 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         device->release(mesh);
         device->release(checker);
     }
-    if (name == "dx12") {
+    {
         // Eight texels along V and one along U per pixel. The mipped material
         // should retain the vertical red band and filter the horizontal green
         // band. The same pixels as a one-level UI atlas must remain unblurred.
@@ -258,6 +264,108 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         device->release(material);
         device->release(image);
         device->release(mesh);
+    }
+    {
+        // The target ring, seen from ten units above it. The ground is drawn, then an actor over the right half five
+        // units up: the ring lies on the ground and the actor hides it.
+        const auto w = capture.w, h = capture.h;
+        render::TargetRingView view;
+        view.camera = {0, 0, 10};
+        view.forward = {0, 0, -1};
+        view.near_plane = 1.0f;
+        view.far_plane = 100.0f;
+        view.view_proj = glm::perspectiveRH_ZO(glm::radians(90.0f), static_cast<float>(w) / static_cast<float>(h),
+                                               view.near_plane, view.far_plane) *
+                         glm::lookAtRH(view.camera, glm::vec3(0), glm::vec3(0, 1, 0));
+        render::TargetRing ring;
+        ring.feet = glm::vec3(0);
+        ring.radius = 5.0f;
+        ring.width = 0.5f;
+        ring.color = {1, 0, 0, 1};
+        ring.flash = ring.pulse = ring.xray = ring.glow = 0.0f;
+        const auto shown = [&](float xray, const Effects* fx) {
+            ring.xray = xray;
+            render::TargetRingBatch batch;
+            batch.add(ring);
+            Rings rings;
+            render::fill_rings(view, batch, 1, 2, rings);
+            draws.clear();
+            const float a = 100.0f / 99.0f; // the depth at a distance d: a - a / d
+            add(blue, Blend::Opaque, a - a / 10.0f);
+            add(blue, Blend::Opaque, a - a / 5.0f, w / 2, 0, w, h);
+            if (fx) for (auto& draw : draws) draw.light[15] = 6.0f;
+            capture.present(window, *device, draws, fx, &rings);
+            CAPTURE(xray);
+            CAPTURE(fx != nullptr);
+            // The band's middle, straight left and right of the feet.
+            const auto reach = h / 4;
+            const auto red_at = [&](std::uint32_t x) {
+                return static_cast<int>(capture.pixels[(std::size_t{h / 2} * w + x) * 4]);
+            };
+            CHECK(red_at(w / 2 - reach) > 200);
+            CHECK(red_at(w / 2 - reach / 2) < 60); // inside it
+            if (xray > 0.0f) CHECK(red_at(w / 2 + reach) > 40);
+            else CHECK(red_at(w / 2 + reach) < 4);
+        };
+        shown(0.0f, nullptr);
+        shown(0.5f, nullptr);
+        Effects fx{};
+        fx.data[0][2] = 100.0f;
+        fx.data[1][2] = fx.data[7][2] = fx.data[8][1] = fx.data[8][2] = 1.0f;
+        fx.data[7][0] = 1.0f / static_cast<float>(w);
+        fx.data[7][1] = 1.0f / static_cast<float>(h);
+        for (auto& channel : fx.data[20]) channel = 1.0f;
+        shown(0.0f, &fx);
+    }
+    {
+        // Three plants side by side, their pictures out of order and the draw starting past a plant that is not its
+        // own. Each picture has a clear top half, which must show the ground behind.
+        const auto w = capture.w, h = capture.h;
+        const auto cut = [&](std::array<std::uint8_t, 4> pixel) {
+            std::array<std::uint8_t, 2 * 2 * 4> pixels{};
+            for (std::size_t i = 8; i < pixels.size(); ++i) pixels[i] = pixel[i % 4];
+            return device->texture(2, 2, std::as_bytes(std::span(pixels)));
+        };
+        std::array pictures{cut({255, 0, 0, 255}), cut({0, 255, 0, 255})};
+        std::array<render::FloraPlant, 4> plants{};
+        for (std::size_t i = 0; i < plants.size(); ++i) {
+            auto& p = plants[i];
+            p.position_turn = glm::vec4(3.0f * (static_cast<float>(i) - 2.0f), 0, -2, 0);
+            p.size = glm::vec4(2, 4, 0, 0);
+            p.color = 0x80808080u;
+            p.flags = (i == 2 ? 0u : 1u) | (4u << 8); // green, red, green: the whole picture, one quad
+        }
+        const render::SceneLighting lighting{};
+        render::FloraFrame light{};
+        light.classic = glm::vec4(1, 1, 1, 0);
+        render::FloraPush push{};
+        push.view_proj = glm::orthoRH_ZO(-6.0f, 6.0f, -4.0f, 4.0f, 1.0f, 100.0f) *
+                         glm::lookAtRH(glm::vec3(0, -10, 0), glm::vec3(0), glm::vec3(0, 0, 1));
+        Flora flora;
+        static_assert(sizeof(push) == sizeof(flora.push));
+        std::memcpy(flora.push, &push, sizeof(push));
+        flora.lighting = &lighting;
+        flora.lighting_bytes = sizeof(lighting);
+        flora.frame = &light;
+        flora.frame_bytes = sizeof(light);
+        flora.plants = plants.data();
+        flora.plant_count = static_cast<std::uint32_t>(plants.size());
+        flora.texture_count = 2;
+        std::copy(pictures.begin(), pictures.end(), flora.textures);
+        flora.draws[0] = {0, 12, 1, 3, {}};
+        flora.draw_count = 1;
+        flora.draw_at = 1;
+        draws.clear();
+        add(blue, Blend::Opaque, 0.9f);
+        capture.present(window, *device, draws, nullptr, nullptr, &flora);
+        const std::array<std::array<int, 4>, 3> expected{{{0, 255, 0, 255}, {255, 0, 0, 255}, {0, 255, 0, 255}}};
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            const auto x = (1 + i) * w / 4;
+            capture.check(x, 11 * h / 16, expected[i]);
+            capture.check(x, 5 * h / 16, {0, 0, 255, 255});
+        }
+        capture.check(1, 11 * h / 16, {0, 0, 255, 255}); // the plant before the draw's first is not drawn
+        for (const auto picture : pictures) device->release(picture);
     }
     const auto modern = [&] {
         REQUIRE(window.poll_events());
@@ -439,7 +547,7 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.check(7 * w / 8, h / 2, {255, 0, 0, 255});
     };
     modern();
-    if (name == "dx12") {
+    if (name == "dx12" || name == "opengl") {
         const auto w = capture.w, h = capture.h;
         Effects fx{};
         auto& env = fx.data;
@@ -483,13 +591,14 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.check(3 * w / 4, h / 2, {255, 0, 0, 255});
 
         // Full bloom spreads some red beyond the four-tap filter's reach.
+        // OpenGL has it only with the native post pass, below.
         fx.temporal = 0;
         fx.render_scale = 1.0f;
         env[7][3] = 1.0f;
         device->set_msaa(4);
         capture.present(window, *device, draws, &fx);
         const auto i = (std::size_t{h / 2} * w + w / 2 - 10) * 4;
-        CHECK(capture.pixels[i] > 4);
+        if (name == "dx12") CHECK(capture.pixels[i] > 4);
         CHECK(capture.pixels[i + 2] > 235);
         device->set_msaa(1);
 
@@ -515,6 +624,17 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
             }
         }
         device->set_msaa(1);
+        pp.flags = 2;
+        pp.grade[3] = 1;
+        capture.present(window, *device, draws, &fx);
+        // The fields are the other way round by now: blue spreads into the red. The shares add up to one.
+        const auto linear = [&](std::size_t channel) {
+            return std::pow((static_cast<float>(capture.pixels[i + channel]) / 255.0f + 0.055f) / 1.055f, 2.4f);
+        };
+        CHECK(linear(2) > 0.05f);
+        CHECK(linear(0) > 0.5f);
+        CHECK(linear(0) + linear(2) == doctest::Approx(1.0f).epsilon(0.02));
+        pp.grade[3] = 0;
         pp.flags = 138; // AO term only. Unoccluded surfaces are white.
         capture.present(window, *device, draws, &fx);
         capture.check(w / 4, h / 2, {255, 255, 255, 255});
@@ -563,7 +683,7 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         capture.present(window, *device, {}, &fx);
         CHECK(capture.pixels == clear_sky);
     }
-    if (name == "dx12") {
+    if (name == "dx12" || name == "opengl") {
         const auto w = capture.w, h = capture.h, x = (w / 2) & ~1u, y = h / 2;
         Effects fx{};
         auto& env = fx.data;

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <future>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -14,6 +15,7 @@
 #include "core/file_writer.h"
 #include "render/portable_objects.h"
 #include "render/renderer.h"
+#include "render/scene_lighting.h"
 
 using namespace hailstone;
 using namespace hailstone::render;
@@ -225,4 +227,78 @@ TEST_CASE("Portable objects replace moving flame meshes in HDR and keep placemen
     fires.clear();
     objects.prepared_fires(fires);
     CHECK(fires.empty());
+}
+
+TEST_CASE("Portable objects: a module that draws them gets the Vulkan renderer's build as parts") {
+    struct GpuRecorder : Recorder {
+        std::optional<rhi::Objects> objects;
+        std::vector<rhi::ObjectPart> parts;
+    } recorder;
+    recorder.device.submit = [](void* self, const rhi::Frame& frame, rhi::Error&) {
+        auto& owner = *static_cast<GpuRecorder*>(static_cast<Recorder*>(self));
+        owner.objects = frame.objects ? std::optional<rhi::Objects>(*frame.objects) : std::nullopt;
+        owner.parts.clear();
+        if (frame.objects) owner.parts.assign(frame.objects->parts, frame.objects->parts + frame.objects->part_count);
+        return rhi::Status::Ok;
+    };
+    constexpr rhi::Backend gpu_backend{
+        rhi::kVersion, "test", "objects",
+        [](const rhi::DeviceOptions& opts, rhi::Error&) { return &static_cast<Recorder*>(opts.sdl_window)->device; },
+        [](rhi::Device*) {}, rhi::Surface::Native, rhi::kDrawsObjects};
+    Renderer renderer(gpu_backend, {.sdl_window = static_cast<Recorder*>(&recorder)});
+    core::FileWriter files;
+    PortableObjects objects(renderer, files);
+    REQUIRE(objects.draws_itself());
+    const auto handle = objects.stream_model(triangle(), [](std::string_view name) { return pixel(name); }, 1);
+    REQUIRE(handle >= 0);
+    std::vector<rhi::Draw> draws;
+    const auto place = [&] {
+        draws.clear();
+        objects.place(handle, identity);
+        objects.place(handle, glm::translate(identity, glm::vec3(0.5f, 0, 0)), PortableObjects::Preview::Blocked);
+        objects.place(handle, glm::translate(identity, glm::vec3(5, 0, 0))); // out of view
+        objects.append(draws, identity, glm::vec3(0), 0);
+    };
+    SceneLighting lighting{};
+    PortableObjectsScene scene;
+    scene.lighting = &lighting;
+    place();
+    CHECK(draws.empty()); // never draws: the module draws the objects
+    CHECK_FALSE(objects.drawable(handle));
+    CHECK(objects.visible_pending() == 1);
+    CHECK(objects.finish(scene) == nullptr);
+    files.read([] {}).get();
+    place();
+    CHECK(draws.empty());
+    REQUIRE(objects.drawable(handle));
+    CHECK(objects.visible_pending() == 0);
+
+    const auto* frame = objects.finish(scene);
+    REQUIRE(frame);
+    CHECK(frame->matrix_bytes == 3 * sizeof(glm::mat4)); // every placement has a matrix (the casters out of view too)
+    REQUIRE(frame->part_count == 2);                     // the scene draws those in view
+    CHECK(frame->opaque.count == 2);
+    CHECK(frame->translucent.count == 0);
+    CHECK(frame->texture_count == 3); // white, then the two frames
+    const auto push = [&](std::uint32_t part, std::uint32_t word) { return frame->parts[part].push[word]; };
+    CHECK(push(0, rhi::Objects::kPushInstance) == 0);
+    CHECK(push(1, rhi::Objects::kPushInstance) == 1);
+    CHECK(push(1, 31) == (2u << 2)); // the blocked preview's flags (object_flags)
+    const auto first_frame = push(0, rhi::Objects::kPushTexture);
+    CHECK(first_frame != 0);
+    CHECK(renderer.present(100, 100, draws, clear, {}, nullptr, nullptr, nullptr, nullptr, nullptr, frame));
+    REQUIRE(recorder.objects);
+    CHECK(recorder.parts.size() == 2);
+
+    // The animated texture's next frame by the clock.
+    place();
+    scene.seconds = 0.15;
+    frame = objects.finish(scene);
+    REQUIRE(frame);
+    CHECK(frame->parts[0].push[rhi::Objects::kPushTexture] != first_frame);
+
+    objects.clear_models();
+    CHECK_FALSE(objects.drawable(handle));
+    CHECK(recorder.buffers == 0);
+    CHECK(recorder.textures.size() == 1); // the new white slot alone
 }

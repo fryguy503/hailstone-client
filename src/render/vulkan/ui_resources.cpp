@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 
+#include "core/gpu_memory.h"
 #include "render/gpu.h"
 #include "render/vk_context.h"
 #include "render/vk_util.h"
@@ -31,6 +32,7 @@ void destroy_ui_sampler(VkContext& vk, VkSampler sampler) {
 
 void create_web_image(VkContext& vk, std::uint16_t width, std::uint16_t height, VkImage& image,
                       VmaAllocation& allocation, VkImageView& view) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Interface);
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = VK_FORMAT_B8G8R8A8_UNORM; // CEF's pixels as they come, a format every device samples.

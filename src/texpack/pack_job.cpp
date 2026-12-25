@@ -11,6 +11,7 @@
 #include "core/config.h"
 #include "platform/local_time.h"
 #include "platform/process.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::texpack {
 
@@ -317,6 +318,7 @@ void PackJob::wait_while_paused() {
 }
 
 void PackJob::run() {
+    platform::name_thread("texture pack");
     try {
         std::error_code ec;
         fs::create_directories(options_.pack_dir / "by-hash", ec);
@@ -362,6 +364,7 @@ void PackJob::run() {
         unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         unsigned n = options_.encoders ? options_.encoders : std::max(1u, hw > 2 ? hw - 2 : 1u);
         for (unsigned i = 0; i < n; ++i) encoders_.emplace_back([this, i, n] {
+            platform::name_thread("texture encoder");
             platform::lower_current_thread_priority();
             encoder(i, n);
         });

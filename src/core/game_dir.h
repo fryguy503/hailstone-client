@@ -91,12 +91,15 @@ public:
         std::filesystem::path path;
     };
     void set_overlay_links(std::vector<OverlayLink> links);
+    // The merged index as an opaque token: a holder that finds another one here later knows the files may have changed
+    // (a layer or rule set, a rescan). Copies share it.
+    std::shared_ptr<const void> files_token() const { return index(); }
     // Walks every layer again, to see files added or removed since.
     void rescan();
 
     // Path relative to the root, with '/' or '\\' separators, any case.
     std::optional<std::filesystem::path> find(std::string_view relative) const;
-    bool exists(std::string_view relative) const { return find(relative).has_value(); }
+    bool exists(std::string_view relative) const;
     // The same lookup in the base folder only, ignoring the overlay (for example the install's own defaults).
     std::optional<std::filesystem::path> find_base(std::string_view relative) const;
     // The file the layers below the overlay give: what a server's file of that name would replace.
@@ -124,15 +127,44 @@ public:
     static constexpr std::string_view kOwnFolder = "hailstone";
 
 private:
-    struct Indexed {
-        std::string relative; // as on disk, '/' separated
-        std::filesystem::path path;
-        bool overlay = false;
-        bool classic = false;
+    static constexpr std::uint32_t kNoOwnPath = UINT32_MAX;
+    // A file of a layer. Its name as on disk is as long as its key (normalize() keeps the length).
+    struct File {
+        std::uint32_t relative_at = 0;       // in Layer::names, '/' separated
+        std::uint32_t own_path = kNoOwnPath; // in Layer::own_paths, for a file that is not at <root>/<relative>
     };
-    using Index = std::unordered_map<std::string, Indexed>;
+    // One folder's files (or the overlay's links). Never changed, copied or moved once filled: the keys point
+    // into `names`.
+    struct Layer {
+        Layer() = default;
+        Layer(const Layer&) = delete;
+        Layer& operator=(const Layer&) = delete;
+        std::filesystem::path::string_type prefix; // the folder with a separator behind it
+        std::string names;                         // each file's key, then its name as on disk when that differs
+        std::vector<std::filesystem::path> own_paths;
+        std::unordered_map<std::string_view, File> files;
+        bool overlay = false, classic = false;
+        std::string_view relative(std::string_view key, const File& f) const; // substr(relative_at, key.size())
+        std::filesystem::path path(std::string_view key, const File& f) const;
+    };
+    struct Pending {
+        std::uint32_t key_at = 0;
+        std::uint32_t key_size = 0;
+        File file;
+    };
+    struct Found {
+        const Layer* layer = nullptr;
+        File file;
+    };
+    struct Index { // the merged view
+        std::vector<std::shared_ptr<const Layer>> layers; // own the keys and names of `files`
+        std::unordered_map<std::string_view, Found> files;
+    };
 
-    static std::shared_ptr<const Index> scan(const std::filesystem::path& root, bool overlay, bool classic = false);
+    static std::shared_ptr<const Layer> scan(const std::filesystem::path& root, bool overlay, bool classic = false);
+    static void stage_file(Layer& layer, std::vector<Pending>& pending, std::string_view key, std::string_view name,
+                           const std::filesystem::path* own_path);
+    static void finish_layer(Layer& layer, const std::vector<Pending>& pending);
     void merge_locked();
     std::shared_ptr<const Index> index() const;
 
@@ -141,13 +173,13 @@ private:
     std::shared_ptr<const IniFile> client_defaults_;
     std::shared_ptr<SharedFileCache> shared_file_cache_;
     std::optional<std::filesystem::path> overlay_;
-    std::shared_ptr<const Index> base_index_;
-    std::shared_ptr<const Index> overlay_index_;
+    std::shared_ptr<const Layer> base_index_;
+    std::shared_ptr<const Layer> overlay_index_;
     std::optional<std::filesystem::path> classic_;
-    std::shared_ptr<const Index> classic_index_;
+    std::shared_ptr<const Layer> classic_index_;
     PreferRule classic_prefer_;
     PreferRule overlay_keep_;
-    std::vector<OverlayLink> overlay_links_;
+    std::shared_ptr<const Layer> overlay_links_;
     std::shared_ptr<const Index> index_; // the merged view, never null
 };
 

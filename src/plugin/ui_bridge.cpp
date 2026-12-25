@@ -125,10 +125,10 @@ std::size_t owned(const List& list, UiBridge::Kind kind, std::string_view plugin
 }
 } // namespace
 
-bool UiBridge::add_function(const std::string& plugin, const std::string& name, Fn fn, Kind kind) {
+bool UiBridge::add_function(const std::string& plugin, const std::string& name, Fn fn, Kind kind, double keep) {
     remove_function(plugin, name, kind);
     if (owned(functions_, kind, plugin) >= kMaxFunctions) return false;
-    functions_.push_back({plugin, name, std::move(fn), kind});
+    functions_.push_back({plugin, name, std::move(fn), kind, keep});
     return true;
 }
 
@@ -138,12 +138,14 @@ void UiBridge::remove_function(std::string_view plugin, std::string_view name, K
 }
 
 std::optional<UiValue> UiBridge::call(std::string_view plugin, std::string_view name,
-                                      const std::vector<UiValue>& args) const {
+                                      const std::vector<UiValue>& args, double* keep) const {
+    if (keep) *keep = 0.0;
     if (args.size() > kMaxCallArgs) return std::nullopt;
     const std::string owner = resolve(plugin);
     if (owner.empty()) return std::nullopt;
     for (const Function& f : functions_)
         if (owned_by(f.kind, f.plugin, owner) && f.name == name) {
+            if (keep) *keep = f.keep;
             Fn fn = f.fn; // the call may change the list (a plugin removing its functions)
             return fn(args);
         }

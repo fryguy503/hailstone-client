@@ -35,6 +35,7 @@
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
 
+namespace hailstone::core { class FileWriter; }
 namespace hailstone::game { class ExtensionChain; class NameplateCanvasRegistry; }
 namespace hailstone::net { struct AppPacket; class GameConnection; }
 namespace hailstone::net::actors { class Bus; }
@@ -63,6 +64,7 @@ struct ManagedScript {
 };
 
 struct ScriptEnv {
+    core::FileWriter* files = nullptr; // what writes mq.pickle's saves (null: the client's file thread; a test's own)
     plugin::Hooks* hooks = nullptr;
     // Why an add-on of this name may not start now, "" it may: a dependency it requires does not run
     // (app/addon_dependency_gate.h). `fresh` is set when the player was not told already. Empty: nothing waits.

@@ -856,8 +856,9 @@ end)
         CHECK(get("blockSame") == "true");
         CHECK(get("blockWidth") == "true");
         CHECK(get("blockEvicted") == "true");
-        // frame 1 walks every line (no heights yet); then the summed heights, ending where the walk ends
-        CHECK(get("fast1") == "false");
+        // frame 1 walks every line (none has a height yet) and keeps their places at its end, so the summed heights
+        // already hold from frame 1; frame 2 and on use them
+        CHECK(get("fast1") == "true");
         CHECK(get("fast2") == "true");
         for (const char* f : {"1", "2", "3", "4"}) CHECK(get((std::string("end") + f).c_str()) == get((std::string("ref") + f).c_str()));
         CHECK(get("fast4") == "true");
@@ -2081,6 +2082,179 @@ TEST_CASE("Lua UI: a runaway string match is stopped at the time limit") {
             CHECK(lua.run_for_test("", code).find("ran too long") != std::string::npos);
         CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
         CHECK(lua.run_for_test("", "return string.find(('a'):rep(100) .. 'b', 'a-b')") == "1"); // runs as before
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+// stml.lua's rows: ui.TextRows counts the rows wrap gives, at several widths and two fonts; a line out of sight keeps the
+// height it is predicted to have (its drawn height); a resize predicts again; a new line adds one row to KnownHeight.
+TEST_CASE("Lua UI: TextRows counts the rows wrap gives, and out-of-sight lines keep their drawn height") {
+    hailstone::test::ScratchDir scratch("lua_ui_api_textrows_test");
+    const fs::path dir = scratch.path() / "pack";
+    fs::create_directories(dir / "lib");
+    const fs::path ui_src = fs::path(__FILE__).parent_path().parent_path() / "ui";
+    if (!fs::exists(ui_src / "modern" / "lib" / "stml.lua")) return; // an installed test binary run away from the sources
+    fs::copy_file(ui_src / "modern" / "lib" / "stml.lua", dir / "lib" / "stml.lua");
+    fs::copy_file(ui_src / "modern" / "lib" / "textselect.lua", dir / "lib" / "textselect.lua");
+    std::ofstream(dir / "lib" / "theme.lua")
+        << "local c = { link = { 0, 0, 1, 1 }, text = { 1, 1, 1, 1 } }\n"
+           "return { color = c, C = c, text = function(x, y, t) return ui.CalcTextSize(t) end }\n";
+    std::ofstream(dir / "rows.lua") << R"lua(
+local stml = dofile("lib/stml.lua")
+out = {}
+-- a fixed generator, so the same 1000 lines are made every run
+local seed = 7
+local function rnd(n)
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return seed % n + 1
+end
+local words = { "the", "a", "Mockbox", "says,", "hail", "you", "level", "10", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "<", "&amp;", "gold", "\195\169t\195\169", "\230\151\165\230\156\172\232\170\158",
+                "\n", "\n\n", "   ", "\195", "\200x" } -- (new lines in the text, a run of spaces, lone and broken UTF-8 lead bytes)
+local function corpus(n)
+  local raws = {}
+  for i = 1, n do
+    local parts = {}
+    for _ = 1, rnd(23) - 1 do
+      local w = words[rnd(#words)]
+      local r = rnd(10)
+      if r == 1 then w = '<c "#ff8800">' .. w .. "</c>"
+      elseif r == 2 then w = '<a WndNotify="1001,' .. i .. '">' .. w .. "</a>"
+      elseif r == 3 then w = w .. "<br>" end
+      parts[#parts + 1] = w
+    end
+    local text = table.concat(parts, " ")
+    local r = rnd(8) -- (a new line leading or trailing the line, or two of them)
+    if r == 1 then text = "\n" .. text
+    elseif r == 2 then text = text .. "\n"
+    elseif r == 3 then text = "\n\n" .. text .. "\n\n" end
+    raws[i] = text
+  end
+  raws[1], raws[2] = "", "<br>"
+  return raws
+end
+-- the rows the wrap kept on the line: one, and one more for each piece that starts a row (6 values a piece)
+local function wrapRows(segs)
+  local p, rows = segs.wrap, 1
+  for i = 7, #p, 6 do if p[i + 3] then rows = rows + 1 end end
+  return rows
+end
+local function mismatches(a, b)
+  local n = 0
+  for i = 1, #a do if math.abs(a[i] - b[i]) > 0.5 then n = n + 1 end end
+  return n
+end
+local widths = { 60, 137.5, 300, 640, 2000 }
+local raws = corpus(1000)
+local parsed = {}
+for i, raw in ipairs(raws) do parsed[i] = stml.Parse(raw) end
+local function compareRows(tag)
+  for _, w in ipairs(widths) do
+    for _, segs in ipairs(parsed) do
+      local native = ui.TextRows(segs, w)
+      stml.DrawLine(segs, w, nil, tag .. w, { active = false })
+      out.rowsTotal = out.rowsTotal + 1
+      if native ~= wrapRows(segs) then out.rowsMismatch = out.rowsMismatch + 1 end
+    end
+  end
+end
+-- one child's lines drawn as stml.DrawLines draws a chat output: the heights each line has afterwards
+local view = {}
+stml.UpdateLines(view, raws)
+local sel = { rows = 0, color = { 1, 1, 1, 0.3 }, active = false, lineH = 17 }
+local function heights(width, key, viewH)
+  -- (the child starts at the window's top: a child below the window's sight skips its items, its cursor does not
+  -- move, and every height would be 0, which compares equal to 0 and proves nothing)
+  ui.SetCursorPos(0, 0)
+  ui.BeginChild("measure", 300, 200, false)
+  stml.DrawLines(view, width, viewH, key, nil, sel)
+  ui.EndChild()
+  local h = {}
+  for i, l in ipairs(view.lines) do h[i] = l.height end
+  return h
+end
+-- every line of h has a height over 0, one for each line of view
+local function measured(h)
+  if #h == 0 or #h ~= #view.lines then return false end
+  for _, x in ipairs(h) do if not (x and x > 0) then return false end end
+  return true
+end
+
+local frame = 0
+ui.window("Rows", function()
+  frame = frame + 1
+  ui.SetNextWindowSize(800, 600, ui.Cond.Always)
+  ui.Begin("Rows")
+  if frame == 1 then
+    out.rowsTotal, out.rowsMismatch = 0, 0
+    compareRows("d")
+    ui.PushChatFont(9) -- (a second font: its own rows and step)
+    compareRows("f")
+    ui.PopFont()
+    -- a new key (a new width or font) and no line measured for it: the lines in sight are drawn, the rest predicted
+    local first = heights(300, "a300", 1e9)
+    local pred = heights(300, "b300", 200)
+    local drawn = heights(300, "c300", 1e9)
+    out.predMismatch = mismatches(pred, drawn)
+    out.firstSame = mismatches(first, drawn) == 0
+    out.measured = measured(first) and measured(pred) and measured(drawn)
+    -- a resize: the same lines at a new width are predicted again, and match their drawn heights
+    local narrow = heights(137.5, "d137", 200)
+    local narrowDrawn = heights(137.5, "e137", 1e9)
+    out.resizeMismatch = mismatches(narrow, narrowDrawn)
+    out.measured = out.measured and measured(narrow) and measured(narrowDrawn)
+    -- the scroll bar's estimate: the drawn total, then one new line (one row) more, then a key nothing is measured for
+    local total = 0
+    for _, h in ipairs(narrowDrawn) do total = total + h end
+    out.knownTotal = math.abs(stml.KnownHeight(view, "e137", 17) - total) < 0.5
+    stml.AppendLines(view, { '<c "#ff0000">new</c> line' }, #view.lines + 1)
+    -- the new line counts the row step measured for e137 (the draws above), which is the height a drawn one-row line has
+    local est = stml.KnownHeight(view, "e137", 17) - total
+    local again = heights(137.5, "e137", 1e9)
+    out.measured = out.measured and measured(again)
+    out.knownNew = est > 0 and math.abs(est - again[#again]) < 0.5
+    -- a key nothing is measured for: every line counts rowH
+    out.knownFresh = math.abs(stml.KnownHeight(view, "f137", 17) - 17 * #view.lines) < 0.5
+    out.lines = #view.lines
+  end
+  ui.End()
+end)
+)lua";
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        hailstone::ui::lua::LuaUi lua(dir, scratch.path() / "ui.txt");
+        lua_State* L = lua.state();
+        for (int i = 0; i < 3; ++i) {
+            ImGui::GetIO().DisplaySize = ImVec2(800, 600);
+            ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+            ImGui::NewFrame();
+            lua.frame();
+            ImGui::Render();
+        }
+        auto get = [&](const char* key) {
+            lua_getglobal(L, "out");
+            if (!lua_istable(L, -1)) {
+                lua_settop(L, 0);
+                return std::string("no out");
+            }
+            lua_getfield(L, -1, key);
+            std::string v = lua_isnil(L, -1) ? "nil" : luaL_tolstring(L, -1, nullptr);
+            lua_settop(L, 0);
+            return v;
+        };
+        CHECK(get("rowsTotal") == "10000"); // 1000 lines, 5 widths, 2 fonts
+        CHECK(get("rowsMismatch") == "0");  // ui.TextRows is the rows wrap gives
+        CHECK(get("predMismatch") == "0");  // a predicted line's height is its drawn height
+        CHECK(get("firstSame") == "true");
+        CHECK(get("measured") == "true");   // every height over 0, so the comparisons above compare real heights
+        CHECK(get("resizeMismatch") == "0");
+        CHECK(get("knownTotal") == "true");
+        CHECK(get("knownNew") == "true");   // one new line counts one row until it is drawn
+        CHECK(get("knownFresh") == "true");
+        CHECK(get("lines") == "1001");
+        CHECK_FALSE(ImGui::FindWindowByName("UI errors"));
     }
     ImGui::DestroyContext(ctx);
 }

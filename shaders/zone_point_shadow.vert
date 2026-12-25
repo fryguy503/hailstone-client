@@ -33,4 +33,9 @@ void main() {
     const int motion = vertex_motion(in_normal_row1.w);
     v_from_light = instance_point(motion_point(in_position, motion, 0), in_row0, in_row1, in_row2) - pc.slide.xyz;
     gl_Position = point_shadow_clip(v_from_light, pc.tex2.w, pc.extra.x, pc.slide.w);
+#ifdef HAILSTONE_CLIP_Y_UP
+    // The Direct3D 12 module's (cmake/D3D12Shaders.cmake): its clip space has y up where Vulkan's has it down, so
+    // the face's rows land where Vulkan's do, as its readers look them up (lighting.glsl point_shadow_at).
+    gl_Position.y = -gl_Position.y;
+#endif
 }

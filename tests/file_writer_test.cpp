@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "core/file_writer.h"
+#include "platform/durable_file.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -19,6 +20,10 @@ namespace {
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+// Another client's or program's save of the file.
+void write_file(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream(path, std::ios::binary) << text;
 }
 } // namespace
 
@@ -336,4 +341,135 @@ TEST_CASE("file writer: a save that fails reports it, and a newer text replaces 
     writer.replace(path, "newer\n");
     CHECK(writer.flush(path));
     CHECK(read_file(path) == "newer\n");
+}
+
+TEST_CASE("file writer: how a save stands is known without waiting for it") {
+    using State = core::FileWriter::SaveState;
+    test::ScratchDir dir("hailstone_file_writer_state");
+    const std::filesystem::path good = dir.path() / "good", bad = dir.path() / "bad";
+    std::filesystem::create_directories(bad / "inside");
+    core::FileWriter writer;
+    CHECK(writer.save_state(good) == State::Done);
+    std::promise<void> go;
+    writer.post([held = go.get_future().share()] { held.wait(); });
+    CHECK(writer.replace(good, "text\n"));
+    CHECK(writer.replace(bad, "text\n"));
+    CHECK(writer.save_state(good) == State::Waiting);
+    CHECK(writer.save_state(bad) == State::Waiting);
+    go.set_value();
+    writer.flush();
+    CHECK(writer.save_state(good) == State::Done);
+    CHECK(writer.save_state(bad) == State::Retrying);
+    CHECK(writer.queued_text(bad) == "text\n"); // (what it will hold: not the text from before)
+    writer.stop(); // tries once more, then gives up
+    CHECK(writer.save_state(bad) == State::Lost);
+    CHECK_FALSE(writer.queued_text(bad));
+    CHECK_FALSE(writer.replace(bad, "text\n")); // (stopped: it saves here, and says so)
+    writer.set_read_only_folder(dir.path());
+    CHECK_FALSE(writer.replace(good, "other\n"));
+    CHECK(read_file(good) == "text\n");
+}
+
+TEST_CASE("file writer: a save that failed does not go over a file that something else has written since") {
+    using State = core::FileWriter::SaveState;
+    test::ScratchDir dir("hailstone_file_writer_overtaken");
+    const std::filesystem::path path = dir.path() / "shared";
+    std::filesystem::create_directories(path / "inside"); // (a folder in the way: the save fails)
+    core::FileWriter writer;
+    writer.replace(path, "mine\n", core::FileWriter::Retries::UntilSaved);
+    CHECK_FALSE(writer.flush(path));
+    std::filesystem::remove_all(path);
+    SUBCASE("another text stays, and the save is given up") {
+        write_file(path, "theirs\n");
+        for (int i = 0; i < 2; ++i) {
+            writer.retry_for_test();
+            CHECK(read_file(path) == "theirs\n");
+            CHECK(writer.save_state(path) == State::Overtaken);
+        }
+        CHECK_FALSE(writer.flush(path));
+        CHECK_FALSE(writer.queued_text(path));
+        CHECK(writer.replace(path, "mine again\n")); // the latest save wins, as ever
+        CHECK(writer.flush(path));
+        CHECK(read_file(path) == "mine again\n");
+    }
+    SUBCASE("at the writer's end too") {
+        write_file(path, "theirs\n");
+        writer.stop();
+        CHECK(read_file(path) == "theirs\n");
+        CHECK(writer.save_state(path) == State::Overtaken);
+    }
+    SUBCASE("the same text is as good as saved") {
+        write_file(path, "mine\n");
+        writer.retry_for_test();
+        CHECK(writer.save_state(path) == State::Done);
+        CHECK(writer.flush(path));
+    }
+    SUBCASE("no file: saved") {
+        writer.retry_for_test();
+        CHECK(writer.save_state(path) == State::Done);
+        CHECK(read_file(path) == "mine\n");
+    }
+}
+
+TEST_CASE("file writer: a save that failed over an older file is made unless that file has changed") {
+    using State = core::FileWriter::SaveState;
+    test::ScratchDir dir("hailstone_file_writer_older");
+    const std::filesystem::path folder = dir.path() / "locked", path = folder / "a.txt";
+    std::filesystem::create_directories(folder);
+    write_file(path, "old\n");
+    const auto unlock = [&] { std::filesystem::permissions(folder, std::filesystem::perms::owner_all); };
+    std::filesystem::permissions(folder, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    if (platform::may_create_files(folder)) { // (Windows, or root: the folder refuses nothing)
+        unlock();
+        return;
+    }
+    core::FileWriter writer;
+    writer.replace(path, "mine\n");
+    CHECK_FALSE(writer.flush(path));
+    CHECK(read_file(path) == "old\n");
+    std::string expected = "mine\n";
+    State state = State::Done;
+    SUBCASE("unchanged") {}
+    SUBCASE("another client's") {
+        write_file(path, "another client's\n");
+        expected = "another client's\n";
+        state = State::Overtaken;
+    }
+    SUBCASE("a line appended after the save") {
+        writer.append(path, "line\n");
+        writer.flush();
+        expected = "old\nline\n";
+        state = State::Overtaken;
+    }
+    unlock();
+    writer.retry_for_test();
+    CHECK(read_file(path) == expected);
+    CHECK(writer.save_state(path) == state);
+}
+
+TEST_CASE("file writer: a save handed over until it is saved is not given up, others are") {
+    using State = core::FileWriter::SaveState;
+    using Retries = core::FileWriter::Retries;
+    test::ScratchDir dir("hailstone_file_writer_until");
+    const std::filesystem::path few = dir.path() / "few", kept = dir.path() / "kept", last = dir.path() / "last";
+    for (const auto& path : {few, kept, last}) std::filesystem::create_directories(path / "inside");
+    core::FileWriter writer;
+    writer.replace(few, "text\n");
+    writer.replace(kept, "text\n", Retries::UntilSaved);
+    writer.replace(last, "text\n", Retries::UntilSaved);
+    writer.flush();
+    CHECK(writer.save_state(few) == State::Retrying);
+    for (int i = 0; i < 10; ++i) writer.retry_for_test();
+    CHECK(writer.save_state(few) == State::Lost);
+    CHECK_FALSE(writer.queued_text(few));
+    CHECK(writer.save_state(kept) == State::Retrying);
+    CHECK(writer.queued_text(kept) == "text\n");
+    std::filesystem::remove_all(few);
+    std::filesystem::remove_all(kept);
+    writer.retry_for_test();
+    CHECK_FALSE(std::filesystem::exists(few));
+    CHECK(writer.save_state(kept) == State::Done);
+    CHECK(read_file(kept) == "text\n");
+    writer.stop(); // one last try
+    CHECK(writer.save_state(last) == State::Lost);
 }

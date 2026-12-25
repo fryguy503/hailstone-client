@@ -10,13 +10,13 @@ layout(push_constant) uniform Push {
     vec4 camera_pos;
     uint texture_index;
 } pc;
-layout(set = 0, binding = 2) uniform sampler2D textures[];
+#include "object_textures.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in float v_height;
 layout(location = 0) out vec4 result;
 
 void main() {
-    vec4 texel = texture(textures[nonuniformEXT(pc.texture_index)], v_uv);
+    vec4 texel = texture(OBJECT_TEXTURE(nonuniformEXT(pc.texture_index)), v_uv);
     if (v_height < 0.0 || texel.a < pc.fog.z) discard;
     result = vec4(texel.rgb * texel.rgb * pc.daylight_height.rgb * 0.25, 1.0);
 }

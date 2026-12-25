@@ -1195,6 +1195,46 @@ TEST_CASE("content feed: a login with the capability bit syncs before the world 
     check_files_only(rig.conn);
 }
 
+TEST_CASE("content feed: the OP_EnterWorld the transfer held back goes at once, not after the hold") {
+    // finish_content_sync sends the world entry only when the transfer has ended; the world answers it with the
+    // zone's address, so it is handed over like the login's own (GameConnection::hand_over): the transfer's end
+    // costs no 150 ms of the multi-buffer's hold on top.
+    ClearZoneNames clear;
+    ScratchDir cache("content_feed");
+    FakeFeed feed;
+    small_content(feed);
+    ManualClock clock;
+    auto options = with_cache(cache.path());
+    options.session.clock = clock.source();
+    options.session.hold_time = std::chrono::milliseconds(150);
+    FeedRig rig(feed, feed_world(feed), options);
+    rig.hold = true; // the transfer's pieces wait, so OP_EnterWorld is held back
+    REQUIRE(rig.to_character_select());
+    rig.conn.enter_world(test::MockCharacter{}.name);
+    rig.run_for(50ms);
+    CHECK(rig.conn.state() == ConnectionState::EnteringWorld);
+    CHECK(MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 0);
+    // The clock is held from here on, a millisecond a pass: the transfer's own messages still need the hold, so it
+    // ends. The entry that ends it then goes at once; without that it would need another hold, 150 passes.
+    clock.hold();
+    rig.hold = false;
+    int after_end = -1, passes = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline &&
+           MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 0) {
+        clock.advance(std::chrono::milliseconds(1));
+        rig.step();
+        ++passes;
+        if (rig.conn.content_download() == nullptr) {
+            if (after_end < 0) after_end = passes;
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(MockEqServer::count(rig.server.world_log, Op::EnterWorld) == 1);
+    REQUIRE(after_end > 0);
+    CHECK(passes - after_end < 20); // at once, not a hold after the transfer ended
+}
+
 TEST_CASE("content feed: the next login applies the cache, says its version, and asks only for what changed") {
     ClearZoneNames clear;
     ScratchDir cache("content_feed");

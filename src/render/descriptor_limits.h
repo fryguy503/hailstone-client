@@ -25,9 +25,9 @@ struct DescriptorLimits {
 
 // Five shadow-set samplers and the sky's projected cloud shade.
 inline constexpr std::uint32_t kSharedFragmentSamplers = 6;
-// Those, the buffers beside an array (the zone's uniform buffer and three light-grid buffers, the actors' lighting)
-// and the colour attachment, with room to spare.
-inline constexpr std::uint32_t kSharedFragmentResources = 16;
+// Everything else the stage sees beside an array. The zone's ground is the most: 15 images and buffers in its sets 1
+// to 3 and up to three colour attachments (the scene, motion and the reactive mask) make 18. Two to spare.
+inline constexpr std::uint32_t kSharedFragmentResources = 20;
 
 inline std::uint32_t texture_array_limit(const DescriptorLimits& l) {
     auto less = [](std::uint32_t v, std::uint32_t shared) { return v > shared ? v - shared : 0u; };

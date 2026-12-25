@@ -265,18 +265,29 @@ function stml.DrawLine(segments, width, onLink, key, sel, line)
 end
 
 
--- An output's lines (hs.ChatText's STML strings) parsed into `view` (view.lines; view.raws, the strings), reusing
--- the last parse of a line still there (with its wrap and height): a new line costs one parse, not the whole output's.
--- The lines are numbered afresh (view.dropped: see stml.AppendLines).
-function stml.UpdateLines(view, raws, color)
-  local old = {}
-  for i, raw in ipairs(view.raws or {}) do old[raw] = view.lines[i] end
-  local lines = {}
-  for i, raw in ipairs(raws) do
-    local p = old[raw] or stml.Parse(raw, color)
-    old[raw] = p
-    lines[i] = p
+-- An output's lines (hs.ChatText's STML strings) parsed into `view` (view.lines; view.raws, the strings). The parses
+-- are kept by their text in view.parsed (with their wraps and heights), so a tab shown again, or a line seen in another
+-- tab, is not parsed again: a switch between tabs of 1000 lines costs lookups, not 1000 parses. view.parsed is emptied
+-- once it holds more than PARSED_MAX parses (the next tabs parse their lines again). The lines are numbered afresh
+-- (view.dropped: see stml.AppendLines).
+local PARSED_MAX = 3000
+local function parseKept(view, raw, color)
+  local parsed = view.parsed
+  if not parsed or (view.parsedN or 0) > PARSED_MAX then
+    parsed = {}
+    view.parsed, view.parsedN = parsed, 0
   end
+  local p = parsed[raw]
+  if not p then
+    p = stml.Parse(raw, color)
+    parsed[raw], view.parsedN = p, (view.parsedN or 0) + 1
+  end
+  return p
+end
+
+function stml.UpdateLines(view, raws, color)
+  local lines = {}
+  for i, raw in ipairs(raws) do lines[i] = parseKept(view, raw, color) end
   view.raws, view.lines, view.cumKey, view.dropped = raws, lines, nil, 0
 end
 
@@ -287,7 +298,7 @@ function stml.AppendLines(view, raws, count, color)
   local n = #lines
   for _, raw in ipairs(raws) do
     n = n + 1
-    rs[n], lines[n] = raw, stml.Parse(raw, color)
+    rs[n], lines[n] = raw, parseKept(view, raw, color)
   end
   local drop = n - math.max(count or n, 0)
   if drop > 0 then
@@ -299,10 +310,40 @@ function stml.AppendLines(view, raws, count, color)
   view.raws, view.lines, view.cumKey = rs, lines, nil
 end
 
+-- One row's height with its spacing, as ImGui moves the cursor down for a row of text: measured by an empty text (which
+-- draws nothing) inside the child, once per font key. A line of n rows is n of these tall. nil when the child skips its
+-- items (clipped or hidden): the cursor does not move then, so nothing is kept and the next frame measures it.
+local stepKey, stepH
+local function rowStep(key)
+  if key == stepKey then return stepH end
+  local x, y = ui.GetCursorPos()
+  ui.Text("")
+  local _, y2 = ui.GetCursorPos()
+  ui.SetCursorPos(x, y)
+  if y2 <= y then return nil end
+  stepKey, stepH = key, y2 - y
+  return stepH
+end
+
+-- The total height of view's lines, as far as known: a line not measured for key counts one row, the row step when
+-- rowStep knows it for key, else rowH (the caller's estimate). chat.lua decides its scroll bar with it before the child
+-- begins.
+function stml.KnownHeight(view, key, rowH)
+  local lines = view.lines or {}
+  if key ~= nil and view.cumKey == key and view.cum then return view.cum[#lines + 1] end
+  local est = (key ~= nil and key == stepKey and stepH) or rowH
+  local y = 0
+  for _, l in ipairs(lines) do
+    if key ~= nil and l.heightKey == key then y = y + l.height else y = y + est end
+  end
+  return y
+end
+
 -- Draws view's lines (stml.UpdateLines) in the scrolling child the caller began, word-wrapped to width; a line out
 -- of sight (viewH: the child's height) is passed over by the height it had when last drawn with the same `key`
 -- (the width and font), so a long output costs what is in view. Once every line has its height the lines' places
--- are summed (view.cum) and the first one in sight found by a binary search.
+-- are summed (view.cum) and the first one in sight found by a binary search. With sel, a line not measured for the key
+-- gets its height from ui.TextRows (rows times rowStep) and is drawn only when in sight, so a switch costs its rows.
 -- sel (optional; the chat output's): a text selection (lib/textselect.lua). Before the call the caller sets
 -- sel.active (whether to draw a selection and look for the mouse: false costs nothing), sel.mx, sel.my (the mouse,
 -- screen coordinates), sel.s, sel.e (textselect.Range, or nil), sel.color and sel.lineH (a row's height), and clears
@@ -357,8 +398,15 @@ function stml.DrawLines(view, width, viewH, key, onLink, sel)
   end
   local y = y0
   local skipped = false
+  local step = sel and rowStep(key)
+  local cum = {}
   for i, l in ipairs(lines) do
+    cum[i] = y - y0
     local h = l.heightKey == key and l.height
+    if not h and step then -- (not measured for this key: its rows counted by ui.TextRows, not drawn unless in sight)
+      h = ui.TextRows(l, width) * step
+      l.height, l.heightKey = h, key
+    end
     if h and (y + h < top - 40 or y > top + viewH + 40) then
       y = y + h
       skipped = true
@@ -374,6 +422,9 @@ function stml.DrawLines(view, width, viewH, key, onLink, sel)
     ui.SetCursorPos(x0, y)
     ui.Dummy(0, 0)
   end
+  -- (every line has its height for key now: their places are kept for the frames after)
+  cum[n + 1] = y - y0
+  view.cum, view.cumKey = cum, key
 end
 
 return stml

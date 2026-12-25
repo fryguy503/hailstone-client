@@ -11,9 +11,12 @@ namespace hailstone::app {
 
 std::string BenchCrowd::line(std::size_t frames) const {
     const double count = static_cast<double>(std::max<std::size_t>(frames, 1));
-    return std::format("bench-crowd: mean_spawns={:.1f} mean_instances={:.1f} mean_actor_draws={:.1f}",
+    return std::format("bench-crowd: mean_spawns={:.1f} mean_instances={:.1f} mean_actor_draws={:.1f} "
+                       "mean_hidden={:.1f} mean_hidden_draws={:.1f} hidden_tested_pct={:.1f}",
                        static_cast<double>(spawns) / count, static_cast<double>(instances) / count,
-                       static_cast<double>(draws) / count);
+                       static_cast<double>(draws) / count, static_cast<double>(hidden) / count,
+                       static_cast<double>(hidden_draws) / count,
+                       100.0 * static_cast<double>(hidden_tested) / count);
 }
 
 BenchStats bench_stats(const std::vector<float>& frame_ms) {

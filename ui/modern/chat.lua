@@ -176,6 +176,16 @@ local function selectWithMouse(c, hovered, top, bottom, s)
   end
 end
 
+-- The output's scroll bar, decided before its child begins. ImGui shows a bar only from the last frame's content, so a
+-- switch from a short tab to a long one would show its lines a frame late. The lines' heights (stml.KnownHeight: a
+-- line not measured yet counts one row, the row step when known, else rowH) against the view's height from the last frame.
+local function outputScrollFlags(c, selected, rowH, oh)
+  if selected.scrollbar == false then return ui.WindowFlags.NoScrollbar end
+  local total = stml.KnownHeight(c, c.key, rowH)
+  if total > (c.viewH or oh) then return ui.WindowFlags.AlwaysVerticalScrollbar end
+  return ui.WindowFlags.NoScrollbar
+end
+
 local function body(slot, c, w, x, y, width, height, s)
   local font, active, channel = API.chat.Info(slot)
   font = math.max(0, math.min(10, font or 3)) -- the chat font list (/chatfontsize 0..10)
@@ -201,9 +211,10 @@ local function body(slot, c, w, x, y, width, height, s)
   ui.PushChatFont(font, API.chat.FontFace and API.chat.FontFace(slot) or nil) -- (the tab's own face, if any)
   ui.PushStyleColor(ui.Col.ChildBg, 0, 0, 0, 0)
   local selected = w.tabs[w.tab] or {}
-  local scrollFlags = selected.scrollbar == false and ui.WindowFlags.NoScrollbar or 0
-  ui.BeginChild("output", width - 2 * pad + 4 * s, math.max(oh, 10), false, scrollFlags)
+  local _, rowH = ui.CalcTextSize("Ag")
+  ui.BeginChild("output", width - 2 * pad + 4 * s, math.max(oh, 10), false, outputScrollFlags(c, selected, rowH, math.max(oh, 10)))
   local lw, viewH = ui.GetContentRegionAvail()
+  c.viewH = viewH
   -- (the lines' wraps and heights are kept while this stays: the width and the font, measured, as a UI scale
   -- changes the font's size)
   local pw, ph = ui.CalcTextSize("Wg il")
@@ -222,7 +233,6 @@ local function body(slot, c, w, x, y, width, height, s)
   local left = ui.GetCursorScreenPos()
   -- (the lines, not the scroll bar beside them)
   local outHovered = overOutput and sel.mx <= left + lw
-  local _, rowH = ui.CalcTextSize("Ag")
   sel.active, sel.lineH = outHovered or sel.dragging or sel.s ~= nil, rowH
   stml.DrawLines(c, lw, viewH, c.key, c.onLink, sel)
   local page = API.chat.Page(slot) -- the PAGEUP / PAGEDOWN keys: a page less 8 up or down

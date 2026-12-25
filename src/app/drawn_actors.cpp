@@ -75,8 +75,7 @@ bool PortableDrawnActors::name_position(std::uint32_t id, glm::vec3& position) c
 bool PortableDrawnActors::rider_top(std::uint32_t id, glm::vec3& top) const { return actors_.drawn_rider_top(id, top); }
 
 bool PortableDrawnActors::drawn(std::uint32_t id, Drawn& out) const {
-    // PortableActors draws every actor opaque (no fade), as its draws do.
-    out = {actors_.drawn_mesh(id), actors_.drawn_standing(id), 1.0f, false};
+    out = {actors_.drawn_mesh(id), actors_.drawn_standing(id), actors_.drawn_alpha(id), false};
     return out.mesh != nullptr;
 }
 

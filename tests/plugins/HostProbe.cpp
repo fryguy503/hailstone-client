@@ -3,7 +3,7 @@
 //   /probethread   calls host functions from a std::thread, then reports what they answered (ability_state too,
 //   when the host table has it)
 //   /probechatgroup   writes a valid group and tries invalid and off-thread local chat submissions
-//   /probeuiicon      asks ui_icon for a spell and a gem icon, a missing cell, another kind, a short struct and
+//   /probeuiicon      asks ui_icon for a spell, a gem and an item icon, a missing cell, another kind, a short struct and
 //                     from another thread
 //   /probeuifont      asks ui_font for EQ fonts 4 and 11, another kind, and from another thread
 //   /probesection     frame_section: "alpha" twice, bad names and times, from another thread, and 33 more names
@@ -47,7 +47,8 @@
 //   /<name>buf ... (the plugin's own name, lower case, so two copies loaded at once each have theirs): the bulk
 //   buffer, acquire_bulk_buffer / release_bulk_buffer; see probe_buffer
 // Built again with HAILSTONE_PROBE_THROW_INIT (HostProbeThrow): InitializePlugin registers a command and a TLO, then
-// throws.
+// throws. With HAILSTONE_PROBE_CHAT (HostProbeChat): OnIncomingChat asks for a command, then throws; ${ProbeChats}
+// is how often it was called.
 #include <cstddef>
 #include <array>
 #include <cctype>
@@ -332,16 +333,19 @@ void probe_ui_icon(void*, const char*) {
     const int got = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &spell);
     HailstoneUiImage gem{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
     const int gem_got = host->ui_icon(host->host, HAILSTONE_UI_ICON_GEM, 3, &gem);
+    HailstoneUiImage item{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
+    const int item_got = host->ui_icon(host->host, HAILSTONE_UI_ICON_ITEM, 1234, &item);
     HailstoneUiImage other{sizeof(HailstoneUiImage), 0, 0, 0, 0, 0};
     const int missing = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 9999, &other);
-    const int bad_kind = host->ui_icon(host->host, 3, 7, &other);
+    const int bad_kind = host->ui_icon(host->host, 4, 7, &other);
     HailstoneUiImage small{sizeof(HailstoneUiImage) - 1, 0, 0, 0, 0, 0};
     const int too_small = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &small);
     int off_thread = -1;
     std::thread([&] { off_thread = host->ui_icon(host->host, HAILSTONE_UI_ICON_SPELL, 7, &other); }).join();
-    WriteChatf("[Probe] ui icon: spell %d %u %.2f %.2f %.2f %.2f, gem %d %u, missing %d, kind %d, size %d, thread %d",
+    WriteChatf("[Probe] ui icon: spell %d %u %.2f %.2f %.2f %.2f, gem %d %u, item %d %u, missing %d, kind %d, size %d, thread %d",
                got, static_cast<unsigned>(spell.texture), spell.u0, spell.v0, spell.u1, spell.v1, gem_got,
-               static_cast<unsigned>(gem.texture), missing, bad_kind, too_small, off_thread);
+               static_cast<unsigned>(gem.texture), item_got, static_cast<unsigned>(item.texture), missing, bad_kind,
+               too_small, off_thread);
 }
 
 void probe_ui_font(void*, const char*) {
@@ -1733,8 +1737,24 @@ int probe_tlo(void*, const char*, const char* member, const char*, HailstoneValu
     return 1;
 }
 
+#ifdef HAILSTONE_PROBE_CHAT
+int chats = 0;
+int probe_chats_tlo(void*, const char*, const char*, const char*, HailstoneValue* out) {
+    out->kind = HAILSTONE_INT;
+    out->i = chats;
+    return 1;
+}
+#endif
+
 } // namespace
 
+#ifdef HAILSTONE_PROBE_CHAT
+HAILSTONE_API int OnIncomingChat(const char*, std::uint32_t) {
+    ++chats;
+    AddCommand("/probechatcommand", probe_throw, nullptr);
+    throw std::runtime_error("OnIncomingChat threw");
+}
+#endif
 HAILSTONE_API void InitializePlugin(void) {
     AddCommand("/probesettings", probe_settings, nullptr);
     AddCommand("/probebus", probe_bus, nullptr);
@@ -1804,6 +1824,9 @@ HAILSTONE_API void InitializePlugin(void) {
     for (const char* what : buffer_commands)
         AddCommand(own_command(what).c_str(), probe_buffer, const_cast<char*>(what));
     AddTopLevelObject("Probe", probe_tlo, nullptr);
+#ifdef HAILSTONE_PROBE_CHAT
+    AddTopLevelObject("ProbeChats", probe_chats_tlo, nullptr);
+#endif
 #ifdef HAILSTONE_PROBE_THROW_INIT
     throw std::runtime_error("InitializePlugin threw");
 #endif
@@ -1865,6 +1888,10 @@ HAILSTONE_API void ShutdownPlugin(void) {
     RemoveCommand("/probescriptsdir");
     for (const char* what : buffer_commands) RemoveCommand(own_command(what).c_str());
     RemoveTopLevelObject("Probe");
+#ifdef HAILSTONE_PROBE_CHAT
+    RemoveCommand("/probechatcommand");
+    RemoveTopLevelObject("ProbeChats");
+#endif
 }
 HAILSTONE_API void OnUpdateImGui(void) {
     // Let the test host open a window in its ImGui instance before this callback fails.

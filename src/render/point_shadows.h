@@ -5,8 +5,8 @@
 // (VkContext::begin_point_shadow), holding each caster's distance from the light over the light's radius.
 //
 // The zone's lights and geometry stay put, so each light's cube of the zone is drawn once, when the light gets its
-// slot, then refreshed only for changing cutouts (one cube a frame). With characters in reach its cache is copied into the
-// slot's live cube each frame and they are drawn over it.
+// slot, then refreshed only for changing cutouts: a few faces a frame (kPointShadowFacesPerFrame). With characters in
+// reach its cache is copied into the slot's live cube each frame and they are drawn over it.
 //
 // The lights that move (the one the player carries, the spells' brightest) have slots of their own, kept out of the
 // zone lights' share (dynamic_shadow_slots). They have no cache: each frame their live cube is drawn whole, the zone
@@ -17,6 +17,7 @@
 // point_shadow_face): faces 0..5 look along +x, -x, +y, -y, +z, -z; the face's two other axes, in order, divided by
 // the distance along its own, scaled by kPointShadowFaceScale, are its x and y.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -45,12 +46,19 @@ inline constexpr std::uint32_t kPointShadowFaces = 6;
 inline constexpr float kPointShadowFaceScale = 0.97f;
 // Casters nearer the light than this are left out: the lamp's own glass, the torch's head.
 inline constexpr float kPointShadowNear = 3.0f;
+// A character beside a zone light casts from this near, so whoever stands by a campfire has a shadow.
+inline constexpr float kActorShadowNear = 0.5f;
+// The shares of its radius (ActorRenderer::inside_radius) a character's middle stands from the light, across the
+// ground: up to the first the light is in its body and it keeps kPointShadowNear, or the body would black out all
+// round it; from the second it takes kActorShadowNear; between them the distance slides, so nothing jumps.
+inline constexpr float kActorShadowInside = 0.3f, kActorShadowBeside = 0.55f;
+// The distance from the zone light at `light` within which a character about `center`, of `inside` radius, casts none.
+float actor_shadow_near(const glm::vec3& light, const glm::vec3& center, float inside);
 // How far from the camera (to the light's sphere) a light can have a shadow; it fades out over the last quarter.
 inline constexpr float kPointShadowRange = 360.0f;
-// New cubes of the zone drawn a frame at most: each is six passes over the zone round the light, the frame's longest
-// part when one came into range (two a frame before; a cube now waits a frame longer behind the one before it, under
-// the quarter-second fade-in).
-inline constexpr std::uint32_t kPointShadowBuildsPerFrame = 1;
+// Faces of a cached cube drawn a frame: a cube takes three frames, so a new lamp's cube or a refresh does not hold
+// the main thread for six passes at once.
+inline constexpr std::uint32_t kPointShadowFacesPerFrame = 2;
 
 // Whether two lights are one to the shadows: the same place and reach, within a tenth of a unit and a hundredth
 // (the zone shader matched by this before the lights carried their keys).
@@ -132,7 +140,7 @@ inline constexpr float kPointShadowViewPad = 1.0f;
 // Whether a pixel of the image drawn through `view_proj` (the image's own: camera shake and temporal jitter included)
 // can be lit by the light at `light` reaching `radius`, and so read its cube: false only when its sphere lies wholly
 // outside one side of the view or past its near plane. The far plane is left out. Only the main view reads the cubes,
-// so a moving light's cube is not drawn when this is false. True for a view or light that is not finite.
+// so live casters can wait when this is false. True for a view or light that is not finite.
 bool point_shadow_in_view(const glm::mat4& view_proj, const glm::vec3& light, float radius);
 
 // The lights that move this frame, exactly as the scene's light list was given them (the shaders match by position).
@@ -233,6 +241,8 @@ public:
         std::uint64_t build = 0;              // which drawing of the cache (mark_built), 0 none
         std::vector<float> occluder;          // that cache's point_shadow_occluder once read back; empty until then
         PointShadowTouched touched;           // what the last drawing over its live cube touched; whole when unknown
+
+        bool live_in_view(std::span<const assets::PointLight> lights, const std::optional<glm::mat4>& view_proj) const;
     };
     // A slot for a light that moves: drawn whole into its live cube each frame it is used.
     struct DynamicSlot {
@@ -248,6 +258,14 @@ public:
     // (dynamic_shadow_slots); 0 none.
     explicit PointShadows(std::uint32_t slots = 0) { resize(slots); }
     void resize(std::uint32_t slots);
+    // The map the cubes go into: `slots` as resize takes them, `made` a number that changes whenever the map is made
+    // anew (VkContext::point_shadow_generation; a module's map, render/lamp_shadow_plan.h). Either changed: every
+    // slot starts empty at that size. Before update.
+    void sync(std::uint32_t slots, std::uint32_t made) {
+        if (total_ == std::min(slots, kMaxPointShadows) && map == made) return;
+        resize(slots);
+        map = made;
+    }
     // A new zone: every slot empty.
     void reset();
     // Keep the cached cubes of unchanged lamps when moving an environmental fire.
@@ -259,14 +277,30 @@ public:
     void set_dynamic(const DynamicShadowLights& lights, const glm::vec3& camera);
 
     // Picks the lights near `camera` (kPointShadowRange) that light the most around it: brighter, larger and nearer
-    // first; a light keeps its slot while it is still among the first. Returns the slots whose cache cube is to be
-    // drawn this frame (unbuilt slots, nearest first, at most kPointShadowBuildsPerFrame); mark_built them after.
+    // first; a light keeps its slot while it is still among the first. Starts a new cube when none is under way and
+    // returns the slot of the cube under way (nearest unbuilt first, or a refresh) until its sixth face is drawn.
     std::vector<std::uint32_t> update(std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt,
                                       const Daylight& sky);
     std::vector<std::uint32_t> update(std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt);
+    // Faces of the cube under way to draw this frame, at most kPointShadowFacesPerFrame (all six while the loading
+    // screen covers the game); records the zone's shadow clock when the cube starts.
+    struct CubeFaces {
+        std::uint32_t slot = 0;
+        std::uint32_t first_face = 0;
+        std::uint32_t count = 0;
+        bool refresh = false; // redrawing a built slot's cache; the slot stays in use meanwhile
+    };
+    std::optional<CubeFaces> next_cube_faces(std::uint64_t texture_ms);
+    // After drawing those faces: advances the cube, and on its sixth face marks the slot built once, with the clock
+    // of its start and the last frame's cutouts and moving chunks.
+    void finish_cube_faces(std::uint32_t faces, std::span<const ShadowCutout> cutouts = {},
+                           std::span<const PointShadowChunk> moving = {});
+    // While the loading cover hides the game, all six faces a frame so the settle does not wait longer for cubes.
+    void set_all_faces_per_frame(bool all) { all_faces_ = all; }
     void mark_built(std::uint32_t slot, std::uint64_t texture_ms = 0, std::span<const ShadowCutout> cutouts = {},
                     std::span<const PointShadowChunk> moving = {});
-    // Fill spare build capacity in turn. Keep the previous cube and its fade until its replacement is ready.
+    // Starts a refresh of a built cube whose cutouts changed, when no cube is under way and none new is scheduled.
+    // Returns the slot (its faces follow from next_cube_faces), else none.
     std::optional<std::uint32_t> cutout_refresh(std::uint64_t texture_ms, std::size_t scheduled);
     void set_live(std::uint32_t slot, bool actors_or_objects) {
         slots_[slot].live = actors_or_objects || !slots_[slot].moving.empty();
@@ -278,6 +312,11 @@ public:
     void forget_touched() {
         for (Slot& s : slots_) s.touched = PointShadowTouched{};
     }
+    // Between frames, with VkContext::abandoned_frames: a changed count means the last recorded frame never ran, so
+    // the live cubes are unknown and a cube it drew starts again at face 0 (a refresh too).
+    void sync_frames(std::uint64_t abandoned_frames);
+    // A new point shadow map (VkContext::point_shadow_generation): it holds no cubes, so every slot starts anew.
+    void new_map(std::uint32_t generation);
 
     // The occluder casters may be tested against (point_shadow_hidden) for a slot's cube this frame, `texture_ms` the
     // zone's shadow clock: none until read back, and none while a cutout in reach has changed since the cache was
@@ -310,13 +349,31 @@ public:
                std::uint32_t size) const;
 
 private:
+    struct CubeBuild {
+        std::uint32_t slot = 0;
+        std::uint32_t next_face = 0; // faces before it are drawn, below kPointShadowFaces
+        std::uint64_t texture_ms = 0; // the zone's shadow clock when its first face was drawn
+        bool refresh = false;         // redrawing a built slot's cube; else a new lamp's
+        bool started = false;         // texture_ms is the start clock
+    };
+    struct CompletedBuild {
+        std::uint32_t slot = 0;
+        bool refresh = false;
+    };
+    bool refreshing(std::uint32_t slot) const {
+        return build_ && build_->refresh && build_->slot == slot;
+    }
+
     std::vector<float> keys_; // immutable zone lights, dropped at reset
     std::vector<Slot> slots_;
     std::vector<DynamicSlot> dynamic_; // DynamicShadowSlots::carried first, then the spells'
+    std::optional<CubeBuild> build_;            // the one cube under way
+    std::optional<CompletedBuild> last_completed_; // its frame may still have been abandoned
     std::uint32_t refresh_from_ = 0;
     std::uint64_t builds_ = 0; // the caches drawn so far (Slot::build)
     std::uint32_t carried_slots_ = 0;
     std::uint32_t total_ = 0;
+    bool all_faces_ = false;
 };
 
 } // namespace hailstone::render

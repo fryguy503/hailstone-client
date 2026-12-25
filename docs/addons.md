@@ -418,7 +418,7 @@ signature <128 hex digits>
 | `pack_key <64 hex digits>` | an animation pack's, optional, once: the key its sealed files (`.hsglb`) open with |
 | `notes` | optional: its release notes |
 | `removal_reason` | optional: a nonempty reason of at most 200 bytes asking the player to remove the installed add-on |
-| `package <platform> <size> <sha256> <file>` | a script has one, for `any`; a plugin, a tool or an upscaler one per platform it is built for (`linux-x64`, `windows-x64`, `macos-arm64` ...); a hosted add-on either or both, its platform's taken first; see the note below |
+| `package <platform> <size> <sha256> <file>` | a script has one, for `any`; a plugin, a tool or an upscaler one per platform it is built for (`linux-x64`, `windows-x64`, `macos-arm64` ...; `web-wasm32`, the browser build, for a plugin alone); a hosted add-on either or both, its platform's taken first; see the note below |
 | `key`, `signature` | optional, together: Ed25519 over every byte before the `signature` line, which ends the file |
 
 A `package` file is a name beside the manifest's address (the same release's asset, or the same branch's file) or an
@@ -486,6 +486,8 @@ folder holding its key, and copy `author.key` to each machine that makes release
   - the TLO roots given in `--required-tlos` and `--suggested-tlos`. Both are optional. One that is left out prints
     a warning and writes no line, so Server Management shows that list as unknown; give `none` to declare an empty
     list;
+  - for `web-wasm32`, a plugin whose library is a WebAssembly side module (docs/web.md "Plugins"); no tool and no
+    upscaler runs in a browser;
   - one `--platform` a platform (a second would overwrite the first's zip and leave two package lines);
   - `--removal-reason "Addon integrated into client natively."` adds a removal request to the manifest;
   - each `--requires` and `--wants`, `NAME[:VERSION][@SOURCE]`, as the client reads the records ("Dependencies").
@@ -720,7 +722,7 @@ Only `github.com` links are taken. A download may end only on GitHub's own hosts
 - `release-assets.githubusercontent.com`
 
 The final address is checked before any of the body is used (libcurl's effective URL, WinHTTP's
-`WINHTTP_OPTION_URL`), and also when there is no body: an empty answer off those hosts is a failure. The hosts are in
+`WINHTTP_OPTION_URL`, in a browser the address the gateway names: docs/web.md "Downloads"), and also when there is no body: an empty answer off those hosts is a failure. The hosts are in
 one place, the link parser `core/addon_source.h`.
 
 ## Capabilities: the manifest's `caps` are a ceiling
@@ -783,7 +785,7 @@ Everything is checked before anything is written; any failure refuses the whole 
 | The zip | `core/zip_read`: names that stay in the folder, the zip-bomb cut-off, CRC-32; at most 4096 files and 64 MiB (a script) or 512 MiB (a plugin, a tool or an upscaler) unpacked; no two names that differ only in case |
 | What it holds | what a server may send into the same folder; see the note below |
 | The Lua | every `.lua` compiles as text (`luaL_loadbufferx(..., "t")`, not run): syntax errors and precompiled chunks are refused at the install |
-| The library | its header (ELF, PE or Mach-O, a universal file too; `core/binary_header.h`) is a shared library for this platform's system and architecture. Never loaded at the install; its ABI is checked at load |
+| The library | its header (ELF, PE or Mach-O, a universal file too, or a WebAssembly side module; `core/binary_header.h`) is a shared library for this platform's system and architecture. Never loaded at the install; its ABI is checked at load |
 | A hosted add-on's libraries | each sorted by its header: a .NET assembly of IL alone (`core/binary_header.h` `managed`) where the host's slot takes managed code; anything else where it takes native code, from this platform's own package, a library for this platform. Never loaded at the install |
 | A plugin's bundled libraries | as a hosted add-on's, against its `bundles` record ("A plugin's own runtime") |
 | A hosted add-on's host | installed by the manager, at least the version its `host` record names, offering its slot (`hosted_addon_problem`) |
@@ -900,7 +902,7 @@ animations/<name>/ an installed animation pack (Animation packs above), beside t
 
 Nothing is fetched when the system has no HTTPS (Linux and macOS without libcurl) or on test runs (`--frames`,
 `--bench`, `--screenshot`); the list still shows what is installed, a removal works, and the ceilings apply. The
-client sends nothing but the `Hailstone/<version>` User-Agent.
+client sends nothing but the `Hailstone/<version>` User-Agent (from a browser the gateway asks, as `Hailstone`).
 
 For screenshots: `test.login=addons` in `ui/settings/<pack>.txt` (in the Hailstone folder) opens the panel as the
 login screen first appears. In the Modern pack `test.addontab=store` (or `mine`) picks its tab.

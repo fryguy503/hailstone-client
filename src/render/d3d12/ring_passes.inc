@@ -16,7 +16,7 @@ void Renderer::prepare_rings(const Frame& frame, Slot& slot, UINT samples) {
     rings_ = nullptr;
     ring_snapshot_ = rings_drawn_ = ring_xray_ = false;
     const Rings* r = frame.rings;
-    if (!r || !r->count || batches_.empty()) return;
+    if (!r || !r->count) return; // with or without the scene's own draws, as the particles (prepare_particles)
     const bool modern = frame.effects != nullptr;
     filters_.ensure(device_.Get(), pipelines_, samples > 1 ? DepthCopyMs : DepthCopy);
     ring_pipelines_.ensure(device_.Get(), pipelines_, modern, samples, false);
@@ -29,7 +29,7 @@ void Renderer::prepare_rings(const Frame& frame, Slot& slot, UINT samples) {
         snapshot.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         snapshot.attachment = attachment(rtv_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFrames + 3 + RingDepth);
         device_->CreateRenderTargetView(snapshot.image.Get(), nullptr, snapshot.attachment);
-        snapshot.sample = sample(snapshot.image.Get(), DXGI_FORMAT_R32_FLOAT, kViewCount + RingDepth);
+        snapshot.sample = sample(snapshot.image.Get(), DXGI_FORMAT_R32_FLOAT, kViewCount + static_cast<UINT>(RingDepth));
     }
     if (!slot.rings.gpu) slot.rings = acquire_buffer(sizeof(Ring) * Rings::kMax, D3D12_HEAP_TYPE_UPLOAD);
     auto* out = static_cast<Ring*>(slot.rings.mapped);
@@ -42,32 +42,156 @@ void Renderer::prepare_rings(const Frame& frame, Slot& slot, UINT samples) {
 }
 
 bool Renderer::hooks_due(UINT index) const {
-    return (rings_ && ((!ring_snapshot_ && index >= rings_->world_end) || (!rings_drawn_ && index >= rings_->draw_at))) ||
-           (flora_ && !flora_drawn_ && index >= flora_->draw_at);
+    return (zone_ && ((!zone_opaque_drawn_ && index >= zone_->opaque_at) ||
+                      (!zone_translucent_drawn_ && index >= zone_->translucent_at))) ||
+           (rings_ && ((!ring_snapshot_ && index >= rings_->world_end) || (!rings_drawn_ && index >= rings_->draw_at))) ||
+           (flora_ && !flora_drawn_ && index >= flora_->draw_at) ||
+           (objects_ && ((!objects_opaque_drawn_ && index >= objects_->opaque_at) ||
+                         (!objects_translucent_drawn_ && index >= objects_->translucent_at))) ||
+           (actors_ && ((!actors_opaque_drawn_ && index >= actors_->opaque_at) ||
+                        (!actors_translucent_drawn_ && index >= actors_->translucent_at))) ||
+           particles_due(index);
 }
 
-// What runs at a place in the scene's draws: the world's depth copied, the rings drawn, then the flora (Vulkan's
-// order: the rings before begin_translucent, the flora just after it).
+// What runs at a place in the scene's draws: the zone's opaque runs, the objects' opaque parts, the world's depth
+// copied, the opaque characters, the rings, the copies of the opaque scene for the zone's water, the flora, the
+// objects' blended and additive parts, the blended and additive characters, the zone's translucent runs, then the
+// particle streams due here (Vulkan's order: the objects after the zone, the characters after the world, the rings
+// before begin_translucent, the flora just after it, the objects' translucent parts before the characters', the zone's
+// translucent draws after them, the particles after the world's).
 bool Renderer::scene_hooks(UINT index) {
     bool ran = false;
+    // /debug_framedump: each hook as it runs, and the list it starts in.
+    const auto hook = [&](const char* name, UINT count = 0) {
+        // The performance window's passes: the scene's own draws since the last mark, then this hook's (done()).
+        gpu_mark("scene draws");
+        if (dump_)
+            dump_line(std::format("hook {} at draw {} ({} items, list {}, chunks {})", name, index, count,
+                                  run_order_.size(), count ? chunks_for(count) : 0u));
+    };
+    // A range of the zone's runs, the objects' or the characters' parts, recorded in chunks on the host's workers when
+    // it is large (record_parallel): each chunk its own list with its state set, the chunks run in their order.
+    const auto split = [&](auto range, auto&& draw) {
+        const UINT chunks = chunks_for(range.count);
+        record_parallel(chunks, [&](UINT i) {
+            auto part = range;
+            part.first = range.first + static_cast<UINT>(UINT64{range.count} * i / chunks);
+            part.count = range.first + static_cast<UINT>(UINT64{range.count} * (i + 1) / chunks) - part.first;
+            draw(part);
+        });
+    };
+    // The zone's colour: at its place among the opaque draws, or over its pre-pass after the opaque objects and
+    // characters (rhi::Zone::colour_after_opaque), where what covers it fails its equal test and is not shaded.
+    const auto zone_colour = [&] {
+        if (zone_light_ready_ && !skipped(kSkipZone)) {
+            // Coarse Lamp Light (rhi::Zone::light): the light its readers among the opaque runs read, just before them.
+            hook("zone light", zone_->light.count);
+            constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            constexpr auto render = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            auto* light = post_.images[ZoneLight].image.Get();
+            transition(list(), light, sampled, render);
+            split(zone_->light, [&](const ZoneRange& r) { draw_zone_light(r); });
+            transition(list(), light, render, sampled);
+            gpu_mark("zone light");
+        }
+        hook("zone opaque", zone_->opaque.count);
+        if (zone_->opaque.count && !skipped(kSkipZone)) split(zone_->opaque, [&](const ZoneRange& r) { draw_zone(r); });
+        zone_colour_drawn_ = ran = true;
+        gpu_mark("zone");
+    };
+    if (zone_ && !zone_opaque_drawn_ && index >= zone_->opaque_at) {
+        if (zone_->depth.count) {
+            hook("zone depth", zone_->depth.count);
+            if (!skipped(kSkipZone)) split(zone_->depth, [&](const ZoneRange& r) { draw_zone(r); });
+            gpu_mark("zone depth prepass");
+            if (sky_late_) {
+                // The sky only where the zone's depth left the far plane (draw: sky_late_), under what is coloured
+                // next; the characters and objects drawn over it later cover what little it shaded for nothing.
+                hook("sky behind the zone");
+                restore_scene();
+                draw_sky(*scene_bind_.slot, *sky_effects_, scene_bind_.samples, true);
+                restore_scene();
+                gpu_mark("sky");
+            }
+        }
+        zone_opaque_drawn_ = ran = true;
+        if (!zone_->colour_after_opaque) zone_colour();
+    }
+    if (objects_ && !objects_opaque_drawn_ && index >= objects_->opaque_at) {
+        hook("objects opaque", objects_->opaque.count);
+        if (objects_->opaque.count && !skipped(kSkipObjects))
+            split(objects_->opaque, [&](const ObjectRange& r) { draw_objects(r); });
+        objects_opaque_drawn_ = ran = true;
+        gpu_mark("objects");
+    }
     if (rings_ && !ring_snapshot_ && index >= rings_->world_end) {
+        hook("ring snapshot");
         snapshot_ring_depth();
         ring_snapshot_ = ran = true;
+        gpu_mark("rings");
     }
+    if (actors_ && !actors_opaque_drawn_ && index >= actors_->opaque_at) {
+        hook("actors opaque", actors_->opaque.count);
+        if (actors_->opaque.count && !skipped(kSkipActors))
+            split(actors_->opaque, [&](const ActorRange& r) { draw_actors(r); });
+        actors_opaque_drawn_ = ran = true;
+        gpu_mark("actors");
+    }
+    if (zone_ && zone_opaque_drawn_ && !zone_colour_drawn_ && (!objects_ || objects_opaque_drawn_) &&
+        (!actors_ || actors_opaque_drawn_))
+        zone_colour();
     if (rings_ && !rings_drawn_ && index >= rings_->draw_at) {
+        hook("rings");
         draw_rings();
         rings_drawn_ = ran = true;
+        gpu_mark("rings");
+    }
+    if (zone_ && !zone_copied_ && index >= zone_->translucent_at) {
+        hook("zone copies");
+        if (zone_->water_copies && zone_->translucent.count) copy_zone_scene();
+        zone_copied_ = ran = true;
+        gpu_mark("depth copy, translucent");
     }
     if (flora_ && !flora_drawn_ && index >= flora_->draw_at) {
-        draw_flora();
+        hook("flora");
+        if (!skipped(kSkipFlora)) draw_flora();
         flora_drawn_ = ran = true;
+        gpu_mark("flora");
+    }
+    if (objects_ && !objects_translucent_drawn_ && index >= objects_->translucent_at) {
+        hook("objects translucent", objects_->translucent.count);
+        if (objects_->translucent.count && !skipped(kSkipObjects))
+            split(objects_->translucent, [&](const ObjectRange& r) { draw_objects(r); });
+        objects_translucent_drawn_ = ran = true;
+        gpu_mark("objects translucent");
+    }
+    if (actors_ && !actors_translucent_drawn_ && index >= actors_->translucent_at) {
+        hook("actors translucent", actors_->translucent.count);
+        if (actors_->translucent.count && !skipped(kSkipActors))
+            split(actors_->translucent, [&](const ActorRange& r) { draw_actors(r); });
+        actors_translucent_drawn_ = ran = true;
+        gpu_mark("actors translucent");
+    }
+    if (zone_ && !zone_translucent_drawn_ && index >= zone_->translucent_at) {
+        hook("zone translucent", zone_->translucent.count);
+        dump_image("depth_before_water", scene_bind_.depth->image.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        if (zone_->translucent.count && !skipped(kSkipZone))
+            split(zone_->translucent, [&](const ZoneRange& r) { draw_zone(r); });
+        zone_translucent_drawn_ = ran = true;
+        gpu_mark("zone translucent");
+    }
+    if (particles_due(index)) {
+        hook("particles");
+        draw_particles(index);
+        ran = true;
+        gpu_mark("particles, fire, weather");
     }
     if (ran) restore_scene();
     return ran;
 }
 
 void Renderer::snapshot_ring_depth() {
-    auto* cmd = commands_.Get();
+    auto* cmd = list();
     const auto& depth = *scene_bind_.depth;
     auto& snapshot = post_.images[RingDepth];
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -83,7 +207,7 @@ void Renderer::snapshot_ring_depth() {
 }
 
 void Renderer::draw_rings() {
-    auto* cmd = commands_.Get();
+    auto* cmd = list();
     const auto& r = *rings_;
     const auto& bind = scene_bind_;
     RingPush push{};
@@ -126,7 +250,7 @@ void Renderer::draw_rings() {
 }
 
 void Renderer::restore_scene() {
-    auto* cmd = commands_.Get();
+    auto* cmd = list();
     const auto& bind = scene_bind_;
     const D3D12_VIEWPORT view{0, 0, static_cast<float>(width_), static_cast<float>(height_), 0, 1};
     cmd->RSSetViewports(1, &view);

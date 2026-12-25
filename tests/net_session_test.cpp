@@ -1128,6 +1128,71 @@ TEST_CASE("session loopback: the service thread acks while the owner is busy; sm
     CHECK(quick->state() == SessionState::Disconnected);
 }
 
+TEST_CASE("session loopback: send_queue_now hands the channel's and the buffer's packets over, then holds") {
+    // A send leaves send_locked() queued in the reliable channel; only a service pass pumps it into the multi-buffer,
+    // and the multi-buffer waits out the hold. flush_held() would find neither. send_queue_now() sends both now (the
+    // zone change's and the login's messages, GameConnection::hand_over) and the link holds again afterwards.
+    FakeServer server;
+    test::ManualClock clock;
+    SessionOptions opt;
+    opt.clock = clock.source();
+    opt.hold_time = std::chrono::milliseconds(150);
+    opt.service_interval = std::chrono::milliseconds(0); // update() alone services it, so a pass is the test's own
+    auto session = Session::create(opt);
+    session->connect("127.0.0.1", server.port());
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    auto alive = [&] { return std::chrono::steady_clock::now() < deadline; };
+    while (session->state() == SessionState::Connecting && alive()) {
+        session->update();
+        server.poll(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(session->state() == SessionState::Connected);
+    clock.hold();
+    const std::size_t first = server.received.size();
+
+    // An ordinary reliable packet: a pass puts it in the multi-buffer, which waits out the hold.
+    session->send(AppPacket(0x4242, str("waits")), true);
+    session->update();
+    server.poll(false);
+    CHECK(server.received.size() == first);
+    clock.advance(opt.hold_time - std::chrono::milliseconds(1));
+    session->update();
+    server.poll(false);
+    CHECK(server.received.size() == first);
+
+    // Handed over: out at once, with the clock still short of the hold.
+    session->send(AppPacket(0x4243, str("now")), true);
+    session->send_queue_now();
+    server.poll(false);
+    REQUIRE(server.received.size() == first + 2);
+    CHECK(server.received[first].data == str("waits"));
+    CHECK(server.received[first + 1].data == str("now"));
+    const std::size_t next = server.received.size();
+
+    // And it holds again: the next one waits out the hold like any other.
+    session->send(AppPacket(0x4244, str("again")), true);
+    session->update();
+    server.poll(false);
+    CHECK(server.received.size() == next);
+    clock.advance(opt.hold_time - std::chrono::milliseconds(1));
+    session->update();
+    server.poll(false);
+    CHECK(server.received.size() == next);
+    clock.advance(std::chrono::milliseconds(1));
+    session->update();
+    server.poll(false);
+    REQUIRE(server.received.size() == next + 1);
+    CHECK(server.received[next].data == str("again"));
+
+    // Nothing was sent twice: every packet once, in the order given.
+    REQUIRE(server.received.size() == 3);
+    CHECK(server.received[0].opcode == 0x4242);
+    CHECK(server.received[1].opcode == 0x4243);
+    CHECK(server.received[2].opcode == 0x4244);
+    session->disconnect();
+}
+
 TEST_CASE("session loopback: event driven, a datagram is read as it arrives and a send leaves at once") {
     FakeServer server;
     core::LoopWake wake;

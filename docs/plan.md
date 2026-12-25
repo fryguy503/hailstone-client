@@ -25,13 +25,13 @@ A client for EQEmu servers written from scratch in C++ with Vulkan. It connects 
 hailstone/
   CMakeLists.txt, cmake/          build, dependency fetching, shader compilation
   src/core/        logging, byte reader/writer, ini, virtual file system, timers, config
-  src/platform/    SDL3: window, input, Vulkan surface, audio device, UDP sockets, paths
+  src/platform/    SDL3: window, input, Vulkan surface, Metal view, audio device, UDP sockets, paths
   src/net/         SOE session (CRC, compression, sequencing, fragments, combined),
                    login (DES), world, zone, typed packet encode/decode per opcode
   src/web/         the browser helper's messages, the tabs the client keeps (docs/browser.md)
   src/assets/      PFS (s3d/eqg), WLD, EQG (MOD/TER/ZON/LIT/ANI), EQTZP heightmaps,
                    DDS/BMP, EFF/EMT sounds, XMI music, spell effects, ini/txt tables
-  src/render/      the renderer modules (Vulkan, Metal, OpenGL and Direct3D 12), their loader and
+  src/render/      the renderer modules (Vulkan, Metal for Apple Silicon, OpenGL, Direct3D 12 for Windows), their loader and
                    interfaces, materials, actors/skinning, particles, sky, UI batches
   src/ui/          Dear ImGui layer, Lua host and its ImGui bindings, UI packs, fonts,
                    window persistence (UI.ini)

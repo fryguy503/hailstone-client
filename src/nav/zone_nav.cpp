@@ -4,10 +4,13 @@
 #include <chrono>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 #include "core/atomic_file.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "platform/crash_log.h"
+#include "platform/thread_name.h"
 
 namespace hailstone::nav {
 
@@ -53,6 +56,12 @@ ZoneNav::ZoneNav(std::shared_ptr<const InputGeometry> geo, Config cfg, std::func
             }
         }
     }
+    builders_due_ = true;
+    if (!cfg_.hold_builders) start_builders();
+}
+
+void ZoneNav::start_builders() {
+    if (!std::exchange(builders_due_, false)) return;
     log::info("nav: building {} tiles ({} x {}, {} triangles) on {} threads", total_, header_.tiles_x, header_.tiles_y,
               geo_->triangle_count(), cfg_.threads);
     for (int i = 0; i < std::max(1, cfg_.threads); ++i) workers_.emplace_back([this] { work(); });
@@ -71,6 +80,7 @@ std::filesystem::path ZoneNav::cache_name(std::string_view zone) {
 }
 
 void ZoneNav::work() {
+    platform::name_thread("path finder");
     platform::CrashStack crash_stack;
     for (;;) {
         Job job;
@@ -93,6 +103,7 @@ void ZoneNav::work() {
             jobs_[best] = jobs_.back();
             jobs_.pop_back();
         }
+        const core::profile::Zone timed("navmesh tile");
         CachedTile t{job.tx, job.ty, build_tile(*geo_, job.tx, job.ty)};
         if (stop_) return;
         {
@@ -145,6 +156,7 @@ void ZoneNav::update(const glm::vec3& focus) {
 }
 
 void ZoneNav::finish() {
+    start_builders();
     for (std::thread& t : workers_) t.join();
     workers_.clear();
     std::vector<CachedTile> ready;

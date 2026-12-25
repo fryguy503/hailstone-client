@@ -219,8 +219,8 @@ void SwitchParticles::update(float dt, const glm::vec3& viewer) {
 }
 
 void SwitchParticles::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj,
-                             const glm::mat4& view, bool modern) {
-    if (portable_) portable_->append(draws, view_proj, view, particles_, modern);
+                             const glm::mat4& view, bool modern, render::PortableParticleFrame* frame) {
+    if (portable_) portable_->append(draws, view_proj, view, particles_, modern, {}, frame);
 }
 
 void SwitchParticles::set_density(float density) {

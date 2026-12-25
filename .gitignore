@@ -3,6 +3,8 @@ build-*/
 .local/
 .claude/worktrees/
 build.log
+/build-web.log
+/dist-web/
 # Plugins kept in repositories of their own, cloned here so CMake builds them with the client (CMakeLists.txt): the
 # NMS and Project Triune server plugins, and HSMono (the MQ2Mono port). Their changes are committed in their own
 # repositories, never here.
@@ -18,3 +20,5 @@ __pycache__/
 /.docker/
 # luac -p writes this in the folder it runs in
 luac.out
+# Tracy captures (docs/dev-ui.md "A Tracy build"): they hold the user's and the computer's name.
+*.tracy

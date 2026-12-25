@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "core/gpu_memory.h"
+#include "render/lighting_plus.h"
 #include "render/scene_lighting.h"
 #include "render/vk_util.h"
 #include "render/scene_shader.h"
@@ -35,12 +37,18 @@ VkShaderModule load_shader(VkDevice device, const std::filesystem::path& path) {
     return create_shader_module(device, path);
 }
 
+// The water mirror's target (ZoneRenderer::create_mirror) holds a quarter of the light, as zone_mirror.frag writes
+// it, and zone.frag reads it back four times over.
+constexpr VkFormat kMirrorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr float kMirrorScale = 0.25f;
+
 } // namespace
 
 FireRenderer::FireRenderer(VkContext& vk, const std::filesystem::path& shader_dir) : vk_(vk) {
+    const core::profile::GpuMemoryScope memory(core::profile::GpuMemory::Effects);
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = sizeof(GpuFire) * kMaxFires;
+        bi.size = sizeof(GpuFire) * kMaxFires * 2;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         VmaAllocationCreateInfo aci{};
         aci.usage = VMA_MEMORY_USAGE_AUTO;
@@ -58,35 +66,62 @@ FireRenderer::~FireRenderer() {
     VkDevice d = vk_.device();
     vk_.wait_idle();
     if (pipeline_) vkDestroyPipeline(d, pipeline_, nullptr);
+    if (mirror_pipeline_) vkDestroyPipeline(d, mirror_pipeline_, nullptr);
     if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
     for (auto& b : instances_) b.destroy(vk_.allocator());
+}
+
+std::uint32_t FireRenderer::write_instances(const FrameInfo& frame, const glm::mat4& view_proj,
+                                            const glm::vec3& camera, std::span<const FireSource> fires, float range,
+                                            const float* mirror) {
+    const std::size_t first = mirror ? kMaxFires : 0;
+    auto* out = static_cast<GpuFire*>(mapped_[frame.frame_slot]) + first;
+    std::uint32_t count = 0;
+    for (const FireSource& f : fires) {
+        if (count == kMaxFires) break;
+        if (mirror && !fire_reflected(f, *mirror)) continue;
+        if (!fire_in_view(f, view_proj, camera, range)) continue;
+        out[count++] = GpuFire{glm::vec4(f.base, f.height), glm::vec4(f.width, f.seed, f.intensity, 0.0f),
+                               glm::vec4(f.tint, f.recolor)};
+    }
+    if (count)
+        vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, sizeof(GpuFire) * first,
+                                    sizeof(GpuFire) * count),
+                 "flush fire instances");
+    return count;
 }
 
 void FireRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, double seconds,
                         std::span<const FireSource> fires, const SceneLighting& lighting, float range, float glow) {
     if (fires.empty() || !pipeline_) return;
-    auto* out = static_cast<GpuFire*>(mapped_[frame.frame_slot]);
-    std::uint32_t count = 0;
-    const float range2 = range * range;
-    for (const FireSource& f : fires) {
-        if (count == kMaxFires) break;
-        glm::vec3 d = f.base - camera;
-        if (glm::dot(d, d) > range2) continue;
-        // Behind the camera: the quad reaches at most its height and half its width out from the foot.
-        float reach = f.height * 1.8f + f.width;
-        glm::vec4 c = view_proj * glm::vec4(f.base + glm::vec3(0.0f, 0.0f, f.height * 0.6f), 1.0f);
-        if (c.w < -reach) continue;
-        out[count++] = GpuFire{glm::vec4(f.base, f.height), glm::vec4(f.width, f.seed, f.intensity, 0.0f),
-                               glm::vec4(f.tint, f.recolor)};
-    }
+    const std::uint32_t count = write_instances(frame, view_proj, camera, fires, range, nullptr);
     if (count == 0) return;
-    vk_check(vmaFlushAllocation(vk_.allocator(), instances_[frame.frame_slot].allocation, 0, sizeof(GpuFire) * count),
-             "flush fire instances");
     VkCommandBuffer cmd = frame.cmd;
     Push pc{view_proj, glm::vec4(camera, static_cast<float>(std::fmod(seconds, 4096.0))), lighting.screen,
             glm::vec4(glm::vec3(lighting.haze), glow)};
     VkDeviceSize offset = 0;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    VkDescriptorSet set = vk_.shadow_set();
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &instances_[frame.frame_slot].buffer, &offset);
+    vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 6, count, 0, 0);
+}
+
+void FireRenderer::draw_reflection(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
+                                   double seconds, std::span<const FireSource> fires, const SceneLighting& lighting,
+                                   float height, float range, float glow) {
+    if (fires.empty() || !mirror_pipeline_) return;
+    // Seen from the eye under the water: fire.vert turns each quad towards it (the same way round as from the eye
+    // above) and the haze is the reflected ray's.
+    const glm::vec3 eye(water_reflection(height) * glm::vec4(camera, 1.0f));
+    const std::uint32_t count = write_instances(frame, view_proj, camera, fires, range, &height);
+    if (count == 0) return;
+    VkCommandBuffer cmd = frame.cmd;
+    Push pc{view_proj, glm::vec4(eye, static_cast<float>(std::fmod(seconds, 4096.0))),
+            glm::vec4(height, 0.0f, 0.0f, 0.0f), glm::vec4(glm::vec3(lighting.haze), glow * kMirrorScale)};
+    const VkDeviceSize offset = sizeof(GpuFire) * kMaxFires;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mirror_pipeline_);
     VkDescriptorSet set = vk_.shadow_set();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
     vkCmdBindVertexBuffers(cmd, 0, 1, &instances_[frame.frame_slot].buffer, &offset);
@@ -168,8 +203,31 @@ void FireRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
     info.layout = layout_;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline_, "fire"),
              "vkCreateGraphicsPipelines (fire)");
-    vkDestroyShaderModule(d, vs, nullptr);
     vkDestroyShaderModule(d, fs, nullptr);
+    if (vk_.scene_options().quality.reflections) {
+        // The water mirror's pass: one sample, its colour target alone (no motion or reactive outputs), its own depth,
+        // the light added as in the scene, the mirror's cover (alpha) kept.
+        fs = load_shader(d, shader_dir / "fire.frag.spv");
+        stages[1].module = fs;
+        const VkBool32 mirror = VK_TRUE;
+        const VkSpecializationMapEntry entry{0, 0, sizeof(mirror)};
+        const VkSpecializationInfo spec{1, &entry, sizeof(mirror), &mirror};
+        stages[1].pSpecializationInfo = &spec;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineRenderingCreateInfo mirror_ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        mirror_ri.colorAttachmentCount = 1;
+        mirror_ri.pColorAttachmentFormats = &kMirrorFormat;
+        mirror_ri.depthAttachmentFormat = vk_.depth_format();
+        VkPipelineColorBlendStateCreateInfo mirror_cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        mirror_cb.attachmentCount = 1;
+        mirror_cb.pAttachments = &ba;
+        info.pNext = &mirror_ri;
+        info.pColorBlendState = &mirror_cb;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &mirror_pipeline_, "fire mirror"),
+                 "vkCreateGraphicsPipelines (fire mirror)");
+        vkDestroyShaderModule(d, fs, nullptr);
+    }
+    vkDestroyShaderModule(d, vs, nullptr);
 }
 
 } // namespace hailstone::render

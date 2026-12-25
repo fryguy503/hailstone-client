@@ -102,7 +102,7 @@ private:
     std::unordered_set<std::uint32_t> growing_;      // the tiles with a job on jobs_
     std::unordered_set<std::uint32_t> failed_;       // the tiles whose job threw, until something changes there
     // Last: stopped and joined first as this goes, so whatever a job uses may go after it.
-    core::LatestJobs<std::uint32_t, Grown> jobs_;
+    core::LatestJobs<std::uint32_t, Grown> jobs_{"flora growth"};
 };
 
 } // namespace hailstone::render

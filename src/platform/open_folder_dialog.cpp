@@ -1,4 +1,5 @@
 #include "platform/open_folder_dialog.h"
+#include "platform/thread_name.h"
 
 #ifdef _WIN32
 #include <SDL3/SDL_error.h>
@@ -121,6 +122,7 @@ void show_open_folder_dialog(SDL_DialogFileCallback callback, void* userdata, SD
     // that thread or (after the fallback) wherever SDL calls it; `userdata` is the caller's to keep alive until then
     // (both callers hand over a shared_ptr of their own, so the thread may outlive the window that opened it).
     std::thread([owner, f = std::move(fallback)]() mutable {
+        name_thread("folder dialog");
         const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         const Outcome outcome = run_dialog(f->callback, f->userdata, owner, widen(f->start));
         if (SUCCEEDED(com)) CoUninitialize();

@@ -43,6 +43,7 @@ public:
     // True when a view is held (an empty file is not mapped). size() is the view's length either way.
     bool mapped() const noexcept { return view_ != nullptr; }
     std::size_t size() const noexcept { return size_; }
+    // Not in the browser build, where nothing is mapped and only read() gives the bytes.
     std::span<const std::byte> view() const noexcept {
         return std::span<const std::byte>(view_bytes_, size_);
     }
