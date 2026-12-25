@@ -12,6 +12,7 @@
 #include "platform/gpu_power.h"
 #include "render/rhi.h"
 #include "render/scene_options.h"
+#include "render/temporal.h"
 
 using namespace hailstone;
 using namespace std::chrono_literals;
@@ -75,6 +76,17 @@ TEST_CASE("Perf gather: a GPU with tile memory also gets each part of its drawin
             }
     }
     CHECK(samples == 4);
+    // The render scale is read with an upscaler alone: its step turns one on first, and one that is there at once.
+    const auto scaled = std::find_if(tiles.begin(), tiles.end(), [](const auto& s) {
+        return std::any_of(s.options.begin(), s.options.end(), [](const auto& o) { return o.first == "render_scale"; });
+    });
+    REQUIRE(scaled != tiles.end());
+    REQUIRE(scaled->options.size() == 2);
+    CHECK(scaled->options[0].first == "upscaler");
+    const std::string upscaler = render::upscaler_choice_name(scaled->options[0].second);
+    CHECK_FALSE(render::upscaling_off(upscaler));
+    CHECK(render::upscaler_from_setting(upscaler) == render::Upscaler::Fsr1);
+    CHECK_FALSE(scaled->apply);
     CHECK(tiles.size() == plain.size() + render::tile_part::kNames.size() + 2 + samples);
 }
 
