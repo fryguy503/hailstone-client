@@ -6,11 +6,13 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "render/device_status.h"
 #include "render/frame_gen_logic.h"
+#include "render/frame_waits.h"
 #include "render/gpu_timer.h"
 #include "render/graphics_tier.h"
 #include "render/renderer.h"
@@ -86,6 +88,9 @@ public:
     // Whether the scene is drawn for a GPU with tile memory (DeviceCaps::tile_memory).
     bool tile_memory() const;
     FrameGenStats frame_gen_stats() const;
+    // How long the frames wait as they begin, and how the swapchain presents (empty: a module's own, not known here).
+    FrameWaits frame_waits() const;
+    std::string_view present_mode() const;
     std::span<const GpuSection> gpu_sections() const;
     std::uint64_t gpu_sections_serial() const;
     std::uint64_t frames_begun() const;

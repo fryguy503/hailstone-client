@@ -393,6 +393,11 @@ static void check_scene_frame(const char* name) {
             });
             CHECK(matches == (timing ? 1 : 0));
         }
+        // How long it waited and how it presents, for /debug_perfdump: known in every frame.
+        CHECK(display.frame_waits().frames > 0);
+        CHECK(display.frame_waits().gpu_ms >= 0.0f);
+        CHECK(display.frame_waits().display_ms >= 0.0f);
+        CHECK_FALSE(display.present_mode().empty());
         CHECK(display.hud_cache_valid());
         REQUIRE(rgba.size() == std::size_t{extent.width} * extent.height * 4);
         const auto centre = (std::size_t{extent.height / 2} * extent.width + extent.width / 2) * 4;

@@ -121,6 +121,8 @@ TEST_CASE("Perf gather: each step settles, is measured, and its sums become a ro
     const std::array<render::GpuSection, 2> b{{{"zone", 2.0f}, {"actors", 1.0f}}};
     gather.add_gpu(a);
     gather.add_gpu(b);
+    gather.add_waits(3.0f, 0.5f);
+    gather.add_waits(4.0f, 0.0f);
     CHECK(gather.tick(t0 + 9s) == Event::None);
     CHECK(gather.tick(t0 + 10s) == Event::EndStep);
     CHECK(gather.tick(t0 + 11s) == Event::None); // waiting for end_step
@@ -137,6 +139,8 @@ TEST_CASE("Perf gather: each step settles, is measured, and its sums become a ro
     CHECK(r.mean_ms == doctest::Approx(5.0));
     CHECK(r.fps == doctest::Approx(200.0));
     CHECK(r.gpu_ms == doctest::Approx(2.25)); // (1.5 + 3.0) / 2
+    CHECK(r.gpu_wait_ms == doctest::Approx(3.5));
+    CHECK(r.display_wait_ms == doctest::Approx(0.25));
     REQUIRE(r.passes.size() == 3);
     CHECK(r.passes[0].first == "zone");
     CHECK(r.passes[0].second == doctest::Approx(1.5));
@@ -170,6 +174,7 @@ TEST_CASE("Perf gather: each step settles, is measured, and its sums become a ro
     REQUIRE(lines.size() >= 5);
     CHECK(lines[0] == "renderer test");
     CHECK(lines[2].starts_with("first | 200.0 | 5.00 / 5.00 | 2.25 | 280 (270-290) | +0 | - |"));
+    CHECK(lines[2].ends_with("| 3.50 / 0.25"));
     CHECK(lines[3].starts_with("applied | 0.0 |"));
     CHECK(lines[3].find("| - | - |") != std::string::npos); // no power read: no figure, no difference
     CHECK(lines.back().starts_with("passes, first: zone 1.50; sky 0.25; actors 0.50;"));

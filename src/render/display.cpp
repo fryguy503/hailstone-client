@@ -164,6 +164,10 @@ std::uint64_t Display::gpu_sections_serial() const {
 FrameGenStats Display::frame_gen_stats() const {
     return scene_ ? scene_->vk().frame_gen_stats() : FrameGenStats{};
 }
+
+FrameWaits Display::frame_waits() const { return scene_ ? scene_->vk().frame_waits() : FrameWaits{}; }
+
+std::string_view Display::present_mode() const { return scene_ ? scene_->vk().present_mode() : ""; }
 bool Display::tile_memory() const { return scene_ && scene_->vk().caps().tile_memory; }
 std::span<const GpuSection> Display::gpu_sections() const {
     return scene_ ? scene_->vk().gpu_sections() : renderer_ ? renderer_->gpu_sections() : std::span<const GpuSection>{};

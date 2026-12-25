@@ -104,6 +104,8 @@ void ClientApp::update_perf_gather(std::chrono::steady_clock::time_point now, fl
         zone_light_force_ = force == render::ZoneLightForce::Auto ? perf_gather_saved_zone_light_ : force;
     }
     perf_gather_.add_frame(frame_ms);
+    const render::FrameWaits waits = display_.frame_waits();
+    perf_gather_.add_waits(waits.gpu_ms, waits.display_ms);
     if (display_.gpu_sections_serial() != perf_gather_gpu_serial_) {
         perf_gather_gpu_serial_ = display_.gpu_sections_serial();
         perf_gather_.add_gpu(display_.gpu_sections());
@@ -187,6 +189,8 @@ void ClientApp::finish_perf_gather() {
     std::vector<std::string> header{
         std::format("renderer {}, zone {}, {} spawns, {}x{}", renderer, zone_ ? zone_->name : std::string(),
                     conn_ ? conn_->world().spawns.size() : 0, size.width, size.height),
+        std::format("present mode {}, frame cap {}", display_.present_mode().empty() ? "not known" : display_.present_mode(),
+                    opts_.max_fps == kMaxFpsAuto ? std::string("auto") : std::to_string(opts_.max_fps)),
         std::format("power: {}", perf_gather_power_ ? perf_gather_power_->source() : std::string("not read")),
         std::format("{} of {} steps measured; each from the run's own settings, put back at the end",
                     perf_gather_.results().size(), perf_gather_.steps().size())};

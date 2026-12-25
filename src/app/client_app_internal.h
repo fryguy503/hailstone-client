@@ -1287,7 +1287,8 @@ public:
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perfdump", [this](std::string_view) {
             auto* module = display_.portable();
             auto lines = perf_ui_.report(std::string(choice_.name()),
-                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0);
+                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0,
+                                         display_.present_mode(), display_.frame_waits());
             if (module)
                 for (auto& line : present_report_lines(module->take_present_stats())) lines.push_back(std::move(line));
             for (const auto& line : lines) log::info("/debug_perfdump: {}", line);

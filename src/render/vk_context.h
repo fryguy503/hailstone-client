@@ -26,6 +26,7 @@
 #include "render/debug_labels.h"
 #include "render/frame_gen.h"
 #include "render/frame_gen_logic.h"
+#include "render/frame_waits.h"
 #include "core/profile.h"
 #include "render/gpu_timer.h"
 #include "render/graphics_tier.h"
@@ -340,6 +341,9 @@ public:
     // secondary buffer.
     PassCounters& pass_counters() { return pass_counters_; }
     std::span<const GpuSection> gpu_sections() const { return gpu_sections_; }
+    // How long the frames wait for the GPU and for the display as they begin, and how the swapchain presents.
+    const FrameWaits& frame_waits() const { return frame_waits_; }
+    const char* present_mode() const { return present_mode_; }
     std::uint64_t gpu_sections_serial() const { return gpu_sections_serial_; }
     // The real frames presented so far and when the last one's vkQueuePresentKHR returned (frame generation's
     // in-between frames not counted): --bench times frames from one present to the next (app/frame_bench.h).
@@ -879,6 +883,7 @@ private:
     bool frame_gen_requested_ = false; // SceneOptions::frame_gen as asked (scene_options_ drops it under FSR 1)
     FrameGenStats fg_stats_;           // counters and the last measurements (frame_gen_stats fills in the rest)
     const char* present_mode_ = "";    // the swapchain's present mode
+    std::string presentation_logged_;  // the present mode and setting last told in the log
     // Two timestamps per frame in flight round finish_frame_gen's GPU work (none where the device cannot time).
     VkQueryPool fg_queries_ = VK_NULL_HANDLE;
     float timestamp_period_ns_ = 0.0f;  // VkPhysicalDeviceLimits::timestampPeriod, 0: no timestamps
@@ -887,6 +892,7 @@ private:
     // The passes' timestamps (gpu_mark): kMaxGpuMarks + 1 a frame in flight, the first the frame's start.
     VkQueryPool gpu_queries_ = VK_NULL_HANDLE;
     bool time_frame_waits_ = false;
+    FrameWaits frame_waits_;
     bool gpu_timing_ = false;
     bool gpu_queries_failed_ = false; // the pool could not be made: no pass timing
     std::uint32_t timestamp_bits_ = 0; // the queue family's timestampValidBits

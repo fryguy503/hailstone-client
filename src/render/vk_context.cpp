@@ -1264,13 +1264,22 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
     if (made == VK_ERROR_OUT_OF_DATE_KHR && known_caps) return; // a resize raced the capabilities query
     check_surface(made, "vkCreateSwapchainKHR");
     swapchain_ = chain;
-    log::debug("swapchain: {}x{}, present mode {}", extent_.width, extent_.height, static_cast<int>(info.presentMode));
     switch (info.presentMode) {
     case VK_PRESENT_MODE_IMMEDIATE_KHR: present_mode_ = "immediate"; break;
     case VK_PRESENT_MODE_MAILBOX_KHR: present_mode_ = "mailbox"; break;
     case VK_PRESENT_MODE_FIFO_RELAXED_KHR: present_mode_ = "FIFO relaxed (adaptive vsync)"; break;
     default: present_mode_ = "FIFO (vsync)"; break;
     }
+    // At each size a window is dragged to, only for a debugging log.
+    if (const std::string mode = std::format("{}, vertical sync {}{}", present_mode_,
+                                             vsync_ == Vsync::Off        ? "off"
+                                             : vsync_ == Vsync::Adaptive ? "adaptive"
+                                                                         : "on",
+                                             scene_options_.frame_gen ? " (frame generation keeps it on)" : "");
+        std::exchange(presentation_logged_, mode) != mode)
+        log::info("swapchain: {}x{}, {} images, present mode {}", extent_.width, extent_.height, image_count, mode);
+    else
+        log::debug("swapchain: {}x{}, present mode {}", extent_.width, extent_.height, mode);
 
     images_ = surface_entries<VkImage>(
         [&](std::uint32_t* count, VkImage* entries) {
@@ -2669,11 +2678,17 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
         opaque_copies_initialized_ = false;
     }
 
+    using Clock = std::chrono::steady_clock;
+    const auto waited = [](Clock::time_point since) {
+        return std::chrono::duration<float, std::milli>(Clock::now() - since).count();
+    };
     Frame& f = frames_[frame_index_];
+    const auto fence_from = Clock::now();
     {
         const core::frame_sections::Timed wait(time_frame_waits_ ? "Frame fence" : nullptr);
         wait_fence(f.in_flight, "vkWaitForFences (frame)");
     }
+    const float gpu_wait = waited(fence_from);
     finish_readback(f.readback, true);
     if (device_lost_) return std::nullopt;
     // That fence was the frame kFramesInFlight before this one's: it and every frame before it are done.
@@ -2688,6 +2703,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     // fence is not reset yet, so the next frame starts the same way.
     constexpr std::uint64_t kAcquireTimeout = 1'000'000'000; // 1 s
     VkResult r = VK_SUCCESS;
+    const auto acquire_from = Clock::now();
     {
         const core::profile::Zone zone("vkAcquireNextImageKHR");
         const core::frame_sections::Timed acquire(time_frame_waits_ ? "Acquire image" : nullptr);
@@ -2703,6 +2719,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     }
     if (r == VK_SUBOPTIMAL_KHR) resize_pending_ |= suboptimal_.observe();
     else check_surface(r, "vkAcquireNextImageKHR");
+    frame_waits_.add(gpu_wait, waited(acquire_from));
 
     vk_check(vkResetFences(device_, 1, &f.in_flight), "vkResetFences");
     vk_check(vkResetCommandBuffer(f.cmd, 0), "vkResetCommandBuffer");

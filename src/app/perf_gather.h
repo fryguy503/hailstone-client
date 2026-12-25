@@ -54,6 +54,8 @@ struct PerfGatherResult {
     double fps = 0.0, mean_ms = 0.0, p99_ms = 0.0;
     double gpu_ms = -1.0; // the GPU passes' sum a frame, over the frames read back (negative: none)
     std::vector<std::pair<std::string, double>> passes; // each pass's mean, in the order first seen
+    // What a frame waited for as it began (render::FrameWaits): long for the display, the frame rate is the display's.
+    double gpu_wait_ms = 0.0, display_wait_ms = 0.0;
     platform::GpuPowerAverage power;
 };
 
@@ -79,6 +81,7 @@ public:
     Event tick(Clock::time_point now);
     // While measuring: each frame's time, and each GPU frame read back (the performance window's sections).
     void add_frame(float frame_ms);
+    void add_waits(float gpu_ms, float display_ms); // a frame's (render::FrameWaits)
     void add_gpu(std::span<const render::GpuSection> sections);
     void end_step(const platform::GpuPowerAverage& power);
 
@@ -103,6 +106,8 @@ private:
     std::vector<float> frame_ms_;
     std::vector<std::pair<std::string, double>> pass_sums_;
     int gpu_frames_ = 0;
+    double gpu_wait_sum_ = 0.0, display_wait_sum_ = 0.0;
+    int wait_frames_ = 0;
 };
 
 } // namespace hailstone::app
