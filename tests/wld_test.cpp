@@ -15,6 +15,8 @@
 #include "core/byte_io.h"
 #include "core/worker_pool.h"
 #include "game_files.h"
+#include "render/cloth_room.h"
+#include "render/zone_geometry.h"
 #include "scratch_dir.h"
 #include "wld_fixtures.h"
 
@@ -159,6 +161,81 @@ TEST_CASE("WldFile caps its fragment count and a bitmap's name count, whatever b
     REQUIRE(w.errors().size() == 1);
     CHECK(w.errors()[0].index == 0);
     CHECK(w.fragments()[1].as<wld::BitmapName>().files == std::vector<std::string>{"ok.bmp"});
+}
+
+TEST_CASE("WldFile reads which vertices a mesh's own animation moves") {
+    WldBuilder b;
+    const auto animation = [](int declared_frames) {
+        ByteWriter w;
+        w.le(std::uint32_t{0});
+        for (int n : {3, declared_frames, 33, 0, 9}) w.le(static_cast<std::uint16_t>(n));
+        // Two frames of three vertices: the second alone moves, along y.
+        for (int v : {1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4, -5, 6, 7, 8, 9}) w.le(static_cast<std::int16_t>(v));
+        return w;
+    };
+    const auto whole = b.add(0x37, b.str("FLAG_DMTRACKDEF"), animation(2));
+    const auto cut_short = b.add(0x37, b.str("BAD_DMTRACKDEF"), animation(3));
+    ByteWriter to_whole;
+    to_whole.le(whole);
+    to_whole.le(std::uint32_t{0});
+    const auto reference = b.add(0x2f, 0, to_whole);
+    const auto w = wld::WldFile::parse(b.build());
+    REQUIRE(w.errors().size() == 1); // more frames than the fragment holds
+    CHECK_FALSE(w.get<wld::MeshAnimation>(cut_short));
+    const auto* ref = w.get<wld::MeshAnimationRef>(reference);
+    REQUIRE(ref);
+    const auto* a = w.get<wld::MeshAnimation>(ref->animation);
+    REQUIRE(a);
+    CHECK(a->frames == 2);
+    CHECK(a->frame_ms == 33);
+    CHECK(a->moves == std::vector<std::uint8_t>{0, 1, 0});
+    CHECK(w.unknown_types().empty());
+}
+
+TEST_CASE("load_classic_zone marks the cloth of the Plane of Knowledge's flags and banners" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    const auto zone = load_classic_zone(*hailstone::test::game_dir(), "poknowledge");
+    for (const char* actor : {"POKFLAG500_ACTORDEF", "POKFLAG501_ACTORDEF", "POKFLAG502_ACTORDEF"}) {
+        CAPTURE(actor);
+        const auto it = zone.objects.find(actor);
+        REQUIRE(it != zone.objects.end());
+        const auto& cloth = it->second.cloth;
+        REQUIRE(cloth.size() == it->second.vertices.size());
+        CHECK(std::count(cloth.begin(), cloth.end(), std::uint8_t{1}) == 49);
+        const auto flag = render::flag_cloth(it->second);
+        REQUIRE(flag);
+        CHECK_FALSE(flag->hangs);
+    }
+    // The banners hang, each a little before a wall; about half are indoors.
+    const render::ClothSurroundings surroundings(zone);
+    std::size_t banners = 0, free = 0, indoors = 0, outdoors = 0;
+    for (const char* actor : {"POKBANNER500_ACTORDEF", "POKBANNER501_ACTORDEF", "POKBANNER502_ACTORDEF"}) {
+        CAPTURE(actor);
+        const auto it = zone.objects.find(actor);
+        REQUIRE(it != zone.objects.end());
+        CHECK(std::count(it->second.cloth.begin(), it->second.cloth.end(), std::uint8_t{1}) == 60);
+        const auto banner = render::flag_cloth(it->second);
+        REQUIRE(banner);
+        CHECK(banner->hangs);
+        CHECK(banner->length == doctest::Approx(27.2f).epsilon(0.01));
+        for (const auto& p : zone.placements) {
+            if (p.actor != actor) continue;
+            const auto room = surroundings.room(*banner, p.transform);
+            CAPTURE(p.transform[3].x);
+            CAPTURE(p.transform[3].y);
+            CAPTURE(p.transform[3].z);
+            CHECK(std::max(room.front, room.back) > 0.05f);
+            free += std::max(room.front, room.back) > render::kClothSwing - 0.001f;
+            CHECK(std::min(room.front, room.back) > 0.0f);
+            ++banners;
+            indoors += room.open < 0.3f;
+            outdoors += room.open > 0.9f;
+        }
+    }
+    CHECK(banners == 128);
+    CHECK(free >= 120); // all but those by a lamp post
+    CHECK(indoors > 40);
+    CHECK(outdoors > 20);
 }
 
 TEST_CASE("build_mesh resolves runs positionally across empty slots and groups them per material") {

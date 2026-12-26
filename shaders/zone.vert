@@ -160,7 +160,9 @@ void main() {
         v_point = classic_region_light(color.rgb, 1.0, n, scene.ambient.rgb, scene.special_ambient.rgb, scene.bounce.rgb,
                                        scene.directional.rgb, scene.direction.xyz);
     vec4 sway = instance_sway(zone_sway(), in_row0, in_row1, in_normal_row0.w);
-    vec3 p = scenery_position(position, scene.time.x) + wind_offset(position, sway, scene.wind, scene.time.x);
+    v_normal = wind_normal(position, n, sway, scene.wind, scene.time.x, scene.cloth, scene.cloth_run);
+    vec3 p = scenery_position(position, scene.time.x) +
+             wind_offset(position, sway, scene.wind, scene.time.x, scene.cloth, scene.cloth_run);
     if (pc.tex2.y == kModeWldDetail) {
         // The pass's alpha is the batch's fade x the vertex alpha. The batch's box: in_uv2 min x, min y;
         // in_light_or_sway max x, max y.
@@ -179,7 +181,8 @@ void main() {
     if (temporal.info.x > 0.0) {
         // An animated part was where its motion had it a frame ago (render/zone_renderer.cpp animate_instances).
         vec3 before = motion > 0 ? instance_point(motion_point(in_position, motion, 1), in_row0, in_row1, in_row2) : position;
-        motion_clips(p, scenery_position(before, scene.time.y) + wind_offset(before, sway, scene.wind, scene.time.y),
+        motion_clips(p, scenery_position(before, scene.time.y) +
+                            wind_offset(before, sway, scene.wind, scene.time.y, scene.cloth, scene.cloth_before),
                      v_now, v_then);
     } else {
         v_now = v_then = vec4(0.0, 0.0, 0.0, 1.0);

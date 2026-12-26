@@ -3088,6 +3088,10 @@ private:
     // How much carried lights add to the brightest one where they overlap, percent (display.carried_light_stacking;
     // SceneLighting::carried): 100 all of it, 0 the brightest alone (the default).
     int carried_light_stacking_ = 0;
+    // How far and how fast the wind moves flags and banners, percent (display.flag_sway, flag_sway_speed, banner_sway,
+    // banner_sway_speed; render::ClothSway).
+    int flag_sway_ = 100, flag_sway_speed_ = 100;
+    int banner_sway_ = 100, banner_sway_speed_ = 100;
     // How strong infravision and ultravision are, percent (display.infravision_strength / ultravision_strength,
     // game::SkyWeatherInput's): 100 the original's, 0 none.
     int infravision_strength_ = 100;

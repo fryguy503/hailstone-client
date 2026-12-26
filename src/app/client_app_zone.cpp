@@ -1408,6 +1408,11 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "carried_light") return carried_light_;
     if (name == "carried_light_reach") return carried_light_reach_;
     if (name == "carried_light_stacking") return carried_light_stacking_;
+    // Hailstone: how far and how fast the wind moves flags and banners, percent (render::ClothSway).
+    if (name == "flag_sway") return flag_sway_;
+    if (name == "flag_sway_speed") return flag_sway_speed_;
+    if (name == "banner_sway") return banner_sway_;
+    if (name == "banner_sway_speed") return banner_sway_speed_;
     // How many lights the characters' own effects give (game::kMaxCharacterEffectLights).
     if (name == "character_effect_lights") return character_effect_lights_;
     // Hailstone: Armor Minimum Brightness and Dye Boost, percent (shaders/actor.frag, render::boosted_dye).
@@ -1593,6 +1598,15 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         strength = std::clamp(value, 0, &strength == &baked_lamp_light_ ? static_cast<int>(render::kMaxBakedLamps * 100.0f)
                                                                          : 100);
         config_.set_int("display." + std::string(name), strength);
+        save_config_soon();
+        return true;
+    }
+    if (name == "flag_sway" || name == "flag_sway_speed" || name == "banner_sway" || name == "banner_sway_speed") {
+        const bool speed = name.ends_with("_speed");
+        int& v = name == "flag_sway" ? flag_sway_ : name == "flag_sway_speed" ? flag_sway_speed_
+               : name == "banner_sway" ? banner_sway_ : banner_sway_speed_;
+        v = std::clamp(value, 0, static_cast<int>((speed ? render::kMaxClothSpeed : render::kMaxClothSway) * 100.0f));
+        config_.set_int("display." + std::string(name), v);
         save_config_soon();
         return true;
     }

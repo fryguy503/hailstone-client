@@ -271,3 +271,23 @@ TEST_CASE("zone light pass: both UI packs' Options windows offer the choice") {
     CHECK(text.find("where many lamps shine") != std::string::npos);
     CHECK(text.find("the depth pre-pass") != std::string::npos);
 }
+
+TEST_CASE("zone light pass: Direct3D 12's build takes every output of zone.vert") {
+    // Direct3D 12 refuses the pipeline otherwise (docs/graphics.md), and this build leaves the classic lighting out,
+    // which alone reads v_light and v_fog. Only the source is looked at: the module is built on Windows.
+    const auto read = [](const char* path) {
+        std::ifstream in(std::string(HAILSTONE_SOURCE_DIR "/") + path, std::ios::binary);
+        REQUIRE(in);
+        return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    const std::string cmake = read("cmake/D3D12Shaders.cmake");
+    const auto build = cmake.find("hailstone_compile_shader(zone_light_portable.frag");
+    REQUIRE(build != std::string::npos);
+    CHECK(cmake.substr(build, cmake.find(')', build) - build).find("-DHAILSTONE_ALL_ZONE_INPUTS=1") != std::string::npos);
+    const std::string frag = read("shaders/zone.frag");
+    const auto named = frag.find("#ifdef HAILSTONE_ALL_ZONE_INPUTS");
+    REQUIRE(named != std::string::npos);
+    const std::string block = frag.substr(named, frag.find("#endif", named) - named);
+    CHECK(block.find("v_light.x") != std::string::npos);
+    CHECK(block.find("v_fog") != std::string::npos);
+}

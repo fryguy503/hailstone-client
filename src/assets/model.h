@@ -228,6 +228,9 @@ struct Mesh {
     // Each vertex's uv2.x is the height (model z) it sways in the wind as, not its own (render/zone_renderer.cpp
     // sway_plant): a generated tree's branch, its needle sprays and its clump move as one piece (texpack/trees.h).
     bool sway_heights = false;
+    // An animated flag's or banner's cloth: one per vertex, 1 for those the file's own animation moves (wld::MeshAnimation), 0 for
+    // the pole's or bar's. Empty for every other mesh. The wind ripples it (render/zone_geometry.h flag_cloth).
+    std::vector<std::uint8_t> cloth;
 };
 
 // A placed static object (ActorInstance) in a zone.

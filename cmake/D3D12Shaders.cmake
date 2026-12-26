@@ -133,7 +133,8 @@ function(hailstone_dx12_shaders target)
   # Its constants as ZoneRenderer::create_pipelines sets them: 0 the opaque pass's coverage, 1 the scene's samples (a
   # level of detail's fade shares them out in every pass); 2 and 3 the light pass's (Coarse Lamp Light, one sample
   # alone): kLightOnly in zone_light1, built from zone.frag without its sample mask (HAILSTONE_ZONE_LIGHT, as Vulkan's
-  # zone_light.frag: a shader that writes one is shaded at 1 x 1), and kLightFetched in zone_fetched1.
+  # zone_light.frag: a shader that writes one is shaded at 1 x 1), and kLightFetched in zone_fetched1. That build
+  # leaves the classic lighting out, so it names the inputs only that reads (HAILSTONE_ALL_ZONE_INPUTS, below).
   # HAILSTONE_FXC (zone.frag, zone_depth.frag): what FXC compiles badly written another way, the same picture: the
   # isometric cut's dither from its bits rather than a local table, the terrain detail's three corners without a
   # loop over a local array (FXC keeps both in indexable memory), the texture slots not marked non-uniform.
@@ -141,7 +142,7 @@ function(hailstone_dx12_shaders target)
                            -DHAILSTONE_DISPLAY_CLASSIC=1 -DHAILSTONE_SHADOW_LEVEL_ZERO=1 -DHAILSTONE_FXC=1)
   hailstone_compile_shader(zone_light_portable.frag shaders/zone.frag -DHAILSTONE_ZONE_IMAGES=4096
                            -DHAILSTONE_DISPLAY_CLASSIC=1 -DHAILSTONE_SHADOW_LEVEL_ZERO=1 -DHAILSTONE_ZONE_LIGHT=1
-                           -DHAILSTONE_FXC=1)
+                           -DHAILSTONE_ALL_ZONE_INPUTS=1 -DHAILSTONE_FXC=1)
   hailstone_compile_shader(zone_shadow_portable.frag shaders/zone_shadow.frag -DHAILSTONE_ZONE_IMAGES=4096)
   hailstone_compile_shader(zone_mirror_portable.frag shaders/zone_mirror.frag -DHAILSTONE_ZONE_IMAGES=4096)
   # The depth pre-pass's pixels (ZoneRenderer::draw_depth): zone_depth.frag with the zone's images, its coverage as

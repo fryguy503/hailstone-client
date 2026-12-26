@@ -169,7 +169,8 @@ translation starts with a pragma that turns off FXC's X3557 and X3570 (`cmake/D3
 one-pass `do { } while (false)` blocks set them off in every shader. A pixel shader must take every output its
 vertex shader writes, in the same registers: Direct3D 12 refuses the pipeline otherwise (E_INVALIDARG), where Vulkan
 takes a fragment shader that reads fewer. SPIRV-Cross keeps only the inputs a shader reads, so one that reads fewer
-than its pair (`zone_depth.frag`, built with `HAILSTONE_ALL_ZONE_INPUTS`) reads the rest into an output nothing writes.
+than its pair (`zone_depth.frag` and the light pass's `zone.frag`, built with `HAILSTONE_ALL_ZONE_INPUTS`) reads the
+rest where it changes nothing: into an output nothing writes, or after the light pass has returned.
 The module makes each pipeline at its first draw, so such a fault shows only in a scene that draws with it. FXC
 compiles some GLSL far worse than glslang and the drivers' SPIR-V compilers: a local array it keeps in indexable
 memory, and a loop over one. The zone's shaders are built for it with `HAILSTONE_FXC`, which writes those spots
@@ -3675,6 +3676,42 @@ square of its height above the plant's foot, up to 4 % of the plant's height) an
 `wind_offset` in `shaders/lighting.glsl` leans, rocks and shivers the plant; the zone and shadow vertex shaders both
 apply it, so shadows move with the leaves. An object with its own animation (below) gets no sway.
 
+**Flags** on a pole ripple in the same wind: the Plane of Knowledge's rooftops, and flags in the Qeynos area,
+Butcherblock, the Ocean of Tears, South Karana and some other zones. The look is this client's. The game's own animation
+of the Plane of Knowledge's (docs/formats/wld.md, "0x2F and 0x37 mesh animation") moves the cloth by about a hundredth of
+its length, and is not played.
+
+- **Which:** an object named a flag whose file animates some of its vertices. Those are its cloth
+  (`assets::Mesh::cloth`). `render::flag_cloth` takes it when the cloth stands out sideways from an upright pole at one
+  end. One placed on its side stands still.
+- **The mesh:** each cloth triangle is cut in 16, with vertices of its own for each side of the cloth and the resting
+  sheet's normal on them (also in the classic lighting). A Plane of Knowledge flag's cloth is 2,304 triangles.
+- **The ripple:** `flag_wave` in `shaders/lighting.glsl`, two waves running from the pole to the free edge. Their height
+  is 5 to 12 % of the cloth's length by the wind's strength and gusts; a large flag's are slower. `wind_normal` turns the
+  normals with them, and the cloth draws back towards the pole so that it does not stretch.
+- **Their pace** follows the wind too: about 2.2 times a fair day's in a full storm, and up to a third faster or slower
+  with the gusts. It is added up frame by frame (`render::WeatherLook::cloth_run`), as a clock multiplied by a changing
+  wind or setting would make the waves jump.
+- **Limits:** a flag keeps the direction the file gives it and does not turn with the wind. As with the plants, the
+  lights' shadow cubes and collision hold it at rest, and the wind knows nothing of roofs.
+
+**Banners** and flags that hang from a bar sway in it from their top edge, among them the Plane of Knowledge's 128:
+
+- **Which:** an object named a flag, banner, pennant or tapestry whose file animates its cloth, when something still runs
+  along the cloth's top over most of its width. Those the file does not animate stand still. A pennant on a pole ripples as
+  a flag does.
+- **The sway:** `banner_wave` in `shaders/lighting.glsl`, a slow swing and ripples running down the cloth. Each triangle is
+  cut in 4.
+- **Its room:** most hang a unit or two before a wall or pole. `render::ClothSurroundings` (`src/render/cloth_room.h`)
+  measures at load how far each may swing to either side, at most 18 % of its height, and it keeps to that.
+- **Its shelter:** the same class casts 33 rays level and upwards from the cloth's middle. With a quarter of them free for
+  200 units it has the whole wind, under an eave too; with none it moves about a quarter as far, and a storm changes that
+  little. Doors are not counted, open or shut.
+
+**Settings** (Options, Advanced rendering; the gamepad interface's options): Flag Movement and Flag Speed, Banner Movement
+and Banner Speed (`display.flag_sway`, `flag_sway_speed`, `banner_sway`, `banner_sway_speed`; `render::ClothSway`), each 0
+to 200 % of the normal, applied at once. A banner keeps to its room at any setting. The plants are not affected.
+
 ## Animated zone objects
 
 A placed object whose skeleton plays its own animation (docs/formats/wld.md, "Placed-object animation") is drawn where
@@ -5792,6 +5829,10 @@ labels.
 | `display.models_ahead` | 0, 1 | 1 | a zone's character models of the last visits built while the server moves the player (Models ahead); next zone change |
 | `display.smooth_ground` | 0, 1 | 1 | classic zone's ground drawn smooth and curved (Smoothed ground); zone load; viewer `--no-smooth-ground` |
 | `display.tree_detail` | 50 to 200 | 100 | how far replacement models (generated trees) keep nearer levels of detail, % of their own distances (Tree Detail Distance); viewer `--tree-detail` |
+| `display.flag_sway` | 0 .. 200 | 100 | how far flags on poles ripple in the wind, percent (Flag Movement; "Wind"); 0 still; modern only |
+| `display.flag_sway_speed` | 0 .. 200 | 100 | how fast they ripple, percent (Flag Speed); modern only |
+| `display.banner_sway` | 0 .. 200 | 100 | how far hanging banners sway, percent (Banner Movement), never past the wall behind them; 0 still; modern only |
+| `display.banner_sway_speed` | 0 .. 200 | 100 | how fast they sway, percent (Banner Speed); modern only |
 | `display.target_ring_cues` | 0, 1 | 1 | target ring's sweep on a new target, pulse while attacking (Target Ring Cues; The target ring) |
 | `display.find_trail_style` | 0, 1 | 0 | Find paths: 0 gold ground line, 1 rainbow strands; Options > Interface, per character, immediate; docs/navigation.md "The trail" |
 | `display.target_ring_xray` | 0, 1 | 0 | target ring's hidden part faintly through what stands in front (Target Ring Through Models) |

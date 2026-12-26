@@ -46,7 +46,7 @@ void main() {
     v_uv = in_uv;
     vec3 position = instance_point(motion_point(in_position, vertex_motion(in_normal_row1.w), 0), in_row0, in_row1, in_row2);
     vec4 sway = instance_sway(zone_sway(), in_row0, in_row1, in_normal_row0.w);
-    vec3 p = position + wind_offset(position, sway, scene.wind, scene.time.x);
+    vec3 p = position + wind_offset(position, sway, scene.wind, scene.time.x, scene.cloth, scene.cloth_run);
     if (pc.tex2.w < 4u) {
         gl_Position = scene.shadow_view_proj[pc.tex2.w] * vec4(p, 1.0);
     } else {

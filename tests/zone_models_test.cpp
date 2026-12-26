@@ -14,6 +14,7 @@
 #include "assets/ground_refine.h"
 #include "assets/zone.h"
 #include "core/byte_io.h"
+#include "render/cloth_room.h"
 #include "render/zone_build.h"
 #include "render/zone_geometry.h"
 #include "render/zone_surface.h"
@@ -64,7 +65,242 @@ assets::Zone zone_with(int placements, int levels) {
     return zone;
 }
 
+// A flag 24 units long and 12 high beside an upright pole at x = 0 (vertices 0..3): a cloth of 2 x 1 cells drawn from
+// both sides on the same vertices, as the game's are. `reverse`: it flies towards -x.
+assets::Mesh flag_model(bool reverse = false) {
+    assets::Mesh m;
+    assets::Material pole, cloth;
+    pole.name = "pole";
+    pole.frames = {"pole.dds"};
+    cloth.name = "cloth";
+    cloth.frames = {"cloth.dds"};
+    cloth.blend = assets::BlendMode::Masked;
+    m.materials = {pole, cloth};
+    const auto add = [&](float x, float z, std::uint8_t moves) {
+        assets::Vertex v;
+        v.position = {reverse ? -x : x, 0.0f, z};
+        v.uv = {x / 24.0f, z};
+        m.vertices.push_back(v);
+        m.cloth.push_back(moves);
+    };
+    for (float z : {0.0f, 30.0f})
+        for (float x : {-0.5f, 0.5f}) add(x, z, 0);
+    for (float z : {18.0f, 30.0f})
+        for (float x : {0.0f, 12.0f, 24.0f}) add(x, z, 1);
+    m.indices = {0, 1, 3, 0, 3, 2};
+    for (std::uint32_t c : {4u, 5u})
+        for (std::uint32_t i : {c, c + 1, c + 4, c, c + 4, c + 3, c, c + 4, c + 1, c, c + 3, c + 4}) m.indices.push_back(i);
+    assets::MeshPart part;
+    part.index_count = 6;
+    m.parts.push_back(part);
+    part.first_index = 6;
+    part.index_count = 24;
+    part.material = 1;
+    m.parts.push_back(part);
+    return m;
+}
+
 } // namespace
+
+TEST_CASE("flags: the cloth is cut finer without gaps, a side at a time, and the pole is left alone") {
+    for (bool reverse : {false, true}) {
+        CAPTURE(reverse);
+        const auto mesh = flag_model(reverse);
+        const auto flag = render::flag_cloth(mesh);
+        REQUIRE(flag);
+        CHECK(flag->length == doctest::Approx(24.0f));
+        CHECK(flag->fly.x == doctest::Approx(reverse ? -1.0f : 1.0f));
+        CHECK(std::abs(flag->hoist) < 1e-3f);
+        const auto& out = flag->mesh;
+        REQUIRE(out.parts.size() == 2);
+        CHECK(out.parts[0].index_count == 6);
+        REQUIRE(out.parts[1].index_count == 24 * 16);
+        CHECK(std::equal(mesh.indices.begin(), mesh.indices.begin() + 6, out.indices.begin()));
+        // Shared along every edge: a 9 x 5 grid for each side.
+        CHECK(flag->added.size() == 2 * 9 * 5);
+        CHECK(flag->sources.size() == flag->added.size());
+        CHECK(out.vertices.size() == mesh.vertices.size() + flag->added.size());
+        // Each triangle keeps its side: its vertices' normal is the one its winding shows (clockwise from the front).
+        bool sides = true;
+        for (std::size_t i = out.parts[1].first_index; i < out.indices.size(); i += 3) {
+            const auto& a = out.vertices[out.indices[i]];
+            const auto& b = out.vertices[out.indices[i + 1]];
+            const auto& c = out.vertices[out.indices[i + 2]];
+            sides &= glm::dot(glm::cross(b.position - a.position, c.position - a.position), a.normal) < 0.0f;
+            sides &= a.normal == b.normal && a.normal == c.normal;
+        }
+        CHECK(sides);
+    }
+}
+
+TEST_CASE("flags: only a cloth standing out from an upright pole or hanging from a bar moves") {
+    CHECK_FALSE(render::flag_cloth(quad_model(1))); // no cloth
+    auto banner = flag_model();
+    for (std::size_t i = 0; i < 4; ++i) banner.vertices[i].position.x = i % 2 ? 26.0f : -2.0f; // a crossbar over it
+    const auto hanging = render::flag_cloth(banner);
+    REQUIRE(hanging);
+    CHECK(hanging->hangs);
+    CHECK(hanging->length == doctest::Approx(12.0f));
+    CHECK(hanging->share({12.0f, 0.0f, 30.0f}) == doctest::Approx(0.0f));
+    CHECK(hanging->share({12.0f, 0.0f, 18.0f}) == doctest::Approx(1.0f));
+    CHECK_FALSE(render::flag_cloth(flag_model())->hangs);
+    for (std::size_t i = 0; i < 4; ++i) banner.vertices[i].position.z -= 8.0f; // across its middle, not its top
+    CHECK_FALSE(render::flag_cloth(banner));
+    auto middle = flag_model();
+    for (std::size_t i = 0; i < 4; ++i) middle.vertices[i].position.x += 12.0f;
+    CHECK_FALSE(render::flag_cloth(middle));
+    auto thick = flag_model();
+    thick.vertices[5].position.y = 12.0f;
+    CHECK_FALSE(render::flag_cloth(thick));
+    auto damaged = flag_model();
+    damaged.cloth.pop_back();
+    CHECK_FALSE(render::flag_cloth(damaged));
+}
+
+TEST_CASE("flags: a placed flag's vertices carry its ripple from the pole to the free edge") {
+    const auto flag = render::flag_cloth(flag_model());
+    REQUIRE(flag);
+    const std::size_t original = flag->mesh.vertices.size() - flag->added.size();
+    const auto placed = [&](const glm::mat4& transform) {
+        std::vector<render::ZoneGpuVertex> out(flag->mesh.vertices.size());
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i].position = glm::vec3(transform * glm::vec4(flag->mesh.vertices[i].position, 1.0f));
+            out[i].color = i == 4 ? 0xff000000u : 0xff808080u; // the cloth's lower corner at the pole is dark
+        }
+        render::wave_flag(*flag, transform, out);
+        return out;
+    };
+    // Turned a quarter and twice the size: it flies along y, across x.
+    auto transform = glm::translate(glm::mat4(1.0f), glm::vec3(100.0f, 50.0f, 0.0f));
+    transform = glm::rotate(transform, glm::radians(90.0f), glm::vec3(0, 0, 1));
+    transform = glm::scale(transform, glm::vec3(2.0f));
+    const auto out = placed(transform);
+    for (std::size_t i = 0; i < original; ++i) CHECK(out[i].sway() == glm::vec4(0.0f)); // the pole and the old cloth
+    std::size_t between = 0;
+    for (std::size_t i = original; i < out.size(); ++i) {
+        const auto sway = out[i].sway();
+        CHECK(sway.w == doctest::Approx(48.0f));
+        CHECK(sway.z < 0.0f); // what tells the shaders a flag from a plant
+        CHECK(-sway.z == doctest::Approx((out[i].position.y - 50.0f) / 48.0f).epsilon(0.001));
+        CHECK(std::abs(sway.y) < 1e-3f);
+        CHECK(glm::length(glm::vec2(sway)) > 0.999f);
+        CHECK(glm::length(glm::vec2(sway)) < 2.0f);
+        CHECK((out[i].color >> 24) == 0xffu);
+        const auto shade = out[i].color & 0xffu;
+        CHECK(shade <= 0x80u);
+        between += shade > 0 && shade < 0x80u;
+    }
+    CHECK(between > 0); // the baked light blends across a cell
+    // Lying on its side, it stands still.
+    const auto lying = placed(glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0, 1, 0)));
+    for (const auto& v : lying) CHECK(v.sway() == glm::vec4(0.0f));
+}
+
+// flag_model's cloth hanging from a bar 28 units wide instead: x 0..24, z 18..30.
+assets::Mesh banner_model() {
+    auto m = flag_model();
+    for (std::size_t i = 0; i < 4; ++i) m.vertices[i].position = {i % 2 ? 26.0f : -2.0f, 0.0f, i < 2 ? 30.0f : 31.0f};
+    return m;
+}
+
+TEST_CASE("banners: a placed one's vertices carry its drop, its room and its open air") {
+    const auto flag = render::flag_cloth(banner_model());
+    REQUIRE(flag);
+    REQUIRE(flag->hangs);
+    const std::size_t original = flag->mesh.vertices.size() - flag->added.size();
+    const auto placed = [&](const glm::mat4& transform, const render::ClothRoom& room) {
+        std::vector<render::ZoneGpuVertex> out(flag->mesh.vertices.size());
+        render::wave_flag(*flag, transform, out, room);
+        return out;
+    };
+    const auto transform = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(100.0f, 50.0f, 0.0f)), glm::vec3(2.0f));
+    for (const auto& room : {render::ClothRoom{}, render::ClothRoom{0.12f, 0.05f, 0.25f}, render::ClothRoom{0.0f, 0.0f, 0.0f}}) {
+        CAPTURE(room.open);
+        const auto out = placed(transform, room);
+        for (std::size_t i = 0; i < original; ++i) CHECK(out[i].sway() == glm::vec4(0.0f));
+        for (std::size_t i = original; i < out.size(); ++i) {
+            const auto sway = out[i].sway();
+            CHECK(sway.w == doctest::Approx(24.0f));
+            REQUIRE(sway.z <= -2.0f); // what tells it from a flag
+            // As lighting.glsl banner_wave reads it.
+            const float code = -sway.z - 2.0f, sides = std::floor(code * 0.5f);
+            CHECK(code - 2.0f * sides == doctest::Approx((30.0f - flag->mesh.vertices[i].position.z) / 12.0f).epsilon(0.001));
+            const float back = std::floor(sides / 16.0f), front = sides - 16.0f * back;
+            CHECK(front * 0.012f <= room.front + 1e-4f); // never more than it has
+            CHECK(front * 0.012f > room.front - 0.0121f);
+            CHECK(back * 0.012f <= room.back + 1e-4f);
+            CHECK(back * 0.012f > room.back - 0.0121f);
+            const float open = (std::floor(glm::length(glm::vec2(sway)) - 1.0f) + 1.0f) * 0.125f;
+            CHECK(open == doctest::Approx(std::max(room.open, 0.125f)));
+        }
+    }
+    const auto lying = placed(glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0)), {});
+    for (const auto& v : lying) CHECK(v.sway() == glm::vec4(0.0f));
+}
+
+TEST_CASE("banners: the wall behind one limits its swing, and a closed room its wind") {
+    assets::Zone zone;
+    zone.objects["POKBANNER500_ACTORDEF"] = banner_model();
+    assets::Placement p;
+    p.actor = "POKBANNER500_ACTORDEF";
+    p.transform = glm::translate(glm::mat4(1.0f), glm::vec3(100.0f, 50.0f, 0.0f));
+    zone.placements.push_back(p);
+    const auto flag = render::flag_cloth(zone.objects.at(p.actor));
+    REQUIRE(flag);
+    const auto room = [&] { return render::ClothSurroundings(zone).room(*flag, p.transform); };
+    // Nothing about it but its own bar and cloth.
+    auto free = room();
+    CHECK(free.front == doctest::Approx(render::kClothSwing));
+    CHECK(free.back == doctest::Approx(render::kClothSwing));
+    CHECK(free.open == doctest::Approx(1.0f));
+
+    const auto wall = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d) {
+        assets::Mesh m;
+        m.materials.emplace_back();
+        for (const auto& at : {a, b, c, d}) {
+            assets::Vertex v;
+            v.position = at;
+            m.vertices.push_back(v);
+        }
+        m.indices = {0, 1, 2, 0, 2, 3};
+        assets::MeshPart part;
+        part.index_count = 6;
+        m.parts.push_back(part);
+        zone.terrain.push_back(m);
+    };
+    // A wall a unit behind it: the hem, 12 units down, gets a fifth less than that.
+    wall({-400, 49, -50}, {600, 49, -50}, {600, 49, 400}, {-400, 49, 400});
+    const auto hung = room();
+    CHECK(std::max(hung.front, hung.back) == doctest::Approx(render::kClothSwing));
+    CHECK(std::min(hung.front, hung.back) == doctest::Approx(0.8f / 12.0f).epsilon(0.01));
+    CHECK(hung.open == doctest::Approx(1.0f)); // the wall takes half the sky; that is still open air
+    // The other walls and a roof.
+    wall({-20, 150, -50}, {220, 150, -50}, {220, 150, 60}, {-20, 150, 60});
+    wall({-20, 40, -50}, {-20, 160, -50}, {-20, 160, 70}, {-20, 40, 70});
+    wall({220, 40, -50}, {220, 160, -50}, {220, 160, 70}, {220, 40, 70});
+    wall({-30, 40, 60}, {230, 40, 60}, {230, 160, 60}, {-30, 160, 60});
+    const auto inside = room();
+    CHECK(inside.open == doctest::Approx(0.2f));
+    CHECK(inside.front == doctest::Approx(hung.front));
+    CHECK(inside.back == doctest::Approx(hung.back));
+}
+
+TEST_CASE("flags: the zone build cuts a placed flag's cloth, and a banner's less finely") {
+    assets::Zone zone;
+    zone.objects["POKFLAG500_ACTORDEF"] = flag_model();
+    assets::Placement p;
+    p.actor = "POKFLAG500_ACTORDEF";
+    zone.placements.push_back(p);
+    const auto triangles = [&] {
+        const auto built = render::ZoneRenderer::prepare(zone, render::ZoneRenderOptions{}, 16);
+        REQUIRE(built);
+        return render::ZoneRenderer::prepared_counts(*built).triangles;
+    };
+    CHECK(triangles() == 2 + 8 * 16);
+    auto& mesh = zone.objects.at("POKFLAG500_ACTORDEF");
+    for (std::size_t i = 0; i < 4; ++i) mesh.vertices[i].position.x = i % 2 ? 26.0f : -2.0f;
+    CHECK(triangles() == 2 + 8 * 4);
+}
 
 TEST_CASE("West Karana: only the floating willows share an extended generated model") {
     auto zone = zone_with(4, 3);

@@ -789,6 +789,9 @@ int ClientApp::run() {
         // weather before scenery loads, so wait until the game is ready to consume it.
         const bool outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
         weather_flash_ = false;
+        weather_look_.cloth = {static_cast<float>(flag_sway_) / 100.0f, static_cast<float>(flag_sway_speed_) / 100.0f,
+                               static_cast<float>(banner_sway_) / 100.0f,
+                               static_cast<float>(banner_sway_speed_) / 100.0f};
         if (in_world && conn_) {
             update_zone_post_effects(t);
             for (const auto& w : conn_->take_weather()) weather_.handle_message(w.kind, w.intensity);
@@ -810,6 +813,8 @@ int ClientApp::run() {
             // Storms, snow, wetness and puddles age at the update rate, even while nothing is drawn.
             weather_look_.update(weather_, dt, zone_id);
             weather_look_.flash *= game::screen_effect_scale(accessibility_.screen_effects);
+        } else {
+            weather_look_.run_cloth(dt); // the world behind the login and character screens
         }
         lap.mark("weather", "audio");
         if (audio_) {

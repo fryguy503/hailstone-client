@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -227,6 +229,192 @@ ClassicCanopy classic_canopy(const assets::Mesh& mesh) {
     for (std::uint32_t j = 0; j < leaves->index_count; ++j)
         out.indices.push_back(copy[mesh.indices[leaves->first_index + j]]);
     return result;
+}
+
+std::optional<FlagCloth> flag_cloth(const assets::Mesh& mesh) {
+    const std::size_t count = mesh.vertices.size();
+    if (mesh.cloth.size() != count || count == 0) return std::nullopt;
+    for (const auto& part : mesh.parts)
+        if (part.lod_far > 0.0f || std::size_t{part.first_index} + part.index_count > mesh.indices.size())
+            return std::nullopt;
+
+    // The cloth's level direction: the longer axis of its vertices seen from above.
+    glm::vec2 middle(0.0f);
+    std::size_t moving = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (mesh.cloth[i]) middle += glm::vec2(mesh.vertices[i].position), ++moving;
+    if (moving < 3 || moving == count) return std::nullopt;
+    middle /= static_cast<float>(moving);
+    float xx = 0.0f, yy = 0.0f, xy = 0.0f;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!mesh.cloth[i]) continue;
+        const glm::vec2 d = glm::vec2(mesh.vertices[i].position) - middle;
+        xx += d.x * d.x;
+        yy += d.y * d.y;
+        xy += d.x * d.y;
+    }
+    const float angle = 0.5f * std::atan2(2.0f * xy, xx - yy);
+    glm::vec2 fly(std::cos(angle), std::sin(angle));
+
+    // How far the cloth and the rest reach along it, and the cloth across it.
+    struct Range {
+        float low = std::numeric_limits<float>::max(), high = std::numeric_limits<float>::lowest();
+        void add(float v) { low = std::min(low, v), high = std::max(high, v); }
+        float span() const { return high - low; }
+    };
+    Range along, across, pole;
+    for (std::size_t i = 0; i < count; ++i) {
+        const glm::vec2 p(mesh.vertices[i].position);
+        if (mesh.cloth[i]) {
+            along.add(glm::dot(p, fly));
+            across.add(fly.x * p.y - fly.y * p.x);
+        } else {
+            pole.add(glm::dot(p, fly));
+        }
+    }
+    FlagCloth flag;
+    // Hanging: a thin sheet, and along its top edge something still over most of its width, the bar. The game's bars are
+    // longer than the cloth is wide; a pole beside or behind the cloth takes a small part of it.
+    Range height, bar;
+    for (std::size_t i = 0; i < count; ++i)
+        if (mesh.cloth[i]) height.add(mesh.vertices[i].position.z);
+    for (std::size_t i = 0; i < count; ++i) {
+        const glm::vec3& p = mesh.vertices[i].position;
+        if (!mesh.cloth[i] && std::abs(p.z - height.high) < 0.15f * height.span()) bar.add(glm::dot(glm::vec2(p), fly));
+    }
+    flag.hangs = height.span() > 0.5f && std::isfinite(height.span()) && across.span() < 0.35f * along.span() &&
+                 std::min(bar.high, along.high) - std::max(bar.low, along.low) >= 0.6f * along.span();
+    // Or flying: a thin sheet with a thin pole at one end. The game's poles take up to 0.17 of the cloth's length and
+    // stand within 0.04 of its end.
+    const float length = along.span(), stand = 0.5f * (pole.low + pole.high);
+    if (!flag.hangs &&
+        (!(length > 0.5f) || !std::isfinite(length) || !(across.span() < 0.35f * length) ||
+         !(pole.span() < 0.35f * length) ||
+         !(std::min(std::abs(stand - along.low), std::abs(stand - along.high)) < 0.2f * length)))
+        return std::nullopt;
+    flag.length = flag.hangs ? height.span() : length;
+    flag.hoist = flag.hangs ? height.high : along.low;
+    if (!flag.hangs && std::abs(stand - along.high) < std::abs(stand - along.low)) {
+        fly = -fly;
+        flag.hoist = -along.high;
+    }
+    flag.fly = glm::vec3(fly, 0.0f);
+
+    flag.mesh = mesh;
+    flag.mesh.indices.clear();
+    const glm::vec3 face(-fly.y, fly.x, 0.0f);
+    // A new vertex by its side and the mesh's vertices it lies between with their shares, in their order: triangles
+    // that meet share the vertices of their common edge, so the cloth has no gaps.
+    using Key = std::array<std::uint32_t, 7>;
+    std::map<Key, std::uint32_t> made;
+    const auto corner = [&](std::array<std::uint32_t, 3> v, std::array<std::uint32_t, 3> share, std::uint32_t cuts,
+                            bool front) {
+        std::array<std::pair<std::uint32_t, std::uint32_t>, 3> at;
+        for (std::size_t k = 0; k < 3; ++k) at[k] = share[k] ? std::pair(v[k], share[k] * 840u / cuts) : std::pair(~0u, 0u);
+        std::sort(at.begin(), at.end());
+        const Key key{front, at[0].first, at[0].second, at[1].first, at[1].second, at[2].first, at[2].second};
+        const auto [entry, fresh] = made.try_emplace(key, static_cast<std::uint32_t>(flag.mesh.vertices.size()));
+        if (!fresh) return entry->second;
+        FlagCloth::Corner c;
+        assets::Vertex out = mesh.vertices[at[0].first];
+        out.position = glm::vec3(0.0f);
+        out.uv = out.uv2 = glm::vec2(0.0f);
+        std::size_t nearest = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const bool used = at[k].second != 0;
+            c.vertex[k] = used ? at[k].first : at[0].first;
+            const float weight = static_cast<float>(at[k].second) / 840.0f;
+            c.weight[static_cast<glm::length_t>(k)] = weight;
+            const auto& from = mesh.vertices[c.vertex[k]];
+            out.position += from.position * weight;
+            out.uv += from.uv * weight;
+            out.uv2 += from.uv2 * weight;
+            if (at[k].second > at[nearest].second) nearest = k;
+        }
+        out.normal = front ? face : -face;
+        flag.mesh.vertices.push_back(out);
+        flag.added.push_back(c);
+        flag.sources.push_back(c.vertex[nearest]);
+        return entry->second;
+    };
+    for (std::size_t p = 0; p < mesh.parts.size(); ++p) {
+        const auto& part = mesh.parts[p];
+        auto& cut = flag.mesh.parts[p];
+        cut.first_index = static_cast<std::uint32_t>(flag.mesh.indices.size());
+        for (std::uint32_t i = 0; i + 2 < part.index_count; i += 3) {
+            const std::array<std::uint32_t, 3> v{mesh.indices[part.first_index + i], mesh.indices[part.first_index + i + 1],
+                                                 mesh.indices[part.first_index + i + 2]};
+            if (v[0] >= count || v[1] >= count || v[2] >= count) continue;
+            if (!mesh.cloth[v[0]] || !mesh.cloth[v[1]] || !mesh.cloth[v[2]]) {
+                flag.mesh.indices.insert(flag.mesh.indices.end(), v.begin(), v.end());
+                continue;
+            }
+            // The same number of cuts for every triangle, so edges meet: the game's cloths are regular grids, 6 to 8
+            // cells long, and need about 24 for the ripple's shorter wave. A hanging one's are longer: 10 do.
+            const std::uint32_t kCuts = flag.hangs ? 2 : 4;
+            const auto position = [&](std::size_t k) { return mesh.vertices[v[k]].position; };
+            const glm::vec3 turned = glm::cross(position(1) - position(0), position(2) - position(0));
+            const bool front = (glm::dot(turned, face) >= 0.0f) == mesh.front_ccw; // WLD: clockwise from the front
+            const auto at = [&](std::uint32_t b, std::uint32_t c) {
+                return corner(v, {kCuts - b - c, b, c}, kCuts, front);
+            };
+            for (std::uint32_t c = 0; c < kCuts; ++c)
+                for (std::uint32_t b = 0; b + c < kCuts; ++b) {
+                    const std::array<std::uint32_t, 3> lower{at(b, c), at(b + 1, c), at(b, c + 1)};
+                    flag.mesh.indices.insert(flag.mesh.indices.end(), lower.begin(), lower.end());
+                    if (b + c + 1 == kCuts) continue;
+                    const std::array<std::uint32_t, 3> upper{at(b + 1, c), at(b + 1, c + 1), at(b, c + 1)};
+                    flag.mesh.indices.insert(flag.mesh.indices.end(), upper.begin(), upper.end());
+                }
+        }
+        cut.index_count = static_cast<std::uint32_t>(flag.mesh.indices.size()) - cut.first_index;
+    }
+    if (flag.added.empty()) return std::nullopt;
+    flag.mesh.cloth.clear(); // cut: its vertices are no longer the file's
+    return flag;
+}
+
+void wave_flag(const FlagCloth& flag, const glm::mat4& transform, std::span<ZoneGpuVertex> vertices,
+               const ClothRoom& room) {
+    if (vertices.size() != flag.mesh.vertices.size() || flag.added.size() > vertices.size()) return;
+    const std::size_t original = vertices.size() - flag.added.size();
+    for (std::size_t i = 0; i < flag.added.size(); ++i) {
+        const auto& c = flag.added[i];
+        std::uint32_t color = 0;
+        for (int channel = 0; channel < 32; channel += 8) {
+            float sum = 0.5f;
+            for (std::size_t k = 0; k < 3; ++k)
+                sum += static_cast<float>((vertices[c.vertex[k]].color >> channel) & 0xffu) *
+                       c.weight[static_cast<glm::length_t>(k)];
+            color |= std::min(static_cast<std::uint32_t>(sum), 255u) << channel;
+        }
+        vertices[original + i].color = color;
+    }
+    const glm::vec3 fly = glm::mat3(transform) * flag.fly;
+    const float scale = glm::length(fly), level = glm::length(glm::vec2(fly));
+    const glm::vec3 up = glm::mat3(transform) * glm::vec3(0.0f, 0.0f, 1.0f);
+    if (flag.hangs && !(up.z >= 0.9f * glm::length(up))) return;
+    // The ripple goes across the cloth and level: one placed on its side stands still.
+    if (!(scale > 0.0f) || !std::isfinite(scale) || level < 0.9f * scale) return;
+    const float phase = glm::fract(glm::dot(glm::vec2(transform[3]), glm::vec2(0.0131f, 0.0173f)));
+    glm::vec2 across = glm::vec2(-fly.y, fly.x) / level;
+    if (flag.hangs) {
+        // The phase keeps clear of the whole numbers `open` is in.
+        const float open = std::clamp(std::round(room.open * 8.0f) - 1.0f, 0.0f, 7.0f);
+        const auto side = [](float r) { return std::floor(std::clamp(r / kClothSwing, 0.0f, 1.0f) * 15.0f + 1e-3f); };
+        const float sides = side(room.front) + 16.0f * side(room.back);
+        across *= 1.05f + 0.9f * phase + open;
+        for (std::size_t i = original; i < vertices.size(); ++i)
+            vertices[i].light_or_sway =
+                glm::vec4(across, -2.0f - std::clamp(flag.share(flag.mesh.vertices[i].position), 0.0f, 1.0f) - 2.0f * sides,
+                          flag.length * glm::length(up));
+        return;
+    }
+    across *= 1.0f + phase;
+    for (std::size_t i = original; i < vertices.size(); ++i) {
+        const float along = std::clamp(flag.share(flag.mesh.vertices[i].position), 1e-4f, 1.0f);
+        vertices[i].light_or_sway = glm::vec4(across, -along, flag.length * scale);
+    }
 }
 
 bool floating_willow(std::string_view zone, std::string_view actor, glm::vec3 origin) {

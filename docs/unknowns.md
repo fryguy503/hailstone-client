@@ -1585,6 +1585,12 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     node stays where the first pose puts it.
   - Hailstone's plant sway in the wind is not applied to an object that plays its own animation.
   - Settle: comparing a forest zone (Emerald Jungle) with the original side by side.
+- **Mesh animations (WLD 0x2F/0x37).** `player`
+  - Flags, banners, tents, plants and fountains of 117 zones carry their own vertex animation. The client does not play
+    it: flags on a pole and banners on a bar move in the client's own wind instead (docs/graphics.md "Wind"), and the
+    rest do not play theirs.
+  - Unknown: whether RoF2 plays them, and on which clock.
+  - Settle: watching a Plane of Knowledge banner in the original, or tracing the 0x37 reader in EQGraphicsDX9.dll.
 - **Camera shake (OP_CameraEffect) and server marquee text (OP_Marquee).** `player`
   - Unknown: the visible size of the shake for a given intensity. The offset per axis is read from the disassembly
     (up to half the intensity each way, in the camera position's units), but no shake was seen in the game.

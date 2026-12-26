@@ -13,6 +13,7 @@
 #include "render/culling.h"
 #include "render/renderer.h"
 #include "render/texture_prepare.h"
+#include "render/weather_look.h"
 
 namespace hailstone::render {
 
@@ -196,7 +197,7 @@ const rhi::Zone* gpu_finish(PortableZone::Gpu& gpu, const PortableZoneScene& s) 
         l.bounce = glm::vec4(gpu.light.bounce, 0.0f);
     }
     const bool consecutive = gpu.last_seconds && s.seconds >= *gpu.last_seconds && s.seconds - *gpu.last_seconds < 0.5;
-    l.time.y = consecutive && gpu.last_time <= l.time.x ? gpu.last_time : l.time.x;
+    set_clock_before(l, consecutive && gpu.last_time <= l.time.x ? gpu.last_time : l.time.x);
     gpu.last_time = l.time.x;
     gpu.last_seconds = s.seconds;
     const bool mirrored = s.modern && s.reflections && s.mirror.has_value();

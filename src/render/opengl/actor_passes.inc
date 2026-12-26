@@ -14,9 +14,9 @@ namespace {
 constexpr GLuint kActorTextures = 7; // actor_t0..actor_t6: colour, second, native, environment, coverage, normal, rough
 constexpr GLuint kActorBonesUnit = 8;
 constexpr std::uint32_t kActorBoneRow = 512, kActorBoneTexels = kActorBoneRow * 4; // 2048 RGBA32F texels across
-// render::SceneLighting (shaders/lighting.glsl SCENE_LIGHTING_FIELDS: 743 vec4s), render::ActorSurface (6 vec4s),
+// render::SceneLighting (shaders/lighting.glsl SCENE_LIGHTING_FIELDS: 746 vec4s), render::ActorSurface (6 vec4s),
 // render::ActorLampRecord (18 vec4s/uvec4s) and render::kActorLampSlots (this module does not link GLM).
-constexpr std::size_t kActorSceneLightingBytes = 743 * 16;
+constexpr std::size_t kActorSceneLightingBytes = 746 * 16;
 constexpr std::size_t kActorSurfaceBytes = 96;
 constexpr std::size_t kActorLampRecordBytes = 288;
 constexpr std::size_t kActorInstanceBytes = kActorSurfaceBytes + kActorLampRecordBytes;

@@ -351,7 +351,8 @@ TEST_CASE("depth pre-pass: the ways the zone's vertices move by themselves are t
     for (auto it = std::sregex_iterator(code.begin(), code.end(), call); it != std::sregex_iterator(); ++it, ++calls)
         movers.insert((*it)[1].str());
     for (auto at = code.find("scene.time"); at != std::string::npos; at = code.find("scene.time", at + 1)) ++uses;
-    CHECK(movers == std::set<std::string>{"scenery_position", "wind_offset"});
+    // wind_normal turns a flag's normal with wind_offset's ripple; it moves nothing.
+    CHECK(movers == std::set<std::string>{"scenery_position", "wind_normal", "wind_offset"});
     CHECK(calls == uses);
     // The third: an animated object's rows, written each frame (animate_instances).
     CHECK(code.find("instance_point(motion_point(in_position, motion, 0)") != std::string::npos);

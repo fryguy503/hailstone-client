@@ -1,4 +1,4 @@
-// Only plants use wind. Other vertices carry light, detail bounds or an animation node instead.
+// Only plants and flags use wind. Other vertices carry light, detail bounds or an animation node instead.
 layout(location = 6) in vec4 in_light_or_sway;
 vec4 zone_sway() {
     return in_light_or_sway.w < 0.0 ? vec4(0.0) : in_light_or_sway;

@@ -1237,7 +1237,7 @@ TEST_CASE("particle lights: a merged centre can cross cells and still compete ne
 TEST_CASE("make_scene_lighting: the shader block; classic carries no lights") {
     static_assert(sizeof(render::GpuPointLight) == 32);
     static_assert(sizeof(render::SceneLighting) ==
-                  (31 + 2 + 147 + 16 + 226) * 16 + 4 * 64 + (2 * render::kMaxPointShadows + 1) * 16 +
+                  (34 + 2 + 147 + 16 + 226) * 16 + 4 * 64 + (2 * render::kMaxPointShadows + 1) * 16 +
                       render::kMaxSceneLights * 32 + render::kMaxSceneLights / render::kLightReachPerVec4 * 16);
     game::SceneLight scene;
     scene.ambient = {0.1f, 0.2f, 0.3f};
@@ -1753,9 +1753,58 @@ TEST_CASE("weather look: rain soaks, then puddles fill and dry slower; the rings
     render::SceneLighting l;
     look.snow = 0.25f;
     look.flash = 0.5f;
+    look.cloth_run = {12.0f, 13.0f, 14.0f};
+    look.cloth = {0.5f, 1.5f, 2.0f, 0.25f};
     render::set_weather(l, look);
     CHECK(l.weather == glm::vec4(look.wet, 0.25f, look.rain, look.puddles));
     CHECK(l.time.z == 0.5f);
+    CHECK(l.cloth_run == glm::vec4(12.0f, 13.0f, 14.0f, 0.0f));
+    CHECK(l.cloth == glm::vec4(0.5f, 1.5f, 2.0f, 0.25f));
+}
+
+TEST_CASE("weather look: a storm hurries the flags without a jump, at the speed set") {
+    for (const float speed : {1.0f, 0.5f, 2.0f, 0.0f}) {
+        CAPTURE(speed);
+        game::Weather weather;
+        auto steady = [] { return std::int32_t{0x4000}; };
+        render::WeatherLook look;
+        look.cloth.flag_speed = look.cloth.banner_speed = speed;
+        double t = 0.0;
+        glm::vec3 step(0.0f), least(1.0f);
+        auto run = [&](double seconds) {
+            for (const double end = t + seconds; t < end; t += 0.1) {
+                const glm::vec3 before = look.cloth_run;
+                weather.update(t, true, steady, 86);
+                look.update(weather, 0.1f, 86);
+                step = look.cloth_run - before;
+                least = glm::min(least, step);
+            }
+        };
+        run(10.0);
+        CHECK(look.cloth.flag_speed == speed); // the zone's start keeps the settings
+        CHECK(step.x == doctest::Approx(0.1f * speed).epsilon(0.001));
+        CHECK(step.y == doctest::Approx(0.1f * speed).epsilon(0.001));
+        CHECK(look.cloth_run.z == 0.0f);
+        weather.handle_message(0, 10);
+        run(120.0);
+        // 1.19 seconds more a second at the storm's height, reached little by little and never run back.
+        CHECK(least.x >= 0.0f);
+        CHECK(least.z >= 0.0f);
+        CHECK(step.x == doctest::Approx(0.219f * speed).epsilon(0.02));
+        CHECK(step.y == doctest::Approx(0.1f * speed).epsilon(0.001));
+        CHECK(step.z == doctest::Approx(0.119f * speed).epsilon(0.02));
+        // The zone's block: a frame ago they stood that frame's share further back.
+        render::SceneLighting l;
+        l.wind = render::wind_at(t, look.storm);
+        render::set_weather(l, look);
+        l.time.x = 50.0f;
+        render::set_clock_before(l, 49.9f);
+        CHECK(l.time.y == 49.9f);
+        for (glm::length_t k = 0; k < 3; ++k)
+            CHECK(l.cloth_run[k] - l.cloth_before[k] == doctest::Approx(step[k]).epsilon(0.02));
+        render::set_clock_before(l, 50.0f); // no frame before it
+        CHECK(l.cloth_before == l.cloth_run);
+    }
 }
 
 TEST_CASE("the sky's path: the sun rises in the east, stands south at noon, sets in the west; the pole is north") {

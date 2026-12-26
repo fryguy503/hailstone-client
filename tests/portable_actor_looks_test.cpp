@@ -5,8 +5,12 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <regex>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "assets/character.h"
@@ -14,9 +18,11 @@
 #include "portable_actor_fixtures.h"
 #include "render/actor_constants.h"
 #include "render/actor_draw.h"
+#include "render/actor_lamps.h"
 #include "render/actor_surface.h"
 #include "render/portable_actors.h"
 #include "render/renderer.h"
+#include "render/scene_lighting.h"
 
 using namespace hailstone;
 using namespace hailstone::render;
@@ -144,4 +150,21 @@ TEST_CASE("Portable actors skinned on the CPU play an M2 batch's looks on their 
     actors.append_models(glm::mat4(1), glm::vec3(0), std::span(&draw, 1), 0);
     actors.draws(draws, false);
     CHECK(draws.empty());
+}
+
+TEST_CASE("OpenGL actors: the module's own sizes are those of the blocks it is handed") {
+    // The module does not link GLM, so it spells the sizes out: a field added to one of these structs moves them.
+    std::ifstream in(HAILSTONE_SOURCE_DIR "/src/render/opengl/actor_passes.inc", std::ios::binary);
+    REQUIRE(in);
+    const std::string code{std::istreambuf_iterator<char>(in), {}};
+    const auto constant = [&](const std::string& name) {
+        std::smatch m;
+        const std::regex line("constexpr std::(?:size_t|uint32_t) " + name + R"( = (\d+)(?: \* (\d+))?;)");
+        REQUIRE_MESSAGE(std::regex_search(code, m, line), name);
+        return std::stoull(m[1].str()) * (m[2].matched ? std::stoull(m[2].str()) : 1ull);
+    };
+    CHECK(constant("kActorSceneLightingBytes") == sizeof(SceneLighting));
+    CHECK(constant("kActorSurfaceBytes") == sizeof(ActorSurface));
+    CHECK(constant("kActorLampRecordBytes") == sizeof(ActorLampRecord));
+    CHECK(constant("kActorLampSlots") == kActorLampSlots);
 }

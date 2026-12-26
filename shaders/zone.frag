@@ -1262,6 +1262,12 @@ void main() {
         o_color = vec4(g_light, g_ambient);
         return;
     }
+#ifdef HAILSTONE_ALL_ZONE_INPUTS
+    // Direct3D 12 (cmake/D3D12Shaders.cmake) refuses a pipeline whose pixel shader leaves out some of zone.vert's
+    // outputs (zone_depth.frag). HAILSTONE_ZONE_LIGHT's build has no use for these two, the classic lighting's: named
+    // here, where the light pass has already returned.
+    if (kLightOnly) o_color.r = v_light.x + v_fog;
+#endif
     float k = scene.fog.z;
     vec3 color;
     bool ground_fx = g_modern && !unlit && scene.detail.y > 0.5;

@@ -1155,6 +1155,14 @@ local function graphicsTab()
       "While snow falls or lies on the ground, and always in frozen zones such as Everfrost and the Velious wastes, people and creatures near you breathe out puffs of mist, quicker when they run. Uses the actor particle density.")
     slider("tree_detail", "Tree Detail Distance", 50, 200, pct,
       "How far a texture pack's generated trees keep their full and middle detail. Lower is faster; further trees turn to simpler ones sooner.")
+    slider("flag_sway", "Flag Movement", 0, 200, pct,
+      "How far flags on poles ripple in the wind (modern lighting). 100% is normal; 0% keeps them still.")
+    slider("flag_sway_speed", "Flag Speed", 0, 200, pct,
+      "How fast flags on poles ripple (modern lighting). 100% is normal; a storm still hurries them.")
+    slider("banner_sway", "Banner Movement", 0, 200, pct,
+      "How far banners and flags hanging from a bar sway in the wind (modern lighting). 100% is normal; 0% keeps them still. They never swing into the wall behind them, and move less indoors.")
+    slider("banner_sway_speed", "Banner Speed", 0, 200, pct,
+      "How fast hanging banners sway (modern lighting). 100% is normal; a storm still hurries them.")
     check("ground_npcs", "Ground Floating NPCs",
       "Draws an NPC the server left standing in the air on the ground below it (up to 50 units). Flying and levitating NPCs stay up.")
     ticks("bloom", "Bloom", function(t) return pct(t * 5) end, "A glow around bright lights and the sun.")

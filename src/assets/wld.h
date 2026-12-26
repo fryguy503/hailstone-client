@@ -142,6 +142,21 @@ struct MeshRef {
     std::uint32_t flags = 0;
 };
 
+// 0x37 DMTRACKDEF2: a mesh's own animation, every vertex's position in each of its frames (a flag's or banner's cloth,
+// a tent, a plant). Not played: only which vertices it moves is kept (Mesh::cloth).
+struct MeshAnimation {
+    std::uint32_t flags = 0;
+    std::uint16_t frames = 0;
+    std::uint16_t frame_ms = 0;
+    std::vector<std::uint8_t> moves; // one per vertex of the mesh: 1 when a frame has it elsewhere than the first does
+};
+
+// 0x2F DMTRACK: reference to a 0x37 (MeshDef::animation).
+struct MeshAnimationRef {
+    Ref animation = 0;
+    std::uint32_t flags = 0;
+};
+
 // 0x15 ACTORINST: a placed actor.
 struct ActorInstance {
     Ref actor = 0; // in objects.wld a string reference to "<NAME>_ACTORDEF"
@@ -451,7 +466,8 @@ using Payload = std::variant<std::monostate, BitmapName, BitmapInfo, BitmapInfoR
                              MaterialList, FragmentBox<MeshDef>, ActorDef, MeshRef, ActorInstance, VertexColors,
                              VertexColorsRef, LightDef, LightRef, PointLight, TrackDef, TrackRef,
                              Skeleton, SkeletonRef, BspTree, BspRegion, RegionTag, GlobalAmbient,
-                             ParticleSprite, FragmentBox<ParticleCloud>, PolyhedronDef, PolyhedronRef>;
+                             ParticleSprite, FragmentBox<ParticleCloud>, PolyhedronDef, PolyhedronRef,
+                             MeshAnimation, MeshAnimationRef>;
 
 struct Fragment {
     std::uint32_t type = 0;

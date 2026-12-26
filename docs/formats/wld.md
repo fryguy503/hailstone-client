@@ -95,7 +95,27 @@ Notes:
 
 Region fragments 0x21, 0x22 and 0x29 are described under "Regions" below.
 
-Types seen but not decoded (none is needed for static drawing): 0x08/0x09 camera, 0x16 sphere, 0x2a ambient light, 0x2f/0x37 mesh animation, 0x35 first fragment.
+Types seen but not decoded (none is needed for static drawing): 0x08/0x09 camera, 0x16 sphere, 0x2a ambient light, 0x35 first fragment.
+
+### 0x2F and 0x37 mesh animation
+
+A 0x36 mesh's animation reference names a 0x2F (i32 reference to a 0x37, u32 flags). The 0x37 holds every vertex's
+position in each frame:
+
+| Type | Field |
+|---|---|
+| u32 | flags (0 in the Plane of Knowledge's) |
+| u16 | vertices, the mesh's count |
+| u16 | frames |
+| u16 | probably the ms a frame (33, 67, 100 and 200 seen) |
+| u16 | 0 in the Plane of Knowledge's |
+| s16 | scale shift, as the mesh's |
+| s16 ×3 | the positions, frame by frame, about the mesh's centre |
+
+- 117 zones have some: flags, banners, tents, plants, fountains. In the Plane of Knowledge's six (three flags, three
+  banners) the first frame is the still mesh and the last is the first again.
+- The client does not play them. It keeps which vertices move (`wld::MeshAnimation::moves`), to find a flag's or banner's cloth
+  (docs/graphics.md "Wind").
 
 ### 0x36 mesh
 

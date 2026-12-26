@@ -102,6 +102,19 @@ so matching results on both sides can miss an incorrect layout. File writes
 and timers in tests: [AGENTS.md, Adding code](../../AGENTS.md#adding-code)
 ([ScratchDir](../../tests/scratch_dir.h), [ManualClock](../../tests/manual_clock.h)).
 
+## Check a shared shader change
+
+A change in `shaders/` reaches every renderer that builds the file. Find its
+builds with `grep -n "<name>" cmake/*Shaders.cmake CMakeLists.txt`. Then:
+
+1. For each Direct3D 12 build of a pixel shader, check that it still reads
+   every output of its vertex shader ([Direct3D 12](../graphics.md#direct3d-12)).
+2. On Windows, run the client with Direct3D 12 in a scene that draws with the
+   shader. For the zone's shaders, include a zone with many lamps with Coarse
+   Lamp Light on: the light pass has a pipeline of its own.
+3. Say in the report which renderers you ran. Without a Windows machine, say
+   that Direct3D 12 was not run, so someone else can.
+
 ## Reproduce the repository checks
 
 The regular [GitHub workflow](../../.github/workflows/ci.yml) runs Python

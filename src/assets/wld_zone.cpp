@@ -499,6 +499,18 @@ void make_jungle_leaves_passable(std::string_view actor, Mesh& mesh) {
     }
 }
 
+// Mesh::cloth of an actor's mesh: the vertices a flag's or banner's own animation moves, empty for any other. By the
+// name (BAN, BNR and PENN: BANNER, BANR, PENNANT and the like), as tents, plants and fountains have such animations too.
+std::vector<std::uint8_t> flag_vertices(std::string_view actor, const wld::WldFile& w, const wld::MeshDef& def) {
+    static constexpr std::string_view kWords[] = {"FLAG", "BAN", "BNR", "PENN", "TAPEST"};
+    if (std::ranges::none_of(kWords, [&](std::string_view word) { return actor.find(word) != std::string_view::npos; }))
+        return {};
+    const auto* ref = w.get<wld::MeshAnimationRef>(def.animation);
+    const auto* animation = ref ? w.get<wld::MeshAnimation>(ref->animation) : nullptr;
+    if (!animation || animation->moves.size() != def.positions.size()) return {};
+    return animation->moves;
+}
+
 // Adds every static (mesh-sprite) actor definition of a WLD to the zone and
 // returns the fragment indices of the meshes they use. Skeletal actors' 0x34
 // particle nodes go to `particles`, also for an actor without a mesh. `own` is
@@ -520,15 +532,18 @@ std::unordered_set<const wld::Fragment*> add_actor_defs(Zone& zone, const wld::W
         // The skeleton's own animation (assets/object_animation.h), with the node each vertex of `mesh` follows.
         std::optional<ObjectAnimation> animation;
         std::vector<std::uint16_t> vertex_node;
+        std::vector<std::uint8_t> cloth; // Mesh::cloth, over all the sprites' vertices
         for (wld::Ref s : def->sprites) {
             const auto* sprite = w.resolve(s);
             std::optional<Mesh> built;
             std::vector<std::uint16_t> built_nodes;
+            std::vector<std::uint8_t> built_cloth;
             if (const auto* ref = sprite ? sprite->get<wld::MeshRef>() : nullptr) {
                 const auto* mesh_frag = w.resolve(ref->mesh);
                 if (const auto* md = mesh_frag ? mesh_frag->get<wld::MeshDef>() : nullptr) {
                     used.insert(mesh_frag);
                     built = wld::build_mesh(w, *md, mesh_frag->name);
+                    if (new_mesh) built_cloth = flag_vertices(key, w, *md);
                     if (decorative_slime_mesh(zone.name, key, *md, *built) &&
                         !w.get<wld::PolyhedronRef>(md->polyhedron))
                         for (auto& part : built->parts) part.solid = false;
@@ -558,11 +573,14 @@ std::unordered_set<const wld::Fragment*> add_actor_defs(Zone& zone, const wld::W
             if (!built) continue;
             built_nodes.resize(built->vertices.size(), kStillVertex);
             vertex_node.insert(vertex_node.end(), built_nodes.begin(), built_nodes.end());
+            built_cloth.resize(built->vertices.size(), 0);
+            cloth.insert(cloth.end(), built_cloth.begin(), built_cloth.end());
             if (!mesh) mesh = std::move(built);
             else wld::append_mesh(*mesh, *built);
         }
         if (!mesh) continue;
         mesh->name = f.name;
+        if (std::find(cloth.begin(), cloth.end(), std::uint8_t{1}) != cloth.end()) mesh->cloth = std::move(cloth);
         if (own && same && first) use_own_textures(zone, *own, *mesh, *same);
         if (animation) {
             // Only the vertices of nodes that move; the animation is kept when there are any.

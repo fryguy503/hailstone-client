@@ -122,6 +122,8 @@ collision authority.
    Capture one view where the defect used to occur and one where the feature should still be present. For
    model issues, follow `hailstone --help` for the `--model` viewer. For a shader change, verify the built
    SPIR-V is loaded and review the Vulkan validation log in addition to the image.
+   The other renderers build the same file: see
+   [Check a shared shader change](validation.md#check-a-shared-shader-change).
 4. Report CPU geometry checks, asset-backed measurements, Vulkan output, and live gameplay as distinct
    evidence. The viewer can verify the visible seam. A symptom involving movement or collision also needs a
    check at the feature's gameplay entry point. What stays out of Git: [AGENTS.md, Git workflow](../../AGENTS.md#git-workflow).

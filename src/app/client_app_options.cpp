@@ -1328,6 +1328,12 @@ void ClientApp::apply_settings() {
                                       static_cast<int>(render::kMaxLampLightDistance));
     infravision_strength_ = std::clamp(config_.get_int("display.infravision_strength", 100), 0, 100);
     ultravision_strength_ = std::clamp(config_.get_int("display.ultravision_strength", 100), 0, 100);
+    constexpr int kMostSway = static_cast<int>(render::kMaxClothSway * 100.0f);
+    constexpr int kMostSwaySpeed = static_cast<int>(render::kMaxClothSpeed * 100.0f);
+    flag_sway_ = std::clamp(config_.get_int("display.flag_sway", 100), 0, kMostSway);
+    flag_sway_speed_ = std::clamp(config_.get_int("display.flag_sway_speed", 100), 0, kMostSwaySpeed);
+    banner_sway_ = std::clamp(config_.get_int("display.banner_sway", 100), 0, kMostSway);
+    banner_sway_speed_ = std::clamp(config_.get_int("display.banner_sway_speed", 100), 0, kMostSwaySpeed);
     edge_fog_ = config_.get_bool("display.zone_fog", true);
     tree_detail_ = std::clamp(config_.get_int("display.tree_detail", 100), 50, 200);
     ring_cues_ = config_.get_bool("display.target_ring_cues", true);

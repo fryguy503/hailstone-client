@@ -785,6 +785,9 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] EQG terrain: keep its baked RGB and sky-light alpha from a matching `<TER file basename>.lit` sidecar, without applying the terrain placement transform.
 - [x] **EQG static `CBGG1` / `CBSG1` materials:** packed RG normals, blue glow and alpha gloss decoded; modern HDR glow for authored self-illumination and additive zone rays. The channel layout is not confirmed (docs/unknowns.md, EQG packed surface maps).
 - [x] **EQG packed surface maps on characters** (ef55a2a; docs/graphics.md). The actor renderer takes `EffectParams::packed_normal` and `glow` (`render/actor_surface.h`), so an EQG character or Hero's Forge piece on `CBSG1` reads its packed map as RG normal, glow and gloss.
+- [x] **Flags on poles ripple in the wind** (docs/graphics.md "Wind"): the Plane of Knowledge's rooftops and other zones' flags.
+  - [ ] Look at them live with Vulkan, Direct3D 12 and OpenGL: the ripple's height and pace, both sides' light, the sun's shadow.
+  - [x] Flags and banners hanging from a bar (the Plane of Knowledge's 128 banners): a gentler sway from the top edge, hardly any indoors.
 - [ ] EQG `AddAlpha` HDR gain: decide whether the modern lighting's 2.5x applies to every EQG zone's additive surfaces or only where it was checked (Forgotten Halls).
 - [ ] **Indoor lighting: tune Forgotten Halls' overall readability** (docs/graphics.md "Modern lighting"). Terrain lighting and packed material channels are restored: lamp pools back, sunlit bands gone, but the room is darker overall. Then check other indoor and outdoor zones.
 - [x] Spell particles: the EDD billboard modes (flat and axis), animation-started actor emitters (look-surfaces; billboard meanings read from names, not traced).

@@ -164,6 +164,27 @@ MeshDef read_mesh(ByteReader& r, bool new_format) {
     return m;
 }
 
+MeshAnimation read_mesh_animation(ByteReader& r) {
+    MeshAnimation a;
+    a.flags = r.le<std::uint32_t>();
+    const auto vertex_count = r.le<std::uint16_t>();
+    a.frames = r.le<std::uint16_t>();
+    a.frame_ms = r.le<std::uint16_t>();
+    r.skip(2); // unknown, zero in the flags seen
+    r.skip(2); // the positions' scale, as the mesh's
+    checked_count(r, std::uint32_t{vertex_count} * a.frames, 6);
+    if (a.frames == 0) return a;
+    std::vector<std::array<std::int16_t, 3>> first(vertex_count);
+    for (auto& p : first)
+        for (auto& c : p) c = r.le<std::int16_t>();
+    a.moves.assign(vertex_count, 0);
+    for (std::uint32_t f = 1; f < a.frames; ++f)
+        for (std::size_t i = 0; i < vertex_count; ++i)
+            for (const std::int16_t c : first[i])
+                if (r.le<std::int16_t>() != c) a.moves[i] = 1;
+    return a;
+}
+
 PolyhedronDef read_polyhedron_def(ByteReader& r) {
     PolyhedronDef hull;
     const auto flags = r.le<std::uint32_t>();
@@ -684,6 +705,14 @@ WldFile WldFile::parse_impl(std::span<const std::byte> data, std::string label, 
                 f.data = m;
                 break;
             }
+            case 0x2f: {
+                MeshAnimationRef a;
+                a.animation = fr.le<std::int32_t>();
+                a.flags = fr.le<std::uint32_t>();
+                f.data = a;
+                break;
+            }
+            case 0x37: f.data = read_mesh_animation(fr); break;
             case 0x30: f.data = read_material(fr); break;
             case 0x31: f.data = read_material_list(fr); break;
             case 0x32: f.data = read_vertex_colors(fr); break;

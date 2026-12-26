@@ -70,6 +70,7 @@
 #include "render/material_state.h"
 #include "render/shadow_chunks.h"
 #include "render/tree_impostor.h"
+#include "render/weather_look.h"
 #include "render/pipeline_objects.h"
 #include "render/scene_shader.h"
 #include "platform/process.h"
@@ -1573,7 +1574,7 @@ std::uint64_t ZoneRenderer::begin_draw(const FrameInfo& frame, const glm::mat4& 
         wind_time_ = now;
         wind_frame_ = vk_.frames_begun();
     }
-    scene_.lighting.time.y = wind_time_before_;
+    set_clock_before(scene_.lighting, wind_time_before_);
     // The classic light vectors only consume rgb. Keep the zone-only options out of other renderers.
     const auto& quality = vk_.scene_options().quality;
     const bool plus = quality.materials && modern_lighting();

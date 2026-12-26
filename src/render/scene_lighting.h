@@ -167,6 +167,9 @@ struct SceneLighting {
     glm::vec4 cover{0.0f};  // the cover map (render/cover_map.h): its corner, 1 / its size, its top
     glm::vec4 cover_params{0.0f}; // x: 1 / its depth range, y: 1 the cover map drawn, z: 1 the water map drawn
     glm::vec4 weather{0.0f}; // render/weather_renderer.h set_weather: x wet, y snow, z rain falling, w puddles (0..1)
+    glm::vec4 cloth{1.0f};        // render/weather_look.h ClothSway: x, y the flags' strength and speed, z, w the banners'
+    glm::vec4 cloth_run{0.0f};    // xyz WeatherLook::cloth_run
+    glm::vec4 cloth_before{0.0f}; // the same a frame ago, in the zone's own block (set_clock_before)
     // The modern mode's infravision / ultravision (game::SceneLight::vision_lift): what the original's vision floor adds
     // to the ambient, which the modern lighting replaces with its sky. Added as linear light (x the vertex alpha on the
     // zone), so it shows against the modern night as the raise shows against the classic one. w: the zone lamps' pools
