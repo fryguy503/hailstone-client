@@ -22,7 +22,7 @@ void Renderer::prepare_zone_programs() {
     const std::string lighting = HAILSTONE_LIGHTING_SHADER;
     const std::string vertex = HAILSTONE_SHARED_VERTEX;
     const std::string end = HAILSTONE_SHARED_VERTEX_END;
-    std::string surface_text = shared + lighting;
+    std::string surface_text = shared + "#define HAILSTONE_LIGHT_GRID\n" + lighting;
     for (const char* part : kZONE_FRAG_PARTS) surface_text += part;
     const auto build = [&](ZoneProgram kind, const std::string& vs, const std::string& fs) {
         auto& program = zone_programs[kind];

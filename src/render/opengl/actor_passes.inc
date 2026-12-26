@@ -67,7 +67,7 @@ void Renderer::prepare_actor_program(ActorProgram kind) {
     case ActorSceneLamps:
     case ActorAdditiveLamps:
         vs = vertex + HAILSTONE_ACTOR_VERT_SHADER + end;
-        fs = shared + lighting;
+        fs = shared + "#define HAILSTONE_LIGHT_GRID\n" + lighting;
         for (const char* part : kACTOR_FRAG_PARTS) fs += part;
         if (kind == ActorAdditive || kind == ActorAdditiveLamps)
             set_const(fs, "kAdditive = false", "kAdditive = true");

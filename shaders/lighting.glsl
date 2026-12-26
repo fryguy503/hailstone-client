@@ -343,11 +343,13 @@ float shadow_pcf(sampler2DArrayShadow map, vec2 uv, float layer, float ref, floa
            9.0;
 }
 
-// The shaders define these once their scene block is in scope (light_grid.glsl for fragments).
+// OpenGL linkers can require a definition even in an unused function. Only the
+// lit surfaces have the light grid, and only they and the plants read lamp shadows.
+#if !defined(HAILSTONE_OPENGL) || defined(HAILSTONE_LIGHT_GRID)
+// light_grid.glsl supplies shadow_projection after the scene block is in scope.
 // Passing the arrays by value makes SPIRV-Cross copy four matrices or sixteen vectors into
 // thread storage per lookup, including for lights rejected before reaching the shadow map.
 mat4 shadow_projection(int cascade);
-vec3 point_shadow_data(int entry); // first layer, fade, radius
 
 // The sun's or moon's shadow at world point `p` (render/shadows.h; the SceneLighting shadow fields): 1 lit, 0 in
 // shadow. The point moves 1.5 texels along the normal `n` first, against acne; a 3 x 3 grid of hardware-filtered
@@ -396,6 +398,7 @@ float shadow_visibility(sampler2DArrayShadow map, DEPTH_MAP depths, vec4 splits,
     }
     return mix(visibility, 1.0, smoothstep(splits.w * 0.85, splits.w, depth));
 }
+#endif
 
 // The zone lights' shadows (render/point_shadows.h). The face a direction `d` from the light falls on (0..5: +x,
 // -x, +y, -y, +z, -z) and the point on it, -1..1 each way: the face's other two axes over the distance along its
@@ -422,6 +425,9 @@ vec4 point_shadow_clip(vec3 d, uint face, float scale, float radius) {
     const float kNear = 0.25;
     return vec4(xy * scale, (along - kNear) * radius / max(radius - kNear, 1e-3), along);
 }
+
+#if !defined(HAILSTONE_OPENGL) || defined(HAILSTONE_LIGHT_GRID) || defined(HAILSTONE_PLANT_LIGHTS)
+vec3 point_shadow_data(int entry); // first layer, fade, radius
 
 // How much of the light at `light` (its position and radius), shadowed entry `i` (-1 none: 1), reaches world point
 // `p` (normal `n`) past what stands between: 1 lit, 0 in shadow. The point moves 1.5 texels along the normal, towards
@@ -520,6 +526,7 @@ void add_modern_scene_light(inout vec3 light, inout vec3 carried_sum, inout vec3
     add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, modern_light_color(l, dist2, lambert),
                              map, params, shadow_p, shadow_n);
 }
+#endif
 
 // How far above a point the cover map's top surface still shelters it (render/cover_map.h kShelterReach). Higher up,
 // it is a tower's top or an ornament floating over a square (freeportwest's academy), not a roof over the point.

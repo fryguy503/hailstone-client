@@ -19,7 +19,7 @@ void Renderer::prepare_object_programs() {
     const std::string lighting = HAILSTONE_LIGHTING_SHADER;
     const std::string vertex = HAILSTONE_SHARED_VERTEX;
     const std::string end = HAILSTONE_SHARED_VERTEX_END;
-    std::string fragment_text = shared + lighting;
+    std::string fragment_text = shared + "#define HAILSTONE_LIGHT_GRID\n" + lighting;
     for (const char* part : kOBJECT_FRAG_PARTS) fragment_text += part;
     const auto build = [&](ObjectProgram kind, const std::string& vs, const std::string& fs) {
         auto& program = object_programs[kind];

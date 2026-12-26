@@ -267,6 +267,8 @@ A new `rhi` field or call raises `rhi::kVersion`.
 
 ### OpenGL
 
+Only the lit surface shaders and the plant vertex shaders compile the shadow lookups that use scene data. Mesa can require definitions for calls in unused functions, even in passes without those buffers.
+
 `renderers/hailstone_opengl` (Windows and Linux) needs OpenGL 3.3 Core only, so it is the one to try on an old graphics
 card with neither a usable Vulkan nor Direct3D 12 driver. It is experimental. It draws the same list as Direct3D 12, so
 everything in that table holds, except for these:
