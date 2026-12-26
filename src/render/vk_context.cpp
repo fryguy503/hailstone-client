@@ -2455,10 +2455,15 @@ VkResult VkContext::idle_result() const {
     }
 }
 
-bool VkContext::wait_idle() {
+bool VkContext::wait_idle(const char* what) {
     if (device_lost_) return false;
     if (!recording_ && last_idle_frame_ == frames_begun_ && uploads_.pending() == 0) return true;
-    if (idle_result() != VK_SUCCESS) {
+    const core::profile::Zone zone(what ? what : "wait idle");
+    const auto started = std::chrono::steady_clock::now();
+    const VkResult result = idle_result();
+    const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+    core::profile::plot("wait idle", ms);
+    if (result != VK_SUCCESS) {
         note_device_lost("vkDeviceWaitIdle");
         return false;
     }
