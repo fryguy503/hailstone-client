@@ -532,7 +532,8 @@ public:
     // thread only.
     virtual void retire(std::function<void()> release, std::uint32_t frames_ahead = 0);
     // False after a loss or renderer restart. Do not create more resources in that case.
-    virtual bool wait_idle();
+    // `what`: the timeline zone's name for this call (null: "wait idle").
+    virtual bool wait_idle(const char* what = nullptr);
     virtual void request_renderer_restart(std::string_view reason, bool disable_sharing = false);
     bool restart_requested() const { return restart_requested_; }
     bool sharing_disabled() const { return disable_sharing_; }

@@ -25,6 +25,21 @@ TEST_CASE("Overlay warning: check only known loaded modules and group aliases") 
 #endif
 }
 
+TEST_CASE("Tracy environment: line names build, GPU, validation and known tools") {
+    CHECK(tracy_environment("0.1.0-test (abc1234)", "AMD Radeon RX 7900 XTX", true, "Steam Overlay")
+          == "Hailstone environment: build 0.1.0-test (abc1234); GPU AMD Radeon RX 7900 XTX; "
+             "validation on; overlays: Steam Overlay");
+    CHECK(tracy_environment("0.1.0-test (abc1234)", "AMD Radeon RX 7900 XTX", false, "")
+          == "Hailstone environment: build 0.1.0-test (abc1234); GPU AMD Radeon RX 7900 XTX; "
+             "validation off; overlays: none");
+    CHECK(tracy_environment("0.1.0-test (abc1234)", "AMD Radeon RX 7900 XTX", true)
+          == "Hailstone environment: build 0.1.0-test (abc1234); GPU AMD Radeon RX 7900 XTX; "
+             "validation on; overlays: none");
+    CHECK(tracy_environment("0.1.0-test (abc1234)", "AMD Radeon RX 7900 XTX", false, "Steam Overlay")
+          == "Hailstone environment: build 0.1.0-test (abc1234); GPU AMD Radeon RX 7900 XTX; "
+             "validation off; overlays: Steam Overlay");
+}
+
 TEST_CASE("Overlay warning: interactive AMD launches respect a shared dismissal for the last list") {
     ClientOptions opts;
     CHECK(Config::is_shared_key(kDismissedOverlays));

@@ -1994,7 +1994,12 @@ What the timeline shows:
 - **Frames**: the main loop's, as the performance window counts them.
 - **Zones**: `core::frame_sections::Timed` (scripts' and plugins' pulses), the waits for the GPU and the display
   (`vkWaitForFences (frame)`, `vkAcquireNextImageKHR`), the submit, and the larger parts of drawing (`zone draw`,
-  `actors prepare`, `shadow maps`). With Direct3D 12 and OpenGL `module frame`: a renderer module has no zones of
+  `actors prepare`, `shadow maps`). The GPU idle waits carry the name of their caller: `wait idle (frame generation)`,
+  `wait idle (fsr3)`, `wait idle (shadow)`, `wait idle (smaa)`, `wait idle (scene options)`, `wait idle (resize)`,
+  `wait idle (renderer restart)`, `wait idle (simulate loss)`, `wait idle (scene-resize)`, `wait idle (bloom)`,
+  `wait idle (water)`, `wait idle (cloud-resize)` and `wait idle (upload piece)`; without a name `wait idle`. The
+  upload submit is `vkQueueSubmit2 (upload)`, and the presents are `vkQueuePresentKHR (generated)` and
+  `vkQueuePresentKHR (real)`. With Direct3D 12 and OpenGL `module frame`: a renderer module has no zones of
   its own. Direct3D 12 also has `module wait for frame`, and the parts of its frame as plots (`module record` and the
   others).
 - **The load of a zone**: `zone load` and the steps in it (`zone files`, `smooth ground`, the zone renderer's, `navmesh`,
@@ -2022,15 +2027,22 @@ What the timeline shows:
   one still open when the capture stops runs to its end. No section names a character or a server.
 - **The start**: `client start`, `start add-ons`, `add-ons changed`, `add-on lists`, `scan Lua folder`, `load Lua
   script` and `character select scene`.
+- **A GPU device recovery**: `recover device`, around `ClientApp::recover_device`.
 - **Jobs**: on each worker `parallel loop`, `background task` and the scene's recording jobs under their pass's name,
   and on the job threads (`flora growth`, `appearances`) each job. Threads have their names.
 - **Plots**: every frame section, one point each time it is timed (`frame_sections::add`, which `Timed` and `Lap` call).
+  Each frame also has `presents a frame` (0, 1 or 2 images: with frame generation also the generated or repeated image).
+  The plot `scene lights` shows the number of scene lights the frame lighting uses (0 for classic/smooth, up to 128 for
+  modern).
 - **Laps** (`frame_sections::Lap`, the stretches of Update, UI, Prepare and Record) are zones too, under the section's
   name. The zone needs its name at the start, so the code tells it there (`Lap::mark(name, next)`, `Lap::begin`); the
   section's time runs from mark to mark as ever, so where a condition decides what comes next a zone can be a little
   shorter than its plot. The client's `zone draw` and `flora draw` sections are the renderer's own zones of that name.
 - **Uploads to the GPU**: `upload texture` (in it `mip levels`, `image memory` and `upload staging`), `upload buffer` and
-  `upload submit`, and the plot `uploaded a frame`.
+  `upload submit`, and the plot `uploaded a frame`. The plot `upload batch bytes` shows the staged bytes of each upload
+  batch; `upload staging in flight` (bytes) and `uploads pending` (count) come every frame. A batch of 64 MiB or more
+  gives a message `upload batch 64 MiB or more (<MiB> MiB)` (Warning), of 256 MiB or more `upload batch 256 MiB or more
+  (<MiB> MiB)` (Error); only as a profiler message, not in the log.
 - **Waits for a lock**, only when another thread had it: `wait for the character library`, `wait for the texture
   claims`, `wait for the file writer's queue`, `wait for a file being written` and `wait for the log`. Another lock
   gets one with `core::profile::LockGuard` or `unique_lock` in place of the standard's.
@@ -2046,11 +2058,21 @@ What the timeline shows:
   figure; the rest is the driver's, and textures shared between clients. Name what new code takes with a
   `core::profile::GpuMemoryScope` (`core/gpu_memory.h`).
 - **Memory and counts**, ten times a second: `resident memory`, `video memory`, `UI Lua heap`, and the `characters` in
-  range, those posed and their draws.
+  range, those posed and their draws. Besides `video memory`, those also include `video memory budget` (bytes),
+  `video memory allocations` (count) and `video memory percent` (0 to 100; 0 without a budget), and the frame
+  generation counters `frame generation images` (swapchain images), `frame generation generated` (generated in total),
+  `frame generation skipped` (repeats plus frames without a second image) and `frame generation active` (1 or 0).
 - **Messages**: the log's lines, each at its moment. The capture's trace information names the build it came from.
+  While a viewer is connected, one line tells the environment: `Hailstone environment: build <build>; GPU <gpu>;
+  validation on|off; overlays: <tools or none>`. The tools named are only the known overlay tools (the same labels as
+  the overlay warning); the driver's layers are never enumerated. A viewer that connects later gets the line again. An
+  upload batch of 64 MiB or more appears as Warning, of 256 MiB or more as Error (see Uploads to the GPU). The log line
+  of a lost device begins with `GPU reset: ` (the fault line below it is unchanged).
 - **GPU passes** (Vulkan only): the performance window's "GPU passes", placed on the CPU's timeline through
   `VK_EXT_calibrated_timestamps`. They are timed while a viewer is connected. They are handed over a frame or two late,
   so the "CPU" times Tracy gives a GPU zone, and its delay between the two, mean nothing here; the GPU times do.
+  Besides the existing passes there are `clouds` (within `sky prepare (clouds)`) and `ray lighting` (within
+  `frame start, uploads`).
 - **Pixels and triangles a pass** (Vulkan only): the plots `pixels: <pass>` and `triangles: <pass>`, under the GPU
   passes' names, while a viewer is connected. Pixels are the fragment shader's runs: a pixel drawn over is counted each
   time, a multisampled one once. Triangles are those sent in, before any is thrown away. Work outside a rendering

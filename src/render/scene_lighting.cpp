@@ -6,6 +6,7 @@
 #include <numbers>
 
 #include "assets/sky.h"
+#include "core/profile.h"
 #include "game/light_list.h"
 #include "game/scene_light.h"
 #include "render/atmosphere.h"
@@ -195,6 +196,7 @@ SceneLighting make_scene_lighting(const game::SceneLight& scene, std::span<const
             r > 0.0f ? r * r : 0.0f;
     }
     out.params = glm::vec4(modern ? 1.0f : 0.0f, static_cast<float>(n), static_cast<float>(std::min(dynamic, n)), 0.0f);
+    core::profile::plot("scene lights", static_cast<float>(n));
     out.carried = glm::vec4(static_cast<float>(std::min({carried, dynamic, n})), std::clamp(carried_stacking, 0.0f, 1.0f),
                             kLampLightDistance, kCarriedLightEven);
     out.to_light = glm::vec4(daylight.to_light, 0.0f);

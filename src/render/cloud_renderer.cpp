@@ -369,7 +369,7 @@ void CloudRenderer::make_noise(const std::filesystem::path& shader_dir) {
 }
 
 void CloudRenderer::resize(glm::uvec2 extent) {
-    if (targets_[0].image && !vk_.wait_idle()) throw DeviceLost("cloud target resize");
+    if (targets_[0].image && !vk_.wait_idle("wait idle (cloud-resize)")) throw DeviceLost("cloud target resize");
     for (auto& t : targets_) free_image(t);
     for (auto& t : targets_) t = make_image(VK_IMAGE_TYPE_2D, kTargetFormat, {extent.x, extent.y, 1});
     free_image(shade_);
@@ -558,11 +558,13 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds, Dep
                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     record_mask(frame, target, of, depth);
+    vk_.gpu_pass(frame, "clouds");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1,
                             &sets_[frame.frame_slot * 2 + target], 0, nullptr);
     vkCmdDispatch(cmd, groups(std::max(extent.x, side), rhi::kCloudGroupWidth),
                   groups(std::max(extent.y, side), rhi::kCloudGroupHeight), 1);
+    vk_.gpu_mark(frame, "clouds");
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
