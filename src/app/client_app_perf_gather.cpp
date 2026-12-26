@@ -151,7 +151,12 @@ void ClientApp::update_perf_gather(std::chrono::steady_clock::time_point now, fl
         if (perf_gather_power_) perf_gather_power_->take(); // what was read while it settled
         break;
     case PerfGather::Event::EndStep:
-        perf_gather_.end_step(perf_gather_power_ ? perf_gather_power_->take() : platform::GpuPowerAverage{});
+        // An Apply that failed left the settings before it: the step measured those.
+        perf_gather_.end_step(perf_gather_power_ ? perf_gather_power_->take() : platform::GpuPowerAverage{},
+                              steps[perf_gather_.step()].apply && graphics_reverted_);
+        // Now, not at the end: a run that a crash cuts short is then not lost.
+        for (const auto& line : perf_gather_.last_step()) log::info("perf_gather: {}", line);
+        write_perf_gather();
         break;
     case PerfGather::Event::Finish:
         finish_perf_gather();
@@ -185,8 +190,7 @@ void ClientApp::restore_perf_gather_settings() {
     perf_gather_saved_keys_.clear();
 }
 
-void ClientApp::finish_perf_gather() {
-    restore_perf_gather_settings();
+std::pair<std::filesystem::path, std::vector<std::string>> ClientApp::write_perf_gather() {
     const auto renderer = choice_.name();
     const auto size = display_.swapchain_extent();
     std::vector<std::string> header{
@@ -197,16 +201,20 @@ void ClientApp::finish_perf_gather() {
         std::format("power: {}", perf_gather_power_ ? perf_gather_power_->source() : std::string("not read")),
         std::format("{} of {} steps measured; each from the run's own settings, put back at the end",
                     perf_gather_.results().size(), perf_gather_.steps().size())};
-    const auto lines = perf_gather_.report(header);
+    auto lines = perf_gather_.report(header);
     std::string text;
-    for (const auto& line : lines) {
-        log::info("perf_gather: {}", line);
-        text += line + '\n';
-    }
+    for (const auto& line : lines) text += line + '\n';
     const auto file = platform::data_dir() / "debug" /
                       std::format("perf-gather-{}-{:%Y%m%d-%H%M%S}.txt", renderer,
                                   std::chrono::floor<std::chrono::seconds>(perf_gather_started_));
     core::file_writer().replace(file, std::move(text));
+    return {file, std::move(lines)};
+}
+
+void ClientApp::finish_perf_gather() {
+    restore_perf_gather_settings();
+    const auto [file, lines] = write_perf_gather();
+    for (const auto& line : lines) log::info("perf_gather: {}", line);
     perf_gather_power_.reset();
     if (conn_)
         conn_->ui_message(std::format("[debug_perf_gather] done: {} (also in the log). You can change the renderer "

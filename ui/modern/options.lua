@@ -2100,7 +2100,7 @@ local function pages()
     or rendererRestart == 4 and "The renderer changes when this window starts again"
     or restart and "Restart to apply graphics changes"
     or canApply and "Apply makes the graphics changes now; the zone loads again"
-    or API.settings.Option("graphics_reverted") == 1 and "The graphics device was lost after Apply: the settings before it are back"
+    or API.settings.Option("graphics_reverted") == 1 and "The graphics device failed after Apply: the settings before it are back"
     or "Changes save automatically")
   local doneWidth = 72 * U
   local hasUndo = canUndoPreset()

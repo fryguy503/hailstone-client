@@ -10,8 +10,10 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -123,5 +125,24 @@ private:
     std::optional<GraphicsSnapshot> previous_;
     std::optional<Clock::time_point> at_;
 };
+
+enum class ApplyOutcome : std::uint8_t {
+    Applied,
+    Lost,   // the device was lost, or could not be made, on the way
+    Undone, // the renderer cannot be made with the settings: the ones before are back
+};
+
+// An Apply's rebuild. `make` makes the renderer with the settings just applied; false: its device was lost. An error
+// it throws (a pipeline the driver refuses) is those settings' doing and no reason to end the game: `undo` puts the
+// ones before back and asks for the renderer again. With none to go back to it says false, and the error goes on.
+template<class Make, class Undo>
+ApplyOutcome apply_graphics(Make make, Undo undo) {
+    try {
+        return make() ? ApplyOutcome::Applied : ApplyOutcome::Lost;
+    } catch (const std::exception& e) {
+        if (!undo(std::string_view(e.what()))) throw;
+        return ApplyOutcome::Undone;
+    }
+}
 
 } // namespace hailstone::app

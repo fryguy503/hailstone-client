@@ -437,6 +437,10 @@ TEST_CASE("Perf report: the frame rate and 1% low, each phase, and every section
     CHECK(has("  other: 1.000 / 1.000")); // the frame's time no phase took
     CHECK(has("frame sections over the last 60 frames, ms (average / slowest, frames it ran in):"));
     CHECK(has("  zone finish: 3.500 / 9.000, 100"));
+    CHECK(lines.back() == "GPU passes: not timed (they are while the performance window, /perf, is open)");
+    static const char* kScene = "scene";
+    r.gpu_sections.push_back({kScene, 2.0f, 3.0f, 0.0f, false, 60, 2.0f});
+    CHECK(perf_report_lines(r).back() == "  scene: 2.000 / 3.000, 60");
     // How it was presented, and what the frames waited for: a display's wait is vertical sync's, not the GPU's.
     r.present_mode = "FIFO (vsync), vertical sync on";
     r.waits.add(3.25f, 5.0f);

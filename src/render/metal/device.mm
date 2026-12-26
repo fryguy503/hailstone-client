@@ -1,6 +1,7 @@
 #include "render/metal/native.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -249,8 +250,7 @@ void VkContext::create_metal_device(bool validation) {
                                      (error ? error.localizedDescription.UTF8String : "unknown error"));
         std::filesystem::path archive;
         if (!io_.cache_path.empty()) {
-            std::vector<std::uint64_t> hashes;
-            for (const auto& shader : metal::shaders) hashes.push_back(shader.hash);
+            const std::array hashes{metal::library_hash};
             archive = io_.cache_path.parent_path() /
                       metal::archive_name(gpu.name.UTF8String,
                                           NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String, hashes);

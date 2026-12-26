@@ -146,6 +146,7 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
     };
     rows("frame sections", r.sections);
     rows("GPU passes", r.gpu_sections);
+    if (r.gpu_sections.empty()) lines.emplace_back("GPU passes: not timed (they are while the performance window, /perf, is open)");
     return lines;
 }
 

@@ -263,7 +263,7 @@ local function applyGraphicsRow()
   elseif state == 2 then
     return { note = "Some graphics changes apply when the game starts again." }
   elseif API.settings.Option("graphics_reverted") == 1 then
-    return { note = "The graphics device was lost after the last Apply: the settings before it are back." }
+    return { note = "The graphics device failed after the last Apply: the settings before it are back." }
   end
   return nil
 end
