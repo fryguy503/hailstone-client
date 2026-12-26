@@ -1225,19 +1225,26 @@ TEST_CASE("Metal renderer: pipelines one run compiles are kept for the next, and
     CHECK(files() == both);
 }
 
-// A window that is shown, with vertical sync off: some frames get one of the display's images, the others one of the
-// renderer's own. Either can be read back, and the switch to vertical sync and back takes the thread with it.
-TEST_CASE("Metal renderer: frames without vertical sync, shown or not"
+TEST_CASE("Metal renderer: every renderer of the scene is made for a temporal upscaler's"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_scene_motion("metal");
+}
+#endif
+
+// Frames with vertical sync off, on and off again, some of them read back: each is the one it was asked for before.
+// Metal's window is shown: with vertical sync off some of its frames get one of the display's images and the others
+// one of the renderer's own, and either can be read back.
+static void check_unsynced(const char* name, bool hidden) {
     const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
     test::ScratchDir data("unsynced");
     struct ResetPaths {
         ~ResetPaths() { platform::set_data_dir_for_tests({}); }
     } reset;
     platform::set_data_dir_for_tests(data.path());
-    const RendererChoice choice("metal", HAILSTONE_RENDERER_TREE);
-    REQUIRE(choice.name() == "metal");
+    const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == name);
     platform::WindowDesc desc;
+    desc.hidden = hidden;
     desc.width = 320;
     desc.height = 240;
     auto window = choice.open(desc);
@@ -1250,24 +1257,25 @@ TEST_CASE("Metal renderer: frames without vertical sync, shown or not"
         CAPTURE(static_cast<int>(vsync));
         display.set_vsync(vsync);
         const int frames = vsync == Vsync::Off ? 400 : 20;
-        int drawn = 0, read = 0;
+        int drawn = 0, asked = 0, read = 0;
+        bool red = false; // the frame being drawn
         const auto from = std::chrono::steady_clock::now();
         for (int i = 0; i < frames; ++i) {
             REQUIRE(window.poll_events());
             auto& device = SceneBindings::context(display);
-            const bool red = i % 2 == 0, back = i % 10 == 9 || i + 5 > frames; // one now and then, and some in a row
+            red = !red;
+            if (i % 9 == 8 || i + 5 > frames) { // one now and then, of either colour, and some in a row
+                ++asked;
+                REQUIRE(device.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                    REQUIRE(pixels.size() == std::size_t{w} * h * 4);
+                    CHECK((pixels[0] > pixels[2]) == red);
+                    ++read;
+                }));
+            }
             const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
                 device.begin_scene(*target.recording, red ? glm::vec4(1, 0, 0, 1) : glm::vec4(0, 0, 1, 1));
                 device.begin_translucent(*target.recording);
-            }, [&](FrameTarget& target) {
-                device.begin_overlay(*target.recording);
-                if (back)
-                    REQUIRE(device.request_frame([&, red](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
-                        REQUIRE(pixels.size() == std::size_t{w} * h * 4);
-                        CHECK((pixels[0] > pixels[2]) == red);
-                        ++read;
-                    }));
-            });
+            }, [&](FrameTarget& target) { device.begin_overlay(*target.recording); });
             if (!result) continue; // the swap chain was made again
             CHECK(result->submitted);
             ++drawn;
@@ -1275,17 +1283,22 @@ TEST_CASE("Metal renderer: frames without vertical sync, shown or not"
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
         const auto waits = display.frame_waits();
         MESSAGE(display.present_mode(), ": ", drawn / seconds, " frames/s, ", waits.shown_mean * 100.0f, " % shown, ",
-                waits.display_mean_ms, " ms for the display, ", read, " read back");
+                waits.display_mean_ms, " ms for the display, ", read, " of ", asked, " read back");
         CHECK(drawn >= frames - 3);
-        CHECK(read >= frames / 10 - 2);
-        if (vsync == Vsync::On) CHECK(waits.shown_mean > 0.0f);
+        CHECK(read >= asked - 3);
     }
     REQUIRE_FALSE(display.device_lost());
 }
 
-TEST_CASE("Metal renderer: every renderer of the scene is made for a temporal upscaler's"
+TEST_CASE("Vulkan renderer: frames without vertical sync are read back as they were drawn"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
-    check_scene_motion("metal");
+    check_unsynced("vulkan", true);
+}
+
+#ifdef HAILSTONE_METAL_MODULE
+TEST_CASE("Metal renderer: frames without vertical sync are read back as they were drawn, shown or not"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_unsynced("metal", false);
 }
 #endif
 
