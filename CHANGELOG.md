@@ -2,6 +2,7 @@
 
 ## 0.7.8-bastion.7
 
+- Fixed the Direct3D 12 crash when Coarse Lamp Light activates. Flags ripple and hanging banners sway with separate movement and speed controls.
 - Customize Modern's Spell Bar in Hotbar Manager and mark favorite spells for empty gems.
 - The login preview appears sooner. The Network Bar warns when the zone stops replying. Moving on a mount cancels camping.
 - Idle NPCs watch your character when nearby. Head tracking costs less in crowds. Crowded spell effects can be thinned while your own and your pets' spells stay visible.
