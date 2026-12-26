@@ -159,7 +159,7 @@ Every command a player can type is listed in [docs/commands.md](commands.md). Fo
 - Commands for opcodes EQEmu does not have are sent and get no answer. `/spellscribe` sends only when the world's OP_LogServer allows it, which EQEmu does not.
 - Client extensions: `/destroy`, MQ2Exchange's `/exchange` and `/unequip`, and for plugins `/destroycursor <id>` and
   `/stowcursor <id>` (docs/plugins.md).
-- Not implemented, by choice: the voice macros (`/vplay /vtell /vgroup /vraid`, their windows and keys) and the commercial-service features the server side has no part of (marketplace funding pages, polls, alerts, the event calendar, trading cards, social sharing, the petition and welcome web pages).
+- **Not implemented, by choice:** the voice macros (`/vplay /vtell /vgroup /vraid`, their windows and keys) and the commercial-service features the server side has no part of (marketplace funding pages, polls, alerts, the event calendar, trading cards, social sharing, the petition and welcome web pages).
 - Real estate is built as the original has it (docs/protocol/rof2-packets.md "Real estate"). Stock EQEmu never sends it; a server with housing (Project Triune) does.
 
 The main menu keeps only the rows whose command the client runs with the UI pack in use (`app::menu_command_offered`, `app/lua_ui_menu.cpp`). Dropped, in order:

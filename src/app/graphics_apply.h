@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "app/anti_aliasing_option.h"
+#include "app/addon_upscaler_policy.h"
+#include "core/addon_switch.h"
 #include "core/config.h"
 #include "render/render_quality.h"
 #include "render/temporal.h"
@@ -34,7 +36,8 @@ struct RestartGraphics {
     bool operator==(const RestartGraphics&) const = default;
 };
 
-inline RestartGraphics restart_graphics(const Config& c, std::uint32_t max_msaa) {
+// `off`: the player's add-on switches; an upscaler switched off is the renderer's fallback (upscaler_setting_when_on).
+inline RestartGraphics restart_graphics(const Config& c, std::uint32_t max_msaa, const AddonSwitches& off = {}) {
     RestartGraphics g;
     g.msaa = static_cast<std::uint32_t>(std::clamp(c.get_int("display.msaa", kDefaultAntiAliasing.msaa_samples), 1, static_cast<int>(max_msaa)));
     std::array<int, render::quality_keys.size()> values{};
@@ -43,7 +46,7 @@ inline RestartGraphics restart_graphics(const Config& c, std::uint32_t max_msaa)
         values[i] = std::clamp(c.get_int("display." + std::string(key), 0), 0, render::quality_limit(key));
     }
     g.quality = render::quality_from_environment(render::render_quality(values));
-    const auto setting = c.get_string("display.upscaler", "off");
+    const auto setting = upscaler_setting_when_on(c.get_string("display.upscaler", "off"), off);
     g.upscaler = render::upscaler_from_setting(setting);
     if (g.upscaler == render::Upscaler::External) g.provider = setting;
     g.ray_light = c.get_bool("display.ray_light", false);

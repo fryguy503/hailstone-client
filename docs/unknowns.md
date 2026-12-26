@@ -227,18 +227,15 @@ Short entries stay on one line.
 
 - **Metal** `player`
   - Image quality and frame times compared with Vulkan remain unverified on Apple Silicon. What each part of the drawing
-    for tile memory saves there is an estimate from the general rules of such GPUs and from a virtual machine's GPU;
-    `/debug_perf_gather` on a Mac settles it.
-  - MetalFX (docs/graphics.md "MetalFX") is written from Apple's documentation and has not run: whether its picture is
-    steady (a wrong sign of the jitter or the motion would shake or smear it), what it costs, and whether macOS 26's
+    for tile memory saves there is an estimate from the general rules of such GPUs and from a virtual machine's GPU. A
+    `/debug_perf_gather` on an M4 Max with one sample showed no difference (5.7 ms of GPU time with all parts and with
+    none), but vertical sync held it to 120 FPS, where such a GPU lowers its clock. One that is not held (the run sees
+    to that itself now), with and without MSAA, settles it.
+  - MetalFX (docs/graphics.md "MetalFX") is written from Apple's documentation. It runs on an M4 Max; open are whether
+    its picture is steady (a wrong sign of the jitter or the motion would shake or smear it) and whether macOS 26's
     frame interpolator takes the pictures' 10-bit format. The client's own upscaler or frame generation goes on where
     MetalFX says no. A Mac settles each: a still and a moving view at 67 %, with and without Frame Generation, and the
     log's "MetalFX" lines.
-  - Without vertical sync an M4 Max drew exactly the display's 120 FPS. That the wait for the display's images held it
-    there, and that asking for them on a thread of their own ends it, was measured on a virtual machine alone, whose
-    display does not hold it. Which pipeline Metal could not write into its file on the same Mac is not known either.
-    `/debug_perfdump` with vertical sync off (a rate above the display's, the share of frames shown), and the log's
-    "compiled pipelines" lines over two starts settle both.
   - Run the Metal GPU test with API validation, then compare the same views and settings with
     `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check Retina resizing, full screen, zoning, water, shadows,
     crowds, temporal effects, cached UI and recovery with `/debug_gpulost`. In Modern, compare one and three clients
@@ -347,7 +344,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     that is not a temporary pet; F2..F6 (case PARTY1..5 @0x4d80c0) take the member's PetID (+0x2b4). How RoF2 fills
     PetID, and whether a mercenary, an untargetable spawn or a corpse can be either one, is not traced.
   - Now: both keys and the Modern pet bar take the live, targetable spawn of pet type whose owner id is the member's,
-    skipping temporary pets, mercenaries and corpses (`group_pet_of`, net/game_connection_group.cpp).
+    skipping temporary pets, mercenaries and corpses (`group_member_pet`, net/game_connection_group.cpp).
   - Settle: the writers of PetID in the spawn and charm handlers, or a live RoF2 session with a mercenary and a charm.
 - **Login: already online and kick.** `server`
   - Mock tests cover both replies to a confirmed session removal. Live coverage is pending.

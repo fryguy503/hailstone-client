@@ -27,6 +27,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "app/addon_install.h"
 #include "app/lua_ui_plugins.h"
 #include "app/world_click.h"
 #include "app/box_app.h"
@@ -41,7 +42,9 @@
 #include "app/box_stream_link.h"
 #include "app/box_view_input.h"
 #include "app/box_windows.h"
+#include "core/sha256.h"
 #include "game/client_options.h"
+#include "plugin/policy.h"
 #include "game/mechanics/controls.h"
 #include "app/login_launch.h"
 #include "core/ui_revision.h"
@@ -1651,6 +1654,44 @@ TEST_CASE("box: its scripts run, and see the world it plays") {
     REQUIRE(rig.box.navigator());
     REQUIRE(rig.until_status(BoxWindowState::InWorld));
     CHECK(rig.until([&] { return rig.box.connection()->world().target_id == 102; }));
+}
+
+TEST_CASE("box: a script the player switched off in Add-ons does not run, and the others do") {
+    test::ScratchDir scratch("hailstone_box_switched");
+    const std::filesystem::path data = scratch.path() / "data";
+    std::filesystem::create_directories(data / "install");
+    const std::string code = "while true do require('mq').delay(10) end\n";
+    for (const char* name : {"held", "free", "auto"}) {
+        const auto folder = data / "scripts" / "lua" / name;
+        std::filesystem::create_directories(folder);
+        std::ofstream(folder / "init.lua", std::ios::binary) << code;
+    }
+    const auto record = [&](const char* name, bool autoload) {
+        app::InstalledAddon a;
+        a.name = name;
+        a.source = std::string("maker/") + name;
+        a.version = "1.0.0";
+        a.caps = plugin::kCapRead;
+        a.autoload = autoload;
+        a.enabled = true;
+        a.files = {{"init.lua", code.size(), sha256(code)}};
+        return a;
+    };
+    app::InstalledAddon held = record("held", false);
+    held.switched_off = true;
+    const app::InstalledAddon plain = record("free", false);
+    const app::InstalledAddon auto_run = record("auto", true);
+    std::filesystem::create_directories(app::addons_dir(data));
+    REQUIRE(app::write_installed_addons(data, {held, plain, auto_run}));
+
+    BoxRig rig("Gennro", MockConfig::standard(), nullptr, &scratch.path(), "held,free");
+    rig.box.start();
+    REQUIRE(rig.box.automation());
+    CHECK(rig.until([&] {
+        return rig.box.automation()->scripts().running("free") && rig.box.automation()->scripts().running("auto");
+    }));
+    CHECK_FALSE(rig.box.automation()->scripts().running("held"));
+    CHECK(rig.box.automation()->plugin_caps("script:auto") == plugin::kCapRead);
 }
 
 TEST_CASE("box: the stock windows' state answers without a UI") {

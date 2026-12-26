@@ -121,7 +121,7 @@ public:
         std::vector<std::string> ids; // selected stable interface ID first, then approved bases in order
     };
     // `scripts`: the UI's folder (ui/<name>, ui/ui_packs.h) holding the *.lua windows; dofile paths are
-    // relative to it ("lib/sidl.lua"). The settings file keeps the scripts' key=value options.
+    // relative to it ("lib/theme.lua"). The settings file keeps the scripts' key=value options.
     // approved_bases is the nearest-first chain validated by list_ui_packs, not paths supplied by Lua code.
     LuaUi(std::filesystem::path scripts, std::filesystem::path settings,
           std::vector<std::filesystem::path> approved_bases = {}, DataRoots presentation_data = {});
@@ -272,7 +272,8 @@ public:
 
     // Only these scripts of the UI's folder load, by their path in it ("tools/texstudio.lua"), instead of every *.lua
     // at its top: a program other than the client drawing its own screen in a pack's look, with the pack's lib/
-    // (tools/texstudio). Call before the first frame. Their dofile paths stay relative to the UI's folder.
+    // (Hailstone Texture Studio, projecthailstone/hailstone-texstudio). Call before the first frame. Their dofile
+    // paths stay relative to the UI's folder.
     void set_entry_scripts(std::vector<std::string> files);
 
     // More folders of windows besides the UI's own: a loaded plugin's ui/<pack>/ (app: plugin::UiBridge). Each

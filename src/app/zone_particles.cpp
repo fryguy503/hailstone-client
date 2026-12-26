@@ -134,6 +134,24 @@ std::vector<assets::ZoneFire> ZoneParticles::light_sources(const std::vector<ass
     return assets::merge_fires(meshes, clouds);
 }
 
+std::vector<game::SceneObstacle> ZoneParticles::obstacles() const {
+    std::vector<game::SceneObstacle> out;
+    const auto& definitions = particles_.definitions();
+    const auto& emitters = particles_.emitters();
+    out.reserve(emitters.size());
+    for (const auto& e : emitters) {
+        if (e.definition >= definitions.size()) continue;
+        const auto& d = definitions[e.definition];
+        const float span = std::max({d.width, d.width_end, d.height_start, d.height_end});
+        const float radius = 0.5f * span * std::max(d.scale1, d.scale2) * e.scale * e.shape_scale;
+        if (!std::isfinite(e.origin.x) || !std::isfinite(e.origin.y) || !std::isfinite(e.origin.z) ||
+            !std::isfinite(radius) || !(radius > 0.0f))
+            continue;
+        out.push_back({e.origin, radius});
+    }
+    return out;
+}
+
 bool ZoneParticles::update_named_emitter(std::string_view name, const glm::vec3& position,
                                          std::int32_t lifetime_ms, float remaining_seconds) {
     const auto& fixtures = zone_.particle_fixtures;

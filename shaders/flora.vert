@@ -51,6 +51,8 @@ layout(location = 7) out vec4 v_then;  // and the last frame's
 #include "motion.glsl"
 #endif
 
+#include "scene_clip.glsl"
+
 void main() {
     const vec2 corners[6] = vec2[6](vec2(-1, 0), vec2(1, 0), vec2(1, 1), vec2(-1, 0), vec2(1, 1), vec2(-1, 1));
     // Unsigned: the index is never negative, and Direct3D's compiler warns of a signed divide (X3556).
@@ -123,7 +125,7 @@ void main() {
     } else {
         v_light = frame.classic.rgb;
     }
-    gl_Position = pc.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(pc.view_proj, vec4(p, 1.0));
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0)
         motion_clips(p, p + sway_then, v_now, v_then);

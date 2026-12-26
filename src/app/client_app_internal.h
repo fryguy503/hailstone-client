@@ -7,6 +7,7 @@
 #include <future>
 #include <exception>
 
+#include "app/overlay_sight.h"
 #include "app/chat_channel.h"
 #include "app/client_restart.h"
 #include "app/updater.h"
@@ -28,6 +29,7 @@
 #include "render/scene_recorder.h"
 #include "app/addon_manager.h"
 #include "app/addon_requirements.h"
+#include "app/addon_upscaler_policy.h"
 #include "app/addon_suggest.h"
 #include "app/server_finder.h"
 #include "app/ability_bulk.h"
@@ -212,6 +214,10 @@
 #include "app/spell_particles.h"
 #include "app/zone_particles.h"
 #include "app/zone_ahead.h"
+#include "app/login_scene.h"
+#include "app/login_scene_reach.h"
+#include "app/character_look_model.h"
+#include "game/login_scene_camera.h"
 #include "app/zone_prepare.h"
 #include "app/switch_particles.h"
 #include "audio/audio_system.h"
@@ -282,7 +288,8 @@ inline std::string start_upscaler_setting(const ClientOptions& o, const Config& 
     auto setting = c.get_string("display.upscaler", "off");
     for (const auto& [key, value] : o.display_settings)
         if (key == "display.upscaler") setting = value;
-    return setting;
+    // An upscaler the player switched off starts as the renderer's fallback for a missing one (app/addon_upscaler_policy.h).
+    return upscaler_setting_when_on(setting, addon_switches(platform::data_dir(), read_installed_addons(platform::data_dir())));
 }
 
 enum class Screen { Login, Servers, Characters, Create, Loading, InGame };
@@ -348,6 +355,7 @@ public:
         if (!display_.portable()) display_.screenshot_generated(options.screenshot_generated);
         apply_window_icon(window_);
         shader_dir_ = platform::shaders_dir();
+        addon_switches_ = addon_switches(platform::data_dir(), read_installed_addons(platform::data_dir()));
         // A box set's other windows keep their window's mode, size and place per character, never in hailstone.ini
         // (core/config.h set_display_per_character; apply_character_window).
         config_.set_display_per_character(opts_.box_child);
@@ -402,6 +410,7 @@ public:
         // A fresh install with no saved server starts on the one the asset folder's eqhost.txt names.
         const std::filesystem::path eqhost = game_.find_base("eqhost.txt").value_or(std::filesystem::path());
         if (ui::load_login_settings(login_view_, config_, platform::servers_dir(), eqhost)) config_.save(config_path_);
+        login_view_.show_character = config_.get_bool("login.show_character", true);
         bool named_server = !opts_.server.empty() && ui::select_profile_named(login_view_, opts_.server);
         if (!opts_.server.empty() && !named_server)
             log::warn("--server {}: no saved server has this id or name", opts_.server);
@@ -1281,9 +1290,10 @@ public:
                 if (conn_) conn_->ui_message("[debug_hudstats] " + line);
             }
         });
-        // /debug_perfdump: everything the performance window measures of where the time goes, into the log in one go
-        // (app/perf_ui.h perf_report_lines): the renderer, the frame rate and 1% low, the main loop's phases, every
-        // frame section with its slowest frame, and the GPU's passes when timed. Chat says where it went.
+        // /debug_perfdump: everything the performance window measures of where the time goes, into a file in one go
+        // (app/perf_ui.h perf_report_lines, perf_dump_file_name): the renderer, the frame rate and 1% low, the main
+        // loop's phases, every frame section with its slowest frame, the GPU's passes when timed, the zone and what
+        // the renderer holds. Chat and the log say where it went.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perfdump", [this](std::string_view) {
             auto* module = display_.portable();
             auto lines = perf_ui_.report(std::string(choice_.name()),
@@ -1291,9 +1301,40 @@ public:
                                          display_.present_mode(), display_.frame_waits());
             if (module)
                 for (auto& line : present_report_lines(module->take_present_stats())) lines.push_back(std::move(line));
-            for (const auto& line : lines) log::info("/debug_perfdump: {}", line);
+            // What the place is (to compare runs in different zones) and what the renderer holds on the card.
+            if (zone_) {
+                ZoneTraits traits;
+                traits.time_type = time_type_;
+                traits.outdoor = time_type_ == 1 || time_type_ == 2 || time_type_ == 5;
+                traits.modern = lighting_mode_ == render::LightingMode::Modern;
+                if (zone_renderer_) traits.water = zone_renderer_->has_water();
+                else if (portable_zone_) traits.water = portable_zone_->has_water();
+                lines.push_back(zone_traits_line(traits));
+            }
+            ViewTraits view;
+            view.x = camera_.position.x;
+            view.y = camera_.position.y;
+            view.z = camera_.position.z;
+            view.yaw = glm::degrees(camera_.yaw);
+            view.pitch = glm::degrees(camera_.pitch);
+            view.fov_units = camera_.view_fov_units();
+            const auto size = display_.swapchain_extent();
+            view.width = size.width;
+            view.height = size.height;
+            lines.push_back(view_traits_line(view));
+            for (auto& line : memory_report_lines(display_.memory_report())) lines.push_back(std::move(line));
+            // A file of its own under <data>/debug, as /debug_framedump's and /debug_perf_gather's, through the file
+            // thread; the log gets only where it went.
+            std::string text;
+            for (const auto& line : lines) text += line + '\n';
+            const auto file = platform::data_dir() / "debug" /
+                              perf_dump_file_name(module ? module->name() : std::string_view("vulkan"),
+                                                  zone_ ? std::string_view(zone_->name) : std::string_view(),
+                                                  std::chrono::system_clock::now());
+            core::file_writer().replace(file, std::move(text));
+            log::info("/debug_perfdump: {} lines written to {}", lines.size(), path_utf8(file));
             if (conn_)
-                conn_->ui_message(std::format("[debug_perfdump] {} lines written to the log", lines.size()));
+                conn_->ui_message(std::format("[debug_perfdump] {} lines written to {}", lines.size(), path_utf8(file)));
         });
         // /debug_timeday [hour[:minute] | off]: the light and sky drawn at that hour of a 24-hour day, for testing the
         // sun and shadows; the game's clock, /time and the music keep the server's time. Without an argument, or with
@@ -1662,6 +1703,8 @@ private:
     void start_addons();
     void update_addons();
     void addons_login_action(ui::LoginAction action);
+    // Deletes a hand-placed add-on the player asked to remove (app/client_app_addons.cpp).
+    void remove_manual_row(const ui::AddonRowView& row);
     // Find servers (app/client_app_server_index.cpp, docs/server-index.md): the view, from the add-on manager's
     // status as update_addons() has it, and its buttons.
     void update_server_index_view(const AddonsStatus& st);
@@ -1769,6 +1812,10 @@ private:
     // `gpu_reload`: the same zone again after a lost GPU device (recover_device): its weather, missiles in flight
     // and sounds go on, as they would have had the device not been lost.
     void load_zone(const std::string& short_name, bool gpu_reload = false);
+    // load_zone's two long parts, for the login screen's scene, which takes a frame for each: the zone with its
+    // renderers (zone_ is empty when it cannot be loaded), then the character models. False: the device was lost.
+    bool load_zone_scenery(const std::string& short_name, bool gpu_reload);
+    bool load_zone_actors(const std::string& short_name);
     void unload_zone(bool gpu_reload = false);
     // What a load of `zone` is made from now. On the main thread, with a device.
     ZoneInputs zone_inputs(const std::string& zone);
@@ -1795,18 +1842,49 @@ private:
     void load_precipitation();
     // One frame of the falling drops and flakes (game/precipitation.h): after weather_.update.
     void update_precipitation(float dt, float sky_hour);
+    // The characters near the camera that the modern look's drops end at (render/rain_bodies.h), as last drawn; null
+    // with the classic lighting, whose drops are the original's.
+    const render::RainBodies* rain_bodies();
     void update_zone_environment();
     void update_zone_environment_emitters();
     void set_zone_sky_model(std::uint8_t sky);
     void update_zone_post_effects(double now);
     // The scene behind character select and creation (app/client_app_pregame.cpp): CEverQuest::StartNetworkGame's
-    // zone 190 (clz) with the model player (the local player of GameState 1 / 2) at 0, 0 on the floor, noon, and the
+    // zone 190 (clz), or Hailstone's own scene, with the model player (the local player of GameState 1 / 2) at 0, 0
+    // on the floor, the scene's hour (noon in clz), and the
     // EQCamera_User of game/char_select_camera.h. update_pre_game loads it, keeps the model on the character selected
     // or being made and steps the camera; pre_game_scene() says whether the frame draws it.
     void update_pre_game(float dt);
-    bool pre_game_scene() const { return pre_game_loaded_ && pre_game_world_ && (screen_ == Screen::Characters || screen_ == Screen::Create); }
+    bool pre_game_scene() const {
+        return pre_game_loaded_ && pre_game_world_ &&
+               (screen_ == Screen::Characters || screen_ == Screen::Create ||
+                (screen_ == Screen::Login && login_scene_shown_));
+    }
     std::uint32_t pre_game_hidden_id() const { return pre_game_hidden_ ? kModelPlayerId : 0; }
-    void load_pre_game_scene();
+    // The login screen's scene (app/client_app_login_scene.cpp): prepared and loaded through LoginSceneGate, dressed
+    // and framed for the picked character, dropped when the screen, the option or the server changes.
+    void update_login_scene();
+    void prepare_login_scene(const LoginSceneWish& wish);
+    void advance_login_scene_prepare();
+    LoginSceneRequest login_scene_request() const;
+    void take_login_scene_files(LoginSceneFiles files);
+    void load_login_scene();
+    void step_login_scene_load(const LoginSceneWish& wish);
+    void dress_login_scene(const SavedCharacter& character); // the picked row, when the model does not wear it yet
+    void drop_login_scene();
+    void update_login_camera();
+    std::shared_ptr<const assets::CharacterModel> login_scene_model();
+    // The zone candidates for display.select_scene, in order; read only when a scene is wanted.
+    std::vector<std::string> pre_game_scene_zones() const;
+    // Play from the login screen with the scene option on: the loading screen while the login runs (app/login_launch.h).
+    void update_play_launching();
+    void draw_play_loading_screen();
+    void load_pre_game_scene(const std::vector<std::string>& zones);
+    // Its parts after the zone: the light, fog and sky (false: the device was lost), and the model player's world.
+    bool set_pre_game_look();
+    void make_pre_game_world(std::shared_ptr<const game::HeightTables> heights);
+    // The loaded scene's flames and smoke as spheres the login camera keeps out of; fixed once per scene load.
+    void collect_login_scene_obstacles();
     void show_select_model();        // CCharacterListWnd::SelectCharacter's model (SetPlayerAppearanceFromPInfo)
     void sync_create_model();        // the client's own creation screen (no stock CharacterCreation): its choices
     void switch_model_player();      // CharSelect_SwitchPlayerModel's heights, floor and camera
@@ -2016,6 +2094,7 @@ private:
     void remember_window_geometry();
     // Vertical sync, the frame caps and the field of view (apply_settings).
     void apply_frame_options();
+    void apply_vsync(); // display.vsync, or off while a /debug_perf_gather is not held (PerfGather::unheld)
     // The hero's forge filter in force (hailstone.ini display.hero_forge_filter once the Options window has
     // set it, else the character library's, from the shared defaults), and putting the saved one
     // on the zone's character library (client_app_zone.cpp, and as the option changes).
@@ -2118,8 +2197,8 @@ private:
         scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
         scene.upscaler = graphics_at_start_->upscaler;
         // Frame generation (render/frame_gen.h): applied at once (the swapchain is made again); only with a temporal
-        // upscaler, which the device checks.
-        scene.frame_gen = config_.get_bool("display.frame_gen", false);
+        // upscaler, which the device checks. It keeps vertical sync on: off while a measuring run is not to be held.
+        scene.frame_gen = config_.get_bool("display.frame_gen", false) && !perf_gather_.unheld();
         std::string tonemap = config_.get_string("display.tonemap", "auto");
         scene.tonemap = tonemap != "auto" ? render::parse_tonemap(tonemap) : render::automatic_tonemap(lighting_mode_);
         scene.exposure = std::strtof(config_.get_string("display.exposure", "0").c_str(), nullptr);
@@ -2185,12 +2264,13 @@ private:
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
     // The upscalers after the client's: the renderer's own and those installed (render/upscaler_provider.h
-    // upscaler_choices_after_client). The Options window asks every frame it is open, so the folder is listed once and
-    // again only after the add-on manager changed something (update_addons).
+    // upscaler_choices_after_client) and not switched off. The Options window asks every frame it is open, so the
+    // folder is listed once and again only after the add-on manager changed something (update_addons).
     const std::vector<std::string>& upscaler_providers() const {
         if (!upscaler_providers_)
             upscaler_providers_ = render::upscaler_choices_after_client(
-                built_in_upscalers(), render::installed_upscaler_providers(platform::upscalers_dir()));
+                built_in_upscalers(),
+                upscaler_providers_on(render::installed_upscaler_providers(platform::upscalers_dir()), addon_switches_));
         return *upscaler_providers_;
     }
     const std::vector<render::BuiltInUpscaler>& built_in_upscalers() const {
@@ -2199,6 +2279,16 @@ private:
     }
     mutable std::optional<std::vector<render::BuiltInUpscaler>> built_in_upscalers_;
     mutable std::optional<std::vector<std::string>> upscaler_providers_;
+    // The player's switches of every add-on (core/addon_switch.h): read at start and with the add-on list (update_addons).
+    AddonSwitches addon_switches_;
+    // An animation pack folder (animations/<name>) the player switched off: it is not offered and loads nothing.
+    bool animation_pack_switched_off(const std::filesystem::path& folder) const;
+    // The animation packs Options offers: the folders of animations/ that are not switched off, sorted.
+    std::vector<std::string> animation_pack_choices() const;
+    // The scenes of select-scenes/ that are switched on.
+    std::vector<std::string> select_scene_choices() const;
+    // display.animation_packs' packs that are switched on, and the sealed keys of the installed ones, set again.
+    void apply_animation_packs();
     // /face: MQ's heading, degrees clockwise from north.
     void face_degrees(double degrees);
     // /keypress: a key command by name, tapped (0), held (1) or let go (2); false for an unknown name.
@@ -2299,6 +2389,9 @@ private:
     std::unique_ptr<core::WorkerPool> workers_;
     render::Display display_;
     std::unique_ptr<render::PortableZone> portable_zone_;
+    // What a renderer module may let go in the zone in play (rhi::Effects::let_go, render/sun_shadow_need.h
+    // module_let_go), worked out each frame in run().
+    std::uint32_t module_let_go_ = 0;
     std::unique_ptr<render::PortableSky> portable_sky_;
     std::unique_ptr<render::PortableWeather> portable_weather_;
     std::unique_ptr<render::PortableActors> portable_actors_;
@@ -2337,14 +2430,10 @@ private:
     game::NameplateCanvasOwner native_nameplate_owner_ = 0;
     ChatBubbleFeed chat_bubbles_;
     ChatBubbleRenderer chat_bubble_renderer_;
-    struct OverlaySight {
-        std::uint64_t incarnation = 0, checked_ms = 0;
-        std::uint32_t revision = 0;
-        glm::vec3 camera{0.0f}, head{0.0f};
-        bool visible = false;
-    };
+    // Plates' and bubbles' line of sight (app/overlay_sight.h), its rays capped a frame (begun in draw_nameplates).
     std::array<OverlaySight, ChatBubbleFeed::capacity> chat_bubble_sight_{};
     std::array<OverlaySight, 512> plate_sight_{};
+    mutable OverlaySightBudget sight_budget_;
     bool visible_head(OverlaySight& sight, const game::Spawn& spawn, glm::vec3 head, std::uint64_t time) const;
     bool chat_bubble_press_ = false;
     // The scene's draws recorded on the worker threads (render/scene_recorder.h; display.parallel_record), made in
@@ -2575,6 +2664,7 @@ private:
     std::filesystem::path picture_;
     Screen picture_screen_ = Screen::InGame;
     bool picture_behind_ = false; // picture_ goes beneath this frame's screen
+    bool redraw_screen_picture_ = false; // the login scene left after draw_ui: draw the picture again this frame
     std::mt19937 picture_rng_{std::random_device{}()};
     // The window's connection: its own login's, or (step 3d) an attached box's copy (BoxCopies::shown), shared with the
     // copy that feeds it; let go of before the copy goes back to the display's worker.
@@ -2963,6 +3053,7 @@ private:
     std::array<ActiveZonePostEffect, net::kZonePostEffectCount> zone_post_effects_;
     bool weather_flash_ = false; // a lightning strike in this frame's weather steps (the scene fog's flash)
     render::WeatherLook weather_look_;                      // its wet ground, snow and storm light
+    render::RainBodies rain_bodies_;                        // rain_bodies()
     render::HazeBlend haze_blend_;                          // the modern haze, eased between places (zone-in resets)
     render::AmbientProbe ambient_probe_;                    // the zone's baked light round a point (characters, doors)
     render::ProbeBlend probe_blend_;
@@ -3047,6 +3138,8 @@ private:
     const std::vector<ui::FontFace>& font_faces() const;
     mutable std::optional<std::vector<ui::FontFace>> font_faces_;
     void apply_font_face();
+    // The Font Size option (ui.font_size, a percent) for the UI layer's fonts, from the next frame.
+    void apply_font_size();
     // The name plates' font (plate_style_) to the UI's atlas (ui::ImGuiLayer::set_plate_font): its face looked up in
     // font_faces() like the UI's; empty or not found, the UI's font.
     void apply_plate_font();
@@ -3305,9 +3398,41 @@ private:
     float max_camera_distance_ = kMaxCameraDistance;
     render::FlyCamera camera_;
     std::optional<game::WorldState> pre_game_world_; // the model player's world (one spawn, kModelPlayerId)
-    bool pre_game_loaded_ = false;                   // clz is the loaded zone
-    bool pre_game_failed_ = false;                   // clz did not load: not tried again until the next connection
+    bool pre_game_loaded_ = false;                   // the select scene is the loaded zone
+    float pre_game_hour_ = 12.0f;                    // its time of day (assets::ZoneSceneLook)
+    bool select_scene_changed_ = false;              // display.select_scene was: update_pre_game loads it
+    bool pre_game_failed_ = false;                   // it did not load: not tried again until the next connection
     bool pre_game_hidden_ = true;                    // no character selected: the actor hidden (OnProcessFrame)
+    // The login screen's scene: its preparing thread and gate, what it owns, and the picked row's parsed look.
+    LoginScenePrep login_scene_prep_;
+    LoginSceneGate login_scene_gate_;
+    std::vector<std::string> login_scene_zones_; // the scene candidates of the current preparation
+    std::size_t login_scene_zone_ = 0;           // the candidate zone_ahead_ holds, or last failed
+    bool login_scene_zone_pending_ = false;      // the candidate still has to start on zone_ahead_
+    bool login_scene_prep_pending_ = false;      // login_scene_prep_ still has to start
+    std::optional<std::filesystem::path> login_scene_overlay_; // the picked server's assets folder
+    bool login_scene_preparing_ = false;         // between Prepare and Load/Drop
+    bool login_scene_zone_ahead_ = false;   // its scene is being prepared by zone_ahead_
+    bool login_scene_loaded_ = false;       // its scene zone is loaded
+    bool login_scene_shown_ = false;        // the gate says it is drawn behind the card
+    bool login_scene_loading_ = false;      // the zone load or unload is ours: the login music stays
+    // The gate's Load was handed out and not yet answered: what the next frame makes of it (step_login_scene_load).
+    enum class LoginSceneLoad : std::uint8_t { None, Zone, Actors, Look, Character };
+    LoginSceneLoad login_scene_load_ = LoginSceneLoad::None;
+    std::shared_ptr<const game::HeightTables> login_scene_heights_; // for the load's last step
+    float login_scene_load_ms_ = 0.0f, login_scene_load_worst_ms_ = 0.0f; // its steps on this thread: all, the longest
+    std::string login_scene_dressed_;       // the row and look the model shows ("" nothing yet)
+    int login_scene_look_row_ = -2;
+    std::string login_scene_look_text_;
+    std::optional<CharacterLook> login_scene_look_;
+    // The standing pose's reach, found only when the character, look or model changes.
+    std::optional<LoginSceneReach> login_scene_reach_;
+    std::string login_scene_reach_key_;
+    std::shared_ptr<const assets::CharacterModel> login_scene_reach_model_;
+    std::vector<game::SceneObstacle> login_scene_obstacles_; // the scene's flames and smoke (collect_login_scene_obstacles)
+    bool play_launching_ = false;           // Play with the option on: the loading screen stands in for the login screens
+    bool play_world_missing_ = false;       // Play's world was not on the login server's list
+    bool play_refused_ = false;             // the login server refused Play's world; its message waits
     game::UserCamera pre_game_camera_;
     double pre_game_step_ = 0.0;                     // the 50 ms camera step's clock
     float pre_game_saved_fov_ = 0.0f;                // the in-game camera's field of view, put back after

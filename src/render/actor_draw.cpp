@@ -116,7 +116,8 @@ bool actor_seat_rider(const ActorDraw& mount, ActorDraw& rider, const game::Heig
     // included; its own actor scale and location are not used.
     rider.parent = at;
     // An EQG rider's ROOT_BONE keys are lowered by its moddat.ini ROffset in its model units (the animation loader,
-    // 0x1003cd55), so the drop is in the bone's frame too: model_z_offset gives it in the world for a standing actor.
+    // 0x1003cd55), so the drop is in the bone's frame too: actor_model_z_offset gives it in the world for a standing
+    // actor.
     if (rider.model->eqg)
         rider.parent =
             at * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, actor_model_z_offset(*rider.model, 1.0f, tables)));

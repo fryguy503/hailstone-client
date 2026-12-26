@@ -91,6 +91,9 @@ public:
         std::filesystem::path path;
     };
     void set_overlay_links(std::vector<OverlayLink> links);
+    // Takes the overlay, its links and its filter of `from`: a copy of this one that had them set on another thread,
+    // where the walk of the folder and the merging happen. The other layers stay this one's.
+    void take_overlay(const GameDir& from);
     // The merged index as an opaque token: a holder that finds another one here later knows the files may have changed
     // (a layer or rule set, a rescan). Copies share it.
     std::shared_ptr<const void> files_token() const { return index(); }

@@ -220,11 +220,6 @@ std::vector<ResumeTarget> ResumeEngine::rotation_targets() const {
     return out;
 }
 
-std::optional<ResumeEngine::Clock::time_point> ResumeEngine::next_at() const {
-    if (!run_ || run_->attempt || run_->recovering || run_->late_wait) return std::nullopt;
-    return run_->next;
-}
-
 std::optional<ResumeAttempt> ResumeEngine::next_attempt(Clock::time_point now) {
     if (!run_ || run_->attempt || run_->recovering || run_->late_wait || now < run_->next) return std::nullopt;
     ResumeAttempt a;

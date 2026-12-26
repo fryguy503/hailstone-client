@@ -8,6 +8,7 @@
 
 #include "assets/model.h"
 #include "assets/texture.h"
+#include "core/frame_sections.h"
 #include "render/culling.h"
 #include "render/material_state.h"
 #include "render/scene_lighting.h"
@@ -263,6 +264,8 @@ void PointShadowTouched::add(std::uint32_t face, const glm::vec3& lo, const glm:
 }
 
 std::vector<float> point_shadow_occluder(std::span<const std::byte> texels, std::uint32_t size, bool d16) {
+    // On the frame's thread with either renderer, a cube a few frames after it is drawn: its own section, to see it.
+    const core::frame_sections::Timed timed("light shadow occluder");
     const std::size_t texel_bytes = d16 ? sizeof(std::uint16_t) : sizeof(float);
     const std::size_t face_texels = std::size_t{size} * size;
     if (size == 0 || size % kPointShadowOccluderCells != 0 ||
@@ -271,19 +274,36 @@ std::vector<float> point_shadow_occluder(std::span<const std::byte> texels, std:
     constexpr float kUnorm16 = 65535.0f;
     const std::uint32_t per_cell = size / kPointShadowOccluderCells;
     std::vector<float> out(kPointShadowOccluderSize, 0.0f);
+    if (d16) {
+        // The farthest of each cell's 16-bit depths as they are (none is not a number), turned to [0, 1] once a cell:
+        // the same floats as each texel's, since the turning keeps their order. A row is copied out whole and
+        // compared as integers, which the compiler can do many at a time; a texel at a time this took milliseconds
+        // for a cube of 512 texels a side.
+        std::vector<std::uint16_t> cells(kPointShadowOccluderSize, 0);
+        std::vector<std::uint16_t> row(size);
+        for (std::size_t face = 0; face < kPointShadowFaces; ++face)
+            for (std::uint32_t y = 0; y < size; ++y) {
+                std::memcpy(row.data(), texels.data() + (face * face_texels + std::size_t{y} * size) * texel_bytes,
+                            std::size_t{size} * texel_bytes);
+                std::uint16_t* cell =
+                    cells.data() + (face * kPointShadowOccluderCells + y / per_cell) * kPointShadowOccluderCells;
+                const std::uint16_t* texel = row.data();
+                for (std::uint32_t c = 0; c < kPointShadowOccluderCells; ++c, texel += per_cell) {
+                    std::uint16_t farthest = cell[c];
+                    for (std::uint32_t k = 0; k < per_cell; ++k) farthest = std::max(farthest, texel[k]);
+                    cell[c] = farthest;
+                }
+            }
+        for (std::size_t i = 0; i < cells.size(); ++i) out[i] = static_cast<float>(cells[i]) / kUnorm16;
+        return out;
+    }
     for (std::size_t face = 0; face < kPointShadowFaces; ++face) {
         for (std::uint32_t y = 0; y < size; ++y) {
             float* row = out.data() + (face * kPointShadowOccluderCells + y / per_cell) * kPointShadowOccluderCells;
             const std::byte* src = texels.data() + (face * face_texels + std::size_t{y} * size) * texel_bytes;
             for (std::uint32_t x = 0; x < size; ++x) {
                 float depth = 0.0f;
-                if (d16) {
-                    std::uint16_t value = 0;
-                    std::memcpy(&value, src + std::size_t{x} * texel_bytes, sizeof(value));
-                    depth = static_cast<float>(value) / kUnorm16;
-                } else {
-                    std::memcpy(&depth, src + std::size_t{x} * texel_bytes, sizeof(depth));
-                }
+                std::memcpy(&depth, src + std::size_t{x} * texel_bytes, sizeof(depth));
                 // A texel that is not a number hides nothing.
                 if (std::isnan(depth)) depth = std::numeric_limits<float>::infinity();
                 float& cell = row[x / per_cell];

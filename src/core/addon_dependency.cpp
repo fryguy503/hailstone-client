@@ -67,6 +67,7 @@ std::optional<AddonDependencyProblem> addon_dependency_unmet(const AddonDependen
     if (!n) return AddonDependencyProblem::Missing;
     if (dep.min_version && (!n->version || compare_versions(*n->version, *dep.min_version) < 0))
         return AddonDependencyProblem::TooOld;
+    if (n->switched_off) return AddonDependencyProblem::SwitchedOff;
     return std::nullopt;
 }
 
@@ -77,6 +78,7 @@ std::string addon_unmet_text(const AddonDependency& dep, AddonDependencyProblem 
     case AddonDependencyProblem::TooOld: return "needs " + wanted;
     case AddonDependencyProblem::NotRunning: return "needs " + dep.name + ", which is not running";
     case AddonDependencyProblem::Cycle: return "names itself";
+    case AddonDependencyProblem::SwitchedOff: return "needs " + dep.name + ", which is switched off in Add-ons";
     }
     return "needs " + wanted;
 }

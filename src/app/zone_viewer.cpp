@@ -17,6 +17,7 @@
 #include <system_error>
 #include <vector>
 
+#include "app/drawn_actors.h"
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
 #include "app/light_tweaks.h"
@@ -471,9 +472,13 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 spells->append(draws, vp, camera.view(), opts.modern);
             }
             if (weather_renderer) {
+                render::RainBodies bodies;
+                if (crowd && crowd->actors && opts.modern)
+                    collect_rain_bodies(crowd->world, PortableDrawnActors(*crowd->actors), camera.position, 0, bodies);
                 weather_renderer->append(draws, vp, camera.position, camera.forward(),
                                          2.0f / (static_cast<float>(width) * proj[0][0]), weather.particles(), 1.0f,
-                                         opts.modern ? render::kModernPrecipitation : render::kClassicPrecipitation);
+                                         opts.modern ? render::kModernPrecipitation : render::kClassicPrecipitation,
+                                         &bodies);
             }
             if (opts.modern) {
                 auto day = render::daylight(sky_hour, outdoor, phase, blood);

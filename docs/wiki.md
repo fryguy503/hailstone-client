@@ -20,6 +20,8 @@ and the footer says where to edit.
   left alone.
 
 A new document needs a line in `PAGES` (its section and page name); `--check` fails until it has one.
+`tools/check_doc_headings.py` checks that quoted section names after a document mention name a heading or bold point
+of that document, and that markdown `#anchor` links name a heading that exists.
 
 ## Publishing
 

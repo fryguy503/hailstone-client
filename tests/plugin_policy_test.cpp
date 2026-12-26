@@ -35,6 +35,21 @@ TEST_CASE("hailstone.cfg: shipped templates leave player code disabled and ident
     }
 }
 
+TEST_CASE("policy: the far-reaching caps are the five that speak for the player, read packets, change the client's rules, the login and the network") {
+    // The add-on screen sets these apart (strongCaps in the login view). Nothing else is far-reaching: reading the
+    // game, drawing and the rest stay in the plain list.
+    CHECK(plugin::kFarReachingCaps == (plugin::kCapChat | plugin::kCapPackets | plugin::kCapExtend | plugin::kCapLogin |
+                                       plugin::kCapNet));
+    CHECK((plugin::kFarReachingCaps & plugin::kCapRead) == 0);
+    CHECK((plugin::kFarReachingCaps & plugin::kCapUi) == 0);
+    CHECK((plugin::kFarReachingCaps & plugin::kCapEvents) == 0);
+    CHECK((plugin::kFarReachingCaps & plugin::kCapActions) == 0);
+    CHECK((plugin::kFarReachingCaps & plugin::kCapWeb) == 0);
+    CHECK((plugin::parse_caps("chat") & plugin::kFarReachingCaps) == plugin::kCapChat);
+    CHECK((plugin::parse_caps("read") & plugin::kFarReachingCaps) == 0);
+    CHECK((plugin::parse_caps("ui") & plugin::kFarReachingCaps) == 0);
+}
+
 TEST_CASE("hailstone.cfg: TLO rules apply by case-insensitive root name") {
     CHECK(plugin::Rules{}.tlos.allowed("Spawn"));
     CHECK(plugin::parse_server_cfg("[tlos]\n").tlos.allowed("Unlisted"));

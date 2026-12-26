@@ -303,8 +303,7 @@ VkExtent2D at_most_upscaled(VkExtent2D scene, VkExtent2D view, float most) {
 }
 
 VkExtent2D shafts_extent(VkExtent2D scene) {
-    constexpr std::uint32_t kBlock = 4; // the depth texels a side under one texel (shaders/sky_cover.frag)
-    return {std::max(1u, scene.width / kBlock), std::max(1u, scene.height / kBlock)};
+    return {shafts_side(scene.width), shafts_side(scene.height)};
 }
 
 VkPipelineRenderingCreateInfo VkContext::zone_light_rendering() const {
@@ -2571,6 +2570,40 @@ std::vector<VkContext::HeapUse> VkContext::heap_use() const {
                        b.statistics.allocationBytes, b.statistics.allocationCount});
     }
     return out;
+}
+
+MemoryReport VkContext::memory_report() const {
+    MemoryReport report;
+    report.heaps = heap_use();
+    report.budget_known = caps().memory_budget;
+    if (!allocator_) return report;
+    const auto size = [&](VmaAllocation allocation) -> std::uint64_t {
+        if (!allocation) return 0;
+        VmaAllocationInfo info{};
+        vmaGetAllocationInfo(allocator_, allocation, &info);
+        return info.size;
+    };
+    report.items.push_back({"sun shadow map", size(shadow_alloc_)});
+    report.items.push_back({"lamp shadow map", size(point_alloc_)});
+    report.items.push_back({"opaque colour copy", size(water_color_.alloc)});
+    report.items.push_back({"opaque depth copy", size(water_depth_.alloc)});
+    // What VMA's blocks on the card hold, and what lies in them: the difference is kept and unused (a block goes back
+    // only when nothing lies in it, kMemoryBlockBytes).
+    const VkPhysicalDeviceMemoryProperties* memory = nullptr;
+    vmaGetMemoryProperties(allocator_, &memory);
+    if (!memory) return report;
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(allocator_, budgets.data());
+    std::uint64_t blocks = 0, used = 0;
+    for (std::uint32_t h = 0; h < memory->memoryHeapCount; ++h)
+        if (memory->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            blocks += budgets[h].statistics.blockBytes;
+            used += budgets[h].statistics.allocationBytes;
+        }
+    report.items.push_back({"allocator blocks on the card", blocks});
+    report.items.push_back({"in use in them", used});
+    report.items.push_back({"kept unused", blocks > used ? blocks - used : 0});
+    return report;
 }
 
 void VkContext::finish_readback(Readback& shot, bool save) noexcept {

@@ -12,6 +12,12 @@ cbuffer Draw : register(b0) {
 }
 Texture2D<float4> tex : register(t0);
 SamplerState repeatSampler : register(s0);
+// shaders/scene_clip.glsl's, for this file's constants.
+float4 sceneClip(float4 p) {
+    float4 clip = mul(transform, p);
+    clip.z = clip.w - dot(transform[3] - transform[2], p);
+    return clip;
+}
 struct Pixel {
     float4 position : SV_Position;
     float2 uv : TEXCOORD;
@@ -19,7 +25,7 @@ struct Pixel {
 };
 Pixel vertex(float3 position : POSITION, float2 uv : TEXCOORD, float4 color : COLOR, float4 normalSky : NORMAL) {
     Pixel result;
-    result.position = mul(transform, float4(position, 1.0));
+    result.position = sceneClip(float4(position, 1.0));
     result.uv = uv;
     float n = dot(normalSky.xyz, float3(ambient.w, special.w, bounce.w));
     float3 sky = ambient.rgb + bounce.rgb * max(n, 0.0) + directional.rgb * max(-n, 0.0);
@@ -131,7 +137,7 @@ struct SurfacePixel {
 SurfacePixel surfaceVertex(float3 position : POSITION, float2 uv : TEXCOORD, float4 color : COLOR,
                            float4 normalSky : NORMAL) {
     SurfacePixel result;
-    result.position = mul(transform, float4(position, 1.0));
+    result.position = sceneClip(float4(position, 1.0));
     result.uv = uv;
     result.world = position;
     result.normalSky = normalSky;

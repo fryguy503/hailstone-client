@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/addon_catalog_cache.h"
 #include "app/addon_install.h"
 #include "app/server_management_view.h"
 #include "core/addon_index.h"
@@ -94,6 +95,8 @@ struct AddonOffer {
     std::uint32_t caps = 0;    // what it asks for
     std::string installed_version; // "" a new add-on; else this replaces that version
     bool older = false;        // older than the installed version: install_offer needs older_ok
+    std::uint32_t new_caps = 0; // what it asks for beyond the installed version's (0 a new add-on)
+    std::vector<std::string> modified; // the installed version's files the player changed: installing replaces them
     std::string blocked;       // why it cannot be installed ("" it can)
     bool suggested = false;    // opened from a suggestion (docs/addons.md "Suggested add-ons")
     std::vector<AddonOfferNeed> needs; // its requires and wants
@@ -151,6 +154,7 @@ struct AddonsStatus {
     std::string message;              // the last thing that happened, for the player
     bool message_error = false;
     std::uint32_t message_serial = 0; // changes with each message (the same words may come twice)
+    std::uint32_t looking_serial = 0; // the message_serial of the last "Looking at ..."
     std::vector<AddonStatus> addons;  // installed (and being installed), by name
     std::uint32_t serial = 0;         // changes with installed.txt (the ceilings change with it)
     std::optional<AddonIndex> index;  // the add-on index, fetched or cached (nullopt: none yet)
@@ -164,6 +168,8 @@ struct AddonsStatus {
     std::optional<ServerIndex> server_index;
     bool server_index_fetching = false;
     std::string server_index_error;
+    // The message is "Looking at ..." and that is over (its card is there): it is not shown any more.
+    bool looking_done() const { return !inspecting && message_serial != 0 && message_serial == looking_serial; }
 };
 
 class AddonManager {
@@ -228,6 +234,9 @@ public:
     // cannot start (being downloaded, files moving); the outcome is said in status().message.
     bool start_install();
     bool start_remove(std::string name, std::string* error);
+    // Deletes a folder remove_manual_addon moved aside (addons/new/.deleted-<n>), on the mover thread: a big one never
+    // holds up a frame. `name` is for the message when some of it stays. false when files move already.
+    bool start_delete(std::filesystem::path work, std::string name);
     bool moving() const;
     void wait_moves(); // until the mover is done
 
@@ -270,10 +279,45 @@ private:
     void set_row(const AddonStatus& s);
     void set_row_locked(const AddonStatus& s); // under mutex_
     std::optional<std::string> fetch_text(const std::string& url, std::string* error,
-                                          std::uint64_t max_bytes = kMaxFetchedText);
+                                          std::uint64_t max_bytes = kMaxFetchedText,
+                                          bool* unreachable = nullptr);
     static constexpr std::uint64_t kMaxFetchedText = 64 * 1024; // a manifest, the add-on index
-    // The manifest of a source: the first of its addresses that answers, checked; nullopt with *error.
-    std::optional<std::pair<AddonManifest, std::string>> fetch_manifest(std::string_view source, std::string* error);
+    // One manifest fetched afresh: its parsed form and raw text, or why not (unreachable: no answer or an HTTP
+    // error other than 404, so a kept manifest may stay).
+    struct FetchedManifest {
+        std::optional<std::pair<AddonManifest, std::string>> got; // the manifest and the address that answered
+        std::string text;        // the raw manifest (when got)
+        std::string error;       // why not (when !got)
+        bool unreachable = false; // no answer or an HTTP error other than 404
+    };
+    struct KeptManifest {
+        std::string raw;
+        AddonManifest manifest;
+    };
+    struct CatalogMerge {
+        std::vector<AddonCatalogEntry> catalog;
+        std::vector<AddonCatalogRecord> records;
+    };
+    // The manifest of a source: the first of its addresses that answers, checked; got nullopt with error.
+    FetchedManifest fetch_manifest(std::string_view source);
+    // The store's entry for an index add-on with its worlds (no manifest yet).
+    AddonCatalogEntry catalog_entry_for(const AddonIndex& index, const AddonIndexAddon& a) const;
+    // Applies a parsed manifest to a store entry, held to the index's name and key; true when it is kept.
+    bool set_catalog_manifest(AddonCatalogEntry& entry, AddonManifest manifest) const;
+    // The store's entry from a kept manifest (the same check as a fetched one).
+    AddonCatalogEntry kept_catalog_entry(const AddonIndex& index, const AddonIndexAddon& a, const KeptManifest& kept) const;
+    // The final list and the cache records from the kept manifests and the fetched ones (in index order).
+    CatalogMerge merge_catalog(const AddonIndex& index, const std::vector<std::optional<KeptManifest>>& kept,
+                               const std::vector<std::size_t>& todo,
+                               const std::vector<FetchedManifest>& results) const;
+    // Sets the published store list (browsed, not browsing), with an error for an empty list.
+    void publish_catalog(std::vector<AddonCatalogEntry> catalog, std::string error = {});
+    // The kept manifest matching an index add-on, when it parses and passes the index's name and key checks.
+    std::optional<AddonManifest> kept_catalog_manifest(const AddonIndexAddon& a, std::string* raw = nullptr) const;
+    void load_catalog_cache();
+    void save_catalog_cache();
+    void run_browse(bool again);
+    void update_catalog_from_inspect(std::string_view source, const AddonManifest& manifest, std::string_view raw);
     // What is wrong with a manifest whatever it is for ("" nothing): the client's version, the platform, the
     // capabilities, the signature rules.
     std::string manifest_problem(const AddonManifest& m, std::uint32_t* caps) const;
@@ -287,7 +331,8 @@ private:
         std::uint32_t caps = 0;
         std::string version;
     };
-    int check_one(const InstalledAddon& a, const std::optional<Approval>& approved);
+    int check_one(const InstalledAddon& a, const std::optional<Approval>& approved,
+                  const FetchedManifest* prefetched = nullptr, std::string_view prefetched_source = {});
     void reload_rows();
     void inspect_card(std::string link, std::optional<AddonExpect> expect, std::string needed_by,
                       bool for_server = false, bool after_host = false);
@@ -328,6 +373,12 @@ private:
     std::thread worker_;
     std::thread mover_;            // start_install, start_remove: joined by the next one, wait_moves and the destructor
     std::condition_variable moved_; // status_.moving turned false
+    // The store's kept manifests (addons/catalog.txt): read and written on the worker only; catalog_job_ is under
+    // mutex_ so a second browse() starts no second fetch while one runs.
+    std::vector<AddonCatalogRecord> catalog_cache_;
+    std::optional<std::int64_t> catalog_fetched_;
+    bool catalog_loaded_ = false;
+    bool catalog_job_ = false;
 };
 
 // The scripts and plugins a server sent (its servers/<profile>/scripts and plugins, as its last login recorded
@@ -348,6 +399,8 @@ struct ManualAddon {
     std::string name;
     AddonKind kind = AddonKind::Script;
     std::filesystem::path path; // the file, or its folder
+    std::string keep{};         // why it cannot be removed ("" it can): mark_manual_removal
+    std::string warning{};      // the Remove question's text ("" when keep is set): mark_manual_removal
 };
 std::vector<ManualAddon> manual_addons(const std::vector<std::filesystem::path>& dirs,
                                        const std::vector<InstalledAddon>& installed);

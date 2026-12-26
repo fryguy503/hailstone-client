@@ -33,14 +33,15 @@ void Renderer::image(Target& target, GLsizei w, GLsizei h, GLenum format) {
         gl.GenTextures(1, &target.texture);
     }
     const bool counts = format == GL_R32UI, exact = counts || format == GL_R32F;
-    const bool half = format == GL_RGBA16F;
+    const bool half = format == GL_RGBA16F || format == GL_R16F;
+    const bool single = exact || format == GL_R16F || format == GL_R8;
     gl.BindTexture(GL_TEXTURE_2D, target.texture);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, exact ? GL_NEAREST : GL_LINEAR);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, exact ? GL_NEAREST : GL_LINEAR);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), w, h, 0,
-                  counts ? GL_RED_INTEGER : exact ? GL_RED : format == GL_RG8 ? GL_RG : GL_RGBA,
+                  counts ? GL_RED_INTEGER : single ? GL_RED : format == GL_RG8 ? GL_RG : GL_RGBA,
                   counts ? GL_UNSIGNED_INT : exact || half ? GL_FLOAT : GL_UNSIGNED_BYTE, nullptr);
     gl.BindTexture(GL_TEXTURE_2D, 0);
     gl.BindFramebuffer(GL_FRAMEBUFFER, target.fbo);
@@ -105,7 +106,7 @@ void Renderer::prepare_post() {
     if (filters[Finish]) return;
     filters[DepthCopy] = filter_program(HAILSTONE_SHARED_FILTER HAILSTONE_REVERSE_SHADER, {"scene_depth"});
     filters[Finish] = filter_program(HAILSTONE_SHARED_FILTER HAILSTONE_POST_SHADER,
-                                     {"scene", "ao_map", "depth_map", "bloom_map"});
+                                     {"scene", "ao_map", "depth_map", "bloom_map", "shafts_map"});
     const auto pixel = [&](GLuint& map, GLenum format, GLenum layout, GLenum type, const void* data) {
         gl.GenTextures(1, &map);
         gl.BindTexture(GL_TEXTURE_2D, map);
@@ -229,6 +230,24 @@ void Renderer::finish_scene(const Frame& frame, std::uint32_t smaa) {
         bloom = images[Bloom0].texture;
     }
 
+    // The sun shafts at a quarter of the scene's size on each side, as VkContext::draw_sun_shafts.
+    GLuint shafts = blank;
+    if (render::sun_shafts_run(p.sun[2])) {
+        if (!filters[SkyCover]) {
+            filters[SkyCover] = filter_program(HAILSTONE_SHARED_FILTER HAILSTONE_SKY_COVER_SHADER, {"depth_map"});
+            filters[SunShafts] = filter_program(HAILSTONE_SHARED_FILTER HAILSTONE_SUN_SHAFTS_SHADER, {"cover"});
+        }
+        const auto side = [](GLsizei scene_side) {
+            return static_cast<GLsizei>(render::shafts_side(static_cast<std::uint32_t>(scene_side)));
+        };
+        image(images[CoverMap], side(view_w), side(view_h), GL_R8);
+        image(images[ShaftsMap], side(view_w), side(view_h), GL_R16F);
+        const float sun[4]{p.sun[0], p.sun[1], static_cast<float>(view_w) / static_cast<float>(view_h), 0};
+        run_filter(filters[SkyCover], images[CoverMap], nullptr, 0, {depth_map});
+        run_filter(filters[SunShafts], images[ShaftsMap], sun, sizeof(sun), {images[CoverMap].texture});
+        shafts = images[ShaftsMap].texture;
+    }
+
     const Effects& fx = *frame.effects;
     const bool filtered = scene_filtered(fx);
     const Target output{framebuffer, 0, 0, width, height}; // the scene's size too, unless filtered
@@ -237,7 +256,7 @@ void Renderer::finish_scene(const Frame& frame, std::uint32_t smaa) {
     push.frame = frames;
     if (filtered) push.flags &= ~4u; // the dither goes on after the upscale (upscale_scene)
     run_filter(filters[Finish], smaa || filtered ? images[Graded] : output, &push, offsetof(PostParams, ao),
-               {scene.texture, occlusion, depth_map, bloom});
+               {scene.texture, occlusion, depth_map, bloom, shafts});
     if (!smaa) {
         if (filtered) upscale_scene(fx, images[Graded].texture);
         return;

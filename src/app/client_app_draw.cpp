@@ -1,5 +1,6 @@
 // ClientApp: Text overlay, nameplates and the Lua UI host glue.
 
+#include "app/nameplate_module.h"
 #include "app/client_app_internal.h"
 #include "ui/scene_services.h"
 #include "app/nameplate_layer.h"
@@ -110,13 +111,14 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
 void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& scene_view_proj,
                                 render::Extent extent, float far_plane, float dt, double seconds) {
     plate_hits_.clear();
+    sight_budget_.begin(); // the frame's rays for the plates and then the bubbles (app/overlay_sight.h)
     if (!conn_) return;
     ImDrawList* dl = ui_.world_draw_list();
     // The 3D view's pixels to its place in the window (/viewport).
     float sx = view_area_.w / static_cast<float>(extent.width), sy = view_area_.h / static_cast<float>(extent.height);
     dl->PushClipRect(ImVec2(view_area_.x, view_area_.y), ImVec2(view_area_.x + view_area_.w, view_area_.y + view_area_.h));
     const auto& world = conn_->world();
-    const auto sight_time = display_.portable() ? static_cast<std::uint64_t>(net::GameConnection::now_ms()) : 0;
+    const auto sight_time = static_cast<std::uint64_t>(net::GameConnection::now_ms());
     // The leadership marks (game::name_sprite_with_marks).
     game::NameSpriteMarks marks;
     {
@@ -134,7 +136,8 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // scene is nearer, pixel by pixel (app/nameplate_layer.h); without the pipeline (a missing shader) it is drawn
     // plain.
     if (!plate_layer_) {
-        if (display_.portable()) plate_layer_ = std::make_unique<NameplateLayer>();
+        if (auto* module = display_.portable())
+            plate_layer_ = module->depth_tests_plates() ? make_module_nameplates() : std::make_unique<NameplateLayer>();
         else {
             auto& ctx = render::SceneBindings::context(display_);
             plate_layer_ = ctx.services().ui().nameplates(ctx, shader_dir_);
@@ -203,8 +206,10 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         if (!std::isfinite(clip.w) || clip.w <= 0.1f) continue;
         glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
         if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) || std::abs(ndc.x) > 1.0f || std::abs(ndc.y) > 1.0f) continue;
-        // UI-only nameplates do not have access to the depth buffer.
-        if (display_.portable() && game::plate_hidden_by_scene(id == world.target_id, target_plate_through_walls_) &&
+        // Plates the layer cannot test against the scene's depth (a module without rhi::kDepthTestsPlates) are hidden
+        // by their line of sight instead.
+        if (!plate_layer_->tests_depth() &&
+            game::plate_hidden_by_scene(id == world.target_id, target_plate_through_walls_) &&
             !visible_head(plate_sight_[id % plate_sight_.size()], s, head, sight_time)) continue;
         float px = view_area_.x + (ndc.x * 0.5f + 0.5f) * static_cast<float>(extent.width) * sx;
         float py = view_area_.y + (0.5f - ndc.y * 0.5f) * static_cast<float>(extent.height) * sy;
@@ -562,6 +567,7 @@ bool ClientApp::sync_armor_dye_preview(PreviewSlot& slot) {
 
 void ClientApp::update_ui_host() {
     UiHost& h = ui_host_;
+    update_play_launching();
     h.conn = conn_.get();
     h.real_fps = perf_ui_.real_fps();
     h.real_frame_ms = perf_ui_.real_frame_ms();
@@ -709,8 +715,8 @@ void ClientApp::update_ui_host() {
     h.in_game = screen_ == Screen::InGame && player_ready_ && conn_;
     h.ui_ready = h.in_game || screen_ == Screen::Characters;
     h.game_state = h.in_game ? 5 : screen_ == Screen::Characters ? 1 : screen_ == Screen::Create ? 2 : 0;
-    h.server_select = screen_ == Screen::Servers ? &server_view_ : nullptr;
-    h.login = screen_ == Screen::Login ? &login_view_ : nullptr;
+    h.server_select = screen_ == Screen::Servers && !play_launching_ ? &server_view_ : nullptr;
+    h.login = screen_ == Screen::Login && !play_launching_ ? &login_view_ : nullptr;
     h.char_select = screen_ == Screen::Characters ? &char_view_ : nullptr;
     h.char_create_view = screen_ == Screen::Create ? &create_view_ : nullptr;
     h.login_server = screen_ == Screen::Servers || screen_ == Screen::Characters ? server_profile_.name : std::string();

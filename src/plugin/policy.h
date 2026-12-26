@@ -45,6 +45,11 @@ enum Cap : std::uint32_t {
     kCapAll = (1u << 13) - 1,
 };
 
+// The capabilities that reach past an add-on's own work: speaking for the player, raw packets, the client's rules, the
+// login before the zone-in and the network. The add-on screens (ui/modern/login.lua) warn about these before one is
+// granted, and list them apart from the rest (strongCaps, docs/addons.md "Finding add-ons").
+inline constexpr std::uint32_t kFarReachingCaps = kCapChat | kCapPackets | kCapExtend | kCapLogin | kCapNet;
+
 // "read,commands,..." / the bits for such a list ("all" for every bit); parse_caps ignores unknown words.
 std::string caps_text(std::uint32_t caps);
 std::uint32_t parse_caps(std::string_view text);

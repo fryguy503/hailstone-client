@@ -125,7 +125,6 @@ public:
     std::string status() const;
     float progress() const;
     std::uint32_t pieces() const { return transfer_ ? transfer_->pieces : 0; }
-    std::uint32_t pieces_received() const { return received_; }
     // Pieces asked for and not yet here (tests: never above kWindow).
     std::uint32_t outstanding() const { return asked_ - received_; }
 

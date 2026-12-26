@@ -132,6 +132,8 @@ vec3 blade_at(float sec, vec3 root, float height, float lean_turn, float lean, f
 
 }
 
+#include "scene_clip.glsl"
+
 void main() {
     int pieces = max(int(pc.lod.y + 0.5), 1);
     int per_blade = (pieces - 1) * 6 + 3;
@@ -276,5 +278,5 @@ void main() {
     } else {
         v_light = frame.classic.rgb;
     }
-    gl_Position = pc.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(pc.view_proj, vec4(p, 1.0));
 }

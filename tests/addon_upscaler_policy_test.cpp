@@ -85,3 +85,17 @@ TEST_CASE("server add-on upscalers: a hand-put provider has no repository for a 
     CHECK(addon_upscaler_problem(rules, {}, "excluded", {}).find("does not allow") != std::string::npos);
     CHECK(addon_upscaler_problem(rules, {}, "", {}).empty());
 }
+
+TEST_CASE("server add-on upscalers: a required one the player switched off names the switch") {
+    test::ScratchDir dir("addon-upscaler-off");
+    AddonRegistry registry;
+    registry.addons.push_back(upscaler_record(dir.path()));
+    registry.addons.back().switched_off = true;
+    plugin::AddonRules rules;
+    rules.enabled = true;
+    rules.required = {"owner/hailstone-xess"};
+    const auto problem = addon_upscaler_problem(rules, registry, "", {});
+    CHECK(problem.find("'xess' upscaler, which is switched off in Add-ons") != std::string::npos);
+    CHECK(problem.find("Graphics") != std::string::npos);
+    CHECK(problem.find("Select it") == std::string::npos);
+}

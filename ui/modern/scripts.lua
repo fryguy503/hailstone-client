@@ -109,7 +109,8 @@ local function drawWindow(x, y, w, h, s)
     ui.EndTable()
   end
   if #list == 0 then
-    colored(C.muted, "No scripts found. Put <name>.lua or <name>/init.lua in a script folder, or install one with")
+    colored(C.muted, "No scripts found, or all are switched off in Add-ons.")
+    colored(C.muted, "Put <name>.lua or <name>/init.lua in a script folder, or install one with")
     colored(C.muted, "the add-on manager on the login screen.")
   elseif shown == 0 then
     colored(C.muted, "No script matches.")

@@ -178,9 +178,12 @@ int ClientApp::run() {
         // The frame cap (display.max_fps, --max-fps), and display.background_fps while another window has the focus:
         // below 30 there, the loop runs on at 30 a second and draws only some frames, or none (app/frame_pace.h). A
         // minimised window runs at 30 a second whatever the settings say: nothing can be drawn.
-        // Auto: just under the refresh rate of the display the window is on now (auto_frame_cap).
+        // Auto: just under the refresh rate of the display the window is on now (auto_frame_cap). None while a
+        // /debug_perf_gather is not to be held (PerfGather::unheld).
         const int max_fps =
-            effective_max_fps(opts_.max_fps, opts_.max_fps == kMaxFpsAuto ? window_.refresh_rate() : 0.0f);
+            perf_gather_.unheld()
+                ? 0
+                : effective_max_fps(opts_.max_fps, opts_.max_fps == kMaxFpsAuto ? window_.refresh_rate() : 0.0f);
         // A login/loading screen keeps an unlimited cap at kLightScreenCap so it does not spin; that includes the
         // settle after zone-in, where screen_ is already InGame but the loading overlay is still drawn.
         const bool light_screen = is_light_screen(screen_ == Screen::InGame, zone_settling());
@@ -427,7 +430,7 @@ int ClientApp::run() {
             paint_in.close_top_window = ui_host_.close_top_window;
             paint_in.replay_stale = lua_ui_ && lua_ui_->replay_stale();
             HudPaintReason reason = hud_paint_reason(paint_in);
-            // The input last: needs_refresh looks for the hovered window, which the other reasons make moot.
+            // The input last: input_refresh looks for the hovered window, which the other reasons make moot.
             if (reason == HudPaintReason::Deadline) {
                 const auto input = ui_.input_refresh(mouse_look_.active, &input_reads);
                 paint_in.input = pad_changed || input != ui::detail::InputRefresh::None;
@@ -703,16 +706,24 @@ int ClientApp::run() {
         }
         lap.mark("sky clock", "pre-game");
         bool in_world = screen_ == Screen::InGame && player_ready_;
-        // Character select and creation: clz with the model player at noon (app/client_app_pregame.cpp).
+        // Character select and creation: the scene with the model player (app/client_app_pregame.cpp).
         update_pre_game(dt);
         if (display_.device_lost()) {
             finish_wait();
             ui_.end_frame_without_render();
             continue;
         }
+        if (redraw_screen_picture_) {
+            if (draw_hud) {
+                update_screen_picture();
+                draw_screen_picture_behind();
+            } else {
+                redraw_screen_picture_ = false;
+            }
+        }
         const bool pre_game = pre_game_scene();
         lap.mark("pre-game", "sky hour, environment");
-        const float world_hour = pre_game ? 12.0f : sky_clock_.hour(t);
+        const float world_hour = pre_game ? pre_game_hour_ : sky_clock_.hour(t);
         float sky_hour = world_hour;
         if (in_world) {
             update_zone_environment();
@@ -960,6 +971,12 @@ int ClientApp::run() {
                                                               /*zone_known=*/true, outdoor,
                                                               zone_renderer_->has_water());
             if (needed || screen_ == Screen::Loading || zone_settling()) display_.need_sun_shadow_map(needed);
+        } else if (portable_zone_ && display_.portable()) {
+            // A renderer module's the same way, and its copy of the opaque colour where there is no water to read it
+            // (rhi::Effects::let_go, as VkContext::set_water_copy): given with the frame's effects.
+            module_let_go_ = render::module_let_go(module_let_go_, lighting_mode_ == render::LightingMode::Modern,
+                                                   outdoor, portable_zone_->has_water(),
+                                                   screen_ == Screen::Loading || zone_settling());
         }
         perf_ui_.mark(FramePhase::Prepare);
         // The work-first frame's wait: the image is acquired inside display_.frame, after it (no image held asleep).

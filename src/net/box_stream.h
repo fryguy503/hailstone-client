@@ -300,6 +300,7 @@ struct UiSetup {
     float plate_size = 15.0f;
     bool plate_bold = false;
     float min_text_points = 0.0f;
+    float text_scale = 1.0f;
     float width = 1920.0f, height = 1080.0f; // the screen, in ImGui's units
     bool operator==(const UiSetup&) const = default;
 };

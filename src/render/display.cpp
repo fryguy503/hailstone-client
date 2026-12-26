@@ -146,7 +146,14 @@ const std::string& Display::gpu_description() const {
 }
 GpuProfile Display::gpu_profile() const { return scene_ ? scene_->vk().gpu_profile() : GpuProfile{}; }
 std::vector<HeapUse> Display::heap_use() const {
-    return scene_ ? scene_->vk().heap_use() : std::vector<HeapUse>{};
+    if (scene_) return scene_->vk().heap_use();
+    return memory_report().heaps;
+}
+MemoryReport Display::memory_report() const {
+    if (scene_) return scene_->vk().memory_report();
+    if (renderer_)
+        if (auto report = renderer_->memory()) return std::move(*report);
+    return {};
 }
 std::uint64_t Display::frames_begun() const { return scene_ ? scene_->vk().frames_begun() : last_.count; }
 PresentStamp Display::last_present() const { return scene_ ? scene_->vk().last_present() : last_; }
@@ -185,7 +192,10 @@ bool Display::hud_cache_valid() const {
 bool Display::hud_cache_refresh_pending() const { return scene_ && scene_->vk().hud_cache_refresh_pending(); }
 // A module's: whether it times its passes shows only in what it hands back (Renderer::gpu_sections).
 bool Display::timestamp_capable() const { return scene_ ? scene_->vk().timestamp_capable() : renderer_ != nullptr; }
-bool Display::memory_budget() const { return scene_ && scene_->vk().caps().memory_budget; }
+bool Display::memory_budget() const {
+    if (scene_) return scene_->vk().caps().memory_budget;
+    return memory_report().budget_known;
+}
 void Display::invalidate_hud_cache() {
     if (renderer_) renderer_->invalidate_hud_cache();
     else if (scene_) scene_->vk().invalidate_hud_cache();

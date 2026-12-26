@@ -83,7 +83,11 @@ void ClientApp::start_perf_gather(std::string_view args) {
     std::chrono::duration<double> length{0};
     for (const auto& step : steps)
         length += (step.apply ? 2 * timing.apply_settle : timing.settle) + timing.measure;
-    perf_gather_.start(std::move(steps), std::chrono::steady_clock::now(), timing);
+    perf_gather_.start(std::move(steps), std::chrono::steady_clock::now(), timing, display_.tile_memory());
+    if (perf_gather_.unheld()) {
+        apply_vsync();
+        apply_scene_options(); // frame generation
+    }
     log::info("/debug_perf_gather: {} steps, about {:.0f} minutes", count, length.count() / 60.0);
     conn_->ui_message(std::format("[debug_perf_gather] {} steps, about {:.0f} minutes. Keep the camera still and the "
                                   "window in front; your settings are put back at the end.",
@@ -181,6 +185,7 @@ void ClientApp::restore_perf_gather_settings() {
         else config_.erase(key);
     }
     tile_parts_off_ = perf_gather_saved_tiles_;
+    apply_vsync(); // the run is over: the player's own again
     apply_scene_options();
     save_config_soon();
     if (apply) set_display_option("apply_graphics", 1);
@@ -212,8 +217,8 @@ std::pair<std::filesystem::path, std::vector<std::string>> ClientApp::write_perf
 }
 
 void ClientApp::finish_perf_gather() {
+    const auto [file, lines] = write_perf_gather(); // first: its header has the present mode the run drew with
     restore_perf_gather_settings();
-    const auto [file, lines] = write_perf_gather();
     for (const auto& line : lines) log::info("perf_gather: {}", line);
     perf_gather_power_.reset();
     if (conn_)

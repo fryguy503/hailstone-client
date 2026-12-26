@@ -61,6 +61,8 @@ float fog_factor(vec3 p) {
     return exp(-(x * x));
 }
 
+#include "scene_clip.glsl"
+
 void main() {
     vec4 world = OBJECT_MODEL * vec4(in_position, 1.0);
     v_normal = mat3(OBJECT_MODEL) * in_normal;
@@ -73,7 +75,7 @@ void main() {
     v_uv = in_uv;
     v_world = world.xyz;
     v_fog = fog_factor(world.xyz);
-    gl_Position = pc.view_proj * world;
+    gl_Position = scene_clip(pc.view_proj, world);
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0)
         motion_clips(world.xyz, (models[pc.instance + kPrevInstances] * vec4(in_position, 1.0)).xyz, v_now, v_then);

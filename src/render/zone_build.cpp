@@ -1458,7 +1458,8 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     {
         prep.horizon = horizon_land(horizon_triangles, horizon_seed(zone.name));
         // A zone floating in the sky has open sky under it: no land round it (and so no fog past its edge).
-        if (horizon_open_below(zone.name)) prep.horizon.valid = false;
+        // A scene of Hailstone's own (assets/client_scene.h) brings its whole view.
+        if (horizon_open_below(zone.name) || zone.look) prep.horizon.valid = false;
         // Heightmap tiles can give a valid extent without any plain material for the distant ground.
         // Keep the measurement, but build and cache hills only when the renderer can draw them.
         const LandPick pick = pick_land();

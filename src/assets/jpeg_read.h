@@ -1,6 +1,6 @@
 #pragma once
 
-// A JPEG reader (stb_image) for the pictures behind the pre-game and loading screens (app/screen_pictures.h); the
+// A JPEG reader (stb_image) for the pictures behind the pre-game and loading screens (ui/screen_pictures.h); the
 // game's own files hold none. Baseline and progressive, decoded to RGBA8 with the top row first.
 
 #include <cstddef>

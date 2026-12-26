@@ -90,6 +90,9 @@ public:
     std::optional<float> water_height(const glm::mat4& view_projection, const glm::vec3& eye) const;
     // The module draws this zone (the GPU path): give it finish's rhi::Zone.
     bool draws_itself() const { return gpu_ != nullptr; }
+    // Whether the zone has water surfaces, as ZoneRenderer::has_water: known on the GPU path alone (its build's water
+    // draws), none without it.
+    std::optional<bool> has_water() const;
     // The GPU path draws the land round the zone too (render/horizon.h), as ZoneRenderer does: whether it shows (off
     // until set), and what it was built from (null without the GPU path or without land).
     void set_distant(bool show);

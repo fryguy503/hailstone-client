@@ -167,7 +167,7 @@ constexpr std::string_view kPureUi[] = {
     // A value shared within one frame: it notes the reads its build made for each window it is given to itself.
     "FrameShared",
     // A rect in the window: a move over a window, or out of one, repaints the HUD as input (IsItemHovered). Not
-    // GetMousePos: a move over the world repaints nothing (ImGuiLayer::needs_refresh).
+    // GetMousePos: a move over the world repaints nothing (ImGuiLayer::input_refresh).
     "IsMouseHoveringRect",
     // LuaUi's: the window beneath draws inside this one's recording.
     "base_window"};

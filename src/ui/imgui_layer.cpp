@@ -62,6 +62,8 @@ float g_plate_font_size = 15.0f;
 bool g_plate_faux_bold = false;
 // The minimum text size in ImGui's pixels (ImGuiLayer::set_min_text_size; ui/text_floor.h); 0 none.
 float g_text_floor_px = 0.0f;
+// The Font Size option's multiplier (ImGuiLayer::set_text_scale; ui/text_floor.h).
+float g_text_scale = 1.0f;
 
 // These are borrowed from the current ImGui atlas. A new context may be created after this one goes away.
 void clear_font_handles() {
@@ -327,7 +329,7 @@ struct ImGuiLayer::LiveOverlays {
 static void add_chat_faces(const UiFontSetup& setup) {
     ImGuiIO& io = ImGui::GetIO();
     const ImFontConfig cfg = detail::ui_font_config();
-    const float size = std::round(setup.font_size * setup.scale);
+    const float size = std::round(setup.font_size * setup.scale * setup.text_scale);
     auto add = [&](const std::filesystem::path& file, const std::string& name) -> ImFont* {
         std::error_code ec;
         if (file.empty() || !std::filesystem::is_regular_file(file, ec)) return nullptr;
@@ -355,15 +357,21 @@ void build_ui_fonts(const UiFontSetup& setup) {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
     // The next frame takes its base size from the new atlas's first font, as the first frame did: ImGui keeps the size
-    // it read then, so a font built at another size (the minimum text size) would otherwise not show.
-    ImGui::GetStyle().FontSizeBase = 0.0f;
+    // it read then, so a font built at another size (the minimum text size, the Font Size option) would otherwise not
+    // show. Cleared once the fonts are in: after a frame, adding one writes the old size back.
+    struct ResetFontSizeBase {
+        ~ResetFontSizeBase() { ImGui::GetStyle().FontSizeBase = 0.0f; }
+    } const reset_base;
     clear_font_handles();
     g_text_floor_px = std::round(setup.min_text_points * scale);
     set_text_floor_px(g_text_floor_px);
+    set_ui_text_scale(setup.text_scale);
+    // Every font but the name plates' (their own size setting) is built at the Font Size option's multiple.
+    const float text_px = scale * setup.text_scale;
     g_plate_font_size = floor_text_px(std::round(setup.plate_size * scale), g_text_floor_px);
     g_plate_faux_bold = false;
     const ImFontConfig cfg = detail::ui_font_config();
-    float size = floor_text_px(std::round(setup.font_size * scale), g_text_floor_px);
+    float size = floor_text_px(std::round(setup.font_size * text_px), g_text_floor_px);
     // The face set (set_font_face) when its file is there, else the Arial-class font found.
     std::filesystem::path font, bold;
     try {
@@ -383,10 +391,10 @@ void build_ui_fonts(const UiFontSetup& setup) {
         clear_font_handles();
         g_plate_faux_bold = setup.plate_bold;
         ImFontConfig def = cfg;
-        def.SizePixels = floor_text_px(std::round(13.0f * scale), g_text_floor_px);
+        def.SizePixels = floor_text_px(std::round(13.0f * text_px), g_text_floor_px);
         io.Fonts->AddFontDefault(&def);
         detail::merge_icons(*io.Fonts, setup.bundled_fonts_dir, def.SizePixels); // (see below)
-        detail::add_bundled_fonts(*io.Fonts, setup.bundled_fonts_dir, scale);
+        detail::add_bundled_fonts(*io.Fonts, setup.bundled_fonts_dir, text_px);
         add_chat_faces(setup);
         detail::build_ui_font_atlas(*io.Fonts);
         log::debug("UI font: built-in, scale {:.2f}", scale);
@@ -404,15 +412,15 @@ void build_ui_fonts(const UiFontSetup& setup) {
 
     {
         for (std::size_t i = 1; i < kUiFontSizes.size(); ++i) {
-            g_ui_fonts[i] = io.Fonts->AddFontFromFileTTF(utf8(font).c_str(), std::round(kUiFontSizes[i] * scale),
+            g_ui_fonts[i] = io.Fonts->AddFontFromFileTTF(utf8(font).c_str(), std::round(kUiFontSizes[i] * text_px),
                                                          &cfg);
             if (g_ui_fonts[i])
-                detail::merge_icons(*io.Fonts, setup.bundled_fonts_dir, std::round(kUiFontSizes[i] * scale));
+                detail::merge_icons(*io.Fonts, setup.bundled_fonts_dir, std::round(kUiFontSizes[i] * text_px));
         }
         for (std::size_t i = 0; i < kChatFonts; ++i) {
             const std::filesystem::path& file = kChatFontBold[i] ? bold : font;
             g_chat_fonts[i] = io.Fonts->AddFontFromFileTTF(utf8(file).c_str(),
-                                                           std::round(kChatFontSizes[i] * scale), &cfg);
+                                                           std::round(kChatFontSizes[i] * text_px), &cfg);
         }
         // The name plates': their own face when its file is there, else the UI's; its bold file when bold is asked
         // for, else the regular one struck twice (plate_font_faux_bold).
@@ -426,7 +434,7 @@ void build_ui_fonts(const UiFontSetup& setup) {
         g_plate_faux_bold = setup.plate_bold && plate_bold.empty();
         g_plate_font = io.Fonts->AddFontFromFileTTF(utf8(file).c_str(), g_plate_font_size, &cfg);
     }
-    detail::add_bundled_fonts(*io.Fonts, setup.bundled_fonts_dir, scale);
+    detail::add_bundled_fonts(*io.Fonts, setup.bundled_fonts_dir, text_px);
     add_chat_faces(setup);
     // A file that reads but is not a font the rasteriser can parse fails here, not when the texture is made.
     if (!detail::build_ui_font_atlas(*io.Fonts)) {
@@ -593,6 +601,7 @@ UiFontSetup ImGuiLayer::font_setup() const {
     setup.plate_size = plate_size_;
     setup.plate_bold = plate_bold_;
     setup.min_text_points = min_text_points_;
+    setup.text_scale = text_scale_;
     return setup;
 }
 
@@ -627,6 +636,14 @@ void ImGuiLayer::set_min_text_size(float points) {
     min_text_points_ = points;
     set_text_floor_px(std::round(min_text_points_ * scale_));
     fonts_dirty_ = true; // the UI and name plate fonts are built no smaller
+}
+
+void ImGuiLayer::set_text_scale(float scale) {
+    if (!(scale > 0.0f)) scale = 1.0f;
+    if (scale == text_scale_) return;
+    text_scale_ = scale;
+    set_ui_text_scale(scale);
+    fonts_dirty_ = true; // every font but the name plates' is built again at it
 }
 
 namespace {
@@ -1029,6 +1046,12 @@ void set_text_floor_px(float px) {
     px = std::max(px, 0.0f);
     if (g_text_floor_px == px) return;
     g_text_floor_px = px;
+    ++g_ui_font_revision;
+}
+float text_scale() { return g_text_scale; }
+void set_ui_text_scale(float scale) {
+    if (g_text_scale == scale) return;
+    g_text_scale = scale;
     ++g_ui_font_revision;
 }
 void set_ui_scale(float scale) { g_ui_scale = scale; }

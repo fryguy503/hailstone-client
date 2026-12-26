@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // The target ring (render/target_ring_renderer.h): a box round the ring, from below its feet to above them, that
 // target_ring.frag paints the ring through. Each face carries its outward normal so the fragment shader keeps the far
@@ -24,6 +25,8 @@ layout(location = 3) flat out vec4 v_color;
 layout(location = 4) flat out vec4 v_shape;
 layout(location = 5) flat out vec4 v_cues;
 
+#include "scene_clip.glsl"
+
 void main() {
     // Six faces of two triangles: the face's axis and side, then the two other axes' corners.
     // Unsigned: the index is never negative, and Direct3D's compiler warns of a signed divide (X3556).
@@ -45,5 +48,5 @@ void main() {
     v_color = i_color;
     v_shape = i_shape;
     v_cues = i_cues;
-    gl_Position = pc.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(pc.view_proj, vec4(p, 1.0));
 }

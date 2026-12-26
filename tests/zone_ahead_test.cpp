@@ -97,6 +97,14 @@ struct Fixture {
         }
         return true;
     }
+    bool wait_ready(app::ZoneAhead& ahead) {
+        const auto until = std::chrono::steady_clock::now() + kPatience;
+        while (!ahead.ready()) {
+            if (std::chrono::steady_clock::now() > until) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
 };
 
 } // namespace
@@ -236,6 +244,74 @@ TEST_CASE_FIXTURE(Fixture, "zone ahead: a taker that throws at the land lets the
     CHECK_FALSE(ahead.start(inputs(), game, gated_build, &pool)); // still ending
     gate.open();
     CHECK(start_soon(ahead, inputs()));
+}
+
+TEST_CASE_FIXTURE(Fixture, "zone ahead: ready tells when the job is done, also with an error, and wait_ended joins") {
+    app::ZoneAhead ahead;
+    CHECK_FALSE(ahead.ready());
+    gate.close();
+    REQUIRE(ahead.start(inputs(), game, gated_build, &pool));
+    REQUIRE(gate.wait_inside());
+    CHECK_FALSE(ahead.ready());
+    gate.open();
+    REQUIRE(wait_ready(ahead));
+    CHECK(ahead.ready());
+    REQUIRE(ahead.take(inputs(), {}));
+    CHECK_FALSE(ahead.ready());
+    // A job that throws is done too.
+    REQUIRE(ahead.start(inputs("absent"), game, gated_build, &pool));
+    REQUIRE(wait_ready(ahead));
+    CHECK(ahead.ready());
+    CHECK_THROWS_AS(ahead.take(inputs("absent"), {}), std::runtime_error);
+    // wait_ended lets the zone go and waits for the thread.
+    gate.close();
+    REQUIRE(start_soon(ahead, inputs()));
+    REQUIRE(gate.wait_inside());
+    std::atomic<bool> ended{false};
+    std::thread waiter([&] {
+        ahead.wait_ended();
+        ended = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(ended.load());
+    gate.open();
+    waiter.join();
+    CHECK(ended.load());
+    CHECK_FALSE(ahead.started());
+    CHECK_FALSE(ahead.ready());
+    REQUIRE(start_soon(ahead, inputs()));
+    REQUIRE(wait_ready(ahead));
+    REQUIRE(ahead.take(inputs(), {}));
+}
+
+TEST_CASE_FIXTURE(Fixture, "zone ahead: failed is true only once the job ended with an error, and false after a drop") {
+    app::ZoneAhead ahead;
+    CHECK_FALSE(ahead.failed());
+    gate.close();
+    REQUIRE(ahead.start(inputs(), game, gated_build, &pool));
+    CHECK_FALSE(ahead.failed()); // still building
+    gate.open();
+    REQUIRE(ahead.take(inputs(), {}));
+    CHECK_FALSE(ahead.failed()); // succeeded and taken
+    // A missing zone finishes with an error.
+    REQUIRE(start_soon(ahead, inputs("absent")));
+    REQUIRE(wait_ready(ahead));
+    CHECK(ahead.failed());
+    CHECK_THROWS_AS(ahead.take(inputs("absent"), {}), std::runtime_error);
+    CHECK_FALSE(ahead.failed());
+    // A job still building is not failed, and a dropped one is not either, error or not.
+    gate.close();
+    REQUIRE(start_soon(ahead, inputs()));
+    REQUIRE(gate.wait_inside());
+    CHECK_FALSE(ahead.failed());
+    ahead.drop("test");
+    CHECK_FALSE(ahead.failed());
+    gate.open();
+    REQUIRE(start_soon(ahead, inputs("absent")));
+    REQUIRE(wait_ready(ahead));
+    CHECK(ahead.failed());
+    ahead.drop("test");
+    CHECK_FALSE(ahead.failed());
 }
 
 TEST_CASE("zone ahead: begun at a zone change, and at a login to a server without files of its own") {

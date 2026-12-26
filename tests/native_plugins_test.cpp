@@ -14,6 +14,7 @@
 #include <thread>
 #include <stdexcept>
 
+#include "core/addon_switch.h"
 #include "core/frame_sections.h"
 #include "core/ui_revision.h"
 #include "core/sha256.h"
@@ -1411,6 +1412,54 @@ TEST_CASE("native plugins: the server's own load by themselves and stay; an edit
     std::string why;
     CHECK_FALSE(h.plugins->load("MQ2Example", &why));
     CHECK(why.find("runs only its own plugins") != std::string::npos);
+}
+
+TEST_CASE("native plugins: a required plugin the player switches off is not ready, and says why; on again it is") {
+    Host h;
+    const fs::path profile = h.world.dir / "servers" / "required-off";
+    fs::create_directories(profile / "plugins");
+    h.plugins->set_server_dir(profile / "plugins");
+    auto rules = plugin::parse_server_cfg("[plugins]\nplayer = on\n[addons]\nenforce = on\ndefault = deny\n"
+                                          "required = owner/example\n");
+    rules.dir = profile;
+    h.policy.set_ceilings({{plugin::FileKind::Plugin, h.hash(), plugin::kCapAll, "MQ2Example", "owner/example"}});
+    h.policy.set(rules);
+    h.plugins->policy_changed({});
+    REQUIRE(h.plugins->consent());
+    h.plugins->answer_consent(true);
+    REQUIRE(h.plugins->loaded("MQ2Example"));
+    std::string problem;
+    CHECK(h.plugins->required_addons_ready(&problem));
+
+    // Switched off in Add-ons: it unloads, and the required check says why rather than "did not load".
+    AddonSwitches off;
+    off.set_off(AddonKind::Plugin, "MQ2Example", true);
+    h.plugins->set_addon_switches(as_off_test(off));
+    CHECK_FALSE(h.plugins->loaded("MQ2Example"));
+    CHECK_FALSE(h.plugins->required_addons_ready(&problem));
+    CHECK(problem.find("switched off in Add-ons") != std::string::npos);
+
+    // On again, and the rules come round: it loads, and is ready.
+    h.plugins->set_addon_switches(as_off_test(AddonSwitches{}));
+    h.plugins->policy_changed({});
+    CHECK(h.plugins->loaded("MQ2Example"));
+    CHECK(h.plugins->required_addons_ready(&problem));
+    CHECK(problem.empty());
+}
+
+TEST_CASE("native plugins: the player's switch of a plugin does not hold the server's own of that name") {
+    Host h;
+    fs::path server = h.world.dir / "server" / "plugins";
+    fs::create_directories(server);
+    fs::copy_file(h.file, server / h.file.filename());
+    h.plugins->set_server_dir(server);
+    h.server_plugin();
+    REQUIRE(test::answer_server_plugin(server.parent_path(), server / h.file.filename()));
+    AddonSwitches off;
+    off.set_off(AddonKind::Plugin, "MQ2Example", true);
+    h.plugins->set_addon_switches(as_off_test(off));
+    REQUIRE(h.plugins->load("MQ2Example"));
+    CHECK(h.plugins->loaded("MQ2Example"));
 }
 
 TEST_CASE("native plugins: the server's plugins folder comes before the player's") {

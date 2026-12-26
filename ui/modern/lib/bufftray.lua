@@ -77,6 +77,9 @@ local function duration(b, c, onIcon, durations)
 end
 
 -- The existing EQ font atlas supplies the glyphs, and the explicit size follows each element's settings.
+-- The Font Size option: an element's own text size is real pixels (ui.DrawText), so it is multiplied here.
+local function textScale() return ui.GetIO().textScale or 1 end
+
 local function textSize(text, px, fixed)
   local w, h = ui.CalcTextSize(text)
   if fixed then w = ui.CalcTextSize("0") * #text end
@@ -349,6 +352,7 @@ end
 local function drawHeader(x, y, w, h, s, window, c, g, itemCount, interactive)
   local a = c.opacity / 100
   local text = tint(c.textColor, C.text)
+  local fs = s * textScale()
   local label
   if c.count then
     label = c.countFormat == "tracked" and (itemCount .. " / " .. Config.Capacity(window) .. " tracked")
@@ -362,20 +366,20 @@ local function drawHeader(x, y, w, h, s, window, c, g, itemCount, interactive)
     local titleStart, titleEnd = left, right
     if c.count and g.footer == 0 then
       local sx, sy = offset(c, "count", s)
-      local countW = textSize(label, 10 * s, false)
+      local countW = textSize(label, 10 * fs, false)
       if c.countAlign == "left" then titleStart = left + countW + 7 * s
       elseif c.countAlign == "right" then titleEnd = right - countW - 7 * s end
-      textAt(placeX(left, right, c.countAlign) + sx, y + (titleH - 10 * s) / 2 + sy, label,
-        C.muted, 10 * s, a, c.countAlign, false, true)
+      textAt(placeX(left, right, c.countAlign) + sx, y + (titleH - 10 * fs) / 2 + sy, label,
+        C.muted, 10 * fs, a, c.countAlign, false, true)
     end
-    local title = fitText(TITLES[window], math.max(0, titleEnd - titleStart), 13 * s, false)
-    textAt(placeX(titleStart, titleEnd, c.titleAlign) + dx, y + (titleH - 13 * s) / 2 + dy,
-      title, text, 13 * s, a, c.titleAlign, false, true)
+    local title = fitText(TITLES[window], math.max(0, titleEnd - titleStart), 13 * fs, false)
+    textAt(placeX(titleStart, titleEnd, c.titleAlign) + dx, y + (titleH - 13 * fs) / 2 + dy,
+      title, text, 13 * fs, a, c.titleAlign, false, true)
     if interactive then
       local bx, by = x + w - 22 * s, y + 2 * s
       local clicked = T.Hit("##tray-manager", bx, by, x + w - 2 * s, y + titleH - 2 * s, false)
       T.HoverFx(bx, by, x + w - 2 * s, y + titleH - 2 * s, s)
-      textAt(bx + 10 * s, y + (titleH - 11 * s) / 2 - s, "...", C.muted, 11 * s, a, "center", false, true)
+      textAt(bx + 10 * s, y + (titleH - 11 * fs) / 2 - s, "...", C.muted, 11 * fs, a, "center", false, true)
       if clicked and modern_buff_manager then modern_buff_manager.Open(window) end
     end
   end
@@ -383,7 +387,7 @@ local function drawHeader(x, y, w, h, s, window, c, g, itemCount, interactive)
     local dx, dy = offset(c, "count", s)
     local left, right = x + 7 * s, x + w - 7 * s
     textAt(placeX(left, right, c.countAlign) + dx, y + h - 13 * s + dy,
-      label, C.muted, 10 * s, a, c.countAlign, false, true)
+      label, C.muted, 10 * fs, a, c.countAlign, false, true)
   end
 end
 
@@ -459,7 +463,7 @@ local function drawTrack(b, c, s, x, y, w, h, leftInset, rightInset, fraction, c
   elseif c.trackText == "custom" then
     name = templateText(b, c, d)
   end
-  local px = c.trackTextSize * s
+  local px = c.trackTextSize * s * textScale()
   local left = x + c.trackTextInset * s + leftInset
   local endX = x + w - c.trackTextInset * s - rightInset
   local rightWidth = right ~= "" and math.min(textSize(right, px, false) + 4 * s, (endX - left) / 2) or 0
@@ -497,7 +501,7 @@ local function addPart(d, at, key, text, px, color, background, fixed, backgroun
   local n = #d.parts + 1
   local part = d.partPool[n]
   if not part then part = {}; d.partPool[n] = part end
-  part.at, part.key, part.value, part.size = at, key, text, px
+  part.at, part.key, part.value, part.size = at, key, text, px * textScale()
   part.color, part.bg, part.fixed, part.bgAlpha = color, background, fixed, backgroundAlpha or 0.94
   d.parts[n] = part
 end

@@ -1,9 +1,9 @@
 #pragma once
 
-// Texture packs built from the player's own archives (docs/graphics.md "Built packs", docs/texstudio.md): every
+// Texture packs built from the player's own archives (docs/graphics.md "Built packs"): every
 // distinct texture of the .s3d/.eqg files, keyed by texture_content_hash of its file, and the pack's DDS files.
-// Shared by tools/texpack (the command line) and the texture studio (tools/texstudio). Nothing here writes into the
-// archives' folders.
+// Shared by tools/texpack (the command line) and Hailstone Texture Studio (projecthailstone/hailstone-texstudio).
+// Nothing here writes into the archives' folders.
 
 #include <cstddef>
 #include <cstdint>

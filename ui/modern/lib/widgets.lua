@@ -1,7 +1,7 @@
 -- Modern controls bound to a game window's children (by ScreenID), for the windows this UI redraws inside a
 -- hud.Dialog: they lay out in ImGui's flow (SameLine, columns, tables), so a dialog resized by its edges reflows.
 -- Each asks the original child what it shows (hs.WindowText, hs.ChildState, hs.ListInfo, ...) and hands clicks to
--- it (hs.ClickChild, hs.ListClick, ...), as classic's lib/sidl.lua does for the stock layouts: the window's own
+-- it (hs.ClickChild, hs.ListClick, ...), as the removed Classic UI did for the stock layouts: the window's own
 -- handler runs, so the mechanics are the game's.
 --
 --   local W = dofile("lib/widgets.lua")

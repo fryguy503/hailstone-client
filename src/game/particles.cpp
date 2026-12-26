@@ -277,10 +277,6 @@ void ParticleSystem::stop(EmitterKey key) {
     std::erase_if(emitters_, [&](const Emitter& e) { return e.key == key; });
 }
 
-void ParticleSystem::stop_attachment(std::uint32_t actor, std::int32_t point) {
-    std::erase_if(emitters_, [&](const Emitter& e) { return e.actor == actor && e.point == point; });
-}
-
 void ParticleSystem::stop_actor(std::uint32_t actor) {
     std::erase_if(emitters_, [&](const Emitter& e) { return e.actor == actor; });
 }

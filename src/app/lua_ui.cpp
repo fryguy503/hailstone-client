@@ -4274,8 +4274,8 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         // call that acts or a packet; never by hit points. hs.ReplaceWindow, hs.CursorAttachment and the pre-game
         // screens stamp the UI frame, which a kept window's stamps follow (UiApi::window_painted,
         // ScreenReplacements::note).
-        "WindowShown", "PeekWindowShown", "WindowTitle", "TabPage", "ReplaceWindow", "CursorAttachment", "LoginScreen",
-        "CharacterSelect", "ServerSelect", "CharacterCreate",
+        "WindowShown", "PeekWindowShown", "WindowTitle", "TabPage", "ReplaceWindow", "CursorAttachment",
+        "LoginCrest", "LoginScreen", "CharacterSelect", "ServerSelect", "CharacterCreate",
         // The hot bars' own: a hot button on the cursor (picked up and dropped by a click, which repaints, or an hs
         // call that acts; while one is held the HUD repaints every frame), the frame's range check (a flag for the
         // window's own PageInfo calls), the bars' settings and key bindings (changed by an action or a command).

@@ -19,8 +19,10 @@ layout(location = 2) out vec3 v_world;
 layout(location = 3) out vec4 v_normal_sky;
 layout(location = 4) flat out float v_kind;
 
+#include "scene_clip.glsl"
+
 void main() {
-    gl_Position = draw.transform * vec4(position, 1.0);
+    gl_Position = scene_clip(draw.transform, vec4(position, 1.0));
     v_uv = uv;
     v_world = position;
     v_normal_sky = normal_sky;

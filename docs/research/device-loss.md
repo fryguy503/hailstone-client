@@ -155,8 +155,9 @@ instance and surface included, which also covers an instance a driver restart le
 - The GPU is picked with the same rule as at start (`choose_gpu`, `HAILSTONE_GPU_NAME`), never by its old handle. The
   client reads no device UUID or LUID (AGENTS.md: no real hardware identifiers).
 - A try after a random wait of up to a second (the clients on one GPU do not all upload at once), then one a second for
-  10 seconds (`DeviceLossPolicy`), window events pumped between tries. A window closed meanwhile ends the client as a
-  quit.
+  10 seconds (`DeviceLossPolicy`), window events pumped between tries. Options > Graphics' Apply on a healthy device
+  is the one rebuild that skips the random wait (`recovery_waits` in `app/device_loss.h`); real losses, including one
+  during the Apply, and other requested restarts still wait. A window closed meanwhile ends the client as a quit.
 - The pipeline cache file is not written from a lost device (its data may be anything), and is read again by the new
   one, so pipelines build quickly.
 
@@ -209,7 +210,8 @@ a longer delay. The 10-second retry window for making the device remains separat
 
 Options > Graphics' Apply (`app/graphics_apply.h`, docs/graphics.md "Applying restart-only settings") goes through
 the same rebuild by `VkContext::request_renderer_restart`, but `recover_device` makes the renderer once outside both
-policies: a healthy device drained on purpose is no loss. If that rebuild loses the device, or a loss follows within
+policies: a healthy device drained on purpose is no loss, and its rebuild skips the random wait before making the device
+again (`recovery_waits`, `app/device_loss.h`). If that rebuild loses the device, or a loss follows within
 `GraphicsApplyGuard::kWindow` (20 seconds), the restart-only settings in `hailstone.ini` go back to the ones before
 the Apply and the loss is counted as any other. The rollback snapshot is armed before teardown. If creation
 exhausts its retries during Apply, the unusable context enters recovery with the previous settings. Any other error

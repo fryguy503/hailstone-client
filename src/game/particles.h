@@ -297,8 +297,6 @@ public:
     void set_viewer(std::optional<glm::vec3> viewer) { viewer_ = viewer; }
     // Stops every emitter with this key (effect manager vtable +0x38).
     void stop(EmitterKey key);
-    // Remove a particular owner's attachment without affecting its other spells (e.g. a despawned blood point).
-    void stop_attachment(std::uint32_t actor, std::int32_t point);
     void stop_actor(std::uint32_t actor);
     // stop and stop_actor for many at once, in one pass over the emitters: `keys` / `actors` sorted ascending.
     void stop_keys(std::span<const std::uint32_t> keys);

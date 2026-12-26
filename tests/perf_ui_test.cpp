@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -498,4 +500,132 @@ TEST_CASE("Present report: the rate and 1% low of the intervals between presents
     CHECK(lines[0].find("intervals p99 6.95 ms, slowest 13.90 ms, 1 of 10 ms or more") != std::string::npos);
     CHECK(lines[1] == "  shown for more than one refresh: 1 (most 2.00 refreshes); the GPU's slowest frame 5.40 ms");
     CHECK(present_report_lines({}) == std::vector<std::string>{"presents since the last dump: none timed"});
+}
+
+TEST_CASE("Perf report: the view, so two dumps can be told to have seen the same scene") {
+    ViewTraits v;
+    v.x = 12.3f;
+    v.y = -340.0f;
+    v.z = 5.0f;
+    v.yaw = 90.0f;
+    v.pitch = -12.5f;
+    v.fov_units = 112.0f;
+    v.width = 2560;
+    v.height = 1440;
+    CHECK(view_traits_line(v) ==
+          "view: camera at 12.3, -340.0, 5.0, yaw 90.0, pitch -12.5, field of view 112, window 2560 x 1440");
+}
+
+TEST_CASE("Perf report: the zone's time type, its water and whether the sun's shadow map is needed there") {
+    ZoneTraits z;
+    z.time_type = 1;
+    z.outdoor = true;
+    z.modern = true;
+    CHECK(zone_traits_line(z) == "zone: time type 1 (outdoors), water unknown, sun shadow map needed yes");
+    z = {};
+    z.time_type = 0;
+    z.water = false;
+    z.modern = true;
+    CHECK(zone_traits_line(z) == "zone: time type 0 (indoors), water no, sun shadow map needed no");
+    z.water = true;
+    CHECK(zone_traits_line(z) == "zone: time type 0 (indoors), water yes, sun shadow map needed yes");
+    z.water.reset(); // a module without the GPU path cannot tell
+    CHECK(zone_traits_line(z) == "zone: time type 0 (indoors), water unknown, sun shadow map needed unknown");
+    z.modern = false;
+    CHECK(zone_traits_line(z) == "zone: time type 0 (indoors), water unknown, sun shadow map needed no (classic lighting)");
+}
+
+TEST_CASE("Perf report: the renderer's heaps and named parts, in MiB") {
+    CHECK(memory_report_lines({}) == std::vector<std::string>{"memory: the renderer reports none"});
+    constexpr std::uint64_t mib = 1024 * 1024;
+    hailstone::render::MemoryReport m;
+    m.budget_known = true;
+    m.heaps.push_back({true, 300 * mib, 8192 * mib, 280 * mib, 12}); // Vulkan's: its allocations counted
+    m.heaps.push_back({false, 64 * mib, 4096 * mib, 0, 0});          // a module's: the driver's figures alone
+    m.items.push_back({"sun shadow map", 32 * mib});
+    m.items.push_back({"kept unused", mib / 2});
+    const auto lines = memory_report_lines(m);
+    REQUIRE(lines.size() == 5);
+    CHECK(lines[0] == "memory, MiB (the driver's figures):");
+    CHECK(lines[1] == "  heap 0 (VRAM): 300.0 of 8192.0 budget; 280.0 in 12 allocations");
+    CHECK(lines[2] == "  heap 1 (system): 64.0 of 4096.0 budget");
+    CHECK(lines[3] == "  sun shadow map: 32.0");
+    CHECK(lines[4] == "  kept unused: 0.5");
+    m.budget_known = false;
+    CHECK(memory_report_lines(m)[0] == "memory, MiB (estimated):");
+}
+
+TEST_CASE("Module memory: an rhi::Memory read as the window shows it, its counts and names kept in bounds") {
+    namespace rhi = hailstone::render::rhi;
+    rhi::Memory memory;
+    memory.from_driver = 1;
+    memory.heap_count = 7; // more than the array holds
+    memory.heaps[0] = {1, 0, 100, 200, 0};
+    memory.heaps[1] = {0, 0, 10, 20, 0};
+    memory.item_count = 2;
+    std::snprintf(memory.names[0], rhi::Memory::kNameBytes, "%s", "sun shadow map");
+    memory.bytes[0] = 64;
+    std::fill(std::begin(memory.names[1]), std::end(memory.names[1]), 'x'); // no zero: cut at the array's end
+    memory.bytes[1] = 5;
+    const auto report = hailstone::render::module_memory_report(memory);
+    CHECK(report.budget_known);
+    REQUIRE(report.heaps.size() == rhi::Memory::kMaxHeaps);
+    CHECK(report.heaps[0].device_local);
+    CHECK(report.heaps[0].usage == 100);
+    CHECK(report.heaps[0].budget == 200);
+    CHECK_FALSE(report.heaps[1].device_local);
+    REQUIRE(report.items.size() == 2);
+    CHECK(report.items[0].name == "sun shadow map");
+    CHECK(report.items[0].bytes == 64);
+    CHECK(report.items[1].name == std::string(rhi::Memory::kNameBytes, 'x'));
+    memory.item_count = 1000;
+    CHECK(hailstone::render::module_memory_report(memory).items.size() == rhi::Memory::kMaxItems);
+}
+
+TEST_CASE("Perf report: /debug_perfdump's file is named by the renderer, the zone and the time") {
+    using namespace std::chrono;
+    const sys_seconds at = sys_days{year{2026} / 12 / 24} + hours{20} + minutes{44} + seconds{59};
+    CHECK(perf_dump_file_name("dx12", "freeporttemple", at + milliseconds{317}) ==
+          "perfdump-dx12-freeporttemple-20261224-204459.txt");
+    CHECK(perf_dump_file_name("vulkan", "", at) == "perfdump-vulkan-none-20261224-204459.txt");
+}
+
+TEST_CASE("Perf report: each section's slowest since the last dump, a rare one too, then counted afresh") {
+    static const char* const kRecord = "module record";
+    static const char* const kOccluder = "light shadow occluder";
+    SectionPeaks peaks;
+    for (int f = 0; f < 600; ++f) {
+        SectionAverages::Sections frame{{kRecord, 0.5f}};
+        if (f == 17) frame.emplace_back(kOccluder, 2.0f); // once, long before the last 60 frames
+        peaks.add(frame);
+    }
+    CHECK(peaks.frames() == 600);
+    const auto rows = peaks.take();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].name == kOccluder); // slowest first
+    CHECK(rows[0].max_ms == 2.0f);
+    CHECK(rows[0].frames == 1);
+    CHECK(rows[1].name == kRecord);
+    CHECK(rows[1].frames == 600);
+    CHECK(rows[1].total_ms == doctest::Approx(300.0f));
+    // Counted afresh: a name that did not run since is left out.
+    CHECK(peaks.frames() == 0);
+    peaks.add({{kRecord, 0.25f}});
+    const auto again = peaks.take();
+    REQUIRE(again.size() == 1);
+    CHECK(again[0].max_ms == 0.25f);
+
+    PerfReport r;
+    r.renderer = "dx12";
+    r.frame_ms = {3.0f};
+    r.peaks = rows;
+    r.peak_frames = 600;
+    const auto lines = perf_report_lines(r);
+    const auto title = std::find(lines.begin(), lines.end(),
+                                 "slowest frame sections since the last dump, over 600 frames, ms (slowest / average in "
+                                 "the frames it ran in, frames it ran in):");
+    REQUIRE(title != lines.end());
+    REQUIRE(lines.end() - title >= 3);
+    CHECK(*(title + 1) == "  light shadow occluder: 2.000 / 2.000, 1");
+    CHECK(*(title + 2) == "  module record: 0.500 / 0.500, 600");
 }

@@ -71,6 +71,7 @@ TEST_CASE("Layout: the data folder and the named parts under it") {
     CHECK(platform::scripts_config_dir() == tmp.path / "scripts" / "config");
     CHECK(platform::textures_dir() == tmp.path / "textures");
     CHECK(platform::animations_dir() == tmp.path / "animations");
+    CHECK(platform::select_scenes_dir() == tmp.path / "select-scenes");
     CHECK(platform::servers_dir() == tmp.path / "servers");
     CHECK(platform::logs_dir() == tmp.path / "logs");
     CHECK(platform::screenshots_dir() == tmp.path / "screenshots");
@@ -522,6 +523,19 @@ TEST_CASE("Layout: a server's overlay over the asset folder") {
     CHECK(text(game.read("spells_us.txt")) == "server spells");
     GameDir both(base, over);
     CHECK(both.from_overlay("newzone.s3d"));
+
+    // an overlay set on a copy (another thread's) is taken with its filter, also when the base was read again since
+    copy.set_overlay_filter([](std::string_view name) { return name == "newzone.s3d"; });
+    copy.set_overlay(over);
+    GameDir taker(base);
+    write(base / "added.txt", "added");
+    taker.rescan();
+    taker.take_overlay(copy);
+    CHECK(taker.overlay() == over);
+    CHECK(taker.from_overlay("newzone.s3d"));
+    CHECK(text(taker.read("spells_us.txt")) == "base spells");
+    CHECK(taker.exists("added.txt"));
+    CHECK_FALSE(copy.exists("added.txt"));
 
     CHECK_THROWS(GameDir(tmp.path / "missing"));
 }

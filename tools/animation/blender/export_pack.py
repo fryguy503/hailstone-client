@@ -6,7 +6,7 @@
 #
 # The DAM rig's clips are the actions named as in clips.json; another rig's are "<CODE>_<name>", exported under the
 # plain name, which is what the model's manifest (<CODE>.ini) names. Settings are the proposal's
-# (docs/research/animation-packs.md, "Exporting from Blender").
+# (docs/research/animation-packs.md, "Blender export settings").
 
 import json, os, struct, sys
 

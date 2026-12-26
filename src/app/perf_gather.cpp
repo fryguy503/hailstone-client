@@ -65,10 +65,9 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles, const std
         steps.push_back({"Anti-aliasing: SMAA, Depth Pre-pass off", {{"msaa", 3}, {"depth_prepass", 0}}, 0, true});
         steps.push_back({"Anti-aliasing: SMAA, GPU culling CPU", {{"msaa", 3}, {"gpu_culling", 1}}, 0, true});
         steps.push_back({"Anti-aliasing: off", {{"msaa", 0}}, 0, true});
-        // Frame generation off: it holds the frame rate to the display's.
         const auto upscaled = [&](const std::string& label, int choice, int percent) {
             steps.push_back({std::format("Upscaler: {}, render scale {} %", label, percent),
-                             {{"upscaler", choice}, {"render_scale", percent}, {"frame_gen", 0}}, 0, true});
+                             {{"upscaler", choice}, {"render_scale", percent}}, 0, true});
         };
         upscaled("AMD FSR 3.1", 3, 67);
         if (!own_upscaler.empty())
@@ -77,14 +76,16 @@ std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles, const std
     steps.push_back({"Local lighting and soft shadows: off", {{"world_light", 1}}, 0, true});
     steps.push_back({"Cloud shadows and shafts: off", {{"light_shafts", 1}}, 0, true});
     steps.push_back({"Material and foliage detail: off", {{"surface_detail", 1}}, 0, true});
+    steps.push_back({"baseline, again", {}, 0, false});
     return steps;
 }
 
-void PerfGather::start(std::vector<PerfGatherStep> steps, Clock::time_point now, Timing timing) {
+void PerfGather::start(std::vector<PerfGatherStep> steps, Clock::time_point now, Timing timing, bool unheld) {
     steps_ = std::move(steps);
     results_.clear();
     timing_ = timing;
     active_ = !steps_.empty();
+    unheld_ = unheld;
     index_ = 0;
     phase_ = Phase::Pending;
     since_ = now;
@@ -204,6 +205,9 @@ std::string passes_line(const PerfGatherResult& r) {
 
 std::vector<std::string> PerfGather::report(std::span<const std::string> header) const {
     std::vector<std::string> lines(header.begin(), header.end());
+    if (unheld_)
+        lines.push_back("vertical sync, the frame cap and frame generation off for the run: compare the steps by frame "
+                        "ms (a frame begins on the GPU before the last one ends, so GPU ms can be more)");
     lines.push_back("step | fps | frame ms mean / p99 | GPU ms | board W (min-max) | vs first | chip W | clock MHz | "
                     "load % | waits ms GPU / display");
     for (const auto& r : results_) lines.push_back(row(r, results_.front().power.mean.board_watts));

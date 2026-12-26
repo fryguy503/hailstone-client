@@ -51,7 +51,7 @@ TEST_CASE("Preview resolve preserves particle coverage when ImGui applies straig
 
 namespace {
 
-// particle_light as it was worked out per particle before ParticleLight (render/particle_renderer.cpp's to_linear and
+// The light as it was worked out per particle before ParticleLight (render/particle_renderer.cpp's to_linear and
 // light_pool, the shader's).
 glm::vec3 linear(const glm::vec3& c) {
     auto one = [](float v) {

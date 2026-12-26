@@ -17,8 +17,6 @@ namespace hailstone::app {
 // when the settings file changes.
 void apply_connection_settings(const Config& config, net::GameConnection& conn);
 
-// Whether Options window option `name` is one of the connection's on/off switches (emu_stacking, cast_put_down ...).
-bool connection_option(std::string_view name);
 // A headless box told option `name`'s value by its display (which owns and saves the settings): kept in `config`
 // for this run (Config::set_run_override: never written, so a connection the box makes later plays by it too) and
 // set on `conn` when there is one. False when it is not one of the connection's switches.

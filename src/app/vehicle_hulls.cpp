@@ -105,7 +105,7 @@ std::optional<std::vector<glm::vec3>> rest_pose_hull(const assets::CharacterLibr
     model->skin(bones);
     if (!mesh.append_skin_bones(bones)) return std::nullopt;
     // The renderer's instance matrix less the turn and the place (the hull is in the vehicle's frame): the spawn's
-    // model scale, then the model origin's height above the spawn's z (ActorRenderer::model_z_offset).
+    // model scale, then the model origin's height above the spawn's z (render::actor_model_z_offset).
     const float scale = s.heights.model_scale;
     const float z_offset =
         model->eqg ? -game::eqg_root_drop(tables, model->root_offset_code.empty() ? model->code : model->root_offset_code,

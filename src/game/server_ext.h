@@ -118,7 +118,7 @@ public:
     // ---- the connection (net/game_connection*.cpp) ----
     // Each frame in the zone: true runs the zone-in's last step again.
     virtual bool retry_zone_entry(net::GameConnection&) { return false; }
-    // An original command by its handler name (game/commands.h), before the client's port; true = handled.
+    // An original command by its handler name (game/slash_commands.h), before the client's port; true = handled.
     virtual bool handler_command(net::GameConnection&, std::string_view, const std::string&) { return false; }
     // OP_WhoAllResponse: the lines to print in place of the stock reply; nullopt = the stock reply.
     virtual std::optional<std::vector<std::string>> who_lines(const net::GameConnection&,

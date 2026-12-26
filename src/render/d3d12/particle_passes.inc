@@ -47,12 +47,16 @@ void Renderer::prepare_particles(const Frame& frame, Slot& slot, UINT samples) {
     for (UINT i = 0; i < p->run_count; ++i) particle_pipelines_.ensure(device_.Get(), pipelines_, p->runs[i].pass, samples);
     if (modern) ensure_depth_copy(samples);
 
-    // This slot's copy of the vertices (retired with it before this frame reuses it).
+    // This slot's copy of the vertices (retired with it before this frame reuses it), grown as both renderers grow
+    // their particle buffers (grown_vertices): by doubling, so a crowd's rising count makes a new buffer a few times,
+    // not every 64 KiB.
     const UINT64 size = UINT64{p->vertex_count} * Particles::kVertexBytes;
-    const UINT64 rounded = (size + 255) & ~UINT64{255};
-    if (slot.particle_vertices.capacity < rounded) {
+    const auto held = static_cast<std::uint32_t>(slot.particle_vertices.capacity / Particles::kVertexBytes);
+    if (held < p->vertex_count) {
+        const UINT64 grown =
+            UINT64{grown_vertices(held, p->vertex_count, Particles::kMaxVertices)} * Particles::kVertexBytes;
         staging_.put(std::move(slot.particle_vertices));
-        slot.particle_vertices = acquire_buffer(rounded, D3D12_HEAP_TYPE_UPLOAD);
+        slot.particle_vertices = acquire_buffer(grown, D3D12_HEAP_TYPE_UPLOAD);
     }
     std::memcpy(slot.particle_vertices.mapped, p->vertices, static_cast<std::size_t>(size));
 

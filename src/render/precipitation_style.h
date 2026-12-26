@@ -18,8 +18,10 @@ struct PrecipitationStyle {
     float density = 1.0f;
     float flake_pixels = 0.0f; // 0: the facing particles are at least min_pixels wide and keep their height
     float dot_below = 0.0f;    // 0: no dots
+    // The falling drops fade in between these depths in front of the camera (render/rain_bodies.h); 0, 0: no fade.
+    float near_from = 0.0f, near_to = 0.0f;
 };
 inline constexpr PrecipitationStyle kClassicPrecipitation{};
-inline constexpr PrecipitationStyle kModernPrecipitation{0.08f, 1.5f, 3.0f, 2.5f, 8.0f};
+inline constexpr PrecipitationStyle kModernPrecipitation{0.08f, 1.5f, 3.0f, 2.5f, 8.0f, 4.0f, 14.0f};
 
 } // namespace hailstone::render

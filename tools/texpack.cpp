@@ -1,4 +1,4 @@
-// texpack: builds a texture pack (docs/graphics.md, "Texture packs") from the game's archives.
+// texpack: builds a texture pack (docs/graphics.md, "Built packs") from the game's archives.
 //
 //   texpack export ASSETDIR WORKDIR [--only PREFIX,...]
 //     Every texture in the .s3d/.eqg archives (those whose names start with a PREFIX), once per content:
@@ -12,7 +12,8 @@
 //     its own look.
 //
 // <hash> is texture_content_hash of the game's file (assets/texture_overrides.h). The work is texpack/texpack.h's,
-// shared with the texture studio (tools/texstudio), which does all three steps itself without the PNGs between.
+// shared with Hailstone Texture Studio (projecthailstone/hailstone-texstudio), which does all three steps itself
+// without the PNGs between.
 
 #include <algorithm>
 #include <atomic>

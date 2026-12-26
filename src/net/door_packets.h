@@ -9,7 +9,7 @@
 // field by field by EQSwitch::LoadSwitchSounds @0x511990 (the switch
 // constructor from a packet), OP_ClickDoor is built by EQSwitch::UseSwitch
 // @0x511d70 and OP_ClickObject by CEverQuest::LMouseUp @0x5384d0.
-// Per-packet notes are in docs/protocol/rof2-packets.md "Doors and objects".
+// Per-packet notes are in docs/protocol/rof2-packets.md "Doors and ground objects".
 //
 // Positions are server coordinates as on the wire (game/coords.h converts).
 

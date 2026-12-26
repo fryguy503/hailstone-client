@@ -466,7 +466,7 @@ end
 -- ---------------------------------------------------------------- mouse
 -- The right button on a slot, as the game takes it (__ProcessMouseEvents): "rightdown"; after 500 ms "rightheld"
 -- (the item or spell display opens); on release "rightupheld" (it closes) or, for a quick click, "rightup".
--- outside: released off the slot. (The same phases classic's lib/sidl.lua delivers.)
+-- outside: released off the slot. (The same phases the removed Classic UI delivered.)
 function T.RightPressFrame(key, onClick, hovered)
   local press = mouse.rightPress
   if not press then return end

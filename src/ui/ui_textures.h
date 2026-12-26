@@ -93,7 +93,7 @@ public:
     // Any image of the game folder by its relative path (any case; the atlas pages' pictures), whatever
     // set_all_art says; null when it is missing or cannot be decoded.
     const Texture* game_file(std::string_view relative);
-    // A picture file of the disk (PNG, JPEG, BMP, TGA, DDS: the pre-game screens' pictures, app/screen_pictures.h);
+    // A picture file of the disk (PNG, JPEG, BMP, TGA, DDS: the pre-game screens' pictures, ui/screen_pictures.h);
     // null when it cannot be read or decoded. A few stay loaded; older ones are let go (VkContext::retire).
     const Texture* picture(const std::filesystem::path& file);
     // A caller-approved UI package raster, sharing the bounded art LRU. The

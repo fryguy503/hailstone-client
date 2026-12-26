@@ -29,4 +29,16 @@ inline float floor_text_scale(float size_px, float scale, float floor_px) {
 float text_floor_px();
 void set_text_floor_px(float px);
 
+// The Font Size option (ui.font_size, docs/dev-ui.md "Font size"): a percent of the fonts' own sizes, 100 when 0 or
+// absent, else held to 75..200.
+inline constexpr int kFontSizeDefault = 100, kFontSizeLow = 75, kFontSizeHigh = 200;
+inline int clamp_font_size_percent(int percent) {
+    return percent == 0 ? kFontSizeDefault : std::clamp(percent, kFontSizeLow, kFontSizeHigh);
+}
+// The multiplier in force (ImGuiLayer::set_text_scale; 1 none). The fonts are built at it (build_ui_fonts), so a size
+// taken from a font or ImGui::GetFontSize has it already; only a fixed design size (ui.PushFont's px, a chat font's
+// number) is multiplied by it, once. The setter is ImGuiLayer's and the font build's (and the tests').
+float text_scale();
+void set_ui_text_scale(float scale);
+
 } // namespace hailstone::ui

@@ -25,11 +25,6 @@ const AltAbility* AltAdvState::owned_rank(std::int32_t group) const {
     return nullptr;
 }
 
-std::int32_t AltAdvState::owned_rank_number(const AltAbility& a) const {
-    const AltAbility* o = owned_rank(a.group);
-    return o ? o->rank : 0;
-}
-
 bool AltAdvState::meets_prerequisites(const AltAbility& a) const {
     if (a.prev_id > 0 && !has(static_cast<std::uint32_t>(a.prev_id))) return false;
     if (a.group > 0) {

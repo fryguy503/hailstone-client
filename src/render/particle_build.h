@@ -14,6 +14,7 @@
 #include <glm/glm.hpp>
 
 #include "render/particle_geometry.h"
+#include "render/rhi.h"
 
 namespace hailstone::game { class ParticleSystem; }
 
@@ -22,12 +23,12 @@ namespace hailstone::render {
 struct SceneLighting;
 struct ParticleLampGrid;
 
-// The modern light on a puff of smoke or dust (or a plant, render/flora_renderer.h) at `p`, as the objects' shading
-// without a normal; and shaders/lighting.glsl apply_haze there: what shows through, the colour in front, and under
-// water what the water absorbs on the way.
-glm::vec3 particle_light(const SceneLighting& l, const glm::vec3& p);
-// particle_light with the frame's part worked out once (the ambient and the lights' linear colours): the same light,
-// for drawing many particles or plants under one SceneLighting.
+// The modern light on a puff of smoke or dust (or a plant, render/flora_renderer.h) at a point, as the objects'
+// shading (shaders/object.frag) without a normal: the sky and the ground ambient mixed as for a surface facing a
+// little up, 0.3 of the sun's or moon's light, the special ambient and half of each point light's pool round it; at
+// least the light floor. The frame's part (the ambient and the lights' linear colours) is worked out once, so many
+// particles or plants under one SceneLighting get the same light. shaders/lighting.glsl apply_haze there too: what
+// shows through, the colour in front, and under water what the water absorbs on the way.
 class ParticleLight {
 public:
     explicit ParticleLight(const SceneLighting& l, const ParticleLampGrid* grid = nullptr);
@@ -156,7 +157,7 @@ private:
 bool particles_in_view(const game::ParticleSystem& particles, const glm::mat4& view_proj,
                        std::span<const std::uint8_t> hidden = {});
 
-inline constexpr std::uint32_t kFirstParticleVertices = 6 * 1024;
+inline constexpr std::uint32_t kFirstParticleVertices = rhi::Particles::kFirstVertices;
 // What a buffer of `capacity` vertices grows to for `needed`: itself when it is enough, else doubled from
 // kFirstParticleVertices on, at most ParticleStreamBuilder::kMaxVertices.
 std::uint32_t grown_particle_vertices(std::uint32_t capacity, std::uint32_t needed);

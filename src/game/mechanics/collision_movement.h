@@ -10,7 +10,7 @@
 // each rounding and each NaN rule (fpu.h). What it asks a virtual, the scene graph, the collision interface
 // (EQGraphicsDX9.dll) or another function is a CollisionQueries call, in the
 // original's order; the sweep itself (s3dCollideActorSweep @0x476560) is a
-// query too: game/zone_sweep.h implements it for the client.
+// query too: app/player_movement.cpp implements it for the client.
 //
 // In short: the step goes into the 20-entry movement ring; a target outside
 // the scene's box grown by 2000 puts the spawn back at its last good position

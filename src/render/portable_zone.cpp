@@ -348,6 +348,11 @@ ShadowMotion PortableZone::shadow_casters_move(const Frustum& view, const glm::v
     return gpu_ ? gpu_->moving_casters.motion(view, wind) : ShadowMotion::Busy;
 }
 
+std::optional<bool> PortableZone::has_water() const {
+    if (!gpu_) return std::nullopt;
+    return !gpu_->water.empty();
+}
+
 bool PortableZone::set_shadow_time(double seconds) {
     if (!gpu_) return false;
     const auto before = gpu_->shadow_ms;

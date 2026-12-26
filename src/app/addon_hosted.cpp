@@ -16,7 +16,7 @@ void HostedAddons::set_installed(const AddonRegistry& registry) {
             others_.push_back(a.name);
             continue;
         }
-        records_.push_back({a.name, a.host, a.slot, a.source, a.enabled});
+        records_.push_back({a.name, a.host, a.slot, a.source, addon_enabled(a)});
     }
     // A record that does not read may be a hosted add-on's: what the player switched, and what it is, are not known.
     for (const UnreadableAddon& u : registry.unreadable) {
@@ -57,7 +57,7 @@ HostedState HostedAddons::status(std::string_view host, std::string_view slot, s
     // Installed for another plugin or into another slot: this folder's copy is not the manager's.
     if (!iequals(r->host, host) || !iequals(r->slot, slot)) return HostedState::NotManaged;
     if (!r->enabled) {
-        why = "it is switched off in Add-ons";
+        why = std::string(kAddonSwitchedOffWhy);
         return HostedState::MustNotLoad;
     }
     if (checks.server_allows && !checks.server_allows(r->source)) {
@@ -91,6 +91,8 @@ bool HostedAddons::set_running(std::string_view host, std::string_view slot, std
 }
 
 bool HostedAddons::running(std::string_view name, const std::function<bool(std::string_view host)>& host_loaded) const {
+    // Switched off: it does not count, though its host may still have it loaded until it is asked again.
+    if (const Record* rec = find(name); rec && !rec->enabled) return false;
     return std::any_of(running_.begin(), running_.end(), [&](const auto& r) {
         return iequals(r.second, name) && (!host_loaded || host_loaded(r.first));
     });

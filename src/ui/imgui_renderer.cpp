@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <iterator>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -34,6 +36,17 @@ bool scissor(Draw& draw, const ImDrawData& data, const ImVec4& clip) {
     return true;
 }
 } // namespace
+
+// A marker too: append reads its data (PlateDepth) and puts it on the draws that follow.
+void plate_depth_callback(const ImDrawList*, const ImDrawCmd*) {}
+
+bool is_plate_depth(const ImDrawCmd& cmd) {
+    if (!cmd.UserCallback || !cmd.UserCallbackData || cmd.UserCallbackDataSize != static_cast<int>(sizeof(PlateDepth)))
+        return false;
+    std::uint32_t tag = 0;
+    std::memcpy(&tag, static_cast<const char*>(cmd.UserCallbackData) + offsetof(PlateDepth, tag), sizeof(tag));
+    return tag == kPlateDepthTag;
+}
 
 ImGuiRenderer::ImGuiRenderer(render::Renderer& renderer) : renderer_(renderer) {
     auto& io = ImGui::GetIO();
@@ -158,12 +171,25 @@ void ImGuiRenderer::append(std::span<const ImDrawData* const> parts, std::vector
         const auto* data = parts[part];
         if (drawn(data)) {
             for (const auto* list : data->CmdLists) {
+                // A plate's mark lasts to its reset, within its own list.
+                std::fill(std::begin(draw.light), std::end(draw.light), 0.0f);
                 for (const ImDrawCmd& cmd : list->CmdBuffer) {
                     if (cmd.UserCallback) {
+                        const bool reset = cmd.UserCallback == reset_state
 #ifndef IMGUI_DISABLE_OBSOLETE_FUNCTIONS
-                        if (cmd.UserCallback == ImDrawCallback_ResetRenderState) continue;
+                                           || cmd.UserCallback == ImDrawCallback_ResetRenderState
 #endif
-                        cmd.UserCallback(list, &cmd);
+                            ;
+                        // A plate's mark before the reset: the two may be one function (PlateDepth).
+                        if (is_plate_depth(cmd)) {
+                            PlateDepth plate;
+                            std::memcpy(&plate, cmd.UserCallbackData, sizeof(plate));
+                            std::copy(std::begin(plate.light), std::end(plate.light), std::begin(draw.light));
+                        } else if (reset) {
+                            std::fill(std::begin(draw.light), std::end(draw.light), 0.0f);
+                        } else {
+                            cmd.UserCallback(list, &cmd);
+                        }
                         continue;
                     }
                     if (!cmd.ElemCount || !scissor(draw, *data, cmd.ClipRect)) continue;

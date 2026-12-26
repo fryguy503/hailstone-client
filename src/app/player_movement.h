@@ -248,7 +248,6 @@ public:
     bool mount_ladder(const game::mechanics::LadderSwitch& ladder, const MoveWorld* world, float avatar_height,
                       bool& too_far);
 
-    const game::mechanics::CollisionSpawn& collision_state() const { return collision_; }
     // ProcessSwitches' view of the player (a lift's rider) and its reset of CollisionCounter.
     game::mechanics::SwitchSpawn rider() const {
         return {ctl_.body.feet.x, ctl_.body.feet.y, static_cast<double>(radius_)};

@@ -204,6 +204,11 @@ public:
     // The chunks in `view_proj`'s frustum.
     virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                       const game::ViewDistance& view, double time_seconds, ZonePhase phase = ZonePhase::All);
+    // The translucent phase in two parts, drawn as draw's in two calls: its modern water (first in its order) alone
+    // (`water`), then the rest. The GPU passes time the water apart ("zone water", as the Direct3D 12 module's).
+    virtual void draw_translucent_part(const FrameInfo& frame, const glm::mat4& view_proj,
+                                       const glm::vec3& camera_pos, const game::ViewDistance& view,
+                                       double time_seconds, bool water);
     // The opaque and alpha-tested geometry into the scene's depth buffer, before draw's opaque phase
     // (SceneOptions::depth_prepass): the colour pass then tests equal and writes no depth.
     virtual bool gpu_visibility();
@@ -282,8 +287,6 @@ public:
     // The zone's animation clock (assets/object_animation.h), ms since the zone was loaded: the objects that play their
     // own animation are drawn where it has them at this time, from the next pass of the frame on.
     void set_animation_time(std::uint64_t ms) { animation_ms_ = ms; }
-    // How many placed parts move with their object's animation (drawn instanced, posed each frame).
-    std::size_t animated_parts() const { return animated_instances_; }
     // Whether what draw_shadow draws into the cover or water map (kCoverLayer, kWaterLayer) moves from frame to frame
     // in the map's view, from the last set_lighting: the plants' swaying parts, with wind.
     virtual bool map_moves(std::uint32_t layer) const;
@@ -379,7 +382,6 @@ private:
 
     // render/zone_build.h's predicates.
     static bool casts_shadow(const Draw& d) { return zone_casts_shadow(d); }
-    static bool casts_untextured(const Draw& d) { return zone_casts_untextured(d); }
     static bool casts_instanced_cover(const Draw& d) { return zone_casts_instanced_cover(d); }
     float lod_scale_ = 1.0f; // set_lod_scale
     // The camera's position the levels of detail are chosen by: the last begin_draw's (the shadow passes, drawn
@@ -394,7 +396,6 @@ private:
     virtual bool modern_lighting() const;
     static bool blends_background(const Draw& d) { return zone_blends_background(d); }
     static bool blended_ground(const Draw& d) { return zone_blended_ground(d); }
-    static bool sort_alpha(const Draw& d) { return zone_sort_alpha(d); }
 
     void upload(Prepared& prepared);
     void list_moving_casters();
@@ -455,6 +456,7 @@ private:
     std::vector<Draw> draws_;
     std::vector<const Draw*> water_draws_; // draws_ is fixed once the zone's geometry has been uploaded
     std::vector<const Draw*> draw_order_; // draw()'s order of draws, reused from call to call
+    std::optional<bool> water_part_;      // draw_translucent_part's, while its draw runs
     bool opaque_blends_background_ = false; // opaque_blends_background, worked out once draws_ is set
     // The levels of detail as the scene picks them: by lod_eye_ and the tree detail (render/zone_draw_plan.h ZoneLod).
     ZoneLod lod() const { return {instance_origins_, lod_eye_, lod_scale_}; }
@@ -482,8 +484,8 @@ private:
     void choose_ground_levels(const glm::vec3& eye, std::uint32_t height);
     std::vector<ZoneAlphaChunk> alpha_chunks_; // camera order, reused across frames
     ZoneBandRuns cutout_runs_;                 // the depth pre-pass's, the same
-    // The casts_untextured draws merged for the shadow passes, one chunk a cell (render/shadow_chunks.h): its chunks
-    // follow the draws' in chunks_, its indices the draws' in the index buffer. Only its chunk fields are set.
+    // The zone_casts_untextured draws merged for the shadow passes, one chunk a cell (render/shadow_chunks.h): its
+    // chunks follow the draws' in chunks_, its indices the draws' in the index buffer. Only its chunk fields are set.
     Draw solid_;
     // Records draw `d`'s chunks that `keep` (a predicate on a Chunk) passes, a run of neighbouring chunks in one
     // vkCmdDrawIndexed; `first` runs once before the first, so a draw with nothing to show sets up nothing.
@@ -533,7 +535,6 @@ private:
     std::vector<std::array<glm::vec4, 3>> motion_rows_;   // per motion, the rows last written (the next frame's past)
     std::array<Buffer, VkContext::kFramesInFlight> motion_slots_{};
     std::array<void*, VkContext::kFramesInFlight> motion_mapped_{};
-    std::size_t animated_instances_ = 0;
     std::uint64_t animation_ms_ = 0;
     std::uint64_t animated_frame_ = 0; // VkContext::frames_begun of the last animate_instances (0: none yet)
     Buffer index_buffer_;

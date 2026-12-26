@@ -7,6 +7,7 @@
 
 #include "game/precipitation.h"
 #include "render/precipitation_style.h"
+#include "render/rain_bodies.h"
 #include "render/rhi.h"
 
 namespace hailstone::render {
@@ -26,7 +27,8 @@ public:
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj,
                 const glm::vec3& camera, const glm::vec3& forward, float pixel,
                 const game::PrecipitationField& field, float light = 1.0f,
-                const PrecipitationStyle& style = kClassicPrecipitation);
+                const PrecipitationStyle& style = kClassicPrecipitation,
+                const RainBodies* bodies = nullptr);
 
 private:
     struct State;

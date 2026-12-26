@@ -293,6 +293,17 @@ void GameDir::set_overlay(std::optional<std::filesystem::path> overlay) {
     merge_locked();
 }
 
+void GameDir::take_overlay(const GameDir& from) {
+    if (this == &from) return;
+    std::scoped_lock lock(mutex_, from.mutex_);
+    overlay_ = from.overlay_;
+    overlay_index_ = from.overlay_index_;
+    overlay_keep_ = from.overlay_keep_;
+    overlay_links_ = from.overlay_links_;
+    if (base_index_ == from.base_index_ && classic_index_ == from.classic_index_) index_ = from.index_;
+    else merge_locked(); // this one's other layers were read again since the copy
+}
+
 void GameDir::set_classic(std::optional<std::filesystem::path> classic, PreferRule prefer) {
     std::shared_ptr<const Layer> index;
     if (classic) index = scan(*classic, false, true);

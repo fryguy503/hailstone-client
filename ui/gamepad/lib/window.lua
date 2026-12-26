@@ -312,15 +312,50 @@ end
 -- Opens the chat window's keyboard with `text` typed (a tell: "/tell name "), as a chat key does.
 function W.chat(text) GPSTATE.chatText = text end
 
+-- The words of text set on lines no wider than w (the caller has set font 24). A word wider than w is broken between
+-- its characters, so a long path shows whole.
+local function wrapLines(text, w)
+  local out, line = {}, nil
+  local function put(piece, sep)
+    local try = line and (line .. sep .. piece) or piece
+    if line and ui.CalcTextSize(try) > w then
+      out[#out + 1] = line
+      line = piece
+    else
+      line = try
+    end
+  end
+  for word in text:gmatch("%S+") do
+    if ui.CalcTextSize(word) > w then
+      local first = true
+      for ch in word:gmatch(utf8.charpattern) do
+        put(ch, first and " " or "")
+        first = false
+      end
+    else
+      put(word, " ")
+    end
+  end
+  out[#out + 1] = line or ""
+  return out
+end
+
 -- A Yes / No question over the current window (removing a friend, promoting a member): state.confirm =
 -- { text, action } asks it; optional rows and summary show a paged list. While it is up the window draws
 -- W.confirm(state) in place of its body (it takes the
--- pad's focus on No), and gives W.finish's answer to W.back. Returns true while it is up.
+-- pad's focus on No), and gives W.finish's answer to W.back. Returns true while it is up. q[3] names the yes button
+-- (default Yes); q.wrap sets a long q[1] on lines.
 function W.confirm(state)
   local q = state.confirm
   if not q then return false end
   local c = current
   local w, h = math.min(c.w - 2 * c.pd, T.px(760)), T.px(230)
+  -- q.wrap: the question is set on lines (a removal names a whole path); the box grows by the lines past two.
+  T.font(24)
+  local lines = q.wrap and wrapLines(q[1], w - T.px(48)) or { q[1] }
+  T.unfont()
+  lines = { table.unpack(lines, 1, math.min(#lines, 8)) }
+  h = h + math.max(0, #lines - 2) * T.px(30)
   local perPage
   if q.rows then
     perPage = math.max(1, math.min(8, #q.rows, math.floor((c.h - h) / T.px(36))))
@@ -330,7 +365,14 @@ function W.confirm(state)
   ui.DrawRectFilled(c.x, c.y, c.x + c.w, c.y + c.h, 0, 0, 0, 0.55, T.px(18))
   T.panel(x0, y0, x0 + w, y0 + h, 1, T.px(16), T.C.raised)
   T.font(24)
-  T.textIn(x0 + T.px(24), y0 + T.px(20), x0 + w - T.px(24), y0 + T.px(90), T.fit(q[1], w - T.px(48)), T.C.text, 0.5)
+  if q.wrap then
+    for i, line in ipairs(lines) do
+      local top = y0 + T.px(20) + (i - 1) * T.px(30)
+      T.textIn(x0 + T.px(24), top, x0 + w - T.px(24), top + T.px(30), T.fit(line, w - T.px(48)), T.C.text, 0)
+    end
+  else
+    T.textIn(x0 + T.px(24), y0 + T.px(20), x0 + w - T.px(24), y0 + T.px(90), T.fit(q[1], w - T.px(48)), T.C.text, 0.5)
+  end
   T.unfont()
   if q.rows then
     local pages = math.ceil(#q.rows / perPage)
@@ -352,7 +394,7 @@ function W.confirm(state)
   end
   local bw = (w - T.px(24) * 2 - T.px(16)) / 2
   ui.SetCursorPos(x0 + T.px(24) - c.x, y0 + h - T.px(24) - T.px(72) - c.y)
-  if T.button("##confirmyes", "Yes", bw, T.px(72), { primary = true }, pad) then
+  if T.button("##confirmyes", q[3] or "Yes", bw, T.px(72), { primary = true }, pad) then
     state.confirm = nil
     q[2]()
   end

@@ -147,8 +147,6 @@ struct AltAdvState {
     bool has(std::uint32_t id) const;
     // 0x4a3d70: the owned rank of an ability (by group id), or null.
     const AltAbility* owned_rank(std::int32_t group) const;
-    // The owned rank of the ability `a` belongs to, 0 when none.
-    std::int32_t owned_rank_number(const AltAbility& a) const;
     // AltAdvManager_MeetsPrerequisites @0x4a4230.
     bool meets_prerequisites(const AltAbility& a) const;
     // AltAdvManager::CanTrainAbility @0x4a44c0 (pc, ability, 0, 0, 0): the AA window's train button

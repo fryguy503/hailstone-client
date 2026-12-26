@@ -390,35 +390,12 @@ void WorldObjects::load_zone_assets() {
 }
 
 void WorldObjects::load_on_demand_index() {
-    if (on_demand_loaded_) return;
+    if (!on_demand_loaded_) set_object_index(read_object_index(game_));
+}
+
+void WorldObjects::set_object_index(ObjectIndex index) {
+    on_demand_ = std::move(index);
     on_demand_loaded_ = true;
-    auto data = game_.read("Resources/OnDemandResources.txt");
-    if (!data) return;
-    std::string text(reinterpret_cast<const char*>(data->data()), data->size());
-    std::size_t start = 0;
-    while (start < text.size()) {
-        std::size_t end = text.find('\n', start);
-        std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        start = end == std::string::npos ? text.size() : end + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        // archive^member^name^type
-        std::array<std::string, 4> f;
-        std::size_t at = 0, n = 0;
-        for (; n < 4; ++n) {
-            std::size_t caret = line.find('^', at);
-            f[n] = line.substr(at, caret == std::string::npos ? std::string::npos : caret - at);
-            if (caret == std::string::npos) break;
-            at = caret + 1;
-        }
-        if (n < 3) continue;
-        std::string type = upper(f[3]), name = upper(f[2]);
-        if ((type != "EQGM" && type != "EQGS") || !name.ends_with("_ACTORDEF")) continue;
-        std::string file = lower(f[0]), member = lower(f[1]);
-        if (!file.ends_with(".eqg") || file.find('/') != std::string::npos || file.find('\\') != std::string::npos ||
-            file.find("..") != std::string::npos)
-            continue;
-        on_demand_.try_emplace(name.substr(0, name.size() - 9), ObjectFile{file, member, type == "EQGS"});
-    }
 }
 
 std::shared_ptr<const assets::PfsArchive> WorldObjects::archive(const std::string& file) {

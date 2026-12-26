@@ -1,10 +1,13 @@
 // The atmosphere and the compute stages are built from the GLSL Vulkan uses: the atmosphere reading this frame's
-// scattering table (shaders/sky_lut.comp, as Vulkan's render/sky_lut.h) and the cloud march in its unmasked variant
-// (cmake/D3D12Shaders.cmake).
+// scattering table (shaders/sky_lut.comp, as Vulkan's render/sky_lut.h), and the cloud march, unmasked, or over the
+// zone's depth pre-pass only where sky shows (clouds.comp as it is, over cloud_mask.comp's tiles; cmake/
+// D3D12Shaders.cmake).
 #include "dx12/atmosphere.h"
 #include "dx12/atmosphere_vs.h"
+#include "dx12/cloud_mask.h"
 #include "dx12/cloud_noise.h"
 #include "dx12/clouds.h"
+#include "dx12/clouds_masked.h"
 #include "dx12/sky_lut.h"
 
 constexpr auto kSkyRead = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
@@ -15,6 +18,8 @@ static_assert(offsetof(CloudParams, extent) + 16 == kCloudWords * sizeof(float))
 void create_cloud_pipelines(ID3D12Device* device, SkyPass& sky) {
     // The two kernels share a root signature. The noise images are contiguous
     // in both tables so the noise pass can fill all three with one binding.
+    // The masked march's two masks (t7, t8) a table, as parameter 7: two root views would take the signature past its
+    // 64 words.
     D3D12_DESCRIPTOR_RANGE ranges[] = {
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, 0, 0, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0},
@@ -22,7 +27,8 @@ void create_cloud_pipelines(ID3D12Device* device, SkyPass& sky) {
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 4, 0, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 6, 0, 0},
     };
-    D3D12_ROOT_PARAMETER params[7]{};
+    D3D12_DESCRIPTOR_RANGE masks{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 7, 0, 0};
+    D3D12_ROOT_PARAMETER params[8]{};
     for (UINT i = 0; i < 5; ++i) {
         params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[i].DescriptorTable = {1, &ranges[i]};
@@ -30,6 +36,8 @@ void create_cloud_pipelines(ID3D12Device* device, SkyPass& sky) {
     params[5].ParameterType = params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[5].Constants = {0, 0, 1};
     params[6].Constants = {5, 0, kCloudWords};
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[7].DescriptorTable = {1, &masks};
     D3D12_STATIC_SAMPLER_DESC samplers[4]{};
     for (UINT i = 0; i < 4; ++i) {
         auto& s = samplers[i];
@@ -40,7 +48,7 @@ void create_cloud_pipelines(ID3D12Device* device, SkyPass& sky) {
         s.MaxAnisotropy = 1;
         s.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     }
-    D3D12_ROOT_SIGNATURE_DESC desc{7, params, 4, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    D3D12_ROOT_SIGNATURE_DESC desc{8, params, 4, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> blob;
     check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
           "serialize cloud signature");
@@ -52,6 +60,34 @@ void create_cloud_pipelines(ID3D12Device* device, SkyPass& sky) {
     check(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&sky.noise)), "create cloud noise");
     pso.CS = {dxbc_clouds, sizeof(dxbc_clouds)};
     check(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&sky.march)), "create cloud march");
+    pso.CS = {dxbc_clouds_masked, sizeof(dxbc_clouds_masked)};
+    check(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&sky.masked)), "create masked cloud march");
+
+    // The mask's kernel (cloud_mask.comp): b0 the cloud image's size and its `quick` (0),
+    // t0 the scene's depth (read by its texels),
+    // u1 the mask, u2 the marked count.
+    D3D12_DESCRIPTOR_RANGE depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+    D3D12_ROOT_PARAMETER mask[4]{};
+    mask[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    mask[0].Constants = {0, 0, 3};
+    mask[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    mask[1].DescriptorTable = {1, &depth};
+    mask[2].ParameterType = mask[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    mask[2].Descriptor = {1, 0};
+    mask[3].Descriptor = {2, 0};
+    D3D12_STATIC_SAMPLER_DESC point{};
+    point.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    point.AddressU = point.AddressV = point.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    point.MaxAnisotropy = 1;
+    point.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    D3D12_ROOT_SIGNATURE_DESC mask_desc{4, mask, 1, &point, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    check(D3D12SerializeRootSignature(&mask_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
+          "serialize cloud mask signature");
+    check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                      IID_PPV_ARGS(&sky.mask_root)), "create cloud mask signature");
+    pso.pRootSignature = sky.mask_root.Get();
+    pso.CS = {dxbc_cloud_mask, sizeof(dxbc_cloud_mask)};
+    check(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&sky.mask)), "create cloud mask");
 }
 
 // The scattering table's kernel: the two sums' images as one UAV table (u0, u1), the sun's direction and the haze in
@@ -166,11 +202,123 @@ void Renderer::prepare_sky(const Frame& frame, Slot& slot, UINT samples) {
     sky_image(CloudsA, w, h, 1, kHdr);
     sky_image(CloudsB, w, h, 1, kHdr);
     sky_image(Shade, 128, 128, 1, kHdr);
+    if (e->clouds.extent[3]) cloud_masks(w, h);
 }
 
-void Renderer::compute_clouds(const Effects& e) {
+void Renderer::cloud_masks(UINT width, UINT height) {
+    auto& sky = sky_;
+    // cloud_mask.glsl's cloud_tiles: kCloudTileSide (8) texels a side.
+    const UINT tiles_x = (width + 7) / 8, tiles_y = (height + 7) / 8;
+    if (tiles_x == sky.tiles_x && tiles_y == sky.tiles_y) return;
+    if (sky.tiles_x) wait(sequence_); // frames in flight read the old ones
+    sky.counted = {};
+    const UINT64 bytes = UINT64{tiles_x} * tiles_y * sizeof(UINT);
+    auto desc = buffer_desc(bytes);
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    for (auto& m : sky.masks) m = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, kSkyRead);
+    auto one = buffer_desc(sizeof(UINT));
+    one.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    sky.count = allocate(one, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    for (auto& r : sky.count_reads)
+        r = allocate(buffer_desc(sizeof(UINT)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    // A mask of zeros (and the count's zero), then one with every tile marched: cloud_mask.glsl's kCloudTileSky and
+    // kCloudTileKept.
+    sky.fill = allocate(buffer_desc(2 * bytes), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    const D3D12_RANGE none{};
+    check(sky.fill->Map(0, &none, &mapped), "map cloud mask fill");
+    std::memset(mapped, 0, static_cast<std::size_t>(bytes));
+    std::fill_n(static_cast<UINT*>(mapped) + bytes / sizeof(UINT), bytes / sizeof(UINT), 3u);
+    sky.fill->Unmap(0, nullptr);
+    // For the mask written (masks[0] with CloudsA's), t7 it and t8 the other: raw views.
+    for (UINT written = 0; written < 2; ++written) {
+        for (UINT j = 0; j < 2; ++j) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            view.Buffer.NumElements = tiles_x * tiles_y;
+            view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+            const UINT index = kCloudMaskViews + 2 * written + j;
+            device_->CreateShaderResourceView(sky.masks[written ^ j].Get(), &view,
+                                              attachment(views_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, index));
+        }
+        sky.mask_tables[written] = views_->GetGPUDescriptorHandleForHeapStart();
+        sky.mask_tables[written].ptr += static_cast<UINT64>(kCloudMaskViews + 2 * written) * stride_;
+    }
+    sky.tiles_x = tiles_x;
+    sky.tiles_y = tiles_y;
+    sky.masks_fresh = true;
+}
+
+bool Renderer::clouds_wait_for_depth(const Effects& e, UINT samples) {
+    // render::cloud_mask_usable's terms, the pre-pass asked of this frame's zone, then the choice (taken only where
+    // the mask could run, as Vulkan's CloudRenderer::wants_mask).
+    if (!e.clouds.extent[3] || samples != 1 || e.clouds.extent[2] != 0 || !sky_.tiles_x || !sky_.mask) return false;
+    if (!zone_ || !zone_->depth.count || skipped(kSkipZone)) return false;
+    return sky_.choice.take();
+}
+
+void Renderer::read_cloud_count(UINT index) {
+    auto& sky = sky_;
+    UINT& tiles = sky.counted[index];
+    if (!tiles) return;
+    void* mapped = nullptr;
+    const D3D12_RANGE read{0, sizeof(UINT)};
+    // A count that cannot be read is left out: the choice stays as it was.
+    if (SUCCEEDED(sky.count_reads[index]->Map(0, &read, &mapped))) {
+        UINT marked = 0;
+        std::memcpy(&marked, mapped, sizeof(marked));
+        const D3D12_RANGE none{};
+        sky.count_reads[index]->Unmap(0, &none);
+        sky.choice.counted(static_cast<float>(marked) / static_cast<float>(tiles));
+    }
+    tiles = 0;
+}
+
+void Renderer::compute_clouds(const Effects& e, const Srv* depth) {
     auto* cmd = list();
     auto& sky = sky_;
+    // The mask written with this frame's cloud image (masks[0] with CloudsA's): from the pre-pass's depth, else every
+    // tile (Vulkan's record_mask fills it with both bits), so the next frame masked reads a whole last mask.
+    const UINT written = sky.next == CloudsA ? 0u : 1u;
+    if (sky.tiles_x) {
+        const UINT64 bytes = UINT64{sky.tiles_x} * sky.tiles_y * sizeof(UINT);
+        constexpr auto copy = D3D12_RESOURCE_STATE_COPY_DEST;
+        constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        if (sky.masks_fresh) {
+            for (auto& m : sky.masks) {
+                transition(cmd, m.Get(), kSkyRead, copy);
+                cmd->CopyBufferRegion(m.Get(), 0, sky.fill.Get(), bytes, bytes);
+                transition(cmd, m.Get(), copy, kSkyRead);
+            }
+            sky.masks_fresh = false;
+        }
+        auto* mask = sky.masks[written].Get();
+        transition(cmd, mask, kSkyRead, copy);
+        cmd->CopyBufferRegion(mask, 0, sky.fill.Get(), depth ? 0 : bytes, bytes);
+        if (depth) {
+            cmd->CopyBufferRegion(sky.count.Get(), 0, sky.fill.Get(), 0, sizeof(UINT));
+            transition(cmd, mask, copy, uav);
+            transition(cmd, sky.count.Get(), copy, uav);
+            cmd->SetComputeRootSignature(sky.mask_root.Get());
+            cmd->SetPipelineState(sky.mask.Get());
+            const std::int32_t push[3]{static_cast<std::int32_t>(sky.width), static_cast<std::int32_t>(sky.height), 0};
+            cmd->SetComputeRoot32BitConstants(0, 3, push, 0);
+            cmd->SetComputeRootDescriptorTable(1, *depth);
+            cmd->SetComputeRootUnorderedAccessView(2, mask->GetGPUVirtualAddress());
+            cmd->SetComputeRootUnorderedAccessView(3, sky.count->GetGPUVirtualAddress());
+            cmd->Dispatch(sky.tiles_x, sky.tiles_y, 1);
+            transition(cmd, mask, uav, kSkyRead);
+            transition(cmd, sky.count.Get(), uav, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            const UINT index = static_cast<UINT>(recording_slot_ - slots_.data());
+            cmd->CopyBufferRegion(sky.count_reads[index].Get(), 0, sky.count.Get(), 0, sizeof(UINT));
+            transition(cmd, sky.count.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, copy);
+            sky.counted[index] = sky.tiles_x * sky.tiles_y;
+        } else {
+            transition(cmd, mask, copy, kSkyRead);
+        }
+    }
     cmd->SetComputeRootSignature(sky.root.Get());
     const auto access = [&](UINT image, bool write) {
         transition(cmd, sky.images[image].Get(), write ? kSkyRead : kSkyWrite, write ? kSkyWrite : kSkyRead);
@@ -190,7 +338,8 @@ void Renderer::compute_clouds(const Effects& e) {
     const UINT previous = sky.next == CloudsA ? CloudsB : CloudsA;
     access(sky.next, true);
     access(Shade, true);
-    cmd->SetPipelineState(sky.march.Get());
+    cmd->SetPipelineState(depth ? sky.masked.Get() : sky.march.Get());
+    if (depth) cmd->SetComputeRootDescriptorTable(7, sky.mask_tables[written]);
     cmd->SetComputeRootDescriptorTable(1, sky.reads[Shape]);
     cmd->SetComputeRootDescriptorTable(2, sky.reads[previous]);
     cmd->SetComputeRootDescriptorTable(3, sky.writes[sky.next]);

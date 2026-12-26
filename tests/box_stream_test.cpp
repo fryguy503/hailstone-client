@@ -236,6 +236,7 @@ TEST_CASE("Box stream: the remote windows' messages round trip; a texture rectan
     u.chat_faces = {{"Mono", "/fonts/mono.ttf", ""}};
     u.plate_bold = true;
     u.min_text_points = 9.0f;
+    u.text_scale = 1.5f;
     u.width = 2560.0f;
     u.height = 1440.0f;
     auto p = box::parse_box_message(box::encode_ui_setup(header(), u));

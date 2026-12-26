@@ -194,9 +194,6 @@ public:
     bool answer_overdue(Clock::time_point now) const {
         return hello_out() && now - *run_->hello_at >= answer_wait();
     }
-    // When there is nothing to do before (the next attempt's time); nullopt when an attempt is in flight.
-    std::optional<Clock::time_point> next_at() const;
-
     // What the resume does after an attempt's outcome.
     enum class Step : std::uint8_t {
         Continue, // more attempts follow (next_attempt says when)

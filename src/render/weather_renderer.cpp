@@ -261,7 +261,7 @@ std::uint32_t WeatherRenderer::texture_slot(const std::string& file) const {
 
 void WeatherRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
                            const glm::vec3& forward, float pixel, const game::PrecipitationField& field, float light,
-                           const PrecipitationStyle& style) {
+                           const PrecipitationStyle& style, const RainBodies* bodies) {
     const auto* defs = field.definitions().kind(field.kind());
     if (!defs || field.active().empty()) return;
     // By texture, each its own draw; within one the field's order.
@@ -296,7 +296,20 @@ void WeatherRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, c
         } else {
             continue;
         }
-        if (glm::dot(p.position - camera, forward) <= kNearest) continue;
+        const float depth = glm::dot(p.position - camera, forward);
+        if (depth <= kNearest) continue;
+        glm::vec3 position = p.position;
+        float shown = 1.0f;
+        if (p.state == game::PrecipitationParticle::Falling) {
+            shown = near_drop_fade(depth, style.near_from, style.near_to);
+            float none = 0.0f;
+            if (shown <= 0.0f) continue;
+            if (bodies) {
+                float& up = orientation == 1 ? height : none;
+                if (!bodies->clip(position, up)) continue;
+                shown *= bodies->in_front(position, up);
+            }
+        }
         // The animation frame, trunc(Rate x age) under the render's chop: of a 4 x 4 atlas (16 frames) or 2 x 2 (4).
         glm::vec4 uv(0.0f, 0.0f, 1.0f, 1.0f);
         if (frames == 16 || frames == 4) {
@@ -309,9 +322,9 @@ void WeatherRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, c
             uv.w = uv.y + cell;
         }
         auto byte = [&](int shift) { return (p.colour >> shift) & 0xffu; };
-        glm::vec4 color(srgb[byte(16)], srgb[byte(8)], srgb[byte(0)], static_cast<float>(byte(24)) / 255.0f);
+        glm::vec4 color(srgb[byte(16)], srgb[byte(8)], srgb[byte(0)], static_cast<float>(byte(24)) / 255.0f * shown);
         groups[slot].push_back(
-            GpuDrop{glm::vec4(p.position, static_cast<float>(orientation)), glm::vec4(width, height, 0.0f, 0.0f), uv,
+            GpuDrop{glm::vec4(position, static_cast<float>(orientation)), glm::vec4(width, height, 0.0f, 0.0f), uv,
                     color});
     }
     auto* out = static_cast<GpuDrop*>(mapped_[frame.frame_slot]);

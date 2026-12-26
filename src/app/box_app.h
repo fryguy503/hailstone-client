@@ -293,8 +293,6 @@ public:
     BoxStreamer* streamer() { return streamer_.get(); }
     // The console's status line's counts (the stream link's messages both ways, the passes: app/box_console_stats.h).
     BoxConsoleStats& console_stats() { return console_stats_; }
-    // Whether a display runs (set_display_present).
-    bool display_present() const { return display_present_; }
     // A message from the display (net/box_stream.h). A Watch sets what the stream carries (BoxStreamer::set_watch);
     // one that asks for a copy where there was none, and any Resync, is answered with the catch-up at the next pass.
     // A Resync with no watch also starts the kept copy's stream. A Command (step 4a) runs while the display is

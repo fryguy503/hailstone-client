@@ -317,6 +317,7 @@ local descriptors = {
   {"CharacterCreateHelp", "pregame", "CharacterCreateHelp", "function", 0, false},
   {"CharacterSelect", "pregame", "CharacterSelect", "function", 0, false},
   {"CharacterSelectDo", "pregame", "CharacterSelectDo", "function", 0, false},
+  {"LoginCrest", "pregame", "LoginCrest", "function", 0, false},
   {"LoginDo", "pregame", "LoginDo", "function", 0, false},
   {"LoginScreen", "pregame", "LoginScreen", "function", 0, false},
   {"LoginSet", "pregame", "LoginSet", "function", 0, false},

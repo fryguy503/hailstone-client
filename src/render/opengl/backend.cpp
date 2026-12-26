@@ -1,4 +1,5 @@
 #include "render/rhi.h"
+#include "render/sun_shafts.h"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,8 @@
 #include "opengl/atmosphere_vert_shader.h"
 #include "opengl/bloom_down_shader.h"
 #include "opengl/bloom_up_shader.h"
+#include "opengl/sky_cover_shader.h"
+#include "opengl/sun_shafts_shader.h"
 #include "opengl/cloud_noise_shader.h"
 #include "opengl/clouds_shader.h"
 #include "opengl/flora_frag_shader.h"
@@ -208,6 +211,10 @@ flat out float surfaceKind;
 
 void main() {
     vec4 clip = transform * vec4(position, 1.0);
+    // As shaders/scene_clip.glsl.
+    vec4 fromFar = vec4(transform[0].w - transform[0].z, transform[1].w - transform[1].z,
+                        transform[2].w - transform[2].z, transform[3].w - transform[3].z);
+    clip.z = clip.w - dot(fromFar, vec4(position, 1.0));
     gl_Position = vec4(clip.x, -clip.y, 2.0 * clip.z - clip.w, clip.w);
     coordinates = uv;
     worldPosition = position;
@@ -341,11 +348,10 @@ void main() {
 
 // The Vulkan renderer's own shaders for the flora, the lawn and the target ring (cmake/OpenGLShaders.cmake writes them
 // for GLSL 3.30 and GLSL ES 3.00). Their clip space is the RHI's, so each vertex shader's main is called by one that
-// turns it to this module's. The sky's scattering and the sun shafts are marched at each pixel, as with Direct3D 12: no
-// table and no quarter-size pass here.
+// turns it to this module's. The sky's scattering is marched at each pixel: no table here.
 #define HAILSTONE_SHARED_SHADER                                                                                        \
     "#version 330 core\n#define HAILSTONE_OPENGL\n#define HAILSTONE_CONVENTIONAL_DEPTH\n"                              \
-    "#define HAILSTONE_DISPLAY_CLASSIC\n#define HAILSTONE_SKY_MARCH_ONLY\n#define HAILSTONE_SHAFT_MARCH\n"
+    "#define HAILSTONE_DISPLAY_CLASSIC\n#define HAILSTONE_SKY_MARCH_ONLY\n"
 #define HAILSTONE_SHARED_VERTEX HAILSTONE_SHARED_SHADER                                                                \
     "vec4 unpack_unorm4x8(uint v) {\n"                                                                                 \
     "    return vec4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;\n"                                 \
@@ -392,10 +398,11 @@ enum class Pick { All, Solid, Water, Blended };
 // The whole-target passes after the scene (post_passes.inc) and the targets they draw.
 enum Filter : unsigned {
     DepthCopy, Ambient, BloomDown, BloomUp, Finish, Edges, Weights, Mix, Easu, Rcas, HudComposite, FogMarch, FogOver,
+    SkyCover, SunShafts,
     kFilters
 };
 enum Image : unsigned {
-    ReverseZ, Occlusion, Bloom0, Graded = Bloom0 + 6, EdgeMap, WeightMap, Blended, Upscaled, FogHalf,
+    ReverseZ, Occlusion, Bloom0, Graded = Bloom0 + 6, EdgeMap, WeightMap, Blended, Upscaled, FogHalf, CoverMap, ShaftsMap,
     kImages
 };
 

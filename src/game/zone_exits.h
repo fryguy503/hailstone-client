@@ -1,7 +1,7 @@
 #pragma once
 
 // The current zone's exits (docs/navigation.md, "Zone atlas"): its zone-line regions grouped by the zone they lead
-// to, each with where it leads, for the map's zone finder (app/lua_eq_map.cpp, EqHost::zone_exits).
+// to, each with where it leads, for the map's zone finder (app/lua_ui_map.cpp, UiHost::zone_exits).
 //
 // All positions are world (zone file) coordinates (game/coords.h); the zone points' targets come in server
 // coordinates and are swapped on the way in.

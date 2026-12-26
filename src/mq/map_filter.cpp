@@ -238,11 +238,6 @@ const MapFilterState& MapFilters::state(MapFilter filter) const {
     return valid(filter) ? states_[index_of(filter)] : invalid;
 }
 
-std::optional<std::reference_wrapper<const MapFilterState>> MapFilters::find_state(MapFilter filter) const {
-    if (!valid(filter)) return std::nullopt;
-    return std::cref(states_[index_of(filter)]);
-}
-
 void MapFilters::changed() {
     ++revision_;
     persist();

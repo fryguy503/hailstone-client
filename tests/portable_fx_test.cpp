@@ -10,6 +10,7 @@
 #include "assets/zone_fires.h"
 #include "core/game_dir.h"
 #include "render/fx_geometry.h"
+#include "render/lighting_plus.h"
 #include "render/portable_fx.h"
 #include "render/renderer.h"
 #include "scratch_dir.h"
@@ -126,6 +127,26 @@ TEST_CASE("Portable fire culls by view and reach, keeps magic tints and shares a
         CHECK(renderer.present(20, 20, draws, clear, {}, &effects));
     }
     CHECK(trace.alive == 0);
+}
+
+TEST_CASE("Portable fire: looking down at the water, a torch above it out of view stays in its reflection") {
+    test::PortableTrace trace;
+    auto renderer = trace.renderer();
+    // The eye over the water (height 0), looking down; a torch above and behind it, out of the camera's view.
+    const glm::vec3 eye(0.0f, 0.0f, 10.0f);
+    const auto vp = glm::perspective(glm::radians(60.0f), 1.0f, 1.0f, 1000.0f) *
+                    glm::lookAt(eye, eye + glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    std::vector<FireSource> fires;
+    add_fire_sources({{3, 0, 25}, 1.0f, 2.0f}, fires);
+    PortableFx fx(renderer);
+    std::vector<rhi::Draw> draws;
+    fx.append_fires(draws, vp, eye, fires);
+    CHECK(draws.empty()); // the camera's view alone: none
+    const PortableFx::Mirror mirror{vp * water_reflection(0.0f), 0.0f};
+    fx.append_fires(draws, vp, eye, fires, 1500.0f, &mirror);
+    REQUIRE(draws.size() == 1);
+    CHECK(draws[0].light[15] == 11.0f); // the one draw PortableEffects::compose copies into the reflection
+    CHECK(draws[0].index_count == 6);
 }
 
 TEST_CASE("Fire pass: the flames in view, and those the water's reflection takes") {

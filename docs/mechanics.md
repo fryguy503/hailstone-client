@@ -463,7 +463,7 @@ Room to stand (`can_i_fit_here.*`):
 - `must_collide_still`: a jump animation (`is_jump_animation`: L03 / L04 classic, JMPA / JMPU new-style), levitation
   2 / 5, the auto-duck or a turning vehicle keep a still spawn colliding. A spawn not drawn (first person) counts the
   500 ms after a jump instead.
-- Held in the air (Hailstone, a deliberate difference, `PlayerMovement::update`): a collision hold that keeps the
+- **Held in the air** (Hailstone, a deliberate difference, `PlayerMovement::update`): a collision hold that keeps the
   player in place zeroes SpeedZ. Above about 126 fps gravity alone cannot move 0.01 in a frame, so a jump hung at its
   top. A body in ground fly mode, dry and more than 0.05 over its floor keeps its SpeedZ through a hold
   (`CollisionMove::held`). On the game clock this matters only with `game.fixed_step = 0`.
@@ -632,7 +632,7 @@ opcodes 0x57da / 0x4d09, which EQEmu never sends.
 
 `game/chat_text.*`: the new-text filters, bad word filter, broken speech and language garbling (`ChatRandom`).
 
-Chat codes (`game::expand_chat_variables`, CEverQuest::DoPercentConvert @0x51b600; unit tests in
+**Chat codes** (`game::expand_chat_variables`, CEverQuest::DoPercentConvert @0x51b600; unit tests in
 `tests/social_test.cpp`, mock-server test in `tests/mock_game_test.cpp`), in either case:
 
 - `%T` the target's name (`Target` without one), `%M` the pet's name (`Pet`).
@@ -834,7 +834,7 @@ colouring the name (RoF2 BuildItemInfo @0x6a9d82 calls CanUseItem @0x44c430). A 
 server-supplied multiclass mask passes the class check. The name is green if usable, purple if only prestige
 blocks use and red otherwise. A server extension can bypass these checks with `items_any_class`.
 
-Auto-inventory (`GameConnection::auto_inventory`, AutoInventoryCursorItem @004fe090; `/autoinventory`, the doll, the
+**Auto-inventory** (`GameConnection::auto_inventory`, AutoInventoryCursorItem @004fe090; `/autoinventory`, the doll, the
 Auto button):
 
 1. A stack tops up the worn slots holding the same item that take it (class check), in slot order.
@@ -3108,7 +3108,7 @@ Each group cross-fades on its own, linearly; asked for what it plays, it does no
 blend. A played-out one-shot holds its last frame; a looping clip wraps. Checked: 0x4090f0 / 0x409260,
 EnumerateBones @0x10040f80, BlendToAnimation @0x1003fcc0.
 
-Which group plays what:
+**Which group plays what:**
 
 - Classic models (0x4b15b0): the animation asked goes to group 0, the "queued" one to group 1, the same except:
   - a rider: the rider animation 0x4a / 0x4e on the legs, the action on the arms;

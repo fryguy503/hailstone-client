@@ -100,7 +100,9 @@ int Scripts(lua_State* L) {
         for (const auto& f : h.scripts->folders()) c.folders.push_back(f.string());
         rows.clear();
         rows.reserve(c.found.size());
+        // One switched off in Add-ons is not listed: that is where the player switches it on again.
         for (const auto& f : c.found) {
+            if (f.off) continue;
             Row& r = rows.emplace_back();
             r.name = f.name;
             r.found = true;

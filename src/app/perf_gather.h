@@ -4,8 +4,11 @@
 // settings, Direct3D 12 passes left out with /debug_gpu_skip's rhi::Frame::skip), each left to settle and then
 // measured: the frame times, the GPU passes' times (the performance window's) and the graphics card's power, clock and
 // load (platform/gpu_power.h). Every step starts from the settings the run began with, and those are put back at the
-// end. The results go to the log and to <data>/debug/perf-gather-<renderer>-<time>.txt, each step's as soon as it is
-// measured, so a run with each renderer in the same place can be compared row by row.
+// end. On a GPU with tile memory nothing holds the frame rate meanwhile (PerfGather::unheld): at the display's rate
+// every step takes as long as the last, and an Apple GPU lowers its clock to fit. Elsewhere it stays as the player has
+// it: the power two steps take compares at one frame rate. The results go to the log and to
+// <data>/debug/perf-gather-<renderer>-<time>.txt, each step's as soon as it is measured, so a run with each renderer in
+// the same place can be compared row by row.
 //
 // PerfGather is the run's timing and its sums; the client applies the steps (ClientApp::update_perf_gather).
 
@@ -45,7 +48,8 @@ struct PerfGatherStep {
 // The steps the run takes: the same option steps with either renderer, then, with a renderer module (`module`), each
 // pass left out in turn and some together. On a GPU with tile memory (`tiles`, DeviceCaps::tile_memory) also its
 // drawing without each of its parts, a small picture (what is left is not the pixels' cost), the ways to draw with
-// one sample and the temporal upscalers, with the renderer's own (`own_upscaler`, its label; empty: none).
+// one sample and the temporal upscalers, with the renderer's own (`own_upscaler`, its label; empty: none). The first
+// and the last are the run's own settings: what differs between those two changed during the run, not by a step.
 std::vector<PerfGatherStep> perf_gather_steps(bool module, bool tiles = false, const std::string& own_upscaler = {});
 
 struct PerfGatherResult {
@@ -72,11 +76,15 @@ public:
     // run's settings back and write report().
     enum class Event { None, Enter, Measure, EndStep, Finish };
 
-    void start(std::vector<PerfGatherStep> steps, Clock::time_point now, Timing timing);
+    void start(std::vector<PerfGatherStep> steps, Clock::time_point now, Timing timing, bool unheld = false);
     // With the usual times. (Not a default argument: Timing's own defaults are not known until the class is complete,
     // and GCC and Clang refuse them there.)
     void start(std::vector<PerfGatherStep> steps, Clock::time_point now) { start(std::move(steps), now, Timing{}); }
     bool active() const { return active_; }
+    // While the run lasts and was started so: vertical sync, the frame cap and frame generation (which keeps vertical
+    // sync on) are off, whatever the settings say. The settings themselves are not touched, so a run that a crash
+    // cuts short leaves them as they were.
+    bool unheld() const { return active_ && unheld_; }
     void stop() { active_ = false; }
     Event tick(Clock::time_point now);
     // While measuring: each frame's time, and each GPU frame read back (the performance window's sections).
@@ -102,6 +110,7 @@ private:
     std::vector<PerfGatherResult> results_;
     Timing timing_;
     bool active_ = false;
+    bool unheld_ = false;
     std::size_t index_ = 0;
     Phase phase_ = Phase::Pending;
     Clock::time_point since_{};

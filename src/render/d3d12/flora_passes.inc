@@ -79,7 +79,7 @@ void Renderer::prepare_flora(const Frame& frame, Slot& slot, UINT samples) {
         wait(sequence_);
         for (UINT i = 0; i + 1 < FloraPipelines::kShadowViews; ++i) {
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
-            desc.Format = DXGI_FORMAT_R32_FLOAT;
+            desc.Format = sun_depth_.view;
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             desc.Texture2DArray.MipLevels = 1;

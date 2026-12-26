@@ -85,12 +85,17 @@ std::vector<AddonRequirementProblem> addon_requirement_problems(
         std::string problem = "Required add-on " + required + version_needed +
                               " is not installed. Open Add-ons to install it.";
         bool found = false;
+        std::string switched_off; // the last candidate's problem, when it is the player's switch
         for (const auto& a : candidates) {
             if (!plugin::addon_identity_matches(required, a.source)) continue;
             const auto allowed_caps = a.kind == AddonKind::Script ? rules.player_script_caps : rules.player_plugin_caps;
             const auto installed_version = versioned ? parse_version(a.version) : std::optional<Version>{};
+            switched_off.clear();
             if (!plugin::addon_allowed(rules.addons, a.source)) {
                 problem = "Required add-on " + required + " is blocked by this server's add-on policy.";
+            } else if (a.switched_off) {
+                problem = "Required add-on " + required + " is switched off in Add-ons. Open Add-ons and switch it on.";
+                switched_off = a.name;
             } else if (!a.intact) {
                 problem = "Required add-on " + required + " has missing or changed files. Reinstall it in Add-ons.";
             } else if (versioned && !installed_version) {
@@ -112,7 +117,7 @@ std::vector<AddonRequirementProblem> addon_requirement_problems(
                 break;
             }
         }
-        if (!found) out.push_back({required, std::move(problem)});
+        if (!found) out.push_back({required, std::move(problem), std::move(switched_off)});
     }
     return out;
 }
@@ -135,6 +140,9 @@ std::vector<AddonSuggestion> required_addon_suggestions(
         } else {
             sg.source = addon_repo_key(p.identity);
         }
+        sg.switched_off = p.switched_off;
+        // Installed, so the index's name is not needed for it; the installed name is what the player sees.
+        if (!listed && !p.switched_off.empty()) sg.name = p.switched_off;
         if (sg.source.empty()) continue;
         const bool seen = std::any_of(out.begin(), out.end(), [&](const AddonSuggestion& a) {
             return addon_repo_key(a.source) == addon_repo_key(sg.source);
@@ -144,6 +152,12 @@ std::vector<AddonSuggestion> required_addon_suggestions(
     return out;
 }
 
+std::string required_suggestion_text(const AddonSuggestion& s) {
+    std::string text = "Required to play on this server: " + (s.name.empty() ? s.source : s.name) + ".";
+    if (!s.switched_off.empty()) text += " It is switched off in Add-ons.";
+    return text;
+}
+
 void present_addon_requirement(ui::LoginView& view, const std::vector<AddonRequirementProblem>& problems,
                                const AddonIndex* index, std::string message) {
     view.busy = false;
@@ -151,7 +165,10 @@ void present_addon_requirement(ui::LoginView& view, const std::vector<AddonRequi
     view.addons.open = true;
     view.addons.status = {std::move(message), true};
     const auto offers = required_addon_suggestions(problems, index);
-    if (!offers.empty()) view.addons.link = offers.front().source;
+    if (offers.empty()) return;
+    // Installed and switched off: the review panel has nothing to fetch, the switch is the fix.
+    if (!offers.front().switched_off.empty()) view.addons.link.clear();
+    else view.addons.link = offers.front().source;
 }
 
 std::vector<std::string> addon_refusal_log_lines(const std::vector<AddonRequirementProblem>& problems,

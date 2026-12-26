@@ -115,14 +115,15 @@ struct MapFont {
     float height = 12.0f; // in original pixels
 };
 
-// File offsets stay in original pixels. Only the drawn font and its measured box follow the text floor.
+// File offsets stay in original pixels. Only the drawn font and its measured box follow the Font Size option and the
+// text floor.
 MapFont map_font(int index, float scale = 0.0f) {
     const int n = std::clamp(index, 1, 6);
     MapFont f;
     f.font = ui::ui_font(n);
     f.height = kFontPixels[static_cast<std::size_t>(n)];
     if (scale > 0.0f) {
-        const float pixels = f.font ? f.height * scale : ImGui::GetFontSize();
+        const float pixels = f.font ? f.height * scale * ui::text_scale() : ImGui::GetFontSize();
         f.height = ui::floor_text_px(pixels, ui::text_floor_px()) / scale;
     }
     if (f.font) f.scale = f.font->LegacySize / f.height;

@@ -18,6 +18,7 @@
 #include "game/precipitation.h"
 #include "render/gpu.h"
 #include "render/precipitation_style.h"
+#include "render/rain_bodies.h"
 #include "render/vk_context.h"
 #include "render/weather_look.h"
 
@@ -43,10 +44,10 @@ public:
     // The field's falling and splashing particles, depth tested against the scene with no depth write. `forward`
     // is the camera's direction, `pixel` the world size of a pixel one unit in front of it (the drops are at least
     // a pixel wide, as the original's), `light` scales the sky's colours (1: as they are), `style` the streaks'
-    // length and width.
+    // length and width, `bodies` the characters the falling drops end at (null: none).
     virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera,
                       const glm::vec3& forward, float pixel, const game::PrecipitationField& field, float light = 1.0f,
-                      const PrecipitationStyle& style = kClassicPrecipitation);
+                      const PrecipitationStyle& style = kClassicPrecipitation, const RainBodies* bodies = nullptr);
 
 private:
     std::uint32_t texture_slot(const std::string& file) const;

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <system_error>
 
+#include "core/character_look.h"
 #include "core/ini_file.h"
 
 namespace hailstone {
@@ -33,6 +34,7 @@ bool iequals(std::string_view a, std::string_view b) {
 // server.ini's section of a saved account: "Account:" and its username; in it, a character's key.
 constexpr std::string_view kAccountPrefix = "Account:";
 constexpr std::string_view kCharPrefix = "char:";
+constexpr std::string_view kLookPrefix = "look:";
 
 // CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an extension.
 bool windows_device_name(std::string_view name) {
@@ -191,6 +193,9 @@ std::optional<ServerProfile> load_profile(std::string_view id, const std::filesy
             std::string value = ini.get_string(section, key);
             c.level = std::atoi(value.c_str());
             if (std::size_t sp = value.find(' '); sp != std::string::npos) c.classes = value.substr(sp + 1);
+            // A look without its character is ignored; a broken one counts as none.
+            if (const auto look = parse_look(ini.get_string(section, std::string(kLookPrefix) + std::string(rest))))
+                c.look = look_text(*look);
             a.characters.push_back(std::move(c));
         }
         a.box = ini.get_int(section, "box", 0) != 0;
@@ -229,9 +234,12 @@ static bool write_profile(const ServerProfile& profile, const std::filesystem::p
         if (!a.world.empty()) ini.set(section, "world", a.world);
         ini.set_int(section, "box", a.box ? 1 : 0);
         ini.set_int(section, "save_password", a.save_password ? 1 : 0);
-        for (const SavedCharacter& c : a.characters)
-            ini.set(section, std::string(kCharPrefix) + c.name + "@" + c.world,
+        for (const SavedCharacter& c : a.characters) {
+            const std::string key = c.name + "@" + c.world;
+            ini.set(section, std::string(kCharPrefix) + key,
                     std::to_string(c.level) + (c.classes.empty() ? "" : " " + c.classes));
+            if (!c.look.empty()) ini.set(section, std::string(kLookPrefix) + key, c.look);
+        }
     }
     std::error_code ec;
     std::filesystem::create_directories(profile_assets_dir(profile.id, servers), ec);
@@ -295,7 +303,8 @@ bool note_account_characters(std::string_view id, std::string_view username, std
         list.back().world = saved_world;
     }
     auto same = [](const SavedCharacter& x, const SavedCharacter& y) {
-        return x.name == y.name && x.world == y.world && x.level == y.level && x.classes == y.classes;
+        return x.name == y.name && x.world == y.world && x.level == y.level && x.classes == y.classes &&
+               x.look == y.look;
     };
     if (std::equal(list.begin(), list.end(), a->characters.begin(), a->characters.end(), same)) return false;
     a->characters = std::move(list);

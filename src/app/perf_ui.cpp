@@ -4,10 +4,12 @@
 #include <imgui_internal.h> // the window's skip-refresh (keep_drawing)
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <iterator>
 #include <numeric>
 #include <string_view>
@@ -27,6 +29,7 @@
 #include "render/object_renderer.h"
 #include "render/display.h"
 #include "render/renderer.h"
+#include "render/sun_shadow_need.h"
 #include "render/zone_renderer.h"
 
 namespace hailstone::app {
@@ -150,6 +153,18 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
     rows("frame sections", r.sections);
     rows("GPU passes", r.gpu_sections);
     if (r.gpu_sections.empty()) lines.emplace_back("GPU passes: not timed (they are while the performance window, /perf, is open)");
+    const auto peaks = [&](const char* title, const std::vector<SectionPeaks::Row>& list, std::uint64_t counted) {
+        if (list.empty()) return;
+        line("%s since the last dump, over %llu frames, ms (slowest / average in the frames it ran in, frames it ran "
+             "in):",
+             title, static_cast<unsigned long long>(counted));
+        for (const auto& p : list)
+            line("  %s: %.3f / %.3f, %llu", p.name, static_cast<double>(p.max_ms),
+                 static_cast<double>(p.total_ms / static_cast<float>(std::max<std::uint64_t>(p.frames, 1))),
+                 static_cast<unsigned long long>(p.frames));
+    };
+    peaks("slowest frame sections", r.peaks, r.peak_frames);
+    peaks("slowest GPU passes", r.gpu_peaks, r.gpu_peak_frames);
     return lines;
 }
 
@@ -207,8 +222,50 @@ std::vector<std::string> present_report_lines(const render::PresentStats& p) {
     return lines;
 }
 
+std::string perf_dump_file_name(std::string_view renderer, std::string_view zone,
+                                std::chrono::system_clock::time_point at) {
+    return std::format("perfdump-{}-{}-{:%Y%m%d-%H%M%S}.txt", renderer.empty() ? "unknown" : renderer,
+                       zone.empty() ? "none" : zone, std::chrono::floor<std::chrono::seconds>(at));
+}
+
+std::string zone_traits_line(const ZoneTraits& z) {
+    const char* water = z.water ? (*z.water ? "yes" : "no") : "unknown";
+    // render::sun_shadow_map_needed's answer; unknown where it would turn on the water alone and that is not known.
+    const char* sun = !z.modern               ? "no (classic lighting)"
+                      : !z.outdoor && !z.water ? "unknown"
+                      : render::sun_shadow_map_needed(true, true, z.outdoor, z.water.value_or(false)) ? "yes"
+                                                                                                     : "no";
+    return std::format("zone: time type {} ({}), water {}, sun shadow map needed {}", z.time_type,
+                       z.outdoor ? "outdoors" : "indoors", water, sun);
+}
+
+std::string view_traits_line(const ViewTraits& v) {
+    return std::format("view: camera at {:.1f}, {:.1f}, {:.1f}, yaw {:.1f}, pitch {:.1f}, field of view {:.0f}, "
+                       "window {} x {}",
+                       v.x, v.y, v.z, v.yaw, v.pitch, v.fov_units, v.width, v.height);
+}
+
+std::vector<std::string> memory_report_lines(const render::MemoryReport& m) {
+    std::vector<std::string> lines;
+    if (m.heaps.empty() && m.items.empty()) {
+        lines.emplace_back("memory: the renderer reports none");
+        return lines;
+    }
+    const auto mib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); };
+    lines.push_back(std::format("memory, MiB ({}):", m.budget_known ? "the driver's figures" : "estimated"));
+    for (std::size_t h = 0; h < m.heaps.size(); ++h) {
+        const auto& b = m.heaps[h];
+        std::string line = std::format("  heap {} ({}): {:.1f} of {:.1f} budget", h, b.device_local ? "VRAM" : "system",
+                                       mib(b.usage), mib(b.budget));
+        if (b.allocations) line += std::format("; {:.1f} in {} allocations", mib(b.allocated), b.allocations);
+        lines.push_back(std::move(line));
+    }
+    for (const auto& item : m.items) lines.push_back(std::format("  {}: {:.1f}", item.name, mib(item.bytes)));
+    return lines;
+}
+
 std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, std::size_t spawns,
-                                        std::string_view present_mode, const render::FrameWaits& waits) const {
+                                        std::string_view present_mode, const render::FrameWaits& waits) {
     PerfReport r;
     r.present_mode = present_mode;
     r.waits = waits;
@@ -223,6 +280,10 @@ std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, 
     r.sections = sections_.rows();
     r.gpu_sections = gpu_sections_.rows();
     r.section_frames = sections_.frames();
+    r.peak_frames = peaks_.frames();
+    r.peaks = peaks_.take();
+    r.gpu_peak_frames = gpu_peaks_.frames();
+    r.gpu_peaks = gpu_peaks_.take();
     return perf_report_lines(r);
 }
 
@@ -267,6 +328,31 @@ void SectionAverages::add_swap(Sections& sections, Allocations& bytes) {
     slot.sections.swap(sections);
     slot.bytes.swap(bytes);
     head_ = (head_ + 1) % frames_;
+}
+
+void SectionPeaks::add(const SectionAverages::Sections& sections) {
+    ++frames_;
+    for (const auto& [name, ms] : sections) {
+        Row& r = rows_[name];
+        r.name = name;
+        r.max_ms = std::max(r.max_ms, ms);
+        r.total_ms += ms;
+        ++r.frames;
+    }
+}
+
+std::vector<SectionPeaks::Row> SectionPeaks::take() {
+    std::vector<Row> out;
+    out.reserve(rows_.size());
+    for (auto& [name, r] : rows_) {
+        if (r.frames) out.push_back(r);
+        r = Row{name}; // kept, so the next count's frames allocate nothing for it
+    }
+    frames_ = 0;
+    std::sort(out.begin(), out.end(), [](const Row& a, const Row& b) {
+        return a.max_ms != b.max_ms ? a.max_ms > b.max_ms : std::string_view(a.name) < std::string_view(b.name);
+    });
+    return out;
 }
 
 std::vector<SectionAverages::Row> SectionAverages::rows() const {
@@ -393,6 +479,7 @@ void PerfUi::begin_frame() {
         if (!paused_) {
             frame_ms_[head_] = frame;
             phase_ms_[head_] = current_;
+            peaks_.add(taken_sections_);
             sections_.add_swap(taken_sections_, taken_bytes_);
             outcomes_[head_] = current_outcome_;
             head_ = (head_ + 1) % kFrames;
@@ -574,6 +661,7 @@ void PerfUi::draw(const PerfInputs& in) {
             gpu_taken_.clear();
             for (const auto& s : in.gpu->gpu_sections()) gpu_taken_.emplace_back(s.name, s.ms);
             gpu_no_bytes_.clear();
+            gpu_peaks_.add(gpu_taken_);
             gpu_sections_.add_swap(gpu_taken_, gpu_no_bytes_);
         }
     }
@@ -910,17 +998,25 @@ void PerfUi::draw(const PerfInputs& in) {
         }
         if (in.gpu) {
             row("GPU", "%s", in.gpu->gpu_name().c_str());
-            const auto heaps = in.gpu->heap_use();
-            for (std::size_t h = 0; h < heaps.size(); ++h) {
-                const render::HeapUse& b = heaps[h];
+            const auto memory = in.gpu->memory_report();
+            for (std::size_t h = 0; h < memory.heaps.size(); ++h) {
+                const render::HeapUse& b = memory.heaps[h];
                 if (b.usage == 0 && b.allocated == 0) continue;
                 char label[48];
                 std::snprintf(label, sizeof label, "Heap %zu (%s%s)", h, b.device_local ? "VRAM" : "system",
-                              in.gpu->memory_budget() ? "" : ", estimated");
-                row(label, "%s of %s budget; %s in %u allocations", bytes_text(static_cast<double>(b.usage)).c_str(),
-                    bytes_text(static_cast<double>(b.budget)).c_str(),
-                    bytes_text(static_cast<double>(b.allocated)).c_str(), b.allocations);
+                              memory.budget_known ? "" : ", estimated");
+                // A renderer module's heaps are the driver's figures alone: it counts no allocations in them.
+                if (b.allocations)
+                    row(label, "%s of %s budget; %s in %u allocations", bytes_text(static_cast<double>(b.usage)).c_str(),
+                        bytes_text(static_cast<double>(b.budget)).c_str(),
+                        bytes_text(static_cast<double>(b.allocated)).c_str(), b.allocations);
+                else
+                    row(label, "%s of %s budget", bytes_text(static_cast<double>(b.usage)).c_str(),
+                        bytes_text(static_cast<double>(b.budget)).c_str());
             }
+            // The renderer's named parts (the shadow maps, the scene's copies, what its heaps keep unused).
+            for (const auto& item : memory.items)
+                row(item.name.c_str(), "%s", bytes_text(static_cast<double>(item.bytes)).c_str());
         }
         ImGui::EndTable();
     }

@@ -26,7 +26,9 @@ namespace {
 std::string read_source(const std::string& path) {
     std::ifstream in(HAILSTONE_SOURCE_DIR "/" + path, std::ios::binary);
     REQUIRE(in);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::erase(text, '\r'); // a checkout on Windows may have either kind of line end
+    return text;
 }
 
 float row(const std::vector<GpuSection>& rows, std::string_view name) {

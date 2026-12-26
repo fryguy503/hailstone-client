@@ -62,8 +62,6 @@ bool group_member_is(std::string_view member, std::string_view spawn);
 class GroupUi {
 public:
     void draw(net::GameConnection& conn, const ClassColors& class_colors);
-    void toggle_group() { group_.open = !group_.open; }
-    void toggle_pet() { pet_.open = !pet_.open; }
     // Testing (--auto-commands, --auto-accept): chat lines typed one every 3 s
     // after zoning in, and accepting group invitations.
     void set_testing(const std::string& commands, bool accept_invites);

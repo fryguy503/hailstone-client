@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Particles (render/particle_renderer.cpp): camera-facing quads built on the CPU, one texture per quad.
 
@@ -21,11 +22,13 @@ layout(location = 2) flat out uint v_texture;
 layout(location = 3) out vec4 v_shade;
 layout(location = 4) out vec4 v_haze;
 
+#include "scene_clip.glsl"
+
 void main() {
     v_uv = in_uv;
     v_color = in_color;
     v_texture = in_texture;
     v_shade = in_shade;
     v_haze = in_haze;
-    gl_Position = pc.view_proj * vec4(in_position, 1.0);
+    gl_Position = scene_clip(pc.view_proj, vec4(in_position, 1.0));
 }

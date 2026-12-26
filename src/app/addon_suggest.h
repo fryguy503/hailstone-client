@@ -22,6 +22,7 @@ struct AddonSuggestion {
     std::string world;  // the world it is for (the index's; "" a server's suggestion)
     std::optional<Ed25519PublicKey> key; // the index's key for it (a server's suggestion: none)
     bool from_server = false; // the server's hailstone.cfg suggests it (and the index does not list it)
+    std::string switched_off{}; // a required one that is installed but switched off: its name
 };
 
 // What the player has: add-on names (installed, put in by hand, the server's own) and installed sources.

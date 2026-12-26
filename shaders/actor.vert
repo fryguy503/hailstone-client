@@ -71,6 +71,8 @@ float fog_factor(vec3 p) {
     return exp(-(x * x));
 }
 
+#include "scene_clip.glsl"
+
 void main() {
     // One bone (WLD, weights 1,0,0,0) or up to four (EQG).
     mat4 bone = skin(pc.bone_offset);
@@ -98,5 +100,5 @@ void main() {
     v_uv2 = in_uv2;
     v_world = world.xyz;
     v_fog = fog_factor(world.xyz);
-    gl_Position = actor_view.view_proj * world;
+    gl_Position = scene_clip(actor_view.view_proj, world);
 }

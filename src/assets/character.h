@@ -1233,6 +1233,7 @@ private:
 class CharacterArchiveCache {
 public:
     CharacterArchiveCache() = default;
+    // luclin: load the Luclin player models.
     explicit CharacterArchiveCache(bool luclin) : luclin_(luclin) {}
     // The global archives (loaded on first use) plus the zone's own.
     std::shared_ptr<const CharacterLibrary> library_for_zone(const GameDir& game, std::string_view zone);
@@ -1241,8 +1242,8 @@ public:
     // dropped and the library made as ever.
     std::shared_ptr<const CharacterLibrary> prepare(const GameDir& game, std::string_view zone);
     void drop_prepared();
-    // Load the Luclin player models (set before the first library_for_zone).
-    void set_luclin(bool on) { luclin_ = on; }
+    // Whether the global archives have been opened (make_library ran).
+    bool loaded() const { return loaded_; }
     // Forgets the global archives, so the next library_for_zone reads them again (the game files' layers changed:
     // another server's assets folder). Libraries handed out keep what they hold.
     void clear() { *this = CharacterArchiveCache{luclin_}; }

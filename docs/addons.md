@@ -10,6 +10,7 @@ player never opens the Hailstone folder. Seven kinds:
 - an interface (UI packs, below);
 - a hosted add-on: code a plugin add-on runs, in a folder of that plugin's (below);
 - an animation pack: replacement animations, data alone (below).
+- a scene: another background for character select, data alone (Character select scenes, below).
 
 It is a Hailstone feature with no counterpart in the original client, built on the updater's parts (docs/updater.md):
 the HTTPS download (`platform/http_get`), the zip reader (`core/zip_read`), SHA-256 and Ed25519 (`core/ed25519`).
@@ -30,11 +31,45 @@ A script manifest may opt into managed startup with `autoload 1` (scripts only).
 suggestions and updates waiting), a page under More in the Gamepad pack, or a window in the client's own ImGui screen.
 All three draw `ui::LoginView::addons` (`view.addons` in Lua, app/lua_ui_pregame.cpp). The Modern card takes the
 sign-in card's place, with **Close** near the top to return to login. The Modern cards scroll when their contents
-exceed the available height. The Modern card has two tabs: **Find add-ons** (the
-store, below), where it opens, and **My add-ons** (the list).
+exceed the available height. The Modern card (`ui/modern/lib/addons_screen.lua`, its details drawing in
+`lib/addons_details.lua`) has three tabs; its Installed tab is what the other packs call **My add-ons**:
 
-**Find add-ons** lists every add-on of the add-on index (see Finding add-ons). A pasted link (below the store in the
-Modern pack) works for any add-on.
+- **Installed** (the card opens here): the add-ons in this folder, in three groups, "Installed", "In your folders" (added
+  by hand) and "From <server>" (the server's own, with a checkbox that the server decides). Each row has a switch. Turning
+  off an add-on that the picked server requires asks first, and the question names that add-on.
+- **Find**: the store (see below).
+- **Updates**: newer versions and removal requests, in three groups: "Ready", "Asks for more, needs your OK" (its new
+  version asks for permissions it did not have) and "Needs a look" (modified, blocked or failed, or a removal request).
+  **Update all ready** installs only the ready rows, one after another: the next one goes when the card has no other
+  action that frame and the client reports nothing busy (the add-on manager runs its jobs one at a time). A row that
+  stays ready for a while is passed over. Leaving the card ends the queue.
+
+The list is on the left, with a search box (title, name, description, author) and a kind filter above it, and on Updates
+the **Update all ready** button under it. Each list row is a small bar with a strip of its kind's colour at the left,
+its title (or, without one, its name), then its tag and version at the right;
+a switched-off add-on's bar is dimmed and tagged **Off**. The group heads show how many add-ons they hold. On Find the
+rows are grouped as **For <server>** (when a server is picked and the add-on is for it), **For any server** and **For
+other servers**; an installed store row is tagged **Installed**, and hovering a row names its kind and, for one with a title, its short name. On Updates a row
+is tagged **Asks more**, **Changed files**, **Failed**, **Blocked** or **Remove?** as its state calls for, and its
+version shows old and new with an arrow. The details of the picked add-on are on the right, with its buttons under
+them, below a hairline with equal room above and below. At the top a status label sits at the right, level with the
+title: Installed, In your folders, Update: <version>, Not available or Not installed on Find, and Removal requested,
+Failed, Blocked, <version> is out, Off, On or Always on on Installed and Updates; it takes the place of the old
+"Installed: version" and "Version x is out." lines. Under the title one muted line names the kind and author, with
+the short name behind it when there is a title: the author part is cut first (its full line is the tooltip), the short
+name stays whole (on a line of its own when it no longer fits), and on a narrow pane the status label goes under that
+line. The description is followed by notices, then a **facts box** in two columns (one below 300 design pixels) with
+Version, Update by itself (a check box), Needs, Size, Needs Hailstone, Made for, On this server and the long Source
+last; a value that does not fit half the box takes the full width, and an unsigned add-on says Not signed in gold
+under its source. A **permissions box** follows: what it may do, with the far-reaching permissions under Pay
+attention (only their "!" in gold, the text in C.text) and the others under Also, or just the list when there are no
+strong ones; a kind's warning sits at its end, and for a kind with no permissions to show the box holds the warning
+alone. Below about 620 design pixels the details go under the list. An install card (an add-on a link or a dependency
+names, or a store offer that changed since the list showed it) takes the right pane on any tab with the same header
+and boxes, and nothing is installed until its **Install** is pressed.
+
+**Find** lists every add-on of the add-on index (see Finding add-ons). A link to an add-on from elsewhere goes in the
+footer under **Install from link** (in the Modern pack) and works for any add-on.
 
 **Install from a link.** The player pastes a link and presses Look:
 
@@ -47,7 +82,7 @@ The client fetches the manifest and shows a card before it writes anything:
 
 - the name, version, kind (script, plugin, tool, upscaler or ui), author, description and repository;
 - what the add-on asks to do, in plain words ("read the game state", "cast spells, use abilities, items and AAs, attack, loot, order your pet");
-- whether it is signed, and the start of its key;
+- whether it is signed: an unsigned add-on says Not signed in gold, and a signed one says nothing;
 - for a plugin, a warning: its permissions limit what it does through Hailstone, not what it can do on the computer;
 - why it cannot be installed, when it cannot: it needs a newer Hailstone, has no build for this system, asks for a
   permission this Hailstone does not know, or its name is taken;
@@ -60,8 +95,13 @@ The client fetches the manifest and shows a card before it writes anything:
 | Group | What it shows | The player can |
 |---|---|---|
 | **Installed** (by the manager) | version, source, what it may do, its state | update, approve, switch auto-update, open its repository or folder, remove |
-| **In your folders** (in `scripts/lua/`, `plugins/` or `upscalers/` by hand, or shipped with Hailstone) | name, kind | open its folder |
+| **In your folders** (in `scripts/lua/`, `plugins/` or `upscalers/` by hand, or shipped with Hailstone) | name, kind | open its folder, switch it on or off, remove (deleted for good) |
 | **From <server>** (the picked server's own, `servers/<profile>/scripts/` and `plugins/`) | name, kind; a script: "Provided by <server>: it always runs there, and cannot be removed or turned off"; a compiled plugin: whether you allowed it | open its folder; a plugin: **Don't allow it any more** (allowed) or **Ask me again** (refused) |
+
+A hand-placed script, plugin or upscaler (the row above) can be removed too: Remove asks first, and then its file, or
+the folder it is in, is deleted for good (on the add-on manager's own thread, however big). Nothing is copied or kept, so it cannot be undone. A link is removed itself;
+what it points to stays. Refused: an add-on an installed one lives in (a hosted add-on's plugin), a file Hailstone
+comes with, and anything whose folder is a link. Settings the player saved elsewhere stay.
 
 The server's own are the files the picked server sent at its last login (`server_files.txt`), listed so the player
 knows what runs there. Nothing in the list removes, stops or updates them; the server sends them again at each login
@@ -104,7 +144,7 @@ window does, once they have quit.
 
 **Checks at start.** A worker thread looks for newer versions and removal requests for every managed add-on when the
 startup check is due (`addons.check_hours`, six hours by default). A login notification shows how many updates await
-the player and how many removal requests are new to them. **Review add-ons** opens the installed list, and **Dismiss**
+the player and how many removal requests are new to them. **Review add-ons** opens the Updates tab of the Modern card (the installed list in the other packs), with its first pending row picked, and **Dismiss**
 puts away those notifications for this run. The entries remain in **My add-ons**. A newer version is installed
 automatically only when:
 
@@ -124,6 +164,49 @@ files owned by the add-on. The player's own files in its folder stay.
 **The player's word wins over a check under way.** Each add-on is judged by `installed.txt` as it is when its turn
 comes: one removed meanwhile is left alone; one whose auto-update was switched off is offered, not taken, also when
 its download is already under way. An update keeps the auto-update switch as it is at install time.
+
+## Switches
+
+Every installed add-on has an **Enabled** switch in **My add-ons**. On means it may run. An update keeps the player's
+choice; a removal and a fresh install start on. A manual add-on (one the player put in its own folder, below) has one too.
+
+- **An autoload script and a hosted add-on** keep their switch as `enabled` in installed.txt, as before. Off, the script
+  does not start by any route (autorun, `scripts.autoload`, `/lua run`, the Scripts window, the hs API), and says so:
+  "it is switched off in Add-ons". An ordinary script that is on and becomes autoload in an update starts off, because
+  its switch becomes `enabled`; the player switches it on again in My add-ons.
+- **The Scripts window** does not list a script that is off, of either kind; its Autorun is kept.
+- **A plugin** is not loaded by the rules or by `/plugin load` while it is off. Loaded when it is switched off, it is
+  unloaded at once.
+- **A tool** cannot be started while it is off: its Start is not offered, and the start itself refuses it, whichever
+  button asks. The Texture Studio button in Options shows "Texture Studio is switched off in Add-ons" instead of its
+  button.
+- **An upscaler** is not offered in Options' Upscaler choices and is not loaded at start. A saved choice of it stays
+  in hailstone.ini: while it is off the client uses the renderer's fallback for a missing upscaler (FSR 3.1, or TAA
+  where the GPU lacks it), and switching it on again brings the choice back. An upscaler that is running stays loaded
+  until the next start or Apply. When the switch of the chosen upscaler changes what is loaded, on or off, the status
+  line says "It takes effect at the next start or on Apply."
+- **A UI pack** is not in the interface list while it is off. A chosen one falls back to the default interface and the
+  saved choice stays. Switching it off takes effect as choosing
+  another does; a pack that is off at start is not loaded.
+- **An animation pack** is not offered in Options' Animation pack choice and its clips are not used while it is off
+  (its sealed files are not opened). A saved choice of it stays; switching it on again brings it back.
+- **A scene** is not offered as the Character select scene while it is off, and Hailstone's own shows in its place. A
+  saved choice of it stays; switching it on again brings it back.
+- **A manual add-on** (a script, plugin or upscaler in the player's own folders) keeps its switch in
+  `addons/switched-off.txt` in the data folder: a comment header, then one `<kind> <name>` line per add-on switched
+  off. A missing or unreadable line means on. A line whose name an installed add-on of that kind has is ignored. A UI
+  pack, animation pack or scene the player put in by hand is not listed there and has no switch. Removing a manual add-on
+  deletes its switch line too.
+- **A server's add-on** never has a switch.
+
+In installed.txt an ordinary record has `off 1` only while it is switched off; a record without that line is on. So an
+older `enabled 0` on a plugin, upscaler, tool, UI pack or animation pack does not switch it off. `enabled` stays the switch
+of an autoload script and a hosted add-on alone. An ordinary script that an update makes autoload starts switched off
+(its switch becomes `enabled`, which is off until the player switches it on).
+
+An add-on that is off does not count as running for `requires`, nor for a server's required add-ons, whatever its kind.
+The message names the switch ("needs buffcore, which is switched off in Add-ons"), and the add-ons that need it stop
+with it. A plugin's windows go with it. A headless box takes the switches as they are when it starts.
 
 ## Tools
 
@@ -255,7 +338,8 @@ SDK's `hosted_addon_status` (docs/plugins.md, the compiled plugins' host functio
   does not run (its host does: it is loaded and asking), or when its record in `installed.txt` does not read.
 - **A copy put in by hand** (no record, or one for another host or slot) is the host's to decide, as before.
 - **Counts as running.** While its host has it loaded, it counts as running for another add-on's `requires` and for
-  `addon_version` / `mq.addon`, with its installed version. When the host unloads, nothing it reported runs.
+  `addon_version` / `mq.addon`, with its installed version. Switched off, it does not count, even while its host has
+  not yet asked again. When the host unloads, nothing it reported runs.
 - **When a dependency stops** while it runs, the client cannot stop it: it says once that it should stop, and to
   unload it in its host. Nothing asks the host to.
 - **The host asks at each load.** A switch turned off, or a server's block that arrives at a zone-in, stops the next
@@ -291,12 +375,29 @@ package its manifest names: `bundles runtime/mono managed,native` (at most 4).
 ## Finding add-ons
 
 The store shows the whole add-on index (Suggested add-ons, below), whatever server each add-on is for. The first time
-it is shown in a run, the manager fetches each add-on's manifest (plain downloads, as for a pasted link). **Refresh
-the list** fetches them again.
+it is shown in a run, the manager publishes the manifests it kept from the last run at once, then fetches the missing
+ones side by side on up to six threads. A kept list younger than `addons.check_hours` (the same age as the index) is
+not fetched again: only add-ons new to the index, or whose kept manifest is gone or no longer passes its checks, are
+fetched, and none at all when none are missing. An older list is all fetched again in the background, and **Refresh
+the list** always fetches them all. With nothing reached (no network) the list keeps its age, so the next look tries
+again. A manifest that could not be reached keeps the kept one; one that is gone (404),
+does not parse, names another add-on or is signed with another key is dropped and its problem shown. An add-on no longer
+in the index leaves the list and the kept file. **Install** fetches the manifest afresh and updates its store entry
+with the version just seen.
 
 For each add-on the store shows:
 
-- its name, kind, version, author and description, from its manifest;
+- its name, kind, version, author and description, from its manifest. A `title` (below) is shown with the short
+  name, as "Auto AA Spend (autoaaspend)", because the short name is what the actions and the `requires` records use.
+  The Modern pack's list shows the title alone, with the short name in the row's tooltip and in the details;
+- what each pack shows of the rest. The Modern pack shows everything: what it asks to do (its caps), with the
+  far-reaching ones (speaking for the player, raw packets, changing the client's rules, the login and the network) listed
+  first under **Pay attention** and marked "!", and the others under **Also**; what it needs (`requires`, `wants`);
+  whether it is signed (an unsigned add-on says Not signed in gold); and a **Release notes** button when it has
+  `notes`. On Find it also shows the Hailstone version it needs (`min_client`) and its download size (in KB below
+  1 MB). The gamepad pack shows the title, the far-reaching caps, what it needs and **Release notes** (in the
+  item's menu). The ImGui window shows the title and the name only. The button opens the notes' link in the browser,
+  only for an https or http address with no spaces. Whether it starts by itself (managed) is shown on its card;
 - the worlds the index names it for ("for Project Triune"), or nothing when it is for any server;
 - **Install**, or **Update to <version>**, or that it is installed, or that one of its name is in the player's folders
   already;
@@ -306,8 +407,20 @@ For each add-on the store shows:
   - what a pasted link's card would refuse (a newer Hailstone needed, no build for this system, an unknown
     permission, unsigned with `addons.allow_unsigned` off).
 
-**Install** opens the install card, held to the index's name and key as a suggestion's is. Nothing is installed until
-the player presses Install there.
+**Install** and **Update to <version>** send `addonStoreLook`, held to the index's name and key as a suggestion's is.
+When the looked-at manifest matches what the list showed (same source, name and kind, the same signature, no new
+permissions and a version not older than the shown one, no blocked reason, host first, required-by, new needs, bundled
+code or different start behaviour), and an update neither asks for more than the installed version nor replaces files
+the player changed (`newCaps`, `modified`: the card names both), Hailstone installs it in the same press: `addonInstall` goes out once the card has
+no other action that frame, and the player sees no install card. The card stays on its tab with its picked add-on and
+list scroll; installing from a card here does the same. On Find the button stays a disabled **Installing...** from the
+press through the look, download and moving of files until the item is installed, then becomes a disabled normal
+**Installed** button in Install's place (state "manual" and "unavailable" keep no such button); a failed look or
+install gives Install back. Otherwise the
+install card opens as before: for caps, signature, name or kind changed it carries a gold line above its boxes,
+"This changed since you looked: check it and press Install."; for a blocked offer, a host to install first, an older version or
+added needs the card already explains itself. An add-on a manifest names, a hosted add-on's host, a pasted link and a
+server's required add-on keep their own install card and its own **Install**.
 
 Only the index's add-ons are in the store. An add-on reaches it by a pull request to the index's repository, as a
 server does (below). An `addon` record with no `world` record is for any server: listed but never suggested.
@@ -319,6 +432,7 @@ policies"). This is off unless its `hailstone.cfg` says `[addons] enforce = on`.
 
 - A required add-on the player does not have shows on the login screen as "Required to play on this server", with
   one button, Review required add-on (no Not now or Don't ask again), and goes through the usual card and approvals.
+  One that is installed but switched off shows Switch it on instead, which switches it on and nothing else.
 - Missing at the zone-in, it keeps the character out, with the panel open on it.
 - Suggestions stay optional. Under an enforced `default = deny` a suggested repository is also allowed (as if named in
   `allow`). A suggestion never installs, starts or grants a capability.
@@ -388,6 +502,7 @@ name autoloot
 kind script
 version 1.3.0
 min_client 0.2.0
+title Loot Helper
 author Some One
 description Loots what you tell it to.
 caps read,events,actions,ui
@@ -403,8 +518,9 @@ signature <128 hex digits>
 |---|---|
 | `hailstone-addon 1` | the first line; another version needs a newer Hailstone |
 | `name` | 1 to 32 letters, digits, `-` and `_`, starting with a letter or digit: its folder, `scripts/lua/<name>/` or `plugins/<name>/`; a plugin's library is named after it |
-| `kind` | `script`, `plugin`, `tool`, `upscaler`, `ui` (UI packs, below), `hosted` (Hosted add-ons, above) or `animation` (Animation packs, below) |
+| `kind` | `script`, `plugin`, `tool`, `upscaler`, `ui` (UI packs, below), `hosted` (Hosted add-ons, above), `animation` (Animation packs, below) or `scene` (Character select scenes, below) |
 | `version`, `min_client` | SemVer (`core/version.h`); `min_client` is optional |
+| `title` | optional, once: one line of at most 60 bytes (UTF-8) that players see beside the short name, as "Loot Helper (autoloot)", or alone in the Modern pack's list. Refused when repeated, empty, too long, containing `##` (ImGui would hide the short name after it) or not well-formed UTF-8. The name stays the identity: the actions, `requires` and the folder use it |
 | `author`, `description` | optional, one line each of at most 200 bytes |
 | `caps` | what it needs (docs/plugins.md "Capabilities"); required, and the ceiling below; a tool's, an upscaler's and a hosted add-on's are `none` |
 | `required_tlos` | TLO roots a script or native plugin needs for its main function, or `none` |
@@ -452,7 +568,7 @@ repository answers 404 and is reported as not an add-on.
 ```sh
 tools/make_addon.py --name autoloot --kind script --version 1.3.0 --caps read,events,actions,ui \
     --required-tlos Me,Target --suggested-tlos Spawn \
-    --dir path/to/autoloot --author "Some One" --description "Loots what you tell it to." --out release/
+    --dir path/to/autoloot --title "Loot Helper" --author "Some One" --description "Loots what you tell it to." --out release/
 tools/make_addon.py --name MQ2Hud --kind plugin --version 2.0.0 --caps read,ui \
     --required-tlos Me --suggested-tlos none --requires buffcore:1.2.0 --wants mapmarks@owner/mapmarks \
     --platform linux-x64=build-linux/MQ2Hud --platform windows-x64=build-win/MQ2Hud --out release/
@@ -489,6 +605,8 @@ folder holding its key, and copy `author.key` to each machine that makes release
   - for `web-wasm32`, a plugin whose library is a WebAssembly side module (docs/web.md "Plugins"); no tool and no
     upscaler runs in a browser;
   - one `--platform` a platform (a second would overwrite the first's zip and leave two package lines);
+  - `--title "Loot Helper"` is the name players see beside the short name: at most 60 bytes of well-formed UTF-8, one
+    line, no `##`, and left out when blank (the manifest's `title` record, above);
   - `--removal-reason "Addon integrated into client natively."` adds a removal request to the manifest;
   - each `--requires` and `--wants`, `NAME[:VERSION][@SOURCE]`, as the client reads the records ("Dependencies").
 - It leaves out files and folders whose name starts with `.`, stores a link as what it points to only when that lies
@@ -551,6 +669,8 @@ add-on's card (its link again) offers it.
 - A required add-on must be running (as a script or a compiled plugin, by name) and, when the record names a version,
   installed by the manager at that version or later. A copy put in by hand has no version: it meets a record without
   one.
+- An add-on it requires that is switched off does not count as running: it waits, and the chat says it is "switched off
+  in Add-ons".
 - One refused waits. The chat says why once (`[Lua] app waits: it needs buffcore, which is not running`, or `[Plugin]
   ...`), and again whenever the player starts it by name. As soon as what it waits for runs, the server's and the
   player's rules are applied again, and it starts if they let it: the order in which the rules start things does not
@@ -565,7 +685,8 @@ add-on's card (its link again) offers it.
   run on this server.
 
 **My add-ons.** A row says what its add-on still needs ("It needs buffcore 1.2.0 or later, and does not start until
-it is") and what needs it ("Needed by app: they stop without it"), so the player sees it before a removal.
+it is"; "installed, but switched off in Add-ons" for one that is off) and what needs it ("Needed by app: they stop without
+it"), so the player sees it before a removal.
 
 A loop of `requires` never starts: each waits for the other.
 
@@ -704,6 +825,55 @@ pack is sealed with the same key; a new key works too, since each version's mani
 
 A pack with nothing to hide leaves out `--pack-key` and ships its `.glb` files as they are.
 
+## Character select scenes
+
+A `kind scene` add-on installs a scene for character select and creation into `select-scenes/<name>/` in the data
+folder. It is then one of the choices of **Character select scene** in Options and under More options on the login
+screen (`display.select_scene`). The picked one also shows on the login screen with `login.show_character` on. Nothing
+of it runs. A Hailstone without this kind refuses the manifest, so give `min_client` the first release that has it.
+
+#### What a scene package holds
+
+- At its top, and nowhere else: `scene.txt`, the `.glb` models it names, their `.dds` textures, and optional notices
+  (`LICENSE`, `LICENSE.md`, `NOTICE`, `NOTICE.md`, `README.md`). File names in lower case.
+- `package any`; `caps` absent or `none`.
+- At most 256 MiB unpacked, 64 MiB a file, and 8 million triangles drawn, each placed model's counted.
+- The name is not `hailstone` or `original`, which the setting uses.
+- The install loads the scene, as character select does: one with a missing, malformed or undecodable file is refused.
+
+If a chosen scene is later missing or does not load, character select shows Hailstone's own.
+
+#### Making one
+
+Work in a folder of your own in `select-scenes/`: the client lists it without an install. `scenes/select/` beside the
+binary, the scene that ships, is a complete example.
+
+- **`scene.txt`** has a line an item: models, what their materials are, flames, lights, the hour, the sky and the fog.
+  `src/assets/client_scene.h` describes each line. A minimal one:
+
+  ```
+  scene harbour.glb
+  material planks bump planks_n.dds
+  light 6 4 8 1 0.7 0.4 40
+  hour 19
+  sky 1
+  fog 60 70 90 200 1500
+  ```
+
+- **The character** stands at 0, 0, and the camera is the original's: it does not move with the scene. Z is up and a
+  character is about 6 units high. Put a solid floor at height 0 under the character.
+- **Models** are binary glTF 2.0. A material's texture is named in the `.glb` and lies beside it as a `.dds`.
+- **Normal maps** need three channels (BC1/DXT1). A two-channel one (BC5) turns the surface inside out.
+- **Looking at it**: pick it in Options at character select, or run the viewer with
+  `--zone hailstone_select_<name>` (docs/graphics.md "Character select scene").
+- **Rights**: ship only models and textures you may share, never the game's.
+
+```sh
+python tools/make_addon.py --name harbour --kind scene --version 1.0.0 --dir select-scenes/harbour --out release/
+```
+
+`tools/make_addon_simple.py` packages, signs and tries it in one go (For authors, below).
+
 ## GitHub only
 
 Only `github.com` links are taken. A download may end only on GitHub's own hosts, whatever redirects it took:
@@ -820,8 +990,11 @@ addons/
   installed.bak.txt installed.txt's copy, written with it (a lost or damaged record is read from it)
   checked.txt     when the latest completed startup or manual scan started (addons.check_hours)
   index.txt       the add-on index as last fetched (Suggested add-ons); index-checked.txt, when
+  catalog.txt     the store's manifests as last fetched, raw so their signatures are checked again, and when the
+                  last full fetch ended (Finding add-ons)
   download/       packages, by their SHA-256; each goes once it is installed
-  new/<name>/     a package unpacked and checked, before anything moves
+  new/<name>/     a package unpacked and checked, before anything moves; a hand-placed add-on being removed is moved
+                  here as `.deleted-<n>` and deleted; what is left when a delete fails is emptied at the next start
   previous/<name>/ what an install or a removal is moving out, until it has finished
   journal.txt     an install's or a removal's moves, one a line, and a line once installed.txt is saved
   installed.prev.txt installed.txt as it was before an install or a removal rewrote it, until that has finished
@@ -835,6 +1008,7 @@ upscalers/<name>/ an installed upscaler (its provider, the libraries it loads, t
 ui-addons/<addon>/ an installed interface add-on (its ui/<pack>/ folders, UI packs above)
 plugins/<host>/<slot>/<name>/ an installed hosted add-on (Hosted add-ons above), in its host plugin's folder
 animations/<name>/ an installed animation pack (Animation packs above), beside the player's own packs
+select-scenes/<name>/ an installed scene (Character select scenes above), beside the player's own
 ```
 
 - **An update replaces only the files the add-on shipped,** and takes out those the newer version no longer ships.
@@ -912,14 +1086,17 @@ login screen first appears. In the Modern pack `test.addontab=store` (or `mine`)
 | `core/binary_header.*` | a library's or a program's format and architecture, and whether it is a .NET assembly of IL alone |
 | `core/addon_index.*` | the add-on index and which of its add-ons a login's worlds are for |
 | `app/addon_suggest.*` | which suggestions the player sees, and the ones put away |
+| `app/addon_manual_remove.*` | removing a hand-placed script, plugin or upscaler: what is refused, and the delete |
 | `app/client_app_addons.cpp` | the login notification for pending updates and removal requests, with `addonReviewPending`, `addonDismissPending` and `addonKeep` actions |
 | `app/addon_install.*` | what a package may hold, the Lua and library checks, `installed.txt`, the journaled install and removal, the ceilings |
 | `app/addon_manager.*` | the worker: fetch, check, download, unpack; `install_ready` on the main thread; the store's manifests (`browse`); the server's and the hand-installed lists |
+| `app/addon_fetch.*` | fetching several manifests at once, on a few threads including the caller |
+| `app/addon_catalog_cache.*` | the store's kept manifests and fetch time, as text (`addons/catalog.txt`) |
 | `app/addon_requirements.*`, `app/addon_upscaler_policy.*` | the opted-in server add-on policy's entry check, and its check of the running upscaler (docs/plugins.md "Opt-in add-on policies") |
 | `app/client_app_addons.cpp`, `app/client_app_addon_upscaler.cpp` | the client's part: the view, the actions, when files may move, starting a tool (`start_addon_tool`), whether the running upscaler meets the server's policy |
 | `plugin/policy.*` | `Ceiling`, `parse_caps_strict`, `caps_described` |
 | `app/lua_ui_pregame.cpp` | `view.addons`, `hs.LoginSet("addonLink" \| "addonsOpen")`, `hs.LoginDo("addonInspect" \| "addonInstall" \| "addonCancel" \| "addonUpdate" \| "addonRemove" \| "addonAuto" \| "addonFolder" \| "addonPage" \| "addonCheck" \| "addonRevoke" \| "addonAskAgain" \| "addonSuggestLook" \| "addonSuggestLater" \| "addonSuggestNever" \| "addonBrowse" \| "addonStoreLook" \| "addonStart" \| "addonEnabled")`, `view.addons.suggestions`, `view.addons.store`; `hs.ServerSelect().addonHint` |
-| `ui/modern/login.lua`, `ui/gamepad/login.lua`, `src/ui/dev_screens.cpp` | the panel, and the suggestions under the login card |
+| `ui/modern/login.lua`, `ui/modern/lib/addons_screen.lua`, `ui/modern/lib/addons_details.lua`, `ui/gamepad/login.lua`, `src/ui/dev_screens.cpp` | the panel (the Modern card is `addons_screen.lua` with its details in `addons_details.lua`), and the suggestions under the login card |
 | `ui/modern/serverselect.lua`, `ui/gamepad/serverselect.lua` | the server select's line about a suggested add-on |
 
 A plugin's windows get none of this: `hs.LoginScreen` is nil for them, as for every pre-game screen, so a plugin

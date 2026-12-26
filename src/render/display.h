@@ -85,8 +85,12 @@ public:
     const std::string& gpu_description() const;
     const std::string& gpu_name() const;
     GpuProfile gpu_profile() const;
+    // The memory heaps' use and budget, and whether those come from the driver: Vulkan's (VMA's budgets) or a renderer
+    // module's (rhi::Memory); none from a module that does not say.
     std::vector<HeapUse> heap_use() const;
     bool memory_budget() const;
+    // heap_use with the renderer's named parts (MemoryReport), for the performance window and /debug_perfdump.
+    MemoryReport memory_report() const;
     bool timestamp_capable() const;
     // Whether the scene is drawn for a GPU with tile memory (DeviceCaps::tile_memory).
     bool tile_memory() const;

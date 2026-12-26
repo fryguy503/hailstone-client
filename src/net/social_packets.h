@@ -6,7 +6,7 @@
 // rof2_structs.h) and, for pass-through opcodes, common/eq_packet_structs.h;
 // what the client sends and when follows the original (addresses at each
 // struct). Per-packet notes are in
-// docs/protocol/rof2-packets.md ("Social, guilds and raids").
+// docs/protocol/rof2-packets.md "Guilds" and "Raids".
 
 #include <array>
 #include <cstdint>

@@ -335,7 +335,9 @@ const rhi::Zone* gpu_finish(PortableZone::Gpu& gpu, const PortableZoneScene& s) 
         zone_point_reach(b.solid, b.draws, b.chunks, cube.light, cube.radius, reach, true);
         gpu.lamp_cutouts[i] = reach.cutouts;
         gpu.lamp_moving[i] = reach.moving;
-        for (std::uint32_t face = 0; face < kPointShadowFaces; ++face)
+        // This frame's faces of it (LampCube::first_face, face_count: a cube takes three frames).
+        const std::uint32_t last = std::min(cube.first_face + cube.face_count, kPointShadowFaces);
+        for (std::uint32_t face = cube.first_face; face < last; ++face)
             lamp_face(reach.chunks, cube.slot, cube.light, cube.radius, face, true);
     }
     // A moving light's cube has no cache: the zone round it, its animated parts at this frame's pose, cleared first.

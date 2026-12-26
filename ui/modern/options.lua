@@ -458,6 +458,9 @@ local BG_FPS = { 0, -1, 1, 5, 10, 15, 30, 60 }
 local BG_FPS_NAMES = { "Same as above", "0 (draw nothing)", "1", "5", "10", "15", "30", "60" }
 local SCALES = { 0, 75, 100, 125, 150, 175, 200, 250 }
 local SCALE_NAMES = { "Automatic (display)", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %", "250 %" }
+local FONT_SIZES = { 75, 80, 90, 100, 110, 125, 150, 175, 200 }
+local FONT_SIZE_NAMES = {}
+for i, v in ipairs(FONT_SIZES) do FONT_SIZE_NAMES[i] = v .. " %" end
 
 -- The target ring's con sections (game::kTargetIndicatorSections 0..6): the row's label and the tooltip's con.
 local RING_CONS = {
@@ -621,6 +624,8 @@ local function displayTab()
     if fonts and #fonts > 0 then
       combo("font_face", "Current Font", fonts, "The face every window's text is drawn in (/fontface).")
     end
+    combo("font_size", "Font Size", FONT_SIZE_NAMES,
+      "The size of the text in every window. Takes effect at once. UI Scale sizes the windows too.", FONT_SIZES)
     combo("ui_scale", "UI Scale", SCALE_NAMES,
       "The size of the windows and text. Takes effect the next time the game starts.", SCALES)
     local want, now = API.settings.Option("ui_scale"), API.settings.Option("ui_scale_now")
@@ -640,6 +645,8 @@ local function displayTab()
       "Choose the gold ground line or thin, winding rainbow strands hovering a few feet above the terrain along your Find route.")
     check("item_compare", "Compare Items",
       "Hailstone: an item's tooltip and its details show what wearing it instead of what you wear would change: your HP, mana, AC, stats and resists as the game works them out, caps included.")
+    check("login_character", "Character on Login Screen",
+      "Show your picked character behind the login card. Takes extra loading time and power.")
     check("item_compare_verdict", "Upgrade Verdict",
       "Hailstone: the comparison also says Upgrade, Downgrade or Mixed, weighing the changes by what matters for your class. It is a guide: the numbers are always shown.")
     check("item_show_id", "Show Item ID",
@@ -1216,9 +1223,12 @@ local function graphicsTab()
         ui.TableNextRow()
         ui.TableNextColumn()
         ui.TableNextColumn()
-        if API.settings.Option("texture_studio") == 1 then
+        local studio = API.settings.Option("texture_studio")
+        if studio == 1 then
           if ui.Button("Texture Studio...", 0, 0) then API.settings.SetOption("texture_studio", 1) end
           tip("Builds an HD texture pack from your own game files on your graphics card (a program of its own).")
+        elseif studio == 2 then
+          ui.TextDisabled("Texture Studio is switched off in Add-ons: switch it on there to start it.")
         else
           ui.TextDisabled("Texture Studio builds HD packs: install it from Add-ons on the login screen.")
         end
@@ -1236,11 +1246,27 @@ local function graphicsTab()
           local choices = API.settings.OptionChoices("animation_pack")
           if ui.BeginCombo("##animation_pack", choices[anim + 1] or "Set in hailstone.ini") then
             for i, name in ipairs(choices) do
-              if ui.Selectable(name, i == anim + 1) then setOption("animation_pack", i - 1) end
+              if ui.Selectable(name, i == anim + 1) and i ~= anim + 1 then setOption("animation_pack", i - 1) end
             end
             ui.EndCombo()
           end
         end, "animation_pack")
+    end)
+  end
+  -- The scene behind character select (display.select_scene): Hailstone's, the original's, then each of select-scenes/.
+  local scene = API.settings.Option("select_scene")
+  if scene ~= nil then
+    section("Character Select", function()
+      row("Scene", "The scene behind character select and creation, and your character on the login screen. Install more from Add-ons.",
+        function()
+          local choices = API.settings.OptionChoices("select_scene")
+          if ui.BeginCombo("##select_scene", choices[scene + 1] or "Missing: Hailstone") then
+            for i, name in ipairs(choices) do
+              if ui.Selectable(name, i == scene + 1) then setOption("select_scene", i - 1) end
+            end
+            ui.EndCombo()
+          end
+        end, "select_scene")
     end)
   end
   if search == "" and ui.Button("Restore Default Graphics", 0, 0) then

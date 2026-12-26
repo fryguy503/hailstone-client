@@ -8,6 +8,8 @@
 #include "render/rhi.h"
 
 struct ImDrawData;
+struct ImDrawList;
+struct ImDrawCmd;
 struct ImTextureData;
 namespace hailstone::render { class Renderer; }
 
@@ -15,6 +17,22 @@ namespace hailstone::ui {
 
 // One ImGui context and one renderer. The owner presents the accumulated draws
 // before the next append. Renderer keeps resource names stable on device reset.
+// A name plate's text for a module that depth-tests it (rhi::kDepthTestsPlates): a draw callback whose data is the
+// plate's rhi::Draw::light (rhi::kPlateSurface), added before the plate's draws (app/nameplate_module.cpp). The draws
+// after it carry that light until ImGui's reset callback; ImGuiRenderer runs no code for it.
+//
+// It is known by its data (the size and `tag`), not by the callback's address alone: plate_depth_callback and the reset
+// callback are both empty, and MSVC's release link (/OPT:ICF) folds them into one function, so every plate's mark was
+// taken for a reset and its text drawn plain.
+inline constexpr std::uint32_t kPlateDepthTag = 0x504c4154; // "PLAT"
+struct PlateDepth {
+    float light[16]{};
+    std::uint32_t tag = kPlateDepthTag;
+};
+// Whether a draw command is a plate's mark (PlateDepth), whatever function it names.
+bool is_plate_depth(const ImDrawCmd& cmd);
+void plate_depth_callback(const ImDrawList*, const ImDrawCmd*);
+
 class ImGuiRenderer {
 public:
     explicit ImGuiRenderer(render::Renderer& renderer);

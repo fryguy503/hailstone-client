@@ -18,7 +18,7 @@
 using namespace hailstone;
 using namespace std::chrono_literals;
 
-TEST_CASE("Perf gather: the steps, the module's passes left out only with a module, Apply's last") {
+TEST_CASE("Perf gather: the steps, the module's passes left out only with a module, Apply's late, its own at both ends") {
     const auto vulkan = app::perf_gather_steps(false);
     const auto module = app::perf_gather_steps(true);
     REQUIRE_FALSE(vulkan.empty());
@@ -31,11 +31,21 @@ TEST_CASE("Perf gather: the steps, the module's passes left out only with a modu
     bool applying = false;
     for (const auto& step : module) {
         CHECK(names.insert(step.name).second); // each named once
-        // The steps that need Apply come after every other.
+        // The steps that need Apply come after every other but the last.
         if (step.apply) applying = true;
-        else CHECK_FALSE(applying);
+        else if (&step != &module.back()) CHECK_FALSE(applying);
     }
     CHECK(applying);
+    // The last is the first again, so that what changed during the run shows.
+    for (const auto& steps : {vulkan, module, app::perf_gather_steps(false, true, "Apple MetalFX")}) {
+        const auto& last = steps.back();
+        CHECK(last.name == "baseline, again");
+        CHECK(last.options.empty());
+        CHECK(last.skip == 0);
+        CHECK(last.tile_parts_off == 0);
+        CHECK(last.zone_light == render::ZoneLightForce::Auto);
+        CHECK_FALSE(last.apply);
+    }
     const auto actors = std::find_if(module.begin(), module.end(), [](const auto& s) { return s.name == "skip actors"; });
     REQUIRE(actors != module.end());
     CHECK(actors->skip == render::rhi::kSkipActors);
@@ -68,7 +78,7 @@ TEST_CASE("Perf gather: a GPU with tile memory also gets each part of its drawin
     for (const auto& step : tiles) {
         CHECK(names.insert(step.name).second);
         if (step.apply) applying = true;
-        else CHECK_FALSE(applying);
+        else if (&step != &tiles.back()) CHECK_FALSE(applying);
         // The sample count changes with Apply alone (client_app_perf_gather.cpp).
         for (const auto& [option, value] : step.options)
             if (option == "msaa") {
@@ -212,6 +222,37 @@ TEST_CASE("Perf gather: stopped, it asks for nothing more") {
     app::PerfGather empty;
     empty.start({}, {});
     CHECK_FALSE(empty.active());
+}
+
+TEST_CASE("Perf gather: a run that is not held says so while it lasts and in its report") {
+    using Clock = app::PerfGather::Clock;
+    using Event = app::PerfGather::Event;
+    const std::array<std::string, 1> header{"renderer test"};
+    const Clock::time_point t0{};
+    app::PerfGather gather;
+    CHECK_FALSE(gather.unheld());
+    gather.start({{"only", {}, 0, false}}, t0, {1s, 1s, 1s});
+    CHECK_FALSE(gather.unheld()); // as the player has it, unless asked for
+    CHECK(gather.report(header).at(1).starts_with("step | fps |"));
+
+    gather.start({{"only", {}, 0, false}}, t0, {1s, 1s, 1s}, true);
+    CHECK(gather.unheld());
+    CHECK(gather.tick(t0) == Event::Enter);
+    CHECK(gather.tick(t0 + 1s) == Event::Measure);
+    CHECK(gather.tick(t0 + 2s) == Event::EndStep);
+    gather.end_step({});
+    CHECK(gather.unheld());
+    CHECK(gather.tick(t0 + 3s) == Event::Finish);
+    CHECK_FALSE(gather.unheld()); // over: the player's own again
+    // The report, written after it, still tells.
+    CHECK(gather.report(header).at(1).starts_with("vertical sync, the frame cap and frame generation off"));
+    CHECK(gather.report(header).at(2).starts_with("step | fps |"));
+
+    gather.start({{"only", {}, 0, false}}, t0, {1s, 1s, 1s}, true);
+    gather.stop();
+    CHECK_FALSE(gather.unheld());
+    gather.start({}, t0, {1s, 1s, 1s}, true);
+    CHECK_FALSE(gather.unheld()); // nothing to run
 }
 
 TEST_CASE("GPU power: the readings' means, each over the readings that had it, and the board's range") {

@@ -1,11 +1,14 @@
 // Scene submission through the renderer module API.
 #include "app/client_app_internal.h"
+#include "core/frame_sections.h"
 #include "core/profile.h"
 #include "core/worker_pool.h"
 #include "game/zone_exits.h"
 #include "render/daylight_fill.h"
 #include "render/horizon.h"
+#include "render/lighting_plus.h"
 #include "render/portable_objects.h"
+#include "render/sun_shadow_need.h"
 #include "render/zone_build.h"
 
 namespace hailstone::app::client_internal {
@@ -117,7 +120,7 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         lap.mark("objects draw");
         // Where the characters go (rhi::Actors, drawn by the module): the target rings' depth copy and their place.
         const auto actors_begin = draws.size();
-        const bool actors = portable_actors_ && (in_game || pre_game_world_);
+        const bool actors = portable_actors_ && (in_game || pre_game);
         if (actors) {
             const auto& world = pre_game ? *pre_game_world_ : conn_->world();
             portable_actors_->set_actor_clip(game::actor_clip_distance(actor_clip_plane_, far_plane));
@@ -153,6 +156,8 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         if (in_game && switch_particles_)
             switch_particles_->append(draws, vp, camera_.view(), input.modern, &particle_frame_);
         if (input.modern && portable_fire_) {
+            // (inside "particles": the draws the module does not build itself, as Vulkan's lanes record them)
+            const core::frame_sections::Timed timed("particles: fires");
             const auto& sources = environment_particle_density_ > 0.0f ? zone_fires_ : zone_mesh_fires_;
             std::span<const render::FireSource> fires = sources;
             if (!moving_fires_.empty()) {
@@ -160,9 +165,19 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
                 for (const auto& fire : moving_fires_) render::add_fire_sources(fire, frame_fires_);
                 fires = frame_fires_;
             }
-            portable_fire_->append_fires(draws, vp, camera_.position, fires, std::min(far_plane, 1500.0f));
+            // The water's reflection, where the module draws the zone and so the mirror (as PortableEffects::compose
+            // will make it): the fires it takes too, though out of the camera's view.
+            std::optional<render::PortableFx::Mirror> mirror;
+            if (portable_zone_ && portable_zone_->draws_itself() && display_.scene_options().quality.reflections)
+                if (const auto water = portable_zone_->water_height(vp, camera_.position))
+                    mirror = render::PortableFx::Mirror{vp * render::water_reflection(*water), *water};
+            portable_fire_->append_fires(draws, vp, camera_.position, fires, std::min(far_plane, 1500.0f),
+                                         mirror ? &*mirror : nullptr);
         }
-        if (input.modern && in_game && spell_bolts_) spell_bolts_->append(draws, vp, camera_.position);
+        if (input.modern && in_game && spell_bolts_) {
+            const core::frame_sections::Timed timed("particles: spell bolts");
+            spell_bolts_->append(draws, vp, camera_.position);
+        }
         // The actors' own emitters and their items' glows (an M2 item's fire), placed on the bones just drawn.
         if (actor_emitters_) actor_emitters_->append(draws, vp, camera_.view(), input.modern, &particle_frame_);
         if (actor_glows_) actor_glows_->append(draws, vp, camera_.view(), input.modern, &particle_frame_);
@@ -176,22 +191,25 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
                 const float pixel = 2.0f / (static_cast<float>(width) * proj[0][0]);
                 portable_weather_->append(draws, vp, camera_.position, camera_.forward(), pixel, weather_.particles(),
                                           1.0f + weather_look_.flash, lighting_mode_ == render::LightingMode::Modern
-                                              ? render::kModernPrecipitation : render::kClassicPrecipitation);
+                                              ? render::kModernPrecipitation : render::kClassicPrecipitation,
+                                          rain_bodies());
                 lap.mark("weather");
             }
-            lap.begin("nameplates and text overlay");
+            // As the Vulkan frame's laps: the plates (with the nav overlay), then the bubbles and the text.
+            lap.begin("nameplates");
             const auto view_proj = proj * camera_.view();
             if (ui_.visible()) {
                 if (nav_ && nav_->overlay())
                     nav_->draw_overlay(ui_.world_draw_list(), view_proj,
                                        glm::vec4(view_area_.x, view_area_.y, view_area_.w, view_area_.h));
                 draw_nameplates({}, view_proj, view_proj, size, far_plane, dt, seconds);
+                lap.mark("nameplates", "text overlay");
                 if (!chat_bubbles_.empty()) draw_chat_bubbles(view_proj, input.now);
                 draw_text_overlay();
                 draw_resume_banner();
             }
             set_pick_camera(width, height, proj, iso_reveal());
-            lap.mark("nameplates and text overlay");
+            lap.mark("text overlay");
             if (ui_.visible()) {
                 lap.begin("box windows");
                 draw_box_windows(); // (over the plates, under the display's own windows, as Vulkan draws them)
@@ -269,11 +287,14 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             }
             atmosphere.far_plane = far_plane;
             atmosphere.shafts = input.outdoor && show_sky;
+            if (const auto* module = display_.portable()) portable_effects_.set_atlas_max(module->shadow_atlas_max());
+            portable_effects_.set_cloud_mask(!iso()); // as Vulkan's frame: not in the isometric camera
             atmosphere.edge_fog = edge_fog_ && input.outdoor && !under_water;
             portable_effects_.set_land(land);
             passes = portable_effects_.compose(draws, *portable_zone_, instances, camera_, projection, width, height, seconds,
                                                display_.scene_options(), lighting, grade, sky, weather_look_.storm,
                                                atmosphere, actors || zone_runs || object_parts);
+            portable_effects_.set_let_go(module_let_go_); // the run loop's (render/sun_shadow_need.h)
             lap.mark("lighting and effects");
         }
         // The module draws the rings as Vulkan does (render/target_ring.h). Modern lighting moved the draws: every
@@ -289,7 +310,7 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         lap.mark("target rings");
         const bool flora = grass_ && portable_flora_;
         const bool particle_streams = !particle_frame_.empty();
-        if (flora || actors || zone_runs || object_parts) lap.begin("world finish");
+        if (flora || actors || zone_runs || object_parts || particle_streams) lap.begin("world finish");
         if (flora || actors || zone_runs || object_parts || particle_streams) {
             // The flora's and the characters' lighting block as the Vulkan frame fills it (client_app_vulkan.cpp):
             // the modern lighting with its wind, clock, shadows and marks; in the classic lighting the scene's one
@@ -329,6 +350,7 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         const bool lamp_shadows = passes && input.modern && zone_runs && zone_ && lamp_module &&
                                   lamp_module->draws_lamp_shadows();
         const auto lamp_ms = static_cast<std::uint64_t>(std::max(0.0, seconds) * 1000.0);
+        settle_frame_.shadow_builds = 0;
         if (lamp_shadows) {
             lap.begin("plan point shadows");
             const auto& options = display_.scene_options();
@@ -344,12 +366,28 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             // A cache read back since the last frame becomes its occluder (Vulkan's draw_point_shadows).
             if (const auto read = lamp_module->take_lamp_read())
                 lamp_plan_.read_back(point_shadows_, read->tag, read->size, read->texels);
+            // Behind the loading screen every cube draws its six faces a frame, so loading does not wait longer; the
+            // cover waits for the cubes under way, as Vulkan's (app/zone_settle.h).
+            point_shadows_.set_all_faces_per_frame(zone_settling());
             lamp_plan_.plan(point_shadows_, options.light_shadows, std::clamp(options.light_shadow_size, 128u, 1024u),
                             lamp_module->shadow_epoch(), zone_->lights, camera_.position, dt, lamp_sky, lamp_ms,
                             world_lighting, movers, lamp_lights, &vp);
             portable_effects_.set_lamp_map(lamp_plan_.size(), lamp_plan_.map_cubes(), lamp_plan_.copies());
+            settle_frame_.shadow_builds = lamp_plan_.new_cubes();
             if (const auto& ask = lamp_plan_.read_ask()) lamp_module->ask_lamp_read(ask->cube, ask->tag);
             lap.mark("plan point shadows");
+        }
+        // Behind the loading screen, what the zone may draw later is made now (rhi::Effects::warm): its first frame in
+        // play would otherwise make it, 2 to 3 ms (the reflection's targets and pipelines, the shadows' pipelines).
+        if (passes) {
+            const auto& options = display_.scene_options();
+            const bool zone_light = render::scene_target_use(options).zone_light && lamp_module &&
+                                    lamp_module->shades_coarse() && options.msaa <= 1;
+            portable_effects_.set_warm(
+                render::module_warm(screen_ == Screen::Loading || zone_settling(), input.modern, input.outdoor,
+                                    portable_zone_ ? portable_zone_->has_water() : std::nullopt,
+                                    options.quality.reflections, options.shadow_size > 0, lamp_shadows, zone_light),
+                options.shadow_size);
         }
         const bool materials = input.modern && display_.scene_options().quality.materials;
         // What goes through the renderer (not made for several threads) first, here: the flora's pushers and the
@@ -447,9 +485,22 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
                 object_scene.lamp_live = lamp_plan_.live();
             }
         }
-        enum class Plan : std::uint8_t { Flora, Actors, Zone, Objects };
-        std::array<Plan, 4> plans{};
+        // The particle layers' streams (rhi::Particles), each where its draws would have gone: among the blended draws
+        // once the modern lighting has put every solid one first. The modern stream only in a frame drawn the modern
+        // way (with the effects); the zone's lamps light it as Vulkan's. Built beside the others, as Vulkan's lanes
+        // build each layer's: what goes through the renderer (each layer's texture table) and the lamps' strength
+        // first, here.
+        const render::SceneLighting* particle_light = passes ? &world_lighting : nullptr;
+        const render::ParticleLampGrid* particle_lamps = nullptr;
+        if (particle_streams) {
+            particle_frame_.prepare();
+            if (particle_light && portable_zone_) particle_lamps = portable_zone_->particle_lamps(world_lighting.vision.w);
+        }
+        enum class Plan : std::uint8_t { Flora, Actors, Zone, Objects, Particles };
+        std::array<Plan, 5> plans{};
         std::size_t plan_count = 0;
+        // The particles first: the longest job most frames, with the grass.
+        if (particle_streams) plans[plan_count++] = Plan::Particles;
         if (flora) plans[plan_count++] = Plan::Flora;
         if (actors) plans[plan_count++] = Plan::Actors;
         if (zone_runs) plans[plan_count++] = Plan::Zone;
@@ -478,30 +529,26 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
                     target.objects = world_objects_->finish_portable(object_scene);
                     break;
                 }
+                case Plan::Particles: {
+                    const core::profile::Zone zone("particles build");
+                    target.particles = particle_frame_.build(
+                        particle_light, particle_light ? render::kParticleGlow : 1.0f, particle_lamps,
+                        [&](std::size_t at) {
+                            return passes ? std::max(portable_effects_.composed_index(at),
+                                                     portable_effects_.blended_begin())
+                                          : static_cast<std::uint32_t>(at);
+                        });
+                    break;
+                }
                 }
             }
         });
         // The cubes the zone planned are drawn this frame: their shadows show from the next (a frame not drawn
         // changes the renderer's shadow epoch, and every cube is drawn again).
         if (lamp_shadows && target.zone)
-            lamp_plan_.built(point_shadows_, lamp_ms, portable_zone_->lamp_cutouts(), portable_zone_->lamp_moving());
+            lamp_plan_.built(point_shadows_, portable_zone_->lamp_cutouts(), portable_zone_->lamp_moving());
         if (flora) portable_flora_->set_draw_at(draw_at); // with the rings: after the opaque characters
         if (plan_count) lap.mark("world finish");
-        if (particle_streams) {
-            lap.begin("particles build");
-            // The particle layers' streams (rhi::Particles), each where its draws would have gone: among the blended
-            // draws once the modern lighting has put every solid one first. The modern stream only in a frame drawn
-            // the modern way (with the effects); the zone's lamps light it as Vulkan's.
-            const render::SceneLighting* modern = passes ? &world_lighting : nullptr;
-            const render::ParticleLampGrid* lamps =
-                modern && portable_zone_ ? portable_zone_->particle_lamps(world_lighting.vision.w) : nullptr;
-            target.particles = particle_frame_.build(
-                modern, modern ? render::kParticleGlow : 1.0f, lamps, [&](std::size_t at) {
-                    return passes ? std::max(portable_effects_.composed_index(at), portable_effects_.blended_begin())
-                                  : static_cast<std::uint32_t>(at);
-                });
-            lap.mark("particles build");
-        }
     }
     lap.begin("scene other");
     target.effects = passes;

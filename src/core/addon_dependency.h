@@ -42,6 +42,7 @@ struct AddonNode {
     std::string name;
     std::optional<Version> version; // nullopt: unknown (put in by hand)
     std::vector<AddonDependency> dependencies;
+    bool switched_off = false; // the player switched it off in Add-ons
 };
 
 enum class AddonDependencyProblem {
@@ -49,6 +50,7 @@ enum class AddonDependencyProblem {
     TooOld,     // older than the record asks, or of unknown version when the record names one
     NotRunning, // not running now (app/addon_dependency_gate.h)
     Cycle,      // the add-on names itself (a damaged installed.txt: a manifest that does is refused)
+    SwitchedOff, // there, but the player switched it off in Add-ons
 };
 
 struct AddonUnmet {
@@ -56,8 +58,8 @@ struct AddonUnmet {
     AddonDependencyProblem problem = AddonDependencyProblem::Missing;
 };
 
-// The first problem with `dep` against what is present (Missing or TooOld), or nullopt when it is met as far as being
-// installed goes.
+// The first problem with `dep` against what is present (Missing, TooOld or SwitchedOff), or nullopt when it is met as
+// far as being installed goes.
 std::optional<AddonDependencyProblem> addon_dependency_unmet(const AddonDependency& dep,
                                                              const std::vector<AddonNode>& present);
 

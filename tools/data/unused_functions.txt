@@ -1,0 +1,43 @@
+# Functions declared in a src/ header that are used nowhere in this repository (tools/check_unused_functions.py).
+# `<name> <header>` per line. A function belongs here only when it is kept on purpose: a rule of the original client
+# with no caller yet, something finished that is not wired up, or a call from another repository that builds on this
+# code. A listed function that is used, gone or in another header fails; `--update` removes such lines and never adds
+# one.
+
+# Rules of the original client, with no caller yet
+new_style_loops src/game/anim_layers.h
+# con_from_server: server level to con.
+con_from_server src/game/combat.h
+invis_level src/game/mechanics/character.h
+gem_ready_for_display src/game/mechanics/spell_gems.h
+stop_corpse_slide src/game/mechanics/vehicle.h
+track_toggle_value src/game/option_commands.h
+refresh_if_moved src/game/player_path.h
+gem_timers_done src/game/spells.h
+trade_setting src/game/trade_rules.h
+seconds_log src/net/game_connection.h
+
+# Finished, not wired up yet
+# (docs/unknowns.md "Fog")
+set_area_fog src/game/sky_colours.h
+set_area_fog_colour src/game/sky_colours.h
+set_area_fog_density src/game/sky_colours.h
+dz_swap_player src/net/game_connection.h
+dz_player_list src/net/game_connection.h
+potion_belt_clear src/net/game_connection.h
+marketplace_select_row src/net/game_connection.h
+encode_re_id_list src/net/real_estate_packets.h
+
+# Called by repositories that build on this code
+# hailstone-texstudio
+plan_materials src/texpack/materials.h
+model_kind_name src/texpack/model_catalog.h
+state_name src/texpack/pack_job.h
+set_low_impact src/texpack/pack_job.h
+bytes_per_texel src/texpack/texpack.h
+build_trees src/texpack/trees.h
+attach_parent_console src/platform/process.h
+# hailstone-texstudio and hailstone-nms
+add_eq_api src/ui/lua/lua_host.h
+# Possibly a server plugin
+stock_server_extension src/game/server_ext.h

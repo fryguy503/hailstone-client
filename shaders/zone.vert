@@ -123,6 +123,8 @@ vec3 scenery_position(vec3 p, float seconds) {
     return p;
 }
 
+#include "scene_clip.glsl"
+
 void main() {
     const int motion = vertex_motion(in_normal_row1.w);
     vec3 position = instance_point(motion_point(in_position, motion, 0), in_row0, in_row1, in_row2);
@@ -160,7 +162,7 @@ void main() {
     v_rest = position;
     v_flat = vec3(distance(scene.camera_pos.xyz, vec3(in_row0.w, in_row1.w, in_row2.w)), in_uv2);
     v_fog = fog_factor(p);
-    gl_Position = scene.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(scene.view_proj, vec4(p, 1.0));
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0) {
         // An animated part was where its motion had it a frame ago (render/zone_renderer.cpp animate_instances).

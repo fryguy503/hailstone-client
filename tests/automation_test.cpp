@@ -470,6 +470,7 @@ TEST_CASE("Automation: required managed scripts preserve activation and UI packa
     CHECK_FALSE(h.automation->scripts().running("managed"));
     CHECK_FALSE(h.automation->required_addons_ready(&problem));
     CHECK_FALSE(problem.empty());
+    CHECK(problem.find("switched off in Add-ons") != std::string::npos);
     const auto registry = app::read_installed_addons(data);
     REQUIRE(app::find_addon(registry, "managed"));
     CHECK_FALSE(app::find_addon(registry, "managed")->enabled); // server requirements do not rewrite player activation
@@ -685,6 +686,38 @@ while true do require('mq').delay(10) end
     CHECK(ui.call("MQ2Example", "secret", {})->s == "plugin");
     CHECK(ui.menu().empty());
 }
+
+// A plugin the player switched off in Add-ons has no windows: its folder goes with it, and stays gone while it is off.
+TEST_CASE("Automation: a plugin switched off in Add-ons takes its windows' folder away, and gives it back on") {
+    AutomationHost h;
+    const fs::path built = HAILSTONE_EXAMPLE_PLUGIN;
+    const fs::path plugin_dir = h.world.dir / "data" / "plugins" / "MQ2Example";
+    fs::create_directories(plugin_dir);
+    fs::copy_file(built, plugin_dir / built.filename(), fs::copy_options::overwrite_existing);
+    const auto has_folder = [&] {
+        const auto& folders = h.automation->plugin_ui().folders();
+        return std::any_of(folders.begin(), folders.end(),
+                           [](const auto& f) { return f.first == "plugin:MQ2Example"; });
+    };
+    h.automation->frame();
+    REQUIRE(has_folder());
+
+    const auto data = h.world.dir / "data";
+    REQUIRE(app::set_manual_addon_enabled(data, AddonKind::Plugin, "MQ2Example", false));
+    h.automation->refresh_managed_addons();
+    h.automation->frame();
+    CHECK_FALSE(has_folder());
+    h.automation->set_addon_ceilings(app::addon_ceilings(data));
+    h.automation->frame();
+    CHECK_FALSE(has_folder());
+
+    REQUIRE(app::set_manual_addon_enabled(data, AddonKind::Plugin, "MQ2Example", true));
+    // As the client does after a switch (ClientApp's add-on frame): the ceilings, then the refresh.
+    h.automation->set_addon_ceilings(app::addon_ceilings(data));
+    h.automation->refresh_managed_addons();
+    h.automation->frame();
+    CHECK(has_folder());
+}
 #endif
 
 TEST_CASE("Automation: hailstone.item gives an item's click effect, and how long its recast has to go") {
@@ -763,6 +796,52 @@ TEST_CASE("Automation: an add-on waits for the one it requires, starts with it a
     std::string why;
     CHECK_FALSE(h.automation->scripts().run("app", {}, &why));
     CHECK(why == "app waits: it needs core 2.0.0 or later");
+}
+
+TEST_CASE("Automation: an add-on the player switches off stops what requires it, and says why; on again, both run") {
+    AutomationHost h;
+    const auto data = h.world.dir / "data";
+    const std::string code = "while true do require('mq').delay(10) end\n";
+    auto managed = [&](const std::string& name, const std::string& requires_) {
+        app::InstalledAddon a;
+        a.name = name; a.source = "maker/" + name; a.version = "1.0.0";
+        a.caps = plugin::kCapRead;
+        a.autoload = a.enabled = true;
+        a.files = {{"init.lua", code.size(), sha256(code)}};
+        if (!requires_.empty()) a.dependencies.push_back(*parse_addon_dependency(requires_, true));
+        h.write(name + "/init.lua", code);
+        return a;
+    };
+    fs::create_directories(app::addons_dir(data));
+    REQUIRE(app::write_installed_addons(data, {managed("app", "core 1.0.0"), managed("core", "")}));
+    h.automation->set_addon_ceilings(app::addon_ceilings(data));
+    h.automation->refresh_managed_addons();
+    h.automation->frame();
+    h.automation->frame();
+    REQUIRE(h.automation->scripts().running("core"));
+    REQUIRE(h.automation->scripts().running("app"));
+
+    // core is switched off: app stops with it, and the chat and a new start say why.
+    h.chat();
+    REQUIRE(app::set_addon_enabled(data, "core", false));
+    h.automation->refresh_managed_addons();
+    for (int i = 0; i < 3; ++i) h.automation->frame();
+    CHECK_FALSE(h.automation->scripts().running("core"));
+    CHECK_FALSE(h.automation->scripts().running("app"));
+    const auto lines = h.chat();
+    CHECK(std::find(lines.begin(), lines.end(),
+                    "[Add-ons] app stops: it needs core, which is switched off in Add-ons") != lines.end());
+    std::string why;
+    CHECK_FALSE(h.automation->scripts().run("app", {}, &why));
+    CHECK(why == "app waits: it needs core, which is switched off in Add-ons");
+
+    // On again: the rules start core, and then app.
+    REQUIRE(app::set_addon_enabled(data, "core", true));
+    h.automation->set_addon_ceilings(app::addon_ceilings(data));
+    h.automation->refresh_managed_addons();
+    for (int i = 0; i < 3; ++i) h.automation->frame();
+    CHECK(h.automation->scripts().running("core"));
+    CHECK(h.automation->scripts().running("app"));
 }
 
 TEST_CASE("Automation: the callback profiler reports Lua memory and only counts recorded runs") {

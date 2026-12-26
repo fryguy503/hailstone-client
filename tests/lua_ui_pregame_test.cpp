@@ -137,6 +137,116 @@ TEST_CASE("hs.LoginScreen: nil off the login screen; the view's servers, fields,
     CHECK_FALSE(ui.api.replaces("LoginScreen"));
 }
 
+TEST_CASE("hs.LoginScreen: the login scene's fields, classIds, sceneArea and LoginCrest") {
+    test::ScratchDir dir("lua_ui_pregame_scene");
+    Ui ui;
+    ui::LoginView v = login_view(dir.path());
+    v.accounts[0].characters = {{"Hero", "World One", 60, "WAR/PAL/MNK"}, {"Empty", "World One", 10, "None"}};
+    v.accounts[1].characters = {{"Cid", "World One", 50, "SHD/XYZ"}};
+    v.quick_selected = 0;
+    ui.host.login = &v;
+    CHECK(ui("local x = hs.LoginScreen() return tostring(x.showCharacter) .. ' ' .. tostring(x.scene) .. ' ' .. "
+             "tostring(x.sceneNote) .. ' ' .. tostring(x.sceneSide)") == "false false false false");
+    CHECK(ui("local c = hs.LoginScreen().characters return table.concat(c[1].classIds, ',')") == "1,3,7");
+    CHECK(ui("local c = hs.LoginScreen().characters return #c[2].classIds") == "0");
+    CHECK(ui("local c = hs.LoginScreen().characters return table.concat(c[3].classIds, ',')") == "5");
+    v.show_character = true;
+    v.scene = true;
+    v.scene_note = true;
+    v.scene_side = true;
+    CHECK(ui("local x = hs.LoginScreen() return tostring(x.showCharacter) .. ' ' .. tostring(x.scene) .. ' ' .. "
+             "tostring(x.sceneNote) .. ' ' .. tostring(x.sceneSide)") == "true true true true");
+    // The revision changes when the scene changes.
+    ui.api.begin_frame();
+    CHECK(ui("held = hs.LoginScreen() return math.type(held.revision)") == "integer");
+    v.scene = false;
+    CHECK(ui("held = hs.LoginScreen(held.revision) return type(held)") == "table");
+    CHECK(ui("return held.scene") == "false");
+    v.scene = true;
+    CHECK(ui("held = hs.LoginScreen(held.revision) return held.scene") == "true");
+
+    // sceneArea: fractions clamped to 0..1, empty without numbers or with an empty box, also while busy.
+    CHECK_FALSE(v.scene_area);
+    CHECK_FALSE(v.plays_behind_loading()); // the option alone: the interface has not said it has the scene
+    ui("hs.LoginSet('sceneArea')");        // no room for it now, but it has
+    CHECK(v.plays_behind_loading());
+    v.show_character = false;
+    CHECK_FALSE(v.plays_behind_loading());
+    v.show_character = true;
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9)");
+    REQUIRE(v.scene_area);
+    CHECK((*v.scene_area)[0] == doctest::Approx(0.1f));
+    CHECK((*v.scene_area)[1] == doctest::Approx(0.2f));
+    CHECK((*v.scene_area)[2] == doctest::Approx(0.8f));
+    CHECK((*v.scene_area)[3] == doctest::Approx(0.9f));
+    ui("hs.LoginSet('sceneArea', -1, 0.5, 2, 1.5)");
+    REQUIRE(v.scene_area);
+    CHECK((*v.scene_area)[0] == 0.0f);
+    CHECK((*v.scene_area)[1] == doctest::Approx(0.5f));
+    CHECK((*v.scene_area)[2] == 1.0f);
+    CHECK((*v.scene_area)[3] == 1.0f);
+    // The optional middle, minDistance and pitch: defaults without them (the area's middle, 1.3, -4)...
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9)");
+    CHECK(v.scene_middle == doctest::Approx(0.45f));
+    CHECK(v.scene_min_distance == doctest::Approx(1.3f));
+    CHECK(v.scene_pitch == doctest::Approx(-4.0f));
+    CHECK(v.scene_emitter_gap == doctest::Approx(2.0f));
+    // ... passed with them ...
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9, 0.6, 2.0, -10, 3.5)");
+    CHECK(v.scene_middle == doctest::Approx(0.6f));
+    CHECK(v.scene_min_distance == doctest::Approx(2.0f));
+    CHECK(v.scene_pitch == doctest::Approx(-10.0f));
+    CHECK(v.scene_emitter_gap == doctest::Approx(3.5f));
+    // ... clamped to their bounds and to the area, with room each side of its edges ...
+    const float room = game::kSceneMiddleEdgeRoom * 0.7f;
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9, -1, 0, -100, -5)");
+    CHECK(v.scene_middle == doctest::Approx(0.1f + room));
+    CHECK(v.scene_min_distance == doctest::Approx(1.0f));
+    CHECK(v.scene_pitch == doctest::Approx(-30.0f));
+    CHECK(v.scene_emitter_gap == doctest::Approx(0.0f));
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9, 2, 9, 100, 99)");
+    CHECK(v.scene_middle == doctest::Approx(0.8f - room));
+    CHECK(v.scene_min_distance == doctest::Approx(4.0f));
+    CHECK(v.scene_pitch == doctest::Approx(10.0f));
+    CHECK(v.scene_emitter_gap == doctest::Approx(10.0f));
+    // ... and a missing, text or NaN one is its default.
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9, 'x', 0/0, 'y', 'z')");
+    CHECK(v.scene_middle == doctest::Approx(0.45f));
+    CHECK(v.scene_min_distance == doctest::Approx(1.3f));
+    CHECK(v.scene_pitch == doctest::Approx(-4.0f));
+    CHECK(v.scene_emitter_gap == doctest::Approx(2.0f));
+    ui("hs.LoginSet('sceneArea', 0.8, 0.2, 0.8, 0.9)");
+    CHECK_FALSE(v.scene_area);
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9)");
+    ui("hs.LoginSet('sceneArea', 0.1, 0.8, 0.8, 0.8)");
+    CHECK_FALSE(v.scene_area);
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9)");
+    ui("hs.LoginSet('sceneArea')");
+    CHECK_FALSE(v.scene_area);
+    ui("hs.LoginSet('sceneArea', 0.1, 0.2, 0.8, 0.9)");
+    ui("hs.LoginSet('sceneArea', 'x', 0.2, 0.8, 0.9)");
+    CHECK_FALSE(v.scene_area);
+    v.busy = true;
+    ui("hs.LoginSet('sceneArea', 0.2, 0.3, 0.4, 0.5)");
+    REQUIRE(v.scene_area);
+    CHECK((*v.scene_area)[0] == doctest::Approx(0.2f));
+    CHECK((*v.scene_area)[2] == doctest::Approx(0.4f));
+    ui("hs.LoginSet('username', 'other')");
+    CHECK(v.username == "first");
+    v.busy = false;
+    // The same guard as hs.LoginScreen: an interface Hailstone does not ship sees neither.
+    ui.host.trusted_ui = false;
+    ui("hs.LoginSet('sceneArea', 0.9, 0.9, 0.1, 0.1)");
+    REQUIRE(v.scene_area);
+    CHECK((*v.scene_area)[0] == doctest::Approx(0.2f));
+    CHECK(ui("return hs.LoginCrest()") == "nil");
+    ui.host.trusted_ui = true;
+    CHECK(ui("return hs.LoginCrest()") == "nil"); // no textures in this host
+    CHECK(ui("return type(hs.UI.pregame.LoginCrest)") == "function");
+    ui.host.login = nullptr;
+    CHECK(ui("return hs.LoginCrest()") == "nil");
+}
+
 // An interface Hailstone does not ship (an add-on's, or one put in ui/ by hand: UiHost::trusted_ui false) never sees
 // the login screen: not the typed or saved password, nor the add-on manager's installs and approvals. The client
 // draws that screen with the built-in pack instead (ClientApp::ui_pack_for_screen).
@@ -917,6 +1027,7 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     installed.new_caps = {"speak for you"};
     installed.can_update = installed.can_remove = true;
     installed.managed = installed.enabled = true;
+    installed.switchable = true;
     installed.folder = "/x/scripts/autoloot";
     ui::AddonRowView server;
     server.name = "hud";
@@ -931,7 +1042,10 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     CHECK(ui("return hs.LoginScreen().addons.rows[1].newCaps[1]") == "speak for you");
     CHECK(ui("return hs.LoginScreen().addons.rows[1].managed") == "true");
     CHECK(ui("return hs.LoginScreen().addons.rows[1].enabled") == "true");
+    CHECK(ui("return hs.LoginScreen().addons.rows[1].switchable") == "true");
+    CHECK(ui("return hs.LoginScreen().addons.rows[1].requiredHere") == "false");
     CHECK(ui("return hs.LoginScreen().addons.rows[2].group") == "server");
+    CHECK(ui("return hs.LoginScreen().addons.rows[2].switchable") == "false");
     CHECK(ui("return hs.LoginScreen().addons.offer") == "nil");
     CHECK(ui("return hs.LoginDo('addonDismissPending')") == "false");
     CHECK(ui("return hs.LoginDo('addonReviewPending')") == "false");
@@ -1015,6 +1129,31 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     CHECK(ui("return hs.LoginDo('addonEnabled', 'nothing', true)") == "false");
     CHECK(ui("return hs.LoginDo('addonEnabled', 'autoloot', 'yes')") == "false");
     CHECK(ui("return hs.LoginDo('addonRemove', 'nothing')") == "false");
+    // A hand-placed add-on is removed by its key only, and only when its row says it can go.
+    ui::AddonRowView byhand;
+    byhand.name = "beta";
+    byhand.kind = "script";
+    byhand.group = "manual";
+    byhand.switchable = true;
+    byhand.can_remove = true;
+    byhand.remove_warning = "The file is deleted for good.";
+    v.addons.rows.push_back(byhand);
+    CHECK(ui("return hs.LoginDo('addonRemove', 'manual:script:beta')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonRemove));
+    CHECK(v.addons.choice == "manual:script:beta");
+    ui.host.login_action.reset();
+    CHECK(ui("return hs.LoginDo('addonRemove', 'beta')") == "false");
+    v.addons.rows.back().can_remove = false;
+    CHECK(ui("return hs.LoginDo('addonRemove', 'manual:script:beta')") == "false");
+    v.addons.rows.back().can_remove = true;
+    v.busy = true;
+    CHECK(ui("return hs.LoginDo('addonRemove', 'manual:script:beta')") == "false");
+    v.busy = false;
+    v.addons.moving = true;
+    CHECK(ui("return hs.LoginDo('addonRemove', 'manual:script:beta')") == "false");
+    v.addons.moving = false;
+    v.addons.rows.pop_back();
+    ui.host.login_action.reset();
     CHECK_FALSE(ui.host.login_action);
     CHECK(ui("return hs.LoginDo('addonFolder', 'hud')") == "true");
     CHECK(ui.host.login_action == static_cast<int>(A::AddonFolder));
@@ -1212,6 +1351,112 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
 
     // A plugin's window gets none of it (hs.LoginScreen is nil there): checked with the other pre-game functions.
     CHECK(ui("return (pcall(hs.LoginDo, 'addonWhatever'))") == "false");
+}
+
+TEST_CASE("hs.LoginScreen: an add-on's title, far-reaching caps, needs and notes; addonNotes opens a web link only") {
+    test::ScratchDir dir("lua_pregame_addon_notes");
+    Ui ui;
+    ui::LoginView v = login_view(dir.path());
+    ui.host.login = &v;
+    using A = ui::LoginAction;
+    const std::string notes = "https://github.com/owner/autoaaspend/releases";
+
+    ui::AddonRowView row;
+    row.name = "autoaaspend";
+    row.title = "Auto AA Spend";
+    row.kind = "script";
+    row.group = "installed";
+    row.managed = true;
+    row.caps = {"read the game state", "speak for you"};
+    row.strong_caps = {"speak for you"};
+    row.needs = {"Needs buffcore 1.2.0 or later."};
+    row.notes = notes;
+    ui::AddonRowView bare;
+    bare.name = "hud";
+    bare.kind = "script";
+    bare.group = "installed";
+    v.addons.rows = {row, bare};
+
+    ui::AddonStoreItemView item;
+    item.name = "autoaaspend";
+    item.title = "Auto AA Spend";
+    item.source = "owner/autoaaspend";
+    item.kind = "script";
+    item.state = "install";
+    item.caps = {"read the game state", "speak for you"};
+    item.strong_caps = {"speak for you"};
+    item.needs = {"Needs buffcore 1.2.0 or later."};
+    item.min_client = "0.2.0";
+    item.notes = notes;
+    item.size = 41233;
+    item.signed_ = true;
+    item.autoload = true;
+    ui::AddonStoreItemView plain;
+    plain.name = "hud";
+    plain.source = "owner/hud";
+    plain.kind = "script";
+    plain.state = "install";
+    v.addons.store = {item, plain};
+
+    ui::AddonOfferView offer;
+    offer.name = "autoaaspend";
+    offer.title = "Auto AA Spend";
+    offer.kind = "script";
+    offer.version = "1.3.0";
+    offer.source = "owner/autoaaspend";
+    offer.caps = {"read the game state", "speak for you"};
+    offer.strong_caps = {"speak for you"};
+    offer.needs = {"Needs buffcore 1.2.0 or later."};
+    offer.notes = notes;
+    v.addons.offer = offer;
+
+    CHECK(ui("local r = hs.LoginScreen().addons.rows return r[1].title .. '|' .. r[1].strongCaps[1] .. '|' .. "
+             "r[1].needs[1] .. '|' .. r[1].notes") ==
+          "Auto AA Spend|speak for you|Needs buffcore 1.2.0 or later.|" + notes);
+    CHECK(ui("local r = hs.LoginScreen().addons.rows return r[2].title .. '|' .. #r[2].strongCaps .. '|' .. "
+             "#r[2].needs .. '|' .. r[2].notes") == "|0|0|");
+    CHECK(ui("local s = hs.LoginScreen().addons.store return s[1].title .. '|' .. s[1].caps[1] .. '|' .. "
+             "s[1].strongCaps[1] .. '|' .. s[1].needs[1] .. '|' .. s[1].minClient .. '|' .. s[1].notes .. '|' .. "
+             "s[1].size .. '|' .. tostring(s[1].signed) .. '|' .. tostring(s[1].autoload)") ==
+          "Auto AA Spend|read the game state|speak for you|Needs buffcore 1.2.0 or later.|0.2.0|" + notes +
+          "|41233|true|true");
+    CHECK(ui("local s = hs.LoginScreen().addons.store return s[2].title .. '|' .. #s[2].caps .. '|' .. "
+             "#s[2].strongCaps .. '|' .. s[2].size .. '|' .. tostring(s[2].signed)") == "|0|0|0|false");
+    CHECK(ui("local o = hs.LoginScreen().addons.offer return o.title .. '|' .. o.strongCaps[1] .. '|' .. "
+             "o.needs[1]") == "Auto AA Spend|speak for you|Needs buffcore 1.2.0 or later.");
+
+    // addonNotes: the offer's link with no key, a row's by its name, a store item's by its source. Nothing else.
+    CHECK(ui("return hs.LoginDo('addonNotes')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonNotes));
+    CHECK(v.addons.choice.empty());
+    ui.host.login_action.reset();
+    CHECK(ui("return hs.LoginDo('addonNotes', 'autoaaspend')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonNotes));
+    CHECK(v.addons.choice == "autoaaspend");
+    ui.host.login_action.reset();
+    CHECK(ui("return hs.LoginDo('addonNotes', 'owner/autoaaspend')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonNotes));
+    CHECK(v.addons.choice == "owner/autoaaspend");
+    ui.host.login_action.reset();
+    CHECK(ui("return hs.LoginDo('addonNotes', 'hud')") == "false");
+    CHECK(ui("return hs.LoginDo('addonNotes', 'owner/hud')") == "false");
+    CHECK(ui("return hs.LoginDo('addonNotes', 'owner/none')") == "false");
+    CHECK_FALSE(ui.host.login_action);
+
+    // A link that is not http(s), or holds a space, is refused wherever it is named (the manifest's and the record's).
+    for (const std::string bad : {"ftp://example.com/notes", "javascript:alert(1)", "https://example.com/a b"}) {
+        CAPTURE(bad);
+        v.addons.rows[0].notes = bad;
+        v.addons.store[0].notes = bad;
+        CHECK(ui("return hs.LoginDo('addonNotes', 'autoaaspend')") == "false");
+        CHECK(ui("return hs.LoginDo('addonNotes', 'owner/autoaaspend')") == "false");
+    }
+    CHECK_FALSE(ui.host.login_action);
+    v.addons.rows[0].notes = notes;
+    v.addons.store[0].notes = notes;
+    v.addons.offer->notes = "";
+    CHECK(ui("return hs.LoginDo('addonNotes')") == "false");
+    CHECK_FALSE(ui.host.login_action);
 }
 
 // A plugin's code (an add-on's ui/ folder) cannot reach the password through the pack: it cannot replace hs.* for the
@@ -1541,4 +1786,49 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
     pick.blocked = "This server has no box sets.";
     CHECK(ui("return hs.BoxSetsDo('start')") == "false");
     CHECK(ui("return (pcall(hs.BoxSetsDo, 'explode'))") == "false");
+}
+
+TEST_CASE("hs.LoginScreen: a switched-off add-on is switched on from the login screen; a manual row is told by its kind") {
+    test::ScratchDir dir("lua_pregame_switch");
+    Ui ui;
+    ui::LoginView v = login_view(dir.path());
+    ui.host.login = &v;
+    using A = ui::LoginAction;
+    ui::AddonRowView srow;
+    srow.name = "buffcore";
+    srow.kind = "script";
+    srow.group = "manual";
+    srow.folder = "/x/scripts/buffcore";
+    srow.enabled = false;
+    srow.switchable = true;
+    ui::AddonRowView prow = srow;
+    prow.kind = "plugin";
+    prow.folder = "/x/plugins/buffcore";
+    ui::AddonRowView trow = srow;
+    trow.kind = "tool";
+    trow.switchable = false;
+    v.addons.rows = {srow, prow, trow};
+
+    CHECK(ui("return hs.LoginScreen().addons.rows[1].switchable") == "true");
+    CHECK(ui("return hs.LoginScreen().addons.rows[1].enabled") == "false");
+    // The tool of that name is not switchable: refused, and nothing is asked of the client.
+    CHECK(ui("return hs.LoginDo('addonEnabled', 'manual:tool:buffcore', true)") == "false");
+    CHECK_FALSE(ui.host.login_action);
+    // The plugin of that name is: the kind in the key says which row.
+    CHECK(ui("return hs.LoginDo('addonEnabled', 'manual:plugin:buffcore', true)") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonEnabled));
+    CHECK(v.addons.choice == "manual:plugin:buffcore");
+    CHECK(v.addons.choice_on);
+    ui.host.login_action.reset();
+
+    // A suggestion for an installed add-on that is off carries the name to switch on.
+    ui::AddonSuggestionView sg;
+    sg.name = "buffcore";
+    sg.source = "owner/buffcore";
+    sg.text = "Buffcore is installed, but switched off in Add-ons.";
+    sg.required = true;
+    sg.switch_on = "buffcore";
+    v.addons.suggestions = {sg};
+    CHECK(ui("return hs.LoginScreen().addons.suggestions[1].switchOn") == "buffcore");
+    CHECK(ui("return hs.LoginScreen().addons.suggestions[1].required") == "true");
 }

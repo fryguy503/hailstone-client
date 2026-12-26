@@ -191,7 +191,6 @@ public:
     std::size_t files_needed() const { return needed_.size(); }
     // Listed files the asset folder holds (set_asset_folder), as planned.
     std::size_t files_in_asset_folder() const { return new_links_.size(); }
-    std::uint64_t bytes_needed() const { return bytes_total_; }
 private:
     class Hasher;
     struct Incoming {

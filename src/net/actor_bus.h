@@ -114,13 +114,11 @@ public:
     const Identity& self() const { return self_; }
     // The client's account, server and character (empty: unknown yet); the others learn a change.
     void set_client(std::string account, std::string server, std::string character);
-    bool networked() const { return network_ != nullptr; }
 
     // A mailbox, its name unique in any case; false when one has it already. Its messages come to `receive` from
     // process(), never from inside post().
     bool add_mailbox(const std::string& name, Receive receive);
     void remove_mailbox(const std::string& name);
-    bool has_mailbox(const std::string& name) const;
 
     // Sends `payload` from mailbox `from` ("" for none) to `to`. With `on_reply` it is a call (Mode::Call) whose
     // reply comes to on_reply from process(): a call from no mailbox fails at once with kRoutingFailed, as MQ's.

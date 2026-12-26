@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/addon_dependency.h"
+#include "core/addon_switch.h"
 
 namespace hailstone::app {
 
@@ -27,8 +28,10 @@ public:
     using Running = std::function<bool(std::string_view name)>;
 
     // What installed.txt records: each add-on's version and dependencies. An add-on not listed (put in by hand, or the
-    // server's own) needs nothing, and counts as of unknown version when another needs it.
-    void set_installed(const std::vector<InstalledAddon>& addons);
+    // server's own) needs nothing, and counts as of unknown version when another needs it. `off` (may be empty) tells
+    // which add-ons the player switched off: a dependency that does not run because of it is SwitchedOff, not
+    // NotRunning, when a script, plugin or hosted add-on of that name is off. A running copy of the name still counts.
+    void set_installed(const std::vector<InstalledAddon>& addons, AddonOffTest off = {});
 
     // Why `name` may not start now ("" it may): the first required dependency that does not run, or is older than
     // asked. A refused name waits until ready() lets it go. `fresh` (may be null) is true when this name was not
@@ -64,6 +67,7 @@ private:
 
     std::vector<Entry> entries_;
     std::vector<std::pair<std::string, std::string>> waiting_;
+    AddonOffTest off_;
 };
 
 } // namespace hailstone::app

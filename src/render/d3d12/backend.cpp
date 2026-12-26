@@ -1,4 +1,7 @@
 #include "render/rhi.h"
+#include "render/cloud_mask_choice.h"
+#include "render/heap_ranges.h"
+#include "render/sun_shafts.h"
 
 #include "platform/d3d12.h"
 
@@ -39,6 +42,12 @@ constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr DXGI_FORMAT kDepth = DXGI_FORMAT_D32_FLOAT;
 constexpr DXGI_FORMAT kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr UINT kFrames = 3;
+// The largest sun atlas (rhi::Device::shadow_atlas_max): two cascades of 4096 a side, as Vulkan's at the Options'
+// highest (High), 128 MiB in 16 bits. Vulkan takes up to 8192 a cascade from the settings file; here that is Direct3D
+// 12's largest texture side and 512 MiB, so such a setting draws 4096 a cascade. Where there is no memory for the
+// atlas a small one at depth 1 stands in, so the sun casts no shadows (sun_atlas logs it).
+constexpr UINT kAtlasMax = 8192;
+constexpr UINT kStandInAtlas = 64;
 // A lamp shadow cube's faces (render/point_shadows.h kPointShadowFaces): its layers in the lamp map.
 constexpr UINT kLampFaces = 6;
 // The lamp map's depth (rhi::Effects::lamp_size), as Vulkan's on a device with 16-bit depth.
@@ -99,6 +108,9 @@ T guarded(Error& error, T fallback, F&& call) noexcept {
 #include "dx12/screen_vs.h"
 #include "dx12/screen_ps.h"
 #include "dx12/screen_ms_ps.h"
+#include "dx12/plate_vs.h"
+#include "dx12/plate_ps.h"
+#include "dx12/plate_ms_ps.h"
 
 template <std::size_t N>
 constexpr D3D12_SHADER_BYTECODE code(const BYTE (&bytes)[N]) {
@@ -130,6 +142,30 @@ UINT supported_samples(ID3D12Device* device, DXGI_FORMAT color) {
     return counts;
 }
 
+// A depth image's formats: as attached, as made (typeless, so it can be both), and as the shaders read it.
+struct DepthFormats {
+    DXGI_FORMAT depth, typeless, view;
+};
+constexpr DepthFormats kDepth32{DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_FLOAT};
+constexpr DepthFormats kDepth16{DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R16_UNORM};
+
+// The sun's shadow atlas, as Vulkan's shadow maps (VkContext::create_shadow_resources): 16-bit depth first, 32-bit
+// float only where the device cannot attach it, sample it and filter its comparisons. The cascades are orthographic
+// over 2,000 to 4,500 units, so a 16-bit step is 0.03 to 0.07 units, under the bias and the normal offset; half the
+// memory.
+DepthFormats sun_depth_formats(ID3D12Device* device) {
+    const auto supports = [device](DXGI_FORMAT format, UINT bits) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT formats{};
+        formats.Format = format;
+        return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &formats, sizeof(formats))) &&
+               (formats.Support1 & bits) == bits;
+    };
+    if (supports(kDepth16.depth, D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL) &&
+        supports(kDepth16.view, D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE_COMPARISON))
+        return kDepth16;
+    return kDepth32;
+}
+
 constexpr UINT kBlendCount = static_cast<UINT>(Blend::Overlay) + 1;
 constexpr UINT kFire = kBlendCount, kSpell = kFire + 1, kWater = kSpell + 1;
 using Modes = std::array<ComPtr<ID3D12PipelineState>, kWater + 1>;
@@ -144,13 +180,18 @@ struct Pipelines {
     ScenePipelines classic, surface;
     Modes shadow;
     ComPtr<ID3D12PipelineState> post, ms_post;
+    // A name plate's text over the display, tested against the scene's depth (rhi::kPlateSurface): the Vulkan
+    // renderer's plate_depth.vert and plate_depth.frag, with a single-sampled scene depth and a multisampled one.
+    ComPtr<ID3D12PipelineState> plate, plate_ms;
 
     void create(ID3D12Device* device) {
         // b0: the draw transform and light. t0: its texture. b1: frame lighting and matrices.
         // t1..5 are the shadow, mirror, resolved colour, opaque depth and cloud shade; the atmosphere reads its
         // clouds at t2 (s2) and its scattering table at t3 and t4 (s3, s4).
+        // The name plates' shaders keep Vulkan's descriptor sets as register spaces: ImGui's image at t0 and its
+        // sampler at s0 space1; the scene's depth at t0 space2 (table 10) and the plate's block at b1 space2 (9).
         D3D12_DESCRIPTOR_RANGE textures[6]{};
-        D3D12_ROOT_PARAMETER params[9]{};
+        D3D12_ROOT_PARAMETER params[11]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, 32};
         // Water reprojects reflection rays with the same transform as its vertices.
@@ -171,17 +212,31 @@ struct Pipelines {
         params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[6].DescriptorTable = {1, &material};
         params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_STATIC_SAMPLER_DESC samplers[4]{};
-        for (UINT i = 0; i < 4; ++i) {
+        params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[9].Constants = {1, 2, 12};
+        params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_DESCRIPTOR_RANGE plate_depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 2, 0};
+        params[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[10].DescriptorTable = {1, &plate_depth};
+        params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_STATIC_SAMPLER_DESC samplers[6]{};
+        for (UINT i = 0; i < 6; ++i) {
             auto& sampler = samplers[i];
-            sampler.ShaderRegister = i + 1;
-            sampler.Filter = i ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_POINT;
+            sampler.ShaderRegister = i < 4 ? i + 1 : 0;
+            sampler.Filter = i && i < 5 ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_POINT;
             sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
             sampler.MaxAnisotropy = 1;
             sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
             sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_ROOT_SIGNATURE_DESC signature{9, params, 4, samplers,
+        // The plates' ImGui sampler (s0 space1) as the module's other overlays' (linear_sampler_), and the one beside
+        // their scene depth (s0 space2), which they only fetch.
+        samplers[4].RegisterSpace = 1;
+        samplers[4].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        samplers[4].AddressU = samplers[4].AddressV = samplers[4].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        samplers[4].MaxLOD = D3D12_FLOAT32_MAX;
+        samplers[5].RegisterSpace = 2;
+        D3D12_ROOT_SIGNATURE_DESC signature{11, params, 6, samplers,
                                             D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
         ComPtr<ID3DBlob> blob;
         check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
@@ -189,6 +244,23 @@ struct Pipelines {
         check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)),
               "create root signature");
 
+        {
+            // plate_depth.vert's inputs, ImGui's vertex (locations 0..2): its position, UV and colour.
+            static constexpr D3D12_INPUT_ELEMENT_DESC input[] = {
+                {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(Vertex, r), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            };
+            auto desc = descriptor(code(dxbc_plate_vs));
+            desc.InputLayout = {input, 3};
+            desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
+            desc.DepthStencilState.DepthEnable = FALSE;
+            desc.BlendState.RenderTarget[0].BlendEnable = TRUE;
+            desc.PS = code(dxbc_plate_ps);
+            check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&plate)), "create plate pipeline");
+            desc.PS = code(dxbc_plate_ms_ps);
+            check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&plate_ms)), "create plate pipeline");
+        }
         classic.counts = supported_samples(device, kColor);
         surface.counts = supported_samples(device, kHdr);
         create_modes(device, classic, false);
@@ -272,12 +344,14 @@ struct Pipelines {
         }
     }
 
-    void create_modern(ID3D12Device* device) {
+    // `sun_depth`: the sun atlas's depth (sun_depth_formats), which the casters' pipelines draw into.
+    void create_modern(ID3D12Device* device, DXGI_FORMAT sun_depth) {
         if (post) return;
         auto desc = descriptor(code(dxbc_shadow_vs));
         desc.InputLayout.NumElements = 1; // position only
         desc.NumRenderTargets = 0;
         desc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+        desc.DSVFormat = sun_depth;
         desc.DepthStencilState.DepthEnable = TRUE;
         desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&shadow[static_cast<UINT>(Blend::Opaque)])),
@@ -389,6 +463,7 @@ public:
     }
 
     bool empty() const noexcept { return bytes_ == 0; }
+    UINT64 bytes() const noexcept { return bytes_; } // what the idle buffers kept hold
 
 private:
     static constexpr UINT64 kBudget = 32 * 1024 * 1024;
@@ -458,6 +533,8 @@ public:
     bool has_idle() const noexcept {
         return std::any_of(pages_.begin(), pages_.end(), [](const Page& p) { return p.buffer && !p.users; });
     }
+    // What the pages made hold (rhi::Memory), in use or idle.
+    UINT64 bytes() const noexcept { return static_cast<UINT64>(live()) * kPageBytes; }
     // Every idle page released (memory is short).
     void trim() noexcept {
         for (UINT i = 0; i < pages_.size(); ++i)
@@ -495,13 +572,19 @@ private:
     UINT current_ = kNone;
 };
 
-// The textures uploaded (Renderer::texture), placed in large heaps rather than each a committed resource of its own:
-// making one costs no allocation from the system, as Vulkan's (VMA's blocks). First fit within a heap; a range freed
-// joins its neighbours, and a heap left empty is released while another empty one is kept. A texture over a quarter
-// of a heap is committed on its own.
+// The textures uploaded (Renderer::texture), placed in heaps rather than each a committed resource of its own:
+// making one costs no allocation from the system, as Vulkan's (VMA's blocks). Best fit over every heap
+// (render/heap_ranges.h); a range freed joins its neighbours, and a heap left empty is released while another empty one
+// is kept. A texture over half a heap is committed on its own, as VMA gives anything over half a block memory of its
+// own.
+//
+// A heap goes back only once nothing lies in it, so after a crowd the few textures that stay (the player's, some
+// effects') would hold whole heaps: 64 MiB ones kept 232 MiB unused for 88 MiB in use in Befallen after the Temple of
+// Marr, 8 MiB ones with first fit 99 MiB. 8 MiB heaps, as Vulkan's 8 MiB blocks (VkContext kMemoryBlockBytes), empty far
+// more often; a character's look still makes one or two heaps, not an allocation for each texture.
 class TextureHeaps {
 public:
-    static constexpr UINT64 kHeapBytes = 64ull * 1024 * 1024;
+    static constexpr UINT64 kHeapBytes = 8ull * 1024 * 1024;
     struct Place {
         UINT heap = kNone; // kNone: not placed (committed)
         UINT64 offset = 0, bytes = 0;
@@ -510,76 +593,35 @@ public:
     // Room for `bytes` at `alignment` (`make` makes a new heap of kHeapBytes, or null); Place::heap kNone when none.
     template <class Make>
     Place take(UINT64 bytes, UINT64 alignment, Make&& make) {
-        if (!bytes || bytes > kHeapBytes / 4 || !alignment) return {};
-        for (UINT i = 0; i < heaps_.size(); ++i)
-            if (heaps_[i].heap)
-                if (const auto at = fit(heaps_[i], bytes, alignment); at != kFull) return {i, at, bytes};
-        Heap heap;
-        heap.heap = make();
-        if (!heap.heap) return {};
-        heap.free.push_back({0, kHeapBytes});
-        UINT index = kNone;
-        for (UINT i = 0; i < heaps_.size() && index == kNone; ++i)
-            if (!heaps_[i].heap) index = i;
-        if (index == kNone) {
-            heaps_.push_back({});
-            index = static_cast<UINT>(heaps_.size() - 1);
+        if (!bytes || bytes > kHeapBytes / 2 || !alignment) return {};
+        auto where = ranges_.take(bytes, alignment);
+        if (!where) {
+            auto heap = make();
+            if (!heap) return {};
+            const auto index = ranges_.add_heap();
+            if (index >= heaps_.size()) heaps_.resize(index + 1);
+            heaps_[index] = std::move(heap);
+            where = ranges_.take(bytes, alignment);
         }
-        heaps_[index] = std::move(heap);
-        const auto at = fit(heaps_[index], bytes, alignment);
-        return at == kFull ? Place{} : Place{index, at, bytes};
+        if (!where) return {};
+        return {static_cast<UINT>(where->heap), where->offset, where->bytes};
     }
-    ID3D12Heap* heap(UINT index) const { return heaps_[index].heap.Get(); }
+    ID3D12Heap* heap(UINT index) const { return heaps_[index].Get(); }
+    // What the heaps made hold, and what of it the placed textures take (rhi::Memory): the rest is kept unused, as a
+    // heap goes back only when nothing lies in it.
+    UINT64 reserved() const noexcept { return ranges_.reserved(); }
+    UINT64 used() const noexcept { return ranges_.used(); }
     // A placed texture's range, once the GPU is done with it.
     void give_back(const Place& place) noexcept {
-        if (place.heap >= heaps_.size() || !heaps_[place.heap].heap) return;
-        auto& free = heaps_[place.heap].free;
-        const Range range{place.offset, place.bytes};
-        auto it = std::lower_bound(free.begin(), free.end(), range,
-                                   [](const Range& a, const Range& b) { return a.offset < b.offset; });
-        it = free.insert(it, range);
-        if (it + 1 != free.end() && it->offset + it->bytes == (it + 1)->offset) {
-            it->bytes += (it + 1)->bytes;
-            free.erase(it + 1);
-        }
-        if (it != free.begin() && (it - 1)->offset + (it - 1)->bytes == it->offset) {
-            (it - 1)->bytes += it->bytes;
-            free.erase(it);
-        }
-        if (free.size() == 1 && free.front().bytes == kHeapBytes) {
-            const bool another = std::any_of(heaps_.begin(), heaps_.end(), [&](const Heap& h) {
-                return &h != &heaps_[place.heap] && h.heap && h.free.size() == 1 &&
-                       h.free.front().bytes == kHeapBytes;
-            });
-            if (another) heaps_[place.heap] = {};
-        }
+        if (place.heap == kNone || place.heap >= heaps_.size()) return;
+        try {
+            if (ranges_.give_back({place.heap, place.offset, place.bytes})) heaps_[place.heap].Reset();
+        } catch (...) {} // no room to note the free range: it stays taken, as a texture that lives on
     }
 
 private:
-    static constexpr UINT64 kFull = UINT64_MAX;
-    struct Range {
-        UINT64 offset = 0, bytes = 0;
-    };
-    struct Heap {
-        ComPtr<ID3D12Heap> heap;
-        std::vector<Range> free; // by offset, none touching
-    };
-    static UINT64 fit(Heap& heap, UINT64 bytes, UINT64 alignment) {
-        auto& free = heap.free;
-        for (std::size_t i = 0; i < free.size(); ++i) {
-            const auto range = free[i];
-            const UINT64 at = (range.offset + alignment - 1) / alignment * alignment;
-            if (at + bytes > range.offset + range.bytes) continue;
-            free.erase(free.begin() + static_cast<std::ptrdiff_t>(i));
-            auto where = free.begin() + static_cast<std::ptrdiff_t>(i);
-            if (at + bytes < range.offset + range.bytes)
-                where = free.insert(where, {at + bytes, range.offset + range.bytes - at - bytes});
-            if (at > range.offset) free.insert(where, {range.offset, at - range.offset});
-            return at;
-        }
-        return kFull;
-    }
-    std::vector<Heap> heaps_;
+    render::HeapRanges ranges_{kHeapBytes};
+    std::vector<ComPtr<ID3D12Heap>> heaps_; // by HeapRanges' index; null where released
 };
 
 struct Resource {
@@ -692,7 +734,9 @@ constexpr UINT kObjectImages = kObjectShadow + ObjectPipelines::kShadowViews;
 constexpr UINT kParticleImages = kObjectImages + Objects::kMaxTextures * kFrames;
 // The kept HUD's view (rhi::Hud).
 constexpr UINT kHudView = kParticleImages + Particles::kMaxTextures * kFrames;
-constexpr UINT kAllViews = kHudView + 1;
+// The clouds' masks (sky_passes.inc): for each mask written, it and the other (t7, t8).
+constexpr UINT kCloudMaskViews = kHudView + 1;
+constexpr UINT kAllViews = kCloudMaskViews + 4;
 struct SkyPass {
     ComPtr<ID3D12RootSignature> root;
     // atmosphere: over the whole scene, before it; behind: only where the depth is still the clear's (the far plane),
@@ -705,6 +749,21 @@ struct SkyPass {
     Srv reads[SkyImages]{}, writes[SkyImages]{}, clear{};
     UINT next = CloudsA, width{}, height{};
     bool generated{}, valid{}, enabled{}, volume{}, skyline{};
+    // The clouds marched only where sky shows, over the zone's depth pre-pass (Vulkan's CloudRenderer::record_mask,
+    // shaders/cloud_mask.comp; sky_passes.inc): the mask's kernel and its root signature (b0 the cloud image's size,
+    // t0 the scene's depth, u1 the mask, u2 the marked count), the march that reads the masks (clouds.comp, t7 this
+    // frame's, t8 the last's), a mask for each cloud image (masks[0] with CloudsA's), the count, its read for each
+    // slot, and what fills the masks (a mask of zeros, then one of ones).
+    ComPtr<ID3D12RootSignature> mask_root;
+    ComPtr<ID3D12PipelineState> mask, masked;
+    ComPtr<ID3D12Resource> masks[2], count, fill;
+    std::array<ComPtr<ID3D12Resource>, kFrames> count_reads;
+    std::array<UINT, kFrames> counted{}; // a slot's mask tiles, until its count is read
+    Srv mask_tables[2]{};                // t7..t8 for the mask written
+    UINT tiles_x = 0, tiles_y = 0;       // the masks' tiles (0: none made)
+    CloudMaskChoice choice;              // whether the mask pays (render/cloud_mask_choice.h)
+    bool masks_fresh = false;            // made, not yet filled with ones
+    bool pending = false;                // this frame's march waits for the pre-pass
 };
 
 class Renderer {
@@ -715,6 +774,9 @@ public:
     Buffer buffer(BufferKind kind, const void* data, UINT64 bytes);
     Texture texture(DXGI_FORMAT format, UINT width, UINT height, const std::uint8_t* const* levels, UINT count);
     void release(UINT64 id, bool texture) noexcept;
+    // What the device holds now (rhi::Device::memory): the driver's figures for the card's memory and the system's
+    // (DXGI's QueryVideoMemoryInfo), and the parts /debug_perfdump compares with Vulkan's (VkContext::memory_report).
+    void memory(Memory& out) const;
     Status submit(const Frame& frame);
     // Before the frame is built: asleep until the swap chain's frame latency lets one more wait for the display.
     void wait_frame();
@@ -738,13 +800,22 @@ private:
     D3D12_GPU_DESCRIPTOR_HANDLE sample(ID3D12Resource* image, DXGI_FORMAT format, UINT index, UINT levels = 1,
                                       bool multisampled = false);
     Target color_target(UINT width, UINT height, UINT rtv, UINT srv);
-    Target depth_target(UINT width, UINT height, UINT dsv, bool sampled, UINT samples = 1);
+    Target depth_target(UINT width, UINT height, UINT dsv, bool sampled, UINT samples = 1,
+                        const DepthFormats& formats = kDepth32, bool optional = false);
     void targets(UINT width, UINT height);
     void prepare_post(const Frame& frame);
     Srv lookup(const std::uint8_t* bytes, UINT width, UINT height, UINT components);
     void prepare_sky(const Frame& frame, Slot& slot, UINT samples);
     void sky_image(UINT image, UINT width, UINT height, UINT depth, DXGI_FORMAT format);
-    void compute_clouds(const Effects& effects);
+    // The clouds' march; with `depth` (the zone's pre-pass, sampled), first their mask from it and then only the tiles
+    // it marked (SkyPass::masks).
+    void compute_clouds(const Effects& effects, const Srv* depth = nullptr);
+    // The masks for a cloud image of w x h (made again when it changes), and whether this frame's march waits for the
+    // pre-pass and keeps to the sky: the host lets it (CloudParams::extent's w), one sample, the pre-pass drawn, no
+    // cloud shadow map, and the mask pays (SkyPass::choice). After the slot's frame is done: its count read back.
+    void cloud_masks(UINT width, UINT height);
+    bool clouds_wait_for_depth(const Effects& effects, UINT samples);
+    void read_cloud_count(UINT index);
     // This frame's scattering table (SkyRayleigh, SkyMie) for the sun where it stands, before the atmosphere reads it.
     void compute_sky_table(const Effects& effects);
     // `behind`: only where nothing is drawn yet (the depth still the clear's), as the Vulkan renderer draws the sky
@@ -758,6 +829,16 @@ private:
     void finish_scene(const Frame& frame, const Slot& slot, UINT samples, Srv depth);
     UINT scene_samples(UINT request, bool modern, bool module_scene);
     void modern_targets(const Effects& effects, Slot& slot, bool atlas, bool reflects);
+    // What the zone in play no longer needs (Effects::let_go, given while the loading screen covers a zone change):
+    // the sun's atlas and the opaque colour copy, each let go once, after the GPU is done with them, unless this
+    // frame uses it (then it stays, and nothing waits).
+    void let_go(const Effects& effects, const Zone* zone);
+    // What the zone may draw later (Effects::warm, given behind the loading screen), made now: each target once, as
+    // a frame that draws it would, and the pipelines it draws with.
+    void warm_up(const Effects& effects);
+    void mirror_targets();      // the reflection's, half the scene's size, made once
+    void sun_atlas(UINT size);  // made at `size` a side, or made again at another (waiting for the GPU)
+    bool zone_light_target();   // Coarse Lamp Light's (ZoneLight), made once; false where there is no memory for it
     void wait(UINT64 value);
     void recycle(UINT index) noexcept;
     void retire(Slot& slot);
@@ -928,6 +1009,8 @@ private:
     } scene_bind_;
 
     ComPtr<ID3D12Device> device_;
+    ComPtr<IDXGIAdapter3> adapter_; // the device's, for its memory budget (memory); null where DXGI has none
+    DepthFormats sun_depth_ = kDepth32; // the sun's atlas (sun_depth_formats), chosen with the device
     ComPtr<ID3D12InfoQueue> validation_;
     ComPtr<ID3D12CommandQueue> queue_;
     ComPtr<ID3D12Fence> fence_;
@@ -948,6 +1031,10 @@ private:
     bool skipped(std::uint32_t pass) const { return (skip_ & pass) != 0; }
     std::array<std::array<const char*, kPassMarks>, kFrames> marks_{};
     std::array<UINT, kFrames> mark_counts_{};
+    // The recording thread's time for each mark's pass (GpuPasses::cpu_ms), the frame's end last, and when the pass
+    // under way began.
+    std::array<std::array<float, kPassMarks + 1>, kFrames> mark_cpu_{};
+    std::chrono::steady_clock::time_point mark_clock_{};
     std::array<bool, kFrames> passes_timed_{};
     GpuPasses passes_{};
     double tick_ms_ = 0.0;
@@ -955,6 +1042,12 @@ private:
     float gpu_ms_ = 0.0f, refreshes_ = 0.0f;
     UINT last_present_count_ = 0, last_sync_refresh_ = 0;
     std::chrono::steady_clock::time_point last_present_{}; // when the last Present returned
+    // The GPU waits that did wait (wait): how many and how long, since submit last started counting them. A wait for
+    // the whole queue (sequence_) costs about a GPU frame, so a slow prepare is most often one of them.
+    UINT waits_ = 0;
+    float waited_ms_ = 0.0f;
+    // A slow prepare's parts, logged at most once a second (submit).
+    std::chrono::steady_clock::time_point slow_prepare_logged_{};
     ComPtr<IDXGISwapChain3> swapchain_;
     // The swap chain's frame latency (wait_frame): how many frames may wait for the display, the event that says one
     // more may be built, and whether this frame waited for it already.
@@ -972,6 +1065,7 @@ private:
     UINT ms_limit_ = 4;
     D3D12_GPU_DESCRIPTOR_HANDLE null_depth_{}, null_color_{};
     UINT shadow_size_ = 0;
+    bool shadow_stand_in_ = false; // no memory for the atlas: shadow_ is a small one, cleared and never drawn into
     // The atlas is used this frame: drawn into or kept (Effects::shadow_keep). `shadow_fresh_`: made since it was last
     // drawn, so nothing in it can be kept.
     bool atlas_ = false, shadow_fresh_ = true;
@@ -1044,6 +1138,9 @@ private:
     bool hud_painted_ = false;
     std::vector<Batch> hud_below_, hud_batches_, hud_above_;
     void prepare_hud(const Frame& frame);
+    // The name plates' pipeline for this frame's overlays (Pipelines::plate, plate_ms), set while they are drawn with the
+    // scene's depth bound (table 10); null draws a plate's text as any overlay.
+    ID3D12PipelineState* plate_pipeline_ = nullptr;
     bool overlay_list(const std::vector<Batch>& batches) const {
         return &batches == &overlays_ || &batches == &hud_below_ || &batches == &hud_batches_ ||
                &batches == &hud_above_;
@@ -1083,6 +1180,24 @@ Renderer::Renderer(const DeviceOptions& options) : log_(options.log), vsync_(opt
     }
     if (!device_)
         check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)), "create D3D12 device");
+#ifdef HAILSTONE_ZONE_DXIL
+    // The zone's DXIL (zone_pipelines.inc): refused here, so the host falls back to Vulkan, not at the zone's first
+    // draw.
+    if (const char* why = zone_dxil_refusal(device_.Get())) fail(why);
+    if (log_) {
+        constexpr std::string_view text = "DX12: the zone's shaders are DXIL (DXC, shader model 6.0)";
+        log_(0, text.data(), text.size());
+    }
+#endif
+    // The adapter the device was made on, for memory()'s budgets; without it memory() reports the module's own counts.
+    if (FAILED(factory->EnumAdapterByLuid(device_->GetAdapterLuid(), IID_PPV_ARGS(&adapter_)))) adapter_.Reset();
+    sun_depth_ = sun_depth_formats(device_.Get());
+    if (log_) {
+        const std::string_view text = sun_depth_.depth == kDepth16.depth
+                                          ? "DX12: sun shadow atlas in 16-bit depth"
+                                          : "DX12: sun shadow atlas in 32-bit depth (16-bit cannot be filtered here)";
+        log_(0, text.data(), text.size());
+    }
     if (options.validation) {
         // A hidden test client has no debugger attached. Surface invalid
         // bindings and transitions as test failures even if Present succeeds.
@@ -1318,12 +1433,16 @@ ComPtr<ID3D12Resource> Renderer::place_texture(const D3D12_RESOURCE_DESC& desc, 
             texture_heaps_.give_back(where);
         }
     }
+    // Committed on its own: its size kept for memory() (a place with no heap, which give_back leaves be).
+    if (info.SizeInBytes && info.SizeInBytes != UINT64_MAX) resource.place.bytes = info.SizeInBytes;
     return allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
 }
 
 void Renderer::wait(UINT64 value) {
     auto completed = fence_->GetCompletedValue();
     if (completed < value) {
+        const auto started = std::chrono::steady_clock::now();
+        ++waits_;
         // Asleep on an event, as Vulkan's fence wait sleeps; with a null event the runtime may keep the thread busy.
         if (fence_event_.handle()) {
             check(fence_->SetEventOnCompletion(value, fence_event_.handle()), "wait for frame");
@@ -1332,6 +1451,7 @@ void Renderer::wait(UINT64 value) {
             check(fence_->SetEventOnCompletion(value, nullptr), "wait for frame");
         }
         completed = fence_->GetCompletedValue();
+        waited_ms_ += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
     }
     if (completed == UINT64_MAX)
         fail("device removed while waiting for frame", DXGI_ERROR_DEVICE_REMOVED);
@@ -1370,26 +1490,27 @@ Target Renderer::color_target(UINT width, UINT height, UINT rtv, UINT srv) {
     return target;
 }
 
-Target Renderer::depth_target(UINT width, UINT height, UINT dsv, bool sampled, UINT samples) {
+Target Renderer::depth_target(UINT width, UINT height, UINT dsv, bool sampled, UINT samples,
+                               const DepthFormats& formats, bool optional) {
     Target target;
-    auto desc = image_desc(width, height, sampled ? DXGI_FORMAT_R32_TYPELESS : kDepth);
+    auto desc = image_desc(width, height, sampled ? formats.typeless : formats.depth);
     desc.SampleDesc.Count = samples;
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     if (!sampled) desc.Flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
     D3D12_CLEAR_VALUE clear{};
-    clear.Format = kDepth;
+    clear.Format = formats.depth;
     clear.DepthStencil.Depth = 1.0f;
     const auto initial = dsv == 2 ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_DEPTH_WRITE;
-    target.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, initial, &clear);
+    target.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, initial, &clear, optional);
     if (!target.image) return {};
     target.attachment = attachment(dsv_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, dsv);
     D3D12_DEPTH_STENCIL_VIEW_DESC view{};
-    view.Format = kDepth;
+    view.Format = formats.depth;
     view.ViewDimension = samples > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
     device_->CreateDepthStencilView(target.image.Get(), &view, target.attachment);
     if (sampled) {
         const UINT index = samples > 1 ? kMsDepthView : dsv == 0 ? kDepthView : kShadowView;
-        target.sample = sample(target.image.Get(), DXGI_FORMAT_R32_FLOAT, index, 1, samples > 1);
+        target.sample = sample(target.image.Get(), formats.view, index, 1, samples > 1);
         if (index != kShadowView) {
             // Water tests against and reads the same opaque depths.
             view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
@@ -1479,8 +1600,28 @@ UINT Renderer::scene_samples(UINT request, bool modern, bool module_scene) {
     return 1;
 }
 
+void Renderer::let_go(const Effects& effects, const Zone* zone) {
+    const bool atlas = (effects.let_go & kLetGoSunAtlas) && !atlas_ && shadow_.image;
+    const bool copy = (effects.let_go & kLetGoWaterCopy) && water_copy_.image && !(zone && zone->water_copies);
+    if (!atlas && !copy) return;
+    wait(sequence_);
+    if (atlas) {
+        shadow_ = {};
+        shadow_size_ = 0;
+        // The views of it are made again with the next atlas, which may lie where this one did.
+        actor_shadow_made_ = object_shadow_made_ = flora_shadow_made_ = false;
+    }
+    if (copy) water_copy_ = {};
+    if (log_) {
+        const std::string text =
+            std::format("DX12: let go in this zone, where nothing draws into or reads it: {}{}{}",
+                        atlas ? "the sun shadow atlas" : "", atlas && copy ? ", " : "", copy ? "the opaque colour copy" : "");
+        log_(1, text.data(), text.size());
+    }
+}
+
 void Renderer::modern_targets(const Effects& effects, Slot& slot, bool atlas, bool reflects) {
-    pipelines_.create_modern(device_.Get());
+    pipelines_.create_modern(device_.Get(), sun_depth_.depth);
     // A slot's upload memory is safe to rewrite after retire(). The targets are single-copy:
     // one direct queue owns them, ordered by the write/read barriers in each command list.
     static_assert(sizeof(effects.data) == 64 * 4 * sizeof(float));
@@ -1488,24 +1629,92 @@ void Renderer::modern_targets(const Effects& effects, Slot& slot, bool atlas, bo
         slot.environment = acquire_buffer(sizeof(effects.data) + 16, D3D12_HEAP_TYPE_UPLOAD);
     std::memcpy(slot.environment.mapped, effects.data, sizeof(effects.data));
     if (!scene_.image) scene_ = color_target(width_, height_, kFrames, kSceneView);
-    if (reflects && !mirror_.image) {
-        const auto w = std::max(1u, width_ / 2);
-        const auto h = std::max(1u, height_ / 2);
-        mirror_depth_ = depth_target(w, h, 1, false);
-        mirror_ = color_target(w, h, kFrames + 1, kMirrorView);
-    }
-    if (atlas && shadow_size_ != effects.shadow_size) {
-        if (shadow_.image) {
-            // A resolution change replaces both the resource and its shader-visible descriptor.
-            wait(sequence_);
-            shadow_ = {};
-            shadow_size_ = 0;
-        }
-        shadow_ = depth_target(effects.shadow_size, effects.shadow_size, 2, true);
-        shadow_size_ = effects.shadow_size;
-        shadow_fresh_ = true;
-    }
+    if (reflects) mirror_targets();
+    if (atlas) sun_atlas(effects.shadow_size);
     lamp_targets(effects);
+}
+
+void Renderer::mirror_targets() {
+    if (mirror_.image) return;
+    const auto w = std::max(1u, width_ / 2);
+    const auto h = std::max(1u, height_ / 2);
+    mirror_depth_ = depth_target(w, h, 1, false);
+    mirror_ = color_target(w, h, kFrames + 1, kMirrorView);
+}
+
+void Renderer::sun_atlas(UINT size) {
+    if (shadow_size_ == size) return;
+    if (shadow_.image) {
+        // A resolution change replaces both the resource and its shader-visible descriptor.
+        wait(sequence_);
+        shadow_ = {};
+        shadow_size_ = 0;
+        // As let_go: the views are made again, the new atlas may lie where this one did.
+        actor_shadow_made_ = object_shadow_made_ = flora_shadow_made_ = false;
+    }
+    shadow_ = depth_target(size, size, 2, true, 1, sun_depth_, true);
+    shadow_stand_in_ = !shadow_.image;
+    // Every shader reads the atlas by its share of a side, so any size at depth 1 reads as lit everywhere; a null view
+    // reads 0, in shadow everywhere.
+    if (shadow_stand_in_) shadow_ = depth_target(kStandInAtlas, kStandInAtlas, 2, true, 1, sun_depth_);
+    shadow_size_ = size; // not tried again at this size, made or not
+    shadow_fresh_ = true;
+    if (shadow_stand_in_ && log_) {
+        const std::string text = std::format("DX12: no memory for the sun shadow atlas at {} texels a side: no sun "
+                                             "shadows at this size", size);
+        log_(2, text.data(), text.size());
+    }
+}
+
+void Renderer::warm_up(const Effects& effects) {
+    if (!effects.warm) return;
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    ID3D12Device* device = device_.Get();
+    std::string made;
+    const auto note = [&made](const char* what) { made += made.empty() ? what : std::string(", ") + what; };
+    pipelines_.create_modern(device, sun_depth_.depth);
+    if (effects.warm & kWarmReflection) {
+        if (!mirror_.image) note("the reflection's targets");
+        mirror_targets();
+        for (UINT culling = 0; culling < 3; ++culling) zone_pipelines_.ensure_mirror(device, culling);
+        if (actor_supported_) {
+            actor_pipelines_.ensure_mirror(device);
+            object_pipelines_.ensure_mirror(device);
+        }
+    }
+    // Not while a frame keeps another atlas: making it at another size waits for the GPU.
+    if ((effects.warm & kWarmSunAtlas) && !shadow_.image) {
+        note("the sun's atlas");
+        sun_atlas(effects.warm_shadow_size);
+    }
+    if (effects.warm & kWarmSunAtlas) {
+        zone_pipelines_.ensure_shadow(device, sun_depth_.depth);
+        if (actor_supported_) {
+            actor_pipelines_.ensure_shadow(device, sun_depth_.depth);
+            object_pipelines_.ensure_shadow(device, sun_depth_.depth);
+        }
+    }
+    if (effects.warm & kWarmLampShadows) {
+        zone_pipelines_.ensure_lamp(device);
+        if (actor_supported_) {
+            actor_pipelines_.ensure_lamp(device);
+            object_pipelines_.ensure_lamp(device);
+        }
+    }
+    if ((effects.warm & kWarmZoneLight) && shades_coarse_) {
+        if (!post_.images[ZoneLight].image && zone_light_target()) note("the zone light pass's target");
+        for (UINT culling = 0; culling < 3; ++culling) {
+            zone_pipelines_.ensure(device, kZonePassLight, true, 1, culling);
+            zone_pipelines_.ensure(device, kZonePassFetched, true, 1, culling);
+        }
+    }
+    const float spent = std::chrono::duration<float, std::milli>(Clock::now() - started).count();
+    if (log_ && (spent >= 0.5f || !made.empty())) {
+        const std::string text = std::format("DX12: made ahead behind the loading screen in {:.2f} ms{}{}", spent,
+                                             made.empty() ? "" : ": ", made);
+        log_(1, text.data(), text.size());
+    }
 }
 
 void Renderer::lamp_targets(const Effects& effects) {
@@ -1813,6 +2022,9 @@ void Renderer::gpu_mark(const char* name) {
     auto& count = mark_counts_[index];
     if (count >= kPassMarks) return;
     list()->EndQuery(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, kSlotQueries * index + 1 + count);
+    const auto now = std::chrono::steady_clock::now();
+    mark_cpu_[index][count] = std::chrono::duration<float, std::milli>(now - mark_clock_).count();
+    mark_clock_ = now;
     marks_[index][count++] = name;
 }
 
@@ -1822,11 +2034,12 @@ void Renderer::read_gpu_passes(UINT index, const UINT64* ticks) {
     const UINT count = mark_counts_[index];
     GpuPasses out;
     std::array<const char*, GpuPasses::kMax> names{};
-    const auto add = [&](const char* name, UINT64 from, UINT64 to) {
+    const auto add = [&](const char* name, UINT64 from, UINT64 to, float cpu) {
         const float ms = to > from ? static_cast<float>(static_cast<double>(to - from) * tick_ms_) : 0.0f;
         for (UINT i = 0; i < out.count; ++i)
             if (names[i] == name) {
                 out.ms[i] += ms;
+                out.cpu_ms[i] += cpu;
                 return;
             }
         if (out.count == GpuPasses::kMax) return;
@@ -1834,10 +2047,11 @@ void Renderer::read_gpu_passes(UINT index, const UINT64* ticks) {
         const std::size_t size = std::min<std::size_t>(std::strlen(name), GpuPasses::kNameBytes - 1);
         std::memcpy(out.names[out.count], name, size);
         out.names[out.count][size] = '\0';
+        out.cpu_ms[out.count] = cpu;
         out.ms[out.count++] = ms;
     };
-    for (UINT i = 0; i < count; ++i) add(marks_[index][i], ticks[i], ticks[i + 1]);
-    add("frame end", ticks[count], ticks[count + 1]);
+    for (UINT i = 0; i < count; ++i) add(marks_[index][i], ticks[i], ticks[i + 1], mark_cpu_[index][i]);
+    add("frame end", ticks[count], ticks[count + 1], mark_cpu_[index][count]);
     out.serial = passes_.serial + 1;
     passes_ = out;
 }
@@ -1887,8 +2101,11 @@ void Renderer::prepare(const Frame& frame) {
     const UINT shadows = effects ? effects->shadow_count : 0;
     const UINT mirrors = effects ? effects->reflection_count : 0;
     if (UINT64{shadows} + mirrors > frame.count ||
-        (effects && (((shadows || effects->shadow_keep) && !effects->shadow_size) || effects->shadow_size > 4096 ||
-                     effects->shadow_keep > 15)))
+        (effects && (((shadows || effects->shadow_keep) && !effects->shadow_size) || effects->shadow_size > kAtlasMax ||
+                     effects->shadow_keep > 15 || (effects->let_go & ~(kLetGoSunAtlas | kLetGoWaterCopy)) ||
+                     (effects->warm & ~(kWarmReflection | kWarmSunAtlas | kWarmLampShadows | kWarmZoneLight)) ||
+                     ((effects->warm & kWarmSunAtlas) &&
+                      (!effects->warm_shadow_size || effects->warm_shadow_size > kAtlasMax)))))
         fail("invalid pass counts or shadow size");
     if (const auto* r = frame.rings; r && (r->count > Rings::kMax || r->world_end > frame.count ||
                                            r->draw_at > frame.count || r->world_end > r->draw_at))
@@ -2001,12 +2218,14 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
     list()->SetDescriptorHeaps(2, heaps);
     // The performance window's passes (gpu_mark): named as the Vulkan renderer's where the work is the same.
     gpu_mark("frame start, uploads");
-    // The sky's scattering table, then the clouds' march: Vulkan's prepare before the scene.
+    // The sky's scattering table, then the clouds' march: Vulkan's prepare before the scene. Where the clouds may keep
+    // to the sky, their march waits for the zone's depth pre-pass (scene_hooks), as Vulkan's SkyRenderer::march_clouds.
     const bool table = sky_.enabled && !skipped(kSkipSky);
     if (table) compute_sky_table(*frame.effects);
     const bool clouds = sky_.volume && !skipped(kSkipClouds);
-    if (clouds) compute_clouds(*frame.effects);
-    if (table || clouds) gpu_mark("sky prepare (clouds)");
+    sky_.pending = clouds && clouds_wait_for_depth(*frame.effects, samples);
+    if (clouds && !sky_.pending) compute_clouds(*frame.effects);
+    if (table || (clouds && !sky_.pending)) gpu_mark("sky prepare (clouds)");
     list()->SetGraphicsRootSignature(pipelines_.root.Get());
     list()->SetGraphicsRootDescriptorTable(8, sky_.volume ? sky_.reads[Shade] : null_color_);
     list()->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2032,13 +2251,32 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
         transition(list(), result, D3D12_RESOURCE_STATE_RESOLVE_DEST, after);
         transition(list(), source, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, render);
     };
-    const auto overlay = [&] {
+    // `depth_state`: the scene depth's state now, left so. Name plates' text (rhi::kPlateSurface) reads it, as Vulkan's
+    // plates read the scene's depth over the display.
+    const auto overlay = [&](D3D12_RESOURCE_STATES depth_state) {
+        plate_pipeline_ = nullptr;
+        const bool plates = depth.image && std::any_of(overlays_.begin(), overlays_.end(), [](const Batch& b) {
+            return b.draw->blend == Blend::Overlay && b.draw->light[15] == kPlateSurface;
+        });
+        if (plates) {
+            if (depth_state != sampled) transition(list(), depth.image.Get(), depth_state, sampled);
+            plate_pipeline_ = (samples > 1 ? pipelines_.plate_ms : pipelines_.plate).Get();
+        }
+        const auto bind_depth = [&] {
+            if (plate_pipeline_) list()->SetGraphicsRootDescriptorTable(10, depth.sample);
+        };
+        const auto done = [&] {
+            if (plates && depth_state != sampled) transition(list(), depth.image.Get(), sampled, depth_state);
+            plate_pipeline_ = nullptr;
+        };
+        bind_depth();
         const auto& hud = frame.hud;
         if (hud.mode == kHudDirect) {
             if (overlays_.empty()) return;
             viewport(frame.width, frame.height);
             list()->OMSetRenderTargets(1, &slot.view, FALSE, nullptr);
             draw_batches(overlays_, pipelines_.classic.at(1));
+            done();
             return;
         }
         // The kept HUD (rhi::Hud): the world's live overlays, the HUD (painted into its image when it repaints, then
@@ -2065,10 +2303,12 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
             const struct { float unused[4]; } push{};
             filters_.draw(list(), HudComposite, slot.view, frame.width, frame.height, push, hud_.sample);
             restore_root(slot, sky_.volume ? sky_.reads[Shade] : null_color_);
+            bind_depth(); // the root signature set again: its tables with it
             viewport(frame.width, frame.height);
         }
         list()->OMSetRenderTargets(1, &slot.view, FALSE, nullptr);
         draw_batches(hud_above_, pipelines_.classic.at(1));
+        done();
     };
     if (!frame.effects) {
         viewport(width_, height_);
@@ -2078,7 +2318,7 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
         draw_batches(batches_, pipelines_.classic.at(samples));
         gpu_mark("scene draws");
         if (samples > 1) resolve(slot.color.Get(), render, render);
-        overlay();
+        overlay(depth_write);
         gpu_mark("UI");
         return;
     }
@@ -2109,7 +2349,7 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
         list()->OMSetRenderTargets(0, nullptr, FALSE, &shadow_.attachment);
         // A kept cascade's quarter keeps what an earlier frame drew there; only the others are cleared (the host gives
         // no casters for a kept one). A fresh atlas holds nothing to keep.
-        const UINT keep = shadow_fresh_ ? 0u : effects.shadow_keep;
+        const UINT keep = shadow_fresh_ || shadow_stand_in_ ? 0u : effects.shadow_keep;
         if (!keep) {
             list()->ClearDepthStencilView(shadow_.attachment, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
         } else {
@@ -2129,7 +2369,7 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
         enum class Casters : UINT { Draws, Zone, Objects, Actors };
         std::array<std::pair<Casters, UINT>, 3 + Zone::kMaxCascades> jobs{};
         UINT job_count = 0;
-        if (!skipped(kSkipShadows)) {
+        if (!skipped(kSkipShadows) && !shadow_stand_in_) {
             if (!casters_.empty()) jobs[job_count++] = {Casters::Draws, 0};
             if (zone_casters)
                 for (UINT c = 0; c < std::min(zone_->cascade_count, Zone::kMaxCascades); ++c)
@@ -2256,8 +2496,8 @@ void Renderer::draw(const Frame& frame, const Slot& slot, UINT samples) {
     dump_image("depth_scene_end", depth.image.Get(), depth_write);
     transition(list(), depth.image.Get(), depth_write, sampled);
     finish_scene(frame, slot, samples, depth.sample);
+    overlay(sampled); // the plates read the scene's depth as the post pass did
     transition(list(), depth.image.Get(), sampled, depth_write);
-    overlay();
     gpu_mark("UI");
 }
 
@@ -2267,6 +2507,7 @@ void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& mode
     const Batch* previous = nullptr;
     const Batch* material = nullptr;
     ID3D12PipelineState* bound = nullptr;
+    bool pushed = false; // b0 starts with a plate's push constants, not the transform
     const bool scene = &batches == &batches_ && phase == Phase::Scene;
     for (const auto& batch : batches) {
         const auto& item = *batch.draw;
@@ -2278,6 +2519,10 @@ void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& mode
         if (sky_.enabled && &batches == &batches_ &&
             (item.light[15] == 7.0f || (sky_.skyline && item.light[15] == 13.0f))) continue;
         auto* pipeline = modes[phase == Phase::Water ? kWater : static_cast<UINT>(item.blend)].Get();
+        // A name plate's text over the display: tested against the scene's depth the overlay bound (plate_pipeline_).
+        const bool plate = plate_pipeline_ && item.blend == Blend::Overlay && item.light[15] == kPlateSurface &&
+                           overlay_list(batches);
+        if (plate) pipeline = plate_pipeline_;
         if (phase == Phase::Scene && modes[kFire] && item.blend == Blend::Additive) {
             if (item.light[15] == 11.0f || item.light[15] == 27.0f) pipeline = modes[kFire].Get();
             if (item.light[15] == 12.0f) pipeline = modes[kSpell].Get();
@@ -2306,7 +2551,7 @@ void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& mode
         if (!previous || std::memcmp(&previous->clip, &batch.clip, sizeof(batch.clip)))
             cmd->RSSetScissorRects(1, &batch.clip);
         // Most zone batches share both the camera and the time-of-day lighting.
-        if (!previous || std::memcmp(previous->draw->transform, item.transform, sizeof(item.transform))) {
+        if (!previous || pushed || std::memcmp(previous->draw->transform, item.transform, sizeof(item.transform))) {
             // Only the visible scene is jittered. Leave the atlas, planar
             // projection and full-resolution UI in their own pixel grids.
             if (plan_.temporal && !shadow && &batches != &reflected_ && &batches != &reflected_flames_ &&
@@ -2320,8 +2565,17 @@ void Renderer::draw_batches(const std::vector<Batch>& batches, const Modes& mode
                 cmd->SetGraphicsRoot32BitConstants(0, 16, moved, 0);
             } else cmd->SetGraphicsRoot32BitConstants(0, 16, item.transform, 0);
         }
+        pushed = false;
         if (!shadow && (!previous || std::memcmp(previous->draw->light, item.light, sizeof(item.light))))
             cmd->SetGraphicsRoot32BitConstants(0, 16, item.light, 16);
+        if (plate) {
+            // plate_depth.vert's push constants, ImGui's scale and translate (the overlay's transform is its
+            // orthographic projection), over b0's first four; plate_depth.frag's Plate block from the light.
+            const float push[4]{item.transform[0], item.transform[5], item.transform[12], item.transform[13]};
+            cmd->SetGraphicsRoot32BitConstants(0, 4, push, 0);
+            cmd->SetGraphicsRoot32BitConstants(9, 12, item.light, 0);
+            pushed = true;
+        }
         cmd->DrawIndexedInstanced(batch.count, 1, item.first_index, item.vertex_offset, 0);
         previous = &batch;
     }
@@ -2529,8 +2783,10 @@ void Renderer::dump_frame(const Frame& frame, UINT samples) {
         dump_line(std::format("scene draw {}: blend {} kind {} indices {}+{} offset {}", b.index,
                               static_cast<int>(b.draw->blend), b.draw->light[15], b.draw->first_index, b.count,
                               b.draw->vertex_offset));
-    dump_line(std::format("reflected draws {}, caster draws {}, water draws {}, translucent draws {}", reflected_.size(),
-                          casters_.size(), water_.size(), translucent_.size()));
+    dump_line(std::format("reflected draws {}, reflected flames {}, caster draws {}, water draws {}, "
+                          "translucent draws {}",
+                          reflected_.size(), reflected_flames_.size(), casters_.size(), water_.size(),
+                          translucent_.size()));
 }
 
 // After the frame is submitted: wait for it, then hand the host the images and the log.
@@ -2566,21 +2822,40 @@ Status Renderer::submit(const Frame& frame) {
     skip_ = frame.skip;
     dump_lines_.clear();
     dump_images_.clear();
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point from, Clock::time_point to) {
+        return std::chrono::duration<float, std::milli>(to - from).count();
+    };
     // Reject bad handles or ranges before opening a command list. A corrected frame can still use pending uploads.
+    const auto planning = Clock::now();
     plan_ = post_plan(frame);
     targets(frame.width, frame.height);
     prepare_post(frame);
     const UINT index = swapchain_->GetCurrentBackBufferIndex();
     auto& slot = slots_[index];
-    using Clock = std::chrono::steady_clock;
-    const auto ms = [](Clock::time_point from, Clock::time_point to) {
-        return std::chrono::duration<float, std::milli>(to - from).count();
-    };
     const auto waiting = Clock::now();
     if (!frame_waited_) wait_frame(); // a host that did not call it before building the frame
     retire(slot); // the frame this slot held three frames ago: the GPU's lag behind the CPU
+    read_cloud_count(index); // that frame's cloud mask, for whether the mask pays
     give_lamp_read(frame.lamp_read);
     const auto prepared = Clock::now();
+    // Each part of the prepare and its GPU waits, for the log when the prepare is slow.
+    struct Step {
+        const char* name;
+        float ms;
+    };
+    std::array<Step, 16> steps{};
+    // The post chain's plan and the window's targets, made before the wait: the prepare's first part.
+    steps[0] = {"post plan, targets", ms(planning, waiting)};
+    UINT step_count = 1;
+    auto step_from = prepared;
+    const auto step = [&](const char* name) {
+        const auto now = Clock::now();
+        if (step_count < steps.size()) steps[step_count++] = {name, ms(step_from, now)};
+        step_from = now;
+    };
+    waits_ = 0;
+    waited_ms_ = 0.0f;
     if (timestamps_ && timestamp_readback_ && timed_[index]) {
         // That frame's time on the GPU, its fence passed: its start, its marks, its end.
         const UINT base = kSlotQueries * index, count = mark_counts_[index];
@@ -2595,6 +2870,7 @@ Status Renderer::submit(const Frame& frame) {
             timestamp_readback_->Unmap(0, &none);
         }
     }
+    step("GPU times");
     // The characters', the zone's and the objects' casters need the atlas too (a frame whose world casts none).
     const bool actor_shadows =
         actor_supported_ && ((frame.actors && frame.actors->part_count && frame.actors->cascade_count) ||
@@ -2608,16 +2884,26 @@ Status Renderer::submit(const Frame& frame) {
                             frame.objects->mirror.count) ||
                            (actor_supported_ && frame.actors && frame.actors->part_count && frame.actors->mirror.count));
     atlas_ = frame.effects && (frame.effects->shadow_count || frame.effects->shadow_keep || actor_shadows);
-    if (frame.effects) modern_targets(*frame.effects, slot, atlas_, reflects);
+    if (frame.effects) {
+        let_go(*frame.effects, frame.zone);
+        modern_targets(*frame.effects, slot, atlas_, reflects);
+        warm_up(*frame.effects);
+    }
+    step("targets");
     const bool module_scene = (frame.zone && frame.zone->run_count) || (frame.actors && frame.actors->part_count) ||
                               (frame.objects && frame.objects->part_count) || (frame.flora && frame.flora->draw_count) ||
                               (frame.particles && frame.particles->stream_count) || (frame.rings && frame.rings->count);
     const UINT samples = scene_samples(plan_.temporal ? 1u : frame.msaa, frame.effects != nullptr, module_scene);
     prepare_sky(frame, slot, samples);
+    step("sky");
     prepare(frame); // All internal texture uploads must precede borrowing draw resources.
+    step("draws");
     prepare_hud(frame);
+    step("HUD");
     prepare_rings(frame, slot, samples);
+    step("rings");
     prepare_flora(frame, slot, samples);
+    step("flora");
     if (frame.effects) {
         auto* constants = static_cast<float*>(slot.environment.mapped);
         constants[256] = sky_.volume && frame.effects->clouds.extent[2] > 0 ? 1.0f : 0.0f;
@@ -2634,9 +2920,13 @@ Status Renderer::submit(const Frame& frame) {
         jitter_y_ = -2.0f * frame.effects->jitter[1] / static_cast<float>(height_);
     }
     prepare_actors(frame, slot, samples); // after the jitter: the scene's views are jittered as its draws
+    step("actors");
     prepare_zone(frame, slot, samples);
+    step("zone");
     prepare_objects(frame, slot, samples);
+    step("objects");
     prepare_particles(frame, slot, samples);
+    step("particles");
     if (!water_.empty() && samples == 1 && !water_copy_.image && !water_copy_failed_) {
         const auto desc = image_desc(width_, height_, kHdr);
         water_copy_.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -2672,10 +2962,33 @@ Status Renderer::submit(const Frame& frame) {
     parallel_context_ = frame.parallel_context;
     lanes_ = frame.parallel && frame.parallel_lanes > 1 ? std::min(frame.parallel_lanes, 16u) : 1u;
     dump_frame(frame, samples);
+    step("list");
     copy_uploads();
     auto* color = slot.color.Get();
     transition(cmd, color, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    step("uploads");
     const auto recording = Clock::now();
+    mark_clock_ = recording; // the first pass's recording starts here (gpu_mark)
+    if (auto* out = frame.prepare_steps) {
+        out->count = 0;
+        for (UINT i = 0; i < step_count && out->count < PrepareSteps::kMax; ++i) {
+            const std::size_t size = std::min<std::size_t>(std::strlen(steps[i].name), PrepareSteps::kNameBytes - 1);
+            std::memcpy(out->names[out->count], steps[i].name, size);
+            out->names[out->count][size] = '\0';
+            out->ms[out->count++] = steps[i].ms;
+        }
+    }
+    // A slow prepare (2 ms or more, a busy one's tenth): its parts and its GPU waits, once a second at most, to find
+    // what made it so.
+    if (const float prepare_ms = ms(prepared, recording) + steps[0].ms;
+        prepare_ms >= 2.0f && log_ && recording - slow_prepare_logged_ >= std::chrono::seconds(1)) {
+        slow_prepare_logged_ = recording;
+        std::string text = std::format("DX12: prepare {:.2f} ms, GPU waits {} ({:.2f} ms):", prepare_ms, waits_,
+                                       waited_ms_);
+        for (UINT i = 0; i < step_count; ++i)
+            if (steps[i].ms >= 0.05f) text += std::format(" {} {:.2f}", steps[i].name, steps[i].ms);
+        log_(1, text.data(), text.size());
+    }
     draw(frame, slot, samples);
     cmd = main_; // the main list as it goes on after the cuts draw made
     auto state = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -2701,6 +3014,7 @@ Status Renderer::submit(const Frame& frame) {
     }
     check(cmd->Close(), "close command list");
     const auto executing = Clock::now();
+    if (pass_timing_) mark_cpu_[index][mark_counts_[index]] = ms(mark_clock_, executing); // the frame's end
     run_order_.push_back(cmd);
     dump_line(std::format("executed: {} command lists, in the order their numbers above give", run_order_.size()));
     queue_->ExecuteCommandLists(static_cast<UINT>(run_order_.size()), run_order_.data());
@@ -2732,7 +3046,7 @@ Status Renderer::submit(const Frame& frame) {
         frame.timings[kTimingRefreshes] = refreshes_;
         frame.timings[kTimingInterval] = interval;
         frame.timings[kTimingWait] = ms(waiting, prepared);
-        frame.timings[kTimingPrepare] = ms(prepared, recording);
+        frame.timings[kTimingPrepare] = ms(prepared, recording) + steps[0].ms;
         frame.timings[kTimingRecord] = ms(recording, executing);
         frame.timings[kTimingPresent] = ms(executing, Clock::now());
     }
@@ -2764,6 +3078,60 @@ Status Renderer::submit(const Frame& frame) {
         validation_->ClearStoredMessages();
     }
     return Status::Ok;
+}
+
+void Renderer::memory(Memory& out) const {
+    out = {};
+    const auto bytes_of = [&](ID3D12Resource* resource) -> UINT64 {
+        if (!resource) return 0;
+        const auto desc = resource->GetDesc();
+        const auto info = device_->GetResourceAllocationInfo(0, 1, &desc);
+        return info.SizeInBytes == UINT64_MAX ? 0 : info.SizeInBytes;
+    };
+    const auto item = [&](const char* name, UINT64 bytes) {
+        if (out.item_count == Memory::kMaxItems) return;
+        std::snprintf(out.names[out.item_count], Memory::kNameBytes, "%s", name);
+        out.bytes[out.item_count++] = bytes;
+    };
+    UINT64 committed = 0, buffers = 0;
+    for (const auto& r : resources_) {
+        if (!r.storage.gpu) continue;
+        if (r.kind == Kind::Texture) committed += r.place.heap == kNone ? r.place.bytes : 0;
+        else if (!r.frame) buffers += r.storage.capacity;
+    }
+    UINT64 targets = 0;
+    for (const Target* t : {&depth_, &mirror_, &mirror_depth_, &scene_, &ms_color_, &ms_depth_, &hud_})
+        targets += bytes_of(t->image.Get());
+    for (const auto& t : post_.images) targets += bytes_of(t.image.Get());
+    UINT64 particles = 0;
+    for (const auto& slot : slots_) particles += slot.particle_vertices.capacity;
+    const UINT64 reserved = texture_heaps_.reserved(), used = texture_heaps_.used();
+    // Named as Vulkan's where the thing is the same (VkContext::memory_report).
+    item("sun shadow map", bytes_of(shadow_.image.Get()));
+    item("lamp shadow map", bytes_of(lamp_map_.Get()));
+    item("opaque colour copy", bytes_of(water_copy_.image.Get()));
+    item("opaque depth copy", bytes_of(post_.images[ZoneDepth].image.Get()));
+    item("texture heaps on the card", reserved);
+    item("in use in them", used);
+    item("kept unused", reserved - used);
+    item("textures committed on their own", committed);
+    item("scene and post targets", targets);
+    item("buffers", buffers);
+    item("idle buffers kept", staging_.bytes() + geometry_.bytes());
+    item("upload pages", pages_.bytes());
+    item("particle vertex copies", particles);
+    if (!adapter_) return;
+    // The driver's figures for this process: the card's own memory and the system memory it reads.
+    const DXGI_MEMORY_SEGMENT_GROUP groups[]{DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL};
+    for (const auto group : groups) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (FAILED(adapter_->QueryVideoMemoryInfo(0, group, &info))) return;
+        auto& heap = out.heaps[out.heap_count++];
+        heap.device_local = group == DXGI_MEMORY_SEGMENT_GROUP_LOCAL ? 1u : 0u;
+        heap.usage = info.CurrentUsage;
+        heap.budget = info.Budget;
+    }
+    out.from_driver = 1;
 }
 
 void Renderer::wait_frame() {
@@ -2806,6 +3174,14 @@ Device* create(const DeviceOptions& options, Error& error) {
                 } catch (...) {} // nothing to wait for: submit reports a lost device
             },
             renderer->shades_coarse() ? kShadesCoarse : 0u,
+            [](void* self, Memory& memory) {
+                try {
+                    static_cast<const Renderer*>(self)->memory(memory);
+                } catch (...) {
+                    memory = {}; // nothing to report: a lost device shows at the next submit
+                }
+            },
+            kAtlasMax,
         };
         return &renderer.release()->api;
     });
@@ -2817,7 +3193,7 @@ void destroy(Device* device) {
 
 constexpr Backend kBackend{kVersion, HAILSTONE_BUILD_VERSION, "dx12", create, destroy, Surface::Native,
                            kDrawsActors | kDrawsZone | kDrawsObjects | kKeepsShadows | kDrawsParticles | kCachesHud |
-                               kDrawsLampShadows | kReadsGroundLayers};
+                               kDrawsLampShadows | kReadsGroundLayers | kDepthTestsPlates};
 
 } // namespace
 } // namespace hailstone::render::d3d12

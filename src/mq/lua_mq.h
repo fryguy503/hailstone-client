@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/addon_switch.h"
 #include "game/ability_book.h"
 #include "game/lua_social.h"
 #include "mq/tlo.h"
@@ -204,6 +205,7 @@ public:
         bool server = false;    // in the server's scripts/ folder
         std::uint32_t caps = 0; // 0: it may not run now
         std::string why;        // when caps is 0
+        bool off = false;       // the player switched it off in Add-ons
     };
     std::vector<Found> found() const;
     // found() in two steps, so the Scripts window lists on the reader thread (core/file_writer.h): the job lists the
@@ -255,6 +257,10 @@ public:
     // ended) is started again, once, under the usual checks. The number started.
     std::size_t retry_required_addons();
     void set_managed_addons(std::vector<ManagedScript> addons);
+    // The add-ons the player switched off (core/addon_switch.h). A script of such a name does not start (run, the
+    // autorun list, scripts.autoload, the Scripts window says why), and one running stops at the next policy_changed.
+    // A managed script is judged by its `enabled` as before. Empty: none is off.
+    void set_addon_switches(AddonOffTest off);
     // The server's scripts/ folder (servers/<profile>/scripts), looked in before env.dirs; empty for none.
     void set_server_dir(const std::filesystem::path& dir);
 

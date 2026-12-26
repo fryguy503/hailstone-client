@@ -20,6 +20,7 @@ Files named here are examples. Where this page disagrees with the code, fix the 
 | `cmake/` | Dependency fetching (`Dependencies.cmake`), shaders, build info, toolchains, Windows resources. |
 | `third_party/` | Sources vendored into the tree: Lua 5.5, AMD FSR 1 and the AMD FSR 3.1 upscaler's shaders. Everything else is fetched by CMake. |
 | `flora/` | Plain-text grass and plant tables per zone or zone group (docs/graphics.md). |
+| `scenes/` | Hailstone's own 3D scenes: the one behind character select, made by `tools/gen_select_scene.py` (docs/graphics.md). |
 | `docs/` | Design, protocol, format and mechanics documents; the source of this wiki. |
 | `icons/`, `pictures/` | Hailstone's own icon and pictures. No game art is ever in the repository. |
 
@@ -155,7 +156,7 @@ Both: docs/plugins.md. Add-ons live in their own repositories.
   scripts depend on it: change it with care.
 - Per-feature glue between game state, the renderers and the UI: `player_movement`, `navigator`, `world_objects`,
   `spell_bolts`, `sound_events`, `nameplate_layer`, `*_ui.cpp` (state handed to windows).
-- `updater.*`, `update_install.*` (docs/updater.md), `addon_manager.*`, `addon_install.*` (docs/addons.md),
+- `updater.*`, `update_install.*` (docs/updater.md), `addon_manager.*`, `addon_install.*`, `addon_manual_remove.*` (docs/addons.md),
   `web_service.*` (who may use which browser tab), `automation.*` (scripted test runs).
 
 ### `texpack/`

@@ -197,6 +197,23 @@ struct ScriptHost::Impl {
     void start_allowed(const std::vector<std::string>& names, bool zone_policy);
     std::vector<ManagedScript> managed;
     void start_managed(bool zone_policy = false);
+    // The add-ons the player switched off (ScriptHost::set_addon_switches). A managed script (an autoload add-on) is
+    // judged by its `enabled`, as it always was, so a name managed is never off here. The switch name is lower case.
+    AddonOffTest addon_off;
+    // Every route that starts, keeps or lists a script judges it by its resolved file, so an alias (foo.lua, foo/init)
+    // is the same add-on. A file under the server's folder (server_dir) is the server's own: it has no switch.
+    bool in_server(const fs::path& file) const;
+    // The add-on a script file belongs to: the first folder name under the script folder that holds it, without ".lua"
+    // (foo for foo.lua, and for init.lua and x.lua in foo/). Empty when no script folder holds it. Lower case.
+    std::string switch_name(const fs::path& file) const;
+    // Whether the player switched off the ordinary script in `file`. An autoload add-on (managed) is judged by its
+    // `enabled` instead (managed_disabled), so a managed name is never off here.
+    bool switched_off(const fs::path& file) const;
+    // Whether the installed autoload add-on in `file` is switched off (its `enabled` is false).
+    bool managed_disabled(const fs::path& file) const;
+    // Whether a script in `file` is held by the player's switch, of either kind: every route that starts, keeps or
+    // lists a script asks this, so a file of an off autoload add-on (not only its entry) is held too.
+    bool held_off(const fs::path& file) const { return switched_off(file) || managed_disabled(file); }
     // found()'s hashes, by file, kept while the file's size and time stay the same (the window asks each frame).
     struct HashEntry {
         std::uintmax_t size = 0;

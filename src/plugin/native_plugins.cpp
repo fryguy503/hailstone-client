@@ -195,6 +195,12 @@ struct NativePlugins::Impl {
     NativePlugins* self = nullptr;
     Hooks::Owner owner = 0;
     std::vector<std::unique_ptr<Loaded>> loaded;
+    // The player's switches (NativePlugins::set_addon_switches): a plugin switched off never loads. A library in the
+    // server's own folder is the server's, not the player's, so a name the player switched off never touches it.
+    AddonOffTest addon_off;
+    bool switched_off(const fs::path& file, std::string_view name) const {
+        return addon_off && !in_server_dir(file) && addon_off(AddonKind::Plugin, name);
+    }
     bool profiling = false;
     // list_job's hashes, by file, while its size and time stay the same (list_from keeps them).
     struct ListedHash {
@@ -4250,6 +4256,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     auto file = m.file_of(name);
     if (!file) return refuse("no plugin named " + name);
     name = plugin_name(*file);
+    if (m.switched_off(*file, name)) return refuse(name + " may not load: " + std::string(kAddonSwitchedOffWhy));
     auto bytes = read_file(*file);
     if (!bytes) return refuse("cannot read " + file->string());
     Sha256Digest hash = sha256(*bytes);
@@ -4700,10 +4707,28 @@ void NativePlugins::unload_all() {
     for (auto it = names.rbegin(); it != names.rend(); ++it) unload_file(*it);
 }
 
+void NativePlugins::set_addon_switches(AddonOffTest off) {
+    Impl& m = *impl_;
+    m.addon_off = std::move(off);
+    m.ready_inputs.reset(); // the answer of check_required_addons is worked out again
+    std::vector<std::string> now;
+    for (const auto& l : m.loaded)
+        if (m.switched_off(l->file, l->name)) now.push_back(l->name);
+    for (const auto& n : now) {
+        m.say("[Plugin] " + n + ": " + std::string(kAddonSwitchedOffWhy));
+        unload_file(n);
+    }
+}
+
 void NativePlugins::policy_changed(const std::vector<std::string>& autoload, bool zone_policy) {
     Impl& m = *impl_;
-    std::vector<std::string> drop, revoked;
+    std::vector<std::string> drop, revoked, switched;
     for (auto& l : m.loaded) {
+        if (m.switched_off(l->file, l->name)) {
+            if (l->tlo_caller) l->tlo_caller->revoke();
+            switched.push_back(l->name);
+            continue;
+        }
         std::uint32_t caps = m.env.policy ? m.env.policy->caps(FileKind::Plugin, l->hash, l->name) : 0;
         if (caps == 0) {
             if (l->tlo_caller) l->tlo_caller->revoke();
@@ -4767,6 +4792,10 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
         m.say("[Plugin] " + n + ": you no longer allow it on this server");
         unload_file(n);
     }
+    for (const auto& n : switched) {
+        m.say("[Plugin] " + n + ": " + std::string(kAddonSwitchedOffWhy));
+        unload_file(n, zone_policy);
+    }
     if (!m.env.policy || !m.env.policy->received()) {
         m.required.clear();
         if (!m.pending.empty()) ++m.consent_serial;
@@ -4788,7 +4817,7 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
     });
     if (m.pending.size() != before) ++m.consent_serial;
     for (const Info& i : found) {
-        if (i.loaded || i.caps == 0) continue;
+        if (i.loaded || i.caps == 0 || m.switched_off(i.file, i.name)) continue;
         if (i.asks && i.consent == Consent::Denied) continue; // the player said no: not asked again at each zone-in
         const auto hash = parse_sha256(i.sha256);
         const bool required = hash && std::any_of(m.required.begin(), m.required.end(), [&](const auto& entry) {
@@ -4865,6 +4894,11 @@ bool NativePlugins::check_required_addons(std::string* problem) const {
         // running as the server requires: the player is told, and plays on (ClientApp::addon_world_allowed).
         if (l && l->hash == hash && !l->threw_at.empty())
             return fail(who + " failed with an error in " + l->threw_at.front());
+        // Switched off by the player: it does not load, and says why rather than "did not load".
+        if (!l) {
+            const auto file = m.file_of(name);
+            if (file && m.switched_off(*file, name)) return fail(who + " is switched off in Add-ons");
+        }
         const Consent consent = m.consent_for(hash);
         if (consent == Consent::Denied) return fail(who + " was not approved");
         if (consent == Consent::Unasked) {

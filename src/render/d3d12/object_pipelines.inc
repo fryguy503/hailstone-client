@@ -168,14 +168,16 @@ struct ObjectPipelines {
     }
 
     // The sun's cascades: depth alone into the atlas, with the bias Vulkan's cascades take
-    // (VkContext::begin_shadow_cascade: constant 1.25, slope 1.75, no clamp; both atlases 32-bit float depth, where
-    // the constant counts the same units). Direct3D's constant is whole, so 1. Without it a door or a shelf's armour
+    // (VkContext::begin_shadow_cascade: constant 1.25, slope 1.75, no clamp; both atlases in the same depth format,
+    // 16-bit where the device filters it, where the constant counts the same units). Direct3D's constant is whole,
+    // so 1. Without it a door or a shelf's armour
     // shadows itself in patches that move with the cascades.
-    ID3D12PipelineState* ensure_shadow(ID3D12Device* device) {
+    ID3D12PipelineState* ensure_shadow(ID3D12Device* device, DXGI_FORMAT sun_depth) {
         if (shadow) return shadow.Get();
         create(device);
         auto desc = descriptor(root.Get(), code(dxbc_object_shadow_vs), code(dxbc_object_shadow_ps));
         desc.NumRenderTargets = 0;
+        desc.DSVFormat = sun_depth;
         desc.RasterizerState.DepthBias = 1;
         desc.RasterizerState.SlopeScaledDepthBias = 1.75f;
         desc.RasterizerState.DepthBiasClamp = 0.0f;

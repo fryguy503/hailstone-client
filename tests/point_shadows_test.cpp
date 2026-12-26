@@ -602,6 +602,31 @@ TEST_CASE("point shadow occluder: each cell keeps the farthest depth of its texe
     CHECK(point_shadow_occluder(std::span(bytes).first(bytes.size() - 1), kSize, false).empty());
 }
 
+TEST_CASE("point shadow occluder: 16-bit cells as the farthest texel's depth, exactly, at 512 texels a side") {
+    constexpr std::uint32_t kSize = 512;
+    constexpr std::size_t kFace = std::size_t{kSize} * kSize;
+    std::vector<std::uint16_t> unorm(kFace * kPointShadowFaces);
+    std::uint32_t seed = 12345; // a fixed spread of depths, near and far, in every cell
+    for (auto& d : unorm) {
+        seed = seed * 1664525u + 1013904223u;
+        d = static_cast<std::uint16_t>(seed >> 16);
+    }
+    std::vector<std::byte> packed(unorm.size() * sizeof(std::uint16_t));
+    std::memcpy(packed.data(), unorm.data(), packed.size());
+    // Each texel turned to a depth first and the farthest kept: the rule the cells must match to the bit.
+    constexpr std::uint32_t per_cell = kSize / kPointShadowOccluderCells;
+    std::vector<float> expected(kPointShadowOccluderSize, 0.0f);
+    for (std::uint32_t face = 0; face < kPointShadowFaces; ++face)
+        for (std::uint32_t y = 0; y < kSize; ++y)
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                float& cell = expected[occluder_cell(face, x / per_cell, y / per_cell)];
+                cell = std::max(cell, static_cast<float>(unorm[face * kFace + std::size_t{y} * kSize + x]) / 65535.0f);
+            }
+    const auto occluder = point_shadow_occluder(packed, kSize, true);
+    REQUIRE(occluder.size() == expected.size());
+    CHECK(occluder == expected);
+}
+
 TEST_CASE("point shadow occluder: a caster is hidden only behind every cell it can touch") {
     const glm::vec3 light(10, 20, 30);
     constexpr float kRadius = 100.0f;

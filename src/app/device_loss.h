@@ -52,4 +52,9 @@ private:
     int streak_ = 0;
 };
 
+// Whether making the device again waits a random 0-1000 ms first. Only Options > Graphics' Apply on a healthy device
+// drained on purpose does not. Other requested restarts (the shared GPU cache that goes away, or a failed build) and
+// real losses still wait: they hit every client on one GPU at once, which the spread is for.
+constexpr bool recovery_waits(bool applying, bool restart_requested) { return !(applying && restart_requested); }
+
 } // namespace hailstone::app

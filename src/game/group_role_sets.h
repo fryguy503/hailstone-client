@@ -57,7 +57,6 @@ public:
     int free_slot() const;
     GroupRoleSet& at(int n) { return sets_[static_cast<std::size_t>(n)]; }
     const GroupRoleSet& at(int n) const { return sets_[static_cast<std::size_t>(n)]; }
-    void mark_dirty() { dirty_ = true; }
     bool take_dirty() {
         bool d = dirty_;
         dirty_ = false;

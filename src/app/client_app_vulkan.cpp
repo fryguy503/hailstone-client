@@ -29,7 +29,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     // The last of Prepare after Begin frame (PerfUi::mark adds up): recording starts here.
     perf_ui_.mark(FramePhase::Prepare);
     if (!in_game && automation_) automation_->world_unavailable();
-    const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's clz
+    const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's scene
     // OP_CameraEffect's shake (game/camera_shake.h) for the image being drawn: the original adds it to the camera
     // it renders with (@0x796dd0), never to the game camera. It is taken off again before picking.
     const glm::vec3 unshaken_camera = camera_.position;
@@ -629,6 +629,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         // One lap over translucent and effects, which run one after the other.
         const char* const translucent_section = rec.active() ? "translucent, weather, particles queued"
                                                              : "translucent, weather, particles";
+        const char* const translucent_pass = "translucent, weather, particles"; // the GPU pass's mark
         const auto translucent = [&] {
             lap.begin(translucent_section);
             scene_pass(*f, "translucent, weather, particles");
@@ -640,10 +641,24 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     actor_renderer_->draw_prepared(fr, vp, camera_.position, lit, render::ActorPhase::Translucent);
                 });
-            if (modern && zone_renderer_)
+            if (modern && zone_renderer_ && vk_.gpu_timing()) {
+                // While the passes are timed: the zone's water apart ("zone water", as the Direct3D 12 module marks
+                // it), the objects' and characters' translucent draws before it kept in this pass.
+                scene_mark(*f, translucent_pass);
+                scene_pass(*f, "zone water");
+                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                    zone_renderer_->draw_translucent_part(fr, vp, camera_.position, lit, t, true);
+                });
+                scene_mark(*f, "zone water");
+                scene_pass(*f, translucent_pass);
+                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                    zone_renderer_->draw_translucent_part(fr, vp, camera_.position, lit, t, false);
+                });
+            } else if (modern && zone_renderer_) {
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw(fr, vp, camera_.position, lit, t, render::ZonePhase::Translucent);
                 });
+            }
             // A plugin's world geometry: its hooks here, on the client's thread; its batches in a lane of their own,
             // their outcome reported after rec.flush (record_world_geometry, report_world_geometry).
             spline_lines = in_game && world_geometry_renderer_ && conn_ && !conn_->spline_lines().empty();
@@ -657,11 +672,12 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             // Rain or snow: the precipitation manager's particles. The original draws them in every zone type,
             // with or without a sky (CRender's scene, 0x10097420).
             if (weather_renderer_ && in_game && !weather_.particles().active().empty()) {
+                const render::RainBodies* bodies = rain_bodies();
                 const float pixel = 2.0f / (static_cast<float>(std::max(1, width)) * proj[0][0]);
-                rec.add(*f, weather_renderer_.get(), [&, pixel](const render::FrameInfo& fr) {
+                rec.add(*f, weather_renderer_.get(), [&, pixel, bodies](const render::FrameInfo& fr) {
                     weather_renderer_->draw(fr, vp, camera_.position, camera_.forward(), pixel, weather_.particles(),
                                             1.0f + weather_look_.flash,
-                                            modern ? render::kModernPrecipitation : render::kClassicPrecipitation);
+                                            modern ? render::kModernPrecipitation : render::kClassicPrecipitation, bodies);
                 });
             }
             // The modern particles read the depth copy (after begin_translucent above) and the frame's lighting.

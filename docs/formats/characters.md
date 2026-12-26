@@ -886,7 +886,7 @@ Materials map to passes like zone materials (`render/material_state.h`):
 
 #### Animation choice
 
-Animation choice per spawn (`draw_spawns`): the clip, its direction and rate come from `game/spawn_animation.h`. It
+Animation choice per spawn (`prepare_spawns`): the clip, its direction and rate come from `game/spawn_animation.h`. It
 chooses as the original's two animation objects do (`game/mechanics/anim_select.h`):
 
 - Classic models from the movement speed and stand state. Sitting down plays P02 once, then holds P07 with O03 as the

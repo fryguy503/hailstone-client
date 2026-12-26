@@ -139,7 +139,7 @@ PortableFx::PortableFx(Renderer& renderer) : state_(std::make_unique<State>(rend
 PortableFx::~PortableFx() = default;
 
 void PortableFx::append_fires(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::vec3& camera,
-                              std::span<const FireSource> fires, float range) {
+                              std::span<const FireSource> fires, float range, const Mirror* mirror) {
     auto& s = *state_;
     s.stream.clear();
     const auto frustum = frustum_from(view_proj);
@@ -151,7 +151,10 @@ void PortableFx::append_fires(std::vector<rhi::Draw>& draws, const glm::mat4& vi
         if (!(glm::dot(offset, offset) <= range * range)) continue;
         const auto center = fire.base + glm::vec3(0, 0, 0.8f * fire.height);
         const glm::vec3 extent(fire.width, fire.width, fire.height);
-        if (box_in_frustum(frustum, {center - extent, center + extent})) flame(s.stream, camera, fire);
+        const bool seen = box_in_frustum(frustum, {center - extent, center + extent});
+        const bool reflected = mirror && fire_reflected(fire, mirror->height) &&
+                               fire_in_view(fire, mirror->view_proj, camera, range);
+        if (seen || reflected) flame(s.stream, camera, fire);
     }
     s.append(draws, s.fires, view_proj, 11.0f);
 }

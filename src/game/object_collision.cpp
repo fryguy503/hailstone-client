@@ -153,10 +153,23 @@ bool blocks(const ObjectShape& shape, const glm::mat4& transform, const glm::mat
     if (segment_point_distance(a, b, glm::vec3(transform[3])) > shape.radius * scale + 0.5f) return false;
     glm::vec3 la = glm::vec3(inverse * glm::vec4(a, 1.0f));
     glm::vec3 d = glm::vec3(inverse * glm::vec4(b, 1.0f)) - la;
-    for (std::size_t i = 0; i + 2 < shape.tris.size(); i += 3)
-        if (auto t = segment_hit(la, d, shape.tris[i], shape.tris[i + 1], shape.tris[i + 2]);
+    // The local segment's box, a hundredth of a unit wider for rounding: a triangle whose box misses it is not hit
+    // (a large model near a sight line has thousands, most nowhere near it).
+    const glm::vec3 lo = glm::min(la, la + d) - 0.01f, hi = glm::max(la, la + d) + 0.01f;
+    // The whole model first: its solid triangles' bounds (ObjectShape::lo, hi), past the sphere above.
+    if (shape.lo.x > hi.x || shape.hi.x < lo.x || shape.lo.y > hi.y || shape.hi.y < lo.y || shape.lo.z > hi.z ||
+        shape.hi.z < lo.z)
+        return false;
+    for (std::size_t i = 0; i + 2 < shape.tris.size(); i += 3) {
+        const glm::vec3& p0 = shape.tris[i];
+        const glm::vec3& p1 = shape.tris[i + 1];
+        const glm::vec3& p2 = shape.tris[i + 2];
+        const glm::vec3 tlo = glm::min(glm::min(p0, p1), p2), thi = glm::max(glm::max(p0, p1), p2);
+        if (tlo.x > hi.x || thi.x < lo.x || tlo.y > hi.y || thi.y < lo.y || tlo.z > hi.z || thi.z < lo.z) continue;
+        if (auto t = segment_hit(la, d, p0, p1, p2);
             t && *t > 0.001f && *t < 0.999f && (!ignore_hit || !ignore_hit(a + (b - a) * *t)))
             return true;
+    }
     return false;
 }
 
