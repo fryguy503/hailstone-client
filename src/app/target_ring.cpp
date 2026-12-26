@@ -53,7 +53,7 @@ void ClientApp::add_target_rings(render::TargetRingBatch& batch, double seconds)
         ring.radius = game::cap_ring_radius(
             game::target_ring_radius(spawn.heights.avatar_height, spawn.heights.model_scale, has_actor), ring_max_size_);
         const glm::vec3 base = spawn.display_valid ? spawn.display_position : spawn.position;
-        ring.feet = base - glm::vec3(0, 0, spawn.heights.avatar_height);
+        ring.feet = base - glm::vec3(0, 0, spawn.heights.avatar_height - spawn.debug_model_rise);
         ring.facing = game::heading_to_yaw(spawn.display_valid ? spawn.display_heading : spawn.heading);
         ring.xray = ring_xray_ ? 0.2f : 0.0f;
         ring.glow = game::target_ring_core_boost(ring_colors_.glow);

@@ -209,6 +209,9 @@ glm::mat4 pose_matrix(const BonePose& p) {
     return m;
 }
 
+// M2 key bones (M2Bone::key_bone) read here: the lower spine, the waist, the head and the root.
+constexpr std::int32_t kKeySpineLow = 4, kKeyWaist = 5, kKeyHead = 6, kKeyRoot = 26;
+
 // The bones' parents, with a parent past the list, the bone itself, or one closing a loop made a root; and the order
 // parents first.
 void bone_tree(const M2Model& model, std::vector<std::int32_t>& parents, std::vector<std::uint32_t>& order) {
@@ -766,6 +769,10 @@ CharacterModel m2_creature_model(M2Model model, const M2Skin& skin, const Animat
     // Bones: the model's, then still ones for the points and for vertices no bone moves.
     const std::size_t n = model.bones.size();
     bone_tree(model, m.parents, m.order);
+    if (m2_head_look_bones(model, m.key_neck, m.key_head)) {
+        m.key_neck_at = model.bones[static_cast<std::size_t>(m.key_neck)].pivot * k;
+        m.key_head_at = model.bones[static_cast<std::size_t>(m.key_head)].pivot * k;
+    }
     for (std::size_t i = 0; i < n; ++i) m.bone_names.push_back("CHEST_M2_" + std::to_string(i));
     struct Extra {
         std::int32_t parent;
@@ -1008,6 +1015,30 @@ CharacterModel m2_creature_model(M2Model model, const M2Skin& skin, const Animat
     m.bounds_max = hi;
     m.compact_animations();
     return m;
+}
+
+bool m2_head_look_bones(const M2Model& model, std::int32_t& neck, std::int32_t& head) {
+    neck = head = -1;
+    std::vector<std::int32_t> parents;
+    std::vector<std::uint32_t> order;
+    bone_tree(model, parents, order);
+    const auto key = [&](std::int32_t b) { return b >= 0 ? model.bones[static_cast<std::size_t>(b)].key_bone : -1; };
+    const auto body = [&](std::int32_t b) {
+        const std::int32_t k = key(b);
+        return k == kKeyRoot || k == kKeySpineLow || k == kKeyWaist;
+    };
+    std::int32_t h = -1;
+    for (std::size_t b = 0; b < model.bones.size() && h < 0; ++b)
+        if (model.bones[b].key_bone == kKeyHead) h = static_cast<std::int32_t>(b);
+    if (h < 0) return false;
+    const std::int32_t n = parents[static_cast<std::size_t>(h)];
+    if (n < 0 || body(n)) return false;
+    // The bone the neck hangs from: the body when it is a root itself (no parent) or one of the body's key bones.
+    const std::int32_t below = parents[static_cast<std::size_t>(n)];
+    if (below < 0 || body(below) || parents[static_cast<std::size_t>(below)] < 0) return false;
+    neck = n;
+    head = h;
+    return true;
 }
 
 void m2_creature_compose(const CharacterModel& model, std::span<BonePose> local, std::uint32_t global_ms,

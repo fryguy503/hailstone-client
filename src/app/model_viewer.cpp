@@ -5,6 +5,7 @@
 #include "app/model_renderer.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <format>
 #include <memory>
@@ -39,6 +40,7 @@
 #include "platform/window.h"
 #include "render/actor_draw.h"
 #include "render/camera.h"
+#include "render/head_look.h"
 #include "render/ambient_probe.h"
 #include "render/scene_lighting.h"
 #include "render/renderer_choice.h"
@@ -151,6 +153,7 @@ int run_model_viewer(const ModelViewerOptions& opts, render::RendererChoice& cho
     std::vector<std::shared_ptr<const assets::CharacterMesh>> meshes;
     std::vector<Entry> entries;
     std::vector<std::vector<std::uint8_t>> bone_groups(opts.codes.size()); // per model, for --upper-anim
+    std::vector<render::HeadLookState> looks(opts.codes.size());            // per model, for --look-at-camera
     for (const auto& c : opts.codes) {
         Entry e = resolve(c, opts.look);
         const std::string& code = e.code;
@@ -426,6 +429,27 @@ int run_model_viewer(const ModelViewerOptions& opts, render::RendererChoice& cho
                               bone >= 0 ? mm.bone_names[static_cast<std::size_t>(bone)] : std::string("none"), seated,
                               draws[i].position.z, draws[i - 1].position.z);
                 }
+            }
+        // --look-at-camera: each model's head follows the camera within its cone (render/head_look.h), from its
+        // head joint as it is placed.
+        if (opts.look_at_camera)
+            for (std::size_t i = 0; i < draws.size() && i < looks.size(); ++i) {
+                auto& a = draws[i];
+                if (!render::prepare_head_look(looks[i], *a.model)) continue;
+                const glm::mat4 placed = render::actor_draw_matrix(a);
+                const glm::vec3 eye(placed * glm::vec4(looks[i].head_rest, 1.0f));
+                const glm::vec3 aim = glm::inverse(glm::mat3(placed)) * (camera.position - eye);
+                render::step_head_look(looks[i], aim, dt);
+                a.look = render::head_look_pose(looks[i]);
+                if (frame == 0 || frame + 1 == opts.frames)
+                    log::info("look: {}: neck {} head {} ({}) {:.1f} above the origin, top {:.1f}, camera {:.0f} deg "
+                              "round, {:.0f} up; turned {:.0f}, {:.0f}",
+                              a.model->code, looks[i].neck, looks[i].head,
+                              a.model->bone_names[static_cast<std::size_t>(looks[i].head)], eye.z - a.position.z,
+                              a.model->standing_top() * a.scale,
+                              glm::degrees(std::atan2(aim.y, aim.x)),
+                              glm::degrees(std::atan2(aim.z, std::hypot(aim.x, aim.y))), glm::degrees(a.look.yaw),
+                              glm::degrees(a.look.pitch));
             }
         emitter_actors.clear();
         for (std::size_t i = 0; i < draws.size(); ++i)

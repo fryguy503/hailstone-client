@@ -95,6 +95,28 @@ void ClientApp::update_market_hidden(bool in_game) {
         if (conn_->spawn_invisible(s, see_invisible)) market_hidden_.insert(id);
 }
 
+render::HeadLookTargets ClientApp::head_look_targets(bool in_game) const {
+    render::HeadLookTargets t;
+    if (!in_game || !conn_ || !head_tracking_) return t;
+    t.enabled = true;
+    t.target_of_target = conn_->target_of_target();
+    t.pet = conn_->pets().focused;
+    t.pet_target = conn_->pets().pet_target;
+    t.npcs = npc_looks_;
+    // The zone, its objects and doors, as the name plates' sight line (ClientApp::visible_head).
+    t.in_sight = [this](const glm::vec3& from, const glm::vec3& to) {
+        const core::frame_sections::Timed timed("head look line of sight");
+        return world_line_of_sight(from, to);
+    };
+    // Invisibility and Hide as the name plates mark them: the spawn's HideMode, the player's own effects.
+    t.invisible = [this](std::uint32_t id) {
+        const auto& spawns = conn_->world().spawns;
+        const auto it = spawns.find(id);
+        return it != spawns.end() && conn_->name_invisibility(it->second).normal;
+    };
+    return t;
+}
+
 glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 base) const {
     // Rider poses must be read after the actor draw. The eye height also covers a meshless skeleton.
     std::optional<float> body_top;
@@ -105,6 +127,8 @@ glm::vec3 ClientApp::actor_nameplate_head(const game::Spawn& spawn, glm::vec3 ba
                        render::actor_model_z_offset(*model, spawn.heights.model_scale, conn_->world().height_tables.get());
         if (glm::vec3 seated; actors->rider_top(spawn.id, seated)) seat = seated;
     }
+    // A /debug_model spawn's drawn model is raised (Spawn::debug_model_rise), and its name with it.
+    base.z += spawn.debug_model_rise;
     return nameplate_head(base, body_top, spawn.heights.view_height - spawn.heights.avatar_height, seat);
 }
 

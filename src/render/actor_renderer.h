@@ -250,6 +250,8 @@ public:
 
     using PlayerMotion = render::PlayerMotion;
     void set_player_motion(const PlayerMotion& m) { player_motion_ = m; }
+    // Hailstone's head tracking (render/head_look.h): who looks at whom this frame, before prepare.
+    void set_head_look(const HeadLookTargets& targets) { head_look_ = targets; }
     // The animation object's vf24 on a spawn drawn with a model (game::mechanics::is_jump_animation on its +0x10c0
     // as last chosen); nothing for a spawn not drawn yet.
     virtual std::optional<bool> jump_animation_playing(std::uint32_t id) const;
@@ -652,6 +654,7 @@ private:
     mutable std::vector<assets::BonePose> bone_local_, bone_previous_; // pose_bones' scratch for drawn_bone
     std::unordered_map<std::uint32_t, std::pair<glm::vec3, float>> last_spawn_poses_; // their spawns' place, heading
     PlayerMotion player_motion_;
+    HeadLookTargets head_look_;
     std::uint32_t now_ms_ = 0; // the display clock
     std::uint64_t texture_time_ms_ = 0;
     std::optional<glm::mat4> camera_view_; // set_camera_view's

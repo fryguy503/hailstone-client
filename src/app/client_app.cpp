@@ -1064,14 +1064,15 @@ void ClientApp::poll_debug_animtrace() {
     DebugAnimTrace& t = *debug_animtrace_;
     // Out of the zone (zoning, camped, disconnected) there is nothing to trace: stopped, not left logging until it
     // times out.
-    if (!conn_ || !actor_renderer_ || screen_ != Screen::InGame) {
+    const DrawnActors* actors = drawn_actors();
+    if (!conn_ || !actors || screen_ != Screen::InGame) {
         log::info("[debug_animtrace] {}: stopped on leaving the zone after {} lines", t.who, t.lines);
         if (conn_) conn_->ui_message("[debug_animtrace] Stopped: left the zone.");
         debug_animtrace_.reset();
         return;
     }
     const auto now = std::chrono::steady_clock::now();
-    const std::string line = actor_renderer_->trace_animation(t.id);
+    const std::string line = actors->trace_animation(t.id);
     const double ms = std::chrono::duration<double, std::milli>(now - t.last).count();
     log::info("[debug_animtrace] {} +{:.1f} ms: {}", t.who, ms, line.empty() ? "not drawn" : line);
     ++t.lines;

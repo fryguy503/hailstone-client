@@ -296,6 +296,7 @@ add_library(hailstone_runtime SHARED
   src/render/actor_packs.cpp
   src/render/actor_model.cpp
   src/render/actor_animate.cpp
+  src/render/head_look.cpp
   src/render/actor_draw.cpp
   src/render/actor_looks.cpp
   src/render/actor_palette.cpp
@@ -1962,6 +1963,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/shadows_test.cpp
     tests/sun_shadow_need_test.cpp
     tests/actor_animate_test.cpp
+    tests/head_look_test.cpp
     tests/actor_parts_test.cpp
     tests/actor_surface_table_test.cpp
     tests/bone_history_test.cpp

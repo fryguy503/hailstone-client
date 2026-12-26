@@ -2102,6 +2102,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
             if (!dead) dc->second.fresh = false;
         }
         step.rng = &rng_;
+        step.look_targets = &head_look_;
         ActorDraw a = animate_spawn(st, step);
         if (auto cached = bone_cache_.find(id); cached != bone_cache_.end()) cached->second.valid = false;
         if (hands_only) {

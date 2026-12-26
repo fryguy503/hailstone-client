@@ -17,6 +17,7 @@
 #include "render/actor_draw.h"
 #include "render/actor_layers.h"
 #include "render/actor_model.h"
+#include "render/head_look.h"
 
 namespace hailstone::game { struct Spawn; struct WorldState; }
 
@@ -32,6 +33,7 @@ struct SpawnAnimation {
     std::shared_ptr<SpawnPackPlays> pack_plays; // made when the spawn first plays a pack's set
     std::uint32_t action_seq = 0;
     bool action_seq_known = false;
+    HeadLookState look; // Hailstone's head tracking (render/head_look.h)
 };
 
 struct SpawnAnimationStep {
@@ -56,6 +58,9 @@ struct SpawnAnimationStep {
     const assets::AnimationClip* debug_clip = nullptr;
     bool debug_restart = false;
     std::minstd_rand* rng = nullptr; // the renderer's: fidgets, pack plays, action variants
+    // Hailstone's head tracking: whom the player, their target and their pet look at (render/head_look.h); null or
+    // not enabled: every head eases back to the clip's own.
+    const HeadLookTargets* look_targets = nullptr;
 };
 
 // One frame of `step`'s spawn: advances `state` and returns the pose to draw.

@@ -267,6 +267,14 @@ std::string creature_code(std::int32_t display, float scale, const std::array<Cr
 CharacterModel m2_creature_model(M2Model model, const M2Skin& skin, const AnimationTable& animations,
                                  const CreatureConversion& how, std::vector<std::string>* notes = nullptr);
 
+// Head tracking's neck and head of an M2 skeleton (CharacterModel::key_neck, key_head; render/head_look.h), from its
+// key bones: the head is key bone 6 (the wowdev wiki's M2 key-bone list, checked against real files: it sits at
+// the front of the head, the jaw's key bone 7 under it), the neck its parent. False with no head, or when the head
+// sits on the body, as a WLD head on the chest does not turn: its parent is a root, is the root, lower spine or
+// waist (key bones 26, 4, 5), or hangs from one of them or from a root (a spider's head on its body, a murloc's on
+// its chest).
+bool m2_head_look_bones(const M2Model& model, std::int32_t& neck, std::int32_t& head);
+
 // A converted model's pose (CharacterModel::live_bones): `local`, a clip's poses, with each bone on a global
 // sequence taking that loop's values at `global_ms` (the scene's clock, as CM2Model keeps global sequences), composed
 // into model-space `world` with each billboard turned to `view` (m2_camera_frame of the camera and the actor's

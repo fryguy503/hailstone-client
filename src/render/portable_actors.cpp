@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <numeric>
 #include <random>
@@ -448,6 +449,7 @@ struct Loader {
 
 struct Actor {
     std::uint64_t incarnation = 0;
+    const assets::CharacterModel* chosen = nullptr; // the model its look was asked for (lookup's)
     Look look{};
     std::shared_ptr<Geometry> geometry, pending;
     // The animation as Vulkan's ActorRenderer plays it (render/actor_animate.h), and this frame's pose from it.
@@ -501,6 +503,7 @@ struct PortableActors::State {
     std::shared_ptr<const game::HeightTables> tables;
     ActorModelQueue models;
     PlayerMotion player;
+    HeadLookTargets head_look; // set_head_look
     // The camera's view (set_camera_view): M2 billboards turn to it, an item's own bones and a creature's live ones.
     std::optional<glm::mat4> camera_view;
     float clip = 0;
@@ -512,6 +515,16 @@ struct PortableActors::State {
     PointShadowReach lamp_reach; // set_lamp_reach: the drawn lamp caches' lights, who out of view is posed for them
     PointCasterLists lamp_casters; // finish's: a live cube's characters by face, kept from frame to frame
     std::unordered_map<std::uint32_t, Actor> actors;
+    // set_spawn_model's models by spawn id, and set_item_swap's IT<from> -> IT<to> (the M2 debug commands), as
+    // ActorRenderer's; this zone's alone, as the actors are.
+    std::unordered_map<std::uint32_t, ActorModelQueue::Choice> by_spawn;
+    std::unordered_map<std::uint32_t, std::uint32_t> item_swaps;
+    std::optional<ActorModelQueue::Choice> lookup(const game::Spawn& s, bool defer,
+                                                  core::JobPriority urgency = core::JobPriority::Normal) {
+        if (!by_spawn.empty())
+            if (const auto it = by_spawn.find(s.id); it != by_spawn.end()) return it->second;
+        return models.lookup_spawn(library, tables, s, defer, urgency);
+    }
     std::vector<Instance> instances;
     std::vector<ActorDraw> frame_draws; // instances' draws, by index, for the palette
     ActorPalette palette;
@@ -869,7 +882,7 @@ struct PortableActors::State {
             if (skip(id)) continue;
             const float distance = glm::distance(camera, origin(s));
             const auto priority = ActorModelQueue::priority(world, id, false, distance, clip);
-            const auto choice = models.lookup_spawn(library, tables, s, true, priority);
+            const auto choice = lookup(s, true, priority);
             const bool clipped = clip > 0 && distance > clip;
             if (!choice || !choice->model || clipped) {
                 if (!choice && !clipped) ready = false;
@@ -878,9 +891,17 @@ struct PortableActors::State {
             }
             auto [it, added] = actors.try_emplace(id);
             auto& actor = it->second;
+            // A model swapped in (set_spawn_model) or taken back starts the actor anew, as a race change does.
             const bool fresh = added || actor.incarnation != s.incarnation ||
-                               actor.look.race != s.race || actor.look.gender != s.gender;
+                               actor.look.race != s.race || actor.look.gender != s.gender ||
+                               actor.chosen != choice->model.get();
+            actor.chosen = choice->model.get();
             Look look{s.race, s.gender, s.appearance.texture, game::drawn_appearance(s.appearance, s.race)};
+            // set_item_swap's held items: the primary and secondary item models (ActorRenderer::swap_held_items).
+            if (!item_swaps.empty())
+                for (const std::size_t slot : {std::size_t{7}, std::size_t{8}})
+                    if (const auto swap = item_swaps.find(look.appearance.material[slot]); swap != item_swaps.end())
+                        look.appearance.material[slot] = swap->second;
             game::resolve_new_armor_filter(look.appearance, data ? data->new_armor_filter() : 0u);
             if (fresh || actor.look != look) {
                 if (fresh) actor.geometry.reset();
@@ -967,6 +988,7 @@ struct PortableActors::State {
             if (auto m = actors.find(s.mount_id); m != actors.end() && m->second.animated) step.mount = &m->second.draw;
         step.bone_groups = &geometry.groups;
         step.rng = &rng;
+        step.look_targets = &head_look;
         actor.draw = animate_spawn(actor.animation, step);
         actor.fresh = false;
         actor.drawn_alive = !spawn_dead(s.is_corpse, s.stand_state);
@@ -1540,6 +1562,7 @@ void PortableActors::set_hidden_spawns(const std::unordered_set<std::uint32_t>* 
 void PortableActors::set_actor_clip(float distance) { state_->clip = distance; }
 void PortableActors::set_camera_view(const glm::mat4& view) { state_->camera_view = view; }
 void PortableActors::set_player_motion(const PlayerMotion& motion) { state_->player = motion; }
+void PortableActors::set_head_look(const HeadLookTargets& targets) { state_->head_look = targets; }
 
 void PortableActors::poll_models(const std::shared_ptr<const game::HeightTables>& tables) {
     state_->tables = tables;
@@ -1548,18 +1571,52 @@ void PortableActors::poll_models(const std::shared_ptr<const game::HeightTables>
 
 std::optional<ActorModelQueue::Choice> PortableActors::request_model(const game::Spawn& s, core::JobPriority priority) {
     if (!state_->library) return ActorModelQueue::Choice{};
-    return state_->models.lookup_spawn(state_->library, state_->tables, s, true, priority);
+    return state_->lookup(s, true, priority);
 }
 
 ActorModelQueue::Choice PortableActors::inspect(const game::Spawn& s) {
     if (!state_->library) return {};
-    return *state_->models.lookup_spawn(state_->library, state_->tables, s, false);
+    return *state_->lookup(s, false);
 }
+
+void PortableActors::set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model) {
+    if (!model) {
+        state_->by_spawn.erase(spawn_id);
+        return;
+    }
+    ActorModelQueue::Choice c;
+    c.model = std::move(model);
+    c.actor = true;
+    state_->by_spawn.insert_or_assign(spawn_id, std::move(c));
+}
+
+void PortableActors::set_item_swap(std::uint32_t from, std::uint32_t to) {
+    if (to == 0) state_->item_swaps.erase(from);
+    else state_->item_swaps.insert_or_assign(from, to);
+}
+
+void PortableActors::clear_item_swaps() { state_->item_swaps.clear(); }
 
 const assets::CharacterModel* PortableActors::drawn_model(std::uint32_t id) const {
     auto it = state_->actors.find(id);
     if (it == state_->actors.end() || !it->second.geometry || !it->second.pose.clip) return nullptr;
     return it->second.geometry->model.get();
+}
+
+std::vector<std::string> PortableActors::describe_animation(std::uint32_t id) const {
+    const assets::CharacterModel* model = drawn_model(id);
+    if (!model) return {};
+    return describe_pose(*model, state_->actors.at(id).pose);
+}
+
+std::string PortableActors::trace_animation(std::uint32_t id) const {
+    if (!drawn_model(id)) return {};
+    const Actor& actor = state_->actors.at(id);
+    const ActorDraw& a = actor.draw;
+    std::string line;
+    for (const auto& part : describe_clips(*drawn_model(id), actor.pose)) line += part + "; ";
+    return line + std::format("at ({:.2f}, {:.2f}, {:.2f}) heading {:.3f}", a.position.x, a.position.y, a.position.z,
+                              a.yaw);
 }
 
 bool PortableActors::drawn_transform(std::uint32_t id, glm::mat4& world) const {

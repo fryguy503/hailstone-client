@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "game/view_distance.h"
 #include "render/actor_lamps.h"
 #include "render/actor_model.h"
+#include "render/head_look.h"
 #include "render/lamp_shadow_plan.h"
 #include "render/portable_effects.h"
 #include "render/rhi.h"
@@ -67,6 +69,8 @@ public:
     // turn to it, as with render::ActorRenderer::set_camera_view. Unset, they keep their model's facing.
     void set_camera_view(const glm::mat4& view);
     void set_player_motion(const PlayerMotion& motion);
+    // Hailstone's head tracking (render/head_look.h), as render::ActorRenderer::set_head_look.
+    void set_head_look(const HeadLookTargets& targets);
     std::optional<bool> jump_animation_playing(std::uint32_t id) const;
     // Behind the loading screen (`behind`): looks are put up within render::kLoadingLookBuildBudgetMs a frame, and
     // some of the frame's workers dress beside the queue's own thread, as with render::ActorRenderer (the GPU path's
@@ -78,9 +82,21 @@ public:
                                                         core::JobPriority urgency = core::JobPriority::Normal);
     // Immediate lookup for synchronous viewer setup, preview changes and mount linking.
     ActorModelQueue::Choice inspect(const game::Spawn& spawn);
+    // The M2 debug commands' overrides, as render::ActorRenderer's of the same names: a model drawn for one spawn in
+    // place of its own (null puts its own back), and every spawn holding IT<from> drawn holding IT<to> (0 puts it
+    // back); both until the zone changes.
+    void set_spawn_model(std::uint32_t spawn_id, std::shared_ptr<const assets::CharacterModel> model);
+    void set_item_swap(std::uint32_t from, std::uint32_t to);
+    void clear_item_swaps();
+    std::shared_ptr<const assets::CharacterModel> model_for(const game::Spawn& spawn) { return inspect(spawn).model; }
 
     // These include off-camera actors within the actor clip, so collision doesn't depend on camera orientation.
     const assets::CharacterModel* drawn_model(std::uint32_t id) const;
+    // /debug_animinfo, as render::ActorRenderer::describe_animation: describe_pose of the spawn as last drawn.
+    std::vector<std::string> describe_animation(std::uint32_t id) const;
+    // /debug_animtrace, as render::ActorRenderer::trace_animation: one line of the spawn as last drawn, empty when it
+    // was not.
+    std::string trace_animation(std::uint32_t id) const;
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     // What the actors' effects (app/actor_emitters.h, app/actor_glows.h) read, as render::ActorRenderer's of the same

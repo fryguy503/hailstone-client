@@ -555,6 +555,12 @@ struct CharacterModel {
     // space). Empty for WLD models, whose vertices are in bone space.
     std::vector<glm::mat4> inverse_bind;
     bool eqg = false;
+    // An M2 creature's neck and head for head tracking (render/head_look.h), from its key bones
+    // (assets::m2_head_look_bones); -1: none, and on every other model, whose neck and head are found by their names.
+    std::int32_t key_neck = -1, key_head = -1;
+    // Their joints, in the model's units: the bone's model-space matrix turns this point (an M2 bone's pivot) to
+    // where the joint is posed. A WLD or EQG bone's joint is its matrix's origin, which these zeros give.
+    glm::vec3 key_neck_at{0.0f}, key_head_at{0.0f};
     // EQG models: the moddat.ini code whose ROffset lowers the root (game/spawn_heights.h eqg_root_drop), when it is
     // not `code`: an extension's model drawn for a race (assets/actor_model_hooks.h) takes the race's EQ model's.
     std::string root_offset_code;

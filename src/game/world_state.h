@@ -1196,6 +1196,10 @@ namespace hailstone::game {
 		// feet, heights.model_scale its actor's scale. WorldState::set_heights keeps them.
 		SpawnHeights heights;
 		bool actor_made = false; // CreatePlayerActor ran (its height fix-up; WorldState::make_actors)
+		// Hailstone's /debug_model on a spawn the server moves (GameConnection::debug_model): how far its drawn model,
+		// eye, name and ring are raised, its new AvatarHeight less its old. The server still places it for its own
+		// model's AvatarHeight; only the look moves, not its position. 0 for every other spawn.
+		float debug_model_rise = 0.0f;
 		// What the actor was made with (WorldState::ActorModel): a tunic point (the definition's +0x34), and the
 		// HUM / HUF fallback model. Riding asks both (game/mounts.h).
 		bool tunic_point = false;

@@ -14,6 +14,12 @@ DrawnActors::Model VulkanDrawnActors::ready_model(const game::Spawn& spawn) cons
 
 const assets::CharacterModel* VulkanDrawnActors::drawn_model(std::uint32_t id) const { return actors_.drawn_model(id); }
 
+std::vector<std::string> VulkanDrawnActors::describe_animation(std::uint32_t id) const {
+    return actors_.describe_animation(id);
+}
+
+std::string VulkanDrawnActors::trace_animation(std::uint32_t id) const { return actors_.trace_animation(id); }
+
 bool VulkanDrawnActors::drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const {
     return actors_.drawn_bone(id, bone, world);
 }
@@ -63,6 +69,12 @@ DrawnActors::Model PortableDrawnActors::ready_model(const game::Spawn& spawn) co
 const assets::CharacterModel* PortableDrawnActors::drawn_model(std::uint32_t id) const {
     return actors_.drawn_model(id);
 }
+
+std::vector<std::string> PortableDrawnActors::describe_animation(std::uint32_t id) const {
+    return actors_.describe_animation(id);
+}
+
+std::string PortableDrawnActors::trace_animation(std::uint32_t id) const { return actors_.trace_animation(id); }
 
 bool PortableDrawnActors::drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const {
     return actors_.drawn_bone(id, bone, world);

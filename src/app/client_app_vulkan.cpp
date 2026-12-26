@@ -100,6 +100,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     actor_renderer_->set_hidden_spawns(&market_hidden_);
                     actor_renderer_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_));
                     actor_renderer_->set_camera_view(camera_.view());
+                    actor_renderer_->set_head_look(head_look_targets(in_game && !pre_game));
                     std::optional<render::ActorRenderer::SpawnPreview> housing_preview;
                     if (!pre_game && conn_ && conn_->placement().active()) {
                         const auto& placement = conn_->placement();

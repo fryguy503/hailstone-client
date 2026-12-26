@@ -49,6 +49,7 @@ struct ModelViewerOptions {
     float frame_dt = 0.0f; // --frame-dt: > 0, the clock moves this many seconds a frame, not with the wall clock
     float orbit = 0.0f;    // --orbit: the camera circles the first model at this many degrees a second
     float spin = 0.0f;     // --spin: the models turn on the spot at this many degrees a second
+    bool look_at_camera = false; // --look-at-camera: Luclin models turn their heads to the camera (render/head_look.h)
     bool screenshot_generated = false; // --screenshot-generated (with --frame-gen): the in-between frame too
     std::string record;   // --record: a folder each recorded frame is saved to, frame_00000.png ...; empty: none
     int record_every = 1; // --record-every: every this many frames

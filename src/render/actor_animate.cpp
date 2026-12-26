@@ -248,7 +248,8 @@ ActorDraw animate_spawn(SpawnAnimation& st, const SpawnAnimationStep& step) {
     ActorDraw a;
     a.model = model;
     a.mesh = step.mesh;
-    a.position = pos + glm::vec3(0.0f, 0.0f, actor_model_z_offset(*model, scale, world.height_tables.get()));
+    a.position = pos + glm::vec3(0.0f, 0.0f, actor_model_z_offset(*model, scale, world.height_tables.get()) +
+                                                s.debug_model_rise);
     a.yaw = game::heading_to_yaw(heading);
     a.scale = scale;
     a.clip = lower.clip;
@@ -278,6 +279,35 @@ ActorDraw animate_spawn(SpawnAnimation& st, const SpawnAnimationStep& step) {
     a.global_ms = step.global_ms;
     a.camera_view = step.camera_view;
     a.motion_key = std::uint64_t{id} + 1;
+
+    // Hailstone's head tracking (render/head_look.h, look-only): the neck and head turn toward whom the spawn looks
+    // at, from the head's joint as the model is placed (a rider's on its mount). Not in first person (the camera is
+    // the eyes), nor over /debug_anipack_play's clip. Actions keep it: it turns on top of the clip's own head motion,
+    // and a repeated attack would otherwise flick it in and out. An NPC that looks at nobody else looks at the nearest
+    // player character close in front of it.
+    std::optional<glm::vec3> aim;
+    const HeadLookTargets* look_targets = step.look_targets;
+    if (look_targets && look_targets->enabled && !in.first_person && !debug && prepare_head_look(st.look, *model)) {
+        const glm::mat4 placed = actor_draw_matrix(a);
+        std::uint32_t at = head_look_at(id, world, *look_targets);
+        if (!at && look_targets->npcs)
+            at = head_near_at(st.look, id, world, glm::mat3(placed) * glm::vec3(1.0f, 0.0f, 0.0f), *look_targets);
+        else
+            st.look.near_at = 0;
+        if (at) {
+            const glm::vec3 eye(placed * glm::vec4(st.look.head_rest, 1.0f));
+            const glm::vec3 their_eye = head_look_eye(world.spawns.at(at));
+            const glm::vec3 to = their_eye - eye;
+            // Not through a wall: the sight line runs eye to eye, as targeting's does. A target fighting the player and
+            // the player looking back at it heed no distance (head_look_unlimited).
+            if ((glm::dot(to, to) <= head_look_limits::kRange * head_look_limits::kRange ||
+                 head_look_unlimited(id, at, world, *look_targets)) &&
+                head_look_in_sight(st.look, at, head_look_eye(s), their_eye, dt, *look_targets))
+                aim = glm::inverse(glm::mat3(placed)) * to;
+        }
+    }
+    step_head_look(st.look, aim, dt);
+    a.look = head_look_pose(st.look);
     return a;
 }
 

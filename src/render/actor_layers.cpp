@@ -354,6 +354,7 @@ void pose_actor(const assets::CharacterModel& model, const PoseInput& in, std::v
         assets::m2_creature_compose(model, local, in.global_ms, in.view ? &*in.view : nullptr, world);
     else
         model.compose(local, world);
+    apply_head_look(model, in.look, world);
 }
 
 std::vector<std::string> describe_clips(const assets::CharacterModel& model, const PoseInput& in) {

@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -58,6 +59,10 @@ public:
     virtual bool playing(std::uint32_t id, std::string_view code, float& time) const = 0;
     virtual bool clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop, float& scale,
                       std::optional<assets::SequenceBlend>& from) const = 0;
+    // /debug_animinfo: render::describe_pose of the spawn as last drawn; empty when it was not.
+    virtual std::vector<std::string> describe_animation(std::uint32_t) const { return {}; }
+    // /debug_animtrace: the spawn's line as last drawn (its clips, where it stands, its heading); empty when it was not.
+    virtual std::string trace_animation(std::uint32_t) const { return {}; }
 };
 
 class VulkanDrawnActors final : public DrawnActors {
@@ -76,6 +81,8 @@ public:
     bool playing(std::uint32_t id, std::string_view code, float& time) const override;
     bool clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop, float& scale,
               std::optional<assets::SequenceBlend>& from) const override;
+    std::vector<std::string> describe_animation(std::uint32_t id) const override;
+    std::string trace_animation(std::uint32_t id) const override;
 
 private:
     render::ActorRenderer& actors_;
@@ -99,6 +106,8 @@ public:
     bool playing(std::uint32_t id, std::string_view code, float& time) const override;
     bool clip(std::uint32_t id, const assets::AnimationClip*& clip, float& time, bool& loop, float& scale,
               std::optional<assets::SequenceBlend>& from) const override;
+    std::vector<std::string> describe_animation(std::uint32_t id) const override;
+    std::string trace_animation(std::uint32_t id) const override;
 
 private:
     render::PortableActors& actors_;

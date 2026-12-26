@@ -236,6 +236,42 @@ TEST_CASE("Portable actors tell the actors' effects their dressed mesh, pose and
     CHECK_FALSE(effects.clip(1, clip, time, loop, scale, from));
 }
 
+TEST_CASE("Portable actors draw a spawn as a model swapped in for it, and as its own again") {
+    // /debug_m2_creature_change and /debug_m2_creature_grip with Direct3D 12 and OpenGL (ActorRenderer's of the
+    // same names with Vulkan).
+    Trace trace;
+    auto renderer = trace.renderer();
+    auto world = std::make_unique<game::WorldState>();
+    human(*world, 1);
+    human(*world, 2);
+    PortableActors actors(renderer, library());
+    auto frames = [&](double from) {
+        for (int i = 0; i < 3; ++i) {
+            actors.append(glm::mat4(1), glm::vec3(0), *world, 0, from + 0.1 * i);
+            actors.wait_idle();
+        }
+    };
+    frames(0);
+    const assets::CharacterModel* own = actors.drawn_model(1);
+    REQUIRE(own);
+    CHECK(actors.model_for(world->spawns.at(1)).get() == own);
+    CHECK_FALSE(actors.describe_animation(1).empty()); // /debug_animinfo
+
+    // Another model (a code of its own, as an M2 creature's: dressed meshes are cached by code).
+    auto other = std::make_shared<assets::CharacterModel>(*own);
+    other->code = "HUX";
+    std::shared_ptr<const assets::CharacterModel> swapped = other;
+    actors.set_spawn_model(1, swapped);
+    CHECK(actors.model_for(world->spawns.at(1)) == swapped);
+    frames(1);
+    CHECK(actors.drawn_model(1) == swapped.get());
+    CHECK(actors.drawn_model(2) == own); // the other spawn keeps its own
+
+    actors.set_spawn_model(1, nullptr);
+    frames(2);
+    CHECK(actors.drawn_model(1) == own);
+}
+
 TEST_CASE("Portable actor jobs ignore cancelled spawns and settle missing models") {
     Trace trace;
     auto renderer = trace.renderer();

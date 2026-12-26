@@ -299,6 +299,7 @@ void usage() {
         "                     --orbit D: the camera circles the first model at D degrees a second (with\n"
         "                     --frame-dt and --frame-gen, a still character against a turning world);\n"
         "                     --spin D: the models turn on the spot at D degrees a second;\n"
+        "                     --look-at-camera: the models turn their heads toward the camera (head tracking);\n"
         "                     appearance per model as CODE/key=value/..., or for all with --dress key=value/...:\n"
         "                     tex (NPC body texture), helm, face, hair, beard, armor (slots 1-6), head chest\n"
         "                     arms wrists"
@@ -774,6 +775,8 @@ Options parse_args(int argc, char** argv) {
             } else if (arg("--spin")) {
                 need(1);
                 o.model.spin = std::strtof(argv[++i], nullptr);
+            } else if (arg("--look-at-camera")) {
+                o.model.look_at_camera = true;
             } else if (arg("--fly")) {
                 need(3);
                 const float x = std::strtof(argv[++i], nullptr);

@@ -60,6 +60,9 @@ struct ActorDraw {
     // Who this is from frame to frame (a spawn's id + 1), for its motion under the temporal upscaler: its bones a frame
     // ago are drawn beside this frame's (ActorRenderer::prepare). 0: none kept, it moves with the camera only.
     std::uint64_t motion_key = 0;
+    // Hailstone's head tracking (render/head_look.h): the neck and head's turn toward whom it looks at; none: the
+    // clip's own.
+    HeadLook look;
 };
 
 // The viewer, emitters and both rendering paths must sample the same layered pose and attachment frames.

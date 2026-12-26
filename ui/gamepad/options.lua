@@ -1086,6 +1086,9 @@ local PAGES = {
       optionRow("Texture pack (next start)", "texture_pack", API.settings.OptionChoices("texture_pack")),
       textureStudioRow(),
       animationPackRow(),
+      -- display.head_tracking (render/head_look.h), Hailstone's own
+      optionRow("Head tracking", "head_tracking", "bool"),
+      optionRow("NPCs look at players", "npc_looks", "bool"),
       selectSceneRow()
     )
     -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.

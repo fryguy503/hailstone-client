@@ -126,6 +126,7 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             portable_actors_->set_actor_clip(game::actor_clip_distance(actor_clip_plane_, far_plane));
             portable_actors_->set_hidden_spawns(&market_hidden_);
             portable_actors_->set_camera_view(camera_.view());
+            portable_actors_->set_head_look(head_look_targets(in_game && !pre_game));
             // As Vulkan's ActorRenderer: those within the shadow clip cast, and are posed for the sun out of view.
             const bool sun = input.modern && display_.scene_options().shadow_size > 0;
             portable_actors_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_), sun);

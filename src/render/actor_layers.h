@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "assets/character.h"
+#include "render/head_look.h"
 
 namespace hailstone::render {
 
@@ -106,10 +107,13 @@ struct PoseInput {
     // space its billboards face (none: not turned).
     std::uint32_t global_ms = 0;
     std::optional<glm::mat3> view;
+    // Hailstone's head tracking (render/head_look.h): the neck and head turned after the clips; none by default.
+    HeadLook look;
 };
 // The actor's bone matrices: the lower group's clip, the upper group's own when `upper_clip` is set, each
 // cross-faded from its previous clip by the linear weight. A played-out one-shot holds its last frame; only a
-// looping clip wraps (0x1003fcc0's old track). `previous` is the scratch buffer for the previous pose.
+// looping clip wraps (0x1003fcc0's old track), then `look` turns the neck and head (apply_head_look). `previous` is
+// the scratch buffer for the previous pose.
 void pose_actor(const assets::CharacterModel& model, const PoseInput& in, std::vector<assets::BonePose>& local,
                 std::vector<assets::BonePose>& previous, std::vector<glm::mat4>& world);
 

@@ -34,6 +34,7 @@ PoseInput actor_pose_input(const ActorDraw& a) {
     in.global_ms = a.global_ms;
     if (a.camera_view && a.model && !a.model->live_bones.empty())
         in.view = assets::m2_camera_frame(*a.camera_view, actor_draw_matrix(a));
+    in.look = a.look;
     return in;
 }
 
@@ -132,7 +133,8 @@ ActorDraw actor_spawn_draw(const game::Spawn& spawn, const assets::CharacterMode
     actor.model = &model;
     actor.scale = spawn.heights.model_scale;
     const auto position = spawn.display_valid ? spawn.display_position : spawn.position;
-    actor.position = position + glm::vec3(0.0f, 0.0f, actor_model_z_offset(model, actor.scale, tables));
+    actor.position = position + glm::vec3(0.0f, 0.0f, actor_model_z_offset(model, actor.scale, tables) +
+                                                      spawn.debug_model_rise);
     actor.yaw = game::heading_to_yaw(spawn.display_valid ? spawn.display_heading : spawn.heading);
     return actor;
 }

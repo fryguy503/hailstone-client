@@ -1522,7 +1522,7 @@ void GameConnection::reset_for_zone_change(bool hand_off) {
     }
     world_.spawns.clear();
     ++world_.spawn_set_serial;
-    debug_model_saved_.reset(); // /debug_model ends with the zone: the next spawn is the server's
+    debug_model_saved_.clear(); // /debug_model ends with the zone: the next spawns are the server's
     findable_npcs_.clear(); // the old zone's ids
     reset_find_locations();
     ++findable_npcs_revision_;
@@ -3318,7 +3318,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto ill = decode_illusion(p)) {
             auto it = world_.spawns.find(ill->spawn_id);
             // Restore first so fields the server leaves alone come from the real model.
-            if (ill->spawn_id == world_.player_id && debug_model_saved_) debug_model("off");
+            restore_debug_model(ill->spawn_id);
             if (it != world_.spawns.end()) change_form(it->second, *ill);
         }
         break;
@@ -3328,7 +3328,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
         if (auto c = decode_change_size(p)) {
             auto it = world_.spawns.find(c->spawn_id);
             if (it != world_.spawns.end()) {
-                if (c->spawn_id == world_.player_id && debug_model_saved_) debug_model("off");
+                restore_debug_model(c->spawn_id);
                 it->second.size = c->size;
                 world_.change_height(it->second, c->size, c->view_offset, c->anim_scale);
             }
@@ -5301,34 +5301,59 @@ void GameConnection::change_form(game::Spawn& sp, const Illusion& ill) {
     if (ill.drakkin_details != 0xffffffffu) a.drakkin_details = ill.drakkin_details;
 }
 
-GameConnection::DebugModel GameConnection::debug_model(std::string_view args) {
+bool GameConnection::restore_debug_model(std::uint32_t id) {
+    const auto saved_it = debug_model_saved_.find(id);
+    if (saved_it == debug_model_saved_.end()) return false;
+    const DebugModelSaved saved = saved_it->second;
+    debug_model_saved_.erase(saved_it);
+    const auto it = world_.spawns.find(id);
+    if (it == world_.spawns.end() || it->second.incarnation != saved.incarnation) return false;
+    game::Spawn& sp = it->second;
+    sp.race = saved.race;
+    sp.gender = saved.gender;
+    sp.size = saved.size;
+    sp.heights.height = saved.height;
+    sp.appearance.texture = saved.texture;
+    world_.set_heights(sp, 0.0f, 1.0f);
+    sp.debug_model_rise = 0.0f;
+    sp.actor_made = false;
+    return true;
+}
+
+GameConnection::DebugModel GameConnection::debug_model(std::string_view args, bool on_target) {
     std::string code; // the word, any case, spaces dropped
     for (char ch : args)
         if (!std::isspace(static_cast<unsigned char>(ch)))
             code.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
-    auto it = world_.spawns.find(world_.player_id);
-    if (it == world_.spawns.end()) return DebugModel::NoPlayer;
-    game::Spawn& sp = it->second;
+    if (!world_.spawns.contains(world_.player_id)) return DebugModel::NoPlayer;
+    const std::uint32_t id = on_target ? world_.target_id : world_.player_id;
     if (code.empty() || code == "OFF") {
-        if (!debug_model_saved_) return DebugModel::NotChanged;
-        const DebugModelSaved saved = *std::exchange(debug_model_saved_, {});
-        sp.race = saved.race;
-        sp.gender = saved.gender;
-        sp.size = saved.size;
-        sp.heights.height = saved.height;
-        sp.appearance.texture = saved.texture;
-        world_.set_heights(sp, 0.0f, 1.0f);
-        sp.actor_made = false;
-        return DebugModel::Restored;
+        bool restored = false;
+        if (on_target) {
+            restored = id && restore_debug_model(id);
+        } else {
+            std::vector<std::uint32_t> ids;
+            for (const auto& [changed, saved] : debug_model_saved_) ids.push_back(changed);
+            for (const auto changed : ids) restored = restore_debug_model(changed) || restored;
+        }
+        return restored ? DebugModel::Restored : DebugModel::NotChanged;
     }
+    auto it = id ? world_.spawns.find(id) : world_.spawns.end();
+    if (it == world_.spawns.end()) return on_target ? DebugModel::NoTarget : DebugModel::NoPlayer;
+    game::Spawn& sp = it->second;
     const game::RaceModel* rm = game::find_model_code(code);
     if (!rm) return DebugModel::UnknownCode;
-    if (!debug_model_saved_)
-        debug_model_saved_ = DebugModelSaved{sp.race, sp.gender, sp.size, sp.heights.height, sp.appearance.texture};
+    // A saved look of a gone spawn whose id this one took is not this one's.
+    if (const auto saved = debug_model_saved_.find(id);
+        saved != debug_model_saved_.end() && saved->second.incarnation != sp.incarnation)
+        debug_model_saved_.erase(saved);
+    debug_model_saved_.try_emplace(
+        id, DebugModelSaved{sp.incarnation, sp.race, sp.gender, sp.size, sp.heights.height, sp.heights.avatar_height,
+                            sp.appearance.texture});
     // An illusion that changes race and gender: the look's other fields kept (0xff / -1), and a size of -1, which
     // change_form stores as the height so SetHeights takes the new race's default (0 would keep the old race's).
     Illusion ill;
-    ill.spawn_id = world_.player_id;
+    ill.spawn_id = id;
     ill.race = rm->race;
     ill.gender = rm->gender;
     ill.size = -1.0f;
@@ -5337,6 +5362,11 @@ GameConnection::DebugModel GameConnection::debug_model(std::string_view args) {
     ill.hair_style = ill.hair_color = ill.beard = ill.beard_color = 0xff;
     ill.drakkin_heritage = ill.drakkin_tattoo = ill.drakkin_details = 0xffffffffu;
     change_form(sp, ill);
+    // The server places a spawn it moves with its own model's AvatarHeight above the feet (its z), the model is drawn
+    // from that z down by the new one's: the look is raised by the difference, so the feet stay on the ground. The
+    // player's own z is this client's, made with the new height already.
+    if (id != world_.player_id)
+        sp.debug_model_rise = sp.heights.avatar_height - debug_model_saved_.at(id).avatar_height;
     return DebugModel::Changed;
 }
 

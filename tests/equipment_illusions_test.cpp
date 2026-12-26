@@ -557,3 +557,79 @@ TEST_CASE("/debug_model: your own model changes on this client alone and comes b
     CHECK(me.race == 10);
     CHECK(me.size == 3.5f);
 }
+
+TEST_CASE("/debug_model target: your target's model changes on this client alone and comes back") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    using M = net::GameConnection::DebugModel;
+    auto& world = rig.conn.world_for_test();
+    auto& me = world.spawns.at(world.player_id);
+    const auto my_race = me.race;
+    auto s = make_spawn("Bystander", 302, 1, 1, 0, 0, 3);
+    rig.conn.receive_zone_packet_for_test(net::encode(s));
+    auto& npc = world.spawns.at(s.spawn_id);
+    const auto race = npc.race;
+    const auto gender = npc.gender;
+    const auto height = npc.heights.height;
+
+    // No target: nothing changes.
+    world.target_id = 0;
+    CHECK(rig.conn.debug_model("DAF", true) == M::NoTarget);
+    CHECK(rig.conn.debug_model("off", true) == M::NotChanged);
+
+    // The target, not you.
+    world.target_id = s.spawn_id;
+    npc.actor_made = true;
+    CHECK(rig.conn.debug_model("XYZ", true) == M::UnknownCode);
+    // A smaller model's AvatarHeight than the new race's (the mock has no race tables: every race takes the same).
+    npc.heights.avatar_height = 2.0f;
+    const float avatar = npc.heights.avatar_height;
+    CHECK(rig.conn.debug_model("daf", true) == M::Changed);
+    CHECK(npc.race == 6);
+    CHECK(npc.gender == 1);
+    CHECK_FALSE(npc.actor_made);
+    CHECK(me.race == my_race);
+    // The server still places it for its own model: its look is raised by the new AvatarHeight less the old, so its
+    // feet stay where they were. Its position is the server's.
+    CHECK(npc.heights.avatar_height > avatar);
+    CHECK(npc.debug_model_rise == doctest::Approx(npc.heights.avatar_height - avatar));
+    // A second change is measured from its own model, not the first change's.
+    CHECK(rig.conn.debug_model("OGM", true) == M::Changed);
+    CHECK(npc.debug_model_rise == doctest::Approx(npc.heights.avatar_height - avatar));
+    CHECK(rig.conn.debug_model("off", true) == M::Restored);
+    CHECK(npc.debug_model_rise == 0.0f);
+    CHECK(npc.race == race);
+    CHECK(npc.gender == gender);
+    CHECK(npc.heights.height == height);
+    CHECK(rig.conn.debug_model("off", true) == M::NotChanged);
+
+    // Off without "target" puts back every spawn it changed: yours and the target's.
+    REQUIRE(rig.conn.debug_model("OGM", true) == M::Changed);
+    REQUIRE(rig.conn.debug_model("DAF") == M::Changed);
+    CHECK(me.debug_model_rise == 0.0f); // your own z is this client's, made for the new model
+    CHECK(rig.conn.debug_model("off") == M::Restored);
+    CHECK(npc.race == race);
+    CHECK(me.race == my_race);
+    CHECK(rig.conn.debug_model("off") == M::NotChanged);
+
+    // Off with "target" leaves your own change alone.
+    REQUIRE(rig.conn.debug_model("OGM", true) == M::Changed);
+    REQUIRE(rig.conn.debug_model("DAF") == M::Changed);
+    CHECK(rig.conn.debug_model("off", true) == M::Restored);
+    CHECK(me.race == 6);
+    CHECK(rig.conn.debug_model("off") == M::Restored);
+    CHECK(me.race == my_race);
+
+    // The server's illusion of a changed target ends its change, as it does yours.
+    REQUIRE(rig.conn.debug_model("DAF", true) == M::Changed);
+    rig.conn.receive_zone_packet_for_test(illusion(s.spawn_id, 10));
+    CHECK(npc.race == 10);
+    CHECK(rig.conn.debug_model("off", true) == M::NotChanged);
+
+    // A new spawn that took a changed one's id is not given the old one's look.
+    REQUIRE(rig.conn.debug_model("DAF", true) == M::Changed);
+    npc.incarnation += 1000;
+    npc.race = 3;
+    CHECK(rig.conn.debug_model("off", true) == M::NotChanged);
+    CHECK(npc.race == 3);
+}

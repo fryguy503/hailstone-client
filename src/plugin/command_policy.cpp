@@ -41,7 +41,7 @@ constexpr ExtendedCommand kExtended[] = {
     {"/debug_m2_item_change", "Draw an item model number as an M2 look."},
     {"/debug_m2_spell_change", "Try a spell's M2 look, or see what it plays."},
     {"/debug_m2_spell_play", "Play a spell's cast and landing on you and your target."},
-    {"/debug_model", "Draw yourself as another model, on this client only, to try its animations."},
+    {"/debug_model", "Draw yourself or your target as another model, on this client only, to try its animations."},
     {"/debug_perf_gather", "Measure frame times, GPU passes and the card's power over a series of settings; quick or stop."},
     {"/debug_perfdump", "Write the performance window's frame rate, phases, frame sections and memory to a file."},
     {"/debug_timeday", "Draw the light and sky at a set hour (14, 6:30), or off; the game's clock goes on."},

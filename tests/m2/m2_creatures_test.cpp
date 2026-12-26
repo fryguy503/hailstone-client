@@ -1236,3 +1236,55 @@ TEST_CASE("M2 creatures: a choice by id plays without AnimationData names (a CAS
     REQUIRE(listed.clip("P01"));
     CHECK(listed.clip("P01")->duration_ms == 660u);
 }
+
+TEST_CASE("M2 creatures: head tracking's neck and head come from the key bones, not for a head on the body") {
+    // A chain from the root: root (key 26), spine (key 4), chest, neck, head (key 6), jaw (key 7).
+    auto chain = [](std::initializer_list<std::int32_t> keys) {
+        M2Model m;
+        std::int16_t parent = -1;
+        for (const std::int32_t k : keys) {
+            M2Bone b;
+            b.key_bone = k;
+            b.parent = parent++;
+            m.bones.push_back(b);
+        }
+        return m;
+    };
+    std::int32_t neck = -1, head = -1;
+    CHECK(m2_head_look_bones(chain({26, 4, -1, -1, 6, 7}), neck, head));
+    CHECK(neck == 3);
+    CHECK(head == 4);
+    // A wolf's: the neck on an unkeyed bone above the root.
+    CHECK(m2_head_look_bones(chain({26, -1, -1, 6}), neck, head));
+    CHECK(neck == 2);
+
+    // The head on the body: a spider's (its parent on the root), a murloc's (its parent on the spine), one on the
+    // waist or the root itself, one that is a root.
+    CHECK_FALSE(m2_head_look_bones(chain({26, -1, 6}), neck, head));
+    CHECK(neck == -1);
+    CHECK(head == -1);
+    CHECK_FALSE(m2_head_look_bones(chain({26, 4, -1, 6}), neck, head));
+    CHECK_FALSE(m2_head_look_bones(chain({26, -1, 5, 6}), neck, head));
+    CHECK_FALSE(m2_head_look_bones(chain({-1, 26, 6}), neck, head));
+    CHECK_FALSE(m2_head_look_bones(chain({6}), neck, head));
+    CHECK_FALSE(m2_head_look_bones(chain({-1, -1, 6}), neck, head));
+    // No head key bone.
+    CHECK_FALSE(m2_head_look_bones(chain({26, -1, -1, 7}), neck, head));
+
+    // The converted model keeps them, by bone (its bones keep the M2's numbers).
+    TestCreature c = test_creature();
+    CreatureConversion how;
+    how.code = "M2HL";
+    CHECK(m2_creature_model(c.model, c.skin, test_animations(), how).key_head == -1);
+    M2Bone neck_bone, head_bone;
+    neck_bone.parent = 1;
+    neck_bone.pivot = {1, 0, 2};
+    head_bone.parent = 2;
+    head_bone.key_bone = 6;
+    head_bone.pivot = {1.2f, 0, 2.3f};
+    c.model.bones.push_back(neck_bone);
+    c.model.bones.push_back(head_bone);
+    const CharacterModel m = m2_creature_model(c.model, c.skin, test_animations(), how);
+    CHECK(m.key_neck == 2);
+    CHECK(m.key_head == 3);
+}
