@@ -352,6 +352,13 @@ a frame waited 12.3 ms for the pipeline of hs_zone_vert and hs_zone_frag`.
 on the way to the display. The frame a screenshot is taken in asks for one that can be copied; a screenshot asked for
 in the middle of a frame is taken in the next.
 
+**Without vertical sync** a frame does not wait for them (`render/metal/fetch_ahead.h`). `nextDrawable` returns only
+once an image is free, and an image the display shows as it is becomes free at its next refresh: asked for in the frame,
+it holds the game to the display's rate, whatever `displaySyncEnabled` says (an M4 Max drew 120 FPS at 120 Hz with 7.6 ms
+of each frame spent waiting there). So a thread asks for the next image ahead of the frame. A frame that finds none
+draws into an image of the renderer's own, which is not shown, unless the last one shown is a refresh old: then it
+waits, so that frames slower than the display are all shown. `/debug_perfdump` tells the share that is.
+
 **GPU times.** `/perf` shows a row for each pass under **GPU passes** (`render/metal/pass_times.h`), read from counter
 samples at the ends of each encoder's stages. Apple's GPUs run one pass's vertices beside another's pixels, so every
 moment counts once: for the first pass that was drawing pixels then (or computing, or copying), else for the first that

@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -37,6 +41,7 @@
 #include "render/flora_renderer.h"
 #include "render/metal/archive_name.h"
 #include "render/metal/depth_pass.h"
+#include "render/metal/fetch_ahead.h"
 #include "render/horizon.h"
 #include "render/metal/frame_time.h"
 #include "render/object_renderer.h"
@@ -105,6 +110,61 @@ TEST_CASE("Metal renderer: compiled pipelines are kept per GPU, system and shade
     std::vector<std::filesystem::path> expected{dir.path() / old, dir.path() / (name + ".part")};
     std::ranges::sort(expected);
     CHECK(found == expected);
+}
+
+TEST_CASE("Metal renderer: without vertical sync a frame waits for the display only to show one a refresh") {
+    using namespace std::chrono_literals;
+    CHECK(metal::image_wait(0us, 120.0f) == 0us);
+    CHECK(metal::image_wait(8300us, 120.0f) == 0us);
+    CHECK(metal::image_wait(8400us, 120.0f) == 100ms); // the frame is slower than the display: every one is shown
+    CHECK(metal::image_wait(8400us, 60.0f) == 0us);
+    CHECK(metal::image_wait(16'000us, 0.0f) == 0us); // not known: 60
+    CHECK(metal::image_wait(17'000us, 0.0f) == 100ms);
+    CHECK(metal::image_wait(24h, 120.0f) == 100ms); // the first frame
+
+    // The images are fetched one ahead, each given once, and a frame that finds none goes on at once.
+    std::mutex mutex;
+    std::condition_variable changed;
+    int asked = 0, allowed = 1;
+    bool none = false;
+    const auto allow = [&](int count, bool nothing = false) {
+        std::lock_guard lock(mutex);
+        allowed = count;
+        none = nothing;
+        changed.notify_all();
+    };
+    const auto wait_asked = [&](int count) {
+        std::unique_lock lock(mutex);
+        return changed.wait_for(lock, 30s, [&] { return asked >= count; });
+    };
+    {
+        metal::FetchAhead<std::unique_ptr<int>> ahead([&] {
+            std::unique_lock lock(mutex);
+            const int mine = ++asked;
+            changed.notify_all();
+            changed.wait(lock, [&] { return allowed >= mine; });
+            return none ? nullptr : std::make_unique<int>(mine);
+        });
+        const auto first = ahead.take(30s);
+        REQUIRE(first);
+        CHECK(*first == 1);
+        CHECK(wait_asked(2)); // the next one, before anybody wants it
+        CHECK_FALSE(ahead.take(0us));
+        CHECK_FALSE(ahead.take(1ms));
+        allow(2);
+        const auto second = ahead.take(30s);
+        REQUIRE(second);
+        CHECK(*second == 2);
+        CHECK(wait_asked(3));
+        // Nothing to be had (a window the system shows nowhere): not asked for again until somebody wants one.
+        allow(3, true);
+        CHECK_FALSE(ahead.take(50ms));
+        allow(4);
+        const auto later = ahead.take(30s);
+        REQUIRE(later);
+        CHECK(*later == 4);
+        allow(1000);
+    } // ends with a fetch under way or done
 }
 
 TEST_CASE("Metal renderer: only an unchanged depth layer can skip an empty pass") {
@@ -1071,6 +1131,64 @@ TEST_CASE("Vulkan renderer: every renderer of the scene is made for a temporal u
 }
 
 #ifdef HAILSTONE_METAL_MODULE
+// A window that is shown, with vertical sync off: some frames get one of the display's images, the others one of the
+// renderer's own. Either can be read back, and the switch to vertical sync and back takes the thread with it.
+TEST_CASE("Metal renderer: frames without vertical sync, shown or not"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir data("unsynced");
+    struct ResetPaths {
+        ~ResetPaths() { platform::set_data_dir_for_tests({}); }
+    } reset;
+    platform::set_data_dir_for_tests(data.path());
+    const RendererChoice choice("metal", HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == "metal");
+    platform::WindowDesc desc;
+    desc.width = 320;
+    desc.height = 240;
+    auto window = choice.open(desc);
+    Display display(choice, window, true);
+    SceneOptions settings;
+    settings.shadow_size = 0;
+    settings.smaa = SmaaPreset::Off;
+    display.set_scene_options(settings, shaders);
+    for (const Vsync vsync : {Vsync::Off, Vsync::On, Vsync::Off}) {
+        CAPTURE(static_cast<int>(vsync));
+        display.set_vsync(vsync);
+        const int frames = vsync == Vsync::Off ? 400 : 20;
+        int drawn = 0, read = 0;
+        const auto from = std::chrono::steady_clock::now();
+        for (int i = 0; i < frames; ++i) {
+            REQUIRE(window.poll_events());
+            auto& device = SceneBindings::context(display);
+            const bool red = i % 2 == 0, back = i % 10 == 9 || i + 5 > frames; // one now and then, and some in a row
+            const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
+                device.begin_scene(*target.recording, red ? glm::vec4(1, 0, 0, 1) : glm::vec4(0, 0, 1, 1));
+                device.begin_translucent(*target.recording);
+            }, [&](FrameTarget& target) {
+                device.begin_overlay(*target.recording);
+                if (back)
+                    REQUIRE(device.request_frame([&, red](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                        REQUIRE(pixels.size() == std::size_t{w} * h * 4);
+                        CHECK((pixels[0] > pixels[2]) == red);
+                        ++read;
+                    }));
+            });
+            if (!result) continue; // the swap chain was made again
+            CHECK(result->submitted);
+            ++drawn;
+        }
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+        const auto waits = display.frame_waits();
+        MESSAGE(display.present_mode(), ": ", drawn / seconds, " frames/s, ", waits.shown_mean * 100.0f, " % shown, ",
+                waits.display_mean_ms, " ms for the display, ", read, " read back");
+        CHECK(drawn >= frames - 3);
+        CHECK(read >= frames / 10 - 2);
+        if (vsync == Vsync::On) CHECK(waits.shown_mean > 0.0f);
+    }
+    REQUIRE_FALSE(display.device_lost());
+}
+
 TEST_CASE("Metal renderer: every renderer of the scene is made for a temporal upscaler's"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
     check_scene_motion("metal");

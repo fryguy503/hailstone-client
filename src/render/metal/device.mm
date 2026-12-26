@@ -1,9 +1,13 @@
 #include "render/metal/native.h"
 
+#include <pthread.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -15,6 +19,7 @@
 #include "platform/paths.h"
 #include "render/metal/archive_name.h"
 #include "render/metal/drawable.h"
+#include "render/metal/fetch_ahead.h"
 #include "render/vk_context.h"
 
 struct VkInstance_T {};
@@ -34,6 +39,12 @@ struct VkSwapchainKHR_T {
     std::vector<Slot> slots;
     std::uint32_t next = 0;
     bool read_next = false; // read_drawable
+    // Drawn into in place of the display's images: a hidden window has none, and without vertical sync a frame does not
+    // wait for one. The frames that use it follow one another on the one queue.
+    id<MTLTexture> own = nil;
+    // Vertical sync off: the display's images, asked for ahead of the frame.
+    std::unique_ptr<hailstone::render::metal::FetchAhead<id<CAMetalDrawable>>> ahead;
+    std::chrono::steady_clock::time_point shown{}; // when the last frame that is shown got its image
 };
 
 namespace hailstone::render {
@@ -43,6 +54,8 @@ void read_drawable(VkSwapchainKHR chain, bool wanted) { chain->read_next = wante
 
 bool drawable_readable(VkSwapchainKHR chain, std::uint32_t index) { return chain->slots[index].readable; }
 
+bool drawable_shown(VkSwapchainKHR chain, std::uint32_t index) { return chain->slots[index].drawable != nil; }
+
 namespace {
 
 VkResult acquire(VkDevice device, VkSwapchainKHR chain, std::uint64_t, VkSemaphore, VkFence, std::uint32_t* index) {
@@ -50,30 +63,38 @@ VkResult acquire(VkDevice device, VkSwapchainKHR chain, std::uint64_t, VkSemapho
         if (device->lost->load()) return VK_ERROR_DEVICE_LOST;
         auto& slot = chain->slots[chain->next];
         const auto [w, h] = chain->size;
-        if (chain->surface->window.hidden()) {
-            // Capture and benchmark runs need a real colour target even when
-            // the window server doesn't supply a drawable.
-            if (!slot.image.texture) {
-                auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                width:w height:h mipmapped:NO];
-                desc.storageMode = MTLStorageModePrivate;
-                desc.usage = MTLTextureUsageRenderTarget;
-                slot.image.texture = [device->gpu newTextureWithDescriptor:desc];
-                if (!slot.image.texture) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-            }
-        } else {
+        id<CAMetalDrawable> drawable = nil;
+        if (!chain->surface->window.hidden()) {
             // Only drawn into, the display's images can stay compressed and go to the display as they are. A frame
             // that is read back gets one that can be copied.
             auto layer = chain->surface->layer;
             const BOOL only_drawn = chain->read_next ? NO : YES;
             if (layer.framebufferOnly != only_drawn) layer.framebufferOnly = only_drawn;
-            id<CAMetalDrawable> drawable = [layer nextDrawable];
-            if (!drawable) return VK_TIMEOUT;
-            if (drawable.texture.width != w || drawable.texture.height != h) return VK_ERROR_OUT_OF_DATE_KHR;
-            slot.drawable = drawable;
-            slot.readable = !drawable.texture.framebufferOnly;
-            slot.image.texture = drawable.texture;
+            if (chain->ahead) {
+                using namespace std::chrono;
+                const auto wait = image_wait(duration_cast<microseconds>(steady_clock::now() - chain->shown),
+                                             chain->surface->window.refresh_rate());
+                drawable = chain->ahead->take(wait);
+                // One asked for before the frame was to be read back. The renderer's own does as well, but is not shown.
+                if (drawable && chain->read_next && drawable.texture.framebufferOnly) drawable = chain->ahead->take(wait);
+                if (drawable) chain->shown = steady_clock::now();
+            } else {
+                drawable = [layer nextDrawable];
+                if (!drawable) return VK_TIMEOUT;
+            }
+            if (drawable && (drawable.texture.width != w || drawable.texture.height != h)) return VK_ERROR_OUT_OF_DATE_KHR;
         }
+        if (!drawable && !chain->own) {
+            auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                            width:w height:h mipmapped:NO];
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageRenderTarget;
+            chain->own = [device->gpu newTextureWithDescriptor:desc];
+            if (!chain->own) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
+        slot.drawable = drawable;
+        slot.readable = !drawable || !drawable.texture.framebufferOnly;
+        slot.image.texture = drawable ? drawable.texture : chain->own;
         slot.image.drawable_view->texture = slot.image.texture;
         *index = chain->next;
         if (++chain->next == chain->slots.size()) chain->next = 0;
@@ -143,6 +164,7 @@ void install_display() {
         chain->size = info->imageExtent;
         chain->slots.resize(info->minImageCount);
         auto layer = info->surface->layer;
+        if (info->oldSwapchain) info->oldSwapchain->ahead.reset(); // its images are of the old size
         layer.device = device->gpu;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = YES; // acquire
@@ -150,6 +172,15 @@ void install_display() {
         layer.maximumDrawableCount = 3;
         layer.displaySyncEnabled = info->presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR;
         layer.drawableSize = CGSizeMake(chain->size.width, chain->size.height);
+        if (!layer.displaySyncEnabled)
+            chain->ahead = std::make_unique<FetchAhead<id<CAMetalDrawable>>>(
+                [layer, named = false]() mutable -> id<CAMetalDrawable> {
+                    if (!std::exchange(named, true)) {
+                        pthread_setname_np("hailstone.images");
+                        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+                    }
+                    @autoreleasepool { return [layer nextDrawable]; }
+                });
         *out = chain.release();
         return VK_SUCCESS;
     };
