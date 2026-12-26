@@ -997,6 +997,7 @@ public:
     std::uint16_t zone_id() const { return new_zone_ ? new_zone_->zone_id : 0; }
     // The spawns ProcessSwitches checks for a moving floor switch's riders (the app's player); null: none.
     void set_door_riders(const game::DoorRiders* riders) { door_riders_ = riders; }
+    const game::DoorRiders* door_riders() const { return door_riders_; }
     void set_door_particles(const game::DoorParticles* particles) { door_particles_ = particles; }
     // The instance the player is in: the player profile's when it is for this zone. Stock EQEmu fills only
     // OP_NewZone's zone id (zone.cpp: newzone_data.zone_instance is never set), so OP_NewZone's instance is 0 in an

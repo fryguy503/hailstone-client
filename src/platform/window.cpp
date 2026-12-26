@@ -131,6 +131,15 @@ std::uint8_t dik_from_sdl_mouse_button(int sdl_button) {
     }
 }
 
+namespace {
+constexpr std::string_view kWaylandDriver = "wayland"; // SDL_GetCurrentVideoDriver's name for it
+
+std::string_view current_video_driver() {
+    const char* driver = SDL_GetCurrentVideoDriver();
+    return driver ? driver : "";
+}
+} // namespace
+
 Window::Window(const WindowDesc& desc) {
     const core::profile::Zone timed("window");
     if (desc.pad_input_in_background) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -175,7 +184,7 @@ Window::Window(const WindowDesc& desc) {
         SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
     }
     if (desc.resizable) flags |= SDL_WINDOW_RESIZABLE;
-    if (desc.hidden) flags |= SDL_WINDOW_HIDDEN;
+    if (desc.hidden || (desc.hidden_until_shown && can_draw_hidden(current_video_driver()))) flags |= SDL_WINDOW_HIDDEN;
     if (desc.maximized) flags |= SDL_WINDOW_MAXIMIZED;
     if (desc.minimized) flags |= SDL_WINDOW_MINIMIZED;
     if (!desc.activate) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
@@ -236,6 +245,19 @@ WindowGeometry Window::geometry() const {
         normal_.maximized = false;
     }
     return g;
+}
+
+bool Window::hidden() const { return window_ && (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) != 0; }
+
+bool Window::show() {
+    if (!window_) return false;
+    if (!hidden()) return true;
+    if (!SDL_ShowWindow(window_)) {
+        log::warn("window: could not show it: {}", SDL_GetError());
+        return false;
+    }
+    SDL_SyncWindow(window_);
+    return true;
 }
 
 void Window::set_geometry(const WindowGeometry& g) {
@@ -828,14 +850,7 @@ void Window::raise_focused() {
     if (!SDL_RaiseWindow(window_)) log::warn("window: could not raise it: {}", SDL_GetError());
 }
 
-namespace {
-constexpr std::string_view kWaylandDriver = "wayland"; // SDL_GetCurrentVideoDriver's name for it
-
-std::string_view current_video_driver() {
-    const char* driver = SDL_GetCurrentVideoDriver();
-    return driver ? driver : "";
-}
-} // namespace
+bool can_draw_hidden(std::string_view video_driver) { return video_driver != kWaylandDriver; }
 
 bool is_desktop_pixels(DisplayMode size, DisplayMode desktop, float density) {
     return std::fabs(static_cast<float>(size.width) - static_cast<float>(desktop.width) * density) < density &&

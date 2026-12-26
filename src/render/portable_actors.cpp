@@ -1567,9 +1567,13 @@ void PortableActors::set_head_look(const HeadLookTargets& targets) {
     // Where each spawn's head was drawn (HeadLookTargets::head_at), as ActorRenderer::set_head_look.
     state_->head_look.head_at = [state = state_.get()](std::uint32_t id) -> std::optional<glm::vec3> {
         const auto it = state->actors.find(id);
-        if (it == state->actors.end() || !it->second.draw.model) return std::nullopt;
-        const HeadLookState& look = it->second.animation.look;
-        if (look.head < 0 || look.model != it->second.draw.model) return std::nullopt;
+        // Its last draw's model may be gone when it wears another since: only while it is still the one it wears.
+        if (it == state->actors.end() || !it->second.geometry || !it->second.draw.model ||
+            it->second.geometry->model.get() != it->second.draw.model)
+            return std::nullopt;
+        // Prepared here too: one that looks at nobody itself has not been.
+        HeadLookState& look = it->second.animation.look;
+        if (!prepare_head_look(look, *it->second.draw.model)) return std::nullopt;
         return glm::vec3(actor_draw_matrix(it->second.draw) * glm::vec4(look.head_rest, 1.0f));
     };
 }

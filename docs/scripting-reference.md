@@ -1413,7 +1413,7 @@ See [Unit Frame Manager](plugins.md#unit-frame-manager) for the descriptor forma
 | DrawCircleFilled | (x, y, radius, r, g, b, a) → — | |
 | DrawTriangleFilled | (x1, y1, x2, y2, x3, y3, r, g, b, a) → — | |
 | DrawText | (x, y, r, g, b, a, text [, size]) → — | |
-| DrawImage | (tex, x0, y0, x1, y1 [, u0, v0, u1, v1 [, r, g, b, a]]) → — | Screen coordinates |
+| DrawImage | (tex, x0, y0, x1, y1 [, u0, v0, u1, v1 [, r, g, b, a [, radius]]]) → — | Screen coordinates. Optional corner radius in pixels, zero by default. |
 
 #### Constant tables on `ui` (not functions)
 

@@ -59,3 +59,11 @@ TEST_CASE("Window mode: Fullscreen without a mode of its own is told from Border
     CHECK(window_mode_of(false, false, true) == WindowMode::Windowed);
     CHECK(window_mode_of(false, true, false) == WindowMode::Windowed); // SDL keeps a mode's name in a window
 }
+
+TEST_CASE("Window: one held back until its first full frame is shown at once on Wayland") {
+    // A hidden window gets no frame callbacks there: with vertical sync the client stood waiting in each acquire.
+    CHECK_FALSE(hailstone::platform::can_draw_hidden("wayland"));
+    CHECK(hailstone::platform::can_draw_hidden("x11"));
+    CHECK(hailstone::platform::can_draw_hidden("windows"));
+    CHECK(hailstone::platform::can_draw_hidden("cocoa"));
+}

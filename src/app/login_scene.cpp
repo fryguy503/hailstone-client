@@ -205,13 +205,24 @@ LoginSceneStep LoginSceneGate::step(const LoginSceneWish& wish, bool ready, doub
         standing_losses_ = 0;
     }
     const bool same = wish.server == server_ && wish.scene == scene_;
-    const bool want = wish.on && wish.idle && wish.base_files && wish.has_look && wish.area &&
-                      !(failed_ && failed_key == *failed_);
+    // Preparing does not need the script's free area: only loading and showing do.
+    const bool wanted = wish.on && wish.idle && wish.base_files && wish.has_look &&
+                        !(failed_ && failed_key == *failed_);
+    const bool want = wanted && wish.area;
     switch (state_) {
     case State::Off:
-        if (!want) {
+        if (!wanted) {
             timer_armed_ = false;
             return LoginSceneStep::None;
+        }
+        if (wish.startup) {
+            if (!same) standing_losses_ = 0;
+            state_ = State::Preparing;
+            server_ = wish.server;
+            scene_ = wish.scene;
+            timer_armed_ = false;
+            loading_ = false;
+            return LoginSceneStep::Prepare;
         }
         if (!timer_armed_ || timer_server_ != wish.server || timer_scene_ != wish.scene) {
             timer_armed_ = true;
@@ -307,11 +318,30 @@ bool LoginSceneGate::side(const LoginSceneWish& wish) const {
     if (!wish.on || !wish.picked || wish.setup) return false;
     if (!wish.has_look) return true;
     if (!wish.base_files) return false;
-    return !(failed_ && failed_->first == wish.server && failed_->second == wish.scene);
+    return !failed(wish);
+}
+
+bool LoginSceneGate::failed(const LoginSceneWish& wish) const {
+    return failed_ && failed_->first == wish.server && failed_->second == wish.scene;
 }
 
 bool LoginSceneGate::note(const LoginSceneWish& wish) {
     return wish.on && wish.idle && wish.picked && !wish.has_look;
+}
+
+bool LoginHoldGate::holding(const LoginHoldWish& wish, double since_start) {
+    if (release_ != LoginHoldRelease::None) return false;
+    const auto release = [&](LoginHoldRelease why) {
+        release_ = why;
+        return false;
+    };
+    if (!login_hold_start(wish.normal_start, wish.option_on, wish.has_look, wish.setup))
+        return release(LoginHoldRelease::NotWanted);
+    if (wish.scene_shown) return release(LoginHoldRelease::SceneShown);
+    if (wish.scene_failed) return release(LoginHoldRelease::SceneFailed);
+    if (wish.device_lost) return release(LoginHoldRelease::DeviceLost);
+    if (since_start >= timeout_) return release(LoginHoldRelease::Timeout);
+    return true;
 }
 
 } // namespace hailstone::app

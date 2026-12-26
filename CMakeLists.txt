@@ -341,6 +341,7 @@ add_library(hailstone_runtime SHARED
   src/render/upscaler_settings.cpp
   src/render/weather_look.cpp
   src/render/zone_fog.cpp
+  src/render/far_reach.cpp
   src/render/zone_build.cpp
   src/render/zone_draw_plan.cpp
   src/render/zone_geometry.cpp
@@ -382,6 +383,7 @@ set(HAILSTONE_VULKAN_SOURCES
   src/render/target_ring_renderer.cpp
   src/render/upscaler_provider.cpp
   src/render/vk_context.cpp
+  src/render/vk_far_depth.cpp
   src/render/vma_impl.cpp
   src/render/vulkan/frame_buffers.cpp
   src/render/vulkan/scene_device.cpp
@@ -666,6 +668,7 @@ add_library(hailstone_engine STATIC
   src/app/navigator_env.cpp
   src/app/client_app_box.cpp
   src/app/login_scene.cpp
+  src/app/login_startup.cpp
   src/app/login_scene_reach.cpp
   src/app/login_token_session.cpp
   src/app/updater.cpp
@@ -1275,6 +1278,7 @@ hailstone_add_shaders(hailstone_shaders
   shaders/object_point_shadow.frag
   shaders/post.vert
   shaders/post.frag
+  shaders/far_history.frag
   shaders/sky_cover.frag
   shaders/sun_shafts.frag
   shaders/item_preview.frag
@@ -1309,6 +1313,12 @@ add_dependencies(hailstone_engine hailstone_actor_preview_shader)
 # The zone's light pass (render/zone_light_pass.h): zone.frag without its sample mask write.
 hailstone_add_shader_variant(hailstone_zone_light_shader zone_light.frag shaders/zone.frag -DHAILSTONE_ZONE_LIGHT=1)
 add_dependencies(hailstone_engine hailstone_zone_light_shader)
+# The calm distance beside SMAA (shaders/far_steady.glsl): builds of their own, so the ordinary ones hold none of it.
+foreach(stage zone.vert zone.frag post.frag)
+  string(REPLACE "." "_" stage_target ${stage})
+  hailstone_add_shader_variant(hailstone_steady_${stage_target}_shader steady_${stage} shaders/${stage} -DHAILSTONE_FAR_STEADY=1)
+  add_dependencies(hailstone_engine hailstone_steady_${stage_target}_shader)
+endforeach()
 # The solid characters and objects of a tile-based GPU (DeviceCaps::tile_memory): no discard and no sample mask.
 hailstone_add_shader_variant(hailstone_actor_solid_shader actor_solid.frag shaders/actor.frag -DHAILSTONE_SOLID=1)
 hailstone_add_shader_variant(hailstone_object_solid_shader object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1
@@ -1532,7 +1542,7 @@ if(APPLE)
 endif()
 
 set(volk_probes
-    tests/vulkan_render_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
+    tests/vulkan_render_test.cpp tests/far_depth_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
     tests/vulkan_failure_test.cpp tests/vulkan_swapchain_test.cpp src/render/tsnc_probe.cpp src/render/visibility_probe.cpp
     src/platform/gpu_external_memory_export.cpp tools/gpu_share_probe.cpp tools/gpu_asset_probe.cpp
     tools/world_geometry_probe.cpp tools/gpu_lab/gpu_asset_view_probe.cpp tools/gpu_lab/gpu_cache_broker.cpp
@@ -1870,6 +1880,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/portable_sky_test.cpp
     tests/portable_weather_test.cpp
     tests/vulkan_render_test.cpp
+    tests/far_depth_test.cpp
     tests/vulkan_swapchain_test.cpp
     tests/vulkan_failure_test.cpp
     tests/renderer_lifecycle_test.cpp
@@ -2400,6 +2411,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/iso_camera_test.cpp
     tests/temporal_test.cpp
     tests/smaa_test.cpp
+    tests/far_steady_test.cpp
     tests/anti_aliasing_option_test.cpp
     tests/graphics_apply_test.cpp
     tests/upscaler_provider_test.cpp
@@ -2453,6 +2465,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/tile_memory_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
+    tests/far_reach_test.cpp
     tests/scene_clip_test.cpp
     tests/detail_reach_test.cpp
     tests/cull_choice_test.cpp

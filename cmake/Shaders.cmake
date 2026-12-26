@@ -36,6 +36,7 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_pack.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_half.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_share.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/far_steady.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_shade.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky_scatter.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_mask.glsl

@@ -527,11 +527,14 @@ private:
                 s.oldest_unacked_ms = reliable_elapsed(clock_ms(now_()), slot.first_send);
         }
         s.longest_stall_ms = longest_stall_ms_;
+        s.idle_timeout_ms = opt_.idle_timeout.count();
         s.longest_rx_gap_ms = rx_gap_ms_;
         s.rx_gap_since_mark_ms = rx_gap_mark_ms_;
         if (state_ != SessionState::Disconnected) { // the gap still open
             const auto now = now_();
-            s.longest_rx_gap_ms = std::max<std::int64_t>(s.longest_rx_gap_ms, ms_between(last_recv_, now));
+            const auto idle = ms_between(last_recv_, now);
+            if (state_ == SessionState::Connected) s.rx_idle_ms = idle;
+            s.longest_rx_gap_ms = std::max(s.longest_rx_gap_ms, idle);
             s.rx_gap_since_mark_ms =
                 std::max<std::int64_t>(s.rx_gap_since_mark_ms, ms_between(std::max(last_recv_, rx_mark_), now));
         }

@@ -22,6 +22,7 @@
 
 #include "app/addon_install.h"
 #include "app/client_app.h"
+#include "app/login_startup.h"
 #include "app/display_flags.h"
 #include "app/frame_pace.h"
 #include "app/update_install.h"
@@ -218,7 +219,9 @@ void usage() {
         "                     in the Options window takes over and is saved); their defaults are the viewer's\n"
         "  --msaa N           samples per pixel (1, 2, 4, 8; the viewer: 4)\n"
         "  --smaa [PRESET]    SMAA 1x on the final picture: low, medium, high (the default) or ultra, or off;\n"
-        "                     only with --msaa 1 and no temporal upscaler (render/smaa.h)\n"
+        "                     only with --msaa 1 and no temporal upscaler (render/smaa.h); with --lighting modern on\n"
+        "                     Vulkan it also averages the far ground and buildings over about 16 frames\n"
+        "  --no-far-steady    viewer: SMAA without that average (its calm distance), to compare pictures and time\n"
         "  --tonemap NAME     none, agx, aces or soft (default: agx with --lighting modern, soft with smooth,\n"
         "                     else none)\n"
         "  --exposure EV      scene exposure in stops (default 0)\n"
@@ -499,6 +502,8 @@ Options parse_args(int argc, char** argv) {
                     o.scene.smaa = *preset;
                     ++i;
                 }
+        } else if (arg("--no-far-steady")) {
+            o.scene.far_steady = false;
         } else if (arg("--tonemap")) {
             need(1);
             o.scene.tonemap = hailstone::render::parse_tonemap(argv[++i]);
@@ -979,8 +984,9 @@ int main(int argc, char** argv) {
             log::warn("could not create a log file in {}", path_utf8(platform::logs_dir()));
         log_written = log::file_path();
         core::profile::log_start();
+        app::note_process_start(std::chrono::steady_clock::now());
         log::info("data folder {}: {}", platform::data_dir().string(), platform::data_dir_reason());
-        // A crash leaves logs/crash-<time>.txt with the last log lines (platform/crash_log.h).
+        // A crash leaves <log's name>-crash.txt beside the log with the last log lines (platform/crash_log.h).
         platform::install_crash_handler(platform::logs_dir());
         move_old_ui_settings();
         rename_old_window_ids_in(platform::imgui_ini());

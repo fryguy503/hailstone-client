@@ -588,16 +588,19 @@ struct LuaUi::Impl {
     bool per_character(std::string_view key) const {
         return (!character_file.empty() || character_sink) && LuaUi::character_setting(plugin_key_rest(key));
     }
+    static bool spell_favorite_setting(std::string_view key) {
+        return key == "spellbar.stars" || key == "spellbar.favorites";
+    }
     const std::string* get_setting(std::string_view key) const {
         if (per_character(key)) {
             if (auto it = character_settings.find(key); it != character_settings.end()) return &it->second;
             const auto rest = plugin_key_rest(key);
-            // Tracked objectives and open sections belong to this character, never to a shared layout or another
+            // Tracked objectives, open sections and spell favorites belong to this character, never to another
             // character's old global settings. Window geometry still inherits the shared layout as before.
             if (rest.starts_with("tasks.tracked.") || rest.starts_with("tasks.tracker.") ||
                 rest.starts_with("tasks.section.") || rest == "tasks.category" || rest == "achievements.tracked" ||
                 rest.starts_with("achievements.collapsed.") ||
-                rest.starts_with("hotbarManager.profile.")) return nullptr;
+                rest.starts_with("hotbarManager.profile.") || spell_favorite_setting(rest)) return nullptr;
         }
         auto it = settings.find(key);
         return it == settings.end() ? nullptr : &it->second;
@@ -2720,7 +2723,8 @@ bool LuaUi::character_setting(std::string_view key) {
     return layout_setting(key) || layout_profile_setting(key) || key.starts_with("items.") ||
            key.starts_with("tasks.tracked.") || key.starts_with("tasks.tracker.") ||
            key.starts_with("tasks.section.") || key == "tasks.category" || key == "achievements.tracked" ||
-           key.starts_with("achievements.collapsed.") || key.starts_with("hotbarManager.profile.");
+           key.starts_with("achievements.collapsed.") || key.starts_with("hotbarManager.profile.") ||
+           Impl::spell_favorite_setting(key);
 }
 
 void LuaUi::set_character_settings(const fs::path& file) {

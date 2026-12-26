@@ -121,14 +121,7 @@ int ClientApp::run() {
     // drawn frame instead, as the original's code is written (docs/mechanics.md "Frame rate").
     step_clock_.set_fixed(config_.get_bool("game.fixed_step", true));
     {
-        // The frame's worker threads: display.worker_threads, -1 (the default) for core::default_worker_count, 0 for
-        // none (every loop on the main thread, as before they came).
-        const int wanted = config_.get_int("display.worker_threads", -1);
-        const unsigned count = wanted < 0 ? core::default_worker_count()
-                                          : static_cast<unsigned>(std::min(wanted, core::kMaxWorkerThreads));
-        workers_ = std::make_unique<core::WorkerPool>(count);
-        core::set_workers(workers_.get());
-        log::info("worker threads: {}", count);
+        // The frame's worker threads were made before the window for the early login scene preparation.
         // The scene's draws recorded on them (render/scene_recorder.h): display.parallel_record, 0 for inline.
         parallel_record_ = config_.get_bool("display.parallel_record", true);
         particle_offscreen_hold_ = config_.get_bool("display.particle_offscreen_hold", true);
@@ -173,6 +166,7 @@ int ClientApp::run() {
         // A lost GPU device: made again, with everything drawn with it, between
         // frames (docs/research/device-loss.md).
         if (display_.device_lost()) {
+            release_login_hold(LoginHoldRelease::DeviceLost);
             recovering = true;
             perf_ui_.reset_gpu_history();
             recover_device();
@@ -198,7 +192,8 @@ int ClientApp::run() {
         const bool settling = zone_settling();
         const bool light_screen = is_light_screen(screen_ == Screen::InGame, settling);
         const int background = window_background_rate(settling);
-        const bool focused = window_.focused(), minimized = window_.minimized();
+        // The window held hidden for its first login frame (login_startup.h) paces as a focused one.
+        const bool focused = window_.focused() || login_window_hidden_, minimized = window_.minimized();
         const FramePace pace = frame_pace(max_fps, background, focused, light_screen, minimized);
         if (metal) {
             if (light_screen) {
@@ -632,6 +627,8 @@ int ClientApp::run() {
         // A plugin's timed request is met by this paint: cleared before any callback runs, so what a callback asks
         // for its next draw is kept (core/ui_revision.h refresh_done).
         if (draw_hud) core::ui_revision::refresh_done(paint_at);
+        // Whether the interface this frame shows was painted with the login scene behind it: a cached one keeps its own.
+        if (draw_hud) login_scene_in_ui_ = screen_ == Screen::Login && login_scene_shown_ && ui_.visible();
         if (draw_hud && ui_.visible()) draw_ui(perf_ui_.real_fps(), ability);
         lap.mark("draw_ui", "hs host update");
         // UiHost's state (its connection, the session) every frame, whether or not a Lua UI draws: the stock
@@ -1053,6 +1050,12 @@ int ClientApp::run() {
         if (display_.portable()) weather_.discard_particle_steps();
         if (metal && outcome->submitted) ++pace_draws;
         if (in_game && automation_ && !display_.portable()) automation_->world_finish(outcome->submitted, outcome->presented);
+        if (outcome->presented && !login_first_frame_logged_ && screen_ == Screen::Login && !login_window_hidden_) {
+            login_first_frame_logged_ = true;
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - process_start()).count();
+            log::info("login screen: first frame presented after {} ms (character scene: {})", elapsed,
+                      login_scene_complete(login_scene_in_ui_, login_scene_shown_) ? "yes" : "no");
+        }
         perf_ui_.set_outcome(*outcome);
         perf_ui_.mark(FramePhase::Present);
         settle_frame_.scene = in_game && (!display_.portable() || outcome->presented);

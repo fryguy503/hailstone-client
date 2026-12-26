@@ -42,6 +42,8 @@ struct KeyCombo {
 
 const char* command_name(int command);                // "FORWARD"; "" outside 0..478
 std::optional<int> command_by_name(std::string_view name);
+// /keypress's name for a command, as MQ takes it: any case, with or without its "CMD_" (forward, cmd_move_down).
+std::optional<int> command_by_key_name(std::string_view name);
 // COptionsWnd::InitKeyboardAssignments: the eqstr id of the command's label (0: not listed) and its category
 // (bit flags: 1 movement, 2 commands, 4 spells, 8 targets, 0x10 camera, 0x20 chat, 0x40 windows, 0x80 << n hot
 // bar n + 1, 0x20000 voice, 0x40000 real estate).

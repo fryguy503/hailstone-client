@@ -252,13 +252,14 @@ TEST_CASE("Lua slot reads: hs.HotButtonInfo, hs.GemInfo and hs.BuffSlot's overla
         api.begin_frame();
         CHECK(run(L, R"lua(
 local rec = hs.GemInfo('CastSpellWnd', 'CSPW_Spell1', gemrec, 100, 140)
-return rec == gemrec and rec.overlay ~= nil and rec.left > 60000 and rec.left <= 90000
+return rec == gemrec and rec.overlay ~= nil and rec.left > 60000 and rec.left <= 90000 and rec.duration == 120000
+   and rec.spellId == 201 and rec.targetColor == 0xde2121 and not rec.area
 )lua") == "true");
         conn.receive_zone_packet_for_test(net::encode(net::MemorizeSpell{1, 201, net::kMemSpellBar, 120000}));
         api.begin_frame();
         CHECK(run(L, R"lua(
 local rec = hs.GemInfo('CastSpellWnd', 'CSPW_Spell1', gemrec, 100, 140)
-return rec.tooltip == 'Courage' and rec.overlay == nil and rec.left == 0
+return rec.tooltip == 'Courage' and rec.overlay == nil and rec.left == 0 and rec.duration == 0
 )lua") == "true");
 
         for (int i = 0; i < game::kLongBuffSlots; ++i) {

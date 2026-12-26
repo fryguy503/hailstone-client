@@ -10,6 +10,8 @@
 #include <ctime>
 #include <format>
 #include <iterator>
+#include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -607,6 +609,18 @@ private:
 
 // ---------------------------------------------------------------- CastSpellWnd (CCastSpellWnd)
 
+// Hailstone's optional area accent groups the targeted and point-blank AE gem colours, beams, directional
+// and free targets, and AE types with a shared tint (spell_target_type_desc). It does not change targeting.
+bool area_gem(std::uint8_t target) {
+    switch (target) {
+    case 8: case 21: case 22: case 23: case 28: case 30:
+    case 2: case 4: case 24: case 25: case 26: case 29: case 31: case 48: case 49:
+    case 42: case 44: case 45:
+    case 20: case 36: case 37: case 40: case 50: return true;
+    default: return false;
+    }
+}
+
 class CastSpellWindow;
 const CastSpellWindow* g_cast_spell_window = nullptr; // the gems' looks for the spell gem hot buttons
 
@@ -651,10 +665,18 @@ public:
         }
         out.spellicon = host.textures ? image(host.textures->gem_icon(s->spell_icon)) : none();
         out.tooltip = s->name; // UpdateSpellGemTooltips
-        out.gem_tint = tint_of(*s, g);
+        out.gem_spell_id = gem.spell;
+        out.gem_icon = s->spell_icon;
+        out.gem_beneficial = s->beneficial();
+        out.gem_area = area_gem(s->target_type);
+        out.gem_target_color = game::spell_target_color(s->target_type, s->ae_duration);
+        out.gem_tint = tint_of(out.gem_target_color, g);
         out.gem_overlay = overlay_[static_cast<std::size_t>(g)];
         out.gem_overlay_color = cool_down_color();
-        if (out.gem_overlay) out.cool_down_left = gem_cool_down_left(g);
+        if (out.gem_overlay) {
+            out.cool_down_left = gem_cool_down_left(g);
+            out.cool_down_duration = gems_[static_cast<std::size_t>(g)].cooldown_duration;
+        }
     }
 
     // A spell gem hot button (type 7) shows its gem as the bar does: the same stages and cool-down (its own
@@ -665,7 +687,8 @@ public:
         const auto& gem = host.conn->spell_state().gems[static_cast<std::size_t>(g)];
         const auto* s = gem.spell != game::kNoSpell ? host.conn->spell_table().get(gem.spell) : nullptr;
         if (!s) return std::nullopt;
-        return std::pair{tint_of(*s, g), overlay_[static_cast<std::size_t>(g)]};
+        const auto color = game::spell_target_color(s->target_type, s->ae_duration);
+        return std::pair{tint_of(color, g), overlay_[static_cast<std::size_t>(g)]};
     }
     std::uint32_t gem_cool_down_left(int g) const {
         if (g < 0 || g >= game::kSpellGems) return 0;
@@ -759,8 +782,8 @@ public:
 
 private:
     // SetSpellGemTint (0x4ad890: by target type) and the tint stage (game/spell_gem.h).
-    std::array<float, 4> tint_of(const game::SpellData& s, int g) const {
-        game::SpellGemTints tints = game::spell_gem_tints(game::spell_target_color(s.target_type, s.ae_duration));
+    std::array<float, 4> tint_of(std::uint32_t color, int g) const {
+        game::SpellGemTints tints = game::spell_gem_tints(color);
         const game::SpellGemDisplay& d = gems_[static_cast<std::size_t>(g)];
         Rgb rgb = argb_to_rgb(tints.colors[static_cast<std::size_t>(d.tint_index)]);
         float alpha = d.tint_index == 0 ? 1.0f : static_cast<float>(tints.alphas[static_cast<std::size_t>(d.tint_index)]) / 255.0f;
@@ -803,22 +826,88 @@ void memorize_from_menu(UiHost& host, std::uint32_t spell, std::int32_t gem) {
     host.conn->memorize_from_cursor(spell, gem);
 }
 
+// Hailstone's optional shortcut. Read only on opening the menu. The ids are stable across book rearrangements
+// and only the current book below can contribute a row, even if a saved spell was deleted.
+std::unordered_set<std::uint32_t> favorite_spells(const UiHost& host) {
+    std::unordered_set<std::uint32_t> ids;
+    if (!host.layout_setting || host.layout_setting("spellbar.favorites") != "1") return ids;
+    const auto saved = host.layout_setting("spellbar.stars");
+    std::string_view rest(saved);
+    while (!rest.empty()) {
+        const auto token = rest.substr(0, rest.find(','));
+        std::uint32_t id = 0;
+        const auto end = token.data() + token.size();
+        const auto parsed = std::from_chars(token.data(), end, id);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && id && id != game::kNoSpell) ids.insert(id);
+        if (token.size() == rest.size()) break;
+        rest.remove_prefix(token.size() + 1);
+    }
+    return ids;
+}
+
+UiHost::MenuRow spell_submenu(UiHost& host, std::int32_t gem, std::string name,
+                              std::vector<game::CombatAbilityMenuItem> spells, bool favorites = false) {
+    UiHost::MenuRow row;
+    row.text = std::move(name);
+    row.submenu = [&host, gem, spells = std::move(spells), favorites] {
+        std::vector<UiHost::MenuRow> items;
+        // Context menus have no scroll bar. Keep short lists one click away and split even a full book
+        // into at most twelve level/name ranges at a time, leaving the stock subcategories alone.
+        constexpr std::size_t kRows = 12;
+        if (favorites && spells.size() > kRows) {
+            const auto groups = std::min(kRows, (spells.size() + kRows - 1) / kRows);
+            const auto count = (spells.size() + groups - 1) / groups;
+            std::span rest(spells);
+            while (!rest.empty()) {
+                const auto part = rest.first(std::min(count, rest.size()));
+                auto label = std::format("{:.20} ... {:.20}", part.front().text, part.back().text);
+                items.push_back(spell_submenu(host, gem, std::move(label), {part.begin(), part.end()}, true));
+                rest = rest.subspan(part.size());
+            }
+            return items;
+        }
+        items.reserve(spells.size());
+        for (const auto& it : spells) {
+            const auto spell = static_cast<std::uint32_t>(it.index);
+            if (favorites && (!host.conn || host.conn->spell_state().book_index(spell) < 0)) continue;
+            UiHost::MenuRow item;
+            item.text = it.text;
+            // AddMenuItem's colour; the list's SetColors(-1, -1, 0xffffff00) is only the selected row's.
+            if (const auto* sp = host.conn ? host.conn->spell_table().get(spell) : nullptr)
+                item.rgb = game::spell_target_color(sp->target_type, sp->ae_duration) & 0xffffffu;
+            item.act = [&host, spell, gem] { memorize_from_menu(host, spell, gem); };
+            items.push_back(std::move(item));
+        }
+        return items;
+    };
+    return row;
+}
+
 // CCastSpellWnd::RecacheCategorizedSpells @0x648200 and MakeSpellSelectMenu @0x646f90: the book's spells (slots
 // 0..719) filed as CategorizeSpell files them (game/combat_ability_menu.h's order: categories and subcategories by
 // name, spells by level, highest first), each "%02d - %s" with id 10000 + the spell in the spell's target-type
-// colour (0x4ad890, the gem tint's); choosing one memorizes it into `gem`. Empty: the book has no categorized
-// spell (no menu).
+// colour (0x4ad890, the gem tint's); choosing one memorizes it into `gem`. No menu without categories or favorites.
 std::vector<UiHost::MenuRow> spell_select_rows(UiHost& host, std::int32_t gem) {
     std::vector<UiHost::MenuRow> rows;
     if (!host.conn) return rows;
     const auto& c = *host.conn;
     const std::uint32_t cls = c.visible_class();
+    auto stars = favorite_spells(host);
+    std::vector<game::CombatAbilityMenuItem> favorites;
     std::vector<game::CombatAbilityEntry> list;
     for (std::uint32_t id : c.spell_state().book) {
         const game::SpellData* s = id == game::kNoSpell ? nullptr : c.spell_table().get(id);
         if (!s) continue;
-        list.push_back({static_cast<std::int32_t>(id), s->category, s->subcategory, s->subcategory2,
-                        c.spell_level_needed(*s, cls), s->name});
+        const auto level = c.spell_level_needed(*s, cls);
+        list.push_back({static_cast<std::int32_t>(id), s->category, s->subcategory, s->subcategory2, level, s->name});
+        if (!stars.empty() && stars.erase(id))
+            favorites.push_back({static_cast<std::int32_t>(id), level, std::format("{:02} - {}", level, s->name)});
+    }
+    if (!favorites.empty()) {
+        std::sort(favorites.begin(), favorites.end(), [](const auto& a, const auto& b) {
+            return a.level == b.level ? a.text < b.text : a.level > b.level;
+        });
+        rows.push_back(spell_submenu(host, gem, "Favorite spells", std::move(favorites), true));
     }
     const auto menu = game::build_combat_ability_menu(
         list, [&c](std::int32_t id) { return c.strings().db_string(static_cast<std::uint32_t>(id), 5); });
@@ -827,25 +916,7 @@ std::vector<UiHost::MenuRow> spell_select_rows(UiHost& host, std::int32_t gem) {
         row.text = cat.name;
         row.submenu = [&host, cat, gem] {
             std::vector<UiHost::MenuRow> subs;
-            for (const auto& sub : cat.children) {
-                UiHost::MenuRow sr;
-                sr.text = sub.name;
-                sr.submenu = [&host, sub, gem] {
-                    std::vector<UiHost::MenuRow> items;
-                    for (const auto& it : sub.items) {
-                        UiHost::MenuRow ir;
-                        ir.text = it.text;
-                        const auto spell = static_cast<std::uint32_t>(it.index);
-                        // AddMenuItem's colour; the list's SetColors(-1, -1, 0xffffff00) is only the selected row's
-                        if (const auto* sp = host.conn ? host.conn->spell_table().get(spell) : nullptr)
-                            ir.rgb = game::spell_target_color(sp->target_type, sp->ae_duration) & 0xffffffu;
-                        ir.act = [&host, spell, gem] { memorize_from_menu(host, spell, gem); };
-                        items.push_back(std::move(ir));
-                    }
-                    return items;
-                };
-                subs.push_back(std::move(sr));
-            }
+            for (const auto& sub : cat.children) subs.push_back(spell_submenu(host, gem, sub.name, sub.items));
             return subs;
         };
         rows.push_back(std::move(row));

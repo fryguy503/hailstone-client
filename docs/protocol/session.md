@@ -54,6 +54,10 @@ KeepAlive and OutboundPing are recognised before decoding, as EQEmu does.
 
 The link-death timer counts from the last keepalive or datagram that passed CRC and decode. EQEmu's peer counts any datagram from the address, which would let garbage from the server's address keep a dead session up. Whether the original skips a bad datagram there is not known (docs/unknowns.md).
 
+The Network Bar reads the elapsed time on this timer (`SessionStats::rx_idle_ms`) and its configured limit
+through [network.SilenceMs](../ui-api.md#network-and-rendering-telemetry). The current gap resets on receipt
+even when the session's longest gap stays high. The warning sends no probes and leaves the timeout unchanged.
+
 #### What EQEmu negotiates
 
 - CRC 2 bytes, max packet 512 everywhere.

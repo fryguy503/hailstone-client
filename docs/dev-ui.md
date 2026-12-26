@@ -843,8 +843,10 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   - The `hud.*` settings are saved per tray and character (`lib/bufftray.lua`).
 
 - **CastSpellWnd** (Modern Spell Gems): gem tiles with refresh shading and a spell book button after the last gem. The default is a single row with the window background and the original icon size. The **Vertical** setting fills down first.
+  - **Hotbar Manager → Spell Bar** and the frame's **Spell Bar settings...** open the [preset and customization controls](layout.md#modern-hotbar-manager). The preview uses the HUD's layout and paint code with its own gem records, example spells for empty slots and a simulated recast. It cannot cast, memorize or forget a spell.
+  - The HUD reads applied settings only. `lib/spell_bar_settings.lua` tracks the settings revision and stages changed keys for the manager's normal Apply and Revert paths. Old frame-menu values retain their keys and units. Additional appearance settings under `hud.spellBar.*` travel with layout profiles. The [favorite spell IDs](ui-api.md) and menu toggle belong only to the current character.
   - Alt-right-click the bar for **Show spell names**, **Show window background**, **Show resize bar**, and **Icon size**. Spell names appear beside their gems. Hover a gem for its full name.
-  - With **Show resize bar** on, drag the right edge, bottom edge, or bottom-right corner to wrap the tiles into rows and columns. Hiding the grip keeps the chosen wrap. **Reset size** clears the wrap and restores the default icon size and frame scale.
+  - With **Show resize bar** on, dragging an edge or corner wraps the tiles into rows and columns. On a customized bar, a horizontal drag adjusts the width around the selected anchor. Hiding the grip keeps the layout. **Reset size** clears the wrap and custom widths and restores the default icon size and frame scale.
   - The options are saved per character with the Modern layout. Gem clicks and drags keep their usual actions in every layout.
   - Hold **Alt** to label every memorized gem at once with its gem number and spell name (a Hailstone addition; the original has no such labels). A single column, or two, puts the labels beside the gems, on the side with more room; a row, or two, puts them above and below, stacked where neighbours would overlap. A wider grid's inner rows put them over their gems, cut to the cell. Hovering a gem shows its own label the same way, in place of a tooltip, with the time left to recast under the name while it cools down.
   - **Tooltip Font Size** in the same menu (right-click the bar between or around the gems, or Alt-right-click it) sets the size of the gems' labels, hovered and Alt, 10 to 30 px; 20 by default.
@@ -1111,6 +1113,12 @@ Helpers: `lib/hudx_tiles.lua`, `lib/hudx_blocked.lua`.
   Ping is a round trip to the zone server. Incoming loss uses the zone session's packet counters, and jitter is
   variation in round-trip time. FPS and frame time measure the cadence of real frames. A dash denotes a reading
   that is not available yet.
+  After 10 seconds without a valid zone packet, the bar replaces ping, loss and jitter with **No reply** and
+  the elapsed seconds. The warning turns red at 30 seconds. From 60 seconds it also counts down to the session's
+  idle timeout (normally 180 seconds), unless disabled or a negotiated resume is underway.
+  A valid packet, including a keepalive, clears the warning on the next half-second sample. Selected FPS and
+  frame time readings stay visible. Hailstone uses these thresholds only for display. The
+  [session](protocol/session.md) still decides when to disconnect.
 - **ActionsWindow**: tabs, reflowing tiles; a tile dragged to a bar gives its hot button.
 - **BandolierWnd**, **PotionBeltWnd** and **AuraWindow** (frames).
 - **BlockedBuffWnd** and **BlockedPetBuffWnd**.
@@ -1701,7 +1709,10 @@ when they arrive. The player can type a name while waiting. Create requires 4 to
     exists, but not in the first-start setup; by default it stands in the middle of the window's height like character
     select (`LS.LOOK cardHeight`), panels beside it stay at the top. The list's classes take their class colours, and while the scene is drawn
     the Hailstone crest stands at the bottom right, unless it would touch a card (`ui/modern/lib/login_scene.lua`). A
-    character without a saved look gets a line of text over the login picture.
+    character without a saved look gets a line of text over the login picture. On a normal start with a saved asset
+    folder and look, the scene is prepared while the window is being made and the window stays hidden until the
+    first frame with the scene and the interface over it (at most 1.25 s; not on Wayland); test/screenshot/first-start/box starts
+    show the login screen at once (docs/graphics.md "Login screen scene").
     The view's fields and `sceneArea` are in ui-api.md "Login screen scene", the scene in graphics.md "Login screen
     scene". With the option on, in an interface that has the scene (one that calls `sceneArea`; the Gamepad pack does
     not), Play shows the client's loading screen while the login runs, and `hs.LoginScreen` and `hs.ServerSelect` are

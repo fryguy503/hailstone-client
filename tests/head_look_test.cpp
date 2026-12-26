@@ -8,6 +8,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include "assets/animation_packs.h"
 #include "game/spell_book.h"
 #include "game/world_state.h"
 #include "render/actor_animate.h"
@@ -329,8 +330,11 @@ TEST_CASE("Head tracking: a WLD model turns its <code>HEHEAD_TRACK or <code>HE_T
 
     // ...as the model stands (P01), not as its rest pose lies: an EQG model's rest pose may lie on its side.
     auto lying = luclin_model();
-    lying.clips[""].tracks[0][0].translation = {0, 0, -3};
-    lying.clips[""].tracks[0][0].rotation = glm::angleAxis(90.0f * kDeg, glm::vec3(1, 0, 0));
+    assets::BonePose sunk;
+    sunk.translation = {0, 0, -3};
+    sunk.rotation = glm::angleAxis(90.0f * kDeg, glm::vec3(1, 0, 0));
+    lying.clips[""].tracks[0] = {sunk};
+    CHECK(origin_of(rest_pose(lying)[3]).z < 0.0f);
     HeadLookState stood;
     CHECK(prepare_head_look(stood, lying));
     check_near(stood.head_rest, {0, 0, 3.5f});
@@ -394,14 +398,15 @@ TEST_CASE("Head tracking: an EQG HEAD_NECK chain (a dragon's) spreads the neck's
     m.bone_names[3] = "SPINE_SPINE01";
     CHECK(head_look_neck_chain(m, 4) == 1);
     m.parents[7] = 4;
+    const auto one = m; // (a model of its own: `m` was prepared above, and a built model's bones do not change)
     HeadLookState bat;
-    REQUIRE(prepare_head_look(bat, m));
+    REQUIRE(prepare_head_look(bat, one));
     CHECK(bat.neck == 4);
     CHECK(bat.neck_chain == 1);
     world = rest_pose(m);
     const auto bat_rest = world;
     bat.yaw = 90.0f * kDeg;
-    apply_head_look(m, head_look_pose(bat), world);
+    apply_head_look(one, head_look_pose(bat), world);
     CHECK(world[7] == bat_rest[7]);
 }
 
@@ -664,104 +669,105 @@ TEST_CASE("Head tracking: the sight line is cast again for someone new at once, 
     clear = false;
     CHECK_FALSE(head_look_in_sight(st, 6, {}, {}, 0.01f, targets));
     CHECK(casts == 3);
+    // A first wait of its own, then kSightEvery again: spawns that began together do not go on casting together.
+    HeadLookState early;
+    casts = 0;
+    head_look_in_sight(early, 5, {}, {}, 0.01f, targets, 0.02f);
+    CHECK(casts == 1);
+    head_look_in_sight(early, 5, {}, {}, 0.03f, targets, 0.02f);
+    CHECK(casts == 2);
+    head_look_in_sight(early, 5, {}, {}, 0.03f, targets, 0.02f);
+    CHECK(casts == 2);
+    for (std::uint32_t id = 0; id < 16; ++id) {
+        CHECK(head_look_first_wait(id) > 0.0f);
+        CHECK(head_look_first_wait(id) <= lim::kSightEvery);
+    }
+    CHECK(head_look_first_wait(1) != head_look_first_wait(2));
 }
 
-TEST_CASE("Head tracking: an NPC looks at the nearest player character close in front of it, and keeps them") {
+TEST_CASE("Head tracking: the NPCs near the player are taken up within kNearRange and kept within kNearKeep") {
+    using Ids = std::vector<std::uint32_t>;
     game::WorldState w;
     w.player_id = 1;
-    auto& npc = add_spawn(w, 10, {0, 0, 0});
-    npc.is_npc = true;
-    add_spawn(w, 1, {10, 0, 0});              // a player character in front, near
-    add_spawn(w, 2, {12, 2, 0});              // another, a little further
-    add_spawn(w, 3, {5, 1, 0}).is_npc = true; // an NPC: never looked at
-    const glm::vec3 front(1, 0, 0);
-    auto turned = [](float degrees, float d) { return d * at_yaw(degrees); };
-
-    HeadLookState st;
-    CHECK(head_near_at(st, 10, w, front) == 1);
-    CHECK(st.near_at == 1);
-    // Past kNearRange but within kNearKeep: still the one it looks at, though another is nearer now.
-    w.spawns.at(1).position = {16, 0, 0};
-    CHECK(head_near_at(st, 10, w, front) == 1);
-    // Past kNearKeep: the nearest within reach instead.
-    w.spawns.at(1).position = {20, 0, 0};
-    CHECK(head_near_at(st, 10, w, front) == 2);
-    // Round past kMaxYaw but within kReleaseYaw: kept; past kReleaseYaw: let go.
-    w.spawns.at(2).position = turned(62.0f, 10.0f);
-    CHECK(head_near_at(st, 10, w, front) == 2);
-    w.spawns.at(2).position = turned(75.0f, 10.0f);
-    CHECK(head_near_at(st, 10, w, front) == 0);
-    // Not taken up past kMaxYaw.
-    w.spawns.at(2).position = turned(62.0f, 10.0f);
-    CHECK(head_near_at(st, 10, w, front) == 0);
-    w.spawns.at(2).position = turned(45.0f, 10.0f);
-    CHECK(head_near_at(st, 10, w, front) == 2);
-    // Dead: let go.
-    w.spawns.at(2).is_corpse = true;
-    CHECK(head_near_at(st, 10, w, front) == 0);
-    w.spawns.at(2).is_corpse = false;
-
-    auto looks = [&](std::uint32_t id, const glm::vec3& facing) {
-        HeadLookState s;
-        return head_near_at(s, id, w, facing);
+    add_spawn(w, 1, {0, 0, 0});
+    add_spawn(w, 12, {10, 0, 0}).is_npc = true;
+    add_spawn(w, 11, {0, 14, 0}).is_npc = true;
+    add_spawn(w, 13, {16, 0, 0}).is_npc = true; // within kNearKeep alone: not taken up
+    add_spawn(w, 14, {500, 0, 0}).is_npc = true;
+    add_spawn(w, 2, {5, 0, 0});                 // another player character: never
+    HeadLookNear near;
+    const auto look = [&] {
+        near.update(w, lim::kNearEvery, nullptr);
+        return near.npcs();
     };
-    CHECK(looks(10, front) == 2);
-    // Facing away from everyone: nobody.
-    CHECK(looks(10, {-1, 0, 0}) == 0);
-    // Aggressive, or not an NPC: nobody.
-    npc.player_state = 0x8;
-    CHECK(looks(10, front) == 0);
-    npc.player_state = 0;
-    npc.is_npc = false;
-    CHECK(looks(10, front) == 0);
-    npc.is_npc = true;
-    // Nobody within kNearRange.
-    w.spawns.at(2).position = {16, 0, 0};
-    CHECK(looks(10, front) == 0);
-    // A state that was looking lets go once the NPC turns aggressive.
-    w.spawns.at(2).position = {10, 0, 0};
-    HeadLookState s;
-    CHECK(head_near_at(s, 10, w, front) == 2);
-    npc.player_state = 0x4;
-    CHECK(head_near_at(s, 10, w, front) == 0);
-    CHECK(s.near_at == 0);
+    CHECK(look() == Ids{11, 12}); // in id order
+
+    // Kept past kNearRange, let go past kNearKeep, and not taken up again between the two.
+    w.spawns.at(12).position = {17, 0, 0};
+    CHECK(look() == Ids{11, 12});
+    w.spawns.at(12).position = {19, 0, 0};
+    CHECK(look() == Ids{11});
+    w.spawns.at(12).position = {17, 0, 0};
+    CHECK(look() == Ids{11});
+    w.spawns.at(12).position = {15, 0, 0};
+    CHECK(look() == Ids{11, 12});
+
+    // Dead or aggressive: let go.
+    w.spawns.at(11).is_corpse = true;
+    w.spawns.at(12).player_state = 0x4;
+    CHECK(look().empty());
+    w.spawns.at(11).is_corpse = false;
+    w.spawns.at(12).player_state = 0;
+    CHECK(look() == Ids{11, 12});
+    // The player dead, or gone: none.
+    w.spawns.at(1).is_corpse = true;
+    CHECK(look().empty());
+    w.spawns.at(1).is_corpse = false;
+    CHECK(look() == Ids{11, 12});
+    w.player_id = 99;
+    CHECK(look().empty());
 }
 
-TEST_CASE("Head tracking: an NPC looking at another player character turns to the player who comes near, and back") {
+TEST_CASE("Head tracking: the NPCs near the player are looked for every kNearEvery, not each frame") {
     game::WorldState w;
     w.player_id = 1;
-    auto& npc = add_spawn(w, 10, {0, 0, 0});
-    npc.is_npc = true;
-    add_spawn(w, 2, {6, 0, 0});  // another player character, near
-    add_spawn(w, 1, {40, 0, 0}); // the player, far off
-    const glm::vec3 front(1, 0, 0);
-
-    HeadLookState st;
-    CHECK(head_near_at(st, 10, w, front) == 2);
-    // The player comes within reach, further than the other: the NPC turns to them.
-    w.spawns.at(1).position = {12, 3, 0};
-    CHECK(head_near_at(st, 10, w, front) == 1);
-    // Kept past kNearRange while within kNearKeep, though the other is nearer.
-    w.spawns.at(1).position = {17, 0, 0};
-    CHECK(head_near_at(st, 10, w, front) == 1);
-    // Gone past kNearKeep: back to the other.
-    w.spawns.at(1).position = {25, 0, 0};
-    CHECK(head_near_at(st, 10, w, front) == 2);
-    // Within kNearKeep but not kNearRange: not taken up again.
-    w.spawns.at(1).position = {17, 0, 0};
-    CHECK(head_near_at(st, 10, w, front) == 2);
-    // Round past kMaxYaw: not taken up either, though near.
-    w.spawns.at(1).position = 10.0f * at_yaw(62.0f);
-    CHECK(head_near_at(st, 10, w, front) == 2);
+    add_spawn(w, 1, {0, 0, 0});
+    add_spawn(w, 10, {10, 0, 0}).is_npc = true;
+    int asked = 0;
+    bool unseen = false;
+    const auto invisible = [&](std::uint32_t id) {
+        CHECK(id == 1); // the player alone
+        ++asked;
+        return unseen;
+    };
+    HeadLookNear near;
+    near.update(w, 0.01f, invisible); // the first frame at once
+    CHECK(near.npcs().size() == 1);
+    CHECK(asked == 1);
+    // Walked off: the last answer until kNearEvery has passed.
+    w.spawns.at(10).position = {100, 0, 0};
+    near.update(w, 0.05f, invisible);
+    CHECK(near.npcs().size() == 1);
+    CHECK(asked == 1);
+    near.update(w, 0.06f, invisible);
+    CHECK(near.npcs().empty());
+    CHECK(asked == 1); // nobody near: the player's invisibility is not asked
+    // Cleared (a zone left, the option off): looked for at once again.
+    w.spawns.at(10).position = {10, 0, 0};
+    near.clear();
+    near.update(w, 0.01f, invisible);
+    CHECK(near.npcs().size() == 1);
+    // The player invisible: none.
+    unseen = true;
+    near.update(w, 0.11f, invisible);
+    CHECK(near.npcs().empty());
 }
 
 TEST_CASE("Head tracking: no NPC looks at someone invisible") {
     game::WorldState w;
     w.player_id = 1;
     add_spawn(w, 1, {8, 0, 0});  // the player
-    add_spawn(w, 2, {10, 1, 0}); // another player character, a little further
-    auto& npc = add_spawn(w, 10, {0, 0, 0});
-    npc.is_npc = true;
+    add_spawn(w, 10, {0, 0, 0}).is_npc = true;
     auto& pet = add_spawn(w, 20, {0, -5, 0});
     pet.is_npc = true;
     pet.pet_owner_id = 1;
@@ -770,28 +776,27 @@ TEST_CASE("Head tracking: no NPC looks at someone invisible") {
     std::set<std::uint32_t> unseen;
     HeadLookTargets targets;
     targets.enabled = true;
-    targets.npcs = true;
     targets.pet = 20;
     targets.pet_target = 30;
     targets.invisible = [&](std::uint32_t id) { return unseen.contains(id); };
-    const glm::vec3 front(1, 0, 0);
+    HeadLookNear near;
+    const auto look = [&] {
+        near.update(w, lim::kNearEvery, targets.invisible);
+        targets.near_npcs = near.npcs();
+        return head_near_at(10, w, targets);
+    };
 
     // Seen: the target looks back at the player, an NPC near them at them.
     w.target_id = 10;
     CHECK(head_look_at(10, w, targets) == 1);
-    HeadLookState st;
-    CHECK(head_near_at(st, 10, w, front, targets) == 1);
-
-    // The player invisible: the target does not look back, and the NPC near them looks at the other instead.
+    CHECK(look() == 1);
+    // The player invisible: neither does.
     unseen = {1};
     CHECK(head_look_at(10, w, targets) == 0);
-    CHECK(head_near_at(st, 10, w, front, targets) == 2);
-    // Both invisible: nobody.
-    unseen = {1, 2};
-    CHECK(head_near_at(st, 10, w, front, targets) == 0);
-    // Seen again: the player, first.
+    CHECK(look() == 0);
+    // Seen again.
     unseen.clear();
-    CHECK(head_near_at(st, 10, w, front, targets) == 1);
+    CHECK(look() == 1);
 
     // The pet (an NPC) does not look at an invisible target; the player still looks at theirs.
     unseen = {30};
@@ -816,8 +821,8 @@ TEST_CASE("Head tracking: an NPC in combat looks only at its own target") {
     w.target_id = 10;
     HeadLookTargets targets;
     targets.enabled = true;
-    targets.npcs = true;
-    const glm::vec3 front(1, 0, 0);
+    // Both found near the player before they turned aggressive: they let go at once, not at the next look for them.
+    targets.near_npcs = {10, 11};
 
     // The player's target: its own target when the server says whom (OP_TargetHoTT), the player when that is them
     // (a giant looks down at them)...
@@ -825,20 +830,25 @@ TEST_CASE("Head tracking: an NPC in combat looks only at its own target") {
     CHECK(head_look_at(10, w, targets) == 5);
     targets.target_of_target = 1;
     CHECK(head_look_at(10, w, targets) == 1);
-    // ...else nobody: not the player, and not the nearest player character either.
+    // ...else nobody: not the player, though near.
     targets.target_of_target = 0;
     CHECK(head_look_at(10, w, targets) == 0);
-    HeadLookState st;
-    CHECK(head_near_at(st, 10, w, front) == 0);
+    CHECK(head_near_at(10, w, targets) == 0);
     // Another NPC in combat: whom it fights is not known, so it looks at nobody, though the player is near.
     CHECK(head_look_at(11, w, targets) == 0);
-    HeadLookState st2;
-    CHECK(head_near_at(st2, 11, w, front) == 0);
+    CHECK(head_near_at(11, w, targets) == 0);
     // Out of combat, with its target not known, the target looks at the player; the other NPC at the player near it.
     foe.player_state = 0;
     CHECK(head_look_at(10, w, targets) == 1);
     other.player_state = 0;
-    CHECK(head_near_at(st2, 11, w, front) == 1);
+    CHECK(head_near_at(11, w, targets) == 1);
+    // Not one that is not near, nor once either is dead.
+    CHECK(head_near_at(5, w, targets) == 0);
+    other.is_corpse = true;
+    CHECK(head_near_at(11, w, targets) == 0);
+    other.is_corpse = false;
+    w.spawns.at(1).is_corpse = true;
+    CHECK(head_near_at(11, w, targets) == 0);
 }
 
 TEST_CASE("Head tracking: animate_spawn turns an NPC's head toward a player close to it, as far as a target's") {
@@ -853,9 +863,12 @@ TEST_CASE("Head tracking: animate_spawn turns an NPC's head toward a player clos
     std::minstd_rand rng{1};
     HeadLookTargets targets;
     targets.enabled = true;
-    targets.npcs = true;
+    HeadLookNear near;
+    bool looks = true; // display.npc_looks
 
     auto step = [&](SpawnAnimation& state, bool fresh) {
+        near.update(world, 1.0f / 60.0f, nullptr);
+        targets.near_npcs = looks ? near.npcs() : std::vector<std::uint32_t>{};
         SpawnAnimationStep in;
         in.id = 10;
         in.spawn = &world.spawns.at(10);
@@ -894,32 +907,106 @@ TEST_CASE("Head tracking: animate_spawn turns an NPC's head toward a player clos
     CHECK_FALSE(a.look.active());
     // Off: nobody looked at.
     put(40.0f, 10.0f);
-    targets.npcs = false;
+    looks = false;
     frames(state, a);
     CHECK_FALSE(a.look.active());
+    looks = true;
+
+    // Let go mid-turn, the head eases back ahead rather than stopping there, and then rests at exactly none.
+    put(40.0f, 10.0f);
+    frames(state, a);
+    const float turned = a.look.yaw;
+    looks = false;
+    a = step(state, false);
+    CHECK(a.look.active());
+    CHECK(a.look.yaw <= turned);
+    frames(state, a);
+    CHECK_FALSE(a.look.active());
+    CHECK(head_look_idle(state.look));
+    looks = true;
+
+    // Behind it: near, but no sight line is cast for one outside the cone.
+    int casts = 0;
+    targets.in_sight = [&](const glm::vec3&, const glm::vec3&) {
+        ++casts;
+        return true;
+    };
+    put(120.0f, 10.0f);
+    frames(state, a);
+    CHECK_FALSE(a.look.active());
+    CHECK(casts == 0);
+    put(40.0f, 10.0f);
+    frames(state, a);
+    CHECK(a.look.active());
+    CHECK(casts > 0);
 }
 
-TEST_CASE("Head tracking: an NPC searches the gathered player characters, and finds whom a search of the zone does") {
-    game::WorldState w;
-    w.player_id = 1;
-    add_spawn(w, 10, {0, 0, 0}).is_npc = true;
-    add_spawn(w, 1, {40, 0, 0});              // the player, far off
-    add_spawn(w, 2, {12, 0, 0});
-    add_spawn(w, 3, {8, 0, 0});
-    add_spawn(w, 4, {5, 0, 0}).is_npc = true; // an NPC
-    add_spawn(w, 5, {6, 0, 0}).is_corpse = true;
-    const glm::vec3 front(1, 0, 0);
-
-    auto ids = head_look_players(w);
-    CHECK(std::set<std::uint32_t>(ids.begin(), ids.end()) == std::set<std::uint32_t>{1, 2, 3});
-
+TEST_CASE("Head tracking: a spawn with nobody to look at does nothing, its model not even prepared") {
+    const auto model = luclin_model();
+    game::WorldState world;
+    world.player_id = 1;
+    add_spawn(world, 1, {0, 0, 0});
+    add_spawn(world, 10, {500, 0, 0}).is_npc = true;
+    PlayerMotion player;
+    std::minstd_rand rng{1};
     HeadLookTargets targets;
-    HeadLookState zone, listed;
-    CHECK(head_near_at(zone, 10, w, front, targets) == 3);
-    targets.players = ids;
-    CHECK(head_near_at(listed, 10, w, front, targets) == 3);
-    // Only those gathered are searched; one gone from the zone since is passed over.
-    targets.players = std::vector<std::uint32_t>{2, 99};
-    HeadLookState only;
-    CHECK(head_near_at(only, 10, w, front, targets) == 2);
+    targets.enabled = true;
+    SpawnAnimation state;
+    SpawnAnimationStep in;
+    in.id = 10;
+    in.spawn = &world.spawns.at(10);
+    in.world = &world;
+    in.player = &player;
+    in.model = &model;
+    in.position = in.spawn->position;
+    in.fresh = true;
+    in.dt = 1.0f / 60.0f;
+    in.now_ms = 1000;
+    in.rng = &rng;
+    in.look_targets = &targets;
+    CHECK_FALSE(animate_spawn(state, in).look.active());
+    CHECK(state.look.model == nullptr);
+}
+
+TEST_CASE("Head tracking: a model's rig is shared by its spawns, and made again when its clips change") {
+    auto model = luclin_model();
+    HeadLookState a, b;
+    REQUIRE(prepare_head_look(a, model));
+    REQUIRE(prepare_head_look(b, model));
+    CHECK(a.rig == b.rig);
+    CHECK(a.rig->turned == std::vector<std::uint32_t>{3, 5}); // the head and the nose
+    check_near(a.head_rest, {0, 0, 3.5f});
+
+    // A pack reload changes the clip it stands in, in place (assets::merge_pack_reload): measured again, the turn kept.
+    a.yaw = 0.5f;
+    auto fresh = model;
+    fresh.clips["P01"].from_pack = true;
+    assets::BonePose raised;
+    raised.translation = {0, 0, 4};
+    fresh.clips["P01"].tracks[1] = {raised}; // (a track's [] gives a copy of the key)
+    assets::merge_pack_reload(model, std::move(fresh));
+    REQUIRE(prepare_head_look(a, model));
+    check_near(a.head_rest, {0, 0, 5.5f});
+    CHECK(a.yaw == 0.5f);
+    CHECK(a.rig != b.rig);
+    REQUIRE(prepare_head_look(b, model));
+    CHECK(a.rig == b.rig);
+
+    // Another model, with the same bones: a rig of its own, from ahead.
+    const auto other = luclin_model();
+    REQUIRE(prepare_head_look(a, other));
+    CHECK(a.rig != b.rig);
+    CHECK(a.yaw == 0.0f);
+    check_near(a.head_rest, {0, 0, 3.5f});
+
+    // A turn with the rig poses as one that finds the bones itself.
+    a.yaw = 40.0f * kDeg;
+    a.pitch = 10.0f * kDeg;
+    HeadLook look = head_look_pose(a);
+    REQUIRE(look.rig);
+    auto with = rest_pose(other), without = with;
+    apply_head_look(other, look, with);
+    look.rig = nullptr;
+    apply_head_look(other, look, without);
+    CHECK(with == without);
 }

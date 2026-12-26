@@ -79,9 +79,11 @@ class ParseTests(unittest.TestCase):
             with zipfile.ZipFile(z, "w") as f:
                 f.writestr("summary.md", "x")
                 f.writestr("crash/crash-20261126-101500.txt", SAMPLE)
+                f.writestr("crash/20261126-101500-4242_Bob_server-crash.txt", SAMPLE)
                 f.writestr("logs/hailstone.log", "y")
             found = symbolize_crash.reports(z)
-            self.assertEqual([n for n, _ in found], ["crash/crash-20261126-101500.txt"])
+            self.assertEqual([n for n, _ in found], ["crash/crash-20261126-101500.txt",  # 0.7.8 and before
+                                                   "crash/20261126-101500-4242_Bob_server-crash.txt"])
             self.assertEqual(found[0][1], SAMPLE)
 
 

@@ -1609,13 +1609,30 @@ int GemOverlay(lua_State* L) {
     return 5;
 }
 
+// Add spell metadata to the same reusable record, including zeroes for a slot that just emptied.
+void set_gem_spell_fields(lua_State* L, const Child& c) {
+    lua_pushinteger(L, c.gem_spell_id);
+    lua_setfield(L, -2, "spellId");
+    lua_pushinteger(L, c.gem_icon);
+    lua_setfield(L, -2, "icon");
+    lua_pushinteger(L, c.gem_target_color & 0xffffffu);
+    lua_setfield(L, -2, "targetColor");
+    lua_pushboolean(L, c.gem_beneficial);
+    lua_setfield(L, -2, "beneficial");
+    lua_pushboolean(L, c.gem_area);
+    lua_setfield(L, -2, "area");
+    lua_pushinteger(L, c.gem_overlay ? static_cast<lua_Integer>(c.cool_down_duration) : 0);
+    lua_setfield(L, -2, "duration");
+}
+
 // info = hs.GemInfo(name, child [, into [, y0, y1]])   -- a spell gem's looks in one call, as hs.ChildShown,
 // hs.ChildTooltip, hs.ChildArt(name, child, "spellicon"), hs.GemTint and hs.GemOverlay give them (each of those works
 // the child out again): the table `into` (kept by the caller from frame to frame) filled, or a new one. Fields: shown
 // (as hs.ChildShown), tooltip, tex, u0, v0, u1, v1 (hs.ChildArt's results, nil past the first when it gives one),
 // tintR, tintG, tintB, tintA (hs.GemTint's), overlay (the cool-down rectangle's fraction, nil while idle) and with it
-// coolR, coolG, coolB, coolA (its colour) and, given y0 and y1, top (hs.GemOverlay's). left is the cool-down's
-// remaining milliseconds, or 0 while idle.
+// coolR, coolG, coolB, coolA (its colour) and, given y0 and y1, top (hs.GemOverlay's). left and duration are
+// remaining and total milliseconds, 0 while idle. spellId, icon, beneficial, area and targetColor (undimmed RGB)
+// describe the memorized spell even when there are no textures.
 int GemInfo(lua_State* L) {
     auto& m = Impl::of(L);
     const bool span = lua_isnumber(L, 4) && lua_isnumber(L, 5);
@@ -1628,13 +1645,14 @@ int GemInfo(lua_State* L) {
     plugin::LuaScratch<Child> box(L);
     Child& c = *box;
     if (w) w->child(m.host, id, c);
-    record::push(L, 3, 17);
+    record::push(L, 3, 24);
     if (c.shown) lua_pushboolean(L, *c.shown);
     else lua_pushnil(L);
     lua_setfield(L, -2, "shown");
     plugin::set_string_field(L, "tooltip", c.tooltip ? c.tooltip->c_str() : ""); // (no new string while unchanged)
     lua_pushinteger(L, c.gem_overlay ? static_cast<lua_Integer>(c.cool_down_left) : 0);
     lua_setfield(L, -2, "left");
+    set_gem_spell_fields(L, c);
     if (c.gem_overlay) ui::lua::paint::note(ui::lua::paint::kVolatile, "GemInfo recast"); // a recast's shading moves with the clock
     set_art_fields(L, push_art(m, L, c.spellicon));
     const std::array<float, 4> t = c.gem_tint.value_or(std::array<float, 4>{1, 1, 1, 1});
@@ -4391,7 +4409,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
         "CompareSlotItem", "CompassMarkers", "CompassStrips", "CurrentSocial", "Disciplines", "DisplayItemData",
         "DisplaySpellId", "DrawAtlas", "DrawMap", "DrawZoneMap", "ExtensionDrawSection", "ExtensionHasContent",
         "ExtensionIsRegistered", "ExtensionListActions", "ExtensionPoints", "FindCategories", "FindCurrentTargetPath",
-        "FindNpcs", "FindPathShown", "FreeSocial",
+        "FindNpcs", "FindPathShown", "FreeSocial", "GetNetworkSilenceMs",
         "GetNetworkStats", "HotBarActionSpec", "IconSelectionIcon", "IconSelectionIcons", "ItemDisplayCanTransfer",
         "ItemStats", "LuaComplete", "LuaSocial", "LuaSocialExport", "LuaSocialFace", "LuaSocialImport",
         "LuaSocialRules", "MapNpcAt", "NameplateMeasureText", "PluginHasFunction", "PluginMenu",

@@ -616,6 +616,9 @@ struct CharacterModel {
     std::array<glm::vec3, 3> grip_places{};
     HandGrips grips{};
     MeshSerial serial; // tells this model from one later made at its address (SpellPoints keys by it)
+    // Grows when a pack reload changes the clips of this built model in place (assets::merge_pack_reload), so what was
+    // measured from a clip is measured again (render::HeadLookRig).
+    std::uint32_t clip_revision = 0;
 
     const AnimationClip* clip(std::string_view code) const;
     // The clip a spawn plays for `code`, `holding` when PlayerClient_UpdateHoldingAnimation gives it a column other

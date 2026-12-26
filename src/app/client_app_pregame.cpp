@@ -42,16 +42,7 @@ game::Spawn* ClientApp::model_player() {
 }
 
 std::vector<std::string> ClientApp::pre_game_scene_zones() const {
-    // display.select_scene (assets/client_scene.h), a change: a scene of select-scenes/ (an add-on's or the player's),
-    // else Hailstone's own, else the original's; the next one when a scene is missing or does not load.
-    const std::string choice = config_.get_string("display.select_scene", "");
-    // One switched off in Add-ons is left out.
-    const auto names = select_scene_choices();
-    if (addon_switches_.off(AddonKind::Scene, choice))
-        log::info("character select: the scene \"{}\" is switched off in Add-ons", choice);
-    else if (assets::select_scene_choice(choice, names) < 0)
-        log::warn("character select: no scene \"{}\" in {}", choice, path_utf8(platform::select_scenes_dir()));
-    return assets::select_scene_zones(choice, names, assets::has_select_scene(), kCharSelectZone);
+    return login_scene_zones(config_, addon_switches_);
 }
 
 void ClientApp::load_pre_game_scene(const std::vector<std::string>& zones) {
@@ -257,6 +248,7 @@ void ClientApp::update_pre_game(float dt) {
         update_login_scene();
         return;
     }
+    release_login_hold(LoginHoldRelease::LeftLogin);
     // Leaving the login screen: its scene (or preparing jobs) goes with it. A real zone ahead is not its own.
     drop_login_scene();
     login_view_.scene = false;

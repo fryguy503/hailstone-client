@@ -32,6 +32,7 @@ struct ZoneGpuVertex {
     std::uint32_t color;
     glm::vec2 uv2;
     std::uint32_t color2;
+    // Below: the calm distance beside SMAA lowers a w of -1 to -4 or less (render/far_reach.h).
     glm::vec4 light_or_sway{0, 0, 0, -1}; // w < 0 for light, detail bounds or motion node. A plant's flutter is nonnegative.
     std::uint32_t tangent = 0;
 

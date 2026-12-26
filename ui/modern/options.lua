@@ -646,7 +646,7 @@ local function displayTab()
     check("item_compare", "Compare Items",
       "Hailstone: an item's tooltip and its details show what wearing it instead of what you wear would change: your HP, mana, AC, stats and resists as the game works them out, caps included.")
     check("login_character", "Character on Login Screen",
-      "Show your picked character behind the login card. Takes extra loading time and power.")
+      "Show your picked character behind the login card from the start. Takes extra work when Hailstone starts and more power.")
     check("item_compare_verdict", "Upgrade Verdict",
       "Hailstone: the comparison also says Upgrade, Downgrade or Mixed, weighing the changes by what matters for your class. It is a guide: the numbers are always shown.")
     check("item_show_id", "Show Item ID",
@@ -1059,7 +1059,8 @@ local function graphicsTab()
     combo("msaa", "Anti-aliasing", { "Off", "2x MSAA", "4x MSAA", "SMAA" },
       "MSAA smooths edges by drawing extra samples of every pixel; it takes effect with Apply or the next time the game starts. "
         .. "SMAA smooths the edges it finds in the finished picture: much cheaper, but it can miss very thin lines "
-        .. "and texture detail. Switching between Off and SMAA applies at once.")
+        .. "and texture detail. With modern lighting (Vulkan) it also calms far buildings and ground while you move, for "
+        .. "a little more GPU time and graphics memory. Switching between Off and SMAA applies at once.")
     if aaNeedsRestart(API.settings.Option("msaa")) then
       applyNote("anti-aliasing")
     end
@@ -1258,8 +1259,8 @@ local function graphicsTab()
     check("head_tracking", "Head Tracking",
       "Characters and creatures turn their heads toward whom they look at: you at your target, your target at its "
         .. "target (or at you), your pet at its target.")
-    check("npc_looks", "NPCs Look at Players",
-      "With Head Tracking on, NPCs that are not fighting look at the nearest player standing close in front of them.")
+    check("npc_looks", "NPCs Look at You",
+      "With Head Tracking on, NPCs that are not fighting look at you when you stand close in front of them.")
   end)
   -- The scene behind character select (display.select_scene): Hailstone's, the original's, then each of select-scenes/.
   local scene = API.settings.Option("select_scene")

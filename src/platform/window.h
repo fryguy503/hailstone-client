@@ -38,6 +38,7 @@ struct WindowDesc {
     bool pad_input_in_background = false;
     // Render probes can own a Vulkan surface without showing or activating a desktop window.
     bool hidden = false;
+    bool hidden_until_shown = false; // hidden until show(), where can_draw_hidden() lets it; else shown at once
     // A box set's other windows open without taking the focus from the window being played, and may start
     // minimized.
     bool activate = true;
@@ -59,6 +60,9 @@ struct DisplayMode {
 // system rounds the points to whole ones, so up to a point's worth of pixels may be missing (2844 x 1.35 is 3839.4 of
 // 3840).
 bool is_desktop_pixels(DisplayMode size, DisplayMode desktop, float density);
+// Whether frames go on while a window is hidden with this SDL video driver. Not on Wayland: the compositor asks a
+// hidden window for no frames, so with vertical sync the driver keeps the caller waiting for the last one.
+bool can_draw_hidden(std::string_view video_driver);
 
 // Whether Fullscreen at `size` names no display mode and takes the desktop's, as Borderless does: on a scaled Wayland
 // desktop (`density` above 1), with no size chosen (0 x 0) or all of its pixels. SDL draws a named mode there at one
@@ -147,6 +151,10 @@ public:
 
     // Pumps OS events and refreshes input(). Returns false once the user asked to quit.
     bool poll_events();
+    bool hidden() const;
+    // Shows a window created hidden (WindowDesc::hidden, hidden_until_shown), keeping its place, size and maximized state. Does nothing
+    // for one already shown.
+    bool show();
     // The window's close button (Alt+F4, the title bar's X: WM_CLOSE in the original, which HandleWindowCloseRequest
     // @0x5f9660 answers). Held, a close no longer ends poll_events: take_close_request() reports it once, and the
     // owner decides (the client camps to the desktop in game). SDL_EVENT_QUIT (a signal, the OS logging out) still

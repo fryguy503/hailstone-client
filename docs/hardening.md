@@ -153,8 +153,8 @@ A file replaced by rename is picked up the next time the archive is opened (anot
 
 ## Crash reports from release builds
 
-A crash writes `logs/crash-<time>.txt`, and on Windows `crash-<time>.dmp` beside it (docs/layout.md "Crash
-reports"). Release and nightly builds ship no debug information, yet their reports can still name functions and
+A crash writes `logs/<log's name>-crash.txt`, and on Windows `<log's name>-crash.dmp` beside it (docs/layout.md
+"Crash reports"). Release and nightly builds ship no debug information, yet their reports can still name functions and
 source lines: the debug information is made at build time and kept aside, never shipped.
 
 ### What the build keeps
@@ -192,7 +192,7 @@ On Linux the report has a `build-id:` line, the program's GNU build ID (`platfor
 `stack:` of glibc's frames (`/opt/hailstone/hailstone(+0x1a2b3) [0x5555...]`).
 
 ```sh
-tools/symbolize_crash.py logs/crash-20261126-101500.txt --symbols release-symbols/
+tools/symbolize_crash.py logs/20261126-101500-4242-hailstone-crash.txt --symbols release-symbols/
 tools/symbolize_crash.py hailstone-crash-20261126-101503.zip --symbols ~/.cache/hailstone-nightly/symbols/
 tools/symbolize_crash.py crash.txt --debug-file build/symbols/hailstone.debug   # no build-id line, or a local build
 ```
@@ -200,7 +200,7 @@ tools/symbolize_crash.py crash.txt --debug-file build/symbols/hailstone.debug   
 It finds the `.debug` file whose build ID is the report's (searching the folder through), and names each frame of the
 client's binary with `llvm-symbolizer` (preferred: binutils' `addr2line` names an inlined function after its caller)
 or `addr2line`, the functions inlined into it beneath. Frames of other modules (libc, SDL, the driver, a plugin) are
-printed as they are. A bug report's zip is read as it is (its `crash/crash-*.txt`). A frame's address is a return
+printed as they are. A bug report's zip is read as it is (its `crash/*-crash.txt`). A frame's address is a return
 address, so the line looked up is the call's; the frame the signal interrupted (two after the handler's own) is
 looked up at the faulting instruction itself. The tool is tested by `tests/test_symbolize_crash.py` (CI's `ui-api`
 job), which also splits and symbolizes a small program when a C compiler and binutils are installed.
@@ -216,7 +216,7 @@ itself. Point its symbol path at the version's folder (`release-symbols/<version
 `hailstone.exe` and `hailstone.pdb`):
 
 - WinDbg: File > Open Crash Dump, then `.sympath+ <folder>`, `.reload`, `!analyze -v` and `k` for the stack.
-- cdb: `cdb -z crash-<time>.dmp -y <folder> -c "!analyze -v; k; q"`.
+- cdb: `cdb -z <log's name>-crash.dmp -y <folder> -c "!analyze -v; k; q"`.
 - Visual Studio: open the `.dmp`, then Debug with Native Only and give the folder when it asks for symbols.
 
 The dump holds no heap and only the pointers of the stacks (docs/layout.md "Crash reports"), so locals' values

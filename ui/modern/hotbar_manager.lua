@@ -5,6 +5,8 @@ local Tiles = dofile("lib/hotbar_tiles.lua")
 local Bindings = dofile("lib/hotbar_manager_bindings.lua")
 local Actions = dofile("lib/hotbar_manager_actions.lua")
 local WindowSettings = dofile("lib/managed_action_windows.lua")
+local SpellSettings = dofile("lib/spell_bar_settings.lua")
+local SpellEditor = dofile("lib/spell_bar_editor.lua")
 local Discipline = dofile("lib/discipline_window.lua")
 local ActionsWindow = dofile("lib/actions_window.lua")
 local hud = dofile("lib/hud.lua")
@@ -29,7 +31,7 @@ local previewState, previewGeometry, placementRect = {}, {}, {}
 local previewedPage
 local profileNames, profileOptions = nil, { "Modern default" }
 local lastSeen = {}
-local titleDrag
+local titleDrag, spellOwner
 local barNames = {}
 for i = 1, 10 do barNames[i] = "Hotbar " .. i end
 local managedEditors = {
@@ -133,6 +135,11 @@ local function option(label, key, object, values, width, s, change)
   local result = choose(key, indexOf(values, object[key]), values)
   if result then (change or update)(key, values[result]) end
 end
+
+local spellControls = {
+  button = button, toggle = toggle, slider = slider, option = option, fieldLabel = fieldLabel, choose = choose,
+  scale = hud.WindowScale,
+}
 
 local function pageOption(label, key, value, optional, width, s, change)
   fieldLabel(label, width, s)
@@ -397,7 +404,7 @@ local function navRow(label, selected, width, height)
 end
 
 local function drawSidebar(width, height, s)
-  local rowHeight = math.max(18 * s, math.min(24 * s, (height - 70 * s) / 14 - 2 * s))
+  local rowHeight = math.max(18 * s, math.min(24 * s, (height - 70 * s) / 15 - 2 * s))
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 9 * s, 15 * s)
   ui.PushStyleVar(ui.StyleVar.ItemSpacing, 3 * s, 2 * s)
   if ui.BeginChild("##hotbar-sidebar", width, height, true) then
@@ -425,6 +432,9 @@ local function drawSidebar(width, height, s)
     end
     if navRow("Actions", section == "actions", ui.GetContentRegionAvail(), rowHeight) then
       section, State.identify = "actions", nil
+    end
+    if navRow("Spell Bar", section == "spell", ui.GetContentRegionAvail(), rowHeight) then
+      section, State.identify = "spell", nil
     end
     ui.Separator()
     ui.TextDisabled("Manage")
@@ -515,7 +525,7 @@ end
 
 local function drawEditor(width, height, s)
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 14 * s, 8 * s)
-  if ui.BeginChild("##hotbar-editor", width, height, true) then
+  if ui.BeginChild(section == "spell" and "##spell-editor" or "##hotbar-editor", width, height, true) then
     local available = ui.GetContentRegionAvail()
     if section == "bar" then
       local bar = State.bar(State.selected)
@@ -578,6 +588,8 @@ local function drawEditor(width, height, s)
       ui.PopStyleVar()
       local _, previewRoom = ui.GetContentRegionAvail()
       drawPreview(bar, geometry, context, available, math.max(1, math.min(previewHeight, previewRoom)), s)
+    elseif section == "spell" then
+      SpellEditor.draw(available, s, spellControls)
     elseif managedEditors[section] then
       drawManagedEditor(managedEditors[section], available, s)
     else
@@ -597,13 +609,17 @@ local function close()
   Actions.revert()
   State.finish()
   WindowSettings.revert()
+  SpellSettings.revert()
+  SpellEditor.close()
   ActionsWindow.ResetPreview()
   API.windows.Show(WINDOW, false)
   closing, opened = false, false
-  titleDrag = nil
+  titleDrag, spellOwner = nil, nil
 end
 
-local function dirty() return State.dirty() or Bindings.dirty() or Actions.dirty() or WindowSettings.dirty() end
+local function dirty()
+  return State.dirty() or Bindings.dirty() or Actions.dirty() or WindowSettings.dirty() or SpellSettings.dirty()
+end
 
 local function applyActionsAndBindings()
   local valid, message = Actions.validate()
@@ -622,9 +638,19 @@ local function applyActionsAndBindings()
   return true
 end
 
+local function stageWindows(put)
+  local ok, message = WindowSettings.stage(put)
+  if not ok then return false, message end
+  return SpellSettings.stage(put)
+end
+
 local function apply()
-  local ok, error = State.apply(applyActionsAndBindings, WindowSettings.stage)
-  if ok then WindowSettings.commit() end
+  local ok, error = State.apply(applyActionsAndBindings, stageWindows)
+  if ok then
+    WindowSettings.commit()
+    SpellSettings.commit()
+    SpellEditor.showDraft()
+  end
   status = ok and "Changes applied." or (error or "Could not apply hotbar changes.")
   return ok
 end
@@ -635,6 +661,9 @@ local function footer(x, y, w, s)
   local staged = dirty()
   local text = closing and "Apply or discard your changes before closing." or status
   if staged and (text == "Changes applied." or text == "Changes reverted.") then text = "" end
+  if text == "" and section == "spell" then
+    text = staged and "Preview only · Unsaved changes" or "Preview only · Changes take effect when applied."
+  end
   if text == "" then text = staged and "Unapplied changes · Previewing live" or "Changes preview live before applying." end
   local controlsWidth = (closing and 280 or 171) * s
   ui.PushClipRect(x + 14 * s, y, x + w - controlsWidth - 11 * s, y + 45 * s, true)
@@ -654,6 +683,8 @@ local function footer(x, y, w, s)
       Actions.revert()
       State.revert()
       WindowSettings.revert()
+      SpellSettings.revert()
+      SpellEditor.showDraft()
       offsets, status = {}, "Changes reverted."
     end
     ui.SameLine()
@@ -667,16 +698,21 @@ local function clampPosition(x, y, w, h, io)
          math.floor(math.max(0, math.min(y, io.height - h)))
 end
 
-local function screenFrame(name, maxWidth, maxHeight, draw, positionKey)
+local function screenFrame(name, maxWidth, maxHeight, draw, positionKey, center)
   local io = ui.GetIO()
   local s = io.uiScale or 1
   local w = math.min(maxWidth * s, io.width - 24 * s)
   local h = math.min(maxHeight * s, io.height - 24 * s)
   local x = math.floor((io.width - w) / 2)
   local y = math.floor(math.max(8 * s, math.min(io.height * 0.092, io.height - h - 8 * s)))
+  if center then y = math.floor((io.height - h) / 2) end
   if positionKey then
     local savedX, savedY = ui.GetSetting(positionKey, ""):match("^(-?%d+),(-?%d+)$")
-    if savedX then x, y = clampPosition(tonumber(savedX), tonumber(savedY), w, h, io) end
+    if savedX then
+      local top = tonumber(savedY)
+      if center and top + h > io.height then top = y end
+      x, y = clampPosition(tonumber(savedX), top, w, h, io)
+    end
   end
   ui.SetNextWindowPos(x, y, ui.Cond.Always)
   ui.SetNextWindowSize(w, h, ui.Cond.Always)
@@ -854,9 +890,21 @@ ui.window("Hotbar Manager", function()
   if not opened then
     opened = true
     local testSection = ui.GetSetting("test.section." .. WINDOW)
-    section, tab, textKind = managedEditors[testSection] and testSection or "bar", 1, kinds[1]
+    section, tab, textKind = (managedEditors[testSection] or testSection == "spell") and testSection or "bar", 1, kinds[1]
+    if section == "spell" then SpellEditor.openTest() end
     status, profileName, selectedProfile, offsets = "", "", nil, {}
   end
+  if State.requestSpell then
+    section, State.identify, State.requestSpell = "spell", nil, nil
+  end
+  -- A direct character switch can skip the frame where InGame is false.
+  -- Never carry over a spell book snapshot or another character's favorites.
+  local owner = API.character and API.character.Name()
+  if owner and spellOwner and owner ~= spellOwner then
+    SpellSettings.revert()
+    SpellEditor.close()
+  end
+  if owner then spellOwner = owner end
   if State.mode == "bind" then
     Bindings.draw(leaveBindings)
   elseif State.mode == "place" then
@@ -864,6 +912,7 @@ ui.window("Hotbar Manager", function()
     local compact = io.width < 396 * (io.uiScale or 1)
     screenFrame("Place bars##hotbar-placement", 884, compact and 185 or 151, drawPlacement)
   else
-    screenFrame("Hotbar Manager##hotbar-manager", 884, 546, drawManager, POSITION)
+    local spell = section == "spell"
+    screenFrame("Hotbar Manager##hotbar-manager", 884, spell and 1097 or 546, drawManager, POSITION, spell)
   end
 end)

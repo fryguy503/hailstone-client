@@ -86,6 +86,8 @@ struct LoginSceneWish {
     bool on = false, idle = false, base_files = false, has_look = false, area = false, picked = false;
     // first_start or transient: the card stays in the middle for the setup steps and a test login.
     bool setup = false;
+    // The launch's first preparation: starts at once and without the script's free area (later changes wait).
+    bool startup = false;
     std::string server;
     std::string scene; // display.select_scene's raw value
 };
@@ -114,6 +116,8 @@ public:
     // login, and either the character has no saved look yet (the note stays) or the scene may load for this
     // (server, scene). Busy or not does not matter, so the card does not jump while a login runs.
     bool side(const LoginSceneWish& wish) const;
+    // The (server, scene) the scene last failed on is still the one asked for.
+    bool failed(const LoginSceneWish& wish) const;
     static bool note(const LoginSceneWish& wish);
 
 private:
@@ -128,6 +132,53 @@ private:
     double timer_since_ = 0.0;
     bool loading_ = false;
     int standing_losses_ = 0;
+};
+
+// Holding the login screen's first visible frame until its 3D scene is ready, bounded by a short timeout. The window
+// is created hidden for a normal start-up; it is shown at once when the scene is drawn or cannot come, or when this
+// gate releases the hold (option off, no saved look, setup/test start, failure, timeout, device loss).
+inline constexpr double kLoginHoldTimeoutSeconds = 1.25;
+
+// Whether a launch holds its first visible frame at all (the scene is prepared before the window is made).
+inline constexpr bool login_hold_start(bool normal_start, bool option_on, bool has_look, bool setup) {
+    return normal_start && option_on && has_look && !setup;
+}
+
+// Whether a frame shows the scene: drawn, and under an interface painted with the scene shown. The frame the scene
+// first stands in still has the login picture over it.
+inline constexpr bool login_scene_complete(bool in_ui, bool shown) { return in_ui && shown; }
+
+struct LoginHoldWish {
+    bool normal_start = false;
+    bool option_on = false;
+    bool has_look = false;
+    bool setup = false;
+    bool scene_shown = false;
+    bool scene_failed = false;
+    bool device_lost = false;
+};
+
+enum class LoginHoldRelease {
+    None,        // still holding
+    NotWanted,   // not a normal start, option off, no saved look or setup/test start
+    SceneShown,  // the first complete login frame has the scene
+    SceneFailed, // the scene cannot appear
+    DeviceLost,
+    Timeout,
+    LeftLogin,   // left the login screen while the hold was still on
+};
+
+class LoginHoldGate {
+public:
+    explicit LoginHoldGate(double timeout_seconds = kLoginHoldTimeoutSeconds) : timeout_(timeout_seconds) {}
+    void reset() { release_ = LoginHoldRelease::None; }
+    // `since_start`: seconds since the process started (or the hold began). True keeps the window hidden.
+    bool holding(const LoginHoldWish& wish, double since_start);
+    LoginHoldRelease release() const { return release_; }
+
+private:
+    double timeout_ = kLoginHoldTimeoutSeconds;
+    LoginHoldRelease release_ = LoginHoldRelease::None;
 };
 
 } // namespace hailstone::app

@@ -35,10 +35,7 @@ void ClientApp::face_degrees(double degrees) {
 }
 
 bool ClientApp::script_keypress(std::string_view command, int mode) {
-    std::string name(command);
-    for (char& c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    auto cmd = game::command_by_name(name);
-    if (!cmd) cmd = game::command_by_name("CMD_" + name);
+    const auto cmd = game::command_by_key_name(command);
     if (!cmd) return false;
     if (mode != 2) script_keys_.push_back({*cmd, true});
     if (mode == 2) script_keys_.push_back({*cmd, false});

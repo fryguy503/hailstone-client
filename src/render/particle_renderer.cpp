@@ -230,8 +230,9 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     // Set 1: the depth copy (modern only; the classic shader path does not read it).
     VkDescriptorSet sets[2] = {sets_[slot], vk_.shadow_set()};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
+    const float mark_cover = modern && vk_.far_steady() ? kParticleMarkCover : 0.0f;
     ParticlePush pc{view_proj, modern ? modern->screen : glm::vec4(0.0f),
-                    glm::vec4(modern ? 1.0f : 0.0f, scene_ ? 0.0f : 1.0f, modern ? modern->detail.y : 0.0f, 0.0f)};
+                    glm::vec4(modern ? 1.0f : 0.0f, scene_ ? 0.0f : 1.0f, modern ? modern->detail.y : 0.0f, mark_cover)};
     vkCmdPushConstants(cmd, layout_, kPushStages, 0, sizeof(pc), &pc);
     int bound = -2;
     for (const auto& b : batches) {
@@ -289,7 +290,8 @@ void ParticleRenderer::create_pipelines(const std::filesystem::path& shader_dir)
     ds.dynamicStateCount = 2;
     ds.pDynamicStates = dyn;
     VkPipelineRenderingCreateInfo ri = vk_.scene_rendering(scene_);
-    // Variants 0..1 classic (1 additive); 2 the modern stream: premultiplied (an additive particle gives alpha 0).
+    // Variants 0..1 classic (1 additive); 2 the modern stream: premultiplied (an additive particle gives alpha 0, or
+    // kParticleMarkCover with the calm distance on).
     // None writes depth.
     for (int variant = 0; variant < 3; ++variant) {
         const bool modern = variant == 2;
@@ -305,7 +307,8 @@ void ParticleRenderer::create_pipelines(const std::filesystem::path& shader_dir)
         ba.colorBlendOp = VK_BLEND_OP_ADD;
         // The scene's alpha is the AO's share (shaders/ao_share.glsl): alpha blended and premultiplied particles hide
         // that much of the AO behind them. Additive ones keep it: classic, its alpha is not what it covers; modern,
-        // they share the one premultiplied pipeline with an alpha of 0, so they cannot lower it. An offscreen preview
+        // they share the one premultiplied pipeline with an alpha of 0, so they do not lower it (with the calm distance
+        // on, by kParticleMarkCover alone, to take the mark). An offscreen preview
         // needs particle coverage in its transparent background so that ImGui composites the glow outside the item's
         // mesh too.
         ba.srcAlphaBlendFactor = scene_ ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;

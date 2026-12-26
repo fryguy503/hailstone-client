@@ -139,8 +139,10 @@ public:
     // `max_images`: the device's sampled image limit (VkContext::caps().max_sampled_images).
     // `gpu_mips`: the GPU may build opaque power-of-two colour chains (the device can blit an sRGB view and no shared
     // cache needs the CPU chain). `drop_empty_leaves`: for a scene of one sample a pixel (render/leaf_sheets.h).
+    // `far_reach`: for the calm distance beside SMAA (render/far_reach.h).
     static PreparedPtr prepare(const assets::Zone& zone, const ZoneRenderOptions& options, std::uint32_t max_images,
-                               ZoneStreamLimits limits = {}, bool gpu_mips = true, bool drop_empty_leaves = false);
+                               ZoneStreamLimits limits = {}, bool gpu_mips = true, bool drop_empty_leaves = false,
+                               bool far_reach = false);
     // What prepare() takes from the device, as values: read on the thread that owns the device, the build itself runs
     // on any. Data built with other values than the device's now must not become a renderer.
     struct DeviceInputs {
@@ -148,6 +150,8 @@ public:
         ZoneStreamLimits limits;
         bool gpu_mips = true;
         bool drop_empty_leaves = false;
+        // One sample and no temporal upscaler: SMAA and its calm distance can come on without a new zone.
+        bool far_reach = false;
         bool operator==(const DeviceInputs&) const = default;
     };
     static DeviceInputs device_inputs(VkContext& vk);
@@ -402,6 +406,9 @@ private:
     void create_descriptors();
     void write_texture_set(VkDescriptorSet set);
     void create_pipelines(const std::filesystem::path& shader_dir);
+    // Makes create_pipelines' again, but for the mirror's, where VkContext::far_steady has changed: SMAA is switched
+    // without a new zone. Before the frame's first draw.
+    void follow_far_steady();
     void create_shadow_pipeline(const std::filesystem::path& shader_dir);
     void create_shadow_pipeline(const std::filesystem::path& shader_dir, bool point);
     void create_underwater_pipeline(const std::filesystem::path& shader_dir);
@@ -441,6 +448,7 @@ private:
         glm::vec4 fog{0.0f}; // start, end, k (seconds of a_fTime), density
         glm::vec4 camera_pos{0.0f};
         SceneLighting lighting{}; // render/scene_lighting.h; the classic fields from set_scene_light
+        glm::vec4 far_jitter{0.0f}; // xy: VkContext::far_jitter; zone.vert's HAILSTONE_FAR_STEADY build reads it
     };
     SceneUniforms scene_{};
     // The wind's clock a frame ago (lighting.time.y, zone.vert's motion under the temporal upscaler): `wind_time_` is
@@ -575,6 +583,8 @@ private:
     // Points light_shade_sets_[slot] at this frame's zone light target; false where there is none. On the frame's
     // thread, before the slot's sets are bound.
     bool update_light_shade(std::uint32_t slot);
+    std::filesystem::path shader_dir_; // create_pipelines', for follow_far_steady
+    bool pipelines_steady_ = false;    // the pipelines are the steady_* builds (VkContext::far_steady)
     VkPipeline pipelines_[3]{};
     // The opaque pipeline without discard or sample mask output. With motion targets only the tile build has it.
     VkPipeline opaque_solid_pipeline_ = VK_NULL_HANDLE;

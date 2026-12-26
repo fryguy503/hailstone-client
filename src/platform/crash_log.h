@@ -1,8 +1,8 @@
 #pragma once
 
-// A short report when the client dies: logs/crash-<YYYYMMDD-HHMMSS>.txt (UTC) with the time, what happened and the
-// last log lines (log::copy_recent_lines). It is written on a fatal signal (SIGSEGV, SIGBUS, SIGFPE, SIGILL,
-// SIGABRT) on POSIX, on an unhandled structured exception on Windows (SetUnhandledExceptionFilter), and on an
+// A short report when the client dies: logs/<the run's log's name>-crash.txt, beside that log, with the time, what
+// happened and the last log lines (log::copy_recent_lines). It is written on a fatal signal (SIGSEGV, SIGBUS,
+// SIGFPE, SIGILL, SIGABRT) on POSIX, on an unhandled structured exception on Windows (SetUnhandledExceptionFilter), and on an
 // unhandled C++ exception (std::terminate) everywhere. The signal path allocates nothing and uses only
 // async-signal-safe calls (open, write, close, time), on its own stack so a stack overflow is reported too (on the
 // thread that installed the handlers, and on each thread that holds a CrashStack); after the report the signal's
@@ -34,7 +34,8 @@ private:
 
 // Only sets the folder, without the handlers (tests).
 void set_crash_report_dir(const std::filesystem::path& dir);
-// Reads log::file_path() again for the report's "log:" line, after the log moved to another file (log::switch_file).
+// Reads log::file_path() again for the report's name and its "log:" line, after the log moved to another file
+// (log::switch_run_log).
 // A crash while it runs reports the earlier file or the new one, never a mix of the two.
 void update_crash_log_path();
 // The file the report's "log:" line names now (tests).
@@ -43,8 +44,9 @@ const char* crash_log_path();
 bool write_crash_report(const char* what);
 
 // The pieces, async-signal-safe: they write into `out` (always NUL-terminated) and return the length.
-// "crash-YYYYMMDD-HHMMSS.txt" for `unix_seconds` (UTC).
-std::size_t format_crash_name(char* out, std::size_t size, std::int64_t unix_seconds);
+// The report's name when no log file is open to name it after: "YYYYMMDD-HHMMSS-<pid>-crash.txt" for `unix_seconds`
+// (UTC) and the process `pid`, so several clients (headless boxes) that die in the same second each keep theirs.
+std::size_t format_crash_name(char* out, std::size_t size, std::int64_t unix_seconds, std::uint64_t pid);
 // The report: a title, "build: <build>" (when not empty), "build-id: <build_id>" (when not empty), "time:
 // YYYY-MM-DD HH:MM:SS UTC", "what: <what>", "log: <log_path>" (when not empty) and "last log lines:" followed by
 // `recent`. write_crash_report then appends the stack ("stack:", one frame a line, glibc's backtrace) where the

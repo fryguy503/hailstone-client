@@ -599,6 +599,138 @@ TEST_CASE("spell book: dismounting cancels a queued spell set") {
     CHECK_FALSE(conn.spell_state().memorizing);
 }
 
+TEST_CASE("spell gems: a favorite opens the same memorize action, and occupied gems still forget") {
+    MockConfig config = MockConfig::standard();
+    config.characters[0].class_ = 2;
+    Rig rig(config);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "200"}, {1, "Ward"}, {83, "1"}, {98, "5"}, {105, "1"},
+                                              {144, "34"}, {156, "42"}, {157, "43"}}) + "\n" +
+                         mq_test::spell_line({{0, "201"}, {1, "Burst"}, {98, "8"}, {105, "1"}, {144, "35"},
+                                              {156, "42"}, {157, "43"}}) + "\n" +
+                         mq_test::spell_line({{0, "202"}, {1, "Unscribed"}})) == 3);
+    conn.set_spell_table_for_test(table);
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemScribe, 0}));
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{9, 201, kMemScribe, 0}));
+    conn.receive_zone_packet_for_test(encode(MemorizeSpell{0, 200, kMemMemorize, 0}));
+
+    const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> imgui(ImGui::CreateContext(),
+                                                                               ImGui::DestroyContext);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &conn;
+    bool enabled = false;
+    std::string stars = "202,201,201,200x,,0,-1,4294967296";
+    host.layout_setting = [&](std::string_view key) -> std::string {
+        if (key == "spellbar.favorites") return enabled ? "1" : "0";
+        return key == "spellbar.stars" ? stars : "";
+    };
+    app::UiApi api(host);
+    const std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    auto* L = lua.get();
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    REQUIRE(luaL_dostring(L, R"lua(
+        local info = hs.UI.spells.GemInfo
+        local r = info("CastSpellWnd", "CSPW_Spell0")
+        assert(r.spellId == 200 and r.icon == 34 and r.beneficial and not r.area and r.targetColor == 0xde2121)
+        assert(info("CastSpellWnd", "CSPW_Spell2", r) == r)
+        assert(r.spellId == 0 and r.icon == 0 and not r.beneficial and not r.area and r.targetColor == 0)
+    )lua") == LUA_OK);
+
+    const auto open = [&] {
+        host.menus.clear();
+        REQUIRE(luaL_dostring(L, "assert(hs.UI.spells.GemClick('CSPW_Spell2', 'right'))") == LUA_OK);
+        REQUIRE(host.menus.size() == 1);
+    };
+    open();
+    REQUIRE(host.menus[0].rows.size() == 1);
+    const auto category = host.menus[0].rows.front().text;
+    enabled = true;
+    open();
+    REQUIRE(host.menus[0].rows.size() == 2);
+    CHECK(host.menus[0].rows[0].text == "Favorite spells");
+    CHECK(host.menus[0].rows[1].text == category);
+    REQUIRE(api.menu_click(0, 1));
+    REQUIRE(api.menu_click(1, 0));
+    REQUIRE(host.menus.size() == 3);
+    REQUIRE(host.menus[2].rows.size() == 2);
+    const auto label = host.menus[2].rows[1].text;
+    CHECK(label == "01 - Burst");
+    REQUIRE(api.menu_click(0, 0));
+    REQUIRE(host.menus.size() == 2);
+    REQUIRE(host.menus[1].rows.size() == 1);
+    CHECK(host.menus[1].rows[0].text == label);
+    CHECK(host.menus[1].rows[0].rgb == 0x42de63);
+    REQUIRE(api.menu_click(1, 0));
+    CHECK(host.menus.empty());
+    GameConnectionTestAccess::start_scheduled_memorization(conn);
+    REQUIRE(conn.spell_state().memorizing);
+    CHECK(conn.spell_state().memorizing->spell == 201);
+    CHECK(conn.spell_state().memorizing->gem == 2);
+    CHECK(conn.spell_state().memorizing->book_slot == 9);
+    const auto check_and_echo = [&](int count, std::uint32_t action) {
+        const auto& log = rig.server.zone_log;
+        REQUIRE(rig.until([&] { return MockEqServer::count(log, Op::MemorizeSpell) == count; }));
+        const auto sent = std::find_if(log.rbegin(), log.rend(), [](const AppPacket& p) {
+            return from_wire(p.opcode) == Op::MemorizeSpell;
+        });
+        REQUIRE(sent != log.rend());
+        const auto req = decode_memorize_spell(*sent);
+        REQUIRE(req);
+        CHECK(req->slot == 2);
+        CHECK(req->spell_id == 201);
+        CHECK(req->scribing == action);
+        conn.receive_zone_packet_for_test(encode(*req));
+    };
+    std::vector<std::int64_t> steps;
+    const auto start = GameConnection::now_ms();
+    for (int i = 1; i <= 32; ++i) steps.push_back(start + i * 1000);
+    conn.set_game_steps(std::move(steps));
+    check_and_echo(1, kMemMemorize);
+    conn.set_game_steps(std::nullopt);
+    REQUIRE(luaL_dostring(L, R"lua(
+        local r = hs.UI.spells.GemInfo("CastSpellWnd", "CSPW_Spell2")
+        assert(r.spellId == 201 and r.icon == 35 and not r.beneficial and r.area and r.targetColor == 0x42de63)
+        assert(hs.UI.spells.GemClick("CSPW_Spell2", "right"))
+    )lua") == LUA_OK);
+    CHECK(host.menus.empty());
+    check_and_echo(2, kMemForget);
+    stars = "202";
+    open();
+    REQUIRE(host.menus[0].rows.size() == 1);
+    CHECK(host.menus[0].rows.front().text == category);
+
+    // Long menus split into bounded ranges. A spell removed while the menu is open cannot be offered.
+    std::string lines;
+    for (int i = 0; i < 13; ++i) {
+        const auto id = std::to_string(300 + i);
+        lines += mq_test::spell_line({{0, id}, {1, "Spell " + id}, {105, "1"}}) + "\n";
+        stars += "," + id;
+    }
+    auto many = std::make_shared<game::SpellTable>();
+    REQUIRE(many->parse(lines) == 13);
+    conn.set_spell_table_for_test(many);
+    auto& book = GameConnectionTestAccess::spells(conn).book;
+    for (std::size_t i = 0; i < 13; ++i) book[i] = 300 + static_cast<std::uint32_t>(i);
+    open();
+    REQUIRE(api.menu_click(0, 0));
+    REQUIRE(host.menus.size() == 2);
+    REQUIRE(host.menus[1].rows.size() == 2);
+    book[0] = game::kNoSpell;
+    REQUIRE(api.menu_click(1, 0));
+    REQUIRE(host.menus.size() == 3);
+    REQUIRE(host.menus[2].rows.size() == 6);
+    CHECK(host.menus[2].rows.front().text == "01 - Spell 301");
+    REQUIRE(api.menu_click(1, 1));
+    REQUIRE(host.menus[2].rows.size() == 6);
+    CHECK(host.menus[2].rows.back().text == "01 - Spell 312");
+}
+
 TEST_CASE("spell book: spell changes remain available through the camp countdown until logout") {
     MockConfig config = MockConfig::standard();
     config.characters[0].class_ = 2;

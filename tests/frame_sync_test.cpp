@@ -49,14 +49,39 @@ TEST_CASE("presentation waits for final layout transitions in both private and s
     CHECK(kPresentSignalStage == VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
 }
 
-TEST_CASE("multisampled scene colour is resolved by its rendering only when someone reads it right after") {
+TEST_CASE("a scene rendering resolves and stores what the frame still needs") {
     for (bool last : {false, true})
         for (bool modern : {false, true})
-            CHECK_FALSE(scene_rendering_resolves_color(VK_SAMPLE_COUNT_1_BIT, last, modern));
+            for (bool late : {false, true}) {
+                const SceneRenderingEnds ends = scene_rendering_ends(VK_SAMPLE_COUNT_1_BIT, last, modern, late);
+                CHECK_FALSE(ends.resolve_color);
+                CHECK(ends.store_color);
+                CHECK(ends.store_depth);
+            }
+    struct Row {
+        bool last;
+        bool modern;
+        bool late;
+        bool resolve_color;
+        bool store_color;
+        bool store_depth;
+    };
+    const Row rows[] = {
+        {false, true, false, false, true, true},
+        {false, true, true, false, true, true},
+        {false, false, false, true, true, true},
+        {false, false, true, true, true, true},
+        {true, true, true, true, false, true},
+        {true, true, false, true, false, false},
+        {true, false, true, true, false, true},
+        {true, false, false, true, false, false},
+    };
     for (auto samples : {VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT}) {
-        CHECK(scene_rendering_resolves_color(samples, true, false));
-        CHECK(scene_rendering_resolves_color(samples, true, true));
-        CHECK(scene_rendering_resolves_color(samples, false, false));
-        CHECK_FALSE(scene_rendering_resolves_color(samples, false, true));
+        for (const Row& row : rows) {
+            const SceneRenderingEnds ends = scene_rendering_ends(samples, row.last, row.modern, row.late);
+            CHECK(ends.resolve_color == row.resolve_color);
+            CHECK(ends.store_color == row.store_color);
+            CHECK(ends.store_depth == row.store_depth);
+        }
     }
 }

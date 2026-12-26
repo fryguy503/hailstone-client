@@ -658,13 +658,16 @@ the box takes the result as its own and tells the server. One of them moves the 
   link warm: Windows' TCP loopback is said to slow after about 150 ms idle, not measured here). Not while the copy has
   no body to step (zoning, before the player is in) or the character is dead. Only the player's own key, mouse look
   or click says it moved the body (`Motion::player_moved`): a take by default leaves the box's movers alone.
-- **The box** while it has a reason: its own movers (/nav, /stick, /moveto, /afollow, /follow), the server's
+- **The box** while it has a reason: its own movers (/nav, /stick, /moveto, /afollow, /follow, and a movement key a
+  script or plugin holds with `/keypress`, as E3's `/rtz` holds forward: `BoxBody::keys_held`), the server's
   placements (a summon, a #goto, a respawn, a motion correction: `BoxBody::place_by_server`), a `/face` (a script's or
   a plugin's, as E3's: `BoxBody::face`, so the display starts again from the new heading), a zone change from its
   request until the body stands in the next zone (`box_moves` says so meanwhile, and the display lets go when its copy
   loads the zone: it went on from where it was in the last zone and put the box there), and whenever the display
   detaches or goes quiet for 250 ms (`BoxBody::kDisplayQuiet`). The player's own keys end the box's movers
-  (`Motion::player_moved`), as a window's keys end its own; a mover a script starts again takes the body back. The
+  (`Motion::player_moved`), as a window's keys end its own, and let go of the keys a script holds (a window's player
+and scripts share one set of keys; a box's display steps with its own); a mover a script starts again takes the body
+back. The
   own state says which (`box_moves`, `body_resets`): when `body_resets` changes, the display gives the body up, and
   takes it again from the box's place once no mover runs (`GameConnection::set_display_moves` puts the copy at the
   box's last place). A body the display left on a ladder (its last motion's CollidingType 6) is held there by the box
@@ -1153,7 +1156,7 @@ Measurements are made in the step whose decision they inform, not before any cod
          the box's body through `PlayerStep::apply_nav`.
        - Left unset, so their commands and TLOs answer "unavailable": the stock windows' state, the cursor, the
          Ability Book (all the UiHost's, done in 1a-4), the camera, the UI's icons, fonts and textures (the remote windows,
-         step 5), `/keypress` (a box has no key map yet), the browser.
+         step 5), `/keypress` (a box has no key map yet: done 2026-12-26, below), the browser.
        - A box is never in the foreground (`${EverQuest.Foreground}` false); `/foreground` comes with attaching.
        - Tested: a box's script runs, sees `${EverQuest.Server}` and acts in the world (against the mock); with
          `EQ_GAME_DIR`, `/moveto` walks the body 15 units through the navigator.
@@ -1170,7 +1173,9 @@ Measurements are made in the step whose decision they inform, not before any cod
        - The box's ImGui context is made current around its automation and windows each pass and put back after,
          so boxes in one process (the tests) keep apart.
        - Still not in a box: `/notify` typed as a command (it is the window's command handler; a script's window
-         methods do work), `/keypress`.
+         methods do work), `/keypress`. Both done since: `/notify` with the player commands (`app/player_commands.h`),
+         `/keypress` on 2026-12-26 (`BoxLogin::script_keypress`: a movement key on the body's controls, "Who moves
+         the body"; any other on its press, as a key from the display).
        - Tested: against the mock, a box's UiHost is in game with a character, the profile's cursor coins read as money, DoOpen
          opens the inventory, and a script's `Window['InventoryWindow'].Open` sees it.
      - 1a-5, a box set's entry started as a box; the `smaps` measurement. Done so far:

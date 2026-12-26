@@ -4,10 +4,12 @@
 #include <array>
 #include <cmath>
 #include <string_view>
+#include <unordered_map>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/animation_packs.h"
 #include "assets/character.h"
 #include "core/ascii_case.h"
 #include "game/world_state.h"
@@ -46,13 +48,6 @@ void ease(float& x, float& speed, float target, float dt) {
     }
 }
 
-// How far round from the body's front (horizontal) `to` is, radians.
-float round_from(const glm::vec3& front, const glm::vec3& to) {
-    const glm::vec2 f(front), t(to);
-    if (glm::dot(f, f) < 1e-12f || glm::dot(t, t) < 1e-12f) return 0.0f;
-    return std::abs(std::atan2(f.x * t.y - f.y * t.x, glm::dot(f, t)));
-}
-
 // A bone's name past the model's code (and the underscore some rigs put after it: TRT_NENECK_TRACK), without its
 // _TRACK.
 std::string_view tag_of(std::string_view name) {
@@ -78,16 +73,16 @@ bool part_of_head(const assets::CharacterModel& model, std::string_view name) {
     return tag_of(name).starts_with("JA");
 }
 
-// Turns `m` by `r` about the point `pivot` (all in the model's space).
-glm::mat4 about(const glm::mat4& m, const glm::quat& r, const glm::vec3& pivot) {
-    const glm::mat4 turn = glm::translate(glm::mat4(1.0f), pivot) * glm::mat4_cast(r) *
-                           glm::translate(glm::mat4(1.0f), -pivot);
-    return turn * m;
+// The turn by `r` about the point `pivot` (in the model's space).
+glm::mat4 about(const glm::quat& r, const glm::vec3& pivot) {
+    return glm::translate(glm::mat4(1.0f), pivot) * glm::mat4_cast(r) * glm::translate(glm::mat4(1.0f), -pivot);
 }
 
 } // namespace
 
 std::uint32_t head_look_at(std::uint32_t id, const game::WorldState& world, const HeadLookTargets& targets) {
+    // Every drawn spawn is asked each frame: by the ids first, so that all but these three are done here.
+    if (!id || (id != world.player_id && id != world.target_id && id != targets.pet)) return 0;
     const game::Spawn* self = find_spawn(world, id);
     if (!self || !alive(*self)) return 0;
     std::uint32_t at = 0;
@@ -106,15 +101,28 @@ std::uint32_t head_look_at(std::uint32_t id, const game::WorldState& world, cons
 }
 
 bool head_look_in_sight(HeadLookState& st, std::uint32_t at, const glm::vec3& from, const glm::vec3& to, float dt,
-                        const HeadLookTargets& targets) {
+                        const HeadLookTargets& targets, float first_wait) {
     if (!targets.in_sight) return true;
     st.sight_wait -= dt;
     if (at != st.sight_at || st.sight_wait <= 0.0f) {
+        st.sight_wait = at != st.sight_at ? first_wait : lim::kSightEvery;
         st.sight_at = at;
-        st.sight_wait = lim::kSightEvery;
         st.sight_clear = targets.in_sight(from, to);
     }
     return st.sight_clear;
+}
+
+float head_look_first_wait(std::uint32_t id) {
+    constexpr std::uint32_t kSteps = 8;
+    return lim::kSightEvery * static_cast<float>(id % kSteps + 1) / static_cast<float>(kSteps);
+}
+
+bool head_look_in_cone(const HeadLookState& st, const glm::vec3& aim) {
+    return std::abs(std::atan2(aim.y, aim.x)) <= (st.engaged ? lim::kReleaseYaw : lim::kMaxYaw);
+}
+
+bool head_look_idle(const HeadLookState& st) {
+    return !st.engaged && st.yaw == 0.0f && st.pitch == 0.0f && st.yaw_speed == 0.0f && st.pitch_speed == 0.0f;
 }
 
 glm::vec3 head_look_eye(const game::Spawn& s) {
@@ -134,52 +142,41 @@ bool head_look_unlimited(std::uint32_t id, std::uint32_t at, const game::WorldSt
     return foe && (foe->player_state & kAggressive) != 0;
 }
 
-std::vector<std::uint32_t> head_look_players(const game::WorldState& world) {
-    std::vector<std::uint32_t> ids;
-    for (const auto& [id, s] : world.spawns)
-        if (!s.is_npc && alive(s)) ids.push_back(id);
-    return ids;
+void HeadLookNear::clear() {
+    npcs_.clear();
+    wait_ = 0.0f;
 }
 
-std::uint32_t head_near_at(HeadLookState& st, std::uint32_t id, const game::WorldState& world,
-                           const glm::vec3& front, const HeadLookTargets& targets) {
+void HeadLookNear::update(const game::WorldState& world, float dt,
+                          const std::function<bool(std::uint32_t id)>& invisible) {
+    wait_ -= dt;
+    if (wait_ > 0.0f) return;
+    wait_ = lim::kNearEvery;
+    last_.swap(npcs_);
+    npcs_.clear();
+    const game::Spawn* player = find_spawn(world, world.player_id);
+    if (!player || !alive(*player)) return;
+    const glm::vec3 eye = head_look_eye(*player);
+    for (const auto& [id, s] : world.spawns) {
+        if (!s.is_npc) continue;
+        // The distance before anything else: it leaves a handful of the zone.
+        const glm::vec3 to = head_look_eye(s) - eye;
+        const float d = glm::dot(to, to);
+        if (!(d <= lim::kNearKeep * lim::kNearKeep)) continue;
+        if (d > lim::kNearRange * lim::kNearRange && !std::binary_search(last_.begin(), last_.end(), id)) continue;
+        if (id == world.player_id || !alive(s) || (s.player_state & kAggressive)) continue;
+        npcs_.push_back(id);
+    }
+    if (!npcs_.empty() && invisible && invisible(world.player_id)) npcs_.clear();
+    std::sort(npcs_.begin(), npcs_.end());
+}
+
+std::uint32_t head_near_at(std::uint32_t id, const game::WorldState& world, const HeadLookTargets& targets) {
+    if (!std::binary_search(targets.near_npcs.begin(), targets.near_npcs.end(), id)) return 0;
     const game::Spawn* self = find_spawn(world, id);
-    if (!self || !self->is_npc || !alive(*self) || (self->player_state & kAggressive)) return st.near_at = 0;
-    const glm::vec3 eye = head_look_eye(*self);
-    // Whether player character `pc` is in reach: kNearRange and kMaxYaw to be taken up, kNearKeep and kReleaseYaw
-    // to be kept.
-    const auto reaches = [&](std::uint32_t pc, bool keeping) {
-        const game::Spawn* at = find_spawn(world, pc);
-        if (!at || at->is_npc || !alive(*at) || pc == id || (targets.invisible && targets.invisible(pc))) return false;
-        const glm::vec3 to = head_look_eye(*at) - eye;
-        return glm::length(to) <= (keeping ? lim::kNearKeep : lim::kNearRange) &&
-               round_from(front, to) <= (keeping ? lim::kReleaseYaw : lim::kMaxYaw);
-    };
-    // The player first: an NPC looking at another player character turns to the player who comes near, and once
-    // they go back to the nearest one left.
-    if (reaches(world.player_id, st.near_at == world.player_id)) return st.near_at = world.player_id;
-    if (st.near_at) {
-        if (st.near_at != world.player_id && reaches(st.near_at, true)) return st.near_at;
-        st.near_at = 0;
-    }
-    // The nearest player character in front, within reach.
-    float best = lim::kNearRange;
-    const auto consider = [&](std::uint32_t other_id, const game::Spawn& other) {
-        if (other_id == id || other.is_npc || !alive(other)) return;
-        const glm::vec3 to = head_look_eye(other) - eye;
-        const float d = glm::length(to);
-        if (d > best || round_from(front, to) > lim::kMaxYaw) return;
-        if (targets.invisible && targets.invisible(other_id)) return;
-        best = d;
-        st.near_at = other_id;
-    };
-    if (targets.players) {
-        for (const std::uint32_t other_id : *targets.players)
-            if (const game::Spawn* other = find_spawn(world, other_id)) consider(other_id, *other);
-    } else {
-        for (const auto& [other_id, other] : world.spawns) consider(other_id, other);
-    }
-    return st.near_at;
+    if (!self || !self->is_npc || !alive(*self) || (self->player_state & kAggressive)) return 0;
+    const game::Spawn* player = find_spawn(world, world.player_id);
+    return player && player != self && alive(*player) ? world.player_id : 0;
 }
 
 bool find_head_look_bones(const assets::CharacterModel& model, std::int32_t& neck, std::int32_t& head) {
@@ -236,28 +233,95 @@ std::int32_t head_look_neck_chain(const assets::CharacterModel& model, std::int3
     return count;
 }
 
+std::vector<std::uint32_t> head_look_turned_bones(const assets::CharacterModel& model, std::int32_t neck,
+                                                  std::int32_t head) {
+    const std::size_t n = model.parents.size();
+    std::vector<std::uint32_t> turned;
+    if (head < 0 || static_cast<std::size_t>(head) >= n) return turned;
+    // The head and every bone under it (CharacterModel::order lists parents before children).
+    std::vector<std::uint8_t> under(n, 0);
+    under[static_cast<std::size_t>(head)] = 1;
+    // A jaw or a mane hung from the neck beside the head (part_of_head) is the head's too; the neck's other children
+    // (the clavicles) are not.
+    if (neck >= 0 && static_cast<std::size_t>(neck) < n)
+        for (std::size_t b = 0; b < n; ++b)
+            if (model.parents[b] == neck && b < model.bone_names.size() && part_of_head(model, model.bone_names[b]))
+                under[b] = 1;
+    for (const auto b : model.order)
+        if (b < n && model.parents[b] >= 0 && static_cast<std::size_t>(model.parents[b]) < n &&
+            under[static_cast<std::size_t>(model.parents[b])])
+            under[b] = 1;
+    for (std::size_t b = 0; b < n; ++b)
+        if (under[b]) turned.push_back(static_cast<std::uint32_t>(b));
+    return turned;
+}
+
+namespace {
+
+std::shared_ptr<const HeadLookRig> make_rig(const assets::CharacterModel& model) {
+    auto rig = std::make_shared<HeadLookRig>();
+    if (!find_head_look_bones(model, rig->neck, rig->head)) {
+        rig->neck = rig->head = -1;
+        return rig;
+    }
+    if (rig->neck >= 0) rig->neck_chain = head_look_neck_chain(model, rig->neck);
+    if (model.key_head >= 0) {
+        rig->neck_at = model.key_neck_at;
+        rig->head_at = model.key_head_at;
+    }
+    rig->turned = head_look_turned_bones(model, rig->neck, rig->head);
+    // The head joint as the model stands (P01, else O01, else its rest pose): an EQG model's rest pose need not
+    // stand at all (AHF's lies on its side, sunk to its middle, until its clips stand it up), and a head
+    // placed by it aims at the wrong height.
+    if (model.clip("P01") || model.clip("O01") || model.clips.contains("")) {
+        std::vector<assets::BonePose> local;
+        std::vector<glm::mat4> world;
+        model.sample_local(model.first_clip({"P01", "O01"}), 0.0f, true, local);
+        model.compose(local, world);
+        if (static_cast<std::size_t>(rig->head) < world.size())
+            rig->head_rest = glm::vec3(world[static_cast<std::size_t>(rig->head)] * glm::vec4(rig->head_at, 1.0f));
+    }
+    return rig;
+}
+
+} // namespace
+
+std::shared_ptr<const HeadLookRig> head_look_rig(const assets::CharacterModel& model) {
+    // By the model's serial, which no other model ever has. The spawns' states own the rigs, so one goes with the last
+    // spawn that uses it, and its entry here when the next is made. Thread-local, so that no lock is needed: the
+    // spawns are animated on the frame's thread alone.
+    struct Entry {
+        std::uint32_t clip_revision = 0;
+        bool packs = false;
+        std::weak_ptr<const HeadLookRig> rig;
+    };
+    thread_local std::unordered_map<std::uint64_t, Entry> rigs;
+    const bool packs = assets::animation_packs_enabled();
+    if (const auto it = rigs.find(model.serial.value());
+        it != rigs.end() && it->second.clip_revision == model.clip_revision && it->second.packs == packs)
+        if (auto rig = it->second.rig.lock()) return rig;
+    std::erase_if(rigs, [](const auto& kv) { return kv.second.rig.expired(); });
+    auto rig = make_rig(model);
+    rigs[model.serial.value()] = {model.clip_revision, packs, rig};
+    return rig;
+}
+
 bool prepare_head_look(HeadLookState& st, const assets::CharacterModel& model) {
-    if (st.model != &model) {
-        st = {};
+    const bool same = st.model == &model && st.model_serial == model.serial.value();
+    const bool packs = assets::animation_packs_enabled();
+    if (!same || st.clip_revision != model.clip_revision || st.packs != packs) {
+        if (!same) st = {};
         st.model = &model;
-        if (find_head_look_bones(model, st.neck, st.head)) {
-            if (st.neck >= 0) st.neck_chain = head_look_neck_chain(model, st.neck);
-            if (model.key_head >= 0) {
-                st.neck_at = model.key_neck_at;
-                st.head_at = model.key_head_at;
-            }
-            // The head joint as the model stands (P01, else O01, else its rest pose): an EQG model's rest pose need not
-            // stand at all (AHF's lies on its side, sunk to its middle, until its clips stand it up), and a head
-            // placed by it aims at the wrong height.
-            if (model.clip("P01") || model.clip("O01") || model.clips.contains("")) {
-                std::vector<assets::BonePose> local;
-                std::vector<glm::mat4> world;
-                model.sample_local(model.first_clip({"P01", "O01"}), 0.0f, true, local);
-                model.compose(local, world);
-                if (static_cast<std::size_t>(st.head) < world.size())
-                    st.head_rest = glm::vec3(world[static_cast<std::size_t>(st.head)] * glm::vec4(st.head_at, 1.0f));
-            }
-        }
+        st.model_serial = model.serial.value();
+        st.clip_revision = model.clip_revision;
+        st.packs = packs;
+        st.rig = head_look_rig(model);
+        st.neck = st.rig->neck;
+        st.head = st.rig->head;
+        st.neck_at = st.rig->neck_at;
+        st.head_at = st.rig->head_at;
+        st.neck_chain = st.rig->neck_chain;
+        st.head_rest = st.rig->head_rest;
     }
     return st.head >= 0;
 }
@@ -267,7 +331,7 @@ void step_head_look(HeadLookState& st, const std::optional<glm::vec3>& aim, floa
     if (aim && glm::dot(*aim, *aim) > 1e-8f) {
         const float yaw = std::atan2(aim->y, aim->x);
         const float pitch = std::atan2(aim->z, std::hypot(aim->x, aim->y));
-        st.engaged = std::abs(yaw) <= (st.engaged ? lim::kReleaseYaw : lim::kMaxYaw);
+        st.engaged = head_look_in_cone(st, *aim);
         if (st.engaged) {
             want_yaw = std::clamp(yaw, -lim::kMaxYaw, lim::kMaxYaw);
             want_pitch = std::clamp(pitch, -lim::kMaxPitchDown, lim::kMaxPitchUp);
@@ -293,6 +357,7 @@ HeadLook head_look_pose(const HeadLookState& st) {
     look.neck_at = st.neck_at;
     look.head_at = st.head_at;
     look.neck_chain = st.neck_chain;
+    look.rig = st.rig;
     look.yaw = st.yaw;
     look.pitch = st.pitch;
     return look;
@@ -303,21 +368,13 @@ void apply_head_look(const assets::CharacterModel& model, const HeadLook& look, 
     const std::size_t n = std::min(world.size(), model.parents.size());
     const auto head = static_cast<std::size_t>(look.head);
     if (head >= n) return;
-    // The head and every bone under it (CharacterModel::order lists parents before children).
-    thread_local std::vector<std::uint8_t> under;
-    under.assign(n, 0);
-    under[head] = 1;
-    // A jaw or a mane hung from the neck beside the head (part_of_head) is the head's too; the neck's other children
-    // (the clavicles) are not.
-    if (look.neck >= 0 && static_cast<std::size_t>(look.neck) < n)
-        for (std::size_t b = 0; b < n; ++b)
-            if (model.parents[b] == look.neck && b < model.bone_names.size() &&
-                part_of_head(model, model.bone_names[b]))
-                under[b] = 1;
-    for (const auto b : model.order)
-        if (b < n && b != head && model.parents[b] >= 0 && static_cast<std::size_t>(model.parents[b]) < n &&
-            under[static_cast<std::size_t>(model.parents[b])])
-            under[b] = 1;
+    std::vector<std::uint32_t> found; // without the model's rig (a caller's own HeadLook)
+    if (!look.rig) found = head_look_turned_bones(model, look.neck, look.head);
+    const std::vector<std::uint32_t>& turned = look.rig ? look.rig->turned : found;
+    const auto turn_head = [&](const glm::mat4& m) {
+        for (const auto b : turned)
+            if (b < n) world[b] = m * world[b];
+    };
 
     // Pitch about the side axis (+Y; turning +X up is a negative turn about it), then yaw about +Z.
     const glm::quat turn = glm::angleAxis(look.yaw, glm::vec3(0.0f, 0.0f, 1.0f)) *
@@ -341,16 +398,15 @@ void apply_head_look(const assets::CharacterModel& model, const HeadLook& look, 
             const std::size_t bone = chain[i];
             const glm::vec3 at = i + 1 == count ? look.neck_at : glm::vec3(0.0f);
             const glm::vec3 pivot(world[bone] * glm::vec4(at, 1.0f));
-            for (std::size_t j = i; j < count; ++j) world[chain[j]] = about(world[chain[j]], each, pivot);
-            for (std::size_t b = 0; b < n; ++b)
-                if (under[b]) world[b] = about(world[b], each, pivot);
+            const glm::mat4 m = about(each, pivot);
+            for (std::size_t j = i; j < count; ++j) world[chain[j]] = m * world[chain[j]];
+            turn_head(m);
         }
         // The head takes the rest, so the whole turn is `turn`.
         head_turn = turn * glm::inverse(glm::slerp(identity, turn, head_look_limits::kNeckShare));
     }
     const glm::vec3 pivot(world[head] * glm::vec4(look.head_at, 1.0f));
-    for (std::size_t b = 0; b < n; ++b)
-        if (under[b]) world[b] = about(world[b], head_turn, pivot);
+    turn_head(about(head_turn, pivot));
 }
 
 } // namespace hailstone::render

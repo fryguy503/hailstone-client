@@ -478,7 +478,7 @@ end
         s.frames(2);
         CHECK(no_errors());
         CHECK(s.lua.run_for_test("", "return SEEN_LABELS['Show character'] == true and "
-                                     "SEEN_LABELS['Shows your picked character here. Takes extra loading time and power'] "
+                                     "SEEN_LABELS['Shows your picked character here from the start. Takes extra work when Hailstone starts and more power'] "
                                      "== true and SEEN_CHECK == true and CHECK_VALUE == false") == "true");
         REQUIRE(luaL_dostring(s.lua.state(), "CLICK_CHECK = true") == LUA_OK);
         s.frames(2);

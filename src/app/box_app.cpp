@@ -65,6 +65,8 @@
 #include "game/coords.h"
 #include "game/hotbuttons.h"
 #include "game/keymap.h"
+#include "game/mechanics/controls.h"
+#include "game/option_commands.h"
 #include "game/spawn_heights.h"
 #include "game/mounts.h"
 #include "nav/zone_nav.h"
@@ -236,6 +238,11 @@ void BoxBody::update(net::GameConnection& conn, std::span<const core::StepClock:
         // A zone change, by any path (a zone line, a gate, the server's request): the body is the box's until it
         // stands in the next zone (own_state's box_moves), whoever moved it in the last.
         body_reset();
+        key_events_.clear(); // (the zone-in lets go of the controls' keys: PlayerStep::enter_zone)
+        key_releases_.clear();
+        // The door riders' reach reads the zone's WorldObjects, which load frees; the new zone's doors are processed
+        // (GameConnection::update_doors) before the first step here sets them again.
+        conn.set_door_riders(nullptr);
         load(*z);
     }
     // From the request on (OP_ZoneChange sent, the answer awaited), as well: the display's motions stop counting.
@@ -306,6 +313,7 @@ void BoxBody::update(net::GameConnection& conn, std::span<const core::StepClock:
     // window's once a frame.
     if (objects_) objects_->update(conn, collision_ ? &*collision_ : nullptr);
     place_by_server(conn);
+    apply_movement_keys(conn); // (before the movers' test below: a held key takes the body this pass)
     // The display's hold (step 4d): gone quiet, or the box's own movers started again (a script's /nav): the box
     // steps the body again.
     if (ladder_hold_ && box_moves(conn)) ladder_hold_ = false; // (a mover takes it off the ladder)
@@ -321,21 +329,66 @@ void BoxBody::update(net::GameConnection& conn, std::span<const core::StepClock:
     for (const auto& st : steps) run_step(conn, st, origin_s);
 }
 
+void BoxBody::movement_key(int command, bool down, bool tap) {
+    if (!ready_) return; // (as the window's, whose zone_settling drops the key commands)
+    key_events_.push_back({command, down, tap});
+}
+
+void BoxBody::apply_movement_keys(net::GameConnection& conn) {
+    // A tap's release once the body has stepped with its key down (a pass may run no step: the loop passes more often
+    // than the 60 steps a second), then this pass's presses and releases, in their order.
+    std::vector<KeyEvent> events;
+    if (stepped_since_keys_) events = std::exchange(key_releases_, {});
+    events.insert(events.end(), key_events_.begin(), key_events_.end());
+    key_events_.clear();
+    if (events.empty()) return;
+    // As the window's update_player: the move and turn keys are ignored while the player is frozen (StandState 102)
+    // or the interface locked (/safelock); a release while the server holds the body still lets go.
+    const bool accept = conn.player_status().stand_state != net::kStandFreeze && !conn.interface_locked();
+    for (const auto& e : events) {
+        // A tap joins the releases only once its press has reached the controls.
+        if (step_.movement.command(e.command, e.down, accept || (conn.server_frozen() && !e.down)) && e.tap)
+            key_releases_.push_back({e.command, false});
+    }
+    stepped_since_keys_ = false;
+}
+
+bool BoxBody::keys_held() const {
+    if (!ready_) return false;
+    const auto& ctl = step_.movement.controller();
+    const auto& k = ctl.held_keys();
+    // ProcessControls consumes jump_key; a standing jump then needs its crouch window on the box's own steps.
+    return k.forward || k.backward || k.turn_left || k.turn_right || k.strafe_left || k.strafe_right ||
+           ctl.autorun() != 0 || ctl.controls_state().jump_key != 0 || ctl.jump_pending();
+}
+
+void BoxBody::release_movement_keys() {
+    // Not RoF2's (a window has one set of keys, the player's and the scripts' alike): the display steps the body with
+    // its own keys, so a script's held key would keep the body the box's for good.
+    namespace mech = game::mechanics;
+    for (int c = mech::kCmdForward; c <= mech::kCmdStrafeRight; ++c) (void)step_.movement.command(c, false, true);
+    step_.movement.set_autorun(0);
+    key_releases_.clear();
+}
+
 void BoxBody::duck(net::GameConnection& conn) {
     if (step_.movement.controller().jump_pending()) return;
     const std::uint8_t st = conn.player_status().stand_state;
     if (st == net::kStandStanding) {
         conn.set_stand_state(net::kStandCrouching);
     } else if (st == net::kStandCrouching) {
-        // ClientApp::room_to_stand: a clear line from the feet to the body's top.
-        const bool room = !collision_ || collision_->line_of_sight(step_.feet + glm::vec3(0, 0, 0.5f),
-                                                                   step_.feet + glm::vec3(0, 0, step_.floor_offset + 0.5f));
-        conn.set_stand_state(net::kStandStanding, room);
+        conn.set_stand_state(net::kStandStanding, room_to_stand());
     }
 }
 
+bool BoxBody::room_to_stand() const {
+    // ClientApp::room_to_stand: a clear line from the feet to the body's top.
+    return !collision_ || collision_->line_of_sight(step_.feet + glm::vec3(0, 0, 0.5f),
+                                                    step_.feet + glm::vec3(0, 0, step_.floor_offset + 0.5f));
+}
+
 bool BoxBody::box_moves(const net::GameConnection& conn) const {
-    return (nav_ && nav_->steering()) || conn.follow_target() != 0;
+    return (nav_ && nav_->steering()) || conn.follow_target() != 0 || keys_held();
 }
 
 void BoxBody::hand_back() {
@@ -418,6 +471,7 @@ void BoxBody::apply_motion(net::GameConnection& conn, const net::box::Motion& m,
     if (m.player_moved) {
         if (nav_ && nav_->steering()) nav_->stop("");
         if (conn.follow_target()) conn.stop_follow(true);
+        release_movement_keys();
     }
     // The box's movers still on (a script's, given after the keys): the body stays theirs, and the own state says so.
     if (!display_drives_ && (box_moves(conn) || conn.zone_change_pending())) return;
@@ -552,7 +606,13 @@ void BoxBody::run_step(net::GameConnection& conn, const core::StepClock::Step& s
     PlayerMovement::Frame frame =
         step_.movement.update(keys, step_.yaw, step_.pitch, static_cast<float>(st.elapsed_ms), now_ms, conn, regions,
                               step_.floor_offset, &world, ch, st.elapsed_ms);
+    stepped_since_keys_ = true;
     step_.melee_after(conn, *actions_, ch, melee, frame);
+    // What the step asks of the character, as the window's update_player: the standing jump's crouch, and the forward
+    // key's standing up from a sit and closing the loot window.
+    if (frame.stand_state) conn.set_stand_state(*frame.stand_state, room_to_stand());
+    if (frame.sit_toggle) conn.sit_toggle();
+    if (frame.close_loot) conn.end_loot();
     step_.pitch = std::clamp(frame.pitch, -1.5f, 1.5f);
     const glm::vec3 feet_before = step_.feet;
     step_.feet = frame.feet;
@@ -713,7 +773,8 @@ void BoxLogin::start_automation() {
     }
 
     // The plugins and scripts, with what the window gives them that a box has (app/automation.h). Left unset, so their
-    // commands and TLOs answer "unavailable": the camera, the UI's icons and fonts (the display's, step 5).
+    // commands and TLOs answer "unavailable": the camera's zoom limit, the in-game browser and a script's links (the
+    // display's), and the world placement scene (no scene drawn here).
     AutomationEnv aenv;
     aenv.nav = [this]() -> nav::NavControl* { return nav_.get(); };
     aenv.imgui_context = [this] { return imgui_; }; // (its own, current only for its frames: BoxImGui)
@@ -743,7 +804,8 @@ void BoxLogin::start_automation() {
         // MQ's degrees are clockwise from north (game/coords.h); NaN or an infinity leaves the facing as it is.
         if (auto h = game::mq_degrees_to_heading(degrees); h && conn_) body_.face(*conn_, *h);
     };
-    // CameraAngle's units are 256 to a half turn; the body's look pitch takes it (the window's look too).
+    // /keypress (E3's /rtz: "/nomodkey /keypress forward hold"): the body's controls, or the key's command.
+    aenv.keypress = [this](std::string_view command, int mode) { return script_keypress(command, mode); };
     // The plugins' and scripts' drawing (in the box's UI frame, for its display): EverQuest's fonts are the chat
     // windows' (built from the display's setup), the stock icons and a script's pictures names the display loads
     // (ui/texture_names.h), as the window's are its own textures.
@@ -767,6 +829,7 @@ void BoxLogin::start_automation() {
         if (!t || !ui::texture_id_live(t->id)) return std::nullopt;
         return mq::ScriptTexture{t->id, t->width, t->height};
     };
+    // CameraAngle's units are 256 to a half turn; the body's look pitch takes it (the window's look too).
     aenv.look = [this](float angle) {
         body_.step_for_automation().pitch = std::clamp(angle * std::numbers::pi_v<float> / 256.0f, -1.5f, 1.5f);
     };
@@ -1155,6 +1218,45 @@ void BoxLogin::frame_ui() {
         }
     }
     ++ui_frames_;
+}
+
+bool BoxLogin::script_keypress(std::string_view name, int mode) {
+    const auto command = game::command_by_key_name(name);
+    if (!command) return false;
+    // The movement keys on the body's controls, as the window's movement_command (a box has no camera: the look,
+    // zoom and camera keys only change the controls' state, CENTERVIEW's camera reset is the display's).
+    if (game::mechanics::is_movement_command(*command)) {
+        body_.movement_key(*command, mode != 2, mode == 0);
+        return true;
+    }
+    // Any other acts on its press, as the window's key_command (a hold is a press; a release does nothing).
+    if (mode != 2 && conn_ && body_.ready()) script_key_command(*command);
+    return true;
+}
+
+void BoxLogin::script_key_command(int command) {
+    using C = game::KeyCommand;
+    // __ExecuteCmd with the interface locked (/safelock): the commands that need control of the player do nothing.
+    if (conn_->interface_locked() && game::key_command_needs_control(command)) return;
+    if (command == static_cast<int>(C::DUCK)) { // (the body's: as a key from the display)
+        body_.duck(*conn_);
+        return;
+    }
+    // __ExecuteCmd case 32: HOT1_1 .. HOT10_12, CHotButtonWnd::DoHotButton on bar (command - 37) / 12.
+    if (command >= static_cast<int>(C::HOT1_1) && command <= static_cast<int>(C::HOT10_12)) {
+        const int i = command - static_cast<int>(C::HOT1_1);
+        body_.actions().hot_button(*conn_, body_.character(), body_.ability_view(*conn_), i / game::kHotButtons,
+                                   i % game::kHotButtons);
+        return;
+    }
+    // Case 33: HOTPAGE1_1 .. HOTPAGE10_10, bar (command - 157) / 10's page.
+    if (const int page_key = command - static_cast<int>(C::HOTPAGE1_1);
+        page_key >= 0 && page_key < game::kHotBars * game::kHotPages) {
+        body_.actions().set_hot_bar_page(page_key / game::kHotPages, page_key % game::kHotPages);
+        return;
+    }
+    // The rest as the EQ menu's keys: the display's own asked of it, the box's windows', a character key.
+    if (ui_host_.run_command) ui_host_.run_command(command);
 }
 
 bool BoxLogin::client_command(std::string_view h, const std::string& args) {

@@ -122,4 +122,12 @@ inline constexpr float kHistoryMaxTurn = 0.5f;
 bool camera_cut(const glm::mat4& prev_view, const glm::mat4& view, float max_step = kHistoryMaxStep,
                 float max_turn = kHistoryMaxTurn);
 
+// Whether the camera stands still between two frames (the calm distance beside SMAA then stops its jitter): the eye
+// moved at most kRestStep world units, no element of the view's rotation differs by more than kRestRotation and none
+// of the projection by more than kRestProjection. A NaN is not rest.
+inline constexpr double kRestStep = 0.002;
+inline constexpr double kRestRotation = 1e-5;
+inline constexpr double kRestProjection = 1e-6;
+bool camera_rests(const glm::mat4& prev_view, const glm::mat4& prev_proj, const glm::mat4& view, const glm::mat4& proj);
+
 } // namespace hailstone::render

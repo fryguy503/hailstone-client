@@ -10,8 +10,9 @@
 
 namespace hailstone::render {
 
-// The depth resolve keeps only sample zero. It cannot prove that a chunk is
-// hidden at every sample, so the indirect path only uses single-sample depth.
+// `samples`: the sample count of the depth the caller will read (VkContext::depth_proof_samples): one where that
+// depth proves what is hidden at every sample of a pixel (single-sampled, or the farthest sample resolved), which the
+// indirect path needs; more than one otherwise.
 inline bool zone_visibility_supported(const DeviceCaps& caps, VkSampleCountFlagBits samples, std::size_t count) {
     return caps.indirect_count && samples == VK_SAMPLE_COUNT_1_BIT && count && count <= 1u << 20;
 }

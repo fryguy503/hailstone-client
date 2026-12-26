@@ -1,7 +1,7 @@
 #pragma once
 
 // SMAA 1x, the morphological anti-aliasing of the final picture (docs/graphics.md "SMAA"; third_party/smaa, Jimenez
-// et al.): which preset runs, when it may run, and its two precomputed textures. No Vulkan here:
+// et al.): which preset runs, when it and its calm distance may run, and its two precomputed textures. No Vulkan here:
 // render/vk_context.cpp runs the passes (shaders/smaa_edges.frag, smaa_weights.frag, smaa_blend.frag).
 
 #include <cstdint>
@@ -30,6 +30,12 @@ std::string_view smaa_preset_name(SmaaPreset preset);
 // upscaler provider), which anti-alias the picture themselves; Off otherwise. FSR 1 below a render scale of 100 is
 // no temporal upscaler: SMAA then runs at the render size, before FSR 1's upscale.
 SmaaPreset smaa_running(SmaaPreset preset, std::uint32_t samples, Upscaler upscaler);
+
+// Whether SMAA comes with its calm distance (shaders/far_steady.glsl; SceneOptions::far_steady): only where SMAA runs
+// (`running`, smaa_running's) and with the modern lighting.
+constexpr bool far_steady_wanted(bool modern, bool far_steady, SmaaPreset running) {
+    return modern && far_steady && running != SmaaPreset::Off;
+}
 
 // The precomputed textures' sizes, as third_party/smaa's headers give them.
 inline constexpr std::uint32_t kSmaaAreaWidth = 160;

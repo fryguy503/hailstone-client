@@ -18,6 +18,11 @@ local METRICS = {
   { name = "Jitter", mask = 8, format = "%d ms jit", width = 64 },
   { name = "Frame time", mask = 16, format = "%.1f ms fr", width = 67, maximum = 80 },
 }
+-- Use one warning in place of the stale network readings, keeping the player's local frame metrics.
+for i, metric in ipairs(METRICS) do metric.index = i end
+local WARNING = { name = "Zone server", index = 6, mask = 31, width = 90 }
+local STALLED = { WARNING, METRICS[3], METRICS[5] }
+local readings, timeoutLeft = METRICS, nil
 local SAMPLE_INTERVAL, HISTORY_INTERVAL, HISTORY_SECONDS = 0.5, 1, 30
 local HISTORY_CAPACITY = HISTORY_SECONDS // HISTORY_INTERVAL + 1
 local TRACE_WIDTH = 20
@@ -30,6 +35,7 @@ local preset, mask
 local columns, measured = {}, {}
 local width, height, textHeight, layoutScale, fontRevision, layoutPreset, layoutMask, textChanged
 local stats = API.network and API.network.Stats
+local silence = API.network and API.network.SilenceMs
 
 local function refreshSettings()
   local style = T.Setting(STYLE_KEY)
@@ -56,11 +62,27 @@ local function updateMetric(index, value, alert)
   textChanged = true
 end
 
+local function updateWarning()
+  local idle, limit
+  if silence then idle, limit = silence() end
+  -- A stock zone can wait nine seconds between keepalives. Only the session decides when the link ends.
+  local seconds = idle and idle >= 10000 and idle // 1000 or nil
+  local left = seconds and seconds >= 60 and limit > 0 and math.max(0, math.ceil((limit - idle) / 1000)) or nil
+  if seconds == values[WARNING.index] and left == timeoutLeft then return end
+  values[WARNING.index], timeoutLeft = seconds, left
+  readings = seconds and STALLED or METRICS
+  display[WARNING.index] = left and string.format("No reply %ds · timeout in %ds", seconds, left)
+      or (seconds and string.format("No reply %ds", seconds))
+  textChanged = true
+end
+
 local function update(now)
   if nextSample and now < nextSample then return end
   nextSample = now + SAMPLE_INTERVAL
   local ping, loss, jitter, fps, frame, serial, revision
   if stats then ping, loss, jitter, fps, frame, serial, revision = stats() end
+  updateWarning()
+  if readings == STALLED then ping, loss, jitter, pendingPing = nil, nil, nil, nil end
   if serial ~= epoch or (nextTrace > 0 and now - nextTrace > HISTORY_INTERVAL) then clearHistory() end
   epoch = serial
   if revision ~= lastRevision then pendingPing, lastRevision = ping, revision end
@@ -87,9 +109,10 @@ local function layout(s, io)
     local _, h = ui.CalcTextSize("0")
     textHeight = h
     height = math.max(20, textHeight / s + 6)
-    for i in ipairs(METRICS) do measured[i] = nil end
+    for i = 1, WARNING.index do measured[i] = nil end
   end
-  for i, metric in ipairs(METRICS) do
+  for _, metric in ipairs(readings) do
+    local i = metric.index
     if mask & metric.mask ~= 0 then
       local label = display[i]
       if measured[i] ~= label then
@@ -147,9 +170,11 @@ end
 
 local now
 local function body(x, y, w, h, s)
-  local networkAlert = alerts[1] or alerts[2] or alerts[4]
-  local hasNetwork = values[1] ~= nil or values[2] ~= nil or values[4] ~= nil
+  local silent = values[WARNING.index]
+  local networkAlert = silent or alerts[1] or alerts[2] or alerts[4]
+  local hasNetwork = silent or values[1] ~= nil or values[2] ~= nil or values[4] ~= nil
   local connection = hasNetwork and (networkAlert and C.gold or C.pet) or C.faint
+  if silent and silent >= 30 then connection = C.bad end
   local midY = y + h / 2
   local at = x + 14 * s
   if preset.id == "signal" then
@@ -166,7 +191,8 @@ local function body(x, y, w, h, s)
   local shadow = C.textShadow
   local separated = false
   ui.PushFont(T.font.tiny)
-  for i, metric in ipairs(METRICS) do
+  for _, metric in ipairs(readings) do
+    local i = metric.index
     if mask & metric.mask ~= 0 then
       if separated then
         local c = C.separator
@@ -174,6 +200,7 @@ local function body(x, y, w, h, s)
       end
       local text = display[i]
       local c = alerts[i] and C.gold or (values[i] ~= nil and C.text or C.muted)
+      if metric == WARNING then c = connection end
       local textX = math.floor(at + 3 * s + 0.5)
       ui.DrawText(textX + 1, textY + 1, shadow[1], shadow[2], shadow[3], shadow[4], text, textHeight)
       ui.DrawText(textX, textY, c[1], c[2], c[3], c[4], text, textHeight)
@@ -187,7 +214,8 @@ local function body(x, y, w, h, s)
   end
   ui.PopFont()
   if ui.IsMouseHoveringRect(x, y, x + w, y + h) and ui.IsWindowHovered() and ui.BeginTooltip() then
-    for i, metric in ipairs(METRICS) do
+    for _, metric in ipairs(readings) do
+      local i = metric.index
       if mask & metric.mask ~= 0 then
         ui.Text(metric.name)
         ui.SameLine()

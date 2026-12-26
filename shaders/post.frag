@@ -12,6 +12,11 @@ layout(set = 0, binding = 1) uniform usampler2D ao_map;   // shaders/ao.frag: th
 layout(set = 0, binding = 2) uniform sampler2D depth_map; // the scene's depth (sample 0)
 layout(set = 0, binding = 3) uniform sampler2D bloom_map; // shaders/bloom_up.frag: the sum of 6 levels, half size
 layout(set = 0, binding = 6) uniform sampler2D shafts_map; // shaders/sun_shafts.frag, quarter size
+#ifdef HAILSTONE_FAR_STEADY
+// The calm distance beside SMAA (shaders/far_steady.glsl).
+layout(set = 0, binding = 4) uniform sampler2D far_history; // shaders/far_history.frag's picture of this frame
+layout(set = 0, binding = 5) uniform sampler2D fog_half;    // shaders/zone_fog.frag: the fog past the zone's edge
+#endif
 
 #ifdef HAILSTONE_FUSED_FOG
 layout(set = 0, binding = 7) uniform sampler2D fog; // shaders/zone_fog.frag, half size
@@ -22,7 +27,9 @@ layout(push_constant) uniform Push {
     uint tonemap;   // 0 none, 1 AgX, 2 ACES, 3 soft (render::Tonemap)
     uint flags;
     uint frame;
-    vec4 depth;     // view depth = y / (d + x); z: view depth from which kFog lays on the zone's fog; w: far
+    // view depth = y / (d + x); z: view depth from which kFog lays on the zone's fog, or with HAILSTONE_FAR_STEADY the one
+    // the edge's fog begins at, negative: none; w: far
+    vec4 depth;
     vec4 grade;     // brightness, contrast, gamma (render/vk_context.h SceneOptions); w: the bloom's share
     vec4 sun;       // the shafts (render/vk_context.h SunShafts): the sun's UV, strength (0 none)
     vec4 sun_color; // their light, linear; w: the contact shadows' sun, negative: alpha is no share (render/contact_sun.h)
@@ -47,6 +54,20 @@ const uint kFog = 256u; // the zone's fog is laid over here (post_fused.frag alo
 #include "half.glsl"
 
 float view_depth(float d) { return ao_view_depth(d, pc.depth.xy); }
+
+// The picture's colour comes from kPicture.
+#ifdef HAILSTONE_FAR_STEADY
+#include "far_steady.glsl"
+// The history holds every pixel: the far ones averaged with their AO, any other with its own colour.
+#define kPicture far_history
+// The share of pixel p the AO may darken.
+float scene_share(ivec2 p) {
+    float z = view_depth(texelFetch(depth_map, p, 0).r);
+    return far_ao_share(texelFetch(scene, p, 0).a) * far_fog_through(fog_half, p, z, pc.depth.z);
+}
+#else
+#define kPicture scene
+#endif
 
 // The filtered AO at pixel p, whose depth `d` is a surface's (above 0), from whichever AO image this frame drew.
 float filtered_ao(ivec2 p, float d) {
@@ -157,7 +178,12 @@ void main() {
         o_color = vec4((pc.flags & kEncodeOutput) == 0u ? srgb_to_linear(t) : t, 1.0);
         return;
     }
+    // Its a: the share of the pixel the AO may darken.
+#ifdef HAILSTONE_FAR_STEADY
+    vec4 pixel = vec4(texelFetch(kPicture, p, 0).rgb, scene_share(p));
+#else
     vec4 pixel = texelFetch(scene, p, 0);
+#endif
     vec3 c = pixel.rgb;
     if ((pc.flags & kBlur) != 0u) {
         // The distance softens: up to 1.75 pixels at the far plane, from a quarter of the way out. Not the sky: its
@@ -171,7 +197,7 @@ void main() {
             vec3 sum = c;
             for (int i = 0; i < 6; ++i) {
                 float a = float(i) * 1.0471976 + 0.5;
-                sum += textureLod(scene, uv + vec2(cos(a), sin(a)) * r / size, 0.0).rgb;
+                sum += textureLod(kPicture, uv + vec2(cos(a), sin(a)) * r / size, 0.0).rgb;
             }
             c = sum / 7.0;
         }
@@ -191,6 +217,10 @@ void main() {
     if ((pc.flags & kAo) != 0u) {
         float d = texelFetch(depth_map, p, 0).r;
         // The scene's alpha is the share of the pixel the AO may darken.
+#ifdef HAILSTONE_FAR_STEADY
+        // A pixel of the history's own (a not 0) holds the AO already.
+        if (texelFetch(far_history, p, 0).a != 0.0) d = 0.0;
+#endif
         if (d > 0.0) c *= mix(1.0, filtered_ao(p, d), pixel.a);
     }
     if ((pc.flags & kLightingPlus) != 0u && texelFetch(depth_map, depth_texel(p), 0).r > 0.0)
@@ -206,8 +236,8 @@ void main() {
         vec2 uv = (vec2(p) + 0.5) / size;
         float strength = float(pc.zone_effects.y) / 255.0;
         vec2 radius = 3.0 * strength / size;
-        vec3 around = texture(scene, uv + vec2(radius.x, 0.0)).rgb + texture(scene, uv - vec2(radius.x, 0.0)).rgb
-                    + texture(scene, uv + vec2(0.0, radius.y)).rgb + texture(scene, uv - vec2(0.0, radius.y)).rgb;
+        vec3 around = texture(kPicture, uv + vec2(radius.x, 0.0)).rgb + texture(kPicture, uv - vec2(radius.x, 0.0)).rgb
+                    + texture(kPicture, uv + vec2(0.0, radius.y)).rgb + texture(kPicture, uv - vec2(0.0, radius.y)).rgb;
         c = mix(c, (c + around) / 5.0, strength);
     }
     if (pc.zone_effects.x != 0u) c = zone_color_effects(c);

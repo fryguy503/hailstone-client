@@ -1,4 +1,5 @@
-// The share of a pixel the AO may darken, kept in the scene image's alpha: 1 the whole pixel, 0 none of it. Also
+// The share of a pixel the AO may darken, kept in the scene image's alpha: 1 the whole pixel, 0 none of it. Negative on
+// the zone's far ground and buildings with SMAA's calm distance on, where the size is the share (far_steady.glsl). Also
 // compiled by the CPU tests with GLM.
 #ifndef HAILSTONE_AO_SHARE_GLSL
 #define HAILSTONE_AO_SHARE_GLSL

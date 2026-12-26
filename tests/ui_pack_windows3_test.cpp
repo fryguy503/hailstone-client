@@ -2473,6 +2473,106 @@ struct HotbarManagerFixture {
 
 } // namespace
 
+TEST_CASE("UI packs (modern): Spell Bar presets and favorites stay in the draft until Apply") {
+    HotbarManagerFixture f("ui_pack_spell_bar_settings");
+    auto& s = f.session;
+    auto& ui = f.controls;
+    REQUIRE(s.lua.set_setting("hud.gemNames.CastSpellWnd", "1"));
+    REQUIRE(s.lua.set_setting("hud.gemWrap.CastSpellWnd", "3"));
+    REQUIRE(s.lua.set_setting("hud.icon.CastSpellWnd", "35"));
+    REQUIRE(s.lua.set_setting("hud.gemHideBackground.CastSpellWnd", "1"));
+    REQUIRE(s.lua.set_setting("hud.lock.CastSpellWnd", "1"));
+    REQUIRE(s.lua.set_setting("hud.pos.CastSpellWnd", "42,80"));
+    REQUIRE(s.lua.set_setting("hud.alpha.CastSpellWnd", "0.75"));
+    ui.run(R"lua(
+        local hit = ui.InvisibleButton
+        ui.InvisibleButton = function(label, ...)
+            local result = hit(label, ...)
+            hotbarTestRects[label] = { ui.GetItemRect(false) }
+            return result
+        end
+    )lua");
+    s.frames(3);
+    ui.click("Spell Bar");
+    s.frames(3);
+    for (const auto& error : s.lua.load_status().errors) { MESSAGE(error); }
+    REQUIRE(s.lua.load_status().errors.empty());
+    ui.run(R"lua(
+        B = dofile("lib/spell_bar_settings.lua")
+        local current = B.get()
+        assert(not B.dirty() and not current.custom and current.names and current.wrap == 3)
+        assert(current.lock and current.size == 35 and current.opacity == 75 and not current.background)
+        B.update("anchor", "Right")
+        B.update("favorites", true)
+        B.star(42)
+        B.star(142)
+        B.star(42)
+        assert(not B.isStar(42) and B.starCount() == 1 and not B.isStar(142, true))
+        for i = 1, 7 do
+            B.preset(i)
+            assert(B.matching(B.draft()) == i)
+            assert(B.draft().anchor == "Right" and B.draft().lock and B.draft().favorites and B.isStar(142))
+            assert(B.get().size == 35 and B.get().anchor == "Center" and not B.get().favorites)
+        end
+        assert(B.canRestore())
+        B.restore()
+        assert(B.draft().wrap == 3 and B.draft().size == 35 and B.draft().anchor == "Right")
+        assert(not B.stage(function() return false, "simulated failure" end) and B.dirty())
+    )lua");
+    s.frames(2);
+    ui.click("Revert");
+    ui.run("assert(not B.dirty() and B.starCount() == 0 and not B.draft().custom)");
+    ui.click("Spell list");
+    ui.run(R"lua(
+        assert(B.dirty() and B.draft().barWidth == 320 and B.draft().fillNames and B.draft().tinted)
+        assert(B.draft().lines == "Word wrap" and B.get().wrap == 3)
+    )lua");
+    ui.click("Current");
+    ui.click("Compact");
+    ui.run("assert(B.matching(B.draft()) == 3)");
+    ui.click("Draft");
+    ui.click("Customize");
+    ui.click("Names");
+    ui.click("100%");
+    s.frames(2);
+    REQUIRE(s.lua.load_status().errors.empty());
+    ui.click("Fit");
+    ui.click("Test cooldowns");
+    ui.click("Stop cooldowns");
+    ui.run(R"lua(
+        B.update("numAnchor", "Bottom right")
+        B.update("numX", -15)
+        B.update("shade", "#9145AA")
+        hs.SpellBook = function()
+            return { { id = 142, name = 'Wildfire', slot = 5, icon = 3, categoryName = 'Damage' } }
+        end
+    )lua");
+    ui.click("Spells");
+    ui.click("Show Favorite spells first");
+    ui.click("##spell-5");
+    ui.run("assert(B.isStar(142) and not B.isStar(142, true) and B.draft().favorites)");
+    ui.click("Apply changes");
+    ui.run(R"lua(
+        local live = B.get()
+        assert(not B.dirty() and live.fillNames and live.custom and live.wrap == 1)
+        assert(live.numAnchor == "Bottom right" and live.numX == -15 and live.shade == "#9145aa")
+        assert(live.lock and live.favorites and B.isStar(142, true))
+        assert(ui.GetSetting("hud.pos.CastSpellWnd") == "42,80")
+    )lua");
+    const auto saved = f.saved_settings();
+    CHECK(saved.find("hud.spellBar.fillNames=1") != std::string::npos);
+    CHECK(saved.find("spellbar.stars=142") != std::string::npos);
+    ui.run(R"lua(
+        B.reset()
+        assert(B.draft().lock and B.draft().favorites and B.isStar(142))
+        assert(B.stage(function(key, value) ui.SetSetting(key, value) return true end))
+        B.commit()
+        assert(not B.get().custom and not B.get().names and B.get().wrap == 0)
+        assert(ui.GetSetting("hud.gemWrap.CastSpellWnd", "") == "")
+    )lua");
+    REQUIRE(s.lua.load_status().errors.empty());
+}
+
 TEST_CASE("UI packs (modern): Buff Bar slot slider trims empty slots and keeps active effects") {
     test::ScratchDir scratch("ui_pack_buff_slot_limit");
     const auto dir = scratch.path();

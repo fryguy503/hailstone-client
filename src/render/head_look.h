@@ -7,10 +7,15 @@
 //
 // Who looks at whom comes from what the client knows: the player's target, the target's target (OP_TargetHoTT) and
 // the pet's target (OP_PetHoTT). The server does not say whom other spawns are targeting, so an NPC that looks at
-// nobody else looks at the nearest player character close to it and in front of it (display.npc_looks).
+// nobody else looks at the player when they are close to it and in front of it (display.npc_looks).
+//
+// What it costs: those three are found by their ids. The NPCs near the player are found from the player's side, by one
+// walk of the spawns every kNearEvery seconds (HeadLookNear), and every other spawn does nothing at all. What a model
+// needs for it is found once and shared by its spawns (HeadLookRig).
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -40,10 +45,12 @@ inline constexpr float kMaxSpeed = 300.0f * kDegrees; // radians a second
 inline constexpr float kRange = 150.0f;
 // A dead spawn is looked at this part of its ViewHeight above its feet: the body lying there (head_look_eye).
 inline constexpr float kLyingEye = 0.15f;
-// An NPC looks at a player character this near (eye to eye, world units), and keeps looking until they are further
-// than kNearKeep, so one standing at the edge does not flick it.
+// An NPC looks at the player this near (eye to eye, world units), and keeps looking until they are further than
+// kNearKeep, so a player standing at the edge does not flick it.
 inline constexpr float kNearRange = 15.0f;
 inline constexpr float kNearKeep = 18.0f;
+// The NPCs near the player are looked for this often (seconds).
+inline constexpr float kNearEvery = 0.1f;
 // Whether a wall is between the two is cast again this often (seconds), and at once for someone new.
 inline constexpr float kSightEvery = 0.1f;
 } // namespace head_look_limits
@@ -56,10 +63,8 @@ struct HeadLookTargets {
     std::uint32_t target_of_target = 0;
     std::uint32_t pet = 0;              // the player's pet (PetState::focused), 0 none
     std::uint32_t pet_target = 0;       // its target (OP_PetHoTT), 0 none
-    bool npcs = false;                  // display.npc_looks: NPCs look at player characters near them
-    // The zone's living player characters (head_look_players), gathered once a frame so that each NPC searches them
-    // and not every spawn; none: head_near_at searches the whole zone.
-    std::optional<std::vector<std::uint32_t>> players;
+    // The NPCs near the player, in id order (HeadLookNear::npcs); empty with display.npc_looks off.
+    std::vector<std::uint32_t> near_npcs;
     // Whether nothing of the world (the zone, its objects, its doors) is between two points, eye to eye; null:
     // nothing ever is. Nobody looks at someone through a wall.
     std::function<bool(const glm::vec3& from, const glm::vec3& to)> in_sight;
@@ -70,6 +75,15 @@ struct HeadLookTargets {
     // as seen), set by the renderer; none, or null: its ViewHeight eye (head_look_eye). A look aims at it, so a pet
     // drawn small is looked at where its head is, not where its race's height puts its eyes.
     std::function<std::optional<glm::vec3>(std::uint32_t id)> head_at;
+};
+
+// What head tracking needs of a model, the same for every spawn drawn with it (head_look_rig).
+struct HeadLookRig {
+    std::int32_t neck = -1, head = -1;      // find_head_look_bones; -1: the model turns no head
+    glm::vec3 neck_at{0.0f}, head_at{0.0f}; // HeadLook's
+    std::int32_t neck_chain = 1;            // HeadLook's
+    glm::vec3 head_rest{0.0f};              // the head joint as the model stands (model space)
+    std::vector<std::uint32_t> turned;      // the bones that turn with the head (head_look_turned_bones)
 };
 
 // The turn a pose takes (PoseInput::look), in the model's space (+X its front, +Z up): yaw counterclockwise about
@@ -83,6 +97,9 @@ struct HeadLook {
     // The neck bones kNeckShare is spread over evenly, `neck` and its parents (head_look_neck_chain): 1, or an EQG
     // HEAD_NECK chain's length (a dragon's five), so a long neck curves rather than bends behind the head.
     std::int32_t neck_chain = 1;
+    // The model's, for its `turned` bones; null: apply_head_look finds them. Shared, as a pose may outlive the spawn's
+    // state.
+    std::shared_ptr<const HeadLookRig> rig{};
     bool active() const { return head >= 0 && (yaw != 0.0f || pitch != 0.0f); }
 };
 
@@ -91,13 +108,18 @@ struct HeadLookState {
     float yaw = 0.0f, pitch = 0.0f;             // the turn now
     float yaw_speed = 0.0f, pitch_speed = 0.0f; // radians a second
     bool engaged = false;                       // following an aim (kReleaseYaw's hysteresis)
-    // The model's bones, found once per model (find_head_look_bones), and its head joint as it stands (model space).
+    // The model it was prepared for, and as what (prepare_head_look): its serial, CharacterModel::clip_revision and
+    // whether the animation packs were on, which decide the clip it stands in.
     const assets::CharacterModel* model = nullptr;
+    std::uint64_t model_serial = 0;
+    std::uint32_t clip_revision = 0;
+    bool packs = false;
+    std::shared_ptr<const HeadLookRig> rig;
+    // The rig's.
     std::int32_t neck = -1, head = -1;
     glm::vec3 neck_at{0.0f}, head_at{0.0f}; // HeadLook's
     std::int32_t neck_chain = 1;            // HeadLook's
     glm::vec3 head_rest{0.0f};
-    std::uint32_t near_at = 0; // the player character an NPC looks at (head_near_at), 0 nobody
     // The last sight cast (head_look_in_sight): for whom, the seconds until the next, and whether it was clear.
     std::uint32_t sight_at = 0;
     float sight_wait = 0.0f;
@@ -114,8 +136,20 @@ std::uint32_t head_look_at(std::uint32_t id, const game::WorldState& world, cons
 
 // Whether the looker sees `at` (from `from` to `to`, eye to eye) by `targets.in_sight`, cast again every
 // kSightEvery seconds of `dt` and at once for someone new; its last answer between. True without `in_sight`.
+// `first_wait`: the seconds from someone new's first cast to the second (head_look_first_wait).
 bool head_look_in_sight(HeadLookState& state, std::uint32_t at, const glm::vec3& from, const glm::vec3& to, float dt,
-                        const HeadLookTargets& targets);
+                        const HeadLookTargets& targets, float first_wait = head_look_limits::kSightEvery);
+
+// A first wait that differs from spawn to spawn, so the NPCs that took up the player in one frame do not all cast again
+// in the same ones.
+float head_look_first_wait(std::uint32_t id);
+
+// Whether `aim` (a direction in the model's space) is within the cone `state` follows: kMaxYaw, kReleaseYaw once
+// following.
+bool head_look_in_cone(const HeadLookState& state, const glm::vec3& aim);
+
+// Whether the head is ahead and at rest: with nobody to look at there is nothing to step.
+bool head_look_idle(const HeadLookState& state);
 
 // Where a spawn's eyes are in the world (targeting's eye: ViewHeight above the feet); a dead one's body lying on the
 // ground (kLyingEye of its ViewHeight above the feet).
@@ -127,16 +161,34 @@ glm::vec3 head_look_eye(const game::Spawn& s);
 bool head_look_unlimited(std::uint32_t id, std::uint32_t at, const game::WorldState& world,
                          const HeadLookTargets& targets);
 
-// The living player characters of `world`, the player among them (HeadLookTargets::players).
-std::vector<std::uint32_t> head_look_players(const game::WorldState& world);
+// The NPCs near the player, looked for from the player's side: one walk of the spawns every kNearEvery seconds rather
+// than a search by each NPC each frame. A living NPC that is not aggressive is taken up within kNearRange of the player
+// (eye to eye) and kept within kNearKeep. None while the player is dead, gone or invisible. Which way an NPC faces is
+// the cone's to say (head_look_in_cone), each frame.
+class HeadLookNear {
+public:
+    // One frame of `dt` seconds; `invisible` as HeadLookTargets::invisible, asked of the player alone and only when an
+    // NPC is near.
+    void update(const game::WorldState& world, float dt, const std::function<bool(std::uint32_t id)>& invisible);
+    void clear();
+    const std::vector<std::uint32_t>& npcs() const { return npcs_; } // in id order
 
-// Whom NPC `id` looks at when it looks at nobody else, 0 nobody (kept in `state`): a living NPC that is not
-// aggressive looks at the nearest player character within kNearRange and within kMaxYaw of `front` (its body's
-// front in the world), and keeps looking while they stay within kNearKeep and kReleaseYaw. The player comes first:
-// within reach, it turns to them from another player character, and goes back to the nearest one once they leave.
-// Nobody invisible (`targets.invisible`) is looked at.
-std::uint32_t head_near_at(HeadLookState& state, std::uint32_t id, const game::WorldState& world,
-                           const glm::vec3& front, const HeadLookTargets& targets = {});
+private:
+    std::vector<std::uint32_t> npcs_, last_;
+    float wait_ = 0.0f;
+};
+
+// Whom NPC `id` looks at when it looks at nobody else: the player while it is near them (HeadLookTargets::near_npcs),
+// else 0. Nobody once it, or the player, is dead or it turns aggressive, at once.
+std::uint32_t head_near_at(std::uint32_t id, const game::WorldState& world, const HeadLookTargets& targets);
+
+// The model's rig, made once and shared while any spawn uses it. The frame's thread.
+std::shared_ptr<const HeadLookRig> head_look_rig(const assets::CharacterModel& model);
+
+// The bones that turn with `head`: itself, every bone under it, and what hangs beside it from `neck` but is the head's (a
+// jaw, a mane), each with the bones under it; in index order.
+std::vector<std::uint32_t> head_look_turned_bones(const assets::CharacterModel& model, std::int32_t neck,
+                                                  std::int32_t head);
 
 // The neck and head a model turns: its <code>HEHEAD_TRACK (Luclin's name, or <code>_HEHEAD_TRACK) or <code>HE_TRACK
 // (the old world's), or an EQG model's HEAD_HEAD (HEAD_HEAD01, HEAD), and that bone's parent, which must be a neck
@@ -148,7 +200,8 @@ bool find_head_look_bones(const assets::CharacterModel& model, std::int32_t& nec
 // HEAD_NECK bone, it and the HEAD_NECK bones below it (up to kMaxNeckChain); else 1.
 std::int32_t head_look_neck_chain(const assets::CharacterModel& model, std::int32_t neck);
 
-// Fills `state`'s bones for `model` when it changed; false when the model turns no head.
+// Fills `state`'s bones for `model` when it, or the clips it stands in, changed (another model starts from ahead; the
+// same one keeps its turn); false when the model turns no head.
 bool prepare_head_look(HeadLookState& state, const assets::CharacterModel& model);
 
 // One frame: eases `state` toward `aim` (a direction in the model's space; none: ahead) over `dt` seconds. An aim

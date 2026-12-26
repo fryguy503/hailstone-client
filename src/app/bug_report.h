@@ -2,8 +2,8 @@
 
 // Bug reports saved for the player to post (the Discord bug report forum): bug-reports/hailstone-bug-<date>.zip from
 // the bug report window (/bugreport) and bug-reports/hailstone-crash-<date>.zip, made on the start after a crash
-// from the crash handler's logs/crash-<date>.txt (platform/crash_log.h). Each holds report.txt (the player's words,
-// the build, the system, the character and where it stood), summary.md (a forum post to paste), the crash report,
+// from the crash handler's logs/<log's name>-crash.txt (platform/crash_log.h). Each holds report.txt (the player's
+// words, the build, the system, the character and where it stood), summary.md (a forum post to paste), the crash report,
 // the logs, hailstone.ini and the screenshots (the one taken when the window opened, then the player's own from the
 // minutes before), cut to fit Discord's upload limit: what did not fit is named in report.txt. Every text in it
 // has the player's account names, home folder and server addresses taken out (redact_private()), and the logs the
@@ -37,7 +37,7 @@ struct BugReport {
     std::string text;                 // the player's words
     // Labelled facts, in order ("Build", "hailstone 0.1.0 (f6a07d7)"); an empty value is left out.
     std::vector<std::pair<std::string, std::string>> facts;
-    std::vector<std::filesystem::path> crash_files;  // crash-<date>.txt (and a Windows .dmp)
+    std::vector<std::filesystem::path> crash_files;  // <log's name>-crash.txt (and a Windows .dmp)
     std::vector<std::filesystem::path> logs;         // most wanted first
     std::vector<std::filesystem::path> settings;     // hailstone.ini ...: password, token and secret lines blanked
     std::filesystem::path capture;                   // the screenshot taken when the window opened (may be empty)
@@ -98,9 +98,10 @@ std::string redact_chat(std::string_view text);
 std::string redact_crash_report(std::string_view text);
 // Deletes all but the newest `keep` hailstone-*.zip in `dir`.
 void prune_bug_reports(const std::filesystem::path& dir, std::size_t keep = kBugReportsKept);
-// The crash reports in `logs` not bundled yet (crash-*.txt, oldest first).
+// The crash reports in `logs` not bundled yet, the oldest crash first (by the files' times: the names hold the run's
+// start): *-crash.txt, and crash-*.txt as versions up to 0.7.8 named them.
 std::vector<std::filesystem::path> unreported_crashes(const std::filesystem::path& logs);
-// Marks a crash report bundled: crash-<date>.txt becomes crash-<date>.reported.txt (and its .dmp the same).
+// Marks a crash report bundled: <name>-crash.txt becomes <name>-crash.reported.txt (and its .dmp the same).
 void mark_crash_reported(const std::filesystem::path& crash);
 
 } // namespace hailstone::app
