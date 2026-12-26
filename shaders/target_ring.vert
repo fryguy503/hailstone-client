@@ -7,7 +7,7 @@
 
 layout(push_constant) uniform Push {
     mat4 view_proj;
-    vec4 camera_msaa; // xyz the camera, w 1 with MSAA
+    vec4 camera_msaa; // xyz the camera, w 1 with MSAA, or the depth allowance on OpenGL
     vec4 screen;      // x, y the depth terms, zw the texel size
     vec4 haze;
     vec4 forward;     // xyz the camera's forward

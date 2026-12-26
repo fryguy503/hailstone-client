@@ -94,9 +94,13 @@ void main() {
     vec3 p = cam + ray * (scene_d / max(ray_d, 1e-4));
     // The surface's slope from the neighbouring pixels, before any pixel of the quad is discarded.
     vec3 n = cross(dFdx(p), dFdy(p));
+#ifdef HAILSTONE_OPENGL
+    float bias = pc.camera_msaa.w; // one depth step on the classic D24 surface, zero on the floating-point one
+#else
     // The snapshot uses sample zero. On sloping ground the other samples can be nearer by up to
     // one pixel's depth change. Cap the allowance at 0.05 world units across depth discontinuities.
     float bias = pc.camera_msaa.w * min(fwidth(sd), 0.05 * (sd + pc.screen.x) / max(scene_d, 1e-4));
+#endif
     float level = abs(n.z) / max(length(n), 1e-6);
 
     // The far faces only: each pixel once.

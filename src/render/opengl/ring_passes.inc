@@ -208,6 +208,8 @@ void Renderer::draw_rings(const Rings& rings, bool modern) {
     static_assert(sizeof(push) == 128);
     std::copy_n(rings.view_proj, 16, push.view_proj);
     std::copy_n(rings.camera, 3, push.camera_msaa);
+    // Sampling and writing a D24 value can round it one unit behind the same floor on Mesa.
+    if (ring_depth_format == GL_DEPTH_COMPONENT24) push.camera_msaa[3] = 1.0f / 16777215.0f;
     const float range = std::max(rings.far_plane - rings.near_plane, 1e-3f);
     push.screen[0] = rings.near_plane / range;
     push.screen[1] = rings.far_plane * rings.near_plane / range;

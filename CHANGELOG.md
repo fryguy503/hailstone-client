@@ -7,7 +7,7 @@
 - Find, update and switch off add-ons in the redesigned manager. Font Size now works independently of interface scale.
 - Spell Info accounts for all your classes. Fixed spell category names and the game clock on Luclin and in the Plane of Time.
 - Classic zones gain seven graphics options on Ultra. Improved grass, rain, snow, OpenGL and Direct3D 12 rendering, and frame timing diagnostics.
-- Fixed OpenGL shader linking on Mesa when a pass has no shadow data.
+- Fixed OpenGL shader linking on Mesa and target rings disappearing into flat ground under classic lighting.
 - This release updates Windows and the standalone Linux download. The Mac downloads remain at 0.7.8-bastion.5.
 
 ## 0.7.8-bastion.5
