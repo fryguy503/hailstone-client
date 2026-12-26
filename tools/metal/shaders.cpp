@@ -125,6 +125,9 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
     CompilerMSL::Options options;
     options.set_msl_version(3, 1);
     options.buffer_size_buffer_index = kSizes;
+    // Vulkan lets a pixel shader write two numbers into an image of four, as the scene's shaders do with their motion.
+    // An Apple GPU refuses to make such a pipeline: what the shader leaves out is filled up.
+    options.pad_fragment_output_components = true;
     std::vector<Binding> bindings;
     const auto add = [&](const auto& list, bool buffer, bool sampler, bool combined) {
         for (const auto& res : list) {
@@ -175,6 +178,12 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
     if (msl.needs_swizzle_buffer() || msl.needs_view_mask_buffer() || msl.needs_dispatch_base_buffer() ||
         msl.needs_output_buffer() || msl.needs_patch_output_buffer() || msl.needs_input_threadgroup_mem())
         throw std::runtime_error("unhandled auxiliary Metal resource");
+    // The rule the padding above keeps, seen in what comes out: only an Apple GPU's own compiler would say otherwise.
+    for (auto at = source.find("[[color("); at != std::string::npos; at = source.find("[[color(", at + 1)) {
+        const auto from = source.find_first_not_of(' ', source.rfind('\n', at) + 1);
+        if (source[source.find(' ', from) - 1] != '4')
+            throw std::runtime_error("a pixel shader's output has fewer than four components");
+    }
     write(dir / (entry + ".metal"), source);
     std::array<Word, 3> size{1, 1, 1};
     if (stage == spv::ExecutionModelGLCompute) {

@@ -21,6 +21,7 @@
 #include <glm/ext/matrix_transform.hpp>
 
 #include "app/startup_error.h"
+#include "assets/character.h"
 #include "assets/sky.h"
 #include "assets/zone.h"
 #include "core/build_info.h"
@@ -31,18 +32,28 @@
 #include "platform/paths.h"
 #include "platform/shared_library.h"
 #include "platform/window.h"
+#include "render/actor_renderer.h"
+#include "render/fire_renderer.h"
+#include "render/flora_renderer.h"
 #include "render/metal/archive_name.h"
 #include "render/metal/depth_pass.h"
 #include "render/horizon.h"
 #include "render/metal/frame_time.h"
+#include "render/object_renderer.h"
+#include "render/particle_renderer.h"
 #include "render/renderer_choice.h"
 #include "render/renderer_module.h"
 #include "render/scene_bindings.h"
 #include "render/scene_lighting.h"
 #include "render/shadows.h"
 #include "render/sky_renderer.h"
+#include "render/spawn_renderer.h"
+#include "render/spell_fx_renderer.h"
 #include "render/target_ring_renderer.h"
 #include "render/vk_context.h"
+#include "render/weather_renderer.h"
+#include "render/world_decal_renderer.h"
+#include "render/world_geometry_renderer.h"
 #include "scoped_env.h"
 #include "scratch_dir.h"
 
@@ -955,6 +966,116 @@ static void check_hidden_clouds(const char* name) {
     }
     REQUIRE_FALSE(display.device_lost());
 }
+
+// A temporal upscaler's scene has two more images, the motion and the reactive mask, so every renderer that draws in it
+// has other pipelines for it. With each upscaler this renderer has: all of them are made, and a wall is drawn.
+static void check_scene_motion(const char* name) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir data("scene_motion");
+    struct ResetPaths {
+        ~ResetPaths() { platform::set_data_dir_for_tests({}); }
+    } reset;
+    platform::set_data_dir_for_tests(data.path());
+    const RendererChoice choice(name, HAILSTONE_RENDERER_TREE);
+    REQUIRE(choice.name() == name);
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    auto window = choice.open(desc);
+    Display display(choice, window, true);
+
+    assets::Zone zone;
+    auto& mesh = zone.objects["wall"];
+    mesh.vertices = {{{-1.0f, -1.0f, 0}}, {{1.0f, -1.0f, 0}}, {{1.0f, 1.0f, 0}}, {{-1.0f, 1.0f, 0}}};
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.parts.push_back({0, 6, 0});
+    auto& material = mesh.materials.emplace_back();
+    material.frames = {"blue.png"};
+    material.two_sided = true;
+    const std::array pixel{std::byte{0}, std::byte{0}, std::byte{255}, std::byte{255}};
+    const auto png = encode_png_rgba(pixel, 1, 1);
+    const auto bytes = std::as_bytes(std::span(png));
+    zone.generated_files["blue.png"].assign(bytes.begin(), bytes.end());
+    auto& wall = zone.placements.emplace_back();
+    wall.actor = "wall";
+    wall.transform[3].z = 0.75f;
+    assets::Sky sky;
+    sky.index = 1;
+    auto& dome = sky.dome.emplace().mesh;
+    dome.vertices = {{{-0.5f, -0.5f, 0.5f}}, {{0.5f, -0.5f, 0.5f}}, {{0.0f, 0.5f, 0.5f}}};
+    dome.indices = {0, 1, 2};
+    dome.parts.push_back({0, 3, 0});
+    dome.materials.emplace_back();
+    const GameDir none(data.path()); // no game's files: the pipelines need none
+
+    std::vector<std::pair<Upscaler, const char*>> upscalers{{Upscaler::Taa, "TAA"}};
+    if (SceneBindings::context(display).caps().fsr3) upscalers.emplace_back(Upscaler::Fsr3, "FSR 3.1");
+    for (const auto& [upscaler, called] : upscalers) {
+        CAPTURE(called);
+        SceneOptions settings;
+        settings.modern_lighting = true;
+        settings.shadow_size = 512;
+        settings.smaa = SmaaPreset::Off;
+        settings.msaa = 1;
+        settings.upscaler = upscaler;
+        settings.render_scale = 0.75f;
+        display.set_scene_options(settings, shaders);
+        auto& device = SceneBindings::context(display);
+        REQUIRE(device.scene_motion());
+        const auto spawns = display.make_resource<SpawnRenderer>(shaders);
+        const auto objects = display.make_resource<ObjectRenderer>(shaders);
+        const auto weather = display.make_resource<WeatherRenderer>(shaders);
+        const auto fire = display.make_resource<FireRenderer>(shaders);
+        const auto geometry = display.make_resource<WorldGeometryRenderer>(shaders);
+        const auto decals = display.make_resource<WorldDecalRenderer>(shaders);
+        const auto bolts = display.make_resource<SpellFxRenderer>(shaders);
+        const auto rings = display.make_resource<TargetRingRenderer>(shaders);
+        const auto particles = display.make_resource<ParticleRenderer>(none, shaders);
+        const auto plants = display.make_resource<FloraRenderer>(zone, shaders);
+        const auto actors = display.make_resource<ActorRenderer>(std::make_shared<const assets::CharacterLibrary>(), shaders);
+        const auto heavens = display.make_resource<SkyRenderer>(sky, shaders);
+        const auto walls = display.make_resource<ZoneRenderer>(zone, shaders);
+        walls->set_lighting(classic_full_bright());
+        std::vector<std::byte> rgba;
+        for (int i = 0; i < 3; ++i) { // the third is made of the two before it too
+            REQUIRE(window.poll_events());
+            const auto result = display.frame(true, false, [] {}, [&](FrameTarget& target) {
+                REQUIRE(target.recording);
+                device.begin_scene(*target.recording, glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+                game::ViewDistance far;
+                far.fog_start = 500.0f;
+                far.fog_end = 900.0f;
+                walls->draw(*target.recording, glm::mat4(1.0f), {0, 0, 2}, far, 0, ZonePhase::Opaque);
+                device.begin_translucent(*target.recording);
+            }, [&](FrameTarget& target) {
+                device.begin_overlay(*target.recording);
+                REQUIRE(device.request_frame([&](std::vector<std::byte> pixels, std::uint32_t, std::uint32_t) {
+                    rgba = std::move(pixels);
+                }));
+            });
+            REQUIRE(result);
+            REQUIRE(result->submitted);
+        }
+        const auto size = display.swapchain_extent();
+        const auto centre = (std::size_t{size.height / 2} * size.width + size.width / 2) * 4;
+        REQUIRE(rgba.size() == std::size_t{size.width} * size.height * 4);
+        CHECK(rgba.at(centre + 2) > rgba.at(centre)); // the blue wall, not the red behind it
+    }
+    REQUIRE_FALSE(display.device_lost());
+}
+
+TEST_CASE("Vulkan renderer: every renderer of the scene is made for a temporal upscaler's"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_scene_motion("vulkan");
+}
+
+#ifdef HAILSTONE_METAL_MODULE
+TEST_CASE("Metal renderer: every renderer of the scene is made for a temporal upscaler's"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    check_scene_motion("metal");
+}
+#endif
 
 TEST_CASE("Vulkan renderer: clouds the world hid come out as they would have been"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {

@@ -310,6 +310,10 @@ generate Metal source and a table of resource indices, threadgroup sizes and sha
 the library. Vertex functions cover both signs of viewport height. The module looks up each shader by the exact
 bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metallib` from the same build.
 
+A pixel shader's output has four components in the Metal source, whatever the GLSL declares. Metal refuses a pipeline
+whose output has fewer than its target ("does not have enough components for the pixel format"), where Vulkan leaves the
+rest undefined: the motion is a `vec2` in a target of four. The build stops at a narrower output.
+
 The device must support the Apple 7 GPU family and tier 2 argument buffers for the scene's texture arrays.
 The module uses the existing inline recording and fixed-count indirect draw paths. Secondary command
 recording, compact indirect counts, ray queries, variable rate shading, upscaler add-ons (they take Vulkan's
