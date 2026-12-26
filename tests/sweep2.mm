@@ -48,6 +48,7 @@ static std::vector<MTLPixelFormat> targets_of(const std::string& dir, const std:
                              : (whole ? MTLPixelFormatR32Uint : MTLPixelFormatR16Float);
         if (n == '3') out[slot] = MTLPixelFormatRG11B10Float;
     }
+    if (name.starts_with("hs_motion_")) out = {MTLPixelFormatRGBA16Float, MTLPixelFormatRGBA16Float, MTLPixelFormatR8Unorm};
     return out;
 }
 
@@ -65,7 +66,13 @@ int main(int, char** argv) {
             {"actor_preview", "actor"}, {"actor_silhouette", "actor"}, {"actor_solid", "actor"}, {"object_solid", "object"},
             {"tile_object", "object"}, {"tile_zone", "zone"}, {"tile_zone_light", "zone"}, {"zone_light", "zone"},
             {"zone_depth", "zone"}, {"dynamic_mirror", "object_mirror"}, {"motion_actor_silhouette", "motion_actor"}};
-        int made = 0, bad = 0;
+        int made = 0, bad = 0, kept = 0;
+        id<MTLBinaryArchive> archive = [gpu newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&error];
+        const auto keep = [&](MTLRenderPipelineDescriptor* d, const std::string& what) {
+            NSError* why = nil;
+            if ([archive addRenderPipelineFunctionsWithDescriptor:d error:&why]) ++kept;
+            else std::printf("archive refused %s: %s\n", what.c_str(), why.localizedDescription.UTF8String);
+        };
         std::set<std::string> vertices_used;
         const auto fail = [&](const std::string& what, NSError* e) {
             ++bad;
@@ -130,13 +137,24 @@ int main(int, char** argv) {
                     id<MTLRenderPipelineState> state = nil;
                     @try { state = [gpu newRenderPipelineStateWithDescriptor:desc error:&error]; }
                     @catch (NSException* e) { std::printf("sweep exception: %s\n", e.reason.UTF8String); }
-                    if (state) ++made;
+                    if (state) { ++made; if (v.bools == 0 || v.samples == 4) keep(desc, label); }
                     else fail(label + " with " + stage, error);
+                    if (state && &v == &variants.front()) { // the same vertices into a depth image alone
+                        for (NSUInteger samples : {1, 4}) {
+                            auto d = [desc copy];
+                            for (NSUInteger i = 0; i < targets.size(); ++i) d.colorAttachments[i].pixelFormat = MTLPixelFormatInvalid;
+                            d.fragmentFunction = nil; d.rasterSampleCount = samples;
+                            if ([gpu newRenderPipelineStateWithDescriptor:d error:&error]) keep(d, stage + " alone");
+                        }
+                    }
                 }
             }
         }
         for (const auto& name : names)
             if (name.ends_with("_vert") && !vertices_used.contains(name)) std::printf("sweep: %s was not used\n", name.c_str());
+        error = nil;
+        const bool saved = [archive serializeToURL:[NSURL fileURLWithPath:@(argv[3])] error:&error];
+        std::printf("archive: %d pipelines kept, saved %d %s\n", kept, saved, error ? error.localizedDescription.UTF8String : "");
         std::printf("sweep: %d made, %d failed, of %zu functions\n", made, bad, names.size());
         std::fflush(stdout);
         return bad != 0;

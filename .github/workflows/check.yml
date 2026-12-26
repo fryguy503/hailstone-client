@@ -3,114 +3,58 @@ on: { push: { branches: [metal-perf-check] } }
 permissions: { contents: read }
 concurrency: { group: metal-perf-check, cancel-in-progress: true }
 jobs:
-  check:
+  diag:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 40
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: build/_deps/*-src
           key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/MetalShaders.cmake') }}
       - uses: actions/cache/restore@v6
         with: { path: .ccache, key: "ccache-${{ github.run_id }}", restore-keys: ccache- }
+      - name: Images with vertical sync off
+        run: |
+          mkdir -p shots; clang++ -std=c++20 -fobjc-arc -mmacosx-version-min=14.0 tests/vsync.mm -o vsync -framework AppKit -framework Metal -framework QuartzCore
+          (./vsync > shots/vsync.log 2>&1 & p=$!; sleep 50; kill $p 2>/dev/null) ; cat shots/vsync.log
       - name: Install tools
         run: |
           brew install ninja glslang ccache
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: The runner's GPU has no Apple 7 family, but the rest
+      - name: The offline compiler
         run: |
-          sed -i '' 's/!\[gpu supportsFamily:MTLGPUFamilyApple7\] || //' src/render/metal/device.mm
-          git diff --stat
-      - name: Configure
+          ls -d /Applications/Xcode*.app; xcode-select -p
+          for t in metal-tt metal-source metal-lipo metal-arch metal-package-builder; do echo "== $t"; xcrun --sdk macosx --find $t; done
+          xcrun metal-tt --help 2>&1 | head -80 > shots/metal-tt.txt || true
+          xcrun metal-arch --help 2>&1 | head -40 >> shots/metal-tt.txt || true
+          xcrun metal-arch 2>&1 | head -20 || true
+          MANPATH="$(xcode-select -p)/usr/share/man:$(dirname "$(dirname "$(xcrun --find metal-tt)")")/share/man" man metal-tt 2>/dev/null | col -b > shots/man-metal-tt.txt || true
+          wc -l shots/*.txt
+      - name: Shaders alone
         run: |
-          echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"; export CCACHE_DIR="$PWD/.ccache"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
-      - name: Compile the Metal sources
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          ninja -C build hailstone_metal_shaders | tail -3
+      - name: Sweep with the renderers' own targets
         run: |
-          objects=$(ninja -C build -t targets all | grep -E 'src/render/metal/[a-z_]+\.mm\.o: ' | cut -d: -f1)
-          echo "$objects"; test -n "$objects"
-          ninja -C build -k 0 $objects
-      - name: Build the renderer and the tests
-        run: cmake --build build --target hailstone_tests -- -k 0
-      - uses: actions/cache/save@v6
-        if: ${{ !cancelled() }}
-        with: { path: .ccache, key: "ccache-${{ github.run_id }}" }
-      - name: Every shader makes its pipelines
+          clang++ -std=c++20 -fobjc-arc -mmacosx-version-min=14.0 -Ibuild/generated/metal tests/sweep2.mm -o build/sweep2 -framework Foundation -framework Metal
+          lib="$(find build -name hailstone.metallib | head -1)"; cp "$lib" shots/hailstone.metallib
+          build/sweep2 "$lib" build/generated/metal "$PWD/shots/virtual.archive" > shots/sweep.log 2>&1 || true
+          sort shots/sweep.log | uniq -c | cut -c1-260 | tail -30; ls -la shots
+      - name: The tester's GPU
         if: ${{ !cancelled() }}
         run: |
-          mkdir -p shots
-          clang++ -std=c++20 -fobjc-arc -mmacosx-version-min=14.0 -Ibuild/generated/metal tests/pipesweep.mm -o build/pipesweep -framework Foundation -framework Metal
-          build/pipesweep "$(find build -name hailstone.metallib | head -1)" build/generated/metal > shots/sweep.log 2>&1 || true
-          sort shots/sweep.log | uniq -c | cut -c1-300 | tail -60
-          grep -q " 0 failed" shots/sweep.log
-      - name: The frame interpolator's calls against macOS 26's own
-        if: ${{ !cancelled() }}
-        run: |
-          sed -n '/^@protocol HailstoneInterpolatorDescriptor/,/^namespace/p' src/render/metal/metalfx.mm | grep -v '^namespace' > ours.h
-          cat > probe.mm <<'END'
-          #import <Foundation/Foundation.h>
-          #import <MetalFX/MetalFX.h>
-          #import <objc/runtime.h>
-          #include <cstdio>
-          #include <cstring>
-          #include <type_traits>
-          #include "ours.h"
-          using Theirs = MTLFXFrameInterpolatorDescriptor*;
-          using Ours = id<HailstoneInterpolatorDescriptor>;
-          #define SAME(name) static_assert(std::is_same_v<decltype(((Theirs)nil).name), decltype(((Ours)nil).name)>)
-          SAME(colorTextureFormat); SAME(outputTextureFormat); SAME(depthTextureFormat); SAME(motionTextureFormat);
-          SAME(inputWidth); SAME(inputHeight); SAME(outputWidth); SAME(outputHeight);
-          id<MTLFXFrameInterpolator> made(Theirs d, id<MTLDevice> gpu) { return [d newFrameInterpolatorWithDevice:gpu]; }
-          BOOL can(id<MTLDevice> gpu) { return [MTLFXFrameInterpolatorDescriptor supportsDevice:gpu]; }
-          int main() {
-              @autoreleasepool {
-                  unsigned n = 0; int bad = 0;
-                  auto* calls = protocol_copyMethodDescriptionList(@protocol(HailstoneInterpolator), YES, YES, &n);
-                  for (unsigned i = 0; i < n; ++i) {
-                      auto theirs = protocol_getMethodDescription(@protocol(MTLFXFrameInterpolator), calls[i].name, YES, YES);
-                      if (!theirs.types) theirs = protocol_getMethodDescription(@protocol(MTLFXFrameInterpolator), calls[i].name, NO, YES);
-                      const bool same = theirs.types && !std::strcmp(calls[i].types, theirs.types);
-                      bad += !same;
-                      std::printf("%s %s: %s / %s\n", same ? "same" : "DIFFERS", sel_getName(calls[i].name), calls[i].types, theirs.types ? theirs.types : "none");
-                  }
-                  std::printf("interpolator: %u calls, %d differ; scaler on this GPU: %d\n", n, bad,
-                              [MTLFXTemporalScalerDescriptor supportsDevice:MTLCreateSystemDefaultDevice()]);
-                  return bad != 0 || n == 0;
-              }
-          }
-          END
-          DEVELOPER_DIR=/Applications/Xcode_26.3.app xcrun --sdk macosx clang++ -std=c++20 -fobjc-arc -mmacosx-version-min=14.0 -Wno-unguarded-availability-new \
-            probe.mm -o probe -framework Foundation -framework Metal -framework MetalFX
-          ./probe
-      - name: Isolate
-        if: ${{ !cancelled() }}
-        run: |
-          mkdir -p shots
-          echo "HAILSTONE_TEST_SHADER_DIR=$PWD/build/shaders" >> "$GITHUB_ENV"; echo "HAILSTONE_TEST_PICTURES=$PWD/shots" >> "$GITHUB_ENV"
-          export HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" HAILSTONE_TEST_LOG=1 HAILSTONE_TEST_TIMING=metal
-          build/hailstone_tests -tc="Tile isolate" > shots/isolate.log 2>&1 || true
-          MTL_SHADER_VALIDATION=1 build/hailstone_tests -tc="Tile isolate" > shots/isolate_shader.log 2>&1 || true
-          MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog build/hailstone_tests -tc="Tile isolate" > shots/isolate_debug.log 2>&1 || true
-          grep -h "^isolate.*after\|Metal: " shots/isolate.log
-      - name: Old scene test
-        if: ${{ !cancelled() }}
-        run: |
-          HAILSTONE_TEST_LOG=1 build/hailstone_tests -tc="Metal renderer: loaded scene*" > shots/scene.log 2>&1 || true
-          tail -30 shots/scene.log
-      - name: Draw
-        if: ${{ !cancelled() }}
-        run: |
-          HAILSTONE_TEST_LOG=1 MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog \
-            lldb --batch -o run -k "bt all" -k quit -- build/hailstone_tests --no-breaks -tc="Metal*,Renderer module*,Tile memory*" > shots/metal.log 2>&1 || true
-          tail -40 shots/metal.log; perl -pe 's/\e\[[0-9;]*m//g' shots/metal.log | grep "Status: SUCCESS"
-      - name: Time
-        if: ${{ !cancelled() }}
-        run: |
-          HAILSTONE_TEST_TIMING=metal build/hailstone_tests -tc="Tile timing" 2>&1 | tee shots/timing.log
-          perl -pe 's/\e\[[0-9;]*m//g' shots/timing.log | grep "Status: SUCCESS"
+          cd shots; xcrun metal-lipo -archs virtual.archive 2>&1 | head -5 || true
+          mkdir -p script; xcrun metal-source -flatbuffers=json virtual.archive -o script 2>&1 | head -20 || true
+          find script | head -20
+          j="$(find script -name '*.mtlp-json' | head -1)"; test -n "$j" && { cp "$j" all.mtlp-json; head -c 3000 "$j"; echo; }
+          for a in applegpu_g13s applegpu_g16s; do
+            echo "== $a"; xcrun metal-tt -arch $a hailstone.metallib all.mtlp-json -o $a.metallib > $a.log 2>&1 || true
+            wc -l $a.log; cut -c1-300 $a.log | sort | uniq -c | sort -rn | head -20
+          done
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with: { name: metal-check, path: shots, retention-days: 3 }
