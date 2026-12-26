@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.8-bastion.7
+
+- Customize Modern's Spell Bar in Hotbar Manager and mark favorite spells for empty gems.
+- The login preview appears sooner. The Network Bar warns when the zone stops replying. Moving on a mount cancels camping.
+- Idle NPCs watch your character when nearby. Head tracking costs less in crowds. Crowded spell effects can be thinned while your own and your pets' spells stay visible.
+- Improved ambient lighting, contact shadows, Vulkan anti-aliasing and GPU diagnostics. Crash reports share the log's name.
+- Mac updates resume on Intel and Apple Silicon. The native Metal renderer improves frame pacing, shader startup and high-resolution performance.
+
 ## 0.7.8-bastion.6
 
 - Characters, pets and creatures turn their heads to follow targets. Nearby idle NPCs notice players in front of them. Both options can be switched off.
