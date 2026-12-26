@@ -50,17 +50,21 @@ char g_dir[1024] = {};
 // The report's "log:" line: two copies, so update_crash_log_path writes the one a crash does not read
 // (g_log_path_now picks it).
 char g_log_paths[2][1024] = {};
+// The report's name for each, the log's with "-crash.txt" for its extension, in the system's own characters; empty
+// without a log file (format_crash_name then).
+constexpr std::size_t kLogStemLength = 200; // room for "-crash.txt" in the 255 a file name may have
+std::filesystem::path::value_type g_log_names[2][kLogStemLength + 16] = {};
 std::atomic<int> g_log_path_now{0};
 char g_recent[4096] = {};
 char g_report[8192] = {};
 char g_build_id[2 * 64 + 1] = {}; // a build ID is 20 bytes (SHA-1, the linkers' default) or fewer; 64 at most here
 std::atomic<bool> g_reported{false}; // one report per run: a crash in the handler, or abort after terminate
 #ifdef _WIN32
-wchar_t g_path[1200] = {}; // the report's file: kept off the stack, which may be nearly used up
+wchar_t g_path[1400] = {}; // the report's file: kept off the stack, which may be nearly used up
 LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
 EXCEPTION_POINTERS* g_exception = nullptr; // the structured exception being reported: a minidump goes beside it
 #else
-char g_path[1200] = {};
+char g_path[1400] = {};
 #endif
 
 // Appends to a fixed buffer, cutting what does not fit; `out` stays NUL-terminated.
@@ -237,12 +241,11 @@ void on_terminate() {
 }
 } // namespace
 
-std::size_t format_crash_name(char* out, std::size_t size, std::int64_t unix_seconds) {
+std::size_t format_crash_name(char* out, std::size_t size, std::int64_t unix_seconds, std::uint64_t pid) {
     if (size == 0) return 0;
     const Civil c = civil(unix_seconds);
     Writer w{out, size};
     w.out[0] = '\0';
-    w.put("crash-");
     w.num(static_cast<std::uint64_t>(c.year < 0 ? 0 : c.year), 4);
     w.num(c.month, 2);
     w.num(c.day, 2);
@@ -250,7 +253,9 @@ std::size_t format_crash_name(char* out, std::size_t size, std::int64_t unix_sec
     w.num(c.hour, 2);
     w.num(c.minute, 2);
     w.num(c.second, 2);
-    w.put(".txt");
+    w.put("-");
+    w.num(pid);
+    w.put("-crash.txt");
     return w.at;
 }
 
@@ -338,8 +343,11 @@ void set_crash_report_dir(const std::filesystem::path& dir) {
 
 void update_crash_log_path() {
     std::string log;
+    std::filesystem::path::string_type stem;
     try {
-        log = log::file_path().string();
+        const std::filesystem::path file = log::file_path();
+        stem = file.stem().native();
+        log = file.string();
     } catch (...) {
     }
     const int next = 1 - g_log_path_now.load();
@@ -347,6 +355,13 @@ void update_crash_log_path() {
     std::size_t n = log.size() < sizeof g_log_paths[0] - 1 ? log.size() : sizeof g_log_paths[0] - 1;
     log.copy(path, n);
     path[n] = '\0';
+    auto* name = g_log_names[next];
+    std::size_t at = 0;
+    for (; at < stem.size() && at < kLogStemLength; ++at) name[at] = stem[at];
+    if (at)
+        for (const char* end = "-crash.txt"; *end; ++end)
+            name[at++] = static_cast<std::filesystem::path::value_type>(*end);
+    name[at] = 0;
     g_log_path_now.store(next);
 }
 
@@ -356,18 +371,23 @@ bool write_crash_report(const char* what) {
     if (!g_dir[0]) return false;
     const std::int64_t now = now_seconds();
     log::copy_recent_lines(g_recent, sizeof g_recent);
-    const std::size_t length = format_crash_report(g_report, sizeof g_report, now, what, crash_log_path(), g_recent,
+    const int log_now = g_log_path_now.load();
+    const std::size_t length = format_crash_report(g_report, sizeof g_report, now, what, g_log_paths[log_now], g_recent,
                                                      build_version(), g_build_id);
-    char name[64];
-    format_crash_name(name, sizeof name, now);
+    const auto* log_name = g_log_names[log_now];
+    char name[64]; // without a log file
 #ifdef _WIN32
+    format_crash_name(name, sizeof name, now, GetCurrentProcessId());
     wchar_t* path = g_path;
     std::size_t at = 0;
     for (; g_dir[at] && at < 1100; ++at) path[at] = g_dir[at];
     path[at] = 0;
     CreateDirectoryW(path, nullptr); // normally there already: the log is in it
     path[at++] = L'\\';
-    for (std::size_t i = 0; name[i]; ++i) path[at++] = static_cast<wchar_t>(name[i]);
+    if (log_name[0])
+        for (std::size_t i = 0; log_name[i]; ++i) path[at++] = log_name[i];
+    else
+        for (std::size_t i = 0; name[i]; ++i) path[at++] = static_cast<wchar_t>(name[i]);
     path[at] = 0;
     HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -375,7 +395,7 @@ bool write_crash_report(const char* what) {
     BOOL ok = WriteFile(h, g_report, static_cast<DWORD>(length), &written, nullptr);
     CloseHandle(h);
     if (g_exception && at >= 4) {
-        // crash-<date>.dmp beside it: the threads' call stacks and registers and the module list, for a debugger.
+        // The same name with .dmp beside it: the threads' call stacks and registers and the module list, for a debugger.
         // The dump goes into bug reports as it is, so it holds no secret: no heap (MiniDumpWithIndirectlyReferenced-
         // Memory would add what the stacks point at: the password field, the session key, a plugin's auth_key), and
         // MiniDumpFilterMemory keeps of the stacks only the pointers a stack trace needs, so a short password in a
@@ -398,12 +418,13 @@ bool write_crash_report(const char* what) {
     }
     return ok && written == length;
 #else
+    format_crash_name(name, sizeof name, now, static_cast<std::uint64_t>(::getpid()));
     char* path = g_path;
     Writer p{path, sizeof g_path};
     p.put(g_dir);
     ::mkdir(path, 0755); // normally there already: the log is in it
     p.put("/");
-    p.put(name);
+    p.put(log_name[0] ? log_name : name);
     int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return false;
     std::size_t done = 0;

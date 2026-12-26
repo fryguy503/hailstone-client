@@ -542,6 +542,105 @@ TEST_CASE("models built one after another from one character WLD decode it once 
     }
 }
 
+TEST_CASE("character archives: parallel open_archives and the global-plus-zone batch match the sequential path") {
+    test::ScratchDir dir("chr-parallel");
+    auto write = [&](const std::string& name, const std::vector<std::byte>& bytes) {
+        std::ofstream(dir.path() / name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    write("global_chr.s3d", archive_bytes("global_chr.s3d", {"AAA", "BBB"}, {"shared.bmp", "a.bmp"}, std::byte{1}));
+    write("global2_chr.s3d", archive_bytes("global2_chr.s3d", {"CCC"}, {}, std::byte{2}));
+    write("tst_chr.s3d", archive_bytes("tst_chr.s3d", {"AAA", "DDD"}, {"shared.bmp", "b.bmp"}, std::byte{3}));
+    write("tst_chr2.s3d", std::vector<std::byte>{std::byte{0}, std::byte{1}, std::byte{2}, std::byte{3}});
+    write("broken_chr.s3d", std::vector<std::byte>{std::byte{9}, std::byte{8}, std::byte{7}, std::byte{6}});
+    GameDir game(dir.path());
+
+    struct Snapshot {
+        std::vector<std::string> labels;
+        std::vector<std::string> codes;
+        std::vector<std::string> sources;
+        std::vector<std::size_t> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<std::string> dressed_materials;
+        std::vector<std::byte> shared_bytes;
+        std::vector<std::byte> own_bytes;
+    };
+    auto open_run = [&](bool with_pool) {
+        std::unique_ptr<core::WorkerPool> pool;
+        if (with_pool) pool = std::make_unique<core::WorkerPool>(3);
+        core::WorkerPool* previous = core::workers();
+        core::set_workers(pool.get());
+        auto archives = CharacterLibrary::open_archives(
+            game, {"global_chr.s3d", "missing.s3d", "broken_chr.s3d", "global2_chr.s3d", "tst_chr.s3d"});
+        core::set_workers(previous);
+        Snapshot s;
+        for (const auto& a : archives) s.labels.push_back(a->archive->label());
+        // global_chr and global2 at level 0, tst at level 2: the zone's AAA overrides the global one.
+        CharacterLibrary lib(archives, {0, 0, 2});
+        s.codes = lib.model_codes();
+        for (const char* code : {"AAA", "BBB", "CCC", "DDD"}) {
+            CHECK(lib.has_model(code));
+            auto model = lib.model(code);
+            REQUIRE(model);
+            s.sources.push_back(model->source);
+            s.vertices.push_back(model->vertices.size());
+        }
+        auto model = lib.model("BBB");
+        REQUIRE(model);
+        if (auto dressed = lib.dress(*model, game::Appearance{})) {
+            s.indices = dressed->indices;
+            for (const auto& material : dressed->materials) s.dressed_materials.push_back(material.frames.empty() ? "" : material.frames.front());
+        }
+        if (auto bytes = lib.read_file("shared.bmp")) s.shared_bytes = *bytes;
+        if (auto bytes = lib.read_file("b.bmp")) s.own_bytes = *bytes;
+        return s;
+    };
+    const Snapshot sequential = open_run(false);
+    const Snapshot parallel = open_run(true);
+    CHECK(sequential.labels == std::vector<std::string>{"global_chr.s3d", "global2_chr.s3d", "tst_chr.s3d"});
+    CHECK(parallel.labels == sequential.labels);
+    CHECK(parallel.codes == sequential.codes);
+    CHECK(parallel.sources == sequential.sources);
+    CHECK(parallel.vertices == sequential.vertices);
+    CHECK(parallel.indices == sequential.indices);
+    CHECK(parallel.dressed_materials == sequential.dressed_materials);
+    CHECK(parallel.shared_bytes == sequential.shared_bytes);
+    CHECK(parallel.own_bytes == sequential.own_bytes);
+    CHECK(sequential.shared_bytes.front() == std::byte{1}); // textures come from the first archive in load order
+
+    auto cache_run = [&](bool with_pool) {
+        std::unique_ptr<core::WorkerPool> pool;
+        if (with_pool) pool = std::make_unique<core::WorkerPool>(3);
+        core::WorkerPool* previous = core::workers();
+        core::set_workers(pool.get());
+        CharacterArchiveCache cache(false);
+        auto lib = cache.library_for_zone(game, "tst");
+        core::set_workers(previous);
+        Snapshot s;
+        for (const auto& a : lib->archives()) s.labels.push_back(a->archive->label());
+        s.codes = lib->model_codes();
+        for (const char* code : {"AAA", "BBB", "DDD"}) {
+            auto model = lib->model(code);
+            REQUIRE(model);
+            s.sources.push_back(model->source);
+            s.vertices.push_back(model->vertices.size());
+        }
+        auto model = lib->model("BBB");
+        REQUIRE(model);
+        if (auto dressed = lib->dress(*model, game::Appearance{})) s.indices = dressed->indices;
+        return s;
+    };
+    const Snapshot cache_sequential = cache_run(false);
+    const Snapshot cache_parallel = cache_run(true);
+    CHECK(cache_sequential.labels == std::vector<std::string>{"global_chr.s3d", "tst_chr.s3d"});
+    CHECK(cache_parallel.labels == cache_sequential.labels);
+    CHECK(cache_parallel.codes == cache_sequential.codes);
+    CHECK(cache_parallel.sources == cache_sequential.sources);
+    CHECK(cache_parallel.vertices == cache_sequential.vertices);
+    CHECK(cache_parallel.indices == cache_sequential.indices);
+    CHECK(cache_sequential.sources.front().starts_with("tst_chr.s3d"));
+}
+
 TEST_CASE("global archive index: a zone's library resolves as one over all its archives" *
           doctest::skip(!hailstone::test::game_dir())) {
     // Every model a zone's own archives define, built through the shared index and through one library over the

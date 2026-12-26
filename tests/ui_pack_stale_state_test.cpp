@@ -314,6 +314,178 @@ TEST_CASE("UI packs (modern): a right click slid off a spell gem forgets nothing
     CHECK(r.no_errors());
 }
 
+TEST_CASE("UI packs (modern): anchored spell bar width, wrapped names and gem input use the same rectangles") {
+    PackRig r("modern");
+    r.run(kGems);
+    lua_pushlightuserdata(r.L, &r);
+    lua_setglobal(r.L, "spellTexture");
+    r.run(R"lua(
+        ui.SetSetting("hud.pos.CastSpellWnd", "620,100")
+        local spell = hs.GemInfo
+        hs.GemInfo = function(win, id, info)
+            spell(win, id, info)
+            if id == "CSPW_Spell0" then
+                info.tex, info.spellId, info.tooltip = spellTexture, 42, "Grasping Thorns of the Wild"
+                info.u0, info.v0, info.u1, info.v1 = 0, 0, 1, 1
+                info.beneficial, info.tintA, info.targetColor = true, 1, 0x42de63
+            end
+            return info
+        end
+        local draw = ui.DrawImage
+        ui.DrawImage = function(tex, x, y, right, bottom, ...)
+            if tex == spellTexture then iconX, iconY, rounding = x, y, select(9, ...) end
+            return draw(tex, x, y, right, bottom, ...)
+        end
+        B = dofile("lib/spell_bar_settings.lua")
+        B.preset(3)
+        B.update("anchor", "Right")
+        B.update("shape", "Circle")
+        B.update("outline", true)
+        B.update("placement", "Left of icon")
+        assert(B.stage(function(k,v) ui.SetSetting(k,v) return true end))
+        B.commit()
+    )lua");
+    r.s->frames(4);
+    r.run(R"lua(
+        local cell = rects["##CSPW_Spell0"]
+        assert(cell[3] == 304 and iconX > cell[1] + 250 and rounding > 15)
+        assert(saw("Grasping Thorns of the Wild"))
+        right = cell[1] + cell[3]
+        B.save("barWidth", 154)
+        seen = {}
+    )lua");
+    r.s->frames(4);
+    r.run(R"lua(
+        local cell = rects["##CSPW_Spell0"]
+        assert(cell[3] == 138 and math.abs(cell[1] + cell[3] - right) < 1)
+        assert(saw("Grasping") and saw("Wild") and not saw("Grasping Thorns of the Wild"))
+        B.save("anchor", "Left")
+        B.save("placement", "Above icon")
+        left = cell[1]
+        B.save("barWidth", 240)
+    )lua");
+    r.s->frames(4);
+    r.run(R"lua(
+        local cell = rects["##CSPW_Spell0"]
+        assert(cell[1] == left and iconY > cell[2] + 10)
+        mid = cell[1] + cell[3] / 2
+        B.save("anchor", "Center")
+        B.save("placement", "Below icon")
+        B.save("barWidth", 320)
+    )lua");
+    r.s->frames(4);
+    r.run(R"lua(
+        local cell = rects["##CSPW_Spell0"]
+        assert(math.abs(cell[1] + cell[3]/2 - mid) < 1 and iconY < cell[2] + 5)
+    )lua");
+    for (const char* id : {"CSPW_Spell0", "CSPW_Spell1"}) {
+        r.mouse_to(r.centre(std::string("##") + id));
+        r.button(ImGuiMouseButton_Right, true);
+        r.button(ImGuiMouseButton_Right, false);
+        CHECK(r.called(std::string("gem ") + id + " rightup"));
+    }
+    CHECK(r.no_errors());
+}
+
+TEST_CASE("UI packs (modern): a spell bar profile reload keeps its saved position") {
+    PackRig r("modern");
+    r.run(kGems);
+    r.run(R"lua(
+        profileGeneration = 1
+        hs.LayoutProfilesGeneration = function() return profileGeneration end
+        ui.SetSetting("hud.pos.CastSpellWnd", "620,100")
+        ui.SetSetting("hud.spellBar.anchor", "Right")
+        ui.SetSetting("hud.spellBar.barWidth", "320")
+    )lua");
+    r.s->frames(3);
+    const auto* window = ImGui::FindWindowByName("###modern.CastSpellWnd");
+    REQUIRE(window);
+    REQUIRE(window->Size.x == 320);
+    REQUIRE(window->Pos.x == 620);
+    r.run(R"lua(
+        profileGeneration = 2
+        ui.SetSetting("hud.spellBar.barWidth", "240")
+        ui.SetSetting("hud.pos.CastSpellWnd", "620,100")
+    )lua");
+    r.s->frames(3);
+    CHECK(window->Size.x == 240);
+    CHECK(window->Pos.x == 620);
+    CHECK(r.truth("ui.GetSetting('hud.pos.CastSpellWnd') == '620,100'"));
+    CHECK(r.no_errors());
+}
+
+TEST_CASE("UI packs (modern): spell bar settings at one revision belong to the current owner") {
+    PackRig r("modern");
+    r.run(R"lua(
+        local B = dofile("lib/spell_bar_settings.lua")
+        local owner
+        local stateRevision, setting = ui.StateRevision, ui.GetSetting
+        ui.StateRevision = function(withOwner)
+            if withOwner then return stateRevision(), owner end
+            return stateRevision()
+        end
+        ui.GetSetting = function(key, ...)
+            if key == "hud.spellBar.barWidth" then return owner and "240" or "320" end
+            return setting(key, ...)
+        end
+        B.invalidate()
+        assert(B.get().barWidth == 320)
+        owner = "script:Example"
+        assert(B.get().barWidth == 240)
+        owner = nil
+        assert(B.get().barWidth == 320)
+    )lua");
+}
+
+TEST_CASE("UI packs (modern): the configured spell bar width includes either book dock") {
+    PackRig r("modern");
+    r.run(kGems);
+    r.run(R"lua(
+        ui.SetSetting("hud.pos.CastSpellWnd", "620,100")
+        ui.SetSetting("hud.spellBar.barWidth", "320")
+        ui.SetSetting("hud.spellBar.tileWidth", "90")
+        ui.SetSetting("hud.gemWrap.CastSpellWnd", "2")
+    )lua");
+    for (const char* names : {"0", "1"}) {
+        for (const char* book : {"Dock left", "Dock right", "After gems"}) {
+            INFO(names);
+            INFO(book);
+            r.run((std::string("ui.SetSetting('hud.gemNames.CastSpellWnd', '") + names +
+                   "'); ui.SetSetting('hud.spellBar.book', '" + book + "')").c_str());
+            r.s->frames(3);
+            const auto* window = ImGui::FindWindowByName("###modern.CastSpellWnd");
+            REQUIRE(window);
+            CHECK(window->Size.x == 320);
+        }
+    }
+    CHECK(r.no_errors());
+}
+
+TEST_CASE("UI packs (modern): a right-anchored spell bar wraps from its bottom edge") {
+    PackRig r("modern");
+    r.run(kGems);
+    r.run(R"lua(
+        ui.SetSetting("hud.pos.CastSpellWnd", "620,100")
+        ui.SetSetting("hud.spellBar.anchor", "Right")
+        ui.SetSetting("hud.spellBar.barWidth", "320")
+        ui.SetSetting("hud.gemWrap.CastSpellWnd", "6")
+        ui.SetSetting("hud.gemResize.CastSpellWnd", "1")
+    )lua");
+    r.s->frames(3);
+    const auto* window = ImGui::FindWindowByName("###modern.CastSpellWnd");
+    REQUIRE(window);
+    const ImVec2 original = window->Size;
+    const ImVec2 bottom(window->Pos.x + original.x / 2, window->Pos.y + original.y - 3);
+    r.mouse_to(bottom);
+    r.button(ImGuiMouseButton_Left, true);
+    r.mouse_to(ImVec2(bottom.x, bottom.y + 90));
+    r.button(ImGuiMouseButton_Left, false);
+    CHECK(window->Size.y > original.y);
+    CHECK(window->Size.x == original.x);
+    CHECK(r.truth("ui.GetSetting('hud.spellBar.barWidth') == '320'"));
+    CHECK(r.no_errors());
+}
+
 TEST_CASE("UI packs: a spell gem hover shows its recast and updates until the gem is ready") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(pack);

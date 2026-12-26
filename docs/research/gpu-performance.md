@@ -152,7 +152,7 @@ light work repeated at every pixel.
 | Lamp colours worked out once a frame; the zone coloured after characters, so what they cover is not shaded | lamp-lit crowds, MSAA 4 | zone pass 2.96 → 1.88 | #471 |
 | Characters grouped by pipeline state, cheaper light tests | crowds | 5.94 → 4.26 | #474 |
 | Coarse Lamp Light: the zone's lamp light once per 2 x 2 pixels, an option | lamp-lit zones | 4.13 → 3.26, and 151 → 114 W | #475 |
-| SMAA, a cheaper choice than MSAA | everyone who used MSAA for edges | adds 0.19 to 0.23; 4x MSAA adds 1.67 to 1.92 | #476 |
+| SMAA, a cheaper choice than MSAA | everyone who used MSAA for edges | adds 0.19 to 0.23 (before its calm distance, below); 4x MSAA adds 1.67 to 1.92 | #476 |
 | FSR 3.1 sharpened by the client's own filter | FSR 3.1 with sharpening | at 67 % 3.917 → 3.832 | #477 |
 | Far lamps added up once per character | lamp-lit crowds | 4.337 → 3.914 | #482 |
 | The sky drawn after the depth pre-pass, only where it shows | zones with blended ground details | Umbral Plains by day 7.234 → 5.667 | #483 |
@@ -242,6 +242,12 @@ sittings side by side: the ground's change was measured a day later.
 **Where the time goes now.** The village again, 3.05 ms: zone colour 0.49, grass 0.31, SMAA 0.31, zone lamp light 0.28,
 upscale and post 0.28, sun shadows 0.26, bloom 0.26, depth pre-pass 0.25, ambient occlusion with its depth 0.19, sky and
 clouds 0.15, culling on the GPU 0.13, the rest 0.14.
+
+**SMAA costs more since.** With the modern lighting it now also steadies the far ground and buildings (the
+[calm distance](../graphics.md#smaa)), and no figure above has that. It adds 0.21 to 0.32 ms to the whole frame at
+3840 x 2053: 0.26 in the village, 0.21 to 0.30 in the Bazaar, 0.32 in an open view over Jaggedpine. The pass is `far
+history`; the viewer's `--no-far-steady` leaves it out, for a comparison with these figures. SMAA with it is still far
+cheaper than 4x MSAA.
 
 **What the second round taught**
 

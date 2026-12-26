@@ -250,6 +250,7 @@ void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, rende
 void ClientApp::release_scene_resources() {
     // Everything holding the lost device's objects, before the context. An ordinary zone unload keeps
     // the object renderer and its pipelines, so drop them here too.
+    if (conn_) conn_->set_door_riders(nullptr); // (its reach reads world_objects_; the next step sets it again)
     world_objects_.reset();
     unload_zone(true); // the zone's renderers, the actor renderer, the previews; character select's scene too
     actor_kept_.reset();

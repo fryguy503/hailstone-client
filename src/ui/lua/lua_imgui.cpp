@@ -1861,12 +1861,17 @@ int CaptureKeyboard(lua_State *) {
 	ImGui::SetNextFrameWantCaptureKeyboard(true);
 	return 0;
 }
-// ui.DrawImage(texture, x0, y0, x1, y1 [, u0, v0, u1, v1 [, r, g, b, a]])   -- screen coordinates
+// ui.DrawImage(texture, x0, y0, x1, y1 [, u0, v0, u1, v1 [, r, g, b, a [, radius]]])   -- screen coordinates
 int DrawImage(lua_State *L) {
 	ImTextureID tex = TextureArg(L, 1);
 	if (tex) {
-		DrawTarget()->AddImage(tex, ImVec2(F(L, 2), F(L, 3)), ImVec2(F(L, 4), F(L, 5)),
-			ImVec2(F(L, 6, 0), F(L, 7, 0)), ImVec2(F(L, 8, 1), F(L, 9, 1)), ImGui::GetColorU32(Color(L, 10)));
+		const ImVec2 p0(F(L, 2), F(L, 3)), p1(F(L, 4), F(L, 5));
+		const ImVec2 uv0(F(L, 6, 0), F(L, 7, 0)), uv1(F(L, 8, 1), F(L, 9, 1));
+		const ImU32 tint = ImGui::GetColorU32(Color(L, 10));
+		const float radius = lua_isnumber(L, 14) ? F(L, 14) : 0.0f;
+		if (radius > 0 && std::isfinite(radius) && p1.x > p0.x && p1.y > p0.y)
+			DrawTarget()->AddImageRounded(tex, p0, p1, uv0, uv1, tint, radius);
+		else DrawTarget()->AddImage(tex, p0, p1, uv0, uv1, tint);
 	}
 	return 0;
 }

@@ -1130,7 +1130,7 @@ local function settingsCard(view, s, bh)
         local on, changed = ui.Checkbox("##login_character", loginCharacter ~= 0)
         if changed then API.settings.SetOption("login_character", on and 1 or 0) end
         ui.PushTextWrapPos(0)
-        P.Faint("Shows your picked character here. Takes extra loading time and power")
+        P.Faint("Shows your picked character here from the start. Takes extra work when Hailstone starts and more power")
         ui.PopTextWrapPos()
       end)
     end

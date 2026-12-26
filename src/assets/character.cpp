@@ -38,6 +38,7 @@
 #include "core/msvc_atoi.h"
 #include "core/log.h"
 #include "core/profile.h"
+#include "core/worker_pool.h"
 #include "game/appearance_data.h"
 #include "game/race_models.h"
 
@@ -1120,17 +1121,83 @@ CharacterLibrary::CharacterLibrary(std::shared_ptr<const CharacterArchiveIndex> 
         tables_.add(*archives_[ai], ai, kZoneResourceLevel, base, &zone_names_);
 }
 
-std::vector<std::shared_ptr<const CharacterArchive>> CharacterLibrary::open_archives(
-    const GameDir& game, const std::vector<std::string>& names, const std::unordered_set<std::string>& halving) {
-    std::vector<std::shared_ptr<const CharacterArchive>> list;
-    for (const auto& n : names) {
-        try {
-            if (auto a = load_character_archive(game, n, halving.contains(n))) list.push_back(std::move(a));
-        } catch (const std::exception& e) {
-            log::warn("character archive {}: {}", n, e.what());
+namespace {
+
+using SteadyClock = std::chrono::steady_clock;
+std::int64_t clock_ns(SteadyClock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+}
+long long ms_since(std::int64_t began_ns, std::int64_t end_ns) {
+    return end_ns > began_ns ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::nanoseconds(end_ns - began_ns)).count()
+                             : 0;
+}
+void atomic_max(std::atomic<std::int64_t>& target, std::int64_t value) {
+    std::int64_t seen = target.load(std::memory_order_relaxed);
+    while (value > seen && !target.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {}
+}
+
+// One list of archives opened together with the others in a single parallel batch. `archives` and `errors` are
+// indexed like `names`, so results go back in list order.
+struct ArchiveOpenList {
+    const std::vector<std::string>* names = nullptr;
+    const std::unordered_set<std::string>* halving = nullptr;
+    std::vector<std::shared_ptr<const CharacterArchive>> archives;
+    std::vector<std::string> errors;
+    std::atomic<std::int64_t>* last_end_ns = nullptr;
+    std::vector<std::shared_ptr<const CharacterArchive>> result;
+};
+
+// Opens every name of every list in one parallel_for, grain one or a few archives so the pool also serves zone
+// ahead. The tables are still built afterwards in list order, so load order and overrides are unchanged.
+void open_archive_lists(const GameDir& game, std::vector<ArchiveOpenList>& lists) {
+    struct Item {
+        ArchiveOpenList* list;
+        std::size_t index;
+    };
+    std::vector<Item> items;
+    std::size_t total = 0;
+    for (auto& l : lists) total += l.names->size();
+    items.reserve(total);
+    for (auto& l : lists) {
+        l.archives.resize(l.names->size());
+        l.errors.resize(l.names->size());
+        for (std::size_t i = 0; i < l.names->size(); ++i) items.push_back({&l, i});
+    }
+    const std::size_t workers = core::workers() ? static_cast<std::size_t>(core::workers()->workers()) + 1 : 1;
+    const std::size_t grain = items.size() > workers * 4 ? 2 : 1;
+    core::parallel_for_nested(items.size(), grain, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+            Item& item = items[i];
+            ArchiveOpenList& list = *item.list;
+            const std::string& name = (*list.names)[item.index];
+            try {
+                list.archives[item.index] =
+                    load_character_archive(game, name, list.halving && list.halving->contains(name));
+            } catch (const std::exception& e) {
+                list.errors[item.index] = e.what();
+            }
+            if (list.last_end_ns) atomic_max(*list.last_end_ns, clock_ns(SteadyClock::now()));
+        }
+    });
+    for (auto& l : lists) {
+        l.result.reserve(l.archives.size());
+        for (std::size_t i = 0; i < l.archives.size(); ++i) {
+            if (!l.errors[i].empty()) log::warn("character archive {}: {}", (*l.names)[i], l.errors[i]);
+            else if (l.archives[i]) l.result.push_back(std::move(l.archives[i]));
         }
     }
-    return list;
+}
+
+} // namespace
+
+std::vector<std::shared_ptr<const CharacterArchive>> CharacterLibrary::open_archives(
+    const GameDir& game, const std::vector<std::string>& names, const std::unordered_set<std::string>& halving) {
+    std::vector<ArchiveOpenList> lists(1);
+    lists[0].names = &names;
+    lists[0].halving = &halving;
+    open_archive_lists(game, lists);
+    return std::move(lists[0].result);
 }
 
 std::unordered_map<std::string, int> global_archive_levels(const GameDir& game) {
@@ -1272,26 +1339,60 @@ std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::make_library(cons
         log::info("memory archives: {}: {} archives, mapped {:.2f} MiB, heap {:.2f} MiB, parsed WLD estimate {:.2f} MiB",
                   group, archives.size(), double(mapped) / mib, double(owned) / mib, double(parsed) / mib);
     };
-    if (!loaded_) {
-        auto t0 = std::chrono::steady_clock::now();
-        auto list = CharacterLibrary::open_archives(game, global_character_archives(game, luclin_),
-                                                    long_track_archives(game, luclin_));
+    const auto t0 = SteadyClock::now();
+    const std::int64_t open_began_ns = clock_ns(t0);
+    const bool had_globals = loaded_;
+    std::vector<std::string> global_names, zone_names;
+    std::unordered_set<std::string> global_halving;
+    std::atomic<std::int64_t> global_end_ns{0}, zone_end_ns{0};
+    std::vector<ArchiveOpenList> lists;
+    auto add_list = [&](const std::vector<std::string>& names, const std::unordered_set<std::string>& halving,
+                        std::atomic<std::int64_t>& end) {
+        ArchiveOpenList l;
+        l.names = &names;
+        l.halving = &halving;
+        l.last_end_ns = &end;
+        lists.push_back(std::move(l));
+    };
+    if (!had_globals) {
+        global_names = global_character_archives(game, luclin_);
+        global_halving = long_track_archives(game, luclin_);
+        add_list(global_names, global_halving, global_end_ns);
+    }
+    zone_names = zone_character_archives(game, zone);
+    const std::unordered_set<std::string> no_halving;
+    add_list(zone_names, no_halving, zone_end_ns);
+    open_archive_lists(game, lists);
+    // The global and zone lists ran in one batch; the indexes and libraries are still built in load order below.
+    auto zone_list = std::move(lists.back().result);
+    if (!had_globals) {
+        auto list = std::move(lists.front().result);
+        log::info("character archives: open {} global archives: {} ms", list.size(),
+                  ms_since(open_began_ns, global_end_ns.load()));
         memory("global", list);
+        const auto t_index = SteadyClock::now();
         auto levels = levels_of(list, global_archive_levels(game));
         globals_ = std::make_shared<const CharacterArchiveIndex>(std::move(list), std::move(levels));
+        log::info("character archives: index global archives: {} ms",
+                  std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t_index).count());
         eqg_ = std::make_shared<EqgCharacterStore>(game);
+        const auto t_appearance = SteadyClock::now();
         appearance_ = load_appearance_data(game);
+        log::info("character archives: appearance data: {} ms",
+                  std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t_appearance).count());
         shared_ = std::make_shared<SharedCharacterCache>();
         mutex_ = std::make_shared<std::recursive_mutex>();
         own_ = std::make_shared<ModelArchiveStore>(
             game, ModelArchiveStore::Sources{globals_, eqg_, appearance_, mutex_, shared_});
         loaded_ = true;
         log::info("character archives: {} global{} in {} ms", globals_->archives().size(), luclin_ ? " (with Luclin models)" : "",
-                  std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+                  std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t0).count());
     }
     // Only the zone's own archives are read and indexed here; the global ones' index is shared.
-    auto zone_list = CharacterLibrary::open_archives(game, zone_character_archives(game, zone));
+    log::info("character archives: open {} zone archives ({}): {} ms", zone_list.size(), zone,
+              ms_since(open_began_ns, zone_end_ns.load()));
     memory(zone, zone_list);
+    const auto t_zone = SteadyClock::now();
     auto lib = std::make_shared<CharacterLibrary>(globals_, std::move(zone_list));
     {
         // the last zone's library may still be in use on another thread
@@ -1305,6 +1406,8 @@ std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::make_library(cons
     lib->set_eqg_store(eqg_);
     lib->set_model_archive_store(own_);
     lib->set_appearance_data(appearance_);
+    log::info("character archives: zone index ({}): {} ms", zone,
+              std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t_zone).count());
     return lib;
 }
 

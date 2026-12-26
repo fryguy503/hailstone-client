@@ -1052,6 +1052,7 @@ void merge_pack_reload(CharacterModel& target, CharacterModel&& fresh) {
     target.pack_rules = std::move(fresh.pack_rules);
     target.pack_sets = std::move(fresh.pack_sets);
     target.pack_originals = std::move(fresh.pack_originals);
+    ++target.clip_revision;
 }
 
 namespace {

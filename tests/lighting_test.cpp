@@ -196,6 +196,17 @@ TEST_CASE("The zone light pass's target counts as a change of targets only where
     }
 }
 
+TEST_CASE("The calm distance is part of the scene's options and left out after a lost device") {
+    const render::SceneOptions options;
+    CHECK(options.far_steady);
+    render::SceneOptions off = options;
+    off.far_steady = false;
+    CHECK_FALSE(off == options); // a change the history starts again for
+    render::SceneOptions lost = options;
+    lost.limit_after_device_loss();
+    CHECK_FALSE(lost.far_steady);
+}
+
 namespace carried_even_test {
 using glm::smoothstep;
 #include "../shaders/carried_even.glsl"

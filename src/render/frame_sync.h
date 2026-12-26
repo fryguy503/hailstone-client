@@ -40,11 +40,21 @@ constexpr DepthFrameSync depth_frame_sync(VkSampleCountFlagBits samples) {
     return {single, single};
 }
 
-// The fixed-function colour resolve happens at the end of the rendering itself only when someone reads the resolved
-// colour right after it: the scene's last rendering, or every rendering in the classic lighting (which is not split
-// for translucent draws). Otherwise who reads the colour asks for it (VkContext::resolve_scene_color).
-constexpr bool scene_rendering_resolves_color(VkSampleCountFlagBits samples, bool last, bool modern_lighting) {
-    return samples != VK_SAMPLE_COUNT_1_BIT && (last || !modern_lighting);
+// What a scene rendering does with its multisampled colour and depth: resolves the colour inside the rendering itself
+// when someone reads it right after (the classic lighting, or the last rendering); stores them for drawing on and for
+// the resolves after it (VkContext::resolve_scene). At one sample colour and depth are the targets themselves.
+// `late_depth`: after the last rendering's split the grass may still write depth.
+struct SceneRenderingEnds {
+    bool resolve_color;
+    bool store_color;
+    bool store_depth;
+};
+
+constexpr SceneRenderingEnds scene_rendering_ends(VkSampleCountFlagBits samples, bool last, bool modern_lighting,
+                                                  bool late_depth) {
+    if (samples == VK_SAMPLE_COUNT_1_BIT) return {false, true, true};
+    if (!last) return {!modern_lighting, true, true};
+    return {true, false, late_depth};
 }
 
 // The presentation semaphore also covers the final layout transition, whether or not external images are used.

@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Names the frames of a Linux crash report's stack (docs/hardening.md "Crash reports").
 
-A crash report (logs/crash-<date>.txt, platform/crash_log.cpp) ends with glibc's backtrace, one frame a line:
+A crash report (logs/<log's name>-crash.txt, platform/crash_log.cpp) ends with glibc's backtrace, one frame a line:
 "/opt/hailstone/hailstone(+0x1a2b3) [0x5555...]". The released binary carries no debug information; its symbols are
 kept aside per version (release-symbols/<version>/<platform>/hailstone.debug, tools/docker/build.sh). This picks the
 symbol file whose GNU build ID is the report's "build-id:" line, and prints each frame of the client's binary as a
 function and source line, with the functions inlined into it. Frames of other modules (libc, SDL, the driver, a
 plugin) are printed as they are.
 
-  tools/symbolize_crash.py logs/crash-20261126-101500.txt --symbols release-symbols/
+  tools/symbolize_crash.py logs/20261126-101500-4242-hailstone-crash.txt --symbols release-symbols/
   tools/symbolize_crash.py hailstone-crash-20261126-101503.zip --symbols release-symbols/0.7.3-beta/linux-x64
   tools/symbolize_crash.py crash.txt --debug-file build-rel/symbols/hailstone.debug
 
-A bug report's zip is read as it is (each crash/crash-*.txt in it). Needs llvm-symbolizer (preferred: it names
-inlined functions) or binutils' addr2line on PATH. A Windows crash leaves crash-<date>.dmp instead, which a debugger
-reads with the build's hailstone.pdb (docs/hardening.md).
+A bug report's zip is read as it is (each crash/*-crash.txt in it, or crash-*.txt from 0.7.8 and before). Needs
+llvm-symbolizer (preferred: it names inlined functions) or binutils' addr2line on PATH. A Windows crash leaves a .dmp
+of the same name instead, which a debugger reads with the build's hailstone.pdb (docs/hardening.md).
 """
 import argparse
 import os
@@ -234,10 +234,10 @@ def render(text, debug_file, modules, tool, out):
 
 
 def reports(path):
-    """(name, text) of each crash report in a crash-*.txt or a bug report's zip."""
+    """(name, text) of each crash report in a *-crash.txt or a bug report's zip."""
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as z:
-            names = [n for n in z.namelist() if re.search(r"(^|/)crash-[^/]*\.txt$", n)]
+            names = [n for n in z.namelist() if re.search(r"(^|/)(crash-[^/]*|[^/]*-crash)\.txt$", n)]
             dumps = [n for n in z.namelist() if n.endswith(".dmp")]
             for n in dumps:
                 print(f"{n}: a Windows minidump; open it in a debugger with the build's hailstone.pdb "
@@ -248,7 +248,7 @@ def reports(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("report", help="a crash-*.txt, or a bug report's zip")
+    ap.add_argument("report", help="a *-crash.txt, or a bug report's zip")
     ap.add_argument("--symbols", help="a folder of symbol files (searched through) to pick from by build ID")
     ap.add_argument("--debug-file", help="the symbol file to use, whatever the report's build ID")
     ap.add_argument("--module", action="append", default=[],

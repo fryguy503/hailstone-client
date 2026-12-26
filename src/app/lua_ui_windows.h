@@ -93,6 +93,9 @@ struct Child {
     std::optional<std::array<float, 4>> tint; // decal / static animation tint
     std::optional<std::string> tooltip;
     ChildArt background, decal, spellicon;
+    std::uint32_t gem_spell_id = 0, gem_target_color = 0; // full-strength ARGB, independent of the tint stage
+    std::int32_t gem_icon = 0;
+    bool gem_beneficial = false, gem_area = false;
     std::optional<std::array<float, 4>> gem_tint; // the background tint; [3] the icon's alpha (CSpellGemWnd)
     std::optional<double> gem_overlay;             // the cool-down fraction (game/spell_gem.h), none when idle
     std::uint32_t gem_overlay_color = 0;           // its ARGB

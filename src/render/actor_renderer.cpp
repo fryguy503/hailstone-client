@@ -953,8 +953,9 @@ void ActorRenderer::set_head_look(const HeadLookTargets& targets) {
         const auto drawn = last_draws_.find(id);
         const auto state = spawns_.find(id);
         if (drawn == last_draws_.end() || state == spawns_.end() || !drawn->second.model) return std::nullopt;
-        const HeadLookState& look = state->second.look;
-        if (look.head < 0 || look.model != drawn->second.model) return std::nullopt;
+        // Prepared here too: one that looks at nobody itself has not been.
+        HeadLookState& look = state->second.look;
+        if (!prepare_head_look(look, *drawn->second.model)) return std::nullopt;
         return glm::vec3(actor_draw_matrix(drawn->second) * glm::vec4(look.head_rest, 1.0f));
     };
 }

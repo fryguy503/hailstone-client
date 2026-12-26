@@ -638,6 +638,137 @@ TEST_CASE("box: /face while the display moves the body turns it, and the display
     }));
 }
 
+TEST_CASE("box: /keypress holds a movement key on the body (E3's /rtz), and takes it from the display") {
+    test::ScratchDir scratch("hailstone_box_keypress");
+    const std::filesystem::path data = scratch.path();
+    std::filesystem::create_directories(data / "data");
+    std::filesystem::create_directories(data / "install");
+    BoxRig rig("Gennro", MockConfig::standard(), nullptr, &data);
+    rig.box.set_stream_sink([](std::vector<std::byte>) {});
+    rig.box.start();
+    REQUIRE(rig.until([&] { return rig.box.status().state == BoxWindowState::InWorld && rig.box.body().ready(); }));
+    REQUIRE(rig.box.automation());
+    auto& conn = *rig.box.connection();
+    rig.box.stream_request(net::box::encode_watch({}, net::box::Watch::Attached));
+    rig.step();
+    REQUIRE(rig.box.attached());
+    std::uint64_t sequence = 0;
+    const auto motion = [&](net::box::Motion m) {
+        net::box::Header h;
+        h.sequence = ++sequence;
+        h.zone_generation = conn.xtargets().zone;
+        m.body_resets = rig.box.own_state().body_resets; // (the take-backs the display has seen)
+        rig.box.stream_request(net::box::encode_motion(h, m));
+        rig.step();
+    };
+    const glm::vec3 start = conn.player_position();
+    net::box::Motion m;
+    m.x = start.x;
+    m.y = start.y;
+    m.z = start.z;
+    motion(m);
+    REQUIRE(rig.box.body().display_drives());
+    const std::uint32_t resets = rig.box.own_state().body_resets;
+
+    // E3's line: the box takes the body from the display, says a mover runs, and walks it.
+    conn.send_command("/nomodkey /keypress forward hold");
+    rig.step();
+    CHECK(rig.box.body().keys_held());
+    CHECK_FALSE(rig.box.body().display_drives());
+    CHECK(rig.box.own_state().body_resets == resets + 1);
+    CHECK(rig.box.own_state().box_moves);
+    CHECK(rig.until([&] { return glm::distance(conn.player_position(), start) > 2.0f; }, 3s));
+    // A display's motion meanwhile is not the body's, until its player moves: their keys let go of the script's.
+    motion(m);
+    CHECK_FALSE(rig.box.body().display_drives());
+    CHECK(rig.box.body().keys_held());
+    m.player_moved = true;
+    motion(m);
+    CHECK_FALSE(rig.box.body().keys_held());
+    CHECK(rig.box.body().display_drives());
+
+    // Held again, then let go: no key held, and the box no longer moves the body.
+    net::box::Motion back = m;
+    back.drives = false;
+    motion(back);
+    REQUIRE_FALSE(rig.box.body().display_drives());
+    conn.send_command("/keypress FORWARD hold");
+    rig.step();
+    CHECK(rig.box.body().keys_held());
+    conn.send_command("/keypress forward release");
+    rig.step();
+    CHECK_FALSE(rig.box.body().keys_held());
+    CHECK_FALSE(rig.box.own_state().box_moves);
+    // Drive the body's steps explicitly: a tap after a step must survive passes with no step of its own.
+    auto& body = rig.box.body();
+    core::StepClock::Step st{2000, 17};
+    const auto step = [&] {
+        body.update(conn, std::span(&st, 1), 0.0);
+        st.ms += st.elapsed_ms;
+    };
+    const auto no_step = [&] { body.update(conn, {}, 0.0); };
+    step();
+    conn.send_command("/keypress strafe_left");
+    no_step();
+    CHECK(body.keys_held());
+    no_step();
+    CHECK(body.keys_held());
+    step();
+    no_step();
+    CHECK_FALSE(body.keys_held());
+
+    // The previous tap's release and the next tap's press arrive in the same pass.
+    conn.send_command("/keypress strafe_left");
+    step();
+    conn.send_command("/keypress strafe_left");
+    no_step();
+    CHECK(body.keys_held());
+    no_step();
+    CHECK(body.keys_held());
+    step();
+    no_step();
+    CHECK_FALSE(body.keys_held());
+
+    // Two taps before a step, or a tap of an already held key, also let go after stepping.
+    conn.send_command("/keypress strafe_left");
+    no_step();
+    conn.send_command("/keypress strafe_left");
+    no_step();
+    CHECK(body.keys_held());
+    step();
+    no_step();
+    CHECK_FALSE(body.keys_held());
+    conn.send_command("/keypress strafe_left hold");
+    step();
+    conn.send_command("/keypress strafe_left");
+    no_step();
+    CHECK(body.keys_held());
+    step();
+    no_step();
+    CHECK_FALSE(body.keys_held());
+
+    // A jump takes the body even without a step due yet, and keeps it through the jump's crouch window.
+    m.player_moved = false;
+    m.body_resets = body.body_resets();
+    body.apply_motion(conn, m, std::chrono::steady_clock::now());
+    REQUIRE(body.display_drives());
+    const auto jump_resets = body.body_resets();
+    conn.send_command("/keypress jump");
+    no_step();
+    CHECK_FALSE(body.display_drives());
+    CHECK(body.body_resets() == jump_resets + 1);
+    CHECK(rig.box.own_state().box_moves);
+    step();
+    const auto& ctl = body.step().movement.controller();
+    REQUIRE(ctl.jump_pending());
+    for (int i = 0; i < 60 && body.keys_held(); ++i) step();
+    CHECK(ctl.jump_ended() != 0);
+    CHECK_FALSE(rig.box.own_state().box_moves);
+    m.body_resets = body.body_resets();
+    body.apply_motion(conn, m, std::chrono::steady_clock::now());
+    CHECK(body.display_drives());
+}
+
 TEST_CASE("box: a spell gem key from the display casts in the box, and the server's reply ends the cast") {
     const GameDir* files = test::game_dir();
     if (!files) return; // EQ_GAME_DIR unset (the spell table is the game's)
@@ -1206,6 +1337,25 @@ TEST_CASE("box: a zone change while the display moves the body is the box's unti
     motion(old_zone);
     CHECK_FALSE(rig.box.body().display_drives());
     CHECK(conn.player_position().x == doctest::Approx(there.x));
+}
+
+TEST_CASE("box: a zone change takes the last zone's door objects from the connection") {
+    // The door riders' reach reads the zone's WorldObjects. The connection kept it over the zone load that frees them
+    // and asked it for the next zone's doors, processed before the body's first step there: every box that zoned
+    // crashed when a door there was moving.
+    BoxRig rig("Gennro");
+    rig.box.start();
+    REQUIRE(rig.until([&] { return rig.box.body().ready(); }));
+    auto& conn = *rig.box.connection();
+    REQUIRE(rig.until([&] { return conn.door_riders() != nullptr; })); // (the body's steps set it)
+    const std::string first = rig.box.body().zone();
+    rig.server.request_zone_change(1, 20.0f, 10.0f, 3.0f);
+    // The pass that loaded the next zone, its doors yet to come.
+    REQUIRE(rig.until([&] { return rig.box.body().zone() != first; }));
+    REQUIRE_FALSE(rig.box.body().ready());
+    CHECK(conn.door_riders() == nullptr);
+    // Standing in it, the body is the doors' rider again.
+    CHECK(rig.until([&] { return rig.box.body().ready() && conn.door_riders() != nullptr; }));
 }
 
 TEST_CASE("box: an item on a hot button acts in the box, as in a window") {

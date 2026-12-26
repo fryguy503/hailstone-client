@@ -217,6 +217,7 @@
 #include "app/zone_particles.h"
 #include "app/zone_ahead.h"
 #include "app/login_scene.h"
+#include "app/login_startup.h"
 #include "app/login_scene_reach.h"
 #include "app/character_look_model.h"
 #include "game/login_scene_camera.h"
@@ -329,6 +330,7 @@ public:
             flush_config(); // a run() that threw (a lost device) still keeps the last Options change
         } catch (...) {
         }
+        login_scene_prep_.wait_ended();
         retire_world_geometry();
         if (automation_) automation_->shutdown();
         lua_ui_.reset();
@@ -348,49 +350,62 @@ public:
     explicit ClientApp(ClientOptions& options)
         : opts_(options), config_path_(default_config_path()), config_(startup_config(config_path_)),
           device_options_{.ray_light = config_.get_bool("display.ray_light", false)},
+          workers_(make_worker_pool(config_)),
+          login_startup_(early_login_start(options, config_, config_path_, game_, addon_switches_,
+                                           shared_cache_started_mib_, workers_.get(), login_scene_prep_)),
           choice_(options.renderer.empty() ? config_.get_string("display.renderer", "vulkan") : options.renderer),
-          window_(choice_.open(window_desc(options, &config_))),
+          window_(choice_.open(window_desc(options, &config_, login_startup_.hold))),
           display_(choice_, window_, options.validation, device_options_, start_upscaler_setting(options, config_)),
           ui_(make_ui(options)) {
         core::wipe(options.login_launch.ticket); // opts_ owns the only application copy now
+        login_window_hidden_ = login_startup_.hold && window_.hidden(); // never on Wayland (can_draw_hidden)
+        login_hold_available_ = login_window_hidden_;
         log_memory("startup: window, renderer, fonts");
         if (!display_.portable()) display_.screenshot_generated(options.screenshot_generated);
         apply_window_icon(window_);
         shader_dir_ = platform::shaders_dir();
-        addon_switches_ = addon_switches(platform::data_dir(), read_installed_addons(platform::data_dir()));
         // A box set's other windows keep their window's mode, size and place per character, never in hailstone.ini
         // (core/config.h set_display_per_character; apply_character_window).
         config_.set_display_per_character(opts_.box_child);
         if (opts_.clip_plane != 15) clip_plane_arg_ = opts_.clip_plane;
         if (opts_.max_fps_given) max_fps_arg_ = opts_.max_fps; // --max-fps 0 too: no cap over display.max_fps
-        // The asset folder: --game-dir or EQ_GAME_DIR, else hailstone.ini assets.path, else the picker asks.
-        const bool new_profile = config_.entries().empty();
-        if (!choose_asset_folder()) {
+        // The asset folder: a saved one was resolved before the window (with the early scene preparation); the
+        // picker asks here, once the UI exists.
+        if (login_startup_.asset_folder_failed) {
             quit_ = true;
             return;
         }
-        if (game::seed_client_defaults(game_, config_, new_profile)) config_.save(config_path_);
-        apply_classic_folder();
-        // The clear the Options window's Advanced tab asked for, before anything maps the cache (and whether it is on
-        // this run or not).
-        switch (app::clear_shared_cache_if_asked(config_, shared_cache_dir())) {
-        case app::SharedCacheClear::NotAsked: break;
-        case app::SharedCacheClear::Cleared:
-            log::info("shared asset cache: cleared, as the Options window asked");
-            config_.save(config_path_);
-            break;
-        case app::SharedCacheClear::NotAll:
-            log::warn("shared asset cache: not all of it could be cleared (another client is using it, or its folder "
-                      "is not private); the rest stays");
-            config_.save(config_path_);
-            break;
-        }
-        if (auto shared = SharedFileCache::configured(config_.get_string("assets.shared_memory", "off"),
-                                                      config_.get_int("assets.shared_memory_cache_mb", 1024),
-                                                      shared_cache_dir())) {
-            log::info("shared asset cache: on, {} MiB disk budget", shared->budget_bytes >> 20);
-            shared_cache_started_mib_ = static_cast<int>(shared->budget_bytes >> 20);
-            game_.set_shared_file_cache(std::make_shared<SharedFileCache>(std::move(*shared)));
+        if (login_startup_.asset_folder_resolved) {
+            asset_source_ = login_startup_.asset_source;
+        } else {
+            const bool new_profile = config_.entries().empty();
+            if (!choose_asset_folder()) {
+                quit_ = true;
+                return;
+            }
+            if (game::seed_client_defaults(game_, config_, new_profile)) config_.save(config_path_);
+            apply_classic_folder();
+            // The clear the Options window's Advanced tab asked for, before anything maps the cache (and whether it is
+            // on this run or not).
+            switch (app::clear_shared_cache_if_asked(config_, shared_cache_dir())) {
+            case app::SharedCacheClear::NotAsked: break;
+            case app::SharedCacheClear::Cleared:
+                log::info("shared asset cache: cleared, as the Options window asked");
+                config_.save(config_path_);
+                break;
+            case app::SharedCacheClear::NotAll:
+                log::warn("shared asset cache: not all of it could be cleared (another client is using it, or its folder "
+                          "is not private); the rest stays");
+                config_.save(config_path_);
+                break;
+            }
+            if (auto shared = SharedFileCache::configured(config_.get_string("assets.shared_memory", "off"),
+                                                          config_.get_int("assets.shared_memory_cache_mb", 1024),
+                                                          shared_cache_dir())) {
+                log::info("shared asset cache: on, {} MiB disk budget", shared->budget_bytes >> 20);
+                shared_cache_started_mib_ = static_cast<int>(shared->budget_bytes >> 20);
+                game_.set_shared_file_cache(std::make_shared<SharedFileCache>(std::move(*shared)));
+            }
         }
         // A new install's graphics settings for this computer (render/graphics_tier.h), before they are first read.
         detect_graphics_at_first_start();
@@ -406,18 +421,26 @@ public:
         apply_settings();
         log_memory("startup: settings and render targets");
         // The saved servers (core/server_profile.h), the last one used picked (--server another); the old
-        // login.host/port/username keys become the first.
+        // login.host/port/username keys become the first. A saved folder loaded them before the window.
         // The saved passwords (the system keyring); test logins never read or write them.
-        if (opts_.auto_user.empty() && !opts_.login_launch.token_requested)
-            login_view_.credentials = &platform::system_credentials();
         // A fresh install with no saved server starts on the one the asset folder's eqhost.txt names.
-        const std::filesystem::path eqhost = game_.find_base("eqhost.txt").value_or(std::filesystem::path());
-        if (ui::load_login_settings(login_view_, config_, platform::servers_dir(), eqhost)) config_.save(config_path_);
-        login_view_.show_character = config_.get_bool("login.show_character", true);
-        bool named_server = !opts_.server.empty() && ui::select_profile_named(login_view_, opts_.server);
-        if (!opts_.server.empty() && !named_server)
-            log::warn("--server {}: no saved server has this id or name", opts_.server);
-        if (auto strings = game_.find("eqlsstr_us.txt")) net::load_login_strings(*strings);
+        const std::filesystem::path eqhost = login_startup_.login_settings_loaded
+                                                 ? login_startup_.eqhost
+                                                 : game_.find_base("eqhost.txt").value_or(std::filesystem::path());
+        bool named_server = false;
+        if (login_startup_.login_settings_loaded) {
+            login_view_ = std::move(login_startup_.login_view);
+            named_server = login_startup_.named_server;
+        } else {
+            if (opts_.auto_user.empty() && !opts_.login_launch.token_requested)
+                login_view_.credentials = &platform::system_credentials();
+            if (ui::load_login_settings(login_view_, config_, platform::servers_dir(), eqhost)) config_.save(config_path_);
+            login_view_.show_character = config_.get_bool("login.show_character", true);
+            named_server = !opts_.server.empty() && ui::select_profile_named(login_view_, opts_.server);
+            if (!opts_.server.empty() && !named_server)
+                log::warn("--server {}: no saved server has this id or name", opts_.server);
+            if (auto strings = game_.find("eqlsstr_us.txt")) net::load_login_strings(*strings);
+        }
         // Redeem short-lived launcher tickets while the expensive assets/renderers initialize. Only this worker
         // touches LoginClient until it is joined below; Session maintains the authenticated connection meanwhile.
         // std::thread is used throughout the client and works with older supported Apple libc++ releases too.
@@ -723,7 +746,8 @@ public:
                 if (!targets.enabled) about = "off";
                 else if (const std::uint32_t at = render::head_look_at(id, w, targets))
                     about = std::format("looks at {}{}", spawn_name(at), at == w.player_id ? " (you)" : "");
-                else about = "looks at nobody it is told to (an NPC may look at a player near it)";
+                else if (render::head_near_at(id, w, targets)) about = "near you: looks at you when you are in front of it";
+                else about = "looks at nobody";
                 if (id == w.target_id)
                     about += conn_->target_of_target_known()
                                  ? (conn_->target_of_target() ? "; its target: " + spawn_name(conn_->target_of_target())
@@ -1623,6 +1647,18 @@ public:
         } else if (!opts_.account.empty()) {
             start_account_login();
         }
+        if (login_startup_.early_prepared) {
+            login_scene_zones_ = std::move(login_startup_.scene_zones);
+            login_scene_zone_ = 0;
+            login_scene_zone_pending_ = false;
+            login_scene_prep_pending_ = false;
+            login_scene_overlay_ = std::move(login_startup_.overlay);
+            login_scene_early_job_ = true;
+            login_scene_first_prepare_ = true;
+            login_scene_look_row_ = login_startup_.look_row;
+            login_scene_look_text_ = login_startup_.look_text;
+            login_scene_look_ = login_startup_.look;
+        }
     }
 
     int run();
@@ -1922,6 +1958,8 @@ private:
     // The login screen's scene (app/client_app_login_scene.cpp): prepared and loaded through LoginSceneGate, dressed
     // and framed for the picked character, dropped when the screen, the option or the server changes.
     void update_login_scene();
+    void update_login_hold(const LoginSceneWish& wish);
+    void release_login_hold(LoginHoldRelease why);
     void prepare_login_scene(const LoginSceneWish& wish);
     void advance_login_scene_prepare();
     LoginSceneRequest login_scene_request() const;
@@ -2231,6 +2269,11 @@ private:
     // Hailstone's head tracking (render/head_look.h): who looks at whom this frame, for either renderer; nobody
     // before the game (character select) or with display.head_tracking off.
     render::HeadLookTargets head_look_targets(bool in_game) const;
+    // One frame of the NPCs near the player (display.npc_looks), before head_look_targets.
+    void update_head_look(bool in_game, float dt);
+    render::HeadLookNear head_look_near_;
+    // Invisible or hidden as the name plates mark it (GameConnection::name_invisibility).
+    bool head_look_invisible(std::uint32_t id) const;
     // The viewer's see-invisible rank for a batch of spawn_invisible tests: GameConnection::see_invisible_rank
     // builds the character sheet, so it is asked only when some spawn is hidden at a rank (0 otherwise, which no
     // test then reads). Drawing asks once a frame; lighting reads market_hidden_.
@@ -2461,12 +2504,16 @@ private:
     std::string renderer_saved_at_start_ = config_.get_string("display.renderer", std::string(render::kDefaultRenderer));
     render::DeviceOptions device_options_;
     std::filesystem::path shader_dir_;
+    // The frame's worker threads (core/worker_pool.h; display.worker_threads), made before the early scene
+    // preparation. Declared before every renderer and actor_emitters_, so it outlives the work they hand it.
+    std::unique_ptr<core::WorkerPool> workers_;
+    // The login screen's scene preparation, started early when a saved folder and settings allow it. Its destructor
+    // joins the thread; ~ClientApp waits for it before other members go.
+    LoginScenePrep login_scene_prep_;
+    EarlyLoginStart login_startup_;
     render::RendererChoice choice_;
     platform::Window window_;
     std::string window_title_; // what update_window_title() set last
-    // The frame's worker threads (core/worker_pool.h; display.worker_threads), made in run(). Declared before every
-    // renderer and actor_emitters_, so it outlives the work they hand it.
-    std::unique_ptr<core::WorkerPool> workers_;
     render::Display display_;
     std::unique_ptr<render::PortableZone> portable_zone_;
     // What a renderer module may let go in the zone in play (rhi::Effects::let_go, render/sun_shadow_need.h
@@ -3175,7 +3222,7 @@ private:
     bool show_invis_undead_ = false; // Hailstone: "[Name]" for known invisibility versus undead (display.show_invis_undead)
     bool plate_overlap_fade_ = true; // Hailstone: a covered name fades (display.plate_overlap_fade)
     bool head_tracking_ = true; // Hailstone: models turn their heads to whom they look at (display.head_tracking)
-    bool npc_looks_ = true;     // Hailstone: NPCs look at players near them (display.npc_looks)
+    bool npc_looks_ = true;     // Hailstone: NPCs look at the player near them (display.npc_looks)
     bool target_plate_through_walls_ = false; // Hailstone: the target's name shown behind walls (display.target_plate_through_walls)
     bool target_plate_highlight_ = true; // Hailstone: the target's name on a dark plate with a marker (display.target_plate_highlight)
     game::PlateStyle plate_style_;    // Hailstone: the name plates' font, size, edge and shrink (game/nameplate_style.h)
@@ -3491,9 +3538,15 @@ private:
     bool select_scene_changed_ = false;              // display.select_scene was: update_pre_game loads it
     bool pre_game_failed_ = false;                   // it did not load: not tried again until the next connection
     bool pre_game_hidden_ = true;                    // no character selected: the actor hidden (OnProcessFrame)
-    // The login screen's scene: its preparing thread and gate, what it owns, and the picked row's parsed look.
-    LoginScenePrep login_scene_prep_;
+    // The login screen's scene: its gate, what it owns, and the picked row's parsed look.
     LoginSceneGate login_scene_gate_;
+    LoginHoldGate login_hold_;
+    bool login_window_hidden_ = false;    // created hidden for the first-frame hold; shown when it releases
+    bool login_hold_available_ = false;   // this launch started the hold (the window was made hidden)
+    bool login_scene_early_job_ = false;  // login_scene_prep_ was started before the gate's first Prepare
+    bool login_scene_first_prepare_ = true; // the launch's first preparation (no delay and no area at startup)
+    bool login_scene_failed_ = false;     // the scene cannot appear for the current server and scene
+    bool login_first_frame_logged_ = false;
     std::vector<std::string> login_scene_zones_; // the scene candidates of the current preparation
     std::size_t login_scene_zone_ = 0;           // the candidate zone_ahead_ holds, or last failed
     bool login_scene_zone_pending_ = false;      // the candidate still has to start on zone_ahead_
@@ -3503,6 +3556,7 @@ private:
     bool login_scene_zone_ahead_ = false;   // its scene is being prepared by zone_ahead_
     bool login_scene_loaded_ = false;       // its scene zone is loaded
     bool login_scene_shown_ = false;        // the gate says it is drawn behind the card
+    bool login_scene_in_ui_ = false;        // the interface last painted was painted with it shown
     bool login_scene_loading_ = false;      // the zone load or unload is ours: the login music stays
     // The gate's Load was handed out and not yet answered: what the next frame makes of it (step_login_scene_load).
     enum class LoginSceneLoad : std::uint8_t { None, Zone, Actors, Look, Character };

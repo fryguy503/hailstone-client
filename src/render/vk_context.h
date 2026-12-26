@@ -93,6 +93,8 @@ struct DeviceCaps {
     std::uint32_t max_pool_descriptors = 0; // global update-after-bind pool budget
     bool memory_budget = false; // driver-reported usage, otherwise VMA's estimate
     VkSampleCountFlags msaa_counts = VK_SAMPLE_COUNT_1_BIT; // colour and depth framebuffer sample counts
+    VkSampleCountFlags sampled_depth_counts = VK_SAMPLE_COUNT_1_BIT; // depth images shaders can read
+    bool farthest_depth_resolve = false; // a depth resolve can keep the least sample: reverse Z's farthest
     // AMD FSR 3.1's upscaler can run (render/fsr3_upscaler.h supported): FSR's storage formats and quad subgroup
     // operations in compute. Without it display.upscaler fsr3 falls back to taa.
     bool fsr3 = false;
@@ -185,8 +187,9 @@ struct FrameInfo {
 // image and leaves rendering open there (color_format(), one sample, no depth)
 // for the UI; end_frame presents. begin_frame is begin_frame_commands and
 // begin_scene together; end_frame calls begin_overlay itself when nothing did. Between begin_scene and
-// begin_overlay, begin_translucent may split the scene: what is drawn so far is copied for the modern water to
-// read (shadow_set() bindings 1 and 2) and drawing goes on into the same target.
+// begin_overlay, begin_translucent may split the scene: the colour and depth drawn so far are copied, or multisampled
+// resolved in place, for the modern water to read (shadow_set() bindings 1 and 2) and drawing goes on into the same
+// target.
 class VkContext {
 public:
     static constexpr std::uint32_t kFramesInFlight = 2;
@@ -232,12 +235,25 @@ public:
     virtual bool begin_hud_cache(const FrameInfo& frame);
     virtual void end_hud_cache(const FrameInfo& frame);
     virtual void composite_hud_cache(const FrameInfo& frame);
-    // Copies opaque depth for translucent effects, plus colour when visible water needs it, then resumes rendering.
-    // At most once per frame, inside the scene.
+    // Snapshots opaque depth for translucent effects (resolving it in place when multisampled, copied at one
+    // sample), plus colour when visible water needs it, then resumes rendering. At most once per frame, inside the
+    // scene.
     virtual void begin_translucent(const FrameInfo& frame, bool copy_color = true);
-    // Read single-sample scene depth in a compute pass between dynamic renderings.
+    // Whether what is drawn after the next begin_translucent writes depth (the grass; everything else there only
+    // tests). Default true; used up by each begin_translucent, then true again.
+    void expect_late_depth(bool may_write) { late_depth_ = may_write; }
+    // Read single-sample scene depth in a compute pass between dynamic renderings. Multisampled, it is each pixel's
+    // farthest sample where depth_proves_every_sample(), and sample 0 otherwise.
     using DepthPass = std::function<void(VkDescriptorImageInfo)>;
     virtual bool after_zone_depth(const FrameInfo& frame, const DepthPass& pass);
+    // Whether what lies behind after_zone_depth's depth is hidden at every sample of the pixel.
+    bool depth_proves_every_sample() const {
+        return scene_samples_ == VK_SAMPLE_COUNT_1_BIT || depth_far_.image != VK_NULL_HANDLE;
+    }
+    // The sample count for whoever culls by that depth: one where it speaks for every sample.
+    VkSampleCountFlagBits depth_proof_samples() const {
+        return depth_proves_every_sample() ? VK_SAMPLE_COUNT_1_BIT : scene_samples_;
+    }
     // The last scene's whole depth (sample zero of a multisampled one), readable by this frame's compute passes before
     // begin_scene; none before the first scene in the targets there are. Sky is 0.
     std::optional<VkDescriptorImageInfo> last_scene_depth(const FrameInfo& frame);
@@ -308,6 +324,12 @@ public:
     // (render/temporal.h jittered), zero without it. Valid from begin_frame_commands. Picking, the name plates and the
     // sun's place on the screen take the projection without it.
     glm::vec2 projection_jitter() const { return jitter_ndc_; }
+    // The calm distance beside SMAA (shaders/far_steady.glsl): whether this context draws with it, so the zone takes its
+    // builds of zone.vert and zone.frag (steady_*). Changes in set_scene_options only.
+    bool far_steady() const { return far_steady_; }
+    // This frame's jitter of the zone's far ground and buildings alone, in NDC; zero without far_steady and while the
+    // camera rests. Valid from begin_frame_commands.
+    glm::vec2 far_jitter() const { return far_jitter_ndc_; }
     // This frame's camera without the jitter: the motion vectors and the history follow it. A frame that does not give
     // it is drawn without the temporal upscaler (FSR 1 below a render scale of 1) and the history is dropped. Call
     // before begin_overlay.
@@ -326,7 +348,10 @@ public:
     // A fixed frame time for FSR 3.1 in place of the wall clock's (the viewer's --frame-dt).
     void set_temporal_frame_seconds(float seconds) { temporal_frame_seconds_ = seconds; }
     // Drops the history at the next frame: what it holds is no longer on the screen (a new zone).
-    void reset_history() { history_valid_ = false; }
+    void reset_history() {
+        history_valid_ = false;
+        reset_far_history();
+    }
     // The upscaler provider that made it through the device's creation (SceneOptions::upscaler External runs it), or
     // null.
     const UpscalerProvider* upscaler_provider() const { return provider_.get(); }
@@ -706,9 +731,11 @@ private:
     void create_post_pipeline(const std::filesystem::path& shader_dir);
     void write_post_descriptors();
     void destroy_post_pipeline();
-    // `fused`: the fog alone is made; the final pass and the bloom lay it over what they read. Returns the view depth
-    // up to which nothing is fogged.
-    float draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y, bool fused);
+    // `fused`: the fog alone is made; the final pass and the bloom lay it over what they read. `keep_alpha`: the calm
+    // distance's frame, whose marks the fog must not touch (shaders/far_steady.glsl). Returns the view depth up to
+    // which nothing is fogged.
+    float draw_zone_fog(const FrameInfo& frame, const AoView& view, float depth_x, float depth_y, bool fused,
+                        bool keep_alpha);
     // The final pass's shader: on a GPU with tile memory the one that can lay the zone's fog over the scene.
     const char* post_shader() const;
     void draw_bloom(VkCommandBuffer cmd);
@@ -724,6 +751,20 @@ private:
     void write_smaa_descriptors();
     // The edges and the weights of smaa_color_ (written by the post pass), at the scene's size.
     void draw_smaa_weights(VkCommandBuffer cmd);
+    // The calm distance beside SMAA (shaders/far_history.frag): its pipelines and sets, made when first wanted (false:
+    // they could not be, SMAA goes on without it), its two pictures with the scene's targets, and its pass, which
+    // returns the post pass's set reading this frame's picture.
+    bool create_far_steady(const std::filesystem::path& shader_dir);
+    void destroy_far_steady();
+    void create_far_targets();
+    void destroy_far_targets();
+    void drop_far_steady(const char* why);
+    void reset_far_history() {
+        far_history_valid_ = false;
+        far_rest_frames_ = 0;
+    }
+    VkDescriptorSet draw_far_history(const FrameInfo& frame, const glm::mat4& view, const glm::mat4& proj,
+                                     const AoView& ao_view, glm::vec2 depth_terms, bool ao, float fog_clear);
     void create_shadow_resources();
     bool shadow_request_applied_ = false;
     // The sun's shadow map is needed in the zone in play; true until a zone says otherwise, as it always was.
@@ -737,19 +778,39 @@ private:
     void create_point_shadow_map(std::uint32_t size, std::uint32_t slots);
     void destroy_point_shadow_map();
     void write_water_descriptors();
-    // `last`: the scene's last rendering (begin_translucent's): its multisampled colour and depth are resolved and not
-    // stored, nothing reading them after it.
+    // `last`: the scene's last rendering (begin_translucent's). Its multisampled colour and depth are resolved inside
+    // the rendering or stored as frame_sync.h's scene_rendering_ends says; multisampled depth is never resolved by a
+    // rendering, resolve_scene does it when it is read. A rendering a split may follow resolves its multisampled
+    // colour only in the classic lighting; otherwise resolve_scene does it when the colour is read.
     void begin_scene_rendering(const FrameInfo& frame, bool load, const glm::vec4& clear_color, bool last = false);
     // Ends the scene's rendering; `last`: nothing loads its multisampled targets again.
     void end_scene_rendering(VkCommandBuffer cmd, bool last);
-    // Resolves scene_msaa_ into scene_resolved_ with a fixed-function average resolve when the scene's colour is not
-    // resolved yet (multisampled, modern lighting); at once otherwise. Outside any rendering.
-    void resolve_scene_color(VkCommandBuffer cmd);
+    // Whether multisampled depth is resolved into depth_resolved_ on demand (resolve_scene), which then is the snapshot
+    // the translucent draws read. Not with Metal: its renderings resolve the depth themselves, and after an early
+    // resolve the rest of the scene is drawn into depth_resolved_, so the snapshot is a copy (water_depth_).
+#ifdef HAILSTONE_METAL_MODULE
+    static constexpr bool kDepthResolvedOnDemand = false;
+#else
+    static constexpr bool kDepthResolvedOnDemand = true;
+#endif
+    // Outside any rendering: resolves the multisampled colour into scene_resolved_ and/or depth_ into depth_resolved_
+    // with fixed-function resolves, skipping what is already resolved. depth_resolved_ rests in
+    // SHADER_READ_ONLY_OPTIMAL between resolves.
+    void resolve_scene(VkCommandBuffer cmd, bool color, bool depth);
+    // The farthest depth of each pixel (render/vk_far_depth.cpp): its image, made with the scene's targets, and the
+    // resolve into it, outside any rendering. False without the image: nothing is recorded. True: depth_far_ is
+    // readable by compute (SHADER_READ_ONLY_OPTIMAL) and depth_ is an attachment again.
+    void create_far_depth();
+    bool resolve_far_depth(VkCommandBuffer cmd);
     bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
                            const DepthPass& pass = {});
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
     bool scene_secondary_ = false; // set_scene_secondary
     bool scene_color_resolved_ = false; // the open or just ended scene rendering's colour is in scene_resolved_
+    bool scene_depth_resolved_ = false; // and its depth in depth_resolved_
+    bool late_depth_ = true;       // expect_late_depth's, for the next begin_translucent
+    bool scene_split_ = false;     // this frame split the scene (begin_translucent)
+    bool scene_late_depth_ = true; // whether that split expects depth writes after it
 
     platform::VulkanWindowView window_;
     VkContextIO io_;
@@ -856,7 +917,9 @@ private:
     Image scene_msaa_;     // the multisampled colour target (msaa > 1 only)
     Image scene_resolved_; // the single-sampled scene the post pass reads
     Image depth_;          // scene_samples_ samples
-    Image depth_resolved_; // its sample 0, for the AO and the post pass (msaa > 1 only)
+    Image depth_resolved_; // its sample 0, the resolved snapshot for water, projectors, AO and post (msaa > 1 only)
+    Image depth_far_;      // its farthest sample, for what is culled by it (create_far_depth)
+    std::uint64_t depth_far_frame_ = 0; // the frame depth_far_ was resolved in
     Image ao_;             // the ambient occlusion and its depth, packed (kAoFormat)
     // ao_'s size: the scene's, half its width (shaders/ao_half.glsl ao_half_size) with ao_half_, 1 x 1 where the AO
     // is off. ao_half_: the AO target was made at half size (SceneTargetUse::ao_half), so the AO pass and its filters
@@ -987,14 +1050,35 @@ private:
         glm::mat4 view{1.0f};
         glm::mat4 proj{1.0f};
     };
+    // The calm distance beside SMAA (far_steady_): its pass's sets (scene, AO, depth, the other picture twice, the
+    // edge's fog) and the post sets that read each of its pictures, from a pool of their own; the post pass into
+    // smaa_color_ and the edge fog's upsample that leaves the alpha.
+    bool far_steady_failed_ = false; // could not be made: not tried again
+    VkDescriptorSetLayout far_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool far_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, 2> far_history_sets_{};
+    std::array<VkDescriptorSet, 2> far_post_sets_{};
+    VkPipelineLayout far_layout_ = VK_NULL_HANDLE;
+    VkPipeline far_history_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline post_steady_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline zone_fog_up_steady_pipeline_ = VK_NULL_HANDLE;
+    std::array<Image, 2> far_history_{};  // written in turn, each pass reading the other
+    TemporalView far_prev_view_{};        // the camera of the last frame's pass
+    std::uint64_t far_history_frame_ = 0; // frames_begun_ of that frame
+    std::uint32_t far_history_index_ = 0; // the picture the next pass writes
+    std::uint32_t far_rest_frames_ = 0;   // the pass's frames in a row with a camera at rest (camera_rests)
+    bool far_history_valid_ = false;      // the last pass's picture may be read
+    float zone_fog_clear_ = 0.0f;         // the view depth the last drawn edge fog began at
     std::optional<TemporalView> temporal_view_; // set_temporal_view's, this frame's
     TemporalView prev_view_;                    // the last temporal frame's
     bool history_valid_ = false;
     std::uint32_t history_index_ = 0;
     glm::vec2 jitter_px_{0.0f};  // this frame's jitter, scene pixels
     glm::vec2 jitter_ndc_{0.0f}; // the same in NDC (projection_jitter)
+    bool far_steady_ = false;
+    glm::vec2 far_jitter_ndc_{0.0f};
     Image water_color_; // begin_translucent's copies: the scene's colour,
-    Image water_depth_; // and its depth (sample 0)
+    Image water_depth_; // and its depth (sample 0; one sample only: multisampled resolves into depth_resolved_)
     bool water_copy_full_ = false; // water_color_ has the scene's size, not one texel
     bool water_copy_wanted_ = true; // set_water_copy's, taken up by the next begin_frame_commands
     Image zone_light_;  // zone_light_pass's target, where it can run (zone_light_image)

@@ -195,7 +195,7 @@ TEST_CASE("UI interfaces: installed records and actual loading status are indepe
 
 TEST_CASE("UI contract: discovery reports client structure independently of game and permission state") {
     ContractUi ui;
-    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.32");
+    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.33");
     CHECK(ui.run("return hs.UI.session.InGame()") == "false");
     CHECK(ui.run("return hs.UI.Supports('session', 'InGame') and hs.UI.Supports('chat')") == "true");
     CHECK(ui.run("return hs.UI.Supports('missing') or hs.UI.Supports('chat', 'Missing')") == "false");
@@ -219,6 +219,8 @@ TEST_CASE("UI contract: discovery reports client structure independently of game
 TEST_CASE("UI contract: the network HUD returns seven scalar slots with independent availability") {
     ContractUi ui;
     CHECK(ui.run("return hs.UI.Supports('network', 'Stats') and hs.UI.network.Stats == hs.GetNetworkStats") == "true");
+    CHECK(ui.run("return hs.UI.Supports('network', 'SilenceMs') and hs.UI.network.SilenceMs == hs.GetNetworkSilenceMs "
+                 "and hs.UI.network.SilenceMs() == nil") == "true");
     CHECK(ui.run(R"lua(
         local stats = table.pack(hs.UI.network.Stats())
         return stats.n == 7 and next(stats) == 'n'
@@ -230,6 +232,36 @@ TEST_CASE("UI contract: the network HUD returns seven scalar slots with independ
         return ping == nil and loss == nil and jitter == nil and fps == 120 and frame == 9.5
             and epoch == nil and sample == nil
     )lua") == "true");
+}
+
+TEST_CASE("UI contract: network silence follows the active zone's receive clock and timeout") {
+    using namespace std::chrono_literals;
+    test::ManualClock clock;
+    auto options = test::quick_options();
+    options.session.clock = clock.source();
+    options.session.idle_timeout = 25s;
+    test::Rig rig(test::MockConfig::standard(), options);
+    REQUIRE(rig.to_zone());
+    ContractUi ui;
+    ui.host.conn = &rig.conn;
+    ui.host.in_game = ui.host.ui_ready = true;
+    const auto silence = [&] { return ui.run("return string.format('%d/%d', hs.UI.network.SilenceMs())"); };
+    clock.hold();
+    clock.advance(10ms);
+    rig.server.zone.send_keepalive();
+    REQUIRE(rig.until([&] { return silence() == "0/25000"; }));
+    REQUIRE(rig.conn.simulate_zone_silence(20s));
+    clock.advance(19s);
+    CHECK(silence() == "19000/25000");
+    clock.advance(1s);
+    rig.server.zone.send_keepalive();
+    REQUIRE(rig.until([&] { return silence() == "0/25000"; }));
+    REQUIRE(rig.conn.simulate_zone_silence(30s));
+    clock.advance(25s);
+    REQUIRE(rig.until_state(net::ConnectionState::Disconnected));
+    REQUIRE(rig.conn.link_death());
+    CHECK(rig.conn.link_death()->in_game);
+    CHECK(ui.run("return hs.UI.network.SilenceMs()") == "nil");
 }
 
 TEST_CASE("UI contract: unlisted, missing and mistyped registered fields fail validation") {

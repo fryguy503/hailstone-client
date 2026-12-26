@@ -530,6 +530,7 @@ public:
     // ProcessControls' state, for the melee loop: __Attack, the local player's presence and the two swing-ready
     // flags (DoPassageOfTime sets them before controls(); ProcessControls clears one per DoAttack it asks for).
     ControlsState& controls_state() { return controls_; }
+    const ControlsState& controls_state() const { return controls_; }
 
 private:
     // ProcessControls' globals (game/mechanics/controls.h): the turn and look

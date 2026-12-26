@@ -80,7 +80,7 @@ inline constexpr std::uint32_t kParticleSlotMask = 0x0fffffffu;
 struct ParticlePush {
     glm::mat4 view_proj{1.0f};
     glm::vec4 screen{0.0f}; // SceneLighting::screen: the depth terms, 1 / the target's size (modern)
-    glm::vec4 params{0.0f}; // x: 1 modern, y: preview, z: world effects
+    glm::vec4 params{0.0f}; // x: 1 modern, y: preview, z: world effects, w: particle.frag's mark cover (0 none)
 };
 static_assert(sizeof(ParticlePush) == 96);
 

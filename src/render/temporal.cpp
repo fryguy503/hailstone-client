@@ -98,4 +98,19 @@ bool camera_cut(const glm::mat4& prev_view, const glm::mat4& view, float max_ste
     return !(turn <= static_cast<double>(max_turn));
 }
 
+bool camera_rests(const glm::mat4& prev_view, const glm::mat4& prev_proj, const glm::mat4& view, const glm::mat4& proj) {
+    const glm::dvec3 a(glm::inverse(glm::dmat4(prev_view))[3]);
+    const glm::dvec3 b(glm::inverse(glm::dmat4(view))[3]);
+    if (!(glm::length(b - a) <= kRestStep)) return false;
+    for (int col = 0; col < 4; ++col)
+        for (int row = 0; row < 4; ++row) {
+            const double p = static_cast<double>(proj[col][row]) - static_cast<double>(prev_proj[col][row]);
+            if (!(std::abs(p) <= kRestProjection)) return false;
+            if (col == 3 || row == 3) continue;
+            const double r = static_cast<double>(view[col][row]) - static_cast<double>(prev_view[col][row]);
+            if (!(std::abs(r) <= kRestRotation)) return false;
+        }
+    return true;
+}
+
 } // namespace hailstone::render

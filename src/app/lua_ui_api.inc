@@ -359,6 +359,7 @@ UI_METHOD("NameplateUnregister", "nameplates", "Unregister", plugin::kCapRead | 
 UI_CONSTANT("NameplateCanvasVersion", "nameplates", "Version")
 
 // network
+UI_METHOD("GetNetworkSilenceMs", "network", "SilenceMs", 0)
 UI_METHOD("GetNetworkStats", "network", "Stats", 0)
 
 // plugins

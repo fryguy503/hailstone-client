@@ -95,10 +95,11 @@ hailstone_shader_text(surface rhi_shared.glsl rhi_atmosphere.glsl rhi_fx.glsl)
 # four in the module (MSVC also limits a whole literal, to 64 KB).
 hailstone_shader_text(lighting lighting.glsl shadow_filter.glsl classic_light.glsl VULKAN)
 # The zone (zone_passes.inc), with lighting.glsl in front of the two that start from it.
-hailstone_shader_text(zone_vert zone.vert detail_fade.glsl zone_motion.glsl scene_clip.glsl VULKAN SKIP lighting.glsl motion.glsl)
+hailstone_shader_text(zone_vert zone.vert detail_fade.glsl zone_motion.glsl scene_clip.glsl VULKAN
+                      SKIP lighting.glsl motion.glsl far_steady.glsl)
 hailstone_shader_text(zone_frag zone.frag coverage.glsl sample_coverage.glsl weather.glsl puddle_cover.glsl zone_surface.glsl detail_fade.glsl
                       ao_share.glsl zone_textures.glsl light_grid.glsl VULKAN PARTS
-                      SKIP lighting.glsl motion.glsl texture_indexing.glsl ground_rings.glsl)
+                      SKIP lighting.glsl motion.glsl texture_indexing.glsl ground_rings.glsl far_steady.glsl)
 hailstone_shader_text(zone_depth zone_depth.frag coverage.glsl sample_coverage.glsl zone_textures.glsl VULKAN
                       SKIP lighting.glsl texture_indexing.glsl)
 hailstone_shader_text(zone_shadow_vert zone_shadow.vert zone_motion.glsl VULKAN SKIP lighting.glsl)
@@ -150,7 +151,7 @@ hailstone_shader_text(cloud_noise cloud_noise.comp VULKAN)
 hailstone_shader_text(reverse rhi_reverse.frag VULKAN)
 hailstone_shader_text(ao ao.frag ao_kernel.glsl ao_depth_mips.glsl ao_half.glsl ao_pack.glsl VULKAN)
 hailstone_shader_text(post post.frag ao_blur.glsl ao_half.glsl ao_pack.glsl classic_light.glsl half.glsl indirect.glsl VULKAN
-                      SKIP zone_fog_over.glsl)
+                      SKIP zone_fog_over.glsl far_steady.glsl)
 hailstone_shader_text(sky_cover sky_cover.frag VULKAN)
 hailstone_shader_text(sun_shafts sun_shafts.frag VULKAN)
 hailstone_shader_text(zone_fog zone_fog.frag zone_fog_span.glsl VULKAN)

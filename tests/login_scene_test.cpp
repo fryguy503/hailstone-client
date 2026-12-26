@@ -470,12 +470,120 @@ TEST_CASE("login scene gate: the option must stay wanted for 0.25 s on one serve
     blocked([](auto& w) { w.idle = false; });
     blocked([](auto& w) { w.base_files = false; });
     blocked([](auto& w) { w.has_look = false; });
-    blocked([](auto& w) { w.area = false; });
     app::LoginSceneGate unpicked;
     auto no_pick = wish;
     no_pick.picked = false;
     CHECK(unpicked.step(no_pick, true, 10.0) == app::LoginSceneStep::None);
     CHECK(unpicked.step(no_pick, true, 10.25) == app::LoginSceneStep::Prepare);
+}
+
+TEST_CASE("login scene gate: the launch's first preparation starts at once without a free area") {
+    auto wish = full_wish();
+    wish.startup = true;
+    wish.area = false;
+    app::LoginSceneGate gate;
+    CHECK(gate.step(wish, true, 10.0) == app::LoginSceneStep::Prepare);
+    // Still no free area: it prepares but does not load or show without one.
+    CHECK(gate.step(wish, true, 10.0) == app::LoginSceneStep::None);
+    CHECK_FALSE(gate.shown(wish));
+    auto no_area = wish;
+    no_area.area = false;
+    CHECK(gate.step(no_area, true, 11.0) == app::LoginSceneStep::None);
+    auto with_area = no_area;
+    with_area.area = true;
+    CHECK(gate.step(with_area, true, 11.0) == app::LoginSceneStep::Load);
+    CHECK_FALSE(gate.shown(with_area));
+    gate.loaded(true);
+    CHECK_FALSE(gate.shown(no_area));
+    CHECK(gate.shown(with_area));
+
+    // Later changes on the login screen still wait 0.25 s, and need a free area before preparing is not required
+    // for the wait: the timer runs without it, Load still needs it.
+    auto later = full_wish();
+    app::LoginSceneGate changed;
+    CHECK(changed.step(later, true, 10.0) == app::LoginSceneStep::None);
+    CHECK(changed.step(later, true, 10.24) == app::LoginSceneStep::None);
+    CHECK(changed.step(later, true, 10.25) == app::LoginSceneStep::Prepare);
+    auto no_area_later = later;
+    no_area_later.area = false;
+    CHECK(changed.step(no_area_later, true, 11.0) == app::LoginSceneStep::None);
+    CHECK(changed.step(later, true, 11.0) == app::LoginSceneStep::Load);
+}
+
+TEST_CASE("login scene gate: a failed first scene is remembered") {
+    auto wish = full_wish();
+    wish.startup = true;
+    app::LoginSceneGate gate;
+    REQUIRE(gate.step(wish, true, 10.0) == app::LoginSceneStep::Prepare);
+    REQUIRE(gate.step(wish, true, 11.0) == app::LoginSceneStep::Load);
+    gate.loaded(false);
+    CHECK(gate.failed(wish));
+    auto retry = wish;
+    retry.startup = false;
+    CHECK(gate.step(retry, true, 12.0) == app::LoginSceneStep::None);
+    CHECK(gate.step(retry, true, 13.0) == app::LoginSceneStep::None);
+    auto other = retry;
+    other.scene = "other";
+    CHECK(gate.step(other, true, 14.0) == app::LoginSceneStep::None);
+    CHECK(gate.step(other, true, 14.25) == app::LoginSceneStep::Prepare);
+}
+
+TEST_CASE("login hold gate: holds only for a normal start and releases on every reason") {
+    auto normal = [] {
+        app::LoginHoldWish w;
+        w.normal_start = true;
+        w.option_on = true;
+        w.has_look = true;
+        return w;
+    };
+    {
+        app::LoginHoldGate gate;
+        CHECK(gate.holding(normal(), 0.0));
+        CHECK(gate.release() == app::LoginHoldRelease::None);
+        CHECK(gate.holding(normal(), 1.0));
+        CHECK_FALSE(gate.holding(normal(), app::kLoginHoldTimeoutSeconds));
+        CHECK(gate.release() == app::LoginHoldRelease::Timeout);
+        CHECK_FALSE(gate.holding(normal(), 0.0));
+    }
+    {
+        app::LoginHoldGate gate;
+        CHECK(gate.holding(normal(), 0.0));
+        auto shown = normal();
+        shown.scene_shown = app::login_scene_complete(false, true);
+        CHECK(gate.holding(shown, 0.1)); // the picture was still over the scene
+        shown.scene_shown = app::login_scene_complete(true, false);
+        CHECK(gate.holding(shown, 0.2)); // the scene went again
+        shown.scene_shown = app::login_scene_complete(true, true);
+        CHECK_FALSE(gate.holding(shown, 0.3));
+        CHECK(gate.release() == app::LoginHoldRelease::SceneShown);
+    }
+    {
+        app::LoginHoldGate gate;
+        CHECK(gate.holding(normal(), 0.0));
+        auto failed = normal();
+        failed.scene_failed = true;
+        CHECK_FALSE(gate.holding(failed, 0.1));
+        CHECK(gate.release() == app::LoginHoldRelease::SceneFailed);
+    }
+    {
+        app::LoginHoldGate gate;
+        CHECK(gate.holding(normal(), 0.0));
+        auto lost = normal();
+        lost.device_lost = true;
+        CHECK_FALSE(gate.holding(lost, 0.1));
+        CHECK(gate.release() == app::LoginHoldRelease::DeviceLost);
+    }
+    const auto not_held = [&](auto change) {
+        app::LoginHoldGate gate;
+        auto w = normal();
+        change(w);
+        CHECK_FALSE(gate.holding(w, 0.0));
+        CHECK(gate.release() == app::LoginHoldRelease::NotWanted);
+    };
+    not_held([](auto& w) { w.normal_start = false; });
+    not_held([](auto& w) { w.option_on = false; });
+    not_held([](auto& w) { w.has_look = false; });
+    not_held([](auto& w) { w.setup = true; });
 }
 
 TEST_CASE("login scene gate: another scene drops, waits and prepares like another server") {

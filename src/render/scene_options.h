@@ -40,6 +40,7 @@ struct AoTestOptions {
     // The picture is the filtered AO term alone (white where nothing occludes), stored as round(255 x term) in an
     // 8-bit screenshot. Without a temporal upscaler only.
     bool term = false;
+    bool operator==(const AoTestOptions&) const = default;
 };
 
 // How the scene is drawn on a GPU with tile memory (DeviceCaps::tile_memory; docs/graphics.md "Tile memory"), a part
@@ -131,6 +132,9 @@ struct SceneOptions {
     // and below a render scale of 100 before FSR 1's upscale. Only with one sample and no temporal upscaler
     // (smaa_running); a change applies at the next frame, no restart.
     SmaaPreset smaa = SmaaPreset::Off;
+    // Part of SMAA (render/smaa.h far_steady_wanted): the zone's far ground and buildings are averaged over a few
+    // frames. Only the zone viewer turns it off (--no-far-steady).
+    bool far_steady = true;
     // Frame generation (render/frame_gen.h, display.frame_gen): a frame made between each two real ones from the
     // temporal upscaler's motion and depth, presented before the real one, the UI drawn sharp over both. Only with a
     // temporal upscaler; the swapchain then keeps vertical sync (FIFO paces the two frames) and one more image.
@@ -158,10 +162,12 @@ struct SceneOptions {
         upscaler = Upscaler::Fsr1;
         zone_light = ZoneLightRate::Off;
         msaa = 1;
+        far_steady = false; // its pictures take memory
         shadow_size = std::min(shadow_size, 2048u);
         light_shadows = std::min(light_shadows, 4u);
         light_shadow_size = std::min(light_shadow_size, 512u);
     }
+    bool operator==(const SceneOptions&) const = default;
 };
 
 // ao_half: the AO target is half the scene's size, so switching it changes the targets; set only with the AO in use.

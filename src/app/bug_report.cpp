@@ -7,9 +7,11 @@
 #include <fstream>
 #include <span>
 #include <system_error>
+#include <utility>
 
 #include "core/file_time.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/zip_write.h"
 #include "platform/local_time.h"
 
@@ -417,9 +419,9 @@ std::optional<SavedBugReport> save_bug_report(const BugReport& report, const fs:
         return false;
     };
     for (const fs::path& f : r.crash_files) {
-        // crash-<date>.txt, also once marked reported (crash-<date>.reported.txt).
+        // <log's name>-crash.txt, also once marked reported (<log's name>-crash.reported.txt).
         std::string name = "crash/" + f.filename().string();
-        if (const std::size_t at = name.find(".reported."); at != std::string::npos) name.erase(at, 9);
+        if (name.ends_with(".reported.txt") || name.ends_with(".reported.dmp")) name.erase(name.size() - 13, 9);
         // A Windows minidump is binary: a changed length would break it, so it goes in as it is.
         const bool binary = lower(f.extension().string()) == ".dmp";
         if (auto text = read_file(f); text && !put(name, binary ? *text : clean(redact_crash_report(*text))))
@@ -479,15 +481,20 @@ void prune_bug_reports(const fs::path& dir, std::size_t keep) {
 }
 
 std::vector<fs::path> unreported_crashes(const fs::path& logs) {
-    std::vector<fs::path> out;
+    std::vector<std::pair<fs::file_time_type, fs::path>> found;
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(logs, ec)) {
-        const std::string name = e.path().filename().string();
-        if (e.is_regular_file(ec) && name.starts_with("crash-") && name.ends_with(".txt") &&
-            !name.ends_with(".reported.txt"))
-            out.push_back(e.path());
+        const std::string name = path_utf8(e.path().filename());
+        const bool old_name = name.starts_with("crash-") && name.ends_with(".txt") && !name.ends_with(".reported.txt");
+        if (!old_name && !name.ends_with("-crash.txt")) continue;
+        std::error_code file_ec;
+        if (!e.is_regular_file(file_ec)) continue;
+        const auto written = fs::last_write_time(e.path(), file_ec);
+        found.emplace_back(file_ec ? fs::file_time_type::min() : written, e.path());
     }
-    std::sort(out.begin(), out.end()); // the names hold the date
+    std::sort(found.begin(), found.end());
+    std::vector<fs::path> out;
+    for (auto& [written, path] : found) out.push_back(std::move(path));
     return out;
 }
 

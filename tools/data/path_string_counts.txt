@@ -4,7 +4,7 @@
 18 src/app/addon_install.cpp
 7 src/app/addon_manager.cpp
 3 src/app/automation.cpp
-16 src/app/bug_report.cpp
+15 src/app/bug_report.cpp
 2 src/app/client_app_addons.cpp
 4 src/app/client_app_bugreport.cpp
 1 src/app/client_app_info.cpp

@@ -415,6 +415,94 @@ TEST_CASE("UI packs (modern): warmed hot bars and the manager keep Lua allocatio
     measure("bindings");
 }
 
+TEST_CASE("UI packs (modern): warmed spell gems and their manager preview reuse the gem records") {
+    const char* reference = std::getenv("HAILSTONE_SPELL_BAR_BASELINE");
+    const bool report = reference || std::getenv("HAILSTONE_SPELL_BAR_BENCH");
+    const auto src = reference ? fs::path(reference) : fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    test::ScratchDir scratch("ui_pack_spell_bar_allocations");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Config config;
+    app::ActionsUi actions(config, dir / "hailstone.ini");
+    Session s(dir, "modern");
+    s.host.actions = &actions;
+    s.host.hot_buttons = &actions.hot_buttons();
+    s.lua.set_entry_scripts({"spellgems.lua", "hotbar_manager.lua"});
+    s.api.show("CastSpellWnd", false);
+    s.api.show("HotbarManagerWindow", false);
+    lua_pushlightuserdata(s.lua.state(), &s);
+    lua_setglobal(s.lua.state(), "sampleTexture");
+    REQUIRE(s.lua.run_for_test("", R"lua(
+        hs.GemInfo = function(_, id, into)
+            into.shown, into.tex, into.tooltip = true, sampleTexture, 'Call of the Northern Storm'
+            into.u0, into.v0, into.u1, into.v1 = 0, 0, 1, 1
+            into.tintR, into.tintG, into.tintB, into.tintA = 1, 0.6, 0.3, 1
+            if id == 'CSPW_Spell1' and sampleCooldown then
+                into.left, into.overlay, into.duration = sampleCooldown, 1 - sampleCooldown / 60000, 60000
+            end
+            return into
+        end
+        return true
+    )lua") == "true");
+    namespace sections = core::frame_sections;
+    const int frames = report ? 600 : 60;
+    auto measure = [&](std::string_view phase, bool changing = false) {
+        CAPTURE(phase);
+        s.frames(60);
+        sections::take();
+        sections::take_bytes();
+        for (int frame = 0; frame < frames; ++frame) {
+            if (changing) {
+                lua_pushinteger(s.lua.state(), 24000 - frame * 16);
+                lua_setglobal(s.lua.state(), "sampleCooldown");
+            }
+            s.frames(1);
+        }
+        const auto times = sections::take();
+        const auto bytes = sections::take_bytes();
+        for (const auto& error : s.lua.load_status().errors) { MESSAGE(error); }
+        REQUIRE(s.lua.load_status().errors.empty());
+        REQUIRE(ImGui::FindWindowByName("UI errors") == nullptr);
+        for (const std::string_view name : {"Lua window Spell Gems", "Lua window Hotbar Manager"}) {
+            CAPTURE(name);
+            const auto time = std::ranges::find_if(times, [name](const auto& row) { return row.first == name; });
+            const auto used = std::ranges::find_if(bytes, [name](const auto& row) { return row.first == name; });
+            REQUIRE(time != times.end());
+            REQUIRE(used != bytes.end());
+            if (phase == "closed") CHECK(used->second == 0);
+            else if (!reference) CHECK(used->second < 512 * static_cast<std::size_t>(frames));
+            if (report)
+                std::printf("SPELL_BAR_BENCH,%.*s,%.*s,KB/frame=%.6f,ms/frame=%.6f\n",
+                            static_cast<int>(phase.size()), phase.data(), static_cast<int>(name.size()), name.data(),
+                            static_cast<double>(used->second) / (1024.0 * frames), static_cast<double>(time->second) / frames);
+        }
+    };
+    measure("closed");
+    s.api.show("CastSpellWnd", true);
+    measure("default");
+    const auto* gems = ImGui::FindWindowByName("Spell Gems###modern.CastSpellWnd");
+    REQUIRE(gems);
+    REQUIRE(gems->WasActive);
+    REQUIRE(s.lua.set_setting("hud.gemNames.CastSpellWnd", "1"));
+    REQUIRE(s.lua.set_setting("hud.gemWrap.CastSpellWnd", "3"));
+    measure("names and recast", true);
+    if (reference) return;
+    REQUIRE(s.lua.set_setting("hud.spellBar.lines", "Word wrap"));
+    REQUIRE(s.lua.set_setting("hud.spellBar.fillNames", "1"));
+    REQUIRE(s.lua.set_setting("hud.spellBar.barWidth", "490"));
+    REQUIRE(s.lua.set_setting("hud.spellBar.timers", "1"));
+    REQUIRE(s.lua.set_setting("hud.spellBar.overlay", "Sweep"));
+    measure("wrapped and recast", true);
+    REQUIRE(s.lua.set_setting("test.section.HotbarManagerWindow", "spell"));
+    s.api.show("HotbarManagerWindow", true);
+    measure("presets");
+    REQUIRE(s.api.replaces("HotbarManagerWindow"));
+}
+
 TEST_CASE("UI packs (modern): warmed Discipline, Actions and their manager previews bound Lua allocations") {
     const char* reference = std::getenv("HAILSTONE_ACTION_WINDOWS_BASELINE");
     const bool report = reference || std::getenv("HAILSTONE_ACTION_WINDOWS_BENCH");

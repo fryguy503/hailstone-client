@@ -1455,9 +1455,9 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
   - Actors and placed objects moved to the same shader sample mask (no fixed-function alpha-to-coverage) without a
     failure seen on them: their shaders discard with that state on, close to the zone's failing combination. Not yet
     checked on an RX 9070 XT: cut-out characters (Iksar skeletons, Chroma) and objects (fences, plants) at 2x and 4x.
-  - The AO memory barrier in `VkContext::begin_overlay` repeats the depth image barrier before it (`frame_sync.h`), so
-    by the spec it does nothing. The same change stopped zero-height lawn blades sending NaN (`shaders/lawn.vert`),
-    the more likely cure. The client keeps the barrier.
+  - The AO memory barrier in `VkContext::begin_overlay` repeats `resolve_scene`'s depth image barrier
+    (`frame_sync.h`), so by the spec it does nothing. The same change stopped zero-height lawn blades sending NaN
+    (`shaders/lawn.vert`), the more likely cure. The client keeps the barrier.
   - Settle: re-test the RX 9070 XT grass AO flicker (AO on, 4x MSAA) with the NaN fix alone and the barrier removed. If
     it stays clear, remove the barrier; if it returns, keep it and record the driver version.
 - **Sky zones** `player` (docs/graphics.md, Sky zones).

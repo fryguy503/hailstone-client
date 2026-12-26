@@ -70,6 +70,9 @@ void ClientApp::drop_login_scene() {
     login_scene_reach_key_.clear();
     login_scene_reach_model_.reset();
     login_scene_gate_.gone();
+    login_scene_early_job_ = false;
+    login_startup_.early_prepared = false;
+    login_scene_failed_ = false;
     if (was_shown) {
         update_screen_picture();
         redraw_screen_picture_ = true;
@@ -77,6 +80,16 @@ void ClientApp::drop_login_scene() {
 }
 
 void ClientApp::prepare_login_scene(const LoginSceneWish& wish) {
+    if (login_scene_early_job_ && login_early_job_matches(login_startup_, wish, login_scene_look_text_)) {
+        // The preparation started before the window is already running (and has its zones, overlay and look).
+        login_scene_early_job_ = false;
+        login_startup_.early_prepared = false;
+        login_scene_failed_ = false;
+        login_scene_preparing_ = true;
+        return;
+    }
+    login_scene_early_job_ = false;
+    login_startup_.early_prepared = false;
     login_scene_zones_ = pre_game_scene_zones();
     login_scene_zone_ = 0;
     login_scene_zone_pending_ = false; // once the server's files are there (take_login_scene_files)
@@ -85,20 +98,15 @@ void ClientApp::prepare_login_scene(const LoginSceneWish& wish) {
     if (!wish.server.empty()) login_scene_overlay_ = profile_assets_dir(wish.server, login_view_.servers_dir);
     login_scene_prep_pending_ = wish.has_look && login_scene_look_.has_value();
     login_scene_preparing_ = true;
+    login_scene_failed_ = false;
     login_scene_prep_.drop(); // a device loss during an earlier preparation leaves its job behind
     advance_login_scene_prepare();
 }
 
 LoginSceneRequest ClientApp::login_scene_request() const {
-    LoginSceneRequest in;
-    in.game = game_;
-    in.overlay = login_scene_overlay_;
-    if (!login_scene_zones_.empty()) in.zone = login_scene_zones_.front();
-    if (characters_.loaded()) in.characters = characters_;
-    dress_model_player(in.model, *login_scene_look_, {}, 1);
-    if (config_.get_int("display.hero_forge_filter", -1) >= 0) in.armor_filter = hero_forge_filter();
-    in.objects = world_objects_ && !world_objects_->has_object_index();
-    return in;
+    return login_scene_request_for(game_, login_scene_overlay_, login_scene_zones_, login_scene_look_, config_,
+                                   world_objects_ && !world_objects_->has_object_index(),
+                                   characters_.loaded() ? &characters_ : nullptr);
 }
 
 void ClientApp::take_login_scene_files(LoginSceneFiles files) {
@@ -126,6 +134,7 @@ void ClientApp::advance_login_scene_prepare() {
             } catch (const std::exception& e) {
                 log::warn("login scene: preparation: {}", e.what());
                 login_scene_prep_pending_ = false;
+                login_scene_failed_ = true;
                 if (login_scene_zone_ahead_) {
                     zone_ahead_.drop("the login scene could not start");
                     login_scene_zone_ahead_ = false;
@@ -153,6 +162,7 @@ void ClientApp::advance_login_scene_prepare() {
                         ++login_scene_zone_;
                         continue;
                     }
+                    login_scene_failed_ = true;
                     login_scene_zone_pending_ = false;
                     login_scene_preparing_ = false;
                     if (login_scene_zone_ahead_) {
@@ -255,6 +265,7 @@ void ClientApp::step_login_scene_load(const LoginSceneWish& wish) {
         log::warn("login scene: {}", e.what());
         login_scene_gate_.loaded(false); // before the drop, which turns the gate off
         drop_login_scene();
+        login_scene_failed_ = true; // after the drop, which resets it: the first-frame hold releases on this
         return;
     }
     const float ms = std::chrono::duration<float, std::milli>(Clock::now() - began).count();
@@ -366,6 +377,39 @@ void ClientApp::update_login_camera() {
     m->display_heading = m->heading;
 }
 
+void ClientApp::update_login_hold(const LoginSceneWish& wish) {
+    if (!login_window_hidden_) return;
+    LoginHoldWish hold;
+    hold.normal_start = login_hold_available_;
+    hold.option_on = wish.on;
+    hold.has_look = wish.has_look;
+    hold.setup = wish.setup;
+    // Known before the frame is presented, so the window shows with it: a hidden window's frames may never be.
+    hold.scene_shown = login_scene_complete(login_scene_in_ui_, login_scene_shown_);
+    hold.scene_failed = login_scene_failed_ || login_scene_gate_.failed(wish);
+    hold.device_lost = display_.device_lost();
+    const double since_start = std::chrono::duration<double>(Clock::now() - process_start()).count();
+    if (login_hold_.holding(hold, since_start)) return;
+    release_login_hold(login_hold_.release());
+}
+
+void ClientApp::release_login_hold(LoginHoldRelease why) {
+    if (!login_window_hidden_) return;
+    if (!window_.show()) return;
+    login_window_hidden_ = false;
+    const char* text = "shown";
+    switch (why) {
+    case LoginHoldRelease::SceneShown: text = "scene ready"; break;
+    case LoginHoldRelease::SceneFailed: text = "scene failed"; break;
+    case LoginHoldRelease::DeviceLost: text = "device lost"; break;
+    case LoginHoldRelease::Timeout: text = "timeout"; break;
+    case LoginHoldRelease::NotWanted: text = "not a normal start"; break;
+    case LoginHoldRelease::LeftLogin: text = "left the login screen"; break;
+    case LoginHoldRelease::None: break;
+    }
+    log::info("login screen: showing the window ({})", text);
+}
+
 void ClientApp::update_login_scene() {
     const double now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
     const bool was_shown = login_scene_shown_;
@@ -373,6 +417,7 @@ void ClientApp::update_login_scene() {
     wish.on = login_view_.show_character;
     if (!wish.on) {
         // The option is off: nothing is prepared, read or parsed, and a scene still up goes.
+        login_scene_first_prepare_ = false;
         login_scene_gate_.step(wish, false, now);
         drop_login_scene();
         login_view_.scene = false;
@@ -381,6 +426,7 @@ void ClientApp::update_login_scene() {
         login_scene_look_row_ = -2;
         login_scene_look_text_.clear();
         login_scene_look_.reset();
+        update_login_hold(wish);
         return;
     }
     wish.setup = login_view_.first_start || login_view_.transient;
@@ -388,18 +434,19 @@ void ClientApp::update_login_scene() {
                                   .setup = wish.setup,
                                   .box_launching = login_view_.box_launching,
                                   .box = opts_.box_child || showing_box() || (box_zone_kept_ && zone_)});
+    wish.startup = login_scene_first_prepare_;
     wish.server = ui::selected_profile_id(login_view_);
     wish.scene = config_.get_string("display.select_scene", "");
     wish.base_files = game_.has_base() && display_.can_build_scene();
     const auto quick = ui::quick_characters(login_view_);
     const int row = login_view_.quick_selected;
-    wish.picked = row >= 0 && row < static_cast<int>(quick.size());
+    const LoginScenePick pick = login_scene_pick(login_view_, quick);
+    wish.picked = pick.picked();
     if (wish.picked) {
-        const SavedCharacter& character = quick[static_cast<std::size_t>(row)].character;
-        if (row != login_scene_look_row_ || character.look != login_scene_look_text_) {
-            login_scene_look_row_ = row;
-            login_scene_look_text_ = character.look;
-            login_scene_look_ = parse_look(character.look);
+        if (pick.row != login_scene_look_row_ || pick.text != login_scene_look_text_) {
+            login_scene_look_row_ = pick.row;
+            login_scene_look_text_ = pick.text;
+            login_scene_look_ = parse_look(pick.text);
         }
         wish.has_look = login_scene_look_.has_value();
     } else {
@@ -418,9 +465,15 @@ void ClientApp::update_login_scene() {
     if (login_scene_zone_ahead_ && zone_ahead_.failed() && login_scene_zone_ + 1 < login_scene_zones_.size())
         ready = false; // it failed since advance: the next candidate starts on the next frame
     const LoginSceneStep step = login_scene_gate_.step(wish, ready, now);
+    if (step != LoginSceneStep::Prepare && login_scene_early_job_) {
+        login_scene_prep_.drop();
+        login_scene_early_job_ = false;
+        login_startup_.early_prepared = false;
+    }
     if (step == LoginSceneStep::Prepare) prepare_login_scene(wish);
     else if (step == LoginSceneStep::Load) load_login_scene();
     else if (step == LoginSceneStep::Drop) drop_login_scene();
+    login_scene_first_prepare_ = false;
     step_login_scene_load(wish);
 
     login_scene_shown_ = pre_game_loaded_ && pre_game_world_ && login_scene_gate_.shown(wish);
@@ -431,6 +484,7 @@ void ClientApp::update_login_scene() {
     login_view_.scene = login_scene_shown_;
     login_view_.scene_note = login_scene_gate_.note(wish);
     login_view_.scene_side = login_scene_gate_.side(wish);
+    update_login_hold(wish);
     if (!login_scene_shown_ || !wish.picked || !login_scene_look_) return;
     if (!model_player()) return;
     dress_login_scene(quick[static_cast<std::size_t>(row)].character);

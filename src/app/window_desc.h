@@ -13,9 +13,11 @@
 namespace hailstone::app {
 
 // `saved`: hailstone.ini as read, nullptr when it could not be. --window-size counts whatever size it names,
-// 1280x720 (the default's own size) too.
-inline platform::WindowDesc window_desc(const ClientOptions& o, const Config* saved) {
+// 1280x720 (the default's own size) too. `hidden`: the window starts hidden while the login screen's 3D scene is
+// prepared for its first frame (shown once the scene is drawn or the hold ends).
+inline platform::WindowDesc window_desc(const ClientOptions& o, const Config* saved, bool hidden_until_shown = false) {
     platform::WindowDesc d{.width = o.window_width, .height = o.window_height};
+    d.hidden_until_shown = hidden_until_shown;
     d.pad_input_in_background = !o.input_script.empty();
     d.activate = !o.box_child;
     d.minimized = o.start_minimized;

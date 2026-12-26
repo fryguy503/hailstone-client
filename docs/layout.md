@@ -176,7 +176,10 @@ hailstone/
                              --verbose adds the actions as debug lines. Earlier versions' hailstone.log,
                              hailstone.1.log to .3.log, hailstone.<pid>.log, viewer.log and hailstone.lock are no
                              longer written or removed; they can be deleted
-  logs/crash-<time>.txt      a crash's report (crash-<time>.reported.txt once bundled into bug-reports/)
+  logs/<log's name>-crash.txt
+                             a crash's report, beside the run's log and named after it (..._Bob_server-crash.txt);
+                             <log's name>-crash.reported.txt once bundled into bug-reports/. Versions up to 0.7.8
+                             wrote crash-<time>.txt, still bundled
   bug-reports/               the bug and crash reports to post (hailstone-bug-<time>.zip, hailstone-crash-<time>.zip;
                              the newest 30 kept)
   screenshots/               the screenshot key's pictures, and where a relative --screenshot FILE goes
@@ -425,6 +428,27 @@ it on the HUD. The preview explains why a selected bar is hidden, and **Visibili
 Drag a bar or its handle and hold Shift to bypass grid snapping. Select a bar in the panel to enter its screen X and Y
 coordinates or use **Nudge** to move it one pixel in each direction. **Done** keeps the placement in the
 manager's draft. **Alignment** also accepts signed offsets from a screen anchor, with center and reset controls.
+
+Select **Spell Bar** to try **Classic**, **Compact**, **Spell list** or **Large print**. **More presets**
+adds **Raid grid**, **Labeled gems** and **Side strip**. Switching presets keeps the width anchor, position lock
+and favorites. **Restore custom draft** returns to your last custom appearance. Switch between **Current** and
+**Draft** to compare them. Choose **Fit** for the entire bar or **100%** to check text at HUD size.
+**Test cooldowns** only animates the preview. **Apply changes** saves the draft
+and updates the bar. **Revert** drops pending edits throughout the manager.
+
+- For a single column with full names, start with **Spell list**. Under **Customize → Names**, set **Bar width**,
+  **Fill available width** and **Word wrap**. You can also limit names to one, two or three lines, move them to
+  any side of an icon and choose their size and alignment.
+- Under **Layout**, **Bar anchor** keeps the left edge, center or right edge in place as width changes.
+  **Align gems** places the tiles inside any spare space. The book can follow the gems or dock on either side.
+- **Style** changes the palette, opacity and gem shape. **Colors** uses the original target tints, spell effects
+  or an icon-based palette. Apply color independently to the gem border, the outline around the whole tile,
+  the name or its background. **Numbers** positions slot numbers on the icon. **Cooldowns** sets the shade,
+  sweep, countdown and ready flash.
+- Under **Spells**, search the character's spell book and select the stars beside your choices. Enable
+  **Show Favorite spells first** and apply. Right-click an empty gem to find **Favorite spells** above the
+  usual categories. A quick right-click on a filled gem still forgets it. Turning off the shortcut keeps the stars.
+  Favorites stay with the character when copying a layout.
 
 **Lock all positions** and **Lock all buttons** apply to every bar. The selected bar also has **Lock bar position**
 and **Lock bar buttons**, which are shared with its right-click menu. **Place bars** temporarily bypasses the
@@ -1077,7 +1101,10 @@ The others' files are deleted at the start.
 #### Crash reports
 
 A crash (a fatal signal on Linux and macOS, an unhandled exception on Windows, or an unhandled C++ exception) writes
-`logs/crash-<YYYYMMDD>-<HHMMSS>.txt` (UTC) with:
+`logs/<log's name>-crash.txt`, named after the log the run writes at that moment (`20261226-112715-45204_Bob_server.log`
+gives `20261226-112715-45204_Bob_server-crash.txt`; before a character is in the world, the start-up log's
+`...-hailstone-crash.txt` or `...-box-crash.txt`). The time in the name is the run's start; the crash's is in the
+report. Without a log file it is `<YYYYMMDD>-<HHMMSS>-<pid>-crash.txt`, the crash's time in UTC. It holds:
 
 - the build (`core/build_info.h`: version and commit), the time and what happened;
 - the log's path and its last 16 lines;
@@ -1085,7 +1112,7 @@ A crash (a fatal signal on Linux and macOS, an unhandled exception on Windows, o
   names a release's frames from the symbol files kept when it was built (docs/hardening.md "Crash reports from
   release builds").
 
-On Windows a minidump, `crash-<...>.dmp`, goes beside it (`platform/crash_log.h`): call stacks, registers and the
+On Windows a minidump, `<log's name>-crash.dmp`, goes beside it (`platform/crash_log.h`): call stacks, registers and the
 module list. It goes into bug reports unchanged, so it holds no heap (not the password field, the session key or a
 plugin's `auth_key`) and, of the stacks, only the pointers a trace needs (`MiniDumpFilterMemory`). The password is
 also overwritten once the login server has taken it.

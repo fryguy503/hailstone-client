@@ -126,6 +126,8 @@ struct SessionStats {
     std::int32_t queued_packets = 0;  // reliable packets waiting for a slot
     std::int32_t oldest_unacked_ms = 0; // age since its first send; zero when no sent packet remains
     std::int64_t longest_stall_ms = 0; // the longest gap between the owner's update() calls
+    std::int64_t rx_idle_ms = 0; // time since the last datagram that reset the link-death timer, zero unless connected
+    std::int64_t idle_timeout_ms = 0; // configured limit for this link, zero if disabled
     // The longest time without a datagram the server sent (one that restarts the link-death timer: a keepalive, or
     // one that decodes), as the session's service saw them arrive, the gap still open now included: since the
     // connect, and since the last mark_rx_gap() (playprobe's resume status max-gap; a stalled owner is no gap).

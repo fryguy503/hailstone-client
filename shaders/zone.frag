@@ -42,7 +42,15 @@ layout(set = 1, binding = 0) uniform Scene {
     vec4 fog;        // start, end, k = fmod(a_fTime, 100) in seconds, density
     vec4 camera_pos;
     SCENE_LIGHTING_FIELDS
+#ifdef HAILSTONE_FAR_STEADY
+    vec4 far_jitter; // zone.vert's
+#endif
 } scene;
+
+#ifdef HAILSTONE_FAR_STEADY
+#include "far_steady.glsl"
+layout(location = 14) in float v_far; // zone.vert
+#endif
 
 #define TERRAIN_LAMP_GRID
 #define LAMP_GRID_SET 1
@@ -1618,6 +1626,9 @@ void main() {
         if (!kAlphaToCoverage)
 #endif
             o_color.a = g_modern ? ao_light_share(g_ambient, ao_luminance(g_light), plain, g_haze_through, color) : 1.0;
+#ifdef HAILSTONE_FAR_STEADY
+        if (g_modern && v_far > 0.0) o_color.a = far_mark(o_color.a);
+#endif
     } else if (kScenePass == 2) {
         // Additive: what this draw adds over the scene hides that much of the AO behind it.
         o_color.a = ao_added_cover(color);

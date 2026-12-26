@@ -218,6 +218,35 @@ TEST_CASE("Lua UI: item marks kept per server and character, and a layout copy l
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Lua UI: spell favorites follow the character, even when hidden or after a layout copy") {
+    using hailstone::ui::lua::LuaUi;
+    hailstone::test::ScratchDir scratch("lua_character_spells_test");
+    const auto pack = scratch.path() / "pack", shared = scratch.path() / "shared.txt";
+    const auto first = scratch.path() / "first.txt", second = scratch.path() / "second.txt";
+    fs::create_directories(pack);
+    std::ofstream(shared) << "spellbar.stars=123\nspellbar.favorites=1\n";
+    ImGuiContext* context = ImGui::CreateContext();
+    {
+        LuaUi lua(pack, shared);
+        lua.set_character_settings(first);
+        CHECK(lua.setting("spellbar.stars").empty());
+        CHECK(lua.setting("spellbar.favorites").empty());
+        lua.set_setting("spellbar.stars", "200,201");
+        lua.set_setting("spellbar.favorites", "1");
+        lua.set_character_settings(second);
+        CHECK(lua.setting("spellbar.stars").empty());
+        lua.set_setting("spellbar.stars", "345");
+        lua.set_setting("spellbar.favorites", "0");
+        lua.copy_character_layout(first);
+        CHECK(lua.setting("spellbar.stars") == "345");
+        CHECK(lua.setting("spellbar.favorites") == "0");
+        lua.set_character_settings(first);
+        CHECK(lua.setting("spellbar.stars") == "200,201");
+        CHECK(lua.setting("spellbar.favorites") == "1");
+    }
+    ImGui::DestroyContext(context);
+}
+
 TEST_CASE("Lua UI: tracked objectives and journal sections are per character and not copied with a layout") {
     using hailstone::ui::lua::LuaUi;
     hailstone::test::ScratchDir scratch("lua_character_tasks_test");

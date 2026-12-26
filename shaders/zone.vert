@@ -13,6 +13,9 @@ layout(set = 1, binding = 0) uniform Scene {
     vec4 fog;        // start, end, a_fTime-based scroll k (seconds), density
     vec4 camera_pos;
     SCENE_LIGHTING_FIELDS
+#ifdef HAILSTONE_FAR_STEADY
+    vec4 far_jitter; // xy: the frame's jitter of the far ground and buildings, NDC (far_steady.glsl)
+#endif
 } scene;
 
 #include "zone_motion.glsl"
@@ -79,6 +82,11 @@ layout(location = 13) out vec4 v_tangent; // in the world (lighting.glsl tangent
 #ifdef HAILSTONE_SCENE_MOTION
 #define MOTION_SET 2
 #include "motion.glsl"
+#endif
+
+#ifdef HAILSTONE_FAR_STEADY
+#include "far_steady.glsl"
+layout(location = 14) out float v_far; // the share of the jitter taken: zone.frag marks the pixel where above 0
 #endif
 
 // The depth pre-pass (zone_depth.frag) and the colour pass are two pipelines over this shader: the position must come
@@ -163,6 +171,10 @@ void main() {
     v_flat = vec3(distance(scene.camera_pos.xyz, vec3(in_row0.w, in_row1.w, in_row2.w)), in_uv2);
     v_fog = fog_factor(p);
     gl_Position = scene_clip(scene.view_proj, vec4(p, 1.0));
+#ifdef HAILSTONE_FAR_STEADY
+    v_far = far_jitter_share(in_light_or_sway.w, distance(scene.camera_pos.xyz, p));
+    gl_Position.xy += v_far * scene.far_jitter.xy * gl_Position.w;
+#endif
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0) {
         // An animated part was where its motion had it a frame ago (render/zone_renderer.cpp animate_instances).

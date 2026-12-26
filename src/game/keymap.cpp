@@ -107,6 +107,13 @@ std::optional<int> command_by_name(std::string_view name) {
     return std::nullopt;
 }
 
+std::optional<int> command_by_key_name(std::string_view name) {
+    std::string upper(name);
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (auto cmd = command_by_name(upper)) return cmd;
+    return command_by_name("CMD_" + upper);
+}
+
 std::uint32_t command_label_eqstr(int command) {
     for (const Label& l : kLabels)
         if (l.command == command) return l.eqstr;

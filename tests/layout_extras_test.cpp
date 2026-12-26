@@ -166,15 +166,18 @@ TEST_CASE("Pipeline cache: saved and read back from cache/pipelines.bin") {
 
 TEST_CASE("Crash log: the report's name and text") {
     char name[64];
-    CHECK(platform::format_crash_name(name, sizeof name, 0) == std::strlen("crash-19700101-000000.txt"));
-    CHECK(std::string(name) == "crash-19700101-000000.txt");
-    platform::format_crash_name(name, sizeof name, 1792826709); // 2026-10-24 07:25:09 UTC
-    CHECK(std::string(name) == "crash-20261024-072509.txt");
-    platform::format_crash_name(name, sizeof name, 951782400); // 2000-02-29 00:00:00 (a leap day)
-    CHECK(std::string(name) == "crash-20000229-000000.txt");
+    CHECK(platform::format_crash_name(name, sizeof name, 0, 7) == std::strlen("19700101-000000-7-crash.txt"));
+    CHECK(std::string(name) == "19700101-000000-7-crash.txt");
+    platform::format_crash_name(name, sizeof name, 1792826709, 45204); // 2026-10-24 07:25:09 UTC
+    CHECK(std::string(name) == "20261024-072509-45204-crash.txt");
+    // Another client dying in the same second has its own name.
+    platform::format_crash_name(name, sizeof name, 1792826709, 46432);
+    CHECK(std::string(name) == "20261024-072509-46432-crash.txt");
+    platform::format_crash_name(name, sizeof name, 951782400, 4294967295u); // 2000-02-29 00:00:00 (a leap day)
+    CHECK(std::string(name) == "20000229-000000-4294967295-crash.txt");
     char tiny[8];
-    CHECK(platform::format_crash_name(tiny, sizeof tiny, 0) == 7);
-    CHECK(std::string(tiny) == "crash-1");
+    CHECK(platform::format_crash_name(tiny, sizeof tiny, 0, 7) == 7);
+    CHECK(std::string(tiny) == "1970010");
 
     char report[512];
     platform::format_crash_report(report, sizeof report, 1792826709, "signal 11 (SIGSEGV)", "/x/logs/hailstone.log",
@@ -285,8 +288,7 @@ TEST_CASE("Crash log: the last log lines and the report file") {
     std::vector<fs::path> files;
     for (const auto& e : fs::directory_iterator(tmp.path / "logs")) files.push_back(e.path());
     REQUIRE(files.size() == 1);
-    CHECK(files[0].filename().string().starts_with("crash-"));
-    CHECK(files[0].extension() == ".txt");
+    CHECK(files[0].filename().string().ends_with("-crash.txt")); // (no log file: the date and the process id)
     std::string text = read_all(files[0]);
     CHECK(text.find("what: test\n") != std::string::npos);
     CHECK(text.find("crash test line 19") != std::string::npos);
@@ -301,6 +303,42 @@ TEST_CASE("Crash log: the last log lines and the report file") {
 #endif
     platform::set_crash_report_dir({});
     CHECK_FALSE(platform::write_crash_report("nowhere"));
+}
+
+TEST_CASE("Crash log: the report is named after the run's log, beside it") {
+    TempDir tmp("crash_name");
+    const auto beside = [] {
+        fs::path p = log::file_path();
+        const std::string stem = p.stem().string();
+        return p.replace_filename(stem + "-crash.txt");
+    };
+    REQUIRE(log::open_run_log(tmp.path, "box"));
+    platform::set_crash_report_dir(tmp.path);
+    const fs::path start_up = beside();
+    REQUIRE(platform::write_crash_report("at the login"));
+    CHECK(start_up.filename().string().ends_with("-box-crash.txt"));
+    CHECK(read_all(start_up).find("what: at the login\n") != std::string::npos);
+    // In the world: the character's log, and so the character's report.
+    REQUIRE(log::switch_run_log("Megumin_Project Lazarus"));
+    platform::update_crash_log_path();
+    const fs::path character = beside();
+    REQUIRE(platform::write_crash_report("in the world"));
+    CHECK(character.filename().string().ends_with("_Megumin_Project Lazarus-crash.txt"));
+    const std::string text = read_all(character);
+    CHECK(text.find("what: in the world\n") != std::string::npos);
+    CHECK(text.find("log: " + log::file_path().string() + "\n") != std::string::npos);
+    // The logs' clean-up and a bug report's search for the run's logs leave it alone.
+    CHECK(log::files_of_run(log::file_path()).size() == 2);
+#ifndef _WIN32 // (over Windows' path length)
+    // A name too long is cut, its ending kept.
+    REQUIRE(log::switch_run_log("Bob_" + std::string(210, 'x')));
+    platform::update_crash_log_path();
+    REQUIRE(platform::write_crash_report("a long name"));
+    const std::string cut = log::file_path().filename().string().substr(0, 200) + "-crash.txt";
+    CHECK(fs::exists(tmp.path / cut));
+#endif
+    log::close_file();
+    platform::set_crash_report_dir({});
 }
 
 #ifndef _WIN32
@@ -348,10 +386,16 @@ std::size_t crash_files(const fs::path& logs) {
     std::size_t n = 0;
     std::error_code ec;
     for (fs::directory_iterator it(logs, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename().string().starts_with("crash-")) ++n;
+        if (it->path().filename().string().ends_with("-crash.txt")) ++n;
     return n;
 }
 } // namespace
+
+TEST_CASE("Crash log: several clients that crash at once each keep their report") {
+    TempDir tmp("crash_several");
+    for (int i = 0; i < 3; ++i) CHECK(crash_in_child(tmp.path / "logs", [] { std::raise(SIGSEGV); }) == 42);
+    CHECK(crash_files(tmp.path / "logs") == 3);
+}
 
 TEST_CASE("Crash log: after the report the handler that was there before still runs") {
     TempDir tmp("crash_chain");

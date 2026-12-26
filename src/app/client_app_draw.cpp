@@ -95,6 +95,18 @@ void ClientApp::update_market_hidden(bool in_game) {
         if (conn_->spawn_invisible(s, see_invisible)) market_hidden_.insert(id);
 }
 
+void ClientApp::update_head_look(bool in_game, float dt) {
+    if (!in_game || !conn_ || !head_tracking_ || !npc_looks_) return head_look_near_.clear();
+    const core::frame_sections::Timed timed("head look near NPCs");
+    head_look_near_.update(conn_->world(), dt, [this](std::uint32_t id) { return head_look_invisible(id); });
+}
+
+bool ClientApp::head_look_invisible(std::uint32_t id) const {
+    const auto& spawns = conn_->world().spawns;
+    const auto it = spawns.find(id);
+    return it != spawns.end() && conn_->name_invisibility(it->second).normal;
+}
+
 render::HeadLookTargets ClientApp::head_look_targets(bool in_game) const {
     render::HeadLookTargets t;
     if (!in_game || !conn_ || !head_tracking_) return t;
@@ -104,19 +116,14 @@ render::HeadLookTargets ClientApp::head_look_targets(bool in_game) const {
     t.target_of_target = conn_->target_of_target_known() ? conn_->target_of_target() : 0;
     t.pet = conn_->pets().focused;
     t.pet_target = conn_->pets().pet_target;
-    t.npcs = npc_looks_;
-    if (t.npcs) t.players = render::head_look_players(conn_->world());
+    if (npc_looks_) t.near_npcs = head_look_near_.npcs();
     // The zone, its objects and doors, as the name plates' sight line (ClientApp::visible_head).
     t.in_sight = [this](const glm::vec3& from, const glm::vec3& to) {
         const core::frame_sections::Timed timed("head look line of sight");
         return world_line_of_sight(from, to);
     };
     // Invisibility and Hide as the name plates mark them: the spawn's HideMode, the player's own effects.
-    t.invisible = [this](std::uint32_t id) {
-        const auto& spawns = conn_->world().spawns;
-        const auto it = spawns.find(id);
-        return it != spawns.end() && conn_->name_invisibility(it->second).normal;
-    };
+    t.invisible = [this](std::uint32_t id) { return head_look_invisible(id); };
     return t;
 }
 

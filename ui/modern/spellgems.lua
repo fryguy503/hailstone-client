@@ -1,25 +1,20 @@
--- Spell bar: replaces the game's CastSpellWnd. The memorized spells as icon tiles with their category colour,
--- the refresh shading over a gem that is not ready, and the spell book button at the end. A row or column by
--- default, with optional names and wrapping from the frame's menu.
+-- The Modern CastSpellWnd. The Hotbar Manager previews the same layout with a separate settings draft.
 -- The gems act as the game's: click casts (or memorizes the spell on the cursor), a quick right click forgets the
 -- spell, holding the right button shows its display; releasing over it keeps it open. Dragging makes a hot button.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local T = hud.T
 local C = T.color
+local Settings = dofile("lib/spell_bar_settings.lua")
+local Draw = dofile("lib/spell_bar_draw.lua")
 local WINDOW = "CastSpellWnd"
 local GEMS = 12
-local VERTICAL = "hud.vertical." .. WINDOW
-local NAMES = "hud.gemNames." .. WINDOW
-local HIDE_BACKGROUND = "hud.gemHideBackground." .. WINDOW
-local RESIZE = "hud.gemResize." .. WINDOW
+local POS = "hud.pos." .. WINDOW
 local WRAP = "hud.gemWrap." .. WINDOW
 local ICON_SIZE = "hud.icon." .. WINDOW
--- Hailstone: the text size of the gems' hover and Alt labels (altLabels), design pixels (10 to 30); 20 by default.
 local TIP_SIZE = "hud.gemTipSize." .. WINDOW
 local TIP_SIZES = { 10, 12, 13, 14, 16, 18, 20, 22, 24, 26, 28, 30 }
 local DEFAULT_TIP = 20
-local DEFAULT_SIZE, GAP, PAD, NAME_SPACE = 40, 5, 8, 120
 
 -- Find this spell's visible display, not an old ImGui rectangle left behind by a closed window.
 local function overSpellDisplay(spell)
@@ -66,8 +61,8 @@ for i = 0, GEMS - 1 do
   }
 end
 local gems, count = {}, 0 -- the gems the game shows this frame, and how many (opts.size reads them first)
-local size, cellWidth, padding, tileScale, minWrap, maxWrap, perLine, columns, rows
-local vert, names
+local layout = Draw.new()
+local settings
 
 local function collect()
   count = 0
@@ -79,101 +74,87 @@ local function collect()
   end
 end
 
-local opts, minimum = {}, {}
-
-local tipFont = { T.font.small, DEFAULT_TIP } -- (T.Text's { font, px }, kept)
+local opts, minimum = { panel = false }, {}
+local tipFont = { T.font.small, DEFAULT_TIP }
 local barMid, barTop -- the bar's middle and top this frame (altLabels picks the labels' side from them)
-local function tipSize() -- the chosen size, or nil
-  local px = math.tointeger(tonumber(ui.GetSetting(TIP_SIZE)))
-  return px and px >= 10 and px <= 30 and px or nil
-end
-
-local function span(tiles, cell)
-  return tiles * (cell + GAP) - GAP
-end
-
-local function fit(length, cell)
-  return math.floor(((length - padding) / tileScale + GAP) / (cell + GAP) + 1e-6)
-end
-
--- A small viewport at a large HUD scale might not fit any grid. Scale the tiles just enough to keep the last gem
--- and the book reachable, without changing the character's saved icon size or reducing the grip area.
-local function scaleToFit(w, h, tiles)
-  local best = 0
-  for cols = 1, tiles do
-    local nrows = math.ceil(tiles / cols)
-    best = math.max(best, math.min((w - padding) / span(cols, cellWidth), (h - padding) / span(nrows, size)))
-  end
-  return best > 0 and best or 0.1
-end
 
 function opts.size(s)
   collect()
-  vert = ui.GetSetting(VERTICAL) == "1"
-  names = ui.GetSetting(NAMES) == "1"
-  opts.panel = ui.GetSetting(HIDE_BACKGROUND) ~= "1" -- the original panel stays on by default
-  local resize = ui.GetSetting(RESIZE) == "1"
-  size = math.max(22, math.min(64, math.tointeger(tonumber(ui.GetSetting(ICON_SIZE))) or DEFAULT_SIZE))
-  cellWidth = size + (names and NAME_SPACE or 0)
-  -- The right and bottom edge padding must also fit the corner grip at small window scales.
-  padding = PAD + (resize and math.max(14, math.ceil(12 / s)) or PAD)
-  local tiles = count + 1 -- including the spell book
-  local saved = math.tointeger(tonumber(ui.GetSetting(WRAP)))
-  tileScale = 1
-  minWrap, maxWrap = 1, tiles
-  if names or resize or saved or size ~= DEFAULT_SIZE then
-    local io = ui.GetIO()
-    local w, h = io.width / s, io.height / s
-    local cw, ch = math.max(0, fit(w, cellWidth)), math.max(0, fit(h, size))
-    if cw * ch < tiles then
-      tileScale = scaleToFit(w, h, tiles)
-      cw, ch = math.max(1, fit(w, cellWidth)), math.max(1, fit(h, size))
-    end
-    local along, across = cw, ch
-    if vert then along, across = ch, cw end
-    maxWrap = math.min(tiles, along)
-    minWrap = math.min(maxWrap, math.ceil(tiles / across))
-  end
-  local automatic = names and not vert and 4 or tiles
-  perLine = math.max(minWrap, math.min(maxWrap, saved or automatic))
-  columns, rows = perLine, math.ceil(tiles / perLine)
-  if vert then columns, rows = rows, columns end
-  minimum[1], minimum[2] = cellWidth * tileScale + padding, size * tileScale + padding
-  opts.resizable = resize and minimum or nil
-  return span(columns, cellWidth) * tileScale + padding, span(rows, size) * tileScale + padding
+  settings = Settings.get()
+  local w, h = Draw.layout(layout, gems, count, s, settings)
+  minimum[1] = settings.custom and Draw.minBar(settings) or layout.tile * layout.scale + layout.pad
+  minimum[2] = settings.size * layout.scale + layout.pad
+  opts.resizable = settings.resize and minimum or nil
+  opts.resizeEdge = settings.custom and settings.anchor == "Right" and "left-bottom" or nil
+  return w, h
 end
 
-function opts.onResize(w, h, dx, dy)
-  -- Choose the axis from the drag's origin, so a wrap changing the other axis cannot switch it mid-drag.
-  local horizontal = math.abs(dx) >= math.abs(dy)
-  local length, cell, current = w, cellWidth, columns
-  if not horizontal then length, cell, current = h, size, rows end
-  local nextCount = math.max(1, fit(length + (cell + GAP) * tileScale / 2, cell))
-  if nextCount == current then return end
-  if horizontal == vert then nextCount = math.ceil((count + 1) / nextCount) end
-  nextCount = math.max(minWrap, math.min(maxWrap, nextCount))
-  if nextCount ~= perLine then ui.SetSetting(WRAP, nextCount) end
+-- Keep the chosen edge (or centre) still when an applied edit changes the bar's width. A drag, profile
+-- switch, new character, scale or screen change gets the ordinary HUD placement, as does the legacy bar.
+local previous = {}
+function opts.position(x, y, W, H, w, h, s)
+  local saved = T.Setting(POS)
+  local owner = API.character.Name()
+  local generation = API.layoutProfiles and API.layoutProfiles.Generation and API.layoutProfiles.Generation() or 0
+  if previous.owner ~= owner then
+    for _, g in ipairs(all) do g.cooling, g.flash = nil, nil end
+  end
+  if previous.w and w ~= previous.w and (settings.custom or previous.custom)
+      and saved == previous.saved and owner == previous.owner and count == previous.count
+      and W == previous.W and H == previous.H and s == previous.s and generation == previous.generation then
+    local factor = settings.anchor == "Right" and 1 or settings.anchor == "Center" and 0.5 or 0
+    x = math.max(0, math.min(W - w, previous.x + (previous.w - w) * factor))
+    y = math.max(0, math.min(H - h, previous.y))
+    local adjusted = string.format("%d,%d", math.floor(x), math.floor(y))
+    if saved ~= adjusted then ui.SetSetting(POS, adjusted) end
+    saved = adjusted
+  end
+  previous.saved, previous.owner, previous.count, previous.generation = saved, owner, count, generation
+  previous.W, previous.H, previous.s, previous.custom = W, H, s, settings.custom
+  previous.x, previous.y, previous.w = math.max(0, math.min(W - w, x)), math.max(0, math.min(H - h, y)), w
+  return x, y
+end
+
+function opts.onResize(w, h, dx, dy, startW)
+  if settings.custom and (not dx or math.abs(dx) >= math.abs(dy)) then
+    if settings.anchor == "Center" then w = startW + 2 * dx / layout.baseScale end
+    w = math.min(Settings.ranges.barWidth[2], math.max(minimum[1], math.floor(w + 0.5)))
+    if w ~= settings.barWidth then Settings.save("barWidth", w) end
+    return
+  end
+  local wrap = Draw.wrapForDrag(layout, w, h, dx, dy)
+  if wrap then ui.SetSetting(WRAP, wrap) end
 end
 
 function opts.onResetSize()
   ui.SetSetting(WRAP, "")
   ui.SetSetting(ICON_SIZE, "")
+  if settings.barWidth > 0 then Settings.save("barWidth", 0) end
+  if settings.tileWidth > 0 then Settings.save("tileWidth", 0) end
 end
 
 function opts.menu()
-  if ui.MenuItem("Vertical", vert) then ui.SetSetting(VERTICAL, not vert) end
-  ui.SetNextItemWidth(180)
-  local v, changed = ui.SliderInt("Icon size", size, 22, 64)
-  if changed then ui.SetSetting(ICON_SIZE, v) end
+  if ui.MenuItem("Spell Bar settings...") then
+    local Manager = dofile("lib/hotbar_manager_state.lua")
+    if not Manager.mode or Manager.mode == "manager" then
+      Manager.requestSpell = true
+      Manager.open()
+    end
+  end
   ui.Separator()
-  if ui.MenuItem("Show spell names", names) then ui.SetSetting(NAMES, not names) end
-  if ui.MenuItem("Show window background", opts.panel) then ui.SetSetting(HIDE_BACKGROUND, opts.panel) end
-  local resize = opts.resizable ~= nil
-  if ui.MenuItem("Show resize bar", resize) then ui.SetSetting(RESIZE, not resize) end
+  local vertical = settings.direction == "Vertical"
+  if ui.MenuItem("Vertical", vertical) then Settings.save("direction", vertical and "Horizontal" or "Vertical") end
+  ui.SetNextItemWidth(180)
+  local v, changed = ui.SliderInt("Icon size", settings.size, 22, 64)
+  if changed then Settings.save("size", v) end
+  ui.Separator()
+  if ui.MenuItem("Show spell names", settings.names) then Settings.save("names", not settings.names) end
+  if ui.MenuItem("Show window background", settings.background) then Settings.save("background", not settings.background) end
+  if ui.MenuItem("Show resize bar", settings.resize) then Settings.save("resize", not settings.resize) end
   ui.Separator()
   -- Hailstone: the size of the gems' tooltips and of the labels holding Alt shows (altLabels)
   if ui.BeginMenu("Tooltip Font Size") then
-    local current = tipSize() or DEFAULT_TIP
+    local current = settings.tip
     for _, px in ipairs(TIP_SIZES) do
       local text = px == DEFAULT_TIP and (px .. " px (default)") or (px .. " px")
       if ui.MenuItem(text, current == px) then ui.SetSetting(TIP_SIZE, px == DEFAULT_TIP and "" or px) end
@@ -193,7 +174,8 @@ local hoverTile, hoverTiles = {}, {}
 local function altLabels(tiles, n, s)
   local io = ui.GetIO()
   local screenW, screenH = io.width or 0, io.height or 0
-  tipFont[2] = tipSize() or DEFAULT_TIP
+  local columns, rows = layout.columns, layout.rows
+  tipFont[2] = settings.tip
   local font = tipFont
   local padX, padY, gap = 5 * s, 2 * s, 4 * s
   local _, lh = T.TextSize("Ag", font)
@@ -255,7 +237,7 @@ local function altLabels(tiles, n, s)
                      or (t[6] + gap + (level - 1) * (boxH + 2 * s))
         draw(bx, by, num, nw, name, total, extra, bh)
       else
-        local width = (t[9] - t[3]) + GAP * s
+        local width = (t[9] - t[3]) + settings.gap * s
         local num, nw, name, total, extra, bh = label(t, width)
         draw(cx - total / 2, t[6] - bh, num, nw, name, total, extra, bh)
       end
@@ -264,92 +246,41 @@ local function altLabels(tiles, n, s)
   ui.Foreground(false)
 end
 
-local function tilePosition(k, x, y, stepX, stepY) -- the k-th tile's corner (0-based), its column and row
-  local col, row = k % perLine, k // perLine
-  if vert then col, row = row, col end
-  return x + col * stepX, y + row * stepY, col, row
-end
-
 local function body(x, y, w, h, s)
-  local inset = PAD * s
-  local fontScale
-  if tileScale ~= 1 then
-    fontScale = s / (ui.GetIO().uiScale or 1)
-    s = s * tileScale
-    ui.SetWindowFontScale(fontScale * tileScale)
-  end
-  local firstX, firstY = x + inset, y + inset
-  local stepX, stepY = (cellWidth + GAP) * s, (size + GAP) * s
-  local alt = ui.GetIO().alt
+  s = Draw.begin(layout, x, y, w, h, s)
+  local alt = layout.alt
   local labelled, hovering = 0, false
-  local sz = size * s
-  local labelWidth = (NAME_SPACE - 12) * s
-  local fontRevision = names and ui.GetIO().fontRevision
-  local lineHeight
-  if names then
-    local _, lh = T.TextSize("Ag", T.font.small)
-    lineHeight = lh
-  end
+  local sz = layout.sz
+  -- A spell dragged from the book can only be dropped in the same frame.
+  local dragged = modern_spell_drag and modern_spell_drag_frame == ui.GetFrameCount() and modern_spell_drag or nil
   for k = 1, count do
     local g = gems[k]
     local info = g.info
-    local gx, gy, col, row = tilePosition(k - 1, firstX, firstY, stepX, stepY)
-    local tex = info.tex
-    if type(tex) ~= "userdata" then tex = nil end
-    local ring = nil
-    local ia = 1
-    if tex then
-      ring = g.ring
-      ring[1], ring[2], ring[3] = info.tintR or 1, info.tintG or 1, info.tintB or 1
-      ia = info.tintA or 1
-    end
-    g.icon.alpha = ia
-    T.Icon(gx, gy, sz, s, tex, info.u0, info.v0, info.u1, info.v1, ring, g.icon)
-    if tex then
-      -- Place the refresh rectangle with the same fraction read by GemInfo and the game's pixel rounding.
-      local top = info.overlay and API.spells.GemOverlay(WINDOW, g.id, gy, gy + sz, info.overlay)
-      if top and top < gy + sz then
-        ui.DrawRectFilled(gx, math.max(top, gy), gx + sz, gy + sz, 0, 0, 0, 0.62, 6 * s)
-        ui.DrawLine(gx + 2 * s, math.max(top, gy), gx + sz - 2 * s, math.max(top, gy), C.accent[1], C.accent[2], C.accent[3], 0.9, 1.5 * s)
-      end
-    else
-      T.Text(gx + sz / 2, gy + sz / 2 - 7 * s, g.numberText, C.faint, T.font.small, "center")
-    end
+    local left, top, right, bottom, gx, gy, col, row = Draw.gem(layout, g)
     local tip = info.tooltip
-    if alt and tex and tip and tip ~= "" then
+    if alt and type(info.tex) == "userdata" and tip and tip ~= "" then
       labelled = labelled + 1
       local t = altTiles[labelled] or {}
       altTiles[labelled] = t
       t[1], t[2] = g.n, tip:match("^[^\n]*")
-      t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10] = gx, gy, gx + sz, gy + sz, col, row, gx + cellWidth * s, nil
+      t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10] = left, top, settings.custom and right or gx + sz, bottom, col, row, right, nil
     end
-    if names and tip and tip ~= "" then
-      if g.nameSource ~= tip or g.nameWidth ~= labelWidth or g.fontRevision ~= fontRevision then
-        g.nameSource, g.nameWidth, g.fontRevision = tip, labelWidth, fontRevision
-        g.label = T.Fit(tip, labelWidth, T.font.small)
-      end
-      T.Text(gx + sz + 6 * s, gy + (sz - lineHeight) / 2, g.label, C.text, T.font.small)
-    end
-    local right = gx + cellWidth * s
-    local clicked = T.Hit(g.hit, gx, gy, right, gy + sz)
+    local clicked = T.Hit(g.hit, left, top, right, bottom)
     local key, hovered = ui.GetItemID(), ui.IsItemHovered()
-    -- a spell dragged from the spell book (spellbook.lua) memorizes into this gem
-    -- (this frame's only: a book closed mid-drag, or the character gone, leaves a stale one)
-    local dragged = modern_spell_drag_frame == ui.GetFrameCount() and modern_spell_drag or nil
     -- (only while this bar is the window under the mouse: the book's own gems under it take the drop instead)
-    if dragged and ui.IsMouseHoveringRect(gx, gy, right, gy + sz)
+    if dragged and ui.IsMouseHoveringRect(left, top, right, bottom)
         and ui.IsWindowHovered(ui.HoveredFlags.ChildWindows | ui.HoveredFlags.AllowWhenBlockedByActiveItem) then
       ui.DrawRect(gx - 2 * s, gy - 2 * s, gx + sz + 2 * s, gy + sz + 2 * s, C.accent[1], C.accent[2], C.accent[3], 1, 7 * s, 2 * s)
       if ui.IsMouseReleased(ui.Mouse.Left) and not dragged.gem then API.spells.BookMemorize(dragged.slot, g.n - 1) end
     end
-    T.HoverFx(gx, gy, right, gy + sz, s, 6)
+    T.HoverFx(left, top, right, bottom, s, settings.names and 6 or layout.radius / s)
     -- the hovered gem's label (altLabels), unless Alt shows them all
     if hovered and not alt and tip and tip ~= "" then
-      local t, left = hoverTile, info.left or 0
+      local t, remaining = hoverTile, info.left or 0
       t[1], t[2] = g.n, tip:match("^[^\n]*")
-      t[3], t[4], t[5], t[6], t[7], t[8], t[9] = gx, gy, gx + sz, gy + sz, col, row, gx + cellWidth * s
-      if left > 0 then
-        local duration = T.LongDuration(left + 999)
+      t[3], t[4], t[5], t[6], t[7], t[8], t[9] = left, top, settings.custom and right or gx + sz, bottom, col, row, right
+      if remaining > 0 then
+        local duration = T.LongDuration(remaining + 999)
         if g.recastDuration ~= duration then
           g.recastDuration, g.recastText = duration, "Recast in " .. duration
         end
@@ -358,29 +289,26 @@ local function body(x, y, w, h, s)
         g.recastDuration, g.recastText, t[10] = nil, nil, nil
       end
       hovering = true
+    elseif settings.custom and hovered and not alt then
+      ui.SetTooltip("Empty gem\nRight-click to select a spell")
     end
     if T.DragFrom(WINDOW, g.id) then clicked = false end
     if clicked then API.spells.GemClick(g.id, "left") end
-    if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+    if ui.IsItemClicked(ui.Mouse.Right) and not alt then
       T.RightPressStart(key, g.onClick)
       T.TakeRightClick()
     end
     T.RightPressFrame(key, g.onClick, hovered)
   end
   -- the spell book
-  local bx, by = tilePosition(count, firstX, firstY, stepX, stepY)
+  local bx, by, br, bb = Draw.book(layout, count)
+  local vert = layout.vertical
   local book = vert and "CSPW_SpellBookV" or "CSPW_SpellBookH"
-  local clicked = T.Hit("##book", bx, by, bx + sz, by + sz)
-  ui.DrawRectFilled(bx, by, bx + sz, by + sz, C.ink[1], C.ink[2], C.ink[3], 0.05, 6 * s)
-  ui.DrawRect(bx, by, bx + sz, by + sz, C.ink[1], C.ink[2], C.ink[3], 0.12, 6 * s, 1)
-  -- a book glyph: two pages
-  local cx, cy, pw, ph = bx + sz / 2, by + sz / 2, 11 * s, 15 * s
-  ui.DrawRectFilled(cx - pw, cy - ph / 2, cx - 1 * s, cy + ph / 2, C.accent[1], C.accent[2], C.accent[3], 0.85, 2 * s)
-  ui.DrawRectFilled(cx + 1 * s, cy - ph / 2, cx + pw, cy + ph / 2, C.accent[1], C.accent[2], C.accent[3], 0.85, 2 * s)
-  T.HoverFx(bx, by, bx + sz, by + sz, s, 6)
+  local clicked = T.Hit("##book", bx, by, br, bb)
+  T.HoverFx(bx, by, br, bb, s, 6)
   if ui.IsItemHovered() then ui.SetTooltip("Spell book\nRight-click: spell sets") end
   -- the book button's right click: the spell sets (CCastSpellWnd's loadout menu)
-  if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+  if ui.IsItemClicked(ui.Mouse.Right) and not alt then
     ui.OpenPopup("##sets")
     T.TakeRightClick()
   end
@@ -411,10 +339,13 @@ local function body(x, y, w, h, s)
     hoverTiles[1] = hoverTile
     altLabels(hoverTiles, 1, s)
   end
-  if fontScale then ui.SetWindowFontScale(fontScale) end
+  Draw.finish(layout)
 end
 
 ui.window("Spell Gems", function()
-  if not API.session.InGame() then return end
+  if not API.session.InGame() then
+    previous.w, previous.owner, layout.version = nil, nil, nil
+    return
+  end
   hud.Window(WINDOW, "Spell Gems", opts, body)
 end)

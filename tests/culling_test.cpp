@@ -541,6 +541,7 @@ TEST_CASE("GPU visibility requires indirect draws, a bounded workload and all de
     CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, 64));
     caps.indirect_count = 32;
     CHECK(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, 64));
+    CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_2_BIT, 64));
     CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_4_BIT, 64));
     CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, 0));
     CHECK_FALSE(zone_visibility_supported(caps, VK_SAMPLE_COUNT_1_BIT, (1u << 20) + 1));

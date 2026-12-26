@@ -987,7 +987,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                 if (sky_renderer && fog_frame.sky) {
                     clouds_after_depth = render::cloud_mask_usable(
                         zone_renderer->colour_after_opaque() || zone_renderer->background_after_prepass(),
-                        static_cast<std::uint32_t>(vk.scene_samples()), vk.scene_options().quality.atmosphere);
+                        static_cast<std::uint32_t>(vk.depth_proof_samples()), vk.scene_options().quality.atmosphere);
                     sky_renderer->prepare(*f, camera.projection(width, height, draw_view.far_plane), camera.view(),
                                           sky_frame, clouds_after_depth);
                 }
@@ -1129,6 +1129,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                 vk.gpu_mark(*f, "flora");
             };
             const auto snapshot = [&] {
+                vk.expect_late_depth(flora_renderer != nullptr);
                 // As the client: whether anything reads the copies.
                 if (opts.modern)
                     f->snapshot_unread =

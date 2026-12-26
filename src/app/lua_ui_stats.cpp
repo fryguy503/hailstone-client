@@ -19,6 +19,22 @@ namespace hailstone::app {
 
 namespace {
 
+//   idleMs, timeoutMs = hs.GetNetworkSilenceMs()
+//   Time since the last valid zone datagram and the applicable idle limit, in milliseconds.
+//   The limit is zero when disabled or when a negotiated resume has its own deadline.
+//   Returns nil outside an active zone session. A received keepalive resets idleMs. Outgoing traffic does not.
+int GetNetworkSilenceMs(lua_State* L) {
+    const auto& h = *static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const auto stats = h.conn && h.conn->in_zone() ? h.conn->zone_session_stats() : std::nullopt;
+    if (!stats || !stats->network.epoch) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, stats->rx_idle_ms);
+    lua_pushinteger(L, h.conn->resuming() ? 0 : stats->idle_timeout_ms);
+    return 2;
+}
+
 //   pingMs, incomingLossPct, jitterMs, fps, frameMs, sessionEpoch, networkSample = hs.GetNetworkStats()
 //   Drive the HUD with measured zone RTT after outbound buffering, inbound datagram loss from the last server reply,
 //   and smoothed variation between acknowledged RTT samples. Missing measurements return nil individually.
@@ -91,7 +107,8 @@ int CharacterStats(lua_State* L) {
 
 void register_stats_api(lua_State* L, UiHost& h) {
     static const luaL_Reg fns[] = {
-        {"CharacterStats", CharacterStats}, {"GetNetworkStats", GetNetworkStats}, {nullptr, nullptr}
+        {"CharacterStats", CharacterStats}, {"GetNetworkSilenceMs", GetNetworkSilenceMs},
+        {"GetNetworkStats", GetNetworkStats}, {nullptr, nullptr}
     };
     lua_pushlightuserdata(L, &h);
     luaL_setfuncs(L, fns, 1);

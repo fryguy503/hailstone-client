@@ -482,7 +482,8 @@ local function menu(window, title, opts)
   ui.Separator()
   ui.TextDisabled("Drag an empty spot, or Alt+drag, to move")
   if opts.resizable then
-    if opts.resizeEdge == "left" then ui.TextDisabled("Drag the left edge to resize")
+    if opts.resizeEdge == "left-bottom" then ui.TextDisabled("Drag the left or bottom edge or corner to resize")
+    elseif opts.resizeEdge == "left" then ui.TextDisabled("Drag the left edge to resize")
     elseif opts.resizeEdge == "bottom" then ui.TextDisabled("Drag the bottom edge to resize")
     else ui.TextDisabled("Drag an edge or the bottom-right corner to resize") end
   end
@@ -523,30 +524,35 @@ function hud.CloseX(id, x, y, size, onClose, overlap)
   if clicked then onClose() end
 end
 
--- A resizable frame's right (right = true) or bottom edge: a drag changes its size (design pixels); `setSize`
+-- A resizable frame's horizontal (right = true, mirrored with left) or bottom grip changes its size; `setSize`
 -- applies the new size (hud.size.<window>, or the frame's own reflow). With `snaps` the edge lands on the grid (or
 -- the screen's edge) while the grid is on.
-local function frameEdge(st, id, x0, y0, x1, y1, right, s, minW, minH, snaps, setSize)
+local function frameEdge(st, id, x0, y0, x1, y1, right, s, minW, minH, snaps, setSize, left)
   T.Hit(id, x0, y0, x1, y1)
   local active, over = ui.IsItemActive(), ui.IsItemHovered()
   local wx, wy, w, h = st.wx, st.wy, st.w, st.h
   if active or over then
     local c = T.color.accent
     local a = active and 1 or 0.6
-    if right then ui.DrawLine(wx + w - 2 * s, wy + 6 * s, wx + w - 2 * s, y1, c[1], c[2], c[3], a, 2 * s)
+    if right then
+      local edge = left and wx + 2 * s or wx + w - 2 * s
+      ui.DrawLine(edge, wy + 6 * s, edge, y1, c[1], c[2], c[3], a, 2 * s)
     else ui.DrawLine(wx + 6 * s, wy + h - 2 * s, x1, wy + h - 2 * s, c[1], c[2], c[3], a, 2 * s) end
   end
   if active and not st.resize then
     local mx, my = ui.GetMousePos()
-    st.resize = { x = mx, y = my, w = st.w, h = st.h }
+    st.resize = { x = mx, y = my, w = st.w, h = st.h,
+      right = left and (st.savedPosition and st.x + w or st.W) or nil }
   end
   if active and ui.IsMouseDragging(ui.Mouse.Left) then
     local mx, my = ui.GetMousePos()
     local grid = snaps and snap.Grid() or nil
     if grid then snap.DrawGrid(grid, T.color.accent) end
     local dx, dy = right and mx - st.resize.x or 0, not right and my - st.resize.y or 0
+    if left then dx = -dx end
     local nw = right and snap.Extent(wx, st.resize.w / s, dx, minW, s, st.W, grid)
       or math.max(minW, st.w / s)
+    if left then nw = math.min((st.resize.right or st.W) / s, nw) end
     local nh = right and math.max(minH, st.h / s)
       or snap.Extent(wy, st.resize.h / s, dy, minH, s, st.H, grid)
     setSize(nw, nh, grid, dx, dy)
@@ -622,6 +628,7 @@ end
 --                                The default grips also pass dx, dy and startW, startH (the press size in design
 --                                pixels), which do not change when a reflow changes the current rectangle.
 --   opts.resizeEdge = "left" or "bottom"   with resizable and onResize: one grip in the frame's padding
+--                     "left-bottom"       mirrors the standard grips for a right-anchored frame
 --   opts.onResetSize()           clears extra size settings when Reset size is selected
 --   opts.onClose()               a frame that can be put away (not a HUD piece): an X in its top right corner calls it
 --   opts.rollup = true           the frame rolls up into its title bar (hud.rolled.<window>): rolled up, only the
@@ -758,11 +765,12 @@ function hud.Window(screen, title, opts, body)
     st.moving, st.locked = false, locked and not layout
     if st.resize and not ui.IsMouseDown(ui.Mouse.Left) then st.resize = nil end
     local resizeEdge = opts.resizable and opts.onResize and not rolled and not io.alt and opts.resizeEdge or nil
-    local edgeSize = resizeEdge and math.max(2, math.floor(5 * s)) or 0
+    local leftBottom = resizeEdge == "left-bottom"
+    local edgeSize = leftBottom and math.max(5, 6 * s) or resizeEdge and math.max(2, math.floor(5 * s)) or 0
     -- the frame's own drag handle, under its pieces: the empty spots move it
     if not opts.editorHandle and (not locked or layout) then
-      local left = resizeEdge == "left" and edgeSize or 0
-      local bottom = resizeEdge == "bottom" and edgeSize or 0
+      local left = (resizeEdge == "left" or leftBottom) and edgeSize or 0
+      local bottom = (resizeEdge == "bottom" or leftBottom) and edgeSize or 0
       T.Hit("##move", wx + left, wy, wx + w, wy + h - bottom)
       if ui.IsItemActive() and ui.IsMouseDragging(ui.Mouse.Left) then moveBy(st, io.mouseDX, io.mouseDY) end
     end
@@ -792,9 +800,9 @@ function hud.Window(screen, title, opts, body)
         local g = moveGrid(st)
         if g then snap.DrawGrid(g, c) end
       end
-      if resizeEdge then
+      if resizeEdge and not leftBottom then
         singleResizeEdge(st, resizeEdge, edgeSize, s, opts)
-      elseif opts.resizable and not opts.resizeEdge and not rolled then
+      elseif opts.resizable and (not opts.resizeEdge or leftBottom) and not rolled then
         -- the right and bottom edges and the corner grip (shown while the frame is hovered) change its size in design
         -- pixels; the scale is the right-click menu's, or opts.onResize changes the frame's own layout
         local g = math.max(12, 14 * s)
@@ -816,29 +824,39 @@ function hud.Window(screen, title, opts, body)
           end
           st.setSize = setSize
         end
-        frameEdge(st, "##resizeright", wx + w - e, wy, wx + w, wy + h - g, true, s, minW, minH, snaps, setSize)
-        frameEdge(st, "##resizebottom", wx, wy + h - e, wx + w - g, wy + h, false, s, minW, minH, snaps, setSize)
-        T.Hit("##resize", wx + w - g, wy + h - g, wx + w, wy + h)
+        if leftBottom then
+          frameEdge(st, "##resizeleft", wx, wy, wx + e, wy + h - g, true, s, minW, minH, snaps, setSize, true)
+          frameEdge(st, "##resizebottom", wx + g, wy + h - e, wx + w, wy + h, false, s, minW, minH, snaps, setSize)
+        else
+          frameEdge(st, "##resizeright", wx + w - e, wy, wx + w, wy + h - g, true, s, minW, minH, snaps, setSize)
+          frameEdge(st, "##resizebottom", wx, wy + h - e, wx + w - g, wy + h, false, s, minW, minH, snaps, setSize)
+        end
+        local corner = leftBottom and wx or wx + w - g
+        T.Hit("##resize", corner, wy + h - g, corner + g, wy + h)
         local active, over = ui.IsItemActive(), ui.IsItemHovered()
         if hovered or active then
           local c = T.color.accent
           local a = (active or over) and 1 or 0.45
           for n = 1, 3 do
             local d = n * 3.5 * s
-            ui.DrawLine(wx + w - d - 3 * s, wy + h - 3 * s, wx + w - 3 * s, wy + h - d - 3 * s, c[1], c[2], c[3], a, 1.5)
+            local gx, direction = leftBottom and wx + 3 * s or wx + w - 3 * s, leftBottom and 1 or -1
+            ui.DrawLine(gx + direction * d, wy + h - 3 * s, gx, wy + h - d - 3 * s, c[1], c[2], c[3], a, 1.5)
           end
         end
         if over and not active then ui.SetTooltip("Drag to resize") end
         if active and not st.resize then
           local mx, my = ui.GetMousePos()
-          st.resize = { x = mx, y = my, w = st.w, h = st.h }
+          st.resize = { x = mx, y = my, w = st.w, h = st.h,
+            right = leftBottom and (st.savedPosition and st.x + w or st.W) or nil }
         end
         if active and ui.IsMouseDragging(ui.Mouse.Left) then
           local mx, my = ui.GetMousePos()
           local grid = snaps and snap.Grid() or nil
           if grid then snap.DrawGrid(grid, T.color.accent) end
           local dx, dy = mx - st.resize.x, my - st.resize.y
+          if leftBottom then dx = -dx end
           local nw = snap.Extent(wx, st.resize.w / s, dx, minW, s, W, grid)
+          if leftBottom then nw = math.min((st.resize.right or st.W) / s, nw) end
           local nh = snap.Extent(wy, st.resize.h / s, dy, minH, s, H, grid)
           setSize(nw, nh, grid, dx, dy)
         end

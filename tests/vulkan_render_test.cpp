@@ -40,6 +40,7 @@
 #include "scoped_env.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
+#include "ui/imgui_vk_textures.h"
 #include "ui/lua/lua_host.h"
 
 namespace {
@@ -186,6 +187,38 @@ TEST_CASE("Vulkan renderer: objects drawn for tile memory look as they always do
     CHECK_FALSE(vk.device_lost());
 }
 
+// SMAA goes on without its calm distance where that cannot be made, with only a line in the log: a descriptor pool too
+// small for its sets went unseen that way.
+TEST_CASE("Vulkan renderer: SMAA comes with its calm distance"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    render::VkContext vk(window, true);
+    render::SceneOptions options;
+    options.shadow_size = 512;
+    options.light_shadows = 0;
+    options.modern_lighting = true;
+    options.msaa = 1;
+    options.smaa = render::SmaaPreset::High;
+    vk.set_scene_options(options, shaders);
+    CHECK(vk.far_steady() == !vk.caps().tile_memory); // left out where the scene is drawn for tile memory
+    for (int i = 0; i < 3; ++i) { // both of its pictures written and read
+        REQUIRE(window.poll_events());
+        auto frame = vk.begin_frame_commands();
+        REQUIRE(frame);
+        vk.begin_scene(*frame, glm::vec4(0.0f, 0.5f, 0.0f, 1.0f));
+        REQUIRE(vk.end_frame(*frame).submitted);
+    }
+    CHECK_FALSE(vk.device_lost());
+    options.far_steady = false;
+    vk.set_scene_options(options, shaders);
+    CHECK_FALSE(vk.far_steady());
+}
+
 // Opt in with HAILSTONE_TEST_SHADER_DIR pointing at the built client's shaders. No game files or server needed.
 TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device loss"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
@@ -206,49 +239,54 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
     options.light_shadows = 0;
     vk.set_scene_options(options, shaders);
     SUBCASE("Target rings stay on the ground under a level character surface") {
-        render::TargetRingRenderer renderer(vk, shaders);
         render::TargetRingView view;
         view.camera = {0, 0, 10};
         view.forward = {0, 0, -1};
         view.view_proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 4.0f / 3.0f, view.far_plane, view.near_plane)
                          * glm::lookAtRH(view.camera, glm::vec3(0), glm::vec3(0, 1, 0));
-        const auto capture = [&](bool character, float xray) {
-            REQUIRE(window.poll_events());
-            auto frame = vk.begin_frame_commands();
-            REQUIRE(frame);
-            vk.begin_scene(*frame, glm::vec4(0, 0, 0, 1));
-            // Directly overhead, both flat surfaces would pass the decal's slope and height checks.
-            const auto surface = [&](float z) {
-                const auto clip = view.view_proj * glm::vec4(0, 0, z, 1);
-                VkClearAttachment depth{};
-                depth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-                depth.clearValue.depthStencil.depth = clip.z / clip.w;
-                const VkClearRect rect{{{0, 0}, frame->extent}, 0, 1};
-                vkCmdClearAttachments(frame->cmd, 1, &depth, 1, &rect);
+        for (const std::uint32_t msaa : {1u, 4u}) {
+            options.msaa = msaa;
+            vk.set_scene_options(options, shaders);
+            if (msaa > 1 && vk.scene_samples() == 1) continue;
+            render::TargetRingRenderer renderer(vk, shaders);
+            const auto capture = [&](bool character, float xray) {
+                REQUIRE(window.poll_events());
+                auto frame = vk.begin_frame_commands();
+                REQUIRE(frame);
+                vk.begin_scene(*frame, glm::vec4(0, 0, 0, 1));
+                // Directly overhead, both flat surfaces would pass the decal's slope and height checks.
+                const auto surface = [&](float z) {
+                    const auto clip = view.view_proj * glm::vec4(0, 0, z, 1);
+                    VkClearAttachment depth{};
+                    depth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                    depth.clearValue.depthStencil.depth = clip.z / clip.w;
+                    const VkClearRect rect{{{0, 0}, frame->extent}, 0, 1};
+                    vkCmdClearAttachments(frame->cmd, 1, &depth, 1, &rect);
+                };
+                surface(0.0f);
+                REQUIRE(vk.begin_depth_projectors(*frame));
+                if (character) surface(1.0f);
+                render::TargetRing ring;
+                ring.feet.x = -ring.radius; // the band crosses the centre pixel
+                ring.xray = xray;
+                render::TargetRingBatch batch;
+                batch.add(ring);
+                renderer.draw(*frame, view, batch);
+                vk.begin_translucent(*frame, false);
+                unsigned red = 0;
+                REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                    red = std::to_integer<unsigned>(pixels.at((std::size_t{h / 2} * w + w / 2) * 4));
+                }));
+                REQUIRE(vk.end_frame(*frame).submitted);
+                return red;
             };
-            surface(0.0f);
-            REQUIRE(vk.begin_depth_projectors(*frame));
-            if (character) surface(1.0f);
-            render::TargetRing ring;
-            ring.feet.x = -ring.radius; // the band crosses the centre pixel
-            ring.xray = xray;
-            render::TargetRingBatch batch;
-            batch.add(ring);
-            renderer.draw(*frame, view, batch);
-            vk.begin_translucent(*frame, false);
-            unsigned red = 0;
-            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
-                red = std::to_integer<unsigned>(pixels.at((std::size_t{h / 2} * w + w / 2) * 4));
-            }));
-            REQUIRE(vk.end_frame(*frame).submitted);
-            return red;
-        };
-        const auto ground = capture(false, 0.0f);
-        const auto hidden = capture(true, 0.0f);
-        const auto faint = capture(true, 0.2f);
-        CHECK(hidden < 5);
-        CHECK(faint > hidden);
-        CHECK(faint < ground);
+            const auto ground = capture(false, 0.0f);
+            const auto hidden = capture(true, 0.0f);
+            const auto faint = capture(true, 0.2f);
+            CHECK(hidden < 5);
+            CHECK(faint > hidden);
+            CHECK(faint < ground);
+        }
     }
     SUBCASE("Scene colour resolved at a split matches resolving it at the scene's end") {
         options.msaa = 4;
@@ -272,11 +310,12 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         enum class Split { None, TranslucentDepth, TranslucentColor, Projectors };
         using Point = std::array<unsigned, 4>;
         using Points = std::array<Point, 3>;
-        const auto capture = [&](Split split) {
+        const auto capture = [&](Split split, bool late = true) {
             REQUIRE(window.poll_events());
             auto frame = vk.begin_frame_commands();
             REQUIRE(frame);
             if (split == Split::TranslucentColor) vk.set_water_copy(true);
+            if (!late) vk.expect_late_depth(false);
             vk.begin_scene(*frame, glm::vec4(0.5f, 0.5f, 0.5f, 1.0f));
             // Left half before the split, far-right quarter after it: both must show in the final resolved colour.
             const VkExtent2D extent = frame->extent;
@@ -310,10 +349,72 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         CHECK(none[0] != none[1]);
         CHECK(none[1] != none[2]);
         CHECK(none[0] != none[2]);
+        const Points none_no_late = capture(Split::None, false);
+        const Points depth_no_late = capture(Split::TranslucentDepth, false);
+        const Points color_no_late = capture(Split::TranslucentColor, false);
+        const Points projectors_no_late = capture(Split::Projectors, false);
+        CHECK(none_no_late == none);
+        CHECK(depth_no_late == none_no_late);
+        CHECK(color_no_late == none_no_late);
+        CHECK(projectors_no_late == none_no_late);
         options.modern_lighting = false;
         vk.set_scene_options(options, shaders);
         const Points classic_none = capture(Split::None);
         CHECK(capture(Split::TranslucentDepth) == classic_none);
+    }
+    SUBCASE("Classic multisampled scene depth is resolved when the overlay reads it") {
+        options.msaa = 4;
+        options.modern_lighting = false;
+        options.dither = false;
+        vk.set_scene_options(options, shaders);
+        if (vk.scene_samples() == 1) return;
+        auto layer = std::make_unique<ui::ImGuiLayer>(window, vk);
+        ui::init_imgui_textures(vk.device());
+        const VkDescriptorSet depth_set =
+            ui::add_imgui_texture(vk.overlay_depth_view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        REQUIRE(depth_set != VK_NULL_HANDLE);
+        // Reads a pixel through the overlay's depth image: the stronger the red channel, the larger the depth.
+        const auto capture = [&](bool projectors, float first_depth, float last_depth) {
+            REQUIRE(window.poll_events());
+            layer->new_frame();
+            layer->start_live_overlays(true);
+            ImGui::GetBackgroundDrawList()->AddImage(
+                reinterpret_cast<ImTextureID>(depth_set), ImVec2(0.0f, 0.0f),
+                ImVec2(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y));
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            vk.begin_scene(*frame, glm::vec4(0, 0, 0, 1));
+            const auto clear = [&](float depth) {
+                VkClearAttachment attachment{};
+                attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                attachment.clearValue.depthStencil.depth = depth;
+                const VkClearRect rect{{{0, 0}, frame->extent}, 0, 1};
+                vkCmdClearAttachments(frame->cmd, 1, &attachment, 1, &rect);
+            };
+            clear(first_depth);
+            if (projectors) REQUIRE(vk.begin_depth_projectors(*frame));
+            clear(last_depth);
+            unsigned red = 0;
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                const std::size_t at = (std::size_t{h / 2} * w + w / 2) * 4;
+                REQUIRE(pixels.size() > at + 3);
+                red = std::to_integer<unsigned>(pixels[at]);
+            }));
+            layer->render(*frame, true);
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return red;
+        };
+        const unsigned low = capture(false, 0.2f, 0.2f);
+        const unsigned high = capture(false, 0.6f, 0.6f);
+        CHECK(low > 0);
+        CHECK(high > low);
+        const unsigned split_low = capture(true, 0.2f, 0.2f);
+        const unsigned split_high = capture(true, 0.2f, 0.6f);
+        CHECK(split_high > split_low);
+        CHECK(split_high > low);
+        vk.wait_idle();
+        ui::remove_imgui_texture(depth_set);
+        layer.reset();
     }
     SUBCASE("Queued JPEG metadata and immediate frame callbacks survive interleaved captures") {
         REQUIRE(vk.can_screenshot());

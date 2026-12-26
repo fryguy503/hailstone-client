@@ -115,6 +115,12 @@ public:
     // the own state carries it. While the display moves the body the box takes it back (body_reset), so the display
     // starts again from the new heading instead of going on with its own.
     void face(net::GameConnection& conn, float heading);
+    // /keypress of a movement key command (game::mechanics::is_movement_command; a script's or a plugin's): pressed
+    // (`down`) or let go on the body's own controls at the next pass, as the window's update_player takes a script's
+    // keys. A tap (`tap`) is let go once the body has stepped with it down. Before the body stands in a zone, nothing.
+    void movement_key(int command, bool down, bool tap);
+    // A movement key held on the body's controls (forward, back, a turn or strafe, autorun), or a jump in progress.
+    bool keys_held() const;
     // A new connection (after a camp to character select, say): its hooks are set again at the next zone-in.
     void reset();
 
@@ -147,7 +153,7 @@ public:
     // The duck key (__ExecuteCmd case 12, as the window's key_command): standing crouches, crouching stands where
     // there is room, when no jump is pending.
     void duck(net::GameConnection& conn);
-    // The box's own movers are on.
+    // The box's own movers are on: /nav, /stick, /moveto, /follow, or a script's held movement key (keys_held).
     bool box_moves(const net::GameConnection& conn) const;
     // How many times the box took the body back or the server placed it (OwnState::body_resets).
     std::uint32_t body_resets() const { return body_resets_; }
@@ -158,7 +164,12 @@ public:
 
 private:
     void hand_back();
+    bool room_to_stand() const;
     void place_by_server(net::GameConnection& conn);
+    // The queued /keypress presses and releases on the body's controls (movement_key), at a pass's start.
+    void apply_movement_keys(net::GameConnection& conn);
+    // The player's own keys on the display end a script's held movement keys, as they end the box's other movers.
+    void release_movement_keys();
     // The box takes the body: from the display (revoked) or from anyone (the server placed it).
     void body_reset();
     void load(const std::string& short_name);
@@ -193,6 +204,14 @@ private:
     bool ladder_hold_ = false;
     std::chrono::steady_clock::time_point last_motion_{};
     std::uint32_t body_resets_ = 0;
+    // /keypress's movement keys (movement_key) for the next pass, and a tap's release for once the body has stepped.
+    struct KeyEvent {
+        int command = 0;
+        bool down = false;
+        bool tap = false;
+    };
+    std::vector<KeyEvent> key_events_, key_releases_;
+    bool stepped_since_keys_ = true;
 };
 
 // One login of one saved account, from the login server to the world, driven by update(). Every choice is the
@@ -331,6 +350,11 @@ private:
     void send_ui_frame();
     void forget_display_ui(); // a display that holds none of it: everything whole at the next frame
     bool send_display_request(const net::box::DisplayRequest& request); // (to the attached display)
+    // /keypress (AutomationEnv::keypress): a key command by name, tapped (0), held (1) or let go (2); false for a name
+    // that is no key command. The movement keys go to the body's controls; any other acts on its press.
+    bool script_keypress(std::string_view name, int mode);
+    // A key command but movement, pressed by a script: as a key from the display runs it.
+    void script_key_command(int command);
     bool client_command(std::string_view h, const std::string& args); // the connection's client handlers
     bool app_command(std::string_view h, const std::string& args);
     std::optional<net::box::UiCursor> cursor_attachment(); // a hot button or book spell held, for the display to draw    // the slash commands a window's app runs

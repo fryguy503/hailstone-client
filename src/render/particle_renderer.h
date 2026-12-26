@@ -33,6 +33,12 @@ namespace hailstone::game { class ParticleSystem; }
 
 namespace hailstone::render {
 
+// The alpha an additive particle that adds light leaves in the modern stream with the calm distance beside SMAA on
+// (shaders/particle.frag): the scene behind loses this share, a third of a percent, and the scene's alpha falls off the
+// steps of a mark (shaders/far_steady.glsl), so the history does not average the particle into a trail. Not 1/256: in
+// the scene's half floats four of those on top of each other bring a full share back onto a step.
+inline constexpr float kParticleMarkCover = 1.0f / 300.0f;
+
 class ParticleRenderer {
 public:
     static constexpr std::uint32_t kMaxTextures = kMaxParticleTextures; // fewer where the device allows fewer

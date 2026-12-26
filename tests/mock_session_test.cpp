@@ -303,12 +303,39 @@ TEST_CASE("mock session: the default link-death limit is the original's 180 s of
     clock.advance(15s);
     REQUIRE(rig.until([&] { return rig.server.stats.keepalives_in == 1; }));
     CHECK(rig.session->state() == SessionState::Connected);
+    CHECK(rig.session->stats().rx_idle_ms == 15000); // sending does not end the silence
+    CHECK(rig.session->stats().idle_timeout_ms == 180000);
     clock.advance(180s - 15s - 1ms);
     rig.run_for_steps(20);
     CHECK(rig.session->state() == SessionState::Connected);
+    CHECK(rig.session->stats().rx_idle_ms == 179999);
     clock.advance(1ms);
     REQUIRE(rig.until([&] { return rig.session->state() == SessionState::Disconnected; }));
     CHECK(rig.session->error().find("nothing received for 180 s") != std::string::npos);
+    CHECK(rig.session->stats().rx_idle_ms == 0);
+}
+
+TEST_CASE("mock session: current receive silence ends on a keepalive and starts fresh on reconnect") {
+    ManualClock clock;
+    clock.hold();
+    SessionOptions opt = SessionRig::quick();
+    opt.clock = clock.source();
+    SessionRig rig(opt);
+    REQUIRE(rig.connect());
+    clock.advance(12s);
+    CHECK(rig.session->stats().rx_idle_ms == 12000);
+    const auto before = rig.session->stats().datagrams_received;
+    rig.server.send_keepalive();
+    REQUIRE(rig.until([&] { return rig.session->stats().datagrams_received > before; }));
+    CHECK(rig.session->stats().rx_idle_ms == 0);
+    clock.advance(2s);
+    const auto stats = rig.session->stats();
+    CHECK(stats.rx_idle_ms == 2000);
+    CHECK(stats.longest_rx_gap_ms == 12000);
+
+    REQUIRE(rig.connect());
+    CHECK(rig.session->stats().rx_idle_ms == 0);
+    CHECK(rig.session->stats().longest_rx_gap_ms == 0);
 }
 
 TEST_CASE("mock session: a keepalive goes out after the keepalive delay without sending, not while sending") {
@@ -401,6 +428,7 @@ TEST_CASE("mock session: datagrams that fail the CRC do not keep a dead link ali
         REQUIRE(rig.until([&] { return rig.session->stats().bad > bad; }));
     }
     CHECK(rig.session->state() == SessionState::Connected);
+    CHECK(rig.session->stats().rx_idle_ms == 240);
     // 300 ms after the keepalive, the last datagram that was the server's, the link is dead.
     clock.advance(60ms);
     REQUIRE(rig.until([&] { return rig.session->state() == SessionState::Disconnected; }));

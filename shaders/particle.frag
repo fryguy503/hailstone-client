@@ -6,8 +6,9 @@
 
 // Particles (render/particle_renderer.cpp). Classic: texture x colour, in the light the CPU gave (1, or the glow
 // for the additive ones), blended as the pipeline says. Modern: premultiplied for the one sorted stream, an additive
-// particle with alpha 0; it fades where it meets the scene (VkContext::begin_translucent's depth copy) and close to
-// the eye, and into the haze: smoke and dust towards the haze's colour, light by what reaches the eye.
+// particle with alpha 0 (params.w under the calm distance); it fades where it meets the scene
+// (VkContext::begin_translucent's depth copy) and close to the eye, and into the haze: smoke and dust towards the
+// haze's colour, light by what reaches the eye.
 
 #include "lighting.glsl"
 #include "preview_alpha.glsl"
@@ -53,7 +54,9 @@ layout(set = 1, binding = 2) uniform sampler2D scene_depth; // render/vk_context
 layout(push_constant) uniform Push {
     mat4 view_proj;
     vec4 screen; // SceneLighting::screen (modern)
-    vec4 params; // x: 1 modern, y: 1 transparent preview, z: softer smoke intersections
+    // x: 1 modern, y: 1 transparent preview, z: softer smoke intersections, w: the cover an additive particle that
+    // adds light leaves with the calm distance on (render/particle_renderer.h kParticleMarkCover), else 0
+    vec4 params;
 } pc;
 
 layout(location = 0) in vec2 v_uv;
@@ -102,4 +105,7 @@ void main() {
 #ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
 #endif
+    // After o_reactive, which keeps alpha 0. The cover takes the mark (far_steady.glsl) off what the light falls on,
+    // so the history does not trail it.
+    if ((v_texture & 0x80000000u) != 0u && a > 0.0) o_color.a = pc.params.w;
 }

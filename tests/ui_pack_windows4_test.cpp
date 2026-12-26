@@ -61,6 +61,11 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
                 queries = queries + 1
                 return ping, loss, jitter, fps, frameMs, epoch, sample
             end
+            idleMs, limitMs = 0, 180000
+            hs.GetNetworkSilenceMs = function()
+                queries = queries + 1
+                return idleMs, limitMs
+            end
             ui.GetTime = function() return fixtureTime end
         )lua");
 
@@ -135,6 +140,11 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
         REQUIRE(session.lua.set_setting("hud.networkBar.style", "history"));
         measure("history changing", 60, next_sample);
         measure("history steady", 60, nullptr);
+        run("idleMs = 60000; fixtureTime = fixtureTime + 1");
+        session.frames(3);
+        measure("warning steady", 60, nullptr);
+        measure("warning changing", 60, "fixtureTime = fixtureTime + 1; idleMs = idleMs + 1000");
+        run("idleMs = 0; fixtureTime = fixtureTime + 1");
         REQUIRE(session.lua.set_setting("hud.networkBar.style", ""));
 
         REQUIRE(session.lua.set_setting("hud.scale.NetworkBarWindow", "1.5"));
@@ -171,6 +181,7 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
             clearNetworkDraws()
             ui.DrawText = function(x, y, r, g, b, a, text, ...)
                 networkText[text] = true
+                if text:find('No reply', 1, true) then warningGreen = g end
                 if checkNetworkTextFit then
                     assert(networkTextFits(x, y, text, ...), 'Large text must fit the bar: ' .. text)
                 end
@@ -219,6 +230,37 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
         CHECK(bar()->Size.x > before_floor.x);
         CHECK(bar()->Size.y > before_floor.y);
         run("assert(networkDrawContains('0.8%') and networkDrawContains('8.5')); checkNetworkTextFit = false");
+        // No new RTT or counter samples while the zone is silent. The receive clock alone must wake the warning.
+        const auto silence = [&](int ms) {
+            lua_pushinteger(lua, ms);
+            lua_setglobal(lua, "idleMs");
+            run("clearNetworkDraws(); fixtureTime = fixtureTime + 0.5");
+            session.frames(1);
+        };
+        silence(9999);
+        run("assert(networkDrawContains('42 ms') and networkDrawContains('0.8%'))");
+        silence(10000);
+        run(R"lua(
+            assert(networkDrawContains('No reply 10s') and networkDrawContains('118 FPS') and networkDrawContains('8.5'))
+            assert(not networkDrawContains('42 ms') and not networkDrawContains('loss') and not networkDrawContains('jit'))
+            initialGreen = warningGreen
+        )lua");
+        silence(30000);
+        run(R"lua(
+            assert(networkDrawContains('No reply 30s') and not networkDrawContains('timeout'))
+            assert(warningGreen < initialGreen, 'The warning must change from gold to red')
+        )lua");
+        run("checkNetworkTextFit = true");
+        silence(60000);
+        run("assert(networkDrawContains('timeout in 120s')); checkNetworkTextFit = false");
+        REQUIRE(session.lua.set_setting("hud.networkBar.metrics", "2")); // Loss only.
+        silence(179999);
+        run("assert(networkDrawContains('timeout in 1s') and not networkDrawContains('loss'))");
+        run("limitMs = 0");
+        silence(180000);
+        run("assert(networkDrawContains('No reply 180s') and not networkDrawContains('timeout'))");
+        silence(0);
+        run("assert(networkDrawContains('0.8%') and not networkDrawContains('No reply'))");
         ui::set_text_floor_px(0.0f);
 
         REQUIRE(session.lua.set_setting("hud.networkBar.style", "history"));
@@ -229,9 +271,12 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
             assert(networkDrawContains('42') and networkDrawContains('118'), 'History must show ping and FPS')
             assert(traceLines >= 2 and traceLines <= 60, 'History needs two bounded 30-second traces')
         )lua");
-        run("clearNetworkDraws(); fixtureTime, epoch, sample, ping, fps = fixtureTime + 1, 2, nil, nil, nil");
+        silence(12000);
+        run("assert(networkDrawContains('No reply 12s') and networkDrawContains('118 FPS'))");
+        run("clearNetworkDraws(); fixtureTime, epoch, sample, ping, fps, idleMs = fixtureTime + 1, 2, nil, nil, nil, nil");
         session.frames(1);
         run(R"lua(
+            assert(not networkDrawContains('No reply'), 'A new session must clear the warning')
             assert(networkDrawContains('—') and not networkDrawContains('42'), 'Missing data cannot reuse the old ping')
             assert(traceLines == 0, 'History cannot retain the old session')
             assert(ui.FlushSettings())

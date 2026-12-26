@@ -38,9 +38,10 @@ glm::uvec2 cloud_extent(std::uint32_t scene_width, std::uint32_t scene_height, s
 std::uint32_t cloud_update_slot(std::uint64_t frame);
 
 // Whether the frame's march can wait for the zone's depth pre-pass and keep to the tiles that show sky
-// (shaders/cloud_mask.comp): the pre-pass draws (`prepass`; not in the isometric camera), the scene has one sample a
-// pixel, and no cloud shadow map is wanted on the ground (`atmosphere`, RenderQuality::atmosphere), which the zone
-// reads before its pre-pass is over.
+// (shaders/cloud_mask.comp): the pre-pass draws (`prepass`; not in the isometric camera), `samples` is one (the
+// caller passes VkContext::depth_proof_samples: one sample a pixel, or the farthest sample of each pixel resolved),
+// and no cloud shadow map is wanted on the ground (`atmosphere`, RenderQuality::atmosphere), which the zone reads
+// before its pre-pass is over.
 bool cloud_mask_usable(bool prepass, std::uint32_t samples, bool atmosphere);
 
 // Whether the mask pays where it is usable: render/cloud_mask_choice.h (CloudMaskChoice), the modules' too.

@@ -194,6 +194,30 @@ TEST_CASE("temporal: camera cuts drop the history") {
     CHECK(camera_cut(a.view(), bad));
 }
 
+TEST_CASE("temporal: a camera at rest") {
+    constexpr int kWidth = 1920, kHeight = 1080;
+    constexpr float kFarPlane = 4000.0f;
+    const FlyCamera a = camera_at({1.0f, 2.0f, 3.0f}, 0.3f, 0.1f);
+    const glm::mat4 proj = a.projection(kWidth, kHeight, kFarPlane);
+    const auto rests = [&](const FlyCamera& b) { return camera_rests(a.view(), proj, b.view(), proj); };
+    CHECK(rests(a));
+    const FlyCamera away = camera_at({12345.0f, -6789.0f, 300.0f}, 0.3f, 0.1f);
+    CHECK(camera_rests(away.view(), proj, away.view(), proj));
+    // The eye: at most 0.002 units.
+    CHECK(rests(camera_at({1.001f, 2.0f, 3.0f}, 0.3f, 0.1f)));
+    CHECK_FALSE(rests(camera_at({1.003f, 2.0f, 3.0f}, 0.3f, 0.1f)));
+    // A turn.
+    CHECK(rests(camera_at({1.0f, 2.0f, 3.0f}, 0.3f + 5e-6f, 0.1f)));
+    CHECK_FALSE(rests(camera_at({1.0f, 2.0f, 3.0f}, 0.3f + 5e-5f, 0.1f)));
+    // Another field of view.
+    FlyCamera wide = a;
+    wide.fov_offset_units = 10.0f;
+    CHECK_FALSE(camera_rests(a.view(), proj, a.view(), wide.projection(kWidth, kHeight, kFarPlane)));
+    glm::mat4 bad = a.view();
+    bad[3][0] = std::nanf("");
+    CHECK_FALSE(camera_rests(a.view(), proj, bad, proj));
+}
+
 TEST_CASE("temporal: frame generation drops only past a 12 degree camera turn a frame") {
     constexpr float kFastTurnDegrees = 5.0f;     // a fast normal pan still generates
     constexpr float kBelowGuardDegrees = 11.0f;

@@ -1,6 +1,7 @@
 // core/zip_write.h and app/bug_report.h: the archive read back, the size budget, the report's pieces.
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -245,6 +246,26 @@ TEST_CASE("bug report: account names and the home folder taken out") {
     CHECK(files["report.txt"].find("Install:     ~/hailstone") != std::string::npos);
 }
 
+TEST_CASE("bug report: only the crash files' reported suffix is removed") {
+    test::ScratchDir tmp("bugreport-crash-name");
+    for (bool reported : {false, true}) {
+        const std::string stem = "20261030-080000-7_Bob_foo.reported.bar-crash";
+        const std::string marker = reported ? ".reported" : "";
+        const fs::path crash = tmp.path() / (stem + marker + ".txt"),
+                       dump = tmp.path() / (stem + marker + ".dmp");
+        write_text(crash, "what: signal 11\n");
+        write_text(dump, "MDMP");
+        app::BugReport r;
+        r.time = std::time(nullptr);
+        r.crash_files = {crash, dump};
+        auto saved = app::save_bug_report(r, tmp.path() / "bug-reports");
+        REQUIRE(saved);
+        auto files = unzip(read_bytes(saved->zip));
+        CHECK(files["crash/" + stem + ".txt"] == "what: signal 11\n");
+        CHECK(files["crash/" + stem + ".dmp"] == "MDMP");
+    }
+}
+
 TEST_CASE("bug report: server addresses taken out, saved ones and LAN ones") {
     const std::vector<std::string> hosts = {"play.example.org", "203.0.113.7", ""};
     // A saved host as a whole name only, any case: not inside a longer name, nor the start of one.
@@ -341,6 +362,9 @@ TEST_CASE("bug report: crash reports found once") {
     write_text(tmp.path() / "crash-20261028-100000.txt", "b");
     write_text(tmp.path() / "crash-20261028-100000.dmp", "dump");
     write_text(tmp.path() / "hailstone.log", "log");
+    const auto now = fs::file_time_type::clock::now();
+    fs::last_write_time(tmp.path() / "crash-20261028-100000.txt", now - std::chrono::hours(27));
+    fs::last_write_time(tmp.path() / "crash-20261029-100000.txt", now - std::chrono::hours(3));
     auto found = app::unreported_crashes(tmp.path());
     REQUIRE(found.size() == 2);
     CHECK(found[0].filename() == "crash-20261028-100000.txt");
@@ -350,4 +374,21 @@ TEST_CASE("bug report: crash reports found once") {
     found = app::unreported_crashes(tmp.path());
     REQUIRE(found.size() == 1);
     CHECK(found[0].filename() == "crash-20261029-100000.txt");
+    // Named after the run's log since: the oldest crash first by the files' times, not by when the runs started.
+    const fs::path early = tmp.path() / "20261030-080000-7_Bob_server-crash.txt",
+                   late = tmp.path() / "20261030-070000-6_Ann_server-crash.txt";
+    write_text(early, "c");
+    write_text(tmp.path() / "20261030-080000-7_Bob_server-crash.dmp", "dump");
+    write_text(tmp.path() / "20261030-080000-7_Bob_server.log", "log");
+    write_text(late, "d");
+    fs::last_write_time(early, now - std::chrono::hours(2));
+    fs::last_write_time(late, now - std::chrono::hours(1));
+    found = app::unreported_crashes(tmp.path());
+    REQUIRE(found.size() == 3);
+    CHECK(found[1] == early);
+    CHECK(found[2] == late);
+    app::mark_crash_reported(early);
+    CHECK(fs::exists(tmp.path() / "20261030-080000-7_Bob_server-crash.reported.txt"));
+    CHECK(fs::exists(tmp.path() / "20261030-080000-7_Bob_server-crash.reported.dmp"));
+    CHECK(app::unreported_crashes(tmp.path()).size() == 2);
 }

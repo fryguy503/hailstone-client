@@ -127,10 +127,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
 }
 
 bool ClientApp::animation_pack_switched_off(const std::filesystem::path& folder) const {
-    // Only a folder of animations/ is an add-on's pack; the name is its add-on's name.
-    const auto packs = platform::animations_dir().lexically_normal();
-    return folder.parent_path().lexically_normal() == packs &&
-           addon_switches_.off(AddonKind::Animation, path_utf8(folder.filename()));
+    return app::animation_pack_switched_off(folder, addon_switches_);
 }
 
 std::vector<std::string> ClientApp::animation_pack_choices() const {
@@ -147,11 +144,19 @@ std::vector<std::string> ClientApp::select_scene_choices() const {
 }
 
 void ClientApp::apply_animation_packs() {
-    auto folders = assets::animation_pack_setting(config_.get_string("display.animation_packs", ""),
-                                                  platform::animations_dir());
-    std::erase_if(folders, [&](const std::filesystem::path& f) { return animation_pack_switched_off(f); });
-    assets::set_animation_packs(std::move(folders));
-    assets::set_animation_pack_keys(installed_animation_pack_keys(platform::data_dir()));
+    const auto settings = login_asset_settings(config_, addon_switches_, opts_);
+    auto& applied = login_startup_.asset_settings;
+    if (applied && applied->animations == settings.animations && applied->keys == settings.keys) return;
+    // A dropped login job can still be reading the old pack and its key.
+    login_scene_prep_.wait_ended();
+    if (login_scene_preparing_) drop_login_scene();
+    login_scene_early_job_ = false;
+    login_startup_.early_prepared = false;
+    apply_login_animation_packs(settings);
+    if (applied) {
+        applied->animations = settings.animations;
+        applied->keys = settings.keys;
+    }
 }
 
 bool ClientApp::select_ui_pack(std::string_view requested) {
@@ -418,16 +423,7 @@ void ClientApp::refresh_game_folders() {
 }
 
 void ClientApp::apply_classic_folder() {
-    std::string folder = opts_.classic_dir.empty() ? config_.get_string("assets.classic", "") : opts_.classic_dir;
-    std::optional<std::filesystem::path> classic;
-    if ((asset_source_ != AssetFolderSource::Override || !opts_.classic_dir.empty()) && !folder.empty()) {
-        if (check_classic_folder(folder).ok) classic = std::filesystem::path(folder);
-        else log::warn("classic folder {}: no classic zone files there; not used", folder);
-    }
-    if (classic == game_.classic()) return;
-    game_.set_classic(classic, is_live_asset_folder(game_) ? GameDir::PreferRule(classic_preferred_file)
-                                                           : GameDir::PreferRule());
-    if (classic) log::info("classic folder {}", classic->string());
+    apply_classic_asset_folder(game_, opts_, config_, asset_source_);
 }
 
 const std::vector<ui::FontFace>& ClientApp::font_faces() const {
@@ -737,7 +733,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "plate_overlap_fade") return plate_overlap_fade_ ? 1 : 0;
     // Hailstone: models turn their heads to whom they look at (render/head_look.h), on by default.
     if (o == "head_tracking") return head_tracking_ ? 1 : 0;
-    // Hailstone: NPCs look at player characters near them (render::head_near_at), on by default.
+    // Hailstone: NPCs look at the player near them (render::HeadLookNear), on by default.
     if (o == "npc_looks") return npc_looks_ ? 1 : 0;
     // Hailstone: the target's name is not hidden by walls (draw_nameplates), off by default.
     if (o == "target_plate_through_walls") return target_plate_through_walls_ ? 1 : 0;
@@ -1273,23 +1269,17 @@ void ClientApp::apply_settings() {
     apply_scene_options();
     // display.view_distance: the modern mode draws this many times further than the original (render::modern_view).
     view_distance_ = std::strtof(config_.get_string("display.view_distance", "2.5").c_str(), nullptr);
-    // display.texture_folder: replacement textures (assets/texture_overrides.h), read as each zone loads.
-    std::filesystem::path textures =
-        assets::texture_folder_setting(config_.get_string("display.texture_folder", ""), platform::textures_dir());
-    // A character's own pack, as a box shown takes its character's: the pack before kept (use_folder), so going back
-    // and forth between two boxes reads neither again.
-    if (!settings_applied_) assets::texture_overrides().set_folder(textures);
-    else assets::texture_overrides().use_folder(textures);
-    assets::texture_overrides().set_material_maps(config_.get_bool("display.material_maps", true));
-    // display.animation_packs: the player's animation packs (assets/animation_packs.h), first wins; models built
-    // from now on take their clips (a zone's models are built as it loads). An installed pack's sealed files (.hsglb)
-    // open with the key its add-on record keeps (apply_animation_packs).
-    apply_animation_packs();
-    // display.mesh_tangents: the normal maps on the meshes' own tangents (assets/mesh_tangents.h), or off the per-pixel
-    // frame as before; zones loaded after the change.
-    assets::set_mesh_tangents_enabled(config_.get_bool("display.mesh_tangents", true));
-    // The built-in extensions' settings (core/extensions.h, docs/extensions.md); before any zone loads with them.
-    extensions::configure(config_);
+    const auto asset_settings = login_asset_settings(config_, addon_switches_, opts_);
+    // The early worker already has these settings. A change must wait for it before touching the asset globals,
+    // even if a previous frame dropped the job (the drop itself does not wait).
+    if (login_startup_.asset_settings != asset_settings) {
+        login_scene_prep_.wait_ended();
+        if (login_scene_preparing_) drop_login_scene();
+        login_startup_.early_prepared = false;
+        login_scene_early_job_ = false;
+        apply_login_asset_settings(config_, asset_settings, settings_applied_ || login_startup_.asset_settings.has_value());
+        login_startup_.asset_settings = asset_settings;
+    }
     pc_names_ = config_.get_bool("display.pc_names", true);
     npc_names_ = config_.get_bool("display.npc_names", true);
     con_name_colour_ = config_.get_bool("display.con_name_colour", true);

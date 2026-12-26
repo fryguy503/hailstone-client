@@ -479,7 +479,9 @@ if texture then
 end
 ```
 
-The caller supplies layout and UVs; the API reads no layout metadata, writes nothing and exposes no arbitrary files.
+The caller supplies layout and UVs. For rounded corners, pass the radius in screen pixels after the tint
+(`ui.DrawImage(texture, x0, y0, x1, y1, u0, v0, u1, v1, 1, 1, 1, 1, radius)`). The default radius is zero.
+The API reads no layout metadata, writes nothing and exposes no arbitrary files.
 Explicit image requests ignore `game_art`; `assets.Texture` keeps its default-art behaviour. Handles use the bounded
 texture cache: reacquire each draw, since an evicted handle stops drawing safely.
 
@@ -770,8 +772,15 @@ API 1.13 adds:
   `hs.ChatSetTextFiltersOn`, `hs.ChatAddTextFilter` and `hs.ChatRemoveTextFilter`): `/filter name on|off`, `add` and
   `remove`. Adding gives false for an empty text, `"*"` alone (it would hide every line) or one already listed, and removing false for one not listed (case
   ignored). The texts are shared by every character.
-- The `left` field of `hs.UI.spells.GemInfo` (flat `hs.GemInfo`): a memorized gem's recast time left in milliseconds,
-  from the timer its cool-down overlay draws (0 when ready).
+- `hs.UI.spells.GemInfo` (flat `hs.GemInfo`) returns `left` and `duration`, the remaining and total milliseconds of
+  the gem's cool-down overlay (both 0 when ready). The fields `spellId`, `icon` (the index for `hs.UI.spells.Icon`),
+  `beneficial`, `area` and `targetColor` describe its memorized spell. The numeric fields are 0 and the flags false on
+  empty gems, including when reusing a table. `targetColor` is the stock target tint as `0xRRGGBB` before dimming.
+  `area` is Hailstone's display grouping for area, directional, beam and free-target spells.
+- Modern stores the spell menu preference in `spellbar.favorites` (`"1"` to show it) and starred spell IDs in
+  `spellbar.stars` (comma-separated decimal IDs). Both are per character and stay out of copied layouts. The gem
+  menu shows **Favorite spells** first when enabled and at least one starred spell is in the current spell book.
+  Spells are sorted by level (highest first), then by name. Lists longer than 12 split into level and name ranges.
 - `hs.UI.spells.SpellDetails` (flat `hs.SpellDetails`) text follows the character's **Spell Slot Details**
   option (`show_extended_spell_data`, on by default): with it, recovery, recast, range, effect slots and the landing
   and wear-off messages follow the original's lines.
@@ -1124,7 +1133,15 @@ UI API 1.18 adds `hs.UI.network.Stats()` for compact network meters. The seven r
 - The opaque session epoch changes when the zone connection changes. The sample number changes on each new RTT.
   A history display can use the epoch to clear old data and the sample number to skip duplicate readings.
 
-Reading the metrics sends no requests. Network values are only available while the zone connection is active.
+UI API 1.33 adds `idleMs, timeoutMs = hs.UI.network.SilenceMs()`. It returns the time since the last valid
+zone datagram and the receive timeout, both in milliseconds. The timeout is zero if the timer is disabled
+or a negotiated zone resume is underway with its own deadline. A received keepalive resets the elapsed time.
+Sending packets, including retries, leaves it running.
+The call returns nil outside an active zone session.
+
+Use this clock to flag stale readings during a gap. Without a new server reply, `Stats()` still reports the
+last measured ping and cumulative loss. Neither read sends requests. Network values are only available while
+the zone connection is active.
 
 ## Chat bubble settings
 
