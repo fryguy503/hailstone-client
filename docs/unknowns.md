@@ -234,6 +234,11 @@ Short entries stay on one line.
     frame interpolator takes the pictures' 10-bit format. The client's own upscaler or frame generation goes on where
     MetalFX says no. A Mac settles each: a still and a moving view at 67 %, with and without Frame Generation, and the
     log's "MetalFX" lines.
+  - Without vertical sync an M4 Max drew exactly the display's 120 FPS. That the wait for the display's images held it
+    there, and that asking for them on a thread of their own ends it, was measured on a virtual machine alone, whose
+    display does not hold it. Which pipeline Metal could not write into its file on the same Mac is not known either.
+    `/debug_perfdump` with vertical sync off (a rate above the display's, the share of frames shown), and the log's
+    "compiled pipelines" lines over two starts settle both.
   - Run the Metal GPU test with API validation, then compare the same views and settings with
     `tools/renderer_parity.py` (docs/graphics.md "Metal"). Check Retina resizing, full screen, zoning, water, shadows,
     crowds, temporal effects, cached UI and recovery with `/debug_gpulost`. In Modern, compare one and three clients

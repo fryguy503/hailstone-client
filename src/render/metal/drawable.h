@@ -13,5 +13,8 @@ namespace hailstone::render::metal {
 void read_drawable(VkSwapchainKHR chain, bool wanted);
 // Whether the acquired image `index` can be.
 bool drawable_readable(VkSwapchainKHR chain, std::uint32_t index);
+// Whether it is one of the display's: a hidden window's is not, nor that of a frame made faster than the display takes
+// them (fetch_ahead.h).
+bool drawable_shown(VkSwapchainKHR chain, std::uint32_t index);
 
 } // namespace hailstone::render::metal

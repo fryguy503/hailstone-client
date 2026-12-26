@@ -146,8 +146,14 @@ TEST_CASE("Perf gather: each step settles, is measured, and its sums become a ro
     power.mean.board_watts = 280.0;
     power.board_min = 270.0;
     power.board_max = 290.0;
+    CHECK(gather.last_step().empty());
     gather.end_step(power);
     REQUIRE(gather.results().size() == 1);
+    // Told as soon as it is measured: its row as the report has it, and its passes.
+    const auto told = gather.last_step();
+    REQUIRE(told.size() == 2);
+    CHECK(told[0] == gather.report({})[1]);
+    CHECK(told[1].starts_with("passes, first: zone 1.50;"));
     const auto& r = gather.results()[0];
     CHECK(r.step == "first");
     CHECK(r.frames == 4);
@@ -169,7 +175,8 @@ TEST_CASE("Perf gather: each step settles, is measured, and its sums become a ro
     CHECK(gather.tick(t1 + 9s) == Event::None);
     CHECK(gather.tick(t1 + 10s) == Event::Measure);
     CHECK(gather.tick(t1 + 16s) == Event::EndStep);
-    gather.end_step({});
+    gather.end_step({}, true); // its settings did not work: the row says what was measured is not theirs
+    CHECK(gather.last_step().size() == 1);
     const auto t2 = t1 + 20s;
     CHECK(gather.tick(t2) == Event::Enter);
     CHECK(gather.tick(t2 + 9s) == Event::None);
@@ -190,7 +197,7 @@ TEST_CASE("Perf gather: each step settles, is measured, and its sums become a ro
     CHECK(lines[0] == "renderer test");
     CHECK(lines[2].starts_with("first | 200.0 | 5.00 / 5.00 | 2.25 | 280 (270-290) | +0 | - |"));
     CHECK(lines[2].ends_with("| 3.50 / 0.25"));
-    CHECK(lines[3].starts_with("applied | 0.0 |"));
+    CHECK(lines[3].starts_with("applied (NOT APPLIED: it does not work here) | 0.0 |"));
     CHECK(lines[3].find("| - | - |") != std::string::npos); // no power read: no figure, no difference
     CHECK(lines.back().starts_with("passes, first: zone 1.50; sky 0.25; actors 0.50;"));
 }

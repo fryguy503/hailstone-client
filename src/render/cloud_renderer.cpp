@@ -5,6 +5,7 @@
 
 #include "core/gpu_memory.h"
 #include "core/log.h"
+#include "render/rhi.h"
 #include "render/vk_util.h"
 
 // The sky mask's layout (shaders/cloud_mask.glsl), compiled here with GLM.
@@ -70,6 +71,12 @@ VkSampler make_sampler(VkDevice device, VkSamplerAddressMode mode) {
 }
 
 std::uint32_t groups(std::uint32_t size, std::uint32_t local) { return (size + local - 1) / local; }
+
+// shaders/cloud_mask.comp's push constants.
+struct MaskPush {
+    glm::ivec2 clouds;
+    std::int32_t quick;
+};
 
 struct NoisePass {
     VkDevice device;
@@ -202,7 +209,7 @@ void CloudRenderer::create_mask_pipeline(const std::filesystem::path& shader_dir
     ai.pSetLayouts = layouts.data();
     vk_check(vkAllocateDescriptorSets(d, &ai, mask_sets_.data()), "vkAllocateDescriptorSets (cloud mask)");
 
-    const VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(glm::ivec2)};
+    const VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(MaskPush)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &mask_set_layout_;
@@ -434,15 +441,19 @@ void CloudRenderer::resize(glm::uvec2 extent) {
 
 // Fills this frame's sky mask: from the depth, or every tile where there is none. The march reads it, and the next
 // frame's reads it as the last one's.
-void CloudRenderer::record_mask(const FrameInfo& frame, std::uint32_t target, const VkDescriptorImageInfo* depth) {
+void CloudRenderer::record_mask(const FrameInfo& frame, std::uint32_t target, DepthOf of,
+                                const VkDescriptorImageInfo& depth) {
+    constexpr auto kSky = static_cast<std::uint32_t>(cloud_mask::kCloudTileSky);
+    constexpr auto kKept = static_cast<std::uint32_t>(cloud_mask::kCloudTileKept);
     VkCommandBuffer cmd = frame.cmd;
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    vkCmdFillBuffer(cmd, masks_[target].buffer, 0, VK_WHOLE_SIZE, depth ? 0u : 1u);
+    vkCmdFillBuffer(cmd, masks_[target].buffer, 0, VK_WHOLE_SIZE,
+                    of == DepthOf::None ? kSky | kKept : of == DepthOf::LastFrame ? kKept : 0u);
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-    if (!depth) return;
+    if (of == DepthOf::None) return;
     // This frame slot's set is not in use; the scene targets may have been made anew since it was written.
     const VkDescriptorSet set = mask_sets_[frame.frame_slot * 2 + target];
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -450,15 +461,15 @@ void CloudRenderer::record_mask(const FrameInfo& frame, std::uint32_t target, co
     w.dstBinding = 0;
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = depth;
+    w.pImageInfo = &depth;
     vkUpdateDescriptorSets(vk_.device(), 1, &w, 0, nullptr);
-    const glm::ivec2 clouds(extent_);
-    const glm::uvec2 tiles(cloud_mask::cloud_tiles(clouds));
+    const MaskPush push{glm::ivec2(extent_), of == DepthOf::LastFrame ? 1 : 0};
+    const glm::uvec2 tiles(cloud_mask::cloud_tiles(push.clouds));
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mask_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mask_layout_, 0, 1, &set, 0, nullptr);
-    vkCmdPushConstants(cmd, mask_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(clouds), &clouds);
+    vkCmdPushConstants(cmd, mask_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, tiles.x, tiles.y, 1);
-    counted_tiles_[frame.frame_slot] = tiles.x * tiles.y;
+    if (of == DepthOf::ThisFrame) counted_tiles_[frame.frame_slot] = tiles.x * tiles.y;
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_HOST_READ_BIT);
@@ -487,8 +498,10 @@ void CloudRenderer::reset_history() {
     counted_tiles_ = {};
 }
 
-void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds, const VkDescriptorImageInfo* depth) {
-    const glm::uvec2 extent = cloud_extent(frame.extent.width, frame.extent.height);
+void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds, DepthOf of,
+                           const VkDescriptorImageInfo& depth) {
+    const glm::uvec2 extent = cloud_extent(frame.extent.width, frame.extent.height,
+                                           vk_.draws_tile_part(tile_part::kClouds) ? kCloudTexels4K : UINT32_MAX);
     if (extent != extent_) resize(extent);
     VkCommandBuffer cmd = frame.cmd;
     bool reset = targets_fresh_;
@@ -521,7 +534,7 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds, con
              "flush cloud uniforms");
     // The mask's count, zeroed by the host before this frame is submitted (wants_mask reads it when the slot comes
     // round again).
-    if (depth) {
+    if (of != DepthOf::None) {
         *counts_mapped_[frame.frame_slot] = 0;
         vk_check(vmaFlushAllocation(vk_.allocator(), counts_[frame.frame_slot].allocation, 0, VK_WHOLE_SIZE),
                  "flush cloud mask count");
@@ -544,11 +557,12 @@ void CloudRenderer::record(const FrameInfo& frame, const CloudFrame& clouds, con
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    record_mask(frame, target, depth);
+    record_mask(frame, target, of, depth);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1,
                             &sets_[frame.frame_slot * 2 + target], 0, nullptr);
-    vkCmdDispatch(cmd, groups(std::max(extent.x, side), 8), groups(std::max(extent.y, side), 8), 1);
+    vkCmdDispatch(cmd, groups(std::max(extent.x, side), rhi::kCloudGroupWidth),
+                  groups(std::max(extent.y, side), rhi::kCloudGroupHeight), 1);
     memory_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);

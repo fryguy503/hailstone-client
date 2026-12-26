@@ -26,8 +26,15 @@ enum class StartupProblem {
 // Which kind `what` (an exception's text) is.
 StartupProblem classify_startup_error(std::string_view what);
 
-// The dialog's text for `what`; `log` is named at the end when it is not empty.
+#if defined(__APPLE__)
+inline constexpr bool kMacGraphics = true;
+#else
+inline constexpr bool kMacGraphics = false;
+#endif
+
+// The dialog's text for `what`; `log` is named at the end when it is not empty. `mac`: the graphics driver is part of
+// the system there, so nobody is sent to a graphics card's maker for one.
 std::string startup_error_text(std::string_view what, const std::filesystem::path& log,
-                               std::string_view overlays = {});
+                               std::string_view overlays = {}, bool mac = kMacGraphics);
 
 } // namespace hailstone::app

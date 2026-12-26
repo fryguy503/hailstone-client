@@ -26,7 +26,10 @@ CloudCover cloud_cover(int sky_index, float storm);
 // The clouds are marched at half the scene's size on each side (rounded up), and each frame marches one pixel of
 // every 2x2 block, the others carried over from the last frames turned to this frame's view (cloud_update_slot).
 inline constexpr std::uint32_t kCloudDownscale = 2;
-glm::uvec2 cloud_extent(std::uint32_t scene_width, std::uint32_t scene_height);
+// With `most` texels at the most, a larger scene's have its shape at a lower size: a soft cloud gains nothing from
+// more pixels than a 4K screen's.
+inline constexpr std::uint32_t kCloudTexels4K = 1920u * 1080u;
+glm::uvec2 cloud_extent(std::uint32_t scene_width, std::uint32_t scene_height, std::uint32_t most = UINT32_MAX);
 
 // Which pixel of a 2x2 block frame `frame` marches (0 top left, 1 top right, 2 bottom left, 3 bottom right): in the
 // order of a 2x2 Bayer matrix (0, 3, 1, 2), so the block fills in from opposite corners.

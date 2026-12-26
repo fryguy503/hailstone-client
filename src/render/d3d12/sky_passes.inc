@@ -199,7 +199,8 @@ void Renderer::compute_clouds(const Effects& e) {
     if (!sky.valid || e.reset_history) params.wind[3] = 1.0f;
     cmd->SetComputeRoot32BitConstants(6, kCloudWords, &params, 0);
     const auto shade = static_cast<UINT>(params.extent[2]);
-    cmd->Dispatch((std::max(sky.width, shade) + 7) / 8, (std::max(sky.height, shade) + 7) / 8, 1);
+    cmd->Dispatch((std::max(sky.width, shade) + kCloudGroupWidth - 1) / kCloudGroupWidth,
+                  (std::max(sky.height, shade) + kCloudGroupHeight - 1) / kCloudGroupHeight, 1);
     access(sky.next, false);
     access(Shade, false);
     sky.next = previous;

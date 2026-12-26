@@ -519,25 +519,34 @@ void SkyRenderer::prepare(const FrameInfo& frame, const glm::mat4& projection, c
     c.ambient = sky.sky_light;
     c.storm = sky.storm;
     c.seconds = sky.real_seconds;
-    if (clouds_after_depth && (!resources_->clouds || resources_->clouds->wants_mask(frame.frame_slot)))
+    // Waiting for this frame's depth splits the scene, which has a GPU with tile memory store and load the whole screen:
+    // there the last frame's tells where the world hides the sky. Not under a parallel projection (the isometric
+    // camera), whose march finds no history to carry over.
+    if (vk_.draws_tile_part(tile_part::kClouds) && projection[3][3] == 0.0f) {
+        const auto last = vk_.last_scene_depth(frame);
+        record_clouds(frame, c, last ? CloudRenderer::DepthOf::LastFrame : CloudRenderer::DepthOf::None,
+                      last.value_or(VkDescriptorImageInfo{}));
+    } else if (clouds_after_depth && (!resources_->clouds || resources_->clouds->wants_mask(frame.frame_slot))) {
         pending_clouds_ = c;
-    else
-        record_clouds(frame, c, nullptr);
+    } else {
+        record_clouds(frame, c, CloudRenderer::DepthOf::None, {});
+    }
 }
 
 void SkyRenderer::march_clouds(const FrameInfo& frame, VkDescriptorImageInfo depth) {
     if (!pending_clouds_) return;
     vk_.gpu_pass(frame, "sky prepare (clouds)");
-    record_clouds(frame, *pending_clouds_, &depth);
+    record_clouds(frame, *pending_clouds_, CloudRenderer::DepthOf::ThisFrame, depth);
     vk_.gpu_mark(frame, "sky prepare (clouds)");
     pending_clouds_.reset();
 }
 
-void SkyRenderer::record_clouds(const FrameInfo& frame, const CloudFrame& clouds, const VkDescriptorImageInfo* depth) {
+void SkyRenderer::record_clouds(const FrameInfo& frame, const CloudFrame& clouds, CloudRenderer::DepthOf of,
+                                const VkDescriptorImageInfo& depth) {
     try {
         if (!resources_->clouds) resources_->clouds = std::make_unique<CloudRenderer>(vk_, shader_dir_);
         if (vk_.device_lost()) return;
-        resources_->clouds->record(frame, clouds, depth);
+        resources_->clouds->record(frame, clouds, of, depth);
         volumetric_ready_ = true;
     } catch (const DeviceLost&) {
         throw;

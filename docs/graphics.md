@@ -310,6 +310,10 @@ generate Metal source and a table of resource indices, threadgroup sizes and sha
 the library. Vertex functions cover both signs of viewport height. The module looks up each shader by the exact
 bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metallib` from the same build.
 
+A pixel shader's output has four components in the Metal source, whatever the GLSL declares. Metal refuses a pipeline
+whose output has fewer than its target ("does not have enough components for the pixel format"), where Vulkan leaves the
+rest undefined: the motion is a `vec2` in a target of four. The build stops at a narrower output.
+
 The device must support the Apple 7 GPU family and tier 2 argument buffers for the scene's texture arrays.
 The module uses the existing inline recording and fixed-count indirect draw paths. Secondary command
 recording, compact indirect counts, ray queries, variable rate shading, upscaler add-ons (they take Vulkan's
@@ -333,11 +337,16 @@ Empty faces keep their cached depth. Clears and resolves still run.
 A run of compute dispatches stays in one encoder, with a memory barrier where Vulkan has its pipeline barrier (bloom,
 FSR 3.1's passes, the cloud mask). While the passes are timed, each pass label still starts its own.
 
-**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in an `MTLBinaryArchive`,
-`cache/metal-<key>.pipelines`. The key is a hash of the GPU's name, the macOS version and the shaders' fingerprints; the
-files of other keys are deleted at the start. A pipeline that is not in the archive is compiled, and put into it on a
-queue of low priority, which writes the file at most every ten seconds and when the device goes. The log tells how much
-was read and added. A damaged file is made again.
+**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in `MTLBinaryArchive` files,
+`cache/metal-<key>-<n>.pipelines`. The key is a hash of the GPU's name, the macOS version and the library's Metal source
+(`metal::library_hash`); the files of other keys are deleted at the start. A pipeline that is in none of them is
+compiled, and put into this run's own archive on a queue of low priority, which writes the next file at most every ten
+seconds and when the device goes. The log tells how much was read and added. A damaged file is made again.
+
+An archive that was read from a file is not added to: on an M4 Max Metal could not write such a one again ("expecting
+'fragment' stage in pipeline no. '150'"), and nothing new was kept from then on. After 32 files the next run starts with
+none. Where a file cannot be written, the pipelines at fault are looked for by halves and left out
+(`metal::writable`), and the log says how many.
 
 A pipeline has up to four states: as made or for one sample (`early_resolve`), each for either sense of the viewport's
 height. One is made at once, so a pipeline that cannot be made is told then. The others a frame will want are compiled
@@ -347,6 +356,13 @@ a frame waited 12.3 ms for the pipeline of hs_zone_vert and hs_zone_frag`.
 **The display's images** (`render/metal/drawable.h`) can only be drawn into (`framebufferOnly`), so they stay compressed
 on the way to the display. The frame a screenshot is taken in asks for one that can be copied; a screenshot asked for
 in the middle of a frame is taken in the next.
+
+**Without vertical sync** a frame does not wait for them (`render/metal/fetch_ahead.h`). `nextDrawable` returns only
+once an image is free, and an image the display shows as it is becomes free at its next refresh: asked for in the frame,
+it holds the game to the display's rate, whatever `displaySyncEnabled` says (an M4 Max drew 120 FPS at 120 Hz with 7.6 ms
+of each frame spent waiting there). So a thread asks for the next image ahead of the frame. A frame that finds none
+draws into an image of the renderer's own, which is not shown, unless the last one shown is a refresh old: then it
+waits, so that frames slower than the display are all shown. `/debug_perfdump` tells the share that is.
 
 **GPU times.** `/perf` shows a row for each pass under **GPU passes** (`render/metal/pass_times.h`), read from counter
 samples at the ends of each encoder's stages. Apple's GPUs run one pass's vertices beside another's pixels, so every
@@ -376,7 +392,7 @@ Apple's GPUs draw a rendering tile by tile in memory on the chip. Three things f
 samples cost memory traffic only when a rendering stores or loads them, a solid surface hides what is behind it before
 anything is shaded (but only with a pixel shader that neither discards nor writes a sample mask), and every rendering has
 a price of its own. `DeviceCaps::tile_memory` (Metal's module; any GPU with `HAILSTONE_GPU_FALLBACKS=tile-memory`, but
-for the first part) draws for that, in six parts (`render/scene_options.h` `tile_part`):
+for the first part) draws for that, in eight parts (`render/scene_options.h` `tile_part`):
 
 | Part | What it does |
 | --- | --- |
@@ -387,6 +403,7 @@ for the first part) draws for that, in six parts (`render/scene_options.h` `tile
 | `merged_passes` | Fewer renderings, for each one stores and loads the whole screen (a split of the scene at 4K costs 200 to 260 MB with one sample). The zone's edge fog is laid over the scene inside the final pass (`post_fused.frag`), not in one of its own. The bloom's six small steps are compute (`render/bloom_compute.h`), without renderings. The target ring is painted by the ground's own shaders, and the scene's last split is left out where nobody reads what it copies (both below). |
 | `plain_surfaces` | The zone's plain opaque surfaces (`zone_plain_surface`: the classic effect with no water, lava, EQG or texture pack maps, height map or classic relief, and no weather) use builds of `tile_zone.frag` and `tile_zone_light.frag` without the code for the rest (`kPlainSurface`, a specialization constant). Most of a zone is plain; the full build holds registers for everything it could be asked for. On a Radeon RX 9070 XT at 4K the zone's colour pass takes half the time. Not with the scene's motion. |
 | `near_cutouts` | The depth pre-pass draws the zone's cut-outs (leaves, fences) nearest first, in four bands of distance (`zone_band_runs`): a leaf behind one that is drawn already fails the depth test before its texture is read. A desktop GPU tests such a pixel after its shader, as the shader decides its depth, so neither its times nor its pixel counts change; the gain on Apple's is not measured yet. |
+| `clouds` | The volumetric clouds behind the world are marched a quarter as often, by the last frame's depth, with MSAA too; and their image has no more texels than a 4K screen's ("Volumetric clouds: cost and compositing"). |
 
 Whatever the parts, a multisampled rendering that is split decides what it stores at its end (`render/metal/sample_pass.h`):
 the samples only if the next rendering loads them, a colour resolve only if someone reads it.
@@ -1166,6 +1183,8 @@ back what it holds, without loading the zone again; a module takes neither ray-t
 add-on, so a change in those alone offers no Apply there. An Apply on a healthy device is not a loss: it counts toward neither give-up limit.
 A loss during its rebuild, or within 20 seconds after, puts the settings back as they were before it (in
 `hailstone.ini` too, so the next start does not lose the device the same way) and is then counted as usual.
+Where the renderer cannot be made with them at all (a pipeline the driver refuses), they go back the same way, the
+renderer is made again with the ones before, and a line in the chat says so.
 An upscaler add-on is unloaded with the old device and loaded again for the new one, from its first call, so Apply
 can switch to, from or between add-ons. Apply checks the proposed upscaler against the current server rules first.
 The Advanced rendering quality set is the character's own (the sample count, the upscaler and ray-traced lighting are
@@ -3082,6 +3101,9 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
 - **Cost:** marched at half the scene's size on each side (`render::cloud_extent`).
   - Each frame marches one pixel of every 2x2 block at 40 steps overhead to 64 near the horizon; the other three are
     reprojected from last frame. A fresh pixel blends in at a fifth (jitter averages out over about a second).
+  - A workgroup covers 16x8 texels, those marched this frame first (`cloud_group_texel`), so the lanes of a GPU that run
+    in step wait for each other's marches and not for one in four. On a virtual Mac's GPU at 4K the clouds then take 30
+    to 40 % less time; on a Radeon RX 9070 XT, from 12 % less to 10 % more by the view. The picture is the same.
   - The history is thrown away (`render::cloud_history_stale`) when the sun or moon jumps more than 0.02 radians, the
     storm by more than 0.1, or the wind by more than 0.5 km.
 - **Only where sky shows** (after Schneider, "The Real-time Volumetric Superstorms of Horizon Forbidden West", GDC
@@ -3093,6 +3115,16 @@ planet, ray-marched (`render/cloud_renderer.h`, `shaders/clouds.comp`), replacin
   Where it would not pay it is left out too (`render::CloudMaskChoice`): the mask pass counts its marked tiles, read
   back two frames later without a wait, and above 45 % of them the march goes back before the scene until a count under
   40 %, masking every 32nd frame to count again.
+- **On a GPU with tile memory** (`tile_part::kClouds`, "Tile memory") waiting for the pre-pass would store and load the
+  whole screen, and with MSAA there is no such mask. The mask is made before the scene from the last frame's depth
+  (`VkContext::last_scene_depth`), one pixel in sixteen, as a hint:
+  - The tiles it leaves unmarked still carry their history over, and their texels are marched once in 16 frames, not in
+    4 (`cloud_hidden_turn` in `shaders/cloud_mask.glsl`), blended in at 0.59: as much as four marches at a fifth. Sky
+    that comes out from behind something so has its clouds at once, with a little more noise along their edges
+    (`tests/renderer_module_test.cpp`, "clouds the world hid").
+  - The image has at most the texels of a 4K screen's (`render::kCloudTexels4K`). At 5120x2764 that is 41 % fewer; the
+    picture differs by 11 steps of 255 at the most, by more than 4 on 0.02 % of the pixels.
+  - Not in the isometric camera, which has no history: there the pre-pass's mask is used, as on other GPUs.
 - **Into the sky:** `shaders/atmosphere.frag` puts the clouds in front of the sky, stars, sun and moon. Far clouds
   thin out (exp(-distance / 45 km)); lightning lights them twice as much as clear air.
 - **Measured:** about 0.5 ms a frame over the painted clouds at 1280x720 on a mid-range GPU. The viewer's `--pan D`

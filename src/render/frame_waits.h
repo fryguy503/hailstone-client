@@ -12,10 +12,11 @@ namespace hailstone::render {
 struct FrameWaits {
     float gpu_ms = 0.0f, display_ms = 0.0f;           // the last frame's
     float gpu_mean_ms = 0.0f, display_mean_ms = 0.0f; // over about the last kFrames frames
+    float shown_mean = 1.0f; // the share of them the display gets: fewer on Metal without vertical sync (fetch_ahead.h)
     std::uint64_t frames = 0;
 
     static constexpr std::uint64_t kFrames = 128;
-    void add(float gpu, float display) {
+    void add(float gpu, float display, bool shown = true) {
         gpu_ms = gpu;
         display_ms = display;
         ++frames;
@@ -23,6 +24,7 @@ struct FrameWaits {
         const float share = 1.0f / static_cast<float>(frames < kFrames ? frames : kFrames);
         gpu_mean_ms += (gpu - gpu_mean_ms) * share;
         display_mean_ms += (display - display_mean_ms) * share;
+        shown_mean += ((shown ? 1.0f : 0.0f) - shown_mean) * share;
     }
 };
 

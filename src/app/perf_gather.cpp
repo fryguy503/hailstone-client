@@ -146,10 +146,11 @@ void PerfGather::add_gpu(std::span<const render::GpuSection> sections) {
     }
 }
 
-void PerfGather::end_step(const platform::GpuPowerAverage& power) {
+void PerfGather::end_step(const platform::GpuPowerAverage& power, bool undone) {
     if (phase_ != Phase::Ending || index_ >= steps_.size()) return;
     PerfGatherResult r;
     r.step = steps_[index_].name;
+    if (undone) r.step += " (NOT APPLIED: it does not work here)";
     const BenchStats stats = bench_stats(frame_ms_);
     r.frames = stats.frames;
     r.mean_ms = stats.mean_ms;
@@ -172,34 +173,49 @@ void PerfGather::end_step(const platform::GpuPowerAverage& power) {
     phase_ = Phase::Pending;
 }
 
-std::vector<std::string> PerfGather::report(std::span<const std::string> header) const {
-    std::vector<std::string> lines(header.begin(), header.end());
+namespace {
+
+std::string row(const PerfGatherResult& r, double base_watts) {
     const auto value = [](double v, const char* format_unit) {
         return v < 0.0 ? std::string("-") : std::vformat(format_unit, std::make_format_args(v));
     };
-    const double base_watts = results_.empty() ? -1.0 : results_.front().power.mean.board_watts;
+    const auto& p = r.power;
+    const std::string range = p.board_min < 0.0 ? std::string()
+                                                 : std::format(" ({:.0f}-{:.0f})", p.board_min, p.board_max);
+    const std::string delta = base_watts < 0.0 || p.mean.board_watts < 0.0
+                                  ? std::string("-")
+                                  : std::format("{:+.0f}", p.mean.board_watts - base_watts);
+    return std::format("{} | {:.1f} | {:.2f} / {:.2f} | {} | {}{} | {} | {} | {} | {} | {:.2f} / {:.2f}", r.step, r.fps,
+                       r.mean_ms, r.p99_ms, value(r.gpu_ms, "{:.2f}"), value(p.mean.board_watts, "{:.0f}"), range,
+                       delta, value(p.mean.chip_watts, "{:.0f}"), value(p.mean.clock_mhz, "{:.0f}"),
+                       value(p.mean.load_percent, "{:.0f}"), r.gpu_wait_ms, r.display_wait_ms);
+}
+
+// Empty: no GPU frame was read back.
+std::string passes_line(const PerfGatherResult& r) {
+    if (r.passes.empty()) return {};
+    std::string line = "passes, " + r.step + ":";
+    for (const auto& [name, ms] : r.passes)
+        if (ms >= 0.005) line += std::format(" {} {:.2f};", name, ms);
+    return line;
+}
+
+} // namespace
+
+std::vector<std::string> PerfGather::report(std::span<const std::string> header) const {
+    std::vector<std::string> lines(header.begin(), header.end());
     lines.push_back("step | fps | frame ms mean / p99 | GPU ms | board W (min-max) | vs first | chip W | clock MHz | "
                     "load % | waits ms GPU / display");
-    for (const auto& r : results_) {
-        const auto& p = r.power;
-        const std::string range = p.board_min < 0.0 ? std::string()
-                                                     : std::format(" ({:.0f}-{:.0f})", p.board_min, p.board_max);
-        const std::string delta = base_watts < 0.0 || p.mean.board_watts < 0.0
-                                      ? std::string("-")
-                                      : std::format("{:+.0f}", p.mean.board_watts - base_watts);
-        lines.push_back(std::format("{} | {:.1f} | {:.2f} / {:.2f} | {} | {}{} | {} | {} | {} | {} | {:.2f} / {:.2f}", r.step, r.fps,
-                                    r.mean_ms, r.p99_ms, value(r.gpu_ms, "{:.2f}"),
-                                    value(p.mean.board_watts, "{:.0f}"), range, delta,
-                                    value(p.mean.chip_watts, "{:.0f}"), value(p.mean.clock_mhz, "{:.0f}"),
-                                    value(p.mean.load_percent, "{:.0f}"), r.gpu_wait_ms, r.display_wait_ms));
-    }
-    for (const auto& r : results_) {
-        if (r.passes.empty()) continue;
-        std::string line = "passes, " + r.step + ":";
-        for (const auto& [name, ms] : r.passes)
-            if (ms >= 0.005) line += std::format(" {} {:.2f};", name, ms);
-        lines.push_back(std::move(line));
-    }
+    for (const auto& r : results_) lines.push_back(row(r, results_.front().power.mean.board_watts));
+    for (const auto& r : results_)
+        if (auto line = passes_line(r); !line.empty()) lines.push_back(std::move(line));
+    return lines;
+}
+
+std::vector<std::string> PerfGather::last_step() const {
+    if (results_.empty()) return {};
+    std::vector<std::string> lines{row(results_.back(), results_.front().power.mean.board_watts)};
+    if (auto line = passes_line(results_.back()); !line.empty()) lines.push_back(std::move(line));
     return lines;
 }
 

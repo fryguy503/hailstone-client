@@ -99,6 +99,9 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
         line("present mode %s; a frame waits %.2f ms for the GPU and %.2f ms for the display (mean of the last frames)",
              r.present_mode.c_str(), static_cast<double>(r.waits.gpu_mean_ms),
              static_cast<double>(r.waits.display_mean_ms));
+    if (!r.present_mode.empty() && r.waits.shown_mean < 0.995f)
+        line("the display shows %.0f %% of the frames; the others are drawn between two of its refreshes",
+             static_cast<double>(r.waits.shown_mean) * 100.0);
     if (r.frame_ms.empty()) {
         lines.emplace_back("no frames measured yet");
         return lines;
@@ -146,6 +149,7 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
     };
     rows("frame sections", r.sections);
     rows("GPU passes", r.gpu_sections);
+    if (r.gpu_sections.empty()) lines.emplace_back("GPU passes: not timed (they are while the performance window, /perf, is open)");
     return lines;
 }
 
