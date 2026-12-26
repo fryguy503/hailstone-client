@@ -19,6 +19,14 @@ try {
     $result = Read-BastionManifest $file
     if ($result.MacApps.Count -ne 2 -or $result.Size -ne 1 -or $result.MacApps[0].Size -ne 21 -or
         $result.MacApps[1].Size -ne 42) { throw 'Package regression.' }
+    $header | Set-Content -LiteralPath $file
+    $windows = Read-BastionManifest $file
+    Assert-BastionFeedPlatforms -Manifest $windows -WindowsOnly
+    Assert-BastionFeedPlatforms -Manifest $result
+    $rejected = 0
+    try { Assert-BastionFeedPlatforms -Manifest $windows } catch { $rejected++ }
+    try { Assert-BastionFeedPlatforms -Manifest $result -WindowsOnly } catch { $rejected++ }
+    if ($rejected -ne 2) { throw 'Unintended platform selection was accepted.' }
     Assert-InvalidManifest ($header + $arm)
     Assert-InvalidManifest ($header + $arm + $arm)
     Assert-InvalidManifest ($header + $arm + $intel.Replace('Intel','Apple-Silicon'))

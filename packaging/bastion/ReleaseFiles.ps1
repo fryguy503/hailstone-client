@@ -4,6 +4,16 @@ function Get-ReleaseHash([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+# One version applies to every package on the signed feed. Never relabel an older Mac build.
+function Assert-BastionFeedPlatforms {
+    param([Parameter(Mandatory)]$Manifest, [switch]$WindowsOnly)
+    if ($WindowsOnly) {
+        if ($Manifest.MacApps.Count -ne 0) { throw 'A Windows-only feed cannot contain a macOS package.' }
+    } elseif ($Manifest.MacApps.Count -ne 2) {
+        throw 'Include both macOS packages or explicitly choose -WindowsOnly for this feed.'
+    }
+}
+
 function Get-BastionReleaseVersion([string]$Tag) {
     if ($Tag -cnotmatch '\Abastion-v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-bastion\.[1-9][0-9]*)\z') {
         throw 'Use a tag such as bastion-v0.7.4-bastion.6.'

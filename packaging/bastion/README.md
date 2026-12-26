@@ -42,7 +42,11 @@ The app records use the following order and exact filenames.
     package macos-arm64 app <bytes> <sha256> Hailstone-<version>-macOS-Apple-Silicon-app.zip
     package macos-x64 app <bytes> <sha256> Hailstone-<version>-macOS-Intel-app.zip
 
-Publish-GitHubProduction.ps1 checks all signed downloads before advancing the feed, and refuses to drop macOS support on the next release. Standalone portable archives remain separate.
+Publish-GitHubProduction.ps1 checks all signed downloads before advancing the feed and requires both Mac apps by default. Standalone portable archives remain separate.
+
+### Holding macOS at the previous release
+
+For a Windows-only feed, sign the verified Windows candidate directly and pass `-WindowsOnly` to `Publish-GitHubProduction.ps1` for both publication and verification. The switch rejects any Mac packages. The same signed version applies to every platform, so an older Mac app must stay at its original tag. Link those downloads in the new release notes. The Mac patcher keeps installed clients usable and offers no download until a combined release ships again.
 
 ## Configure the fork
 

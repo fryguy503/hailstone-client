@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.8-bastion.6
+
+- Characters, pets and creatures turn their heads to follow targets. Nearby idle NPCs notice players in front of them. Both options can be switched off.
+- Preview your saved character at login and enter the world directly. Character selection and creation have a new scene.
+- Find, update and switch off add-ons in the redesigned manager. Font Size now works independently of interface scale.
+- Spell Info accounts for all your classes. Fixed spell category names and the game clock on Luclin and in the Plane of Time.
+- Classic zones gain seven graphics options on Ultra. Improved grass, rain, snow, OpenGL and Direct3D 12 rendering, and frame timing diagnostics.
+- This release updates Windows and the standalone Linux download. The Mac downloads remain at 0.7.8-bastion.5.
+
 ## 0.7.8-bastion.5
 
 - Zone changes and logins are shorter. Large and busy zones load on more processor threads, and the next zone and its characters are prepared while the server moves you.

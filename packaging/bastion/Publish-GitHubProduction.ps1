@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)] [ValidatePattern('\A[0-9a-f]{40}\z')] [string]$ExpectedCommit,
     [Parameter(Mandatory)] [string]$SignTool,
     [Parameter(Mandatory)] [string]$PublicKey,
-    [switch]$PublishDraft
+    [switch]$PublishDraft,
+    [switch]$WindowsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +109,7 @@ $tag = "bastion-v$($manifest.Version)"
 if ($null -eq $manifest.Setup -or $manifest.Setup.File -cne (Get-BastionSetupFileName $manifest.Version $ExpectedCommit)) {
     throw 'The signed Setup must match the exact approved release commit.'
 }
+Assert-BastionFeedPlatforms -Manifest $manifest -WindowsOnly:$WindowsOnly
 $assets = @($manifest, $manifest.Setup) + $manifest.MacApps
 foreach ($asset in $assets) { Assert-ReleaseAsset $asset $signedDirectory }
 if ((Get-ReleaseRuntimeHash (Join-Path $signedDirectory $manifest.File)) -cne $manifest.RuntimeSha256) {
@@ -152,9 +154,6 @@ if ($parentCommit) {
     }
     $currentBytes = [Convert]::FromBase64String($remoteFile.content)
     $current = Read-StableManifestBytes $currentBytes
-    if ($current.MacApps.Count -and !$manifest.MacApps.Count) {
-        throw 'The next Production release must retain both macOS packages.'
-    }
     $currentNumber = [version]($current.Version.Split('-')[0])
     $nextNumber = [version]($manifest.Version.Split('-')[0])
     $currentBuild = [bigint]($current.Version.Split('.')[-1])
