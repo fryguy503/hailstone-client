@@ -4,8 +4,8 @@
 // settings, Direct3D 12 passes left out with /debug_gpu_skip's rhi::Frame::skip), each left to settle and then
 // measured: the frame times, the GPU passes' times (the performance window's) and the graphics card's power, clock and
 // load (platform/gpu_power.h). Every step starts from the settings the run began with, and those are put back at the
-// end. The results go to the log and to <data>/debug/perf-gather-<renderer>-<time>.txt, so a run with each renderer
-// in the same place can be compared row by row.
+// end. The results go to the log and to <data>/debug/perf-gather-<renderer>-<time>.txt, each step's as soon as it is
+// measured, so a run with each renderer in the same place can be compared row by row.
 //
 // PerfGather is the run's timing and its sums; the client applies the steps (ClientApp::update_perf_gather).
 
@@ -83,7 +83,8 @@ public:
     void add_frame(float frame_ms);
     void add_waits(float gpu_ms, float display_ms); // a frame's (render::FrameWaits)
     void add_gpu(std::span<const render::GpuSection> sections);
-    void end_step(const platform::GpuPowerAverage& power);
+    // `undone`: the step's settings could not be applied, so what was measured is the run's own.
+    void end_step(const platform::GpuPowerAverage& power, bool undone = false);
 
     const std::vector<PerfGatherStep>& steps() const { return steps_; }
     std::size_t step() const { return index_; }
@@ -92,6 +93,8 @@ public:
     // The results as text: a header (`header` lines first), a table of every step against the first, then each
     // step's GPU passes.
     std::vector<std::string> report(std::span<const std::string> header) const;
+    // The last step's part of it: its row, and its passes when there are any.
+    std::vector<std::string> last_step() const;
 
 private:
     enum class Phase { Pending, Settle, Measure, Ending };

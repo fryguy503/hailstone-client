@@ -2619,6 +2619,8 @@ private:
     // Puts the run's settings back (Options' Apply where one of them needs it).
     void restore_perf_gather_settings();
     void finish_perf_gather();
+    // Writes the file with what is measured so far; the file and its lines.
+    std::pair<std::filesystem::path, std::vector<std::string>> write_perf_gather();
     std::unique_ptr<ui::lua::LuaUi> lua_ui_; // the Lua script windows (ui/<name>, src/ui/lua)
     std::vector<ui::UiPack> ui_packs_;      // the user interfaces installed (ui/ui_packs.h)
     std::optional<ui::UiPack> loaded_ui_pack_;

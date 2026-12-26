@@ -11,6 +11,7 @@
 - Metal (experimental): the volumetric clouds take less of the graphics chip's time where hills, trees or walls hide part of the sky, now also with anti-aliasing (MSAA), and on screens larger than 4K.
 - Options > Graphics: when the renderer cannot be made with the settings you applied, the ones before them come back and the game goes on. It used to close.
 - On a Mac, the message about a graphics error no longer sends you to look for a driver: it is part of macOS.
+- `/debug_perf_gather` writes each step's figures as soon as it is measured, so a run cut short keeps what it has.
 - Outdoors, the sky with its distant mountains takes up to a third less time on the graphics card.
 - The log and `/debug_perfdump` tell whether vertical sync is on and whether a frame waits for the graphics chip or for the display.
 - Spell Info: on a multiclass server, the window also shows the level, skill and mana cost of spells from your other classes, with the same level as the spell book.
