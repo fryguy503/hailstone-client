@@ -18,6 +18,7 @@
 #include <sqlite3.h>
 
 #include "core/frame_sections.h"
+#include "core/addon_switch.h"
 #include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "core/log.h"
@@ -1384,6 +1385,100 @@ TEST_CASE("MQ Lua: the server's scripts folder comes first; its hailstone.cfg's 
     h.pulses(1);
     CHECK(h.printed_line("server hello"));
     CHECK_FALSE(h.printed_line("player hello"));
+}
+
+TEST_CASE("MQ Lua: a switched-off script is held by its file, whatever name it is run by") {
+    Host h(0);
+    h.write("foo.lua", "print('foo ran')\n");
+    h.write("bar/init.lua", "print('bar ran')\n");
+    h.write("baz.lua", "print('baz ran')\n");
+    h.policy.set(plugin::Rules{});
+    AddonSwitches off;
+    off.set_off(AddonKind::Script, "foo", true);
+    off.set_off(AddonKind::Script, "bar", true);
+    h.scripts->set_addon_switches(as_off_test(off));
+    std::string why;
+    // The alias spellings all resolve to the same file, so they are refused alike.
+    CHECK_FALSE(h.scripts->run("foo", {}, &why));
+    CHECK(why.find(kAddonSwitchedOffWhy) != std::string::npos);
+    CHECK_FALSE(h.scripts->run("foo.lua", {}, &why));
+    CHECK(why.find(kAddonSwitchedOffWhy) != std::string::npos);
+    CHECK_FALSE(h.scripts->run("bar/init", {}, &why));
+    CHECK(why.find(kAddonSwitchedOffWhy) != std::string::npos);
+    CHECK_FALSE(h.scripts->run("bar", {}, &why));
+    CHECK(why.find(kAddonSwitchedOffWhy) != std::string::npos);
+    // A script the player did not switch off still runs.
+    CHECK(h.scripts->run("baz", {}, &why));
+}
+
+TEST_CASE("MQ Lua: the server's own script keeps running when the player switched off a script of its name") {
+    Host h(0);
+    fs::path server = h.world.dir / "server" / "scripts";
+    fs::create_directories(server);
+    std::ofstream(server / "hello.lua", std::ios::binary) << "print('server hello')\n";
+    h.write("hello.lua", "print('player hello')\n");
+    h.scripts->set_server_dir(server);
+    AddonSwitches off;
+    off.set_off(AddonKind::Script, "hello", true);
+    h.scripts->set_addon_switches(as_off_test(off));
+    plugin::Rules r = plugin::parse_server_cfg("[scripts]\nrun = hello\n");
+    r.server_files.push_back({plugin::FileKind::Script, "scripts/hello.lua", *parse_sha256(*mq::script_file_hash(server / "hello.lua"))});
+    h.policy.set(r);
+    h.scripts->policy_changed();
+    h.pulses(1);
+    CHECK(h.printed_line("server hello"));
+    CHECK_FALSE(h.printed_line("player hello"));
+}
+
+TEST_CASE("MQ Lua: an off autoload script says it is switched off in Add-ons, before its files are checked") {
+    Host h(0);
+    const std::string text = "print('managed')\n";
+    h.write("managed/init.lua", text);
+    mq::ManagedScript a;
+    a.name = "managed";
+    a.entry = h.lua_dir / "managed" / "init.lua";
+    a.hash = sha256(std::string_view(text));
+    a.revision = sha256(std::string_view("package one"));
+    a.enabled = false;
+    a.verified = false; // its files do not verify either: the switch is the reason given
+    h.policy.set(plugin::Rules{});
+    h.scripts->set_managed_addons({a});
+    std::string why;
+    CHECK_FALSE(h.scripts->run("managed", {}, &why));
+    CHECK(why.find(kAddonSwitchedOffWhy) != std::string::npos);
+    CHECK(why.find("do not verify") == std::string::npos);
+    // Another file of the same add-on is held by the switch too, not only its entry.
+    h.write("managed/extra.lua", "print('extra ran')\n");
+    why.clear();
+    CHECK_FALSE(h.scripts->run("managed/extra", {}, &why));
+    CHECK(why.find(kAddonSwitchedOffWhy) != std::string::npos);
+    h.pulses(1);
+    CHECK_FALSE(h.printed_line("extra ran"));
+}
+
+TEST_CASE("MQ Lua: a running file of an autoload add-on stops when the player switches the add-on off") {
+    Host h(0);
+    const std::string text = "print('managed')\n";
+    h.write("managed/init.lua", text);
+    h.write("managed/extra.lua", "while true do require('mq').delay(10) end\n");
+    mq::ManagedScript a;
+    a.name = "managed";
+    a.entry = h.lua_dir / "managed" / "init.lua";
+    a.hash = sha256(std::string_view(text));
+    a.revision = sha256(std::string_view("package one"));
+    a.enabled = true;
+    a.verified = true;
+    h.policy.set(plugin::Rules{});
+    h.scripts->set_managed_addons({a});
+    REQUIRE(h.scripts->run("managed/extra", {}));
+    CHECK(h.scripts->running("managed/extra"));
+    // The switch goes off: the add-on's enabled goes false, and the switch is applied to what is running.
+    a.enabled = false;
+    h.scripts->set_managed_addons({a});
+    AddonSwitches none;
+    h.scripts->set_addon_switches(as_off_test(none));
+    h.pulses(1);
+    CHECK_FALSE(h.scripts->running("managed/extra"));
 }
 
 TEST_CASE("MQ Lua: found() lists the scripts on disk, the server's first, with what may run") {

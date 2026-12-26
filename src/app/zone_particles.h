@@ -24,6 +24,7 @@
 #include <glm/glm.hpp>
 
 #include "assets/zone_fires.h"
+#include "game/login_scene_camera.h"
 #include "game/particles.h"
 #include "render/portable_particles.h"
 
@@ -86,6 +87,9 @@ public:
                               float remaining_seconds = 0.0f);
     // The flame clouds as flames: where each stands and how big it burns.
     const std::vector<assets::ZoneFire>& fires() const { return fires_; }
+    // The zone's emitters as spheres the login camera keeps out of: each at its place with half its largest particle
+    // size (width, height and their ends) for a radius. Fixed once the emitters are made.
+    std::vector<game::SceneObstacle> obstacles() const;
 
 private:
     game::ParticleSystem particles_;

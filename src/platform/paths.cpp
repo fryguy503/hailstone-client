@@ -200,11 +200,6 @@ std::filesystem::path data_dir() {
     return chosen_data_dir();
 }
 
-bool data_dir_is_portable() {
-    std::error_code ec;
-    return std::filesystem::equivalent(data_dir(), install_dir(), ec);
-}
-
 void set_data_dir_for_tests(std::filesystem::path dir) {
     std::lock_guard lock(g_data_dir_mutex);
     g_given_reason.clear();
@@ -237,6 +232,7 @@ std::filesystem::path ui_packs_dir() { return install_dir() / "ui"; }
 std::filesystem::path icons_dir() { return install_dir() / "icons"; }
 std::filesystem::path pictures_dir() { return install_dir() / "pictures"; }
 std::filesystem::path flora_dir() { return install_dir() / "flora"; }
+std::filesystem::path scenes_dir() { return install_dir() / "scenes"; }
 std::filesystem::path fonts_dir() { return install_dir() / "fonts"; }
 
 std::filesystem::path config_file() { return data_dir() / "hailstone.ini"; }
@@ -251,6 +247,7 @@ std::filesystem::path upscalers_dir() { return data_dir() / "upscalers"; }
 std::filesystem::path scripts_dir() { return data_dir() / "scripts"; }
 std::filesystem::path scripts_config_dir() { return scripts_dir() / "config"; }
 std::filesystem::path textures_dir() { return data_dir() / "textures"; }
+std::filesystem::path select_scenes_dir() { return data_dir() / "select-scenes"; }
 std::filesystem::path animations_dir() { return data_dir() / "animations"; }
 std::filesystem::path maps_dir() { return data_dir() / "maps"; }
 std::filesystem::path servers_dir() { return data_dir() / "servers"; }
@@ -273,7 +270,7 @@ std::vector<std::filesystem::path> create_data_dirs() {
     // scripts/config/ and textures/default/ make scripts/ and textures/ too.
     const std::filesystem::path dirs[] = {ui_settings_dir(),         plugins_dir(),     scripts_config_dir(),
                                           scripts_dir() / "lua",     scripts_dir() / "lua_modules",
-                                          textures_dir() / "default", animations_dir(),  maps_dir(),        servers_dir(),
+                                          textures_dir() / "default", animations_dir(),  select_scenes_dir(), maps_dir(),      servers_dir(),
                                           logs_dir(),                screenshots_dir(), bug_reports_dir(),
                                           cache_dir()};
     std::vector<std::filesystem::path> failed;

@@ -34,6 +34,15 @@ struct ParticleFixture {
     std::int32_t lifetime_ms = 0;
 };
 
+// What a scene of Hailstone's own (assets/client_scene.h) says of its sky, light and fog, which the server says of a zone.
+struct ZoneSceneLook {
+    float hour = 12.0f; // the sky's hour, 1..25
+    std::uint8_t sky = 1;
+    glm::vec3 fog_color{200.0f / 255.0f};
+    float fog_near = 150.0f, fog_far = 2500.0f;
+    glm::vec3 key_light{1.0f}; // times the model's key light (game::char_select_key_light)
+};
+
 // Everything needed to draw a zone's static world.
 struct Zone {
     std::string name;
@@ -89,6 +98,9 @@ struct Zone {
     // Loaded from <name>.eqg (load_eqg_zone), not from the classic <name>.s3d. For a revamped zone name with both
     // files this is what load_zone chose, which is_eqg_zone alone does not tell.
     bool from_eqg = false;
+
+    // Set only on a scene of Hailstone's own.
+    std::optional<ZoneSceneLook> look;
 
     // The archives the zone came from, searched in order for texture files.
     std::vector<std::shared_ptr<const PfsArchive>> archives;

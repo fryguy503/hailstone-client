@@ -131,3 +131,57 @@ TEST_CASE("Portable precipitation follows the field's orientation, atlas, sky co
     }
     CHECK(trace.alive == 0);
 }
+
+TEST_CASE("Rain bodies: a drop ends at a character's top, is faint in front of one and whole elsewhere") {
+    RainBodies bodies;
+    bodies.begin({0, 0, 5});
+    bodies.add({{20, 0, 0}, 6, 2});
+    bodies.add({{500, 0, 0}, 6, 2});  // too far
+    bodies.add({{10, 10, 0}, 0, 2});  // no height
+    bodies.finish();
+    REQUIRE(bodies.bodies().size() == 1);
+
+    glm::vec3 at(20.5f, 0.5f, 3);
+    float height = 2;
+    CHECK_FALSE(bodies.clip(at, height)); // all of it inside
+    at.z = 4, height = 5;
+    CHECK(bodies.clip(at, height)); // its upper part is over the head
+    CHECK(at.z == doctest::Approx(6));
+    CHECK(height == doctest::Approx(3));
+    at = {20.5f, 0.5f, 7}, height = 5;
+    CHECK(bodies.clip(at, height));
+    CHECK(at.z == 7);
+    at = {23, 0, 3};
+    CHECK(bodies.clip(at, height)); // beside it
+    CHECK(at.z == 3);
+    CHECK(height == 5);
+    at.z = -9; // under its feet
+    CHECK(bodies.clip(at, height));
+
+    CHECK(bodies.in_front({10, 0, 2}, 5) == doctest::Approx(RainBodies::kInFront));
+    CHECK(bodies.in_front({10, 5, 2}, 5) == 1.0f);   // past its side
+    CHECK(bodies.in_front({10, 0, 8}, 5) == 1.0f);   // seen over its head
+    CHECK(bodies.in_front({30, 0, 2}, 5) == 1.0f);   // behind it
+    CHECK(bodies.in_front({-10, 0, 2}, 5) == 1.0f);  // behind the camera
+    const float edge = bodies.in_front({10, 1.2f, 2}, 5);
+    CHECK(edge > RainBodies::kInFront);
+    CHECK(edge < 1.0f);
+
+    bodies.begin({0, 0, 5});
+    for (int i = 0; i < 100; ++i) bodies.add({{70 - 0.5f * static_cast<float>(i), 0, 0}, 6, 1});
+    bodies.finish();
+    CHECK(bodies.bodies().size() == RainBodies::kMost); // the nearest ones
+    for (const auto& b : bodies.bodies()) CHECK(b.foot.x < 37);
+    bodies.begin({0, 0, 5});
+    bodies.finish();
+    at = {20, 0, 3};
+    CHECK(bodies.clip(at, height));
+    CHECK(bodies.in_front(at, height) == 1.0f);
+}
+
+TEST_CASE("Falling drops fade in past the camera with the modern style alone") {
+    CHECK(near_drop_fade(3, kModernPrecipitation.near_from, kModernPrecipitation.near_to) == 0.0f);
+    CHECK(near_drop_fade(9, kModernPrecipitation.near_from, kModernPrecipitation.near_to) == doctest::Approx(0.5f));
+    CHECK(near_drop_fade(50, kModernPrecipitation.near_from, kModernPrecipitation.near_to) == 1.0f);
+    CHECK(near_drop_fade(3, kClassicPrecipitation.near_from, kClassicPrecipitation.near_to) == 1.0f);
+}

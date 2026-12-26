@@ -1,9 +1,9 @@
 #pragma once
 
-// A texture's pack images from its sources (docs/texstudio.md): the colour upscaled by an image model, its normal and
-// roughness maps made by two more from that colour, as tools/texpack/upscale.py made them. The models are behind
-// Model, so the rules here (padding, tiles, the transparent texels, the alpha, what is only Lanczos-scaled) are the
-// same whatever runs them: ncnn on the GPU (texpack/ncnn_model.h), or a test's stand-in.
+// A texture's pack images from its sources (docs/graphics.md "Built packs"): the colour upscaled by an image model,
+// its normal and roughness maps made by two more from that colour, as tools/texpack/upscale.py made them. The models
+// are behind Model, so the rules here (padding, tiles, the transparent texels, the alpha, what is only Lanczos-scaled)
+// are the same whatever runs them: ncnn on the GPU (hailstone-texstudio's ncnn_model.h), or a test's stand-in.
 
 #include <cstddef>
 #include <cstdint>

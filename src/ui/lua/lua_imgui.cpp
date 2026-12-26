@@ -1638,6 +1638,8 @@ int GetIO(lua_State *L) {
 	}
 	lua_pushnumber(L, ui_scale()); lua_setfield(L, real, "uiScale"); // the EQ fonts' scale over their XML sizes
 	lua_pushinteger(L, ui_font_revision()); lua_setfield(L, real, "fontRevision"); // the text floor can change within a frame
+	// The Font Size option's multiplier: for a fixed pixel size given to ui.DrawText (the fonts have it already).
+	lua_pushnumber(L, text_scale()); lua_setfield(L, real, "textScale");
 	lua_rawgetp(L, LUA_REGISTRYINDEX, &kView);
 	return 1;
 }
@@ -1876,11 +1878,12 @@ int GetCursorScreenPos(lua_State *L) {
 	return 2;
 }
 // ui.PushFont(fontIndex [, px]) / ui.PopFont()   -- EQ UI font 1..6; an unknown number keeps the current font.
-// px (Hailstone): that font's face at px pixels at UI scale 1 (4 to 64) instead of its own size.
+// px (Hailstone): that font's face at px pixels at UI scale 1 (4 to 64) instead of its own size; the Font Size option
+//                  multiplies it, as it does the fonts' own sizes.
 int PushFont(lua_State *L) {
 	ImFont *font = ui_font(static_cast<int>(I(L, 1, 3)));
 	const float px = lua_isnumber(L, 2) ? F(L, 2) : 0.0f;
-	if (font && std::isfinite(px) && px > 0.0f) PushFontFloored(font, std::clamp(px, 4.0f, 64.0f) * ui_scale());
+	if (font && std::isfinite(px) && px > 0.0f) PushFontFloored(font, std::clamp(px, 4.0f, 64.0f) * ui_scale() * text_scale());
 	else PushFontFloored(font);
 	return 0;
 }

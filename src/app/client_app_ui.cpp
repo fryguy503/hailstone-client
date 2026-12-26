@@ -57,6 +57,7 @@ void ClientApp::draw_screen_picture_behind() {
     // After the screen's actions: Log in and another game folder read the server files again
     // (reload_server_files), which frees the UI art the picture's texture belongs to. A draw list given the old
     // texture before then would be rendered with it freed (a crash in the Vulkan driver).
+    redraw_screen_picture_ = false;
     if (!picture_behind_ || !ui_textures_) return;
     if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_))
         ui::draw_screen_picture(ImGui::GetBackgroundDrawList(), {t->id, t->width, t->height});
@@ -124,9 +125,25 @@ bool ClientApp::update_in_game_ui(AbilityView& ability) {
     return refresh;
 }
 
+void ClientApp::draw_play_loading_screen() {
+    ui::LoadingView view;
+    view.title = "Connecting";
+    view.detail = "Logging in to " + server_profile_.name;
+    view.progress = -1.0f;
+    view.waiting = true;
+    ui::loading_screen(view);
+}
+
 void ClientApp::draw_ui(float fps, const AbilityView& ability) {
     fps_ = fps;
+    update_play_launching();
     update_screen_picture();
+    if (play_launching_) {
+        // Play with the login scene option on: the loading screen over the picture, no login or server screen.
+        draw_play_loading_screen();
+        draw_screen_picture_behind();
+        return;
+    }
     switch (screen_) {
     case Screen::Login: {
         login_view_.session_ticket_available = login_token_session_.available(login_view_.host, login_view_.port);
@@ -155,6 +172,7 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
         case ui::LoginAction::None: break;
         default: login_action(action); break;
         }
+        if (play_launching_) draw_play_loading_screen();
         break;
     }
     case Screen::Servers: {

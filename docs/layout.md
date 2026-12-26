@@ -31,7 +31,8 @@ hailstone/
                              (FontAwesome 4.7), each with its SIL Open Font License text, and
                              MaterialIcons-Regular.ttf (Google's Material Icons) with its Apache-2.0 text
                              (MaterialIcons-Apache-2.0.txt); Roboto is also in the UI, name plate and chat tab font
-                             lists; replaced by an update
+                             lists; replaced by an update. The browser build also has more/, fonts to choose from
+                             (web/fonts/, docs/web.md)
   m2/db2/dbdef/               shipped with the M2 models extension: WoWDBDefs' table definitions (.dbd files and
                              manifest.json, CC BY-SA 4.0, with their LICENSE.md), unchanged: the columns of a CASC
                              install's DB2 tables (docs/m2-models.md "A CASC install"); replaced by an update
@@ -39,6 +40,8 @@ hailstone/
                              "Zone flora"): default.txt for every outdoor classic zone, <zone>.txt for one, the
                              shared parts and climate families they include; replaced
                              by an update
+  scenes/select/             shipped: the scene behind character select and creation (docs/graphics.md "Character
+                             select scene"), made by tools/gen_select_scene.py; replaced by an update
   CHANGELOG.md               shipped: the release notes; the login screen's What's new shows this version's part
   ui/<pack>/                 UI packs (modern, gamepad), replaced by an update
   ui-addons/<addon>/ui/<pack>/  UI add-ons' interfaces (docs/addons.md "UI packs"), the add-on manager's; an update
@@ -77,6 +80,9 @@ hailstone/
                              optional <MODEL>.ini manifest; display.animation_packs lists the packs in order. An
                              installed add-on's may hold sealed <MODEL>.hsglb instead, opened with the key its
                              record in addons/installed.txt keeps (docs/addons.md "Animation packs")
+  select-scenes/<name>/      scenes behind character select (docs/addons.md "Character select scenes"): scene.txt, its
+                             .glb models and .dds textures, from an add-on or the player's own; display.select_scene
+                             names one
   plugins/<host>/<slot>/<name>/  hosted add-ons, in a folder their host plugin offers (docs/addons.md "Hosted
                              add-ons"), the add-on manager's; what the host writes there (HSMono's per-character
                              copies) is the player's
@@ -89,7 +95,9 @@ hailstone/
   maps/                      the player's in-game maps for every server, maps/<dir>/ a maps directory (below)
   servers/<profile>/         one folder per saved server (core/server_profile.h); servers/.deleted/ the deleted ones
     server.ini               [Server] name, host, port, username, remember; index, the server index's id for a server
-                             added from Find servers (docs/server-index.md)
+                             added from Find servers (docs/server-index.md). [Account:<name>] keeps the account's
+                             characters: char:<name>@<world>, and look:<name>@<world>, how it looked at the last
+                             character list (core/character_look.h), for the login screen's scene
     assets/                  the server's own client files, over the asset folder (downloaded, or added by hand)
     hailstone.cfg            the server's rules for plugins, scripts and assets (downloaded; docs/plugins.md)
     cfg/                     the player's .cfg command files for this server, over <data>/cfg/ (docs/autoexec.md;
@@ -332,7 +340,7 @@ whether all of it went (`app/shared_memory_options.h`, `SharedFileCache::clear`)
 The performance window (Ctrl+Shift+P) shows the mapped backing and the cache's hit, build, fallback, eviction
 and hash counts (mapped bytes are address space, not resident memory). Design and measurements:
 [Shared asset memory](research/shared-asset-memory.md). The Windows experiment that shares GPU textures is in
-[graphics.md](graphics.md#shared-gpu-textures-experimental-windows).
+[graphics.md](graphics.md#shared-gpu-textures-experimental-windows-and-linux).
 
 ### A character's settings
 
@@ -353,13 +361,16 @@ From entering the world until leaving it (camp, logout, a lost connection), a ch
 Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
 
 - the client's own: `assets.*`, `addons.*`, `update.*`, `news.*`, `browser.*`, `plugins.*`, `scripts.*`, `mapfilter.*`, `chatfilter.*`;
-- the login screen's: `login.*`, `audio.pregame_music`;
+- the login screen's: `login.*`, `audio.pregame_music`, and character select's scene, `display.select_scene`
+  (the login screen's too, with `login.show_character` on);
 - the window's place and mode: `window.*`, `display.window_mode`, `display.resolution` (one window, so it does not
   jump when a character enters). A box set's other windows (`--box-child`) are the exception: they keep these per
   character (below);
 - the computer's graphics tier: `display.gpu_tier`;
 - the HUD refresh rate: `ui.refresh_fps`, applied immediately in Options (docs/dev-ui.md "UI refresh rate"), and
   `ui.skip_unchanged_refreshes`;
+- the Font Size: `ui.font_size`, the text's size as a percent (100 when 0 or absent, held to 75 to 200), applied at once
+  (docs/dev-ui.md "Font size");
 - the player's accessibility options: `accessibility.*` (colour vision, con labels, minimum text size, screen effects;
   docs/dev-ui.md "Accessibility");
 - what is taken only at start: `display.renderer`, `display.msaa`, `display.upscaler`, `display.ray_light`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
@@ -686,6 +697,10 @@ Server settings). Find servers adds one from Hailstone's list of servers (docs/s
   file: with "Save my password" it goes to the system keyring.
 - `login.first_login_done` (hailstone.ini) is set by the first login that goes through; until then, and while no
   saved server keeps an account, the login screen opens on its first-start setup.
+- `login.show_character` (hailstone.ini, on by default; the option `login_character`) shows the picked character in 3D
+  behind the login card ([Login screen scene](graphics.md#login-screen-scene)). Its look (race, gender, face, hair,
+  gear, weapons, tints and shroud) is saved with every character list, whatever the option says. A new character or a
+  damaged line has no look yet; a deleted character's look goes with it.
 - The folder id is made once from the name, so renaming keeps the folder.
 - **Add-on UCS** sets one [shared add-on send limit](plugins.md#add-on-channels) for this server profile.
   In `server.ini` under `[Server]`, omit `addon_ucs_per_minute` to use the default of 3 sends per rolling

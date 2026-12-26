@@ -37,8 +37,6 @@ struct DataDirChoice {
 //   it is not writable: a problem.
 // No other folder is ever chosen: a Hailstone folder that cannot hold its settings asks to be moved instead.
 DataDirChoice choose_data_dir(const std::filesystem::path& install, const std::filesystem::path& bundle_data);
-// True when data_dir() is install_dir() (the portable layout).
-bool data_dir_is_portable();
 // Replaces data_dir() until called again; an empty path goes back to the normal choice.
 void set_data_dir_for_tests(std::filesystem::path dir);
 // The data folder of the Hailstone that started this program (a tool add-on in <data>/tools/<name>/, docs/addons.md,
@@ -57,6 +55,7 @@ std::filesystem::path ui_packs_dir(); // install_dir()/ui, one folder with a ui.
 std::filesystem::path icons_dir();    // install_dir()/icons, the window icon
 std::filesystem::path pictures_dir(); // install_dir()/pictures, the shipped pre-game and loading pictures
 std::filesystem::path flora_dir();    // install_dir()/flora, the zone flora rules (assets/zone_flora.h)
+std::filesystem::path scenes_dir();   // install_dir()/scenes, Hailstone's own scenes (assets/client_scene.h)
 std::filesystem::path fonts_dir();    // install_dir()/fonts, the fonts for plugins and scripts (ui/imgui_layer.h)
 // The Vulkan driver a release ships beside the binary in `install`: libMoltenVK.dylib on macOS, which has no system
 // Vulkan of its own. Empty when the file is not there (a dev build using an installed SDK) and on every other system,
@@ -73,6 +72,7 @@ std::filesystem::path upscalers_dir();                   // upscalers/, one fold
 std::filesystem::path scripts_dir();                     // scripts/: lua/ (the scripts), lua_modules/, config/
 std::filesystem::path scripts_config_dir();              // scripts/config/, the scripts' saved settings (mq.configDir)
 std::filesystem::path textures_dir();                    // textures/, one folder per texture pack
+std::filesystem::path select_scenes_dir();              // select-scenes/, one folder per character select scene
 std::filesystem::path animations_dir();                  // animations/, one folder per animation pack
 std::filesystem::path maps_dir();                        // maps/, the player's in-game maps for every server
 std::filesystem::path servers_dir();                     // servers/, one folder per saved server (core/server_profile.h)

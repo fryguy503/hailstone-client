@@ -88,8 +88,12 @@ struct Automation::Impl {
     // installed.txt changed: the dependencies and the hosted add-ons are the new records'.
     void installed_changed() {
         const AddonRegistry installed = read_addon_registry(env.data_dir);
-        dependencies.set_installed(installed.addons);
+        // The player's switches are read here too (installed.txt and addons/switched-off.txt change together).
+        const AddonOffTest off = as_off_test(addon_switches(env.data_dir, installed.addons));
+        dependencies.set_installed(installed.addons, off);
         hosted.set_installed(installed);
+        if (scripts) scripts->set_addon_switches(off);
+        if (plugins) plugins->set_addon_switches(off);
     }
     int hosted_status(std::string_view host, std::string_view slot, std::string_view name, std::string& why) const {
         HostedAddons::Checks checks;

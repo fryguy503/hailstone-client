@@ -53,17 +53,8 @@ bool scatters_light(std::string_view texture) {
 } // namespace
 
 std::uint32_t grown_particle_vertices(std::uint32_t capacity, std::uint32_t needed) {
-    if (capacity >= needed) return capacity;
-    std::uint32_t grown = std::max(capacity, kFirstParticleVertices);
-    while (grown < needed && grown < ParticleStreamBuilder::kMaxVertices)
-        grown = std::min(grown * 2, ParticleStreamBuilder::kMaxVertices);
-    return grown;
+    return rhi::grown_vertices(capacity, needed, ParticleStreamBuilder::kMaxVertices);
 }
-
-// The modern light on a puff of smoke or dust at `p`, as the objects' shading (shaders/object.frag) without a normal:
-// the sky and the ground ambient mixed as for a surface facing a little up, 0.3 of the sun's or moon's light, the
-// special ambient and half of each point light's pool round it; at least the light floor.
-glm::vec3 particle_light(const SceneLighting& l, const glm::vec3& p) { return ParticleLight(l).at(p); }
 
 void ParticleLampGrid::set_strength(float value) {
     if (value == strength) return;

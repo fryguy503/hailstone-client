@@ -136,15 +136,9 @@ public:
     // IT<from> back, and clear_item_swaps puts every one back.
     virtual void set_item_swap(std::uint32_t from, std::uint32_t to);
     void clear_item_swaps() { item_swaps_.clear(); }
-    const std::unordered_map<std::uint32_t, std::uint32_t>& item_swaps() const { return item_swaps_; }
     // `look` with its held items swapped (set_item_swap).
     static void swap_held_items(game::Appearance& look, const std::unordered_map<std::uint32_t, std::uint32_t>& swaps);
     std::shared_ptr<const assets::CharacterModel> model_for(const game::Spawn& spawn) { return choose_model(spawn).model; }
-    // The model origin's height above the spawn's z at the actor scale `scale` (SetHeights' +0x31c, a spawn's
-    // heights.model_scale): 0 for WLD models, the ROOT_BONE drop for EQG ones (game/spawn_heights.h).
-    static float model_z_offset(const assets::CharacterModel& model, float scale, const game::HeightTables* tables) {
-        return actor_model_z_offset(model, scale, tables);
-    }
     // New appearances are built on a worker thread (dressing, reading their textures and building their mips: 10 to
     // 30 ms each in a busy zone); the main thread applies the finished ones in prepare_spawns, putting their meshes
     // and textures up for the GPU. The time a frame may spend applying them, in milliseconds; the rest wait for the
@@ -160,7 +154,7 @@ public:
     // core::workers). In play only the worker thread does, so they never take a worker from the frame.
     virtual void set_dress_helpers(bool loading);
     // The camera's actor clip distance (game::actor_clip_distance): spawns farther from the camera are not drawn,
-    // and draw_spawns / draw_prepared still count them as the actor renderer's. 0 (the default): no clip.
+    // and draw_prepared still counts them as the actor renderer's. 0 (the default): no clip.
     void set_actor_clip(float distance) { actor_clip_ = distance; }
     // Dye Boost (display.dye_boost, percent; render::boosted_dye on armour parts' tints as they are drawn). 0: none.
     void set_dye_boost(int percent) { dye_boost_ = std::clamp(percent, 0, 100); }
@@ -168,17 +162,11 @@ public:
     // Buyers): not drawn, and not handed to the placeholder boxes either. Null: none.
     void set_hidden_spawns(const std::unordered_set<std::uint32_t>* ids) { hidden_ = ids; }
 
-    // Draws every spawn that has a model, animated from its movement
-    // (display_position change: idle, walk or run). Returns the ids it handled
-    // (drawn, empty or past the actor clip), so the caller can draw the others
-    // as boxes. hide_id: a spawn not to draw.
-    const std::unordered_set<std::uint32_t>& draw_spawns(const FrameInfo& frame, const glm::mat4& view_proj,
-                                                         const glm::vec3& camera_pos, const game::ViewDistance& view,
-                                                         const game::WorldState& world, std::uint32_t hide_id,
-                                                         float dt);
-    // draw_spawns in two halves, so the shadow cascades can be drawn between them: prepare_spawns animates and
-    // poses (before VkContext::begin_scene), draw_prepared records the scene pass and returns the ids drawn.
-    // Set defer_lighting when the lights depend on these poses, then call upload_lighting before drawing.
+    // Every spawn that has a model, animated from its movement (display_position change: idle, walk or run), drawn
+    // in two halves so the shadow cascades can be drawn between them: prepare_spawns animates and poses (before
+    // VkContext::begin_scene), draw_prepared records the scene pass and returns the ids drawn (drawn, empty or past
+    // the actor clip), so the caller can draw the others as boxes. hide_id: a spawn not to draw. Set defer_lighting
+    // when the lights depend on these poses, then call upload_lighting before drawing.
     struct SpawnPreview {
         std::uint32_t id;
         glm::vec3 position;
@@ -555,8 +543,6 @@ private:
     void prepare(const FrameInfo& frame, std::span<const ActorDraw> actors, UploadBatch& upload,
                  bool defer_lighting = false);
     const assets::CharacterMesh& default_mesh(const assets::CharacterModel& model);
-    // A texture pack's normal or roughness map for the texture `name` (assets/texture_overrides.h), 0 = none.
-    std::uint32_t map_slot(const std::string& name, assets::TextureMap map, UploadBatch& upload);
     std::uint32_t texture_slot(const std::string& name, bool masked, UploadBatch& upload,
                                TextureUse use = TextureUse::Color);
     // Writes the textures added since into `slot`'s set (not the other's: its frame may be in flight).

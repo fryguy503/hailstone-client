@@ -249,9 +249,4 @@ bool other_hud_windows(int first_order, int last_order, std::vector<HudOtherWind
     return drawn;
 }
 
-bool foreign_windows_drawn(int first_order, int last_order) {
-    std::vector<HudOtherWindow> windows;
-    return other_hud_windows(first_order, last_order, windows);
-}
-
 } // namespace hailstone::ui::lua

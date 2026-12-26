@@ -261,17 +261,19 @@ bool Config::attach_character(const std::filesystem::path& path) {
 bool Config::is_shared_key(std::string_view key) {
     // The client's own (asset folders, add-ons, updates, news, the browser, plugins and scripts it loads), the login
     // screen's (servers, worlds, the music there), the window's place and mode (one window, whoever plays in it), the
-    // computer's graphics tier (render/graphics_tier.h), HUD refresh rate, and what is taken only at start (the sample
+    // computer's graphics tier (render/graphics_tier.h), HUD refresh rate, the Font Size, and what is taken only at start (the sample
     // count, with display.smaa beside it as the one anti-aliasing choice, the upscaler, ray lighting, the UI pack and
-    // scale, the sound device, the navigation threads). MacroQuest's map filters and
-    // /filter name texts are shared by every character, as MacroQuest.ini keeps them. The accessibility options are the
+    // scale, the sound device, the navigation threads), and the scene behind character select, where no character's file
+    // is read. MacroQuest's map filters and /filter name texts are shared by every character, as MacroQuest.ini keeps
+    // them. The accessibility options are the
     // player's, not a character's (game/accessibility.h).
     static constexpr std::string_view kPrefixes[] = {"assets.", "addons.", "update.", "news.", "login.", "browser.",
                                                       "window.", "plugins.", "scripts.", "mapfilter.", "chatfilter.",
                                                       "accessibility.", "initial."};
     static constexpr std::string_view kKeys[] = {
         "display.window_mode", "display.resolution", "display.renderer", "display.msaa", "display.smaa", "display.upscaler",
-        "display.ray_light", "display.gpu_tier", "display.dismissed_overlays", "ui.name", "ui.scale", "ui.cpp_windows",
+         "display.select_scene", "display.ray_light", "display.gpu_tier", "display.dismissed_overlays", "ui.name", "ui.scale",
+         "ui.font_size", "ui.cpp_windows",
         "ui.refresh_fps", "ui.skip_unchanged_refreshes", "ui.dev_windows", "ui.perf_window", "ui.perf_log_hitches", "game.fixed_step", "audio.pregame_music",
         "audio.enabled", "audio.soundfont", "audio.mix_ahead", "nav.threads", "nav.prebuild"};
     for (std::string_view p : kPrefixes)

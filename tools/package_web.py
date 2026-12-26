@@ -29,7 +29,7 @@ import make_update
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ('index.html', 'hailstone.js')  # web/, as they are now: the build copies them only when it links
 PROGRAM = ('hailstone-client.mjs', 'hailstone-client.wasm', 'hailstone-client.data')
-FOLDERS = ('ui', 'icons', 'pictures', 'flora', 'fonts')  # as CMakeLists.txt installs them for the desktop
+FOLDERS = ('ui', 'icons', 'pictures', 'flora', 'scenes', 'fonts')  # as CMakeLists.txt installs them for the desktop
 KEY = ROOT / 'update-key.pub'
 LIST = 'files.txt'  # in the program's folder: every file of the package, for the update after it (web/launcher/install.go)
 FILES = {'CHANGELOG.md': 'CHANGELOG.md', 'LICENSE': 'LICENSE.txt', 'NOTICE.md': 'NOTICE.md', 'THIRD_PARTY.md': 'THIRD_PARTY.md',
@@ -117,6 +117,8 @@ def contents(platform, site, work):
     for folder in FOLDERS:
         for name in tracked(folder):
             yield name, (ROOT / name).read_bytes(), False
+    for name in tracked('web/fonts'):  # where cmake/WebClient.cmake has them for the page
+        yield 'fonts/more/' + pathlib.PurePosixPath(name).name, (ROOT / name).read_bytes(), False
     for name, target in FILES.items():
         yield target, (ROOT / name).read_bytes(), False
     text = README.format(start='open Hailstone.app' if mac else 'run Hailstone.exe' if platform.startswith('windows') else 'run ./Hailstone',

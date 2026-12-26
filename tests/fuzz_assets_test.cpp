@@ -16,6 +16,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <zlib.h>
 
+#include "app/object_index.h"
 #include "assets/animation_packs.h"
 #include "assets/character.h"
 #include "assets/eqg.h"
@@ -634,6 +635,7 @@ TEST_CASE("fuzz: Resources/OnDemandResources.txt") {
             .write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
         EqgCharacterStore store{GameDir(dir.path())};
         (void)store.codes();
+        (void)app::parse_object_index({reinterpret_cast<const char*>(d.data()), d.size()});
     };
     Rng rng(0x0dd);
     for (std::size_t n = 0; n <= seed.size(); n += 4)

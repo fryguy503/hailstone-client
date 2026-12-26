@@ -47,7 +47,7 @@ struct HudPaintInputs {
     std::uint32_t swapchain_width = 0, swapchain_height = 0;
     bool dragging = false;            // an item, coins, a spell or a hot button on the cursor
     bool close_top_window = false;    // the game asked to close the top window (Escape)
-    bool input = false;               // a pad press or release, or ImGuiLayer::needs_refresh
+    bool input = false;               // a pad press or release, or ImGuiLayer::input_refresh
     bool quiet_input = false;         // with input: only a Quiet one (ImGuiLayer::input_refresh)
     bool key_input = false;           // with input: a Keys one at most (a key, a click on the world)
     bool replay_stale = false;        // the font atlas changed under a kept Lua window (LuaUi::replay_stale)

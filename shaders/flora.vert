@@ -25,7 +25,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
     vec4 pushers[8]; // xyz a foot, w how far round it the plants bend
 } frame;
 
-#ifndef HAILSTONE_NO_LAMP_SHADOWS // the Direct3D 12 and OpenGL modules have no light shadow cubes
+#ifndef HAILSTONE_NO_LAMP_SHADOWS // optional: a backend without light shadow cubes
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map; // the lights' cubes (render/point_shadows.h)
 vec3 point_shadow_data(int entry) {
     return vec3(lighting.point_shadow_slot[entry].xy, lighting.point_shadow_light[entry].w);
@@ -50,6 +50,8 @@ layout(location = 7) out vec4 v_then;  // and the last frame's
 #define MOTION_SET 1
 #include "motion.glsl"
 #endif
+
+#include "scene_clip.glsl"
 
 void main() {
     const vec2 corners[6] = vec2[6](vec2(-1, 0), vec2(1, 0), vec2(1, 1), vec2(-1, 0), vec2(1, 1), vec2(-1, 1));
@@ -123,7 +125,7 @@ void main() {
     } else {
         v_light = frame.classic.rgb;
     }
-    gl_Position = pc.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(pc.view_proj, vec4(p, 1.0));
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0)
         motion_clips(p, p + sway_then, v_now, v_then);

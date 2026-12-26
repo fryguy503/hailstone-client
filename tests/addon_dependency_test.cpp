@@ -59,3 +59,15 @@ TEST_CASE("addon_dependency: unmet against what is installed") {
     CHECK(addon_unmet_text(dep("buffcore 1.3.0"), AddonDependencyProblem::TooOld) == "needs buffcore 1.3.0 or later");
     CHECK(addon_unmet_text(dep("other"), AddonDependencyProblem::Missing) == "needs other, which is not installed");
 }
+
+TEST_CASE("addon_dependency: a switched-off one is there, but not met") {
+    std::vector<AddonNode> present{node("buffcore", "1.2.0")};
+    present[0].switched_off = true;
+    CHECK(addon_dependency_unmet(dep("buffcore"), present) == AddonDependencyProblem::SwitchedOff);
+    // TooOld comes first: an update is offered for it, and switching on would not meet it.
+    CHECK(addon_dependency_unmet(dep("buffcore 1.3.0"), present) == AddonDependencyProblem::TooOld);
+    CHECK(addon_unmet_text(dep("buffcore"), AddonDependencyProblem::SwitchedOff) ==
+          "needs buffcore, which is switched off in Add-ons");
+    present[0].switched_off = false;
+    CHECK_FALSE(addon_dependency_unmet(dep("buffcore"), present));
+}

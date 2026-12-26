@@ -448,7 +448,7 @@ std::vector<std::byte> encode_ui_setup(Header header, const UiSetup& u) {
     put_list(w, u.base_ids);
     w.le(static_cast<std::uint8_t>((u.game_art ? kUiGameArt : 0) | (u.plate_bold ? kUiPlateBold : 0) |
                                    (u.trusted ? kUiTrusted : 0)));
-    for (const float f : {u.font_size, u.scale, u.plate_size, u.min_text_points, u.width, u.height}) w.f32(f);
+    for (const float f : {u.font_size, u.scale, u.plate_size, u.min_text_points, u.text_scale, u.width, u.height}) w.f32(f);
     for (const std::string* t : {&u.font_path, &u.face, &u.face_bold, &u.bundled_fonts_dir, &u.plate_face,
                                  &u.plate_face_bold})
         put_text(w, *t);
@@ -797,7 +797,8 @@ std::optional<Message> parse_box_message(std::span<const std::byte> bytes) {
             u.game_art = (flags & kUiGameArt) != 0;
             u.plate_bold = (flags & kUiPlateBold) != 0;
             u.trusted = (flags & kUiTrusted) != 0;
-            for (float* f : {&u.font_size, &u.scale, &u.plate_size, &u.min_text_points, &u.width, &u.height}) *f = r.f32();
+            for (float* f : {&u.font_size, &u.scale, &u.plate_size, &u.min_text_points, &u.text_scale, &u.width, &u.height})
+                *f = r.f32();
             for (std::string* t : {&u.font_path, &u.face, &u.face_bold, &u.bundled_fonts_dir, &u.plate_face,
                                    &u.plate_face_bold})
                 *t = get_text(r);

@@ -4,7 +4,7 @@
 // Spawn[...], Group, Zone, ...) gives a value; a value of a data type has members (Me.PctHPs, Target.Distance,
 // Me.Buff[1].Duration), each member taking an optional index (the text in [] or the Lua call's arguments). The
 // same evaluation serves MQ's ${...} text (mq/parse.h), Lua's mq.TLO (mq/lua_mq.h) and the compiled plugins'
-// host API (plugin/hailstone_plugin.h).
+// host API (sdk/hailstone_plugin.h).
 //
 // Names are MacroQuest's (docs: https://docs.macroquest.org/reference/top-level-objects/), case-insensitive as
 // in MQ; what is covered is in docs/plugins.md. An unknown TLO or member, or a member of nothing, is nil (MQ's

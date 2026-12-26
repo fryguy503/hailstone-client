@@ -461,7 +461,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [x] The player's own rename: the character name change (0x4d5a10). The connection's character name and the profile's take the new name, so every reader follows it.
 - [ ] OP_LevelAppearance's flag-on emitter takes the actor's turn (vf126 @0x1003a950; unknowns.md). It takes the world's axes.
 
-- [x] A login right after camping out: not a camp problem. Ten back-to-back `--bench` logins of one GM character on the
+- [x] **A login right after camping out:** not a camp problem. Ten back-to-back `--bench` logins of one GM character on the
   stock PEQ test server (2026-11-27, 0-2 s apart) all camped out and zoned in cleanly. The closed zone-ins of
   2026-11-26 were the zone kicking a session in play ("Dropped by world CLE subsystem") when the same account logged
   in again from a second process: EQEmu's world drops an account's older session on each EnterWorld
@@ -570,14 +570,72 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
   the depth pre-pass, the late sky, pass timings, Coarse Lamp Light, the sky's scattering table, kept sun cascades,
   coarser far ground, empty leaf triangles left out.
   - Performance, what Vulkan does to save GPU time that Direct3D 12 does not:
+    - [ ] Vulkan's memory and frame-time changes of 2026-12-24 (`/debug_perfdump`'s memory lines measure each; the
+      baseline is the Temple of Marr with both renderers, uncapped):
+      - [ ] The sun's shadow atlas in 16-bit depth (Vulkan's `63f3ca84`): 65.1 MiB at 2 x 2 tiles of 2048.
+        Ported (`sun_depth_formats`): 33.1 MiB in the temple at noon, the sun pass 0.100 ms (was 0.108).
+      - [ ] Texture heaps that empty more often (Vulkan's 8 MiB VMA blocks, `f8cfba9d`): 64 MiB heaps kept 232 MiB unused
+        in Befallen after the temple. Ported (8 MiB heaps, half a heap committed on its own): 98.7 MiB unused
+        there with first fit, twice Vulkan's 49.2, and 98.2 with best fit over every heap
+        (`render/heap_ranges.h`): what is left is not placement but the old zone's heaps held by the textures that
+        outlive it (the player's, effects'), interleaved with the zone's. Vulkan's zone textures share VMA's blocks
+        too, so why it keeps half as much is not known yet (VMA's own placement, or what each renderer keeps of the
+        old zone). Heaps of their own for the zone's textures would need an rhi hint.
+      - [x] The opaque colour copy let go in a zone without water (`b022af02`): 28.8 MiB at 2560 x 1440.
+        Ported (`rhi::Effects::let_go`, `render::module_let_go`): 0 in Befallen after the temple.
+      - [ ] Particle vertex copies grown by `grown_particle_vertices`, the host's through `ParticleStreamBuilder::Room`
+        (`1fad062e`). Ported (`rhi::grown_vertices`, one rule for both); to measure.
+      - [x] The sun's shadow atlas let go in a zone without a sun or water (`74814803`, `render/sun_shadow_need.h`).
+        Ported with the colour copy's (`rhi::Effects::let_go`): 0 in Befallen after the temple.
+      - [x] A lamp's cached cube drawn over three frames (`ab42314b`, `PointShadows::next_cube_faces`). Ported
+        (`LampShadowPlan` hands out the faces, `LampCube::first_face`, no rhi change). A walk through the temple's
+        torches (2026-12-24, uncapped): 3 presents of 8,103 at 10 ms or more, none in the module's recording of the
+        faces; the two hitches logged were the host's "plan point shadows" (4.6 ms) and a 17 ms wait for the GPU.
+        No walk on the old build to compare with.
+    - [x] The sun's cascades at High (4096 a side) as Vulkan's: the module drew 2048 at most (`PortableEffects::atlas_tile`,
+      `rhi::Device::shadow_atlas_max`). A settings file's 8192 still draws 4096 with Direct3D 12 (a 512 MiB atlas).
+    - [ ] The main thread's frame: recording and presenting took 2.78 ms a frame with Direct3D 12 against 2.34 ms
+      with Vulkan (Temple of Marr, uncapped, 2026-12-24). The "Present" phase (0.76 against 0.08 ms) holds the
+      module's own recording (0.49 ms, "module record") and prepare (0.14), which Vulkan does in its Record phase on
+      its lanes; the host's frame for the module built the particles (0.37 ms) on the main thread after the world's
+      finish (0.27, the grass's plants the longest of its jobs, 0.26).
+      - [x] The particles built beside the world finish's other jobs, as Vulkan's lanes build them: 2.28 ms against
+        Vulkan's 2.16 (2026-12-25, 216 spawns), "world finish" with them 0.35 ms where the two took 0.63.
+      - [x] "module record" by pass (`rhi::GpuPasses::cpu_ms`, "module record: <pass>"): of its 0.43 ms, the lamps'
+        cubes 0.14 (Vulkan's "draw point shadows" 0.11), the reflection 0.09, the sun's cascades 0.07 (Vulkan's 0.07),
+        the characters 0.04; the rest under 0.01 each. No pass long enough to record on lanes of its own.
+      - [x] "module prepare" by part (`rhi::PrepareSteps`, "module prepare: <part>"): 0.10 ms, half of it the
+        characters' bones copied into upload memory, which Vulkan's ActorRenderer copies too (under "actors
+        prepare_spawns": 0.40 ms with Vulkan against 0.17 + 0.05 here). The post chain's plan and targets, timed
+        nowhere before, counted in it.
+      - [ ] What is left, 0.1 to 0.17 ms (recording and presenting 2.27 to 2.33 ms over three dumps against Vulkan's
+        2.16): "lighting and effects" (0.09 ms, PortableEffects::compose), and a "particles" lap that took 0.15 ms in
+        one dump and 0.007 in the next. Not the fires' or the spell bolts' draws ("particles: fires" 0.004,
+        "particles: spell bolts" 0.000 there); what made the 0.15 is not known yet. In this view Direct3D 12 waits
+        for the GPU (its frame 3.5 ms against the main thread's 2.8): the GPU item below is the larger one now.
+    - [ ] The characters' pass: 0.55 ms against Vulkan's 0.27 ms in the same view (211 spawns), and the zone's light
+      pass 0.32 against 0.16 ms (the FXC item above may be part of both).
+    - [ ] The GPU's frame in the same view (Temple of Marr at noon, 221 spawns, the camera level at 799.5, -2.4, the
+      dumps' "view:" lines alike, 2026-12-25, the zone through DXC): 3.09 ms against Vulkan's 2.57. The water 0.85
+      against 0.63 ("zone water", both renderers); the clouds' prepare 0.12 against 0.02 (the clouds' mask, below);
+      the zone's light pass 0.27 against 0.17; the sun's cascades 0.29 against 0.22; the characters 0.25 against
+      about 0.15; the sky 0.05. Less than Vulkan: the zone with its reflection (0.32 against 0.38), the lamps' cubes
+      (0.15 against 0.22). Earlier dumps put the water at twice Vulkan's: their views were not the same (one camera
+      pitched 12 degrees down at the water). FXC's unrolled wave loop and a 1x build without the sample mask were
+      tried on the water and changed nothing beyond the dumps' spread.
     - [ ] The zone's shaders through DXC at shader model 6: FXC's build of zone.frag still takes about 1.4 times
-      Vulkan's GPU cycles (after `HAILSTONE_FXC`).
+      Vulkan's GPU cycles (after `HAILSTONE_FXC`). Built so where DXC is found (`HAILSTONE_DXC`, the native Linux one
+      too, which signs): the zone's light pass 0.34 -> 0.26 ms (Vulkan's 0.16), its opaque pass the same (0.25), the
+      water the same (1.16 ms); the zone's pipelines take about 0.8 s more to make the first time, behind the loading
+      screen. Next: the rest of the module's shaders, if the characters' and objects' passes gain as the light did.
     - [x] Ground that reads its own detail layers (`render/ground_layers.h`, `zone.frag` `kGroundLayers`): the
       layers are no longer drawn over it (Jaggedpine's zone pass 0.94 -> 0.49 ms with Vulkan).
     - [x] Swaying plants' sun cascades drawn every few frames (`ShadowMotion::Sway`), at the wind's pace.
     - [ ] Characters wholly behind a wall not drawn while the view stands still (`render/depth_tiles.h`).
-    - [ ] The clouds' mask of the tiles that show sky; the clouds are marched over the whole image.
-    - [ ] The sun shafts in passes of their own; the post pass marches them at full size.
+    - [x] The clouds' mask of the tiles that show sky: Vulkan's clouds.comp and cloud_mask.comp after the zone's
+      pre-pass, the same choice (render/cloud_mask_choice.h). The clouds' prepare 0.124 -> 0.033 ms (Vulkan's 0.024),
+      the GPU's frame 3.09 -> 2.98 ms (Temple of Marr at noon, the same view).
+    - [x] The sun shafts in passes of their own (`shaders/sky_cover.frag`, `shaders/sun_shafts.frag`).
     - [ ] GPU visibility culling of the zone, and texture streaming.
     - [ ] Animation detail by distance (`animation_lod`).
     - [ ] Coarse Lamp Light's lamp light weighed at twice its work with Vulkan too, as with Direct3D 12
@@ -585,12 +643,15 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
       Vulkan; it needs figures from RADV or another card, and West Commonlands rechecked on Linux, before Vulkan
       takes it.
   - Shared code, not GPU work, that each renderer still does its own way:
+    - [x] What each renderer holds on the card, in the performance window and `/debug_perfdump`, under the same
+      names (`rhi::Memory`, `VkContext::memory_report`), with the zone's outdoors, water and sun map need: the
+      baseline for the memory items below.
     - [x] Characters' looks: the Vulkan renderer's appearance jobs (`render/actor_dress_queue.h`,
       `render/texture_claims.h`: up to four threads behind the loading screen, missing textures in the background,
       textures read without waiting for models) against `render/portable_actors.cpp`'s own single-thread loader.
       - [x] Step 1: the CPU half moved out of `ActorRenderer` into `render/actor_looks.h` (`render::ActorLooks`).
       - [x] Step 2: `PortableActors` takes its looks from `ActorLooks` and puts the plans up through the module
-        (the GPU path; OpenGL's CPU-skinned path and the model viewers keep their own loader).
+        (the GPU path; Metal's CPU-skinned path and the model viewers keep their own loader).
       - [x] Step 3: one particle texture registry and loader for both renderers (`render::ParticleTextures`).
     - [ ] Zone texture mip levels made during the zone build, on the workers; the module's zone prepares them as it
       uploads (`render/portable_zone_gpu.cpp` `make_gpu`).
@@ -610,10 +671,13 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
         (`PortableZone::refresh_lights`, as Vulkan's `refresh_light_grid`).
     - [ ] The light probe grid and ray-traced light.
     - [ ] Motion for each character (TAA follows the camera alone), FSR 3 and frame generation.
+    - [ ] The fog past the zone's edge (`rhi::Effects::zone_fog`), as OpenGL draws it.
     - [ ] Marks on the ground (footprints, ripples) and add-on geometry.
     - [x] The world's objects' and doors' full materials and wetness: they have had Vulkan's build, plan and
       object.frag, with the light grid, since `b0fcdf70` and `5295cdaf`; the gap table had not said so.
-    - [ ] First-person items' particles and glows; 3D item previews; nameplates hidden by depth.
+    - [ ] First-person items' particles and glows; 3D item previews.
+    - [x] Nameplates hidden by depth, pixel by pixel, with Vulkan's `plate_depth` shaders (`rhi::kDepthTestsPlates`,
+      docs/graphics.md "Name plates: hidden by geometry"). Checked in game.
     - [x] The fires in the water's planar reflection (Vulkan's `FireRenderer::draw_reflection`; the module's from
       `PortableEffects::compose`'s mirrored flame draws, docs/graphics.md "Fire").
 - [x] An experimental OpenGL renderer for Windows and Linux, with the same fallback (docs/graphics.md "OpenGL").
@@ -621,8 +685,8 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] A native Metal scene renderer for Apple Silicon, including grass, target rings and GPU skinning (docs/graphics.md "Metal").
 - [x] Reduce Modern shadow, AO and MSAA work and separate GPU frame time from CPU waits on Metal.
 - [ ] Compare Metal output and frame times with Vulkan on a Mac, including Modern with one and three clients (docs/unknowns.md "Metal").
-- [ ] OpenGL: draw the characters as `rhi::Actors`. They are still skinned on the CPU (`PortableActors::draws`).
-  The shared shaders read storage buffers, which OpenGL 3.3 does not have.
+- [x] OpenGL: draw the zone, objects, particles and characters with Vulkan's shaders, lamp shadows included
+  (docs/graphics.md "OpenGL").
 - [ ] Compare the 21 recovered Dranik's Catacombs A banner placements and their lighting with a reference.
   - Open: heightmap lighting colour, glow maps in the classic look, moving-camera reflections with TAA.
 - [x] Experimental GPU zone colour draws, hierarchical depth culling and distance bands on single-sample prepass depth.
@@ -1004,7 +1068,7 @@ The lists below name only what is still missing (checked against the registered 
   - Done: the messages, pipes, tab host, the Linux helper, the window in both packs and the scripts' and plugins' tabs.
   - Open: the helper on macOS (app bundles), and checked on Windows and Linux arm64 (CI).
   - Open: Chromium's sandbox on Windows and macOS.
-- [x] **Scripts' and plugins' pages held tighter** (docs/browser.md "Rules", "Profiles", "Sizes"): a cookie store per add-on; frames and requests only on the allowed sites, never this computer or a private network; console lines and page messages bounded in bytes.
+- [x] **Scripts' and plugins' pages held tighter** (docs/browser.md "Rules", "Profiles", "Size limits"): a cookie store per add-on; frames and requests only on the allowed sites, never this computer or a private network; console lines and page messages bounded in bytes.
 - [ ] **Scripts' and plugins' pages, open.**
   - A public host name whose DNS answer is a private address is not refused (it would need the helper to check the address it connects to).
   - Whether CEF hands WebSocket handshakes to `OnBeforeResourceLoad` was not checked.
@@ -1269,7 +1333,7 @@ The lists below name only what is still missing (checked against the registered 
 
 ## Code health
 
-- [x] **Name each client's log by character and server** (docs/layout.md "logs/"). Named
+- [x] **Name each client's log by character and server** (docs/layout.md "The Hailstone folder", `logs/`). Named
   `<YYYYMMDD-HHMMSS>-<pid>-hailstone.log` until the character first enters the world, then
   `<YYYYMMDD-HHMMSS>-<pid>_<character>_<server>.log` with the start copied in (`log::switch_run_log`), so a run's
   files sit together; a second character or server in one run gets its own file, each naming the other; no locks

@@ -1528,7 +1528,7 @@ bool GameConnection::player_command(std::string_view h, const std::string& args)
         // PetitionWebWnd page; EQEmu has no such session but takes OP_Petition, which the original sends for
         // /guidehelp (Cmd_guidehelp_SendRequest @0x52b530). So the text goes as OP_Petition (Send_OP_Petition
         // @0x4dc890: at most 0x3ff characters) with that function's other line, 12325 "You petition, '%1'".
-        // docs/unknowns.md "Petition".
+        // docs/protocol/rof2-packets.md "Staff commands and support windows" (/guidehelp).
         if (args.empty()) {
             chat(ChatEvent::Kind::System, "Usage: /petition <text>");
             return true;

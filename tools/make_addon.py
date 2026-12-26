@@ -12,7 +12,8 @@ and is one folder for any platform (--dir: .NET assemblies and data), one for ea
 libraries too), or both; a plugin offers a slot with --hosts, and brings libraries of its own besides its one (a
 runtime it loads itself) in a folder named with --bundles. An animation pack is one folder for any platform, with
 each model's clips (<CODE>.glb, or <CODE>.hsglb sealed by hailstone_sign seal-pack, whose key goes in with
---pack-key) and manifests (<CODE>.ini) at the top. Upload everything in --out to a GitHub release of the add-on's repository: the client finds the manifest as the newest
+--pack-key) and manifests (<CODE>.ini) at the top. A scene (behind character select) is one folder for any platform,
+with scene.txt and the .glb and .dds files it names at the top. Upload everything in --out to a GitHub release of the add-on's repository: the client finds the manifest as the newest
 release's asset and the packages beside it.
 
 usage:
@@ -34,8 +35,10 @@ usage:
   build/hailstone_sign seal-pack pack.key animations/mypack sealed/mypack       (an animation pack, sealed)
   tools/make_addon.py --name mypack --kind animation --version 1.0.0 --pack-key pack.key \
       --dir sealed/mypack --out release/
+  tools/make_addon.py --name harbour --kind scene --version 1.0.0 --dir select-scenes/harbour --out release/
 
-Optional: --author, --description, --notes (the release's page), --min-client (the oldest Hailstone it needs), a
+Optional: --author, --title (the name players see, at most 60 bytes; --name stays the identity), --description,
+--notes (the release's page), --min-client (the oldest Hailstone it needs), a
 script's or plugin's --required-tlos and --suggested-tlos (left out: a warning, and the client shows them as unknown),
 and its --requires and --wants, once for each other add-on it needs or can use: NAME[:VERSION][@SOURCE], as
 --requires buffcore:1.2.0 or --wants mapmarks@owner/mapmarks (SOURCE only when the add-on index does not list it).
@@ -63,6 +66,8 @@ PACK_KEY = re.compile(r"^[0-9A-Fa-f]{64}$")
 NOTICES = {"LICENSE", "LICENSE.md", "NOTICE", "NOTICE.md", "README.md"}
 TLO_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 MAX_TLO_LIST = 8192  # core/addon_manifest.cpp
+MAX_TEXT = 200  # core/addon_manifest.cpp kMaxText: a line of shown text
+MAX_TITLE = 60  # core/addon_manifest.h kMaxAddonTitle
 CAPS = {"read", "commands", "target", "actions", "move", "chat", "events", "ui", "packets", "extend", "login", "net",
         "web", "all"}
 PROGRAMS = (".exe", ".dll", ".so", ".dylib", ".com", ".bat", ".cmd", ".ps1", ".sh", ".asi", ".flt", ".py", ".js",
@@ -224,6 +229,17 @@ def check(name, kind, files, platform, folder=None, bundles=()):
             sys.exit(f"{folder}: no clips (<CODE>.glb or <CODE>.hsglb)")
         return sealed
 
+    if kind == "scene":
+        # app/addon_install.cpp unpack_scene, which also loads the scene
+        if name.lower() in ("hailstone", "original"):
+            sys.exit(f"{name}: display.select_scene has its own meaning for it; pick another name")
+        for f in files:
+            if f not in NOTICES and not (f == "scene.txt" or re.fullmatch(r"[^/A-Z]+\.(glb|dds)", f)):
+                sys.exit(f"{f}: expected scene.txt, .glb and .dds files in lower case at the top, or a notice")
+        if "scene.txt" not in files:
+            sys.exit(f"{folder}: no scene.txt")
+        return
+
     if kind == "ui":
         packs, manifests = {}, set()
         paths = {}
@@ -369,9 +385,9 @@ def digest(path):
     return h.hexdigest()
 
 
-def one_line(text, what):
-    if any(ord(c) < 32 or ord(c) == 127 for c in text) or len(text.encode("utf-8")) > 200:
-        sys.exit(f"--{what}: one line of at most 200 bytes")
+def one_line(text, what, limit=MAX_TEXT):
+    if any(ord(c) < 32 or ord(c) == 127 for c in text) or len(text.encode("utf-8")) > limit:
+        sys.exit(f"--{what}: one line of at most {limit} bytes")
     return text
 
 
@@ -420,7 +436,7 @@ def argument_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True)
     ap.add_argument("--kind", required=True,
-                    choices=["script", "plugin", "tool", "upscaler", "ui", "hosted", "animation"])
+                    choices=["script", "plugin", "tool", "upscaler", "ui", "hosted", "animation", "scene"])
     ap.add_argument("--pack-key", help="an animation pack's key for its sealed files: 64 hex digits, or the file "
                     "hailstone_sign pack-key made")
     ap.add_argument("--version", required=True)
@@ -438,9 +454,11 @@ def argument_parser():
     ap.add_argument("--bundles", action="append", default=[],
                     help="a plugin's FOLDER=managed,native: a folder of its package holding libraries besides its own "
                          "(a runtime it loads itself), once for each")
-    ap.add_argument("--dir", help="a script's, UI package's or hosted add-on's folder for any platform")
+    ap.add_argument("--dir", help="a script's, UI package's, animation pack's, scene's or hosted add-on's folder for any platform")
     ap.add_argument("--platform", action="append", default=[], help="a plugin's, a tool's or an upscaler's PLATFORM=FOLDER, once for each")
     ap.add_argument("--author", default="")
+    ap.add_argument("--title", default="", help="the name players see beside the short name (at most 60 bytes); "
+                    "display only, --name stays the identity")
     ap.add_argument("--description", default="")
     ap.add_argument("--removal-reason", help="ask installed users to remove this add-on, with the given reason")
     ap.add_argument("--notes", default="", help="the release's page")
@@ -460,7 +478,7 @@ def main():
         if not VERSION.match(v):
             sys.exit(f"{v}: not a version (1.2.3, 1.2.3-beta.1)")
     caps = [c.strip().lower() for c in a.caps.replace(" ", ",").split(",") if c.strip() and c.strip() != "none"]
-    if a.kind in ("tool", "ui", "hosted", "animation"):
+    if a.kind in ("tool", "ui", "hosted", "animation", "scene"):
         if caps:
             sys.exit(f"--caps: a {a.kind} package asks for none")
     elif a.kind == "upscaler":
@@ -541,7 +559,7 @@ def main():
             sys.exit("--removal-reason: a reason is required")
 
     builds = []  # (platform, folder)
-    if a.kind in ("script", "ui", "animation"):
+    if a.kind in ("script", "ui", "animation", "scene"):
         if not a.dir or a.platform:
             sys.exit(f"a {a.kind} takes --dir (and no --platform)")
         builds.append(("any", a.dir))
@@ -574,6 +592,15 @@ def main():
         lines.append(f"min_client {a.min_client}")
     if a.author:
         lines.append(f"author {one_line(a.author, 'author')}")
+    title = a.title.strip()  # the client trims a record's text too: a blank title is none
+    if title:
+        if "##" in title:  # ImGui hides a label's text after "##", which would hide the short name shown beside it
+            sys.exit("--title: no '##' (ImGui would hide the short name after it)")
+        try:
+            title.encode("utf-8")  # a command line's bytes that are not UTF-8 come out as surrogates, which fail here
+        except UnicodeEncodeError:
+            sys.exit("--title: well-formed UTF-8 only")
+        lines.append(f"title {one_line(title, 'title', MAX_TITLE)}")
     if a.description:
         lines.append(f"description {one_line(a.description, 'description')}")
     if removal_reason is not None:

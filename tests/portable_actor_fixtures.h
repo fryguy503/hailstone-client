@@ -22,8 +22,9 @@ namespace hailstone::test::portable_actor_fixtures {
 using namespace hailstone::render;
 
 
-// A one-bone actor with an animated material. The absent bitmaps exercise the white fallback.
-inline std::shared_ptr<const assets::CharacterLibrary> library() {
+// A one-bone actor with an animated material, as global_chr.s3d's bytes. The absent bitmaps exercise the white
+// fallback.
+inline std::vector<std::byte> archive_bytes() {
     using namespace test::wld_fixtures;
     WldBuilder b;
     auto a = b.add(kBitmapName, b.str("A_SPRITE"), bitmap_name("a.bmp"));
@@ -52,7 +53,11 @@ inline std::shared_ptr<const assets::CharacterLibrary> library() {
     actor.le(std::uint32_t{0});
     actor.le(mesh_id);
     b.add(kActorDef, b.str("HUM_ACTORDEF"), actor);
-    auto bytes = test::pfs_fixtures::make_pfs({{"global_chr.wld", b.build()}});
+    return test::pfs_fixtures::make_pfs({{"global_chr.wld", b.build()}});
+}
+
+inline std::shared_ptr<const assets::CharacterLibrary> library() {
+    auto bytes = archive_bytes();
     auto archive = std::make_shared<assets::CharacterArchive>();
     archive->archive = std::make_shared<assets::PfsArchive>(
         assets::PfsArchive::from_memory(std::move(bytes), "global_chr.s3d"));

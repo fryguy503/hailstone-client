@@ -138,3 +138,32 @@ TEST_CASE("addon_dependency_gate: a hosted add-on's host and requires, asked wit
     run.names.insert("e3");
     CHECK(gate.running_version("e3", run.fn()) == "1.0.0");
 }
+
+TEST_CASE("addon_dependency_gate: a requirement the player switched off says so; a running copy still counts") {
+    // buffcore is switched off as a plugin: what needs it waits, and says why rather than "not running".
+    const AddonOffTest off = [](AddonKind kind, std::string_view n) {
+        return kind == AddonKind::Plugin && iequals(n, "buffcore");
+    };
+    AddonDependencyGate gate;
+    gate.set_installed({addon("app", "1.0.0", {"buffcore 1.2.0"}),
+                        addon("buffcore", "1.3.0", {}, {}, AddonKind::Plugin)},
+                       off);
+    const std::string why = "needs buffcore, which is switched off in Add-ons";
+    Running run;
+    CHECK(gate.blocked("app", run.fn()) == why);
+    REQUIRE(gate.waiting().size() == 1);
+    CHECK(gate.waiting()[0].second == why);
+
+    // Another run of buffcore (a server's own copy, or one put in by hand) runs and counts.
+    Running copy;
+    copy.names = {"buffcore"};
+    CHECK(gate.blocked("app", copy.fn()).empty());
+
+    // Running, and then its requirement is switched off: orphaned, with the same reason.
+    Running app_only;
+    app_only.names = {"app"};
+    const auto orphans = gate.orphaned(app_only.fn());
+    REQUIRE(orphans.size() == 1);
+    CHECK(orphans[0].first == "app");
+    CHECK(orphans[0].second == why);
+}

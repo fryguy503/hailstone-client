@@ -184,11 +184,12 @@ struct ActorPipelines {
 
     // The sun's cascades: depth alone, into the atlas (Pipelines::create_modern's casters' format), no bias (as this
     // module's own casters; Vulkan's actor shadows take its cascades' slope bias).
-    ID3D12PipelineState* ensure_shadow(ID3D12Device* device) {
+    ID3D12PipelineState* ensure_shadow(ID3D12Device* device, DXGI_FORMAT sun_depth) {
         if (shadow) return shadow.Get();
         create(device);
         auto desc = descriptor(root.Get(), code(dxbc_actor_shadow_vs), code(dxbc_actor_shadow_ps));
         desc.NumRenderTargets = 0;
+        desc.DSVFormat = sun_depth;
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&shadow)), "create actor shadow pipeline");
         return shadow.Get();
     }

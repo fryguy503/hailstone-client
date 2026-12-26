@@ -1,7 +1,9 @@
 // Included by backend.cpp after the common pipeline and target definitions.
-// These arrays come from the same GLSL as the Vulkan passes; post as its HAILSTONE_SHAFT_MARCH variant.
+// These arrays come from the same GLSL as the Vulkan passes.
 #include "dx12/ao.h"
 #include "dx12/post.h"
+#include "dx12/sky_cover.h"
+#include "dx12/sun_shafts.h"
 #include "dx12/rhi_reverse.h"
 #include "dx12/rhi_reverse_ms.h"
 #include "dx12/hud_cache.h"
@@ -32,6 +34,7 @@ enum PostImage : UINT {
     RingDepth, // the world's depth before the characters, for the target rings (ring_pipelines.inc)
     ZoneDepth, // the opaque scene's depth as reverse Z, for the zone's water (zone_passes.inc)
     ZoneLight, // the zone's light pass's light (rhi::Zone::light, zone_passes.inc), made when a frame draws it
+    SkyCover, Shafts, // the sun shafts, a quarter of the scene's size (render::shafts_side)
     ImageCount
 };
 enum PostShader : UINT {
@@ -39,6 +42,7 @@ enum PostShader : UINT {
     WeightLow, WeightMedium, WeightHigh, WeightUltra,
     DepthCopy, DepthCopyMs, Ambient, Prep, Final,
     HudComposite, // the kept HUD laid over the window (hud_cache.frag, rhi::Hud)
+    CoverPass, ShaftsPass, // the sun shafts' two passes
     ShaderCount
 };
 
@@ -61,27 +65,28 @@ struct PostPipelines {
 
     void create(ID3D12Device* device) {
         if (root) return;
-        D3D12_DESCRIPTOR_RANGE ranges[4]{};
-        D3D12_ROOT_PARAMETER params[5]{};
+        D3D12_DESCRIPTOR_RANGE ranges[5]{};
+        D3D12_ROOT_PARAMETER params[6]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, 32};
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_STATIC_SAMPLER_DESC samplers[4]{};
-        for (UINT i = 0; i < 4; ++i) {
-            ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i, 0, 0};
+        D3D12_STATIC_SAMPLER_DESC samplers[5]{};
+        for (UINT i = 0; i < 5; ++i) {
+            const UINT binding = i < 4 ? i : 6; // post.frag's shafts_map
+            ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, binding, 0, 0};
             auto& p = params[i + 1];
             p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             p.DescriptorTable = {1, &ranges[i]};
             p.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
             auto& s = samplers[i];
-            s.ShaderRegister = i;
+            s.ShaderRegister = binding;
             s.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
             s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
             s.MaxAnisotropy = 1;
             s.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
             s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_ROOT_SIGNATURE_DESC signature{5, params, 4, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        D3D12_ROOT_SIGNATURE_DESC signature{6, params, 5, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         ComPtr<ID3DBlob> blob;
         check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
               "serialize post signature");
@@ -112,7 +117,9 @@ struct PostPipelines {
             {dxbc_ao, sizeof(dxbc_ao)},
             {dxbc_temporal_camera, sizeof(dxbc_temporal_camera)},
             {dxbc_post, sizeof(dxbc_post)},
-            {dxbc_hud_cache, sizeof(dxbc_hud_cache)}
+            {dxbc_hud_cache, sizeof(dxbc_hud_cache)},
+            {dxbc_sky_cover, sizeof(dxbc_sky_cover)},
+            {dxbc_sun_shafts, sizeof(dxbc_sun_shafts)}
         };
         static_assert(std::size(bytecode) == ShaderCount);
         auto desc = base.descriptor(code(dxbc_screen_vs));
@@ -123,6 +130,8 @@ struct PostPipelines {
         desc.RTVFormats[0] = shader <= Resolve || shader == Prep ? kHdr : kColor;
         if (shader == Ambient) desc.RTVFormats[0] = DXGI_FORMAT_R32_UINT;
         if (shader == DepthCopy || shader == DepthCopyMs) desc.RTVFormats[0] = DXGI_FORMAT_R32_FLOAT;
+        if (shader == CoverPass) desc.RTVFormats[0] = DXGI_FORMAT_R8_UNORM;
+        if (shader == ShaftsPass) desc.RTVFormats[0] = DXGI_FORMAT_R16_FLOAT;
         if (shader == Up) {
             auto& color = desc.BlendState.RenderTarget[0];
             color.BlendEnable = TRUE;
@@ -141,7 +150,8 @@ struct PostPipelines {
 
     template<class Constants>
     void draw(ID3D12GraphicsCommandList* cmd, UINT shader, Rtv destination, UINT width, UINT height,
-              const Constants& push, Srv source, Srv second = {}, Srv third = {}, Srv fourth = {}) const {
+              const Constants& push, Srv source, Srv second = {}, Srv third = {}, Srv fourth = {},
+              Srv fifth = {}) const {
         static_assert(sizeof(push) <= 128 && sizeof(push) % 4 == 0);
         const D3D12_VIEWPORT view{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
         const D3D12_RECT full{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
@@ -157,6 +167,7 @@ struct PostPipelines {
         cmd->SetGraphicsRootDescriptorTable(2, second.ptr ? second : source);
         cmd->SetGraphicsRootDescriptorTable(3, third.ptr ? third : source);
         cmd->SetGraphicsRootDescriptorTable(4, fourth.ptr ? fourth : source);
+        cmd->SetGraphicsRootDescriptorTable(5, fifth.ptr ? fifth : source);
         cmd->DrawInstanced(3, 1, 0, 0);
     }
 };

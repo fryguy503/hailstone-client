@@ -2229,6 +2229,47 @@ std::optional<fs::path> ScriptHost::Impl::resolve(const std::string& name) const
     return std::nullopt;
 }
 
+namespace {
+// The part of `file` under `folder`, read lexically (the entries resolve() returns are spelled from the folders), or
+// empty when it is not under it.
+fs::path under_folder(const fs::path& folder, const fs::path& file) {
+    const fs::path rel = file.lexically_normal().lexically_relative(folder.lexically_normal());
+    if (rel.empty() || rel == "." || *rel.begin() == "..") return {};
+    return rel;
+}
+} // namespace
+
+bool ScriptHost::Impl::in_server(const fs::path& file) const {
+    return !server_dir.empty() && !under_folder(server_dir, file).empty();
+}
+
+std::string ScriptHost::Impl::switch_name(const fs::path& file) const {
+    for (const auto& d : dirs()) {
+        const fs::path rel = under_folder(d, file);
+        if (rel.empty()) continue;
+        std::string name = path_utf8(*rel.begin());
+        if (name.size() > 4 && iequals(std::string_view(name).substr(name.size() - 4), ".lua")) name.resize(name.size() - 4);
+        return lower(name);
+    }
+    return {};
+}
+
+bool ScriptHost::Impl::switched_off(const fs::path& file) const {
+    if (!addon_off || in_server(file)) return false;
+    const std::string name = switch_name(file);
+    if (name.empty() || std::any_of(managed.begin(), managed.end(), [&](const ManagedScript& a) { return iequals(a.name, name); }))
+        return false;
+    return addon_off(AddonKind::Script, name);
+}
+
+bool ScriptHost::Impl::managed_disabled(const fs::path& file) const {
+    if (in_server(file)) return false;
+    const std::string name = switch_name(file);
+    return !name.empty() && std::any_of(managed.begin(), managed.end(), [&](const ManagedScript& a) {
+        return !a.enabled && iequals(a.name, name);
+    });
+}
+
 void Script::close() {
     if (closing) return; // closed already (reap() during a walk), or closing now: once only
     closing = true;
@@ -2486,8 +2527,12 @@ bool ScriptHost::run_file(const std::string& name, const std::vector<std::string
     }
     // Activation follows the installed file, not its spelling in /lua run. Paths such as addon/init.lua,
     // dotted aliases and in-folder links must never bypass disabled state or create a second owner of its UI.
-    if (managed && (!managed->enabled || !managed->verified || hash != managed->hash))
-        return refuse(key + ": the installed add-on is disabled or its installed files do not verify");
+    // The player's switch comes first, so an off add-on says so whatever else is wrong with its files. An autoload one
+    // is judged by its `enabled`; any other by its switch. Both judge the resolved file, so an alias is the same add-on.
+    if ((managed && !managed->enabled) || m.held_off(*entry))
+        return refuse(key + " may not run: " + std::string(kAddonSwitchedOffWhy));
+    if (managed && (!managed->verified || hash != managed->hash))
+        return refuse(key + ": the installed add-on's files do not verify");
     if (managed && key != managed->name)
         return refuse(key + ": use the installed add-on's name " + managed->name);
     if (!m.env.policy) return refuse("scripts are off");
@@ -2917,7 +2962,9 @@ void ScriptHost::policy_changed(const std::vector<std::string>& autoload, bool z
                 s.tlo_caller.reset();
             }
         }
-        if (caps == 0) {
+        if (m.held_off(s.entry)) {
+            m.end(s, "stopped: " + std::string(kAddonSwitchedOffWhy), zone_policy);
+        } else if (caps == 0) {
             m.end(s, "stopped: it may not run here", zone_policy);
         } else if (caps != s.caps) {
             s.caps = caps;
@@ -3044,6 +3091,19 @@ void ScriptHost::set_managed_addons(std::vector<ManagedScript> addons) {
     m.start_managed();
 }
 
+void ScriptHost::set_addon_switches(AddonOffTest off) {
+    Impl& m = *impl_;
+    m.addon_off = std::move(off);
+    m.ready_inputs.reset(); // the answer of check_required_addons is worked out again
+    // A running script the player just switched off stops now. Switching one on starts nothing: it may run, and the
+    // autorun list and scripts.autoload still say when (policy_changed).
+    for (auto& sp : m.scripts) {
+        Script& s = *sp;
+        if (!s.stop_requested && m.held_off(s.entry)) m.end(s, "stopped: " + std::string(kAddonSwitchedOffWhy));
+    }
+    m.reap();
+}
+
 bool ScriptHost::required_addons_ready(std::string* problem) const {
     if (problem) problem->clear();
     Impl& m = *impl_;
@@ -3086,6 +3146,9 @@ bool ScriptHost::Impl::check_required_addons(std::string* problem) const {
         const Script* s = m.find(entry.first);
         if (s && s->hash != entry.second)
             return fail(who + " is shadowed by a different script");
+        // Switched off by the player: it does not start, and says why rather than "did not remain running".
+        const auto file = m.resolve(entry.first);
+        if (file && m.held_off(*file)) return fail(who + " is switched off in Add-ons");
         if (!s || s->stop_requested)
             return fail(who + " did not remain running");
         if (s->status != Script::Status::Running)
@@ -3098,8 +3161,10 @@ bool ScriptHost::Impl::check_required_addons(std::string* problem) const {
 void ScriptHost::Impl::start_allowed(const std::vector<std::string>& names, bool zone_policy) {
     if (!env.policy || !env.policy->received()) return;
     for (const auto& name : names) {
+        // (A script the player switched off is not started, and not reported at each zone-in either.)
         if (name.empty() || self->running(name)) continue;
         auto entry = resolve(lower(name));
+        if (entry && held_off(*entry)) continue;
         auto text = entry ? read_file(*entry) : std::nullopt;
         if (text && env.policy->caps(plugin::FileKind::Script, sha256(*text), name) != 0)
             self->run_file(name, {}, nullptr, zone_policy);
@@ -3178,7 +3243,10 @@ std::vector<ScriptHost::Found> ScriptHost::found_from(const std::vector<Listed>&
         f.name = l.name;
         f.entry = l.entry;
         f.server = l.server;
-        if (!m.env.policy) {
+        f.off = m.held_off(l.entry);
+        if (f.off) {
+            f.why = std::string(kAddonSwitchedOffWhy);
+        } else if (!m.env.policy) {
             f.why = "scripts are off";
         } else if (l.hash) {
             f.caps = m.env.policy->caps(plugin::FileKind::Script, *l.hash, l.name);

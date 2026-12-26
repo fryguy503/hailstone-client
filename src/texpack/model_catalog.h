@@ -1,7 +1,7 @@
 #pragma once
 
-// The image models the texture studio can use (docs/texstudio.md "Models"): ncnn models, each a <id>.param and
-// <id>.bin with an optional <id>.ini beside them saying what it is:
+// The image models the texture studio can use (hailstone-texstudio's README, "Models"): ncnn models, each a
+// <id>.param and <id>.bin with an optional <id>.ini beside them saying what it is:
 //
 //   title=PBRify SPAN 4x
 //   kind=color          color (an upscaler), normal or rough (1x maps made from the colour)

@@ -253,6 +253,18 @@ TEST_CASE("Quick Play: saved names must identify a single world, even after INI 
     CHECK(app::saved_character_world(servers, "World=One") == nullptr);
 }
 
+TEST_CASE("launcher login: an automatic character uses the listed spelling, ignoring case") {
+    const std::vector<std::string> listed{"Joe", "Anna"};
+    CHECK(app::listed_character(listed, "Joe") == "Joe");
+    CHECK(app::listed_character(listed, "joe") == "Joe");
+    CHECK(app::listed_character(listed, "ANNA") == "Anna");
+    CHECK(app::listed_character(listed, "Jo").empty());
+    CHECK(app::listed_character(listed, "Joey").empty());
+    CHECK(app::listed_character(listed, "").empty());
+    const std::vector<std::string> empty;
+    CHECK(app::listed_character(empty, "Joe").empty());
+}
+
 TEST_CASE("launcher login: world selection is exact, unique and includes locked worlds for server admission") {
     std::vector<net::ServerInfo> servers(2);
     servers[0].id = 7;
@@ -269,4 +281,53 @@ TEST_CASE("launcher login: world selection is exact, unique and includes locked 
     CHECK(app::launcher_world(servers, "Chosen World") == nullptr);
     servers[0].id = 42;
     CHECK(app::launcher_world(servers, "42") == nullptr);
+}
+
+TEST_CASE("Play on the login screen: the loading screen stands in until a question or a message, or the world") {
+    app::PlayLoadingState empty;
+    CHECK_FALSE(app::play_loading_screen(empty));
+    app::PlayLoadingState state;
+    state.option = true;
+    state.launching = true;
+    state.login_running = true;
+    state.on_login = true;
+    CHECK(app::play_loading_screen(state)); // connecting, logging in and asking the server list on the login screen
+    state.on_login = false;
+    state.on_servers = true;
+    CHECK(app::play_loading_screen(state)); // asking the world on the server select
+
+    // The option off, or Play did not start this login: the screens stay as they were.
+    state.option = false;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.option = true;
+    state.launching = false;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.launching = true;
+
+    // A failed login is back at the login screen with no login running (its error is shown there).
+    state.login_running = false;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.login_running = true;
+
+    // The kick question and the world missing or refused are shown instead.
+    state.kick_offered = true;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.kick_offered = false;
+    state.world_missing = true;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.world_missing = false;
+    state.refused = true;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.refused = false;
+    CHECK(app::play_loading_screen(state));
+
+    // The world accepted: the loading screen is the client's own now, and any other screen shows itself.
+    state.on_servers = false;
+    CHECK_FALSE(app::play_loading_screen(state));
+    state.on_login = true;
+    state.on_servers = false;
+    CHECK(app::play_loading_screen(state));
+    state.on_login = false;
+    state.on_servers = false;
+    CHECK_FALSE(app::play_loading_screen(state));
 }

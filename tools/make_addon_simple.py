@@ -41,7 +41,7 @@ from make_addon import MANIFEST, NAME, argument_parser
 
 # The kinds installed from their "any" package; the others from this machine's (core/update_manifest.cpp
 # update_platform, tools/addon_install_local.cpp).
-PORTABLE = ("script", "ui", "animation")
+PORTABLE = ("script", "ui", "animation", "scene")
 
 
 def this_platform():
@@ -73,7 +73,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
     ap.add_argument("--name", required=True, help="the add-on's name")
-    ap.add_argument("--kind", required=True, help="script, plugin, tool, upscaler, ui, hosted or animation")
+    ap.add_argument("--kind", required=True, help="script, plugin, tool, upscaler, ui, hosted, animation or scene")
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", help="made here: release/ (emptied first), the zips and the manifest "
                     "(default: hailstone-release/<name> in the home folder)")

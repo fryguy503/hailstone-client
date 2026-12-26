@@ -42,6 +42,33 @@
 // The Scene block's copy in a slot: constant buffers start at multiples of 256 bytes.
 constexpr UINT kZoneSceneStride = (Zone::kMaxSceneBytes + 255) & ~255u;
 
+#ifdef HAILSTONE_ZONE_DXIL
+// Built with DXC (cmake/D3D12Shaders.cmake): the zone's shaders are DXIL at shader model 6.0. Why this device cannot
+// draw them, or null. Asked when the device is made, as a pipeline would refuse them only at the zone's first draw:
+// a device without shader model 6.0, or a shader without the validator's signature (its container's hash all zero, a
+// DXC that had no validator beside it), which Direct3D 12 does not take.
+inline const char* zone_dxil_refusal(ID3D12Device* device) {
+    D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_0};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) ||
+        model.HighestShaderModel < D3D_SHADER_MODEL_6_0)
+        return "the zone's shaders need shader model 6.0, which this device does not have";
+    const D3D12_SHADER_BYTECODE shaders[] = {
+        code(dxbc_zone_vs), code(dxbc_zone_shadow_vs), code(dxbc_zone_point_vs), code(dxbc_zone_point_ps),
+        code(dxbc_zone_mirror_vs), code(dxbc_zone_shadow_ps), code(dxbc_zone_mirror_ps), code(dxbc_zone_opaque1),
+        code(dxbc_zone_opaque2), code(dxbc_zone_opaque4), code(dxbc_zone_blended1), code(dxbc_zone_blended2),
+        code(dxbc_zone_blended4), code(dxbc_zone_additive1), code(dxbc_zone_additive2), code(dxbc_zone_additive4),
+        code(dxbc_zone_depth1), code(dxbc_zone_depth2), code(dxbc_zone_depth4), code(dxbc_zone_light1),
+        code(dxbc_zone_fetched1)};
+    for (const auto& s : shaders) {
+        // The container: "DXBC", then its 16-byte hash.
+        const auto* bytes = static_cast<const BYTE*>(s.pShaderBytecode);
+        if (s.BytecodeLength < 20 || std::all_of(bytes + 4, bytes + 20, [](BYTE b) { return b == 0; }))
+            return "the zone's shaders are not signed (DXC without its validator, dxil.dll, beside it)";
+    }
+    return nullptr;
+}
+#endif
+
 struct ZonePipelines {
     // The root parameters, in order.
     enum : UINT { Push, Scene, Images, Grid, Copies, Shade, Parameters };
@@ -232,11 +259,12 @@ struct ZonePipelines {
     }
 
     // The sun's cascades: depth alone into the atlas, as the characters' casters.
-    ID3D12PipelineState* ensure_shadow(ID3D12Device* device) {
+    ID3D12PipelineState* ensure_shadow(ID3D12Device* device, DXGI_FORMAT sun_depth) {
         if (shadow) return shadow.Get();
         create(device);
         auto desc = descriptor(root.Get(), code(dxbc_zone_shadow_vs), code(dxbc_zone_shadow_ps));
         desc.NumRenderTargets = 0;
+        desc.DSVFormat = sun_depth;
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&shadow)), "create zone shadow pipeline");
         return shadow.Get();
     }

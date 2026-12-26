@@ -23,6 +23,7 @@ ZonePush zone_push(const ZoneDraw& d, std::uint32_t flags, std::uint64_t time_ms
     pc.tex = {animated_texture_slot(d.frame_slots, 0, time_ms, d.frame_delay_ms), d.extra_slots[0], d.extra_slots[1],
               d.extra_slots[2]};
     // The heightmap tiles bind their third detail map in slot 4.
+    if (!relief) flags &= ~zone_surface::kClassicRelief;
     pc.tex2 = {d.extra_slots[3], d.mode, flags, d.maps};
     pc.params = glm::vec4(d.alpha_ref, d.opacity, d.param_z, static_cast<float>(relief ? d.height_slot : 0u));
     pc.slide = d.slide;

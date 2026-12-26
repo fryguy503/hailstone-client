@@ -238,6 +238,23 @@ TEST_CASE("addon_install: an animation pack installs into animations/, its key k
     REQUIRE(keys.size() == 1);
     CHECK(keys[0].first == folder);
     CHECK(keys[0].second == *parsed->pack_key);
+    // Switched off: no key, the switch kept over an update, and the key back when switched on.
+    REQUIRE(set_addon_enabled(dir.path(), "moves", false));
+    CHECK(installed_animation_pack_keys(dir.path()).empty());
+    // The package is unpacked again: an apply moves the staged files into place, so each apply needs its own.
+    files = unpack(dir.path(), *parsed,
+                   {{"DAM.hsglb", "sealed"}, {"DAM.ini", "[L01]\ndefault -> L01\n"}, {"DAF.glb", "plain"},
+                    {"pack.ini", "title Moves\n"}, {"LICENSE", "fixture licence"}},
+                   &why);
+    REQUIRE_MESSAGE(files, why);
+    installed = record(*parsed, *files);
+    installed.caps = 0;
+    installed.pack_key = parsed->pack_key;
+    REQUIRE_MESSAGE(apply_addon(dir.path(), installed, &why), why);
+    CHECK_FALSE(addon_enabled(read_installed_addons(dir.path()).front()));
+    CHECK(installed_animation_pack_keys(dir.path()).empty());
+    REQUIRE(set_addon_enabled(dir.path(), "moves", true));
+    CHECK(installed_animation_pack_keys(dir.path()).size() == 1);
     CHECK(addon_owns_folder(dir.path(), "animations/moves"));
     CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Animation, "moves").empty());
     REQUIRE_MESSAGE(remove_addon(dir.path(), "moves", &why), why);
@@ -246,6 +263,63 @@ TEST_CASE("addon_install: an animation pack installs into animations/, its key k
     // A pack the player put in animations/ by hand keeps its name.
     put_file(dir.path() / "animations/mine/DAM.glb", "plain");
     CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Animation, "mine").empty());
+}
+
+TEST_CASE("addon_install: a scene installs into select-scenes/ once it loads, and what its package may not hold") {
+    test::ScratchDir dir("addon_scene");
+    const auto manifest = [](const std::string& name) {
+        auto m = parse_addon_manifest("hailstone-addon 1\nname " + name + "\nkind scene\nversion 1.0.0\npackage any 1 " +
+                                      std::string(64, '0') + " p.zip\n");
+        REQUIRE(m);
+        return *m;
+    };
+    // The scene that ships, as an add-on's.
+    std::map<std::string, std::string> files;
+    for (const auto& e : fs::directory_iterator(fs::path(HAILSTONE_SOURCE_DIR) / "scenes/select"))
+        files[e.path().filename().string()] = read_file(e.path());
+    REQUIRE(files.contains("scene.txt"));
+    files["LICENSE"] = "fixture licence";
+    const auto m = manifest("Harbour");
+    std::string why;
+    auto unpacked = unpack(dir.path(), m, files, &why);
+    REQUIRE_MESSAGE(unpacked, why);
+    auto installed = record(m, *unpacked);
+    installed.caps = 0;
+    REQUIRE_MESSAGE(apply_addon(dir.path(), installed, &why), why);
+    CHECK(fs::is_regular_file(dir.path() / "select-scenes/Harbour/scene.txt"));
+    const auto registry = read_addon_registry(dir.path());
+    REQUIRE(registry.addons.size() == 1);
+    CHECK(registry.addons.front().kind == AddonKind::Scene);
+    CHECK(addon_owns_folder(dir.path(), "select-scenes/Harbour"));
+    CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Scene, "harbour").empty());
+    CHECK_FALSE(addon_name_taken(dir.path(), {}, AddonKind::Scene, "Original").empty()); // the setting's own word
+    CHECK(addon_name_taken(dir.path(), {}, AddonKind::Scene, "crypt").empty());
+    REQUIRE_MESSAGE(remove_addon(dir.path(), "Harbour", &why), why);
+    CHECK_FALSE(fs::exists(dir.path() / "select-scenes/Harbour"));
+
+    const auto refused = [&](auto change) {
+        auto bad = files;
+        change(bad);
+        why.clear();
+        CHECK_FALSE(unpack(dir.path(), m, bad, &why));
+        CHECK_FALSE(why.empty());
+        CHECK_FALSE(fs::exists(dir.path() / "addons/new/Harbour"));
+    };
+    std::string texture, model;
+    for (const auto& [name, data] : files) {
+        if (name.ends_with(".dds")) texture = name;
+        if (name.ends_with(".glb")) model = name;
+    }
+    refused([](auto& f) { f.erase("scene.txt"); });
+    refused([](auto& f) { f["scene.txt"] = "scene\n"; });
+    refused([](auto& f) { f["init.lua"] = "return 1"; });
+    refused([](auto& f) { f["run.exe"] = "program"; });
+    refused([](auto& f) { f["more/rock.glb"] = "x"; });
+    refused([](auto& f) { f["Rock.glb"] = "x"; });
+    refused([&](auto& f) { f.erase(model); });
+    refused([&](auto& f) { f[model] = "not a model"; });
+    refused([&](auto& f) { f.erase(texture); });
+    refused([&](auto& f) { f[texture] = "not a texture"; });
 }
 
 TEST_CASE("addon_install: what an animation pack's package may not hold") {
@@ -757,6 +831,21 @@ TEST_CASE("addon_install: rollback restores a player's file from its permanent b
     CHECK(read_file(folder / "settings.lua") == "mine");
 }
 
+TEST_CASE("addon_install: a title in installed.txt that the title rules refuse is left out, the record still reads") {
+    test::ScratchDir dir("addon_registry_title");
+    InstalledAddon a;
+    a.name = "autoloot";
+    a.source = "owner/autoloot";
+    a.version = "1.0.0";
+    a.caps = plugin::kCapRead;
+    a.title = "Loot \xc3"; // a lone lead byte: not well-formed UTF-8
+    REQUIRE(write_installed_addons(dir.path(), {a}));
+    auto back = read_installed_addons(dir.path());
+    REQUIRE(back.size() == 1);
+    CHECK(back[0].name == "autoloot");
+    CHECK(back[0].title.empty());
+}
+
 TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken from its backup or refused") {
     test::ScratchDir dir("addon_registry");
     InstalledAddon a;
@@ -769,6 +858,7 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     a.auto_update = true;
     a.author = "Some One";
     a.description = "Draws a hud.";
+    a.title = "Hud of Hailstone";
     a.notes = "https://github.com/owner/repo/releases/tag/v2";
     a.required_tlos = std::vector<std::string>{"Me", "Target"};
     a.suggested_tlos = std::vector<std::string>{};
@@ -792,6 +882,8 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     CHECK(back[0].auto_update);
     CHECK(back[0].author == a.author);
     CHECK(back[0].description == a.description);
+    CHECK(back[0].title == a.title);
+    CHECK(back[1].title.empty()); // a record with no title reads back with none
     CHECK(back[0].notes == a.notes);
     CHECK(back[0].required_tlos == a.required_tlos);
     CHECK(back[0].suggested_tlos == a.suggested_tlos);
@@ -867,6 +959,29 @@ TEST_CASE("addon_install: installed.txt reads back, a damaged record is taken fr
     CHECK_FALSE(r.unreadable[1].kind);
     CHECK_FALSE(write_installed_addons(dir.path(), {}));
     CHECK(read_installed_addons(dir.path()).empty());
+}
+
+TEST_CASE("addon_install: an update keeps an ordinary add-on's switch, and a fresh install drops a stale manual line of its name") {
+    test::ScratchDir dir("addon_install_switch");
+    REQUIRE(set_manual_addon_enabled(dir.path(), AddonKind::Script, "Sw", false));
+    install_script(dir.path(), "Sw", "1.0.0", {{"init.lua", "print('one')\n"}});
+    auto all = read_installed_addons(dir.path());
+    REQUIRE(all.size() == 1);
+    CHECK(addon_enabled(all[0])); // the stale line does not switch the new one off
+    CHECK_FALSE(addon_switches(dir.path(), all).off(AddonKind::Script, "Sw"));
+
+    REQUIRE(set_addon_enabled(dir.path(), "Sw", false));
+    install_script(dir.path(), "Sw", "1.1.0", {{"init.lua", "print('two')\n"}});
+    all = read_installed_addons(dir.path());
+    REQUIRE(all.size() == 1);
+    CHECK(all[0].version == "1.1.0");
+    CHECK_FALSE(addon_enabled(all[0])); // the update keeps the player's switch
+
+    // The fresh install dropped the stale line itself (addon_switches would skip it while the add-on is installed
+    // anyway), so it stays gone once the add-on is removed.
+    std::string error;
+    REQUIRE(remove_addon(dir.path(), "Sw", &error));
+    CHECK_FALSE(addon_switches(dir.path(), {}).off(AddonKind::Script, "Sw"));
 }
 
 TEST_CASE("addon_install: names that are taken") {

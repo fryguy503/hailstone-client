@@ -7,7 +7,8 @@
 
 namespace hailstone::app {
 
-void AddonDependencyGate::set_installed(const std::vector<InstalledAddon>& addons) {
+void AddonDependencyGate::set_installed(const std::vector<InstalledAddon>& addons, AddonOffTest off) {
+    off_ = std::move(off);
     entries_.clear();
     for (const auto& a : addons) {
         // Tools, upscalers and UI packs neither run as scripts or plugins nor name dependencies. A hosted add-on runs in
@@ -39,7 +40,12 @@ std::optional<AddonUnmet> AddonDependencyGate::unmet(const Entry& e, const Runni
         if (!dep.required) continue;
         if (iequals(dep.name, e.name)) return AddonUnmet{dep, AddonDependencyProblem::Cycle};
         // Not running says it all: a copy put in by hand is in no record, so "not installed" could be wrong.
-        if (!running(dep.name)) return AddonUnmet{dep, AddonDependencyProblem::NotRunning};
+        if (!running(dep.name)) {
+            // Switched off by the player: the same name as a script, plugin or hosted add-on says why it does not run.
+            const bool off = off_ && (off_(AddonKind::Script, dep.name) || off_(AddonKind::Plugin, dep.name) ||
+                                      off_(AddonKind::Hosted, dep.name));
+            return AddonUnmet{dep, off ? AddonDependencyProblem::SwitchedOff : AddonDependencyProblem::NotRunning};
+        }
         if (dep.min_version) {
             const Entry* d = find(dep.name);
             if (!d || !d->version || compare_versions(*d->version, *dep.min_version) < 0)

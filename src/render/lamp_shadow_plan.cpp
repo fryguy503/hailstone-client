@@ -40,15 +40,16 @@ void LampShadowPlan::plan(PointShadows& shadows, std::uint32_t slots, std::uint3
     }
     shadows.sync(slots, lamp_map_number(size_, epoch));
     shadows.set_dynamic(moving_lights, camera);
-    // As plan_point_shadows and draw_point_shadows: the new lights' cubes, then a cube whose cutouts changed.
+    // As plan_point_shadows and draw_point_shadows: a new light's cube, else one whose cutouts changed, one cube under
+    // way at a time, its faces a couple a frame (next_cube_faces).
     const std::vector<std::uint32_t> builds = shadows.update(lights, camera, dt, sky);
-    std::vector<std::uint32_t> drawn = builds;
-    if (const auto refresh = shadows.cutout_refresh(texture_ms, builds.size())) drawn.push_back(*refresh);
-    for (const std::uint32_t slot : drawn) {
-        const auto& s = shadows.slots()[slot];
-        if (s.light < 0 || static_cast<std::size_t>(s.light) >= lights.size()) continue;
-        const auto& l = lights[static_cast<std::size_t>(s.light)];
-        cubes_.push_back({slot, l.position, l.radius});
+    shadows.cutout_refresh(texture_ms, builds.size());
+    if (const auto faces = shadows.next_cube_faces(texture_ms)) {
+        const auto& s = shadows.slots()[faces->slot];
+        if (s.light >= 0 && static_cast<std::size_t>(s.light) < lights.size()) {
+            const auto& l = lights[static_cast<std::size_t>(s.light)];
+            cubes_.push_back({faces->slot, l.position, l.radius, faces->first_face, faces->count, faces->refresh});
+        }
     }
     // As apply_point_shadows: a cache with movers in its light's reach (or the zone's animated chunks) goes live.
     for (std::uint32_t i = 0; i < shadows.slot_count(); ++i) {
@@ -93,12 +94,13 @@ void LampShadowPlan::read_back(PointShadows& shadows, std::uint64_t tag, std::ui
     shadows.set_occluder(tag, point_shadow_occluder(std::as_bytes(texels), size, true));
 }
 
-void LampShadowPlan::built(PointShadows& shadows, std::uint64_t texture_ms,
-                           std::span<const std::vector<ShadowCutout>> cutouts,
+void LampShadowPlan::built(PointShadows& shadows, std::span<const std::vector<ShadowCutout>> cutouts,
                            std::span<const std::vector<PointShadowChunk>> moving) {
+    // The cube's start gave its clock (next_cube_faces); this frame's reach its cutouts and moving chunks, as
+    // draw_point_shadows takes the last frame's.
     for (std::size_t i = 0; i < cubes_.size(); ++i)
-        shadows.mark_built(
-            cubes_[i].slot, texture_ms,
+        shadows.finish_cube_faces(
+            cubes_[i].face_count,
             i < cutouts.size() ? std::span<const ShadowCutout>(cutouts[i]) : std::span<const ShadowCutout>{},
             i < moving.size() ? std::span<const PointShadowChunk>(moving[i]) : std::span<const PointShadowChunk>{});
     cubes_.clear();

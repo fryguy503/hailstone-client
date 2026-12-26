@@ -23,6 +23,18 @@ layout(location = 0) out vec4 o_color;
 #include "ffx_a.h"
 
 #define FSR_EASU_F 1
+#ifdef HAILSTONE_OPENGL
+// GLSL 3.30 and ES 3.00 have no textureGather (the OpenGL build names it gather_corner): the four texels that meet at
+// `uv`, in its order, clamped at the edges.
+vec4 gather_corner(sampler2D map, vec2 uv, int channel) {
+    ivec2 size = textureSize(map, 0);
+    ivec2 high = ivec2(floor(uv * vec2(size) + 0.5));
+    ivec2 low = clamp(high - 1, ivec2(0), size - 1);
+    high = clamp(high, ivec2(0), size - 1);
+    return vec4(texelFetch(map, ivec2(low.x, high.y), 0)[channel], texelFetch(map, high, 0)[channel],
+                texelFetch(map, ivec2(high.x, low.y), 0)[channel], texelFetch(map, low, 0)[channel]);
+}
+#endif
 AF4 FsrEasuRF(AF2 p) { return textureGather(source, p, 0); }
 AF4 FsrEasuGF(AF2 p) { return textureGather(source, p, 1); }
 AF4 FsrEasuBF(AF2 p) { return textureGather(source, p, 2); }

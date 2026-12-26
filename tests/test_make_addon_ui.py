@@ -44,5 +44,15 @@ class UiPackageTests(unittest.TestCase):
                                             "ui/example/lib/b.lua", "ui/example/lib/deep/c.lua"], "any")
 
 
+class SceneAddonTests(unittest.TestCase):
+    def test_a_scene_is_scene_txt_models_and_textures_at_the_top(self):
+        packager.check("harbour", "scene", ["LICENSE", "floor.glb", "scene.txt", "stone.dds"], "any")
+        for name, paths in (("harbour", ["floor.glb"]), ("harbour", ["scene.txt", "init.lua"]),
+                            ("harbour", ["scene.txt", "models/a.glb"]), ("harbour", ["scene.txt", "Stone.dds"]),
+                            ("Original", ["scene.txt"])):
+            with self.subTest(name=name, paths=paths), self.assertRaises(SystemExit):
+                packager.check(name, "scene", paths, "any")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,10 +33,14 @@ public:
                const glm::mat4& view, std::size_t at, std::span<const std::uint8_t> hidden, bool air);
     bool empty() const { return requests_.empty(); }
 
+    // What build needs from the renderer, on its thread: each deferred layer's texture table (its white stand-in made
+    // the first time). Then build may run on a worker, beside the frame's other jobs, as Vulkan's lanes build each
+    // layer's stream (ParticleRenderer::draw).
+    void prepare();
     // Builds the deferred layers' streams, in the order they came. `modern`: the frame's modern lighting (its screen
     // and haze set), when the frame draws the modern way; null: the classic quads. `place` maps a layer's draw index to
     // its place in the draws as presented (after PortableEffects::compose's order). Null when nothing is drawn; valid
-    // until the next clear or build.
+    // until the next clear or build. After prepare, it calls nothing that goes through the renderer.
     const rhi::Particles* build(const SceneLighting* modern, float glow, const ParticleLampGrid* lamps,
                                 const std::function<std::uint32_t(std::size_t)>& place);
 
@@ -48,6 +52,7 @@ private:
         std::size_t at = 0;
         std::size_t hidden_first = 0, hidden_count = 0; // in hidden_
         bool air = false;
+        std::span<const rhi::Texture> table; // prepare's
     };
     std::vector<Request> requests_;
     std::vector<std::uint8_t> hidden_;

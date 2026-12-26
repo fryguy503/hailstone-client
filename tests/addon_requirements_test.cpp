@@ -603,3 +603,61 @@ TEST_CASE("Add-on requirements: the reasons an entry is refused go to the log, e
     CHECK(one[0] == "Add-ons: entry refused by this server's add-on policy: Required add-on maker/helper did not load");
     CHECK(addon_refusal_log_lines({}, "").empty());
 }
+
+TEST_CASE("addon requirements: a required add-on the player switched off says so, by its name, for every kind") {
+    const auto r = required_rules();
+    for (const AddonKind kind : {AddonKind::Script, AddonKind::Plugin, AddonKind::Tool, AddonKind::Upscaler,
+                                 AddonKind::Ui, AddonKind::Hosted, AddonKind::Animation}) {
+        auto a = helper();
+        a.kind = kind;
+        a.switched_off = true;
+        const auto problems = addon_requirement_problems(r, {a});
+        REQUIRE(problems.size() == 1);
+        CHECK(problems[0].switched_off == "helper");
+        CHECK(problems[0].message ==
+              "Required add-on maker/helper is switched off in Add-ons. Open Add-ons and switch it on.");
+    }
+
+    // Blocked by the server still says blocked, not switched off.
+    auto blocked = r;
+    blocked.addons.block = {"maker/helper"};
+    auto off = helper();
+    off.switched_off = true;
+    const auto problems = addon_requirement_problems(blocked, {off});
+    REQUIRE(problems.size() == 1);
+    CHECK(problems[0].message.find("blocked") != std::string::npos);
+    CHECK(problems[0].switched_off.empty());
+
+    // A later candidate with another problem replaces the switch's words and its name.
+    auto broken = helper();
+    broken.intact = false;
+    const auto later = addon_requirement_problems(r, {off, broken});
+    REQUIRE(later.size() == 1);
+    CHECK(later[0].message.find("missing or changed files") != std::string::npos);
+    CHECK(later[0].switched_off.empty());
+}
+
+TEST_CASE("addon requirements: a switched-off required offer is named by its add-on, with the switch's words") {
+    auto off = helper();
+    off.switched_off = true;
+    const auto problems = addon_requirement_problems(required_rules(), {off});
+    const auto offers = required_addon_suggestions(problems, nullptr);
+    REQUIRE(offers.size() == 1);
+    CHECK(offers[0].name == "helper");
+    CHECK(offers[0].source == "maker/helper");
+    CHECK(offers[0].switched_off == "helper");
+    CHECK(required_suggestion_text(offers[0]) ==
+          "Required to play on this server: helper. It is switched off in Add-ons.");
+
+    const auto missing = required_addon_suggestions({{"maker/helper", "missing"}}, nullptr);
+    REQUIRE(missing.size() == 1);
+    CHECK(missing[0].switched_off.empty());
+    CHECK(required_suggestion_text(missing[0]) == "Required to play on this server: maker/helper.");
+
+    // The login screen's review panel has nothing to fetch for it: the switch is the fix.
+    ui::LoginView view;
+    view.addons.link = "old/link";
+    present_addon_requirement(view, problems, nullptr, "Required add-on is switched off.");
+    CHECK(view.addons.open);
+    CHECK(view.addons.link.empty());
+}

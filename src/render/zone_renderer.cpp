@@ -360,7 +360,6 @@ void ZoneRenderer::upload(Prepared& p) {
     if (p.instances.empty()) p.instances.emplace_back();
     motions_ = std::move(p.motions);
     animations_ = std::move(p.animations);
-    animated_instances_ = p.animated_instances;
     animation_poses_.assign(animations_.size(), {});
     motion_rows_.clear();
     animated_frame_ = 0;
@@ -1555,7 +1554,15 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // Leave water and the layered ground to their own passes. The blended classic draws' chunks in view go back to
     // front, in the LOD the shader will draw (render/zone_draw_plan.h zone_phase_walk); reversed depth.
     const Draw* previous = nullptr;
-    zone_phase_walk(order, draws_, chunks_, frustum, view_proj, true, modern, lod(), alpha_chunks_, ordinary_draw,
+    // draw_translucent_part's: the water at the front of the order (zone_phase_order), or the rest. The water is never
+    // among the blended draws sorted back to front, so the two parts draw what the whole would, in its order.
+    std::span<const Draw* const> walked = order;
+    if (water_part_ && phase == ZonePhase::Translucent) {
+        std::size_t water = 0;
+        while (water < order.size() && zone_modern_water(*order[water], modern)) ++water;
+        walked = *water_part_ ? walked.first(water) : walked.subspan(water);
+    }
+    zone_phase_walk(walked, draws_, chunks_, frustum, view_proj, true, modern, lod(), alpha_chunks_, ordinary_draw,
                     [&](const Draw& d, const ZoneRun& run) {
                         if (previous != &d) bind(d);
                         previous = &d;
@@ -1563,6 +1570,14 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
                         drawn_.triangles += run.triangles();
                         ++drawn_.calls;
                     });
+}
+
+void ZoneRenderer::draw_translucent_part(const FrameInfo& frame, const glm::mat4& view_proj,
+                                         const glm::vec3& camera_pos, const game::ViewDistance& view,
+                                         double time_seconds, bool water) {
+    water_part_ = water;
+    draw(frame, view_proj, camera_pos, view, time_seconds, ZonePhase::Translucent);
+    water_part_.reset();
 }
 
 std::uint32_t ZoneRenderer::draw_flags(const Draw& d, std::uint32_t copies) const {

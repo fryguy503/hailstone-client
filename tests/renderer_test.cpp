@@ -57,6 +57,8 @@
 #include "render/zone_draw_plan.h"
 #include "render/device_status.h"
 #include "ui/imgui_renderer.h"
+#include "app/nameplate_module.h"
+#include "render/vk_context.h"
 #include "ui/texture_ids.h"
 #include "ui/ui_textures.h"
 
@@ -109,6 +111,7 @@ struct Recorder {
     bool timed = false;      // the last frame asked for its passes' times (Frame::gpu_passes)
     std::uint32_t skip = 0;  // the last frame's Frame::skip
     GpuPasses passes{};      // what it hands back there
+    PrepareSteps prepare{};  // and its prepare's parts (Frame::prepare_steps)
     int frame_waits = 0;
     std::vector<Texture> particle_textures;
     std::vector<std::byte> raw; // the last raw buffer's bytes
@@ -121,6 +124,7 @@ struct Recorder {
     std::uint64_t lamp_give_tag = 0;
     std::uint32_t lamp_give_size = 0;
     std::uint32_t abilities = 0; // Device::abilities
+    std::uint32_t atlas_max = 0; // Device::shadow_atlas_max
     int image_calls = 0;
     TextureFormat image_format{};
     std::uint32_t image_width = 0;
@@ -231,6 +235,7 @@ struct Recorder {
         r.timed = frame.gpu_passes != nullptr;
         r.skip = frame.skip;
         if (frame.gpu_passes) *frame.gpu_passes = r.passes;
+        if (frame.prepare_steps) *frame.prepare_steps = r.prepare;
         if (frame.dump) {
             ++r.dumps;
             constexpr std::string_view line = "module line";
@@ -268,6 +273,7 @@ struct Recorder {
         if (r.images) r.device.image = image_call;
         if (r.waits_for_frames) r.device.wait_frame = [](void* p) { ++static_cast<Recorder*>(p)->frame_waits; };
         r.device.abilities = r.abilities;
+        r.device.shadow_atlas_max = r.atlas_max;
         return &r.device;
     }
 
@@ -623,6 +629,105 @@ TEST_CASE("Portable renderer UI: Lua IDs survive device resets and retire only o
     CHECK(r.freed_textures.size() == 2);
 }
 
+TEST_CASE("Portable renderer UI: a name plate's text reaches the module marked with its depth, and only its text") {
+    Recorder r;
+    r.features |= kDepthTestsPlates;
+    auto renderer = r.open();
+    REQUIRE(renderer.depth_tests_plates());
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {320, 240};
+    io.DisplayFramebufferScale = {2, 2};
+    ui::ImGuiRenderer overlay(renderer);
+    ImGui::NewFrame();
+    auto* list = ImGui::GetForegroundDrawList();
+    auto layer = app::make_module_nameplates();
+    REQUIRE(layer->tests_depth());
+    layer->begin(render::FrameInfo{}, list, glm::vec4(10.0f, 20.0f, 300.0f, 200.0f), 1.0f, 1001.0f, 0.0);
+    app::NameplateText plate;
+    plate.pos = {100.0f, 50.0f};
+    plate.depth = 42.0f;
+    plate.name = "a gnoll";
+    REQUIRE(layer->draw(plate));
+    list->AddRectFilled({0, 0}, {8, 8}, IM_COL32_WHITE); // after the plate: an overlay as any
+    app::NameplateText walls = plate;
+    walls.through_walls = true; // never hidden by the scene: drawn plain
+    REQUIRE(layer->draw(walls));
+    ImGui::Render();
+    std::vector<Draw> draws;
+    overlay.append(*ImGui::GetDrawData(), draws);
+    std::size_t marked = 0, plain = 0;
+    for (const auto& d : draws) {
+        CHECK(d.blend == Blend::Overlay);
+        if (d.light[15] != kPlateSurface) {
+            ++plain;
+            CHECK(std::all_of(std::begin(d.light), std::end(d.light), [](float v) { return v == 0.0f; }));
+            continue;
+        }
+        ++marked;
+        // The view in framebuffer pixels, the reverse depth's terms, the plate's depth, the margin, the alpha behind.
+        CHECK(d.light[0] == 20.0f);
+        CHECK(d.light[1] == 40.0f);
+        CHECK(d.light[2] == 600.0f);
+        CHECK(d.light[3] == 400.0f);
+        CHECK(d.light[4] == doctest::Approx(1.0f / 1000.0f));
+        CHECK(d.light[5] == doctest::Approx(1001.0f / 1000.0f));
+        CHECK(d.light[6] == 42.0f);
+        CHECK(d.light[7] == 3.0f);
+        CHECK(d.light[8] == 0.0f);
+    }
+    CHECK(marked >= 1); // the plate's text
+    CHECK(plain >= 1);  // the rectangle and the plate seen through walls (one atlas, one clip: ImGui joins them)
+    // The marked draws come first, then the rest: the mark ends at the plate's reset.
+    const auto first_plain = std::find_if(draws.begin(), draws.end(), [](const Draw& d) { return d.light[15] != kPlateSurface; });
+    CHECK(std::all_of(first_plain, draws.end(), [](const Draw& d) { return d.light[15] != kPlateSurface; }));
+    REQUIRE(renderer.present(640, 480, draws, clear));
+}
+
+TEST_CASE("Portable renderer UI: a name plate's mark is known by its data when its callback is folded into the reset") {
+    // MSVC's release link (/OPT:ICF) makes ui::plate_depth_callback and the reset callback, both empty, one function:
+    // the mark then names the reset's address, and was taken for a reset.
+    Recorder r;
+    r.features |= kDepthTestsPlates;
+    auto renderer = r.open();
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {320, 240};
+    ui::ImGuiRenderer overlay(renderer);
+    const ImDrawCallback reset = ImGui::GetPlatformIO().DrawCallback_ResetRenderState;
+    REQUIRE(reset != nullptr);
+    ImGui::NewFrame();
+    auto* list = ImGui::GetForegroundDrawList();
+    ui::PlateDepth mark;
+    mark.light[6] = 42.0f;
+    mark.light[15] = kPlateSurface;
+    list->AddCallback(reset, &mark, sizeof(mark)); // the folded mark
+    list->AddText({10, 10}, IM_COL32_WHITE, "a gnoll");
+    list->AddCallback(reset, nullptr); // the reset itself, without data
+    list->AddRectFilled({0, 0}, {8, 8}, IM_COL32_WHITE, 0.0f); // a draw of its own after the reset
+    ImGui::Render();
+    std::vector<Draw> draws;
+    overlay.append(*ImGui::GetDrawData(), draws);
+    REQUIRE(draws.size() >= 2);
+    CHECK(draws.front().light[15] == kPlateSurface);
+    CHECK(draws.front().light[6] == 42.0f);
+    CHECK(draws.back().light[15] == 0.0f);
+    // A mark's data is the plate's alone: a callback's other data is not one.
+    ImDrawCmd other;
+    other.UserCallback = reset;
+    float light[17]{};
+    other.UserCallbackData = light;
+    other.UserCallbackDataSize = static_cast<int>(sizeof(light));
+    CHECK(!ui::is_plate_depth(other));
+    ImDrawCmd plate;
+    plate.UserCallback = reset;
+    plate.UserCallbackData = &mark;
+    plate.UserCallbackDataSize = static_cast<int>(sizeof(mark));
+    CHECK(ui::is_plate_depth(plate));
+}
+
 TEST_CASE("Portable renderer UI: stale images are skipped and registered alpha pages are updated and released") {
     Recorder r;
     auto renderer = r.open();
@@ -709,6 +814,30 @@ TEST_CASE("Portable renderer UI: a focused text field keeps its draft and input 
     CHECK(io.WantTextInput);
     CHECK(std::string_view(draft) == "draft kept");
     CHECK_FALSE(r.commands.empty());
+}
+
+TEST_CASE("Portable renderer: what to let go and what to make ahead reach the module only as their bits name") {
+    Recorder recorder;
+    auto renderer = recorder.open();
+    std::array draws{upload(renderer)};
+    Effects fx{};
+    const auto submit = [&] { return renderer.present(64, 64, draws, clear, {}, &fx); };
+    fx.let_go = kLetGoSunAtlas | kLetGoWaterCopy;
+    fx.warm = kWarmReflection | kWarmSunAtlas | kWarmLampShadows | kWarmZoneLight;
+    fx.warm_shadow_size = 4096;
+    REQUIRE(submit());
+    fx.let_go = 4; // no such target
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.let_go = 0;
+    fx.warm = 16;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.warm = kWarmSunAtlas; // the atlas made ahead needs its size, at most the atlas's most
+    fx.warm_shadow_size = 0;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.warm_shadow_size = 8192;
+    CHECK_THROWS_AS(submit(), std::invalid_argument);
+    fx.warm = kWarmReflection; // the size only counts with the atlas
+    REQUIRE(submit());
 }
 
 TEST_CASE("Portable renderer: kept cascades only for a module that keeps its atlas, and the atlas's epoch") {
@@ -1234,6 +1363,29 @@ TEST_CASE("Portable renderer zone: atmosphere uses the native sky rays, star rot
         CHECK(fx->clouds.atmosphere[0][3] == 0);
         CHECK(fx->clouds.extent[0] == 0);
     }
+    // The clouds marched only where sky shows (extent's w), as Vulkan's render::cloud_mask_usable has it: over the
+    // depth pre-pass, with one sample, no cloud shadow map on the ground, and not from the isometric camera.
+    frame.index = 1;
+    options.depth_prepass = true;
+    options.msaa = 1;
+    options.quality.atmosphere = false;
+    fx = compose();
+    REQUIRE(fx->clouds.extent[0] > 0);
+    CHECK(fx->clouds.extent[2] == 0);
+    CHECK(fx->clouds.extent[3] == 1);
+    options.quality.atmosphere = true; // the cloud shadow map, which the zone reads during its pre-pass
+    CHECK(compose()->clouds.extent[3] == 0);
+    options.quality.atmosphere = false;
+    options.msaa = 4;
+    CHECK(compose()->clouds.extent[3] == 0);
+    options.msaa = 1;
+    options.depth_prepass = false;
+    CHECK(compose()->clouds.extent[3] == 0);
+    options.depth_prepass = true;
+    passes.set_cloud_mask(false); // the isometric camera
+    CHECK(compose()->clouds.extent[3] == 0);
+    passes.set_cloud_mask(true);
+    CHECK(compose()->clouds.extent[3] == 1);
 }
 
 TEST_CASE("Portable renderer zone: a crowd's opaque batches are one draw in each shadow cascade") {
@@ -1511,12 +1663,46 @@ TEST_CASE("Portable effects: the fires' flames join the reflection of a zone the
     const render::ZoneRenderOptions zone_options;
     render::PortableZone module_zone(renderer, zone, &zone_options);
     REQUIRE(module_zone.draws_itself());
+    CHECK(module_zone.has_water() == std::optional<bool>(true)); // /debug_perfdump's zone line
     CHECK(mirrored_flames(module_zone) == 1);
     // A zone given as draws: its water reads the mirror at full light, through the shared surface shader, which has no
     // mirrored flame; none is added.
     render::PortableZone drawn_zone(renderer, zone);
     REQUIRE_FALSE(drawn_zone.draws_itself());
+    CHECK_FALSE(drawn_zone.has_water().has_value()); // the draws' path cannot tell
     CHECK(mirrored_flames(drawn_zone) == 0);
+}
+
+TEST_CASE("Portable effects: a sun cascade is as large as Vulkan's, up to half the module's largest atlas") {
+    render::PortableEffects passes;
+    // A module that does not say takes 4096, as every module did: 2048 a cascade.
+    CHECK(passes.atlas_tile(4096) == 2048u);
+    CHECK(passes.atlas_tile(2048) == 2048u);
+    CHECK(passes.atlas_tile(0) == 0u);
+    CHECK(passes.atlas_tile(100) == 256u); // Vulkan's least (VkContext::sun_shadow_map_size)
+    passes.set_atlas_max(8192);           // Direct3D 12's
+    CHECK(passes.atlas_tile(4096) == 4096u); // High, as Vulkan's
+    CHECK(passes.atlas_tile(8192) == 4096u); // the settings file's most: half the module's atlas
+    passes.set_warm(render::rhi::kWarmSunAtlas, 4096);
+    // The host's check takes the module's own largest.
+    Recorder recorder;
+    auto renderer = recorder.open();
+    CHECK(renderer.shadow_atlas_max() == 4096u);
+    std::array draws{upload(renderer)};
+    Effects fx{};
+    fx.shadow_size = 8192;
+    CHECK_THROWS_AS(renderer.present(64, 64, draws, clear, {}, &fx), std::invalid_argument);
+    fx.shadow_size = 4096;
+    REQUIRE(renderer.present(64, 64, draws, clear, {}, &fx));
+    Recorder larger;
+    larger.atlas_max = 8192;
+    auto module = larger.open();
+    CHECK(module.shadow_atlas_max() == 8192u);
+    std::array more{upload(module)};
+    fx.shadow_size = 8192;
+    REQUIRE(module.present(64, 64, more, clear, {}, &fx));
+    fx.shadow_size = 16384;
+    CHECK_THROWS_AS(module.present(64, 64, more, clear, {}, &fx), std::invalid_argument);
 }
 
 TEST_CASE("Portable effects: the flora's shadow cascades land in the atlas quarters the module's lookup reads") {
@@ -2613,6 +2799,83 @@ TEST_CASE("Portable renderer zone: a module that draws the zone gets the Vulkan 
     }
 }
 
+TEST_CASE("Portable renderer zone: a lamp's cube is drawn over three frames, two faces each, as Vulkan's") {
+    Recorder r;
+    r.features |= kDrawsLampShadows;
+    auto renderer = r.open();
+    assets::Zone zone;
+    auto floor = panel(0.25f);
+    floor.materials[0].frames = {"floor.bmp"};
+    zone.terrain.push_back(floor);
+    zone.lights.push_back({{0.0f, 0.0f, 2.0f}, {1.0f, 0.8f, 0.6f}, 20.0f});
+    const render::ZoneRenderOptions options;
+    render::PortableZone scene(renderer, zone, &options);
+    REQUIRE(scene.draws_itself());
+
+    render::PointShadows shadows;
+    render::LampShadowPlan plan;
+    render::SceneLighting lighting{};
+    lighting.params.x = 1.0f;
+    const glm::vec3 camera(0.0f, -10.0f, 2.0f);
+    const auto epoch = renderer.shadow_epoch();
+    render::PortableZoneScene frame;
+    frame.lighting = &lighting;
+    frame.modern = true;
+    frame.eye = camera;
+    frame.translucent_at = 1;
+    for (std::uint32_t step = 0; step < 3; ++step) {
+        CAPTURE(step);
+        plan.plan(shadows, 8, 256, epoch, zone.lights, camera, 0.1f, render::Daylight{}, 0, lighting);
+        REQUIRE(plan.cubes().size() == 1);
+        const auto& cube = plan.cubes()[0];
+        CHECK(cube.first_face == step * render::kPointShadowFacesPerFrame);
+        CHECK(cube.face_count == render::kPointShadowFacesPerFrame);
+        CHECK(lighting.point_shadow_params.x == 0.0f); // not built until its sixth face: nothing reads it
+        CHECK(plan.entries()[0] == render::kNoLampShadow);
+        frame.lamp_cubes = plan.cubes();
+        frame.lamp_shadows = plan.entries();
+        const auto* z = scene.finish(frame);
+        REQUIRE(z);
+        REQUIRE(z->lamp_face_count == render::kPointShadowFacesPerFrame);
+        for (std::uint32_t f = 0; f < z->lamp_face_count; ++f) {
+            CHECK(z->lamp_faces[f].face == cube.first_face + f);
+            CHECK(z->lamp_faces[f].cube == cube.slot);
+            CHECK(z->lamp_faces[f].clear == 1u);
+        }
+        plan.built(shadows, scene.lamp_cutouts());
+    }
+    // Its sixth face drawn: the next frame reads it and draws no cube.
+    plan.plan(shadows, 8, 256, epoch, zone.lights, camera, 0.1f, render::Daylight{}, 0, lighting);
+    CHECK(plan.cubes().empty());
+    CHECK(lighting.point_shadow_params.x == 1.0f);
+    CHECK(plan.entries()[0] == 0);
+    // Behind the loading screen a new map's cube is drawn whole in one frame.
+    shadows.set_all_faces_per_frame(true);
+    plan.plan(shadows, 8, 256, epoch + 1, zone.lights, camera, 0.1f, render::Daylight{}, 0, lighting);
+    REQUIRE(plan.cubes().size() == 1);
+    CHECK(plan.cubes()[0].first_face == 0u);
+    CHECK(plan.cubes()[0].face_count == render::kPointShadowFaces);
+}
+
+TEST_CASE("Lamp shadow plan: a cutout's refresh is drawn but is no new cube, so the loading screen does not wait for it") {
+    std::vector<assets::PointLight> lights{{{0.0f, 0.0f, 2.0f}, {1.0f, 0.8f, 0.6f}, 20.0f}};
+    render::PointShadows shadows;
+    shadows.set_all_faces_per_frame(true);
+    render::LampShadowPlan plan;
+    render::SceneLighting lighting{};
+    lighting.params.x = 1.0f;
+    const glm::vec3 camera(0.0f, -10.0f, 2.0f);
+    const std::vector<std::vector<render::ShadowCutout>> cutouts{{{100, 2}}}; // another frame each 100 ms
+    plan.plan(shadows, 8, 256, 1, lights, camera, 0.1f, render::Daylight{}, 0, lighting);
+    REQUIRE(plan.cubes().size() == 1);
+    CHECK(plan.new_cubes() == 1);
+    plan.built(shadows, cutouts);
+    plan.plan(shadows, 8, 256, 1, lights, camera, 0.1f, render::Daylight{}, 150, lighting);
+    REQUIRE(plan.cubes().size() == 1);
+    CHECK(plan.cubes()[0].refresh);
+    CHECK(plan.new_cubes() == 0);
+}
+
 TEST_CASE("Portable renderer zone: a lamp's cube of the zone is drawn once into the module's map, then read") {
     Recorder r;
     r.features |= kDrawsLampShadows;
@@ -2629,6 +2892,7 @@ TEST_CASE("Portable renderer zone: a lamp's cube of the zone is drawn once into 
     std::vector<Draw> draws{upload(renderer)};
 
     render::PointShadows shadows;
+    shadows.set_all_faces_per_frame(true); // behind the loading screen: the whole cube in one frame
     render::LampShadowPlan plan;
     render::SceneLighting lighting{};
     lighting.params.x = 1.0f;
@@ -2690,7 +2954,7 @@ TEST_CASE("Portable renderer zone: a lamp's cube of the zone is drawn once into 
                     std::invalid_argument);
 
     // Drawn: the next frame reads it, draws no cube, and the light's entry names it.
-    plan.built(shadows, 0, scene.lamp_cutouts());
+    plan.built(shadows, scene.lamp_cutouts());
     plan.plan(shadows, 8, 256, epoch, zone.lights, camera, 0.1f, render::Daylight{}, 0, lighting);
     CHECK(plan.cubes().empty());
     CHECK(lighting.point_shadow_params.x == 1.0f);
@@ -2819,7 +3083,7 @@ TEST_CASE("Portable renderer zone: a lamp's cube of the zone is drawn once into 
     CHECK(plan.cubes().size() == 1);
     CHECK(lighting.point_shadow_params.x == 0.0f);
     CHECK(plan.entries()[0] == render::kNoLampShadow);
-    plan.built(shadows, 0, {});
+    plan.built(shadows, {});
     plan.plan(shadows, 8, 512, epoch + 1, zone.lights, camera, 0.1f, render::Daylight{}, 0, lighting);
     CHECK(plan.cubes().size() == 1);
     // No slots (light_shadows 0): no map, no entries.
@@ -3080,6 +3344,13 @@ TEST_CASE("Renderer: the module's GPU passes reach the performance window while 
     };
     pass(0, "frame start, uploads", 0.25f);
     pass(1, "actors", 2.5f);
+    recorder.passes.cpu_ms[1] = 0.125f; // its recording on the module's thread; the frame's start none
+    std::snprintf(recorder.prepare.names[0], PrepareSteps::kNameBytes, "%s", "zone");
+    recorder.prepare.ms[0] = 0.0625f;
+    std::memset(recorder.prepare.names[1], 'y', PrepareSteps::kNameBytes); // no zero: cut at its size
+    recorder.prepare.ms[1] = 0.25f;
+    std::snprintf(recorder.prepare.names[2], PrepareSteps::kNameBytes, "%s", "idle"); // no time: no row
+    recorder.prepare.count = 3;
     recorder.passes.count = 2;
     recorder.passes.serial = 1;
     // Not asked: the module is given no table, and nothing is taken.
@@ -3089,8 +3360,26 @@ TEST_CASE("Renderer: the module's GPU passes reach the performance window while 
     CHECK(renderer.gpu_sections_serial() == 0);
 
     renderer.set_gpu_timing(true);
+    (void)core::frame_sections::take();
     CHECK(renderer.present(4, 4, {}, clear));
     CHECK(recorder.timed);
+    {
+        // Each pass's recording as a frame section of its own, a pass recorded in no time left out.
+        const auto sections = core::frame_sections::take();
+        const auto recorded = [&](std::string_view name) -> std::optional<float> {
+            for (const auto& [section, ms] : sections)
+                if (name == section) return ms;
+            return std::nullopt;
+        };
+        REQUIRE(recorded("module record: actors"));
+        CHECK(*recorded("module record: actors") == 0.125f);
+        CHECK_FALSE(recorded("module record: frame start, uploads"));
+        // The prepare's parts too, every frame while timed.
+        REQUIRE(recorded("module prepare: zone"));
+        CHECK(*recorded("module prepare: zone") == 0.0625f);
+        CHECK(recorded("module prepare: " + std::string(PrepareSteps::kNameBytes, 'y')));
+        CHECK_FALSE(recorded("module prepare: idle"));
+    }
     REQUIRE(renderer.gpu_sections().size() == 2);
     CHECK(std::string_view(renderer.gpu_sections()[1].name) == "actors");
     CHECK(renderer.gpu_sections()[1].ms == doctest::Approx(2.5f));
@@ -3177,4 +3466,63 @@ TEST_CASE("Renderer: /debug_framedump asks the module for the next frame alone a
     CHECK(pixels[1] == 2.0f);
     CHECK(pixels[2] == 3.0f); // the second row, past the first's unused float
     CHECK(pixels[3] == 4.0f);
+}
+
+TEST_CASE("Portable renderer zone: the land round the zone is in the module's runs once it shows") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.name = "plain";
+    zone.bounds_min = {-1024, -1024, 0};
+    zone.bounds_max = {1024, 1024, 0};
+    auto& mesh = zone.terrain.emplace_back();
+    mesh.vertices.resize(4);
+    mesh.vertices[0].position = zone.bounds_min;
+    mesh.vertices[1].position = {1024, -1024, 0};
+    mesh.vertices[2].position = zone.bounds_max;
+    mesh.vertices[3].position = {-1024, 1024, 0};
+    for (auto& v : mesh.vertices) v.uv = glm::vec2(v.position) / 64.0f;
+    mesh.indices = {0, 1, 2, 2, 3, 0};
+    mesh.parts.push_back({0, 6, 0});
+    mesh.materials.emplace_back().frames = {"ground.bmp"}; // absent from the zone: slot 0 drawn
+    render::ZoneRenderOptions options;
+    bool told = false;
+    options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& land) { told = land != nullptr; };
+    render::PortableZone scene(renderer, zone, &options);
+    REQUIRE(scene.draws_itself());
+    CHECK(told);
+    REQUIRE(scene.horizon_build());
+
+    render::SceneLighting lighting{};
+    lighting.params.x = 1.0f;
+    render::PortableZoneScene frame;
+    frame.lighting = &lighting;
+    frame.modern = true;
+    frame.depth_prepass = true;
+    glm::mat4 vp(1.0f); // the whole of the land in view
+    vp[0][0] = vp[1][1] = 1.0f / 20000.0f;
+    vp[2][2] = 1.0f / 40000.0f;
+    vp[3][2] = 0.5f;
+    frame.view_proj = vp;
+    const auto splatted = [](const auto& z, const auto& range) {
+        return std::any_of(z.runs + range.first, z.runs + range.first + range.count, [](const ZoneRun& run) {
+            render::ZonePush push;
+            std::memcpy(&push, run.push, sizeof(push));
+            return (push.tex2.z & render::zone_flags::kLandSplat) != 0u;
+        });
+    };
+    const auto* z = scene.finish(frame);
+    REQUIRE(z);
+    CHECK(z->opaque.count == 1); // the floor alone
+    CHECK(z->depth.count == 1);
+    scene.set_distant(true);
+    z = scene.finish(frame);
+    REQUIRE(z);
+    CHECK(z->opaque.count > 1);
+    CHECK(z->depth.count > 1);
+    CHECK(splatted(*z, z->opaque));
+    scene.set_distant(false);
+    z = scene.finish(frame);
+    REQUIRE(z);
+    CHECK(z->opaque.count == 1);
 }

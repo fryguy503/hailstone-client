@@ -17,10 +17,14 @@
 #include "app/client_app_internal.h"
 
 #include "app/customization_actor.h"
+#include "app/character_look_model.h"
+#include "assets/client_scene.h"
+#include "core/path_utf8.h"
 #include "core/profile.h"
 #include "game/appearance.h"
 #include "game/player_customization.h"
 #include "game/spawn_heights.h"
+#include "platform/paths.h"
 
 namespace hailstone::app::client_internal {
 
@@ -37,22 +41,46 @@ game::Spawn* ClientApp::model_player() {
     return it == pre_game_world_->spawns.end() ? nullptr : &it->second;
 }
 
-void ClientApp::load_pre_game_scene() {
+std::vector<std::string> ClientApp::pre_game_scene_zones() const {
+    // display.select_scene (assets/client_scene.h), a change: a scene of select-scenes/ (an add-on's or the player's),
+    // else Hailstone's own, else the original's; the next one when a scene is missing or does not load.
+    const std::string choice = config_.get_string("display.select_scene", "");
+    // One switched off in Add-ons is left out.
+    const auto names = select_scene_choices();
+    if (addon_switches_.off(AddonKind::Scene, choice))
+        log::info("character select: the scene \"{}\" is switched off in Add-ons", choice);
+    else if (assets::select_scene_choice(choice, names) < 0)
+        log::warn("character select: no scene \"{}\" in {}", choice, path_utf8(platform::select_scenes_dir()));
+    return assets::select_scene_zones(choice, names, assets::has_select_scene(), kCharSelectZone);
+}
+
+void ClientApp::load_pre_game_scene(const std::vector<std::string>& zones) {
     const core::profile::Zone timed("character select scene");
-    log::info("character select: loading the scene ({})", kCharSelectZone);
-    load_zone(kCharSelectZone);
-    if (!display_.can_build_scene()) {
-        loaded_zone_name_.clear(); // update_pre_game recreates the whole selection scene after recovery
-        return;
+    for (const auto& scene : zones) {
+        log::info("character select: loading the scene ({})", scene);
+        load_zone(scene);
+        if (!display_.can_build_scene()) {
+            loaded_zone_name_.clear(); // update_pre_game recreates the whole selection scene after recovery
+            return;
+        }
+        if (zone_) break;
     }
+    if (set_pre_game_look()) make_pre_game_world(conn_ ? conn_->world().height_tables : nullptr);
+}
+
+bool ClientApp::set_pre_game_look() {
+    collect_login_scene_obstacles();
     pre_game_loaded_ = zone_ != nullptr;
     // DoCharacterSelection: WorldData_SetTime(12, 0), the sun light, SetYon(2500), fog 150 .. 2500 in grey 200,
     // shadows off (the original's; the modern lighting keeps its own).
+    // ZoneSceneLook's defaults are those; a scene of Hailstone's own has its hour, sky and fog.
+    const assets::ZoneSceneLook look = zone_ && zone_->look ? *zone_->look : assets::ZoneSceneLook{};
+    pre_game_hour_ = look.hour;
     game::ZoneFogInput fog;
     fog.fog_enabled = true;
-    fog.fog_color = glm::vec3(200.0f / 255.0f);
-    fog.fog_minclip = 150.0f;
-    fog.fog_maxclip = 2500.0f;
+    fog.fog_color = look.fog_color;
+    fog.fog_minclip = look.fog_near;
+    fog.fog_maxclip = look.fog_far;
     fog.minclip = 10.0f;
     fog.maxclip = 2500.0f;
     fog.time_type = 1;
@@ -64,10 +92,13 @@ void ClientApp::load_pre_game_scene() {
     outdoor_light_ = true;
     time_type_ = 1;
     pre_game_saved_fov_ = camera_.fov_units;
-    set_zone_sky_model(1);
-    if (!display_.can_build_scene()) return;
+    set_zone_sky_model(look.sky);
+    return display_.can_build_scene();
+}
+
+void ClientApp::make_pre_game_world(std::shared_ptr<const game::HeightTables> heights) {
     pre_game_world_.emplace();
-    if (conn_) pre_game_world_->height_tables = conn_->world().height_tables;
+    pre_game_world_->height_tables = std::move(heights);
     if (portable_actors_) portable_actors_->poll_models(pre_game_world_->height_tables);
     pre_game_world_->old_model_scale = true; // 0xddfba4 stays 1 until the first OP_NewZone
     pre_game_world_->player_id = kModelPlayerId;
@@ -186,40 +217,8 @@ void ClientApp::show_select_model() {
     pre_game_hidden_ = false;
     if (key == pre_game_shown_) return;
     pre_game_shown_ = key;
-    m->name = e.name;
-    m->class_id = model_class;
-    m->level = e.level;
-    m->deity = e.deity;
-    m->race = static_cast<std::uint16_t>(model_race);
-    m->gender = e.gender;
-    game::Appearance& a = m->appearance;
-    a = {};
-    a.face = e.face;                // +0x55
-    a.beard = e.beard;              // +0x14d
-    a.beard_color = e.beard_color;  // +0x149
-    a.hair_style = e.hair_style;    // +0x14c
-    a.hair_color = e.hair_color;    // +0x148
-    a.eye_color1 = e.eye_color1;    // +0x14a
-    a.eye_color2 = e.eye_color2;    // +0x14b
-    a.texture = e.unknown15;        // +0x130 TextureType
-    a.helm = e.unknown19;           // +0x133 HeadType
-    a.drakkin_heritage = e.drakkin_heritage;
-    a.drakkin_tattoo = e.drakkin_tattoo;
-    a.drakkin_details = e.drakkin_details;
-    a.class_id = model_class;
-    // RefreshEquipSlot for the nine slots (material, the hero's forge model, the tint), then the held models
-    // IT<primary> / IT<secondary> ("0" without one).
-    for (std::size_t s = 0; s < 9; ++s) {
-        a.material[s] = e.equip[s].material;
-        a.material_variation[s] = e.equip[s].unknown1;
-        a.elite_material[s] = e.equip[s].elite_material;
-        a.hero_forge[s] = e.equip[s].hero_forge_model;
-        a.new_armor_type[s] = e.equip[s].material2;
-        a.tint[s] = e.equip[s].color;
-    }
-    a.material[7] = e.primary_id_file > 0 ? e.primary_id_file : 0;
-    a.material[8] = e.secondary_id_file > 0 ? e.secondary_id_file : 0;
-    game::normalize_appearance(a, model_race);
+    dress_model_player(*m, look_of(e), e.name, e.level);
+    const game::Appearance& a = m->appearance;
     log::info("character select: {} (race {} gender {} face {} hair {} / {} beard {} / {} eyes {} / {} heritage {} "
               "tattoo {} details {})", e.name, model_race, e.gender, e.face, e.hair_style, e.hair_color, e.beard,
               e.beard_color, e.eye_color1, e.eye_color2, e.drakkin_heritage, e.drakkin_tattoo, e.drakkin_details);
@@ -253,16 +252,30 @@ void ClientApp::sync_create_model() {
 }
 
 void ClientApp::update_pre_game(float dt) {
+    if (screen_ == Screen::Login) {
+        ui_host_.model_player = nullptr;
+        update_login_scene();
+        return;
+    }
+    // Leaving the login screen: its scene (or preparing jobs) goes with it. A real zone ahead is not its own.
+    drop_login_scene();
+    login_view_.scene = false;
+    login_view_.scene_note = false;
     const bool select = screen_ == Screen::Characters || screen_ == Screen::Create;
     if (!select || !conn_) {
         ui_host_.model_player = nullptr;
         return;
     }
+    // Another scene was picked in Options: loaded in this one's place, as after a lost device.
+    if (std::exchange(select_scene_changed_, false)) {
+        pre_game_failed_ = false;
+        if (pre_game_loaded_) unload_zone();
+    }
     if (!pre_game_loaded_) {
         // A failed load is not retried every frame (each try rebuilds the renderers and reports the error again):
         // start_game, a new connection, tries again.
         if (pre_game_failed_) return;
-        load_pre_game_scene();
+        load_pre_game_scene(pre_game_scene_zones());
         if (display_.device_lost()) return;
         if (!pre_game_loaded_) {
             pre_game_failed_ = true;

@@ -61,7 +61,7 @@ ui.window("Lua Scripts", function()
     if #list == 0 then
       T.font(20)
       T.draw(x0, y0 + T.px(10), #all > 0 and "No script matches the search." or
-        "No scripts found. Install one with the add-on manager on the login screen.", C.faint)
+        "No scripts found, or all are switched off. Install one with the add-on manager on the login screen.", C.faint)
       T.unfont()
       ui.Dummy(0, 0)
     else

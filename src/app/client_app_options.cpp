@@ -2,6 +2,7 @@
 // frame settings (window mode, resolution, vertical sync, frame caps, field of view, UI scale).
 
 #include "app/client_app_internal.h"
+#include "ui/text_floor.h"
 #include <algorithm>
 #include <limits>
 #include "app/connection_settings.h"
@@ -13,9 +14,11 @@
 #include "platform/child_processes.h"
 #include "platform/executable_path.h"
 #include "assets/animation_packs.h"
+#include "assets/client_scene.h"
 #include "assets/mesh_tangents.h"
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
+#include "core/path_utf8.h"
 #include "core/extensions.h"
 #include "game/appearance.h"
 #include "mq/calc.h"
@@ -121,6 +124,34 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     if (name == "ui_name") return ui_index(wanted_ui_pack());
     if (name == "ui_name_now") return ui_index(ui_name_);
     return std::nullopt;
+}
+
+bool ClientApp::animation_pack_switched_off(const std::filesystem::path& folder) const {
+    // Only a folder of animations/ is an add-on's pack; the name is its add-on's name.
+    const auto packs = platform::animations_dir().lexically_normal();
+    return folder.parent_path().lexically_normal() == packs &&
+           addon_switches_.off(AddonKind::Animation, path_utf8(folder.filename()));
+}
+
+std::vector<std::string> ClientApp::animation_pack_choices() const {
+    std::vector<std::string> names;
+    for (auto& p : assets::animation_pack_names(platform::animations_dir()))
+        if (!addon_switches_.off(AddonKind::Animation, p)) names.push_back(std::move(p));
+    return names;
+}
+
+std::vector<std::string> ClientApp::select_scene_choices() const {
+    auto names = assets::select_scene_names(platform::select_scenes_dir());
+    std::erase_if(names, [&](const std::string& name) { return addon_switches_.off(AddonKind::Scene, name); });
+    return names;
+}
+
+void ClientApp::apply_animation_packs() {
+    auto folders = assets::animation_pack_setting(config_.get_string("display.animation_packs", ""),
+                                                  platform::animations_dir());
+    std::erase_if(folders, [&](const std::filesystem::path& f) { return animation_pack_switched_off(f); });
+    assets::set_animation_packs(std::move(folders));
+    assets::set_animation_pack_keys(installed_animation_pack_keys(platform::data_dir()));
 }
 
 bool ClientApp::select_ui_pack(std::string_view requested) {
@@ -306,6 +337,7 @@ void ClientApp::change_asset_folder_at_login() {
     if (screen_ != Screen::Login || login_ || conn_ || asset_source_ == AssetFolderSource::Override ||
         !asset_folder_pick_requested(config_))
         return;
+    drop_login_scene(); // the login scene's files are the old folder's
     log::info("asset folder: changing it ({} now)", game_.root().string());
     ui::AssetPickerView view;
     view.gamepad_enabled = gamepad_ && gamepad_->settings().enabled;
@@ -334,6 +366,7 @@ void ClientApp::change_asset_folder_at_login() {
 }
 
 bool ClientApp::switch_asset_folder(const std::filesystem::path& folder) {
+    drop_login_scene();
     // The folder is remembered only once the game runs with it: one that went away after it was checked (removed,
     // unmounted) leaves assets.path naming the folder in use.
     bool ok = true;
@@ -415,6 +448,11 @@ void ClientApp::apply_font_face() {
         log::info("fonts: {} ({}{})", face, text(files.regular), files.bold.empty() ? "" : ", " + text(files.bold));
     }
     ui_.set_font_face(files.regular, files.bold);
+}
+
+void ClientApp::apply_font_size() {
+    const int percent = ui::clamp_font_size_percent(config_.get_int("ui.font_size", ui::kFontSizeDefault));
+    ui_.set_text_scale(static_cast<float>(percent) / 100.0f);
 }
 
 void ClientApp::apply_accessibility() {
@@ -517,7 +555,12 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
     // The animation pack (display.animation_packs, one pack): "Off", then each folder of animations/.
     if (name == "animation_pack") {
         out.push_back("Off");
-        for (auto& p : assets::animation_pack_names(platform::animations_dir())) out.push_back(std::move(p));
+        for (auto& p : animation_pack_choices()) out.push_back(std::move(p));
+    }
+    // The scene behind character select (display.select_scene): Hailstone's, the original's, then each of select-scenes/.
+    if (name == "select_scene") {
+        out = {"Hailstone", "Original"};
+        for (auto& p : select_scene_choices()) out.push_back(std::move(p));
     }
     // The Options window's font list (EnumerateSystemFonts): "Default" (the Arial-class font), then every family.
     if (name == "font_face") {
@@ -577,6 +620,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
         return n;
     }
     // Hailstone: the server's [qol] over the QoL tab's options (app/qol_policy.h): 0 while it turns one off.
+    if (o == "login_character") return login_view_.show_character ? 1 : 0;
     if (auto blocked = app::qol_blocked_option(server_rules(), o)) return *blocked ? 1 : 0;
     if (app::qol_allowed(server_rules(), o) == false) return 0;
     if (auto value = game::startup_option(config_, o)) return value;
@@ -643,6 +687,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
             if (game::same_no_case(choices[i], sound)) return static_cast<int>(i);
         return -1;
     }
+    if (o == "font_size") return ui::clamp_font_size_percent(config_.get_int("ui.font_size", ui::kFontSizeDefault));
     if (o == "font_face") {
         // The face's place in option_choices("font_face"): 0 the default, -1 one not in the list.
         std::string face = config_.get_string("ui.font_face", "");
@@ -736,12 +781,25 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "texture_pack")
         return assets::texture_pack_choice(config_.get_string("display.texture_folder", ""),
                                            assets::texture_pack_names(platform::textures_dir()));
-    if (o == "texture_studio") return texture_studio_installed() ? 1 : 0;
+    // 0 not installed, 1 installed and on, 2 installed and switched off in Add-ons (its button says so).
+    if (o == "texture_studio")
+        return !texture_studio_installed() ? 0 : addon_switches_.off(AddonKind::Tool, kTextureStudio) ? 2 : 1;
     // The animation pack: its index in option_choices("animation_pack") (0 off; -1 several packs, a path or a missing
     // folder, which only hailstone.ini can name).
-    if (o == "animation_pack")
-        return assets::animation_pack_choice(config_.get_string("display.animation_packs", ""),
-                                             assets::animation_pack_names(platform::animations_dir()));
+    if (o == "animation_pack") {
+        // A pack switched off shows as Off: it is not offered, and loads nothing while the saved setting keeps it.
+        const auto saved = config_.get_string("display.animation_packs", "");
+        const auto folders = assets::animation_pack_setting(saved, platform::animations_dir());
+        if (folders.size() == 1 && animation_pack_switched_off(folders[0])) return 0;
+        return assets::animation_pack_choice(saved, animation_pack_choices());
+    }
+    // The scene behind character select: its index in option_choices("select_scene") (-1 one that is not there).
+    if (o == "select_scene") {
+        // As a pack: a scene switched off shows as Hailstone's, which loads in its place.
+        const auto saved = config_.get_string("display.select_scene", "");
+        if (addon_switches_.off(AddonKind::Scene, saved)) return 0;
+        return assets::select_scene_choice(saved, select_scene_choices());
+    }
     if (o == "asset_folder_override") return asset_source_ == AssetFolderSource::Override ? 1 : 0;
     audio::AudioSettings s = audio_ ? audio_->settings() : audio::load_audio_settings(config_);
     if (o == "master") return s.master;
@@ -771,6 +829,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
             return;
         }
         hsbox_actions_.emplace_back(ui::BoxLaunchAction::Focus, v);
+        return;
+    }
+    if (o == "login_character") {
+        login_view_.show_character = v != 0;
+        config_.set_bool("login.show_character", login_view_.show_character);
+        save_config_soon();
         return;
     }
     // A QoL option the server turns off keeps the player's choice for other servers; *_blocked cannot be set.
@@ -816,6 +880,12 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         config_.set("ui.font_face", v == 0 ? std::string() : choices[static_cast<std::size_t>(v)]);
         save_config_soon();
         apply_font_face();
+        return;
+    }
+    if (o == "font_size") {
+        config_.set_int("ui.font_size", ui::clamp_font_size_percent(v));
+        save_config_soon();
+        apply_font_size();
         return;
     }
     if (o == "offer_layout_copy") {
@@ -1078,14 +1148,22 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     if (o == "animation_pack") {
         // At once: the models already built read the packs again on the file thread (as /debug_anipack reload),
         // and each animation changes as it next starts; models built later take the new pack as they load.
-        auto value = assets::animation_pack_value(v, assets::animation_pack_names(platform::animations_dir()));
+        auto value = assets::animation_pack_value(v, animation_pack_choices());
         if (!value) return;
         config_.set("display.animation_packs", *value);
         save_config_soon();
-        assets::set_animation_packs(assets::animation_pack_setting(*value, platform::animations_dir()));
-        assets::set_animation_pack_keys(installed_animation_pack_keys(platform::data_dir()));
+        apply_animation_packs();
         anipack_reload_wanted_ = true;
         log::info("animation pack: {}", *value);
+        return;
+    }
+    if (o == "select_scene") {
+        auto value = assets::select_scene_value(v, select_scene_choices());
+        if (!value) return;
+        config_.set("display.select_scene", *value);
+        save_config_soon();
+        select_scene_changed_ = true;
+        log::info("character select scene: {}", *value);
         return;
     }
     if (o == "texture_studio") {
@@ -1167,11 +1245,9 @@ void ClientApp::apply_settings() {
     else assets::texture_overrides().use_folder(textures);
     assets::texture_overrides().set_material_maps(config_.get_bool("display.material_maps", true));
     // display.animation_packs: the player's animation packs (assets/animation_packs.h), first wins; models built
-    // from now on take their clips (a zone's models are built as it loads).
-    assets::set_animation_packs(
-        assets::animation_pack_setting(config_.get_string("display.animation_packs", ""), platform::animations_dir()));
-    // An installed pack's sealed files (.hsglb) open with the key its add-on record keeps.
-    assets::set_animation_pack_keys(installed_animation_pack_keys(platform::data_dir()));
+    // from now on take their clips (a zone's models are built as it loads). An installed pack's sealed files (.hsglb)
+    // open with the key its add-on record keeps (apply_animation_packs).
+    apply_animation_packs();
     // display.mesh_tangents: the normal maps on the meshes' own tangents (assets/mesh_tangents.h), or off the per-pixel
     // frame as before; zones loaded after the change.
     assets::set_mesh_tangents_enabled(config_.get_bool("display.mesh_tangents", true));
@@ -1231,6 +1307,7 @@ void ClientApp::apply_settings() {
     viewport_.reset();
     if (auto text = config_.get("display.viewport")) viewport_ = game::parse_viewport(*text);
     apply_font_face();
+    apply_font_size();
     plate_style_ = game::load_plate_style(config_);
     qol_ = game::load_qol_options(config_);
     apply_plate_font();

@@ -336,7 +336,7 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     that is not a temporary pet; F2..F6 (case PARTY1..5 @0x4d80c0) take the member's PetID (+0x2b4). How RoF2 fills
     PetID, and whether a mercenary, an untargetable spawn or a corpse can be either one, is not traced.
   - Now: both keys and the Modern pet bar take the live, targetable spawn of pet type whose owner id is the member's,
-    skipping temporary pets, mercenaries and corpses (`group_pet_of`, net/game_connection_group.cpp).
+    skipping temporary pets, mercenaries and corpses (`group_member_pet`, net/game_connection_group.cpp).
   - Settle: the writers of PetID in the spawn and charm handlers, or a live RoF2 session with a mercenary and a charm.
 - **Login: already online and kick.** `server`
   - Mock tests cover both replies to a confirmed session removal. Live coverage is pending.

@@ -17,7 +17,8 @@ into `tools/checks.sh`, not into the workflow alone.
     under `plugins/nms/` (`retired_release_files()` in `src/app/update_install.cpp`).
   - `tools/gen_forwarding.py --check`: `src/net/forwarding_rof2.inc` is what `tools/data/forwarding_rof2.txt` gives,
     and that file decides every RoF2 opcode (a headless box's forwarding table, docs/research/headless-boxes.md).
-- `layers`: two debts whose lists only shrink, and `tests/test_debt_checks.py`, the tests of both scripts.
+- `layers`: four debt checks, each with its list, and their Python tests (`tests/test_debt_checks.py`,
+  `tests/test_check_comment_paths.py`, `tests/test_check_unused_functions.py`).
   - `tools/check_layers.py`: no source under `src/` includes a header from a higher row of the layers
     (docs/plan.md "Architecture"). Comments do not count. The upward includes made before the check are listed in
     `tools/data/layer_exceptions.txt`, `<file> <header>` per line. An include not listed fails, and so does a listed
@@ -27,9 +28,24 @@ into `tools/checks.sh`, not into the workflow alone.
     code page lacks (`core/path_utf8.h`). The calls already there are counted per file in
     `tools/data/path_string_counts.txt`. A file with more fails, and a file with fewer fails until its count is
     lowered (`--update` lowers counts and never raises one).
+  - `tools/check_comment_paths.py`: a path with a folder and a known extension named in a comment under `src/`,
+    `ui/` or `tests/` must exist; code and strings are not read. Files of other projects and example names are
+    listed in `tools/data/external_paths.txt`, one per line (`folder/*` covers a folder). A line may be added only
+    for a file of another project, never for one of ours: a dead reference of ours is fixed instead. A line that
+    covers no dead reference fails, and so does a `folder/*` of a folder this repository has.
+  - `tools/check_unused_functions.py`: a function declared in a header under `src/` whose name appears nowhere else
+    in the code than its own declarations and definitions is unused. Unused functions are listed in
+    `tools/data/unused_functions.txt`, `<name> <header>` per line. A function not listed fails, and so does a listed
+    one that is used, gone or in another header: a line may be added only for a function kept on purpose (a rule of
+    the original client with no caller, something not wired up yet, or a call from another repository that builds on
+    this code). `--update` removes redundant lines and never adds one.
 - `wiki`: the documents the wiki is built from.
   - `tools/sync_wiki.py --check`. Every document of `docs/`, `CONTRIBUTING.md` and `server/README.md` has a wiki
     page, and no link points at a missing file (docs/wiki.md).
+  - `tools/check_doc_headings.py`: a quoted section name after a document mention (`docs/x.md "Heading"`, also
+    across a line break and comment markers) must appear as whole words in a heading or a bold point of that
+    document, and a markdown link's `#anchor` must be a heading of its `.md` target. Documents named that are not
+    here (often another repository's) are skipped. `tests/test_check_doc_headings.py`, the script's tests.
   - `tools/check_unknowns.py`: every entry of `docs/unknowns.md` has exactly one of the tags `player`, `server` or
     `trace` right after its bold name (the file's header), and `tests/test_check_unknowns.py`, the script's tests.
 - `ui-api`: the shared UI contract's generated files are fresh.

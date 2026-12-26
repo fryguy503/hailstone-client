@@ -3,9 +3,10 @@
 // The zone lights' shadows for a renderer module that draws them (rhi::kDrawsLampShadows; docs/graphics.md "Light
 // shadows"), planned with the Vulkan renderer's PointShadows as its plan_point_shadows and draw_point_shadows plan
 // them (render/point_shadow_pass.h): the lights near the camera that light the most get a cube, each light's cube of
-// the zone is drawn once when it gets its slot (and again when an animated cutout in its reach changes), the lighting
-// takes the built cubes' shadow entries (PointShadows::apply), and each zone light its entry for the light grid's
-// readers (LampShadowEntries). The module keeps the map between frames (rhi::Effects::lamp_size); PortableZone plans
+// the zone is drawn once when it gets its slot (and again when an animated cutout in its reach changes), a couple of
+// faces a frame (PointShadows::next_cube_faces: a cube takes three frames, all six faces a frame behind the loading
+// screen, PointShadows::set_all_faces_per_frame), the lighting takes the built cubes' shadow entries
+// (PointShadows::apply), and each zone light its entry for the light grid's readers (LampShadowEntries). The module keeps the map between frames (rhi::Effects::lamp_size); PortableZone plans
 // the cubes' faces (rhi::Zone::lamp_faces).
 //
 // A lamp with characters, doors and objects or an animated object's moving parts in its reach is live: each frame its
@@ -37,11 +38,14 @@ namespace hailstone::render {
 struct SceneLighting;
 struct Daylight;
 
-// A cube of the zone drawn this frame: the slot's cache (its cube is the slot's number), and its light.
+// A cube of the zone drawn this frame: the slot's cache (its cube is the slot's number), its light, and the faces drawn
+// this frame (`face_count` from `first_face`; the cube's others in the frames before or after).
 struct LampCube {
     std::uint32_t slot = 0;
     glm::vec3 light{0.0f};
     float radius = 0.0f;
+    std::uint32_t first_face = 0, face_count = kPointShadowFaces;
+    bool refresh = false; // drawn again for a cutout's new frame: the cube is in use meanwhile
 };
 
 // A cube drawn this frame over what it holds, or whole: a lamp's live cube (its cache copied into it, then what moves
@@ -84,11 +88,18 @@ public:
               std::span<const assets::PointLight> lights, const glm::vec3& camera, float dt, const Daylight& sky,
               std::uint64_t texture_ms, SceneLighting& lighting, const Movers& movers = {},
               const DynamicShadowLights& moving_lights = {}, const glm::mat4* view_proj = nullptr);
-    // The caches plan picked for this frame; and, once the zone has planned their faces, that they are drawn this
-    // frame (their shadow shows from the next): `cutouts` the animated cutouts in each one's reach and `moving` its
-    // animated chunks (left out of it, drawn into its live cube), by cube.
+    // The cube plan picked for this frame (the one under way, at most one), and its faces; and, once the zone has
+    // planned them, that they are drawn this frame (PointShadows::finish_cube_faces; on its sixth face the cube is
+    // built and its shadow shows from the next frame): `cutouts` the animated cutouts in its reach and `moving` its
+    // animated chunks (left out of it, drawn into its live cube), by cube, as this frame finds them.
     std::span<const LampCube> cubes() const { return cubes_; }
-    void built(PointShadows& shadows, std::uint64_t texture_ms, std::span<const std::vector<ShadowCutout>> cutouts,
+    // Those of new lamps alone: what the loading screen waits for (a cutout's refreshes never end).
+    std::size_t new_cubes() const {
+        std::size_t n = 0;
+        for (const LampCube& c : cubes_) n += c.refresh ? 0 : 1;
+        return n;
+    }
+    void built(PointShadows& shadows, std::span<const std::vector<ShadowCutout>> cutouts,
                std::span<const std::vector<PointShadowChunk>> moving = {});
     // A cache the module read back (Renderer::take_lamp_read), before plan: its occluder for the slot whose drawing
     // `tag` names (dropped when that slot was drawn again since); `texels` its six faces, rows of `size` 16-bit depths.

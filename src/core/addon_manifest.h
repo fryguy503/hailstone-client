@@ -10,6 +10,8 @@
 //   version 1.3.0
 //   min_client 0.2.0                 optional: the oldest Hailstone it works with
 //   author Someone                   optional
+//   title Auto AA Spend              optional, at most once: the name the player sees (display only; the name stays
+//                                    the identity), at most 60 bytes
 //   description Loots what you tell it to.   optional, the rest of the line
 //   removal_reason Now built into Hailstone.  optional, asks the player to remove an installed copy
 //   caps read,events,actions,ui      what it needs (docs/plugins.md "Capabilities"); a ceiling on what it gets; a
@@ -59,7 +61,9 @@ namespace hailstone {
 // (docs/addons.md "Hosted add-ons").
 // An animation pack (docs/addons.md "Animation packs") is data alone: a model's clips (<CODE>.glb, or sealed
 // <CODE>.hsglb) and manifests (<CODE>.ini), in animations/<name>/, which the Animation Pack choice lists.
-enum class AddonKind : std::uint8_t { Script, Plugin, Tool, Upscaler, Ui, Hosted, Animation };
+// A scene (docs/addons.md "Character select scenes") is data alone too: a scene.txt, its .glb models and .dds textures, in
+// select-scenes/<name>/, which the Character select scene choice lists.
+enum class AddonKind : std::uint8_t { Script, Plugin, Tool, Upscaler, Ui, Hosted, Animation, Scene };
 
 // A folder a plugin takes hosted add-ons into (its manifest's `hosts` record), and what they may hold there.
 struct AddonHostSlot {
@@ -85,6 +89,9 @@ struct AddonPackage {
     std::string file;     // a file name beside the manifest, or an https address on GitHub
 };
 
+// A title is the name a player sees beside the add-on's short name, so it stays short enough for a list row (bytes).
+inline constexpr std::size_t kMaxAddonTitle = 60;
+
 struct AddonManifest {
     std::string name;      // addon_name_ok: its folder under scripts/, plugins/, tools/, upscalers/, ui-addons/ or
                            // plugins/<host>/<slot>/
@@ -95,6 +102,7 @@ struct AddonManifest {
     std::optional<Version> min_client;
     std::string min_client_text;
     std::string author;
+    std::string title;          // the name shown to players, "" none; display only, name stays the identity
     std::string description;
     std::string removal_reason; // empty unless the repository requests removal
     std::vector<std::string> caps; // the words as written, lower case (the caller checks they are capabilities); a
@@ -132,11 +140,18 @@ inline bool addon_name_ok(std::string_view name) {
 std::optional<std::vector<std::string>> parse_addon_tlo_list(std::string_view text);
 void remove_required_tlos(const std::vector<std::string>& required, std::vector<std::string>& suggested);
 
-// The package for `platform` ("any" for a script, UI pack or animation pack), or null.
+// The package for `platform` ("any" for a script, UI pack, animation pack or scene), or null.
 const AddonPackage* addon_package_for(const AddonManifest& manifest, std::string_view platform);
 // The package to install on `platform` (update_platform()'s name), or null when there is none for it: a script's or
 // UI pack's "any", a plugin's, tool's or upscaler's own, a hosted add-on's own or else its "any".
 const AddonPackage* addon_package_to_install(const AddonManifest& manifest, std::string_view platform);
+// An address a manifest's notes may hold: https:// or http://, no spaces or control characters, at most 500 bytes.
+// Checked again where a link is opened (an installed.txt's notes are the player's to edit).
+bool addon_web_address_ok(std::string_view s);
+
+// A title as the client shows it: shown text of at most kMaxAddonTitle bytes, well-formed UTF-8, and no "##" (ImGui
+// hides the text after it). The manifest's title and installed.txt's title both pass it, or are left out.
+bool addon_title_ok(std::string_view s);
 // The slot named `slot` (any case) of a plugin's `hosts`, or null.
 const AddonHostSlot* addon_host_slot(const std::vector<AddonHostSlot>& hosts, std::string_view slot);
 // A `hosts` record's words back ("apps managed,native"), as installed.txt keeps them.
@@ -153,6 +168,8 @@ const AddonBundle* addon_bundle_of(const std::vector<AddonBundle>& bundles, std:
 inline constexpr std::uint64_t kAddonMaxScriptBytes = 64ull * 1024 * 1024;
 // An animation pack's: a model's clips run to tens of MB each (the 28 Luclin models' together, about 170 MB).
 inline constexpr std::uint64_t kAddonMaxAnimationBytes = 1024ull * 1024 * 1024;
+// A scene's: the one that ships with Hailstone is 7 MB.
+inline constexpr std::uint64_t kAddonMaxSceneBytes = 256ull * 1024 * 1024;
 inline constexpr std::uint64_t kAddonMaxPluginBytes = 512ull * 1024 * 1024;
 std::uint64_t addon_max_unpacked(AddonKind kind);
 // The largest package file a manifest of this kind may name: what it unpacks to at most, plus room for the zip's

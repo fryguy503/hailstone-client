@@ -32,7 +32,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
     vec4 pushers[8]; // xyz a foot, w how far round it the plants bend
 } frame;
 
-#ifndef HAILSTONE_NO_LAMP_SHADOWS // the Direct3D 12 and OpenGL modules have no light shadow cubes
+#ifndef HAILSTONE_NO_LAMP_SHADOWS // optional: a backend without light shadow cubes
 layout(set = 1, binding = 4) uniform sampler2DArrayShadow point_map; // the lights' cubes (render/point_shadows.h)
 vec3 point_shadow_data(int entry) {
     return vec3(lighting.point_shadow_slot[entry].xy, lighting.point_shadow_light[entry].w);
@@ -131,6 +131,8 @@ vec3 blade_at(float sec, vec3 root, float height, float lean_turn, float lean, f
     return root + vec3(bend * lawn_curve(t, far_shape), rise * t) + across * (edge * width * 0.5 * profile);
 
 }
+
+#include "scene_clip.glsl"
 
 void main() {
     int pieces = max(int(pc.lod.y + 0.5), 1);
@@ -276,5 +278,5 @@ void main() {
     } else {
         v_light = frame.classic.rgb;
     }
-    gl_Position = pc.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(pc.view_proj, vec4(p, 1.0));
 }

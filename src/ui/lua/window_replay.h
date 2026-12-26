@@ -126,7 +126,6 @@ struct HudOtherWindow {
     bool kept = false;
 };
 bool other_hud_windows(int first_order, int last_order, std::vector<HudOtherWindow>& out);
-bool foreign_windows_drawn(int first_order, int last_order);
 
 // The ImGuiStorage key lua_imgui.cpp's Begin sets for the layout profiles' snapshot (snapshot_pack_window_rects).
 ImGuiID layout_profile_marker();

@@ -7,6 +7,7 @@
 #include <chrono>
 
 #include "app/graphics_apply.h"
+#include "core/addon_switch.h"
 #include "core/config.h"
 #include "scratch_dir.h"
 
@@ -21,6 +22,19 @@ Config config(std::string_view text) {
     return c;
 }
 } // namespace
+
+TEST_CASE("graphics apply: an upscaler switched off is the renderer's fallback for a missing one, until it is on again") {
+    AddonSwitches off;
+    off.set_off(AddonKind::Upscaler, "Xess", true);
+    const Config c = config("display.upscaler=xess\n");
+    const auto g = app::restart_graphics(c, 4, off);
+    CHECK(g.upscaler == render::Upscaler::Fsr3); // render::provider_fallback: FSR 3.1 (Taa where the GPU lacks it)
+    CHECK(g.provider.empty());
+    CHECK(c.get_string("display.upscaler", "") == "xess"); // the saved choice stays
+    CHECK(app::restart_graphics(c, 4).provider == "xess");  // no switches: as before
+    AddonSwitches on;
+    CHECK(app::restart_graphics(c, 4, on).provider == "xess");
+}
 
 TEST_CASE("graphics apply: the settings the renderer is made with, from the config") {
     const auto g = app::restart_graphics(config("display.msaa=8\ndisplay.upscaler=fsr3\ndisplay.ray_light=1\n"

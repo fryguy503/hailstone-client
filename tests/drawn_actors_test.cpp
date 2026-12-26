@@ -96,9 +96,21 @@ public:
     Model ready_model(const game::Spawn&) const override { return nullptr; }
     const assets::CharacterModel* drawn_model(std::uint32_t) const override { return nullptr; }
     bool drawn_bone(std::uint32_t, int, glm::mat4&) const override { return false; }
-    bool name_position(std::uint32_t, glm::vec3&) const override { return false; }
+    struct Place { glm::vec3 origin{0.0f}, name{0.0f}; float radius = 0.0f; };
+    std::unordered_map<std::uint32_t, Place> places_; // the ones with bounds and a name's place
+    bool name_position(std::uint32_t id, glm::vec3& position) const override {
+        const auto it = places_.find(id);
+        if (it != places_.end()) position = it->second.name;
+        return it != places_.end();
+    }
     bool rider_top(std::uint32_t, glm::vec3&) const override { return false; }
-    bool bounds(std::uint32_t, glm::vec3&, float&) const override { return false; }
+    bool bounds(std::uint32_t id, glm::vec3& center, float& radius) const override {
+        const auto it = places_.find(id);
+        if (it == places_.end()) return false;
+        center = it->second.origin;
+        radius = it->second.radius;
+        return true;
+    }
     bool bone(std::uint32_t, int, glm::mat4& world) const override {
         world = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, -4));
         return true;
@@ -315,4 +327,31 @@ TEST_CASE("a held item's particle cloud is drawn by the renderer module, its tex
         CHECK(renderer.present(16, 16, draws, kClear));
     }
     CHECK(trace.alive == 0);
+}
+
+TEST_CASE("rain's characters: the drawn ones near the camera, as cylinders from the feet to the name") {
+    game::WorldState world;
+    FakeActors actors;
+    const auto add = [&](std::uint32_t id, glm::vec3 at, float radius) {
+        auto& spawn = world.spawns[id];
+        spawn.id = id;
+        spawn.position = at;
+        spawn.size = 6.0f;
+        actors.places_[id] = {at, at + glm::vec3(0, 0, 3), radius};
+    };
+    add(1, {10, 0, 3}, 3.0f);   // a person: a share of the height
+    add(2, {20, 0, 3}, 10.0f);  // a long body: a share of its sphere
+    add(3, {15, 0, 3}, 3.0f);   // the player's own, hidden
+    add(4, {900, 0, 3}, 3.0f);  // far off
+    world.spawns[5].id = 5;     // not drawn
+    render::RainBodies bodies;
+    app::collect_rain_bodies(world, actors, {0, 0, 5}, 3, bodies);
+    REQUIRE(bodies.bodies().size() == 2);
+    for (const auto& b : bodies.bodies()) {
+        CHECK(b.top == doctest::Approx(6));
+        CHECK(b.foot.z == doctest::Approx(0));
+        CHECK(b.radius == doctest::Approx(b.foot.x < 15 ? 1.8f : 4.5f));
+    }
+    app::collect_rain_bodies({}, actors, {0, 0, 5}, 0, bodies); // each frame anew
+    CHECK(bodies.bodies().empty());
 }

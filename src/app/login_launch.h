@@ -115,4 +115,22 @@ AutoPlayWorld auto_play_world(std::span<const net::ServerInfo> servers, std::str
 // account entered last. Empty stays at character select.
 std::string box_login_character(std::string_view saved_character, std::string_view named, bool no_enter);
 
+// The spelling of `wanted` in `listed`, ignoring ASCII case, or empty when it is not there or `wanted` is empty.
+// The server looks characters up without case, but the character's file folder uses the listed spelling.
+std::string listed_character(std::span<const std::string> listed, std::string_view wanted);
+
+// Play on the login screen with the login scene option on: the loading screen stands in for the login and server
+// screens while the login runs. A question or a message for the player turns it off at once, so it is always seen.
+struct PlayLoadingState {
+    bool option = false;        // login.show_character
+    bool launching = false;     // Play began a login from the login screen
+    bool login_running = false; // the login client is still there
+    bool on_login = false;      // the login screen is shown
+    bool on_servers = false;    // the server select is shown
+    bool kick_offered = false;  // the server asks whether to remove the character still in the world
+    bool world_missing = false; // the picked world is not on the login server's list
+    bool refused = false;       // the server refused the world; a message is waiting
+};
+bool play_loading_screen(const PlayLoadingState& state);
+
 } // namespace hailstone::app

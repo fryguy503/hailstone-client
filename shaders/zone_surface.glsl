@@ -1,6 +1,23 @@
 #ifndef HAILSTONE_ZONE_SURFACE_GLSL
 #define HAILSTONE_ZONE_SURFACE_GLSL
 
+// Sharpen transitions inside the local brightness range. A peak or trough
+// already outside its neighbours must not get a brighter or darker rim.
+float masonry_gain(float center, vec4 ring) {
+    float lo = min(min(ring.x, ring.y), min(ring.z, ring.w));
+    float hi = max(max(ring.x, ring.y), max(ring.z, ring.w));
+    float mean = dot(ring, vec4(0.25f));
+    float delta = clamp((center - mean) * 0.95f, min(lo - center, 0.0f), max(hi - center, 0.0f));
+    float edge = 1.0f - smoothstep(0.35f, 0.72f, hi - lo);
+    return clamp(delta / (center + 0.035f), -0.21f, 0.21f) * edge;
+}
+
+// Limit the gain in dark timber and suppress strong painted edges.
+float timber_contrast(float sample_luma, float mean_luma) {
+    float delta = (sample_luma - mean_luma) / (mean_luma + 0.06f);
+    return clamp(delta * 0.68f, -0.13f, 0.13f) * (1.0f - smoothstep(0.26f, 0.65f, abs(delta)));
+}
+
 // Transfer weight only where two layers already meet. Pure texels
 // remain pure and non-normalized author weights retain their total.
 float terrain_transfer(float a, float b, float noise) {

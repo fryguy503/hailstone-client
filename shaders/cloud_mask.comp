@@ -10,7 +10,9 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(binding = 0) uniform sampler2D u_depth; // the scene's, reverse Z: 0 where nothing is drawn
+// The scene's, reverse Z: 0 where nothing is drawn. The Direct3D 12 module's is conventional
+// (HAILSTONE_CONVENTIONAL_DEPTH): 1 there.
+layout(binding = 0) uniform sampler2D u_depth;
 layout(std430, binding = 1) buffer Mask { uint tiles[]; } u_mask; // zeroed; 1 where the clouds are marched
 // The tiles marked, for the CPU to judge whether the mask pays (render::CloudMaskChoice).
 layout(std430, binding = 2) buffer Count { uint marked; } u_count; // zeroed
@@ -28,7 +30,11 @@ void main() {
         ivec4 px = cloud_texel_pixels(texel, pc.clouds, textureSize(u_depth, 0));
         for (int y = px.y; y < px.w; ++y)
             for (int x = px.x; x < px.z; ++x)
+#ifdef HAILSTONE_CONVENTIONAL_DEPTH
+                if (texelFetch(u_depth, ivec2(x, y), 0).r >= 1.0) atomicOr(s_sky, 1u);
+#else
                 if (texelFetch(u_depth, ivec2(x, y), 0).r <= 0.0) atomicOr(s_sky, 1u);
+#endif
     }
     barrier();
     if (gl_LocalInvocationIndex != 0u || s_sky == 0u) return;

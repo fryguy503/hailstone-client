@@ -1572,7 +1572,7 @@ int load_library_chunk(lua_State* L, LuaUi::Impl& ui, const char* path, Compiled
     return LUA_OK;
 }
 
-// dofile(path): a path relative to the UI's folder ("lib/sidl.lua"), or in a plugin's dofile (upvalue 1: its tag)
+// dofile(path): a path relative to the UI's folder ("lib/theme.lua"), or in a plugin's dofile (upvalue 1: its tag)
 // to the plugin's folder, falling back to the UI's own when the plugin's lacks the file (its "lib/hud.lua"), so a
 // plugin's windows can look like the pack's; a plugin's file runs with the plugin's globals. Nothing outside those
 // folders, and text only.

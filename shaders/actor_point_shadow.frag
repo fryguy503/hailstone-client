@@ -12,7 +12,7 @@
 #include "actor_view.glsl"
 
 #include "actor_textures.glsl"
-#ifndef HAILSTONE_ACTOR_IMAGES
+#if !defined(HAILSTONE_ACTOR_IMAGES) && !defined(HAILSTONE_OPENGL)
 layout(set = 0, binding = 3) uniform sampler2D textures[];
 #endif
 

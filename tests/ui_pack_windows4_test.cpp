@@ -1633,6 +1633,76 @@ TEST_CASE("UI packs (modern): the Options window's Animation Pack picks one pack
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("UI packs (modern): the Options window picks the character select scene") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_select_scene_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        int pack = -1; // a scene that is not there
+        std::vector<int> set;
+        s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+            if (o == "select_scene") return pack;
+            return std::nullopt;
+        };
+        s.host.set_option = [&](std::string_view o, int v) {
+            if (o != "select_scene") return;
+            set.push_back(v);
+            pack = v;
+        };
+        s.host.option_choices = [](std::string_view o) {
+            return o == "select_scene" ? std::vector<std::string>{"Off", "animation_test", "mine"}
+                                         : std::vector<std::string>{};
+        };
+        lua_State* L = s.lua.state();
+        REQUIRE(s.lua.set_setting("options.section", "Graphics"));
+        // Advanced rendering open; the combo's preview recorded, and once asked, opened with "mine" clicked.
+        REQUIRE(luaL_dostring(L, R"lua(
+            previews, pick = {}, nil
+            local header, begin, finish, selectable = ui.CollapsingHeader, ui.BeginCombo, ui.EndCombo, ui.Selectable
+            local faked = false
+            ui.CollapsingHeader = function(label, ...)
+                if label == "Advanced rendering" then header(label, ...) return true end
+                return header(label, ...)
+            end
+            ui.BeginCombo = function(id, preview, ...)
+                if id == "##select_scene" then
+                    previews[#previews + 1] = preview
+                    if pick then faked = true return true end
+                end
+                return begin(id, preview, ...)
+            end
+            ui.EndCombo = function(...)
+                if faked then faked = false return end
+                return finish(...)
+            end
+            ui.Selectable = function(label, ...)
+                local hit = selectable(label, ...)
+                if pick and label == pick then pick = nil return true end
+                return hit
+            end
+            hs.ShowWindow("OptionsWindow", true)
+        )lua") == LUA_OK);
+        s.frames(3);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'Missing: Hailstone', tostring(previews[#previews]))") ==
+                LUA_OK);
+        CHECK(set.empty());
+        REQUIRE(luaL_dostring(L, "pick = 'mine'") == LUA_OK);
+        s.frames(3);
+        REQUIRE(set.size() == 1);
+        CHECK(set.front() == 2);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'mine', tostring(previews[#previews]))") == LUA_OK);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, Group and Raid choice each") {
     fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
     hailstone::test::ScratchDir dir_scratch("ui_pack_particle_sets_test");

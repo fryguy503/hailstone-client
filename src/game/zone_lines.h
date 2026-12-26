@@ -97,7 +97,6 @@ public:
         last_flags_ = kNoRegionFlags;
         arrived_ = true;
     }
-    std::uint32_t last_flags() const { return last_flags_; }
 
     static constexpr std::uint32_t kNoRegionFlags = 0xFFFFFFFFu;
 

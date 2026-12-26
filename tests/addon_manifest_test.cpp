@@ -249,6 +249,45 @@ TEST_CASE("addon_manifest: a plugin's packages, each for a platform") {
     CHECK(addon_package_for(*m, "windows-x64")->file.starts_with("https://github.com/"));
 }
 
+TEST_CASE("addon_manifest: a title is the name players see, once, at most 60 bytes") {
+    std::string why;
+    auto m = parse_addon_manifest(script_manifest("title Auto AA Spend\n"), &why);
+    REQUIRE_MESSAGE(m, why);
+    CHECK(m->title == "Auto AA Spend");
+    CHECK(m->name == "autoloot"); // the name stays the identity
+    CHECK(parse_addon_manifest(script_manifest(), &why)->title.empty());
+    CHECK(parse_addon_manifest(script_manifest("title Hud #2\n"), &why)); // one '#' is no ImGui marker
+
+    // The limit is in bytes: 60 ASCII letters are at the limit, 30 two-byte letters are too (60 bytes), 31 are over.
+    const std::string at_limit(kMaxAddonTitle, 'a');
+    auto full = parse_addon_manifest(script_manifest("title " + at_limit + "\n"), &why);
+    REQUIRE_MESSAGE(full, why);
+    CHECK(full->title == at_limit);
+    std::string two_byte;
+    for (int i = 0; i < 30; ++i) two_byte += "\xc3\xa9"; // e with an acute accent
+    CHECK(parse_addon_manifest(script_manifest("title " + two_byte + "\n"), &why));
+    CHECK_FALSE(parse_addon_manifest(script_manifest("title " + two_byte + "\xc3\xa9\n"), &why));
+    // Well-formed UTF-8 only: a euro sign and a letter with an accent pass; a lone or overlong byte, a surrogate and a
+    // code point past U+10FFFF do not.
+    CHECK(parse_addon_manifest(script_manifest("title caf\xc3\xa9 \xe2\x82\xac\n"), &why));
+    CHECK(addon_title_ok("caf\xc3\xa9"));
+    CHECK_FALSE(addon_title_ok("bad\xc3"));
+    CHECK_FALSE(addon_title_ok("bad\xc0\xaf"));
+    CHECK_FALSE(addon_title_ok("bad\xed\xa0\x80"));
+    CHECK_FALSE(addon_title_ok("bad\xf4\x90\x80\x80"));
+    CHECK_FALSE(addon_title_ok("bad\xe2\x82"));
+
+    for (const auto& extra : std::vector<std::string>{
+             "title\n", "title \t \n", "title " + at_limit + "a\n", "title first\ntitle second\n",
+             "title bad\treason\n", "title bad\x7f" "reason\n", "title Auto AA Spend (x)##\n", "title ##hidden\n",
+             "title a##b\n", "title bad\xc3\n", "title bad\xc0\xaf\n", "title bad\xed\xa0\x80\n",
+             "title bad\xf4\x90\x80\x80\n", "title bad\xe2\x82\n"}) {
+        CAPTURE(extra);
+        CHECK_FALSE(parse_addon_manifest(script_manifest(extra), &why));
+        CHECK(why.find("title") != std::string::npos);
+    }
+}
+
 TEST_CASE("addon_manifest: signed TLO declarations use exact case-insensitive roots") {
     std::string why;
     auto signed_manifest = Keys().sign(script_manifest("required_tlos Me,me,_hud-1\nsuggested_tlos ME,Target,target\n"));
@@ -359,6 +398,25 @@ TEST_CASE("addon_manifest: an animation pack is portable data, with its sealed f
     std::string why;
     CHECK_FALSE(parse_addon_manifest("hailstone-addon 1\nname interfaces\nkind ui\nversion 1.0.0\n" + key + package,
                                      &why));
+}
+
+TEST_CASE("addon_manifest: a character select scene is portable data") {
+    const std::string header = "hailstone-addon 1\nname harbour\nkind scene\nversion 1.0.0\n";
+    const std::string package = "package any 1 " + kHash + " harbour.zip\n";
+    for (const auto& extra : {std::string{}, std::string{"caps none\n"}}) {
+        std::string why;
+        const auto parsed = parse_addon_manifest(header + extra + package, &why);
+        REQUIRE_MESSAGE(parsed, why);
+        CHECK(parsed->kind == AddonKind::Scene);
+        CHECK(addon_package_to_install(*parsed, "windows-x64") != nullptr);
+    }
+    CHECK(addon_max_unpacked(AddonKind::Scene) == kAddonMaxSceneBytes);
+    for (const auto& suffix : {"caps read\n" + package, "package windows-x64 1 " + kHash + " harbour.zip\n",
+                               "pack_key " + std::string(64, 'a') + "\n" + package}) {
+        std::string why;
+        CHECK_FALSE(parse_addon_manifest(header + suffix, &why));
+        CHECK_FALSE(why.empty());
+    }
 }
 
 TEST_CASE("addon_manifest: the signature is the manifest's own key's") {

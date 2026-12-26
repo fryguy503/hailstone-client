@@ -111,4 +111,24 @@ void collect_effect_actors(const game::WorldState& world, const DrawnActors& act
     }
 }
 
+void collect_rain_bodies(const game::WorldState& world, const DrawnActors& actors, const glm::vec3& camera,
+                         std::uint32_t hidden, render::RainBodies& bodies) {
+    // The body's width: a share of its height (a person, their arms and what they hold), or of the sphere round the
+    // whole model (a wolf, a dragon), which is generous.
+    constexpr float kOfHeight = 0.3f, kOfSphere = 0.45f;
+    constexpr float kReach = render::RainBodies::kReach + 20.0f; // before the bones are asked for; `add` checks again
+    bodies.begin(camera);
+    for (const auto& [id, spawn] : world.spawns) {
+        const glm::vec3 away = (spawn.display_valid ? spawn.display_position : spawn.position) - camera;
+        if (id == hidden || !(glm::dot(away, away) <= kReach * kReach)) continue;
+        glm::vec3 origin, name;
+        float radius = 0.0f;
+        if (!actors.bounds(id, origin, radius) || !actors.name_position(id, name)) continue;
+        // From where its name hangs to its feet: the origin is up to half its size above them.
+        const float height = std::max(name.z - origin.z, 0.0f) + 0.5f * std::max(spawn.size, 0.0f);
+        bodies.add({glm::vec3(origin.x, origin.y, name.z - height), name.z, std::max(height * kOfHeight, radius * kOfSphere)});
+    }
+    bodies.finish();
+}
+
 } // namespace hailstone::app

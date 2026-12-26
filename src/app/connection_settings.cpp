@@ -50,8 +50,6 @@ void apply_connection_settings(const Config& config, net::GameConnection& conn) 
     for (const Switch& s : kSwitches) (conn.*s.set)(config.get_bool(s.key, s.fallback));
 }
 
-bool connection_option(std::string_view name) { return find_switch(name) != nullptr; }
-
 bool take_connection_option(Config& config, net::GameConnection* conn, std::string_view name, int value) {
     const Switch* s = find_switch(name);
     if (!s) return false;

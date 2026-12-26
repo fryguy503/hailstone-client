@@ -909,7 +909,7 @@ std::optional<ItemDbcEntry> ItemDbcTables::entry_db2(std::int32_t itemdbc) const
     e.inventory_type = items2_->u32(*row, items2_->column("InventoryType"));
     if (!held_inventory_type(e.inventory_type)) return std::nullopt;
     // Its default appearance: the one of modifier 0, else the first by order (docs/unknowns.md "A CASC install's
-    // item looks").
+    // creature, item and spell looks").
     const Db2Column* modifier = modified2_->column("ItemAppearanceModifierID");
     const Db2Column* order = modified2_->column("OrderIndex");
     auto better = [&](std::uint32_t a, std::uint32_t b) {

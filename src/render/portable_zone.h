@@ -25,6 +25,7 @@ struct FlyCamera;
 struct SceneLighting;
 struct ParticleLampGrid;
 struct ZoneRenderOptions;
+struct HorizonBuild;
 
 // A frame of the zone as the module draws it (PortableZone::finish, rhi::Zone), as the Vulkan renderer's ZoneRenderer
 // draws it: its lighting, view, places among the frame's draws, and the passes compose planned.
@@ -89,6 +90,13 @@ public:
     std::optional<float> water_height(const glm::mat4& view_projection, const glm::vec3& eye) const;
     // The module draws this zone (the GPU path): give it finish's rhi::Zone.
     bool draws_itself() const { return gpu_ != nullptr; }
+    // Whether the zone has water surfaces, as ZoneRenderer::has_water: known on the GPU path alone (its build's water
+    // draws), none without it.
+    std::optional<bool> has_water() const;
+    // The GPU path draws the land round the zone too (render/horizon.h), as ZoneRenderer does: whether it shows (off
+    // until set), and what it was built from (null without the GPU path or without land).
+    void set_distant(bool show);
+    std::shared_ptr<const HorizonBuild> horizon_build() const;
     // The frame's zone (the GPU path; null otherwise), valid until the next call.
     const rhi::Zone* finish(const PortableZoneScene& scene);
     // The GPU path's lamps as the particles light by them (ZoneRenderer::share_light_grid's particle_lamps), at

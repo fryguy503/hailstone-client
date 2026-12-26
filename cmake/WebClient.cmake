@@ -29,9 +29,11 @@ target_link_options(hailstone PRIVATE -pthread -fwasm-exceptions
 set(web_plugin_loading ${PROJECT_SOURCE_DIR}/src/platform/web/plugin_loading.js)
 target_link_options(hailstone PRIVATE -sMAIN_MODULE=1 -Wno-experimental "SHELL:--js-library ${web_plugin_loading}")
 set_property(TARGET hailstone APPEND PROPERTY LINK_DEPENDS ${web_plugin_loading})
-foreach(folder ui icons pictures flora fonts)
+foreach(folder ui icons pictures flora scenes fonts)
   target_link_options(hailstone PRIVATE "SHELL:--preload-file ${PROJECT_SOURCE_DIR}/${folder}@/hailstone/${folder}")
 endforeach()
+# A page cannot see the system's fonts, so it brings some to choose from (ClientApp::font_faces reads the folder's own).
+target_link_options(hailstone PRIVATE "SHELL:--preload-file ${PROJECT_SOURCE_DIR}/web/fonts@/hailstone/fonts/more")
 add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/web/index.html ${PROJECT_SOURCE_DIR}/web/hailstone.js
           ${HAILSTONE_WEB_DIR} VERBATIM)

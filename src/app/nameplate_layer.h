@@ -68,6 +68,9 @@ public:
     // The same from a size_of already taken for this plate, so it is not measured twice.
     glm::vec4 bounds_of(const NameplateText& plate, glm::vec2 size) const;
     bool supports_canvas() const { return usable_ && depth_test_; }
+    // The plates are hidden by the scene's depth (Vulkan's layer, a module's with rhi::kDepthTestsPlates); else the
+    // client hides each by its line of sight (ClientApp::visible_head).
+    bool tests_depth() const { return usable_ && depth_test_; }
     // From the next draw (the client's, set each frame from its options).
     void set_style(const NameplateDrawStyle& style) { style_ = style; }
     // Off: plates are drawn plain (the viewer's --plate-test-no-depth, the reference of its comparison).

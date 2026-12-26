@@ -1,6 +1,6 @@
 #pragma once
 
-// A headless box's console status line (docs/research/headless-boxes.md "The box's console"): once a second, its
+// A headless box's console status line (docs/research/headless-boxes.md "Starting a box"): once a second, its
 // stream link's traffic both ways (net/box_link.h: to the display and from it), the remote windows' share and frame
 // rate, the catch-ups sent, the game server's zone session (net::SessionStats), and the box's own pass time. The
 // console keeps it on its last line while the log and chat scroll above (log::console_status).

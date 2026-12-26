@@ -61,6 +61,7 @@ struct View {
     glm::vec3 eye, forward, right, up;
     float pixel, light;
     const PrecipitationStyle& style;
+    const RainBodies* bodies;
 };
 
 } // namespace
@@ -121,6 +122,9 @@ struct PortableWeather::State {
     void quad(const View& view, const game::PrecipitationParticle& p, const Definition& def, const Slots& slots_for_drop) {
         const float depth = glm::dot(p.position - view.eye, view.forward);
         if (depth <= kNearest) return;
+        const bool drops = p.state == game::PrecipitationParticle::Falling;
+        float shown = drops ? near_drop_fade(depth, view.style.near_from, view.style.near_to) : 1.0f;
+        if (shown <= 0.0f) return;
         const float px = view.pixel * depth;
         float width = def.width, height = def.height;
         std::size_t step = 0;
@@ -138,14 +142,23 @@ struct PortableWeather::State {
         auto side = view.right;
         auto up = view.up;
         if (def.orientation == 1) {
-            if (p.state == game::PrecipitationParticle::Falling)
+            if (drops)
                 height = std::max(height, p.speed * view.style.streak_seconds);
             up = glm::vec3(0, 0, 1);
             side = unit_or_x(glm::cross(up, glm::normalize(view.eye - p.position)));
+            if (drops && view.bodies) {
+                if (!view.bodies->clip(center, height)) return;
+                shown *= view.bodies->in_front(center, height);
+            }
             center += up * (0.5f * height);
         } else if (def.orientation == 2) {
             side = glm::vec3(1, 0, 0);
             up = glm::vec3(0, 1, 0);
+        } else if (drops && view.bodies) {
+            glm::vec3 bottom = center;
+            float none = 0.0f;
+            if (!view.bodies->clip(bottom, none)) return;
+            shown *= view.bodies->in_front(bottom, none);
         }
         side *= 0.5f * width;
         up *= 0.5f * height;
@@ -163,7 +176,7 @@ struct PortableWeather::State {
             const float byte = static_cast<float>((p.colour >> shift) & 255u);
             return static_cast<std::uint8_t>(std::clamp(byte * view.light + 0.5f, 0.0f, 255.0f));
         };
-        const auto r = channel(16), g = channel(8), b = channel(0), a = static_cast<std::uint8_t>(p.colour >> 24);
+        const auto r = channel(16), g = channel(8), b = channel(0), a = static_cast<std::uint8_t>(static_cast<float>(p.colour >> 24) * shown + 0.5f);
         auto& quads = groups[slots_for_drop[step]].quads;
         auto emit = [&](const glm::vec3& at, float s, float t) {
             quads.push_back({at.x, at.y, at.z, s, t, r, g, b, a});
@@ -192,13 +205,14 @@ void PortableWeather::load_textures(const GameDir& game, const game::Precipitati
 
 void PortableWeather::append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj,
                              const glm::vec3& camera, const glm::vec3& forward, float pixel,
-                             const game::PrecipitationField& field, float light, const PrecipitationStyle& style) {
+                             const game::PrecipitationField& field, float light, const PrecipitationStyle& style,
+                             const RainBodies* bodies) {
     auto& s = *state_;
     s.renderer.release(std::exchange(s.vertices, {}));
     const auto* defs = field.definitions().kind(field.kind());
     if (!defs || field.active().empty()) return;
     const auto right = unit_or_x(glm::cross(forward, glm::vec3(0, 0, 1)));
-    const View view{camera, forward, right, glm::cross(right, forward), pixel, light, style};
+    const View view{camera, forward, right, glm::cross(right, forward), pixel, light, style, bodies};
     for (auto& group : s.groups) group.quads.clear();
     s.slots(defs->falling, s.falling);
     s.slots(defs->splashing, s.splashing);

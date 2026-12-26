@@ -15,7 +15,8 @@
 --                   picks it when it is saved already, gives a saved one the list's new address, installs one of
 --                   its add-ons (or all of them; the install cards show on this page) or opens its Discord or
 --                   website. Search servers (Y) narrows the list on the on-screen keys
---   More (Y)        box sets, game files, renderer, texture and animation packs, add-ons, About Hailstone
+--   More (Y)        box sets, game files, renderer, texture and animation packs, character select's
+--                   scene, add-ons, About Hailstone
 --                   (What's new, its GitHub page), music and Quit
 --   Box sets        the server's box sets (core/box_sets.h): the set played (made, renamed, copied, exported to and
 --                   imported from the clipboard, deleted), each character in it on or left out, what it plays, its
@@ -76,6 +77,22 @@ local st = {
 local F = P.focus()
 
 local function px(n) return T.px(n) end
+
+-- An add-on's name for the player: its title beside the short name, which the actions use ("Auto AA Spend (autoaaspend)").
+local function addonName(x)
+  if (x.title or "") ~= "" then return x.title .. " (" .. x.name .. ")" end
+  return x.name
+end
+
+-- An add-on's name with tail (its version, kind) for width px, in the font in use. A long title is cut first (T.fit's
+-- "..."), so the short name stays whole after it. shape: how the text is drawn (string.upper for a heading).
+local function fitName(x, tail, width, shape)
+  shape = shape or function(t) return t end
+  local full = addonName(x) .. tail
+  if (x.title or "") == "" or ui.CalcTextSize(shape(full)) <= width then return full end
+  local rest = " (" .. x.name .. ")" .. tail
+  return T.fit(shape(x.title), width - ui.CalcTextSize(shape(rest))) .. shape(rest)
+end
 
 -- Whether the box set can show: a saved server with saved accounts.
 local function canBox(v)
@@ -185,8 +202,10 @@ local function drawEdit(x0, y0, x1)
 end
 
 -- ---------------------------------------------------------------- lists
-local function openPick(title, items, back, currentLabel)
-  st.pick = { title = title, items = items, back = back, currentLabel = currentLabel }
+-- addon, when given ({ x = the add-on, tail = its version text }), is the title's add-on: drawn with fitName at the
+-- picker's width, so a long title does not hide the short name.
+local function openPick(title, items, back, currentLabel, addon)
+  st.pick = { title = title, items = items, back = back, currentLabel = currentLabel, addon = addon }
   local cur = 1
   for i, it in ipairs(items) do if it.current then cur = i end end
   local visible = math.min(#items, 8)
@@ -203,7 +222,7 @@ local function drawPick(x0, y0, x1)
   local p = st.pick
   T.font(24)
   local _, th = ui.CalcTextSize("Ag")
-  T.text(x0, y0, p.title, C.dim)
+  T.text(x0, y0, p.addon and fitName(p.addon.x, p.addon.tail, x1 - x0) or p.title, C.dim)
   T.unfont()
   local y = y0 + th + px(10)
   if p.notice then y = y + P.status(p.notice, false, x0, y, x1, p.notice) + px(10) end
@@ -487,7 +506,13 @@ local function suggestionRows(v, x0, y, x1, w)
     y = y + gap
     local bw = sg.required and w or (w - 2 * gap) / 3
     P.at(x0, y)
-    if P.button(F, "##sglook" .. i, sg.required and "Review required add-on" or "Look at it", bw, rh,
+    -- Installed but switched off: the switch is the one thing to do, not the install card.
+    if (sg.switchOn or "") ~= "" then
+      if P.button(F, "##sgswitch" .. i, "Switch it on", bw, rh,
+          { primary = true, disabled = v.busy or v.addons.moving }) then
+        API.pregame.LoginDo("addonEnabled", sg.switchOn, true)
+      end
+    elseif P.button(F, "##sglook" .. i, sg.required and "Review required add-on" or "Look at it", bw, rh,
         { primary = true, disabled = v.busy }) then
       API.pregame.LoginDo("addonSuggestLook", sg.source)
     end
@@ -1949,6 +1974,24 @@ local function morePage(v, x0, y, x1, w)
     end
     y = y + px(76) + gap
   end
+
+  -- the scene behind character select (hs.Option "select_scene", display.select_scene; the Options page's row too):
+  -- Hailstone's, the original game's, then each scene of Hailstone's select-scenes/
+  local scene = API.settings.Option("select_scene")
+  if scene ~= nil then
+    local choices = API.settings.OptionChoices("select_scene")
+    P.at(x0, y)
+    if P.field(F, "##selectscene", "Character select scene", choices[scene + 1] or "Missing: Hailstone", w, px(76),
+          { chevron = true, note = "More can be installed from Add-ons", disabled = busy }) then
+      local items = {}
+      for i, name in ipairs(choices) do
+        items[#items + 1] = { label = name, sub = i == 2 and "The game's own scene" or nil, current = i == scene + 1,
+          fn = function() if i ~= scene + 1 then API.settings.SetOption("select_scene", i - 1) end end }
+      end
+      openPick("Character select scene", items, "##selectscene", "Chosen")
+    end
+    y = y + px(76) + gap
+  end
   y = y + px(22) - gap
 
   -- the add-ons (docs/addons.md): a page of their own
@@ -2028,6 +2071,7 @@ end
 -- What can be done with a row, and what it may do (greyed out, for reading).
 local function addonActions(r, back)
   local items = {}
+  local key = r.group == "manual" and ("manual:" .. r.kind .. ":" .. r.name) or r.name
   local removal = r.removalReason ~= ""
   local remove = {
     label = removal and "Remove add-on" or "Remove",
@@ -2046,20 +2090,30 @@ local function addonActions(r, back)
     end
     items[#items + 1] = remove
   end
+  if r.group == "manual" and r.canRemove then
+    items[#items + 1] = { label = "Remove", sub = "It is deleted for good",
+      fn = function()
+        st.confirm = { "Remove " .. r.name .. "? " .. r.removeWarning, function()
+          API.pregame.LoginDo("addonRemove", key)
+        end, "Delete", wrap = true }
+      end }
+  end
   if r.canStart then
     items[#items + 1] = { label = "Start", sub = "It opens a window of its own", fn = function() API.pregame.LoginDo("addonStart", r.name) end }
+  end
+  if r.switchable then
+    local sub = r.managed and (r.kind == "hosted" and "Its plugin may load it when enabled and allowed by this server"
+      or "Runs automatically when enabled and allowed by this server")
+      or "Not loaded while disabled"
+    if r.requiredHere then sub = "The server you picked requires this add-on. " .. sub end
+    items[#items + 1] = { label = r.enabled and "Disable add-on" or "Enable add-on", sub = sub,
+      fn = function() API.pregame.LoginDo("addonEnabled", key, not r.enabled) end }
   end
   if r.group == "installed" then
     if r.canUpdate then
       local what = r.state == "approval" and "Approve and update" or r.state == "modified" and "Update anyway"
         or r.state == "failed" and "Try again" or "Update"
       items[#items + 1] = { label = what, sub = r.stateText, fn = function() API.pregame.LoginDo("addonUpdate", r.name) end }
-    end
-    if r.managed then
-      items[#items + 1] = { label = r.enabled and "Disable add-on" or "Enable add-on",
-        sub = r.kind == "hosted" and "Its plugin may load it when enabled and allowed by this server"
-          or "Runs automatically when enabled and allowed by this server",
-        fn = function() API.pregame.LoginDo("addonEnabled", r.name, not r.enabled) end }
     end
     items[#items + 1] = { label = r.autoUpdate and "Stop updating by itself" or "Update by itself",
       sub = "Newer versions that ask for nothing more install at start",
@@ -2085,7 +2139,8 @@ local function addonActions(r, back)
   for _, c in ipairs(r.newCaps) do
     items[#items + 1] = { label = "The new version also asks to " .. c, disabled = true, fn = noop }
   end
-  openPick(r.name .. (r.version ~= "" and (" " .. r.version) or ""), items, back)
+  local ver = r.version ~= "" and (" " .. r.version) or ""
+  openPick(addonName(r) .. ver, items, back, nil, { x = r, tail = ver })
   if removal then
     st.pick.notice = { text = (r.removalKept and "Kept installed. Removal requested by " or "Removal requested by ")
       .. r.source .. ". " .. r.removalReason, lines = 5 }
@@ -2098,7 +2153,10 @@ function offerSection(a, x0, y, x1, w, back)
   local gap = px(GAP)
   local o = a.offer
   if o then
-    y = heading(o.name .. " " .. o.version, x0, y, w)
+    T.font(18) -- the heading's font (T.heading), for the fit
+    local head = fitName(o, " " .. o.version, w, string.upper)
+    T.unfont()
+    y = heading(head, x0, y, w)
     y = lines("A " .. (o.autoload and "managed add-on" or o.kind) .. (o.author ~= "" and (" by " .. o.author) or "") .. ", from " .. o.source
       .. (o.installedVersion ~= "" and ("  ·  installed now: " .. o.installedVersion) or ""), x0, y, x1)
     y = lines(o.description, x0, y, x1)
@@ -2132,11 +2190,19 @@ function offerSection(a, x0, y, x1, w, back)
         .. "Pick it under Options, Graphics, Upscaler; it starts the next time the game does.", x0, y, x1, true)
     elseif o.kind == "animation" then
       y = lines("An animation pack is clips, not code. Pick it in Options, as the animation pack.", x0, y, x1)
+    elseif o.kind == "scene" then
+      y = lines("A scene is models and textures, not code. Pick it in Options, as the character select scene.", x0, y, x1)
     end
     if (o.bundled or "") ~= "" then y = lines(o.bundled, x0, y, x1, false) end
     if o.older then
       y = lines("This is an older version than the one installed (" .. o.installedVersion .. "): installing it goes "
         .. "back to " .. o.version .. ".", x0, y, x1, true)
+    end
+    if #(o.newCaps or {}) > 0 then
+      y = lines("New since the version you have: " .. table.concat(o.newCaps, "; ") .. ".", x0, y, x1, true, 4)
+    end
+    if #(o.modified or {}) > 0 then
+      y = lines("You changed " .. #o.modified .. " of its files: installing replaces them.", x0, y, x1, true)
     end
     y = lines(o.blocked, x0, y, x1, true)
     P.at(x0, y)
@@ -2200,7 +2266,8 @@ local function addonsPage(v, x0, y, x1, w)
       elseif it.state == "unavailable" then tag, col = "Not available", C.bad end
       local pw = P.pill(rx1 - px(16), mid, tag, col, 1)
       local right = rx1 - px(32) - pw
-      local name = it.name .. (it.version ~= "" and ("  " .. it.version) or "") .. (it.kind ~= "" and ("  ·  " .. it.kind) or "")
+      local tail = (it.version ~= "" and ("  " .. it.version) or "") .. (it.kind ~= "" and ("  ·  " .. it.kind) or "")
+      local name = fitName(it, tail, right - rx0 - px(18))
       T.textIn(rx0 + px(18), mid - th, right, mid, T.fit(name, right - rx0 - px(18)), C.text, 0)
       T.unfont()
       T.font(17)
@@ -2218,13 +2285,22 @@ local function addonsPage(v, x0, y, x1, w)
           fn = function() API.pregame.LoginDo("addonStoreLook", it.source) end }
       end
       if it.description ~= "" then items[#items + 1] = { label = it.description, disabled = true, fn = noop } end
+      for _, cap in ipairs(it.strongCaps) do
+        items[#items + 1] = { label = "Reaches past its own work: " .. cap, disabled = true, fn = noop }
+      end
+      for _, need in ipairs(it.needs) do items[#items + 1] = { label = need, disabled = true, fn = noop } end
       if it.worlds ~= "" then items[#items + 1] = { label = "Made for " .. it.worlds, disabled = true, fn = noop } end
+      if it.notes ~= "" then
+        items[#items + 1] = { label = "Release notes", sub = "Opens the add-on's notes in the browser",
+          fn = function() API.pregame.LoginDo("addonNotes", it.source) end }
+      end
       if it.author ~= "" then items[#items + 1] = { label = "By " .. it.author, disabled = true, fn = noop } end
       if it.installedVersion ~= "" then
         items[#items + 1] = { label = "You have " .. it.installedVersion, disabled = true, fn = noop }
       end
       if it.problem ~= "" then items[#items + 1] = { label = it.problem, disabled = true, fn = noop } end
-      openPick(it.name .. (it.version ~= "" and (" " .. it.version) or ""), items, "##store")
+      local ver = it.version ~= "" and (" " .. it.version) or ""
+      openPick(addonName(it) .. ver, items, "##store", nil, { x = it, tail = ver })
     end)
     y = P.y() + gap
   end
@@ -2244,8 +2320,10 @@ local function addonsPage(v, x0, y, x1, w)
       local _, th = ui.CalcTextSize("Ag")
       local pw = P.pill(rx1 - px(16), mid, group[r.group] or r.group, r.group == "server" and C.endurance or C.accent, 1)
       local right = rx1 - px(32) - pw
-      T.textIn(rx0 + px(18), mid - th, right, mid, T.fit(r.name .. (r.version ~= "" and ("  " .. r.version) or "")
-        .. "  ·  " .. ((r.managed and r.kind ~= "hosted") and "add-on" or r.kind), right - rx0 - px(18)), C.text, 0)
+      local tail = (r.version ~= "" and ("  " .. r.version) or "") .. "  ·  "
+        .. ((r.managed and r.kind ~= "hosted") and "add-on" or r.kind)
+      T.textIn(rx0 + px(18), mid - th, right, mid, T.fit(fitName(r, tail, right - rx0 - px(18)), right - rx0 - px(18)),
+        C.text, 0)
       T.unfont()
       T.font(17)
       local sub = r.removalReason ~= "" and not r.removalKept and "Removal requested"

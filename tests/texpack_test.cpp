@@ -1,6 +1,6 @@
 // Texture packs (src/texpack): the scan, the upscaler's rules (as tools/texpack/upscale.py had them), the pack files
-// and the build job, with stand-in models (the ncnn ones need a GPU: docs/texstudio.md "Accuracy" says how they were
-// checked against PyTorch).
+// and the build job, with stand-in models (the ncnn ones need a GPU: hailstone-texstudio's README, "Accuracy", says
+// how they were checked against PyTorch).
 
 #include <algorithm>
 #include <array>

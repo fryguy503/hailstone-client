@@ -21,6 +21,7 @@
 
 #include <glm/glm.hpp>
 
+#include "app/object_index.h"
 #include "game/doors.h"
 #include "game/missiles.h"
 #include "render/scene_lighting.h"
@@ -61,6 +62,9 @@ public:
     // Forgets the archives opened and the on-demand index (Resources/OnDemandResources.txt), which last across
     // zones: the game files' layers changed (another server's assets folder). Call with no zone set.
     void reset_game_files();
+    // The on-demand index read ahead (read_object_index), so the next set_zone need not read it.
+    bool has_object_index() const { return on_demand_loaded_; }
+    void set_object_index(ObjectIndex index);
 
     // Follows the connection's doors and ground objects: loads new models
     // and computes this frame's transforms. Call once per frame after the
@@ -211,9 +215,7 @@ public:
     std::optional<PlacedBounds> ghost_bounds(std::string_view tag = {}) const;
     std::size_t placed_count() const { return placed_.size(); }
 
-    std::size_t door_count() const { return doors_.size(); }
     std::size_t modelled_doors() const;
-    std::size_t object_count() const { return objects_.size(); }
 
 private:
     struct Model {
@@ -273,9 +275,7 @@ private:
     void add_object_emitters(Placed& placed);
     bool drawable(int handle) const;
     void publish_emitters();
-    // Resources/OnDemandResources.txt EQGM/EQGS entries: "<NAME>_ACTORDEF" ->
-    // (archive, member), e.g. IT10804 -> tradeskill_objects.eqg it10804.mod.
-    void load_on_demand_index();
+    void load_on_demand_index(); // app/object_index.h
     // The EQG archives <zone>_assets.txt lists, in its order.
     void load_zone_assets();
     std::shared_ptr<const assets::PfsArchive> archive(const std::string& file);
@@ -285,11 +285,7 @@ private:
     void note_flora(const Placed& p);
 
     const GameDir& game_;
-    struct ObjectFile {
-        std::string archive, member;
-        bool skinned = false;
-    };
-    std::unordered_map<std::string, ObjectFile> on_demand_;
+    ObjectIndex on_demand_;
     bool on_demand_loaded_ = false;
     struct ZoneArchive {
         std::string file;

@@ -433,8 +433,15 @@ bool CollisionMesh::line_of_sight(const glm::vec3& a, const glm::vec3& b,
         }
         return true;
     };
+    // The segment's box, a hundredth of a unit wider for rounding: a triangle whose box misses it cannot be crossed,
+    // and the 2D grid lists every triangle of a cell's column, most far above or below a sight line.
+    const glm::vec3 seg_lo = glm::min(a, b) - 0.01f, seg_hi = glm::max(a, b) + 0.01f;
     auto blocks = [&](const CollisionTriangle& tri) {
         if (!probe_solid(tri)) return false;
+        const glm::vec3 lo = glm::min(glm::min(tri.v0, tri.v1), tri.v2), hi = glm::max(glm::max(tri.v0, tri.v1), tri.v2);
+        if (lo.x > seg_hi.x || hi.x < seg_lo.x || lo.y > seg_hi.y || hi.y < seg_lo.y || lo.z > seg_hi.z ||
+            hi.z < seg_lo.z)
+            return false;
         // Moller-Trumbore, hits strictly inside the segment.
         glm::vec3 e1 = tri.v1 - tri.v0, e2 = tri.v2 - tri.v0;
         glm::vec3 pv = glm::cross(d, e2);

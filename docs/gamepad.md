@@ -235,7 +235,7 @@ Notes:
 3. Strengths are 0..1, clamped; `ms` is at most 5000. It returns false without a pad, without rumble, with
    `gamepad.rumble = 0`, or for a NaN or infinite strength.
 4. Named by its `ui.Begin` title; focus moves from the next frame once the window exists. As with `set_mode`, a
-   plugin needs `commands` (docs/plugins.md "What plugin windows may do"), else its window does not take the focus.
+   plugin needs `commands` (docs/plugins.md "What plugin windows may call"), else its window does not take the focus.
 5. As for a world click, an empty cursor or a refused drop (such as a Keep item) returns false from
    `DropCursor`. A confirmation can still be cancelled. A sent request awaits the server. An outer
    permission check can return nil before either call runs.

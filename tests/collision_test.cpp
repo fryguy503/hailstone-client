@@ -662,3 +662,55 @@ TEST_CASE("for_each_on_segment and the sweeps meet each triangle once, also from
     auto s = hailstone::game::SphereSweep::make({150, 20, 25}, {150, -20, 25}, 2.0f); // into the walls' +y faces
     CHECK(mesh.sweep_sphere_hit(s) >= 0);
 }
+
+namespace {
+// Moller-Trumbore over every triangle, hits strictly inside the segment: what the sight tests must answer.
+bool reference_blocked(const std::vector<glm::vec3>& tris, const glm::vec3& a, const glm::vec3& b) {
+    const glm::vec3 d = b - a;
+    for (std::size_t i = 0; i + 2 < tris.size(); i += 3) {
+        const glm::vec3 e1 = tris[i + 1] - tris[i], e2 = tris[i + 2] - tris[i];
+        const glm::vec3 pv = glm::cross(d, e2);
+        const float det = glm::dot(e1, pv);
+        if (std::abs(det) < 1e-8f) continue;
+        const float inv = 1.0f / det;
+        const glm::vec3 tv = a - tris[i];
+        const float u = glm::dot(tv, pv) * inv;
+        if (u < 0.0f || u > 1.0f) continue;
+        const glm::vec3 qv = glm::cross(tv, e1);
+        const float v = glm::dot(d, qv) * inv;
+        if (v < 0.0f || u + v > 1.0f) continue;
+        const float t = glm::dot(e2, qv) * inv;
+        if (t > 0.001f && t < 0.999f) return true;
+    }
+    return false;
+}
+} // namespace
+
+TEST_CASE("Collision: a sight line's answer is every triangle's, the boxes only passing over those it cannot cross") {
+    std::mt19937 random(20261225);
+    std::uniform_real_distribution<float> place(0.0f, 400.0f), height(-50.0f, 150.0f), reach(-30.0f, 30.0f);
+    std::vector<glm::vec3> corners;
+    std::vector<hailstone::game::CollisionTriangle> triangles;
+    for (int i = 0; i < 1500; ++i) {
+        const glm::vec3 c(place(random), place(random), height(random));
+        const glm::vec3 p0 = c + glm::vec3(reach(random), reach(random), reach(random));
+        const glm::vec3 p1 = c + glm::vec3(reach(random), reach(random), reach(random));
+        const glm::vec3 p2 = c + glm::vec3(reach(random), reach(random), reach(random));
+        corners.insert(corners.end(), {p0, p1, p2});
+        triangles.push_back(hailstone::game::CollisionTriangle::make(p0, p1, p2, 0));
+    }
+    const auto mesh = CollisionMesh::from_triangles(triangles);
+    const auto shape = hailstone::game::ObjectShape::from_hull(corners);
+    const glm::mat4 identity(1.0f);
+    int blocked = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const glm::vec3 a(place(random), place(random), height(random)), b(place(random), place(random), height(random));
+        const bool expected = reference_blocked(corners, a, b);
+        CAPTURE(i);
+        CHECK(mesh.line_of_sight(a, b) == !expected);
+        CHECK(hailstone::game::blocks(shape, identity, identity, 1.0f, a, b) == expected);
+        blocked += expected ? 1 : 0;
+    }
+    CHECK(blocked > 200); // both answers well represented
+    CHECK(blocked < 1800);
+}

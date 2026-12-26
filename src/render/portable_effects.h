@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "render/clouds.h"
 #include "render/rhi.h"
 #include "render/shadows.h"
+#include "render/zone_fog.h"
 
 namespace hailstone::render {
 struct FlyCamera;
@@ -23,6 +25,7 @@ struct SceneLighting;
 struct Daylight;
 struct ColorGrade;
 struct HorizonSkyline;
+struct HorizonBuild;
 class PortableZone;
 
 // An index of zero means the sky is hidden, painted or absent. The cloud
@@ -34,6 +37,7 @@ struct PortableSkyFrame {
     float far_plane = 0, haze_length = 0;
     const HorizonSkyline* skyline = nullptr;
     bool shafts = false;
+    bool edge_fog = false; // the fog past the zone's edge (outdoors, in the open air), where set_land gave a field
 };
 
 // Both the client and offline viewer submit the same immutable pass list. The
@@ -42,6 +46,9 @@ class PortableEffects {
 public:
     PortableEffects() { shadow_cache_.set_enabled(false); }
     void set_zone_post_effects(const std::array<float, 6>& levels, std::uint32_t tint);
+    // The land round the zone (PortableZone::horizon_build; null: none), whose field the fog past the zone's edge lies
+    // in (render/zone_fog.h). Each frame before compose: the field is made again only when the land is another.
+    void set_land(const std::shared_ptr<const HorizonBuild>& land);
     // What stands in a kept cascade's view (render/shadows.h ShadowCasters): `motion` Busy when a caster there moves
     // this frame (a character, a swaying plant, an animated object), `still` a number that changes when what stands
     // there does (the placed objects, render/object_plan.h object_shadow_hash). After the characters are posed and the
@@ -119,9 +126,32 @@ public:
                 effects_.lamp_copies[effects_.lamp_copy_count++] = copy;
     }
 
+    // After compose: what the zone in play no longer needs (rhi::Effects::let_go, render/sun_shadow_need.h
+    // module_let_go).
+    void set_let_go(std::uint32_t let_go) { effects_.let_go = let_go; }
+    // Before compose: whether the camera lets the clouds be marched only where sky shows (not the isometric camera's,
+    // as Vulkan's frame: render::cloud_mask_usable), rhi::CloudParams::extent's w with the scene's options.
+    void set_cloud_mask(bool allowed) { cloud_mask_allowed_ = allowed; }
+    // The largest sun atlas the module takes (render::Renderer::shadow_atlas_max), before compose: a cascade is
+    // SceneOptions::shadow_size a side as Vulkan's (256 to 8192), at most half of it. 4096 until set.
+    void set_atlas_max(std::uint32_t most) { atlas_max_ = std::max(most, 512u); }
+    // A cascade's side in the atlas for `shadow_size` (0: none), and the atlas's (two a side).
+    std::uint32_t atlas_tile(std::uint32_t shadow_size) const {
+        if (!shadow_size) return 0;
+        return std::min(std::clamp(shadow_size, 256u, 8192u), atlas_max_ / 2);
+    }
+    // After compose: what the module makes ahead (rhi::Effects::warm, render/sun_shadow_need.h module_warm), the sun's
+    // atlas at the size compose gives it (atlas_tile's two a side), none without it.
+    void set_warm(std::uint32_t warm, std::uint32_t shadow_size) {
+        const std::uint32_t atlas = 2 * atlas_tile(shadow_size);
+        if (!atlas) warm &= ~rhi::kWarmSunAtlas;
+        effects_.warm = warm;
+        effects_.warm_shadow_size = (warm & rhi::kWarmSunAtlas) ? atlas : 0u;
+    }
+
 private:
     void prepare_sky(const PortableSkyFrame& frame, const PortableZone& zone, const FlyCamera& camera,
-                     int width, int height, double seconds, bool shade, const glm::vec3& haze,
+                     int width, int height, double seconds, bool shade, bool mask, const glm::vec3& haze,
                      const Daylight& sky, float storm);
 
     struct CloudHistory {
@@ -135,6 +165,11 @@ private:
     } clouds_;
     float skyline_[788 * 4]{};
     glm::uvec4 zone_effects_{0};
+    bool cloud_mask_allowed_ = true;
+    std::shared_ptr<const HorizonBuild> land_; // zone_fog_field_'s
+    ZoneFogField zone_fog_field_;
+    ZoneFogShape zone_fog_shape_;
+    rhi::ZoneFog zone_fog_;
     rhi::Effects effects_;
     glm::mat4 previous_view_{1.0f}, previous_projection_{1.0f};
     const PortableZone* previous_zone_ = nullptr;
@@ -149,6 +184,7 @@ private:
     std::optional<AtlasShadows> atlas_shadows_; // compose's, when it drew the sun's shadow
     std::array<ShadowView, kShadowCascades> shadow_views_{};
     std::size_t shadow_view_count_ = 0;
+    std::uint32_t atlas_max_ = 4096; // set_atlas_max
     ShadowCascadeCache shadow_cache_;   // the far cascades kept between frames (keep_shadows)
     std::uint64_t shadow_contents_ = 0; // keep_shadows' contents, with the zone compose is given
     CasterQuery shadow_casters_;         // keep_shadows' casters

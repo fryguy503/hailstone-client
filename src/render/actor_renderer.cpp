@@ -684,11 +684,6 @@ std::uint32_t ActorRenderer::texture_slot(const std::string& name, bool masked, 
     return slot_for({name, masked, use, std::nullopt}, none, upload);
 }
 
-std::uint32_t ActorRenderer::map_slot(const std::string& name, assets::TextureMap map, UploadBatch& upload) {
-    MeshPlan none;
-    return slot_for({name, false, TextureUse::Data, map}, none, upload);
-}
-
 std::uint32_t ActorRenderer::slot_for(const TextureRef& ref, MeshPlan& plan, UploadBatch& upload) {
     std::string key = ref.key();
     if (auto it = texture_slots_.find(key); it != texture_slots_.end()) return it->second.slot;
@@ -1769,15 +1764,6 @@ void ActorRenderer::draw_silhouette(const FrameInfo& frame, const glm::mat4& vie
     }
 }
 
-const std::unordered_set<std::uint32_t>& ActorRenderer::draw_spawns(const FrameInfo& frame, const glm::mat4& view_proj,
-                                                                    const glm::vec3& camera_pos,
-                                                                    const game::ViewDistance& view,
-                                                                    const game::WorldState& world,
-                                                                    std::uint32_t hide_id, float dt) {
-    prepare_spawns(frame, camera_pos, world, hide_id, dt);
-    return draw_prepared(frame, view_proj, camera_pos, view);
-}
-
 const std::unordered_set<std::uint32_t>& ActorRenderer::draw_prepared(const FrameInfo& frame,
                                                                       const glm::mat4& view_proj,
                                                                       const glm::vec3& camera_pos,
@@ -2147,7 +2133,7 @@ void ActorRenderer::animate_spawns(UploadBatch& upload, const glm::vec3& camera_
     });
     core::profile::plot("looks waiting for a texture", static_cast<float>(stats_.awaiting_textures));
     evict_idle_looks();
-    model_queue_.poll(); // also serves draw_spawns callers without a world update
+    model_queue_.poll(); // also serves callers without a world update
     stats_.model_lookups = model_queue_.stats();
 }
 

@@ -69,6 +69,7 @@ Read before you change anything, in this order:
   - MSVC needs `NOMINMAX` before `<windows.h>` and has no `__builtin_*`.
   - MSVC's optimiser folds a wrapped 32-bit product divided by a constant as if nothing wrapped. Write `core::wrapped_div(a * b, k)` (`core/wrap_math.h`), not `static_cast<std::int32_t>(a * b) / k`.
   - MSVC orders `f() + g()` and argument lists its own way. When the order of two calls matters, make them separate statements.
+  - MSVC's release link (`/OPT:ICF`) folds functions with identical code into one, so two empty marker callbacks share an address. Do not tell callbacks apart by address alone; mark them by their data (`ui::PlateDepth`).
   - Apple Clang rejects a lambda that captures a structured binding, and lacks `std::from_chars` for `double` (use `core/float_chars.h`).
   - Windows has no rpath, so tests and tools need the SDL3 DLL beside them (CMake already copies it).
 - Warnings are on (`-Wall -Wextra -Wpedantic -Wshadow -Wconversion`, `/W4` on MSVC). Do not add new ones. clang-tidy uses `.clang-tidy` and is run by hand for now (docs/static-analysis.md).

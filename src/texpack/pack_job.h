@@ -1,8 +1,9 @@
 #pragma once
 
-// Building a texture pack (docs/texstudio.md): the textures read back from their archives, upscaled with their maps
-// on the GPU, and encoded into the pack's by-hash/ DDS files, in three stages that overlap (a reader, the GPU worker,
-// a pool of encoders). A stopped build resumes: a texture's files already in the pack are not made again.
+// Building a texture pack (docs/graphics.md "Built packs"): the textures read back from their archives, upscaled
+// with their maps on the GPU, and encoded into the pack's by-hash/ DDS files, in three stages that overlap (a reader,
+// the GPU worker, a pool of encoders). A stopped build resumes: a texture's files already in the pack are not made
+// again.
 
 #include <atomic>
 #include <chrono>

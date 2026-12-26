@@ -1,6 +1,6 @@
 // The accessibility options (game/accessibility.h; docs/dev-ui.md "Accessibility"): the colour-vision con colours, the
 // options' load, store and clamping, the screen-effects scaling, and the minimum text size (ui/text_floor.h) through
-// the Lua bridge's font calls over Dear ImGui with no renderer.
+// the Lua bridge's font calls over Dear ImGui with no renderer; and the Font Size option's multiplier.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -18,6 +18,7 @@
 #include "game/accessibility.h"
 #include "game/combat.h"
 #include "scratch_dir.h"
+#include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
 #include "ui/text_floor.h"
 
@@ -34,6 +35,7 @@ struct AccessibilityReset {
     ~AccessibilityReset() {
         game::set_accessibility({});
         ui::set_text_floor_px(0.0f);
+        ui::set_ui_text_scale(1.0f);
     }
 };
 
@@ -234,6 +236,79 @@ TEST_CASE("Minimum text size: ui.SetWindowFontScale and ui.PushFont never go bel
         CHECK(ImGui::GetFontSize() == doctest::Approx(before));
         ImGui::End();
         ImGui::EndFrame();
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Font size: the option is a percent, 100 when unset, held to 75..200, and shared by every character") {
+    CHECK(ui::clamp_font_size_percent(0) == 100);
+    CHECK(ui::clamp_font_size_percent(100) == 100);
+    CHECK(ui::clamp_font_size_percent(10) == 75);
+    CHECK(ui::clamp_font_size_percent(-1) == 75);
+    CHECK(ui::clamp_font_size_percent(150) == 150);
+    CHECK(ui::clamp_font_size_percent(900) == 200);
+    CHECK(Config::is_shared_key("ui.font_size"));
+}
+
+TEST_CASE("Font size: the UI and chat fonts and ui.PushFont's px are scaled once; the name plates' font is not") {
+    AccessibilityReset reset;
+    test::ScratchDir scratch("accessibility_font_size");
+    fs::create_directories(scratch.path() / "ui");
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.DisplaySize = ImVec2(1280, 800);
+    io.DeltaTime = 1.0f / 60.0f;
+    {
+        ui::UiFontSetup setup;
+        ui::build_ui_fonts(setup);
+        if (!ui::ui_font(3)) MESSAGE("no system font: only the built-in one, the EQ fonts are not checked");
+        const float ui_px = ui::ui_font(3) ? ui::ui_font(3)->LegacySize : 0.0f;
+        const float chat_px = ui::chat_font(2) ? ui::chat_font(2)->LegacySize : 0.0f;
+        const float base_px = io.Fonts->Fonts[0]->LegacySize;
+        const float plate_px = ui::plate_font_size();
+        const std::uint32_t revision = ui::ui_font_revision();
+
+        ImGui::NewFrame(); // a frame at the first size, as when the option changes while playing
+        ImGui::Begin("size");
+        ImGui::End();
+        ImGui::EndFrame();
+
+        setup.text_scale = 2.0f;
+        ui::build_ui_fonts(setup);
+        CHECK(ui::text_scale() == 2.0f);
+        CHECK(ui::ui_font_revision() != revision);
+        CHECK(io.Fonts->Fonts[0]->LegacySize == doctest::Approx(base_px * 2.0f));
+        CHECK(ui::plate_font_size() == plate_px);
+        if (ui::ui_font(3)) {
+            CHECK(ui::ui_font(3)->LegacySize == doctest::Approx(ui_px * 2.0f));
+            CHECK(ui::chat_font(2)->LegacySize == doctest::Approx(chat_px * 2.0f));
+        }
+        CHECK(ui::chat_font_size(2) == 14.0f); // (the chat font's number stays)
+
+        ui::lua::LuaUi lua(scratch.path() / "ui", scratch.path() / "settings.txt");
+        lua_State* L = lua.state();
+        auto run = [&](const char* code) {
+            const int rc = luaL_dostring(L, code);
+            CHECK_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
+            lua_settop(L, 0);
+        };
+        ImGui::NewFrame();
+        ImGui::Begin("size");
+        CHECK(ImGui::GetFontSize() == doctest::Approx(base_px * 2.0f));
+        if (ui::ui_font(3)) {
+            run("ui.PushFont(3)"); // the font's own size, scaled when it was built
+            CHECK(ImGui::GetFontSize() == doctest::Approx(ui_px * 2.0f));
+            run("ui.PopFont()");
+            run("ui.PushFont(3, 20)"); // a design size: scaled here
+            CHECK(ImGui::GetFontSize() == doctest::Approx(40.0f * ui::ui_scale()));
+            run("ui.PopFont()");
+        }
+        run("assert(ui.GetIO().textScale == 2)");
+        ImGui::End();
+        ImGui::EndFrame();
+        ui::clear_ui_fonts();
     }
     ImGui::DestroyContext(ctx);
 }

@@ -196,6 +196,13 @@ TEST_CASE("Device loss: making the device again is tried at once, then each seco
     CHECK(P::kTries == 11);
 }
 
+TEST_CASE("Device loss: only applying graphics settings on a healthy device skips the random wait") {
+    CHECK_FALSE(app::recovery_waits(true, true));
+    CHECK(app::recovery_waits(true, false));
+    CHECK(app::recovery_waits(false, true));
+    CHECK(app::recovery_waits(false, false));
+}
+
 TEST_CASE("Device loss: vk_check throws DeviceLost for a lost device only") {
     CHECK_NOTHROW(render::vk_check(VK_SUCCESS, "ok"));
     CHECK_THROWS_AS(render::vk_check(VK_ERROR_DEVICE_LOST, "vkQueueSubmit2"), render::DeviceLost);

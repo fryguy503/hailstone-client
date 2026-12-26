@@ -7,10 +7,14 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 
 #include "addon_test_util.h"
+#include "app/addon_fetch.h"
 #include "app/addon_install.h"
 #include "app/addon_manager.h"
 #include "plugin/policy.h"
@@ -30,9 +34,12 @@ struct Harness {
     FakeGitHub github;
     std::int64_t clock = 1'000'000;
     AddonSettings settings;
-    // Called on the worker with each address it fetches, before the fetch (the tests' way to act between two steps
-    // of a check).
+    // Called on a fetch thread with each address it fetches, before the fetch (the tests' way to act between two
+    // steps of a check). Guarded by mutex; the mutex is never held while the hook itself runs.
     std::function<void(const std::string&)> on_fetch;
+    // When it returns a result, that is the fetch's answer instead of GitHub's (a test's unreachable address).
+    std::function<std::optional<platform::HttpGetResult>(const std::string&)> intercept;
+    std::mutex mutex;
     std::function<void()> on_move; // on the mover thread, before its moves
     std::unique_ptr<AddonManager> manager;
 
@@ -43,7 +50,16 @@ struct Harness {
         env.platform = this_platform();
         env.fetch = [this, inner = github.fetch()](const std::string& url, const auto& allow, const auto& sink,
                                                    const auto& keep_going) {
-            if (on_fetch) on_fetch(url);
+            std::function<void(const std::string&)> hook;
+            std::function<std::optional<platform::HttpGetResult>(const std::string&)> stopped;
+            {
+                std::lock_guard lock(mutex);
+                hook = on_fetch;
+                stopped = intercept;
+            }
+            if (hook) hook(url);
+            if (stopped)
+                if (auto result = stopped(url)) return *result;
             return inner(url, allow, sink, keep_going);
         };
         env.settings = settings;
@@ -71,6 +87,14 @@ struct Harness {
         const std::string file = "autobuff-" + version + ".zip";
         github.release("owner/autobuff", manifest_for("autobuff", "script", version, "read", "any", zip, file), file,
                        zip);
+    }
+
+    // A release of another script of `name` in `repo`.
+    void publish_named(const std::string& repo, const std::string& name, const std::string& version,
+                       const std::string& caps = "read") {
+        const std::string zip = zip_of({{"init.lua", "-- " + name + " " + version + "\n"}});
+        const std::string file = name + "-" + version + ".zip";
+        github.release(repo, manifest_for(name, "script", version, caps, "any", zip, file), file, zip);
     }
 
     AddonsStatus inspect(const std::string& link) {
@@ -124,6 +148,76 @@ struct Harness {
 };
 
 } // namespace
+
+namespace {
+
+struct SideBySideRun {
+    std::vector<int> calls;
+    int max_active = 0;
+    bool saw_parallel = false;
+};
+
+SideBySideRun run_side_by_side(std::size_t count) {
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<int> calls(count, 0);
+    int active = 0, max_active = 0;
+    bool released = false, saw_parallel = false;
+    // With enough items, hold the calls together until a seventh is at the same time (a cap of 7 or more) or the
+    // timeout says the cap is six at most; later calls return at once so an over-large cap cannot hide.
+    const bool probe_seven = count >= 7;
+    fetch_side_by_side(count, [&](std::size_t i) {
+        std::unique_lock lock(m);
+        ++calls[i];
+        ++active;
+        max_active = std::max(max_active, active);
+        if (active >= 2) saw_parallel = true;
+        if (probe_seven && !released) {
+            if (active >= 7) {
+                released = true;
+                cv.notify_all();
+            } else {
+                cv.wait_for(lock, std::chrono::milliseconds(200), [&] { return released; });
+                if (!released) {
+                    released = true;
+                    cv.notify_all();
+                }
+            }
+        }
+        --active;
+        cv.notify_all();
+    });
+    return {calls, max_active, saw_parallel};
+}
+
+} // namespace
+
+TEST_CASE("addon_fetch: 0, 1, 6, 7 and 23 fetches run once each, side by side on at most 6 threads") {
+    for (const std::size_t count : {0u, 1u, 6u, 7u, 23u}) {
+        const SideBySideRun run = run_side_by_side(count);
+        REQUIRE(run.calls.size() == count);
+        for (const int n : run.calls) CHECK(n == 1);
+        CHECK(run.max_active <= 6);
+        if (count == 7) CHECK(run.saw_parallel);
+    }
+}
+
+TEST_CASE("addon_fetch: an exception reaches the caller after the other items ran") {
+    std::mutex m;
+    std::vector<int> ran(23, 0);
+    std::string caught;
+    try {
+        fetch_side_by_side(23, [&](std::size_t i) {
+            std::lock_guard lock(m);
+            ++ran[i];
+            if (i == 5) throw std::runtime_error("boom");
+        });
+    } catch (const std::runtime_error& e) {
+        caught = e.what();
+    }
+    CHECK(caught == "boom");
+    for (const int n : ran) CHECK(n == 1);
+}
 
 TEST_CASE("addon_manager: managed activation stays separate from update preferences through install and upgrade") {
     Harness h;
@@ -197,6 +291,7 @@ TEST_CASE("addon_manager: a link's manifest is the install card, and yes install
     const AddonsStatus s = h.inspect("https://github.com/owner/autoloot");
     REQUIRE_MESSAGE(s.offer, s.message);
     CHECK_FALSE(s.inspecting);
+    CHECK(s.looking_done()); // "Looking at ..." is not shown beside the card
     CHECK(s.offer->source == kRepo);
     CHECK(s.offer->page == "https://github.com/owner/autoloot");
     CHECK(s.offer->manifest.name == "autoloot");
@@ -237,6 +332,27 @@ TEST_CASE("addon_manager: a link's manifest is the install card, and yes install
     const AddonsStatus again = h.inspect("owner/autoloot");
     REQUIRE(again.offer);
     CHECK(again.offer->installed_version == "1.0.0");
+    CHECK(again.offer->new_caps == 0);
+    CHECK(again.offer->modified.empty());
+    // One that asks for more, over a file the player changed: the offer says both, so the card can.
+    h.publish("1.1.0", "read,ui,actions,chat");
+    std::ofstream(addon_folder(h.dir.path(), installed[0]) / installed[0].files[0].path, std::ios::app) << "-- mine\n";
+    const AddonsStatus more = h.inspect("owner/autoloot");
+    REQUIRE(more.offer);
+    CHECK(more.offer->new_caps == plugin::kCapChat);
+    CHECK(more.offer->modified == std::vector<std::string>{installed[0].files[0].path});
+}
+
+TEST_CASE("addon_manager: a removed manual add-on's folder is deleted on the mover thread") {
+    Harness h;
+    h.start();
+    h.manager->wait_idle();
+    const fs::path work = addons_dir(h.dir.path()) / "new" / ".deleted-1";
+    fs::create_directories(work / "sub");
+    std::ofstream(work / "sub" / "f.txt") << "x";
+    REQUIRE(h.manager->start_delete(work, "hand"));
+    h.manager->wait_moves();
+    CHECK_FALSE(fs::exists(work));
 }
 
 // The login screen rebuilds its add-on view only when changes() moves on (or on its 3 s timer): every change the
@@ -682,16 +798,24 @@ TEST_CASE("addon_manager: the player's removal and auto-update switch win over a
         return std::optional<bool>();
     };
 
-    SUBCASE("removed while the check looks at another add-on: not brought back") {
-        // The check read installed.txt (autobuff, autoloot) before the player removed autoloot.
+    SUBCASE("remove during the fetch waits, and a removal afterwards is not brought back") {
+        // All installed add-ons show Checking from the start of the side-by-side fetch, so remove() waits then.
+        std::atomic<bool> refused{false};
         h.on_fetch = [&](const std::string& url) {
             if (url != buff_manifest) return;
             std::string why;
-            CHECK_MESSAGE(h.manager->remove("autoloot", &why), why);
+            CHECK_FALSE(h.manager->remove("autoloot", &why));
+            CHECK(why.find("wait a moment") != std::string::npos);
+            refused = true;
         };
         h.manager->check_updates(true);
         h.manager->wait_idle();
         h.on_fetch = nullptr;
+        CHECK(refused);
+        CHECK(h.row("autoloot")->state == AddonState::Ready);
+        CHECK(h.row("autobuff")->state == AddonState::Ready);
+        std::string why;
+        REQUIRE_MESSAGE(h.manager->remove("autoloot", &why), why);
         CHECK_FALSE(h.row("autoloot"));
         CHECK(h.manager->install_ready() == std::vector<std::string>{"autobuff"});
         const auto installed = read_installed_addons(h.dir.path());
@@ -1069,4 +1193,150 @@ TEST_CASE("addon_manager: installs and removals move the files on a thread of th
     CHECK(h.row("autoloot") == nullptr);
     CHECK(h.manager->status().message == "autoloot is removed");
     CHECK_FALSE(h.manager->start_install()); // nothing staged
+}
+
+TEST_CASE("addon_manager: a dependency the player switched off is met, says so, and is not installed again") {
+    Harness h;
+    h.publish_buff("1.0.0");
+    h.publish("1.0.0", "read", "-- script\n", nullptr, "requires autobuff 1.0.0 owner/autobuff\n");
+    h.start();
+
+    // Install the dependency first, as the chain in the test above does.
+    AddonsStatus s = h.inspect("https://github.com/" + kRepo);
+    REQUIRE(s.offer);
+    CHECK_FALSE(s.offer->needs[0].met);
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    h.manager->install_offer();
+    h.manager->wait_idle();
+    REQUIRE(h.manager->install_ready().size() == 2);
+
+    // Switched off in Add-ons: still installed, so no install card for it; the sentence says why.
+    REQUIRE(set_addon_enabled(h.dir.path(), "autobuff", false));
+    s = h.inspect("https://github.com/" + kRepo);
+    REQUIRE(s.offer);
+    CHECK(s.offer->needs[0].met);
+    CHECK(s.offer->needs[0].text == "Needs autobuff 1.0.0 or later: installed, but switched off in Add-ons.");
+    CHECK_FALSE(s.offer->needs[0].expect);
+}
+
+TEST_CASE("addon_manager: the update check fetches five installed manifests side by side, all found") {
+    Harness h;
+    for (int i = 1; i <= 5; ++i)
+        h.publish_named("owner/addon" + std::to_string(i), "addon" + std::to_string(i), "1.0.0");
+    h.start();
+    for (int i = 1; i <= 5; ++i)
+        h.install("https://github.com/owner/addon" + std::to_string(i));
+    REQUIRE(read_installed_addons(h.dir.path()).size() == 5);
+    for (int i = 1; i <= 5; ++i) {
+        const std::string name = "addon" + std::to_string(i);
+        h.manager->set_auto_update(name, true);
+        h.publish_named("owner/" + name, name, "1.1.0");
+    }
+    h.manager->check_updates(true);
+    h.manager->wait_idle();
+    for (int i = 1; i <= 5; ++i) {
+        const std::string name = "addon" + std::to_string(i);
+        const AddonStatus* r = h.row(name);
+        REQUIRE(r);
+        CHECK(r->state == AddonState::Ready);
+        CHECK(r->new_version == "1.1.0");
+    }
+    CHECK(h.manager->status().message == "Newer versions of 5 add-ons were found");
+    CHECK(h.manager->install_ready().size() == 5);
+}
+
+TEST_CASE("addon_manager: one unreachable manifest fails only that add-on in the update check") {
+    Harness h;
+    for (int i = 1; i <= 3; ++i)
+        h.publish_named("owner/addon" + std::to_string(i), "addon" + std::to_string(i), "1.0.0");
+    h.start();
+    for (int i = 1; i <= 3; ++i) {
+        h.install("https://github.com/owner/addon" + std::to_string(i));
+        h.manager->set_auto_update("addon" + std::to_string(i), true);
+    }
+    for (int i = 1; i <= 3; ++i) {
+        const std::string name = "addon" + std::to_string(i);
+        h.publish_named("owner/" + name, name, "1.1.0");
+    }
+    const std::string broken =
+        "https://github.com/owner/addon2/releases/latest/download/hailstone-addon.txt";
+    h.intercept = [&](const std::string& url) -> std::optional<platform::HttpGetResult> {
+        if (url != broken) return std::nullopt;
+        platform::HttpGetResult r;
+        r.ok = false;
+        r.status = 0;
+        r.error = "no route";
+        return r;
+    };
+    h.manager->check_updates(true);
+    h.manager->wait_idle();
+    h.intercept = nullptr;
+    for (const auto& r : h.manager->status().addons) CHECK(r.state != AddonState::Checking);
+    const AddonStatus* failed = h.row("addon2");
+    REQUIRE(failed);
+    CHECK(failed->state == AddonState::Failed);
+    CHECK(failed->error.find("cannot reach owner/addon2") != std::string::npos);
+    for (const char* name : {"addon1", "addon3"}) {
+        const AddonStatus* r = h.row(name);
+        REQUIRE(r);
+        CHECK(r->state == AddonState::Ready);
+        CHECK(r->new_version == "1.1.0");
+    }
+    CHECK(h.manager->install_ready().size() == 2);
+}
+
+TEST_CASE("addon_manager: remove during the update check fetch waits, and no row stays Checking") {
+    Harness h;
+    for (int i = 1; i <= 2; ++i)
+        h.publish_named("owner/addon" + std::to_string(i), "addon" + std::to_string(i), "1.0.0");
+    h.start();
+    for (int i = 1; i <= 2; ++i) {
+        h.install("https://github.com/owner/addon" + std::to_string(i));
+        h.manager->set_auto_update("addon" + std::to_string(i), true);
+    }
+    for (int i = 1; i <= 2; ++i) {
+        const std::string name = "addon" + std::to_string(i);
+        h.publish_named("owner/" + name, name, "1.1.0");
+    }
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false, release = false;
+    h.on_fetch = [&](const std::string& url) {
+        if (!url.ends_with("/hailstone-addon.txt")) return;
+        std::unique_lock lock(m);
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return release; });
+    };
+    h.manager->check_updates(true);
+    {
+        std::unique_lock lock(m);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
+    }
+    const AddonsStatus during = h.manager->status();
+    REQUIRE(during.addons.size() == 2);
+    for (const auto& r : during.addons) CHECK(r.state == AddonState::Checking);
+    std::string why;
+    CHECK_FALSE(h.manager->remove("addon1", &why));
+    CHECK(why.find("wait a moment") != std::string::npos);
+    {
+        std::lock_guard lock(m);
+        release = true;
+    }
+    cv.notify_all();
+    h.manager->wait_idle();
+    h.on_fetch = nullptr;
+    for (const auto& r : h.manager->status().addons) CHECK(r.state != AddonState::Checking);
+    for (const char* name : {"addon1", "addon2"}) {
+        const AddonStatus* r = h.row(name);
+        REQUIRE(r);
+        CHECK(r->state == AddonState::Ready);
+        CHECK(r->new_version == "1.1.0");
+    }
+    // Within addons.check_hours the next startup check returns early, leaving no row Checking.
+    h.manager->check_updates(false);
+    h.manager->wait_idle();
+    for (const auto& r : h.manager->status().addons) CHECK(r.state == AddonState::Ready);
+    CHECK(h.manager->install_ready().size() == 2);
 }

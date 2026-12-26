@@ -51,7 +51,7 @@ constexpr int kMaxDepth = 64;
 // Expands `s` from `pos`. Inside a ${ (depth > 0) it stops past that ${'s closing '}' and sets `closed`. Each value is
 // put in the output and never read again: a TLO's text that holds "${" (a name, a title, an item's name: what the
 // server or other players chose) stays text. MQ2's ParseMacroData scans the whole line again after each replacement,
-// so there a value is parsed once more; not here, a deliberate difference (docs/plugins.md "${...}").
+// so there a value is parsed once more; not here, a deliberate difference (docs/plugins.md "MQ commands").
 std::string expand(const Context& ctx, std::string_view s, std::size_t& pos, int depth, bool& closed,
                    const std::function<bool(std::string_view)>& allow_prefix = {}) {
     std::string out;

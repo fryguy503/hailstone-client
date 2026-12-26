@@ -11,7 +11,14 @@ const float kBlock = 4.0; // the depth texels a side under one texel (render::sh
 
 // The sky texels of the 2 x 2 round the corner between texels at `corner`.
 float sky_texels(vec2 corner) {
+#ifdef HAILSTONE_OPENGL
+    // textureGather came after GLSL 3.30 and ES 3.00.
+    ivec2 last = textureSize(depth_map, 0) - 1, b = min(ivec2(corner), last), a = min(ivec2(corner) - 1, last);
+    vec4 d = vec4(texelFetch(depth_map, a, 0).r, texelFetch(depth_map, ivec2(b.x, a.y), 0).r,
+                  texelFetch(depth_map, ivec2(a.x, b.y), 0).r, texelFetch(depth_map, b, 0).r);
+#else
     vec4 d = textureGather(depth_map, corner / vec2(textureSize(depth_map, 0)));
+#endif
     return dot(vec4(lessThanEqual(d, vec4(0.0))), vec4(1.0));
 }
 

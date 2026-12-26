@@ -15,6 +15,7 @@
 #include "assets/sky.h"
 #include "render/atmosphere.h"
 #include "render/camera.h"
+#include "render/clouds.h"
 #include "render/horizon.h"
 #include "render/portable_zone.h"
 #include "render/post_settings.h"
@@ -22,6 +23,7 @@
 #include "render/scene_options.h"
 #include "render/shadows.h"
 #include "render/weather_look.h"
+#include "render/zone_build.h"
 
 namespace hailstone::render {
 namespace {
@@ -61,9 +63,17 @@ void PortableEffects::set_zone_post_effects(const std::array<float, 6>& levels, 
     zone_effects_ = pack_zone_post_effects(levels, tint);
 }
 
+void PortableEffects::set_land(const std::shared_ptr<const HorizonBuild>& land) {
+    if (land == land_) return;
+    land_ = land;
+    zone_fog_field_ = land ? zone_fog_field(land->field) : ZoneFogField{};
+    zone_fog_shape_ = zone_fog_shape(zone_fog_field_);
+    ++zone_fog_.revision;
+}
+
 void PortableEffects::prepare_sky(const PortableSkyFrame& frame, const PortableZone& zone, const FlyCamera& camera,
-                                  int width, int height, double seconds, bool shade, const glm::vec3& haze,
-                                  const Daylight& sky, float storm) {
+                                  int width, int height, double seconds, bool shade, bool mask,
+                                  const glm::vec3& haze, const Daylight& sky, float storm) {
     // SkyRenderer::has_atmosphere selects the normal, desert and cottony skies.
     if ((frame.index != 1 && frame.index != 2 && frame.index != 4) || !(frame.far_plane > camera.near_plane)) {
         clouds_ = {};
@@ -126,6 +136,7 @@ void PortableEffects::prepare_sky(const PortableSkyFrame& frame, const PortableZ
     c.extent[0] = static_cast<std::int32_t>(extent.x);
     c.extent[1] = static_cast<std::int32_t>(extent.y);
     c.extent[2] = shade ? 128 : 0;
+    c.extent[3] = mask ? 1 : 0;
     last = {&zone, frame.index, seconds, last.frame + 1, extent, view, sky_vp, key};
 }
 
@@ -146,11 +157,16 @@ const rhi::Effects* PortableEffects::compose(
     };
     const auto ms = static_cast<std::uint64_t>(std::max(0.0, seconds) * 1000.0);
     const auto stamp = static_cast<float>(std::fmod(seconds, 1024.0));
-    const auto tile = std::min(options.shadow_size, 2048u);
+    // Each cascade as Vulkan's (VkContext::sun_shadow_map_size), at most half the module's largest atlas.
+    const auto tile = atlas_tile(options.shadow_size);
     const auto view_matrix = camera.view();
     const auto vp = projection * view_matrix;
     effects_.render_scale = std::clamp(options.render_scale, kMinRenderScale, 1.0f);
-    prepare_sky(atmosphere, zone, camera, width, height, seconds, options.quality.atmosphere,
+    // The clouds marched only where sky shows, over the zone's depth pre-pass, as Vulkan's: the module asks of its
+    // depth runs that the pre-pass is drawn.
+    const bool cloud_mask = cloud_mask_usable(options.depth_prepass && cloud_mask_allowed_,
+                                              std::max(options.msaa, 1u), options.quality.atmosphere);
+    prepare_sky(atmosphere, zone, camera, width, height, seconds, options.quality.atmosphere, cloud_mask,
                 glm::vec3(light.haze_color), sky, storm);
     effects_.sharpness = std::clamp(options.sharpness, 0.0f, 1.0f);
     effects_.dither = options.dither ? 1u : 0u;
@@ -207,6 +223,18 @@ const rhi::Effects* PortableEffects::compose(
             }
         }
         if (options.quality.world_light) p.sun[3] = 1.0f;
+        if (atmosphere.edge_fog && zone_fog_field_.valid()) {
+            const auto pushes = zone_fog_pushes(
+                zone_fog_shape_, zone_fog_view(zone_fog_field_, camera.view(), camera.position, light, seconds),
+                {ao.tan_half_x, ao.tan_half_y}, {p.depth[0], p.depth[1]}, f);
+            zone_fog_.field = zone_fog_field_.texels.data();
+            zone_fog_.width = static_cast<std::uint32_t>(zone_fog_field_.nx);
+            zone_fog_.height = static_cast<std::uint32_t>(zone_fog_field_.ny);
+            static_assert(sizeof(zone_fog_.march) == sizeof(pushes.march));
+            std::memcpy(zone_fog_.march, &pushes.march, sizeof(pushes.march));
+            write(zone_fog_.over, pushes.over);
+            effects_.zone_fog = &zone_fog_;
+        }
     }
 
     // World geometry is culled again from each pass's viewpoint. Reuse the
@@ -239,7 +267,8 @@ const rhi::Effects* PortableEffects::compose(
         if (d.light[15] == 0.0f) d.light[15] = d.blend == rhi::Blend::Additive ? 6.0f : 1.0f;
     if (tile && glm::vec3(light.light) != glm::vec3(0.0f)) {
         // Match the full renderer's frustum splits and texel snapping. Pack its
-        // four layers into a single D32 atlas, top row first on every device.
+        // four layers into a single atlas (in the module's depth format: 16-bit with Direct3D 12 where the device
+        // filters it), top row first on every device.
         static_assert(kShadowCascades == 4);
         const auto view = camera.shadow_camera(width, height);
         const float far_plane = projection[2][2] < -1.0f ? projection[3][2] / (1.0f + projection[2][2])
@@ -461,7 +490,10 @@ void PortableEffects::atlas_shadows(SceneLighting& lighting) const {
         to_atlas[3][1] = 2.0f * corner.y - 0.5f;
         cascades.view_proj[c] = to_atlas * a.cascades.view_proj[c];
     }
+    // The daylight fill (render/daylight_fill.h) was applied before compose placed the cascades: its softer shadows stay.
+    const float fill = lighting.shadow_params.w;
     set_shadows(lighting, cascades, 2 * a.tile, a.camera, a.forward);
+    lighting.shadow_params.w = fill;
 }
 
 } // namespace hailstone::render

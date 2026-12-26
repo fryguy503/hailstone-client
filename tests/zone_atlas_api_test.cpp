@@ -180,6 +180,21 @@ TEST_CASE("Zone atlas: the atlas, routes, exits and another zone's map through h
         lua_setglobal(L, "hs");
         auto frame = [&] { api.begin_frame(); };
 
+        SUBCASE("the game clock: not told on Luclin or in the Plane of Time") {
+            frame();
+            CHECK(run(L, "return tostring((hs.GameTime()))") == "nil"); // no time from the server yet
+            host.game_hour = 14.5f;
+            CHECK(run(L, "local h, m = hs.GameTime() return h .. ':' .. m") == "13:30");
+            for (const int id : {152, 219, 223}) { // the Nexus, the Plane of Time
+                nz.zone_id = static_cast<std::uint16_t>(id);
+                A::new_zone(*world.conn) = nz;
+                CHECK(run(L, "return tostring((hs.GameTime()))") == "nil");
+            }
+            nz.zone_id = static_cast<std::uint16_t>(qeynos2);
+            A::new_zone(*world.conn) = nz;
+            CHECK(run(L, "return (hs.GameTime())") == "13");
+        }
+
         SUBCASE("the atlas as data") {
             frame();
             CHECK(run(L, "local i = hs.AtlasIndex() return #i.pages .. ' ' .. #i.zones") == "2 3");

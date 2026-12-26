@@ -20,6 +20,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/client_scene.h"
 #include "assets/eqg.h"
 #include "assets/flora.h"
 #include "assets/model_overrides.h"
@@ -32,6 +33,7 @@
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/log.h"
+#include "platform/paths.h"
 #include "core/profile.h"
 
 namespace hailstone::assets {
@@ -1287,6 +1289,9 @@ Zone load_zone(const GameDir& game, std::string_view name, const ZoneLoadCancel&
     // test shows the server runs it (game/revamped_zone.h). A RoF2 server may place its spawns on the old geometry
     // (PEQ's Bazaar version 0) or on the revamp (version 1); the original loads the .eqg by name either way.
     const std::string lname = lower(std::string(name));
+    if (lname.starts_with(kSelectSceneZone))
+        if (const auto folder = select_scene_folder(lname, platform::select_scenes_dir()); !folder.empty())
+            return load_client_scene(folder, lname, cancel);
     const bool unconfirmed_revamp = is_unconfirmed_revamp(game, lname);
     auto refuse = [&](const std::string& why) {
         return std::runtime_error("zone archive " + lname + ".s3d not found (the live client's " + lname +

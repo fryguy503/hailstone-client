@@ -3,7 +3,8 @@
 --   the top bar     Hailstone, the server played on (a list of the saved ones, Add a server, Manage servers), then
 --                   Box set, Add-ons (with what waits there), Settings, this build (the updater's word on it, What's
 --                   new) and Quit
---   the cards       the sign-in card (Setup, Characters or Account) in the middle of the screen, and a panel (Servers,
+--   the cards       the sign-in card (Setup, Characters or Account) in the middle of the screen, or at the left with a
+--                   character's scene behind it, and a panel (Servers,
 --                   Settings, Box set or Add-ons) beside it when one is open; a screen too narrow for both shows the
 --                   panel in the card's place:
 --                     Setup         the first start (view.firstStart: no login has gone through yet): the game
@@ -18,7 +19,7 @@
 --                                   Save, Delete. Find servers: Hailstone's list of servers (docs/server-index.md),
 --                                   each with Add and the add-ons it needs
 --                     Settings      the music, interface, renderer, game files, display mode and resolution,
---                                   texture and animation packs
+--                                   texture and animation packs, character select's scene
 --                     Box set       the accounts that log in together, each in a window of its own, and what each
 --                                   plays
 --                     Add-ons       the store and the add-ons installed (docs/addons.md)
@@ -27,8 +28,12 @@
 -- the field again (status.kind). Everything the client's own screen (ui/dev_screens.cpp login_screen) offers is here.
 local API = hs.UI
 local P = dofile("lib/pregame.lua")
+local LS = dofile("lib/login_scene.lua")
 local T = P.T
 local C = T.color
+local NAME_FONT = T.font[LS.values.nameFont] or T.font.large
+local LINE_FONT = T.font[LS.values.lineFont] or T.font.normal
+local addons = dofile("lib/addons_screen.lua") -- the add-on manager's card (view.addons)
 
 local ENTER = ui.InputTextFlags.EnterReturnsTrue
 
@@ -45,33 +50,19 @@ local st = {
 }
 local port = { active = false, text = "" } -- the Port field's own text while it is typed in (it may be empty then)
 local forgetName = nil  -- the account the Forget question is about
-local removeName = nil  -- the add-on the Remove question is about
-local removeAsk = false -- a row's Remove was pressed: the question opens at the window's level
-local addonTab = nil    -- the add-ons card's tab to select next frame ("store" or "mine"), nil: as it is
-local addonScrollPending = false -- a notice's Review scrolls My add-ons to the first pending row
 local serverTab = nil   -- the servers card's tab to select next frame ("mine" or "find"), nil: as it is
 local findQuery = ""    -- Find servers' search text
 local findOpen = {}     -- Find servers: the ids of the listings opened to their full card
 local findCache = {}    -- the last search: { servers, query, list }
 local findTested = nil  -- test.findsearch as it was last applied
-local testedTab = nil   -- test.addontab as last applied
 local held = nil        -- the view drawn last frame: hs.LoginScreen gives true while it still holds (its revision)
 
 -- (built once: tables and long texts made each frame are garbage the collector works through)
-local CLOSE, DONE, LOOK, FORGET = { "Close" }, { "Done" }, { "Look" }, { "Forget" }
+local CLOSE, DONE, FORGET = { "Close" }, { "Done" }, { "Forget" }
 local NO_KEYRING_NOTE = "No system keyring was found (libsecret, the Credential Manager or the Keychain), so "
   .. "passwords are not saved."
 local KEYRING_TIP = "Kept in your system's keyring once the server accepts it, never in Hailstone's folder. "
   .. "The box set needs it."
-local PLUGIN_WARNING = "A plugin is a program: these permissions limit what it does through Hailstone, not what it "
-  .. "can do on your computer. Install only plugins you trust."
-local TOOL_WARNING = "A tool is a program of its own: it runs on your computer with your rights, outside Hailstone, "
-  .. "which starts it when you ask. Install only tools you trust."
-local UPSCALER_WARNING = "An upscaler runs inside Hailstone with your rights: it sees only the frames it upscales "
-  .. "through Hailstone, but it is a program and can do anything on your computer. Install only upscalers you trust. "
-  .. "Pick it under Options, Graphics, Upscaler; it starts the next time the game does."
-local HOSTED_WARNING = "A hosted add-on is code its host plugin runs: it does what that plugin may do through "
-  .. "Hailstone, and can do anything on your computer the plugin can. Install only add-ons you trust."
 local UI_TIP = "The look and layout of the game's windows on this server, kept with it. The screen changes to it now."
 local DELETE_NOTE = "Its folder (the server's files, maps and the characters' files) moves to servers/.deleted/, from "
   .. "where it can be brought back by hand."
@@ -316,16 +307,39 @@ local function boxRowFor(q)
   return nil
 end
 
-local function characterList(view, s)
+local cardWide = false    -- the sign-in card is drawn wide (LS.LOOK.cardWide, at the left) this frame: big letters, more rows
+local signInShift = 0     -- how far below the cards' top the sign-in card stands at the left: the list's room stays the same
+local listBelow = nil     -- height below the characters list on the wide card, measured last frame
+local lastQuick           -- the picked row drawn last frame, to scroll to a pick made with the arrow keys
+local arrowPick = false   -- the arrow keys picked a row: scroll it into view on the next frame
+local lastServer          -- the selected server drawn last frame, to scroll a newly picked row into view after a switch
+
+-- The character rows' metrics: row height, the height of a row with its spacing, and the fonts' line heights.
+local function listMetrics(s, wide)
   local _, lh = ui.CalcTextSize("Ag")
-  local rowH = lh * 2 + 14 * s
-  local shown = math.min(#view.characters, 6)
+  if not wide then
+    local rowH = lh * 2 + 14 * s
+    return { rowH = rowH, step = rowH + 4 * s, lh = lh }
+  end
+  local _, nameH = T.TextSize("Ag", NAME_FONT)
+  local _, lineH = T.TextSize("Ag", LINE_FONT)
+  local rowH = nameH + lineH + LS.values.rowSpace * s
+  return { rowH = rowH, step = rowH + 4 * s, lh = lh, nameH = nameH, lineH = lineH }
+end
+
+local function characterList(view, s, wide, rows, m)
+  local rowH = m.rowH
+  -- The picked row is scrolled into view when the screen opens and when the arrow keys pick another one, never on a
+  -- mouse click (which would move the list under the pointer); with Show character off nothing scrolls by itself.
+  local scrollPick = view.showCharacter and (arrowPick or lastQuick == nil)
   ui.PushStyleVar(ui.StyleVar.ItemSpacing, 8 * s, 4 * s)
-  ui.BeginChild("##quick", 0, shown * (rowH + 4 * s), false)
+  ui.BeginChild("##quick", 0, rows * m.step, false)
   for i, c in ipairs(view.characters) do
     ui.PushID(i)
     local clicked, double, x0, y0, x1 = P.Row("##row", view.quick == i, rowH, s)
+    if scrollPick and view.quick == i then ui.SetScrollHereY(0.5) end
     if clicked and view.quick ~= i then
+      arrowPick = false
       API.pregame.LoginSet("quick", i)
       st.focusPass = not c.passwordSaved
     end
@@ -340,27 +354,116 @@ local function characterList(view, s)
         c.passwordSaved and "\nDouble-click to play" or "\nNo saved password: type it below, then Play."))
     end
     local tx = x0 + 14 * s
-    T.Text(tx, y0 + 6 * s, c.name, C.text)
-    T.Text(tx, y0 + 7 * s + lh, characterLine(c), C.muted, T.font.small)
     local right = x1 - 10 * s
     local pill = boxI and "box" or not c.passwordSaved and "needs password" or c.last and "last played" or nil
-    if pill then
-      ui.PushFont(T.font.tiny)
-      local pw = ui.CalcTextSize(pill) + 12 * s
-      ui.PopFont()
-      P.Pill(right - pw, y0 + 7 * s, pill, c.passwordSaved and C.accent or C.gold, s)
+    if wide then
+      -- Wide card: one font step larger, the name clipped before the pill, the classes clipped before the account,
+      -- and the account at most 40% of the row's width.
+      local pillW, pillH = 0, 0
+      if pill then
+        ui.PushFont(T.font.tiny)
+        local tw, th = ui.CalcTextSize(pill)
+        ui.PopFont()
+        pillW, pillH = tw + 12 * s, th + 4 * s
+      end
+      local nameY = y0 + 8 * s
+      local nameW = math.max(1, right - (pill and pillW + 8 * s or 0) - tx)
+      T.Text(tx, nameY, T.Fit(c.name, nameW, NAME_FONT), C.text, NAME_FONT)
+      local lineY = nameY + m.nameH + 4 * s
+      local acc = T.Fit(c.account, 0.40 * (x1 - x0), LINE_FONT)
+      local accW = T.TextSize(acc, LINE_FONT)
+      local clipRight = math.max(tx + 1, right - accW - 6 * s)
+      ui.PushClipRect(tx, lineY, clipRight, lineY + m.lineH + 2, true)
+      local x = tx
+      if view.showCharacter then
+        if c.level > 0 then x = x + T.Text(x, lineY, "Level " .. c.level .. " ", C.muted, LINE_FONT) end
+        local parts = {}
+        for part in (c.classes or ""):gmatch("[^/]+") do parts[#parts + 1] = part end
+        local ids = c.classIds or {}
+        if #parts > 0 and #ids == #parts then
+          for j, part in ipairs(parts) do
+            if j > 1 then x = x + T.Text(x, lineY, "/", C.muted, LINE_FONT) end
+            x = x + T.Text(x, lineY, part, T.ClassColor(ids[j]) or C.muted, LINE_FONT)
+          end
+        else
+          x = x + T.Text(x, lineY, c.classes or "", C.muted, LINE_FONT)
+        end
+        if c.world ~= "" then T.Text(x, lineY, "  \194\183  " .. c.world, C.muted, LINE_FONT) end
+      else
+        T.Text(tx, lineY, characterLine(c), C.muted, LINE_FONT)
+      end
+      ui.PopClipRect()
+      if pill then
+        P.Pill(right - pillW, nameY + math.max(0, (m.nameH - pillH) / 2), pill,
+          c.passwordSaved and C.accent or C.gold, s)
+      end
+      T.Text(right, lineY, acc, C.faint, LINE_FONT, "right")
+    else
+      T.Text(tx, y0 + 6 * s, c.name, C.text)
+      local lineY = y0 + 7 * s + m.lh
+      if view.showCharacter then
+        -- Like charselect.lua's details: the level muted, each class in its class colour, then the world; long lines
+        -- are clipped before the account (which stays at the right as before).
+        local accW = T.TextSize(c.account, T.font.small)
+        local _, th = T.TextSize("Ag", T.font.small)
+        local clipRight = math.max(tx + 1, right - accW - 6 * s)
+        ui.PushClipRect(tx, lineY, clipRight, lineY + th + 2, true)
+        local x = tx
+        if c.level > 0 then x = x + T.Text(x, lineY, "Level " .. c.level .. " ", C.muted, T.font.small) end
+        local parts = {}
+        for part in (c.classes or ""):gmatch("[^/]+") do parts[#parts + 1] = part end
+        local ids = c.classIds or {}
+        if #parts > 0 and #ids == #parts then
+          for j, part in ipairs(parts) do
+            if j > 1 then x = x + T.Text(x, lineY, "/", C.muted, T.font.small) end
+            x = x + T.Text(x, lineY, part, T.ClassColor(ids[j]) or C.muted, T.font.small)
+          end
+        else
+          x = x + T.Text(x, lineY, c.classes or "", C.muted, T.font.small)
+        end
+        if c.world ~= "" then T.Text(x, lineY, "  \194\183  " .. c.world, C.muted, T.font.small) end
+        ui.PopClipRect()
+      else
+        T.Text(tx, lineY, characterLine(c), C.muted, T.font.small)
+      end
+      if pill then
+        ui.PushFont(T.font.tiny)
+        local pw = ui.CalcTextSize(pill) + 12 * s
+        ui.PopFont()
+        P.Pill(right - pw, y0 + 7 * s, pill, c.passwordSaved and C.accent or C.gold, s)
+      end
+      T.Text(right, y0 + 7 * s + m.lh, c.account, C.faint, T.font.small, "right")
     end
-    T.Text(right, y0 + 7 * s + lh, c.account, C.faint, T.font.small, "right")
     ui.PopID()
   end
   ui.EndChild()
   ui.PopStyleVar()
+  lastQuick = view.quick
+  arrowPick = false
 end
 
 local function charactersCard(view, s, bh)
+  local wide = cardWide
   P.Title("Welcome back", serverName(view), s)
   ui.BeginDisabled(view.busy)
-  characterList(view, s)
+  local m = listMetrics(s, wide)
+  local _, listTop = ui.GetCursorScreenPos()
+  local rows
+  if wide then
+    local io = ui.GetIO()
+    local contentBottom = io.height - 16 * s - 16 * s + signInShift
+    local below = listBelow
+    if not below then
+      -- First wide frame: an estimate from the password label and field, the button, the status and the link.
+      local fieldH = m.lh + 10 * s
+      below = 2 * s + m.lh + fieldH + 4 * s + bh * 1.2 + m.lh + bh + 2 * s + m.lh + 42 * s
+    end
+    rows = LS.ListRows(#view.characters, math.max(0, contentBottom - listTop - below), m.step)
+  else
+    rows = math.min(#view.characters, 6)
+  end
+  characterList(view, s, wide, rows, m)
+  local listEnd = listTop + rows * m.step
   local q = view.characters[view.quick]
   local submit = false
   -- A character its box plays is attached to (the launch's Attach), never logged in here: no password, and the button
@@ -375,6 +478,12 @@ local function charactersCard(view, s, bh)
     end
     ui.SetNextItemWidth(-1)
     submit = field(view, "##pass", "password", "Password", ui.InputTextFlags.Password)
+  elseif wide then
+    -- Reserve the password field's lines even when it is not shown, so picking another row does not change the
+    -- list's room and height.
+    ui.Dummy(0, 2 * s)
+    ui.Dummy(0, m.lh)
+    ui.Dummy(0, m.lh + 10 * s)
   end
   ui.Dummy(0, 4 * s)
   local canPlay, label
@@ -395,8 +504,14 @@ local function charactersCard(view, s, bh)
   if not io.typing and ui.IsWindowFocused() then
     if ui.IsKeyPressed(ui.Key.Enter) then submit = true end
     local n = #view.characters
-    if n > 0 and ui.IsKeyPressed(ui.Key.DownArrow) then API.pregame.LoginSet("quick", view.quick % n + 1) end
-    if n > 0 and ui.IsKeyPressed(ui.Key.UpArrow) then API.pregame.LoginSet("quick", (view.quick - 2) % n + 1) end
+    if n > 0 and ui.IsKeyPressed(ui.Key.DownArrow) then
+      arrowPick = true
+      API.pregame.LoginSet("quick", view.quick % n + 1)
+    end
+    if n > 0 and ui.IsKeyPressed(ui.Key.UpArrow) then
+      arrowPick = true
+      API.pregame.LoginSet("quick", (view.quick - 2) % n + 1)
+    end
   end
   if submit and canPlay then
     if boxI then API.pregame.BoxLaunchDo("focus", boxI) else API.pregame.LoginDo("play") end
@@ -412,6 +527,10 @@ local function charactersCard(view, s, bh)
   end
   P.Tip("Type a username and password, then pick the world and the character")
   ui.EndDisabled()
+  if wide then
+    local _, _, _, endY = ui.GetItemRect()
+    listBelow = math.max(0, endY - listEnd)
+  end
 end
 
 local function accountCard(view, s, bh, appearing)
@@ -943,6 +1062,24 @@ local function animationPack(s)
   end)
 end
 
+-- The scene behind character select, character creation and the login screen (hs.Option "select_scene",
+-- display.select_scene; the Options window's row too): Hailstone's, the original game's, then each scene of
+-- Hailstone's select-scenes/ (scene add-ons, the player's own).
+local function selectScene(s)
+  local scene = API.settings.Option("select_scene")
+  if scene == nil then return end
+  detail("Character scene", s, function()
+    local choices = API.settings.OptionChoices("select_scene")
+    if ui.BeginCombo("##select_scene", choices[scene + 1] or "Missing: Hailstone") then
+      for i, name in ipairs(choices) do
+        if ui.Selectable(name, i == scene + 1) and i ~= scene + 1 then API.settings.SetOption("select_scene", i - 1) end
+      end
+      ui.EndCombo()
+    end
+    P.Tip("The scene behind character select and creation, and your character on the login screen. Install more from Add-ons.")
+  end)
+end
+
 -- The window's mode and size (hs.Option "window_mode" and "resolution", display.window_mode and display.resolution;
 -- the Options window's Display rows too): applied at once.
 local WINDOW_MODES = { "Windowed", "Borderless Fullscreen", "Fullscreen" }
@@ -980,13 +1117,23 @@ end
 local function settingsCard(view, s, bh)
   P.Title("Settings", "This computer's, for every server", s)
   ui.BeginDisabled(view.busy)
-  if beginDetails("##settings", s, 84) then
+  if beginDetails("##settings", s, 104) then
     detail("Music", s, function()
       local v, changed = ui.Checkbox("##music", view.music)
       if changed then API.pregame.LoginSet("music", v) end
       ui.SameLine()
       P.Faint("On the login, server and character screens")
     end)
+    local loginCharacter = API.settings.Option("login_character")
+    if loginCharacter ~= nil then
+      detail("Show character", s, function()
+        local on, changed = ui.Checkbox("##login_character", loginCharacter ~= 0)
+        if changed then API.settings.SetOption("login_character", on and 1 or 0) end
+        ui.PushTextWrapPos(0)
+        P.Faint("Shows your picked character here. Takes extra loading time and power")
+        ui.PopTextWrapPos()
+      end)
+    end
     if not view.transient then
       detail("Interface", s, function()
         interfaceCombo(view)
@@ -1037,6 +1184,7 @@ local function settingsCard(view, s, bh)
     windowRows(s)
     texturePack(s)
     animationPack(s)
+    selectScene(s)
     ui.EndTable()
   end
   ui.EndDisabled()
@@ -1760,331 +1908,15 @@ local function boxSetCard(view, s, bh)
 end
 
 -- ---------------------------------------------------------------- add-ons
--- The add-on manager (view.addons, docs/addons.md): a GitHub link, the install card of the add-on it names with
--- what it asks to do, and every script and plugin. The server's own are listed with nothing that removes or stops
--- them: the server sends them at each login and they always run there.
-local function bullets(list, s)
-  for _, line in ipairs(list) do ui.BulletText(line) end
-end
-
+-- The add-on manager (view.addons, docs/addons.md) is drawn by lib/addons_screen.lua: the card's tabs, list and
+-- details. Find servers shows the same install card (offerCard).
 function offerCard(o, s, bh)
-  ui.Dummy(0, 4 * s)
-  P.Heading(string.format("%s %s", o.name, o.version))
-  P.Muted(string.format("A %s%s, from %s", o.autoload and "managed add-on" or o.kind, o.author ~= "" and (" by " .. o.author) or "", o.source))
-  ui.PushTextWrapPos(0)
-  if o.description ~= "" then ui.TextWrapped(o.description) end
-  if o.autoload then ui.TextWrapped("Starts automatically when enabled. Manage it from My add-ons.") end
-  if o.installedVersion ~= "" then P.Faint("Installed now: " .. o.installedVersion) end
-  if (o.neededBy or "") ~= "" and o.neededByServer then P.Faint(o.neededBy .. " requires it to play there.")
-  elseif (o.neededBy or "") ~= "" then P.Faint(o.neededBy .. " names it: install it only if you want it too.") end
-  if o.kind ~= "tool" and o.kind ~= "upscaler" and o.kind ~= "ui" then
-    ui.Text("It asks to:")
-    bullets(o.caps, s)
-  end
-  if o.needs and #o.needs > 0 then
-    ui.Text("Other add-ons:")
-    bullets(o.needs, s)
-  end
-  P.Faint(o.key ~= "" and ("Signed with key " .. o.key .. ": later versions must carry the same key.")
-    or "Not signed: later versions come from whoever controls the repository.")
-  if o.kind == "ui" then
-    ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, "Full client interface access")
-    ui.TextWrapped("A UI pack can call host interface, account and game actions. Install only interfaces you trust.")
-  elseif o.kind == "plugin" or o.kind == "tool" or o.kind == "upscaler" or o.kind == "hosted" then
-    ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, o.kind == "tool" and TOOL_WARNING
-      or o.kind == "upscaler" and UPSCALER_WARNING or o.kind == "hosted" and HOSTED_WARNING or PLUGIN_WARNING)
-  elseif o.kind == "animation" then
-    ui.TextWrapped("An animation pack is clips, not code. Pick it in Options, as the animation pack.")
-  end
-  if (o.bundled or "") ~= "" then ui.TextWrapped(o.bundled) end
-  if o.older then
-    ui.TextColored(C.gold[1], C.gold[2], C.gold[3], 1, string.format(
-      "This is an older version than the one installed (%s): installing it goes back to %s.",
-      o.installedVersion, o.version))
-  end
-  if o.blocked ~= "" then ui.TextColored(C.danger[1], C.danger[2], C.danger[3], 1, o.blocked) end
-  ui.PopTextWrapPos()
-  ui.Dummy(0, 2 * s)
-  local label = o.hostFirst ~= "" and ("Install " .. o.hostFirst .. " first")
-    or o.older and "Install the older version" or (o.installedVersion == "" and "Install" or "Install this version")
-  if P.Primary(label, 0, bh, o.blocked == "") then
-    API.pregame.LoginDo("addonInstall", o.older and "older" or nil)
-    addonTab = "mine" -- (where it shows up, with its progress)
-  end
-  ui.SameLine()
-  if ui.Button("Cancel") then API.pregame.LoginDo("addonCancel") end
-  ui.SameLine()
-  if ui.Button("Repository") then API.pregame.LoginDo("addonPage") end
-  P.Tip(o.page)
+  addons.Offer(o, s, bh)
 end
 
-local function addonRow(a, r, s, busy)
-  ui.PushID(r.group .. ":" .. r.name)
-  local removal = r.removalReason ~= ""
-  local pendingRemoval = removal and not r.removalKept
-  local label = r.name .. (r.version ~= "" and (" " .. r.version) or "") .. "  \194\183  " .. ((r.managed and r.kind ~= "hosted") and "add-on" or r.kind)
-  if pendingRemoval then label = label .. "  \194\183  Removal requested"
-  elseif r.state ~= "" and r.state ~= "uptodate" and r.state ~= "idle" then label = label .. "  \194\183  " .. r.state end
-  local expanded = ui.TreeNode(label .. "###row", pendingRemoval and ui.TreeNodeFlags.DefaultOpen or 0)
-  if addonScrollPending and (pendingRemoval or (r.canUpdate and r.newVersion ~= "")) then
-    ui.SetScrollHereY(0)
-    addonScrollPending = false
-  end
-  if expanded then
-    ui.PushTextWrapPos(0)
-    if r.description ~= "" then ui.TextWrapped(r.description) end
-    if removal then
-      P.Muted((r.removalKept and "Kept installed. Removal requested by " or "Removal requested by ") .. r.source)
-      ui.TextWrapped(r.removalReason)
-    elseif r.source ~= "" then
-      P.Faint("from " .. r.source .. (r.signed and ", signed" or ""))
-    end
-    if r.stateText ~= "" then
-      local col = (r.state == "failed" or r.state == "blocked") and C.danger or C.accent
-      ui.TextColored(col[1], col[2], col[3], 1, r.stateText)
-    end
-    if #r.caps > 0 then
-      P.Muted("May:")
-      bullets(r.caps, s)
-    end
-    if #r.newCaps > 0 then
-      P.Muted("The new version also asks to:")
-      bullets(r.newCaps, s)
-    end
-    if #r.modified > 0 then P.Faint(string.format("You changed %d of its files.", #r.modified)) end
-    if r.note ~= "" then P.Faint(r.note) end
-    ui.PopTextWrapPos()
-    if r.canStart then
-      if P.Primary("Start", 0, 0, true) then API.pregame.LoginDo("addonStart", r.name) end
-      P.Tip("Start " .. r.name .. " (it opens a window of its own)")
-      ui.SameLine()
-    end
-    if r.group == "installed" then
-      if r.managed then
-        ui.BeginDisabled(busy == true)
-        local enabled, changedEnabled = ui.Checkbox("Enabled", r.enabled)
-        if changedEnabled then API.pregame.LoginDo("addonEnabled", r.name, enabled) end
-        ui.EndDisabled()
-        ui.TextDisabled(r.kind == "hosted" and "Its plugin may load it when this server allows it."
-          or "Starts automatically when this server allows it.")
-      end
-      local v, changed = ui.Checkbox("Update by itself", r.autoUpdate)
-      if changed then API.pregame.LoginDo("addonAuto", r.name, v) end
-      P.Tip("Install newer versions at start when they ask for nothing more")
-      if r.canUpdate then
-        ui.SameLine()
-        local what = r.state == "approval" and "Approve and update" or r.state == "modified" and "Update anyway"
-          or r.state == "failed" and "Try again" or "Update"
-        if ui.Button(what) then API.pregame.LoginDo("addonUpdate", r.name) end
-      end
-      if r.page ~= "" then
-        ui.SameLine()
-        if ui.Button("Repository") then API.pregame.LoginDo("addonPage", r.name) end
-        P.Tip(r.page)
-      end
-      if pendingRemoval then
-        ui.BeginDisabled(busy == true or not r.canRemove)
-        if ui.Button("Keep add-on") then API.pregame.LoginDo("addonKeep", r.name) end
-        ui.EndDisabled()
-      end
-      if not removal or pendingRemoval then ui.SameLine() end
-      ui.BeginDisabled(busy == true or not r.canRemove)
-      if ui.Button("Remove") then
-        removeName = r.name
-        removeAsk = true -- (opened beside its BeginPopup: this row's ID scope would give the popup another ID)
-      end
-      ui.EndDisabled()
-    end
-    -- the server's compiled plugin: the player's word on it (docs/plugins.md "The server's compiled plugins ask first")
-    if r.consent == "allowed" then
-      if ui.Button("Don't allow it any more") then API.pregame.LoginDo("addonRevoke", r.name) end
-      P.Tip("It stops running on this server; the server's features that need it go too")
-      ui.SameLine()
-    elseif r.consent == "denied" then
-      if ui.Button("Ask me again") then API.pregame.LoginDo("addonAskAgain", r.name) end
-      P.Tip("Your next visit asks again whether it may run")
-      ui.SameLine()
-    end
-    if r.folder ~= "" then
-      if r.group == "installed" then ui.SameLine() end
-      if ui.Button("Open folder") then API.pregame.LoginDo("addonFolder", r.name) end
-    end
-    ui.TreePop()
-  end
-  ui.PopID()
-end
-
-local ADDON_GROUPS = { { "installed", "Installed" }, { "manual", "In your folders" }, { "server", "" } }
-
--- The link field: an add-on found somewhere else than the store.
-local function linkField(a, s)
-  ui.SetNextItemWidth(-(P.ButtonsWidth(LOOK, s) + 8 * s))
-  local text, enter = ui.InputTextWithHint("##addonlink", "https://github.com/owner/repo", a.link, 400, ENTER)
-  if text ~= a.link then
-    API.pregame.LoginSet("addonLink", text)
-    a.link = text
-    held = nil
-  end
-  P.Tip("Paste a link to an add-on's GitHub repository, a release of it or a branch")
-  ui.SameLine()
-  if (P.Primary("Look", 0, 0, not a.inspecting and a.link ~= "") or enter) and not a.inspecting then
-    API.pregame.LoginDo("addonInspect")
-  end
-end
-
--- An add-on of the store (view.addons.store, docs/addons.md "Finding add-ons"): its name and kind, the servers it is
--- made for, what it does, and Install (its install card: nothing is installed until the player says yes there).
-local STORE_LOOK_TIP = "What it is and what it asks to do: nothing is installed yet"
-local function storeItem(a, it, s, lh)
-  ui.PushID("store:" .. it.source)
-  local x0, y0 = ui.GetCursorScreenPos()
-  local w = ui.GetContentRegionAvail()
-  ui.Indent(10 * s)
-  ui.Dummy(0, 2 * s)
-  ui.PushFont(T.font.large)
-  ui.TextColored(C.text[1], C.text[2], C.text[3], 1, it.name)
-  ui.PopFont()
-  local kind = (it.kind == "plugin" or it.kind == "script" or it.kind == "tool" or it.kind == "upscaler"
-    or it.kind == "ui" or it.kind == "hosted" or it.kind == "animation") and it.kind or nil
-  if kind or it.worlds ~= "" then
-    ui.SameLine()
-    local px, py = ui.GetCursorScreenPos()
-    local pw = 0
-    if kind then pw = P.Pill(px, py + 3 * s, kind, C.accent, s) + 6 * s end
-    if it.worlds ~= "" then P.Pill(px + pw, py + 3 * s, "for " .. it.worlds, C.gold, s) end
-    ui.NewLine()
-  end
-  ui.PushTextWrapPos(x0 + w - 10 * s - ui.GetWindowPos())
-  if it.description ~= "" then ui.TextWrapped(it.description) end
-  local by = {}
-  if it.version ~= "" then by[#by + 1] = "version " .. it.version end
-  if it.author ~= "" then by[#by + 1] = "by " .. it.author end
-  if #by > 0 then P.Faint(table.concat(by, "  \194\183  ")) end
-  if it.state == "unavailable" then
-    ui.TextColored(C.danger[1], C.danger[2], C.danger[3], 1, it.problem)
-  end
-  ui.PopTextWrapPos()
-  local busy = a.inspecting or not a.available
-  if it.state == "install" then
-    if P.Primary("Install", 0, 0, not busy) then API.pregame.LoginDo("addonStoreLook", it.source) end
-    P.Tip(STORE_LOOK_TIP)
-  elseif it.state == "update" then
-    if P.Primary("Update to " .. it.version, 0, 0, not busy) then API.pregame.LoginDo("addonStoreLook", it.source) end
-    P.Tip("You have " .. it.installedVersion .. ". " .. STORE_LOOK_TIP)
-  elseif it.state == "installed" then
-    ui.TextColored(C.good[1], C.good[2], C.good[3], 1, "Installed: version " .. it.installedVersion)
-  elseif it.state == "manual" then
-    P.Faint("One of this name is in your folders already.")
-  end
-  ui.Unindent(10 * s)
-  ui.Dummy(0, 2 * s)
-  local _, y1 = ui.GetCursorScreenPos()
-  ui.DrawRect(x0, y0, x0 + w, y1 - 4 * s, C.frameBorder[1], C.frameBorder[2], C.frameBorder[3], 1, 6 * s, 1)
-  ui.Dummy(0, 2 * s)
-  ui.PopID()
-end
-
-local function storeTab(a, s, lh)
-  if a.available and not a.browsed and not a.browsing then API.pregame.LoginDo("addonBrowse") end
-  ui.BeginChild("##addonstore", 0, 19 * lh, false)
-  if a.browsing then
-    P.Spinner(lh / 2, s)
-    ui.SameLine()
-    P.Muted("Finding add-ons...")
-  elseif not a.available then
-    ui.PushTextWrapPos(0)
-    P.Faint(a.whyOff)
-    ui.PopTextWrapPos()
-  elseif #a.store == 0 then
-    ui.PushTextWrapPos(0)
-    P.Faint(a.storeError ~= "" and a.storeError or "No add-ons are listed yet.")
-    ui.PopTextWrapPos()
-  else
-    for _, it in ipairs(a.store) do storeItem(a, it, s, lh) end
-  end
-  ui.EndChild()
-  if a.available then
-    P.Muted("Have a link to an add-on from somewhere else?")
-    linkField(a, s)
-  end
-end
-
-local function mineTab(a, s, lh, busy)
-  local groups = ADDON_GROUPS
-  groups[3][2] = a.server ~= "" and ("From " .. a.server) or "From this server"
-  ui.BeginChild("##addonlist", 0, 19 * lh, false)
-  local any = false
-  for _, g in ipairs(groups) do
-    local first = true
-    for _, r in ipairs(a.rows) do
-      if r.group == g[1] then
-        if first then
-          P.Heading(g[2])
-          first = false
-        end
-        any = true
-        addonRow(a, r, s, busy)
-      end
-    end
-  end
-  if not any then P.Faint("No scripts or plugins yet. Find some in the Find add-ons tab.") end
-  ui.EndChild()
-  if a.available then
-    if ui.Button("Check for updates") then API.pregame.LoginDo("addonCheck") end
-    P.Tip("Look for newer versions of your add-ons now")
-  end
-end
-
-local function addonsCard(view, s, bh, standalone)
-  local a = view.addons
-  P.Title("Add-ons", "Extra windows and features for Hailstone", s)
-  if standalone then
-    P.AlignRight(P.ButtonsWidth(CLOSE, s))
-    if ui.Button("Close") then API.pregame.LoginSet("addonsOpen", false) end
-  end
-  P.Status(a.status, a.inspecting or a.moving, s)
-  if a.offer then
-    offerCard(a.offer, s, bh)
-    ui.Dummy(0, 4 * s)
-  end
-  local _, lh = ui.CalcTextSize("Ag")
-  -- testing: test.addontab = store or mine in ui/settings/modern.txt picks that tab, for screenshots and the tests
-  local test = T.Setting("test.addontab")
-  if test and test ~= "" and test ~= testedTab then addonTab = test end
-  testedTab = test
-  if ui.BeginTabBar("##addontabs") then
-    if ui.BeginTabItem("Find add-ons", addonTab == "store" and ui.TabItemFlags.SetSelected or 0) then
-      storeTab(a, s, lh)
-      ui.EndTabItem()
-    end
-    local mine = 0
-    for _, r in ipairs(a.rows) do if r.group == "installed" then mine = mine + 1 end end
-    local label = mine > 0 and string.format("My add-ons (%d)###mine", mine) or "My add-ons###mine"
-    if ui.BeginTabItem(label, addonTab == "mine" and ui.TabItemFlags.SetSelected or 0) then
-      mineTab(a, s, lh, view.busy)
-      ui.EndTabItem()
-    end
-    ui.EndTabBar()
-  end
-  addonTab = nil
-  if a.available and a.browsed then
-    if ui.Button("Refresh the list") then API.pregame.LoginDo("addonBrowse", true) end
-    P.Tip("Fetch the list of add-ons again")
-    if not standalone then ui.SameLine() end
-  end
-  if not standalone then
-    P.AlignRight(P.ButtonsWidth(CLOSE, s))
-    if ui.Button("Close") then API.pregame.LoginSet("addonsOpen", false) end
-  end
-
-  if removeAsk then
-    removeAsk = false
-    ui.OpenPopup("##removeaddon")
-  end
-  if P.Confirm("##removeaddon", string.format("Remove %s?", removeName or ""),
-      "Its own files go; files of yours in its folder (its settings) stay.", "Remove", s) and removeName then
-    API.pregame.LoginDo("addonRemove", removeName)
-  end
+local function addonsCard(view, s, bh)
+  -- (the link field was written: the next frame reads the client's view whole again)
+  if addons.Card(view, s, bh) then held = nil end
 end
 
 -- ---------------------------------------------------------------- notices
@@ -2123,10 +1955,17 @@ local function suggestionNotice(view, s)
     ui.PushStyleColor(ui.Col.Text, C.accent[1], C.accent[2], C.accent[3], C.accent[4] or 1)
     ui.TextWrapped(sg.text)
     ui.PopStyleColor()
-    if P.Primary(sg.required and "Review required add-on" or "Look at it", 0, 0, not view.busy) then
+    -- Installed but switched off: the switch is the one thing to do, not the install card.
+    local switching = (sg.switchOn or "") ~= ""
+    if switching then
+      if P.Primary("Switch it on", 0, 0, not view.busy and not view.addons.moving) then
+        API.pregame.LoginDo("addonEnabled", sg.switchOn, true)
+      end
+    elseif P.Primary(sg.required and "Review required add-on" or "Look at it", 0, 0, not view.busy) then
       API.pregame.LoginDo("addonSuggestLook", sg.source)
     end
-    P.Tip("What it is and what it asks to do: nothing is installed yet")
+    P.Tip(switching and "It is installed but switched off in Add-ons"
+      or "What it is and what it asks to do: nothing is installed yet")
     if not sg.required then
       ui.SameLine()
       if ui.Button("Not now") then API.pregame.LoginDo("addonSuggestLater", sg.source) end
@@ -2354,10 +2193,7 @@ end
 local function addonPendingNotice(view)
   ui.TextWrapped(view.addons.pendingNotice)
   if P.Primary("Review add-ons", 0, 0, not view.busy) then
-    if API.pregame.LoginDo("addonReviewPending") then
-      addonTab = "mine"
-      addonScrollPending = true
-    end
+    if API.pregame.LoginDo("addonReviewPending") then addons.ReviewPending() end
   end
   ui.SameLine()
   if ui.Button("Dismiss") then API.pregame.LoginDo("addonDismissPending") end
@@ -2370,7 +2206,7 @@ local CARDS = {
   servers = { key = "login.servers", draw = serversCard, w = 620 },
   settings = { key = "login.settings", draw = settingsCard, w = 480 },
   boxset = { key = "login.boxset", draw = boxSetCard, w = 760 },
-  addons = { key = "login.addons", draw = addonsCard, w = 520 },
+  addons = { key = "login.addons", draw = addonsCard, w = 940 },
   notes = { key = "login.notes", draw = notesCard, w = 560 },
 }
 local BAR_OPTS = { padX = 12, padY = 8, alpha = 0.82 }
@@ -2388,6 +2224,7 @@ end
 -- As the screen appears: the setup on a first start, else the characters when there are any, else the account form.
 local function appear(view)
   st.panel = nil
+  lastQuick, arrowPick = nil, false -- (a new appearance scrolls the picked row into view again)
   st.setup = view.firstStart and { step = 1 } or nil
   st.mode = #view.characters > 0 and "characters" or "account"
   -- A box set playing (back from a box shown, or after a launch from this window): its Playing tab, not the login.
@@ -2433,6 +2270,39 @@ local function appear(view)
   end
 end
 
+-- The crest (with the scene) or the note (the option is on, the picked character has no saved look), in a transparent
+-- window without input behind the cards.
+local NOTE_TEXT = "Log in once to see this character here"
+
+local function drawSceneLayer(view, io, s, rects)
+  local flags = ui.WindowFlags.NoDecoration | ui.WindowFlags.NoBackground | ui.WindowFlags.NoInputs
+      | ui.WindowFlags.NoMove | ui.WindowFlags.NoSavedSettings | ui.WindowFlags.NoFocusOnAppearing
+      | ui.WindowFlags.NoScrollWithMouse | ui.WindowFlags.NoBringToFrontOnFocus
+  ui.SetNextWindowPos(0, 0, ui.Cond.Always)
+  ui.SetNextWindowSize(io.width, io.height, ui.Cond.Always)
+  ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
+  ui.PushStyleVar(ui.StyleVar.WindowBorderSize, 0)
+  ui.PushStyleVar(ui.StyleVar.WindowMinSize, 1, 1)
+  if ui.Begin("###modern.pregame.login.scene", nil, flags) then
+    if view.scene then
+      local tex = API.pregame.LoginCrest()
+      local r = tex and LS.Crest(io, s, rects) or nil
+      if r then ui.DrawImage(tex, r.x0, r.y0, r.x1, r.y1, 0, 0, 1, 1) end
+    elseif view.sceneNote then
+      local tw, th = T.TextSize(NOTE_TEXT, T.font.small)
+      local padX, padY = 12 * s, 6 * s
+      local r = LS.Note(io, s, tw + 2 * padX, th + 2 * padY, rects)
+      if r then
+        local bg = C.window
+        ui.DrawRectFilled(r.x0, r.y0, r.x1, r.y1, bg[1], bg[2], bg[3], 0.90, 6 * s)
+        T.Text(r.x0 + padX, r.y0 + padY, NOTE_TEXT, C.text, T.font.small)
+      end
+    end
+  end
+  ui.PopStyleVar(3)
+  ui.End()
+end
+
 ui.window("Login", function()
   local view = API.pregame.LoginScreen(held and held.revision)
   if view == true then view = held else held = view end
@@ -2440,6 +2310,10 @@ ui.window("Login", function()
   if not view then
     st.frame = -10
     return
+  end
+  if view.selected ~= lastServer then
+    lastServer = view.selected
+    lastQuick, arrowPick = nil, false
   end
   if frame - st.frame > 1 then appear(view) end
   st.frame = frame
@@ -2459,32 +2333,82 @@ ui.window("Login", function()
   local _, barH = P.Size(BAR.key, 0, 48 * s)
   local top = margin + barH + gap
   local room = io.width - 2 * margin
+  local rects = { { x0 = margin, y0 = margin, x1 = io.width - margin, y1 = margin + barH } }
   if not view.addons.open and view.addons.pendingNotice ~= "" then
     local w = math.min(ADDON_NOTICE.w * s, room)
-    drawCard(ADDON_NOTICE, view, s, bh, io.width - margin - w, top, w, nil, ADDON_NOTICE_OPTS)
+    local nx, ny = io.width - margin - w, top
+    drawCard(ADDON_NOTICE, view, s, bh, nx, ny, w, nil, ADDON_NOTICE_OPTS)
     local _, noticeH = P.Size(ADDON_NOTICE.key, w, 62 * s)
+    rects[#rects + 1] = { x0 = nx, y0 = ny, x1 = nx + w, y1 = ny + noticeH }
     top = top + noticeH + gap
   end
 
   -- The sign-in card, with the add-ons or a panel beside it when the screen is wide enough for both (each may give up
-  -- a little of its width for that); a narrower screen shows the add-ons or the panel in the card's place.
+  -- a little of its width for that); a narrower screen shows the add-ons or the panel in the card's place. When the
+  -- card stands at the left (view.sceneSide: a character is picked and its scene shows, can come, or waits for its
+  -- first login) the panel stands beside it, as in the mockup; otherwise the cards are centred as before.
   local panel = view.addons.open and CARDS.addons or CARDS[st.panel]
   local maxH = function(y) return math.max(1, io.height - margin - y) end
-  local fit = panel and room / ((SIGN_IN.w + panel.w) * s + gap) or 0
+  -- The sign-in card's width when at the left, and whether it stands there: not during the first-start setup, and
+  -- only when the free place beside it exists.
+  local leftW = LS.CardWidth(io, s, SIGN_IN.w, top)
+  local atLeft = view.sceneSide and not st.setup and LS.Area(io, s, leftW, top) ~= nil
+  local signInW = atLeft and leftW or SIGN_IN.w
+  cardWide = atLeft and leftW > SIGN_IN.w
+  local fit = panel and room / ((signInW + panel.w) * s + gap) or 0
+  local placed = {}
+  signInShift = 0
   if panel and fit >= 0.85 then
     fit = math.min(1, fit)
-    local w1, w2 = SIGN_IN.w * s * fit, panel.w * s * fit
+    local w1, w2 = signInW * s * fit, panel.w * s * fit
     local _, h1 = P.Size(SIGN_IN.key, w1, 420 * s)
     local _, h2 = P.Size(panel.key, w2, 420 * s)
-    local x = (io.width - w1 - gap - w2) / 2
-    local y = math.max(top, (io.height - math.max(h1, h2)) / 2)
-    drawCard(SIGN_IN, view, s, bh, x, y, w1, maxH(y))
-    drawCard(panel, view, s, bh, x + w1 + gap, y, w2, maxH(y))
+    if atLeft then
+      local sy = LS.CardY(io, top, h1)
+      placed[#placed + 1] = { card = SIGN_IN, x = margin, y = sy, w = w1, h = h1 }
+      placed[#placed + 1] = { card = panel, x = margin + w1 + gap, y = top, w = w2, h = h2 }
+      signInShift = math.floor(sy) - math.floor(top)
+    else
+      local x = (io.width - w1 - gap - w2) / 2
+      local y = math.max(top, (io.height - math.max(h1, h2)) / 2)
+      placed[#placed + 1] = { card = SIGN_IN, x = x, y = y, w = w1, h = h1 }
+      placed[#placed + 1] = { card = panel, x = x + w1 + gap, y = y, w = w2, h = h2 }
+    end
   else
     local c = panel or SIGN_IN
-    local w = math.max(1, math.min(c.w * s, room))
+    local cw = c == SIGN_IN and signInW or c.w
+    local w = math.max(1, math.min(cw * s, room))
     local _, h = P.Size(c.key, w, 420 * s)
-    local y = math.max(top, (io.height - h) / 2)
-    drawCard(c, view, s, bh, (io.width - w) / 2, y, w, maxH(y))
+    local x, y
+    if atLeft then
+      x, y = margin, top
+      if c == SIGN_IN then
+        y = LS.CardY(io, top, h)
+        signInShift = math.floor(y) - math.floor(top)
+      end
+    else
+      x = (io.width - w) / 2
+      y = math.max(top, (io.height - h) / 2)
+    end
+    placed[#placed + 1] = { card = c, x = x, y = y, w = w, h = h }
   end
+  for _, p in ipairs(placed) do
+    rects[#rects + 1] = { x0 = p.x, y0 = p.y, x1 = p.x + p.w, y1 = p.y + p.h }
+  end
+
+  -- The place the scene may use: the sign-in card's left-hand place (with the width it would get there, even while
+  -- the card is still centred), every frame while the option is on (also before the scene is there, so it can load).
+  -- Not in the first-start setup.
+  if view.showCharacter and not st.setup then
+    local scene = LS.Scene(io, s, leftW, top)
+    if scene then
+      API.pregame.LoginSet("sceneArea", scene.x0, scene.y0, scene.x1, scene.y1, scene.middleX,
+        LS.values.minDistance, LS.values.pitch, scene.emitterGap)
+    else
+      API.pregame.LoginSet("sceneArea")
+    end
+  end
+  if view.scene or view.sceneNote then drawSceneLayer(view, io, s, rects) end
+
+  for _, p in ipairs(placed) do drawCard(p.card, view, s, bh, p.x, p.y, p.w, maxH(p.y)) end
 end)

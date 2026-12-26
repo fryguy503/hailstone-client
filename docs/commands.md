@@ -70,7 +70,7 @@ follow the RoF2 client; the ones Hailstone adds are marked as Hailstone's. For t
 | `/who [filters]`, `/whotarget` | Who is online or in the zone; who your target is. |
 | `/consider` | Consider your target. |
 | `/location`, `/loc` | Your coordinates. |
-| `/time` | The game time. |
+| `/time` | The game time (not in Luclin's zones or the Plane of Time, where it cannot be told) and the local time. |
 | `/played` | Time played on this character. |
 | `/random [low] [high]` | Roll a random number. |
 | `/charinfo` | Your bind points. |

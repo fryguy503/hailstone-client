@@ -7,6 +7,22 @@
 // into the sun's cascades before the characters', and the reflection before the characters' reflected parts. The
 // lights' shadow cubes (rhi::Zone::lamp_faces, Vulkan's draw_point_shadows) before all of them.
 
+bool Renderer::zone_light_target() {
+    if (zone_light_failed_) return false;
+    auto& light = post_.images[ZoneLight];
+    if (light.image) return true;
+    auto desc = image_desc(width_, height_, kHdr);
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    light.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, true);
+    if (!light.image) {
+        zone_light_failed_ = true; // Retry after resize.
+        return false;
+    }
+    light.attachment = attachment(rtv_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFrames + 3 + ZoneLight);
+    device_->CreateRenderTargetView(light.image.Get(), nullptr, light.attachment);
+    return true;
+}
+
 void Renderer::prepare_zone(const Frame& frame, Slot& slot, UINT samples) {
     zone_ = nullptr;
     zone_opaque_drawn_ = zone_colour_drawn_ = zone_copied_ = zone_translucent_drawn_ = false;
@@ -85,20 +101,7 @@ void Renderer::prepare_zone(const Frame& frame, Slot& slot, UINT samples) {
     // it the light's readers draw as the equal pass, working their light out themselves.
     zone_light_ready_ = false;
     if (z->light.count && shades_coarse_ && samples == 1 && modern && !zone_light_failed_) {
-        auto& light = post_.images[ZoneLight];
-        if (!light.image) {
-            auto desc = image_desc(width_, height_, kHdr);
-            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-            light.image = allocate(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                   true);
-            if (light.image) {
-                light.attachment = attachment(rtv_.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kFrames + 3 + ZoneLight);
-                device_->CreateRenderTargetView(light.image.Get(), nullptr, light.attachment);
-            } else {
-                zone_light_failed_ = true; // Retry after resize.
-            }
-        }
-        zone_light_ready_ = light.image != nullptr;
+        zone_light_ready_ = zone_light_target();
         const bool wide = z->light_width > 1, tall = z->light_height > 1;
         zone_light_rate_ = wide && tall ? D3D12_SHADING_RATE_2X2
                            : wide       ? D3D12_SHADING_RATE_2X1
@@ -112,7 +115,7 @@ void Renderer::prepare_zone(const Frame& frame, Slot& slot, UINT samples) {
     if (zone_light_ready_)
         for (UINT i = z->light.first; i < z->light.first + z->light.count; ++i)
             zone_pipelines_.ensure(device_.Get(), kZonePassLight, true, 1, ZonePipelines::cull(z->runs[i]));
-    if (z->cascade_count) zone_pipelines_.ensure_shadow(device_.Get());
+    if (z->cascade_count) zone_pipelines_.ensure_shadow(device_.Get(), sun_depth_.depth);
     if (z->lamp_face_count && lamp_map_) zone_pipelines_.ensure_lamp(device_.Get());
     for (UINT i = z->mirror.first; i < z->mirror.first + z->mirror.count; ++i)
         zone_pipelines_.ensure_mirror(device_.Get(), ZonePipelines::cull(z->runs[i]));
@@ -203,7 +206,7 @@ void Renderer::prepare_zone(const Frame& frame, Slot& slot, UINT samples) {
     // scene's resolve; depth: reverse Z), the water map (none here) and the lights' cubes (the lamp map).
     const UINT copies = first + ZonePipelines::kGridViews;
     const bool shadowed = modern && atlas_;
-    image_view(shadowed ? shadow_.image.Get() : nullptr, DXGI_FORMAT_R32_FLOAT, copies, true);
+    image_view(shadowed ? shadow_.image.Get() : nullptr, sun_depth_.view, copies, true);
     ID3D12Resource* color = z->water_copies ? (samples > 1 ? scene_.image.Get() : water_copy_.image.Get()) : nullptr;
     image_view(color, kHdr, copies + 1, false);
     image_view(z->water_copies ? post_.images[ZoneDepth].image.Get() : nullptr, DXGI_FORMAT_R32_FLOAT, copies + 2, false);

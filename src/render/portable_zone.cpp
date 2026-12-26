@@ -269,6 +269,14 @@ void PortableZone::set_scene_light(const game::SceneLight& s) {
                     s.directional.x, s.directional.y, s.directional.z, 0.0f};
 }
 
+void PortableZone::set_distant(bool show) {
+    if (gpu_) gpu_->distant = show;
+}
+
+std::shared_ptr<const HorizonBuild> PortableZone::horizon_build() const {
+    return gpu_ ? gpu_->build.horizon_build : nullptr;
+}
+
 std::optional<float> PortableZone::water_height(const glm::mat4& vp, const glm::vec3& eye) const {
     if (gpu_) return gpu_water_height(*gpu_, vp, eye);
     const auto volume = frustum_from(vp);
@@ -338,6 +346,11 @@ void PortableZone::append(std::vector<rhi::Draw>& draws, const glm::mat4& vp, co
 
 ShadowMotion PortableZone::shadow_casters_move(const Frustum& view, const glm::vec4& wind) const {
     return gpu_ ? gpu_->moving_casters.motion(view, wind) : ShadowMotion::Busy;
+}
+
+std::optional<bool> PortableZone::has_water() const {
+    if (!gpu_) return std::nullopt;
+    return !gpu_->water.empty();
 }
 
 bool PortableZone::set_shadow_time(double seconds) {

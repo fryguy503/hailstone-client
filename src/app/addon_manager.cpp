@@ -8,6 +8,7 @@
 #include <system_error>
 #include <utility>
 
+#include "app/addon_fetch.h"
 #include "app/update_install.h"
 #include "core/addon_source.h"
 #include "core/ascii_case.h"
@@ -15,6 +16,7 @@
 #include "core/binary_header.h"
 #include "core/config.h"
 #include "core/log.h"
+#include "core/path_utf8.h"
 #include "core/version.h"
 #include "net/server_files.h"
 #include "plugin/native_plugins.h"
@@ -46,6 +48,13 @@ bool newer(const Version& a, const std::string& b) {
 bool same_repository(std::string_view a, std::string_view b) {
     auto x = parse_addon_link(a), y = parse_addon_link(b);
     return x && y && iequal(x->owner, y->owner) && iequal(x->repo, y->repo);
+}
+
+// Whether two source texts are the same source, tag or branch included.
+bool same_source(std::string_view a, std::string_view b) {
+    auto x = parse_addon_link(a), y = parse_addon_link(b);
+    return x && y && iequal(x->owner, y->owner) && iequal(x->repo, y->repo) && x->tag == y->tag &&
+           x->branch == y->branch;
 }
 
 // installed.txt's auto-update switch for an add-on as it is now (false: not installed).
@@ -216,43 +225,54 @@ void AddonManager::reload_rows() {
 }
 
 std::optional<std::string> AddonManager::fetch_text(const std::string& url, std::string* error,
-                                                   std::uint64_t max_bytes) {
+                                                   std::uint64_t max_bytes, bool* unreachable) {
     std::string text;
+    bool too_large = false;
     auto got = env_.fetch(url, addon_download_allowed, [&](std::span<const std::byte> piece) {
-        if (text.size() + piece.size() > max_bytes) return false;
+        if (text.size() + piece.size() > max_bytes) {
+            too_large = true;
+            return false;
+        }
         text.append(reinterpret_cast<const char*>(piece.data()), piece.size());
         return !cancel_.load();
     }, [this] { return !cancel_.load(); });
     if (!got.ok) {
         if (error) *error = got.status == 404 ? "404" : got.error;
+        // No answer or an HTTP error other than 404 counts as not reachable (a drop mid-body has status 200 but
+        // ok false); an answer over the size limit does not.
+        if (unreachable) *unreachable = got.status != 404 && !too_large;
         return std::nullopt;
     }
     return text;
 }
 
-std::optional<std::pair<AddonManifest, std::string>> AddonManager::fetch_manifest(std::string_view source_text,
-                                                                                   std::string* error) {
-    auto source = parse_addon_link(source_text, error);
-    if (!source) return std::nullopt;
+AddonManager::FetchedManifest AddonManager::fetch_manifest(std::string_view source_text) {
+    FetchedManifest result;
+    std::string& error = result.error;
+    auto source = parse_addon_link(source_text, &error);
+    if (!source) return result;
     for (const std::string& url : addon_manifest_urls(*source)) {
         std::string why;
-        auto text = fetch_text(url, &why);
+        bool unreachable = false;
+        auto text = fetch_text(url, &why, kMaxFetchedText, &unreachable);
         if (!text) {
             if (why == "404") continue; // the next address (no release: the branch's file)
-            if (error) *error = "cannot reach " + addon_source_text(*source) + ": " + why;
-            return std::nullopt;
+            error = "cannot reach " + addon_source_text(*source) + ": " + why;
+            result.unreachable = unreachable;
+            return result;
         }
         auto m = parse_addon_manifest(*text, &why);
         if (!m) {
-            if (error) *error = addon_source_text(*source) + ": " + why;
-            return std::nullopt;
+            error = addon_source_text(*source) + ": " + why;
+            return result;
         }
-        return std::make_pair(std::move(*m), url);
+        result.text = std::move(*text);
+        result.got = std::make_pair(std::move(*m), url);
+        return result;
     }
-    if (error)
-        *error = addon_source_text(*source) + " has no " + std::string(kAddonManifestName) +
-                 ": it is not a Hailstone add-on (or the repository is private)";
-    return std::nullopt;
+    error = addon_source_text(*source) + " has no " + std::string(kAddonManifestName) +
+            ": it is not a Hailstone add-on (or the repository is private)";
+    return result;
 }
 
 std::optional<ServerManagementAddonTlos> AddonManager::addon_tlos(std::string_view source, bool request) {
@@ -311,10 +331,10 @@ std::optional<ServerManagementAddonTlos> AddonManager::addon_tlos(std::string_vi
         tlo_reviews_.insert_or_assign(key, ServerManagementAddonTlos{repo, {}, "pending", {}, {}});
     }
     post([this, key, repo, manifest_source, expect = std::move(expect)] {
-        auto manifest = fetch_manifest(manifest_source, nullptr);
+        auto manifest = fetch_manifest(manifest_source);
         auto result = ServerManagementAddonTlos{repo, {}, "unavailable", {}, {}};
-        if (manifest) {
-            auto& m = manifest->first;
+        if (manifest.got) {
+            auto& m = manifest.got->first;
             if (!expect || (iequals(m.name, expect->name) && m.key && *m.key == expect->key)) {
                 result = {repo, std::move(m.version_text), "ready", std::move(m.required_tlos), std::move(m.suggested_tlos)};
             }
@@ -336,9 +356,9 @@ std::string AddonManager::manifest_problem(const AddonManifest& m, std::uint32_t
         return m.name + " has no build for " + (env_.platform.empty() ? std::string("this system") : env_.platform);
     // Tools and upscalers request no host capabilities. UI packs use the separately disclosed full-interface
     // trust grant, rather than a script/plugin capability ceiling. A hosted add-on runs with its host's. An animation
-    // pack is data alone.
+    // pack and a scene are data alone.
     if (m.kind == AddonKind::Tool || m.kind == AddonKind::Upscaler || m.kind == AddonKind::Ui ||
-        m.kind == AddonKind::Hosted || m.kind == AddonKind::Animation) {
+        m.kind == AddonKind::Hosted || m.kind == AddonKind::Animation || m.kind == AddonKind::Scene) {
         if (caps) *caps = 0;
         if (!m.key && !env_.settings.allow_unsigned)
             return m.name + " is not signed, and hailstone.ini addons.allow_unsigned is off";
@@ -395,10 +415,13 @@ std::vector<AddonOfferNeed> AddonManager::offer_needs(const AddonManifest& m) {
         index = status_.index;
     }
     const auto installed = read_installed_addons(env_.data_dir);
+    // A switched-off one is there, but does not start: the card says so, and offers no install for it.
+    const AddonSwitches switches = addon_switches(env_.data_dir, installed);
     for (const auto& a : installed)
         if (a.kind == AddonKind::Script || a.kind == AddonKind::Plugin)
-            present.push_back({a.name, parse_version(a.version), {}});
-    for (const auto& h : manual_addons({env_.data_dir}, installed)) present.push_back({h.name, std::nullopt, {}});
+            present.push_back({a.name, parse_version(a.version), {}, !addon_enabled(a)});
+    for (const auto& h : manual_addons({env_.data_dir}, installed))
+        present.push_back({h.name, std::nullopt, {}, switches.off(h.kind, h.name)});
 
     for (const auto& dep : m.dependencies) {
         AddonOfferNeed need;
@@ -406,7 +429,8 @@ std::vector<AddonOfferNeed> AddonManager::offer_needs(const AddonManifest& m) {
         const std::string verb = dep.required ? "Needs " : "Can use ";
         const std::string what = dep.min_version ? dep.name + " " + dep.min_version_text + " or later" : dep.name;
         const auto problem = addon_dependency_unmet(dep, present);
-        need.met = !problem;
+        const bool switched_off = problem && *problem == AddonDependencyProblem::SwitchedOff;
+        need.met = !problem || switched_off;
         if (index)
             for (const auto& e : index->addons)
                 if (iequal(e.name, dep.name)) {
@@ -415,7 +439,9 @@ std::vector<AddonOfferNeed> AddonManager::offer_needs(const AddonManifest& m) {
                     break;
                 }
         if (need.link.empty()) need.link = dep.source;
-        if (need.met) {
+        if (switched_off) {
+            need.text = verb + what + ": installed, but switched off in Add-ons.";
+        } else if (need.met) {
             need.text = verb + what + ": installed.";
         } else if (need.expect) {
             need.text = verb + what + ": offered after this one, from Hailstone's add-on index.";
@@ -468,7 +494,7 @@ void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> exp
                           : for_server      ? "Looking at " + link + ", which " + needed_by + " requires..."
                                             : "Looking at " + link + ", which " + needed_by + " names...";
         status_.message_error = false;
-        ++status_.message_serial;
+        status_.looking_serial = ++status_.message_serial;
     }
     post([this, link = std::move(link), expect = std::move(expect), needed_by = std::move(needed_by), for_server,
           after_host] {
@@ -481,13 +507,14 @@ void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> exp
         offer.for_server = for_server;
         offer.after_host = after_host;
         auto source = parse_addon_link(link, &error);
-        std::optional<std::pair<AddonManifest, std::string>> got;
+        FetchedManifest got;
         if (source) {
             offer.source = addon_source_text(*source);
             offer.page = addon_repo_page(*source);
-            got = fetch_manifest(offer.source, &error);
+            got = fetch_manifest(offer.source);
+            error = got.error;
         }
-        if (!got) {
+        if (!got.got) {
             Changing lock(*this);
             status_.inspecting = false;
             // A dependency's card that cannot be had: the next one is offered, and this is said at the end.
@@ -496,15 +523,17 @@ void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> exp
                 dependency_errors_ += needed_by + " names " + link + ", which could not be looked at: " + error + ".";
             }
         }
-        if (!got && !needed_by.empty()) {
+        if (!got.got && !needed_by.empty()) {
             log::warn("Add-ons: {} names {}: {}", needed_by, link, error);
             next_dependency_card();
             return;
         }
-        if (!got) return say(error, true);
-        offer.manifest = std::move(got->first);
-        offer.manifest_url = std::move(got->second);
+        if (!got.got) return say(error, true);
+        offer.manifest = std::move(got.got->first);
+        offer.manifest_url = std::move(got.got->second);
         const AddonManifest& m = offer.manifest;
+        // A link the player opened to an add-on of the index that passes its checks refreshes that store entry.
+        update_catalog_from_inspect(offer.source, m, got.text);
         offer.blocked = manifest_problem(m, &offer.caps);
         // A suggestion is for the add-on the index names, signed with its key: the repository's owner cannot swap
         // in another under the index's word.
@@ -523,6 +552,8 @@ void AddonManager::inspect_card(std::string link, std::optional<AddonExpect> exp
                 offer.blocked = a->name + " is signed with another key than the one installed: remove it first to "
                                           "trust the new key";
             offer.installed_version = a->version;
+            offer.new_caps = offer.caps & ~a->caps;
+            offer.modified = modified_addon_files(env_.data_dir, *a);
             // A link may name an older release (a tag) than the one installed: the card says so, and only a second,
             // explicit yes installs it (install_offer(true)).
             if (auto v = parse_version(a->version)) offer.older = compare_versions(m.version, *v) < 0;
@@ -670,52 +701,234 @@ void AddonManager::refresh_server_index(bool now) {
     });
 }
 
+AddonCatalogEntry AddonManager::catalog_entry_for(const AddonIndex& index, const AddonIndexAddon& a) const {
+    AddonCatalogEntry e;
+    e.addon = a;
+    for (const auto& w : index.worlds)
+        if (w.addon == a.name && std::find(e.worlds.begin(), e.worlds.end(), w.world) == e.worlds.end())
+            e.worlds.push_back(w.world);
+    return e;
+}
+
+bool AddonManager::set_catalog_manifest(AddonCatalogEntry& entry, AddonManifest manifest) const {
+    const AddonIndexAddon& a = entry.addon;
+    if (!iequal(manifest.name, a.name)) {
+        entry.problem = a.source + " holds " + manifest.name + ", not the " + a.name + " the index names";
+        return false;
+    }
+    if (manifest.key != a.key) {
+        entry.problem = a.name + " is not signed with the key the index names for it";
+        return false;
+    }
+    entry.problem = manifest_problem(manifest, nullptr);
+    entry.manifest = std::move(manifest);
+    return true;
+}
+
+std::optional<AddonManifest> AddonManager::kept_catalog_manifest(const AddonIndexAddon& a, std::string* raw) const {
+    for (const AddonCatalogRecord& record : catalog_cache_) {
+        if (!same_source(record.source, a.source)) continue;
+        auto manifest = parse_addon_manifest(record.manifest);
+        if (!manifest || !iequal(manifest->name, a.name) || manifest->key != a.key) continue;
+        if (raw) *raw = record.manifest;
+        return manifest;
+    }
+    return std::nullopt;
+}
+
+void AddonManager::load_catalog_cache() {
+    catalog_loaded_ = true;
+    const fs::path file = addons_dir(env_.data_dir) / "catalog.txt";
+    auto text = read_text_file(file);
+    if (!text) return;
+    std::string why;
+    auto cache = parse_addon_catalog(*text, &why);
+    if (!cache) {
+        log::info("Add-ons: the catalog cache is not used: {}", why);
+        return;
+    }
+    catalog_cache_ = std::move(cache->records);
+    catalog_fetched_ = cache->fetched;
+}
+
+void AddonManager::save_catalog_cache() {
+    const std::string text = format_addon_catalog(AddonCatalogCache{catalog_fetched_, catalog_cache_});
+    if (text.empty()) {
+        log::info("Add-ons: the catalog cache is not written: it is over its limits");
+        return;
+    }
+    write_file_atomic(addons_dir(env_.data_dir) / "catalog.txt", text);
+}
+
+AddonCatalogEntry AddonManager::kept_catalog_entry(const AddonIndex& index, const AddonIndexAddon& a,
+                                                   const KeptManifest& kept) const {
+    AddonCatalogEntry e = catalog_entry_for(index, a);
+    (void)set_catalog_manifest(e, kept.manifest);
+    return e;
+}
+
+AddonManager::CatalogMerge AddonManager::merge_catalog(const AddonIndex& index,
+                                                      const std::vector<std::optional<KeptManifest>>& kept,
+                                                      const std::vector<std::size_t>& todo,
+                                                      const std::vector<FetchedManifest>& results) const {
+    const std::vector<AddonIndexAddon>& addons = index.addons;
+    std::vector<char> fetched_here(addons.size(), 0);
+    for (const std::size_t i : todo) fetched_here[i] = 1;
+    CatalogMerge out;
+    out.catalog.reserve(addons.size());
+    out.records.reserve(addons.size());
+    for (std::size_t i = 0; i < addons.size(); ++i) {
+        if (!fetched_here[i]) {
+            out.catalog.push_back(kept_catalog_entry(index, addons[i], *kept[i]));
+            out.records.push_back({addons[i].source, kept[i]->raw});
+            continue;
+        }
+        const FetchedManifest& r = results[i];
+        if (r.got) {
+            AddonCatalogEntry e = catalog_entry_for(index, addons[i]);
+            AddonManifest manifest = r.got->first;
+            if (set_catalog_manifest(e, std::move(manifest))) out.records.push_back({addons[i].source, r.text});
+            out.catalog.push_back(std::move(e));
+        } else if (r.unreachable && kept[i]) {
+            out.catalog.push_back(kept_catalog_entry(index, addons[i], *kept[i]));
+            out.records.push_back({addons[i].source, kept[i]->raw});
+        } else {
+            AddonCatalogEntry e = catalog_entry_for(index, addons[i]);
+            e.problem = r.error;
+            out.catalog.push_back(std::move(e));
+        }
+    }
+    return out;
+}
+
+void AddonManager::publish_catalog(std::vector<AddonCatalogEntry> catalog, std::string error) {
+    Changing lock(*this);
+    status_.catalog = std::move(catalog);
+    status_.catalog_error = std::move(error);
+    status_.browsing = false;
+    status_.browsed = true;
+}
+
+void AddonManager::update_catalog_from_inspect(std::string_view source, const AddonManifest& manifest,
+                                               std::string_view raw) {
+    if (raw.empty()) return;
+    std::optional<AddonIndexAddon> match;
+    {
+        std::lock_guard lock(mutex_);
+        if (status_.index) {
+            for (const AddonIndexAddon& a : status_.index->addons) {
+                if (!same_source(a.source, source)) continue;
+                if (!iequal(manifest.name, a.name) || manifest.key != a.key) continue;
+                match = a;
+                break;
+            }
+        }
+    }
+    if (!match) return;
+    if (!catalog_loaded_) load_catalog_cache();
+    bool replaced = false;
+    for (AddonCatalogRecord& record : catalog_cache_) {
+        if (!same_source(record.source, match->source)) continue;
+        record.source = match->source;
+        record.manifest = std::string(raw);
+        replaced = true;
+    }
+    if (!replaced) catalog_cache_.push_back({match->source, std::string(raw)});
+    save_catalog_cache();
+    const std::string problem = manifest_problem(manifest, nullptr);
+    Changing lock(*this);
+    for (AddonCatalogEntry& e : status_.catalog) {
+        if (!iequal(e.addon.name, match->name) || !same_source(e.addon.source, match->source)) continue;
+        e.manifest = manifest;
+        e.problem = problem;
+    }
+}
+
 void AddonManager::browse(bool again) {
     {
         Changing lock(*this);
-        if (status_.browsing || (status_.browsed && !again)) return;
+        if (catalog_job_ || status_.browsing || (status_.browsed && !again)) return;
         status_.browsing = true;
+        catalog_job_ = true;
     }
-    post([this] {
-        std::optional<AddonIndex> index;
-        {
-            Changing lock(*this);
-            index = status_.index;
+    post([this, again] { run_browse(again); });
+}
+
+void AddonManager::run_browse(bool again) {
+    auto finish = [this] {
+        std::lock_guard lock(mutex_);
+        catalog_job_ = false;
+    };
+    std::optional<AddonIndex> index;
+    {
+        std::lock_guard lock(mutex_);
+        index = status_.index;
+    }
+    if (!index) {
+        log::info("Add-ons: the store lists 0 add-ons");
+        publish_catalog({}, "The list of add-ons could not be fetched. Check your connection and try again.");
+        finish();
+        return;
+    }
+    if (!catalog_loaded_) load_catalog_cache();
+    if (cancel_.load()) {
+        finish();
+        return;
+    }
+    const std::vector<AddonIndexAddon>& addons = index->addons;
+    std::vector<std::optional<KeptManifest>> kept(addons.size());
+    bool any_kept = false;
+    for (std::size_t i = 0; i < addons.size(); ++i) {
+        std::string raw;
+        if (auto manifest = kept_catalog_manifest(addons[i], &raw)) {
+            kept[i] = KeptManifest{std::move(raw), std::move(*manifest)};
+            any_kept = true;
         }
-        std::vector<AddonCatalogEntry> catalog;
-        std::string error;
-        if (!index) {
-            error = "The list of add-ons could not be fetched. Check your connection and try again.";
-            index.emplace();
-        }
-        for (const AddonIndexAddon& a : index->addons) {
-            if (cancel_) return;
-            AddonCatalogEntry e;
-            e.addon = a;
-            for (const auto& w : index->worlds)
-                if (w.addon == a.name && std::find(e.worlds.begin(), e.worlds.end(), w.world) == e.worlds.end())
-                    e.worlds.push_back(w.world);
-            std::string why;
-            auto got = fetch_manifest(a.source, &why);
-            if (!got) {
-                e.problem = why;
-            } else if (!iequal(got->first.name, a.name)) {
-                e.problem = a.source + " holds " + got->first.name + ", not the " + a.name + " the index names";
-            } else if (got->first.key != a.key) {
-                e.problem = a.name + " is not signed with the key the index names for it";
-            } else {
-                e.problem = manifest_problem(got->first, nullptr);
-                e.manifest = std::move(got->first);
-            }
-            catalog.push_back(std::move(e));
-        }
-        log::info("Add-ons: the store lists {} add-ons", catalog.size());
-        Changing lock(*this);
-        status_.catalog = std::move(catalog);
-        status_.catalog_error = std::move(error);
-        status_.browsing = false;
-        status_.browsed = true;
+    }
+    bool fresh_mode = false;
+    if (!again && any_kept) {
+        std::vector<AddonCatalogEntry> shown;
+        for (std::size_t i = 0; i < addons.size(); ++i)
+            if (kept[i]) shown.push_back(kept_catalog_entry(*index, addons[i], *kept[i]));
+        publish_catalog(std::move(shown));
+        const std::int64_t t = env_.now();
+        fresh_mode = catalog_fetched_ && env_.settings.check_hours > 0 && t >= *catalog_fetched_ &&
+                     t - *catalog_fetched_ < static_cast<std::int64_t>(env_.settings.check_hours) * 3600;
+    }
+    std::vector<std::size_t> todo;
+    for (std::size_t i = 0; i < addons.size(); ++i)
+        if (!fresh_mode || !kept[i]) todo.push_back(i);
+    if (fresh_mode && todo.empty()) {
+        catalog_cache_.clear();
+        for (std::size_t i = 0; i < addons.size(); ++i)
+            if (kept[i]) catalog_cache_.push_back({addons[i].source, kept[i]->raw});
+        save_catalog_cache();
+        log::info("Add-ons: the store lists {} add-ons", addons.size());
+        finish();
+        return;
+    }
+    std::vector<FetchedManifest> results(addons.size());
+    if (!todo.empty()) {
+        fetch_side_by_side(todo.size(), [&](std::size_t k) {
+            const std::size_t i = todo[k];
+            results[i] = fetch_manifest(addons[i].source);
+        });
+    }
+    if (cancel_.load()) {
+        finish();
+        return;
+    }
+    CatalogMerge merged = merge_catalog(*index, kept, todo, results);
+    catalog_cache_ = std::move(merged.records);
+    // A list none of whose manifests could be reached (no network) is as old as it was: the next look tries again.
+    const bool reached = todo.empty() || std::any_of(todo.begin(), todo.end(), [&](std::size_t i) {
+        return !results[i].unreachable;
     });
+    if (!fresh_mode && reached) catalog_fetched_ = env_.now();
+    log::info("Add-ons: the store lists {} add-ons", merged.catalog.size());
+    publish_catalog(std::move(merged.catalog));
+    save_catalog_cache();
+    finish();
 }
 
 void AddonManager::cancel_offer() {
@@ -793,6 +1006,7 @@ std::optional<AddonManager::Staged> AddonManager::download(const AddonManifest& 
     a.autoload = m.autoload;
     a.enabled = m.autoload;
     a.author = m.author;
+    a.title = m.title;
     a.description = m.description;
     a.notes = m.notes;
     a.files = std::move(*files);
@@ -869,6 +1083,7 @@ void AddonManager::install_offer(bool older_ok) {
         s.addon.version = m.version_text;
         s.addon.caps = offer->caps;
         s.addon.author = m.author;
+        s.addon.title = m.title;
         s.addon.description = m.description;
         s.addon.required_tlos = m.required_tlos;
         s.addon.suggested_tlos = m.suggested_tlos;
@@ -939,11 +1154,66 @@ void AddonManager::check_updates(bool now) {
             Changing lock(*this);
             status_.checking_updates = true;
         }
-        int found = 0;
-        for (const auto& a : installed) {
-            if (cancel_) break;
-            found += check_one(a, std::nullopt);
+        // The manifests are fetched side by side first. Rows that will be checked show Checking from the start, under
+        // the same lock remove() looks at them with; rows check_one would skip are left alone.
+        std::vector<char> marked(installed.size(), 0);
+        std::vector<AddonStatus> before(installed.size());
+        std::vector<std::size_t> todo;
+        {
+            Changing lock(*this);
+            for (std::size_t i = 0; i < installed.size(); ++i) {
+                const InstalledAddon& a = installed[i];
+                if (removed_.contains(lower(a.name))) continue;
+                AddonStatus s;
+                if (const AddonStatus* r = row(a.name)) {
+                    if (r->state == AddonState::Ready || r->state == AddonState::Downloading) continue;
+                    s = *r;
+                    before[i] = *r;
+                }
+                marked[i] = 1;
+                s.addon = a;
+                s.installed = true;
+                s.state = AddonState::Checking;
+                s.error.clear();
+                set_row_locked(s);
+                todo.push_back(i);
+            }
         }
+        std::vector<FetchedManifest> fetched(installed.size());
+        if (!todo.empty()) {
+            fetch_side_by_side(todo.size(), [&](std::size_t k) {
+                if (cancel_.load()) return;
+                const std::size_t i = todo[k];
+                fetched[i] = fetch_manifest(installed[i].source);
+            });
+        }
+        auto restore_checking = [&] {
+            Changing lock(*this);
+            for (std::size_t i = 0; i < installed.size(); ++i) {
+                if (!marked[i]) continue;
+                const AddonStatus* r = row(installed[i].name);
+                if (!r || r->state != AddonState::Checking) continue;
+                if (before[i].addon.name.empty())
+                    std::erase_if(status_.addons,
+                                  [&](const AddonStatus& x) { return iequal(x.addon.name, installed[i].name); });
+                else
+                    *row(installed[i].name) = before[i];
+            }
+        };
+        if (cancel_.load()) {
+            restore_checking();
+            Changing lock(*this);
+            status_.checking_updates = false;
+            return;
+        }
+        int found = 0;
+        for (std::size_t i = 0; i < installed.size(); ++i) {
+            if (cancel_.load()) break;
+            const bool prefetched = marked[i] != 0;
+            found += check_one(installed[i], std::nullopt, prefetched ? &fetched[i] : nullptr,
+                               prefetched ? std::string_view(installed[i].source) : std::string_view{});
+        }
+        if (cancel_.load()) restore_checking();
         if (!cancel_) write_file_atomic(stamp, std::to_string(t) + "\n");
         bool removal = false, incomplete = false;
         {
@@ -982,7 +1252,8 @@ void AddonManager::update(std::string name, std::uint32_t approved_caps, std::st
 // The newer version of an installed add-on: checked, and downloaded when nothing stands in its way (`approved`: the
 // player asked, which approves the capabilities they saw and overwrites their changes). A manifest that now asks for
 // more than they saw, or names another version, is not taken on that approval: its row shows what it is now.
-int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Approval>& approved) {
+int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Approval>& approved,
+                            const FetchedManifest* prefetched, std::string_view prefetched_source) {
     bool force = approved.has_value();
     AddonStatus s;
     {
@@ -1014,14 +1285,19 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
     s.new_version.clear();
     s.new_caps = 0;
     std::string error;
-    auto got = fetch_manifest(a.source, &error);
-    if (!got) {
+    FetchedManifest local;
+    const FetchedManifest* got = &local;
+    if (prefetched && same_source(prefetched_source, a.source))
+        got = prefetched;
+    else
+        local = fetch_manifest(a.source);
+    if (!got->got) {
         s.state = AddonState::Failed;
-        s.error = error;
+        s.error = got->error;
         set_row(s);
         return 0;
     }
-    const AddonManifest& m = got->first;
+    const AddonManifest& m = got->got->first;
     s.modified = modified_addon_files(env_.data_dir, a);
     if (!iequal(m.name, a.name) || m.kind != a.kind) {
         s.state = AddonState::Blocked;
@@ -1102,7 +1378,7 @@ int AddonManager::check_one(const InstalledAddon& listed, const std::optional<Ap
     set_row(s);
     // The capabilities the player has now seen and accepted: the newer version's (an update that asks for less
     // lowers the ceiling with it).
-    auto next = download(m, got->second, a.source, caps, a.auto_update, &error);
+    auto next = download(m, got->got->second, a.source, caps, a.auto_update, &error);
     if (!next) {
         s.state = AddonState::Failed;
         s.error = error;
@@ -1151,7 +1427,10 @@ bool AddonManager::set_enabled(std::string_view name, bool on) {
     if (moving()) return false;
     if (!set_addon_enabled(env_.data_dir, name, on)) return false;
     Changing lock(*this);
-    if (AddonStatus* r = row(name)) r->addon.enabled = on;
+    if (AddonStatus* r = row(name)) {
+        if (addon_managed(r->addon)) r->addon.enabled = on;
+        else r->addon.switched_off = !on;
+    }
     ++status_.serial;
     return true;
 }
@@ -1246,6 +1525,17 @@ bool AddonManager::start_remove(std::string name, std::string* error) {
     status_.message_error = false;
     ++status_.message_serial;
     return true;
+}
+
+bool AddonManager::start_delete(fs::path work, std::string name) {
+    Changing lock(*this);
+    return start_moving_locked([this, work = std::move(work), name = std::move(name)] {
+        std::error_code ec;
+        fs::remove_all(work, ec); // it does not follow links inside
+        if (!ec) return;
+        log::warn("Add-ons: {} is left: {}", path_utf8(work), ec.message());
+        say(name + " is deleted, but some of its files are still in addons/new. They go at the next start.", true);
+    });
 }
 
 bool AddonManager::moving() const {

@@ -1,0 +1,94 @@
+# Paths named in comments that are not files of this repository (tools/check_comment_paths.py): one per line; `#`
+# lines are ignored. They are files of other projects and made-up example names. A dead reference of this
+# repository never belongs here: fix its path instead. A line that covers no dead reference is an error, so remove it
+# when its path exists or is no longer named. A `folder/*` line covers that folder, and fails when we have it ourselves.
+# EQEmu and Hailstorm (the server)
+common/*
+loginserver/*
+patches/*
+ucs/*
+utils/*
+world/*
+zone/*
+docs/hailstorm/content-feed.md
+tests/fixtures/hailstone_resume.txt
+tests/hailstone_resume_test.h
+camp_forge_a/b.quest
+group_decline_a/b.quest
+qeynos2/Dranom_Ghenson.lua
+client_files/hailstone.cfg
+# OpenEQ
+docs/ARCHITECTURE.md
+docs/CHARACTER_RENDERING.md
+docs/DDS_BC1_ALPHA.md
+docs/EQGZ_NATIVE_REGIONS.md
+docs/EQG_AFG_REGIONS.md
+docs/EQG_MATERIAL_IDENTITY.md
+docs/EQG_TER_TRAILING_CHANNELS.md
+docs/EQG_TER_UV_PACKING.md
+docs/HEIGHTMAP_FORMAT.md
+docs/QUEST_HANDIN_PLAN.md
+docs/SPELL_EFFECT_FORMAT.md
+docs/WLD_FRAGMENT_BOUNDARIES.md
+docs/WLD_OBJECT_ANIMATION.md
+docs/WLD_PACKED_SCALE.md
+docs/WLD_PARTICLE_ACTORS.md
+docs/WLD_PARTICLE_LOAD_CONTEXT.md
+docs/WLD_PARTICLE_MATERIALS.md
+docs/WLD_PARTICLE_RUNTIME.md
+docs/WLD_PLACED_OBJECTS.md
+docs/XMI_NATIVE_SELECTION.md
+# MacroQuest and eqlib
+contrib/*
+game/ItemLinks.cpp
+include/*
+lua/mq/Icons.lua
+mq/Icons.lua
+plugins/lua/LuaEvent.cpp
+src/eqlib/*
+src/main/*
+src/plugins/lua/LuaActor.cpp
+src/plugins/map/MQ2Map.cpp
+# Other projects and libraries: LanternExtractor, libcurl, libsecret, Wine, Emscripten, FidelityFX, Hailstone Texture
+# Studio, the analysis of the original client
+ClientData/*
+curl/*
+dlls/*
+lib/ws.c
+libsecret/*
+notes/*
+re/*
+sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+src/lib/libdylink.js
+tools/dx9/sky_reference.py
+tools/texstudio.lua
+# The game folder's files
+NMS/*
+Resources/*
+uifiles/*
+userdata/*
+# Files the client, its tools or the build write, and files of texture packs
+PACK/*
+addons/*
+generated/*
+item-images/*
+m2/assets.txt
+m2/eq_item_model_overrides.txt
+m2/eq_race_model_mappings.txt
+m2/eq_race_model_overrides.txt
+m2/eqspell_overrides.txt
+m2/item_visuals.txt
+m2/spell_visuals.txt
+race-images/*
+spell-images/*
+ui/settings/gamepad.txt
+ui/settings/modern.txt
+update/*
+# Names made up for an example or a test
+addon/init.lua
+lib/util.lua
+mq/Helper.lua
+needed/init.lua
+plugins/extra/old.lua
+scripts/x.lua
+ui/x.lua

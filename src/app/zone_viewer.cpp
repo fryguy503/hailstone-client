@@ -17,6 +17,7 @@
 #include <system_error>
 #include <vector>
 
+#include "app/drawn_actors.h"
 #include "app/frame_bench.h"
 #include "app/frame_pace.h"
 #include "app/light_tweaks.h"
@@ -55,6 +56,7 @@
 #include "game/scene_light.h"
 #include "render/ambient_probe.h"
 #include "render/cover_map.h"
+#include "render/daylight_fill.h"
 #include "render/scene_lighting.h"
 #include "render/ambient_probe.h"
 #include "game/view_distance.h"
@@ -68,6 +70,7 @@
 #include "core/worker_pool.h"
 #include "core/png_write.h"
 #include "render/portable_zone.h"
+#include "render/zone_build.h"
 #include "render/portable_actors.h"
 #include "render/portable_sky.h"
 #include "render/portable_weather.h"
@@ -252,10 +255,20 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             if (!bolts->set_viewer_spell(*fx_game, opts.spell_bolt))
                 log::warn("spell {} has no bolt or comet", opts.spell_bolt);
         }
-        scene = std::make_unique<render::PortableZone>(*renderer, *zone);
+        // A module that draws the zone (rhi::kDrawsZone) is given the Vulkan renderer's build of it, as in the client.
+        auto options = render::zone_render_options(*fx_game);
+        options.classic_ground = opts.classic_ground;
+        options.classic_canopy = opts.classic_canopy;
+        options.classic_detail = opts.classic_detail;
+        options.classic_relief = opts.classic_relief;
+        options.terrain_cache = app::terrain_cache_path("viewer", opts.zone);
+        options.land_trees = !opts.no_land_trees;
+        std::shared_ptr<const render::HorizonBuild> land; // the module's, for the lawn on it
+        options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& built) { land = built; };
+        scene = std::make_unique<render::PortableZone>(*renderer, *zone, &options);
         if (opts.modern && scene_options.quality.world_light) ambient = render::AmbientProbe(*zone);
         if (opts.modern && !opts.no_grass) {
-            assets::add_zone_flora(*fx_game, *zone, platform::flora_dir(), outdoor, nullptr);
+            assets::add_zone_flora(*fx_game, *zone, platform::flora_dir(), outdoor, land ? &land->lawn : nullptr);
             if (!zone->flora.empty()) {
                 foliage = std::make_unique<render::PortableFlora>(*renderer, *zone);
                 foliage->set_reach(opts.flora_distance);
@@ -263,7 +276,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             }
         }
         assets::release_drawn_ground(*zone); // the scene and the flora have read it
-        if (opts.modern && outdoor && !opts.no_horizon)
+        if (opts.modern && outdoor && !opts.no_horizon && !scene->draws_itself())
             horizon = std::make_unique<render::PortableHorizon>(*renderer, *zone, !opts.no_land_trees);
         if (opts.sky > 0) {
             auto sky_game = open_game_dir(opts.game_dir, opts.classic_dir);
@@ -364,6 +377,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         const render::rhi::Effects* passes = nullptr;
         const render::rhi::Flora* flora = nullptr;
         const render::rhi::Actors* actors = nullptr;
+        const render::rhi::Zone* zone_runs = nullptr;
         if (scene) {
             const auto scene_light = viewer_light(viewer_fog, sky_hour, *zone, fog_frame);
             scene->set_scene_light(scene_light);
@@ -385,9 +399,46 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             const auto vp = proj * camera.view();
             if (sky && fog_frame.sky)
                 sky->append(draws, proj, camera.view(), sky_hour, seconds, look.storm, opts.modern);
+            const auto zone_at = draws.size(); // where the zone's opaque runs go when the module draws it
+            // The zone's runs, where the module draws it (client_app_portable.cpp).
+            const auto finish_zone = [&](const render::SceneLighting& lighting) {
+                if (!scene->draws_itself()) return;
+                render::PortableZoneScene frame_zone;
+                frame_zone.lighting = &lighting;
+                frame_zone.view_proj = vp;
+                frame_zone.eye = camera.position;
+                frame_zone.seconds = seconds;
+                frame_zone.view = fog_frame.view;
+                frame_zone.modern = opts.modern;
+                frame_zone.opaque_at =
+                    passes ? effects.composed_before(zone_at) : static_cast<std::uint32_t>(zone_at);
+                frame_zone.translucent_at = passes ? effects.blended_begin() : frame_zone.opaque_at;
+                if (passes) {
+                    frame_zone.cascades = effects.shadow_views();
+                    frame_zone.mirror = effects.mirror_view();
+                    frame_zone.materials = scene_options.quality.materials;
+                    frame_zone.atmosphere = scene_options.quality.atmosphere;
+                    frame_zone.reflections = scene_options.quality.reflections;
+                    frame_zone.cloud_shadows = frame_zone.atmosphere && !opts.no_clouds && sky && fog_frame.sky;
+                }
+                frame_zone.hide_flames = flames != nullptr; // the fire renderer draws them
+                frame_zone.depth_prepass = scene_options.depth_prepass;
+                frame_zone.samples = std::max(scene_options.msaa, 1u);
+                frame_zone.width = passes ? effects.scene_pixels(width) : width;
+                frame_zone.height = passes ? effects.scene_pixels(height) : height;
+                zone_runs = scene->finish(frame_zone);
+            };
             scene->append(draws, vp, camera.position, static_cast<std::uint64_t>(seconds * 1000.0),
                           opts.modern ? render::ScenePass::Lit : render::ScenePass::Classic);
             const render::HorizonSkyline* skyline = nullptr;
+            // The land the module draws with the zone, as the Vulkan viewer shows it.
+            const int sky_index = sky ? sky->sky_index() : 1;
+            const bool distant = opts.modern && outdoor && !opts.no_horizon &&
+                                 (sky_index == 1 || sky_index == 2 || sky_index == 4);
+            scene->set_distant(distant);
+            if (foliage) foliage->set_distant(distant);
+            const auto land = scene->horizon_build();
+            if (land && outdoor && !opts.no_horizon && !assets::is_water_type(camera_region)) skyline = &land->skyline;
             if (horizon && !assets::is_water_type(camera_region)) {
                 if (!waiting && frame + 1 == limit && !opts.screenshot.empty()) horizon->wait_idle();
                 horizon->append(draws, vp, camera.position, haze.length, look.storm);
@@ -421,9 +472,13 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 spells->append(draws, vp, camera.view(), opts.modern);
             }
             if (weather_renderer) {
+                render::RainBodies bodies;
+                if (crowd && crowd->actors && opts.modern)
+                    collect_rain_bodies(crowd->world, PortableDrawnActors(*crowd->actors), camera.position, 0, bodies);
                 weather_renderer->append(draws, vp, camera.position, camera.forward(),
                                          2.0f / (static_cast<float>(width) * proj[0][0]), weather.particles(), 1.0f,
-                                         opts.modern ? render::kModernPrecipitation : render::kClassicPrecipitation);
+                                         opts.modern ? render::kModernPrecipitation : render::kClassicPrecipitation,
+                                         &bodies);
             }
             if (opts.modern) {
                 auto day = render::daylight(sky_hour, outdoor, phase, blood);
@@ -435,6 +490,8 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 if (bolts)
                     for (const auto& glow : bolts->lights(6, camera.position)) dynamic.push_back(glow);
                 auto lighting = viewer_lighting(*zone, crowd.get(), scene_light, camera.position, dynamic, day, 13);
+                if (opts.daylight_fill && outdoor && !assets::is_water_type(camera_region))
+                    render::apply_daylight_fill(lighting, day.to_sun.z, look.storm);
                 if (assets::is_water_type(camera_region))
                     render::set_underwater(lighting, camera.position, render::underwater_color(day));
                 else
@@ -457,8 +514,11 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                 }
                 atmosphere.far_plane = far_plane;
                 atmosphere.shafts = fog_frame.sky;
+                atmosphere.edge_fog = outdoor && !opts.no_zone_fog && !assets::is_water_type(camera_region);
+                effects.set_land(land);
                 passes = effects.compose(draws, *scene, instances, camera, proj, w, h, seconds, scene_options,
-                                         lighting, grade, day, look.storm, atmosphere, crowd != nullptr);
+                                         lighting, grade, day, look.storm, atmosphere,
+                                         crowd != nullptr || scene->draws_itself());
                 // The flora's and the characters' lighting as the client's (client_app_portable.cpp).
                 lighting.wind = render::wind_at(seconds, look.storm);
                 // The scene's pixels at the render scale (PortableEffects::scene_pixels), not the window's.
@@ -466,6 +526,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                                    effects.scene_pixels(static_cast<std::uint32_t>(w)),
                                    effects.scene_pixels(static_cast<std::uint32_t>(h)), seconds);
                 effects.atlas_shadows(lighting);
+                finish_zone(lighting);
                 if (foliage) {
                     // The flora as the client draws it (render/portable_flora.h), after every solid draw.
                     flora = foliage->build(vp, camera.position, seconds, lighting, true,
@@ -484,16 +545,17 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                     actor_scene.materials = scene_options.quality.materials;
                     actors = crowd->actors->finish(actor_scene);
                 }
-            } else if (crowd) {
+            } else if (crowd || scene->draws_itself()) {
                 // The classic lighting: the scene's one light (as the client's classic flora and characters).
                 const auto classic = render::make_scene_lighting(scene_light, {}, 0, render::LightingMode::Classic,
                                                                  render::daylight(sky_hour, outdoor, phase, blood));
+                finish_zone(classic);
                 render::ActorScene actor_scene;
                 actor_scene.lighting = &classic;
                 actor_scene.view = fog_frame.view;
                 actor_scene.opaque_at = static_cast<std::uint32_t>(instances);
                 actor_scene.translucent_at = actor_scene.opaque_at;
-                actors = crowd->actors->finish(actor_scene);
+                if (crowd) actors = crowd->actors->finish(actor_scene);
             }
         }
         if (layer) {
@@ -506,7 +568,9 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         }
         const bool capture = !waiting && frame + 1 == limit && !opts.screenshot.empty();
         if (capture) pixels.resize(std::size_t(width) * height * 4);
-        if (!renderer->present(width, height, draws, clear, pixels, passes, nullptr, flora, actors) || waiting)
+        if (!renderer->present(width, height, draws, clear, pixels, passes, nullptr, flora, actors,
+                               zone_runs) ||
+            waiting)
             continue;
         presented = Clock::now();
         ++frame;
@@ -561,7 +625,9 @@ int run_zone(Options& opts, render::RendererChoice& choice) {
         auto t0 = std::chrono::steady_clock::now();
         zone = std::make_unique<assets::Zone>(assets::load_zone(game, opts.zone));
         if (!opts.no_smooth_ground) {
-            const auto r = assets::refine_ground(*zone);
+            const auto r = assets::refine_ground(
+                *zone, {.wall_bevels = opts.wall_bevels, .round_trunks = opts.round_trunks});
+            if (opts.wall_bevels) log::info("wall bevels: {} edges", r.beveled_edges);
             log::info("smoothed ground: {} triangles drawn as {}, {} curved edges, at most {:.2f} units off",
                       r.ground_triangles, r.triangles, r.curved_edges, r.max_offset);
         }

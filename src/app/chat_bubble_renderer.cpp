@@ -1,4 +1,5 @@
 #include "app/chat_bubble_renderer.h"
+#include "ui/text_floor.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -221,7 +222,8 @@ void ChatBubbleRenderer::draw(ImDrawList& draw_list, const ChatBubbleOptions& op
     ImFont* font = ImGui::GetFont();
     const auto width = std::min(static_cast<float>(options.width) * scale, viewport.z * (viewport.z <= 480.0f ? 0.44f : 0.64f));
     const auto lines = static_cast<std::size_t>(std::clamp(options.lines, 1, static_cast<int>(kMaxLines)));
-    const Metrics next{font, static_cast<float>(options.size) * scale, std::max(11.0f, static_cast<float>(options.size) * 0.84f) * scale,
+    const float text_px = scale * ui::text_scale(); // the text's sizes follow the Font Size option too
+    const Metrics next{font, static_cast<float>(options.size) * text_px, std::max(11.0f, static_cast<float>(options.size) * 0.84f) * text_px,
                        width, scale, lines, options.show_name, options.show_badge};
     if (!(metrics_ == next)) {
         text_cache_ = {};

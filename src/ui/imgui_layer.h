@@ -130,6 +130,7 @@ struct UiFontSetup {
     float plate_size = 15.0f;
     bool plate_bold = false;
     float min_text_points = 0.0f;                  // ImGuiLayer::set_min_text_size
+    float text_scale = 1.0f;                       // ImGuiLayer::set_text_scale
     bool operator==(const UiFontSetup&) const = default;
 };
 // The current ImGui context's font atlas built from `setup`, outside a frame, with the UI, chat and name plate fonts
@@ -153,10 +154,9 @@ public:
     // Starts a UI frame after Window::poll_events,
     // then issue ImGui calls, then render() inside the frame's rendering.
     void new_frame();
-    // A queued event or an interaction in progress wants a fresh screen UI (needs_refresh), and how much of it may
+    // A queued event or an interaction in progress wants a fresh screen UI (input_refresh), and how much of it may
     // change (detail::InputRefresh).
     detail::InputRefresh input_refresh(bool mouse_look, detail::InputReads* reads = nullptr) const;
-    bool needs_refresh(bool mouse_look) const { return input_refresh(mouse_look) != detail::InputRefresh::None; }
     // A text field has the keyboard (its caret blinks): a cached HUD paints every routine refresh meanwhile, though
     // nothing else changed (detail::idle_input_refresh).
     bool text_field_active() const;
@@ -220,6 +220,9 @@ public:
     // The minimum text size (game/accessibility.h min_text_size), in points at 100 % display scale; 0 none. From the
     // next frame: the fonts are built again no smaller, and ui/text_floor.h holds the rest.
     void set_min_text_size(float points);
+    // The Font Size option (ui.font_size), a multiplier over the fonts' sizes (1 their own; the name plates' font keeps
+    // its own size setting). From the next frame: the fonts are built again, and ui::text_scale() follows.
+    void set_text_scale(float scale);
 
     // The gamepad (a client extension, docs/gamepad.md): on, ImGui's gamepad navigation runs on the window's pad (menu
     // mode: the SDL3 backend drives it); off, ImGui gets nothing from the pad. Applied at the next new_frame. The pad's
@@ -266,6 +269,7 @@ private:
     float plate_size_ = 15.0f;
     bool plate_bold_ = false;
     float min_text_points_ = 0.0f;
+    float text_scale_ = 1.0f;
     bool fonts_dirty_ = false;
     bool window_changed_ = false;
     bool frame_open_ = false;

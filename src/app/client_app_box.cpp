@@ -80,6 +80,7 @@ void ClientApp::start_box_set() {
     const BoxSet set = *chosen; // (storing the settings reads the profiles again)
     auto saved = ui::store_login_settings(login_view_, config_);
     if (!saved) return; // the status says why
+    drop_login_scene(); // only now: a press that starts nothing leaves the scene up
     config_.save(config_path_);
     box_server_id_ = saved->id;
     box_dir_ = box_status_dir(saved->id);
@@ -551,6 +552,7 @@ net::box::UiSetup ClientApp::box_ui_setup() const {
     u.plate_size = f.plate_size;
     u.plate_bold = f.plate_bold;
     u.min_text_points = f.min_text_points;
+    u.text_scale = f.text_scale;
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     u.width = size.x;
     u.height = size.y;
@@ -1031,6 +1033,7 @@ void ClientApp::close_box_display() {
     if (!box_copies_) return;
     hide_box(); // (its connection let go of, before the copies go)
     if (!conn_ && zone_) unload_zone(); // (the zone kept for the next box shown: no box any more)
+    drop_login_scene(); // gate gone after the outside unload
     box_copies_.reset();
     remove_display_stream_later(box_display_dir_);
     box_display_lock_.release();

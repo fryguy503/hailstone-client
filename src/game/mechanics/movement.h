@@ -522,7 +522,6 @@ public:
     // PlayerClient_IsSwimSurfaceClear for the current position.
     bool swim_jump(bool jump, bool surface_clear, std::uint32_t now_ms);
 
-    std::int32_t turn_count_left() const { return controls_.turn_left_count; }
     bool jump_pending() const { return controls_.jump_started != 0; } // 0xddf714
     std::uint32_t jump_ended() const { return controls_.jump_ended; }   // 0xddf718: when the last jump left the ground
     std::uint8_t strafe_mode() const { return controls_.strafing; }

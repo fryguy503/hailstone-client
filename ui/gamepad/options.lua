@@ -156,6 +156,13 @@ local function animationPackRow()
   return x
 end
 
+-- The scene behind character select (display.select_scene): Hailstone's, the original's, then each of select-scenes/.
+local function selectSceneRow()
+  local x = optionRow("Character select scene", "select_scene", API.settings.OptionChoices("select_scene"))
+  if x and API.settings.Option("select_scene") == -1 then x[2] = "Missing: Hailstone" end
+  return x
+end
+
 -- A switch shown inverted: On while the option is 0 (SyncGeneralPage's TradeskillWnd CtrlBypass box, as Modern's).
 local function invertedRow(label, name)
   local v = API.settings.Option(name)
@@ -328,6 +335,19 @@ local function fontRow()
   end, option = "font_face" }
 end
 
+-- The text's size in every window (ui.font_size, a percent), at once; a value of one's own steps to its neighbour.
+local FONT_SIZES = { 75, 80, 90, 100, 110, 125, 150, 175, 200 }
+local function fontSizeRow()
+  local v = API.settings.Option("font_size")
+  if v == nil then return nil end
+  return { "Font Size", v .. " %", function(dir)
+    local at, n = 0, #FONT_SIZES
+    for i, size in ipairs(FONT_SIZES) do if size <= v then at = i end end
+    if dir < 0 and FONT_SIZES[at] ~= v then at = at + 1 end
+    API.settings.SetOption("font_size", FONT_SIZES[(at - 1 + dir) % n + 1])
+  end, option = "font_size", tip = "The size of the text in every window. Takes effect at once. UI Scale sizes the windows too." }
+end
+
 -- Field of view, 45..120 degrees; A puts back the original's (below 0: its 90 units, 63 degrees).
 local function fovRow()
   local v = API.settings.Option("fov")
@@ -361,6 +381,7 @@ end
 local function textureStudioRow()
   local v = API.settings.Option("texture_studio")
   if v == nil then return nil end
+  if v == 2 then return { "Texture Studio", "Switched off in Add-ons: switch it on there", ext = true } end
   if v ~= 1 then return { "Texture Studio", "Install it from Add-ons on the login screen", ext = true } end
   return { "Texture Studio", "Press A to start it", ext = true, key = "texture_studio",
     press = function() API.settings.SetOption("texture_studio", 1) end }
@@ -977,6 +998,7 @@ local PAGES = {
       -- below 0 the original's field of view (63 degrees): A puts it back
       fovRow(),
       fontRow(),
+      fontSizeRow(),
       detectGraphicsRow(),
       optionRow("Shadows", "shadows", { "Off", "Low", "Medium", "High" }),
       optionRow("Point light shadows", "light_shadows", { "Off", "1", "2", "3", "4", "5", "6", "7", "8" }),
@@ -1063,7 +1085,8 @@ local PAGES = {
       -- the texture pack (display.texture_folder, from the next start): Off, then each folder of textures/
       optionRow("Texture pack (next start)", "texture_pack", API.settings.OptionChoices("texture_pack")),
       textureStudioRow(),
-      animationPackRow()
+      animationPackRow(),
+      selectSceneRow()
     )
     -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
     for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
@@ -1338,6 +1361,12 @@ ui.window("Options", function()
           T.unfont()
         end
         local lw = T.textIn(labelLeft, labelTop, labelRight, ry1, r[1], r.disabled and C.dim or C.text, 0)
+        if r.tip and ui.IsItemHovered() and ui.BeginTooltip() then
+          ui.PushTextWrapPos(T.px(500))
+          ui.TextWrapped(r.tip)
+          ui.PopTextWrapPos()
+          ui.EndTooltip()
+        end
         if r.ext then -- a Hailstone extension, not an original setting
           T.font(18)
           T.textIn(rx0 + T.px(30) + lw, ry0, rx0 + cw * 0.5, ry1, EXT_TAG, C.dim, 0)

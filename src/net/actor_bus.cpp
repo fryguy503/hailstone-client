@@ -196,8 +196,6 @@ void Bus::remove_mailbox(const std::string& name) {
     std::erase_if(boxes_, [&](const Box& b) { return ci_equals(b.name, name); });
 }
 
-bool Bus::has_mailbox(const std::string& name) const { return find_exact(name) != nullptr; }
-
 const Bus::Box* Bus::find_exact(std::string_view mailbox) const {
     for (const Box& b : boxes_)
         if (ci_equals(b.name, mailbox)) return &b;

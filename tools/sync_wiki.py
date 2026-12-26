@@ -141,19 +141,33 @@ def page_map():
 
 def anchor(heading):
     """GitHub's anchor for a heading: lower case, punctuation dropped, spaces to hyphens."""
-    text = re.sub(r"[`*_]", "", heading.strip().lower())
+    text = re.sub(r"[`*]", "", heading.strip().lower())
     text = re.sub(r"[^\w\- ]", "", text)
     return text.replace(" ", "-")
 
 
-def headings(path):
-    found = set()
+def heading_texts(path):
+    """The raw text of each heading in a markdown file, skipping code blocks."""
+    found = []
     in_code = False
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.lstrip().startswith("```"):
             in_code = not in_code
         elif not in_code and line.startswith("#"):
-            found.add(anchor(line.lstrip("#")))
+            found.append(line.lstrip("#"))
+    return found
+
+
+def headings(path):
+    found = set()
+    for text in heading_texts(path):
+        base = anchor(text)
+        name = base
+        suffix = 0
+        while name in found:
+            suffix += 1
+            name = f"{base}-{suffix}"
+        found.add(name)
     return found
 
 

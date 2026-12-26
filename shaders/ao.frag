@@ -49,8 +49,12 @@ vec3 view_pos_clamped(ivec2 p) {
     return view_pos(q, texelFetch(depth_map, q, 0).r);
 }
 
-float horizon(ivec2 p, vec2 step_dir, float radius, vec3 P, vec3 V, vec3 n, float bias) {
-    float highest = -1.0;
+// The horizon along one direction: x with every occluder taken as solid, y with what stands well in front of the
+// surface let through, as a grass blade is (gtao mixes the two). `turns` counts how often the depth changes direction
+// between the samples, which it does over grass and hardly ever over walls and ground.
+vec2 horizon(ivec2 p, vec2 step_dir, float radius, vec3 P, vec3 V, vec3 n, float bias, inout float turns) {
+    vec2 highest = vec2(-1.0);
+    float last_z = P.z, last_step = 0.0;
     for (int i = 1; i <= 4; ++i) {
         ivec2 q = p + ivec2(round(step_dir * (float(i * i) / 16.0)));
         if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, g_size)) || all(equal(q,p))) continue;
@@ -58,16 +62,23 @@ float horizon(ivec2 p, vec2 step_dir, float radius, vec3 P, vec3 V, vec3 n, floa
         if (d <= 0.0) continue;
         vec3 delta = view_pos(q, d) - P;
         float d2 = dot(delta, delta);
+        float step_z = P.z + delta.z - last_z;
+        if (ao_turns(last_step, step_z, radius)) turns += 1.0;
+        last_z += step_z;
+        last_step = step_z;
         if (dot(n, delta) <= bias || d2 >= radius * radius) continue;
         float falloff = 1.0 - smoothstep(0.2, 1.0, d2 / (radius * radius));
-        highest = max(highest, mix(-1.0, dot(delta, V) * inversesqrt(max(d2, 1e-8)), falloff));
+        float ahead = max(dot(delta, V), 0.0) * kAoThinAhead;
+        float thin = 1.0 - smoothstep(0.2, 1.0, (d2 + ahead * ahead) / (radius * radius));
+        highest = max(highest, mix(vec2(-1.0), vec2(dot(delta, V) * inversesqrt(max(d2, 1e-8))), vec2(falloff, thin)));
     }
     return acos(clamp(highest, -1.0, 1.0));
 }
 
 float gtao(ivec2 p, vec3 P, vec3 n, float radius, float pixels, float angle, float bias) {
     vec3 V = normalize(-P);
-    float open = 0.0;
+    vec2 open = vec2(0.0);
+    float turns = 0.0;
     for (int i = 0; i < 3; ++i) {
         float a = (angle + kTau * float(i)) / 6.0;
         vec2 axis = vec2(cos(a), sin(a));
@@ -77,11 +88,11 @@ float gtao(ivec2 p, vec3 P, vec3 n, float radius, float pixels, float angle, flo
         float weight = length(projected);
         if (weight < 1e-5) continue;
         float tilt = atan(projected.y, projected.x);
-        float left = horizon(p, -axis * pixels, radius, P, V, n, bias);
-        float right = horizon(p, axis * pixels, radius, P, V, n, bias);
-        open += weight * (ao_arc(-left, tilt) + ao_arc(right, tilt));
+        vec2 left = horizon(p, -axis * pixels, radius, P, V, n, bias, turns);
+        vec2 right = horizon(p, axis * pixels, radius, P, V, n, bias, turns);
+        open += weight * vec2(ao_arc(-left.x, tilt) + ao_arc(right.x, tilt), ao_arc(-left.y, tilt) + ao_arc(right.y, tilt));
     }
-    return clamp(open / 3.0, 0.0, 1.0);
+    return clamp(mix(open.x, open.y, ao_thin_share(turns)) / 3.0, 0.0, 1.0);
 }
 
 // The occlusion summed over the spiral turned by `angle0`. A sample at least 2^mip_bias pixels out reads the mip

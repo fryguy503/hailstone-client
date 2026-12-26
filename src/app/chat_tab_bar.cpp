@@ -109,7 +109,7 @@ bool draw_tab_strip(UiHost& host, const tabs::Group& group, ImVec2 pos, float wi
     ImGui::PushID("chat-tabs");
     ImFont* const tab_font = ui::ui_font(3);
     // size 0 keeps the current one; never below the minimum text size (ui/text_floor.h)
-    const float tab_px = static_cast<float>(chat_tab_font(host, group.slot)) * ui::ui_scale();
+    const float tab_px = static_cast<float>(chat_tab_font(host, group.slot)) * ui::ui_scale() * ui::text_scale();
     ImGui::PushFont(tab_font, tab_font ? ui::floor_text_px(tab_px, ui::text_floor_px()) : 0.0f);
     const auto frame_title = group.tabs.size() == 1 ? group.title : std::string_view{};
     std::array<StripItem, tabs::kMaxSlots> items{};

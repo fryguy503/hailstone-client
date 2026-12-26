@@ -31,6 +31,7 @@
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
 #include "plugin/ui_icon.h"
+#include "core/addon_switch.h"
 
 namespace hailstone::mq { class Registry; struct Context; }
 namespace hailstone::net { class GameConnection; }
@@ -194,6 +195,9 @@ public:
     // After the server's rules changed: unloads what they no longer allow; loads the server's own plugins and the
     // allowed ones `autoload` names ("*" all) that are not loaded yet.
     void policy_changed(const std::vector<std::string>& autoload, bool zone_policy = false);
+    // The add-ons the player switched off (core/addon_switch.h). A plugin of such a name is not loaded, by the rules or
+    // by load(), and one loaded is unloaded now; its windows in the UI pack go with it. Switching one on loads nothing.
+    void set_addon_switches(AddonOffTest off);
     // Required add-ons are active, and no loaded plugin is forbidden by the current add-on rules. False with an
     // empty problem waits for native-code consent; a nonempty problem is a refusal or a load failure.
     bool required_addons_ready(std::string* problem = nullptr) const;

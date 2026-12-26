@@ -353,7 +353,7 @@ TEST_CASE("depth pre-pass: the ways the zone's vertices move by themselves are t
     CHECK(calls == uses);
     // The third: an animated object's rows, written each frame (animate_instances).
     CHECK(code.find("instance_point(motion_point(in_position, motion, 0)") != std::string::npos);
-    CHECK(code.find("gl_Position = scene.view_proj * vec4(p, 1.0);") != std::string::npos);
+    CHECK(code.find("gl_Position = scene_clip(scene.view_proj, vec4(p, 1.0));") != std::string::npos);
 }
 
 TEST_CASE("depth pre-pass: a solid draw's sample mask is every sample, as with no pixel shader") {

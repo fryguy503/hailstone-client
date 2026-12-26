@@ -39,10 +39,26 @@
 
 namespace hailstone::app::client_internal {
 
+bool ClientApp::ultra_preset() const {
+    return std::ranges::all_of(render::kUltraPreset,
+                               [&](const auto& setting) { return display_option(setting.first) == setting.second; });
+}
+
+void ClientApp::set_classic_options(render::ZoneRenderOptions& options) const {
+    const bool ultra = ultra_preset();
+    options.classic_ground = config_.get_bool("display.classic_ground", ultra);
+    options.classic_canopy = config_.get_bool("display.classic_canopy", ultra);
+    options.classic_relief = config_.get_bool("display.classic_relief", ultra);
+    options.classic_detail = config_.get_bool("display.classic_detail", ultra);
+}
+
 ZoneInputs ClientApp::zone_inputs(const std::string& zone) {
     ZoneInputs in;
     in.zone = zone;
     in.smooth_ground = config_.get_bool("display.smooth_ground", true);
+    const bool ultra = ultra_preset();
+    in.wall_bevels = config_.get_bool("display.wall_bevels", ultra);
+    in.round_trunks = config_.get_bool("display.round_trunks", ultra);
     in.particle_density = environment_particle_density_;
     if (nav_)
         in.routes = nav_->route_options(platform::cache_dir() / "navmesh" /
@@ -52,6 +68,7 @@ ZoneInputs ClientApp::zone_inputs(const std::string& zone) {
         auto& vk = render::SceneBindings::context(display_);
         in.device = vk.services().zone_device_inputs(vk);
         in.options = vk.services().zone_render_options(game_);
+        set_classic_options(in.options);
         in.options.terrain_cache = terrain_cache_path(server_profile_.id, zone);
         in.options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
     }
@@ -62,18 +79,19 @@ ZoneInputs ClientApp::zone_inputs(const std::string& zone) {
     return in;
 }
 
-void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
-    const core::profile::Zone timed("zone load");
+bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload) {
+    const bool login_scene = login_scene_loading_;
     log_memory("zone load: before unload");
     unload_zone(gpu_reload);
     loaded_zone_name_ = short_name; // unload_zone clears it again, a failed load included
+    daylight_fill_ = config_.get_bool("display.daylight_fill", ultra_preset()); // read here: drawn every frame
     if (audio_ && !gpu_reload) {
-        audio_->set_zone(short_name);
+        if (!login_scene) audio_->set_zone(short_name);
         sound_events_->reset();
     }
     // The old scene's wait can itself lose the device. Keep the new name for recover_device:
     // take_zone_to_load already consumed the connection's request.
-    if (!display_.can_build_scene()) return;
+    if (!display_.can_build_scene()) return false;
     loading_view_.detail = "Loading " + short_name;
     auto t0 = Clock::now();
     // What each step of the load leaves in memory, so a load that holds much more than its geometry can be read.
@@ -92,8 +110,10 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             }
         if (gpu_reload) hooks.emitters = saved_emitters_; // kept until they are in: the load may end in between
         const bool wants_flora = config_.get_bool("display.zone_flora", true);
+        // A module that draws the zone builds the land below, and the plants wait for it (the lawn grows on it).
+        const bool module_zone = display_.portable() && display_.portable()->draws_zone();
         hooks.land_ready = [&](PreparedZone& p) {
-            if (wants_flora) p.start_flora(game_, platform::flora_dir(), outdoor);
+            if (wants_flora && !module_zone) p.start_flora(game_, platform::flora_dir(), outdoor);
         };
         // The zone without its GPU objects (app/zone_prepare.h). Its workers go on reading the zone while this thread
         // makes those below, and are waited for where their results are used: nothing changes the zone until then. On
@@ -115,12 +135,12 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             zone_particles_->make_renderer(*renderer, game_, shader_dir_);
         else if (!render::build_for_device(display_, "ZoneParticles", [&] {
                 zone_particles_->make_renderer(render::SceneBindings::context(display_), game_, shader_dir_);
-            })) return;
+            })) return false;
         if (auto* renderer = display_.portable())
             switch_particles_ = std::make_unique<SwitchParticles>(*renderer, game_, shader_dir_);
         else if (!render::build_for_device(display_, "SwitchParticles", [&] {
                 switch_particles_ = display_.make_scene<SwitchParticles>(game_, shader_dir_);
-            })) return;
+            })) return false;
         switch_particles_->set_density(environment_particle_density_);
         if (conn_) {
             door_particles_.local_player = [this] {
@@ -156,24 +176,31 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             log::info("zone fires: {} flames, {} lights added for them", zone_fires_.size(), prepared->fire_lights);
             if (!display_.portable() && !fire_renderer_ && !render::build_for_device(display_, "FireRenderer", [&] {
                     fire_renderer_ = display_.make_resource<render::FireRenderer>(shader_dir_);
-                })) return;
+                })) return false;
         }
         if (auto* renderer = display_.portable()) {
             // A module that draws the zone (rhi::kDrawsZone) is given the Vulkan renderer's build of it.
             auto options = render::zone_render_options(game_);
+            set_classic_options(options);
             options.terrain_cache = terrain_cache_path(server_profile_.id, zone_->name);
+            options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& land) {
+                prepared->land = land;
+                if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor);
+            };
             portable_zone_ = std::make_unique<render::PortableZone>(*renderer, *zone_, &options);
+            // A build that never got as far as the land; nothing where the plants have started.
+            if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor);
         } else {
             if (!render::build_for_device(display_, "ZoneRenderer", [&] {
                     zone_renderer_ =
                         display_.make_resource<render::ZoneRenderer>(std::move(prepared->build), shader_dir_);
-                })) return;
+                })) return false;
             display_.reset_history(); // the temporal upscaler's history shows the last zone
             mark("zone renderer");
             try {
                 if (!render::build_for_device(display_, "WorldGeometryRenderer", [&] {
                         world_geometry_renderer_ = display_.make_resource<render::WorldGeometryRenderer>(shader_dir_);
-                    })) return;
+                    })) return false;
             } catch (const std::exception& e) {
                 world_geometry_renderer_.reset();
                 if (automation_) automation_->world_unavailable();
@@ -182,7 +209,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             try {
                 if (!render::build_for_device(display_, "WorldDecalRenderer", [&] {
                         world_decal_renderer_ = display_.make_resource<render::WorldDecalRenderer>(shader_dir_);
-                    })) return;
+                    })) return false;
             } catch (const std::exception& e) {
                 world_decal_renderer_.reset();
                 log::warn("world decal rendering unavailable in {}: {}", short_name, e.what());
@@ -235,13 +262,14 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             }
         } else if (!zone_->flora.empty() && !render::build_for_device(display_, "FloraRenderer", [&] {
                 flora_renderer_ = display_.make_resource<render::FloraRenderer>(*zone_, shader_dir_);
-            })) return;
+            })) return false;
         // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
         flora_campfires_.clear();
         if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
         if (flora_renderer_)
             flora_renderer_->set_cover([this](glm::vec2 lo, glm::vec2 hi) { return flora_cover(lo, hi); });
-        if (auto* renderer = display_.portable())
+        // The land round the zone, for a module that does not draw the zone itself.
+        if (auto* renderer = display_.portable(); renderer && !(portable_zone_ && portable_zone_->draws_itself()))
             portable_horizon_ = std::make_unique<render::PortableHorizon>(*renderer, *zone_);
         mark("flora renderer");
         // Zone-line boxes under the terrain (a client addition, game/zone_lines.h): walking over them fires them.
@@ -261,14 +289,19 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
     } catch (const std::exception& e) {
         // Missing or malformed zone files: stay connected without scenery.
         log::warn("cannot load zone {}: {}", short_name, e.what());
-        game_view_.chat.add(ui::ChatChannel::Error,
-                            "This zone's scenery cannot be loaded (" + short_name + "); spawns are still shown.");
+        if (!login_scene)
+            game_view_.chat.add(ui::ChatChannel::Error,
+                                "This zone's scenery cannot be loaded (" + short_name + "); spawns are still shown.");
         unload_zone(gpu_reload);
         if (!display_.can_build_scene()) {
             loaded_zone_name_ = short_name;
-            return;
+            return false;
         }
     }
+    return true;
+}
+
+bool ClientApp::load_zone_actors(const std::string& short_name) {
     try {
         // The spawns ask for their models from here on, in the order that suits them.
         models_ahead_.request_stop();
@@ -280,7 +313,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
         } else {
             if (!render::build_for_device(display_, "ActorRenderer", [&] {
                     actor_renderer_ = display_.make_resource<render::ActorRenderer>(library, shader_dir_, std::move(actor_kept_));
-                })) return;
+                })) return false;
             ui_host_.char_library = &actor_renderer_->library();
         }
         actor_library_ = library;
@@ -290,38 +323,44 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
     }
     // Install once, when the item models for dropped items are known (or unavailable).
     world_objects_->set_zone(zone_ ? &*zone_ : nullptr, actor_library_);
-    if (!display_.can_build_scene()) return;
-    if (const auto& z = conn_->zone_info()) {
-        game::ZoneFogInput fog;
-        fog.fog_enabled = z->zone_type != 0; // SetFog(ztype != 0, ...)
-        fog.fog_color = glm::vec3(z->fog_red[0], z->fog_green[0], z->fog_blue[0]) / 255.0f;
-        fog.fog_minclip = z->fog_minclip[0];
-        fog.fog_maxclip = z->fog_maxclip[0];
-        fog.minclip = z->minclip;
-        fog.maxclip = z->maxclip;
-        fog.fog_density = z->fog_density;
-        fog.time_type = z->time_type;
-        zone_fog_ = fog;
-        view_ = game::compute_view_distance(fog, opts_.clip_plane);
-        scene_fog_.set_zone(fog, z->sky != 0);
-        // The procedural sky's setting: SkyString2 (not sent), else zone_short_name2 (RealRender_World @0x49d237).
-        if (display_.portable()) load_precipitation();
-        else if (!render::build_for_device(display_, "WeatherRenderer precipitation", [&] { load_precipitation(); })) return;
-        sky_state_.set_sky(z->zone_short_name2.empty() ? z->zone_short_name : z->zone_short_name2);
-        player_light_.reset();
-        emitter_view_proj_.reset(); // the last zone's view: every actor counts as in view until a frame is drawn
-        camera_region_ = 0;
-        // The classic sky (sky.s3d). The time-of-day light follows the
-        // original's outdoor zone types 1, 2 and 5 (CDisplay_UpdateSunLighting).
-        // The sky itself does not: it is drawn whenever OP_NewZone's sky byte is
-        // set (with the Sky option on and SkyString2 or the zone's short name
-        // non-empty; SetFog and CDisplay_SetSkyEnabled @0x4b37c0);
-        // the time type is never read for it.
-        outdoor_light_ = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
-        time_type_ = z->time_type;
-        set_zone_sky_model(z->sky);
-        if (!display_.can_build_scene()) return;
-    }
+    return display_.can_build_scene();
+}
+
+void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
+    const core::profile::Zone timed("zone load");
+    if (!load_zone_scenery(short_name, gpu_reload) || !load_zone_actors(short_name)) return;
+    if (conn_)
+        if (const auto& z = conn_->zone_info()) {
+            game::ZoneFogInput fog;
+            fog.fog_enabled = z->zone_type != 0; // SetFog(ztype != 0, ...)
+            fog.fog_color = glm::vec3(z->fog_red[0], z->fog_green[0], z->fog_blue[0]) / 255.0f;
+            fog.fog_minclip = z->fog_minclip[0];
+            fog.fog_maxclip = z->fog_maxclip[0];
+            fog.minclip = z->minclip;
+            fog.maxclip = z->maxclip;
+            fog.fog_density = z->fog_density;
+            fog.time_type = z->time_type;
+            zone_fog_ = fog;
+            view_ = game::compute_view_distance(fog, opts_.clip_plane);
+            scene_fog_.set_zone(fog, z->sky != 0);
+            // The procedural sky's setting: SkyString2 (not sent), else zone_short_name2 (RealRender_World @0x49d237).
+            if (display_.portable()) load_precipitation();
+            else if (!render::build_for_device(display_, "WeatherRenderer precipitation", [&] { load_precipitation(); })) return;
+            sky_state_.set_sky(z->zone_short_name2.empty() ? z->zone_short_name : z->zone_short_name2);
+            player_light_.reset();
+            emitter_view_proj_.reset(); // the last zone's view: every actor counts as in view until a frame is drawn
+            camera_region_ = 0;
+            // The classic sky (sky.s3d). The time-of-day light follows the
+            // original's outdoor zone types 1, 2 and 5 (CDisplay_UpdateSunLighting).
+            // The sky itself does not: it is drawn whenever OP_NewZone's sky byte is
+            // set (with the Sky option on and SkyString2 or the zone's short name
+            // non-empty; SetFog and CDisplay_SetSkyEnabled @0x4b37c0);
+            // the time type is never read for it.
+            outdoor_light_ = z->time_type == 1 || z->time_type == 2 || z->time_type == 5;
+            time_type_ = z->time_type;
+            set_zone_sky_model(z->sky);
+            if (!display_.can_build_scene()) return;
+        }
     if (loading_since_)
         zone_loaded_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *loading_since_).count();
     // A retained scene or another instance must not answer for the current world.
@@ -575,6 +614,7 @@ void ClientApp::update_zone_settle() {
 }
 
 void ClientApp::unload_zone(bool gpu_reload) {
+    const bool was_login_scene = login_scene_loading_ || login_scene_loaded_;
     if (!gpu_reload) {
         staff_petition_open_ = false;
         staff_petition_window_ = {};
@@ -591,6 +631,13 @@ void ClientApp::unload_zone(bool gpu_reload) {
         ui_host_.model_player = nullptr;
         camera_.fov_units = pre_game_saved_fov_;
     }
+    if (was_login_scene) {
+        login_scene_loaded_ = false;
+        login_scene_shown_ = false;
+        login_view_.scene = false;
+        login_view_.scene_note = false;
+        login_scene_dressed_.clear();
+    }
     pre_game_world_.reset();
     environment_overrides_applied_.reset();
     missile_particle_cues_.clear(); // for the spell effects, made again after a lost device too
@@ -604,8 +651,9 @@ void ClientApp::unload_zone(bool gpu_reload) {
         haze_blend_.reset();
         // CEverQuest_ClearZoneWorldState @0x4939b0: Weather_StopEffect, EmitterSetRaining(0), EmitterSetWind(0). The
         // original's emitters fade out over their release time; set_zone("") cuts the loops at once during the load
-        // screen (a deliberate presentation choice, audio/audio_system.cpp).
-        if (audio_) audio_->set_zone("");
+        // screen (a deliberate presentation choice, audio/audio_system.cpp). The login screen's own scene leaves the
+        // login music playing.
+        if (audio_ && !was_login_scene) audio_->set_zone("");
     }
     if (zone_renderer_ || world_geometry_renderer_ || world_decal_renderer_) display_.wait_idle();
     world_geometry_renderer_.reset();
@@ -628,6 +676,7 @@ void ClientApp::unload_zone(bool gpu_reload) {
     switch_particles_.reset();
     zone_fires_.clear();
     zone_mesh_fires_.clear();
+    login_scene_obstacles_.clear();
     moving_fires_.clear();
     frame_fires_.clear();
     frame_fire_list_ = {};
@@ -722,6 +771,13 @@ void ClientApp::update_precipitation(float dt, float sky_hour) {
         return game::PrecipitationHit{hit->t, hit->normal.z};
     };
     weather_.update_particles(f);
+}
+
+const render::RainBodies* ClientApp::rain_bodies() {
+    const DrawnActors* actors = drawn_actors();
+    if (lighting_mode_ != render::LightingMode::Modern || !conn_ || !actors) return nullptr;
+    collect_rain_bodies(conn_->world(), *actors, camera_.position, hidden_spawn(), rain_bodies_);
+    return &rain_bodies_;
 }
 
 // One frame of CDisplay_UpdateSkyWeatherAndFog -> ApplyWeatherFog -> SetFog (game::SceneFog), with the region type
@@ -1036,6 +1092,7 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
                 dynamic.push_back(game::char_select_key_light(
                     it->second.position - glm::vec3(0.0f, 0.0f, h.avatar_height), h.avatar_height * 2.0f,
                     camera_.position));
+                if (zone_ && zone_->look) dynamic.back().color *= zone_->look->key_light;
             }
         // The glowing spell effects light what is round them, and the bolts and comets what they pass.
         if (spell_particles_ && dynamic_lights_)
@@ -1299,8 +1356,12 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     // upscaler_choice, option_choices "upscaler_providers"); as saved, which shows at the next start.
     if (name == "active_upscaler") {
         if (display_.portable()) return 0;
-        if (const auto* provider = display_.active_upscaler_provider())
-            return render::upscaler_choice(provider->name(), upscaler_providers());
+        if (const auto* provider = display_.active_upscaler_provider()) {
+            // A provider switched off since start still runs: past the offered ones, so its label is "an add-on".
+            auto listed = upscaler_providers();
+            if (std::find(listed.begin(), listed.end(), provider->name()) == listed.end()) listed.push_back(provider->name());
+            return render::upscaler_choice(provider->name(), listed);
+        }
         const auto mode = display_.scene_options().upscaler;
         if (mode == render::Upscaler::Fsr1 && display_.scene_options().render_scale >= 1.0f) return 0;
         return mode == render::Upscaler::Fsr3 ? 3 : mode == render::Upscaler::Fsr1 ? 1 : 2;
@@ -1377,7 +1438,8 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
         return best;
     }
     if (name == "msaa") // Off, 2x MSAA, 4x MSAA or SMAA (app/anti_aliasing_option.h)
-        return anti_aliasing_choice(config_.get_int("display.msaa", 4), saved_smaa_preset());
+        return anti_aliasing_choice(config_.get_int("display.msaa", kDefaultAntiAliasing.msaa_samples),
+                                    saved_smaa_preset());
     if (name == "tonemap") {
         std::string t = config_.get_string("display.tonemap", "auto");
         for (int i = 0; i < 4; ++i)

@@ -448,6 +448,7 @@ void UiDemo::draw(const DemoFrameInput& in) {
         case ui::LoginAction::AddonAuto:
         case ui::LoginAction::AddonFolder:
         case ui::LoginAction::AddonPage:
+        case ui::LoginAction::AddonNotes:
         case ui::LoginAction::AddonCheck:
         case ui::LoginAction::AddonBrowse:
         case ui::LoginAction::AddonStoreLook:

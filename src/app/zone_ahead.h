@@ -42,6 +42,12 @@ public:
     bool start(ZoneInputs inputs, const GameDir& game, render::ZoneRenderer::Prepare build, core::WorkerPool* pool);
     // Whether a zone was started and neither taken nor dropped.
     bool started() const { return job_ != nullptr; }
+    // Whether the job has finished, with a result or with an error.
+    bool ready() const;
+    // Whether the job has finished with an error (ready and the zone did not build).
+    bool failed() const;
+    // Lets what is left go and joins the thread.
+    void wait_ended();
     // The zone, waited for, when it is the one `now` would give; else it is dropped and this is null: the caller
     // prepares it itself. `land_ready` as ZonePrepareHooks's, but on this thread. Rethrows what preparing it threw.
     std::unique_ptr<PreparedZone> take(const ZoneInputs& now, const std::function<void(PreparedZone&)>& land_ready);

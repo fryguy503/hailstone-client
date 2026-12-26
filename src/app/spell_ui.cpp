@@ -95,6 +95,9 @@ game::SpellDisplay spell_display(const game::SpellData& spell, const net::GameCo
     ctx.character = character;
     ctx.player_level = conn.player_status().level;
     ctx.player_class = conn.rules_class();
+    // The profile's class as it is, as the spell book asks (a server plugin may answer for all the player's classes).
+    if (conn.profile() && ctx.player_class >= 1 && ctx.player_class <= 16)
+        ctx.level_needed = conn.spell_level_needed(spell, conn.profile()->class_);
     ctx.db_string = [&conn](std::uint32_t id, std::uint32_t type) { return conn.strings().db_string(id, type); };
     ctx.show_extended_spell_data = extended;
     ctx.spells = &conn.spell_table();

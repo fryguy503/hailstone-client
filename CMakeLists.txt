@@ -184,6 +184,7 @@ add_library(hailstone_runtime SHARED
   src/assets/eqg_character.cpp
   src/assets/eqg_zone.cpp
   src/assets/flora.cpp
+  src/assets/client_scene.cpp
   src/assets/gltf_mesh.cpp
   src/assets/ground_refine.cpp
   src/assets/item_model_hooks.cpp
@@ -214,6 +215,7 @@ add_library(hailstone_runtime SHARED
   src/core/asset_folder.cpp
   src/core/atomic_file.cpp
   src/core/build_info.cpp
+  src/core/character_look.cpp
   src/core/config.cpp
   src/core/ed25519.cpp
   src/core/file_writer.cpp
@@ -244,6 +246,7 @@ add_library(hailstone_runtime SHARED
   src/game/inventory.cpp
   src/game/item_moves.cpp
   src/game/light_list.cpp
+  src/game/login_scene_camera.cpp
   src/game/mechanics/anim_select.cpp
   src/game/mechanics/collision_movement.cpp
   src/game/mechanics/controls.cpp
@@ -657,13 +660,18 @@ add_library(hailstone_engine STATIC
   src/app/vehicle_hulls.cpp
   src/app/navigator_env.cpp
   src/app/client_app_box.cpp
+  src/app/login_scene.cpp
+  src/app/login_scene_reach.cpp
   src/app/login_token_session.cpp
   src/app/updater.cpp
   src/app/update_install.cpp
+  src/app/addon_catalog_cache.cpp
   src/app/addon_dependency_gate.cpp
+  src/app/addon_fetch.cpp
   src/app/addon_hosted.cpp
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
+  src/app/addon_manual_remove.cpp
   src/app/addon_suggest.cpp
   src/app/server_finder.cpp
   src/app/addon_requirements.cpp
@@ -683,6 +691,7 @@ add_library(hailstone_engine STATIC
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
   src/app/character_keys.cpp
+  src/app/character_look_model.cpp
   src/app/actions_ui_hotbar_bindings.cpp
   src/app/actions_ui_sets.cpp
   src/app/actions_ui_import.cpp
@@ -739,6 +748,7 @@ add_library(hailstone_engine STATIC
   src/render/vk_context_io.cpp
   src/app/plate_test.cpp
   src/app/nameplate_layer.cpp
+  src/app/nameplate_module.cpp
   src/app/nameplate_canvas_context.cpp
   src/app/nameplate_canvas_painter.cpp
   src/app/nameplate_manager_settings.cpp
@@ -956,6 +966,7 @@ add_library(hailstone_engine STATIC
   src/app/debug_m2_creature.cpp
   src/app/debug_m2_item.cpp
   src/app/debug_m2_spell.cpp
+  src/app/object_index.cpp
   src/app/world_objects.cpp
   src/app/world_objects_ladder.cpp
   src/assets/sound_files.cpp
@@ -1357,7 +1368,7 @@ if(EMSCRIPTEN)
   set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)
 endif()
 
-add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/client_app_perf_gather.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_viewer_vulkan.cpp src/app/portable_model.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
+add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_login_scene.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/client_app_perf_gather.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_viewer_vulkan.cpp src/app/portable_model.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp
   src/app/client_app_vulkan.cpp src/app/client_app_portable.cpp
   src/app/zone_viewer.cpp src/app/zone_viewer_vulkan.cpp)
@@ -1577,6 +1588,11 @@ if(WIN32)
   find_program(HAILSTONE_FXC NAMES fxc fxc.exe
     HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkVerBinPath}/arm64"
           "$ENV{WindowsSdkDir}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+  # The zone's shaders through DXC where it is found (cmake/D3D12Shaders.cmake); a machine that builds for Windows
+  # from Linux can name its own (HAILSTONE_DXC, a native build signs its DXIL). Without it they stay FXC's.
+  find_program(HAILSTONE_DXC NAMES dxc dxc.exe
+    HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkVerBinPath}/arm64"
+          "$ENV{WindowsSdkDir}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
   set(dx12_default ON)
   if(NOT HAILSTONE_FXC)
     set(dx12_default OFF)
@@ -1628,6 +1644,7 @@ add_custom_command(TARGET hailstone POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:hailstone>/icons
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/pictures $<TARGET_FILE_DIR:hailstone>/pictures
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/flora $<TARGET_FILE_DIR:hailstone>/flora
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/scenes $<TARGET_FILE_DIR:hailstone>/scenes
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/fonts $<TARGET_FILE_DIR:hailstone>/fonts
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md $<TARGET_FILE_DIR:hailstone>)
 if(HAILSTONE_MOLTENVK_DYLIB)
@@ -1635,7 +1652,7 @@ if(HAILSTONE_MOLTENVK_DYLIB)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HAILSTONE_MOLTENVK_DYLIB} $<TARGET_FILE_DIR:hailstone>)
 endif()
 
-# cmake --install build --prefix <dir> gives the same folder: <dir>/hailstone(.exe), shaders/, ui/, icons/, pictures/, CHANGELOG.md and the shared
+# cmake --install build --prefix <dir> gives the same folder: <dir>/hailstone(.exe), shaders/, ui/, icons/, pictures/, scenes/, CHANGELOG.md and the shared
 # libraries the build made (SDL3 when it was fetched), found through an rpath of the binary's own folder. Only these
 # shipped parts are installed; an update replaces them and leaves the player's data beside them alone. The example
 # plugin is its own component (cmake --install build --component examples), and so are the server plugins when
@@ -1657,6 +1674,7 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ui/ DESTINATION ui)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/icons/ DESTINATION icons)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/pictures/ DESTINATION pictures)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/flora/ DESTINATION flora)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/scenes/ DESTINATION scenes)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fonts/ DESTINATION fonts) # with their OFL licences (THIRD_PARTY.md)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md DESTINATION .) # the login screen's What's new
 # The licence (GPL-2.0-only, NOTICE.md) and the third-party notices travel with the binary.
@@ -1860,6 +1878,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zip_read_test.cpp
     tests/http_get_test.cpp
     tests/updater_test.cpp
+    tests/addon_catalog_cache_test.cpp
     tests/addon_dependency_test.cpp
     tests/addon_manifest_test.cpp
     tests/addon_index_test.cpp
@@ -1877,8 +1896,12 @@ if(HAILSTONE_BUILD_TESTS)
     tests/startup_error_test.cpp
     tests/login_launch_test.cpp
     tests/box_app_test.cpp
+    tests/login_scene_test.cpp
+    tests/login_scene_reach_test.cpp
     tests/login_token_session_test.cpp
     tests/gpu_fallbacks_test.cpp
+    tests/heap_ranges_test.cpp
+    tests/overlay_sight_test.cpp
     tests/zone_light_pass_test.cpp
     tests/debug_labels_test.cpp
     tests/gpu_requirements_test.cpp
@@ -1993,6 +2016,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/character_import_transaction_test.cpp
     tests/character_import_test.cpp
     tests/character_import_ui_test.cpp
+    tests/character_look_test.cpp
     tests/clipped_rows_test.cpp
     tests/actions_ui_import_test.cpp
     tests/client_options_test.cpp
@@ -2271,6 +2295,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/bank_test.cpp
     tests/bank_snapshot_test.cpp
     tests/real_estate_test.cpp
+    tests/login_scene_ui_test.cpp
     tests/lua_ui_pregame_test.cpp
     tests/lua_ui_realestate_test.cpp
     tests/mock_real_estate_test.cpp
@@ -2319,6 +2344,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/achievement_chat_input_test.cpp
     tests/lua_ui_achievements_test.cpp
     tests/achievements_ui_test.cpp
+    tests/addons_screen_test.cpp
     tests/social_test.cpp
     tests/friends_who_test.cpp
     tests/options_social_test.cpp
@@ -2397,6 +2423,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/zone_draw_plan_test.cpp
     tests/zone_liquid_test.cpp
     tests/depth_prepass_test.cpp
+    tests/scene_clip_test.cpp
     tests/detail_reach_test.cpp
     tests/cull_choice_test.cpp
     tests/actor_constants_test.cpp
@@ -2450,6 +2477,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/pack_seal_test.cpp
     tests/animation_pack_install_test.cpp
     tests/gltf_mesh_test.cpp
+    tests/client_scene_test.cpp
     tests/actor_glows_test.cpp
     tests/drawn_actors_test.cpp
     tests/extension_hooks_test.cpp
@@ -2460,6 +2488,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addon_tool_test.cpp
     tests/addon_upscaler_test.cpp
     tests/addon_hosted_test.cpp
+    tests/addon_switch_test.cpp
+    tests/addon_manual_remove_test.cpp
   )
   target_include_directories(hailstone_tests PRIVATE tests sdk)
   add_library(hailstone_fixture SHARED tests/renderer_module_fixture.cpp)

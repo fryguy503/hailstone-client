@@ -6,9 +6,14 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <random>
 
 #include "addon_test_util.h"
+#include "app/addon_catalog_cache.h"
 #include "app/addon_manager.h"
 #include "app/addon_suggest.h"
 #include "core/addon_index.h"
@@ -38,6 +43,108 @@ std::string index_body(const Ed25519PublicKey& addon_key = kAddonKey.pub) {
            "world autoloot login.example.net Loot World\n"
            "world autoloot * Loot World Two\n"
            "future record\n";
+}
+
+std::string two_addons_index_body() {
+    return "hailstone-addon-index 1\n"
+           "addon autoloot owner/autoloot " + hex_encode(kAddonKey.pub) + "\n"
+           "world autoloot * Loot World\n"
+           "addon buff owner/buff " + hex_encode(kAddonKey.pub) + "\n";
+}
+
+void publish_signed(FakeGitHub& github, const std::string& repo, const std::string& name, const std::string& version,
+                    const Keys& key = kAddonKey) {
+    const std::string zip = zip_of({{"init.lua", "-- " + name + "\n"}});
+    github.release(repo, key.sign(manifest_for(name, "script", version, "read", "any", zip, name + ".zip")),
+                   name + ".zip", zip);
+}
+
+std::size_t manifest_requests(FakeGitHub& github) {
+    std::lock_guard lock(github.mutex);
+    return std::count_if(github.asked.begin(), github.asked.end(),
+                         [](const std::string& url) { return url.ends_with("/hailstone-addon.txt"); });
+}
+
+std::unique_ptr<AddonManager> start_store(test::ScratchDir& dir, FakeGitHub& github, std::int64_t& clock,
+                                          int check_hours = 6, AddonFetch fetch = {}) {
+    AddonsEnv env;
+    env.data_dir = dir.path();
+    env.client_version = "0.2.0-alpha";
+    env.platform = this_platform();
+    env.fetch = fetch ? std::move(fetch) : github.fetch();
+    env.index_url = kIndexUrl;
+    env.index_key = kRelease.pub;
+    env.now = [&clock] { return clock; };
+    env.settings.check_hours = check_hours;
+    auto m = std::make_unique<AddonManager>(std::move(env));
+    m->refresh_index(false);
+    m->wait_idle();
+    return m;
+}
+
+AddonFetch holding_fetch(FakeGitHub& github, std::mutex& mutex, std::condition_variable& cv, bool& entered,
+                         bool& release, std::string fragment = {}) {
+    AddonFetch inner = github.fetch();
+    return [&, inner = std::move(inner), fragment = std::move(fragment)](const std::string& url, const auto& allow,
+                                                                         const auto& sink, const auto& keep_going) {
+        if (url.ends_with("/hailstone-addon.txt") && (fragment.empty() || url.find(fragment) != std::string::npos)) {
+            std::unique_lock lock(mutex);
+            entered = true;
+            cv.notify_all();
+            cv.wait(lock, [&] { return release; });
+        }
+        return inner(url, allow, sink, keep_going);
+    };
+}
+
+AddonFetch unreachable_fetch(FakeGitHub& github, std::string fragment) {
+    AddonFetch inner = github.fetch();
+    return [inner = std::move(inner), fragment = std::move(fragment)](
+               const std::string& url, const auto& allow, const auto& sink, const auto& keep_going) {
+        if (url.ends_with("/hailstone-addon.txt") && url.find(fragment) != std::string::npos) {
+            platform::HttpGetResult r;
+            r.ok = false;
+            r.status = 0;
+            r.error = "connection lost";
+            return r;
+        }
+        return inner(url, allow, sink, keep_going);
+    };
+}
+
+AddonFetch dropped_fetch(FakeGitHub& github, std::string fragment) {
+    AddonFetch inner = github.fetch();
+    return [inner = std::move(inner), fragment = std::move(fragment)](
+               const std::string& url, const auto& allow, const auto& sink, const auto& keep_going) {
+        if (url.ends_with("/hailstone-addon.txt") && url.find(fragment) != std::string::npos) {
+            platform::HttpGetResult r;
+            r.ok = false;
+            r.status = 200; // headers came, the body dropped
+            r.error = "connection reset";
+            return r;
+        }
+        return inner(url, allow, sink, keep_going);
+    };
+}
+
+AddonFetch oversized_fetch(FakeGitHub& github, std::string fragment) {
+    AddonFetch inner = github.fetch();
+    return [inner = std::move(inner), fragment = std::move(fragment)](
+               const std::string& url, const auto& allow, const auto& sink, const auto& keep_going) {
+        if (url.ends_with("/hailstone-addon.txt") && url.find(fragment) != std::string::npos) {
+            const std::string body(70 * 1024, 'a');
+            platform::HttpGetResult r;
+            r.status = 200;
+            if (!sink(std::as_bytes(std::span(body.data(), body.size())))) {
+                r.ok = false;
+                r.error = "cancelled";
+            } else {
+                r.ok = true;
+            }
+            return r;
+        }
+        return inner(url, allow, sink, keep_going);
+    };
 }
 
 } // namespace
@@ -469,4 +576,390 @@ TEST_CASE("addon_manager: a dependency the index lists is offered from it, held 
     s = m.status();
     REQUIRE(s.offer);
     CHECK(s.offer->blocked.find("not signed with the key") != std::string::npos);
+}
+
+TEST_CASE("addon_manager: the store keeps its manifests and shows them while the next fetch runs") {
+    test::ScratchDir dir{"addon_index_kept"};
+    FakeGitHub github;
+    std::int64_t clock = 1'000'000;
+    github.files[kIndexUrl] = signed_index(two_addons_index_body());
+    publish_signed(github, "owner/autoloot", "autoloot", "1.3.0");
+    publish_signed(github, "owner/buff", "buff", "1.0.0");
+    auto m1 = start_store(dir, github, clock);
+    m1->browse(false);
+    m1->wait_idle();
+    AddonsStatus s = m1->status();
+    REQUIRE(s.catalog.size() == 2);
+    REQUIRE(s.catalog[0].manifest);
+    REQUIRE(s.catalog[1].manifest);
+    CHECK(s.catalog[0].manifest->version_text == "1.3.0");
+    CHECK(s.catalog[1].manifest->version_text == "1.0.0");
+    CHECK(s.browsed);
+    CHECK_FALSE(s.browsing);
+    const fs::path catalog_file = addons_dir(dir.path()) / "catalog.txt";
+    auto file = parse_addon_catalog(read_file(catalog_file));
+    REQUIRE(file);
+    CHECK(file->fetched == clock);
+    CHECK(file->records.size() == 2);
+    m1.reset();
+
+    publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+    publish_signed(github, "owner/buff", "buff", "1.1.0");
+    clock += 6 * 3600; // exactly addons.check_hours: old
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false, release = false;
+    AddonFetch fetch = holding_fetch(github, m, cv, entered, release, "/owner/autoloot/");
+    auto m2 = start_store(dir, github, clock, 6, std::move(fetch));
+    m2->browse(false);
+    {
+        std::unique_lock lock(m);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
+    }
+    // While the fetch is held back the kept list is shown, not as browsing.
+    s = m2->status();
+    CHECK(s.browsed);
+    CHECK_FALSE(s.browsing);
+    REQUIRE(s.catalog.size() == 2);
+    REQUIRE(s.catalog[0].manifest);
+    REQUIRE(s.catalog[1].manifest);
+    CHECK(s.catalog[0].manifest->version_text == "1.3.0");
+    CHECK(s.catalog[1].manifest->version_text == "1.0.0");
+    {
+        std::lock_guard lock(m);
+        release = true;
+    }
+    cv.notify_all();
+    m2->wait_idle();
+    s = m2->status();
+    REQUIRE(s.catalog.size() == 2);
+    REQUIRE(s.catalog[0].manifest);
+    REQUIRE(s.catalog[1].manifest);
+    CHECK(s.catalog[0].manifest->version_text == "1.4.0");
+    CHECK(s.catalog[1].manifest->version_text == "1.1.0");
+    file = parse_addon_catalog(read_file(catalog_file));
+    REQUIRE(file);
+    CHECK(file->fetched == clock);
+}
+
+TEST_CASE("addon_manager: the store keeps an unreachable manifest, drops a 404 and ignores a changed one") {
+    test::ScratchDir dir{"addon_index_cache_rules"};
+    FakeGitHub github;
+    std::int64_t clock = 1'000'000;
+    github.files[kIndexUrl] = signed_index(two_addons_index_body());
+    publish_signed(github, "owner/autoloot", "autoloot", "1.3.0");
+    publish_signed(github, "owner/buff", "buff", "1.0.0");
+    auto m1 = start_store(dir, github, clock);
+    m1->browse(false);
+    m1->wait_idle();
+    REQUIRE(m1->status().catalog.size() == 2);
+    const fs::path catalog_file = addons_dir(dir.path()) / "catalog.txt";
+
+    SUBCASE("unreachable keeps the kept manifest, 404 drops it") {
+        m1.reset();
+        publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+        github.files.erase("https://github.com/owner/buff/releases/latest/download/hailstone-addon.txt");
+        clock += 6 * 3600;
+        auto m2 = start_store(dir, github, clock, 6, unreachable_fetch(github, "/owner/autoloot/"));
+        m2->browse(false);
+        m2->wait_idle();
+        const AddonsStatus s = m2->status();
+        REQUIRE(s.catalog.size() == 2);
+        REQUIRE(s.catalog[0].manifest);
+        CHECK(s.catalog[0].manifest->version_text == "1.3.0");
+        CHECK(s.catalog[0].problem.empty());
+        CHECK_FALSE(s.catalog[1].manifest);
+        CHECK_FALSE(s.catalog[1].problem.empty());
+        const auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        REQUIRE(file->records.size() == 1);
+        CHECK(file->records[0].source == "owner/autoloot");
+        CHECK(file->fetched == clock);
+    }
+
+    SUBCASE("with nothing reached the list keeps its age, and the next look fetches again") {
+        m1.reset();
+        const std::int64_t fetched_at = clock;
+        clock += 6 * 3600;
+        {
+            auto m2 = start_store(dir, github, clock, 6, unreachable_fetch(github, "/releases/"));
+            m2->browse(false);
+            m2->wait_idle();
+            REQUIRE(m2->status().catalog.size() == 2);
+            CHECK(m2->status().catalog[0].manifest);
+            const auto file = parse_addon_catalog(read_file(catalog_file));
+            REQUIRE(file);
+            CHECK(file->records.size() == 2);
+            CHECK(file->fetched == fetched_at);
+        }
+        publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+        auto m3 = start_store(dir, github, clock, 6);
+        m3->browse(false);
+        m3->wait_idle();
+        const AddonsStatus s = m3->status();
+        REQUIRE(s.catalog.size() == 2);
+        REQUIRE(s.catalog[0].manifest);
+        CHECK(s.catalog[0].manifest->version_text == "1.4.0");
+    }
+
+    SUBCASE("a dropped body keeps the kept manifest, an answer over 64 KB drops it") {
+        m1.reset();
+        publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+        clock += 6 * 3600;
+        {
+            auto m2 = start_store(dir, github, clock, 6, dropped_fetch(github, "/owner/autoloot/"));
+            m2->browse(false);
+            m2->wait_idle();
+            const AddonsStatus s = m2->status();
+            REQUIRE(s.catalog.size() == 2);
+            REQUIRE(s.catalog[0].manifest);
+            CHECK(s.catalog[0].manifest->version_text == "1.3.0");
+            CHECK(s.catalog[0].problem.empty());
+            const auto file = parse_addon_catalog(read_file(catalog_file));
+            REQUIRE(file);
+            REQUIRE(file->records.size() == 2);
+            CHECK(file->records[0].source == "owner/autoloot");
+        }
+        clock += 6 * 3600;
+        {
+            auto m3 = start_store(dir, github, clock, 6, oversized_fetch(github, "/owner/autoloot/"));
+            m3->browse(false);
+            m3->wait_idle();
+            const AddonsStatus s = m3->status();
+            REQUIRE(s.catalog.size() == 2);
+            CHECK_FALSE(s.catalog[0].manifest);
+            CHECK_FALSE(s.catalog[0].problem.empty());
+            REQUIRE(s.catalog[1].manifest);
+            CHECK(s.catalog[1].manifest->version_text == "1.0.0");
+            const auto file = parse_addon_catalog(read_file(catalog_file));
+            REQUIRE(file);
+            REQUIRE(file->records.size() == 1);
+            CHECK(file->records[0].source == "owner/buff");
+        }
+    }
+
+    SUBCASE("a kept manifest changed on disk is not shown and is fetched as missing") {
+        std::string text = read_file(catalog_file);
+        const std::size_t at = text.find("A test add-on.");
+        REQUIRE(at != std::string::npos);
+        text[at] = 'B';
+        put_file(catalog_file, text);
+        publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+        m1.reset();
+        clock += 3600;
+        std::mutex m;
+        std::condition_variable cv;
+        bool entered = false, release = false;
+        AddonFetch fetch = holding_fetch(github, m, cv, entered, release);
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6, std::move(fetch));
+        m2->browse(false);
+        {
+            std::unique_lock lock(m);
+            REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
+        }
+        AddonsStatus s = m2->status();
+        CHECK(s.browsed);
+        CHECK_FALSE(s.browsing);
+        REQUIRE(s.catalog.size() == 1);
+        CHECK(s.catalog[0].addon.name == "buff");
+        REQUIRE(s.catalog[0].manifest);
+        CHECK(s.catalog[0].manifest->version_text == "1.0.0");
+        m2->browse(true); // a second browse while the first job runs starts no second fetch
+        {
+            std::lock_guard lock(m);
+            release = true;
+        }
+        cv.notify_all();
+        m2->wait_idle();
+        s = m2->status();
+        REQUIRE(s.catalog.size() == 2);
+        REQUIRE(s.catalog[0].manifest);
+        CHECK(s.catalog[0].manifest->version_text == "1.4.0");
+        CHECK(manifest_requests(github) == before + 1);
+        const auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == 1'000'000); // the missing one fetched within check_hours keeps the old time
+        CHECK(file->records.size() == 2);
+    }
+
+    SUBCASE("an add-on taken out of the index is not shown and leaves the file") {
+        github.files[kIndexUrl] =
+            signed_index("hailstone-addon-index 1\naddon buff owner/buff " + hex_encode(kAddonKey.pub) + "\n");
+        m1->refresh_index(true);
+        m1->wait_idle();
+        m1.reset();
+        clock += 3600;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6);
+        m2->browse(false);
+        m2->wait_idle();
+        const AddonsStatus s = m2->status();
+        REQUIRE(s.catalog.size() == 1);
+        CHECK(s.catalog[0].addon.name == "buff");
+        CHECK(manifest_requests(github) == before);
+        const auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        REQUIRE(file->records.size() == 1);
+        CHECK(file->records[0].source == "owner/buff");
+        CHECK(file->fetched == 1'000'000);
+    }
+
+    SUBCASE("a click fetches fresh and updates the store entry and the file") {
+        m1.reset();
+        publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+        clock += 3600;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6);
+        m2->browse(false);
+        m2->wait_idle();
+        CHECK(manifest_requests(github) == before);
+        REQUIRE(m2->status().catalog.size() == 2);
+        CHECK(m2->status().catalog[0].manifest->version_text == "1.3.0");
+        m2->inspect("https://github.com/owner/autoloot");
+        m2->wait_idle();
+        const AddonsStatus s = m2->status();
+        REQUIRE(s.offer);
+        CHECK(s.offer->manifest.version_text == "1.4.0");
+        REQUIRE(s.catalog.size() == 2);
+        REQUIRE(s.catalog[0].manifest);
+        CHECK(s.catalog[0].manifest->version_text == "1.4.0");
+        CHECK(manifest_requests(github) == before + 1);
+        auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == 1'000'000);
+        bool updated = false;
+        for (const auto& r : file->records)
+            if (r.source == "owner/autoloot") updated = r.manifest.find("version 1.4.0") != std::string::npos;
+        CHECK(updated);
+        m2.reset();
+        clock += 3600;
+        const std::size_t restart_before = manifest_requests(github);
+        auto m3 = start_store(dir, github, clock, 6);
+        m3->browse(false);
+        m3->wait_idle();
+        CHECK(manifest_requests(github) == restart_before);
+        REQUIRE(m3->status().catalog.size() == 2);
+        REQUIRE(m3->status().catalog[0].manifest);
+        CHECK(m3->status().catalog[0].manifest->version_text == "1.4.0");
+    }
+
+    SUBCASE("a click before the first browse updates the kept file") {
+        m1.reset();
+        publish_signed(github, "owner/autoloot", "autoloot", "1.4.0");
+        clock += 3600;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6);
+        m2->inspect("https://github.com/owner/autoloot");
+        m2->wait_idle();
+        REQUIRE(m2->status().offer);
+        CHECK(m2->status().offer->manifest.version_text == "1.4.0");
+        CHECK(manifest_requests(github) == before + 1);
+        auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == 1'000'000);
+        bool updated = false;
+        for (const auto& r : file->records)
+            if (r.source == "owner/autoloot") updated = r.manifest.find("version 1.4.0") != std::string::npos;
+        CHECK(updated);
+        m2->browse(false);
+        m2->wait_idle();
+        const AddonsStatus s = m2->status();
+        REQUIRE(s.catalog.size() == 2);
+        REQUIRE(s.catalog[0].manifest);
+        CHECK(s.catalog[0].manifest->version_text == "1.4.0");
+        CHECK(manifest_requests(github) == before + 1); // the first browse found every kept manifest usable
+    }
+}
+
+TEST_CASE("addon_manager: the store fetches at addons.check_hours and only what is missing") {
+    test::ScratchDir dir{"addon_index_fetch_age"};
+    FakeGitHub github;
+    std::int64_t clock = 1'000'000;
+    github.files[kIndexUrl] = signed_index(two_addons_index_body());
+    publish_signed(github, "owner/autoloot", "autoloot", "1.3.0");
+    publish_signed(github, "owner/buff", "buff", "1.0.0");
+    auto m1 = start_store(dir, github, clock);
+    m1->browse(false);
+    m1->wait_idle();
+    REQUIRE(manifest_requests(github) == 2);
+    const fs::path catalog_file = addons_dir(dir.path()) / "catalog.txt";
+    const std::int64_t fetched_at = clock;
+    m1.reset();
+
+    SUBCASE("6 h - 1 s fetches nothing, exactly 6 h fetches all") {
+        clock = fetched_at + 6 * 3600 - 1;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6);
+        m2->browse(false);
+        m2->wait_idle();
+        CHECK(manifest_requests(github) == before);
+        auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == fetched_at);
+        CHECK(file->records.size() == 2);
+
+        m2.reset();
+        clock = fetched_at + 6 * 3600;
+        const std::size_t before_old = manifest_requests(github);
+        auto m3 = start_store(dir, github, clock, 6);
+        m3->browse(false);
+        m3->wait_idle();
+        CHECK(manifest_requests(github) == before_old + 2);
+        file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == clock);
+    }
+
+    SUBCASE("check_hours 0 fetches all") {
+        clock = fetched_at + 3600;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 0);
+        m2->browse(false);
+        m2->wait_idle();
+        CHECK(manifest_requests(github) == before + 2);
+        const auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == clock);
+    }
+
+    SUBCASE("one new add-on in the index fetches only it") {
+        github.files[kIndexUrl] = signed_index(
+            two_addons_index_body() + "addon third owner/third " + hex_encode(kAddonKey.pub) + "\n");
+        publish_signed(github, "owner/third", "third", "1.0.0");
+        m1 = start_store(dir, github, clock);
+        m1->refresh_index(true);
+        m1->wait_idle();
+        m1.reset();
+        clock = fetched_at + 3600;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6);
+        m2->browse(false);
+        m2->wait_idle();
+        CHECK(manifest_requests(github) == before + 1);
+        const AddonsStatus s = m2->status();
+        REQUIRE(s.catalog.size() == 3);
+        REQUIRE(s.catalog[2].manifest);
+        CHECK(s.catalog[2].addon.name == "third");
+        CHECK(s.catalog[2].manifest->version_text == "1.0.0");
+        const auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == fetched_at);
+        CHECK(file->records.size() == 3);
+    }
+
+    SUBCASE("Refresh fetches all") {
+        clock = fetched_at + 3600;
+        const std::size_t before = manifest_requests(github);
+        auto m2 = start_store(dir, github, clock, 6);
+        m2->browse(false);
+        m2->wait_idle();
+        CHECK(manifest_requests(github) == before);
+        m2->browse(true);
+        m2->wait_idle();
+        CHECK(manifest_requests(github) == before + 2);
+        const auto file = parse_addon_catalog(read_file(catalog_file));
+        REQUIRE(file);
+        CHECK(file->fetched == clock);
+    }
 }

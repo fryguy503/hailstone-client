@@ -165,7 +165,6 @@ public:
     const glm::vec3& destination() const { return dest_; } // +0x160 (z follows the player for a map location)
     // The path, the destination first, the player's end last (+0x144 / +0x154).
     const std::vector<glm::vec3>& points() const { return points_; }
-    int trim_index() const { return trim_index_; } // +0x64: the point the player has reached
 
     const PathSettings& settings() const { return settings_; }
     // PlayerPath_LoadSettings (after each find): the settings and the player's AvatarHeight for FloorOffset.
@@ -199,7 +198,6 @@ public:
     };
     const std::vector<Mover>& movers() const { return movers_; }
     std::optional<glm::vec3> mover_position(const Mover& m) const;
-    float trim_distance() const { return trim_distance_; } // +0x128: the trim point's distance from the destination
     float length() const { return total_; }
 
 private:
@@ -224,12 +222,12 @@ private:
     glm::vec3 dest_{0.0f};
     std::vector<glm::vec3> points_;
     glm::vec3 tail_{0.0f}; // +0x58
-    int trim_index_ = 0;   // +0x64
+    int trim_index_ = 0;   // +0x64: the point the player has reached
     int current_ = 0;      // +0x68
     std::uint32_t trim_ms_ = 0;      // +0x78
     glm::vec3 trim_from_{0.0f};      // +0x6c
     float grown_ = 0.0f;             // +0x130
-    float trim_distance_ = 0.0f;     // +0x128
+    float trim_distance_ = 0.0f;     // +0x128: the trim point's distance from the destination
     float fade_near_ = 0.0f, fade_far_ = 0.0f;
     std::vector<Mover> movers_;
     std::uint32_t mover_ms_ = 0;     // +0x390

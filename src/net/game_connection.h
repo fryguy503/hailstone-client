@@ -517,7 +517,6 @@ public:
     // are left alone (the display's steps set them). Only while observing.
     // Off again: the box's last place (its own state's, held back while the display moved the body) is the copy's.
     void set_display_moves(bool on);
-    bool display_moves() const { return display_moves_; }
     // Around the display's movement update (PlayerMovement::update) while it moves the body: what the step would tell
     // the server (a jump, fall damage, drowning, a position sample ...) is kept as motion events for the display to
     // send the box, which tells the server. The copy's own handlers (the stream's packets) are left out: the box runs
@@ -843,7 +842,6 @@ public:
     // some casts without a word (Handle_OP_CastSpell when the gem holds another spell on the server), and RoF2 then
     // waits until the next zone with every gem locked. Off: RoF2's wait.
     void set_cast_reply_timeout(bool on) { cast_reply_timeout_ = on; }
-    bool cast_reply_timeout() const { return cast_reply_timeout_; }
     static constexpr std::uint32_t kCastReplyGraceMs = 1500;
     void reground() { world_.reground(); }
     // The player's FeetWet (+0xa1), BodyWet (+0xa2) and fly mode (Spawn::local_fly_mode) from this frame's
@@ -1094,7 +1092,6 @@ public:
     // left out), and goes off once it holds none, unless a new target was taken first. The original turns it off
     // with the target's death.
     void set_attack_until_xtarget_clear(bool on) { attack_until_xtarget_clear_ = on; }
-    bool attack_until_xtarget_clear() const { return attack_until_xtarget_clear_; }
     // A living spawn other than `except` in a slot of the extended target list that is not hidden.
     bool xtarget_holds_spawn(std::uint32_t except = 0) const;
     // Hailstone (option auto_target_xtarget, on by default; docs/mechanics.md): with no target, a qualifying NPC
@@ -1309,7 +1306,7 @@ public:
     std::vector<glm::vec3> compass_points() const;
     // The find path (game/player_path.h: PlayerPath, the server's path from OP_FindPersonReply in world
     // coordinates, the destination first and the player's end last; empty while no path is shown). The map draws it,
-    // the compass marks its end, the world draws its line (app/path_effects.h).
+    // the compass marks its end, the world draws its line (app/spell_particles.h).
     const std::vector<glm::vec3>& find_path() const;
     const game::PlayerPath& player_path() const { return path_; }
     // The floor probe the path's points are put on (the zone's collision; null: they stay where the server put them).
@@ -1467,7 +1464,6 @@ public:
     bool alarm_open() const { return alarm_open_; }
     void set_alarm_open(bool open) { alarm_open_ = open; }
     void set_alarm(std::int64_t ms); // 0 clears it
-    std::int64_t alarm_due_ms() const { return alarm_due_ms_; }
 
     // ---- the name change windows (net/game_connection_names.cpp): NameChangeWnd, NameChangePetWnd and
     // NameChangeMercWnd, opened by the server's invitations or /changename, /changepetname, /changemercname.
@@ -2942,7 +2938,7 @@ public:
     bool change_soulmark(std::size_t index, std::uint64_t revision, bool remove, std::string_view text);
     void close_soulmarks();
     // 0x7b28a0 with the features ProcessAllStats passes (UseItem 0x13, Ornament 0x15) over the worn slots
-    // 0..0x15 (game/item_stats_disabled.h), as ProcessAllStats' first loop runs it.
+    // 0..0x15 (game/augments.h), as ProcessAllStats' first loop runs it.
     void refresh_worn_stats_disabled();
     // The cast's item location (LaunchSpellData +0xc) as a slot.
     ItemSlot cast_item_slot() const;
@@ -3040,7 +3036,6 @@ public:
     // turns AA experience off (action 2).
     void set_aa_percent(std::uint32_t percent);
     // The owned ranks' effects for the character sheet (TotalEffect's AA part).
-    std::vector<game::mechanics::SheetAbility> aa_sheet_abilities() const { return alt_adv_.sheet_abilities(); }
     void aa_sheet_abilities_into(std::vector<game::mechanics::SheetAbility>& out) const {
         alt_adv_.sheet_abilities_into(out);
     }
@@ -3154,13 +3149,9 @@ public:
     }
     // ConfirmAbandonTask disabled Remove; the next list build enables it again (take_ clears the flag).
     bool take_task_abandon_sent() { return std::exchange(task_abandon_sent_, false); }
-    bool task_abandon_sent() const { return task_abandon_sent_; }
     // Asks for a completed task's elements (OP_TaskHistoryRequest; index into the history list). The window shows a
     // history entry the server already sent from tasks().history without asking again (bElementsReceived).
     void request_task_history(std::uint32_t index);
-    // The task compass mark (0x76ff70, game::task_compass_mark): looked for again after each task change and
-    // zone entry; the compass shows it with the other points.
-    const std::optional<game::TaskCompassMark>& task_compass() const { return task_compass_; }
     // CTaskManager::GetElementDescription.
     std::string task_element_text(const game::TaskElement& e) const;
     // The shared task commands (/taskaddplayer, /taskremoveplayer, /taskmakeleader and the task window's buttons):
@@ -3459,7 +3450,6 @@ public:
     // the next 280 ms slot. Other clients step the player on at its last SpeedRun until an update says otherwise, so
     // they saw it run up to 280 ms past where it stopped, and then put it back.
     void set_send_stop_at_once(bool on) { send_stop_at_once_ = on; }
-    bool send_stop_at_once() const { return send_stop_at_once_; }
     // The player's air supply (PcBase AirSupply, kept by the app's ProcessAirSupply), which the saves carry.
     void set_air_supply(std::int32_t air) { air_supply_ = air; }
     std::int32_t air_supply() const { return air_supply_; }
@@ -5153,6 +5143,8 @@ private:
     std::optional<std::pair<std::uint32_t, std::uint32_t>> task_selection_; // the task window's selected (type, slot)
     bool task_abandon_sent_ = false;
     bool task_compass_dirty_ = true;                     // CTaskWnd +0x1594
+    // The task compass mark (0x76ff70, game::task_compass_mark): looked for again after each task change and
+    // zone entry; the compass shows it with the other points.
     std::optional<game::TaskCompassMark> task_compass_;  // +0x155c, +0x1574
     std::uint32_t task_compass_last_id_ = 0;             // +0x158c, the last mark's (task, slot)
     std::int32_t task_compass_last_slot_ = -1;           // +0x1590

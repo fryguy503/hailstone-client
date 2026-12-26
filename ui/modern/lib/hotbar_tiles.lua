@@ -94,7 +94,7 @@ local function styledText(text, x, y, size, s, st, fallback, anchor, colorOverri
   end
   -- Use the same font to measure and draw, with a custom text size in logical pixels. Lua's draw API still
   -- applies the accessibility minimum if the selected size is smaller than the player's text floor.
-  local px = st.textSize * s
+  local px = st.textSize * s * (ui.GetIO().textScale or 1) -- (DrawText takes real pixels: the Font Size option too)
   ui.PushFont(T.font.tiny)
   local _, currentSize = ui.CalcTextSize("Ag")
   local ratio = px / math.max(1, currentSize)

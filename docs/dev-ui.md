@@ -300,13 +300,13 @@ first. `display.wait_first = 1` in `hailstone.ini` keeps the wait first in play 
 read every frame. A frame whose work runs past its deadline presents late, and the next deadline is not moved back to
 make up for it.
 
-The Direct3D 12 module keeps the HUD the same way (`rhi::Hud`, with `rhi::kCachesHud`): on a frame that repaints it,
+The Direct3D 12 and OpenGL modules keep the HUD the same way (`rhi::Hud`, with `rhi::kCachesHud`): on a frame that repaints it,
 the UI's draws (`ui::ImGuiLayer::render` with `cached`) come between the live overlays' (the world's under them, the
 foreground over them), and the module draws them into an image of its own and lays it over the window with the Vulkan
 renderer's `hud_cache.frag`; on the others only the live overlays come, and it lays the kept image over again. The host
 (`render::Renderer::hud_cache_valid`) counts the image good from a repaint until a new device, a frame not drawn, a
-change of size or an invalidate; a frame asking to reuse it then shows no HUD and the next repaints. OpenGL draws the
-whole UI every frame.
+change of size or an invalidate; a frame asking to reuse it then shows no HUD and the next repaints. Metal draws
+the whole UI every frame.
 
 If a window drew with an old font atlas page during an atlas repack, its draw list cannot be kept for the next
 refresh. The Vulkan backend also skips individual draws whose texture has been retired or has an invalid handle,
@@ -904,6 +904,9 @@ Each entry names the window and what is particular to it; the `hs.*` calls behin
   and saved per character. In Modern Options, search for **Spell Slot Details**. In Gamepad Options, open **QoL**.
   It adds recovery and recast times, range and area range, effect slots, and landing and
   wear-off messages when present. Spell details in the books use the same setting.
+  The level, skill and mana lines follow the level the spell book shows (`GameConnection::spell_level_needed`), so on a
+  multiclass server they also appear for a spell of another of the player's classes. A spell the player cannot use
+  shows none of the three, as in the original.
 
 - The **minimap** (`minimap.lua`): `hs.DrawMinimap`, zone name, clock, the Find window's NPC marks. A click opens the map,
   or with the QoL tab's switches targets the NPC whose mark it is on (Shift + click walks there). Its zoom steps are
@@ -1693,6 +1696,25 @@ when they arrive. The player can type a name while waiting. Create requires 4 to
     It shows until a login has gone through once (hailstone.ini `login.first_login_done`). It never shows for a player
     whose saved server already keeps an account (`ui::load_login_settings`, `ui::finish_first_start`). The server step
     starts from the server the game folder's `eqhost.txt` gave a fresh install, when it gave one.
+  - **The picked character in 3D** (Modern; the option `login_character`, 0/1, in the login screen's Settings and
+    Options' Interface section): the card stands at the left while `view.sceneSide` is set and a free place beside it
+    exists, but not in the first-start setup; by default it stands in the middle of the window's height like character
+    select (`LS.LOOK cardHeight`), panels beside it stay at the top. The list's classes take their class colours, and while the scene is drawn
+    the Hailstone crest stands at the bottom right, unless it would touch a card (`ui/modern/lib/login_scene.lua`). A
+    character without a saved look gets a line of text over the login picture.
+    The view's fields and `sceneArea` are in ui-api.md "Login screen scene", the scene in graphics.md "Login screen
+    scene". With the option on, in an interface that has the scene (one that calls `sceneArea`; the Gamepad pack does
+    not), Play shows the client's loading screen while the login runs, and `hs.LoginScreen` and `hs.ServerSelect` are
+    nil. A kick question, a missing or refused world, a login error, a message after a refused choice, or leaving the
+    login screen ends that.
+    - With the free place at least half the window wide, the card at the left is 550 design pixels wide instead of 440,
+      with the name, the line under it and the account one font step larger. `sceneArea` goes by that width even while
+      the card is still centred.
+    - The wide card shows as many rows as fit (`LS.ListRows`), the narrow one at most six. The room is measured from
+      the previous frame and always keeps the password field's space, so picking another row does not change the list's
+      height.
+    - With the option on, the picked row is scrolled into view when the screen opens, after a server switch and when
+      the arrow keys pick another row, never on a mouse click.
   - **An error's fix**: `view.status.kind` is `"connect"` when no login server answered and `"account"` when it
     refused the password (`net::login_error_kind`). The packs offer the server's settings, or the password field
     again, under the error.
@@ -1756,8 +1778,23 @@ Submenus open beside the row that opened them. They start on the right, switch s
 
 Game fonts are built at the display's content scale (or `--ui-scale`), and the packs lay out at that scale (`ui.GetIO().uiScale`). Sizes stored in the UI ini stay unscaled. `ui.GetIO()` returns the same read-only table every call (one per Lua state), with that frame's values; a write raises an error.
 
-`ui.GetIO().fontRevision` changes when the font atlas is rebuilt or the minimum text size changes. Include it when
+`ui.GetIO().fontRevision` changes when the font atlas is rebuilt, the minimum text size or the Font Size changes. Include it when
 caching text measurements or clipping, since changing the face can change glyph widths at the same scale.
+
+#### Font size
+
+Options' Font Size (`hs.Option("font_size")`, `ui.font_size` in `hailstone.ini`, shared by every character) is a
+percent of the text's size: 100 when 0 or absent, held to 75..200. It takes effect from the next frame
+(`ImGuiLayer::set_text_scale`) and, unlike the UI scale, leaves window sizes alone, so large text can be clipped or
+crowded in a window laid out for the default.
+
+- The UI, chat, chat tab face, built-in and bundled Roboto fonts (with their icons) are built at it. The name plates'
+  font keeps its own size setting.
+- A fixed design size is multiplied once where it is applied: `ui.PushFont`'s px, the chat tabs' labels, chat
+  bubbles and the map. The chat font numbers (`/chatfontsize`, `ui.ChatFontSize`) do not change.
+- `ui.DrawText`'s size is real pixels and is drawn as given: a size measured from text already has the Font Size in
+  it. A script passing a fixed one multiplies it by `ui.GetIO().textScale`, as Modern's buff trays and hotbar tiles do.
+- A headless box builds the display's fonts, so it follows the display's Font Size (`UiSetup.text_scale`).
 
 #### Window places
 
@@ -1804,7 +1841,7 @@ account for wrap at the queue's timestamp bit count.
 
 **Frame sections** are laps marked by the main loop and `LuaUi::frame` (`core/frame_sections.h`): the Update, UI, Prepare and Record phases' main calls (Update: connection, automation, world objects, player, spawn smoothing; Prepare: the sky clock, pre-game, sky hour and environment, weather, audio, fire lights, particles, actor emitters, fog and view, scene light and haze, view area and previews), the Record phase's cover and water maps and the scene's parts (the same names with Vulkan, Metal and Direct3D 12 where they do the same work: "sky", "zone draw", "actors draw", "flora draw", "scene other"; "ImGui render" is the UI's alone), the grass work (grass tiles, grass plants, grass upload, grass draw), each Lua window and the map views' parts, the script scan and Lua GC. The "Frame sections" table shows each one's 60-frame average and slowest frame, with a filter (`app::SectionAverages`).
 
-`/debug_perfdump` writes all of it to the log in one go (`app/perf_ui.h` `perf_report_lines`), to compare runs or renderers: the renderer, zone and spawns, the frame rate with its 1% low and the frame times' median, p99 and slowest, each phase's average and slowest ("other" the time no phase took), every frame section by average with its slowest frame and the frames it ran in, and the GPU's passes when timed. The window keeps its CPU history while closed unless paused. Open `/perf` before taking the dump to collect current GPU timings and the two waits under **Begin frame**. With a renderer module (Direct3D 12) it adds the module's presents since the last dump, however long ago, as a frame-rate overlay counts them (`render::Renderer::take_present_stats`): the rate and 1% low of the intervals between presents, their p99 and slowest, how many took 10 ms or more, and the frames DXGI showed for more than one refresh, then the slowest presents with where the module's submit spent each one's time (waiting for the GPU, preparing, recording, executing and presenting, the GPU frame, the refreshes it stayed up).
+`/debug_perfdump` writes all of it to a file in one go, `<data>/debug/perfdump-<renderer>-<zone>-<time>.txt` (`perf_dump_file_name`; chat and the log say where) (`app/perf_ui.h` `perf_report_lines`), to compare runs or renderers: the renderer, zone and spawns, the frame rate with its 1% low and the frame times' median, p99 and slowest, each phase's average and slowest ("other" the time no phase took), every frame section by average with its slowest frame and the frames it ran in, and the GPU's passes when timed; then, as those tables keep only the last 60 frames, each section's and GPU pass's slowest frame since the last dump with its average in the frames it ran in and how many (`SectionPeaks`), so a part that runs now and then (a lamp cache's occluder) shows too. The window keeps its history while closed (unless paused), so it need not be open. With a renderer module (Direct3D 12) it adds the module's presents since the last dump, however long ago, as a frame-rate overlay counts them (`render::Renderer::take_present_stats`): the rate and 1% low of the intervals between presents, their p99 and slowest, how many took 10 ms or more, and the frames DXGI showed for more than one refresh, then the slowest presents with where the module's submit spent each one's time (waiting for the GPU, preparing, recording, executing and presenting, the GPU frame, the refreshes it stayed up). It ends with the zone in play (`app/perf_ui.h` `zone_traits_line`: its time type and whether it is lit as outdoors, whether it has water, unknown where the renderer cannot tell, and whether the modern lighting needs the sun's shadow map there, `render/sun_shadow_need.h`) and what the renderer holds (`memory_report_lines`, from `Display::memory_report`). With Vulkan that is VMA's heaps and named parts (`VkContext::memory_report`): the sun's and the lamps' shadow maps, the opaque scene's colour and depth copies, and what VMA's blocks on the card hold against what lies in them ("kept unused"). With a renderer module it is the module's `rhi::Memory` (`rhi::Device::memory`): Direct3D 12 gives the driver's figures for the card's and the system's memory (DXGI's `QueryVideoMemoryInfo`) and the same parts under the same names, its texture heaps' reserved, used and kept-unused bytes, the textures committed on their own, the scene and post targets, the buffers, the idle buffers and upload pages kept, and its particle vertex copies. The performance window's Memory section shows the same for either renderer.
 
 `/debug_framedump` writes the next frame as the Direct3D 12 module drew it, for a renderer bug a screenshot cannot explain, under `<data>/debug/framedump-<time>/` (`render::Renderer::dump_next_frame`, `rhi::FrameDump`). `frame.txt` holds the zone, the camera and the frame's terms (its far plane, the scene's size and the shaders' screen terms), then the module's log: the frame's sizes and where each pass goes among the draws, every zone run (its range, pass, culling, indices, mode, flags and alpha test), every scene draw, each hook as it ran (the draw it ran at, its items and the command list it started in), where each depth image was read, and how many command lists ran. Each image is a `.f32` file of little-endian floats, rows top first, its size on its `image` line: the depth just before the zone's water copies, the copy the water reads (reverse Z), the depth just before the water, and the depth at the end of the scene. The module waits for the GPU for that frame.
 
@@ -1846,7 +1883,9 @@ asking for a repaint for its next update, so having it open does not keep the HU
 requests show as timed requests, about two a second. **Update every refresh** draws it every time instead.
 `/debug_hudstats` prints the same, once, in chat and the log, and draws nothing: the clean measure.
 
-**GPU passes.** Metal shows one **Metal frame** row for the elapsed GPU time of the completed frame command buffer.
+**GPU passes.** The "GPU passes" table shows each pass's time, averaged the same way, with the total: sun cascades, cover and water maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation. With the Direct3D 12 renderer the module times its own passes the same way (`rhi::GpuPasses`, `Frame::gpu_passes`, while the window is open), named as Vulkan's where the work is the same ("sun shadows", "zone", "actors", "flora", "ambient occlusion", "bloom", "UI") and by its own where it differs: "reflection", "scene draws" (the frame's `rhi::Draw`s between the module's own passes), "water, translucent draws", "temporal resolve" and "post (fog, grade)", which marches the zone's fog over the full-size depth. `/debug_perfdump` writes them under "GPU passes" while the window is open, with either renderer.
+
+Metal shows one **Metal frame** row for the elapsed GPU time of the completed frame command buffer.
 This excludes drawable acquisition and the separate presentation command. It can overlap CPU work and waits.
 
 On Vulkan, the table shows each pass's time, averaged the same way, with the total: sun cascades, cover and water maps, light cubes, sky, zone, objects, characters, translucent, AO, bloom, post, UI and frame generation. With the Direct3D 12 renderer the module times its own passes the same way (`rhi::GpuPasses`, `Frame::gpu_passes`, while the window is open), named as Vulkan's where the work is the same ("sun shadows", "zone", "actors", "flora", "ambient occlusion", "bloom", "UI") and by its own where it differs: "reflection", "scene draws" (the frame's `rhi::Draw`s between the module's own passes), "water, translucent draws", "temporal resolve" and "post (sun shafts, fog, grade)", which marches the shafts and the zone's fog over the full-size depth. `/debug_perfdump` writes them under "GPU passes" while the window is open.

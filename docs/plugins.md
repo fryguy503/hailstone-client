@@ -171,6 +171,7 @@ Without a pack window (`hs.ReplaceWindow("PluginConsent")`) the client draws its
   default; a Lua plugin is usually one). The Scripts window's Autorun is the same for one character.
 - `hailstone.ini`: `plugins.autoload = *` (the default) loads every allowed plugin of yours at the zone-in; a
   comma-separated list loads only those, an empty value none. The server's own load regardless, once you allowed them.
+  A script or plugin you switched off in My add-ons (docs/addons.md "Switches") is not loaded by these, nor by `/plugin load` or `/lua run`. The server's own plugins have no switch.
 - A refused action prints `[MQ] myscript: /cast needs the server's 'actions' permission`. Your own typing is never
   limited.
 
@@ -1031,6 +1032,8 @@ paused, ended, error):
   otherwise). Stored in the character's `scripts.ini`
   (`[Autorun] name = 1`, in `servers/<profile>/characters/<world>/<name>/`; docs/layout.md).
 - A script the rules do not allow is greyed, with the reason in its tooltip.
+- A script the player switched off in Add-ons (docs/addons.md) is not listed. Its Autorun is kept for when it is switched
+  on again.
 - The server's own scripts show Stop and Pause greyed: the player cannot stop them.
 
 Scripts keep running through a zone change, and compiled plugins stay loaded: the zone-in's rules hold until the
@@ -3610,7 +3613,7 @@ signed manifest at load time, so letting a named repository lift capabilities wo
   `[Add-ons] Required add-on owner/repo did not remain running. You can keep playing on this server.`
   Leaving to character select starts the check over.
 
-**Entry refused.** A requirement that is missing, changed, refused, needs more than the server allows, or fails to
+**Entry refused.** A requirement that is missing, switched off, changed, refused, needs more than the server allows, or fails to
 start, or an invalid policy, returns to the login screen with the add-on panel open on what is missing. Reviewing an
 entry fetches its manifest (nothing is fetched before that click) and opens the usual install card, with every usual
 check. Each reason is also logged (`Add-ons: entry refused by this server's add-on policy: ...`).

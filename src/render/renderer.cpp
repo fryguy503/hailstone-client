@@ -73,7 +73,7 @@ public:
 
     iterator end() const { return nullptr; }
     iterator find(std::uint64_t id) {
-        const auto slot = static_cast<std::uint32_t>(id);
+        const auto slot = slot_of(id);
         return id && slot < entries_.size() && entries_[slot].first == id ? &entries_[slot] : nullptr;
     }
     const Entry* find(std::uint64_t id) const { return const_cast<ResourceTable*>(this)->find(id); }
@@ -90,18 +90,20 @@ public:
             slot = free_.back();
             free_.pop_back();
         } else {
-            if (entries_.size() >= 0xffffffffu) throw std::length_error("Too many renderer resources");
+            if (entries_.size() >= kMaxSlots) throw std::length_error("Too many renderer resources");
             slot = static_cast<std::uint32_t>(entries_.size());
             entries_.emplace_back();
             generations_.push_back(0);
         }
         auto& e = entries_[slot];
-        e.first = (std::uint64_t{++generations_[slot]} << 32) | slot;
+        auto& generation = generations_[slot];
+        generation = generation == kLastGeneration ? 1 : generation + 1; // never 0: an id is not 0
+        e.first = (std::uint64_t{generation} << kSlotBits) | slot;
         e.second = std::move(r);
         return &e;
     }
     void erase(iterator e) {
-        const auto slot = static_cast<std::uint32_t>(e->first);
+        const auto slot = slot_of(e->first);
         e->first = 0;
         e->second = {};
         free_.push_back(slot);
@@ -112,6 +114,16 @@ public:
     }
 
 private:
+    // An id is the slot with the slot's generation over it, so a released one is not taken for the next. A texture's id
+    // also travels as a pointer in the UI (PortableUiTexture), so it fits one: 32 bits in the browser build.
+    static constexpr bool kNarrow = sizeof(std::uintptr_t) < sizeof(std::uint64_t);
+    static constexpr unsigned kSlotBits = kNarrow ? 20 : 32;
+    static constexpr std::uint32_t kMaxSlots = kNarrow ? 1u << 20 : 0xffffffffu;
+    static constexpr std::uint32_t kLastGeneration = kNarrow ? (1u << 12) - 1 : 0xffffffffu;
+    static std::uint32_t slot_of(std::uint64_t id) {
+        return static_cast<std::uint32_t>(id & ((std::uint64_t{1} << kSlotBits) - 1));
+    }
+
     std::vector<Entry> entries_;
     std::vector<std::uint32_t> generations_;
     std::vector<std::uint32_t> free_;
@@ -146,19 +158,33 @@ struct Renderer::State {
     std::uint64_t gpu_passes_seen = 0, gpu_serial = 0;
     std::vector<GpuSection> gpu_sections;
     std::set<std::string, std::less<>> gpu_names;
+    // The module's recording of each pass on its thread (GpuPasses::cpu_ms), as frame sections "module record: <pass>"
+    // (their names interned: frame_sections names a section by its address).
+    std::vector<GpuSection> cpu_sections;
+    // The module's prepare in parts (rhi::PrepareSteps), as "module prepare: <part>", while the passes are timed.
+    rhi::PrepareSteps prepare_steps;
     // A new table from the module (gpu_passes' serial changed): its passes as sections, each name kept in gpu_names.
-    void take_gpu_passes() {
+    // False when there is none.
+    bool take_gpu_passes() {
         const auto& t = gpu_passes;
-        if (t.serial == gpu_passes_seen || !t.count) return;
+        if (t.serial == gpu_passes_seen || !t.count) return false;
         gpu_passes_seen = t.serial;
         gpu_sections.clear();
+        cpu_sections.clear();
+        const auto finite = [](float ms) { return std::isfinite(ms) ? std::max(ms, 0.0f) : 0.0f; };
         for (std::uint32_t i = 0; i < std::min(t.count, rhi::GpuPasses::kMax); ++i) {
             const std::string_view name(t.names[i], strnlen_bounded(t.names[i], rhi::GpuPasses::kNameBytes));
             auto it = gpu_names.find(name);
             if (it == gpu_names.end()) it = gpu_names.emplace(name).first;
-            gpu_sections.push_back({it->c_str(), std::isfinite(t.ms[i]) ? std::max(t.ms[i], 0.0f) : 0.0f});
+            gpu_sections.push_back({it->c_str(), finite(t.ms[i])});
+            if (const float cpu = finite(t.cpu_ms[i]); cpu > 0.0f) {
+                std::string cpu_name = "module record: ";
+                cpu_name += name;
+                cpu_sections.push_back({core::frame_sections::intern(cpu_name), cpu});
+            }
         }
         ++gpu_serial;
+        return true;
     }
     static std::size_t strnlen_bounded(const char* text, std::size_t most) {
         std::size_t n = 0;
@@ -686,15 +712,45 @@ Renderer::~Renderer() = default;
 std::string_view Renderer::name() const { return state_->backend.name; }
 bool Renderer::draws_actors() const { return (state_->backend.features & rhi::kDrawsActors) != 0; }
 bool Renderer::draws_zone() const { return (state_->backend.features & rhi::kDrawsZone) != 0; }
+bool Renderer::reads_ground_layers() const { return (state_->backend.features & rhi::kReadsGroundLayers) != 0; }
 bool Renderer::draws_objects() const { return (state_->backend.features & rhi::kDrawsObjects) != 0; }
 bool Renderer::draws_particles() const { return (state_->backend.features & rhi::kDrawsParticles) != 0; }
 bool Renderer::caches_hud() const { return (state_->backend.features & rhi::kCachesHud) != 0; }
+bool Renderer::depth_tests_plates() const { return (state_->backend.features & rhi::kDepthTestsPlates) != 0; }
 bool Renderer::shades_coarse() const {
     return state_->device && (state_->device->abilities & rhi::kShadesCoarse) != 0;
 }
 bool Renderer::hud_cache_valid() const { return state_->hud_valid; }
 void Renderer::invalidate_hud_cache() { state_->hud_valid = false; }
 PresentStats Renderer::take_present_stats() { return std::exchange(state_->presents, {}); }
+
+MemoryReport module_memory_report(const rhi::Memory& memory) {
+    MemoryReport report;
+    report.budget_known = memory.from_driver != 0;
+    for (std::uint32_t i = 0; i < std::min(memory.heap_count, rhi::Memory::kMaxHeaps); ++i) {
+        const auto& h = memory.heaps[i];
+        report.heaps.push_back({h.device_local != 0, h.usage, h.budget, h.allocated, h.allocations});
+    }
+    for (std::uint32_t i = 0; i < std::min(memory.item_count, rhi::Memory::kMaxItems); ++i) {
+        const char* name = memory.names[i];
+        const auto end = std::find(name, name + rhi::Memory::kNameBytes, '\0');
+        report.items.push_back({std::string(name, end), memory.bytes[i]});
+    }
+    return report;
+}
+
+std::uint32_t Renderer::shadow_atlas_max() const {
+    const rhi::Device* device = state_->device.get();
+    return device && device->shadow_atlas_max ? std::max(device->shadow_atlas_max, 4096u) : 4096u;
+}
+
+std::optional<MemoryReport> Renderer::memory() const {
+    const rhi::Device* device = state_->device.get();
+    if (!device || !device->memory) return std::nullopt;
+    rhi::Memory memory;
+    device->memory(device->self, memory);
+    return module_memory_report(memory);
+}
 
 void Renderer::dump_next_frame(std::filesystem::path folder, std::vector<std::string> header) {
     state_->dump_folder = std::move(folder);
@@ -863,10 +919,18 @@ bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<cons
     rhi::Frame frame{};
     if (effects) {
         const auto prefix = std::uint64_t{effects->shadow_count} + effects->reflection_count;
-        if (prefix > draws.size() || (effects->shadow_count && !effects->shadow_size) || effects->shadow_size > 4096)
+        if (prefix > draws.size() || (effects->shadow_count && !effects->shadow_size) ||
+            effects->shadow_size > shadow_atlas_max())
             throw std::invalid_argument("Invalid renderer pass range");
         if (effects->shadow_keep && (!keeps_shadows() || effects->shadow_keep > 15 || !effects->shadow_size))
             throw std::invalid_argument("Invalid renderer kept cascades");
+        if (effects->let_go & ~(rhi::kLetGoSunAtlas | rhi::kLetGoWaterCopy))
+            throw std::invalid_argument("Invalid renderer targets to let go");
+        if ((effects->warm &
+             ~(rhi::kWarmReflection | rhi::kWarmSunAtlas | rhi::kWarmLampShadows | rhi::kWarmZoneLight)) ||
+            ((effects->warm & rhi::kWarmSunAtlas) &&
+             (!effects->warm_shadow_size || effects->warm_shadow_size > shadow_atlas_max())))
+            throw std::invalid_argument("Invalid renderer targets to make ahead");
         // The lamp map's size as VkContext bounds it (128..1024 texels a face side), its cubes PointShadows' at most.
         if ((effects->lamp_size || effects->lamp_cubes) &&
             (!draws_lamp_shadows() || effects->lamp_size < 128 || effects->lamp_size > 1024 || !effects->lamp_cubes ||
@@ -948,7 +1012,11 @@ bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<cons
     frame.count = static_cast<std::uint32_t>(draws.size());
     float timings[rhi::kTimings]{};
     frame.timings = timings;
-    if (s.gpu_timing) frame.gpu_passes = &s.gpu_passes;
+    if (s.gpu_timing) {
+        frame.gpu_passes = &s.gpu_passes;
+        s.prepare_steps.count = 0;
+        frame.prepare_steps = &s.prepare_steps;
+    }
     frame.skip = s.gpu_skip;
     // dump_next_frame: this frame's log and images, written once submit has returned.
     struct Dump {
@@ -1034,7 +1102,17 @@ bool Renderer::present(std::uint32_t width, std::uint32_t height, std::span<cons
             sections::add("module record", timings[rhi::kTimingRecord]);
             sections::add("module execute and present", timings[rhi::kTimingPresent]);
             if (timings[rhi::kTimingGpu] > 0.0f) sections::add("module GPU frame", timings[rhi::kTimingGpu]);
-            if (frame.gpu_passes) s.take_gpu_passes();
+            if (frame.gpu_passes && s.take_gpu_passes())
+                for (const auto& pass : s.cpu_sections) sections::add(pass.name, pass.ms); // (none: no rows)
+            if (frame.prepare_steps) {
+                const auto& steps = s.prepare_steps;
+                for (std::uint32_t i = 0; i < std::min(steps.count, rhi::PrepareSteps::kMax); ++i) {
+                    if (!std::isfinite(steps.ms[i]) || steps.ms[i] <= 0.0f) continue;
+                    std::string name = "module prepare: ";
+                    name.append(steps.names[i], State::strnlen_bounded(steps.names[i], rhi::PrepareSteps::kNameBytes));
+                    sections::add(core::frame_sections::intern(name), steps.ms[i]);
+                }
+            }
             if (const float interval = timings[rhi::kTimingInterval]; interval > 0.0f) {
                 auto& p = s.presents;
                 ++p.presents;

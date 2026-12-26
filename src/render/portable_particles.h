@@ -42,11 +42,11 @@ public:
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
                 const game::ParticleSystem& particles, bool modern, std::span<const std::uint8_t> hidden = {},
                 PortableParticleFrame* frame = nullptr, bool air = false);
-    // The module's: the textures by slot (slot 0 white), and the layer's stream written at `out`
-    // (ParticleStreamBuilder::build, the slots' looks this layer's).
+    // The module's: the textures by slot (slot 0 white), and the layer's stream written where `room` gives
+    // (ParticleStreamBuilder::build, asked once for the most it may write; the slots' looks this layer's).
     std::span<const rhi::Texture> texture_table();
     std::uint32_t build_stream(const ParticleStreamScene& scene, const game::ParticleSystem& particles,
-                               ParticleVertex* out, std::vector<ParticleBatch>& batches);
+                               const ParticleStreamBuilder::Room& room, std::vector<ParticleBatch>& batches);
     void wait_idle(); // Offline tools and tests only.
 
 private:

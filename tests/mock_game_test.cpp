@@ -4832,6 +4832,46 @@ TEST_CASE("mock server: /time reports the advancing game hour and the local time
     CHECK(lines[1].text.size() > std::strlen("LOCAL "));
 }
 
+TEST_CASE("mock server: /time on Luclin and in the Plane of Time says the time cannot be told, then the local time") {
+    Rig rig;
+    {
+        std::ofstream strings(rig.dir.path() / "eqstr_us.txt", std::ios::app);
+        strings << "4036 NO MEANING\n6706 GAME %1\n12388 NO SUN\n12389 LOCAL %1\n";
+    }
+    rig.conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    rig.conn.receive_zone_packet_for_test(encode(TimeOfDay{13, 59, 28, 12, 3200}));
+    const auto time_in = [&](std::uint16_t zone_id, const char* short_name) {
+        NewZone zone;
+        zone.zone_id = zone_id;
+        zone.zone_short_name = short_name;
+        rig.conn.receive_zone_packet_for_test(encode(zone));
+        REQUIRE(rig.conn.zone_id() == zone_id);
+        rig.chat();
+        rig.conn.send_command("/time");
+        return rig.chat();
+    };
+    auto lines = time_in(152, "nexus");
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].kind == ChatEvent::Kind::System);
+    CHECK(lines[0].text == "NO SUN");
+    CHECK(lines[1].text.starts_with("LOCAL "));
+
+    lines = time_in(219, "potimea");
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].text == "NO MEANING");
+    CHECK(lines[1].text.starts_with("LOCAL "));
+
+    lines = time_in(223, "potimeb");
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].text == "NO MEANING");
+
+    lines = time_in(2, "qeynos2"); // back on Norrath
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].text.starts_with("GAME "));
+    CHECK(lines[1].text.starts_with("LOCAL "));
+}
+
 TEST_CASE("mock server: an item preview request is answered with the held item; an unknown id gets nothing") {
     Rig rig;
     REQUIRE(rig.to_zone());

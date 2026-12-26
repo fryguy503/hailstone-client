@@ -270,6 +270,10 @@ TEST_CASE("Portable particles: with a module that draws them, a layer's stream i
     REQUIRE_FALSE(frame.empty());
     const auto place = [](std::size_t at) { return static_cast<std::uint32_t>(at); };
 
+    // build asks the renderer for nothing (it runs on a worker): before prepare it has no layer's textures.
+    CHECK_FALSE(frame.build(nullptr, 1.0f, nullptr, place));
+    frame.prepare(); // each layer's texture table, on the renderer's thread
+
     // The classic quads: one additive run, the layer's textures (white, then the spark) in the frame's table.
     const auto* classic = frame.build(nullptr, 1.0f, nullptr, place);
     REQUIRE(classic);

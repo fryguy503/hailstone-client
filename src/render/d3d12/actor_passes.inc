@@ -72,7 +72,7 @@ void Renderer::prepare_actors(const Frame& frame, Slot& slot, UINT samples) {
         for (UINT i = r->first; i < r->first + r->count; ++i)
             actor_pipelines_.ensure(device_.Get(), a->parts[i].pass, lamps, modern, samples,
                                     ActorPipelines::cull(a->parts[i]));
-    if (a->cascade_count) actor_pipelines_.ensure_shadow(device_.Get());
+    if (a->cascade_count) actor_pipelines_.ensure_shadow(device_.Get(), sun_depth_.depth);
     if (a->lamp_face_count && lamp_map_) actor_pipelines_.ensure_lamp(device_.Get());
     if (a->mirror.count) actor_pipelines_.ensure_mirror(device_.Get());
 
@@ -191,7 +191,7 @@ void Renderer::prepare_actors(const Frame& frame, Slot& slot, UINT samples) {
                 continue;
             }
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
-            desc.Format = DXGI_FORMAT_R32_FLOAT;
+            desc.Format = sun_depth_.view;
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             desc.Texture2DArray.MipLevels = 1;

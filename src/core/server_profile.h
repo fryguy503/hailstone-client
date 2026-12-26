@@ -4,8 +4,8 @@
 //   server.ini              [Server] name, host, port, username, remember, ui, addon_ucs_per_minute, addon_ucs_locked
 //                           [Account:<username>] character,
 //                           world, box, save_password, char:<name>@<world>: the saved accounts and the characters
-//                           each was seen to have. Other sections are kept (an older build's [NMS] the NMS plugin
-//                           reads)
+//                           each was seen to have; look:<name>@<world>: a character's saved look (look_text).
+//                           Other sections are kept (an older build's [NMS] the NMS plugin reads)
 //   assets/                 the server's own client files, layered over the asset folder (GameDir::set_overlay)
 //   maps/                   map edits made on this server (for all its worlds)
 //   characters/<world>/<character>/
@@ -35,6 +35,7 @@ struct SavedCharacter {
     std::string world;   // the world's name as the login server lists it
     int level = 0;
     std::string classes; // short ("WAR", "SHD/CLR")
+    std::string look = {}; // look_text, "" none yet
     // Typed in on the box set screen's New account, not seen at character select yet (Hailstone's own): no level and
     // no classes, kept as "0" in server.ini. The account's next character select replaces its world's list
     // (note_account_characters), so a real one gets its level and classes and a mistyped one goes.

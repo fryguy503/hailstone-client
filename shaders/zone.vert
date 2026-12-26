@@ -19,12 +19,12 @@ layout(set = 1, binding = 0) uniform Scene {
 vec4 motion_tangent(vec4 t, int motion) {
     if (motion <= 0) return t;
     const int at = motion * 6;
-    return instance_tangent(t, motion_rows[at], motion_rows[at + 1], motion_rows[at + 2]);
+    return instance_tangent(t, MOTION_ROW(at), MOTION_ROW(at + 1), MOTION_ROW(at + 2));
 }
 vec3 motion_normal(vec3 n, int motion) {
     if (motion <= 0) return n;
     const int at = motion * 6;
-    return instance_normal(n, motion_rows[at], motion_rows[at + 1], motion_rows[at + 2]);
+    return instance_normal(n, MOTION_ROW(at), MOTION_ROW(at + 1), MOTION_ROW(at + 2));
 }
 
 layout(push_constant) uniform Push {
@@ -35,6 +35,9 @@ layout(push_constant) uniform Push {
     vec4 extra;   // mode-specific (detail scales + count; water Fresnel bias, power, UV scale)
     vec4 extra2;  // mode-specific (water colour 1)
     vec4 extra3;  // mode-specific (water colour 2)
+#ifdef HAILSTONE_OPENGL
+    vec4 extra4;  // zone.frag's: a uniform block must be the same in both stages
+#endif
 } pc;
 
 layout(location = 0) in vec3 in_position;
@@ -120,12 +123,15 @@ vec3 scenery_position(vec3 p, float seconds) {
     return p;
 }
 
+#include "scene_clip.glsl"
+
 void main() {
     const int motion = vertex_motion(in_normal_row1.w);
     vec3 position = instance_point(motion_point(in_position, motion, 0), in_row0, in_row1, in_row2);
     vec3 n = instance_normal(motion_normal(zone_normal(in_normal), motion), in_normal_row0, in_normal_row1, in_normal_row2);
     vec4 color = in_color * in_tint;
-    v_uv = in_uv;
+    const uint kTimberUV = 1u << 30; // render/zone_surface.h
+    v_uv = scene.params.x > 0.5 && (pc.tex2.z & kTimberUV) != 0u ? in_uv2 : in_uv;
     v_uv2 = in_uv2;
     v_color = color;
     v_color2 = in_color2;
@@ -156,7 +162,7 @@ void main() {
     v_rest = position;
     v_flat = vec3(distance(scene.camera_pos.xyz, vec3(in_row0.w, in_row1.w, in_row2.w)), in_uv2);
     v_fog = fog_factor(p);
-    gl_Position = scene.view_proj * vec4(p, 1.0);
+    gl_Position = scene_clip(scene.view_proj, vec4(p, 1.0));
 #ifdef HAILSTONE_SCENE_MOTION
     if (temporal.info.x > 0.0) {
         // An animated part was where its motion had it a frame ago (render/zone_renderer.cpp animate_instances).

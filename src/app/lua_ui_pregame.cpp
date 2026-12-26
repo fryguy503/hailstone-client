@@ -10,7 +10,9 @@
 // One action is taken per frame: a second in the same frame replaces the first.
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -30,8 +32,10 @@
 #include "game/eq_names.h"
 #include "game/zone_names.h"
 #include "net/game_connection.h"
+#include "platform/paths.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
+#include "ui/ui_textures.h"
 
 namespace hailstone::app {
 
@@ -276,6 +280,7 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.str("text", sg.text);
         o.boolean("fromServer", sg.from_server);
         o.boolean("required", sg.required);
+        o.str("switchOn", sg.switch_on);
         o.close(i);
     }
     o.close("suggestions");
@@ -286,6 +291,7 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.str("kind", of.kind);
         o.str("version", of.version);
         o.str("author", of.author);
+        o.str("title", of.title);
         o.str("description", of.description);
         o.str("source", of.source);
         o.str("page", of.page);
@@ -296,6 +302,9 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.boolean("autoload", of.autoload);
         o.str("blocked", of.blocked);
         emit_strings(o, "caps", of.caps);
+        emit_strings(o, "strongCaps", of.strong_caps);
+        emit_strings(o, "newCaps", of.new_caps);
+        emit_strings(o, "modified", of.modified);
         emit_strings(o, "needs", of.needs);
         o.str("neededBy", of.needed_by);
         o.str("hostFirst", of.host_first);
@@ -314,6 +323,7 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.str("source", r.source);
         o.str("page", r.page);
         o.str("author", r.author);
+        o.str("title", r.title);
         o.str("description", r.description);
         o.str("state", r.state);
         o.str("stateText", r.state_text);
@@ -321,6 +331,9 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.str("removalReason", r.removal_reason);
         o.boolean("removalKept", r.removal_kept);
         emit_strings(o, "caps", r.caps);
+        emit_strings(o, "strongCaps", r.strong_caps);
+        emit_strings(o, "needs", r.needs);
+        o.str("notes", r.notes);
         emit_strings(o, "newCaps", r.new_caps);
         emit_strings(o, "modified", r.modified);
         o.str("note", r.note);
@@ -328,9 +341,12 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.boolean("autoUpdate", r.auto_update);
         o.boolean("managed", r.managed);
         o.boolean("enabled", r.enabled);
+        o.boolean("switchable", r.switchable);
+        o.boolean("requiredHere", r.required_here);
         o.boolean("signed", r.signed_);
         o.boolean("canUpdate", r.can_update);
         o.boolean("canRemove", r.can_remove);
+        o.str("removeWarning", r.remove_warning);
         o.boolean("canStart", r.can_start);
         o.str("folder", r.folder);
         o.close(i);
@@ -350,7 +366,16 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.str("kind", it.kind);
         o.str("version", it.version);
         o.str("author", it.author);
+        o.str("title", it.title);
         o.str("description", it.description);
+        emit_strings(o, "caps", it.caps);
+        emit_strings(o, "strongCaps", it.strong_caps);
+        emit_strings(o, "needs", it.needs);
+        o.str("minClient", it.min_client);
+        o.str("notes", it.notes);
+        o.integer("size", static_cast<lua_Integer>(it.size));
+        o.boolean("signed", it.signed_);
+        o.boolean("autoload", it.autoload);
         o.str("worlds", it.worlds);
         o.str("installedVersion", it.installed_version);
         o.str("state", it.state);
@@ -405,7 +430,7 @@ void emit_server_index(Out& o, const ui::ServerIndexView& si) {
 const ui::AddonRowView* addon_row(const ui::AddonsView& a, std::string_view name) {
     const ui::AddonRowView* found = nullptr;
     for (const auto& r : a.rows)
-        if (r.name == name && (!found || r.group == "installed")) found = &r;
+        if ((r.name == name || addon_row_key(r) == name) && (!found || r.group == "installed")) found = &r;
     return found;
 }
 
@@ -417,6 +442,28 @@ void emit_saved_character(Out& o, const SavedCharacter& c) {
     o.integer("level", c.level);
     o.str("classes", c.classes);
     o.boolean("checked", !c.unchecked());
+}
+
+// The stock class ids of a saved character's short names ("WAR/PAL/MNK" -> 1, 3, 7); an unknown part is left out.
+template <class Out>
+void emit_class_ids(Out& o, std::string_view classes) {
+    o.table();
+    std::size_t index = 0, at = 0;
+    while (at <= classes.size()) {
+        const std::size_t slash = classes.find('/', at);
+        const std::string_view part = classes.substr(at, slash == std::string_view::npos ? slash : slash - at);
+        if (!part.empty()) {
+            for (std::uint32_t id = 1; id <= 16; ++id) {
+                if (game::stock_class_short_name(id) == part) {
+                    o.item(index++, static_cast<lua_Integer>(id));
+                    break;
+                }
+            }
+        }
+        if (slash == std::string_view::npos) break;
+        at = slash + 1;
+    }
+    o.close("classIds");
 }
 
 // The picked server's box sets (core/box_sets.h) and the box set screen's state.
@@ -512,6 +559,10 @@ void emit_login(Out& o, const ui::LoginView& v) {
     o.str("version", v.version); // this build (LoginView::version), "" none
     o.boolean("ready", login_ready(v));
     o.boolean("sessionTicketAvailable", v.session_ticket_available);
+    o.boolean("showCharacter", v.show_character);
+    o.boolean("scene", v.scene);
+    o.boolean("sceneNote", v.scene_note);
+    o.boolean("sceneSide", v.scene_side);
     auto emit_ucs = [&](const AddonUcsSettings& settings) {
         o.integer("addonUcsPerMinute", settings.limit());
         o.boolean("addonUcsDefault", !settings.per_minute);
@@ -581,6 +632,7 @@ void emit_login(Out& o, const ui::LoginView& v) {
     for (std::size_t i = 0; i < quick.size(); ++i) {
         const ui::QuickCharacter& q = quick[i];
         emit_saved_character(o, q.character);
+        emit_class_ids(o, q.character.classes);
         o.str("account", q.username);
         o.boolean("passwordSaved", q.password_saved);
         o.boolean("last", q.last);
@@ -612,30 +664,44 @@ void emit_login(Out& o, const ui::LoginView& v) {
 // view: revision, busy, status {text, error, kind (an error's: "connect", "account" or ""; net::login_error_kind)},
 //   transient (a test login: no saved servers), ready (Login can go),
 //   sessionTicketAvailable (the app holds a returned ticket for this endpoint; no ticket value is exposed),
+//   showCharacter (the login scene option), scene (the picked character's scene is drawn behind the card),
+//   sceneNote (the option is on, the picked character has no saved look),
+//   sceneSide (the login card stands at the left: a character is picked and its scene shows, can come, or waits for its first login),
 //   servers {name, host, port, id, ui, addonUcsPerMinute, addonUcsDefault, addonUcsLocked}, selected (0: a new server),
 //   name, host, port, addonUcsPerMinute (0 disables add-on UCS, 1..1000 shared sends per rolling minute),
 //   addonUcsDefault (using the default), addonUcsLocked (block server overrides), username, password, remember,
 //   savePassword, canSavePasswords, music, ui, defaultUi, uiPacks {id, name, description, input, available, reason},
 //   accounts {username, passwordSaved, box, canBox, world, character, characters {name, world, level, classes,
 //   checked (false: typed in on the box set screen, not seen at character select yet)}},
-//   worlds, characters {name, world, level, classes, account, passwordSaved, last}, quick (0: none),
+//   worlds, characters {name, world, level, classes, classIds (stock class ids 1..16), account, passwordSaved, last},
+//   quick (0: none),
 //   gameFolders {path, label, live, usable} (the one in use first), gameFolderFixed, assetsDir, boxCount, boxReady,
 //   firstStart (the first-start setup: no login has gone through yet, and no saved server keeps an account),
 //   addons (docs/addons.md): open (the panel shown: hs.LoginSet "addonsOpen"), available (links can be installed;
 //     else whyOff says why), link, inspecting, moving (files being installed or removed: Remove and the switches
 //     wait), status, pendingNotice (a login notification, "" when hidden),
+//     rows {... enabled (the switch's state; true for a row with no switch), switchable (the Enabled switch can be
+//       used: LoginDo "addonEnabled", name or "manual:<kind>:<name>" for a manual row, on), requiredHere (the picked
+//       server requires it: warn before switching it off), managed (an autoload script or a hosted add-on)},
 //     server (the picked server's name), suggestions {name ("" a server's suggestion), source, text, fromServer,
-//       required} (the picked server's offered add-ons: docs/addons.md "Suggested add-ons"),
-//     offer {name, kind, version, author, description, source, page, notes, key
-//     (the signing key's start, "" unsigned), installedVersion, blocked (why not, "" it can), caps (in words),
-//     needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none;
+//       required, switchOn (the installed add-on to switch on with LoginDo "addonEnabled", name, true; "" none: then
+//       addonSuggestLook)} (the picked server's offered add-ons: docs/addons.md "Suggested add-ons"),
+//     offer {name, title (the name players see beside name, "" none), kind, version, author, description, source,
+//     page, notes, key (the signing key's start, "" unsigned), installedVersion, blocked (why not, "" it can), caps (in
+//     words), strongCaps (the far-reaching ones among caps, in words too), newCaps (those the installed version does not have),
+//     modified (the installed version's files the player changed: installing replaces them), needs (its requires and wants, a sentence each), neededBy (the add-on just installed that names it, "" none;
 //     with neededByServer, the server Find servers added, which requires it), hostFirst (a hosted add-on's host,
 //     whose card addonInstall opens first and then this one again; "" none), bundled (a plugin's code of its own
 //     besides its library, a sentence; "" none)},
-//     rows {name, kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
+//     rows {name, title ("" none), kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
 //     description, state, stateText, newVersion, removalReason ("" when absent), removalKept (the player kept this
-//     add-on on this request), caps, newCaps, modified, note, autoUpdate, signed, canUpdate,
-//     canRemove, canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")},
+//     add-on on this request), caps, strongCaps, needs (a sentence each), notes ("" none: the release notes' link,
+//     hs.LoginDo "addonNotes"), newCaps, modified, note, autoUpdate, signed, canUpdate,
+//     canRemove, removeWarning (a manual add-on's Remove question: what goes; "" else), canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")},
+//     store {name, title, source ("owner/repo", the key hs.LoginDo "addonNotes" and "addonStoreLook" name), kind, version,
+//     author, description, worlds ("" for any server), state ("install", "update", "installed", "manual", "unavailable"),
+//     installedVersion, problem, caps, strongCaps, needs (a sentence each), minClient ("" none), notes ("" none),
+//     size (the package's bytes, 0 none), signed, autoload},
 //   serverIndex (Find servers, docs/server-index.md): available (else whyOff says why), fetching, loaded (a list is
 //     known), error (why the last fetch gave nothing), servers {id, name, host, port, description, discord, website
 //     ("" none), profile (the saved server that is this one, "" none), added, moved (added from here, and the list
@@ -653,6 +719,26 @@ int LoginScreen(lua_State* L) {
     mark(L, "LoginScreen");
     const ui::LoginView& v = *h.login;
     return push_view(L, 1, [&v](auto& o) { emit_login(o, v); });
+}
+
+// texture, w, h = hs.LoginCrest() -- the Hailstone crest (icons/hailstone-crest.png), nil when missing or off the
+// login screen (as hs.LoginScreen).
+int LoginCrest(lua_State* L) {
+    UiHost& h = host_of(L);
+    if (!h.login || plugin_window() || !h.trusted_ui) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const ui::UiTextures::Texture* t =
+        h.textures ? h.textures->picture(platform::icons_dir() / "hailstone-crest.png") : nullptr;
+    if (!t) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlightuserdata(L, t->id);
+    lua_pushinteger(L, t->width);
+    lua_pushinteger(L, t->height);
+    return 3;
 }
 
 // Hailstone: "host:port" typed or pasted in the address puts the port in its own field (as a server's website often
@@ -679,13 +765,61 @@ void split_host_port(std::string& host, int& port) {
 // "addonUcsDefault" (true restores the default of 3), "addonUcsLocked" (true blocks server add-on overrides),
 // "remember", "savePassword", "music" (the pre-game music, kept in hailstone.ini at once),
 // booleans; "quick", the Characters list's row (0: none); "addonLink", the add-on link field; "addonsOpen", the
-// add-ons panel shown.
+// add-ons panel shown; "sceneArea", x0, y0, x1, y1 in 0..1 of the window (clamped; without numbers or with an empty
+// box it clears; also while busy), optionally followed by middleX (0..1, within the area; default its middle),
+// minDistance (1..4, default 1.3), pitch (-30..10 degrees, default -4) and emitterGap (0..10 units, default 2), each
+// clamped to those bounds.
 int LoginSet(lua_State* L) {
     UiHost& h = host_of(L);
-    if (!h.login || h.login->busy || plugin_window() || !h.trusted_ui) return 0; // (LoginScreen)
+    if (!h.login || plugin_window() || !h.trusted_ui) return 0; // (LoginScreen)
     ui::LoginView& v = *h.login;
     const std::string_view field = luaL_checkstring(L, 1);
     auto text = [&] { return std::string(luaL_checkstring(L, 2)); };
+    if (field == "sceneArea") {
+        v.scene_interface = true;
+        double n[4] = {};
+        bool numbers = true;
+        for (int i = 0; i < 4; ++i) {
+            if (lua_type(L, 2 + i) != LUA_TNUMBER) {
+                numbers = false;
+                break;
+            }
+            n[i] = lua_tonumber(L, 2 + i);
+            if (!std::isfinite(n[i])) numbers = false;
+        }
+        if (!numbers) {
+            v.scene_area.reset();
+            return 0;
+        }
+        const float x0 = static_cast<float>(std::clamp(n[0], 0.0, 1.0));
+        const float y0 = static_cast<float>(std::clamp(n[1], 0.0, 1.0));
+        const float x1 = static_cast<float>(std::clamp(n[2], 0.0, 1.0));
+        const float y1 = static_cast<float>(std::clamp(n[3], 0.0, 1.0));
+        if (x1 <= x0 || y1 <= y0) {
+            v.scene_area.reset();
+            return 0;
+        }
+        v.scene_area = std::array<float, 4>{x0, y0, x1, y1};
+        // The optional look values: a missing, non-number or non-finite one is its default; the rest is clamped.
+        auto optional = [L](int index, double fallback, float low, float high) {
+            double value = fallback;
+            if (lua_type(L, index) == LUA_TNUMBER) {
+                const double given = lua_tonumber(L, index);
+                if (std::isfinite(given)) value = given;
+            }
+            return static_cast<float>(std::clamp(value, static_cast<double>(low), static_cast<double>(high)));
+        };
+        const float middle = optional(6, (static_cast<double>(x0) + x1) * 0.5, 0.0f, 1.0f);
+        const float edge_room = game::kSceneMiddleEdgeRoom * (x1 - x0);
+        v.scene_middle = std::clamp(middle, x0 + edge_room, x1 - edge_room);
+        v.scene_min_distance =
+            optional(7, game::kSceneMinDistanceDefault, game::kSceneMinDistanceMin, game::kSceneMinDistanceMax);
+        v.scene_pitch = optional(8, game::kScenePitchDefault, game::kScenePitchMin, game::kScenePitchMax);
+        v.scene_emitter_gap = optional(9, game::kSceneEmitterGapDefault, game::kSceneEmitterGapMin,
+                                       game::kSceneEmitterGapMax);
+        return 0;
+    }
+    if (v.busy) return 0;
     if (field == "name") v.name = text();
     else if (field == "host") {
         std::string s = text();
@@ -999,9 +1133,10 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //                      installed version (addons.offer.older) needs "older", the player's yes to going back;
 //                      "addonCancel" drops it
 //   "addonUpdate", n   update add-on n now (approves what it asks for more; overwrites the player's changes)
-//   "addonRemove", n   remove add-on n (ask first; only the installed ones: never the server's)
+//   "addonRemove", n   remove add-on n (ask first): an installed one's name, or "manual:<kind>:<name>" for one in the player's own folders (deleted for good); never the server's
 //   "addonAuto", n, on  auto-update for add-on n
 //   "addonFolder", n   open row n's folder; "addonPage" [, n]: its page (none: the offer's)
+//   "addonNotes" [, key]  its release notes (a link; none: the offer's; a row's name, or a store item's source)
 //   "addonStart", n    start the installed tool n (its row's canStart)
 //   "addonCheck"       look for newer versions now
 //   "addonReviewPending", "addonDismissPending"   open the add-ons panel or dismiss the current notice
@@ -1057,7 +1192,8 @@ int LoginDo(lua_State* L) {
         static constexpr std::string_view kAddonActions[] = {"addonInspect", "addonInstall", "addonCancel",
                                                              "addonCheck",   "addonUpdate",  "addonRemove",
                                                              "addonAuto",    "addonFolder",  "addonPage",
-                                                             "addonRevoke",  "addonAskAgain", "addonSuggestLook",
+                                                             "addonNotes",   "addonRevoke",  "addonAskAgain",
+                                                             "addonSuggestLook",
                                                              "addonSuggestLater", "addonSuggestNever",
                                                              "addonBrowse",  "addonStoreLook", "addonStart", "addonEnabled",
                                                              "addonReviewPending", "addonDismissPending", "addonKeep"};
@@ -1098,11 +1234,11 @@ int LoginDo(lua_State* L) {
             ok = row && row->can_update;
             if (ok) action = A::AddonUpdate;
         } else if (what == "addonRemove") {
-            ok = row && row->group == "installed" && row->can_remove && !v.busy && !a.moving;
+            ok = row && row->can_remove && !v.busy && !a.moving &&
+                 (row->group == "installed" || (row->group == "manual" && name == addon_row_key(*row)));
             if (ok) action = A::AddonRemove;
         } else if (what == "addonEnabled") {
-            ok = row && row->group == "installed" && row->managed && !v.busy && !a.moving &&
-                 lua_type(L, 3) == LUA_TBOOLEAN;
+            ok = row && row->switchable && !v.busy && !a.moving && lua_type(L, 3) == LUA_TBOOLEAN;
             if (ok) {
                 a.choice_on = lua_toboolean(L, 3) != 0;
                 action = A::AddonEnabled;
@@ -1149,6 +1285,10 @@ int LoginDo(lua_State* L) {
         } else if (what == "addonFolder") {
             ok = row && !row->folder.empty();
             if (ok) action = A::AddonFolder;
+        } else if (what == "addonNotes") {
+            // Only an http(s) link the manifest (or the installed record) names: addon_notes_link checks it.
+            ok = !ui::addon_notes_link(a, name).empty();
+            if (ok) action = A::AddonNotes;
         } else { // addonPage
             ok = name.empty() ? a.offer && !a.offer->page.empty() : row && !row->page.empty();
             if (ok) action = A::AddonPage;
@@ -1855,7 +1995,8 @@ int CharacterCreateDo(lua_State* L) {
 void register_pregame_api(lua_State* L, UiHost& host, ScreenReplacements& screens) {
     static const luaL_Reg fns[] = {{"BoxLaunch", BoxLaunch}, {"BoxLaunchDo", BoxLaunchDo},
                                    {"BoxSets", BoxSets},                 {"BoxSetsDo", BoxSetsDo},
-                                   {"LoginScreen", LoginScreen},         {"LoginSet", LoginSet},
+                                   {"LoginCrest", LoginCrest},           {"LoginScreen", LoginScreen},
+                                   {"LoginSet", LoginSet},
                                    {"LoginDo", LoginDo},                 {"ServerSelect", ServerSelect},
                                    {"ServerSelectDo", ServerSelectDo},   {"CharacterSelect", CharacterSelect},
                                    {"CharacterSelectDo", CharacterSelectDo}, {"CharacterCreate", CharacterCreate},

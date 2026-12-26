@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <charconv>
 #include <cmath>
 #include <ctime>
@@ -16,6 +17,7 @@
 #include <imgui_internal.h> // the activating input (the pad opens the on-screen keyboard), ClearActiveID
 #include <imgui_stdlib.h>
 
+#include "core/addon_manifest.h"
 #include "core/ascii_case.h"
 #include "core/character_copy.h"
 #include "core/config.h"
@@ -31,6 +33,29 @@
 namespace hailstone::ui {
 
 namespace {
+
+// An add-on's name for the player: its title beside the short name, which the actions use ("Auto AA Spend (autoaaspend)").
+std::string addon_display_name(const std::string& name, const std::string& title) {
+    return title.empty() ? name : title + " (" + name + ")";
+}
+
+// The add-on's name followed by tail (what the line adds: the version, the kind), fitted into width pixels. ImGui cuts
+// a label at its edge, so a long title is shortened from its end ("...") first, and the short name stays whole after it.
+// Only a title is cut: a tail or a name too wide for width is left to the window.
+std::string fit_addon_name(const std::string& name, const std::string& title, const std::string& tail, float width) {
+    const std::string full = addon_display_name(name, title) + tail;
+    if (title.empty() || ImGui::CalcTextSize(full.c_str()).x <= width) return full;
+    const std::string rest = " (" + name + ")" + tail;
+    const float rest_width = ImGui::CalcTextSize(rest.c_str()).x;
+    std::string kept = title;
+    while (!kept.empty() && ImGui::CalcTextSize((kept + "...").c_str()).x + rest_width > width) {
+        std::size_t i = kept.size() - 1; // drop the last whole UTF-8 character
+        while (i > 0 && (static_cast<unsigned char>(kept[i]) & 0xC0) == 0x80) --i;
+        kept.erase(i);
+    }
+    if (kept.empty()) return rest.substr(1);
+    return kept + "..." + rest;
+}
 
 constexpr ImGuiWindowFlags kDialogFlags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
@@ -422,13 +447,22 @@ LoginAction addon_suggestions(const AddonsView& a, std::string& choice) {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         };
-        button(sg.required ? "Review required add-on" : "Look at it", LoginAction::AddonSuggestLook,
-               "What it is and what it asks to do; nothing is installed yet");
-        if (!sg.required) {
-            ImGui::SameLine();
-            button("Not now", LoginAction::AddonSuggestLater, "Not suggested again until Hailstone starts again");
-            ImGui::SameLine();
-            button("Don't ask again", LoginAction::AddonSuggestNever, "Not suggested again for this server");
+        if (!sg.switch_on.empty()) {
+            // Installed but switched off: the switch is the one thing to do (the install card has nothing to show).
+            if (ImGui::SmallButton("Switch it on")) {
+                action = LoginAction::AddonEnabled;
+                choice = sg.switch_on;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("It is installed but switched off in Add-ons");
+        } else {
+            button(sg.required ? "Review required add-on" : "Look at it", LoginAction::AddonSuggestLook,
+                   "What it is and what it asks to do; nothing is installed yet");
+            if (!sg.required) {
+                ImGui::SameLine();
+                button("Not now", LoginAction::AddonSuggestLater, "Not suggested again until Hailstone starts again");
+                ImGui::SameLine();
+                button("Don't ask again", LoginAction::AddonSuggestNever, "Not suggested again for this server");
+            }
         }
         ImGui::PopID();
     }
@@ -482,7 +516,10 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
     if (a.offer) {
         const AddonOfferView& o = *a.offer;
         ImGui::Separator();
-        ImGui::Text("%s %s (%s)", o.name.c_str(), o.version.c_str(), o.autoload ? "managed add-on" : o.kind.c_str());
+        const std::string kind = o.autoload ? std::string("managed add-on") : o.kind;
+        const std::string head = fit_addon_name(o.name, o.title, " " + o.version + " (" + kind + ")",
+                                                ImGui::GetContentRegionAvail().x);
+        ImGui::TextUnformatted(head.c_str());
         if (!o.author.empty()) ImGui::TextDisabled("by %s, from %s", o.author.c_str(), o.source.c_str());
         else ImGui::TextDisabled("from %s", o.source.c_str());
         if (!o.description.empty()) ImGui::TextWrapped("%s", o.description.c_str());
@@ -529,6 +566,13 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
         if (o.older)
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "This is an older version than the one installed (%s): "
                                "installing it goes back to %s.", o.installed_version.c_str(), o.version.c_str());
+        if (!o.new_caps.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", "New since the version you have:");
+            for (const auto& cap : o.new_caps) ImGui::BulletText("%s", cap.c_str());
+        }
+        if (!o.modified.empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "You changed %d of its files: installing replaces them.",
+                               static_cast<int>(o.modified.size()));
         if (!o.blocked.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", o.blocked.c_str());
         ImGui::BeginDisabled(!o.blocked.empty());
         const std::string host_first = "Install " + o.host_first + " first";
@@ -559,7 +603,9 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
             }
             for (const auto& it : a.store) {
                 ImGui::PushID(it.source.c_str());
-                ImGui::SeparatorText(it.name.c_str());
+                // SeparatorText indents its text by SeparatorTextPadding.x at both ends: the title's room is less by that.
+                const float heading_width = ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().SeparatorTextPadding.x;
+                ImGui::SeparatorText(fit_addon_name(it.name, it.title, "", heading_width).c_str());
                 if (!it.version.empty())
                     ImGui::TextDisabled("%s %s%s%s", it.kind.c_str(), it.version.c_str(), it.author.empty() ? "" : ", by ",
                                         it.author.c_str());
@@ -624,12 +670,14 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
         ImGui::SeparatorText(title.c_str());
         for (const auto& r : a.rows) {
             if (r.group != group) continue;
-            ImGui::PushID((group + ":" + r.name).c_str());
+            ImGui::PushID((group + ":" + r.kind + ":" + r.name).c_str());
             const bool removal = !r.removal_reason.empty();
             const bool pending_removal = removal && !r.removal_kept;
-            const std::string label = r.name + (r.version.empty() ? "" : " " + r.version) + "  (" +
-                                      (r.managed && r.kind != "hosted" ? std::string("add-on") : r.kind) + ")" +
-                                      (pending_removal ? "   Removal requested" : "");
+            const std::string kind = r.managed && r.kind != "hosted" ? std::string("add-on") : r.kind;
+            const std::string tail = (r.version.empty() ? "" : " " + r.version) + "  (" + kind + ")" +
+                                     (pending_removal ? "   Removal requested" : "");
+            const float label_width = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
+            const std::string label = fit_addon_name(r.name, r.title, tail, label_width);
             const ImGuiTreeNodeFlags row_flags = pending_removal ? ImGuiTreeNodeFlags_DefaultOpen : 0;
             const bool expanded = ImGui::TreeNodeEx("##row", row_flags, "%s", label.c_str());
             if (review_pending && (pending_removal || (r.can_update && !r.new_version.empty()))) {
@@ -656,20 +704,22 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
                 }
                 if (!r.modified.empty()) ImGui::TextDisabled("Changed by you: %zu file(s)", r.modified.size());
                 if (!r.note.empty()) ImGui::TextWrapped("%s", r.note.c_str());
-                if (r.group == "installed") {
-                    if (r.managed) {
-                        bool enabled = r.enabled;
-                        ImGui::BeginDisabled(busy);
-                        if (ImGui::Checkbox("Enabled", &enabled)) {
-                            a.choice = r.name;
-                            a.choice_on = enabled;
-                            action = LoginAction::AddonEnabled;
-                        }
-                        ImGui::EndDisabled();
+                if (r.switchable) {
+                    bool enabled = r.enabled;
+                    ImGui::BeginDisabled(busy);
+                    if (ImGui::Checkbox("Enabled", &enabled)) {
+                        a.choice = addon_row_key(r);
+                        a.choice_on = enabled;
+                        action = LoginAction::AddonEnabled;
+                    }
+                    ImGui::EndDisabled();
+                    if (r.required_here) ImGui::TextWrapped("The server you picked requires this add-on.");
+                    if (r.managed)
                         ImGui::TextDisabled("%s", r.kind == "hosted"
                                                       ? "Its plugin may load it when this server allows it."
                                                       : "Starts automatically when this server allows it.");
-                    }
+                }
+                if (r.group == "installed") {
                     bool on = r.auto_update;
                     if (ImGui::Checkbox("Update by itself", &on)) {
                         a.choice = r.name;
@@ -716,6 +766,26 @@ LoginAction addons_window(AddonsView& a, bool busy, bool* open, bool review_pend
                 if (!r.folder.empty()) {
                     if (r.group == "installed") ImGui::SameLine();
                     if (ImGui::Button("Open folder")) choose(r.name, LoginAction::AddonFolder);
+                }
+                if (r.group == "manual" && r.can_remove) {
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(busy || a.moving);
+                    if (ImGui::Button("Remove")) ImGui::OpenPopup("##remove");
+                    ImGui::EndDisabled();
+                    if (ImGui::BeginPopup("##remove")) {
+                        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+                        ImGui::TextWrapped("%s", r.remove_warning.c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::BeginDisabled(busy || a.moving);
+                        if (ImGui::Button("Delete")) {
+                            choose(addon_row_key(r), LoginAction::AddonRemove);
+                            ImGui::CloseCurrentPopup();
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::SameLine();
+                        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+                        ImGui::EndPopup();
+                    }
                 }
                 if (r.can_start) {
                     ImGui::SameLine();
@@ -1309,7 +1379,10 @@ LoginAction login_screen(LoginView& view) {
     ImGui::PushTextWrapPos(label_w + field_w);
     status_line(view.status, view.busy);
     if (!view.busy)
-        if (LoginAction a = addon_suggestions(view.addons, view.addons.choice); a != LoginAction::None) action = a;
+        if (LoginAction a = addon_suggestions(view.addons, view.addons.choice); a != LoginAction::None) {
+            action = a;
+            if (a == LoginAction::AddonEnabled) view.addons.choice_on = true;
+        }
     ImGui::PopTextWrapPos();
     pad_hints({{platform::PadButton::A, "Select"}, {platform::PadButton::Start, "Login"}});
     keyboard_popup();
@@ -2949,6 +3022,28 @@ InGameActions in_game_overlay(InGameView& view, const ClassColorLookup& class_co
     if (view.show_chat && !chat_replaced()) actions.chat_submit = chat_window(view.chat, &view.show_chat, class_color);
     if (view.dev_windows && view.show_spawns) actions.target_spawn = spawn_list_window(view.spawns, &view.show_spawns);
     return actions;
+}
+
+std::string addon_notes_link(const AddonsView& a, std::string_view key) {
+    std::string link;
+    if (key.empty()) {
+        if (a.offer) link = a.offer->notes;
+    } else {
+        // An installed row before a server's or a hand-made one of the same name (as the Lua side finds rows).
+        const AddonRowView* row = nullptr;
+        for (const AddonRowView& r : a.rows)
+            if (r.name == key && (!row || r.group == "installed")) row = &r;
+        if (row) {
+            link = row->notes;
+        } else {
+            for (const AddonStoreItemView& it : a.store)
+                if (it.source == key) {
+                    link = it.notes;
+                    break;
+                }
+        }
+    }
+    return addon_web_address_ok(link) ? link : std::string();
 }
 
 } // namespace hailstone::ui

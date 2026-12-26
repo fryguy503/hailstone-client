@@ -258,7 +258,6 @@ public:
     // Runs one button through DoHotButton without it being on a bar (the Actions window's buttons).
     void run_button(net::GameConnection& conn, const game::mechanics::Character* ch, const AbilityView& view,
                     const game::HotButton& b);
-    void close_actions() { actions_open_ = false; }
     // The text a hotbutton shows: its label, else the skill / spell / social / menu name.
     std::string button_label(net::GameConnection& conn, const game::HotButton& b) const;
     void toggle_hotbar() { hotbar_open_ = !hotbar_open_; }

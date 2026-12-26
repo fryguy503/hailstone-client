@@ -16,6 +16,7 @@
 #include <imgui_internal.h>
 
 #include "app/ability_bulk.h"
+#include "app/addon_install.h"
 #include "app/box_remote_input.h"
 #include "app/box_stream_link.h"
 #include "app/box_view_input.h"
@@ -806,7 +807,13 @@ void BoxLogin::start_automation() {
         if (!c) return std::nullopt;
         return c->line_of_sight(glm::vec3(a[0], a[1], a[2]), glm::vec3(b[0], b[1], b[2]));
     };
+    const std::filesystem::path data = aenv.data_dir;
     automation_ = std::make_unique<Automation>(std::move(aenv));
+    // As the window does at its start (ClientApp::start_addons), so a box obeys the switches, the dependencies and the
+    // permissions the player accepted. Both calls, in this order: the refresh starts the autoload scripts, which must
+    // not run without their ceilings.
+    automation_->set_addon_ceilings(addon_ceilings(data));
+    automation_->refresh_managed_addons();
     // MQ's /foreground: a window raises itself with the focus; a box has none, so it asks the display to attach to it.
     // It takes no arguments and needs no permission, as the window's.
     automation_->hooks().add_command(plugin::Hooks::kClient, "/foreground",
@@ -1383,6 +1390,7 @@ BoxUi BoxLogin::box_ui(const net::box::UiSetup& u) {
     b.fonts.plate_size = u.plate_size;
     b.fonts.plate_bold = u.plate_bold;
     b.fonts.min_text_points = u.min_text_points;
+    b.fonts.text_scale = u.text_scale;
     b.width = u.width;
     b.height = u.height;
     return b;

@@ -1,5 +1,5 @@
 // What a plugin's code in the UI needs to call each hs function (app/lua_ui_caps.h, docs/plugins.md "What plugin
-// windows may do"). The groups follow plugin/policy.h's capabilities:
+// windows may call"). The groups follow plugin/policy.h's capabilities:
 //   0             reads the game or the UI's state, draws, or changes only how the UI looks (a hover, a scroll)
 //   kCapCommands  changes windows and options as the slash commands of that group do: shows or hides a window,
 //                 an option, a chat window's filters, the hot bars' layout, a spell set's list

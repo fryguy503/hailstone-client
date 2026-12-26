@@ -62,13 +62,11 @@ void ClientApp::receive_chat_bubble(const net::ChatEvent& event) {
 }
 
 bool ClientApp::visible_head(OverlaySight& sight, const game::Spawn& spawn, glm::vec3 head, std::uint64_t time) const {
-    const auto moved = [](glm::vec3 a, glm::vec3 b) { const auto delta = a - b; return glm::dot(delta, delta) > 0.0625f; };
-    if (sight.incarnation != spawn.incarnation || sight.revision != world_collision_revision_ ||
-        time < sight.checked_ms || time - sight.checked_ms >= 100 || moved(sight.camera, camera_.position) || moved(sight.head, head)) {
-        sight = {spawn.incarnation, time, world_collision_revision_, camera_.position, head,
-                 world_line_of_sight(camera_.position, head)};
-    }
-    return sight.visible;
+    return overlay_sight(sight, sight_budget_, spawn.incarnation, world_collision_revision_, time, camera_.position, head,
+                         [&] {
+                             const core::frame_sections::Timed timed("nameplate line of sight");
+                             return world_line_of_sight(camera_.position, head);
+                         });
 }
 
 void ClientApp::draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now) {

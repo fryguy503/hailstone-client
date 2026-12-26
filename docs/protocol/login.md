@@ -228,7 +228,7 @@ A profile matching the endpoint supplies the server's assets and UI; with none, 
 
 - Without `--world`, ticket authentication stops at server select.
 - `--world NAME|ID` asks for exactly one world by case-insensitive full name or decimal login-server world id (a Hailstone option; RoF2 has none). A missing or ambiguous match leaves the list up with a message; no other world is substituted.
-- `--character NAME`, or RoF2's `/name:NAME`, enters that character at character select without a click.
+- `--character NAME`, or RoF2's `/name:NAME`, enters that character without showing character select; a name not on the account shows character select with a message.
 - Normal world admission, locked-server permissions and character checks apply.
 
 #### RoF2 switches

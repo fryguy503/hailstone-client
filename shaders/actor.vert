@@ -6,9 +6,13 @@
 
 #include "actor_view.glsl"
 
+#ifdef HAILSTONE_OPENGL
+#include "actor_bones.glsl"
+#else
 layout(std430, set = 0, binding = 0) readonly buffer Bones {
     mat4 bones[];
 };
+#endif
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
@@ -38,11 +42,13 @@ layout(location = 8) out vec4 v_tangent; // world space (lighting.glsl tangent_f
 const uint kPrevBones = 65536u;
 #endif
 
+#ifndef HAILSTONE_OPENGL
 // A bone, its index held inside the buffer: the device has no robustBufferAccess, so a model whose bone index ran past
 // its palette (the loaders check them) would read past the buffer's end, which some drivers fault on.
 mat4 bone_at(uint i) {
     return bones[min(i, uint(bones.length()) - 1u)];
 }
+#endif
 
 mat4 skin(uint base) {
     mat4 bone = bone_at(base + in_bones.x) * in_weights.x;
@@ -64,6 +70,8 @@ float fog_factor(vec3 p) {
     float x = f * actor_view.fog_color.a;
     return exp(-(x * x));
 }
+
+#include "scene_clip.glsl"
 
 void main() {
     // One bone (WLD, weights 1,0,0,0) or up to four (EQG).
@@ -92,5 +100,5 @@ void main() {
     v_uv2 = in_uv2;
     v_world = world.xyz;
     v_fog = fog_factor(world.xyz);
-    gl_Position = actor_view.view_proj * world;
+    gl_Position = scene_clip(actor_view.view_proj, world);
 }

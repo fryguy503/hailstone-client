@@ -316,6 +316,7 @@ public:
         time_frame_waits_ = on;
         gpu_timing_ = (on || core::profile::connected()) && timestamp_capable();
     }
+    bool gpu_timing() const { return gpu_timing_; }
     bool timestamp_capable() const { return timestamp_period_ns_ > 0.0f && !gpu_queries_failed_; }
     virtual void gpu_mark(const FrameInfo& frame, const char* name);
     // Opens the capture tools' label of the pass whose gpu_mark has the same `name` (render/debug_labels.h), on the
@@ -506,6 +507,10 @@ public:
     // Each memory heap's use and budget as the allocator sees them (VMA's heap budgets), for the performance window.
     using HeapUse = render::HeapUse;
     virtual std::vector<HeapUse> heap_use() const;
+    // heap_use, and the parts /debug_perfdump compares with a renderer module's (rhi::Memory): the sun's and the lamps'
+    // shadow maps, the opaque scene's copies, and what VMA's blocks on the card hold against what lies in them.
+    // Virtual, as heap_use: the engine reaches the Vulkan module's VkContext only through its table.
+    virtual MemoryReport memory_report() const;
     std::uint64_t texture_allowance(bool actors, std::uint64_t resident);
 
     // The pipeline cache every pipeline is made with: read from cache/pipelines.bin when the device is made and
@@ -534,8 +539,6 @@ public:
     VkFormat depth_format() const { return depth_format_; }
     const DeviceCaps& caps() const { return caps_; }
     std::uint32_t texture_limit(VkFormat format, VkImageUsageFlags usage, VkImageCreateFlags flags);
-    // The fallbacks HAILSTONE_GPU_FALLBACKS forces (render/gpu_fallbacks.h); none for a player.
-    const GpuFallbacks& forced_fallbacks() const { return fallbacks_; }
     // What a set holding a bindless texture array adds (DeviceCaps::update_after_bind): to the array's binding, its
     // layout and the pool it comes from. The array's binding also takes VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT.
     VkDescriptorBindingFlags texture_array_binding_flags() const {
@@ -963,9 +966,7 @@ private:
     VkPipelineLayout zone_fog_up_layout_ = VK_NULL_HANDLE;
     VkPipeline zone_fog_up_pipeline_ = VK_NULL_HANDLE;
     Texture zone_fog_texture_;
-    glm::vec4 zone_fog_grid_{0.0f};  // the field's corner, 1 / its size
-    glm::vec2 zone_fog_floor_{0.0f}; // its lowest floor, the floors' range
-    ZoneFogClear zone_fog_clear_;    // how far round a point it has none
+    ZoneFogShape zone_fog_shape_;
     // The bloom passes read through the AO's set layout (one sampler): set 0 the scene, set i + 1 level i.
     std::array<VkDescriptorSet, kBloomLevels + 1> bloom_sets_{};
     VkPipelineLayout bloom_layout_ = VK_NULL_HANDLE;

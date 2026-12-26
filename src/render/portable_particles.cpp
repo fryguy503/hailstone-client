@@ -194,13 +194,14 @@ std::span<const rhi::Texture> PortableParticles::texture_table() {
 }
 
 std::uint32_t PortableParticles::build_stream(const ParticleStreamScene& scene, const game::ParticleSystem& particles,
-                                              ParticleVertex* out, std::vector<ParticleBatch>& batches) {
+                                              const ParticleStreamBuilder::Room& room,
+                                              std::vector<ParticleBatch>& batches) {
     auto& s = *state_;
     // Each definition's look as ParticleRenderer's draw makes it: its frames' slots in the table, skipped where the
     // texture is not up (or is missing, or came past the limit).
     s.names.begin_looks(particles);
     const auto look = [&s](std::size_t definition) -> const ParticleDefinitionLook& { return s.names.look(definition); };
-    return s.builder.build(scene, particles, look, out, batches);
+    return s.builder.build(scene, particles, look, room, batches);
 }
 
 void PortableParticles::append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,

@@ -24,7 +24,7 @@
 // the probe runs whenever the actor moved, and first on creation), the
 // starting level (here 1), and the EQG terrain path (0x100a3e30), which reads
 // the terrain's light at the hit point instead (here the hit triangle's
-// vertex alpha, as for WLD zones). docs/unknowns.md, "Light level".
+// vertex alpha, as for WLD zones). docs/unknowns.md, "Lighting".
 
 #include <cstdint>
 

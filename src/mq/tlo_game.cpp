@@ -1091,7 +1091,13 @@ void register_spell() {
     m("Skill", [](const Context&, const game::SpellData& s, std::string_view) { return V::integer(s.skill); });
     m("SpellIcon", [](const Context&, const game::SpellData& s, std::string_view) { return V::integer(s.spell_icon); });
     m("GemIcon", [](const Context&, const game::SpellData& s, std::string_view) { return V::integer(s.gem_icon); });
-    m("Category", [](const Context&, const game::SpellData& s, std::string_view) { return V::integer(s.category); });
+    // MQ's Category is the name (dbstr type 5), CategoryID the number; E3 groups its catalog by the name and checks
+    // "Heals" and "Disciplines".
+    m("Category", [](const Context& c, const game::SpellData& s, std::string_view) {
+        std::string d = c.conn && s.category > 0 ? c.conn->strings().db_string(static_cast<std::uint32_t>(s.category), 5)
+                                                 : std::string();
+        return V::string(d.empty() ? "Unknown" : d);
+    });
 
     Type& b = const_cast<Type&>(*g.buff);
     b.parent = g.spell;

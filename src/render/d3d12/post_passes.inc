@@ -41,6 +41,13 @@ void Renderer::prepare_post(const Frame& frame) {
         if (frame.msaa > 1) ensure(DepthCopyMs);
         ensure(Final);
         target(ReverseZ, width_, height_, DXGI_FORMAT_R32_FLOAT);
+        if (render::sun_shafts_run(post.sun[2])) {
+            const UINT across = render::shafts_side(width_), down = render::shafts_side(height_);
+            ensure(CoverPass);
+            ensure(ShaftsPass);
+            target(SkyCover, across, down, DXGI_FORMAT_R8_UNORM);
+            target(Shafts, across, down, DXGI_FORMAT_R16_FLOAT);
+        }
         if (post.flags & kAo) {
             ensure(Ambient);
             if (post.flags & kAoHalf)
@@ -174,6 +181,19 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         gpu_mark("bloom");
     }
 
+    Srv shafts = null_color_;
+    if (native && render::sun_shafts_run(p.sun[2])) {
+        // As VkContext::draw_sun_shafts.
+        const UINT across = render::shafts_side(width_), down = render::shafts_side(height_);
+        const std::array<float, 4> sun{p.sun[0], p.sun[1], static_cast<float>(width_) / static_cast<float>(height_), 0};
+        filters_.draw(cmd, CoverPass, draw_to(SkyCover, true), across, down, sun, images[ReverseZ].sample);
+        draw_to(SkyCover, false);
+        filters_.draw(cmd, ShaftsPass, draw_to(Shafts, true), across, down, sun, images[SkyCover].sample);
+        draw_to(Shafts, false);
+        shafts = images[Shafts].sample;
+        gpu_mark("sun shafts");
+    }
+
     const auto output = plan_.intermediate() ? draw_to(Graded, true) : slot.view;
     const auto bloom = plan_.bloom ? images[Bloom0].sample : null_color_;
     const D3D12_VIEWPORT view{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
@@ -185,7 +205,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         std::array<UINT, 32> push{};
         static_assert(offsetof(PostParams, ao) == sizeof(push));
         std::memcpy(push.data(), &post, sizeof(push));
-        filters_.draw(cmd, Final, output, w, h, push, lit, occlusion, images[ReverseZ].sample, bloom);
+        filters_.draw(cmd, Final, output, w, h, push, lit, occlusion, images[ReverseZ].sample, bloom, shafts);
         cmd->SetGraphicsRootSignature(pipelines_.root.Get());
     } else {
         // Model previews and direct API clients without a depth projection
@@ -202,8 +222,7 @@ void Renderer::finish_scene(const Frame& frame, const Slot& slot, UINT samples, 
         cmd->SetPipelineState(samples > 1 ? pipelines_.ms_post.Get() : pipelines_.post.Get());
         cmd->DrawInstanced(3, 1, 0, 0);
     }
-    // The modern post pass marches the sun shafts and the zone's fog over the full-size depth (HAILSTONE_SHAFT_MARCH).
-    gpu_mark("post (sun shafts, fog, grade)");
+    gpu_mark("post (fog, grade)");
     if (!plan_.intermediate()) return;
     draw_to(Graded, false);
     auto source = images[Graded].sample;

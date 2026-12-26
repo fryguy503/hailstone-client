@@ -176,8 +176,6 @@ public:
     // the pattern's TransitionTime.
     void set_weather(std::string_view name, float seconds);
     std::string weather_name() const;
-    const WeatherPattern* current_pattern() const { return current_; }
-    const WeatherPattern* previous_pattern() const { return previous_; }
     float transition_remaining() const { return remaining_; }
 
     // vtable +0x48 SetTimeOfDay(f); +0x44; +0x4c IsNight.

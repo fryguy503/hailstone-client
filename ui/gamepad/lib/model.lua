@@ -1,7 +1,7 @@
 -- A stock window's children as this pack's widgets, for the windows the pack draws over a C++ window model (the
 -- adventure, journal, help windows ...): each widget asks the original child what it shows
 -- (hs.WindowText, hs.ChildState, hs.ListInfo / hs.ListRow, hs.ComboInfo) and hands the pad's presses and the mouse's
--- clicks to it (hs.ClickChild, hs.ListClick, hs.ComboSelect), as the classic pack's lib/sidl.lua does for the stock
+-- clicks to it (hs.ClickChild, hs.ListClick, hs.ComboSelect), as the removed Classic UI did for the stock
 -- layouts, so what happens is the game's.
 --
 --   local M = dofile("lib/model.lua")

@@ -10,7 +10,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kVersion = 33; // raised when a table or struct here changes shape
+inline constexpr std::uint32_t kVersion = 40; // raised when a table or struct here changes shape
 inline constexpr const char* kSymbol = "hailstone_draws";
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
@@ -72,6 +72,9 @@ struct Draw {
 struct CloudParams {
     float inverse_view_proj[16], last_view_proj[16];
     float to_light[4], light[4], ambient[4], params[4], wind[4];
+    // x, y the cloud image's size, z the cloud shadow map's side (0: none); w 1 where the frame may march the clouds
+    // only where sky shows (render::cloud_mask_usable but the zone's pre-pass, which the module asks of its depth
+    // runs): over the zone's depth pre-pass, as Vulkan's (shaders/cloud_mask.comp). clouds.comp reads x..z.
     std::int32_t extent[4];
     // AtmospherePush after its inverse matrix. Positive to_sun.w selects
     // the atmospheric sky even if volumetric clouds are switched off.
@@ -99,6 +102,17 @@ struct LampCopy {
 // Ordered passes over Frame::draws. Shadow and reflection are optional prefixes.
 // The rest is the HDR scene up to the first Overlay, then display-space UI.
 // All sampled targets have a top-left UV origin in the shared shader.
+// The fog bank past an outdoor zone's edge (render/zone_fog.h), over the scene before the post passes read it: a pass
+// at half its size with zone_fog.frag over the scene's depth (reverse Z) and the field, then zone_fog_up.frag's blend
+// (the source added, the scene times its alpha). A module may leave it out.
+struct ZoneFog {
+    const std::uint32_t* field = nullptr; // width x height RGBA8 (R in the low byte), borrowed until submit returns
+    std::uint32_t width = 0, height = 0;
+    std::uint64_t revision = 0; // another number when the field changes, never 0
+    float march[8][4]{};        // zone_fog.frag's push block (render::ZoneFogPush), rows running down the screen
+    float over[4]{};            // zone_fog_up.frag's
+};
+
 struct Effects {
     // [10..13] splits, texel sizes, view direction and biases. [52..63] are
     // three affine rows per cascade. shadow_size spans the 2x2 atlas.
@@ -122,6 +136,18 @@ struct Effects {
     static constexpr std::uint32_t kMaxLampCopies = 8;
     LampCopy lamp_copies[kMaxLampCopies]{};
     std::uint32_t lamp_copy_count = 0;
+    // What the zone in play needs no longer (kLetGo*, render/sun_shadow_need.h module_let_go), set by the host while
+    // the loading screen covers a zone change: the sun's atlas where the zone has neither a sun nor water, the copy of
+    // the opaque colour (the water's) where it has no water. The module lets each go once, waiting for the GPU, unless
+    // the frame still uses it, and makes it again when a frame needs it; 0 keeps both, as before.
+    std::uint32_t let_go = 0;
+    // While the loading screen covers a zone change, what later frames of the zone may draw that this one need not
+    // (kWarm*, render/sun_shadow_need.h module_warm), so the module makes it now rather than in a frame of play: the
+    // reflection's targets and pipelines where the zone has water to mirror; the sun's atlas (`warm_shadow_size` a
+    // side, 2 x 2 tiles as shadow_size) and its casters' pipelines where the zone needs it; the lamps' shadow
+    // pipelines; the zone light pass's target and pipelines. Each is made once and kept, as a frame that drew it
+    // would. 0: nothing made ahead.
+    std::uint32_t warm = 0, warm_shadow_size = 0;
     // Optional post passes. A backend without temporal support must ignore
     // jitter as well, so the draw list itself always remains unjittered.
     std::uint32_t smaa = 0; // 0 off, 1 low .. 4 ultra
@@ -132,7 +158,11 @@ struct Effects {
     CloudParams clouds{};
     const float* skyline = nullptr; // Optional atmosphere horizon data borrowed until submit returns.
     PostParams post{};
+    const ZoneFog* zone_fog = nullptr; // optional, borrowed until submit returns
 };
+
+inline constexpr std::uint32_t kLetGoSunAtlas = 1, kLetGoWaterCopy = 2;
+inline constexpr std::uint32_t kWarmReflection = 1, kWarmSunAtlas = 2, kWarmLampShadows = 4, kWarmZoneLight = 8;
 
 // The rings on the ground under the target, the raid's assist targets and the isometric markers
 // (render/target_ring.h), drawn by the module with target_ring.vert and target_ring.frag. Like the Vulkan
@@ -456,6 +486,8 @@ struct ParticleStream {
 struct Particles {
     static constexpr std::uint32_t kVertexBytes = 72; // render::ParticleVertex
     static constexpr std::uint32_t kMaxStreams = 8, kMaxTextures = 4096, kMaxVertices = 8 * 6 * 20000;
+    // Where a buffer of the vertices starts (grown_vertices).
+    static constexpr std::uint32_t kFirstVertices = 6 * 1024;
     const void* vertices = nullptr; // every stream's, kVertexBytes each; a vertex's texture (bytes 36..39) names a slot
     std::uint32_t vertex_count = 0; // of `textures` in its low 28 bits
     const ParticleRun* runs = nullptr;
@@ -466,6 +498,16 @@ struct Particles {
     std::uint32_t stream_count = 0;
 };
 static_assert(std::is_trivially_copyable_v<Particles>);
+// What a buffer of `capacity` particle vertices grows to for `needed`: itself when it is enough, else doubled from
+// Particles::kFirstVertices on, at most `most`. Both renderers' particle buffers grow so: Vulkan's for a stream
+// (render/particle_build.h grown_particle_vertices), and the host's and a module's for a frame's streams, up to
+// Particles::kMaxVertices.
+constexpr std::uint32_t grown_vertices(std::uint32_t capacity, std::uint32_t needed, std::uint32_t most) {
+    if (capacity >= needed) return capacity;
+    std::uint32_t grown = capacity > Particles::kFirstVertices ? capacity : Particles::kFirstVertices;
+    while (grown < needed && grown < most) grown = grown * 2 < most ? grown * 2 : most;
+    return grown;
+}
 
 // The HUD kept as an image between its repaints, by a module with kCachesHud (as the Vulkan renderer's VkContext
 // hud cache; app/hud_refresh.h decides when it repaints). Repaint: Frame::draws[first, first + count), overlays all,
@@ -494,9 +536,21 @@ struct FrameDump {
 // submit returns, with those of the last frame the GPU finished that was timed: each pass the GPU time since the one
 // before it, in the order drawn (the first holds the frame's start and uploads), named as the Vulkan renderer's
 // gpu_mark sections where the work is the same. `serial` changes with each frame read back; `count` 0 until one is.
+// `cpu_ms`: the submitting thread's time recording each pass for that frame, between the same marks (the first from
+// the recording's start, the last to the lists' execution): where "module record" (kTimingRecord) goes.
 struct GpuPasses {
     static constexpr std::uint32_t kMax = 64, kNameBytes = 48; // a frame with every pass takes about 40
     std::uint64_t serial = 0;
+    std::uint32_t count = 0;
+    char names[kMax][kNameBytes]{}; // each ends with a zero
+    float ms[kMax]{};
+    float cpu_ms[kMax]{};
+};
+
+// Optional (with GpuPasses): the parts of this submit's prepare (kTimingPrepare), each named and in milliseconds, in the
+// order they ran, written by the module before submit returns: where "module prepare" goes.
+struct PrepareSteps {
+    static constexpr std::uint32_t kMax = 16, kNameBytes = 24;
     std::uint32_t count = 0;
     char names[kMax][kNameBytes]{}; // each ends with a zero
     float ms[kMax]{};
@@ -546,6 +600,7 @@ struct Frame {
     GpuPasses* gpu_passes = nullptr; // optional (GpuPasses), written by the module
     std::uint32_t skip = 0;          // kSkip* (/debug_gpu_skip): passes left out, to compare power; 0 for players
     LampRead* lamp_read = nullptr;   // optional (LampRead), written by the module
+    PrepareSteps* prepare_steps = nullptr; // optional (PrepareSteps), written by the module
 };
 // Frame::skip's passes (temporary, for finding what costs the GPU's power): the characters in the scene, in the sun's
 // shadows and in the reflection; the sky's atmosphere and its clouds' march; the zone's, objects', flora's and
@@ -560,6 +615,25 @@ inline constexpr std::uint32_t kSkipActors = 1, kSkipActorShadows = 2, kSkipActo
 // the first): what a frame-rate overlay times.
 inline constexpr std::uint32_t kTimingWait = 0, kTimingPrepare = 1, kTimingRecord = 2, kTimingPresent = 3,
                                kTimingGpu = 4, kTimingRefreshes = 5, kTimingInterval = 6, kTimings = 7;
+
+// What a device holds (Device::memory), filled by the module. `heaps`: the process's use of the card's memory and of
+// the system memory the card reads, and how much it may use, as the driver reports them (`from_driver` 1; 0: the
+// module's own count, `budget` 0 where it knows none); `allocated` and `allocations` what the module's own heaps and
+// resources hold in it (0 where it does not count them). `items`: named parts of what it holds, in bytes, as the
+// module names them ("sun shadow atlas", "texture heaps reserved"), each name ending with a zero.
+struct Memory {
+    static constexpr std::uint32_t kMaxHeaps = 2, kMaxItems = 24, kNameBytes = 40;
+    struct Heap {
+        std::uint32_t device_local = 0; // 1: on the card
+        std::uint32_t allocations = 0;
+        std::uint64_t usage = 0, budget = 0, allocated = 0;
+    };
+    std::uint32_t from_driver = 0;
+    std::uint32_t heap_count = 0, item_count = 0;
+    Heap heaps[kMaxHeaps]{};
+    char names[kMaxItems][kNameBytes]{};
+    std::uint64_t bytes[kMaxItems]{};
+};
 
 // Uploads copy the supplied bytes before returning. A zero handle reports failure.
 // On device loss set Error::status to DeviceLost so the host can replay live uploads.
@@ -591,6 +665,12 @@ struct Device {
     void (*wait_frame)(void*) = nullptr;
     // What this device can do beyond what every one does (kShadesCoarse), set when it is made.
     std::uint32_t abilities = 0;
+    // Optional: what the device holds now (Memory), for the host's performance window and /debug_perfdump. Any
+    // time outside submit, on the thread that calls it.
+    void (*memory)(void*, Memory&) = nullptr;
+    // The largest sun atlas it takes (Effects::shadow_size, 2 x 2 cascades), set when it is made; 0: 4096, every
+    // module's before.
+    std::uint32_t shadow_atlas_max = 0;
 };
 // The device sets a draw's shading rate (Direct3D 12's variable-rate shading, tier 1), 2 x 1 and 2 x 2: the host may
 // give it the zone's light pass (Zone::light).
@@ -627,6 +707,18 @@ inline constexpr std::uint32_t kKeepsShadows = 8;
 // The module keeps a shadow map for the zone's lights and draws the zone's casters into it (Effects::lamp_size,
 // Zone::lamp_faces); the zone's, characters' and objects' shaders read it.
 inline constexpr std::uint32_t kDrawsLampShadows = 64;
+// The module draws a name plate's text (an Overlay draw with light[15] kPlateSurface) testing each pixel against the
+// scene's depth, as the Vulkan renderer's name plates (app/nameplate_layer.h, shaders/plate_depth.frag): hidden
+// wherever the scene is nearer. Without it the host decides each plate's sight itself and gives plain overlays.
+inline constexpr std::uint32_t kDepthTestsPlates = 256;
+// A name plate's text (with kDepthTestsPlates), in Draw::light, which [0..11] is plate_depth.frag's Plate block as
+// it is: [0..3] the 3D view in the target's pixels (x, y, width, height), which the scene's depth covers; [4..5] its
+// depth terms, a scene depth d (conventional, 1 far) at view depth [5] / (1 - d + [4]); [6] the plate's view depth and
+// [7] how far it may lie behind a surface; [8] the alpha of its text where the scene is nearer (0: not drawn).
+inline constexpr float kPlateSurface = 40.0f;
+// The module's zone shaders read the ground's detail layers (Zone::ground_layers) themselves. Without it the host builds
+// the layers it shows as draws and gives the module no ground_layers.
+inline constexpr std::uint32_t kReadsGroundLayers = 128;
 using Entry = const Backend* (*)() noexcept;
 static_assert(std::is_standard_layout_v<Backend> && std::is_standard_layout_v<Device>);
 static_assert(std::is_trivially_copyable_v<Frame> && std::is_trivially_copyable_v<Draw>);

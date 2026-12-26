@@ -13,6 +13,7 @@
 
 #include <glm/glm.hpp>
 
+#include "core/frame_sections.h"
 #include "game/coords.h"
 #include "game/animated_objects.h"
 #include "game/collision.h"
@@ -27,8 +28,17 @@ bool world_geometry_line_of_sight(const game::CollisionMesh* mesh, const game::A
     std::function<bool(const glm::vec3&)> ignore_hit;
     if (reveal && (reveal->origin.w > 0.0f || reveal->roof.w > 0.0f))
         ignore_hit = [reveal](const glm::vec3& hit) { return game::iso_reveal_hides(*reveal, hit); };
-    return (!mesh || mesh->line_of_sight(from, to, ignore_hit)) && object_sight(from, to, ignore_hit) &&
-           (!animated || !animated->blocks(from, to, ignore_hit));
+    // Each part its own frame section, to see which costs (the name plates ask a crowd's worth with a module).
+    {
+        const core::frame_sections::Timed timed("line of sight: zone");
+        if (mesh && !mesh->line_of_sight(from, to, ignore_hit)) return false;
+    }
+    {
+        const core::frame_sections::Timed timed("line of sight: objects and doors");
+        if (!object_sight(from, to, ignore_hit)) return false;
+    }
+    const core::frame_sections::Timed timed("line of sight: moving parts");
+    return !animated || !animated->blocks(from, to, ignore_hit);
 }
 
 // A visual surface query includes static props and the same current moving geometry as the scene.

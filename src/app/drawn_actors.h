@@ -17,6 +17,7 @@
 #include "app/actor_emitters.h"
 #include "app/actor_glows.h"
 #include "render/actor_model.h"
+#include "render/rain_bodies.h"
 
 namespace hailstone::game { struct Spawn; struct WorldState; }
 namespace hailstone::render { class ActorRenderer; class PortableActors; }
@@ -108,5 +109,10 @@ private:
 void collect_effect_actors(const game::WorldState& world, const DrawnActors& actors,
                            const std::function<bool(std::uint32_t id)>& in_view,
                            std::vector<ActorEmitters::Actor>& emitters, std::vector<ActorEmitters::Actor>& glows);
+
+// The drawn characters near `camera` that the modern look's rain and snow end at; `hidden` (the player's own body in
+// first person) is left out.
+void collect_rain_bodies(const game::WorldState& world, const DrawnActors& actors, const glm::vec3& camera,
+                         std::uint32_t hidden, render::RainBodies& bodies);
 
 } // namespace hailstone::app

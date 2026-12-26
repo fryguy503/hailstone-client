@@ -129,7 +129,6 @@ public:
     bool enabled(MapFilter filter) const;
     bool requirements_met(MapFilter filter) const;
     const MapFilterState& state(MapFilter filter) const;
-    std::optional<std::reference_wrapper<const MapFilterState>> find_state(MapFilter filter) const;
 
     void set_enabled(MapFilter filter, bool enabled);
     void set_radius(MapFilter filter, float radius);

@@ -7,6 +7,42 @@
 #define LAMP_GRID_CAMERA pc.camera_pos.xyz
 #endif
 // The zone's lights for the modern lighting, per pixel (render/light_grid.h, ZoneRenderer::build).
+struct LampConstantsGpu {
+    vec4 zone; // the zone's lamp loop: rgb the linear colour (baked_to_linear), a the flicker (lamp_flicker)
+    vec4 lit;  // local_lamps: rgb modern_light_linear of the colour x vision.w, a the radius squared (0 none)
+};
+
+#ifdef HAILSTONE_OPENGL
+// OpenGL 3.3 has no storage buffers: the module holds the same bytes in two textures of uvec4 texels, 2048 across.
+// zone_grid: the lights (with their header), the cells and the cells' light numbers, each from its own texel
+// (zone_at.xyz). zone_frame, made anew each frame: the lamp constants from texel 0, the motion rows (zone_at.w) and
+// the lamp shadow entries (lamp_shadows_at).
+uniform highp usampler2D zone_grid;
+uniform highp usampler2D zone_frame;
+uniform uvec4 zone_at;
+uniform uint lamp_shadows_at;
+uvec4 zone_texel(highp usampler2D map, uint n) { return texelFetch(map, ivec2(int(n & 2047u), int(n >> 11u)), 0); }
+#define LAMP_GRID uintBitsToFloat(zone_texel(zone_grid, zone_at.x))
+#define LAMP_DIMS zone_texel(zone_grid, zone_at.x + 1u)
+PointLightGpu lamp_light(uint i) {
+    return PointLightGpu(uintBitsToFloat(zone_texel(zone_grid, zone_at.x + 2u + i * 2u)),
+                         uintBitsToFloat(zone_texel(zone_grid, zone_at.x + 3u + i * 2u)));
+}
+#define LAMP_LIGHT(i) lamp_light(i)
+uvec2 light_cell(uint i) {
+    uvec4 t = zone_texel(zone_grid, zone_at.y + (i >> 1u));
+    return (i & 1u) == 0u ? t.xy : t.zw;
+}
+#define LIGHT_CELL(i) light_cell(i)
+#define LIGHT_INDEX(i) zone_texel(zone_grid, zone_at.z + ((i) >> 2u))[int((i) & 3u)]
+#define LAMP_SHADOW(i) int(zone_texel(zone_frame, lamp_shadows_at + (uint(i) >> 2u))[int(uint(i) & 3u)])
+#define SCENE_LIGHT_CONSTANT(i) uintBitsToFloat(zone_texel(zone_frame, uint(i)))
+LampConstantsGpu lamp_constant(uint i) {
+    uint at = uint(kMaxSceneLights) + i * 2u;
+    return LampConstantsGpu(uintBitsToFloat(zone_texel(zone_frame, at)), uintBitsToFloat(zone_texel(zone_frame, at + 1u)));
+}
+#define LAMP_CONSTANT(i) lamp_constant(i)
+#else
 layout(std430, set = LAMP_GRID_SET, binding = 1) readonly buffer ZoneLights {
     vec4 grid;  // origin x, y, 1 / cell size
     uvec4 dims; // cells across, cells down, light count
@@ -20,14 +56,19 @@ layout(std430, set = LAMP_GRID_SET, binding = 5) readonly buffer LampShadows { i
 // This frame's constants of each light, worked out once per light on the GPU with the same expressions as the pixels
 // used (zone_lamps.comp), so no pixel repeats them: each scene light's linear colour (modern_light_linear), and each
 // zone light's (LampConstantsGpu).
-struct LampConstantsGpu {
-    vec4 zone; // the zone's lamp loop: rgb the linear colour (baked_to_linear), a the flicker (lamp_flicker)
-    vec4 lit;  // local_lamps: rgb modern_light_linear of the colour x vision.w, a the radius squared (0 none)
-};
 layout(std430, set = LAMP_GRID_SET, binding = 6) readonly buffer LampConstants {
     vec4 scene_lights[kMaxSceneLights]; // rgb
     LampConstantsGpu lamps[];
 } lamp_constants;
+#define LAMP_GRID zone_lights.grid
+#define LAMP_DIMS zone_lights.dims
+#define LAMP_LIGHT(i) zone_lights.lights[i]
+#define LIGHT_CELL(i) light_cells.cells[i]
+#define LIGHT_INDEX(i) light_indices.indices[i]
+#define LAMP_SHADOW(i) lamp_shadows.entries[i]
+#define SCENE_LIGHT_CONSTANT(i) lamp_constants.scene_lights[i]
+#define LAMP_CONSTANT(i) lamp_constants.lamps[i]
+#endif
 
 // Scene light `l` (number `i`) into the sums as add_modern_scene_light adds it, with this frame's linear colour
 // (zone_lamps.comp). Only where the zone's light grid is bound: ZoneRenderer::share_light_grid filled it this frame,
@@ -38,7 +79,7 @@ void add_prepared_scene_light(inout vec3 light, inout vec3 carried_sum, inout ve
     float dist2;
     float lambert = scene_light_facing(l, reach, p, sn, wrap, dist2);
     if (lambert <= 0.0) return;
-    vec3 c = modern_light_pooled(lamp_constants.scene_lights[i].rgb, dist2, l.position_radius.w, lambert);
+    vec3 c = modern_light_pooled(SCENE_LIGHT_CONSTANT(i).rgb, dist2, l.position_radius.w, lambert);
     add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, c, map, params, shadow_p, shadow_n);
 }
 
@@ -51,22 +92,22 @@ void add_prepared_scene_light(inout vec3 light, inout vec3 carried_sum, inout ve
     if (dist2 >= reach) return;
     lambert = mix(lambert, 1.0, even);
     if (lambert <= 0.0) return;
-    vec3 c = modern_light_pooled(lamp_constants.scene_lights[i].rgb, dist2, l.position_radius.w, lambert);
+    vec3 c = modern_light_pooled(SCENE_LIGHT_CONSTANT(i).rgb, dist2, l.position_radius.w, lambert);
     add_shadowed_scene_light(light, carried_sum, carried_top, carried, i, l, c, map, params, shadow_p, shadow_n);
 }
 
 uvec2 lamp_cell(vec3 p) {
-    uvec4 dims = zone_lights.dims;
+    uvec4 dims = LAMP_DIMS;
     if (dims.x == 0u) return uvec2(0u);
-    ivec2 c = ivec2(floor((p.xy - zone_lights.grid.xy) * zone_lights.grid.z));
+    ivec2 c = ivec2(floor((p.xy - LAMP_GRID.xy) * LAMP_GRID.z));
     if (c.x < 0 || c.y < 0 || c.x >= int(dims.x) || c.y >= int(dims.y)) return uvec2(0u);
-    uvec2 cell = light_cells.cells[uint(c.y) * dims.x + uint(c.x)];
+    uvec2 cell = LIGHT_CELL(uint(c.y) * dims.x + uint(c.x));
     if (cell.y == 0x80000000u) { // kLightSubgrid in light_grid.h
-        vec2 z = uintBitsToFloat(light_cells.cells[cell.x]);
-        vec2 local = (p.xy - zone_lights.grid.xy) * zone_lights.grid.z - vec2(c);
+        vec2 z = uintBitsToFloat(LIGHT_CELL(cell.x));
+        vec2 local = (p.xy - LAMP_GRID.xy) * LAMP_GRID.z - vec2(c);
         uvec2 xy = uvec2(clamp(local * 4.0, 0.0, 3.0));
         uint layer = uint(clamp((p.z - z.x) * z.y, 0.0, 7.0));
-        cell = light_cells.cells[cell.x + 1u + layer * 16u + xy.y * 4u + xy.x];
+        cell = LIGHT_CELL(cell.x + 1u + layer * 16u + xy.y * 4u + xy.x);
     }
     return cell;
 }
@@ -78,21 +119,21 @@ vec3 local_lamps(vec3 p, vec3 normal, vec3 surface, float wrap) {
     if (lighting.vision.w <= 0.0) return light;
     uvec2 cell = lamp_cell(p);
     for (uint i = 0u; i < cell.y; ++i) {
-        uint index = light_indices.indices[cell.x + i];
-        PointLightGpu lamp = zone_lights.lights[index];
+        uint index = LIGHT_INDEX(cell.x + i);
+        PointLightGpu lamp = LAMP_LIGHT(index);
         vec3 delta = lamp.position_radius.xyz - LAMP_GRID_CAMERA;
         float reach = lighting.carried.z + lamp.position_radius.w;
         if (dot(delta, delta) > reach * reach) continue;
         // point_light_modern of the lamp at vision.w of its colour, with this frame's linear colour and squared
         // radius (zone_lamps.comp). Facing away it adds nothing; a colour that came out 0 all the same adds 0.
-        vec4 lit = lamp_constants.lamps[index].lit;
+        vec4 lit = LAMP_CONSTANT(index).lit;
         vec3 d = lamp.position_radius.xyz - p;
         float dist2 = dot(d, d);
         if (dist2 >= lit.a) continue;
         float lambert = modern_light_facing(d, dist2, surface, wrap);
         if (lambert <= 0.0) continue;
         vec3 rgb = modern_light_pooled(lit.rgb, dist2, lamp.position_radius.w, lambert);
-        int slot = lamp_shadows.entries[index];
+        int slot = LAMP_SHADOW(index);
         light += rgb * point_shadow_at(point_map, lighting.point_shadow_params, slot, lamp.position_radius, p, normal);
     }
     return light;

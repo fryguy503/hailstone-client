@@ -26,11 +26,13 @@ struct RequiredAddonCandidate {
     bool startable = true; // a script: where the script loader looks for it (required_script_found)
     plugin::Consent consent = plugin::Consent::Unasked;
     std::string version{}; // the installed manifest version; checked only against a minimum version
+    bool switched_off = false; // the player switched it off in Add-ons
 };
 
 struct AddonRequirementProblem {
     std::string identity;
     std::string message;
+    std::string switched_off{}; // the installed add-on's name, when all it lacks is the player's switch
 };
 
 // Whether the script loader finds the installed script add-on `name` to start it. ScriptHost looks a script up by
@@ -56,6 +58,8 @@ void apply_ui_addon_policy(std::vector<ui::UiPack>& packs, const plugin::Rules* 
 // Required offers ignore optional-suggestion preferences and dismissals, retaining an index entry's name/key.
 std::vector<AddonSuggestion> required_addon_suggestions(
     const std::vector<AddonRequirementProblem>& problems, const AddonIndex* index);
+// The sentence a required offer says on the login screen (the add-on's name, else its source; switched off says so).
+std::string required_suggestion_text(const AddonSuggestion& s);
 
 // Opens the local review panel and prefills a required source. Fetching its manifest still needs the player's
 // Review action, just like any other add-on link; presenting a failed login never contacts that repository.

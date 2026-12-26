@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 
+#include "core/addon_switch.h"
 #include "core/frame_sections.h"
 #include "platform/credentials.h"
 #include "ui_pack_session.h"
@@ -1079,6 +1080,14 @@ end
                                  "assert(not hs.UI.pregame.LoginDo('addonSuggestLater', 'owner/servplug')); "
                                  "assert(not hs.UI.pregame.LoginDo('addonSuggestNever', 'owner/servplug')); "
                                  "assert(hs.UI.pregame.LoginDo('addonSuggestLook', 'owner/servplug'))") == LUA_OK);
+            // Installed but switched off: the same card offers the switch instead of the install card.
+            login.addons.suggestions.front().switch_on = "servplug";
+            s.frames(2);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            REQUIRE(luaL_dostring(s.lua.state(),
+                                  "assert(hs.UI.pregame.LoginScreen().addons.suggestions[1].switchOn == 'servplug')") ==
+                    LUA_OK);
+            login.addons.suggestions.front().switch_on.clear();
             login.addons = {};
             s.frames(2);
             ui::new_profile(login);
@@ -1894,6 +1903,101 @@ clickPack = true
     }
 }
 
+TEST_CASE("UI packs: the login screen's More options pick the character select scene (hs.Option select_scene)") {
+    for (const char* pack : {"modern", "gamepad"}) {
+        INFO(pack);
+        fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / pack;
+        hailstone::test::ScratchDir dir_scratch("ui_pack_login_select_scene_test");
+        fs::path dir = dir_scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(src, dir / pack, fs::copy_options::recursive);
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+        {
+            Session s(dir, pack);
+            s.host.in_game = s.host.ui_ready = false;
+            REQUIRE(luaL_dostring(s.lua.state(), "hs.InGame = function() return false end") == LUA_OK);
+            // A new server (no saved accounts, so the gamepad pack's More page has no box set list above).
+            ui::LoginView login;
+            login.servers_dir = dir / "servers";
+            login.ui_packs = {{"modern", "Modern", "", "mouse", false, {}}, {"gamepad", "Gamepad", "", "gamepad", false, {}}};
+            login.ui = login.default_ui = pack;
+            login.game_folders = {{"/games/rof2", false, true}};
+            s.host.login = &login;
+            int chosen = 0; // Hailstone's
+            bool asked = false;
+            std::vector<int> set;
+            s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+                if (o != "select_scene") return std::nullopt;
+                asked = true;
+                return chosen;
+            };
+            s.host.option_choices = [](std::string_view o) {
+                return o == "select_scene" ? std::vector<std::string>{"Hailstone", "classic", "default"} : std::vector<std::string>{};
+            };
+            s.host.set_option = [&](std::string_view o, int v) {
+                if (o != "select_scene") return;
+                set.push_back(v);
+                chosen = v;
+            };
+            lua_State* L = s.lua.state();
+            // More options open from the first frame; a click on the scene "classic": the modern pack's list entry,
+            // the gamepad pack's field and then the second row of its list.
+            REQUIRE(luaL_dostring(L, R"lua(
+ui.SetSetting('test.login', 'more')
+clickPack, rows = false, 0
+local selectable, invisible = ui.Selectable, ui.InvisibleButton
+ui.Selectable = function(label, ...)
+  local hit = selectable(label, ...)
+  return hit or (clickPack and label == "classic")
+end
+ui.InvisibleButton = function(id, ...)
+  local hit = invisible(id, ...)
+  if not clickPack then return hit end
+  if id == "##selectscene" then return true end
+  if id == "##row" then
+    rows = rows + 1
+    return hit or rows == 2
+  end
+  return hit
+end
+)lua") == LUA_OK);
+            s.frames(3);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+            CHECK(asked);
+            CHECK(set.empty());
+            if (std::string(pack) == "modern") {
+                // the list drawn as an open combo would draw it (its entries in the row itself: no popup to end)
+                REQUIRE(luaL_dostring(L, R"lua(
+local begin, finish, faked = ui.BeginCombo, ui.EndCombo, false
+ui.BeginCombo = function(id, ...)
+  if id == "##select_scene" and clickPack then faked = true; return true end
+  return begin(id, ...)
+end
+ui.EndCombo = function()
+  if faked then faked = false; return end
+  return finish()
+end
+clickPack = true
+)lua") == LUA_OK);
+                s.frames(1);
+            } else {
+                REQUIRE(luaL_dostring(L, "clickPack = true") == LUA_OK);
+                s.frames(1); // the field opens the list
+                REQUIRE(luaL_dostring(L, "rows = 0") == LUA_OK);
+                s.frames(1); // its second row
+            }
+            REQUIRE(luaL_dostring(L, "clickPack = false") == LUA_OK);
+            CHECK(set == std::vector<int>{1});
+            CHECK(chosen == 1);
+            s.frames(2);
+            CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        }
+        ImGui::DestroyContext(ctx);
+    }
+}
+
 TEST_CASE("UI packs: the login screen's settings change the display mode and resolution (hs.Option window_mode)") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(pack);
@@ -2185,13 +2289,20 @@ TEST_CASE("UI packs (modern): an add-on's Remove asks, and its answer removes th
         Session s(dir, "modern");
         s.host.in_game = s.host.ui_ready = false;
         lua_State* L = s.lua.state();
-        // Every row unfolded; a button labelled `press` reports a click at its `press_at`th drawing in a frame; the
-        // texts drawn are kept.
+        // The pane shows the picked row's Remove only, so each row is picked first (its ui.Selectable "##row"). A
+        // button or row labelled `press` reports a click at its `press_at`th drawing in a frame; the texts drawn are kept.
         REQUIRE(luaL_dostring(L, R"(
             hs.InGame = function() return false end
             press, press_at, seen, texts = nil, 0, 0, {}
-            local tn, b, t = ui.TreeNode, ui.Button, ui.Text
-            ui.TreeNode = function(l) tn(l) return true end
+            local b, t, sel = ui.Button, ui.Text, ui.Selectable
+            ui.Selectable = function(l, ...)
+              local r = sel(l, ...)
+              if l == press then
+                seen = seen + 1
+                if seen == press_at then return true end
+              end
+              return r
+            end
             ui.Button = function(l, ...)
               local r = b(l, ...)
               if l == press then
@@ -2201,6 +2312,9 @@ TEST_CASE("UI packs (modern): an add-on's Remove asks, and its answer removes th
               return r
             end
             ui.Text = function(x, ...) texts[#texts + 1] = tostring(x) return t(x, ...) end
+            -- P.Muted (a question's note) draws its text with TextColored, the whole text in one call
+            local tc = ui.TextColored
+            ui.TextColored = function(r, g, b, a, x, ...) texts[#texts + 1] = tostring(x) return tc(r, g, b, a, x, ...) end
             ui.SetSetting('test.addontab', 'mine')
         )") == LUA_OK);
         ui::LoginView login;
@@ -2216,6 +2330,15 @@ TEST_CASE("UI packs (modern): an add-on's Remove asks, and its answer removes th
             r.can_remove = true;
             login.addons.rows.push_back(r);
         }
+        // A hand-placed script (row 3, drawn after the installed ones): its Remove asks with its warning, and the
+        // question's button is Delete; the key that goes is the manual one.
+        ui::AddonRowView byhand;
+        byhand.name = "byhand";
+        byhand.kind = "script";
+        byhand.group = "manual";
+        byhand.can_remove = true;
+        byhand.remove_warning = "byhand.lua is deleted for good. This cannot be undone.";
+        login.addons.rows.push_back(byhand);
         s.host.login = &login;
         s.frames(3);
         REQUIRE(ImGui::FindWindowByName("UI errors") == nullptr);
@@ -2230,21 +2353,42 @@ TEST_CASE("UI packs (modern): an add-on's Remove asks, and its answer removes th
             INFO(name);
             ++row;
             s.host.login_action.reset();
-            // The row's own Remove (the rows' buttons come in list order).
-            REQUIRE(luaL_dostring(L, ("press, press_at, seen, texts = 'Remove', " + std::to_string(row) + ", 0, {}").c_str())
+            // Pick the row, then its Remove in the pane (the question's Remove is drawn after it).
+            REQUIRE(luaL_dostring(L, ("press, press_at, seen, texts = '##row', " + std::to_string(row) + ", 0, {}").c_str())
                     == LUA_OK);
+            s.frames(1);
+            REQUIRE(luaL_dostring(L, "press, press_at, seen, texts = 'Remove', 1, 0, {}") == LUA_OK);
             s.frames(1);
             REQUIRE(luaL_dostring(L, "press, seen, texts = nil, 0, {}") == LUA_OK);
             s.frames(2);
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
             CHECK(asked(std::string("Remove ") + name + "?"));
             CHECK_FALSE(s.host.login_action);
-            // The question's Remove: drawn after both rows' buttons.
-            REQUIRE(luaL_dostring(L, "press, press_at, seen, texts = 'Remove', 3, 0, {}") == LUA_OK);
+            // The question's Remove: the second Remove drawn in the frame.
+            REQUIRE(luaL_dostring(L, "press, press_at, seen, texts = 'Remove', 2, 0, {}") == LUA_OK);
             s.frames(1);
             REQUIRE(luaL_dostring(L, "press, seen = nil, 0") == LUA_OK);
             CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::AddonRemove));
             CHECK(login.addons.choice == name);
+            s.frames(2);
+        }
+        {
+            INFO("byhand");
+            s.host.login_action.reset();
+            REQUIRE(luaL_dostring(L, "press, press_at, seen, texts = '##row', 3, 0, {}") == LUA_OK);
+            s.frames(1);
+            REQUIRE(luaL_dostring(L, "press, press_at, seen, texts = 'Remove', 1, 0, {}") == LUA_OK);
+            s.frames(1);
+            REQUIRE(luaL_dostring(L, "press, seen, texts = nil, 0, {}") == LUA_OK);
+            s.frames(2);
+            CHECK(asked("Remove byhand?"));
+            CHECK(asked("byhand.lua is deleted for good. This cannot be undone."));
+            CHECK_FALSE(s.host.login_action);
+            REQUIRE(luaL_dostring(L, "press, press_at, seen, texts = 'Delete', 1, 0, {}") == LUA_OK);
+            s.frames(1);
+            REQUIRE(luaL_dostring(L, "press, seen = nil, 0") == LUA_OK);
+            CHECK(s.host.login_action == static_cast<int>(ui::LoginAction::AddonRemove));
+            CHECK(login.addons.choice == "manual:script:byhand");
             s.frames(2);
         }
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
@@ -3240,6 +3384,15 @@ TEST_CASE("UI packs: the Lua Scripts window and hs.Scripts*: list, run, pause, s
                 "local l = hs.Scripts(true); assert(l[2].autorun and not l[1].autorun)");
             CHECK(scripts.autorun("other"));
             CHECK(fs::exists(dir / "chars" / "scripts.ini"));
+            // Switched off in Add-ons: not listed; its Autorun is kept for the way back.
+            AddonSwitches off;
+            off.set_off(AddonKind::Script, "loop", true);
+            off.set_off(AddonKind::Script, "other", true);
+            scripts.set_addon_switches(as_off_test(off));
+            run("assert(#hs.Scripts(true) == 0)");
+            s.frames(2);
+            scripts.set_addon_switches(as_off_test({}));
+            run("local l = hs.Scripts(true); assert(#l == 2 and l[2].autorun)");
             s.frames(2);
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
             run("hs.ShowWindow('ScriptsWnd', false)");

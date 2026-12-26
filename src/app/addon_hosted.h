@@ -41,7 +41,8 @@ public:
     // manager installed as another kind, or into another plugin or slot, or one whose record does not read.
     bool set_running(std::string_view host, std::string_view slot, std::string_view name, bool running);
 
-    // Whether `name` runs: reported loaded by a host that `host_loaded` says is loaded.
+    // Whether `name` runs: reported loaded by a host that `host_loaded` says is loaded, and not switched off in
+    // Add-ons (its host may still have it loaded until it asks again).
     bool running(std::string_view name, const std::function<bool(std::string_view host)>& host_loaded) const;
     // Whether `name` was reported loaded by a host, whether or not that host still runs.
     bool reported(std::string_view name) const;

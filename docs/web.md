@@ -14,6 +14,10 @@ passwords (there is no system keyring).
 - The zone viewer, classic and modern lighting, with its test characters (`--crowd`) and keyboard movement. It
   renders through WebGL 2 on an `OffscreenCanvas` in a worker thread. 142 characters in view of North Qeynos ran at
   116 fps in a 5120x1440 window (RX 7900 GRE). A headless browser reads every frame back and showed 36 there.
+- Fonts. A page cannot see the system's, so `web/fonts/` brings ten families for the font lists of Options, the name
+  plates and the chat tabs, beside Roboto. They are packed as `/hailstone/fonts/more`, in this build only. Another
+  family is its unchanged static Regular and Bold `.ttf` there with its licence, and a row in THIRD_PARTY.md. The
+  default stays ImGui's built-in font.
 - The program uses WebAssembly's SIMD instructions, so a browser without them cannot load it.
 - Game files are read in slices on demand from the folder the player picks. They are never uploaded or written
   back.
@@ -282,7 +286,7 @@ buffers apart from vertex buffers.
 file open instead and `read()` reads the part asked for; `view()` gives no bytes. So a zone's archives take no
 memory of their own.
 
-**Data package.** `ui`, `icons`, `pictures`, `flora` and `fonts` are packed at build time (`--preload-file`,
+**Data package.** `ui`, `icons`, `pictures`, `flora`, `fonts` and `web/fonts` are packed at build time (`--preload-file`,
 `cmake/WebClient.cmake`) and appear under `/hailstone/`.
 
 ## Checking it

@@ -157,6 +157,18 @@ TEST_CASE("Particle buffers: the growth rule") {
     CHECK(grown_particle_vertices(kMax, kMax + 1) == kMax);
 }
 
+TEST_CASE("Particle buffers: a frame's streams grow by the same rule, up to the module's limit") {
+    namespace rhi = hailstone::render::rhi;
+    constexpr auto kFrameMax = rhi::Particles::kMaxVertices;
+    static_assert(rhi::grown_vertices(0, 1, kFrameMax) == rhi::Particles::kFirstVertices);
+    CHECK(rhi::grown_vertices(0, ParticleStreamBuilder::kMaxVertices + 1, kFrameMax) ==
+          rhi::Particles::kFirstVertices * 32); // past one stream's most: doubling goes on
+    CHECK(rhi::grown_vertices(kFrameMax / 2 + 1, kFrameMax / 2 + 2, kFrameMax) == kFrameMax);
+    CHECK(rhi::grown_vertices(kFrameMax, kFrameMax, kFrameMax) == kFrameMax);
+    // The module's copy of 1,000 vertices: the first size, not the frame's most.
+    CHECK(rhi::grown_vertices(0, 1000, kFrameMax) == rhi::Particles::kFirstVertices);
+}
+
 TEST_CASE("Particle stream: the room callback, asked once for the most this build can write") {
     game::ParticleSystem system;
     assets::EmitterDefinition glow;

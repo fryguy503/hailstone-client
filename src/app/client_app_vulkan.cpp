@@ -3,10 +3,10 @@
 
 #include "core/frame_sections.h"
 #include "game/visual_surface_patch.h"
-#include "game/zone_exits.h"
 #include "render/culling.h"
 #include "render/particle_renderer.h"
 #include "render/scene_device.h"
+#include "render/daylight_fill.h"
 #include "render/device_recovery.h"
 #include "render/vk_util.h"
 
@@ -29,7 +29,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
     // The last of Prepare after Begin frame (PerfUi::mark adds up): recording starts here.
     perf_ui_.mark(FramePhase::Prepare);
     if (!in_game && automation_) automation_->world_unavailable();
-    const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's clz
+    const bool scene = in_game || pre_game; // the world drawn: the zone, or character select's scene
     // OP_CameraEffect's shake (game/camera_shake.h) for the image being drawn: the original adds it to the camera
     // it renders with (@0x796dd0), never to the game camera. It is taken off again before picking.
     const glm::vec3 unshaken_camera = camera_.position;
@@ -186,6 +186,8 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     lighting.probe = probe_blend_.update(ambient_probe_.sample(probe_at), dt);
                 }
                 if (modern) {
+                    if (daylight_fill_ && outdoor && !under_water)
+                        render::apply_daylight_fill(lighting, sky.to_sun.z, weather_look_.storm);
                     lighting.wind = render::wind_at(t, weather_look_.storm);
                     // A storm closes the distance in; under water, the water does.
                     if (under_water)
@@ -205,18 +207,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                         horizon_haze = glm::vec4(glm::vec3(lighting.haze_color), 1.0f);
                     // The fog past the zone's edge: outdoors, in the open air, in the haze's colour and sun glow.
                     if (edge_fog_ && outdoor && !under_water) {
-                        const glm::mat4 v = camera_.view();
-                        render::ZoneFogView fog;
-                        fog.camera = camera_.position;
-                        fog.right = glm::vec3(v[0][0], v[1][0], v[2][0]);
-                        fog.up = glm::vec3(v[0][1], v[1][1], v[2][1]);
-                        fog.forward = -glm::vec3(v[0][2], v[1][2], v[2][2]);
-                        fog.color = glm::vec3(lighting.haze_color);
-                        fog.glow = glm::vec3(lighting.light) * (lighting.haze.w * 0.25f);
-                        fog.to_sun = glm::vec3(lighting.to_light);
-                        fog.time = static_cast<float>(t);
-                        fog.camera_past = zone_fog_field_.distance_at(glm::vec2(camera_.position));
-                        zone_fog = fog;
+                        zone_fog = render::zone_fog_view(zone_fog_field_, camera_.view(), camera_.position, lighting, t);
                     }
                 }
                 // The flames: the zone's, then the doors' and objects' as they stand (the modern lighting's own).
@@ -250,31 +241,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                     zone_renderer_->set_lod_scale(static_cast<float>(tree_detail_) / 100.0f);
                     zone_renderer_->set_relief(relief_);
                 }
-                // The zone's exits for the map and its zone finder (UiHost::zone_exits), once its zone points are in.
-                if (in_game && zone_ && conn_ && ui_host_.zone_exits_zone == 0 && conn_->zone_id() != 0 &&
-                    !conn_->zone_points().empty()) {
-                    std::vector<game::ZonePointTarget> points;
-                    for (const auto& p : conn_->zone_points()) points.push_back({p.number, p.zone_id, p.x, p.y, p.z});
-                    const auto zid = static_cast<std::uint32_t>(conn_->zone_id());
-                    ui_host_.zone_exits.clear();
-                    if (zone_renderer_ && zone_renderer_->horizon_build())
-                        exit_skyline_ = std::make_unique<render::HorizonSkyline>(zone_renderer_->horizon_build()->skyline);
-                    for (const auto& g :
-                         game::collect_zone_exits(zone_->regions, zone_->bounds_min, zone_->bounds_max, points, zid)) {
-                        if (exit_skyline_)
-                            render::horizon_destination(*exit_skyline_, glm::vec2((g.lo + g.hi) * 0.5f),
-                                                        game::zone_short_name(g.zone_id));
-                        UiHost::ZoneExit e;
-                        e.zone_id = g.zone_id;
-                        for (int i = 0; i < 3; ++i) {
-                            e.lo[i] = g.lo[i];
-                            e.hi[i] = g.hi[i];
-                        }
-                        for (const auto& c : g.cells) e.cells.push_back({c.lo.x, c.lo.y, c.lo.z, c.hi.x, c.hi.y, c.hi.z});
-                        ui_host_.zone_exits.push_back(std::move(e));
-                    }
-                    ui_host_.zone_exits_zone = zid;
-                }
+                update_zone_exits(in_game, zone_renderer_ ? zone_renderer_->horizon_build().get() : nullptr);
                 frame_lighting_ = lighting;
                 if (actor_renderer_) {
                     actor_renderer_->set_lighting(lighting);
@@ -653,6 +620,7 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
         // One lap over translucent and effects, which run one after the other.
         const char* const translucent_section = rec.active() ? "translucent, weather, particles queued"
                                                              : "translucent, weather, particles";
+        const char* const translucent_pass = "translucent, weather, particles"; // the GPU pass's mark
         const auto translucent = [&] {
             lap.begin(translucent_section);
             scene_pass(*f, "translucent, weather, particles");
@@ -664,10 +632,24 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
                 rec.add(*f, actors_lane, [&](const render::FrameInfo& fr) {
                     actor_renderer_->draw_prepared(fr, vp, camera_.position, lit, render::ActorPhase::Translucent);
                 });
-            if (modern && zone_renderer_)
+            if (modern && zone_renderer_ && vk_.gpu_timing()) {
+                // While the passes are timed: the zone's water apart ("zone water", as the Direct3D 12 module marks
+                // it), the objects' and characters' translucent draws before it kept in this pass.
+                scene_mark(*f, translucent_pass);
+                scene_pass(*f, "zone water");
+                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                    zone_renderer_->draw_translucent_part(fr, vp, camera_.position, lit, t, true);
+                });
+                scene_mark(*f, "zone water");
+                scene_pass(*f, translucent_pass);
+                rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
+                    zone_renderer_->draw_translucent_part(fr, vp, camera_.position, lit, t, false);
+                });
+            } else if (modern && zone_renderer_) {
                 rec.add(*f, zone_renderer_.get(), [&](const render::FrameInfo& fr) {
                     zone_renderer_->draw(fr, vp, camera_.position, lit, t, render::ZonePhase::Translucent);
                 });
+            }
             // A plugin's world geometry: its hooks here, on the client's thread; its batches in a lane of their own,
             // their outcome reported after rec.flush (record_world_geometry, report_world_geometry).
             spline_lines = in_game && world_geometry_renderer_ && conn_ && !conn_->spline_lines().empty();
@@ -681,11 +663,12 @@ void ClientApp::record_scene(const SceneFrame& input, render::FrameInfo& target,
             // Rain or snow: the precipitation manager's particles. The original draws them in every zone type,
             // with or without a sky (CRender's scene, 0x10097420).
             if (weather_renderer_ && in_game && !weather_.particles().active().empty()) {
+                const render::RainBodies* bodies = rain_bodies();
                 const float pixel = 2.0f / (static_cast<float>(std::max(1, width)) * proj[0][0]);
-                rec.add(*f, weather_renderer_.get(), [&, pixel](const render::FrameInfo& fr) {
+                rec.add(*f, weather_renderer_.get(), [&, pixel, bodies](const render::FrameInfo& fr) {
                     weather_renderer_->draw(fr, vp, camera_.position, camera_.forward(), pixel, weather_.particles(),
                                             1.0f + weather_look_.flash,
-                                            modern ? render::kModernPrecipitation : render::kClassicPrecipitation);
+                                            modern ? render::kModernPrecipitation : render::kClassicPrecipitation, bodies);
                 });
             }
             // The modern particles read the depth copy (after begin_translucent above) and the frame's lighting.

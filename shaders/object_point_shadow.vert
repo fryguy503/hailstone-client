@@ -16,9 +16,16 @@ layout(push_constant) uniform Push {
     uint instance; // index into the model matrices
 } pc;
 
+#ifdef HAILSTONE_OPENGL
+// No storage buffers: the module binds the part's matrix as a block of its own (render/opengl/object_passes.inc).
+layout(std140) uniform Instances { mat4 object_model; };
+#define OBJECT_MODEL object_model
+#else
 layout(std430, set = 0, binding = 0) readonly buffer Instances {
     mat4 models[];
 };
+#define OBJECT_MODEL models[pc.instance]
+#endif
 
 layout(location = 0) in vec3 in_position;
 layout(location = 2) in vec2 in_uv;
@@ -28,7 +35,7 @@ layout(location = 1) out vec3 v_from_light;
 
 void main() {
     v_uv = in_uv;
-    v_from_light = (models[pc.instance] * vec4(in_position, 1.0)).xyz - pc.fog_color.xyz;
+    v_from_light = (OBJECT_MODEL * vec4(in_position, 1.0)).xyz - pc.fog_color.xyz;
     gl_Position = point_shadow_clip(v_from_light, uint(pc.camera_pos.z + 0.5), pc.camera_pos.x, pc.fog_color.w);
 #ifdef HAILSTONE_CLIP_Y_UP
     // The Direct3D 12 module's (cmake/D3D12Shaders.cmake): its clip space has y up where Vulkan's has it down, so
