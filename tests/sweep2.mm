@@ -141,7 +141,7 @@ int main(int, char** argv) {
                     else fail(label + " with " + stage, error);
                     if (state && &v == &variants.front()) { // the same vertices into a depth image alone
                         for (NSUInteger samples : {1, 4}) {
-                            auto d = [desc copy];
+                            MTLRenderPipelineDescriptor* d = [desc copy];
                             for (NSUInteger i = 0; i < targets.size(); ++i) d.colorAttachments[i].pixelFormat = MTLPixelFormatInvalid;
                             d.fragmentFunction = nil; d.rasterSampleCount = samples;
                             if ([gpu newRenderPipelineStateWithDescriptor:d error:&error]) keep(d, stage + " alone");
