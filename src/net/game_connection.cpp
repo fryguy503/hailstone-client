@@ -4189,6 +4189,8 @@ void GameConnection::set_player_motion(const glm::vec3& position, float heading,
     heading_ = heading;
     velocity_ = velocity;
     moving_ = moving;
+    // A rider never stands up to move. Catch even a short ride between two camp ticks.
+    if (state_ == ConnectionState::Camping && riding_in_motion()) cancel_camp(12290);
     if (auto it = world_.spawns.find(world_.player_id); it != world_.spawns.end()) {
         it->second.position = position;
         it->second.heading = heading;

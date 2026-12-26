@@ -3438,7 +3438,7 @@ public:
     std::vector<std::string> chat_channels() const;
     std::span<const std::string> chat_channel_names() const;
     // Send_OP_Camp @0x5317a0: nothing while out of control (stand state 0x66); a second /camp cancels the camp
-    // (12290); refused under SPA 31 (12368); sits (12291 when it cannot; Hailstone camps a mounted player without
+    // (12290); refused under SPA 31 (12368); sits (12291 when it cannot; Hailstone camps a stopped rider without
     // sitting, where the original refuses with 12291 or 12292), saves (Save(0, 1, 0x21): OP_Save), sends
     // OP_Camp {the camp kind} and starts a 30 s timer (12293; 12684 every 5 s); sitting up through ChangePosition
     // or GetConscious cancels it (12290), standing by other means too (12683). The camp kind is camp_command's.
@@ -4337,6 +4337,7 @@ private:
     void duel_spawn_removed(std::uint32_t spawn_id, bool decayed);
     void handle_death(const Death& d);
     void handle_zone_to_bind(const AppPacket& p);
+    bool riding_in_motion() const;
     void cancel_camp(std::uint32_t eqstr);
     // Save @0x52ae60 (OP_Save, `kind` its third argument) and SavePCForce @0x51d4d0 with argument 0
     // (OP_SaveOnZoneReq): the PC's position, armour, actors, minutes played and air supply (SaveRequest).

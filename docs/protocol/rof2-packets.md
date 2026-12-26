@@ -115,8 +115,8 @@ The client waits up to **180 s** for the answer. An answer of −1 (not ready) w
 
 `GameConnection::camp`:
 
-1. `/camp` sits the player, then sends C→Z `OP_Save` (0x4a39, 484 B, kind 0x21; table below) and `OP_Camp` (u32 kind: 0 character select, 1 `/camp desk`, 2 `/camp server`, from the argument's first four letters).
-2. After a 30 s timer: `OP_Logout` (empty), and up to 3 s for the zone to drop the link (without closing it).
+1. `/camp` sits the player on foot. Hailstone lets a stopped rider stay mounted and refuses a moving rider before sending either packet. The client sends C→Z `OP_Save` (0x4a39, 484 B, kind 0x21; table below) and `OP_Camp` (u32 kind: 0 character select, 1 `/camp desk`, 2 `/camp server`, from the argument's first four letters).
+2. If the 30 s timer completes, the client sends `OP_Logout` (empty) and waits up to 3 s for the zone to drop the link. [Cancelling camp](../mechanics.md#camp), including by riding away, stops the timer locally.
 3. If the link is still up, the client sends `OP_SaveOnZoneReq` (kind 0) and `OP_DeleteSpawn` (own id), unless the respawn window is up. It waits up to 120 s more (then closes it).
 
 There is no camp reply. EQEmu's `Handle_OP_Logout` drops the link at once (`OP_LogoutReply` and `OP_PreLogoutReply` are opcode 0 in `patch_RoF2.conf`), so step 3 never happens there.

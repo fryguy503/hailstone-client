@@ -130,6 +130,7 @@
 - Bastion Windows builds support the new add-on Options sections and retain the earlier host layouts used by released Bastion add-ons.
 
 ## Unreleased
+- Riding away now cancels camping. You can still camp from the saddle once your mount stops.
 - Headless boxes: `/keypress` works in a box, so E3's `/rtz` runs its boxes to the zone line (it held no key and answered "Invalid key name: forward"). A held movement key moves the box's body, and the display shows it walking; your own movement keys on the display let go of it.
 - Headless boxes: a box no longer crashes now and then as it zones (seen going to the Plane of Knowledge, where a whole group's boxes went at once).
 - Crash reports are named after the run's log and sit beside it (`logs/<start>-<pid>_<character>_<server>-crash.txt`, was `crash-<time>.txt`), so you can see whose crash it was. Clients that crash in the same second each keep their own report; the last one used to replace the others.
