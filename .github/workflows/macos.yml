@@ -1,131 +1,269 @@
-name: macOS arm64
-
-# The one platform that cannot be built on the developer's Linux machine (docs/ci.md): GitHub's Apple Silicon runner
-# builds the client, runs hailstone_tests and keeps the installed folder as the run's artifact. A release's zip, manifest
-# line and signature are still made locally from that folder (docs/updater.md "Making a release"); the release key
-# never comes here. Started by hand, for a release or a check, or by a push to a macos/** branch.
+name: Bastion 0.7.8-bastion.7 for Apple silicon
 
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: The commit, tag or branch to build
-        required: false
-        default: ''
-      metal:
-        description: Build the experimental Metal renderer too, and try its drawing test
-        type: boolean
-        default: true
   push:
-    branches: ['macos/**']
+    branches: [macos/bastion-078-07cross]
 
 permissions:
   contents: read
 
-concurrency:
-  group: macos-${{ github.ref }}-${{ inputs.ref }}-${{ inputs.metal }}
-  cancel-in-progress: true
-
-env:
-  # A push has no inputs: it builds Metal.
-  METAL: ${{ github.event_name == 'workflow_dispatch' && !inputs.metal && 'OFF' || 'ON' }}
-
 jobs:
   build:
-    name: build, test and install
-    runs-on: macos-15
-    timeout-minutes: 120
+    if: github.repository == 'fryguy503/hailstone-client'
+    name: macOS ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            slug: arm64
+            label: Apple-Silicon
+            runner: macos-26-intel
+            metal: "ON"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 110
+    env:
+      VERSION: 0.7.8-bastion.7
+      ARCH: ${{ matrix.arch }}
+      PACKAGE: hailstone-0.7.8-bastion.7-macos-${{ matrix.slug }}
+      APP_ZIP: Hailstone-0.7.8-bastion.7-macOS-${{ matrix.label }}-app.zip
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: e2860acd6b956c3bc2bd1f1db572e273b6f6b237
+          persist-credentials: false
 
-      # Dependencies are fetched by cmake/Dependencies.cmake (FetchContent, pinned); keep their sources between runs.
-      - name: Cache fetched dependencies
-        uses: actions/cache@v6
-        with:
-          path: build/_deps/*-src
-          key: deps-macos-arm64-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/MetalShaders.cmake') }}
-
-      - name: Install tools
+      - name: Check the source revision and install tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install ninja glslang
-          if [[ "$METAL" == ON ]] && ! xcrun --sdk macosx metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
+          test "$(git rev-parse HEAD)" = e2860acd6b956c3bc2bd1f1db572e273b6f6b237
+          test "$(uname -m)" = x86_64
+          echo "Cross build for $ARCH at $(git rev-parse HEAD)"
+          sw_vers -productVersion
+          xcrun clang++ --version
+          command -v ninja || brew install ninja
+          if [[ "$ARCH" == arm64 ]]; then
+            if ! xcrun --sdk macosx metal --version; then xcodebuild -downloadComponent MetalToolchain; fi
+            xcrun --sdk macosx metal --version
           fi
+          # Each Mac host only needs glslang's GLSL compiler, without SPIRV-Tools.
+          glslang="$RUNNER_TEMP/glslang"
+          rev=d1af4663be4afac702c852479b233a93272165b9 # Khronos glslang 16.7.0
+          git init -q "$glslang"
+          git -C "$glslang" fetch -q --depth 1 https://github.com/KhronosGroup/glslang.git "$rev"
+          git -C "$glslang" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$glslang" rev-parse HEAD)" = "$rev"
+          cmake -S "$glslang" -B "$glslang/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGLSLANG_TESTS=OFF -DENABLE_OPT=OFF -DBUILD_EXTERNAL=OFF -DGLSLANG_ENABLE_INSTALL=OFF
+          cmake --build "$glslang/build" --target glslang-standalone
+          "$glslang/build/StandAlone/glslang" --version
+          echo "$glslang/build/StandAlone" >> "$GITHUB_PATH"
 
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHAILSTONE_RENDER_METAL=$METAL
-
-      - name: Build
-        id: build
-        run: cmake --build build -- -k 0 # every error in one run
-
-      # The virtual GPU may lack the features required by the full scene.
-      - name: Exercise the native renderer when the runner exposes Metal
-        if: env.METAL == 'ON'
+      - name: Configure the portable release
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.BASTION_HAILSTONE_UPDATE_PUBLIC_KEY }}
         run: |
-          supported=$(xcrun swift -e '
-            import Metal
-            let device = MTLCreateSystemDefaultDevice()
-            print(device?.supportsFamily(.apple7) == true && device?.argumentBuffersSupport == .tier2)
-          ')
-          if [[ "$supported" == true ]]; then
-            MTL_DEBUG_LAYER=1 HAILSTONE_TEST_SHADER_DIR="$PWD/build/shaders" \
-              build/hailstone_tests -tc="Metal renderer:*"
+          test "$(printf %s "$UPDATE_PUBLIC_KEY" | xxd -r -p | shasum -a 256 | awk '{print $1}')" = 622ef6a7293aa1df26c495ae93f9e5d216e356fad8f2ad79775c50448247b79a
+          # Run the shader translator on the host and build all shipped binaries for arm64.
+          cat > "$RUNNER_TEMP/host-tools.cmake" <<'CMAKE'
+          if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND HAILSTONE_RENDER_METAL)
+            cmake_language(DEFER CALL set_target_properties
+              hailstone_msl spirv-cross-core spirv-cross-glsl spirv-cross-msl
+              PROPERTIES OSX_ARCHITECTURES x86_64)
+          endif()
+          CMAKE
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/host-tools.cmake" -DHAILSTONE_TRACY=OFF \
+            -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON -DHAILSTONE_BROWSER=OFF \
+            -DHAILSTONE_BUILD_TESTS=OFF -DHAILSTONE_RENDER_METAL=${{ matrix.metal }} -DHAILSTONE_RELEASE_VERSION_OVERRIDE="$VERSION" \
+            -DHAILSTONE_MANAGED_UPDATES=ON -DHAILSTONE_UPDATE_FEED= \
+            -DHAILSTONE_UPDATE_KEY="$UPDATE_PUBLIC_KEY" \
+            -DHAILSTONE_PROJECT_PAGE=https://github.com/fryguy503/hailstone-client
+          lipo build/_deps/moltenvk-src/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib -verify_arch "$ARCH"
+
+      - name: Compile the Metal library and check native sources
+        if: matrix.arch == 'arm64'
+        run: |
+          cmake --build build --target hailstone_metal_shaders hailstone_build_info -- -k 0
+          python3 - <<'PY'
+          import json, subprocess, shlex, pathlib
+          directory = pathlib.Path("src/render/metal").resolve()
+          entries = [e for e in json.load(open("build/compile_commands.json")) if pathlib.Path(e["file"]).parent == directory]
+          print("Checking",len(entries),"Metal source files before the full build")
+          errors = 0
+          for e in entries:
+              args = shlex.split(e["command"])
+              pos = args.index("-o")
+              del args[pos:pos+2]
+              args[args.index("-c")] = "-fsyntax-only"
+              errors += subprocess.run(args, cwd=e["directory"]).returncode != 0
+          exit(errors)
+          PY
+
+      - name: Build and install the client
+        run: |
+          cmake --build build --target hailstone
+          test "$(git rev-parse HEAD)" = e2860acd6b956c3bc2bd1f1db572e273b6f6b237
+          git diff --exit-code HEAD --
+          grep -Fx 'HAILSTONE_TRACY:BOOL=OFF' build/CMakeCache.txt
+          grep -Fx "#define HAILSTONE_BUILD_VERSION \"$VERSION ($(git rev-parse --short HEAD))\"" build/generated/build_info.inc
+          cmake --install build --prefix dist/hailstone > "$RUNNER_TEMP/install.log"
+
+      - name: Verify the architecture and libraries, then sign ad hoc
+        working-directory: dist/hailstone
+        run: |
+          test -x hailstone
+          test -f libMoltenVK.dylib
+          test -f libSDL3.0.dylib
+          test -f libhailstone_runtime.dylib
+          test -f libimgui.dylib
+          test -f renderers/hailstone_vulkan.dylib
+          if [[ "$ARCH" == arm64 ]]; then
+            test -s shaders/hailstone.metallib
+            test -s renderers/hailstone_metal.dylib
+            otool -L renderers/hailstone_metal.dylib > "$RUNNER_TEMP/metal-libraries.txt"
+            grep -F '/Metal.framework/' "$RUNNER_TEMP/metal-libraries.txt"
+            grep -F '/MetalFX.framework/' "$RUNNER_TEMP/metal-libraries.txt"
+            if grep -Ei 'moltenvk|vulkan' "$RUNNER_TEMP/metal-libraries.txt"; then exit 1; fi
           else
-            echo "No compatible Metal GPU on this runner. Skipping GPU tests."
+            test ! -e shaders/hailstone.metallib
+            test ! -e renderers/hailstone_metal.dylib
           fi
-
-      # Report the suite separately even if the drawing check failed. No game files or recorded vectors here.
-      - name: Test
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          # File lock tests reject symlinked ancestors in the system temp path.
-          scratch=$(mktemp -d "$RUNNER_TEMP/hailstone.XXXXXXXX")
-          export TMPDIR="$(cd "$scratch" && pwd -P)"
-          build/hailstone_tests
-
-      - name: Install
-        run: cmake --install build --prefix dist/hailstone
-
-      # Apple Silicon runs no unsigned code. The linker signs each binary ad hoc, but the install's rpath edits can
-      # leave that signature stale, so every Mach-O file is signed ad hoc again. No Developer ID: players clear the
-      # download's quarantine themselves (README.md).
-      - name: Sign ad hoc
-        run: |
-          find dist/hailstone -type f -print0 | while IFS= read -r -d '' f; do
-            if file -b "$f" | grep -q 'Mach-O'; then
-              codesign --force --sign - "$f"
-              codesign --verify --strict "$f"
+          for binary in hailstone *.dylib renderers/*.dylib; do
+            lipo -info "$binary"
+            lipo "$binary" -verify_arch "$ARCH"
+            otool -arch "$ARCH" -L "$binary" > "$RUNNER_TEMP/libraries.txt"
+            cat "$RUNNER_TEMP/libraries.txt"
+            if tail -n +2 "$RUNNER_TEMP/libraries.txt" | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@loader_path/|@executable_path/)'; then
+              echo "Unexpected external library for $binary"
+              exit 1
             fi
+            codesign --force --sign - "$binary"
+            codesign --verify --strict "$binary"
           done
 
-      # Every library the client and its renderers load is the system's or one beside it.
-      - name: Check the binaries' libraries
+      - name: Pack the portable folder with executable permissions
         run: |
-          if [[ "$METAL" == ON ]]; then
-            test -s dist/hailstone/shaders/hailstone.metallib
-            module=dist/hailstone/renderers/hailstone_metal.dylib
-            otool -L "$module" | grep -F '/Metal.framework/'
-            if otool -L "$module" | grep -Ei 'moltenvk|vulkan'; then
-              echo "Unexpected Vulkan dependency in Metal module"; exit 1
-            fi
-          fi
-          for binary in dist/hailstone/hailstone dist/hailstone/renderers/*.dylib; do
-            otool -L "$binary"
-            if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@rpath/|@executable_path/|@loader_path/)'; then
-              echo "$binary: a library outside the system and the folder"; exit 1
-            fi
-          done
-          ls -l dist/hailstone dist/hailstone/renderers
+          (cd dist && zip -qry "../$PACKAGE.zip" hailstone)
+          shasum -a 256 "$PACKAGE.zip" | tee "$PACKAGE.zip.sha256"
 
-      # A tar, since an artifact's zip drops the files' Unix permissions (the executable bit).
-      - name: Pack
-        run: tar -C dist -cf hailstone-macos-arm64.tar hailstone
-
-      - uses: actions/upload-artifact@v7
+      - name: Save the portable build
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: hailstone-macos-arm64
-          path: hailstone-macos-arm64.tar
+          name: ${{ env.PACKAGE }}
+          path: |
+            ${{ env.PACKAGE }}.zip
+            ${{ env.PACKAGE }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Assemble and sign Hailstone.app
+        run: |
+          contents=Hailstone.app/Contents
+          mkdir -p "$contents/MacOS" "$contents/Frameworks"
+          cp -R dist/hailstone "$contents/Resources"
+          # The client uses @executable_path. The renderer looks one folder up from Resources/renderers.
+          for file in hailstone libSDL3.0.dylib libimgui.dylib libhailstone_runtime.dylib; do
+            mv "$contents/Resources/$file" "$contents/MacOS/"
+            ln -s "../MacOS/$file" "$contents/Resources/$file"
+          done
+          mv "$contents/Resources/libMoltenVK.dylib" "$contents/Frameworks/"
+          ln -s ../Frameworks/libMoltenVK.dylib "$contents/Resources/libMoltenVK.dylib"
+          mkdir -p "$contents/Resources/update"
+          touch "$contents/Resources/update/"{install,running}.lock
+          python3 - <<'PY'
+          import os, plistlib, struct, subprocess
+          from pathlib import Path
+
+          contents = Path("Hailstone.app/Contents")
+          info = {
+              "CFBundleDevelopmentRegion": "en",
+              "CFBundleDisplayName": "Hailstone",
+              "CFBundleExecutable": "hailstone",
+              "CFBundleIconFile": "Hailstone.icns",
+              "CFBundleIdentifier": "io.github.fryguy503.hailstone.bastion",
+              "CFBundleInfoDictionaryVersion": "6.0",
+              "CFBundleName": "Hailstone",
+              "CFBundlePackageType": "APPL",
+              "CFBundleShortVersionString": os.environ["VERSION"].split("-")[0],
+              "CFBundleVersion": os.environ["VERSION"].rsplit(".", 1)[1],
+              "LSApplicationCategoryType": "public.app-category.role-playing-games",
+              "LSMinimumSystemVersion": "13.3",
+              "NSHighResolutionCapable": True,
+              "SDL_FILESYSTEM_BASE_DIR_TYPE": "resource",
+              "HailstoneReleaseVersion": os.environ["VERSION"],
+              "HailstoneSourceRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+          }
+          (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+
+          # Reuse the release's existing PNG sizes in the Mac icon container.
+          ico = Path("cmake/windows/hailstone.ico").read_bytes()
+          sizes = {}
+          for i in range(struct.unpack_from("<H", ico, 4)[0]):
+              width, length, offset = struct.unpack_from("<B7xII", ico, 6 + 16*i)
+              sizes[width or 256] = ico[offset:offset+length]
+          sizes[256] = Path("icons/hailstone.png").read_bytes()
+          def chunk(tag, data):
+              return tag.encode("ascii") + struct.pack(">I", len(data)+8) + data
+          icons = [("icp4",16), ("icp5",32), ("icp6",64), ("ic07",128), ("ic08",256),
+                   ("ic11",32), ("ic12",64), ("ic13",256)]
+          icns = chunk("icns", b"".join(chunk(tag, sizes[n]) for tag, n in icons))
+          (contents / "Resources/Hailstone.icns").write_bytes(icns)
+          PY
+          plutil -lint "$contents/Info.plist"
+          codesign --force --sign - Hailstone.app
+          zip -qry "$APP_ZIP" Hailstone.app
+          shasum -a 256 "$APP_ZIP" | tee "$APP_ZIP.sha256"
+
+      - name: Check the unpacked app and portable package
+        run: |
+          app="$RUNNER_TEMP/unpacked/Hailstone.app"
+          portable="$RUNNER_TEMP/portable/hailstone"
+          ditto -x -k "$APP_ZIP" "$RUNNER_TEMP/unpacked"
+          ditto -x -k "$PACKAGE.zip" "$RUNNER_TEMP/portable"
+          for link in hailstone libMoltenVK.dylib libSDL3.0.dylib libimgui.dylib libhailstone_runtime.dylib; do
+            test -L "$app/Contents/Resources/$link"
+            test -f "$app/Contents/Resources/$link"
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+          for root in "$portable" "$app/Contents/Resources"; do
+            for binary in hailstone libMoltenVK.dylib libSDL3.0.dylib libimgui.dylib libhailstone_runtime.dylib renderers/hailstone_vulkan.dylib; do
+              test -f "$root/$binary"
+              lipo "$root/$binary" -verify_arch "$ARCH"
+            done
+            codesign --verify --strict "$root/renderers/hailstone_vulkan.dylib"
+            test -f "$root/MoltenVK-LICENSE.txt"
+            test -f "$root/LICENSE.txt"
+            test -f "$root/THIRD_PARTY.md"
+          done
+
+          # An Intel runner verifies arm64 Mach-O files and exports without executing them.
+          for root in "$portable" "$app/Contents/Resources"; do
+            test -s "$root/shaders/hailstone.metallib"
+            codesign --verify --strict "$root/renderers/hailstone_metal.dylib"
+            for module in vulkan metal; do
+              nm -arch "$ARCH" -gU "$root/renderers/hailstone_$module.dylib" > "$RUNNER_TEMP/scene.txt"
+              grep -F '_hailstone_scene' "$RUNNER_TEMP/scene.txt"
+            done
+            for binary in hailstone libhailstone_runtime.dylib renderers/hailstone_vulkan.dylib renderers/hailstone_metal.dylib; do
+              strings "$root/$binary" > "$RUNNER_TEMP/stamps.txt"
+              grep -F "$VERSION ($(git rev-parse --short HEAD))" "$RUNNER_TEMP/stamps.txt"
+            done
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+      - name: Save the signed app
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: ${{ env.PACKAGE }}-app
+          path: |
+            ${{ env.APP_ZIP }}
+            ${{ env.APP_ZIP }}.sha256
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 14
