@@ -49,7 +49,9 @@ inline constexpr float kSightEvery = 0.1f;
 // What the app knows of the targets this frame (ActorRenderer / PortableActors set_head_look).
 struct HeadLookTargets {
     bool enabled = false;               // display.head_tracking
-    std::uint32_t target_of_target = 0; // GameConnection::target_of_target (OP_TargetHoTT), 0 none or not known
+    // GameConnection::target_of_target (OP_TargetHoTT) when it came for the target selected now
+    // (GameConnection::target_of_target_known); 0 none or not known.
+    std::uint32_t target_of_target = 0;
     std::uint32_t pet = 0;              // the player's pet (PetState::focused), 0 none
     std::uint32_t pet_target = 0;       // its target (OP_PetHoTT), 0 none
     bool npcs = false;                  // display.npc_looks: NPCs look at player characters near them
@@ -95,8 +97,8 @@ struct HeadLookState {
 
 // Whom spawn `id` looks at, 0 nobody:
 //  - the player: their target;
-//  - the player's target: its own target when the target's target is known, else the player while it is not
-//    aggressive (Spawn::player_state 0x4 / 0x8);
+//  - the player's target (an NPC or a player character): out of combat the player, whatever its own target; in
+//    combat (Spawn::player_state 0x4 / 0x8) its own target when the target's target is known, else nobody;
 //  - the player's pet: its target.
 // Nobody looks at itself, a dead spawn looks at nobody, and an NPC at nobody invisible (HeadLookTargets::invisible).
 std::uint32_t head_look_at(std::uint32_t id, const game::WorldState& world, const HeadLookTargets& targets);

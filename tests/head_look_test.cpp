@@ -81,7 +81,7 @@ glm::vec3 at_yaw(float degrees) { return {std::cos(degrees * kDeg), std::sin(deg
 
 } // namespace
 
-TEST_CASE("Head tracking: the player looks at their target, the target at its own target or the player, the pet at its") {
+TEST_CASE("Head tracking: the player looks at their target, the target at the player or in combat its own, the pet at its") {
     game::WorldState w;
     w.player_id = 1;
     add_spawn(w, 1, {0, 0, 0});
@@ -94,12 +94,18 @@ TEST_CASE("Head tracking: the player looks at their target, the target at its ow
     CHECK(head_look_at(1, w, t) == 0); // no target
     w.target_id = 2;
     CHECK(head_look_at(1, w, t) == 2);
-    // The target, not aggressive and its own target not known: the player.
+    // The target out of combat: the player, its own target known or not, an NPC or a player character alike.
     CHECK(head_look_at(2, w, t) == 1);
-    // Aggressive, with nothing known of its target: ahead.
+    t.target_of_target = 3;
+    CHECK(head_look_at(2, w, t) == 1);
+    w.spawns.at(2).is_npc = true;
+    CHECK(head_look_at(2, w, t) == 1);
+    w.spawns.at(2).is_npc = false;
+    t.target_of_target = 0;
+    // In combat, with nothing known of its target: ahead.
     w.spawns.at(2).player_state = 0x4;
     CHECK(head_look_at(2, w, t) == 0);
-    // The target's target known: that one, whatever its state.
+    // In combat, its target known: that one.
     t.target_of_target = 3;
     CHECK(head_look_at(2, w, t) == 3);
     // Nobody else turns.

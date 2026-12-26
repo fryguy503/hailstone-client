@@ -771,7 +771,10 @@ void GameConnection::handle_group(Op op, const AppPacket& p) {
     case Op::TargetHoTT:
         // OP_TargetHoTT (4 bytes, ClientTarget_Struct as OP_PetHoTT): the target's target
         // (PlayerZoneClient::TargetOfTarget, read by CTargetOfTargetWnd and EQTypes 27 / 120).
-        if (auto t = decode_pet_hott(p)) target_of_target_ = *t;
+        if (auto t = decode_pet_hott(p)) {
+            target_of_target_ = *t;
+            target_of_target_for_ = world_.target_id;
+        }
         break;
     case Op::PetBuffWindow:
         if (auto bi = decode_buff_icons(p)) {

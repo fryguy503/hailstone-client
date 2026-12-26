@@ -711,6 +711,29 @@ public:
                 conn_->ui_message(render::find_head_look_bones(*model, neck, head)
                                       ? std::format("  head tracking: neck {}, head {}", name(neck), name(head))
                                       : std::string("  head tracking: none (no head bone on a neck bone it knows)"));
+                // Whom it is told to look at now (render::head_look_at), what the server said of its target's target,
+                // and how far its head is turned as drawn (its pose's HeadLook).
+                const render::HeadLookTargets targets = head_look_targets(screen_ == Screen::InGame);
+                const auto spawn_name = [&](std::uint32_t s) {
+                    const auto found = w.spawns.find(s);
+                    return found != w.spawns.end() ? game::display_name(found->second.name) : std::to_string(s);
+                };
+                std::string about;
+                if (!targets.enabled) about = "off";
+                else if (const std::uint32_t at = render::head_look_at(id, w, targets))
+                    about = std::format("looks at {}{}", spawn_name(at), at == w.player_id ? " (you)" : "");
+                else about = "looks at nobody it is told to (an NPC may look at a player near it)";
+                if (id == w.target_id)
+                    about += conn_->target_of_target_known()
+                                 ? (conn_->target_of_target() ? "; its target: " + spawn_name(conn_->target_of_target())
+                                                              : std::string("; its target: none"))
+                                 : std::string("; its target: not sent");
+                const render::HeadLook turn = actors->drawn_look(id);
+                about += turn.active() ? std::format("; head turned {:.0f} deg {}, {:.0f} deg {}",
+                                                     std::abs(glm::degrees(turn.yaw)), turn.yaw > 0 ? "left" : "right",
+                                                     std::abs(glm::degrees(turn.pitch)), turn.pitch > 0 ? "up" : "down")
+                                       : "; head ahead";
+                conn_->ui_message("  head tracking: " + about);
             }
         });
         // /debug_light_carriedlight [even|above|old]: how a carried light lights the character carrying it (debug_carried_light_).

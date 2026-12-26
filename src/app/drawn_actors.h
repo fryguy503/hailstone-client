@@ -18,6 +18,7 @@
 #include "app/actor_emitters.h"
 #include "app/actor_glows.h"
 #include "render/actor_model.h"
+#include "render/head_look.h"
 #include "render/rain_bodies.h"
 
 namespace hailstone::game { struct Spawn; struct WorldState; }
@@ -63,6 +64,8 @@ public:
     virtual std::vector<std::string> describe_animation(std::uint32_t) const { return {}; }
     // /debug_animtrace: the spawn's line as last drawn (its clips, where it stands, its heading); empty when it was not.
     virtual std::string trace_animation(std::uint32_t) const { return {}; }
+    // /debug_animinfo: the head's turn the spawn was drawn with last (render/head_look.h); none when it was not.
+    virtual render::HeadLook drawn_look(std::uint32_t) const { return {}; }
 };
 
 class VulkanDrawnActors final : public DrawnActors {
@@ -83,6 +86,7 @@ public:
               std::optional<assets::SequenceBlend>& from) const override;
     std::vector<std::string> describe_animation(std::uint32_t id) const override;
     std::string trace_animation(std::uint32_t id) const override;
+    render::HeadLook drawn_look(std::uint32_t id) const override;
 
 private:
     render::ActorRenderer& actors_;
@@ -108,6 +112,7 @@ public:
               std::optional<assets::SequenceBlend>& from) const override;
     std::vector<std::string> describe_animation(std::uint32_t id) const override;
     std::string trace_animation(std::uint32_t id) const override;
+    render::HeadLook drawn_look(std::uint32_t id) const override;
 
 private:
     render::PortableActors& actors_;

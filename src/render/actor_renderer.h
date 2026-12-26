@@ -379,6 +379,11 @@ public:
     // /debug_animtrace: one line of the spawn as last drawn (describe_clips, its position and heading), empty when it
     // was not drawn.
     virtual std::string trace_animation(std::uint32_t id) const;
+    // /debug_animinfo: the head's turn the spawn was drawn with last (render/head_look.h), none when it was not.
+    HeadLook drawn_look(std::uint32_t id) const {
+        const auto it = last_draws_.find(id);
+        return it != last_draws_.end() ? it->second.look : HeadLook{};
+    }
     // drawn_bone's pose of one spawn: model-space bones and the instance matrix, posed as bone_world poses them
     // when not valid, then read until marked stale. local/previous: pose_bones' scratch.
     struct BonePoseCache {

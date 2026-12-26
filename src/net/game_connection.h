@@ -1060,6 +1060,10 @@ public:
     std::int32_t group_member_targeted() const { return group_member_targeted_; }
     // The target's target (OP_TargetHoTT; PlayerZoneClient::TargetOfTarget), 0 none.
     std::uint32_t target_of_target() const { return target_of_target_; }
+    // Whether target_of_target came for the target selected now: a new target's comes a round trip after the target
+    // changes (OP_TargetMouse, then the server's OP_TargetHoTT), and until then target_of_target is the last one's.
+    // Hailstone's head tracking reads it (ClientApp::head_look_targets); the target-of-target window does not.
+    bool target_of_target_known() const { return world_.target_id && target_of_target_for_ == world_.target_id; }
     // The extended target list (OP_XTargetResponse) and ExtendedTargetList_TargetSlot (the TARGET_XTARGET_n keys,
     // a click on a slot): targets the slot's spawn.
     const game::XTargetState& xtargets() const { return xtargets_; }
@@ -5175,6 +5179,7 @@ private:
     std::optional<BookView> book_;
     std::optional<LargeDialog> large_dialog_;
     std::uint32_t target_of_target_ = 0;
+    std::uint32_t target_of_target_for_ = 0; // the target target_of_target_ came for (target_of_target_known)
     game::XTargetState xtargets_;
     bool spellbook_open_ = false;
     int spellbook_page_ = 0;

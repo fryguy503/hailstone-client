@@ -93,12 +93,12 @@ std::uint32_t head_look_at(std::uint32_t id, const game::WorldState& world, cons
     std::uint32_t at = 0;
     if (id == world.player_id) {
         at = world.target_id;
-    } else if (id == world.target_id && targets.target_of_target) {
-        at = targets.target_of_target;
+    } else if (id == world.target_id) {
+        // The player's target, NPC or player character: out of combat it looks at the player who targets it, its own
+        // target or not; in combat at whom it fights, as the server says (0 not known yet: ahead).
+        at = (self->player_state & kAggressive) ? targets.target_of_target : world.player_id;
     } else if (id == targets.pet && targets.pet_target) {
         at = targets.pet_target;
-    } else if (id == world.target_id && (self->player_state & kAggressive) == 0) {
-        at = world.player_id;
     }
     if (at == id || !find_spawn(world, at)) return 0;
     if (self->is_npc && targets.invisible && targets.invisible(at)) return 0;

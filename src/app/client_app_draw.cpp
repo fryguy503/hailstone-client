@@ -99,7 +99,9 @@ render::HeadLookTargets ClientApp::head_look_targets(bool in_game) const {
     render::HeadLookTargets t;
     if (!in_game || !conn_ || !head_tracking_) return t;
     t.enabled = true;
-    t.target_of_target = conn_->target_of_target();
+    // A new target's own target comes a round trip later; till then the last one's would turn its head the wrong way,
+    // so it counts only once it came for this target (not known meanwhile: a target in combat looks ahead).
+    t.target_of_target = conn_->target_of_target_known() ? conn_->target_of_target() : 0;
     t.pet = conn_->pets().focused;
     t.pet_target = conn_->pets().pet_target;
     t.npcs = npc_looks_;

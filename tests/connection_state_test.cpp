@@ -365,6 +365,37 @@ TEST_CASE("OP_TargetCommand selects a known spawn; 0 or an unknown id leaves the
     CHECK(conn.world().target_id == 102);
 }
 
+TEST_CASE("OP_TargetHoTT: the target's target is known for the target it came for alone") {
+    // Hailstone's head tracking reads target_of_target_known: a new target's own target comes a round trip after
+    // the target changes, and till then target_of_target is the last target's.
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    REQUIRE(conn.world().spawns.count(101));
+    REQUIRE(conn.world().spawns.count(102));
+    auto hott = [&](std::uint32_t id) {
+        ByteWriter w;
+        w.le<std::uint32_t>(id);
+        conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::TargetHoTT), w.take()));
+    };
+    CHECK_FALSE(conn.target_of_target_known()); // no target
+    conn.set_target(101);
+    CHECK_FALSE(conn.target_of_target_known());
+    hott(102);
+    CHECK(conn.target_of_target_known());
+    CHECK(conn.target_of_target() == 102);
+    // Another target: the last one's target stays (the target-of-target window reads it) but is not this one's.
+    conn.set_target(102);
+    CHECK(conn.target_of_target() == 102);
+    CHECK_FALSE(conn.target_of_target_known());
+    hott(0);
+    CHECK(conn.target_of_target_known());
+    CHECK(conn.target_of_target() == 0);
+    // No target: nothing is known.
+    conn.set_target(0);
+    CHECK_FALSE(conn.target_of_target_known());
+}
+
 TEST_CASE("OP_MobRename updates the spawn with the full old name and preserves its identity") {
     Rig rig;
     auto& conn = rig.conn;

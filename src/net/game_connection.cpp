@@ -1536,7 +1536,7 @@ void GameConnection::reset_for_zone_change(bool hand_off) {
     last_eye_position_send_ = {};
     // No target into the new zone: its spawn ids are the new zone's, so the old one would name another NPC.
     world_.target_id = 0;
-    target_of_target_ = 0;
+    target_of_target_ = target_of_target_for_ = 0;
     clear_zone_environment();
     own_spawn_seen_ = weather_seen_ = client_spawn_requested_ = zone_ready_ = false;
     reset_server_movement();

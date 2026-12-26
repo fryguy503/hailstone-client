@@ -1609,6 +1609,11 @@ std::vector<std::string> PortableActors::describe_animation(std::uint32_t id) co
     return describe_pose(*model, state_->actors.at(id).pose);
 }
 
+HeadLook PortableActors::drawn_look(std::uint32_t id) const {
+    if (!drawn_model(id)) return {};
+    return state_->actors.at(id).draw.look;
+}
+
 std::string PortableActors::trace_animation(std::uint32_t id) const {
     if (!drawn_model(id)) return {};
     const Actor& actor = state_->actors.at(id);

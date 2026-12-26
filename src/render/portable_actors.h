@@ -97,6 +97,8 @@ public:
     // /debug_animtrace, as render::ActorRenderer::trace_animation: one line of the spawn as last drawn, empty when it
     // was not.
     std::string trace_animation(std::uint32_t id) const;
+    // As render::ActorRenderer::drawn_look: the head's turn the spawn was drawn with last.
+    HeadLook drawn_look(std::uint32_t id) const;
     bool drawn_transform(std::uint32_t id, glm::mat4& world) const;
     bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const;
     // What the actors' effects (app/actor_emitters.h, app/actor_glows.h) read, as render::ActorRenderer's of the same

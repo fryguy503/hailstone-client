@@ -2463,10 +2463,14 @@ Options' Animations section; `display.head_tracking`, default on). Off, every he
 Who looks at whom is limited to what the client knows (`render::head_look_at`):
 
 - The player looks at their target.
-- The player's target looks at its own target when the target's target is known (OP_TargetHoTT), else at the
-  player while it is not aggressive (`Spawn::player_state` 0x4 / 0x8). The server sends the target's target when
-  the player targets a spawn and again whenever that spawn changes its own target (EQEmu's `Mob::SetTarget`,
-  `EntityList::UpdateHoTT`), so in combat it is whom the target fights.
+- The player's target, an NPC or a player character, looks at the player while it is not in combat, whatever its
+  own target. In combat (aggressive, `Spawn::player_state` 0x4 / 0x8) it looks at its own target when the target's
+  target is known (OP_TargetHoTT), else ahead. The server sends the target's target when the player targets a spawn
+  and again whenever that spawn changes its own target (EQEmu's `Mob::SetTarget`, `EntityList::UpdateHoTT`), so in
+  combat it is whom the target fights. A new target's comes a round trip after the target changes, and till then
+  the client holds the last target's: it counts only once it came for the target selected now
+  (`GameConnection::target_of_target_known`), so a new target in combat looks ahead meanwhile rather than toward the
+  last target's target.
 - The player's pet looks at its target (OP_PetHoTT).
 - Nobody else follows anyone: the server does not say whom other spawns target. A dead spawn turns for nobody, and
   nobody turns for someone further than `head_look_limits::kRange` (150 units, eye to eye), except the player and
