@@ -446,6 +446,11 @@ TEST_CASE("Perf report: the frame rate and 1% low, each phase, and every section
     r.waits.add(3.25f, 5.0f);
     CHECK(perf_report_lines(r)[1] == "present mode FIFO (vsync), vertical sync on; a frame waits 3.25 ms for the GPU "
                                      "and 5.00 ms for the display (mean of the last frames)");
+    // Without vertical sync on Metal some frames are drawn and not shown.
+    CHECK(perf_report_lines(r)[2].find("100 frames: ") == 0);
+    r.waits.add(0.0f, 0.0f, false);
+    CHECK(perf_report_lines(r)[2] ==
+          "the display shows 50 % of the frames; the others are drawn between two of its refreshes");
     // Nothing measured yet.
     const auto empty = perf_report_lines({});
     REQUIRE(empty.size() == 2);
@@ -464,6 +469,10 @@ TEST_CASE("Frame waits: a plain mean of the first frames, then a running one tha
     for (std::uint64_t i = 0; i < 20 * hailstone::render::FrameWaits::kFrames; ++i) waits.add(0.0f, 8.0f);
     CHECK(waits.gpu_mean_ms < 0.01f);
     CHECK(waits.display_mean_ms == doctest::Approx(8.0).epsilon(0.001));
+    CHECK(waits.shown_mean == 1.0f);
+    waits = {};
+    for (int i = 0; i < 4; ++i) waits.add(0.0f, 0.0f, i == 2);
+    CHECK(waits.shown_mean == doctest::Approx(0.25));
 }
 
 TEST_CASE("Present report: the rate and 1% low of the intervals between presents, and the frames held") {

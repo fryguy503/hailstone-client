@@ -310,6 +310,10 @@ generate Metal source and a table of resource indices, threadgroup sizes and sha
 the library. Vertex functions cover both signs of viewport height. The module looks up each shader by the exact
 bytecode the pass supplied. Keep the SPIR-V files and `shaders/hailstone.metallib` from the same build.
 
+A pixel shader's output has four components in the Metal source, whatever the GLSL declares. Metal refuses a pipeline
+whose output has fewer than its target ("does not have enough components for the pixel format"), where Vulkan leaves the
+rest undefined: the motion is a `vec2` in a target of four. The build stops at a narrower output.
+
 The device must support the Apple 7 GPU family and tier 2 argument buffers for the scene's texture arrays.
 The module uses the existing inline recording and fixed-count indirect draw paths. Secondary command
 recording, compact indirect counts, ray queries, variable rate shading, upscaler add-ons (they take Vulkan's
@@ -333,11 +337,16 @@ Empty faces keep their cached depth. Clears and resolves still run.
 A run of compute dispatches stays in one encoder, with a memory barrier where Vulkan has its pipeline barrier (bloom,
 FSR 3.1's passes, the cloud mask). While the passes are timed, each pass label still starts its own.
 
-**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in an `MTLBinaryArchive`,
-`cache/metal-<key>.pipelines`. The key is a hash of the GPU's name, the macOS version and the shaders' fingerprints; the
-files of other keys are deleted at the start. A pipeline that is not in the archive is compiled, and put into it on a
-queue of low priority, which writes the file at most every ten seconds and when the device goes. The log tells how much
-was read and added. A damaged file is made again.
+**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in `MTLBinaryArchive` files,
+`cache/metal-<key>-<n>.pipelines`. The key is a hash of the GPU's name, the macOS version and the library's Metal source
+(`metal::library_hash`); the files of other keys are deleted at the start. A pipeline that is in none of them is
+compiled, and put into this run's own archive on a queue of low priority, which writes the next file at most every ten
+seconds and when the device goes. The log tells how much was read and added. A damaged file is made again.
+
+An archive that was read from a file is not added to: on an M4 Max Metal could not write such a one again ("expecting
+'fragment' stage in pipeline no. '150'"), and nothing new was kept from then on. After 32 files the next run starts with
+none. Where a file cannot be written, the pipelines at fault are looked for by halves and left out
+(`metal::writable`), and the log says how many.
 
 A pipeline has up to four states: as made or for one sample (`early_resolve`), each for either sense of the viewport's
 height. One is made at once, so a pipeline that cannot be made is told then. The others a frame will want are compiled
@@ -347,6 +356,13 @@ a frame waited 12.3 ms for the pipeline of hs_zone_vert and hs_zone_frag`.
 **The display's images** (`render/metal/drawable.h`) can only be drawn into (`framebufferOnly`), so they stay compressed
 on the way to the display. The frame a screenshot is taken in asks for one that can be copied; a screenshot asked for
 in the middle of a frame is taken in the next.
+
+**Without vertical sync** a frame does not wait for them (`render/metal/fetch_ahead.h`). `nextDrawable` returns only
+once an image is free, and an image the display shows as it is becomes free at its next refresh: asked for in the frame,
+it holds the game to the display's rate, whatever `displaySyncEnabled` says (an M4 Max drew 120 FPS at 120 Hz with 7.6 ms
+of each frame spent waiting there). So a thread asks for the next image ahead of the frame. A frame that finds none
+draws into an image of the renderer's own, which is not shown, unless the last one shown is a refresh old: then it
+waits, so that frames slower than the display are all shown. `/debug_perfdump` tells the share that is.
 
 **GPU times.** `/perf` shows a row for each pass under **GPU passes** (`render/metal/pass_times.h`), read from counter
 samples at the ends of each encoder's stages. Apple's GPUs run one pass's vertices beside another's pixels, so every
@@ -1167,6 +1183,8 @@ back what it holds, without loading the zone again; a module takes neither ray-t
 add-on, so a change in those alone offers no Apply there. An Apply on a healthy device is not a loss: it counts toward neither give-up limit.
 A loss during its rebuild, or within 20 seconds after, puts the settings back as they were before it (in
 `hailstone.ini` too, so the next start does not lose the device the same way) and is then counted as usual.
+Where the renderer cannot be made with them at all (a pipeline the driver refuses), they go back the same way, the
+renderer is made again with the ones before, and a line in the chat says so.
 An upscaler add-on is unloaded with the old device and loaded again for the new one, from its first call, so Apply
 can switch to, from or between add-ons. Apply checks the proposed upscaler against the current server rules first.
 The Advanced rendering quality set is the character's own (the sample count, the upscaler and ray-traced lighting are

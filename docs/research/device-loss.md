@@ -212,8 +212,9 @@ the same rebuild by `VkContext::request_renderer_restart`, but `recover_device` 
 policies: a healthy device drained on purpose is no loss. If that rebuild loses the device, or a loss follows within
 `GraphicsApplyGuard::kWindow` (20 seconds), the restart-only settings in `hailstone.ini` go back to the ones before
 the Apply and the loss is counted as any other. The rollback snapshot is armed before teardown. If creation
-exhausts its retries during Apply, the unusable context enters recovery with the previous settings. Other rebuild
-exceptions restore the saved settings before propagating.
+exhausts its retries during Apply, the unusable context enters recovery with the previous settings. Any other error
+of the rebuild (a pipeline the driver refuses) restores them too, tells the player in the chat and makes the renderer
+again (`apply_graphics`); it ends the client only where there is nothing to go back to.
 
 ## Testing
 

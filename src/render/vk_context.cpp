@@ -2765,7 +2765,12 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     }
     if (r == VK_SUBOPTIMAL_KHR) resize_pending_ |= suboptimal_.observe();
     else check_surface(r, "vkAcquireNextImageKHR");
+#ifdef HAILSTONE_METAL_MODULE
+    frame_waits_.add(gpu_wait, waited(acquire_from),
+                     window_.hidden() || metal::drawable_shown(swapchain_, image_index));
+#else
     frame_waits_.add(gpu_wait, waited(acquire_from));
+#endif
 
     vk_check(vkResetFences(device_, 1, &f.in_flight), "vkResetFences");
     vk_check(vkResetCommandBuffer(f.cmd, 0), "vkResetCommandBuffer");

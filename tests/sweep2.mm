@@ -155,6 +155,23 @@ int main(int, char** argv) {
         error = nil;
         const bool saved = [archive serializeToURL:[NSURL fileURLWithPath:@(argv[3])] error:&error];
         std::printf("archive: %d pipelines kept, saved %d %s\n", kept, saved, error ? error.localizedDescription.UTF8String : "");
+        // What the second run of the client did up to metal-perf-3: read the file, add to it, write it again.
+        auto from_file = [MTLBinaryArchiveDescriptor new];
+        from_file.url = [NSURL fileURLWithPath:@(argv[3])];
+        for (const bool alone : {false, true}) {
+            error = nil;
+            id<MTLBinaryArchive> read = [gpu newBinaryArchiveWithDescriptor:from_file error:&error];
+            if (!read) { std::printf("again: not read: %s\n", error.localizedDescription.UTF8String); break; }
+            auto d = [MTLRenderPipelineDescriptor new];
+            d.vertexFunction = [library newFunctionWithName:@"hs_post_vert"];
+            if (!alone) d.fragmentFunction = nil;
+            d.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.rasterSampleCount = alone ? 2 : 1;
+            const bool added = [read addRenderPipelineFunctionsWithDescriptor:d error:&error];
+            const bool again = [read serializeToURL:[NSURL fileURLWithPath:[@(argv[3]) stringByAppendingString:@".again"]] error:&error];
+            std::printf("again: added %d, saved %d %s\n", added, again, error ? error.localizedDescription.UTF8String : "");
+        }
         std::printf("sweep: %d made, %d failed, of %zu functions\n", made, bad, names.size());
         std::fflush(stdout);
         return bad != 0;
