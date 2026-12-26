@@ -156,6 +156,7 @@ int ClientApp::run() {
     HudPaintReason previous_paint = HudPaintReason::FreeRunning;
     std::optional<std::pair<glm::vec3, float>> player_pose;
     bool recovering = false;
+    bool profile_environment_sent = false;
     // A work-first frame's wait (work_before_wait): done once, before display_.frame, or where the frame leaves
     // before it. Left out, those frames would run back to back on the grid.
     bool wait_pending = false;
@@ -166,6 +167,14 @@ int ClientApp::run() {
         perf_ui_.mark(FramePhase::Sleep);
     };
     for (int frame = 0; !quit_ && window_.poll_events(); ++frame) try {
+        if (!core::profile::connected()) {
+            profile_environment_sent = false;
+        } else if (!profile_environment_sent) {
+            core::profile::message(core::profile::Severity::Info,
+                                   tracy_environment(build_version(), display_.gpu_description(),
+                                                     display_.validation(), overlays));
+            profile_environment_sent = true;
+        }
         wait_pending = false;
         if (opts_.frames && frame >= opts_.frames) break;
         if (opts_.loss_frame > 0 && frame == opts_.loss_frame - 1) display_.simulate_device_lost();

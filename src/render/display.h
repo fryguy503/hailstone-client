@@ -85,6 +85,7 @@ public:
     // The upscalers the running renderer has of its own, beside the client's and the add-ons installed.
     std::vector<BuiltInUpscaler> built_in_upscalers() const;
     const std::string& gpu_description() const;
+    bool validation() const { return validation_; }
     const std::string& gpu_name() const;
     GpuProfile gpu_profile() const;
     // The memory heaps' use and budget, and whether those come from the driver: Vulkan's (VMA's budgets) or a renderer

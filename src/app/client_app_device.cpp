@@ -10,11 +10,13 @@
 
 #include <utility>
 
+#include "core/profile.h"
 #include "render/device_recovery.h"
 
 namespace hailstone::app::client_internal {
 
 void ClientApp::recover_device() {
+    const core::profile::Zone zone("recover device");
     // The first teardown clears all three. Keep the original request through a second loss, even when
     // the new device never got as far as making the UI or loading the zone.
     const std::string zone_name = pre_game_loaded_ ? std::string() : loaded_zone_name_;

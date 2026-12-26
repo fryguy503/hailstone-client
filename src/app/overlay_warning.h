@@ -3,6 +3,7 @@
 #include "app/client_app.h"
 
 #include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,14 @@ inline std::string loaded_overlays(bool (*loaded)(const wchar_t*)) {
         names += tool.label;
     }
     return names;
+}
+
+// The environment a .tracy trace was made in, as one message: the layers loaded are the known tools'
+// names only (never an enumeration of the driver's layers).
+inline std::string tracy_environment(std::string_view build, std::string_view gpu, bool validation,
+                                     std::string_view overlays = {}) {
+    return std::format("Hailstone environment: build {}; GPU {}; validation {}; overlays: {}", build, gpu,
+                       validation ? "on" : "off", overlays.empty() ? "none" : overlays);
 }
 
 inline bool warn_about_overlays(const ClientOptions& opts, std::uint32_t vendor, std::string_view loaded,
