@@ -316,6 +316,54 @@ TEST_CASE("Hailstone: the NPC cycle skips players' pets and mercenaries unless s
     CHECK(*target_key_command(orig, 32, w, eye) == 11u);
 }
 
+TEST_CASE("Hailstone: a pet is the player's own by owner id or, without one, by the name rule") {
+    using namespace hailstone::game;
+    WorldState w;
+    w.player_id = 5;
+    w.spawns[5].id = 5;
+    w.spawns[5].name = "Tester";
+    for (std::uint32_t id : {6u, 7u, 8u}) {
+        w.spawns[id].id = id;
+        w.spawns[id].is_npc = true;
+    }
+    w.spawns[6].pet_owner_id = 5;
+    w.spawns[7].pet_owner_id = 5;
+    w.spawns[8].pet_owner_id = 9;
+    CHECK(is_own_pet(w, 6));
+    CHECK(is_own_pet(w, 7));
+    CHECK_FALSE(is_own_pet(w, 8));
+    CHECK_FALSE(is_own_pet(w, 0));
+    CHECK_FALSE(is_own_pet(w, 5));
+    CHECK_FALSE(is_own_pet(w, 99));
+
+    w.spawns[10].id = 10;
+    w.spawns[10].is_npc = true;
+    w.spawns[10].name = "Tester`s_pet00";
+    CHECK(is_own_pet(w, 10));
+    w.spawns[10].name = "Testera`s_pet00";
+    CHECK_FALSE(is_own_pet(w, 10));
+    w.spawns[10].name = "Tester_pet00";
+    CHECK_FALSE(is_own_pet(w, 10));
+    w.spawns[10].name = "tester`s_pet00";
+    CHECK_FALSE(is_own_pet(w, 10));
+
+    w.spawns[10].name = "Tester`s_pet00";
+    w.spawns[10].pet_owner_id = 9;
+    CHECK_FALSE(is_own_pet(w, 10));
+    w.spawns[10].pet_owner_id = 0;
+    w.spawns[10].is_corpse = true;
+    CHECK_FALSE(is_own_pet(w, 10));
+    w.spawns[10].is_corpse = false;
+    w.spawns[10].is_npc = false;
+    CHECK_FALSE(is_own_pet(w, 10));
+    w.spawns[10].is_npc = true;
+    w.spawns[10].mercenary = true;
+    CHECK_FALSE(is_own_pet(w, 10));
+    w.spawns[10].mercenary = false;
+    w.player_id = 0;
+    CHECK_FALSE(is_own_pet(w, 10));
+}
+
 TEST_CASE("Hailstone: the NPC cycle takes only the NPCs in sight when in_sight is set") {
     using namespace hailstone::game;
     WorldState w = world_with({{10, 5.0f, true, false}, {11, 8.0f, true, false}, {12, 12.0f, true, false},

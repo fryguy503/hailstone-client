@@ -152,7 +152,12 @@ private:
     void create_shadow_pipelines(const std::filesystem::path& shader_dir);
     // Binds what the shadow pipelines read and draws the opaque parts of `p` with `pc` (the instance and alpha
     // reference filled in per part); with `solid`, not the alpha-tested ones.
-    void draw_casters(VkCommandBuffer cmd, const ObjectPrepared& p, ObjectPush& pc, bool solid = false);
+    // The pipelines a layer's casters take: the parts with an alpha test, those without, and the one bound last.
+    struct CasterPipelines {
+        VkPipeline cutout = VK_NULL_HANDLE, solid = VK_NULL_HANDLE, bound = VK_NULL_HANDLE;
+    };
+    void draw_casters(VkCommandBuffer cmd, const ObjectPrepared& p, ObjectPush& pc, CasterPipelines& pipelines,
+                      bool solid = false);
 
     VkContext& vk_;
     UploadBatch model_uploads_;
@@ -185,9 +190,14 @@ private:
     std::array<VkDescriptorSet, VkContext::kFramesInFlight> sets_{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipelines_[3]{};
+    // The opaque pass's solid parts without a discard or a sample mask (object_solid.frag); made on a GPU with tile
+    // memory (DeviceCaps::tile_memory), without the scene's motion.
+    VkPipeline solid_pipeline_ = VK_NULL_HANDLE;
     VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;       // draw_shadow (object_shadow.*)
+    VkPipeline shadow_solid_pipeline_ = VK_NULL_HANDLE; // the same with no pixel shader, for parts without an alpha test
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE; // draw_point_shadow (object_point_shadow.*)
+    VkPipeline point_shadow_layer_pipeline_ = VK_NULL_HANDLE; // the same where one rendering holds several faces
     ObjectFramePlan plan_; // the instances prepared (pointing into models_), their ranks and the stats
     std::vector<ObjectVisible> visible_, blended_;
     std::vector<const ObjectPrepared*> casters_;

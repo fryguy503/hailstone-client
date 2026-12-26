@@ -96,6 +96,8 @@ public:
     // `modern`: render::ParticleRenderer::draw's.
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               const render::SceneLighting* modern = nullptr);
+    // Whether any particle shows in the modern stream (render::particles_in_view).
+    bool in_view(const glm::mat4& view_proj) const;
     void clear();
     // An indexed impact effect attached to the single actor in an offscreen preview.
     void play_preview(std::uint32_t effect, const render::ActorDraw& draw, float height);
@@ -105,6 +107,11 @@ public:
     void set_density(float density) { settings_.density = std::clamp(density, 0.0f, 1.0f); }
     float density() const { return settings_.density; }
     float initial_density() const { return initial_density_; }
+    // Hailstone: crowded spell effects are thinned (render/spell_fill.h); `player` is the player's spawn id.
+    void set_spell_fill(bool limited, std::uint32_t player) {
+        spell_fill_.limited = limited;
+        spell_fill_.player = player;
+    }
     // Hailstone: the Options window's per-source densities (game::spell_fx_source), each scaling the density above
     // for the stages played from now on; 1 (High) by default.
     void set_source_density(game::SpellFxSource source, float density) {
@@ -167,6 +174,7 @@ private:
     IniFile sp_offsets_; // Resources\SPOffsets.ini
     assets::SpellPoints spell_points_;
     game::ParticleSystem particles_;
+    render::SpellFill spell_fill_;
     game::SpellParticleSettings settings_;
     float initial_density_ = 1.0f;
     std::array<float, game::kSpellFxSourceCount> source_density_{1.0f, 1.0f, 1.0f};

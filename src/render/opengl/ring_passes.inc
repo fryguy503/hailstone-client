@@ -224,9 +224,9 @@ void Renderer::draw_rings(const Rings& rings, bool modern) {
     gl.BindTexture(GL_TEXTURE_2D, ring_depth.depth);
     gl.Enable(GL_DEPTH_TEST);
     gl.DepthMask(GL_FALSE);
-    // Premultiplied: the ring tints what it lies on.
+    // Premultiplied: the ring tints what it lies on, and takes what it covers from the AO's share in the alpha.
     gl.Enable(GL_BLEND);
-    gl.BlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    gl.BlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
     for (int hidden = 0; hidden <= (xray ? 1 : 0); ++hidden) { // then the faint pass over what hides it
         push.forward[3] = hidden ? 1.0f : 0.0f;
         stream(GL_UNIFORM_BUFFER, blocks[PushBlock], &push, sizeof(push));

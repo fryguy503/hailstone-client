@@ -1,5 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#endif
 
 // FSR 1's edge-adaptive upscale (AMD FidelityFX EASU, third_party/fsr1): the post pass's picture at the render scale
 // (display.render_scale), tonemapped and sRGB-encoded as EASU wants it, up to the 3D view's size
@@ -20,8 +24,17 @@ layout(location = 0) out vec4 o_color;
 
 #define A_GPU 1
 #define A_GLSL 1
+#ifdef HAILSTONE_HALF
+#define A_HALF 1
+#endif
 #include "ffx_a.h"
 
+#ifdef HAILSTONE_HALF
+#define FSR_EASU_H 1
+AH4 FsrEasuRH(AF2 p) { return AH4(textureGather(source, p, 0)); }
+AH4 FsrEasuGH(AF2 p) { return AH4(textureGather(source, p, 1)); }
+AH4 FsrEasuBH(AF2 p) { return AH4(textureGather(source, p, 2)); }
+#endif
 #define FSR_EASU_F 1
 #ifdef HAILSTONE_OPENGL
 // GLSL 3.30 and ES 3.00 have no textureGather (the OpenGL build names it gather_corner): the four texels that meet at
@@ -43,7 +56,12 @@ AF4 FsrEasuBF(AF2 p) { return textureGather(source, p, 2); }
 void main() {
     AU4 con0, con1, con2, con3;
     FsrEasuCon(con0, con1, con2, con3, pc.sizes.x, pc.sizes.y, pc.sizes.x, pc.sizes.y, pc.sizes.z, pc.sizes.w);
+#ifdef HAILSTONE_HALF
+    AH3 c;
+    FsrEasuH(c, AU2(gl_FragCoord.xy), con0, con1, con2, con3);
+#else
     AF3 c;
     FsrEasuF(c, AU2(gl_FragCoord.xy), con0, con1, con2, con3);
+#endif
     o_color = vec4(c, 1.0);
 }

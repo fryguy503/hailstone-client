@@ -28,6 +28,13 @@ void record(const SceneLayout& layout, const SceneJobs& jobs) {
     const bool after_depth = layout.modern && layout.background_after_depth;
     const bool first = !layout.modern || (layout.blends_background && !after_depth);
     const bool late = layout.modern && layout.late_colour;
+#ifdef HAILSTONE_METAL_MODULE
+    // What follows the snapshot is drawn over the resolved scene with one sample (VkContext::begin_scene_rendering):
+    // the grass, opaque with hard edges, belongs before it. The depth copy then holds it, for the water and particles.
+    const bool grass_early = layout.modern && !layout.viewer;
+#else
+    const bool grass_early = false;
+#endif
     if (first) jobs.background();
     jobs.depth();
     if (after_depth) jobs.background();
@@ -43,8 +50,9 @@ void record(const SceneLayout& layout, const SceneJobs& jobs) {
         if (sky) jobs.background();
     }
     // Finish the opaque world before depth readers and blended draws.
+    if (grass_early) jobs.foliage();
     if (layout.modern) jobs.snapshot();
-    if (!layout.viewer) jobs.foliage();
+    if (!layout.viewer && !grass_early) jobs.foliage();
     jobs.translucent();
     jobs.effects();
     jobs.finish();

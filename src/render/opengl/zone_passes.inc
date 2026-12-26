@@ -22,7 +22,7 @@ void Renderer::prepare_zone_programs() {
     const std::string lighting = HAILSTONE_LIGHTING_SHADER;
     const std::string vertex = HAILSTONE_SHARED_VERTEX;
     const std::string end = HAILSTONE_SHARED_VERTEX_END;
-    std::string surface_text = shared + "#define HAILSTONE_LIGHT_GRID\n" + lighting;
+    std::string surface_text = shared + lighting;
     for (const char* part : kZONE_FRAG_PARTS) surface_text += part;
     const auto build = [&](ZoneProgram kind, const std::string& vs, const std::string& fs) {
         auto& program = zone_programs[kind];
@@ -33,6 +33,7 @@ void Renderer::prepare_zone_programs() {
         program.at = gl.GetUniformLocation(program.id, "zone_at");
         program.lamp_shadows_at = gl.GetUniformLocation(program.id, "lamp_shadows_at");
         program.coverage = gl.GetUniformLocation(program.id, "kAlphaToCoverage");
+        program.scene_pass = gl.GetUniformLocation(program.id, "kScenePass");
         const auto unit = [&](const char* name, GLuint n) {
             gl.Uniform1i(gl.GetUniformLocation(program.id, name), static_cast<GLint>(n));
         };
@@ -46,7 +47,6 @@ void Renderer::prepare_zone_programs() {
         unit("point_map", kZoneLampUnit);
         unit("scene_color", kZoneColorUnit);
         unit("scene_depth", kZoneDepthUnit);
-        unit("zone_light", kZoneDepthUnit); // never read (no light pass)
         unit("cloud_shade", kZoneCloudUnit);
     };
     const std::string main_vertex = vertex + lighting + HAILSTONE_ZONE_VERT_SHADER + end;
@@ -278,6 +278,7 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
     std::int64_t first_instance = -1;
     ZoneProgram used = kZonePrograms;
     int covering = -1; // unknown for the program in use
+    int staged = -1;   // its kScenePass, likewise
     for (std::uint32_t i = range.first; i < range.first + range.count; ++i) {
         const ZoneRun& run = z.runs[i];
         if (!run.index_count || !run.instance_count) continue;
@@ -294,6 +295,7 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
                 gl.Uniform1ui(zone_programs[program].lamp_shadows_at, zone_lamp_shadows_at);
             slots.fill(~0u); // set again for this program
             covering = -1;
+            staged = -1;
         }
         // zone.frag's ZonePush: tex, tex2 (slot 4, mode, flags, the maps), params (its w the height map's slot).
         std::array<std::uint32_t, 12> named{};
@@ -341,6 +343,10 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
             covering = cover;
             cover_alpha(zone_programs[program].coverage, cover != 0);
         }
+        if (const int stage = blended ? static_cast<int>(run.pass) : 0; stage != staged) {
+            staged = stage;
+            gl.Uniform1i(zone_programs[program].scene_pass, stage);
+        }
         gl.ColorMask(!(depth_only && kind == ZoneScene), !(depth_only && kind == ZoneScene),
                      !(depth_only && kind == ZoneScene), !(depth_only && kind == ZoneScene));
         gl.Enable(GL_DEPTH_TEST);
@@ -348,8 +354,11 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
         gl.DepthMask(blended || equal ? GL_FALSE : GL_TRUE);
         if (blended) {
             gl.Enable(GL_BLEND);
-            if (run.pass == 1) gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            else gl.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover, a layer of the
+            // ground keeps what its base wrote.
+            const GLenum kept = run.ground_overlay ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
+            if (run.pass == 1) gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, kept);
+            else gl.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, kept);
         } else {
             gl.Disable(GL_BLEND);
         }

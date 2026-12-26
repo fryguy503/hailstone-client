@@ -232,6 +232,7 @@ const rhi::Zone* gpu_finish(PortableZone::Gpu& gpu, const PortableZoneScene& s) 
         out.pass = pass;
         out.two_sided = d.two_sided ? 1u : 0u;
         out.front_ccw = d.front_ccw ? 1u : 0u;
+        out.ground_overlay = zone_blended_ground(d) ? 1u : 0u;
     };
     bool water_copies = false;
     // The depth pre-pass (ZoneRenderer::draw_depth), in the modern lighting: what it draws is coloured testing equal.

@@ -6,7 +6,10 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -34,6 +37,7 @@
 #include "render/ambient_probe.h"
 #include "render/depth_tiles_pass.h"
 #include "render/zone_visibility.h"
+#include "scoped_env.h"
 #include "scratch_dir.h"
 #include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
@@ -78,6 +82,109 @@ struct FailObjectSubmit {
 } // namespace
 
 using namespace hailstone;
+
+// The objects' solid pipelines (tile_part::kSolidShaders) are another way to the same pixels. Needs the shaders as below;
+// a GPU of the usual kind draws for tile memory only when told to (render/gpu_fallbacks.h).
+TEST_CASE("Vulkan renderer: objects drawn for tile memory look as they always do"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScopedEnv forced("HAILSTONE_GPU_FALLBACKS", "tile-memory");
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    render::VkContext vk(window, true);
+    if (!vk.caps().tile_memory) return; // no layer from the vertex stage on this GPU
+    render::SceneOptions options;
+    options.shadow_size = 512;
+    options.light_shadows = 0;
+    options.modern_lighting = true;
+    SUBCASE("four samples") { options.msaa = 4; }
+    SUBCASE("one sample") { options.msaa = 1; }
+    vk.set_scene_options(options, shaders);
+    render::ObjectRenderer renderer(vk, shaders);
+    // A solid door behind a cut-out one: the front's holes show the back, its texels the front.
+    const auto read = [](std::string_view name) -> std::optional<std::vector<std::byte>> {
+        std::vector<std::byte> pixels(16 * 16 * 4, std::byte{0xff});
+        for (std::size_t i = 0; i < 16 * 16; ++i) {
+            const bool hole = name == "grate.png" && ((i / 4) % 2 != 0);
+            pixels[i * 4 + (name == "grate.png" ? 2 : 0)] = static_cast<std::byte>(40 + i % 16 * 8);
+            if (hole) pixels[i * 4 + 3] = std::byte{0};
+        }
+        const auto png = encode_png_rgba(pixels, 16, 16);
+        const auto bytes = std::as_bytes(std::span(png));
+        return std::vector<std::byte>(bytes.begin(), bytes.end());
+    };
+    const auto door = [&](const char* texture, assets::BlendMode blend, float z, float turn) {
+        assets::Mesh mesh;
+        mesh.vertices = {{{-0.7f, -0.6f, z}}, {{0.6f, -0.7f + turn, z}}, {{0.7f, 0.6f, z}}, {{-0.6f + turn, 0.7f, z}}};
+        for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+            mesh.vertices[i].normal = {0, 0, 1};
+            mesh.vertices[i].uv = {i == 1 || i == 2 ? 1.0f : 0.0f, i >= 2 ? 1.0f : 0.0f};
+        }
+        mesh.indices = {0, 1, 2, 0, 2, 3};
+        mesh.parts.push_back({0, 6, 0});
+        auto& material = mesh.materials.emplace_back();
+        material.frames = {texture};
+        material.blend = blend;
+        material.two_sided = true;
+        return renderer.add_model(std::move(mesh), read);
+    };
+    const int solid = door("door.png", assets::BlendMode::Opaque, 0.4f, 0.2f);
+    const int grate = door("grate.png", assets::BlendMode::Masked, 0.6f, 0.0f); // reversed depth: nearer
+    render::SceneLighting lighting;
+    lighting.params.x = 1.0f;
+    lighting.light = {1.0f, 1.0f, 1.0f, 0.0f};
+    lighting.shadow_params = {1.0f, 1.0f / 512.0f, 0.0f, 0.0f};
+    for (auto& cascade : lighting.shadow_view_proj) cascade = glm::mat4(1.0f);
+    const auto draw = [&](std::vector<int> models, std::uint32_t parts_off) {
+        options.tile_parts_off = parts_off;
+        vk.set_scene_options(options, shaders);
+        std::vector<render::ObjectRenderer::Instance> instances;
+        for (const int model : models) instances.push_back(render::ObjectRenderer::Instance{model});
+        std::vector<std::byte> rgba;
+        // Twice: the textures of the first frame may still be on their way.
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            renderer.set_lighting(lighting);
+            renderer.prepare(*frame, instances);
+            vk.begin_shadow_cascade(*frame, 0);
+            renderer.draw_shadow(*frame, 0);
+            vk.end_shadow_cascade(*frame);
+            vk.begin_scene(*frame, glm::vec4(0.0f, 0.5f, 0.0f, 1.0f));
+            renderer.draw_prepared(*frame, glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 1.0f), {});
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t, std::uint32_t) {
+                rgba = std::move(pixels);
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+        }
+        return rgba;
+    };
+    const auto usual = draw({solid, grate}, render::tile_part::kAll);
+    const auto differ = [&](const std::vector<std::byte>& other) {
+        REQUIRE(other.size() == usual.size());
+        // The dither moves with the frame: a step of it is no difference.
+        std::size_t pixels = 0;
+        for (std::size_t i = 0; i < usual.size(); i += 4)
+            for (std::size_t c = 0; c < 3; ++c)
+                if (std::abs(std::to_integer<int>(usual[i + c]) - std::to_integer<int>(other[i + c])) > 2) {
+                    ++pixels;
+                    break;
+                }
+        return pixels;
+    };
+    CHECK(differ(draw({solid, grate}, render::tile_part::kAll)) == 0);
+    CHECK(differ(draw({solid, grate}, 0)) == 0);
+    // Whichever order they are given in, the solid door is behind the grate.
+    CHECK(differ(draw({grate, solid}, 0)) == 0);
+    // Both doors are in the picture.
+    CHECK(differ(draw({solid}, 0)) > 1000);
+    CHECK(differ(draw({grate}, 0)) > 1000);
+    CHECK_FALSE(vk.device_lost());
+}
 
 // Opt in with HAILSTONE_TEST_SHADER_DIR pointing at the built client's shaders. No game files or server needed.
 TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device loss"
@@ -142,6 +249,71 @@ TEST_CASE("Vulkan renderer: zone changes, failed UI uploads and simulated device
         CHECK(hidden < 5);
         CHECK(faint > hidden);
         CHECK(faint < ground);
+    }
+    SUBCASE("Scene colour resolved at a split matches resolving it at the scene's end") {
+        options.msaa = 4;
+        options.modern_lighting = true;
+        options.dither = false;
+        vk.set_scene_options(options, shaders);
+        if (vk.scene_samples() == 1) return;
+        // Paints a vertical band of the open scene rendering one linear colour.
+        const auto band = [](VkCommandBuffer cmd, VkExtent2D extent, std::uint32_t x, std::uint32_t width, float r,
+                             float g, float b) {
+            VkClearAttachment attachment{};
+            attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            attachment.colorAttachment = 0;
+            attachment.clearValue.color.float32[0] = r;
+            attachment.clearValue.color.float32[1] = g;
+            attachment.clearValue.color.float32[2] = b;
+            attachment.clearValue.color.float32[3] = 1.0f;
+            const VkClearRect rect{{{static_cast<std::int32_t>(x), 0}, {width, extent.height}}, 0, 1};
+            vkCmdClearAttachments(cmd, 1, &attachment, 1, &rect);
+        };
+        enum class Split { None, TranslucentDepth, TranslucentColor, Projectors };
+        using Point = std::array<unsigned, 4>;
+        using Points = std::array<Point, 3>;
+        const auto capture = [&](Split split) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame_commands();
+            REQUIRE(frame);
+            if (split == Split::TranslucentColor) vk.set_water_copy(true);
+            vk.begin_scene(*frame, glm::vec4(0.5f, 0.5f, 0.5f, 1.0f));
+            // Left half before the split, far-right quarter after it: both must show in the final resolved colour.
+            const VkExtent2D extent = frame->extent;
+            band(frame->cmd, extent, 0, extent.width / 2, 0.25f, 0.1f, 0.05f);
+            switch (split) {
+                case Split::None: break;
+                case Split::TranslucentDepth: vk.begin_translucent(*frame, false); break;
+                case Split::TranslucentColor: vk.begin_translucent(*frame, true); break;
+                case Split::Projectors:
+                    REQUIRE(vk.begin_depth_projectors(*frame));
+                    vk.begin_translucent(*frame, false);
+                    break;
+            }
+            band(frame->cmd, extent, extent.width * 3 / 4, extent.width - extent.width * 3 / 4, 0.6f, 0.4f, 0.9f);
+            Points points{};
+            REQUIRE(vk.request_frame([&](std::vector<std::byte> pixels, std::uint32_t w, std::uint32_t h) {
+                const std::array<std::uint32_t, 3> xs{w / 4, w * 5 / 8, w * 7 / 8};
+                for (std::size_t i = 0; i < xs.size(); ++i) {
+                    const std::size_t at = (std::size_t{h / 2} * w + xs[i]) * 4;
+                    REQUIRE(pixels.size() > at + 3);
+                    for (std::size_t c = 0; c < 4; ++c) points[i][c] = std::to_integer<unsigned>(pixels[at + c]);
+                }
+            }));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            return points;
+        };
+        const Points none = capture(Split::None);
+        CHECK(capture(Split::TranslucentDepth) == none);
+        CHECK(capture(Split::TranslucentColor) == none);
+        CHECK(capture(Split::Projectors) == none);
+        CHECK(none[0] != none[1]);
+        CHECK(none[1] != none[2]);
+        CHECK(none[0] != none[2]);
+        options.modern_lighting = false;
+        vk.set_scene_options(options, shaders);
+        const Points classic_none = capture(Split::None);
+        CHECK(capture(Split::TranslucentDepth) == classic_none);
     }
     SUBCASE("Queued JPEG metadata and immediate frame callbacks survive interleaved captures") {
         REQUIRE(vk.can_screenshot());

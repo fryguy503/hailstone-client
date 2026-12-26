@@ -398,6 +398,7 @@ public:
         // settings are written; a change in the Options window takes over from them (Config::set_run_override).
         for (const auto& [key, value] : opts_.display_settings) {
             config_.set_run_override(key, value);
+            if (key == "display.background_fps") background_override_ = true;
             log::info("{} = {} for this run (a command-line flag)", key, value);
         }
         // The settings (hailstone.ini's until a character enters, then the character's: apply_settings), before the
@@ -1354,7 +1355,8 @@ public:
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_perfdump", [this](std::string_view) {
             auto* module = display_.portable();
             auto lines = perf_ui_.report(std::string(choice_.name()),
-                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0);
+                                         zone_ ? zone_->name : std::string(), conn_ ? conn_->world().spawns.size() : 0,
+                                         display_.present_mode(), display_.frame_waits());
             if (module)
                 for (auto& line : present_report_lines(module->take_present_stats())) lines.push_back(std::move(line));
             // What the place is (to compare runs in different zones) and what the renderer holds on the card.
@@ -1384,7 +1386,7 @@ public:
             std::string text;
             for (const auto& line : lines) text += line + '\n';
             const auto file = platform::data_dir() / "debug" /
-                              perf_dump_file_name(module ? module->name() : std::string_view("vulkan"),
+                              perf_dump_file_name(choice_.name(),
                                                   zone_ ? std::string_view(zone_->name) : std::string_view(),
                                                   std::chrono::system_clock::now());
             core::file_writer().replace(file, std::move(text));
@@ -1484,6 +1486,29 @@ public:
                 conn_->ui_message(std::format("[debug_zone_light] Coarse Lamp Light's pass {} (it still needs the "
                                               "option on, MSAA off, the depth pre-pass and modern lighting)",
                                               now));
+        });
+        // /debug_tile_memory [part ...|off|on] (temporary): the parts of the drawing for a GPU with tile memory
+        // (render/scene_options.h tile_part) switched off or on again, all off, or all on.
+        automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_tile_memory", [this](std::string_view args) {
+            if (!display_.tile_memory()) {
+                if (conn_) conn_->ui_message("[debug_tile_memory] only on a GPU with tile memory (the Metal renderer)");
+                return;
+            }
+            std::string unknown;
+            const std::uint32_t parts = render::tile_part::toggled(tile_parts_off_, args, &unknown);
+            tile_parts_off_ = parts;
+            apply_scene_options();
+            std::string left_out, names;
+            for (const auto& [name, part] : render::tile_part::kNames) {
+                if (parts & part) left_out += std::string(left_out.empty() ? "" : " ") + std::string(name);
+                names += std::string(names.empty() ? "" : " ") + std::string(name);
+            }
+            log::info("/debug_tile_memory: {}", left_out.empty() ? "every part on" : "off: " + left_out);
+            if (!conn_) return;
+            if (!unknown.empty())
+                conn_->ui_message("[debug_tile_memory] no such part: " + unknown + " (parts: " + names + ")");
+            conn_->ui_message(left_out.empty() ? "[debug_tile_memory] every part on (parts: " + names + ")"
+                                               : "[debug_tile_memory] off: " + left_out + " (/debug_tile_memory on)");
         });
         // /debug_perf_gather [quick|stop]: the steps of app/perf_gather.h, each measured with the card's
         // power, the results to the log and <data>/debug/perf-gather-<renderer>-<time>.txt.
@@ -2016,8 +2041,12 @@ private:
     // on the world depth snapshot after opaque characters and before begin_translucent.
     void make_target_ring_renderer();
     void add_target_rings(render::TargetRingBatch& batch, double seconds);
-    void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern,
-                          double seconds);
+    // This frame's rings into frame_rings_; false: none show. Once a frame: it advances their turn.
+    bool collect_target_rings(bool in_game, double seconds);
+    // Hands frame_rings_ to the ground's own shaders where they can paint them whole (VkContext::set_ground_rings).
+    bool ground_paints_rings(render::VkContext& vk);
+    void draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane, bool modern);
+    render::TargetRingBatch frame_rings_;
     // Direct3D 12's: this frame's rings for the module (rhi::Rings) into portable_rings_, or null when none show.
     // The world's depth is copied before draw `world_end` and the rings drawn before draw `draw_at` (indices into the
     // frame's draws as submitted).
@@ -2143,6 +2172,7 @@ private:
     void remember_window_geometry();
     // Vertical sync, the frame caps and the field of view (apply_settings).
     void apply_frame_options();
+    void apply_vsync(); // display.vsync, or off while a /debug_perf_gather is not held (PerfGather::unheld)
     // The hero's forge filter in force (hailstone.ini display.hero_forge_filter once the Options window has
     // set it, else the character library's, from the shared defaults), and putting the saved one
     // on the zone's character library (client_app_zone.cpp, and as the option changes).
@@ -2248,8 +2278,8 @@ private:
         scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
         scene.upscaler = graphics_at_start_->upscaler;
         // Frame generation (render/frame_gen.h): applied at once (the swapchain is made again); only with a temporal
-        // upscaler, which the device checks.
-        scene.frame_gen = config_.get_bool("display.frame_gen", false);
+        // upscaler, which the device checks. It keeps vertical sync on: off while a measuring run is not to be held.
+        scene.frame_gen = config_.get_bool("display.frame_gen", false) && !perf_gather_.unheld();
         std::string tonemap = config_.get_string("display.tonemap", "auto");
         scene.tonemap = tonemap != "auto" ? render::parse_tonemap(tonemap) : render::automatic_tonemap(lighting_mode_);
         scene.exposure = std::strtof(config_.get_string("display.exposure", "0").c_str(), nullptr);
@@ -2268,6 +2298,7 @@ private:
         scene.actor_lamps = render::parse_actor_lamp_light(config_.get_string("display.actor_lamps", "fast"))
                                 .value_or(render::ActorLampLight::Fast);
         scene.shadow_keep = config_.get_bool("display.shadow_keep", true);
+        scene.tile_parts_off = tile_parts_off_;
         scene.color_grade = config_.get_bool("display.color_grade", true);
         scene.bloom = std::clamp(config_float("display.bloom", 0.5f), 0.0f, 1.0f);
         scene.brightness = config_float("display.brightness", 0.0f);
@@ -2300,26 +2331,34 @@ private:
     GraphicsSnapshot graphics_keys_at_start_;
     GraphicsApplyGuard graphics_apply_;
     bool graphics_apply_requested_ = false; // recover_device: the renderer restart is an Apply, counted as no loss
-    bool graphics_reverted_ = false;        // the last Apply was undone after a lost device (Options' note)
+    bool graphics_reverted_ = false;        // the last Apply was undone: it failed or lost the device (Options' note)
     int graphics_applies_ = 0; // Applies made or undone (Option "graphics_applied"): the window reads anew
     // Options > Graphics' Apply (set_display_option "apply_graphics"): drains the device and has the next frame make
     // the renderer again, uncounted (recover_device). False when nothing can be applied now (graphics_apply_now).
     bool request_graphics_apply();
     GraphicsApply graphics_apply_now() const;
     void reset_graphics_at_start();
-    void revert_recent_graphics_apply();
+    // Puts back the settings from before a recent Apply; false when there was none. `error`: why the renderer could
+    // not be made with the new ones, empty for a lost device.
+    bool revert_recent_graphics_apply(std::string_view error = {});
     DeviceLossPolicy renderer_restarts_;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
-    // The upscaler providers installed (render/upscaler_provider.h installed_upscaler_providers) and not switched off:
-    // the Options window asks every frame it is open, so the folder is listed once and again only after the add-on
-    // manager changed something (update_addons).
+    // The upscalers after the client's: the renderer's own and those installed (render/upscaler_provider.h
+    // upscaler_choices_after_client) and not switched off. The Options window asks every frame it is open, so the
+    // folder is listed once and again only after the add-on manager changed something (update_addons).
     const std::vector<std::string>& upscaler_providers() const {
         if (!upscaler_providers_)
-            upscaler_providers_ = upscaler_providers_on(render::installed_upscaler_providers(platform::upscalers_dir()),
-                                                        addon_switches_);
+            upscaler_providers_ = render::upscaler_choices_after_client(
+                built_in_upscalers(),
+                upscaler_providers_on(render::installed_upscaler_providers(platform::upscalers_dir()), addon_switches_));
         return *upscaler_providers_;
     }
+    const std::vector<render::BuiltInUpscaler>& built_in_upscalers() const {
+        if (!built_in_upscalers_) built_in_upscalers_ = display_.built_in_upscalers();
+        return *built_in_upscalers_;
+    }
+    mutable std::optional<std::vector<render::BuiltInUpscaler>> built_in_upscalers_;
     mutable std::optional<std::vector<std::string>> upscaler_providers_;
     // The player's switches of every add-on (core/addon_switch.h): read at start and with the add-on list (update_addons).
     AddonSwitches addon_switches_;
@@ -2735,6 +2774,8 @@ private:
     // /debug_perf_gather (app/perf_gather.h): the run, the card's power reader while it runs, the settings it began
     // with (each step starts from them, and they are put back at the end), and the GPU frames read so far.
     PerfGather perf_gather_;
+    GatherGraphics perf_gather_baseline_;
+    GatherCheck perf_gather_check_;
     std::unique_ptr<platform::GpuPowerMonitor> perf_gather_power_;
     std::vector<std::pair<std::string, int>> perf_gather_saved_;
     // Each changed option's own settings entry as it was (absent: none), written back as it was at the end.
@@ -2742,6 +2783,8 @@ private:
     render::ZoneLightForce zone_light_force_ = render::ZoneLightForce::Auto; // /debug_zone_light
     std::uint32_t perf_gather_saved_skip_ = 0;
     render::ZoneLightForce perf_gather_saved_zone_light_ = render::ZoneLightForce::Auto;
+    std::uint32_t tile_parts_off_ = 0; // /debug_tile_memory (SceneOptions::tile_parts_off)
+    std::uint32_t perf_gather_saved_tiles_ = 0;
     std::uint64_t perf_gather_gpu_serial_ = 0;
     std::chrono::system_clock::time_point perf_gather_started_{};
     void start_perf_gather(std::string_view args);
@@ -2749,6 +2792,8 @@ private:
     // Puts the run's settings back (Options' Apply where one of them needs it).
     void restore_perf_gather_settings();
     void finish_perf_gather();
+    // Writes the file with what is measured so far; the file and its lines.
+    std::pair<std::filesystem::path, std::vector<std::string>> write_perf_gather();
     std::unique_ptr<ui::lua::LuaUi> lua_ui_; // the Lua script windows (ui/<name>, src/ui/lua)
     std::vector<ui::UiPack> ui_packs_;      // the user interfaces installed (ui/ui_packs.h)
     std::optional<ui::UiPack> loaded_ui_pack_;
@@ -2977,6 +3022,8 @@ private:
     bool volumetric_clouds_ = true;
     // Hailstone: breath steaming in the cold (game/breath.h, update_breath); display.breath.
     bool breath_ = true;
+    // Hailstone: crowded spell effects are thinned (render/spell_fill.h); display.spell_crowd_limit.
+    bool spell_crowd_limit_ = true;
     game::Breathing breathing_;
     std::vector<game::Breather> breathers_; // update_breath's, kept so its memory is reused
     // The modern lighting's darkness controls, percent (100 as before, 0 none): the fill light in the dark
@@ -3206,7 +3253,9 @@ private:
     // vertical direction, its speed (0..20, 10 the stock 0.0025 radians a pixel) and the wheel's camera zoom.
     bool mouse_invert_y_ = false, mouse_wheel_zoom_ = true;
     int mouse_sensitivity_ = 10;
-    int background_fps_ = kBackgroundFpsDefault; // display.background_fps: the frame cap while unfocused (0 as max_fps)
+    std::optional<int> background_fps_; // display.background_fps (0 as max_fps, unset takes the window's default)
+    bool background_override_ = false; // command line or an explicit change during this session
+    int window_background_rate(bool settling = false) const;
     int ui_refresh_fps_ = kDefaultUiRefreshFps; // ui.refresh_fps: passive in-game UI draws per second
     bool hud_skip_unchanged_ = kDefaultSkipUnchangedRefreshes; // ui.skip_unchanged_refreshes (hud_routine_paints)
     HudWindowTally hud_windows_; // the other windows each paint drew or kept, by name (/debug_hudstats)

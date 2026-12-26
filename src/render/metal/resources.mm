@@ -1,6 +1,7 @@
 // The shared scene allocates through VMA and ImGui binds dedicated allocations directly.
 // Both front ends own ordinary Metal resources here, with no Vulkan device or allocator.
 #include "render/metal/native.h"
+#include "render/metal/scale_targets.h"
 
 #include <algorithm>
 #include <bit>
@@ -175,7 +176,7 @@ VkResult image(VkDevice device, const VkImageCreateInfo* info, const VkAllocatio
     desc.usage = usage;
     auto native = [device->gpu newTextureWithDescriptor:desc];
     if (!native) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    *out = new (std::nothrow) VkImage_T{native, info->format};
+    *out = new (std::nothrow) VkImage_T{native, info->format, nullptr, info->usage};
     return *out ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
 }
 
@@ -327,6 +328,17 @@ void install_resources() {
     vkUnmapMemory = [](VkDevice, VkDeviceMemory) {};
     vkFlushMappedMemoryRanges = check_ranges;
     vkInvalidateMappedMemoryRanges = check_ranges;
+}
+
+bool matches_target(VkImage image, VkFormat format, VkImageUsageFlags usage, VkExtent2D extent) {
+    return image->format == format && image->usage == usage && image->texture.sampleCount == 1 &&
+           image->texture.width == extent.width && image->texture.height == extent.height;
+}
+
+VkDeviceSize target_bytes(VkImage image) { return image->texture.allocatedSize; }
+
+VkDeviceSize scale_budget(VkDevice device) {
+    return target_budget(device->gpu.recommendedMaxWorkingSetSize, device->gpu.currentAllocatedSize);
 }
 
 } // namespace hailstone::render::metal

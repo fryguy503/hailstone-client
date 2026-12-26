@@ -4,8 +4,10 @@
 // both without the jitter, as shaders/temporal_prep.frag's camera motion is. Only stages built with
 // HAILSTONE_SCENE_MOTION exchange these varyings and write the extra scene attachments.
 //
-// Define MOTION_SET (the set the scene's shadow set is bound at) before including.
+// Define MOTION_SET in a vertex shader to read the camera matrices. Tile fragments read the same binding's
+// remaining data through ground_rings.glsl instead.
 
+#ifdef MOTION_SET
 layout(set = MOTION_SET, binding = 5) uniform Temporal {
     mat4 view_proj;      // this frame's, unjittered
     mat4 prev_view_proj; // the last frame's, unjittered (this frame's without a history)
@@ -17,6 +19,7 @@ void motion_clips(vec3 world, vec3 prev_world, out vec4 now, out vec4 then) {
     now = temporal.view_proj * vec4(world, 1.0);
     then = temporal.prev_view_proj * vec4(prev_world, 1.0);
 }
+#endif
 
 // The motion in UV (the viewport is flipped: NDC y is up, UV y down); far off the screen (the resolve drops the
 // history) when the place a frame ago was behind the camera.

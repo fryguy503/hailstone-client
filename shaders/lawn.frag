@@ -9,6 +9,7 @@
 // discard writes its depth late and blades then hide each other less well.
 
 #include "lighting.glsl"
+#include "ao_share.glsl"
 
 // The isometric camera's cut acts (render::lawn_needs_cut). The Direct3D 12 module's build keeps the default.
 layout(constant_id = 0) const bool kCut = true;
@@ -75,7 +76,7 @@ void main() {
     roots = mix(roots, 0.88, distant);
     albedo = mix(albedo, ground, 0.55 * distant);
     if (frame.classic.w < 0.5) {
-        o_color = vec4(classic_output(albedo * roots * v_light), 1.0);
+        o_color = vec4(classic_output(albedo * roots * v_light), 1.0); // alpha: all of it the AO's (ao_share.glsl)
         return;
     }
     // A blade's light is soft: its face's normal turned most of the way up (the lawn is lit as the ground under it,
@@ -106,4 +107,13 @@ void main() {
     o_color = vec4(apply_haze(surface, v_world, lighting.camera, lighting.haze, lighting.haze_color, lighting.to_light,
                               lighting.light, lighting.detail, lighting.time.x),
                    1.0);
+    // The vertex's light and the floor's part are the ambient. OpenGL's multisampled scene keeps the cutout's
+    // coverage in the alpha (frame.params.y > 1: the samples it was drawn with), about 1 inside a blade, so the AO
+    // darkens all of its light there as before.
+    vec3 floored = max(light, vec3(lighting.params.w));
+#ifdef HAILSTONE_OPENGL
+    if (frame.params.y <= 1.0)
+#endif
+        o_color.a = ao_light_share(ao_luminance(v_light * roots + (floored - light)), ao_luminance(floored), surface,
+                                   g_haze_through, o_color.rgb);
 }

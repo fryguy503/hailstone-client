@@ -67,7 +67,7 @@ void Renderer::prepare_actor_program(ActorProgram kind) {
     case ActorSceneLamps:
     case ActorAdditiveLamps:
         vs = vertex + HAILSTONE_ACTOR_VERT_SHADER + end;
-        fs = shared + "#define HAILSTONE_LIGHT_GRID\n" + lighting;
+        fs = shared + lighting;
         for (const char* part : kACTOR_FRAG_PARTS) fs += part;
         if (kind == ActorAdditive || kind == ActorAdditiveLamps)
             set_const(fs, "kAdditive = false", "kAdditive = true");
@@ -95,6 +95,7 @@ void Renderer::prepare_actor_program(ActorProgram kind) {
     program.at = gl.GetUniformLocation(program.id, "zone_at");
     program.lamp_shadows_at = gl.GetUniformLocation(program.id, "lamp_shadows_at");
     program.coverage = gl.GetUniformLocation(program.id, "kAlphaToCoverage");
+    program.scene_pass = gl.GetUniformLocation(program.id, "kScenePass");
     program.bone_count = gl.GetUniformLocation(program.id, "actor_bone_count");
     const auto unit = [&](const char* name, GLuint n) {
         const GLint loc = gl.GetUniformLocation(program.id, name);
@@ -311,6 +312,7 @@ void Renderer::draw_actor_parts(const ActorRange& range, ActorProgram kind) {
     ActorProgram used = kActorPrograms;
     const bool lamps = a.lamps != nullptr;
     int covering = -1; // unknown for the program in use
+    int staged = -1;   // its kScenePass, likewise
     for (std::uint32_t i = range.first; i < range.first + range.count; ++i) {
         const ActorPart& part = a.parts[i];
         if (!part.index_count) continue;
@@ -320,6 +322,7 @@ void Renderer::draw_actor_parts(const ActorRange& range, ActorProgram kind) {
         if (program != used) {
             used = program;
             covering = -1;
+            staged = -1;
             prepare_actor_program(program);
             const ActorShader& shader = actor_programs[program];
             gl.UseProgram(shader.id);
@@ -393,11 +396,17 @@ void Renderer::draw_actor_parts(const ActorRange& range, ActorProgram kind) {
             covering = cover;
             cover_alpha(actor_programs[used].coverage, cover != 0);
         }
+        if (const int stage = blended ? static_cast<int>(part.pass) : 0; stage != staged) {
+            staged = stage;
+            gl.Uniform1i(actor_programs[used].scene_pass, stage);
+        }
         gl.DepthMask(blended ? GL_FALSE : GL_TRUE);
         if (blended) {
             gl.Enable(GL_BLEND);
-            if (part.pass == 1) gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            else gl.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover.
+            const GLenum src = part.pass == 1 ? GL_SRC_ALPHA : GL_ONE;
+            const GLenum dst = part.pass == 1 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+            gl.BlendFuncSeparate(src, dst, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
         } else {
             gl.Disable(GL_BLEND);
         }

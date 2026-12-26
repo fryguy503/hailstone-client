@@ -855,6 +855,9 @@ local function displayTab()
       "Spells other players cast, on top of the spell particle density.")
     sets("spell_particles_npcs", "NPC Spell Particles",
       "Spells NPCs cast, pets and mercenaries included, on top of the spell particle density.")
+    check("spell_crowd_limit", "Thin Crowded Spell Effects",
+      "When very many spell effects cover the screen at once, as in a raid, the largest ones show fewer particles, so "
+        .. "the screen does not turn white or black. Spells you or your pets cast and smaller effects stay whole.")
     sets("environment_particle_density", "Environment Particle Density",
       "How many particles the zone's clouds give off: torches, braziers, smoke and mist (/particledensity, which "
         .. "changes the set in use).")
@@ -1060,15 +1063,15 @@ local function graphicsTab()
     if aaNeedsRestart(API.settings.Option("msaa")) then
       applyNote("anti-aliasing")
     end
-    -- 0 Off, 1 FSR 1, 2 Temporal, 3 FSR 3.1, then 4 on the upscaler add-ons installed (render/temporal.h
-    -- upscaler_choice); every one from 2 on is temporal.
+    -- 0 Off, 1 FSR 1, 2 Temporal, 3 FSR 3.1, then 4 on the renderer's own (MetalFX) and the upscaler add-ons
+    -- installed (render/temporal.h upscaler_choice); every one from 2 on is temporal.
     if (upscalerAtStart or 0) >= 2 then
       note("The temporal upscalers smooth edges themselves: MSAA and SMAA are off while one is on.")
     end
     local upscalers = { "Off", "AMD FSR 1", "Temporal (TAA)", "AMD FSR 3.1" }
     for _, name in ipairs(API.settings.OptionChoices("upscaler_providers") or {}) do upscalers[#upscalers + 1] = name end
     combo("upscaler", "Upscaler", upscalers,
-      "Off draws the 3D world at full size with no upscaling and no Frame Generation. FSR 1 sharpens each frame on its own, below a render scale of 100. Temporal and FSR 3.1 build a smooth picture over several frames at every render scale and replace MSAA; FSR 3.1 is AMD's, Temporal is Hailstone's own. Upscalers installed as add-ons follow them, and work as FSR 3.1 does; one the graphics card cannot run falls back to FSR 3.1. Takes effect with Apply or the next time the game starts.")
+      "Off draws the 3D world at full size with no upscaling and no Frame Generation. FSR 1 sharpens each frame on its own, below a render scale of 100. Temporal and FSR 3.1 build a smooth picture over several frames at every render scale and replace MSAA; FSR 3.1 is AMD's, Temporal is Hailstone's own. The Metal renderer on a Mac adds Apple's MetalFX. Upscalers installed as add-ons follow them, and work as FSR 3.1 does; one the graphics card cannot run falls back to FSR 3.1. Takes effect with Apply or the next time the game starts.")
     local upscaler = API.settings.Option("upscaler")
     local active = API.settings.Option("active_upscaler")
     if active and active ~= upscaler then note("Currently running " .. (upscalers[active + 1] or "an add-on")) end
@@ -1093,7 +1096,7 @@ local function graphicsTab()
       -- Frame generation needs a temporal upscaler running: one chosen but not yet started shows it with a note.
       if temporal or (upscaler or 0) >= 2 then
         check("frame_gen", "Frame Generation",
-          "Shows a frame made between each two the game draws, from their motion: smoother movement on a high refresh rate screen. The game then draws at most half the refresh rate, keeps vertical sync on and reacts a little later. Needs Temporal or AMD FSR 3.1.")
+          "Shows a frame made between each two the game draws, from their motion: smoother movement on a high refresh rate screen. The game then draws at most half the refresh rate, keeps vertical sync on and reacts a little later. Needs a temporal upscaler: Temporal, AMD FSR 3.1, MetalFX or an add-on's.")
         if not temporal and API.settings.Option("frame_gen") == 1 then
           note("Frame Generation starts when the new upscaler does, after Apply or a restart.")
         end
@@ -2131,7 +2134,7 @@ local function pages()
     or rendererRestart == 4 and "The renderer changes when this window starts again"
     or restart and "Restart to apply graphics changes"
     or canApply and "Apply makes the graphics changes now; the zone loads again"
-    or API.settings.Option("graphics_reverted") == 1 and "The graphics device was lost after Apply: the settings before it are back"
+    or API.settings.Option("graphics_reverted") == 1 and "The graphics device failed after Apply: the settings before it are back"
     or "Changes save automatically")
   local doneWidth = 72 * U
   local hasUndo = canUndoPreset()

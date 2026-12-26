@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <utility>
 
 #include "app/window_icon.h"
@@ -48,9 +49,119 @@ struct LoseSurface {
     }
 };
 
+// An upscaler as a renderer has built in: it fills its output with green and the frames between with blue, until it
+// makes no more of those.
+struct FillUpscaler final : hailstone::render::UpscalerProvider {
+    unsigned evaluated = 0, asked = 0, between = 0, most_between;
+    VkExtent2D render{}, view{};
+
+    explicit FillUpscaler(unsigned most) : UpscalerProvider("fill", "Fill"), most_between(most) {}
+    float max_upscale() const override { return 2.0f; }
+    bool create(const HailstoneUpscalerDevice&) override { return true; }
+    bool resize(VkExtent2D from, VkExtent2D to) override {
+        render = from;
+        view = to;
+        return true;
+    }
+    bool evaluate(const HailstoneUpscalerFrame& f) override {
+        fill(static_cast<VkCommandBuffer>(f.command_buffer), reinterpret_cast<VkImage>(f.output.image), {{0, 1, 0, 1}});
+        ++evaluated;
+        return true;
+    }
+    bool interpolates() const override { return true; }
+    bool interpolate(const InBetween& b) override {
+        ++asked;
+        if (between == most_between) return false;
+        ++between;
+        CHECK(b.previous != b.current);
+        fill(b.commands, b.output, {{0, 0, 1, 1}});
+        return true;
+    }
+    static void fill(VkCommandBuffer cmd, VkImage image, VkClearColorValue color) {
+        const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, &color, 1, &whole);
+    }
+};
+
 } // namespace
 
 using namespace hailstone;
+
+TEST_CASE("Vulkan renderer: a built-in upscaler's limit and its own frames between"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir dir("built-in-upscaler");
+    struct ResetPaths {
+        ~ResetPaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } reset;
+    platform::set_data_dir_for_tests(dir.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    constexpr unsigned kBetween = 3;
+    auto owned = std::make_unique<FillUpscaler>(kBetween);
+    const FillUpscaler& own = *owned;
+    render::VkContext vk(window, true, std::move(owned));
+    REQUIRE(vk.upscaler_provider());
+    render::SceneOptions options;
+    options.light_shadows = 0;
+    options.shadow_size = 512;
+    options.upscaler = render::Upscaler::External;
+    options.render_scale = 0.4f; // 2.5 times: more than it does
+    options.frame_gen = true;
+    options.dither = options.ambient_occlusion = options.distance_blur = false;
+    options.bloom = options.sharpness = 0.0f;
+    vk.set_scene_options(options, shaders);
+    REQUIRE(vk.can_screenshot());
+    const render::FlyCamera camera;
+    const auto its = dir.path() / "its.png", clients = dir.path() / "clients.png";
+    vk.screenshot_generated(true);
+    unsigned generated = 0;
+    for (int number = 1; number <= 24 && generated <= kBetween; ++number) {
+        CAPTURE(number);
+        REQUIRE(window.poll_events());
+        auto frame = vk.begin_frame_commands();
+        REQUIRE(frame);
+        REQUIRE(vk.temporal());
+        REQUIRE(vk.active_upscaler_provider());
+        vk.set_temporal_view(camera.view(), camera.projection(desc.width, desc.height, 1000.0f));
+        vk.begin_scene(*frame, glm::vec4(1, 0, 0, 1));
+        if (generated == 1) REQUIRE(vk.request_screenshot(its));
+        if (generated == kBetween) REQUIRE(vk.request_screenshot(clients));
+        const auto outcome = vk.end_frame(*frame);
+        REQUIRE(outcome.submitted);
+        REQUIRE_FALSE(vk.device_lost());
+        generated += outcome.generated ? 1u : 0u;
+        core::file_writer().flush();
+    }
+    CHECK(own.view.width > 0);
+    CHECK(own.render.width * 2 == own.view.width);
+    CHECK(own.render.height * 2 == own.view.height);
+    CHECK(own.evaluated > kBetween);
+    CHECK(own.between == kBetween);
+    CHECK(own.asked > kBetween); // and the client makes the next ones
+    REQUIRE(generated > kBetween);
+    REQUIRE(vk.wait_idle());
+    core::file_writer().flush();
+    const auto middle = [](const std::filesystem::path& path) {
+        const auto image = app::read_window_icon(path);
+        REQUIRE(image);
+        const std::size_t at = 4 * (image->height / 2 * std::size_t{image->width} + image->width / 2);
+        std::array<unsigned, 3> rgb{};
+        for (std::size_t c = 0; c < 3; ++c) rgb[c] = std::to_integer<unsigned>(image->mips.front().at(at + c));
+        return rgb;
+    };
+    const auto blue = middle(its), green = middle(clients);
+    CHECK(blue[2] > 200u);
+    CHECK(blue[1] < 35u);
+    CHECK(green[1] > 150u);
+    CHECK(green[2] < 35u);
+}
 
 TEST_CASE("Vulkan renderer: an external upscaler that writes nothing falls back on the failed frame"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {

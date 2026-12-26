@@ -16,6 +16,7 @@
 #include "render/atmosphere.h"
 #include "render/camera.h"
 #include "render/clouds.h"
+#include "render/contact_sun.h"
 #include "render/horizon.h"
 #include "render/portable_zone.h"
 #include "render/post_settings.h"
@@ -203,8 +204,10 @@ const rhi::Effects* PortableEffects::compose(
                   (use.ao_half ? kPostAoHalf : 0u) | (options.distance_blur ? kPostBlur : 0u);
         if (options.ao_test.term && !effects_.temporal)
             p.flags = (p.flags & (kPostEncodeOutput | kPostAo | kPostAoHalf)) | kPostAoTerm;
-        write(p.depth, {n / (f - n), f * n / (f - n), options.ao_strength, f});
-        write(p.ao, {ao.tan_half_x, ao.tan_half_y, ao.radius, ao.intensity});
+        // depth.z is unused: the post passes apply the AO by the share in the scene's alpha.
+        write(p.depth, {n / (f - n), f * n / (f - n), 0.0f, f});
+        const float haze_length = light.haze.x > 0.0f ? 1.0f / light.haze.x : 0.0f;
+        write(p.ao, {ao.tan_half_x, ao.tan_half_y, ao.radius, ao_fade_end(haze_length, atmosphere.far_plane)});
         p.horizons = options.quality.horizons ? 1u : 0u;
         write(p.grade, {options.brightness, options.contrast, std::max(options.gamma, 0.1f),
                         std::max(std::min(options.bloom, 1.0f) * 0.08f, weather_bloom * 0.25f)});
@@ -222,6 +225,10 @@ const rhi::Effects* PortableEffects::compose(
                 write(p.sun_color, {shafts.color, 0});
             }
         }
+        // The contact shadows' ray, towards the sun or moon whether or not it is in view. After the shafts, which
+        // write the whole colour.
+        if (options.quality.indirect && atmosphere.shafts && sky.light != glm::vec3(0.0f))
+            p.sun_color[3] = pack_contact_sun(glm::mat3(view_matrix) * sky.to_sun);
         if (options.quality.world_light) p.sun[3] = 1.0f;
         if (atmosphere.edge_fog && zone_fog_field_.valid()) {
             const auto pushes = zone_fog_pushes(

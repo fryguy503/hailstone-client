@@ -1,6 +1,9 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #ifdef HAILSTONE_SHADOW_LEVEL_ZERO
 #extension GL_EXT_texture_shadow_lod : require
 #endif
@@ -12,6 +15,7 @@
 #include "weather.glsl"
 #include "zone_surface.glsl"
 #include "detail_fade.glsl"
+#include "ao_share.glsl"
 
 // Zone geometry pixels by the original's effect:
 //   0 classic region effects (RegionC1 / RegionOld*): texture x lit colour
@@ -79,7 +83,6 @@ layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec2 o_motion;   // the opaque pass's (render/vk_context.h SceneOutput)
 layout(location = 2) out float o_reactive; // the blended and additive passes' (water, glass, glows)
 
-#define MOTION_SET 2
 #include "motion.glsl"
 #endif
 
@@ -93,6 +96,19 @@ layout(location = 2) out float o_reactive; // the blended and additive passes' (
 // can be tested and written before lighting because no pixel can be discarded (ZoneRenderer::depth_is_solid).
 layout(constant_id = 2) const bool kLightOnly = false;
 layout(constant_id = 3) const bool kLightFetched = false;
+
+#ifdef HAILSTONE_TILE
+#define GROUND_RINGS_SET 2
+#include "ground_rings.glsl"
+
+// The plain surfaces' pipelines (render/zone_draw_plan.h zone_plain_surface): the classic effect lit in the modern
+// lighting with none of kRareSurface, no texture pack's maps, no height map and no weather, which most of a zone's
+// pixels are. The compiler leaves out what they cannot reach. The same picture as without it.
+layout(constant_id = 5) const bool kPlainSurface = false;
+#define SURFACE(plain, any) (kPlainSurface ? (plain) : (any))
+#else
+#define SURFACE(plain, any) (any)
+#endif
 
 const uint kUnlit = 1u;
 const uint kNoFog = 2u;
@@ -119,6 +135,9 @@ vec4 tex(uint i, vec2 uv) { return ZONE_SAMPLE(i, uv); }
 // The light of the pixel: classic, the lit vertex colour v0 (display values); modern, the linear HDR light.
 bool g_modern;
 vec3 g_light;
+// The luminance of g_light's ambient part: the light pass leaves it in its alpha (kLightOnly), the colour pass
+// reads it there and modern_light sets it for the one-pass draws.
+float g_ambient = 0.0;
 float g_shadow = 1.0; // the sun's or moon's shadow (modern)
 // The texture coordinates the pixel reads: v_uv_in, moved by a texture pack's height map (relief) where it has one.
 vec2 v_uv;
@@ -176,9 +195,11 @@ float value_noise(vec2 p);
 bool enhanced() { return scene.bounce.w > 0.5; }
 
 layout(set = 3, binding = 0) uniform sampler2D cloud_shade;
+#ifndef HAILSTONE_OPENGL
 // The light pass's target (kLightFetched; render/zone_renderer.h light_shade_sets_); for the other pipelines a
-// stand-in.
+// stand-in. WebGL has no light pass and already uses all 16 fragment samplers without this one.
 layout(set = 3, binding = 1) uniform sampler2D zone_light;
+#endif
 
 float cloud_light_at(vec3 p) {
     if (scene.directional.w < 1.5 || scene.to_light.z <= 0.02) return 1.0;
@@ -263,25 +284,36 @@ vec3 modern_light(vec3 n, vec3 sn, bool foliage) {
     underwater_light(water_map, scene.cover, scene.cover_params, v_world, scene.to_light, scene.time.x, water_sun,
                      water_sky);
     // The pools as strong as the lamps shine (render::Daylight::lamp_light, display.baked_lamp_light).
-    vec3 light = pools * scene.vision.w + baked_to_linear(baked + scene.special_ambient.rgb + points * scene.ground.w) +
-                 a * (hemisphere(sn, scene.sky.rgb, scene.ground.rgb) * water_sky + scene.light.rgb * ndl * water_sun +
-                      scene.vision.rgb);
-    if (scene.detail.x > 0.5) {
-        float interior = 1.0 - scene.detail.z * clamp(a, 0.0, 1.0);
-        light += (baked_to_linear(baked) * 0.10 + pools * scene.vision.w * 0.08) * interior;
+    vec3 bounced = ray_bounce(v_world, sn);
+    // The ambient light: the baked light, the special ambient, the sky's share and the bounced light; the pools,
+    // lamps, the sun and the dynamic lights are direct.
+    vec3 baked_ambient = baked + scene.special_ambient.rgb;
+    vec3 sky = hemisphere(sn, scene.sky.rgb, scene.ground.rgb) * water_sky;
+    float interior = scene.detail.x > 0.5 ? 1.0 - scene.detail.z * clamp(a, 0.0, 1.0) : 0.0;
+    vec3 baked_glow = baked_to_linear(baked) * 0.10;
+    if (kScenePass == 0) {
+        vec3 ambient = baked_to_linear(baked_ambient) + a * (sky + scene.vision.rgb) + bounced;
+        if (scene.detail.x > 0.5) ambient += baked_glow * interior;
+        g_ambient = ao_luminance(ambient);
     }
+    // The light adds in the colour's own order so its bits stay as they were.
+    vec3 light = pools * scene.vision.w + baked_to_linear(baked_ambient + points * scene.ground.w) +
+                 a * (sky + scene.light.rgb * ndl * water_sun + scene.vision.rgb);
+    if (scene.detail.x > 0.5)
+        light += (baked_glow + pools * scene.vision.w * 0.08) * interior;
     // The dynamic lights, stopped where something stands in their way (the carried light and the brightest spells
     // have shadow cubes of their own; render/point_shadows.h set_dynamic).
     // Each with this frame's linear colour (zone_lamps.comp).
     int count = int(scene.params.z + 0.5);
     vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
-    for (int i = 0; i < count; ++i)
+    FOR_SCENE_LIGHTS(true, v_world, count)
         add_prepared_scene_light(light, carried_sum, carried_top, scene.carried, i, scene.lights[i],
                                  scene_light_reach(scene, i), v_world, sn, foliage ? 0.5 : 0.0, point_map,
                                  scene.point_shadow_params, v_rest, n);
-    return light + ray_bounce(v_world, sn) + carried_light_total(carried_sum, carried_top, scene.carried);
+    return light + bounced + carried_light_total(carried_sum, carried_top, scene.carried);
 }
 
+#ifndef HAILSTONE_OPENGL
 // The colour pass over the light pass (kLightFetched): the light that pass left at this pixel, and the sun's (or
 // moon's) direct term with its shadow added here, as modern_light weighs it. Summed in another order than one pass
 // sums it: the picture differs from one pass's in the last bits of the float.
@@ -289,9 +321,12 @@ vec3 fetched_light(vec3 n, vec3 sn, bool foliage) {
     float water_sun, water_sky;
     underwater_light(water_map, scene.cover, scene.cover_params, v_world, scene.to_light, scene.time.x, water_sun,
                      water_sky);
-    vec3 rest = texelFetch(zone_light, ivec2(gl_FragCoord.xy), 0).rgb;
+    vec4 fetched = texelFetch(zone_light, ivec2(gl_FragCoord.xy), 0);
+    if (kScenePass == 0) g_ambient = fetched.a;
+    vec3 rest = fetched.rgb;
     return rest + v_color.a * (scene.light.rgb * sun_facing(n, sn, foliage) * water_sun);
 }
+#endif
 
 // ---- The modern lighting's water and lava ----
 
@@ -1149,6 +1184,11 @@ vec3 classic_detail(vec3 base, uint kind, uint slot, vec2 uv) {
     return clamp(base * (1.0 + amount * (lift + detail)), 0.0, 1.0);
 }
 
+#ifdef HAILSTONE_TILE
+const uint kRareSurface = kUnlit | kWaterSurface | kLavaSurface | kWaterCopies | kNormalMap | kSpecular | kReflective |
+                          kPackedNormal | kGlow | kAdditiveGlow | kMplCoverage | kLandSplat | kClassicRelief;
+#endif
+
 void main() {
 #ifndef HAILSTONE_ZONE_LIGHT
     // The isometric camera's cut (game/iso_occlusion.h). The depth pre-pass (zone_depth.frag) must discard every pixel
@@ -1163,20 +1203,20 @@ void main() {
     int lod_samples = lod_fade_samples((pc.tex2.z & kFlagLodFade) != 0u, v_flat.x, pc.extra3, gl_FragCoord.xy);
     if (!kLightOnly && lod_samples == 0) discard;
 #endif
-    uint mode = pc.tex2.y;
-    uint flags = pc.tex2.z;
-    bool unlit = (flags & kUnlit) != 0u;
+    uint mode = SURFACE(0u, pc.tex2.y);
+    uint flags = SURFACE(pc.tex2.z & ~kRareSurface, pc.tex2.z);
+    bool unlit = SURFACE(false, (flags & kUnlit) != 0u);
 #ifdef HAILSTONE_ZONE_LIGHT
     // Both users of this build draw only opaque Modern scenery (in_depth_prepass). Leave the blended
     // materials out so the solid pipeline does not carry the water march or its scene texture bindings.
     g_modern = true;
 #else
-    g_modern = scene.params.x > 0.5;
+    g_modern = SURFACE(true, scene.params.x > 0.5);
 #endif
     float len = length(v_normal);
     vec3 n = len > 1e-6 ? v_normal / len : vec3(0.0, 0.0, 1.0);
     v_uv = v_uv_in;
-    uint height_slot = uint(pc.params.w + 0.5);
+    uint height_slot = SURFACE(0u, uint(pc.params.w + 0.5));
     if (height_slot != 0u && g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u)
         relief(height_slot, n);
     // The EQG materials' normal maps (modern): on the mesh's tangent frame (assets/mesh_tangents.h), or where its
@@ -1187,7 +1227,8 @@ void main() {
     vec4 surface = has_surface && (g_modern || (flags & kGlow) != 0u) ? tex(pc.tex.y, v_uv) : vec4(0.5, 0.5, 1.0, 1.0);
     if (g_modern && has_surface) n = mapped_normal(n, surface, packed_surface);
     // A texture pack's maps, on the classic effect in the modern lighting.
-    uint normal_slot = pc.tex2.w & 0xffffu, rough_slot = pc.tex2.w >> 16;
+    uint pack_maps = SURFACE(0u, pc.tex2.w);
+    uint normal_slot = pack_maps & 0xffffu, rough_slot = pack_maps >> 16;
     bool mapped = g_modern && !unlit && mode == 0u && (flags & (kWaterSurface | kLavaSurface)) == 0u;
     vec3 sn = mapped && normal_slot != 0u ? PACK_NORMAL_T(n, v_tangent, v_world, v_uv_in, tex(normal_slot, v_uv).rg * 2.0 - 1.0) : n;
     if (enhanced() && pc.params.x > 0.0 && normal_slot != 0u)
@@ -1197,7 +1238,9 @@ void main() {
     float cavity = 1.0;
     if (mapped && (flags & kClassicRelief) != 0u) sn = classic_relief(flags, n, cavity);
     if (unlit) g_light = vec3(1.0);
+#ifndef HAILSTONE_OPENGL
     else if (g_modern && kLightFetched) g_light = fetched_light(n, sn, pc.params.x > 0.0);
+#endif
     else if (g_modern) g_light = modern_light(n, sn, pc.params.x > 0.0);
     else if (scene.ambient.w > 0.5) {
         // The smooth classic lighting: the region light per pixel, so the sun shades a large triangle evenly and its
@@ -1208,7 +1251,7 @@ void main() {
                                        scene.direction.xyz) + v_point;
     } else g_light = v_light.rgb; // the lit vertex colour (zone.vert)
     if (kLightOnly) {
-        o_color = vec4(g_light, 1.0);
+        o_color = vec4(g_light, g_ambient);
         return;
     }
     float k = scene.fog.z;
@@ -1218,6 +1261,7 @@ void main() {
     if (ground_fx && (mode == 1u || mode == 4u))
         grain_weight = 2.0 * fbm2(v_world.xy * 0.42) - 1.0;
     float alpha;
+    vec3 plain = vec3(0.0); // what main shows of the surface under the light, without highlights or glow (ao_share.glsl)
     float bare_ground = 1.0; // the share of the ground its detail layers leave (ground_layers)
     float strongest_layer = -1.0;
     if (mode == 1u) {
@@ -1242,6 +1286,7 @@ void main() {
         }
         // NoDetail is a fixed-function technique (DX6, no pixel shader): ColorMap x v0.
         color = n == 0 ? lit(cmap.rgb) : lit(2.0 * v_color2.rgb * cmap.rgb * detail);
+        plain = color;
         alpha = cmap.a;
 #ifndef HAILSTONE_ZONE_LIGHT
     } else if (mode == 2u) {
@@ -1259,6 +1304,7 @@ void main() {
                            max(ZONE_LOD(pc.tex.x, v_uv, 14.0).a, 0.05);
             vec3 water = (c0.rgb * c0.a + c1.rgb * c1.a + min(average, vec3(1.0)) * 0.15) / (c0.a + c1.a + 0.15);
             color = lit(water) * (1.0 + 0.35 * c0.a * c1.a);
+            plain = color;
             vec3 view = normalize(scene.camera_pos.xyz - v_world);
             float rim = pow(1.0 - abs(dot(normalize(v_normal), view)), 3.0);
             color += sky_reflection(vec3(0.0, 0.0, 1.0)) * 0.25 * rim * v_color.a;
@@ -1277,8 +1323,10 @@ void main() {
         if (g_modern && ((flags & kMolten) != 0u || warm(average)))
             color = modern_lava(mix(min(2.0 * d1, vec3(1.0)), d0.rgb, d0.a), 1.0 - d0.a,
                                 v_world.xy * 0.045 + (pc.slide.xy + pc.slide.zw) * k * 0.5);
-        else
+        else {
             color = mix(emit(2.0 * d1), lit(d0.rgb), d0.a);
+            plain = lit(d0.rgb) * d0.a;
+        }
         alpha = 1.0;
     } else if (mode == 4u) {
         // RegionTerrain PS11: rgb = (Detail1 w.x + Detail2 w.y) 2 Coverage v1 v0, w = UV set 2.
@@ -1287,6 +1335,7 @@ void main() {
         vec3 cov = tex(pc.tex.z, v_uv * pc.params.z).rgb;
         float shift = terrain_transfer(v_uv2.x, v_uv2.y, grain_weight);
         color = lit((d1 * (v_uv2.x + shift) + d2 * (v_uv2.y - shift)) * 2.0 * cov * v_color.rgb);
+        plain = color;
         alpha = 1.0;
 #ifndef HAILSTONE_ZONE_LIGHT
     } else if (mode == 5u) {
@@ -1334,10 +1383,12 @@ void main() {
             vec3 v_lit = g_light + abs(dot(wn, -scene.direction.xyz)) * scene.directional.rgb;
             color = v_lit * water;
         }
+        if ((flags & kEnergy) == 0u) plain = color;
         if (!g_modern) alpha = clamp(F * 2.9, 0.0, 1.0);
     } else if (mode == 6u) {
         // COLOROP MODULATE (texture x diffuse); ALPHAOP MODULATE of TEXTUREFACTOR (0xff) and the diffuse alpha.
         color = lit(tex(pc.tex.x, v_uv).rgb);
+        plain = color;
         alpha = v_color2.a;
 #endif
     } else {
@@ -1433,9 +1484,10 @@ void main() {
             color = ground_layers(to_linear(t.rgb), bare_ground, strongest_layer) * g_light * cavity;
         else
             color = lit(t.rgb) * cavity;
+        plain = color;
         alpha = t.a;
         // The sun's or moon's highlight, shadowed, by the sky's share of the light (v_color.a).
-        if (mapped && pc.tex2.w != 0u) {
+        if (mapped && pack_maps != 0u) {
             vec3 V = normalize(scene.camera_pos.xyz - v_world);
             float roughness = rough_slot != 0u ? mix(0.5, 1.0, tex(rough_slot, v_uv).r) : 0.85;
             if (enhanced()) {
@@ -1445,6 +1497,7 @@ void main() {
                 float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(V,sn), 0.0, 1.0), 5.0);
                 vec3 environment = hemisphere(reflect(-V,sn), scene.sky.rgb, scene.ground.rgb) * v_color.a;
                 color = mix(color, environment, fresnel * (1.0 - roughness));
+                plain *= 1.0 - fresnel * (1.0 - roughness);
             }
             color += pack_specular(sn, V, scene.to_light.xyz, scene.light.rgb * (g_shadow * v_color.a), roughness);
         }
@@ -1453,17 +1506,23 @@ void main() {
             // The texture's average (its last mip) is the water's colour, a little of the texture itself kept.
             vec3 average = ZONE_LOD(pc.tex.x, v_uv, 14.0).rgb;
             color = modern_water(to_linear(mix(average, t.rgb, 0.3)), alpha, flags, vec3(1.0));
+            plain = color;
         } else
 #endif
         if (g_modern && (flags & kLavaSurface) != 0u) {
             color = modern_lava(t.rgb, 0.0, v_world.xy * 0.045);
+            plain = vec3(0.0);
         }
     }
     if (g_modern && !unlit && mode == 0u && (flags & (kSpecular | kReflective)) != 0u)
         color += surface_shine(n, flags, zone_surface_gloss(surface, packed_surface, pc.extra.y));
     if (g_modern && !unlit && (flags & (kWaterSurface | kLavaSurface)) == 0u && mode != 2u && mode != 3u &&
-        (scene.weather.x > 0.0 || scene.weather.y > 0.0 || scene.weather.w > 0.0))
+        SURFACE(false, true) &&
+        (scene.weather.x > 0.0 || scene.weather.y > 0.0 || scene.weather.w > 0.0)) {
+        float dry = ao_luminance(color);
         color = weathered(color, n, pc.params.x > 0.0);
+        plain *= ao_luminance(color) / max(dry, 1e-6); // snow, soak and puddles as far as they change the light
+    }
     if (scene.detail.w > 0.0 && !unlit && pc.params.x <= 0.0 && n.z > 0.62 &&
         (flags & (kWaterSurface | kLavaSurface | kAdditiveGlow)) == 0u && (mode == 0u || mode == 1u || mode == 4u) &&
         distance(scene.camera_pos.xyz, v_world) < 70.0) {
@@ -1481,7 +1540,9 @@ void main() {
                 float wet = max(scene.weather.x, scene.weather.y);
                 vec2 local = vec2(dot(d.xy, axis.xy), dot(d.xy, vec2(-axis.y, axis.x))) / axis.z;
                 float sole = length(local * vec2(0.53, 1.25));
-                color *= 1.0 - (1.0 - smoothstep(0.65, 1.0, sole)) * wet * 0.32 * fade;
+                float print = 1.0 - (1.0 - smoothstep(0.65, 1.0, sole)) * wet * 0.32 * fade;
+                color *= print;
+                plain *= print;
             }
         }
     }
@@ -1492,6 +1553,8 @@ void main() {
     }
     // AddAlpha surfaces (render/zone_surface.h kAdditiveGlow; never set in a full-bright view).
     if (g_modern && (flags & kAdditiveGlow) != 0u) color *= zone_emission_gain(true);
+    // No share for what gives its own light, or for the water that is the whole result (it blends the floor itself).
+    if (unlit || (flags & (kAdditiveGlow | kWaterCopies)) != 0u) plain = vec3(0.0);
 #ifdef HAILSTONE_SCENE_MOTION
     float water_response = 0.35;
     if (scene.detail.x > 0.5)
@@ -1540,8 +1603,31 @@ void main() {
     // A terrain overlay blends by its mask. Bright colour under zero alpha contributes nothing to the scene.
     vec4 visible = mode == 1u ? vec4(color * out_alpha, out_alpha) : o_color;
     o_reactive = reactive_of(visible) * (watery ? water_response : 1.0);
+#ifdef HAILSTONE_TILE
+    if (kGroundRings == 1) o_reactive = 0.0; // opaque, with the mark of any detail layer or ring below
+#endif
     // Ground under a detail layer is marked as the drawn layer marked it (SceneOutput::MotionMark), bare ground not.
     if ((flags & kGroundLayers) != 0u)
         o_reactive = strongest_layer < 0.0 ? 0.0 : reactive_of(vec4(color, strongest_layer));
+#endif
+    // The reactive mask above reads the colour's own alpha. The classic lighting: the whole pixel.
+    if (kScenePass == 0) {
+#ifdef HAILSTONE_OPENGL
+        // OpenGL's multisampled scene keeps coverage in the colour's alpha (coverage.glsl kAlphaToCoverage): about
+        // 1 inside a surface, so the AO darkens all of its light there as before.
+        if (!kAlphaToCoverage)
+#endif
+            o_color.a = g_modern ? ao_light_share(g_ambient, ao_luminance(g_light), plain, g_haze_through, color) : 1.0;
+    } else if (kScenePass == 2) {
+        // Additive: what this draw adds over the scene hides that much of the AO behind it.
+        o_color.a = ao_added_cover(color);
+    }
+#ifdef HAILSTONE_TILE
+    float ring_mark;
+    o_color = with_ground_rings(o_color, v_world, scene.camera_pos.xyz, g_modern ? scene.haze : vec4(0.0),
+                                mode == 1u || mode == 6u, ring_mark); // terrain overlays and the regions' details
+#ifdef HAILSTONE_SCENE_MOTION
+    o_reactive = max(o_reactive, ring_mark);
+#endif
 #endif
 }

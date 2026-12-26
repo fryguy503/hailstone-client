@@ -63,12 +63,13 @@ void create_cloud_pipelines(ID3D12Device* device, SkyPass& sky) {
     pso.CS = {dxbc_clouds_masked, sizeof(dxbc_clouds_masked)};
     check(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&sky.masked)), "create masked cloud march");
 
-    // The mask's kernel (cloud_mask.comp): b0 the cloud image's size, t0 the scene's depth (read by its texels),
+    // The mask's kernel (cloud_mask.comp): b0 the cloud image's size and its `quick` (0),
+    // t0 the scene's depth (read by its texels),
     // u1 the mask, u2 the marked count.
     D3D12_DESCRIPTOR_RANGE depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     D3D12_ROOT_PARAMETER mask[4]{};
     mask[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    mask[0].Constants = {0, 0, 2};
+    mask[0].Constants = {0, 0, 3};
     mask[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     mask[1].DescriptorTable = {1, &depth};
     mask[2].ParameterType = mask[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -220,13 +221,14 @@ void Renderer::cloud_masks(UINT width, UINT height) {
     sky.count = allocate(one, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
     for (auto& r : sky.count_reads)
         r = allocate(buffer_desc(sizeof(UINT)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-    // A mask of zeros (and the count's zero), then one of ones (every tile marched).
+    // A mask of zeros (and the count's zero), then one with every tile marched: cloud_mask.glsl's kCloudTileSky and
+    // kCloudTileKept.
     sky.fill = allocate(buffer_desc(2 * bytes), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     void* mapped = nullptr;
     const D3D12_RANGE none{};
     check(sky.fill->Map(0, &none, &mapped), "map cloud mask fill");
     std::memset(mapped, 0, static_cast<std::size_t>(bytes));
-    std::fill_n(static_cast<UINT*>(mapped) + bytes / sizeof(UINT), bytes / sizeof(UINT), 1u);
+    std::fill_n(static_cast<UINT*>(mapped) + bytes / sizeof(UINT), bytes / sizeof(UINT), 3u);
     sky.fill->Unmap(0, nullptr);
     // For the mask written (masks[0] with CloudsA's), t7 it and t8 the other: raw views.
     for (UINT written = 0; written < 2; ++written) {
@@ -278,7 +280,7 @@ void Renderer::compute_clouds(const Effects& e, const Srv* depth) {
     auto* cmd = list();
     auto& sky = sky_;
     // The mask written with this frame's cloud image (masks[0] with CloudsA's): from the pre-pass's depth, else every
-    // tile (Vulkan's record_mask fills it with ones), so the next frame masked reads a whole last mask.
+    // tile (Vulkan's record_mask fills it with both bits), so the next frame masked reads a whole last mask.
     const UINT written = sky.next == CloudsA ? 0u : 1u;
     if (sky.tiles_x) {
         const UINT64 bytes = UINT64{sky.tiles_x} * sky.tiles_y * sizeof(UINT);
@@ -301,8 +303,8 @@ void Renderer::compute_clouds(const Effects& e, const Srv* depth) {
             transition(cmd, sky.count.Get(), copy, uav);
             cmd->SetComputeRootSignature(sky.mask_root.Get());
             cmd->SetPipelineState(sky.mask.Get());
-            const std::int32_t size[2]{static_cast<std::int32_t>(sky.width), static_cast<std::int32_t>(sky.height)};
-            cmd->SetComputeRoot32BitConstants(0, 2, size, 0);
+            const std::int32_t push[3]{static_cast<std::int32_t>(sky.width), static_cast<std::int32_t>(sky.height), 0};
+            cmd->SetComputeRoot32BitConstants(0, 3, push, 0);
             cmd->SetComputeRootDescriptorTable(1, *depth);
             cmd->SetComputeRootUnorderedAccessView(2, mask->GetGPUVirtualAddress());
             cmd->SetComputeRootUnorderedAccessView(3, sky.count->GetGPUVirtualAddress());
@@ -346,7 +348,8 @@ void Renderer::compute_clouds(const Effects& e, const Srv* depth) {
     if (!sky.valid || e.reset_history) params.wind[3] = 1.0f;
     cmd->SetComputeRoot32BitConstants(6, kCloudWords, &params, 0);
     const auto shade = static_cast<UINT>(params.extent[2]);
-    cmd->Dispatch((std::max(sky.width, shade) + 7) / 8, (std::max(sky.height, shade) + 7) / 8, 1);
+    cmd->Dispatch((std::max(sky.width, shade) + kCloudGroupWidth - 1) / kCloudGroupWidth,
+                  (std::max(sky.height, shade) + kCloudGroupHeight - 1) / kCloudGroupHeight, 1);
     access(sky.next, false);
     access(Shade, false);
     sky.next = previous;

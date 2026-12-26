@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "render/light_grid.h"
+#include "render/metal/light_masks.h"
 #include "render/zone_renderer.h"
 
 using namespace hailstone;
@@ -23,6 +24,95 @@ std::vector<std::uint32_t> lights_in(const render::LightGrid& g, glm::vec2 p) {
 }
 
 } // namespace
+
+TEST_CASE("Metal screen tiles preserve light indices, viewport orientation and near-plane overlap") {
+    render::SceneLighting scene{};
+    scene.params.z = 128;
+    for (auto& light : scene.lights) light.position_radius = {50, 50, 10, 1};
+    for (auto i : {0, 31, 32, 63, 64, 95, 96, 127})
+        scene.lights[static_cast<unsigned>(i)].position_radius = {-5, -5, 10, 1};
+    scene.lights[65].position_radius = {0, 0, 0, 10};
+    scene.lights[33].position_radius = {0, 0, -10, 1};
+    glm::mat4 vp(1.0f);
+    vp[2][3] = 1;
+    vp[3][3] = 0;
+    render::metal::LightMasks masks;
+    REQUIRE(masks.screen(scene, vp, {2560, 1440}));
+    CHECK(masks.count == 256);
+    CHECK(masks.bytes() == sizeof(masks));
+    for (unsigned word = 0; word < 4; ++word) {
+        const auto tile = [&](unsigned x, unsigned y) {
+            return masks.words[(x / 16) * 4 + word] & masks.words[(512 + y / 16) * 4 + word];
+        };
+        const unsigned near = word == 2 ? 2u : 0u;
+        CHECK(tile(640, 1080) == (0x80000001u | near));
+        CHECK(tile(640, 360) == near);
+        CHECK(tile(0, 0) == near);
+    }
+    CHECK_FALSE(masks.screen(scene, vp, {8193, 1440}));
+    for (auto& light : scene.lights) light.position_radius.w = 500;
+    CHECK_FALSE(masks.screen(scene, vp, {2560, 1440}));
+}
+
+TEST_CASE("Metal dynamic light masks cover small, wrapped and wide lights in all four words") {
+    render::SceneLighting scene{};
+    render::metal::LightMasks masks;
+    for (unsigned i = 0; i < 128; ++i)
+        scene.lights[i].position_radius = {16.0f * static_cast<float>(i) - 1024.0f, -16.0f, 3.0f, 18.0f};
+    scene.lights[127].position_radius.w = 1200;
+    const auto contains = [&](unsigned i, glm::vec3 p) {
+        for (int axis = 0; axis < 3; ++axis) {
+            const auto slab = static_cast<unsigned>(static_cast<int>(std::floor(p[axis] / 16.0f))) % 64;
+            const auto offset = (static_cast<unsigned>(axis) * 64 + slab) * 4;
+            if (!(masks.words[offset + i / 32] & (1u << (i % 32)))) return false;
+        }
+        return true;
+    };
+    for (unsigned n : {0u, 7u, 8u, 32u, 33u, 96u, 128u}) {
+        scene.params.z = static_cast<float>(n);
+        masks.build(scene);
+        CHECK(masks.count == (n < 8 ? 0u : n));
+        if (!masks.count) continue;
+        for (unsigned i = 0; i < n; ++i) {
+            const auto l = scene.lights[i].position_radius;
+            for (int axis = 0; axis < 3; ++axis)
+                for (float edge : {-1.0f, -0.25f, 0.0f, 0.75f, 1.0f}) {
+                    glm::vec3 p(l);
+                    p[axis] += l.w * edge;
+                    CHECK(contains(i, p));
+                }
+            if (i != 127) CHECK_FALSE(contains(i, glm::vec3(l) + glm::vec3(100)));
+        }
+    }
+    for (auto& light : scene.lights) light.position_radius.w = 600;
+    masks.build(scene);
+    CHECK(masks.count == 0);
+}
+
+TEST_CASE("light grid: early splits preserve ordered hits at cell edges and the original overflow choice") {
+    std::vector<assets::PointLight> lights;
+    for (int i = 0; i < 16; ++i)
+        lights.push_back({{16, 16, static_cast<float>((i % 4) * 48)}, {1, 1, 1}, 16.0f});
+    lights.push_back({{16, 16, 0}, {0, 0, 0}, 0.001f});
+    for (int i = 0; i < 30; ++i) lights.push_back({{144, 16, 0}, {1, 1, 1}, 16.0f});
+    const auto old = render::build_light_grid(lights);
+    const auto early = render::build_light_grid(lights, 64, render::kMaxLightsPerCell, true, 4);
+    REQUIRE(early.cells[0].y == render::kLightSubgrid);
+    CHECK(early.at({16, 16, 0}).size() < old.at({16, 16, 0}).size());
+    auto hits = [&](const render::LightGrid& g, glm::vec3 p) {
+        std::vector<std::uint32_t> ids;
+        for (auto i : g.at(p)) {
+            const auto d = lights[i].position - p;
+            if (glm::dot(d, d) < lights[i].radius * lights[i].radius) ids.push_back(i);
+        }
+        return ids;
+    };
+    for (float x : {0.001f, 15.9999f, 16.0f, 16.0001f, 31.99f, 144.0f})
+        for (int z = -16; z <= 160; ++z) {
+            const glm::vec3 p(x, 16, z);
+            CHECK(hits(early, p) == hits(old, p));
+        }
+}
 
 TEST_CASE("light grid: stacked rooms keep their own lamps with a bounded pixel loop") {
     std::vector<assets::PointLight> lights;

@@ -125,7 +125,8 @@ void pad_light_grid(LightGrid& grid);
 // Flat grids (and the fallback at the subdivision budget) keep the lights nearest the centre. A refined grid
 // spends at most kMaxGridCells further cells on crowded rooms. Each pixel still sees at most max_per_cell.
 LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell,
-                           std::uint32_t max_per_cell = kMaxLightsPerCell, bool subdivide = false);
+                           std::uint32_t max_per_cell = kMaxLightsPerCell, bool subdivide = false,
+                           std::uint32_t refine_above = kMaxGridCells);
 
 // Zone uploads, including a rebuild after the emitters change, always use the same shader layout.
 inline LightGrid build_light_grid(std::span<const assets::PointLight> lights) {

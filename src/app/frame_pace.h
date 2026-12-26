@@ -23,13 +23,15 @@ inline constexpr int kBackgroundNoDraw = -1; // display.background_fps: nothing 
 // The loop's floor in the background and minimised: the plugins' OnPulse, the scripts and the connection run this many
 // times a second at least (a box set's other windows run their automation at it). Hailstone's own.
 inline constexpr int kBackgroundTickHz = 30;
-// display.background_fps when it is not set: a background window draws 30 frames a second. Hailstone's own.
+// display.background_fps when it is not set. A Metal set shares one GPU across the windows.
 inline constexpr int kBackgroundFpsDefault = 30;
+inline constexpr int kMetalBoxBackgroundFps = 10;
 inline constexpr int kLightScreenCap = 240; // display.max_fps 0 on a login/loading screen counts as this
 
 struct FramePace {
     int cap = 0;      // updates per second, 0 for uncapped
     int draw_fps = 0; // 0 draws every update, kBackgroundNoDraw skips all
+    bool operator==(const FramePace&) const = default;
 };
 
 // Test the deadline after sleeping, and advance it only on a successful acquire. Retain fractions of an update
@@ -108,6 +110,19 @@ inline int effective_max_fps(int max_fps, float refresh_hz) {
 // display.background_fps as it is kept: 0 (as max_fps), kBackgroundNoDraw, or 1 .. 1000.
 inline int background_fps_setting(int value) {
     return value < 0 ? kBackgroundNoDraw : value == 0 ? 0 : std::min(value, 1000);
+}
+
+// A set passes its rate to the children on the command line. Its first player can stay in the launcher
+// process, where the same rate applies only for as long as that window belongs to the set. A flag or a
+// choice made in Options takes precedence. A saved zero is explicit (same as foreground).
+inline int background_rate(std::optional<int> setting, bool override_set, bool metal, bool child,
+                           std::optional<int> launcher_set, bool settling = false) {
+    const bool boxed = child || launcher_set.has_value();
+    if (!override_set && launcher_set.value_or(0) != 0) setting = launcher_set;
+    const int rate = setting.value_or(metal && boxed && !settling ? kMetalBoxBackgroundFps : kBackgroundFpsDefault);
+    // The zone-in cover counts completed draws, including the check for its timeout. Let even a paused
+    // window finish settling. A minimised window still skips acquisition in frame_pace.
+    return boxed && settling && rate == kBackgroundNoDraw ? kBackgroundTickHz : rate;
 }
 
 // The light-screen condition, kept here so it is testable without the heavy client_app_internal.h. in_game is

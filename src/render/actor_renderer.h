@@ -251,7 +251,9 @@ public:
     using PlayerMotion = render::PlayerMotion;
     void set_player_motion(const PlayerMotion& m) { player_motion_ = m; }
     // Hailstone's head tracking (render/head_look.h): who looks at whom this frame, before prepare.
-    void set_head_look(const HeadLookTargets& targets) { head_look_ = targets; }
+    // The renderer adds where each spawn's head was drawn last (HeadLookTargets::head_at). Virtual, as the client
+    // reaches the renderer module's code through the vtable alone.
+    virtual void set_head_look(const HeadLookTargets& targets);
     // The animation object's vf24 on a spawn drawn with a model (game::mechanics::is_jump_animation on its +0x10c0
     // as last chosen); nothing for a spawn not drawn yet.
     virtual std::optional<bool> jump_animation_playing(std::uint32_t id) const;
@@ -727,8 +729,12 @@ private:
     std::optional<std::uint64_t> lamp_records_frame_; // VkContext::frames_begun() of the last records written
     ActorLampSum lamp_sum_;
     ActorLampRecord lamp_record_{}; // built here, then copied into the mapped buffer (write-only memory)
+    // The opaque pass's solid parts without a discard or a sample mask (actor_solid.frag), plain and with kLampSum;
+    // made on a GPU with tile memory (DeviceCaps::tile_memory), without the scene's motion.
+    VkPipeline solid_pipelines_[2]{};
     VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline shadow_solid_pipeline_ = VK_NULL_HANDLE; // the same with no pixel shader, for parts without an alpha test
     VkPipeline silhouette_pipeline_ = VK_NULL_HANDLE; // draw_silhouette
     glm::vec3 shadow_from_{0.0f};
     float shadow_reach_ = 0.0f;
@@ -736,6 +742,7 @@ private:
     bool pose_sun_ = true;
     PointShadowReach pose_points_;
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline point_shadow_layer_pipeline_ = VK_NULL_HANDLE; // the same where one rendering holds several faces
 
 public:
     struct Kept {

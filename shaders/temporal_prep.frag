@@ -20,10 +20,10 @@ layout(set = 0, binding = 5) uniform sampler2D reactive_map;
 
 layout(push_constant) uniform Push {
     mat4 reproject; // this frame's clip space (unjittered) to the last frame's
-    vec4 depth;     // view depth = y / (d + x); z: the AO's strength; w: 0 off, 1 full, 2 half-size AO
+    vec4 depth;     // view depth = y / (d + x); z: unused, pushed 0 (the AO goes by the scene's alpha); w: 0 off, 1 full, 2 half
     vec4 jitter;    // xy: this frame's jitter in NDC (render/temporal.h jitter_ndc); z: motion, w: dilate reactive edges
     vec4 offset;    // far plane (0 disables indirect), phase, tan half field of view
-    vec4 sun;
+    vec4 sun;       // x: the contact shadows' sun (render/contact_sun.h); w: 1 with world light
 } pc;
 
 layout(location = 0) out vec4 o_color;
@@ -43,10 +43,11 @@ void main() {
     if (pc.depth.w > 0.0 && d > 0.0) {
         float term = pc.depth.w > 1.5 ? blurred_ao_half(ao_map, p, ao_view_depth(d, pc.depth.xy), pc.depth.xy)
                                        : blurred_ao(ao_map, p, pc.depth.xy);
-        c *= mix(1.0, term, pc.depth.z);
+        c *= mix(1.0, term, texelFetch(scene, p, 0).a); // the alpha: the share of the pixel the AO may darken
     }
     // Rotate a shorter kernel. The resolve filters it with the same motion, rejection and clamp as AO.
-    if (pc.offset.x > 0.0 && d > 0.0) c = indirect_light(p, c, pc.offset.x, pc.offset.y * 2.39996, 5);
+    if (pc.offset.x > 0.0 && d > 0.0) c = indirect_light(p, c, pc.offset.x, pc.offset.y * 2.39996, 5,
+                                                       pc.sun.x, texelFetch(scene, p, 0).a);
 #ifdef HAILSTONE_CAMERA_MOTION
     // Camera-only resolve reconstructs motion from depth itself.
     o_color = vec4(c, 0.0);

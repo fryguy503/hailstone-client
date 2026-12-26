@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "core/ini_file.h"
+#include "app/world_geometry_queries.h"
 #include "game/coords.h"
 #include "render/vk_util.h"
 
@@ -100,13 +101,41 @@ void ClientApp::add_target_rings(render::TargetRingBatch& batch, double seconds)
     }
 }
 
+bool ClientApp::collect_target_rings(bool in_game, double seconds) {
+    frame_rings_ = {};
+    if (!(in_game && ui_.visible() && (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
+        if (in_game && ui_.visible()) {
+            ring_target_ = 0;
+            ring_last_seconds_ = seconds;
+        }
+        return false;
+    }
+    add_target_rings(frame_rings_, seconds);
+    add_iso_marker(frame_rings_, seconds);
+    add_iso_hover(frame_rings_, seconds);
+    return !frame_rings_.view().empty();
+}
+
+bool ClientApp::ground_paints_rings(render::VkContext& vk) {
+    static_assert(render::TargetRingBatch::kCapacity <= render::VkContext::kMaxGroundRings);
+    if (!vk.draws_tile_part(render::tile_part::kMergedPasses) || !world_geometry_scene_current()) return false;
+    std::array<render::rhi::Ring, render::TargetRingBatch::kCapacity> rings;
+    std::size_t count = 0;
+    const auto ground = [&](const glm::vec3& at) {
+        return world_geometry_surface_floor(
+            *world_visual_collision_, animated_objects_ ? &*animated_objects_ : nullptr,
+            [this](const glm::vec3& query) { return world_objects_->visual_surface_below(query); }, at);
+    };
+    for (const auto& ring : frame_rings_.view()) {
+        if (!render::ring_on_ground(ring, ground)) return false;
+        rings[count++] = render::ring_instance(ring);
+    }
+    return vk.set_ground_rings({rings.data(), count});
+}
+
 void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4& view_proj, float far_plane,
-                                 bool modern, double seconds) {
-    render::TargetRingBatch batch;
-    add_target_rings(batch, seconds);
-    add_iso_marker(batch, seconds);
-    add_iso_hover(batch, seconds);
-    if (batch.view().empty() || !target_ring_renderer_) return;
+                                 bool modern) {
+    if (!target_ring_renderer_) return;
     render::TargetRingView view;
     view.view_proj = view_proj;
     view.camera = camera_.position;
@@ -114,25 +143,13 @@ void ClientApp::draw_target_ring(const render::FrameInfo& frame, const glm::mat4
     view.near_plane = camera_.near_plane;
     view.far_plane = far_plane;
     view.haze = modern ? frame_lighting_.haze : glm::vec4(0.0f);
-    target_ring_renderer_->draw(frame, view, batch);
+    target_ring_renderer_->draw(frame, view, frame_rings_);
 }
 
 const render::rhi::Rings* ClientApp::portable_target_rings(bool in_game, const glm::mat4& view_proj, float far_plane,
                                                           const glm::vec4& haze, double seconds,
                                                           std::uint32_t world_end, std::uint32_t draw_at) {
-    // As the Vulkan frame decides (client_app_vulkan.cpp's `rings`), and draw_target_ring collects them.
-    if (!(in_game && ui_.visible() && (target_rings_shown() || iso_marker_shown() || (iso() && iso_hover_.shown)))) {
-        if (in_game && ui_.visible()) {
-            ring_target_ = 0;
-            ring_last_seconds_ = seconds;
-        }
-        return nullptr;
-    }
-    render::TargetRingBatch batch;
-    add_target_rings(batch, seconds);
-    add_iso_marker(batch, seconds);
-    add_iso_hover(batch, seconds);
-    if (batch.view().empty()) return nullptr;
+    if (!collect_target_rings(in_game, seconds)) return nullptr;
     render::TargetRingView view;
     view.view_proj = view_proj;
     view.camera = camera_.position;
@@ -140,7 +157,7 @@ const render::rhi::Rings* ClientApp::portable_target_rings(bool in_game, const g
     view.near_plane = camera_.near_plane;
     view.far_plane = far_plane;
     view.haze = haze;
-    render::fill_rings(view, batch, world_end, draw_at, portable_rings_);
+    render::fill_rings(view, frame_rings_, world_end, draw_at, portable_rings_);
     return &portable_rings_;
 }
 

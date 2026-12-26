@@ -8,6 +8,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include "game/spell_book.h"
 #include "game/world_state.h"
 #include "render/actor_animate.h"
 #include "render/actor_layers.h"
@@ -163,6 +164,13 @@ TEST_CASE("Head tracking: a spawn's eye is ViewHeight above its feet, where it i
     // A /debug_model spawn's look is raised, its eye with it.
     s.debug_model_rise = 1.5f;
     check_near(head_look_eye(s), {4, 5, 23.5f});
+    s.debug_model_rise = 0.0f;
+    // A corpse lies on the ground: its body, kLyingEye of its ViewHeight above its feet, not its standing eye.
+    s.is_corpse = true;
+    check_near(head_look_eye(s), {4, 5, 20.0f - 3.0f + lim::kLyingEye * 5.0f});
+    s.is_corpse = false;
+    s.stand_state = game::kStandDead;
+    check_near(head_look_eye(s), {4, 5, 20.0f - 3.0f + lim::kLyingEye * 5.0f});
 }
 
 TEST_CASE("Head tracking: the turn eases to an aim within the cone and back ahead") {
@@ -575,6 +583,28 @@ TEST_CASE("Head tracking: animate_spawn turns the player's head toward their tar
     frames(state, a);
     CHECK(a.look.active());
 
+    // The other's head as drawn (the renderer's HeadLookTargets::head_at: a pet drawn small, say) is aimed at, not
+    // its race's eye height: here drawn to the right of where it stands.
+    targets.head_at = [&](std::uint32_t at) -> std::optional<glm::vec3> {
+        if (at != 2) return std::nullopt;
+        return world.spawns.at(2).position - 20.0f * left + glm::vec3(0, 0, 2);
+    };
+    frames(state, a);
+    CHECK(a.look.yaw == doctest::Approx(-std::atan2(10.0f, 20.0f)).epsilon(1e-2));
+    targets.head_at = nullptr;
+    frames(state, a);
+
+    // A corpse targeted: the head goes down to it, not up to where its eyes stood.
+    world.spawns.at(2).position = 8.0f * front + 4.0f * left;
+    frames(state, a);
+    const float standing = a.look.pitch;
+    world.spawns.at(2).is_corpse = true;
+    frames(state, a);
+    CHECK(a.look.pitch < standing - 5.0f * kDeg);
+    world.spawns.at(2).is_corpse = false;
+    world.spawns.at(2).position = 20.0f * front + 10.0f * left;
+    frames(state, a);
+
     // In first person the head does not turn.
     player.first_person = true;
     frames(state, a);
@@ -597,7 +627,8 @@ TEST_CASE("Head tracking: animate_spawn turns the player's head toward their tar
     CHECK_FALSE(a.look.active());
     CHECK(casts >= 15);
     CHECK(casts <= 22);
-    check_near(cast_from, head_look_eye(world.spawns.at(1)));
+    // Head to head: from the looker's head joint as drawn, to the other's eye (no drawn head given here).
+    check_near(cast_from, glm::vec3(actor_draw_matrix(a) * glm::vec4(state.look.head_rest, 1.0f)));
     check_near(cast_to, head_look_eye(world.spawns.at(2)));
     // The wall gone: it looks again.
     wall = false;
@@ -866,4 +897,29 @@ TEST_CASE("Head tracking: animate_spawn turns an NPC's head toward a player clos
     targets.npcs = false;
     frames(state, a);
     CHECK_FALSE(a.look.active());
+}
+
+TEST_CASE("Head tracking: an NPC searches the gathered player characters, and finds whom a search of the zone does") {
+    game::WorldState w;
+    w.player_id = 1;
+    add_spawn(w, 10, {0, 0, 0}).is_npc = true;
+    add_spawn(w, 1, {40, 0, 0});              // the player, far off
+    add_spawn(w, 2, {12, 0, 0});
+    add_spawn(w, 3, {8, 0, 0});
+    add_spawn(w, 4, {5, 0, 0}).is_npc = true; // an NPC
+    add_spawn(w, 5, {6, 0, 0}).is_corpse = true;
+    const glm::vec3 front(1, 0, 0);
+
+    auto ids = head_look_players(w);
+    CHECK(std::set<std::uint32_t>(ids.begin(), ids.end()) == std::set<std::uint32_t>{1, 2, 3});
+
+    HeadLookTargets targets;
+    HeadLookState zone, listed;
+    CHECK(head_near_at(zone, 10, w, front, targets) == 3);
+    targets.players = ids;
+    CHECK(head_near_at(listed, 10, w, front, targets) == 3);
+    // Only those gathered are searched; one gone from the zone since is passed over.
+    targets.players = std::vector<std::uint32_t>{2, 99};
+    HeadLookState only;
+    CHECK(head_near_at(only, 10, w, front, targets) == 2);
 }

@@ -26,6 +26,7 @@
 #include "game/spell_projectiles.h"
 #include "game/spells.h"
 #include "game/missiles.h"
+#include "game/targeting.h"
 #include "net/game_connection.h"
 #include "render/actor_renderer.h"
 #include "render/particle_renderer.h"
@@ -311,10 +312,13 @@ void SpellParticles::missile_effect(const net::GameConnection& conn, const game:
     at.points = 0; // no fabricated eyes, mouth or spell bones on a missile actor
     game::SpellParticleSettings settings = settings_;
     settings.density *= source_density_for(conn, missile.packet.source_id, 0);
-    for (const auto& r : game::spawn_stage_emitters(effects_[static_cast<std::size_t>(spell->spell_anim)], stage,
-                                                   spell->id, caster ? &*caster : nullptr, nullptr, at.position,
-                                                   0, settings, false, &at))
+    const bool own_pet = game::is_own_pet(conn.world(), missile.packet.source_id);
+    for (auto r : game::spawn_stage_emitters(effects_[static_cast<std::size_t>(spell->spell_anim)], stage,
+                                             spell->id, caster ? &*caster : nullptr, nullptr, at.position, 0, settings,
+                                             false, &at)) {
+        r.own_pet = own_pet;
         particles_.create(r);
+    }
 }
 
 void SpellParticles::end_missile(std::uint32_t serial) {
@@ -815,10 +819,13 @@ void SpellParticles::play(net::GameConnection& conn, const Held& cue, const rend
     if (effect == 0 || effect >= effects_.size()) return;
     glm::vec3 point = caster ? caster->position : target ? target->position : glm::vec3(0.0f);
     std::int32_t longest = 0;
-    for (const auto& r : game::spawn_stage_emitters(effects_[static_cast<std::size_t>(sp->spell_anim)], cue.stage,
-                                                     cue.spell, caster ? &*caster : nullptr,
-                                                     target ? &*target : nullptr, point, cue.duration_ms, settings))
+    const bool own_pet = game::is_own_pet(conn.world(), cast_by);
+    for (auto r : game::spawn_stage_emitters(effects_[static_cast<std::size_t>(sp->spell_anim)], cue.stage, cue.spell,
+                                             caster ? &*caster : nullptr, target ? &*target : nullptr, point,
+                                             cue.duration_ms, settings)) {
+        r.own_pet = own_pet;
         longest = std::max(longest, particles_.create(r));
+    }
     log::debug("spell {} stage {}: effect {} ({} ms)", cue.spell, cue.stage, sp->spell_anim, longest);
 }
 
@@ -841,10 +848,12 @@ void SpellParticles::play_effect(net::GameConnection& conn, const game::SpellEff
     else settings.density *= source;
     if (settings.density <= 0.0f) return;
     std::int32_t longest = 0;
-    for (const auto& r : game::spawn_stage_emitters(effects_[play.effect], play.stage, play.effect, &*caster,
-                                                     target ? &*target : nullptr, caster->position, play.duration_ms,
-                                                     settings))
+    const bool own_pet = game::is_own_pet(conn.world(), play.caster);
+    for (auto r : game::spawn_stage_emitters(effects_[play.effect], play.stage, play.effect, &*caster,
+                                             target ? &*target : nullptr, caster->position, play.duration_ms, settings)) {
+        r.own_pet = own_pet;
         longest = std::max(longest, particles_.create(r));
+    }
     log::debug("effect {} stage {} on {}: {} ms", play.effect, play.stage, play.caster, longest);
 }
 
@@ -1009,7 +1018,15 @@ void SpellParticles::request_textures() {
 
 void SpellParticles::draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
                           float glow, const render::SceneLighting* modern) {
-    if (renderer_) renderer_->draw(frame, view_proj, view, particles_, glow, {}, modern);
+    if (renderer_) {
+        render::SpellFill fill = spell_fill_;
+        fill.seconds = clock_;
+        renderer_->draw(frame, view_proj, view, particles_, glow, {}, modern, false, fill);
+    }
+}
+
+bool SpellParticles::in_view(const glm::mat4& view_proj) const {
+    return renderer_ && render::particles_in_view(particles_, view_proj);
 }
 
 void SpellParticles::update_viewer(int effect, const glm::vec3& position, double seconds, float dt) {
@@ -1030,7 +1047,11 @@ void SpellParticles::update_viewer(int effect, const glm::vec3& position, double
 
 void SpellParticles::append(std::vector<render::rhi::Draw>& draws, const glm::mat4& view_proj,
                             const glm::mat4& view, bool modern, render::PortableParticleFrame* frame) {
-    if (portable_) portable_->append(draws, view_proj, view, particles_, modern, {}, frame);
+    if (portable_) {
+        render::SpellFill fill = spell_fill_;
+        fill.seconds = clock_;
+        portable_->append(draws, view_proj, view, particles_, modern, {}, frame, false, fill);
+    }
 }
 
 void SpellParticles::clear() {

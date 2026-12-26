@@ -100,6 +100,11 @@ bool is_banner_race(std::uint32_t race);
 // another player (an NPC's pet stays in the cycle), or its spawn record says mercenary.
 bool is_player_pet(const WorldState& world, const Spawn& s);
 
+// Hailstone: whether spawn `id` is the local player's own pet, for crowded spell effects (render/spell_fill.h):
+// its pet_owner_id is the player, or without one it is an NPC of the player's name and "`s_" prefix (a temporary pet
+// whose server sends no owner). False for id 0, the player, an absent spawn, another's pet and a mercenary.
+bool is_own_pet(const WorldState& world, std::uint32_t id);
+
 // Hailstone's NPC target visibility test. At least one point on the spawn must pass both active tests.
 // A null projection allows off-screen targets. An empty line test allows targeting through walls and doors.
 bool npc_in_target_view(const Spawn& spawn, const glm::mat4* view_projection,

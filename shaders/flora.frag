@@ -9,6 +9,7 @@
 // the roots, into the haze. Classic: the scene's one light.
 
 #include "lighting.glsl"
+#include "ao_share.glsl"
 #ifndef HAILSTONE_OPENGL
 #include "coverage.glsl"
 #endif
@@ -88,6 +89,12 @@ void main() {
     vec3 albedo = to_linear(c.rgb) * v_tint;
     if (frame.classic.w < 0.5) {
         o_color = vec4(classic_output(albedo * v_light), FLORA_ALPHA);
+        // Classic: the whole pixel is the AO's (ao_share.glsl). OpenGL's multisampled scene keeps the cutout's
+        // coverage in the alpha (about 1 inside a plant), so the AO darkens all of its light there as before.
+#ifdef HAILSTONE_OPENGL
+        if (frame.params.y <= 1.0)
+#endif
+            o_color.a = 1.0;
         return;
     }
     // Lit from above and through the blade: the alpha-tested plants' wrapped light (object.frag).
@@ -98,4 +105,13 @@ void main() {
     o_color = vec4(apply_haze(surface, v_world, lighting.camera, lighting.haze, lighting.haze_color, lighting.to_light,
                               lighting.light, lighting.detail, lighting.time.x),
                    FLORA_ALPHA);
+    // The vertex's light and the floor's part are the ambient. OpenGL's multisampled scene keeps the cutout's
+    // coverage in the alpha (frame.params.y > 1: the samples it was drawn with), about 1 inside a plant, so the AO
+    // darkens all of its light there as before.
+    vec3 floored = max(light, vec3(lighting.params.w));
+#ifdef HAILSTONE_OPENGL
+    if (frame.params.y <= 1.0)
+#endif
+        o_color.a = ao_light_share(ao_luminance(v_light * roots + (floored - light)), ao_luminance(floored), surface,
+                                   g_haze_through, o_color.rgb);
 }

@@ -206,12 +206,13 @@ std::uint32_t PortableParticles::build_stream(const ParticleStreamScene& scene, 
 
 void PortableParticles::append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
                                const game::ParticleSystem& particles, bool modern,
-                               std::span<const std::uint8_t> hidden, PortableParticleFrame* frame, bool air) {
+                               std::span<const std::uint8_t> hidden, PortableParticleFrame* frame, bool air,
+                               const SpellFill& spell_fill) {
     auto& s = *state_;
     s.renderer.release(std::exchange(s.vertices, {}));
     if (frame && s.renderer.draws_particles()) {
         // The module draws them as Vulkan does: built with the frame's lighting (PortableParticleFrame::build).
-        frame->defer(*this, particles, view_proj, view, draws.size(), hidden, air);
+        frame->defer(*this, particles, view_proj, view, draws.size(), hidden, air, spell_fill);
         return;
     }
     s.stream.clear();

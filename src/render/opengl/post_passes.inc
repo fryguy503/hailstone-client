@@ -81,7 +81,8 @@ void Renderer::run_filter(GLuint program, const Target& to, const void* push, st
         gl.BlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     } else if (program == filters[FogOver] && program) {
         gl.Enable(GL_BLEND);
-        gl.BlendFuncSeparate(GL_ONE, GL_SRC_ALPHA, GL_ZERO, GL_ONE);
+        // The scene's alpha is the AO's share: the fog takes from it what it covers.
+        gl.BlendFuncSeparate(GL_ONE, GL_SRC_ALPHA, GL_ZERO, GL_SRC_ALPHA);
     } else {
         gl.Disable(GL_BLEND);
     }
@@ -196,7 +197,10 @@ void Renderer::finish_scene(const Frame& frame, std::uint32_t smaa) {
         if (!filters[Ambient])
             filters[Ambient] = filter_program(HAILSTONE_SHARED_FILTER HAILSTONE_AO_SHADER, {"depth_map", "mip_map"});
         const bool half = (p.flags & kAoHalf) != 0;
-        image(images[Occlusion], half ? (view_w + 1) / 2 : view_w, half ? (view_h + 1) / 2 : view_h, GL_R32UI);
+        const AoHalfExtent ao_size =
+            ao_half_extent(static_cast<std::uint32_t>(view_w), static_cast<std::uint32_t>(view_h));
+        image(images[Occlusion], half ? static_cast<GLsizei>(ao_size.width) : view_w,
+              half ? static_cast<GLsizei>(ao_size.height) : view_h, GL_R32UI);
         // Full-size depth at every radius (kAoMipBiasOff).
         const float push[12]{p.ao[0], p.ao[1], p.depth[0], p.depth[1],
                              p.ao[2], p.ao[3], 0.1f * static_cast<float>(view_h), p.horizons ? 1.0f : 0.0f,
@@ -254,6 +258,8 @@ void Renderer::finish_scene(const Frame& frame, std::uint32_t smaa) {
     if (smaa || filtered) image(images[Graded], view_w, view_h, GL_RGBA8);
     PostParams push = p;
     push.frame = frames;
+    // A multisampled scene's alpha is coverage, not a share: a negative sun tells post.frag (render/contact_sun.h).
+    if (multisample.samples > 1) push.sun_color[3] = -push.sun_color[3];
     if (filtered) push.flags &= ~4u; // the dither goes on after the upscale (upscale_scene)
     run_filter(filters[Finish], smaa || filtered ? images[Graded] : output, &push, offsetof(PostParams, ao),
                {scene.texture, occlusion, depth_map, bloom, shafts});

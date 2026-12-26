@@ -38,6 +38,8 @@ inline constexpr float kSmoothSeconds = 0.25f;
 inline constexpr float kMaxSpeed = 300.0f * kDegrees; // radians a second
 // Further apart than this (eye to eye, world units), it looks ahead.
 inline constexpr float kRange = 150.0f;
+// A dead spawn is looked at this part of its ViewHeight above its feet: the body lying there (head_look_eye).
+inline constexpr float kLyingEye = 0.15f;
 // An NPC looks at a player character this near (eye to eye, world units), and keeps looking until they are further
 // than kNearKeep, so one standing at the edge does not flick it.
 inline constexpr float kNearRange = 15.0f;
@@ -55,12 +57,19 @@ struct HeadLookTargets {
     std::uint32_t pet = 0;              // the player's pet (PetState::focused), 0 none
     std::uint32_t pet_target = 0;       // its target (OP_PetHoTT), 0 none
     bool npcs = false;                  // display.npc_looks: NPCs look at player characters near them
+    // The zone's living player characters (head_look_players), gathered once a frame so that each NPC searches them
+    // and not every spawn; none: head_near_at searches the whole zone.
+    std::optional<std::vector<std::uint32_t>> players;
     // Whether nothing of the world (the zone, its objects, its doors) is between two points, eye to eye; null:
     // nothing ever is. Nobody looks at someone through a wall.
     std::function<bool(const glm::vec3& from, const glm::vec3& to)> in_sight;
     // Whether a spawn is invisible (or hidden) as the client knows it, the name plates' "(Name)"; null: nobody is.
     // No NPC looks at someone invisible.
     std::function<bool(std::uint32_t id)> invisible;
+    // Where a spawn's head was drawn last (its head joint as it stands, placed as it was drawn: its size and position
+    // as seen), set by the renderer; none, or null: its ViewHeight eye (head_look_eye). A look aims at it, so a pet
+    // drawn small is looked at where its head is, not where its race's height puts its eyes.
+    std::function<std::optional<glm::vec3>(std::uint32_t id)> head_at;
 };
 
 // The turn a pose takes (PoseInput::look), in the model's space (+X its front, +Z up): yaw counterclockwise about
@@ -108,7 +117,8 @@ std::uint32_t head_look_at(std::uint32_t id, const game::WorldState& world, cons
 bool head_look_in_sight(HeadLookState& state, std::uint32_t at, const glm::vec3& from, const glm::vec3& to, float dt,
                         const HeadLookTargets& targets);
 
-// Where a spawn's eyes are in the world (targeting's eye: ViewHeight above the feet).
+// Where a spawn's eyes are in the world (targeting's eye: ViewHeight above the feet); a dead one's body lying on the
+// ground (kLyingEye of its ViewHeight above the feet).
 glm::vec3 head_look_eye(const game::Spawn& s);
 
 // Whether `id`'s look at `at` heeds no distance (kRange): the player and their target while it fights them (it is
@@ -116,6 +126,9 @@ glm::vec3 head_look_eye(const game::Spawn& s);
 // other, however far apart. The cone, the sight line and invisibility still hold.
 bool head_look_unlimited(std::uint32_t id, std::uint32_t at, const game::WorldState& world,
                          const HeadLookTargets& targets);
+
+// The living player characters of `world`, the player among them (HeadLookTargets::players).
+std::vector<std::uint32_t> head_look_players(const game::WorldState& world);
 
 // Whom NPC `id` looks at when it looks at nobody else, 0 nobody (kept in `state`): a living NPC that is not
 // aggressive looks at the nearest player character within kNearRange and within kMaxYaw of `front` (its body's

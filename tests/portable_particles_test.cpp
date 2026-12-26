@@ -304,3 +304,46 @@ TEST_CASE("Portable particles: with a module that draws them, a layer's stream i
     CHECK(frame.empty());
     CHECK_FALSE(frame.build(nullptr, 1.0f, nullptr, place));
 }
+
+TEST_CASE("Portable particles: the spell fill budget reaches the deferred stream") {
+    GameDir game;
+    ParticleTrace trace;
+    auto renderer = trace.renderer(rhi::kDrawsParticles);
+    REQUIRE(renderer.draws_particles());
+    game::ParticleSystem system;
+    assets::EmitterDefinition spark;
+    spark.texture = "spark.tga";
+    spark.additive = 1;
+    const auto a = system.add_definition(spark);
+    std::vector<game::Particle> particles;
+    particles.reserve(300);
+    for (int i = 0; i < 300; ++i) {
+        game::Particle p;
+        p.position.z = -4;
+        p.width = 2.0f;
+        p.height = 2.0f;
+        p.rank = (static_cast<float>(i) + 0.5f) / 300.0f;
+        particles.push_back(p);
+    }
+    system.set_still(game::EmitterKey::spell(5, 7), a, std::move(particles));
+    PortableParticles layer(renderer, game, image);
+    layer.request_textures(system);
+    layer.wait_idle();
+    layer.upload_textures();
+
+    render::PortableParticleFrame frame;
+    frame.clear();
+    std::vector<rhi::Draw> draws;
+    SpellFill fill;
+    fill.limited = true;
+    fill.player = 999;
+    layer.append(draws, projection(), glm::mat4(1), system, false, {}, &frame, false, fill);
+    CHECK(draws.empty());
+    frame.prepare();
+    const auto place = [](std::size_t at) { return static_cast<std::uint32_t>(at); };
+    const auto* classic = frame.build(nullptr, 1.0f, nullptr, place);
+    REQUIRE(classic);
+    REQUIRE(classic->stream_count == 1);
+    REQUIRE(classic->streams[0].run_count == 1);
+    CHECK(classic->runs[0].count == 46u * 6u);
+}

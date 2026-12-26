@@ -1718,7 +1718,8 @@ TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, G
         std::map<std::string, int, std::less<>> options = {{"particle_set", 2},
                                                            {"spell_particle_density", 3},
                                                            {"group.spell_particle_density", 0},
-                                                           {"raid.spell_particle_density", 2}};
+                                                           {"raid.spell_particle_density", 2},
+                                                           {"spell_crowd_limit", 1}};
         std::vector<std::pair<std::string, int>> set;
         s.host.find_option = [&](std::string_view o) -> std::optional<int> {
             auto it = options.find(o);
@@ -1735,8 +1736,10 @@ TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, G
         // combo opened with "Same as solo" clicked.
         REQUIRE(luaL_dostring(L, R"lua(
             previews, coloured, pick = {}, {}, nil
+            texts, checkbox_seen, fire = {}, false, false
             local header, begin, finish, selectable, colored = ui.CollapsingHeader, ui.BeginCombo, ui.EndCombo,
                 ui.Selectable, ui.TextColored
+            local wrapped, checkbox = ui.TextWrapped, ui.Checkbox
             local faked = false
             ui.CollapsingHeader = function(label, ...)
                 if label == "Advanced rendering" then header(label, ...) return true end
@@ -1760,6 +1763,20 @@ TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, G
                 coloured[text] = true
                 return colored(r, g, b, a, text, ...)
             end
+            ui.TextWrapped = function(label, ...)
+                texts[label] = true
+                return wrapped(label, ...)
+            end
+            ui.Checkbox = function(label, ...)
+                if label == "##spell_crowd_limit" then
+                    checkbox_seen = true
+                    if fire then
+                        fire = false
+                        return false, true
+                    end
+                end
+                return checkbox(label, ...)
+            end
             hs.ShowWindow("OptionsWindow", true)
         )lua") == LUA_OK);
         s.frames(3);
@@ -1769,6 +1786,8 @@ TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, G
             assert(previews["##group.spell_particle_density"] == "Same as solo")
             assert(previews["##raid.spell_particle_density"] == "Low")
             assert(coloured["Raid (now)"])
+            assert(texts["Thin Crowded Spell Effects"])
+            assert(checkbox_seen)
         )lua") == LUA_OK);
         CHECK(set.empty());
         REQUIRE(luaL_dostring(L, "pick = 'Same as solo##1'") == LUA_OK);
@@ -1777,6 +1796,13 @@ TEST_CASE("UI packs (modern): the Options window's Particles rows have a Solo, G
         CHECK(set.front().first == "raid.spell_particle_density");
         CHECK(set.front().second == 0);
         CHECK(options["spell_particle_density"] == 3);
+        set.clear();
+        REQUIRE(luaL_dostring(L, "fire = true") == LUA_OK);
+        s.frames(3);
+        REQUIRE(set.size() == 1);
+        CHECK(set.front().first == "spell_crowd_limit");
+        CHECK(set.front().second == 0);
+        CHECK(options["spell_crowd_limit"] == 0);
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
     ImGui::DestroyContext(ctx);

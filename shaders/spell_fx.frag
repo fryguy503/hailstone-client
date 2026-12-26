@@ -32,6 +32,7 @@ layout(location = 2) out float o_reactive; // the temporal upscaler's reactive m
 #endif
 
 #include "reactive.glsl"
+#include "ao_share.glsl"
 
 const int kFire = 0, kCold = 1, kMagic = 2, kLightning = 3, kPoison = 4, kDisease = 5, kCorruption = 6,
           kChromatic = 7, kEarth = 8;
@@ -232,4 +233,5 @@ void main() {
 #ifdef HAILSTONE_SCENE_MOTION
     o_reactive = reactive_of(o_color);
 #endif
+    o_color.a = ao_added_cover(o_color.rgb); // hides the AO behind it; after o_reactive, which keeps alpha 0
 }

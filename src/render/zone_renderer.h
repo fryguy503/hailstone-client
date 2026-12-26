@@ -313,7 +313,7 @@ public:
     // Record before rendering, after the frame slot's fence has passed.
     virtual void update_ray_light(const FrameInfo& frame, SceneLighting& lighting);
     // Call before recording any world passes, including secondary buffers.
-    virtual void share_light_grid(FrameInfo& frame);
+    virtual void share_light_grid(FrameInfo& frame, const glm::mat4* scene_view = nullptr);
     // On the frame thread after its slot is free, before any shadow or scene recording (including workers).
     virtual void stream_textures(const FrameInfo& frame, glm::vec3 eye);
     // Between frames, after a change to the game's named environmental fires.
@@ -326,6 +326,17 @@ public:
     void set_depth_prepass(bool on) { depth_prepass_on_ = on; }
     // Whether a frame draws the pre-pass (draw_depth): switched on, its pipelines built, in the modern lighting.
     static bool prepass_draws(bool on, bool built, bool modern) { return on && built && modern; }
+    // Whether draw_depth records only the cut-outs' depth, and draw's opaque phase their colour after the solid ground's:
+    // zone_cutout_prepass.
+    bool cutout_prepass() const {
+        return zone_cutout_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
+                                   vk_.draws_tile_part(tile_part::kCutoutPrepass),
+                                   static_cast<std::uint32_t>(vk_.scene_samples()));
+    }
+    // Whether draw_depth records the whole zone's depth.
+    bool full_prepass() const {
+        return prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()) && !cutout_prepass();
+    }
     // Whether zone_shadow.frag would keep every texel of a caster: it has no alpha test. A NaN counts as solid, as in
     // the shader's own comparison.
     static bool shadow_is_solid(float alpha_ref) { return !(alpha_ref > 0.0f); }
@@ -341,9 +352,7 @@ public:
         return zone_colour_after_opaque(prepass, blends_background);
     }
     bool colour_after_opaque() const {
-        return !draws_.empty() &&
-               colour_after_opaque(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
-                                   opaque_blends_background_);
+        return !draws_.empty() && colour_after_opaque(full_prepass(), opaque_blends_background_);
     }
     // Whether the background (sky, haze, water backdrop) goes right after the pre-pass, before the zone's colour.
     // Where WLD details blend over the background it must lie under them, so it cannot wait for the opaque zone;
@@ -351,9 +360,7 @@ public:
     // the clear depth shades only the samples the zone leaves open. Without the pre-pass it is drawn first.
     static bool background_after_prepass(bool prepass, bool blends_background) { return prepass && blends_background; }
     bool background_after_prepass() const {
-        return !draws_.empty() &&
-               background_after_prepass(prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()),
-                                        opaque_blends_background_);
+        return !draws_.empty() && background_after_prepass(full_prepass() || cutout_prepass(), opaque_blends_background_);
     }
     // How far the replacement models' levels of detail reach (render/lod_bands.h), times their own distances: the
     // tree detail setting (display.tree_detail). 0.25 to 4.
@@ -418,6 +425,7 @@ private:
                              const game::ViewDistance& view, double time_seconds);
     // Draw `d`'s own state: its culling and its push constants, with zone.frag's `flags`.
     void bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms);
+    void bind_draw(VkCommandBuffer cmd, const Draw& d, const struct ZonePush& pc);
 
     // Delegate before allocating, so a failed build runs the renderer's normal cleanup.
     explicit ZoneRenderer(VkContext& vk);
@@ -475,6 +483,7 @@ private:
     float ground_limit_ = kGroundPixelError;
     void choose_ground_levels(const glm::vec3& eye, std::uint32_t height);
     std::vector<ZoneAlphaChunk> alpha_chunks_; // camera order, reused across frames
+    ZoneBandRuns cutout_runs_;                 // the depth pre-pass's, the same
     // The zone_casts_untextured draws merged for the shadow passes, one chunk a cell (render/shadow_chunks.h): its
     // chunks follow the draws' in chunks_, its indices the draws' in the index buffer. Only its chunk fields are set.
     Draw solid_;
@@ -512,7 +521,8 @@ private:
     VkPipeline lamp_pipeline_ = VK_NULL_HANDLE;
     LampShadowEntries lamp_shadows_;
     std::array<std::vector<std::uint32_t>, VkContext::kFramesInFlight> lamp_shadow_written_{};
-    Buffer vertex_buffer_;
+    Buffer vertex_buffer_;       // ZonePlaceVertex
+    Buffer shade_vertex_buffer_; // ZoneShadeVertex, the same vertices
     Buffer ground_layer_buffer_; // ZoneBuild::ground_layers
     Buffer instance_buffer_; // GpuInstance: the identity, then the instanced models' placements
     // The animated objects' moving nodes (assets/object_animation.h). Motion k (>= 1) is node motions_[k - 1].node of
@@ -566,9 +576,17 @@ private:
     // thread, before the slot's sets are bound.
     bool update_light_shade(std::uint32_t slot);
     VkPipeline pipelines_[3]{};
-    // The opaque pipeline without discard or sample mask output. Only for full coverage without motion targets.
+    // The opaque pipeline without discard or sample mask output. With motion targets only the tile build has it.
     VkPipeline opaque_solid_pipeline_ = VK_NULL_HANDLE;
     VkPipeline opaque_solid_equal_pipeline_ = VK_NULL_HANDLE;
+    // The same four opaque pipelines (blending aside) built for the plain surfaces (zone_plain_surface), where the
+    // device has tile memory: the opaque, the equal, and the two without discard. Null elsewhere.
+    struct PlainPipelines {
+        VkPipeline opaque = VK_NULL_HANDLE, equal = VK_NULL_HANDLE, solid = VK_NULL_HANDLE, solid_equal = VK_NULL_HANDLE;
+    } plain_;
+    // pipelines_[1] and [2] for the overlays of the ground (zone_blended_ground): they leave the AO's share of it
+    // (the alpha) as it is. Null where the zone draws none.
+    VkPipeline ground_blend_pipelines_[2]{};
     // SceneOptions::depth_prepass: the depth-only pipeline, and the opaque colour pipeline that tests equal and writes
     // no depth (the pre-pass wrote it). Built with the zone whether the pre-pass is on or not, so
     // set_depth_prepass switches it from one frame to the next.
@@ -602,6 +620,7 @@ private:
     std::uint64_t visibility_frame_ = 0;
     std::uint64_t choices_from_ = 0; // restart_choices: selections made up to this frame are not taken
     bool depth_drawn_ = false; // draw_depth wrote this frame's depth: the next opaque draw may test equal
+    bool cutouts_drawn_ = false; // it wrote the cut-outs' alone (cutout_prepass)
     bool light_drawn_ = false; // draw_light wrote this frame's light: the next opaque draw reads it
     // draw_light's pipeline (zone.frag kLightOnly: into VkContext::zone_light_rendering, depth equal, the shading rate
     // dynamic) and the colour pipeline over it (kLightFetched, as opaque_equal_pipeline_ otherwise); made where the
@@ -632,6 +651,7 @@ private:
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_solid_pipeline_ = VK_NULL_HANDLE; // shadow_is_solid: shadow_pipeline_ with no pixel shader
     VkPipeline point_shadow_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline point_shadow_layer_pipeline_ = VK_NULL_HANDLE; // the same where one rendering holds several faces
     VkPipeline underwater_pipeline_ = VK_NULL_HANDLE;
     HorizonLand horizon_;
     std::shared_ptr<const HorizonBuild> horizon_build_;

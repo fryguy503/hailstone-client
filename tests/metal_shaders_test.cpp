@@ -68,10 +68,100 @@ TEST_CASE("Metal keeps bindless pairs in a single argument buffer and small arra
     CHECK(descriptor("hs_smaa_weights_ultra_frag", 0, 0).count == 1);
 }
 
+TEST_CASE("Metal's zone selection supplies the draw buffer for indirect command encoding") {
+    const auto& selection = shader_named("hs_zone_visibility_comp");
+    CHECK(selection.x * selection.y * selection.z == 64);
+    CHECK(selection.push != UINT32_MAX);
+    const auto& commands = descriptor(selection.name, 0, 3);
+    CHECK_FALSE(commands.argument);
+    CHECK(commands.count == 1);
+}
+
+// Only Metal's library takes them: the installed SPIR-V, whose hash finds them, stays in 32 bits.
+TEST_CASE("Metal's colour shaders are the 16-bit builds") {
+    for (const auto* name : {"hs_post_frag", "hs_post_fused_frag", "hs_bloom_down_comp", "hs_bloom_up_comp",
+                             "hs_fsr_easu_frag", "hs_fsr_rcas_frag", "hs_tile_zone_frag", "hs_tile_zone_light_frag",
+                             "hs_motion_zone_frag", "hs_tile_object_frag", "hs_object_solid_frag", "hs_actor_frag"}) {
+        CAPTURE(name);
+        CHECK(shader_named(name).half);
+    }
+    for (const auto* name : {"hs_zone_vert", "hs_zone_depth_frag", "hs_atmosphere_frag", "hs_imgui_frag"}) {
+        CAPTURE(name);
+        CHECK_FALSE(shader_named(name).half);
+    }
+}
+
+// Metal refuses a specialization constant's value of the wrong type: with one, the shader's pipelines are not made.
+TEST_CASE("Metal knows which of a shader's specialization constants are ints") {
+    const auto ints = [](std::string_view name) { return shader_named(name).ints; };
+    constexpr std::uint32_t samples = 1u << 1, ground_rings = 1u << 4, scene_pass = 1u << 6;
+    // kScenePass (ao_share.glsl) is an int even when the actor's kLampSum and kClearGroundMark are bools.
+    for (const auto* name : {"hs_zone_frag", "hs_motion_zone_frag", "hs_object_frag", "hs_motion_object_frag",
+                             "hs_actor_frag", "hs_actor_preview_frag", "hs_motion_actor_frag"}) {
+        CAPTURE(name);
+        CHECK(ints(name) == (samples | scene_pass));
+    }
+    for (const auto* name : {"hs_tile_zone_frag", "hs_tile_object_frag", "hs_motion_tile_zone_frag",
+                             "hs_motion_tile_object_frag"}) {
+        CAPTURE(name);
+        CHECK(ints(name) == (samples | ground_rings | scene_pass));
+    }
+    // glslc -O can remove unused constants. The solid builds never write a sample mask.
+    for (const auto* name : {"hs_zone_light_frag", "hs_actor_solid_frag", "hs_motion_actor_solid_frag"}) {
+        CAPTURE(name);
+        CHECK((ints(name) & ~samples) == scene_pass);
+    }
+    for (const auto* name : {"hs_tile_zone_light_frag", "hs_object_solid_frag", "hs_motion_tile_zone_light_frag",
+                             "hs_motion_object_solid_frag"}) {
+        CAPTURE(name);
+        CHECK((ints(name) & ~samples) == (ground_rings | scene_pass));
+    }
+    // The plants include ao_share.glsl but never read kScenePass. Flora takes the sample count from frame.params.
+    CHECK((ints("hs_flora_frag") & ~(samples | scene_pass)) == 0);
+    CHECK((ints("hs_lawn_frag") & ~scene_pass) == 0);
+    CHECK(ints("hs_zone_depth_frag") == samples);
+    CHECK(ints("hs_atmosphere_frag") == 0);
+    CHECK(ints("hs_zone_vert") == 0);
+}
+
+TEST_CASE("Metal shades the ground from depth and supplies that map to ambient occlusion") {
+    CHECK(shader_named("hs_ground_shade_vert").bindings.empty());
+    CHECK(shader_named("hs_ground_shade_frag").push == 18);
+    CHECK(descriptor("hs_ground_shade_frag", 0, 0).count == 1);
+    CHECK(descriptor("hs_ao_frag", 0, 2).count == 1);
+}
+
 TEST_CASE("Metal solid scenery needs neither of the scene copies used by water") {
     for (std::uint32_t binding : {1u, 2u}) {
         CHECK_NOTHROW(descriptor("hs_zone_frag", 2, binding));
         CHECK_THROWS_AS(descriptor("hs_zone_light_frag", 2, binding), std::runtime_error);
+        CHECK_THROWS_AS(descriptor("hs_motion_tile_zone_light_frag", 2, binding), std::runtime_error);
+    }
+}
+
+TEST_CASE("Metal temporal tile shaders keep the ring block and the solid pipelines' texture arrays") {
+    for (const auto* name : {"hs_motion_tile_zone_frag", "hs_motion_tile_zone_light_frag", "hs_motion_tile_object_frag",
+                             "hs_motion_object_solid_frag", "hs_motion_actor_solid_frag"}) {
+        CAPTURE(name);
+        const auto& shader = shader_named(name);
+        CHECK(shader.half);
+        const std::string_view stage(name);
+        const bool actor = stage.find("actor") != std::string_view::npos;
+        const bool zone = stage.find("zone") != std::string_view::npos;
+        CHECK(descriptor(name, 0, zone ? 0u : actor ? 3u : 2u).argument);
+        if (!actor) CHECK_NOTHROW(descriptor(name, zone ? 2u : 1u, 5));
+    }
+}
+
+TEST_CASE("Metal has the solid and layered variants its tile memory path loads") {
+    for (const auto* name : {"hs_actor_solid_frag", "hs_object_solid_frag"}) {
+        CAPTURE(name);
+        CHECK(descriptor(name, 0, std::string_view(name) == "hs_actor_solid_frag" ? 3 : 2).argument);
+    }
+    for (const auto* name : {"hs_zone_point_shadow_layer_vert", "hs_actor_point_shadow_layer_vert",
+                             "hs_object_point_shadow_layer_vert"}) {
+        CAPTURE(name);
+        CHECK(shader_named(name).push == 18);
     }
 }
 

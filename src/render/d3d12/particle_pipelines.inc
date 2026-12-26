@@ -79,14 +79,16 @@ struct ParticlePipelines {
         desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
         // The modern stream premultiplied (an additive particle gives alpha 0); the classic quads straight alpha,
-        // the additive ones one over. The scene's alpha is kept.
+        // the additive ones one over. The scene's alpha is the AO's share (ao_share.glsl): the modern stream and the
+        // blended quads take from it what they cover (an additive particle of the modern stream gives alpha 0 and
+        // keeps it), the classic additive quads keep it.
         auto& color = desc.BlendState.RenderTarget[0];
         color.BlendEnable = TRUE;
         color.SrcBlend = pass == 0 ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_ALPHA;
         color.DestBlend = pass == 2 ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
         color.BlendOp = D3D12_BLEND_OP_ADD;
         color.SrcBlendAlpha = D3D12_BLEND_ZERO;
-        color.DestBlendAlpha = D3D12_BLEND_ONE;
+        color.DestBlendAlpha = pass == 2 ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
         color.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&program)), "create particle pipeline");
         return program.Get();

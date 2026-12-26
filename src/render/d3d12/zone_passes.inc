@@ -110,11 +110,11 @@ void Renderer::prepare_zone(const Frame& frame, Slot& slot, UINT samples) {
     }
     for (const auto* r : {&z->opaque, &z->translucent, &z->depth})
         for (UINT i = r->first; i < r->first + r->count; ++i)
-            zone_pipelines_.ensure(device_.Get(), zone_run_pass(z->runs[i]), modern, samples,
-                                   ZonePipelines::cull(z->runs[i]));
+            zone_pipelines_.ensure(device_.Get(), zone_run_pass(z->runs[i]), z->runs[i].ground_overlay != 0, modern,
+                                   samples, ZonePipelines::cull(z->runs[i]));
     if (zone_light_ready_)
         for (UINT i = z->light.first; i < z->light.first + z->light.count; ++i)
-            zone_pipelines_.ensure(device_.Get(), kZonePassLight, true, 1, ZonePipelines::cull(z->runs[i]));
+            zone_pipelines_.ensure(device_.Get(), kZonePassLight, false, true, 1, ZonePipelines::cull(z->runs[i]));
     if (z->cascade_count) zone_pipelines_.ensure_shadow(device_.Get(), sun_depth_.depth);
     if (z->lamp_face_count && lamp_map_) zone_pipelines_.ensure_lamp(device_.Get());
     for (UINT i = z->mirror.first; i < z->mirror.first + z->mirror.count; ++i)
@@ -305,8 +305,8 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ID3D12PipelineState* pipel
         const UINT culling = ZonePipelines::cull(run);
         auto* program = pipeline ? pipeline
                         : mirror ? zone_pipelines_.mirror[culling].Get()
-                                 : zone_pipelines_.programs[ZonePipelines::slot(zone_run_pass(run), modern, samples,
-                                                                                culling)]
+                                 : zone_pipelines_.programs[ZonePipelines::slot(zone_run_pass(run), run.ground_overlay != 0,
+                                                                                modern, samples, culling)]
                                        .Get();
         if (program != bound) {
             cmd->SetPipelineState(program);

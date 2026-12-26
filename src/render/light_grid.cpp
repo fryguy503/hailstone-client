@@ -39,6 +39,11 @@ bool refine(LightGrid& grid, std::size_t parent, std::span<const assets::PointLi
     if (!(step > 0.0f) || !std::isfinite(slice) || !std::isfinite(1.0f / slice)) return false;
     const glm::vec2 base = grid.origin + glm::vec2(parent % grid.width, parent / grid.width) * grid.cell;
     const glm::vec3 size(step, step, slice);
+    // Extra subdivisions never rank or truncate. Include boundary contacts, with room for the
+    // rounding of the shader's world-to-cell transform and the inverse transform here.
+    const bool exact = list.size() <= limit;
+    const glm::vec3 margin = (glm::abs(glm::vec3(grid.origin, bottom)) + glm::abs(glm::vec3(base, top)) +
+                              size * 8.0f) * (16.0f * std::numeric_limits<float>::epsilon());
     grid.cells[parent] = {static_cast<std::uint32_t>(grid.cells.size()), kLightSubgrid};
     grid.cells.emplace_back(std::bit_cast<std::uint32_t>(bottom), std::bit_cast<std::uint32_t>(1.0f / slice));
     std::vector<std::pair<float, std::uint32_t>> ranked;
@@ -48,6 +53,11 @@ bool refine(LightGrid& grid, std::size_t parent, std::span<const assets::PointLi
         ranked.clear();
         for (auto i : list) {
             const auto& l = lights[i];
+            if (exact) {
+                const auto delta = glm::clamp(l.position, lo - margin, lo + size + margin) - l.position;
+                if (glm::dot(delta, delta) <= l.radius * l.radius) ranked.emplace_back(0.0f, i);
+                continue;
+            }
             const glm::vec3 d = (glm::clamp(l.position, lo, lo + size) - l.position) / l.radius;
             const float reach = 1.0f - glm::dot(d, d);
             if (!(reach > 0.0f)) continue;
@@ -87,7 +97,7 @@ std::span<const std::uint32_t> LightGrid::at(const glm::vec3& point) const {
 }
 
 LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cell, std::uint32_t max_per_cell,
-                           bool subdivide) {
+                           bool subdivide, std::uint32_t refine_above) {
     LightGrid grid;
     if (!(cell > 0.0f) || !std::isfinite(cell)) return grid;
     glm::vec2 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
@@ -137,11 +147,25 @@ LightGrid build_light_grid(std::span<const assets::PointLight> lights, float cel
                     lists[std::size_t(y) * grid.width + x].push_back(i);
             }
     }
-    grid.cells.resize(lists.size());
+    grid.cells.resize(lists.size(), glm::uvec2(0));
+    // Spend the original budget on overfull cells first, in exactly their previous order.
+    // Extra splits must never change which lamps survive the cap in a different room.
+    const bool early = subdivide && refine_above < max_per_cell;
+    if (early) {
+        for (std::size_t c = 0; c < lists.size(); ++c)
+            if (lists[c].size() > max_per_cell) refine(grid, c, lights, lists[c], max_per_cell);
+    }
+    unsigned extras = 0;
     for (std::size_t c = 0; c < lists.size(); ++c) {
         auto& list = lists[c];
+        if (early && grid.cells[c].y == kLightSubgrid) continue;
+        if (early && list.size() > refine_above && list.size() <= max_per_cell && extras < 512 &&
+            refine(grid, c, lights, list, max_per_cell)) {
+            ++extras;
+            continue;
+        }
         if (list.size() > max_per_cell) {
-            if (subdivide && max_per_cell && refine(grid, c, lights, list, max_per_cell)) continue;
+            if (!early && subdivide && max_per_cell && refine(grid, c, lights, list, max_per_cell)) continue;
             glm::vec2 centre = lo + (glm::vec2(c % grid.width, c / grid.width) + 0.5f) * cell;
             auto d2 = [&](std::uint32_t i) {
                 glm::vec2 d = glm::vec2(lights[i].position) - centre;

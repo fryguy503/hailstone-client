@@ -1,9 +1,13 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
+
+#include <glm/ext/matrix_transform.hpp>
 
 #include "assets/spell_effects.h"
 #include "game/particles.h"
@@ -45,6 +49,85 @@ bool point(const ParticleVertex* quad) {
     for (int i = 1; i < 6; ++i)
         if (quad[i].position != quad[0].position) return false;
     return true;
+}
+
+struct ModernScene {
+    SceneLighting lighting;
+    ParticleStreamScene scene;
+    ModernScene() {
+        lighting.params.w = 0.125f;
+        scene.view_proj = projection();
+        scene.modern = &lighting;
+        scene.glow = kParticleGlow;
+    }
+};
+
+game::Particle screen_particle(float rank, float z = -4.0f, float width = 2.0f, float height = 2.0f,
+                               float size_factor = 1.0f) {
+    game::Particle p;
+    p.position.z = z;
+    p.width = width;
+    p.height = height;
+    p.size_factor = size_factor;
+    p.rank = rank;
+    return p;
+}
+
+std::vector<game::Particle> centered_ranks(std::size_t n, float z = -4.0f, float width = 2.0f, float height = 2.0f,
+                                           float size_factor = 1.0f) {
+    std::vector<game::Particle> out;
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i)
+        out.push_back(screen_particle((static_cast<float>(i) + 0.5f) / static_cast<float>(n), z, width, height,
+                                      size_factor));
+    return out;
+}
+
+struct SpellFixture {
+    game::ParticleSystem system;
+    std::size_t definition = 0;
+    SpellFixture() {
+        assets::EmitterDefinition d;
+        d.texture = "spark.tga";
+        definition = system.add_definition(d);
+    }
+    void add(game::EmitterKey key, std::vector<game::Particle> particles) {
+        system.set_still(key, definition, std::move(particles));
+    }
+};
+
+struct Built {
+    std::uint32_t count = 0;
+    std::vector<ParticleVertex> vertices;
+    std::vector<ParticleBatch> batches;
+};
+
+Built build_stream(ParticleStreamBuilder& builder, const ParticleStreamScene& scene,
+                   const game::ParticleSystem& system, Looks& looks) {
+    Built out;
+    out.vertices.resize(ParticleStreamBuilder::kMaxVertices);
+    out.count = builder.build(scene, system, looks.call(), out.vertices.data(), out.batches);
+    return out;
+}
+
+bool same_vertices(const Built& a, const Built& b) {
+    return a.count == b.count &&
+           std::memcmp(a.vertices.data(), b.vertices.data(), a.count * sizeof(ParticleVertex)) == 0;
+}
+
+float quad_alpha(const Built& built, std::size_t quad) { return built.vertices[quad * 6].color.a; }
+
+std::size_t faded_quads(const Built& built) {
+    std::size_t faded = 0;
+    for (std::size_t q = 0; q < built.count / 6; ++q)
+        if (quad_alpha(built, q) < 1.0f) ++faded;
+    return faded;
+}
+
+float alpha_sum(const Built& built) {
+    float sum = 0.0f;
+    for (std::size_t q = 0; q < built.count / 6; ++q) sum += quad_alpha(built, q);
+    return sum;
 }
 
 } // namespace
@@ -102,6 +185,17 @@ TEST_CASE("Particle stream: the modern stream back to front in one run, lit and 
     scene.hidden = hidden;
     CHECK(builder.build(scene, system, looks.call(), out.data(), batches) == 6);
     CHECK(out[0].texture == (103u | kParticleAdditiveBit));
+
+    // Whether any shows, asked before the stream is built (the scene's split is left out where none does).
+    CHECK(particles_in_view(system, scene.view_proj));
+    CHECK(particles_in_view(system, scene.view_proj, hidden));
+    const std::array<std::uint8_t, 2> none{1, 1};
+    CHECK_FALSE(particles_in_view(system, scene.view_proj, none));
+    CHECK_FALSE(particles_in_view(system, glm::translate(scene.view_proj, glm::vec3(50.0f, 0.0f, 0.0f))));
+    CHECK_FALSE(particles_in_view(game::ParticleSystem{}, scene.view_proj));
+    p.hidden = true;
+    system.set_still(1, a, std::vector<game::Particle>{p});
+    CHECK_FALSE(particles_in_view(system, scene.view_proj, std::array<std::uint8_t, 2>{0, 1}));
 }
 
 TEST_CASE("Particle stream: the classic quads by emitter, blended and additive runs, within the classic reach") {
@@ -262,4 +356,193 @@ TEST_CASE("Particle stream: the room callback, asked once for the most this buil
     null_batches = {{0, 6, -1}};
     CHECK(builder.build(scene, system, looks.call(), no_room, null_batches) == 0);
     CHECK(null_batches.empty());
+}
+
+TEST_CASE("Spell fill: a full-screen particle and the modern stream budget") {
+    const glm::mat4 vp = projection();
+    const glm::vec3 right(1.0f, 0.0f, 0.0f), up(0.0f, 1.0f, 0.0f), eye(0.0f);
+    const auto full = screen_particle(0.0f);
+    CHECK(particle_screen_share(full, 0, 0.0f, right, up, eye, vp) == doctest::Approx(1.0f));
+    auto hidden = full;
+    hidden.hidden = true;
+    CHECK(particle_screen_share(hidden, 0, 0.0f, right, up, eye, vp) == doctest::Approx(0.0f));
+
+    ModernScene modern;
+    Looks looks({3});
+
+    // 150 particles: at the trigger, nothing is cut.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(150));
+        ParticleStreamBuilder builder;
+        const Built off = build_stream(builder, modern.scene, fixture.system, looks);
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        CHECK(on.count == 150u * 6u);
+        CHECK(same_vertices(off, on));
+    }
+    // 151: every quad shows, and the three highest ranks fade a little.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(151));
+        ParticleStreamBuilder builder;
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        REQUIRE(on.count == 151u * 6u);
+        std::vector<float> faded;
+        for (std::size_t q = 0; q < 151; ++q)
+            if (quad_alpha(on, q) < 1.0f) faded.push_back(quad_alpha(on, q));
+        REQUIRE(faded.size() == 3);
+        const float keep = spell_fill_limit(151.0f) / 151.0f;
+        std::array<float, 3> expected{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            const float rank = (148.5f + static_cast<float>(k)) / 151.0f;
+            expected[k] = spell_keep_alpha(rank, keep);
+        }
+        std::sort(faded.begin(), faded.end());
+        std::sort(expected.begin(), expected.end());
+        for (std::size_t k = 0; k < 3; ++k) CHECK(faded[k] == doctest::Approx(expected[k]));
+    }
+    // 300: the 46 lowest ranks, 12 of them faded, their alphas adding up to 40 screens.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(300));
+        ParticleStreamBuilder builder;
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        REQUIRE(on.count == 46u * 6u);
+        CHECK(faded_quads(on) == 12);
+        CHECK(std::abs(alpha_sum(on) - 40.0f) <= 0.01f);
+    }
+    // 300, the player's own: whole, the same bytes as off.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(300));
+        ParticleStreamBuilder builder;
+        const Built off = build_stream(builder, modern.scene, fixture.system, looks);
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 5, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        CHECK(same_vertices(off, on));
+    }
+    // 300 own and 20 of another caster (ranks i / 20): own whole, 12 of the other's.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(300, -4.0f));
+        std::vector<game::Particle> other;
+        other.reserve(20);
+        for (int i = 0; i < 20; ++i)
+            other.push_back(screen_particle(static_cast<float>(i) / 20.0f, -5.0f));
+        fixture.add(game::EmitterKey::spell(9, 7), std::move(other));
+        ParticleStreamBuilder builder;
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 5, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        REQUIRE(on.count == (300u + 12u) * 6u);
+        std::size_t other_faded = 0;
+        for (std::size_t q = 0; q < 12; ++q) {
+            CHECK(on.vertices[q * 6].position.z == doctest::Approx(-5.0f));
+            if (quad_alpha(on, q) < 1.0f) ++other_faded;
+        }
+        CHECK(other_faded == 3);
+        for (std::size_t q = 12; q < 312; ++q) {
+            CHECK(on.vertices[q * 6].position.z == doctest::Approx(-4.0f));
+            CHECK(quad_alpha(on, q) == doctest::Approx(1.0f));
+        }
+    }
+    // 300 with a local key: neither counted nor cut, the same bytes as off.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey(3), centered_ranks(300));
+        ParticleStreamBuilder builder;
+        const Built off = build_stream(builder, modern.scene, fixture.system, looks);
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        CHECK(same_vertices(off, on));
+    }
+    // Limited then off, one builder: off is as before.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(300));
+        ParticleStreamBuilder builder;
+        const Built off = build_stream(builder, modern.scene, fixture.system, looks);
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, scene, fixture.system, looks);
+        CHECK_FALSE(same_vertices(off, on));
+        const Built off_again = build_stream(builder, modern.scene, fixture.system, looks);
+        CHECK(same_vertices(off, off_again));
+    }
+    // 300 built twice, at seconds 0 and 1: the same bytes.
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(300));
+        ParticleStreamBuilder builder;
+        auto scene = modern.scene;
+        scene.spell_fill = SpellFill{true, 999, 0.0};
+        const Built first = build_stream(builder, scene, fixture.system, looks);
+        scene.spell_fill.seconds = 1.0;
+        const Built second = build_stream(builder, scene, fixture.system, looks);
+        CHECK(same_vertices(first, second));
+    }
+}
+
+TEST_CASE("Spell fill: the cut comes before the 20,000 quad limit") {
+    ModernScene modern;
+    Looks looks({3});
+    SpellFixture fixture;
+    fixture.add(game::EmitterKey::spell(1, 7), centered_ranks(21000, -4.0f));
+    std::vector<game::Particle> small;
+    small.reserve(200);
+    for (int i = 0; i < 200; ++i)
+        small.push_back(screen_particle((static_cast<float>(i) + 0.5f) / 200.0f, -8.0f, 2.0f, 2.0f, 0.02f));
+    fixture.add(game::EmitterKey::spell(2, 7), std::move(small));
+    ParticleStreamBuilder builder;
+    const Built off = build_stream(builder, modern.scene, fixture.system, looks);
+    REQUIRE(off.count == 20000u * 6u);
+    for (std::size_t q = 0; q < 20000; ++q)
+        CHECK(off.vertices[q * 6].position.z == doctest::Approx(-4.0f));
+    auto scene = modern.scene;
+    scene.spell_fill = SpellFill{true, 999, 0.0};
+    const Built on = build_stream(builder, scene, fixture.system, looks);
+    REQUIRE(on.count == 246u * 6u);
+    std::size_t small_quads = 0;
+    for (std::size_t q = 0; q < 246; ++q) {
+        const float z = on.vertices[q * 6].position.z;
+        if (z == doctest::Approx(-8.0f)) ++small_quads;
+        else CHECK(z == doctest::Approx(-4.0f));
+    }
+    CHECK(small_quads == 200);
+}
+
+TEST_CASE("Spell fill: classic quads are cut and faded by the same budget") {
+    ParticleStreamScene scene;
+    scene.view_proj = projection();
+    scene.glow = 1.0f;
+    Looks looks({3});
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(300));
+        ParticleStreamBuilder builder;
+        auto limited = scene;
+        limited.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, limited, fixture.system, looks);
+        REQUIRE(on.count == 46u * 6u);
+        CHECK(faded_quads(on) == 12);
+        CHECK(std::abs(alpha_sum(on) - 40.0f) <= 0.01f);
+    }
+    {
+        SpellFixture fixture;
+        fixture.add(game::EmitterKey::spell(5, 7), centered_ranks(150));
+        ParticleStreamBuilder builder;
+        const Built off = build_stream(builder, scene, fixture.system, looks);
+        auto limited = scene;
+        limited.spell_fill = SpellFill{true, 999, 0.0};
+        const Built on = build_stream(builder, limited, fixture.system, looks);
+        CHECK(same_vertices(off, on));
+    }
 }

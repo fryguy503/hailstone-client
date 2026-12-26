@@ -96,7 +96,8 @@ function(hailstone_dx12_shaders target)
   # values, at shader model 5.1 (register
   # spaces, the images' array). One translation each; actor.frag's specialisation constants (SPIRV-Cross's
   # SPIRV_CROSS_CONSTANT_ID_n) are set per variant with FXC's /D, as ActorRenderer::create_pipelines sets them: 0 the
-  # opaque pass's coverage, 1 the scene's samples, 2 the additive pass, 4 Character Lamp Light's records (kLampSum).
+  # opaque pass's coverage, 1 the scene's samples, 2 the additive pass, 4 Character Lamp Light's records (kLampSum), 6
+  # the pass (ao_share.glsl kScenePass: 0 opaque, 1 blended, 2 additive; here as for the zone and the objects).
   # Each entry: the bytecode's name, the translation, the profile, then the defines.
   # HAILSTONE_SHADOW_LEVEL_ZERO: its shadow comparisons at level zero, which FXC takes in the lamps' loops.
   hailstone_compile_shader(actor_portable.frag shaders/actor.frag -DHAILSTONE_ACTOR_IMAGES=4096
@@ -124,8 +125,8 @@ function(hailstone_dx12_shaders target)
       "actor_opaque1${suffix} actor_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_1=1 ${lamp_define}"
       "actor_opaque2${suffix} actor_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_0=true /DSPIRV_CROSS_CONSTANT_ID_1=2 ${lamp_define}"
       "actor_opaque4${suffix} actor_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_0=true /DSPIRV_CROSS_CONSTANT_ID_1=4 ${lamp_define}"
-      "actor_blended${suffix} actor_portable.frag ps_5_1 ${lamp_define}"
-      "actor_additive${suffix} actor_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_2=true ${lamp_define}")
+      "actor_blended${suffix} actor_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_6=1 ${lamp_define}"
+      "actor_additive${suffix} actor_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_2=true /DSPIRV_CROSS_CONSTANT_ID_6=2 ${lamp_define}")
   endforeach()
   # The zone (render/d3d12/zone_pipelines.inc), the same way: zone.frag's textures as an array of images
   # (HAILSTONE_ZONE_IMAGES) and one sampler, the classic scene's display values, its shadow comparisons at level zero.
@@ -180,7 +181,8 @@ function(hailstone_dx12_shaders target)
     "object_opaque1 object_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_1=1"
     "object_opaque2 object_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_0=true /DSPIRV_CROSS_CONSTANT_ID_1=2"
     "object_opaque4 object_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_0=true /DSPIRV_CROSS_CONSTANT_ID_1=4"
-    "object_blended object_portable.frag ps_5_1" "object_additive object_portable.frag ps_5_1")
+    "object_blended object_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_6=1"
+    "object_additive object_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_6=2")
   # The particles (render/d3d12/particle_pipelines.inc): particle.frag's textures as an array of images
   # (HAILSTONE_PARTICLE_IMAGES, rhi::Particles::kMaxTextures) and one sampler, the classic scene's display values, and
   # the module's conventional depth turned round against the reverse-Z copy it reads.
@@ -195,8 +197,8 @@ function(hailstone_dx12_shaders target)
     endif()
     list(APPEND actor_entries
       "zone_opaque${samples} zone_portable.frag ps_5_1 ${coverage} /DSPIRV_CROSS_CONSTANT_ID_1=${samples}"
-      "zone_blended${samples} zone_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_1=${samples}"
-      "zone_additive${samples} zone_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_1=${samples}"
+      "zone_blended${samples} zone_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_1=${samples} /DSPIRV_CROSS_CONSTANT_ID_6=1"
+      "zone_additive${samples} zone_portable.frag ps_5_1 /DSPIRV_CROSS_CONSTANT_ID_1=${samples} /DSPIRV_CROSS_CONSTANT_ID_6=2"
       "zone_depth${samples} zone_depth_portable.frag ps_5_1 ${coverage} /DSPIRV_CROSS_CONSTANT_ID_1=${samples}")
   endforeach()
   # The name plates' text (render/d3d12/backend.cpp, Pipelines::plate): the Vulkan renderer's plate_depth.vert and

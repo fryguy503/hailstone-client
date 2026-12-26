@@ -80,6 +80,11 @@ public:
         if (spell_) return std::nullopt;
         return static_cast<std::uint32_t>(value_);
     }
+    // One spell effect's group: caster << 32 | spell; nullopt for a local key.
+    constexpr std::optional<std::uint64_t> spell_group() const {
+        if (!spell_) return std::nullopt;
+        return value_;
+    }
     friend constexpr bool operator==(const EmitterKey&, const EmitterKey&) = default;
 
 private:
@@ -106,6 +111,7 @@ struct SpellEmitterRequest {
     // Hailstone: an effect the server plays on a spawn (app/actor_emitters.h start_effect). It belongs to the effect
     // list, not to the actor's own mesh emitters, so rebuilding those (stop_actors) leaves it running.
     bool server_effect = false;
+    bool own_pet = false; // cast by a pet of the player's
     float shape_scale = 1.0f;
 };
 
@@ -216,7 +222,12 @@ struct Particle {
     float age = 0.0f, lifetime = 1.0f;
     float rotation0 = 0.0f, spin = 0.0f; // 512ths, 512ths / s
     std::array<glm::vec2, 3> uvs{};      // a kTriangleBillboard particle's corners' texture coordinates
+    // A fixed rank in [0, 1) given at birth (birth_rank): which particles a crowded spell effect keeps and fades.
+    float rank = 0.0f;
 };
+
+// The particle's rank from its birth counter: golden-ratio steps, evenly spread and not drawn from random().
+float birth_rank(std::uint32_t birth);
 
 struct Emitter {
     std::size_t definition = 0;
@@ -225,6 +236,7 @@ struct Emitter {
     std::int32_t point = -1; // the actor's spell point it hangs from, or -1
     bool point_only = false;  // SpellEmitterRequest::point_only
     bool server_effect = false; // SpellEmitterRequest::server_effect
+    bool own_pet = false; // cast by a pet of the player's (SpellEmitterRequest::own_pet)
     glm::vec3 origin{0.0f};
     // The emitter's basis, unturned (columns transverse 1, transverse 2, axial). Without a matrix the constructor's
     // (+X, +Y, +Z); a zone fixture's from its node (emitter_axes); a spell emitter on an actor takes the actor's
@@ -316,10 +328,10 @@ public:
     // A definition of the caller's (a texture to draw still particles with); returns its index.
     std::size_t add_definition(assets::EmitterDefinition d);
     // The particles of the still emitter `key` (of `definition`), drawn as given until set again or stopped.
-    void set_still(std::uint32_t key, std::size_t definition, std::vector<Particle> particles);
+    void set_still(EmitterKey key, std::size_t definition, std::vector<Particle> particles);
     // The same, copied into the emitter's own list (its storage kept from the last call: a still set every frame
     // allocates nothing once it has grown).
-    void set_still(std::uint32_t key, std::size_t definition, std::span<const Particle> particles);
+    void set_still(EmitterKey key, std::size_t definition, std::span<const Particle> particles);
     void clear() { emitters_.clear(); }
     // Advances by dt seconds; `attachment` places the attached emitters (EmitterAttachment).
     void update(float dt, const AttachmentFn& attachment);
@@ -343,6 +355,7 @@ private:
     std::vector<Emitter> emitters_;
     std::vector<EmitterStep> steps_;
     std::mt19937 rng_{1};
+    std::uint32_t births_ = 0; // particles born (birth_rank)
     std::optional<glm::vec3> viewer_;
 };
 

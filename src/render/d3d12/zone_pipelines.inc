@@ -76,8 +76,9 @@ struct ZonePipelines {
     ComPtr<ID3D12RootSignature> root;
     // The scene's passes by pass (opaque, blended, additive, the depth pre-pass's: rhi::kZonePassDepth,
     // kZonePassDepthSolid and kZonePassEqual, and the light pass's: kZonePassLight and kZonePassFetched, with one
-    // sample alone), scene format (classic UNORM, modern HDR), sample count (1, 2, 4) and culling (cull()).
-    std::array<ComPtr<ID3D12PipelineState>, kZonePasses * 2 * 3 * 3> programs;
+    // sample alone), ground overlay (rhi::ZoneRun::ground_overlay), scene format (classic UNORM, modern HDR), sample
+    // count (1, 2, 4) and culling (cull()).
+    std::array<ComPtr<ID3D12PipelineState>, kZonePasses * 2 * 2 * 3 * 3> programs;
     ComPtr<ID3D12PipelineState> shadow;
     ComPtr<ID3D12PipelineState> lamp; // the lights' shadow cubes' faces
     // The reflection's, by a run's culling (cull()).
@@ -157,8 +158,8 @@ struct ZonePipelines {
     // (object_pipelines.inc ObjectPipelines::cull): Vulkan's flipped scene viewport and this module's clip space put a
     // triangle on the target the same way.
     static UINT cull(const ZoneRun& run) { return run.two_sided ? 0u : run.front_ccw ? 2u : 1u; }
-    static UINT slot(UINT pass, bool modern, UINT samples, UINT culling) {
-        return ((pass * 2 + (modern ? 1u : 0u)) * 3 + samples / 2) * 3 + culling;
+    static UINT slot(UINT pass, bool overlay, bool modern, UINT samples, UINT culling) {
+        return (((pass * 2 + (overlay ? 1u : 0u)) * 2 + (modern ? 1u : 0u)) * 3 + samples / 2) * 3 + culling;
     }
 
     static D3D12_GRAPHICS_PIPELINE_STATE_DESC descriptor(ID3D12RootSignature* root, D3D12_SHADER_BYTECODE vs,
@@ -223,8 +224,9 @@ struct ZonePipelines {
         return table[pass == kZonePassEqual ? 0u : pass][samples / 2];
     }
 
-    ID3D12PipelineState* ensure(ID3D12Device* device, UINT pass, bool modern, UINT samples, UINT culling) {
-        auto& program = programs[slot(pass, modern, samples, culling)];
+    ID3D12PipelineState* ensure(ID3D12Device* device, UINT pass, bool overlay, bool modern, UINT samples,
+                                UINT culling) {
+        auto& program = programs[slot(pass, overlay, modern, samples, culling)];
         if (program) return program.Get();
         create(device);
         auto desc = descriptor(root.Get(), code(dxbc_zone_vs), pixel(pass, samples));
@@ -250,8 +252,10 @@ struct ZonePipelines {
             color.SrcBlend = pass == 1 ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
             color.DestBlend = pass == 1 ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ONE;
             color.BlendOp = D3D12_BLEND_OP_ADD;
-            color.SrcBlendAlpha = D3D12_BLEND_ONE;
-            color.DestBlendAlpha = pass == 1 ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ONE;
+            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover, a layer of the
+            // ground keeps what its base wrote.
+            color.SrcBlendAlpha = D3D12_BLEND_ZERO;
+            color.DestBlendAlpha = overlay ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;
             color.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         }
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&program)), "create zone pipeline");

@@ -3,8 +3,12 @@
 #include "render/metal/native.h"
 #include "render/metal/depth_pass.h"
 #include "render/metal/frame_time.h"
+#include "render/metal/pass_times.h"
+#include "render/metal/sample_pass.h"
+#include "render/metal/zone_icb.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,22 +21,136 @@
 #include <utility>
 #include <vector>
 
+#include "core/log.h"
+#include "render/debug_labels.h"
+
 namespace hailstone::render::metal {
 namespace {
 void open_depth_encoder(VkCommandBuffer cmd);
 }
+
+// Kept by one fenced command buffer only. The next use can rewrite the entire list without a CPU wait.
+struct ZoneIcb {
+    id<MTLIndirectCommandBuffer> list = nil;
+    id<MTLBuffer> arguments = nil;
+    std::uint32_t capacity = 0;
+    bool failed = false, logged = false;
+
+    id<MTLBuffer> source = nil, indices = nil;
+    std::uint32_t chunks = 0;
+    bool declared = false;
+
+    void reset() {
+        source = indices = nil;
+        chunks = 0;
+        declared = false;
+    }
+    bool reserve(VkDevice device, std::uint32_t count);
+    void encode(VkCommandBuffer cmd, std::uint32_t count);
+    bool execute(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride);
+};
+
+static MTLStoreAction store_action(SampleStore s) {
+    if (s.store) return s.resolve ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionStore;
+    return s.resolve ? MTLStoreActionMultisampleResolve : MTLStoreActionDontCare;
 }
+
+// When a frame's encoders ran on the GPU (pass_times.h), where the GPU can say so at their stages' ends: four counter
+// samples a render encoder, two another. Read once the frame slot's fence has completed.
+struct PassClock {
+    static constexpr NSUInteger kSamples = 1024, kUntimed = ~NSUInteger{0};
+    struct Pass {
+        const char* name;
+        NSUInteger first;
+        bool render;
+        bool external_after = false;
+    };
+    id<MTLCounterSampleBuffer> samples = nil;
+    NSUInteger used = 0;
+    bool failed = false;
+    std::vector<Pass> passes;
+    ClockPair baseline;
+    double tick_ns = 0.0;
+    unsigned until_sample = 0;
+
+    static ClockPair sample(id<MTLDevice> gpu) {
+        MTLTimestamp cpu_time = 0, gpu_time = 0;
+        [gpu sampleTimestamps:&cpu_time gpuTimestamp:&gpu_time];
+        return {cpu_time, gpu_time};
+    }
+
+    // The first of `count` samples for the next encoder, kUntimed when it is not timed.
+    NSUInteger take(VkDevice device, const char* name, bool render) {
+        if (!device->timestamps || failed) return kUntimed;
+        if (!samples) {
+            auto desc = [MTLCounterSampleBufferDescriptor new];
+            desc.counterSet = device->timestamps;
+            desc.storageMode = MTLStorageModeShared;
+            desc.sampleCount = kSamples;
+            samples = [device->gpu newCounterSampleBufferWithDescriptor:desc error:nil];
+            failed = !samples;
+            if (failed) return kUntimed;
+        }
+        const NSUInteger count = render ? 4 : 2;
+        if (used + count > kSamples) return kUntimed;
+        if (!used && !until_sample) baseline = sample(device->gpu);
+        passes.push_back({name, used, render});
+        return std::exchange(used, used + count);
+    }
+
+    void read(id<MTLDevice> gpu, std::vector<GpuSection>& out) {
+        out.clear();
+        if (!used) return;
+        // Sampling can enter the kernel. Calibrate on the first timed frame, then occasionally per slot.
+        if (!until_sample) {
+            tick_ns = baseline.tick_ns(sample(gpu));
+            if (tick_ns > 0.0) until_sample = 64;
+        } else --until_sample;
+        @autoreleasepool {
+            NSData* data = [samples resolveCounterRange:NSMakeRange(0, used)];
+            if (data.length >= used * sizeof(MTLCounterResultTimestamp)) {
+                const auto* ticks = static_cast<const MTLCounterResultTimestamp*>(data.bytes);
+                const auto tick = [&](NSUInteger i) {
+                    const auto t = ticks[i].timestamp;
+                    return t == MTLCounterErrorValue ? std::uint64_t{0} : std::uint64_t{t};
+                };
+                std::vector<PassTimes> times;
+                times.reserve(passes.size());
+                for (const auto& p : passes) {
+                    PassTimes& t = times.emplace_back(PassTimes{p.name});
+                    t.external_after = p.external_after;
+                    const NSUInteger pixels = p.render ? p.first + 2 : p.first;
+                    if (p.render) {
+                        t.vertex_begin = tick(p.first);
+                        // A begin that was not read would stretch the stage back to the clock's start.
+                        t.vertex_end = t.vertex_begin ? tick(p.first + 1) : 0;
+                    }
+                    t.pixel_begin = tick(pixels);
+                    t.pixel_end = t.pixel_begin ? tick(pixels + 1) : 0;
+                }
+                share_pass_times(times, out, tick_ns);
+            }
+        }
+        used = 0;
+        passes.clear();
+    }
+};
+
+} // namespace hailstone::render::metal
 
 struct VkCommandBuffer_T {
     VkDevice device = nullptr;
     id<MTLCommandBuffer> commands = nil;
     id<MTLRenderCommandEncoder> render = nil;
     VkImageView_T pending_depth{};
+    std::uint32_t pending_layers = 1;
     id<MTLComputeCommandEncoder> compute = nil;
+    const char* compute_name = nullptr;
     id<MTLBlitCommandEncoder> blit = nil;
     VkResult status = VK_SUCCESS;
     bool time_frame = false;
     hailstone::render::metal::Bindings bindings;
+    std::unique_ptr<hailstone::render::metal::ZoneIcb> zone_icb;
     VkPipeline graphics = nullptr, kernel = nullptr;
     id<MTLBuffer> indices = nil;
     NSUInteger index_offset = 0;
@@ -44,16 +162,53 @@ struct VkCommandBuffer_T {
     bool flip = false, clipped = false, dirty = true, raster_dirty = true;
     VkRect2D area{}, scissor{};
     VkViewport viewport{};
-    id<MTLBuffer> vertices[2]{};
-    NSUInteger vertex_offsets[2]{};
+    id<MTLBuffer> vertices[hailstone::render::metal::kVertexBuffers]{};
+    NSUInteger vertex_offsets[hailstone::render::metal::kVertexBuffers]{};
     id<MTLBuffer> staging = nil;
     NSUInteger used = 0;
+    // The samples a pixel of the open render encoder's targets. What its multisampled ones store waits for the
+    // encoder's end (sample_pass.h): the first three colours', then the depth's.
+    NSUInteger samples = 1;
+    struct LateStore {
+        bool open = false;
+        hailstone::render::metal::SampleStore begun;
+    };
+    static constexpr std::size_t kLateDepth = 3;
+    std::array<LateStore, kLateDepth + 1> late{};
+    hailstone::render::metal::SampleUse sample_use = hailstone::render::metal::SampleUse::AsBegun;
+    // The open labels (render/debug_labels.h), the outermost first, and the next encoder's own name (name_pass).
+    std::array<const char*, 4> labels{};
+    std::size_t label_count = 0;
+    const char* pass_name = nullptr;
+    hailstone::render::metal::PassClock clock;
+
+    void end_render() {
+        namespace metal = hailstone::render::metal;
+        for (std::size_t i = 0; i < late.size(); ++i) {
+            if (!late[i].open) continue;
+            const auto action = metal::store_action(metal::sample_store(late[i].begun, sample_use, i == kLateDepth));
+            if (i == kLateDepth) [render setDepthStoreAction:action];
+            else [render setColorStoreAction:action atIndex:i];
+        }
+        late = {};
+        sample_use = metal::SampleUse::AsBegun;
+        if (zone_icb) zone_icb->declared = false;
+        [render endEncoding];
+    }
+
+    // The name of the encoder about to open, from name_pass or from the outermost open label.
+    const char* next_name() const { return pass_name ? pass_name : label_count ? labels[0] : "other passes"; }
+    const char* encoder_name() {
+        const char* name = next_name();
+        pass_name = nullptr;
+        return name;
+    }
 
     void finish() {
         if (pending_depth.texture) pending_depth = {};
         if (!render && !compute && !blit) return;
         @autoreleasepool {
-            [render endEncoding];
+            if (render) end_render();
             [compute endEncoding];
             [blit endEncoding];
             render = nil;
@@ -66,15 +221,33 @@ struct VkCommandBuffer_T {
         finish();
         auto* owner = device;
         auto reusable = staging;
+        auto times = std::move(clock); // the last frame's, read by begin_frame_timing
+        auto zone = std::move(zone_icb);
+        if (zone) zone->reset();
         *this = VkCommandBuffer_T{};
+        zone_icb = std::move(zone);
         device = owner;
         staging = reusable;
+        clock = std::move(times);
     }
 
     void transfer() {
         if (!blit) {
             finish();
-            @autoreleasepool { blit = [commands blitCommandEncoder]; }
+            @autoreleasepool {
+                auto desc = [MTLBlitPassDescriptor blitPassDescriptor];
+                const char* name = encoder_name();
+                using hailstone::render::metal::PassClock;
+                if (const auto first = time_frame ? clock.take(device, name, false) : PassClock::kUntimed;
+                    first != PassClock::kUntimed) {
+                    auto at = desc.sampleBufferAttachments[0];
+                    at.sampleBuffer = clock.samples;
+                    at.startOfEncoderSampleIndex = first;
+                    at.endOfEncoderSampleIndex = first + 1;
+                }
+                blit = [commands blitCommandEncoderWithDescriptor:desc];
+                if (time_frame || device->validation) blit.label = [NSString stringWithUTF8String:name];
+            }
             if (!blit) status = VK_ERROR_DEVICE_LOST;
         }
     }
@@ -112,13 +285,15 @@ struct VkCommandBuffer_T {
         }
         if (dirty) {
             const auto* p = graphics;
-            auto state = flip ? p->render_flipped : p->render;
+            const bool single = p->samples > 1 && samples == 1;
+            auto state = hailstone::render::metal::pipeline_state(device, graphics, single, flip);
             if (!state) {
                 status = VK_ERROR_INITIALIZATION_FAILED;
                 return false;
             }
             [render setRenderPipelineState:state];
-            [render setDepthStencilState:p->depths[p->dynamic_compare ? compare : p->compare]];
+            // None in a pass without depth, where the encoder keeps its own: always, nothing written.
+            if (auto depth = p->depths[p->dynamic_compare ? compare : p->compare]) [render setDepthStencilState:depth];
             [render setDepthBias:(p->bias ? bias : 0.0f) slopeScale:(p->bias ? slope : 0.0f)
                            clamp:(p->bias ? clamp : 0.0f)];
             dirty = false;
@@ -156,11 +331,101 @@ struct VkSemaphore_T {};
 
 namespace hailstone::render::metal {
 
-float begin_frame_timing(VkFence fence, VkCommandBuffer cmd, bool enabled) {
+bool ZoneIcb::reserve(VkDevice device, std::uint32_t count) {
+    if (failed) return false;
+    if (count <= capacity) return true;
+    @autoreleasepool {
+        auto desc = [MTLIndirectCommandBufferDescriptor new];
+        desc.commandTypes = MTLIndirectCommandTypeDrawIndexed;
+        desc.inheritBuffers = YES;
+        desc.inheritPipelineState = YES;
+        list = [device->gpu newIndirectCommandBufferWithDescriptor:desc maxCommandCount:count
+                                                          options:MTLResourceStorageModePrivate];
+        auto encoder = [device->zone_icb_function newArgumentEncoderWithBufferIndex:2];
+        arguments = encoder ? [device->gpu newBufferWithLength:encoder.encodedLength
+                                                       options:MTLResourceStorageModeShared] : nil;
+        if (!list || !arguments) {
+            log::warn("Metal zone ICB allocation failed, keeping ordinary indirect draws");
+            failed = true;
+            return false;
+        }
+        list.label = @"Zone visibility draws";
+        [encoder setArgumentBuffer:arguments offset:0];
+        [encoder setIndirectCommandBuffer:list atIndex:0];
+        capacity = count;
+        return true;
+    }
+}
+
+void ZoneIcb::encode(VkCommandBuffer cmd, std::uint32_t count) {
+    // Do not overwrite a list already referenced by earlier draws in this command buffer.
+    chunks = 0;
+    if (source || !cmd->indices || cmd->index_offset || cmd->index_type != MTLIndexTypeUInt32) return;
+    auto draws = visibility_commands(cmd->bindings.compute.sets[0], count);
+    if (!draws || !reserve(cmd->device, count)) return;
+    source = draws;
+    indices = cmd->indices; // the pre-pass's index buffer, checked again at execution
+    chunks = count;
+    const auto index_count = static_cast<std::uint32_t>(indices.length / sizeof(std::uint32_t));
+    auto encoder = cmd->compute;
+    auto pipeline = cmd->device->zone_icb;
+    [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:source offset:0 atIndex:0];
+    [encoder setBuffer:indices offset:0 atIndex:1];
+    [encoder setBuffer:arguments offset:0 atIndex:2];
+    [encoder setBytes:&index_count length:sizeof(index_count) atIndex:3];
+    [encoder useResource:list usage:MTLResourceUsageWrite];
+    [encoder dispatchThreads:MTLSizeMake(count, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake(pipeline.threadExecutionWidth, 1, 1)];
+    cmd->bindings.compute.pipeline = nullptr; // restore all slots on the next ordinary dispatch
+}
+
+bool ZoneIcb::execute(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, std::uint32_t count,
+                      std::uint32_t stride) {
+    if (!zone_icb_range(chunks, offset, count, stride) || source != buffer->buffer || indices != cmd->indices ||
+        cmd->index_offset || cmd->index_type != MTLIndexTypeUInt32 || cmd->flip || cmd->samples != 1 ||
+        cmd->graphics->primitive != MTLPrimitiveTypeTriangle || !cmd->graphics->states[0].supportIndirectCommandBuffers)
+        return false;
+    if (!declared) {
+        [cmd->render useResource:indices usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+        declared = true;
+    }
+    // No whole-list optimization: each material must be able to start in the middle of the list.
+    [cmd->render executeCommandsInBuffer:list withRange:NSMakeRange(offset / kZoneIcbStride, count)];
+    if (!logged) {
+        log::info("Metal zone ICB active ({} chunks in this frame slot)", chunks);
+        logged = true;
+    }
+    return true;
+}
+
+float begin_frame_timing(VkFence fence, VkCommandBuffer cmd, bool enabled, std::vector<GpuSection>& out) {
     // Only this command buffer carries the scene. Uploads, empty submissions
     // on abandoned frames and presentation use separate command buffers.
     cmd->time_frame = enabled;
-    return std::exchange(fence->signal->gpu_ms, 0.0f);
+    const float ms = std::exchange(fence->signal->gpu_ms, 0.0f);
+    if (ms <= 0.0f) {
+        cmd->clock.used = 0;
+        cmd->clock.passes.clear();
+        if (!enabled) cmd->clock.until_sample = 0;
+        return 0.0f;
+    }
+    cmd->clock.read(cmd->device->gpu, out);
+    if (!enabled) cmd->clock.until_sample = 0;
+    if (out.empty()) out.assign(1, GpuSection{"Metal frame", ms});
+    return ms;
+}
+
+void name_pass(VkCommandBuffer cmd, const char* name) { cmd->pass_name = name; }
+
+void end_samples(VkCommandBuffer cmd, SampleUse use) { cmd->sample_use = use; }
+
+id<MTLCommandBuffer> outside_passes(VkCommandBuffer cmd) {
+    if (cmd->status != VK_SUCCESS) return nil;
+    cmd->finish();
+    if (cmd->time_frame && !cmd->clock.passes.empty()) cmd->clock.passes.back().external_after = true;
+    return cmd->commands;
 }
 
 namespace {
@@ -196,6 +461,32 @@ VkResult idle(VkDevice device) {
     }
 }
 
+id<MTLCommandBuffer> new_commands(VkDevice device) {
+    if (!device->validation) return [device->queue commandBuffer];
+    auto desc = [MTLCommandBufferDescriptor new];
+    desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+    return [device->queue commandBufferWithDescriptor:desc];
+}
+
+// Why the GPU stopped a command buffer. With validation on (new_commands) also which passes were under way.
+void log_failure(id<MTLCommandBuffer> failed) {
+    @autoreleasepool {
+        NSError* error = failed.error;
+        log::error("Metal: the GPU stopped a frame's commands: {}",
+                   error ? error.localizedDescription.UTF8String : "no reason given");
+        NSArray<id<MTLCommandBufferEncoderInfo>>* encoders = error.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+        for (id<MTLCommandBufferEncoderInfo> info in encoders) {
+            const auto state = info.errorState;
+            if (state == MTLCommandEncoderErrorStateCompleted) continue;
+            log::error("Metal: pass \"{}\" {}", info.label ? info.label.UTF8String : "without a name",
+                       state == MTLCommandEncoderErrorStateFaulted    ? "failed"
+                       : state == MTLCommandEncoderErrorStateAffected ? "was stopped by another's failure"
+                       : state == MTLCommandEncoderErrorStatePending  ? "had not begun"
+                                                                      : "ended in an unknown state");
+        }
+    }
+}
+
 // Only the last buffer signals the fence. Every buffer can report an asynchronous failure.
 VkResult submit(VkQueue queue, id<MTLCommandBuffer> commands, VkFence fence, bool time_frame = false) {
     if (!commands || queue->lost->load()) return VK_ERROR_DEVICE_LOST;
@@ -203,6 +494,7 @@ VkResult submit(VkQueue queue, id<MTLCommandBuffer> commands, VkFence fence, boo
     auto signal = fence ? fence->signal : nullptr;
     [commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         const bool failed = completed.status == MTLCommandBufferStatusError;
+        if (failed && !lost->load()) log_failure(completed); // the first tells: the rest follow from it
         if (failed || signal) {
             // Publish the elapsed time with the fence. Only the main thread
             // reads it after the wait and updates the performance window.
@@ -334,7 +626,9 @@ void install_pools() {
     vkBeginCommandBuffer = [](VkCommandBuffer cmd, const VkCommandBufferBeginInfo*) {
         if (cmd->device->lost->load()) return VK_ERROR_DEVICE_LOST;
         @autoreleasepool {
-            cmd->commands = [cmd->device->queue commandBuffer];
+            cmd->commands = new_commands(cmd->device);
+            cmd->bindings.graphics.commands = cmd->commands;
+            cmd->bindings.graphics.residency_sets = 0;
             return cmd->commands ? VK_SUCCESS : VK_ERROR_DEVICE_LOST;
         }
     };
@@ -372,22 +666,26 @@ void set_scissor(VkCommandBuffer cmd) {
     }
 }
 
-void attachment(MTLRenderPassAttachmentDescriptor* dst, const VkRenderingAttachmentInfo& src) {
+void attachment(VkCommandBuffer cmd, MTLRenderPassAttachmentDescriptor* dst, const VkRenderingAttachmentInfo& src,
+                std::size_t late) {
     auto* view = src.imageView;
     dst.texture = view->texture;
     dst.slice = view->slice;
     dst.level = view->level;
     dst.loadAction = src.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? MTLLoadActionLoad
                    : src.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? MTLLoadActionClear : MTLLoadActionDontCare;
-    const bool store = src.storeOp == VK_ATTACHMENT_STORE_OP_STORE;
-    if (src.resolveMode != VK_RESOLVE_MODE_NONE && src.resolveImageView) {
+    const SampleStore store{src.storeOp == VK_ATTACHMENT_STORE_OP_STORE,
+                            src.resolveMode != VK_RESOLVE_MODE_NONE && src.resolveImageView != VK_NULL_HANDLE};
+    if (store.resolve) {
         auto* resolve = src.resolveImageView;
         dst.resolveTexture = resolve->texture;
         dst.resolveSlice = resolve->slice;
         dst.resolveLevel = resolve->level;
-        dst.storeAction = store ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
-    } else {
-        dst.storeAction = store ? MTLStoreActionStore : MTLStoreActionDontCare;
+    }
+    dst.storeAction = store_action(store);
+    if (view->texture.sampleCount > 1 && late < cmd->late.size()) {
+        cmd->late[late] = {true, store};
+        dst.storeAction = MTLStoreActionUnknown;
     }
 }
 
@@ -397,19 +695,38 @@ MTLClearColor clear_color(const VkClearColorValue& clear, MTLPixelFormat format)
     return MTLClearColorMake(rgba[0], rgba[1], rgba[2], rgba[3]);
 }
 
+// Asks for the stages' times of the encoder about to open with `desc`.
+void time_render(VkCommandBuffer cmd, MTLRenderPassDescriptor* desc, const char* name) {
+    const auto first = cmd->time_frame ? cmd->clock.take(cmd->device, name, true) : PassClock::kUntimed;
+    if (first == PassClock::kUntimed) return;
+    auto at = desc.sampleBufferAttachments[0];
+    at.sampleBuffer = cmd->clock.samples;
+    at.startOfVertexSampleIndex = first;
+    at.endOfVertexSampleIndex = first + 1;
+    at.startOfFragmentSampleIndex = first + 2;
+    at.endOfFragmentSampleIndex = first + 3;
+}
+
 void open_encoder(VkCommandBuffer cmd, MTLRenderPassDescriptor* desc) {
+    const char* name = cmd->encoder_name();
+    time_render(cmd, desc, name);
     cmd->render = [cmd->commands renderCommandEncoderWithDescriptor:desc];
     if (!cmd->render) {
+        cmd->late = {};
         cmd->status = VK_ERROR_DEVICE_LOST;
         return;
     }
+    if (cmd->time_frame || cmd->device->validation) cmd->render.label = [NSString stringWithUTF8String:name];
+    cmd->sample_use = SampleUse::AsBegun; // end_samples is asked of an open encoder
+    id<MTLTexture> target = desc.depthAttachment.texture ? desc.depthAttachment.texture : desc.colorAttachments[0].texture;
+    cmd->samples = target ? target.sampleCount : 1;
     // A new Metal encoder has no inherited state. Vulkan's dynamic viewport
     // and scissor in particular survive the transition into the preview resolve.
     cmd->bindings.invalidate();
     cmd->dirty = true;
     set_viewport(cmd);
     set_scissor(cmd);
-    for (NSUInteger i = 0; i < 2; ++i)
+    for (NSUInteger i = 0; i < kVertexBuffers; ++i)
         if (cmd->vertices[i])
             [cmd->render setVertexBuffer:cmd->vertices[i] offset:cmd->vertex_offsets[i] atIndex:kVertexBase + i];
 }
@@ -423,6 +740,7 @@ void open_depth_encoder(VkCommandBuffer cmd) {
         depth.slice = cmd->pending_depth.slice;
         depth.loadAction = MTLLoadActionLoad;
         depth.storeAction = MTLStoreActionStore;
+        if (cmd->pending_layers > 1) desc.renderTargetArrayLength = cmd->pending_layers;
         cmd->pending_depth = {};
         open_encoder(cmd, desc);
     }
@@ -435,22 +753,25 @@ void begin_rendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
         // Keep the texture and subresource, never the caller's stack descriptors.
         // A fully clipped draw need not open the encoder either.
         cmd->pending_depth = *info->pDepthAttachment->imageView;
+        cmd->pending_layers = info->layerCount;
         set_scissor(cmd);
         return;
     }
     @autoreleasepool {
         auto desc = [MTLRenderPassDescriptor renderPassDescriptor];
+        if (info->layerCount > 1) desc.renderTargetArrayLength = info->layerCount;
         for (std::uint32_t i = 0; i < info->colorAttachmentCount; ++i) {
             const auto& src = info->pColorAttachments[i];
             if (!src.imageView) continue;
             auto dst = desc.colorAttachments[i];
-            attachment(dst, src);
+            // Past the third colour (no pass has one) the store is as begun.
+            attachment(cmd, dst, src, i < VkCommandBuffer_T::kLateDepth ? i : cmd->late.size());
             if (dst.loadAction == MTLLoadActionClear)
                 dst.clearColor = clear_color(src.clearValue.color, dst.texture.pixelFormat);
         }
         if (const auto* src = info->pDepthAttachment; src && src->imageView) {
             auto dst = desc.depthAttachment;
-            attachment(dst, *src);
+            attachment(cmd, dst, *src, VkCommandBuffer_T::kLateDepth);
             if (dst.loadAction == MTLLoadActionClear) dst.clearDepth = src->clearValue.depthStencil.depth;
             if (src->resolveMode == VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)
                 dst.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
@@ -495,7 +816,7 @@ void install_graphics() {
     };
     vkCmdBindVertexBuffers = [](VkCommandBuffer cmd, std::uint32_t first, std::uint32_t count, const VkBuffer* buffers,
                                 const VkDeviceSize* offsets) {
-        if (first > 2 || count > 2 - first) {
+        if (first > kVertexBuffers || count > kVertexBuffers - first) {
             cmd->status = VK_ERROR_FEATURE_NOT_PRESENT;
             return;
         }
@@ -529,7 +850,9 @@ void install_graphics() {
                                    std::uint32_t stride) {
         // ZoneVisibility writes one five-word command per chunk with instanceCount zero for invisible chunks.
         static_assert(sizeof(VkDrawIndexedIndirectCommand) == sizeof(MTLDrawIndexedPrimitivesIndirectArguments));
+        static_assert(sizeof(VkDrawIndexedIndirectCommand) == kZoneIcbStride);
         if (!count || !cmd->draw()) return;
+        if (cmd->zone_icb && cmd->zone_icb->execute(cmd, buffer, offset, count, stride)) return;
         for (std::uint32_t i = 0; i < count; ++i, offset += stride)
             [cmd->render drawIndexedPrimitives:cmd->graphics->primitive indexType:cmd->index_type
                                     indexBuffer:cmd->indices indexBufferOffset:cmd->index_offset
@@ -556,9 +879,24 @@ void install_bindings() {
     };
     vkCmdDispatch = [](VkCommandBuffer cmd, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
         if (!x || !y || !z || cmd->status != VK_SUCCESS) return;
+        // One encoder for all the dispatches in a row, each in the row of its own pass while they are timed.
+        if (cmd->compute && cmd->time_frame && cmd->next_name() != cmd->compute_name) cmd->finish();
         if (!cmd->compute) {
             cmd->finish();
-            @autoreleasepool { cmd->compute = [cmd->commands computeCommandEncoder]; }
+            @autoreleasepool {
+                auto desc = [MTLComputePassDescriptor computePassDescriptor];
+                const char* name = cmd->encoder_name();
+                if (const auto at = cmd->time_frame ? cmd->clock.take(cmd->device, name, false) : PassClock::kUntimed;
+                    at != PassClock::kUntimed) {
+                    auto times = desc.sampleBufferAttachments[0];
+                    times.sampleBuffer = cmd->clock.samples;
+                    times.startOfEncoderSampleIndex = at;
+                    times.endOfEncoderSampleIndex = at + 1;
+                }
+                cmd->compute = [cmd->commands computeCommandEncoderWithDescriptor:desc];
+                cmd->compute_name = name;
+                if (cmd->time_frame || cmd->device->validation) cmd->compute.label = [NSString stringWithUTF8String:name];
+            }
             cmd->bindings.invalidate();
         }
         if (!cmd->compute || !cmd->kernel || !cmd->kernel->compute) {
@@ -568,6 +906,13 @@ void install_bindings() {
         [cmd->compute setComputePipelineState:cmd->kernel->compute];
         cmd->bindings.apply(cmd->compute, cmd->kernel);
         [cmd->compute dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:cmd->kernel->group];
+        if (cmd->kernel->zone_selection && y == 1 && z == 1) {
+            const auto& push = cmd->bindings.kernel;
+            if (const auto count = zone_icb_chunks({push.bytes.data(), push.length}, x)) {
+                if (!cmd->zone_icb) cmd->zone_icb.reset(new (std::nothrow) ZoneIcb);
+                if (cmd->zone_icb) cmd->zone_icb->encode(cmd, count);
+            }
+        }
     };
 }
 
@@ -631,6 +976,7 @@ void clear_images(VkCommandBuffer cmd, VkImage image, std::uint32_t count, const
                     dst.slice = range.baseArrayLayer + n;
                     dst.loadAction = MTLLoadActionClear;
                     dst.storeAction = MTLStoreActionStore;
+                    time_render(cmd, pass, cmd->encoder_name());
                     auto encoder = [cmd->commands renderCommandEncoderWithDescriptor:pass];
                     if (!encoder) cmd->status = VK_ERROR_DEVICE_LOST;
                     [encoder endEncoding];
@@ -703,20 +1049,36 @@ void install_transfers() {
         clear_images(cmd, image, count, ranges, nullptr, depth);
     };
     // Resources use Metal's tracked hazards. Blits are ordered, and switching encoder type ends
-    // the previous encoder. A compute-to-compute dependency needs its own encoder boundary.
-    vkCmdPipelineBarrier2 = [](VkCommandBuffer cmd, const VkDependencyInfo*) {
-        if (cmd->compute) cmd->finish();
+    // the previous encoder. Dispatches stay in one encoder, which already runs them in turn: the barrier
+    // makes what one writes visible to the next without an encoder's end and start between them.
+    static constexpr auto barrier = [](VkCommandBuffer cmd) {
+        if (cmd->compute) [cmd->compute memoryBarrierWithScope:MTLBarrierScopeTextures | MTLBarrierScopeBuffers];
     };
+    vkCmdPipelineBarrier2 = [](VkCommandBuffer cmd, const VkDependencyInfo*) { barrier(cmd); };
     vkCmdPipelineBarrier = [](VkCommandBuffer cmd, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags,
                                std::uint32_t, const VkMemoryBarrier*, std::uint32_t, const VkBufferMemoryBarrier*,
-                               std::uint32_t, const VkImageMemoryBarrier*) {
-        if (cmd->compute) cmd->finish();
+                               std::uint32_t, const VkImageMemoryBarrier*) { barrier(cmd); };
+}
+
+// The scene's pass labels name the encoders, in the performance window's rows and in Xcode's captures.
+void install_labels() {
+    DebugUtilsApi api;
+    api.begin_label = [](VkCommandBuffer cmd, const VkDebugUtilsLabelEXT* label) {
+        // Passes and one scope inside them: deeper labels are counted, not kept.
+        if (cmd->label_count < cmd->labels.size()) cmd->labels[cmd->label_count] = label->pLabelName;
+        ++cmd->label_count;
     };
+    api.end_label = [](VkCommandBuffer cmd) {
+        if (cmd->label_count) --cmd->label_count;
+    };
+    api.set_name = [](VkDevice, const VkDebugUtilsObjectNameInfoEXT*) { return VK_SUCCESS; };
+    set_debug_utils(api);
 }
 
 } // namespace
 
 void install_commands() {
+    install_labels();
     install_queue();
     install_pools();
     install_graphics();

@@ -184,7 +184,7 @@ ParticleVertex* ParticleRenderer::room(std::uint32_t slot, std::uint32_t vertice
 
 void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
                             const game::ParticleSystem& particles, float glow, std::span<const std::uint8_t> hidden,
-                            const SceneLighting* modern, bool zone_air) {
+                            const SceneLighting* modern, bool zone_air, const SpellFill& spell_fill) {
     const bool motes = scene_ && zone_air && modern && modern->detail.y > 0.5f &&
                        modern->haze.z < 1.5f && modern->weather.z < 0.1f;
     if (!motes && particles.emitters().empty()) return;
@@ -215,6 +215,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     scene.motes = motes;
     scene.scene = scene_;
     scene.lamps = frame.particle_lamps;
+    scene.spell_fill = spell_fill;
     std::vector<ParticleBatch>& batches = batches_;
     const std::uint32_t count =
         builder_.build(scene, particles, look, [&](std::uint32_t n) { return room(slot, n); }, batches);
@@ -302,10 +303,13 @@ void ParticleRenderer::create_pipelines(const std::filesystem::path& shader_dir)
         ba.srcColorBlendFactor = modern ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
         ba.dstColorBlendFactor = (!modern && (variant & 1)) ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ba.colorBlendOp = VK_BLEND_OP_ADD;
-        // Scene alpha is retained; an offscreen preview needs particle coverage in its transparent background
-        // so that ImGui composites the glow outside the item's mesh too.
+        // The scene's alpha is the AO's share (shaders/ao_share.glsl): alpha blended and premultiplied particles hide
+        // that much of the AO behind them. Additive ones keep it: classic, its alpha is not what it covers; modern,
+        // they share the one premultiplied pipeline with an alpha of 0, so they cannot lower it. An offscreen preview
+        // needs particle coverage in its transparent background so that ImGui composites the glow outside the item's
+        // mesh too.
         ba.srcAlphaBlendFactor = scene_ ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;
-        ba.dstAlphaBlendFactor = scene_ ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        ba.dstAlphaBlendFactor = scene_ && variant == 1 ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ba.alphaBlendOp = VK_BLEND_OP_ADD;
         const SceneBlends blends = vk_.scene_blends(ba, SceneOutput::Reactive, scene_);
         const VkPipelineColorBlendStateCreateInfo cb = blends.info();

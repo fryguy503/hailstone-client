@@ -53,6 +53,7 @@ public:
                 const std::function<std::optional<glm::vec3>(std::uint32_t serial)>& missile_at);
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera, double seconds,
               const render::SceneLighting& lighting, float glow);
+    bool shows() const { return renderer_ && !pieces_.empty(); } // anything to draw
     void clear();
 
     bool follows(std::uint32_t serial) const { return projectiles_.follows(serial); }

@@ -195,8 +195,8 @@ local function lightTweaksRow()
   end, option = "light_tweaks" }
 end
 
--- The Upscaler row's choices: the client's four, then the upscaler add-ons installed (render/temporal.h
--- upscaler_choice: 4 on).
+-- The Upscaler row's choices: the client's four, then the renderer's own (MetalFX) and the upscaler add-ons installed
+-- (render/temporal.h upscaler_choice: 4 on).
 local function upscalerChoices()
   local choices = { "Off", "FSR 1", "Temporal", "FSR 3.1" }
   for _, name in ipairs(API.settings.OptionChoices("upscaler_providers") or {}) do choices[#choices + 1] = name end
@@ -270,7 +270,7 @@ local function applyGraphicsRow()
   elseif state == 2 then
     return { note = "Some graphics changes apply when the game starts again." }
   elseif API.settings.Option("graphics_reverted") == 1 then
-    return { note = "The graphics device was lost after the last Apply: the settings before it are back." }
+    return { note = "The graphics device failed after the last Apply: the settings before it are back." }
   end
   return nil
 end
@@ -1075,6 +1075,7 @@ local PAGES = {
       particleRow("Your spell particles", "spell_particles_self"),
       particleRow("Other players' spell particles", "spell_particles_players"),
       particleRow("NPC spell particles", "spell_particles_npcs"),
+      optionRow("Thin crowded spell effects", "spell_crowd_limit", "bool"),
       particleRow("Environment particle density", "environment_particle_density"),
       particleRow("Actor particle density", "actor_particle_density"),
       -- the picture (not the UI): 21 ticks each, 10 the middle

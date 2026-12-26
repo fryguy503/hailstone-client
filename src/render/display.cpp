@@ -165,12 +165,23 @@ const UpscalerProvider* Display::upscaler_provider() const {
 const UpscalerProvider* Display::active_upscaler_provider() const {
     return scene_ ? scene_->vk().active_upscaler_provider() : nullptr;
 }
+std::vector<BuiltInUpscaler> Display::built_in_upscalers() const {
+    return scene_ ? scene_->vk().services().built_in_upscalers() : std::vector<BuiltInUpscaler>{};
+}
 std::uint64_t Display::gpu_sections_serial() const {
     return scene_ ? scene_->vk().gpu_sections_serial() : renderer_ ? renderer_->gpu_sections_serial() : 0;
 }
 FrameGenStats Display::frame_gen_stats() const {
     return scene_ ? scene_->vk().frame_gen_stats() : FrameGenStats{};
 }
+
+FrameWaits Display::frame_waits() const { return scene_ ? scene_->vk().frame_waits() : FrameWaits{}; }
+void Display::set_interactive_pacing(bool on) {
+    if (scene_) scene_->vk().set_interactive_pacing(on);
+}
+
+std::string_view Display::present_mode() const { return scene_ ? scene_->vk().present_mode() : ""; }
+bool Display::tile_memory() const { return scene_ && scene_->vk().caps().tile_memory; }
 std::span<const GpuSection> Display::gpu_sections() const {
     return scene_ ? scene_->vk().gpu_sections() : renderer_ ? renderer_->gpu_sections() : std::span<const GpuSection>{};
 }

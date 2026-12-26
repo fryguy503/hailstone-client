@@ -57,6 +57,7 @@
 #include "render/ambient_probe.h"
 #include "render/cover_map.h"
 #include "render/daylight_fill.h"
+#include "render/readback.h"
 #include "render/scene_lighting.h"
 #include "render/ambient_probe.h"
 #include "game/view_distance.h"
@@ -576,9 +577,14 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         ++frame;
         if (capture) {
             // The last frame is complete. Save through the file worker and report errors to the caller.
+            // Classic see-through surfaces lower the window's alpha; the PNG is opaque, as the model viewer's.
+            const auto bytes = std::as_bytes(std::span(pixels));
+            std::vector<std::byte> rgba(bytes.begin(), bytes.end());
+            render::prepare_readback(rgba, {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)},
+                                     false, 0);
             const auto path = std::filesystem::path(std::u8string(opts.screenshot.begin(), opts.screenshot.end()));
             if (!core::file_writer().run([&] {
-                    return write_png_rgba(path, std::as_bytes(std::span(pixels)), width, height);
+                    return write_png_rgba(path, rgba, width, height);
                 }).get()) throw std::runtime_error("Could not save renderer screenshot");
             log::info("screenshot saved to {}", opts.screenshot);
         }

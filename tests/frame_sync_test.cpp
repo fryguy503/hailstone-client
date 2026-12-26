@@ -48,3 +48,15 @@ TEST_CASE("every multisample count uses the same fixed-function depth resolve sc
 TEST_CASE("presentation waits for final layout transitions in both private and shared frames") {
     CHECK(kPresentSignalStage == VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
 }
+
+TEST_CASE("multisampled scene colour is resolved by its rendering only when someone reads it right after") {
+    for (bool last : {false, true})
+        for (bool modern : {false, true})
+            CHECK_FALSE(scene_rendering_resolves_color(VK_SAMPLE_COUNT_1_BIT, last, modern));
+    for (auto samples : {VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT}) {
+        CHECK(scene_rendering_resolves_color(samples, true, false));
+        CHECK(scene_rendering_resolves_color(samples, true, true));
+        CHECK(scene_rendering_resolves_color(samples, false, false));
+        CHECK_FALSE(scene_rendering_resolves_color(samples, false, true));
+    }
+}

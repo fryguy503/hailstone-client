@@ -1397,6 +1397,7 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "relief") return relief_ ? 1 : 0;
     if (name == "volumetric_clouds") return volumetric_clouds_ ? 1 : 0;
     if (name == "breath") return breath_ ? 1 : 0;
+    if (name == "spell_crowd_limit") return spell_crowd_limit_ ? 1 : 0;
     // Hailstone: the modern lighting's darkness controls, percent (render::daylight's ambient and baked_lamps).
     if (name == "ambient_light") return ambient_light_;
     if (name == "baked_lamp_light") return baked_lamp_light_;
@@ -1534,6 +1535,13 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         // Breath steaming in the cold (game/breath.h); off, the rhythms are dropped at the next frame.
         breath_ = value != 0;
         config_.set_bool("display.breath", breath_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "spell_crowd_limit") {
+        // Crowded spell effects thinned (render/spell_fill.h); off, the next build is as before.
+        spell_crowd_limit_ = value != 0;
+        config_.set_bool("display.spell_crowd_limit", spell_crowd_limit_);
         save_config_soon();
         return true;
     }

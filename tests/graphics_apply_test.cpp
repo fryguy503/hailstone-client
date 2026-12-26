@@ -1,10 +1,12 @@
 // Options > Graphics' Apply (app/graphics_apply.h): which saved settings it can make in the game, and the settings a
-// lost device soon after it goes back to. The renderer's rebuild itself (ClientApp::recover_device) needs a GPU and
+// lost device soon after it, or a renderer that cannot be made, goes back to. The renderer's rebuild itself (ClientApp::recover_device) needs a GPU and
 // is not driven here.
 
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <stdexcept>
+#include <string>
 
 #include "app/graphics_apply.h"
 #include "core/addon_switch.h"
@@ -146,6 +148,25 @@ TEST_CASE("graphics apply: a snapshot puts back the keys as they were") {
     CHECK(c.get("display.render_preset") == "2");
     CHECK_FALSE(c.get("display.planar_water"));
     CHECK(c.get("display.bloom") == "0.8");
+}
+
+TEST_CASE("graphics apply: settings the renderer cannot be made with are undone, and the game goes on") {
+    int undone = 0;
+    std::string told;
+    const auto undo = [&](std::string_view error) {
+        told = error;
+        return ++undone == 1; // the settings before are there once
+    };
+    CHECK(app::apply_graphics([] { return true; }, undo) == app::ApplyOutcome::Applied);
+    CHECK(app::apply_graphics([] { return false; }, undo) == app::ApplyOutcome::Lost);
+    CHECK(undone == 0); // a lost device has its own way back
+    // As a Mac's driver refused FSR 3.1's pipelines: the error ended the game.
+    const auto refused = []() -> bool { throw std::runtime_error("vkCreateGraphicsPipelines failed: VkResult -3"); };
+    CHECK(app::apply_graphics(refused, undo) == app::ApplyOutcome::Undone);
+    CHECK(told == "vkCreateGraphicsPipelines failed: VkResult -3");
+    // Nothing left to go back to: the error is the game's end after all.
+    CHECK_THROWS_AS(app::apply_graphics(refused, undo), std::runtime_error);
+    CHECK(undone == 2);
 }
 
 TEST_CASE("graphics apply: a lost device soon after an Apply goes back, once") {

@@ -1,6 +1,9 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+#ifdef HAILSTONE_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #ifdef HAILSTONE_SHADOW_LEVEL_ZERO
 #extension GL_EXT_texture_shadow_lod : require
 #endif
@@ -14,6 +17,7 @@
 #include "preview_alpha.glsl"
 #include "zone_surface.glsl"
 #include "actor_lava.glsl"
+#include "ao_share.glsl"
 
 // pc.material.z: the 12-bit native armor surface index, bit 12 unlit, bit 13 no fog.
 #include "actor_view.glsl"
@@ -60,6 +64,7 @@ layout(location = 8) in vec4 v_tangent; // actor.vert: the mesh's tangent frame 
 
 layout(location = 0) out vec4 o_color;
 #ifdef HAILSTONE_SCENE_MOTION
+layout(constant_id = 5) const bool kClearGroundMark = false;
 layout(location = 1) out vec4 o_motion;   // the opaque and blended passes' (render/vk_context.h SceneOutput); blue
                                           // the depth, which only the blended pass writes (MotionReactive)
 layout(location = 2) out float o_reactive; // the blended and additive passes'
@@ -128,6 +133,9 @@ vec3 armor_blurred(ACTOR_MAP map, vec2 uv) {
     return textureLod(ACTOR_SAMPLED(map), uv, max(ACTOR_LEVELS(map) - 3.0, 0.0)).rgb;
 }
 
+// HAILSTONE_SOLID (actor_solid.frag, DeviceCaps::tile_memory): the opaque parts without an alpha test, on a GPU that finds
+// the nearest solid surface before it shades. A discard or a sample mask would turn that off, so it has neither.
+
 void main() {
     uint material = uint(pc.material.z);
     bool unlit = (material & 4096u) != 0u, fogged = (material & 8192u) == 0u;
@@ -159,10 +167,13 @@ void main() {
     // An M2 batch's alpha key is times its alpha (CM2SceneRender::SetupMaterial @0x0081FE90), so a cut-out keeps its
     // shape as it fades.
     float alpha_ref = animated ? pc.material.x * surface.tint.a : pc.material.x;
-    if (!alpha_test(test_alpha, alpha_ref, pc.material.y, out_alpha)) discard;
+    bool kept = alpha_test(test_alpha, alpha_ref, pc.material.y, out_alpha);
+#ifndef HAILSTONE_SOLID
+    if (!kept) discard;
     // Multisampled, the alpha test's coverage is written as samples, never by fixed-function alpha-to-coverage: that
     // state with discard is what lost zone geometry on Radeon RX 9070 XT (coverage.glsl alpha_coverage_samples).
     gl_SampleMask[0] = kAlphaToCoverage ? alpha_coverage_samples(out_alpha, gl_FragCoord.xy) : -1;
+#endif
 #ifdef HAILSTONE_PREVIEW
     // The preview's accepted samples store alpha 1, so resolving does not square coverage.
     if (kAlphaToCoverage) out_alpha = 1.0;
@@ -222,6 +233,8 @@ void main() {
             molten_normal = actor_lava2_normal(texture(ACTOR_ENVIRONMENT(surface.slots.y), molten_uv.zw).rg);
     }
     vec3 color;
+    float ao_ambient = 0.0, ao_total = 0.0; // the modern light on the surface (ao_share.glsl)
+    vec3 ao_lit = vec3(0.0);
     if (unlit) {
         // AddAlpha's authored SELECTARG1 texture colour is independent of scene light, including in previews.
         color = to_linear(base);
@@ -251,14 +264,16 @@ void main() {
         float sky_share;
         vec3 placed = probe_light(local_probe(v_world), lighting.sky.w, sky_share);
         if (lighting.detail.x > 0.5) water_sun *= sky_share;
-        vec3 light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share) + placed +
-                     lighting.light.rgb * ndl * water_sun + to_linear(lighting.special_ambient.rgb) + lighting.vision.rgb;
+        // The shared terms, so the ambient sum and the colour's light do not each work them out.
+        vec3 sky_light = hemisphere(sn, lighting.sky.rgb, lighting.ground.rgb) * (water_sky * sky_share);
+        vec3 special_light = to_linear(lighting.special_ambient.rgb);
+        vec3 light = sky_light + placed + lighting.light.rgb * ndl * water_sun + special_light + lighting.vision.rgb;
         bool grid = LAMP_DIMS.x != 0u;
         if (grid) light += kLampSum ? actor_lamps_summed(v_world, n, sn, 0.4) : local_lamps(v_world, n, sn, 0.4);
         int count = int((grid ? lighting.params.z : lighting.params.y) + 0.5);
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
         // With the zone's grid bound, this frame's linear colours are there too (add_prepared_scene_light).
-        for (int i = 0; i < count; ++i) {
+        FOR_SCENE_LIGHTS(grid, v_world, count) {
             // A carried light (the first lighting.carried.x) right at the character lights it evenly, lighting.carried.w
             // of the way (carried_even.glsl).
             float even = float(i) + 0.5 < lighting.carried.x
@@ -273,9 +288,16 @@ void main() {
                                        scene_light_reach(lighting, i), v_world, sn, 0.4, point_map,
                                        lighting.point_shadow_params, v_world, n, even);
         }
-        light += ray_bounce(v_world, sn);
+        vec3 bounce = ray_bounce(v_world, sn);
+        light += bounce;
         light += carried_light_total(carried_sum, carried_top, lighting.carried);
+        vec3 ao_unfloored = light;
         light = max(light, vec3(lighting.params.w));
+        if (kScenePass == 0) {
+            ao_ambient = ao_luminance(sky_light + placed + special_light + lighting.vision.rgb + bounce +
+                                      (light - ao_unfloored));
+            ao_total = ao_luminance(light);
+        }
         vec3 armor_extra = vec3(0.0);
         // The skin is already in base. Add only the clothing's extra light at a filtered edge.
         if (armor_share > 0.0 && armor_level > 0.0) {
@@ -283,6 +305,7 @@ void main() {
             armor_extra = to_linear(armor_color) * light * (armor_share * (gain - 1.0));
         }
         vec3 shaded = to_linear(base) * light + armor_extra;
+        if (kScenePass == 0) ao_lit = shaded;
         if (lava) {
             float bump = clamp(dot(armor_normal_vector(n, lava_normal), lighting.to_light.xyz), 0.0, 1.0);
             shaded = surface_lava_color(to_linear(base) * (light + bump * lighting.light.rgb) + armor_extra,
@@ -310,6 +333,7 @@ void main() {
                 vec3 reflected = hemisphere(reflect(-armor_view, sn), lighting.sky.rgb, lighting.ground.rgb) * water_sun;
                 if (lighting.detail.x > 0.5) reflected += placed * 0.65;
                 shaded = mix(shaded, reflected, weight);
+                if (kScenePass == 0) ao_lit *= 1.0 - weight;
             }
         }
         shaded += equipment_shine(surface.params, surface.slots, sn, armor_view, sun * water_sun, gloss);
@@ -319,8 +343,11 @@ void main() {
             float open = sky_open(shadow_map, lighting.cover, lighting.cover_params, lighting.shadow_params.y, v_world + n * 0.5);
             if (open > 0.0) {
                 vec3 horizon = lighting.haze.z > 0.5 ? lighting.haze_color.rgb : to_linear(actor_view.fog_color.rgb);
+                vec3 ao_dry = shaded;
                 shaded = weather_surface(shaded, shaded, v_world, sn, normalize(lighting.camera.xyz - v_world),
                                           vec4(lighting.weather.x, 0.0, 0.0, 0.0), open, horizon, lighting.sky.rgb, 0.6);
+                // Snow and soak change the light: scale the lit part by the luminance's ratio, as the zone does.
+                if (kScenePass == 0) ao_lit *= ao_luminance(shaded) / max(ao_luminance(ao_dry), 1e-6);
             }
         }
         if (glowing) shaded += zone_surface_glow(to_linear(base), native_surface.b, true);
@@ -378,6 +405,23 @@ void main() {
     // what is behind it.
     o_motion = vec4(motion_uv(v_now, v_then), gl_FragCoord.z,
                     kAdditive ? step(0.02, max(color.r, max(color.g, color.b))) : 1.0);
-    o_reactive = reactive_of(o_color);
+    o_reactive = kClearGroundMark ? 0.0 : reactive_of(o_color);
 #endif
+    // Last, so o_reactive keeps the cover's alpha. An offscreen preview keeps its coverage and straight alpha.
+    if (!kPreview) {
+        // Additive: what this draw adds over the scene hides that much of the AO behind it.
+        if (kAdditive) {
+            o_color.a = ao_added_cover(color);
+        } else if (kScenePass == 0) {
+#ifdef HAILSTONE_OPENGL
+            // OpenGL's multisampled scene keeps coverage in the colour's alpha (coverage.glsl kAlphaToCoverage):
+            // about 1 inside a surface, so the AO darkens all of its light there as before.
+            if (!kAlphaToCoverage)
+#endif
+                o_color.a = unlit || lava || lava2 ? 0.0
+                            : lighting.params.x <= 0.5
+                                ? 1.0
+                                : ao_light_share(ao_ambient, ao_total, ao_lit, g_haze_through, color);
+        }
+    }
 }

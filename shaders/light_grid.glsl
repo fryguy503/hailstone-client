@@ -70,6 +70,56 @@ layout(std430, set = LAMP_GRID_SET, binding = 6) readonly buffer LampConstants {
 #define LAMP_CONSTANT(i) lamp_constants.lamps[i]
 #endif
 
+// The half-precision builds are exclusively Metal. The dynamic mask follows the
+// shadow entries in binding 5. Intersect one word at a time, then visit its set
+// bits from low to high to preserve light order and the original shadow indices.
+#ifdef HAILSTONE_HALF
+struct DynamicLights {
+    ivec3 offsets;
+    uint remaining;
+    int base;
+};
+
+DynamicLights dynamic_lights(bool bound, vec3 p, int n) {
+    DynamicLights it = DynamicLights(ivec3(0), 0u, -1);
+    if (bound && n >= 8 && all(lessThanEqual(abs(p), vec3(1048576.0)))) {
+        int start = int(max(1u, LAMP_DIMS.z));
+        int mode = LAMP_SHADOW(start);
+        if (mode == n + 128) {
+            ivec2 tile = ivec2(gl_FragCoord.xy) >> 4;
+            if (all(lessThan(tile, ivec2(512)))) {
+                it.offsets = ivec3(start + 1 + (tile + ivec2(0, 512)) * 4, -1);
+                it.base = 0;
+            }
+        } else if (mode == n) {
+            ivec3 slab = ivec3(floor(p * (1.0 / 16.0))) & 63;
+            it.offsets = start + 1 + (slab + ivec3(0, 64, 128)) * 4;
+            it.base = 0;
+        }
+    }
+    return it;
+}
+
+int next_light(inout DynamicLights it, int sequential, int n) {
+    if (it.base < 0) return sequential;
+    while (it.remaining == 0u) {
+        if (it.base >= n) return n;
+        ivec3 at = it.offsets + (it.base >> 5);
+        it.remaining = uint(LAMP_SHADOW(at.x) & LAMP_SHADOW(at.y));
+        if (it.offsets.z >= 0) it.remaining &= uint(LAMP_SHADOW(at.z));
+        it.base += 32;
+    }
+    int index = it.base - 32 + findLSB(it.remaining);
+    it.remaining &= it.remaining - 1u;
+    return index;
+}
+#define FOR_SCENE_LIGHTS(bound, p, n) \
+    DynamicLights candidates = dynamic_lights(bound, p, n); \
+    for (int i = next_light(candidates, 0, n); i < n; i = next_light(candidates, i + 1, n))
+#else
+#define FOR_SCENE_LIGHTS(bound, p, n) for (int i = 0; i < n; ++i)
+#endif
+
 // Scene light `l` (number `i`) into the sums as add_modern_scene_light adds it, with this frame's linear colour
 // (zone_lamps.comp). Only where the zone's light grid is bound: ZoneRenderer::share_light_grid filled it this frame,
 // from the scene block the characters' and objects' lighting is a copy of.

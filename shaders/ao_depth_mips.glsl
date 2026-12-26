@@ -12,7 +12,8 @@
 // --ao-mip-bias) stops here too.
 const int kAoDepthMipLevels = 2;
 // A sample below 2^bias pixels from its pixel reads the full-size depth: level 1 from 32 pixels, level 2 from 64.
-// Measured at 3840 x 2053 (RX 7900 GRE, 16-bit mips, docs/graphics.md "Why bias 5"): the AO pass at half size took
+// Measured at 3840 x 2053 (RX 7900 GRE, 16-bit mips, docs/graphics.md "Why bias 5"): the AO pass at half size (the
+// earlier layout, one texel per 2 x 2 block) took
 // 0.32 ms at bias 7 and 0.20 at 5 in open forest, 0.31 and 0.12 in the Bazaar; at full size 0.65 and 0.58, 0.65 and
 // 0.43. The finished picture changed in at most 0.01 % of the pixels by more than 2/255, also while turning. Against
 // the converged kernel the AO term's RMSE grew by 1 to 22 % and its 8 to 32 pixel block means by up to 5 times, still

@@ -136,7 +136,8 @@ Status Renderer::draw_particles(std::uint32_t stream_index, bool modern_scene, s
             active_pass = run.pass;
             const GLenum src = run.pass == 0 ? GL_ONE : GL_SRC_ALPHA;
             const GLenum dst = run.pass == 2 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
-            gl.BlendFuncSeparate(src, dst, GL_ZERO, GL_ONE);
+            // The scene's alpha is the AO's share: the modern stream and the blended quads take what they cover.
+            gl.BlendFuncSeparate(src, dst, GL_ZERO, run.pass == 2 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
         }
         std::uint32_t batch_first = run.first;
         std::uint32_t slot_count = 0;

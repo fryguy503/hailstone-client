@@ -1,4 +1,7 @@
 #include "render/zone_renderer.h"
+#ifdef HAILSTONE_METAL_MODULE
+#include "render/metal/light_masks.h"
+#endif
 #include "core/gpu_memory.h"
 #include "core/path_utf8.h"
 #include "core/worker_pool.h"
@@ -125,6 +128,22 @@ static ZoneStreamLimits texture_stream_limits(VkContext& vk) {
 }
 
 namespace {
+// One of the two buffers a zone's vertices are split into, made a staged piece at a time.
+template <typename Part>
+Buffer upload_stream(UploadBatch& upload, std::span<const ZoneGpuVertex> vertices, std::size_t budget) {
+    std::vector<Part> parts;
+    const std::size_t piece_bytes = budget / sizeof(Part) * sizeof(Part);
+    return upload.buffer_pieces(
+        vertices.size() * sizeof(Part),
+        [&](std::size_t at, std::size_t n) {
+            parts.clear();
+            parts.reserve(n / sizeof(Part));
+            for (const auto& v : vertices.subspan(at / sizeof(Part), n / sizeof(Part))) parts.emplace_back(v);
+            return std::as_bytes(std::span(parts));
+        },
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, piece_bytes);
+}
+
 constexpr unsigned kZoneTextureThreads = 4;
 constexpr std::size_t kZoneTextureGroupImages = 8;
 constexpr std::size_t kZoneTextureGroupBytes = 24u * 1024 * 1024;
@@ -346,13 +365,14 @@ void ZoneRenderer::upload(Prepared& p) {
     lamp_count_ = static_cast<std::uint32_t>(p.lamp_keys.size());
     create_lamp_shadows(light_buffers_, lamp_count_);
     create_lamp_constants(light_buffers_, lamp_count_);
-    vertex_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.vertices)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                          kStagingBudget);
+    vertex_buffer_ = upload_stream<ZonePlaceVertex>(upload, p.vertices, kStagingBudget);
+    shade_vertex_buffer_ = upload_stream<ZoneShadeVertex>(upload, p.vertices, kStagingBudget);
     vk_.check_device("ZoneRenderer vertex upload");
     index_buffer_ = upload.buffer_pieces(std::as_bytes(std::span(p.indices)), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                          kStagingBudget);
     vk_.check_device("ZoneRenderer index upload");
     name_buffer(vk_.device(), vertex_buffer_.buffer, "zone vertices");
+    name_buffer(vk_.device(), shade_vertex_buffer_.buffer, "zone vertices (shading)");
     ground_layer_buffer_ =
         upload.buffer(std::as_bytes(std::span(p.ground_layers)), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     name_buffer(vk_.device(), ground_layer_buffer_.buffer, "zone ground layers");
@@ -569,7 +589,9 @@ ZoneRenderer::~ZoneRenderer() {
         std::vector<Texture> textures;
     } o{{shadow_pipeline_, shadow_solid_pipeline_, point_shadow_pipeline_, underwater_pipeline_, depth_pipeline_, opaque_equal_pipeline_,
          depth_solid_pipeline_, light_pipeline_, opaque_light_pipeline_, ground_pipeline_, ground_equal_pipeline_,
-         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_},
+         ground_light_pipeline_, opaque_solid_pipeline_, opaque_solid_equal_pipeline_, point_shadow_layer_pipeline_,
+         plain_.opaque, plain_.equal, plain_.solid, plain_.solid_equal,
+         ground_blend_pipelines_[0], ground_blend_pipelines_[1]},
         {layout_},
         pool_,
         {set_layout_, shade_layout_},
@@ -594,6 +616,7 @@ ZoneRenderer::~ZoneRenderer() {
     if (lamp_pipeline_) o.pipelines.push_back(lamp_pipeline_);
     o.layouts.push_back(lamp_layout_);
     o.buffers.push_back(vertex_buffer_);
+    o.buffers.push_back(shade_vertex_buffer_);
     o.buffers.push_back(ground_layer_buffer_);
     o.buffers.push_back(instance_buffer_);
     for (const auto& b : motion_slots_) o.buffers.push_back(b);
@@ -614,11 +637,23 @@ ZoneRenderer::~ZoneRenderer() {
     });
 }
 
+static std::uint32_t refine_lamps_above() {
+#ifdef HAILSTONE_METAL_MODULE
+    if (const char* value = core::env("METAL_LAMP_GRID")) {
+        if (std::string_view(value) == "24") return kMaxLightsPerCell;
+        if (std::string_view(value) == "8") return 8;
+    }
+    return 4;
+#else
+    return kMaxLightsPerCell;
+#endif
+}
+
 ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const ZoneRenderOptions& options,
                                                 std::uint32_t max_images, ZoneStreamLimits limits, bool gpu_mips,
                                                 bool drop_empty_leaves) {
     PreparedPtr prepared(new Prepared, {[](Prepared* p) { delete p; }});
-    if (!build_zone(*prepared, zone, options, max_images, limits, drop_empty_leaves)) return nullptr;
+    if (!build_zone(*prepared, zone, options, max_images, limits, drop_empty_leaves, refine_lamps_above())) return nullptr;
     prepare_zone_texture_levels(prepared->images, gpu_mips);
     zone_build_mark("texture levels", prepared->started);
     return prepared;
@@ -636,7 +671,7 @@ ZoneRenderer::PreparedPtr ZoneRenderer::prepare(const assets::Zone& zone, const 
 }
 
 void ZoneRenderer::prepare_light_grid(Prepared& prep, const assets::Zone& zone, bool shadow_keys) {
-    build_zone_light_grid(prep, zone, shadow_keys);
+    build_zone_light_grid(prep, zone, shadow_keys, refine_lamps_above());
 }
 
 void ZoneRenderer::refresh_light_grid(const assets::Zone& zone) {
@@ -1073,17 +1108,18 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
 
-    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZoneGpuVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                                  {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE}};
+    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZonePlaceVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                  {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
+                                                  {2, sizeof(ZoneShadeVertex), VK_VERTEX_INPUT_RATE_VERTEX}};
     VkVertexInputAttributeDescription attrs[] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZoneGpuVertex, position)},
-        {1, 0, VK_FORMAT_R16G16_SNORM, offsetof(ZoneGpuVertex, normal)},
-        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneGpuVertex, uv)},
-        {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneGpuVertex, color)},
-        {4, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneGpuVertex, uv2)},
-        {5, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneGpuVertex, color2)},
-        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZoneGpuVertex, light_or_sway)},
-        {15, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(ZoneGpuVertex, tangent)},
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZonePlaceVertex, position)},
+        {1, 2, VK_FORMAT_R16G16_SNORM, offsetof(ZoneShadeVertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZonePlaceVertex, uv)},
+        {3, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneShadeVertex, color)},
+        {4, 2, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneShadeVertex, uv2)},
+        {5, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ZoneShadeVertex, color2)},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZonePlaceVertex, light_or_sway)},
+        {15, 2, VK_FORMAT_R8G8B8A8_SNORM, offsetof(ZoneShadeVertex, tangent)},
         {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row)},
         {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + sizeof(glm::vec4)},
         {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + 2 * sizeof(glm::vec4)},
@@ -1093,7 +1129,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         {14, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, tint)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vi.vertexBindingDescriptionCount = 2;
+    vi.vertexBindingDescriptionCount = static_cast<std::uint32_t>(std::size(vb));
     vi.pVertexBindingDescriptions = vb;
     vi.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(std::size(attrs));
     vi.pVertexAttributeDescriptions = attrs;
@@ -1121,17 +1157,25 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
     // constant_id 1: the scene's samples, which a level of detail's fade shares out (lighting.glsl lod_fade_samples).
     // constant_id 2 and 3: zone.frag's kLightOnly and kLightFetched (the light pass, create_light_pipelines).
+    // constant_id 4 and 5: kGroundRings (shaders/ground_rings.glsl) and kPlainSurface, in the build for tile memory.
+    // constant_id 6: its kScenePass, what it puts in the alpha (the AO's share of the pixel, shaders/ao_share.glsl).
     struct Spec {
         VkBool32 coverage = VK_FALSE;
         std::int32_t samples = 1;
         VkBool32 light_only = VK_FALSE;
         VkBool32 light_fetched = VK_FALSE;
+        std::int32_t ground_rings = 0;
+        VkBool32 plain_surface = VK_FALSE;
+        std::int32_t scene_pass = 0;
     } spec_value;
     spec_value.samples = static_cast<std::int32_t>(vk_.scene_samples());
     const VkSpecializationMapEntry spec_entries[] = {{0, offsetof(Spec, coverage), sizeof(VkBool32)},
                                                      {1, offsetof(Spec, samples), sizeof(std::int32_t)},
                                                      {2, offsetof(Spec, light_only), sizeof(VkBool32)},
-                                                     {3, offsetof(Spec, light_fetched), sizeof(VkBool32)}};
+                                                     {3, offsetof(Spec, light_fetched), sizeof(VkBool32)},
+                                                     {4, offsetof(Spec, ground_rings), sizeof(std::int32_t)},
+                                                     {5, offsetof(Spec, plain_surface), sizeof(VkBool32)},
+                                                     {6, offsetof(Spec, scene_pass), sizeof(std::int32_t)}};
     VkSpecializationInfo spec{static_cast<std::uint32_t>(std::size(spec_entries)), spec_entries, sizeof(Spec),
                               &spec_value};
     stages[1].pSpecializationInfo = &spec;
@@ -1148,9 +1192,9 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     info.pDynamicState = &ds;
     info.layout = layout_;
 
-    // `info`'s pipeline once more for ground that shows its detail layers.
+    // On a tile GPU the ordinary opaque pipeline already writes the ground's reactive mark.
     const auto make_ground_pipeline = [&](VkPipeline& pipeline, const char* name) {
-        if (!vk_.scene_motion()) return;
+        if (!vk_.scene_motion() || vk_.caps().tile_memory) return;
         VkPipelineColorBlendAttachmentState color{};
         color.colorWriteMask = kAllChannels;
         const SceneBlends marks = vk_.scene_blends(color, SceneOutput::MotionMark);
@@ -1161,10 +1205,10 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     };
 
     // With both light specializations off, the existing light pass build of zone.frag shades the full colour.
-    // It has no motion outputs and cannot change coverage. Keep the ordinary pipeline for all other draws.
+    // Its tile build also has a motion variant. Neither can change coverage.
     std::optional<PipelineShader> solid;
-    if (!vk_.scene_motion()) {
-        const auto path = shader_dir / "zone_light.frag.spv";
+    if (!vk_.scene_motion() || vk_.caps().tile_memory) {
+        const auto path = scene_shader(vk_, shader_dir, "zone_light.frag.spv");
         std::error_code error;
         if (std::filesystem::exists(path, error)) solid.emplace(d, path);
     }
@@ -1175,9 +1219,21 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
                       pipeline, "vkCreateGraphicsPipelines (solid colour)");
         stages[1].module = fs;
     };
+    // `info`'s pipeline and its solid build once more for the plain surfaces.
+    const bool plain = vk_.caps().tile_memory;
+    const auto plain_colour = [&](VkPipeline& pipeline, VkPipeline& without_discard) {
+        if (!plain) return;
+        spec_value.plain_surface = VK_TRUE;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "zone plain"),
+                 "vkCreateGraphicsPipelines (plain)");
+        solid_colour(without_discard);
+        spec_value.plain_surface = VK_FALSE;
+    };
 
     for (int pass = 0; pass < 3; ++pass) {
         spec_value.coverage = pass == 0 ? coverage : VK_FALSE;
+        spec_value.ground_rings = pass == 0 ? 1 : pass == 1 ? 2 : 0;
+        spec_value.scene_pass = pass;
         ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         dss.depthTestEnable = VK_TRUE;
@@ -1191,7 +1247,8 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
             ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
             ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             ba.colorBlendOp = VK_BLEND_OP_ADD;
-            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            // The alpha is the AO's share of the pixel under it: a cover of a leaves share x (1 - a).
+            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
             ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             ba.alphaBlendOp = VK_BLEND_OP_ADD;
         } else if (pass == 2) {
@@ -1199,13 +1256,15 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
             ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
             ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
             ba.colorBlendOp = VK_BLEND_OP_ADD;
-            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-            ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            // Additive draws take the share off by what they add (shaders/ao_share.glsl ao_added_cover).
+            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             ba.alphaBlendOp = VK_BLEND_OP_ADD;
         }
         // The opaque pass draws the zone's own motion (swaying plants, and the camera's exactly); the blended and
         // additive ones (water, glass, glows) the reactive mask.
-        const SceneBlends blends = vk_.scene_blends(ba, pass == 0 ? SceneOutput::Motion : SceneOutput::Reactive);
+        const SceneBlends blends = pass == 0 ? scene_opaque_blends(ba, vk_.scene_motion(), vk_.caps().tile_memory)
+                                             : vk_.scene_blends(ba, SceneOutput::Reactive);
         const VkPipelineColorBlendStateCreateInfo cb = blends.info();
 
         info.pDepthStencilState = &dss;
@@ -1215,8 +1274,24 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         if (pass == 0) {
             make_ground_pipeline(ground_pipeline_, "zone ground");
             solid_colour(opaque_solid_pipeline_);
+            plain_colour(plain_.opaque, plain_.solid);
+            continue;
+        }
+        // An overlay of the ground is part of it: the share under it stays, where a see-through draw lowers it.
+        if (std::any_of(draws_.begin(), draws_.end(), [pass](const Draw& draw) {
+                return blended_ground(draw) && static_cast<int>(draw.pass) == pass;
+            })) {
+            ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            const SceneBlends overlay = vk_.scene_blends(ba, SceneOutput::Reactive);
+            const VkPipelineColorBlendStateCreateInfo state = overlay.info();
+            info.pColorBlendState = &state;
+            vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &ground_blend_pipelines_[pass - 1],
+                                   "zone ground overlay"),
+                     "vkCreateGraphicsPipelines (ground overlay)");
         }
     }
+    spec_value.scene_pass = 0; // the pipelines below are the opaque pass's
 
     // The depth pre-pass uses the same vertex shader and matching alpha/sample-mask tests, writes depth and no
     // colour. Its shader is optional: an install without it draws the single pass.
@@ -1229,6 +1304,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     if (depth_prepass_built_) {
         // Both pipelines take the opaque pass's coverage, so an edge covers the same samples in each.
         spec_value.coverage = coverage;
+        spec_value.ground_rings = 1;
         ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineColorBlendAttachmentState ba{};
         // The depth-only pass writes nothing; the colour pass over it writes the opaque pass's motion.
@@ -1256,7 +1332,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         // The colour pass over it: the depth is already the nearest, so test equal and write none.
         stages[1].module = fs;
         ba.colorWriteMask = kAllChannels;
-        blends = vk_.scene_blends(ba, SceneOutput::Motion);
+        blends = scene_opaque_blends(ba, vk_.scene_motion(), vk_.caps().tile_memory);
         cb = blends.info();
         dss.depthWriteEnable = VK_FALSE;
         dss.depthCompareOp = VK_COMPARE_OP_EQUAL;
@@ -1264,6 +1340,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
                  "vkCreateGraphicsPipelines (equal)");
         make_ground_pipeline(ground_equal_pipeline_, "zone ground (equal)");
         solid_colour(opaque_solid_equal_pipeline_);
+        plain_colour(plain_.equal, plain_.solid_equal);
         if (light_pass_built())
             create_light_pipelines(shader_dir, info, spec_value.light_only, spec_value.light_fetched,
                                    [&] { make_ground_pipeline(ground_light_pipeline_, "zone ground (light read)"); });
@@ -1438,9 +1515,9 @@ void ZoneRenderer::prepare_reflection(const FrameInfo& frame, const glm::mat4& v
 }
 
 void ZoneRenderer::bind_geometry(VkCommandBuffer cmd) const {
-    const VkBuffer buffers[] = {vertex_buffer_.buffer, instance_buffer_.buffer};
-    const VkDeviceSize offsets[] = {0, 0};
-    vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+    const VkBuffer buffers[] = {vertex_buffer_.buffer, instance_buffer_.buffer, shade_vertex_buffer_.buffer};
+    const VkDeviceSize offsets[] = {0, 0, 0};
+    vkCmdBindVertexBuffers(cmd, 0, static_cast<std::uint32_t>(std::size(buffers)), buffers, offsets);
     vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
 }
 
@@ -1481,9 +1558,12 @@ std::uint64_t ZoneRenderer::begin_draw(const FrameInfo& frame, const glm::mat4& 
 }
 
 void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, std::uint32_t flags, std::uint64_t time_ms) {
+    bind_draw(cmd, d, zone_push(d, flags, time_ms, lod_scale_, relief_));
+}
+
+void ZoneRenderer::bind_draw(VkCommandBuffer cmd, const Draw& d, const PushConstants& pc) {
     vkCmdSetCullMode(cmd, d.two_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
     vkCmdSetFrontFace(cmd, d.front_ccw ? opposite(kEqFrontFace) : kEqFrontFace);
-    const PushConstants pc = zone_push(d, flags, time_ms, lod_scale_, relief_);
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 }
 
@@ -1500,7 +1580,9 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     // The equal pipeline only where draw_depth wrote this frame's depth (a caller that draws without it, the model
     // viewer, would otherwise test equal against an empty buffer and lose the world).
     // draw_depth decided for this frame: the pre-pass switched off since does not change the frame it drew.
-    const bool prepassed = depth_prepass_built_ && modern && depth_drawn_;
+    bool prepassed = depth_prepass_built_ && modern && depth_drawn_;
+    // draw_depth wrote only the cut-outs' depth: their colour comes last, below.
+    const bool cutouts_last = phase != ZonePhase::Translucent && std::exchange(cutouts_drawn_, false);
     // draw_light's light, read by the colour pass over it (its own set: light_shade_sets_).
     const bool light_read = prepassed && light_drawn_ && phase == ZonePhase::Opaque;
     if (phase != ZonePhase::Translucent) depth_drawn_ = light_drawn_ = false;
@@ -1514,22 +1596,37 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     const Frustum frustum = frustum_from(view_proj);
 
     const bool cut = isometric_cut();
-    const VkPipeline solid = prepassed ? opaque_solid_equal_pipeline_ : opaque_solid_pipeline_;
+    const bool allow_solid = !vk_.scene_motion() || vk_.draws_tile_part(tile_part::kSolidShaders);
+    const VkPipeline solid = allow_solid ? (prepassed ? opaque_solid_equal_pipeline_ : opaque_solid_pipeline_)
+                                         : VK_NULL_HANDLE;
+    const glm::vec4& weather = scene_.lighting.weather;
+    const bool plain = plain_.opaque && vk_.draws_tile_part(tile_part::kPlainSurfaces) &&
+                       !(weather.x > 0.0f || weather.y > 0.0f || weather.w > 0.0f);
     VkPipeline bound = VK_NULL_HANDLE;
     const auto bind = [&](const Draw& d) {
         const int pass = static_cast<int>(zone_pipeline_pass(d, modern));
         const bool opaque = modern && in_depth_prepass(d);
         const bool equal = prepassed && opaque, light = equal && light_read && in_light_pass(d);
+        const PushConstants pc =
+            zone_push(d, draw_flags(d, copies) | zone_ground_layers(d), time_ms, lod_scale_, relief_);
         VkPipeline pipeline = light ? opaque_light_pipeline_ : equal ? opaque_equal_pipeline_ : pipelines_[pass];
-        if (zone_ground_layers(d) != 0u && ground_pipeline_)
+        if (zone_ground_layers(d) != 0u && ground_pipeline_) {
             pipeline = light ? ground_light_pipeline_ : equal ? ground_equal_pipeline_ : ground_pipeline_;
-        else if (opaque && !light && solid && depth_is_solid(d.alpha_ref, d.lod.banded(), cut))
-            pipeline = solid;
+        } else if (opaque && !light) {
+            const bool solid_draw = solid && depth_is_solid(d.alpha_ref, d.lod.banded(), cut);
+            if (plain && zone_plain_surface(pc))
+                pipeline = solid_draw ? (equal ? plain_.solid_equal : plain_.solid) : equal ? plain_.equal : plain_.opaque;
+            else if (solid_draw)
+                pipeline = solid;
+        }
+        // Never the opaque pass. Modern water is no part of the ground: it takes the see-through pipeline above, and so
+        // `pass` here is the draw's own, which its overlay pipeline was made for.
+        if (blended_ground(d) && !zone_modern_water(d, modern)) pipeline = ground_blend_pipelines_[pass - 1];
         if (pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
         }
-        bind_draw(cmd, d, draw_flags(d, copies) | zone_ground_layers(d), time_ms);
+        bind_draw(cmd, d, pc);
     };
     const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
     // A detail layer past its reach has alpha 0 at every vertex (zone.vert): not drawn. The eye and the fog are
@@ -1538,6 +1635,7 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
     const auto detail_seen = [&](const Chunk& c) { return seen(c) && detail_shows(c.detail, eye, scene_.fog.y); };
     const auto ordinary_draw = [&](const Draw& d) {
         if ((d.distant || d.land_trees) && !show_distant_) return;
+        if (cutouts_last && in_prepass_round(d, false, cut)) return;
         if (prepassed && visibility_ && visibility_frame_ == vk_.frames_begun() && in_depth_prepass(d)) {
             if (d.wrote_depth) {
                 bind(d);
@@ -1570,6 +1668,11 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
                         drawn_.triangles += run.triangles();
                         ++drawn_.calls;
                     });
+    if (!cutouts_last) return;
+    prepassed = true;
+    for (const Draw* d : order)
+        if (in_prepass_round(*d, false, cut))
+            draw_chunks(cmd, *d, Counted::Scene, seen, [&] { bind(*d); }, kSceneLod);
 }
 
 void ZoneRenderer::draw_translucent_part(const FrameInfo& frame, const glm::mat4& view_proj,
@@ -1699,6 +1802,7 @@ void ZoneRenderer::cull_opaque(const FrameInfo& frame) {
     const core::profile::Zone zone("zone visibility");
     if (!visibility_ || !depth_drawn_ || vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT) return;
     vk_.after_zone_depth(frame, [&](VkDescriptorImageInfo depth) {
+        if (frame.split_stats) frame.split_stats->mark(SceneSplits::Visibility);
         const unsigned flags = (show_distant_ ? 0u : 1u) | (hide_flames_ ? 2u : 0u);
         const auto last = visibility_->dispatch(frame, depth, scene_.view_proj, lod_eye_, lod_scale_, flags,
                                                 depth_load_.triangles, vk_.frames_begun(), cell_levels_,
@@ -1768,6 +1872,7 @@ void ZoneRenderer::capture_depth_tiles(const FrameInfo& frame, const glm::mat4& 
     if (!tiles_pass_) return;
     const auto reduce = [&](VkDescriptorImageInfo depth) { tiles_pass_->record(frame, depth, view_proj); };
     if (!vk_.after_zone_depth(frame, reduce)) still_.collected(false);
+    else if (frame.split_stats) frame.split_stats->mark(SceneSplits::StationaryDepth);
 }
 
 const DepthTiles* ZoneRenderer::still_depth() const {
@@ -1816,12 +1921,44 @@ bool ZoneRenderer::in_prepass_round(const Draw& d, bool solid, bool cut) const {
 void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj, const glm::vec3& camera_pos,
                               const game::ViewDistance& view, double time_seconds) {
     // The modern lighting's: the classic one has no per-pixel shading to save.
-    if (!prepass_draws(depth_prepass_on_, depth_prepass_built_, modern_lighting()) || draws_.empty()) return;
+    const bool only_cutouts = cutout_prepass();
+    if (!(only_cutouts || full_prepass()) || draws_.empty()) return;
     const core::profile::Zone zone("zone depth prepass");
     VkCommandBuffer cmd = frame.cmd;
     const std::uint64_t time_ms = begin_draw(frame, view_proj, camera_pos, view, time_seconds);
     const Frustum frustum = frustum_from(view_proj);
     const bool cut = isometric_cut();
+    // The cut-outs nearest first (zone_band_runs), where drawing them is what the GPU waits for: gathered by draw, then
+    // drawn band by band.
+    const bool near_first = vk_.draws_tile_part(tile_part::kNearCutouts);
+    for (auto& band : cutout_runs_) band.clear();
+    const auto draw_bands = [&](Counted counted) {
+        const Draw* bound = nullptr;
+        for (const auto& band : cutout_runs_)
+            for (const auto& [d, run] : band) {
+                if (!bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
+                if (d != bound) bind_draw(cmd, *d, kDepthOnlyFlags, time_ms);
+                bound = d;
+                vkCmdDrawIndexed(cmd, run.index_count, run.instance_count, run.first_index, 0, run.instance);
+                if (counted == Counted::Depth) depth_sum_ += run.triangles();
+            }
+    };
+    ZoneLod shown = lod();
+    shown.ground_levels = cell_levels_;
+    if (only_cutouts) {
+        const auto seen = [&](const Chunk& c) { return box_in_frustum(frustum, Box{c.box_min, c.box_max}); };
+        if (!near_first) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_pipeline_);
+        for (const auto& d : draws_) {
+            if (!in_prepass_round(d, false, cut)) continue;
+            if (near_first)
+                zone_band_runs(d, chunks_, shown, kSceneLod, camera_pos, seen, cutout_runs_);
+            else
+                draw_chunks(cmd, d, Counted::None, seen, [&] { bind_draw(cmd, d, kDepthOnlyFlags, time_ms); }, kSceneLod);
+        }
+        draw_bands(Counted::None);
+        cutouts_drawn_ = true;
+        return;
+    }
     depth_sum_ = 0;
     early_ = start_early(frame);
     late_pending_ = false;
@@ -1848,6 +1985,15 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
                 d.wrote_depth = d.skipped = late_pending_ = true;
                 return false;
             };
+            if (near_first && !solid) {
+                const auto any = [&](const Chunk& c) {
+                    const bool drawn = seen(c);
+                    if (drawn && c.index_count != 0) d.wrote_depth = true;
+                    return drawn;
+                };
+                zone_band_runs(d, chunks_, shown, kSceneLod, camera_pos, any, cutout_runs_);
+                continue;
+            }
             draw_chunks(cmd, d, Counted::Depth, seen, [&] {
                 if (!bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                 bound = true;
@@ -1858,6 +2004,7 @@ void ZoneRenderer::draw_depth(const FrameInfo& frame, const glm::mat4& view_proj
     };
     draw_pass(true, depth_solid_pipeline_);
     draw_pass(false, depth_pipeline_);
+    draw_bands(Counted::Depth);
     depth_load_ = {depth_sum_, std::uint64_t{frame.extent.width} * frame.extent.height};
     depth_drawn_ = true;
 }
@@ -1898,8 +2045,18 @@ void ZoneRenderer::draw_depth_late(const FrameInfo& frame, const glm::mat4& view
     draw_pass(false, depth_pipeline_);
 }
 
-void ZoneRenderer::share_light_grid(FrameInfo& frame) {
+void ZoneRenderer::share_light_grid(FrameInfo& frame, [[maybe_unused]] const glm::mat4* scene_view) {
     update_light_grid(frame.frame_slot);
+#ifdef HAILSTONE_METAL_MODULE
+    // Same lifetime and flush as the per-slot shadow entries. Isolated actor previews
+    // use the original light loop. Upload once before any draw using the shared grid.
+    static const bool masks_enabled = !core::env("METAL_NO_LIGHT_MASKS");
+    const auto entries = light_buffers_.mapped[frame.frame_slot];
+    metal::LightMasks masks;
+    if (masks_enabled && (!scene_view || !masks.screen(scene_.lighting, *scene_view, {frame.extent.width, frame.extent.height})))
+        masks.build(scene_.lighting);
+    std::memcpy(entries.data() + entries.size(), &masks, masks.bytes());
+#endif
     write_lamp_shadows(frame.frame_slot);
     // The lamp constants read this frame's scene block (its lights and vision.w, as the characters' and objects'
     // lighting has them) even when the zone has nothing to draw, so no begin_draw writes it.
@@ -1941,6 +2098,9 @@ void ZoneRenderer::create_lamp_shadows(ZoneLightBuffers& buffers, std::size_t li
     for (std::size_t i = 0; i < buffers.shadows.size(); ++i) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = count * sizeof(std::int32_t);
+#ifdef HAILSTONE_METAL_MODULE
+        bi.size += sizeof(metal::LightMasks);
+#endif
         bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         VmaAllocationCreateInfo ai{};
         ai.usage = VMA_MEMORY_USAGE_AUTO;
@@ -1952,6 +2112,9 @@ void ZoneRenderer::create_lamp_shadows(ZoneLightBuffers& buffers, std::size_t li
         buffers.shadows[i].size = bi.size;
         buffers.mapped[i] = std::span(static_cast<std::int32_t*>(info.pMappedData), count);
         std::fill(buffers.mapped[i].begin(), buffers.mapped[i].end(), kNoLampShadow);
+#ifdef HAILSTONE_METAL_MODULE
+        static_cast<std::int32_t*>(info.pMappedData)[count] = 0;
+#endif
         vk_check(vmaFlushAllocation(vk_.allocator(), buffers.shadows[i].allocation, 0, VK_WHOLE_SIZE),
                  "flush zone lamp shadows");
     }
@@ -2185,15 +2348,17 @@ void ZoneRenderer::draw_shadow(const FrameInfo& frame, std::uint32_t cascade) {
             vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                                &pc);
         }, LodPick{}, cascade < kShadowCascades);
-    for (const auto& d : draws_) {
-        if (!zone_shadow_draw(d, cascade)) continue;
-        draw_chunks(cmd, d, Counted::Shadow, seen, [&] {
-            bind(shadow_is_solid(d.alpha_ref));
-            const PushConstants pc = zone_shadow_push(&d, cascade, shadow_texture_ms_);
-            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
-                               &pc);
-        }, zone_shadow_lod(cascade), cascade < kShadowCascades);
-    }
+    // Then the other solid ones (trunks), and the cut-outs last: a leaf behind a trunk or the ground is not shaded.
+    for (const bool solid : {true, false})
+        for (const auto& d : draws_) {
+            if (shadow_is_solid(d.alpha_ref) != solid || !zone_shadow_draw(d, cascade)) continue;
+            draw_chunks(cmd, d, Counted::Shadow, seen, [&] {
+                bind(solid);
+                const PushConstants pc = zone_shadow_push(&d, cascade, shadow_texture_ms_);
+                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                   sizeof(pc), &pc);
+            }, zone_shadow_lod(cascade), cascade < kShadowCascades);
+        }
 }
 
 void ZoneRenderer::point_reach(const glm::vec3& light, float radius, PointReach& out, bool cached) const {
@@ -2217,7 +2382,9 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& li
     animate_instances(frame.frame_slot);
     VkCommandBuffer cmd = frame.cmd;
     bind_geometry(cmd);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, point_shadow_pipeline_);
+    const std::int32_t layer = vk_.point_shadow_layer();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      layer >= 0 ? point_shadow_layer_pipeline_ : point_shadow_pipeline_);
     const VkDescriptorSet sets[] = {texture_sets_[frame.frame_slot], scene_sets_[frame.frame_slot]};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     // The chunks in the light's reach on this face's side of it (render/zone_draw_plan.h zone_point_face_runs), the
@@ -2229,7 +2396,8 @@ void ZoneRenderer::draw_point_shadow(const FrameInfo& frame, const glm::vec3& li
         [&](std::uint32_t draw, const ZoneRun& run) {
             if (!any_pushed || pushed != draw) {
                 const PushConstants pc = zone_point_shadow_push(draw == kZoneSolidDraw ? nullptr : &draws_[draw], face,
-                                                                light, radius, shadow_texture_ms_);
+                                                                light, radius, shadow_texture_ms_,
+                                                                static_cast<std::uint32_t>(std::max(layer, 0)));
                 vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                    sizeof(pc), &pc);
                 pushed = draw;
@@ -2254,18 +2422,18 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
-    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZoneGpuVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+    const VkVertexInputBindingDescription vb[] = {{0, sizeof(ZonePlaceVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                                   {1, sizeof(GpuInstance), VK_VERTEX_INPUT_RATE_INSTANCE}};
     // The light cubes track authored motions but keep the plants at rest (omit the last attribute).
     VkVertexInputAttributeDescription attrs[] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZoneGpuVertex, position)},
-        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZoneGpuVertex, uv)},
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ZonePlaceVertex, position)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ZonePlaceVertex, uv)},
         {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row)},
         {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + sizeof(glm::vec4)},
         {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, row) + 2 * sizeof(glm::vec4)},
         // An animated part's first motion and its vertex's node (zone_motion.glsl).
         {12, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row) + sizeof(glm::vec4)},
-        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZoneGpuVertex, light_or_sway)},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ZonePlaceVertex, light_or_sway)},
         {11, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GpuInstance, normal_row)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -2312,7 +2480,14 @@ void ZoneRenderer::create_shadow_pipeline(const std::filesystem::path& shader_di
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, point ? &point_shadow_pipeline_ : &shadow_pipeline_, "zone shadow"),
              "vkCreateGraphicsPipelines (zone shadow)");
     // The casters' cubes keep one pipeline: their pixel shader writes the depth itself.
-    if (point) return;
+    if (point) {
+        if (!vk_.layered_point_shadows()) return;
+        PipelineShader layered(d, shader_dir / "zone_point_shadow_layer.vert.spv");
+        stages[0].module = layered;
+        vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &point_shadow_layer_pipeline_, "zone shadow (layered)"),
+                 "vkCreateGraphicsPipelines (zone shadow, layered)");
+        return;
+    }
     // shadow_is_solid: the same state without the pixel shader, so the card writes depth without launching one.
     info.stageCount = 1;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &shadow_solid_pipeline_, "zone shadow (solid)"),

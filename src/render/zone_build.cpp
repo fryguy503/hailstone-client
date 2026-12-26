@@ -370,7 +370,7 @@ bool has_mpl_triple(const assets::Mesh& mesh, const assets::Material& m) {
 } // namespace
 
 bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptions& options, std::uint32_t max_images,
-                ZoneStreamLimits limits, bool drop_empty_leaves) {
+                ZoneStreamLimits limits, bool drop_empty_leaves, std::uint32_t refine_above) {
     zone_build_mark("prepare start", prep.started);
     core::profile::Steps steps;
     steps.next("zone meshes");
@@ -2360,7 +2360,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     if (!prep.ground_cells.empty()) log::debug("smoothed ground levels: {} blocks", prep.ground_cells.size());
 
     steps.next("light grid");
-    build_zone_light_grid(prep, zone, options.light_shadow_keys);
+    build_zone_light_grid(prep, zone, options.light_shadow_keys, refine_above);
     steps.next("zone vertices");
     // Remap once, including the copied indices of the merged shadow casters.
     if (cancelled()) return false;
@@ -2374,11 +2374,11 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     return true;
 }
 
-void build_zone_light_grid(ZoneBuild& prep, const assets::Zone& zone, bool shadow_keys) {
+void build_zone_light_grid(ZoneBuild& prep, const assets::Zone& zone, bool shadow_keys, std::uint32_t refine_above) {
     // The light grid: a header (origin, 1 / cell; width, height, light count) and the lights, then the cells and
     // their light numbers. Each buffer holds at least one element, for a zone without lights.
     auto& grid = prep.particle_lamps.grid;
-    grid = build_light_grid(zone.lights);
+    grid = build_light_grid(zone.lights, 64.0f, kMaxLightsPerCell, true, refine_above);
     prep.particle_lamps.lights = zone.lights;
     // Their colours at the next set_strength, even at the strength they had: a rebuild for changed lights
     // (PortableZone::refresh_lights) keeps the old grid's, which would light by the old list.

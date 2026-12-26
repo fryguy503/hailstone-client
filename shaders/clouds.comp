@@ -12,7 +12,8 @@
 // "Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite") with the light scattered more than once
 // approximated by octaves of a dimmer, wider lobe (Wrenninge et al., "Oz: The Great and Volumetric", 2013).
 //
-// Only the tiles of the image where sky shows are marched (shaders/cloud_mask.comp): the others are left as they were.
+// Only the tiles of the image where sky shows are marched (shaders/cloud_mask.comp): the others are left as they were,
+// or, where the last frame's depth told them apart, carried over and marched a quarter as often.
 
 #ifdef HAILSTONE_OPENGL
 // The OpenGL module has no compute shaders or storage buffers: it draws each image whole, one pixel a call, the shade
@@ -20,9 +21,8 @@
 #define HAILSTONE_NO_CLOUD_MASK
 layout(location = 0) out vec4 o_color;
 #else
-layout(local_size_x = 8, local_size_y = 8) in; // one group a mask tile (kCloudTileSide)
-#endif
-#ifndef HAILSTONE_NO_CLOUD_MASK // a renderer that marches the whole image (cmake/D3D12Shaders.cmake)
+layout(local_size_x = 128) in; // kCloudGroupWidth x kCloudGroupHeight; no more than every Vulkan GPU takes
+// Without the mask (HAILSTONE_NO_CLOUD_MASK) a renderer marches the whole image (cmake/D3D12Shaders.cmake).
 #include "cloud_mask.glsl"
 #endif
 
@@ -45,7 +45,7 @@ layout(binding = 5) uniform Clouds {
     ivec4 extent;           // xy: this image's size
 } u;
 #ifndef HAILSTONE_NO_CLOUD_MASK
-// The tiles with sky, of this frame and of the last (all of them where there was no depth to judge by).
+// The tiles' bits (cloud_mask.glsl), of this frame and of the last (both set where there was no depth to judge by).
 layout(std430, binding = 7) readonly buffer Mask { uint tiles[]; } u_mask;
 layout(std430, binding = 8) readonly buffer LastMask { uint tiles[]; } u_last_mask;
 #endif
@@ -186,7 +186,7 @@ bool in_last_clouds(vec2 uv) {
     ivec4 t = cloud_history_tiles(uv, u.extent.xy);
     int row = cloud_tiles(u.extent.xy).x;
     return (u_last_mask.tiles[t.y * row + t.x] & u_last_mask.tiles[t.y * row + t.z] &
-            u_last_mask.tiles[t.w * row + t.x] & u_last_mask.tiles[t.w * row + t.z]) != 0u;
+            u_last_mask.tiles[t.w * row + t.x] & u_last_mask.tiles[t.w * row + t.z] & uint(kCloudTileKept)) != 0u;
 }
 #endif
 
@@ -214,11 +214,15 @@ float shade_at(ivec2 px) {
     return exp(-depth * kExtinction);
 }
 
-vec4 cloud_at(ivec2 px) {
+// The clouds at a texel; `hidden`: the world stood in front of it in the last frame.
+vec4 cloud_at(ivec2 px, bool hidden) {
     vec2 uv = (vec2(px) + 0.5) / vec2(u.extent.xy);
     vec3 dir = direction(uv * 2.0 - 1.0);
 
     bool fresh = ((px.x & 1) + 2 * (px.y & 1)) == int(u.wind.z);
+#ifndef HAILSTONE_NO_CLOUD_MASK
+    if (hidden) fresh = fresh && cloud_hidden_turn(px, int(u.params.w));
+#endif
     vec4 history = vec4(0.0, 0.0, 0.0, 1.0);
     bool have = false;
     if (u.wind.w < 0.5) {
@@ -241,8 +245,9 @@ vec4 cloud_at(ivec2 px) {
     } else {
         vec4 now = march(dir, px);
         // A fresh march is blended with what was there (a fifth of it new): its start's jitter averages out over
-        // the frames, about a second of them at 60 a second, each pixel marched every fourth.
-        result = have ? mix(history, now, 0.2) : now;
+        // the frames, about a second of them at 60 a second, each pixel marched every fourth. Marched a quarter as
+        // often, it takes as much of the new as four marches would have (1 - 0.8^4), so both follow the wind alike.
+        result = have ? mix(history, now, hidden ? 0.59 : 0.2) : now;
     }
     return result;
 }
@@ -252,17 +257,21 @@ void main() {
 #ifdef HAILSTONE_CLOUD_SHADE_IMAGE
     o_color = vec4(shade_at(ivec2(gl_FragCoord.xy)));
 #else
-    o_color = cloud_at(ivec2(gl_FragCoord.xy));
+    o_color = cloud_at(ivec2(gl_FragCoord.xy), false);
 #endif
 }
 #else
 void main() {
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 px = cloud_group_texel(ivec2(gl_WorkGroupID.xy), int(gl_LocalInvocationIndex), int(u.wind.z));
     if (all(lessThan(px, ivec2(u.extent.z)))) imageStore(u_shade, px, vec4(shade_at(px)));
     if (any(greaterThanEqual(px, u.extent.xy))) return;
+    bool hidden = false;
 #ifndef HAILSTONE_NO_CLOUD_MASK
-    if (u_mask.tiles[int(gl_WorkGroupID.y) * cloud_tiles(u.extent.xy).x + int(gl_WorkGroupID.x)] == 0u) return;
+    ivec2 tile = px / kCloudTileSide;
+    int bits = int(u_mask.tiles[tile.y * cloud_tiles(u.extent.xy).x + tile.x]);
+    if (bits == 0) return;
+    hidden = (bits & kCloudTileSky) == 0;
 #endif
-    imageStore(u_out, px, cloud_at(px));
+    imageStore(u_out, px, cloud_at(px, hidden));
 }
 #endif

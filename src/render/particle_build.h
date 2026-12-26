@@ -15,6 +15,7 @@
 
 #include "render/particle_geometry.h"
 #include "render/rhi.h"
+#include "render/spell_fill.h"
 
 namespace hailstone::game { class ParticleSystem; }
 
@@ -115,6 +116,7 @@ struct ParticleStreamScene {
     const ParticleLampGrid* lamps = nullptr; // the zone's lamps (ParticleLight), when it has them
     // Added to every vertex's slot: where the owner's textures begin in the table the stream is drawn with.
     std::uint32_t texture_base = 0;
+    SpellFill spell_fill;
 };
 
 class ParticleStreamBuilder {
@@ -150,7 +152,14 @@ private:
     std::vector<std::uint32_t> emitter_quads_, emitter_firsts_;
     std::vector<const ParticleDefinitionLook*> looks_;
     std::vector<std::int8_t> lit_by_definition_;
+    SpellFillBudget spell_budget_;
+    std::vector<float> emitter_fill_;
 };
+
+// Whether any particle shows in the modern stream (ParticleStreamBuilder::build's own test); `hidden` as
+// ParticleStreamScene's.
+bool particles_in_view(const game::ParticleSystem& particles, const glm::mat4& view_proj,
+                       std::span<const std::uint8_t> hidden = {});
 
 inline constexpr std::uint32_t kFirstParticleVertices = rhi::Particles::kFirstVertices;
 // What a buffer of `capacity` vertices grows to for `needed`: itself when it is enough, else doubled from

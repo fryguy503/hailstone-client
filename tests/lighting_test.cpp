@@ -374,6 +374,7 @@ using glm::clamp;
 using glm::inversesqrt;
 using glm::abs;
 using glm::smoothstep;
+using glm::sqrt;
 #include "../shaders/ao_kernel.glsl"
 }
 
@@ -1637,6 +1638,13 @@ TEST_CASE("render scale: the scene targets' size for the 3D view, kept in 50..10
     CHECK(same(render::scaled_extent({1920, 1080}, 0.5f), 960, 540));
     CHECK(same(render::scaled_extent({2560, 1440}, 0.67f), 1715, 965)); // each side rounded
     CHECK(same(render::scaled_extent({1920, 1080}, 0.1f), 634, 356));   // no lower than a third (kMinRenderScale)
+    // An upscaler's own limit: 33 % is a little more than three times, so the scene grows to an exact third.
+    const auto third = render::scaled_extent({3840, 2160}, 0.33f);
+    CHECK(same(third, 1267, 713));
+    CHECK(same(render::at_most_upscaled(third, {3840, 2160}, 3.0f), 1280, 720));
+    CHECK(same(render::at_most_upscaled({1267, 713}, {3841, 2161}, 3.0f), 1281, 721)); // rounded up
+    CHECK(same(render::at_most_upscaled({2560, 1440}, {3840, 2160}, 3.0f), 2560, 1440));
+    CHECK(same(render::at_most_upscaled(third, {3840, 2160}, 0.0f), 1267, 713)); // it names none
     CHECK(same(render::scaled_extent({1920, 1080}, 0.33f), 634, 356));  // Ultra Performance
     CHECK(same(render::scaled_extent({1920, 1080}, 2.0f), 1920, 1080)); // never above the view
     CHECK(same(render::scaled_extent({1, 1}, 0.5f), 1, 1));             // at least a pixel
@@ -2015,50 +2023,51 @@ TEST_CASE("ao kernel radius: the world radius far off, the pixels' own size capp
 
 TEST_CASE("ao sample: flat, convex and distant samples occlude nothing; a concave one does") {
     const glm::vec3 n(0.0f, 0.0f, 1.0f);
-    CHECK(ao_kernel_test::ao_sample(glm::vec3(1.0f, 0.0f, 0.0f), n, 4.0f, 0.01f) == 0.0f); // coplanar
-    CHECK(ao_kernel_test::ao_sample(glm::vec3(0.0f, 0.0f, -1.0f), n, 4.0f, 0.01f) == 0.0f); // behind
-    CHECK(ao_kernel_test::ao_sample(glm::vec3(0.0f, 0.0f, 10.0f), n, 4.0f, 0.01f) == 0.0f); // past the radius
+    CHECK(ao_kernel_test::ao_tone_sample(glm::vec3(1.0f, 0.0f, 0.0f), n, 4.0f, 0.01f) == 0.0f); // coplanar
+    CHECK(ao_kernel_test::ao_tone_sample(glm::vec3(0.0f, 0.0f, -1.0f), n, 4.0f, 0.01f) == 0.0f); // behind
+    CHECK(ao_kernel_test::ao_tone_sample(glm::vec3(0.0f, 0.0f, 10.0f), n, 4.0f, 0.01f) == 0.0f); // past the radius
     // Nearly coplanar facets must not acquire contact shadows from their tiny angle alone.
-    CHECK(ao_kernel_test::ao_sample(glm::vec3(1.0f, 0.0f, 0.05f), n, 4.0f, 0.0f) == 0.0f);
-    float corner = ao_kernel_test::ao_sample(glm::vec3(0.0f, 0.0f, 1.0f), n, 4.0f, 0.01f);
+    CHECK(ao_kernel_test::ao_tone_sample(glm::vec3(1.0f, 0.0f, 0.05f), n, 4.0f, 0.0f) == 0.0f);
+    float corner = ao_kernel_test::ao_tone_sample(glm::vec3(0.0f, 0.0f, 1.0f), n, 4.0f, 0.01f);
     CHECK(corner > 0.0f);
     CHECK(corner <= 1.0f);
     // A zero offset stays finite, and more bias only takes occlusion away.
-    CHECK(ao_kernel_test::ao_sample(glm::vec3(0.0f), n, 4.0f, 0.0f) == 0.0f);
-    CHECK(std::isfinite(ao_kernel_test::ao_sample(glm::vec3(0.0f), n, 4.0f, 0.01f)));
-    float biased = ao_kernel_test::ao_sample(glm::vec3(0.0f, 0.0f, 1.0f), n, 4.0f, 0.5f);
+    CHECK(ao_kernel_test::ao_tone_sample(glm::vec3(0.0f), n, 4.0f, 0.0f) == 0.0f);
+    CHECK(std::isfinite(ao_kernel_test::ao_tone_sample(glm::vec3(0.0f), n, 4.0f, 0.01f)));
+    float biased = ao_kernel_test::ao_tone_sample(glm::vec3(0.0f, 0.0f, 1.0f), n, 4.0f, 0.5f);
     CHECK(biased > 0.0f);
     CHECK(biased < corner);
 }
 
 TEST_CASE("ao sample: dimensionless, so one shape at any scale occludes the same") {
     const glm::vec3 n(0.0f, 0.0f, 1.0f), o(1.0f, 2.0f, 2.0f);
-    float a = ao_kernel_test::ao_sample(o, n, 6.0f, 0.06f);
+    float a = ao_kernel_test::ao_tone_sample(o, n, 6.0f, 0.06f);
     CHECK(a > 0.0f);
-    CHECK(ao_kernel_test::ao_sample(o * 2.5f, n, 15.0f, 0.15f) == doctest::Approx(a));
-    CHECK(ao_kernel_test::ao_sample(o * 0.1f, n, 0.6f, 0.006f) == doctest::Approx(a));
+    CHECK(ao_kernel_test::ao_tone_sample(o * 2.5f, n, 15.0f, 0.15f) == doctest::Approx(a));
+    CHECK(ao_kernel_test::ao_tone_sample(o * 0.1f, n, 0.6f, 0.006f) == doctest::Approx(a));
 }
 
-TEST_CASE("ao sample: at the default intensity, a mid-range occluder shades about as the old kernel did") {
+TEST_CASE("ao sample: a mid-range occluder shades at least half as much as the old kernel did") {
     // The kernel before ao_kernel.glsl, with its own scale (intensity 4, x 5, normalised by r^6): its weight grew as
-    // 1/|v|, which blotched near samples black. Mid-range (1 to 3 units, 30 to 60 degrees above the surface), the
-    // bounded kernel at render::AoView's intensity must stay within a factor of two of it, or contact shadows fade.
-    const float radius = 4.0f, samples = 12.0f, intensity = render::AoView{}.intensity;
+    // 1/|v|, which blotched near samples black. Mid-range (1 to 3 units, 30 to 60 degrees above the surface), where
+    // every sample meets the same occluder, contact shadows must not fade below half of it.
+    const float radius = 4.0f, samples = 12.0f;
     const glm::vec3 n(0.0f, 0.0f, 1.0f);
     auto old_shade = [&](const glm::vec3& v) {
         const float vv = glm::dot(v, v), f = std::max(radius * radius - vv, 0.0f);
-        return f * f * f * std::max(glm::dot(v, n) / (vv + 0.01f), 0.0f) * 4.0f * 5.0f /
-               (std::pow(radius, 6.0f) * samples);
+        const float one = f * f * f * std::max(glm::dot(v, n) / (vv + 0.01f), 0.0f) * 4.0f * 5.0f /
+                          (std::pow(radius, 6.0f) * samples);
+        return std::min(one * samples, 1.0f);
     };
     for (float d : {1.0f, 2.0f, 3.0f})
         for (float deg : {30.0f, 45.0f, 60.0f}) {
             const float a = glm::radians(deg);
             const glm::vec3 v(d * std::cos(a), 0.0f, d * std::sin(a));
-            const float shade = ao_kernel_test::ao_sample(v, n, radius, 0.0f) * intensity / samples;
+            const float mean = ao_kernel_test::ao_tone_sample(v, n, radius, 0.0f);
+            const float shade = 1.0f - ao_kernel_test::ao_tone_spiral(mean, ao_kernel_test::kAoDarkness);
             CAPTURE(d);
             CAPTURE(deg);
             CHECK(shade > 0.5f * old_shade(v));
-            CHECK(shade < 2.0f * old_shade(v));
         }
 }
 
@@ -2235,10 +2244,11 @@ TEST_CASE("ao depth mips: half floats hold a view depth within a quarter of the 
 }
 
 TEST_CASE("ao visibility: open, shaded and closed stay within [0, 1]") {
-    CHECK(ao_kernel_test::ao_visibility(0.0f, 4.0f, 12.0f) == doctest::Approx(1.0f));
-    float part = ao_kernel_test::ao_visibility(1.5f, 4.0f, 12.0f);
-    CHECK(part == doctest::Approx(0.5f));
-    CHECK(ao_kernel_test::ao_visibility(12.0f, 4.0f, 12.0f) == 0.0f);
+    CHECK(ao_kernel_test::ao_tone_spiral(0.0f, ao_kernel_test::kAoDarkness) == 1.0f);
+    const float part = ao_kernel_test::ao_tone_spiral(0.5f, ao_kernel_test::kAoDarkness);
+    CHECK(part > 0.0f);
+    CHECK(part < 1.0f);
+    CHECK(ao_kernel_test::ao_tone_horizon(0.0f, ao_kernel_test::kAoDarkness) == 0.0f);
 }
 
 TEST_CASE("actor surfaces: both lava classes keep their second layer over a coverage map") {

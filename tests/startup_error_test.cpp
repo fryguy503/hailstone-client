@@ -110,6 +110,19 @@ TEST_CASE("startup_error_text: headline, advice, the error and the log") {
     CHECK_FALSE(contains(other, "The log has more"));
 }
 
+TEST_CASE("startup_error_text: a Mac's graphics driver comes with macOS, not from a graphics card's maker") {
+    const std::string refused = "recovery ObjectRenderer: vkCreateGraphicsPipelines (objects) failed: VkResult -3";
+    const std::string mac = app::startup_error_text(refused, "hailstone.log", {}, true);
+    CHECK(mac.rfind("The graphics driver reported an error.", 0) == 0);
+    CHECK(contains(mac, "Please report it with the log named below."));
+    CHECK(contains(mac, "part of macOS"));
+    CHECK_FALSE(contains(mac, "NVIDIA"));
+    CHECK_FALSE(contains(mac, "Linux"));
+    const std::string other = app::startup_error_text(refused, "hailstone.log", {}, false);
+    CHECK(contains(other, "NVIDIA, AMD or Intel"));
+    CHECK_FALSE(contains(other, "macOS"));
+}
+
 TEST_CASE("Startup errors: mention loaded overlays only for Vulkan failures") {
     CHECK(contains(app::startup_error_text("vkCreateInstance failed", {}, "Discord"), "Discord"));
     CHECK(contains(app::startup_error_text("VkResult -4", {}, "Discord"), "Discord"));

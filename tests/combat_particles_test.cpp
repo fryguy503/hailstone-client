@@ -1045,6 +1045,67 @@ TEST_CASE("Spell landing packets use the source actor and its level for impact-s
     CHECK(particles.simulation().emitters().empty());
 }
 
+TEST_CASE("Spell impact emitters keep whether their caster was the player's own pet") {
+    using namespace net;
+    using namespace test;
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(spell_line(600)) == 1);
+    rig.conn.set_spell_table_for_test(table);
+    auto& world = rig.conn.world_for_test();
+    const std::uint32_t me = world.player_id;
+    auto add = [&](std::uint32_t id, const std::string& name, std::uint32_t owner) -> game::Spawn& {
+        game::Spawn& s = world.spawns[id];
+        s.id = id;
+        s.name = name;
+        s.is_npc = true;
+        s.level = 50;
+        s.position = {50, 60, 7};
+        s.pet_owner_id = owner;
+        return s;
+    };
+    add(333, "OwnPet", me);
+    add(335, "OtherPet", 999);
+    add(334, "FixtureTarget", 0);
+    assets::SpellEffect effect;
+    effect.stages[2].slots[0] = {1, 0, 1, 8}; // on the caster
+    effect.stages[2].slots[1] = {1, 0, 3, 8}; // on the struck spawn
+    app::SpellParticles particles({assets::EmitterDefinition{}, dot()}, {assets::SpellEffect{}, effect});
+    auto cue_for = [&](std::uint32_t source) {
+        net::SpellEffectCue cue;
+        cue.stage = 2;
+        cue.caster = source;
+        cue.source = source;
+        cue.target = 334;
+        cue.spell = 600;
+        cue.duration_ms = 1000;
+        return cue;
+    };
+
+    auto own = cue_for(333);
+    particles.update(rig.conn, std::span(&own, 1), {}, nullptr, 0.01f);
+    const auto& marked = particles.simulation().emitters();
+    REQUIRE(marked.size() == 2);
+    for (const auto& e : marked) CHECK(e.own_pet);
+
+    // The pet leaves the zone: the emitter on it stops; the one on the struck spawn keeps its mark.
+    world.spawns.erase(333);
+    particles.update(rig.conn, {}, {}, nullptr, 0.01f);
+    const auto& left = particles.simulation().emitters();
+    REQUIRE(left.size() == 1);
+    CHECK(left[0].actor == 334);
+    CHECK(left[0].own_pet);
+
+    // Another player's pet: its effect is not marked.
+    particles.clear();
+    auto other = cue_for(335);
+    particles.update(rig.conn, std::span(&other, 1), {}, nullptr, 0.01f);
+    const auto& unmarked = particles.simulation().emitters();
+    REQUIRE(unmarked.size() == 2);
+    for (const auto& e : unmarked) CHECK_FALSE(e.own_pet);
+}
+
 TEST_CASE("A spell landing without a known source plays no impact stage, as DoSpellEffect without a caster") {
     using namespace net;
     using namespace test;

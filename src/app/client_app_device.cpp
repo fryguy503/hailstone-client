@@ -26,21 +26,24 @@ void ClientApp::recover_device() {
     };
     // Options > Graphics' Apply: the device was healthy and drained, so making the renderer again with the saved
     // settings is no loss and counts toward neither limit below. A loss while it rebuilds, or soon after, goes
-    // through the counted paths with the settings the renderer had before (revert_recent_graphics_apply).
+    // through the counted paths with the settings the renderer had before (revert_recent_graphics_apply); a renderer
+    // that cannot be made with the new ones is made again with those too.
     if (std::exchange(graphics_apply_requested_, false)) {
         graphics_apply_.begin(graphics_keys_at_start_);
-        bool applied = false;
-        try {
-            reset_graphics_at_start();
-            log::info("Graphics settings: making the renderer again to apply them");
-            applied = rebuild(DeviceLossAction::Recover);
-        } catch (...) {
-            // A construction error can escape without setting the device-lost flag.
-            revert_recent_graphics_apply();
-            throw;
-        }
-        graphics_apply_.completed(Clock::now());
-        if (applied) {
+        const auto outcome = apply_graphics(
+            [&] {
+                reset_graphics_at_start();
+                log::info("Graphics settings: making the renderer again to apply them");
+                return rebuild(DeviceLossAction::Recover);
+            },
+            [&](std::string_view error) {
+                if (!revert_recent_graphics_apply(error)) return false;
+                // The device is well, but half of the renderer is missing: the restart below makes all of it again.
+                if (!display_.device_lost()) display_.request_renderer_restart("graphics settings put back");
+                return true;
+            });
+        if (outcome != ApplyOutcome::Undone) graphics_apply_.completed(Clock::now());
+        if (outcome == ApplyOutcome::Applied) {
             graphics_reverted_ = false;
             ++graphics_applies_;
             if (!quit_) log::info("Graphics settings: applied");
@@ -103,16 +106,22 @@ void ClientApp::reset_graphics_at_start() {
     device_options_.ray_light = graphics_at_start_->ray_light;
 }
 
-void ClientApp::revert_recent_graphics_apply() {
+bool ClientApp::revert_recent_graphics_apply(std::string_view error) {
     auto previous = graphics_apply_.take_revert(Clock::now());
-    if (!previous) return;
-    log::warn("GPU device lost soon after graphics settings were applied: putting back the ones before");
+    if (!previous) return false;
+    if (error.empty())
+        log::warn("GPU device lost soon after graphics settings were applied: putting back the ones before");
+    else
+        log::error("Graphics settings: the renderer cannot be made with them ({}): putting back the ones before", error);
     restore_graphics(config_, *previous);
     save_config_soon();
     flush_config(); // the next start too must not come up with the settings that lost the device
     reset_graphics_at_start();
     graphics_reverted_ = true;
     ++graphics_applies_; // the renderer is made again with the settings before: the Options window reads them anew
+    game_view_.chat.add(ui::ChatChannel::Error, "[Graphics] The new graphics settings do not work with this graphics "
+                                                "device. The settings before them are back.");
+    return true;
 }
 
 void ClientApp::rebuild_device(const std::string& zone_name, bool all_art, render::Vsync saved_vsync,

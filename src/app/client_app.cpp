@@ -109,6 +109,13 @@ int ClientApp::run() {
     auto start = last;
     auto last_real = last; // --soak's frame_ms: loop to loop on the real clock, not the game tick
     DrawCadence cadence;
+    // Each Metal window has its own log. Count submissions separately from the game's update ticks.
+    const bool metal = choice_.name() == "metal";
+    FramePace logged_pace;
+    int logged_background = 0;
+    bool logged_focus = false, logged_minimized = false;
+    auto pace_since = Clock::time_point{};
+    unsigned pace_updates = 0, pace_draws = 0;
     auto frame_deadline = last; // the frame cap's schedule (next_frame_deadline)
     // The game clock (core/step_clock.h): the rules run at 60 steps a second; game.fixed_step false steps once a
     // drawn frame instead, as the original's code is written (docs/mechanics.md "Frame rate").
@@ -167,6 +174,7 @@ int ClientApp::run() {
         // frames (docs/research/device-loss.md).
         if (display_.device_lost()) {
             recovering = true;
+            perf_ui_.reset_gpu_history();
             recover_device();
             recovering = false;
             if (quit_) break;
@@ -179,22 +187,53 @@ int ClientApp::run() {
         // The frame cap (display.max_fps, --max-fps), and display.background_fps while another window has the focus:
         // below 30 there, the loop runs on at 30 a second and draws only some frames, or none (app/frame_pace.h). A
         // minimised window runs at 30 a second whatever the settings say: nothing can be drawn.
-        // Auto: just under the refresh rate of the display the window is on now (auto_frame_cap).
+        // Auto: just under the refresh rate of the display the window is on now (auto_frame_cap). None while a
+        // /debug_perf_gather is not to be held (PerfGather::unheld).
         const int max_fps =
-            effective_max_fps(opts_.max_fps, opts_.max_fps == kMaxFpsAuto ? window_.refresh_rate() : 0.0f);
+            perf_gather_.unheld()
+                ? 0
+                : effective_max_fps(opts_.max_fps, opts_.max_fps == kMaxFpsAuto ? window_.refresh_rate() : 0.0f);
         // A login/loading screen keeps an unlimited cap at kLightScreenCap so it does not spin; that includes the
         // settle after zone-in, where screen_ is already InGame but the loading overlay is still drawn.
-        const bool light_screen = is_light_screen(screen_ == Screen::InGame, zone_settling());
-        const FramePace pace =
-            frame_pace(max_fps, background_fps_, window_.focused(), light_screen, window_.minimized());
-        perf_ui_.set_held_cap((!window_.focused() || window_.minimized()) && pace.cap != max_fps ? pace.cap : 0);
+        const bool settling = zone_settling();
+        const bool light_screen = is_light_screen(screen_ == Screen::InGame, settling);
+        const int background = window_background_rate(settling);
+        const bool focused = window_.focused(), minimized = window_.minimized();
+        const FramePace pace = frame_pace(max_fps, background, focused, light_screen, minimized);
+        if (metal) {
+            if (light_screen) {
+                pace_since = {};
+            } else {
+                const bool changed = pace_since == Clock::time_point{} || logged_pace != pace ||
+                                     logged_background != background || logged_focus != focused ||
+                                     logged_minimized != minimized;
+                const std::chrono::duration<double> elapsed = last_real - pace_since;
+                if (changed || elapsed >= std::chrono::seconds(30)) {
+                    if (changed) {
+                        logged_pace = pace;
+                        logged_background = background;
+                        logged_focus = focused;
+                        logged_minimized = minimized;
+                        log::info("Metal window: {}, background setting {}, update cap {}, draw cap {} (0 unlimited, -1 paused)",
+                                  minimized ? "minimized" : focused ? "focused" : "background", background, pace.cap,
+                                  pace.draw_fps == 0 ? pace.cap : pace.draw_fps);
+                    } else {
+                        log::info("Metal window: {:.1f} updates/s, {:.1f} submissions/s over {:.1f} s",
+                                  pace_updates / elapsed.count(), pace_draws / elapsed.count(), elapsed.count());
+                    }
+                    pace_since = last_real;
+                    pace_updates = pace_draws = 0;
+                }
+                ++pace_updates;
+            }
+        }
+        perf_ui_.set_held_cap((!focused || minimized) && pace.cap != max_fps ? pace.cap : 0);
         // The frame's deadline (the cap's grid, next_frame_deadline), to the microsecond on every system
         // (platform/precise_sleep.h). Under a cap in play the frame's work runs first and the wait comes before
         // display_.frame (finish_wait), so the frame presents on its deadline; elsewhere the wait comes here,
         // as before. display.wait_first 1 keeps that order in play too, to compare the two in one session.
         const bool wait_first = config_.get_bool("display.wait_first", false);
-        const bool work_first =
-            work_before_wait(pace.cap, wait_first, window_.focused(), light_screen, window_.minimized());
+        const bool work_first = work_before_wait(pace.cap, wait_first, focused, light_screen, minimized);
         if (pace.cap > 0) {
             frame_deadline = next_frame_deadline(frame_deadline, Clock::now(),
                                                  std::chrono::microseconds(1000000 / pace.cap));
@@ -981,9 +1020,20 @@ int ClientApp::run() {
         finish_wait();
         std::optional<render::FrameOutcome> outcome;
         try {
+            if (metal)
+                display_.set_interactive_pacing(in_game && !light_screen && !opts_.bench_frames && !opts_.frames &&
+                                                !opts_.soak && !perf_gather_.active());
+            const auto gpu_before = perf_ui_.open() ? display_.gpu_sections_serial() : 0;
+            const auto first_frame = metal && perf_ui_.open() ? display_.frames_begun() + 1 : 0;
             outcome = display_.frame(cadence.due(pace, tick) || screenshot_frame,
                                      perf_ui_.open() || opts_.bench_frames > 0 || perf_gather_.active(), prepare,
                                      scene, overlay);
+            if (first_frame)
+                perf_ui_.begin_metal_sample(first_frame, metal_profile(display_, world_epoch_, focused, pace.cap, pace.draw_fps));
+            if (perf_ui_.open() && display_.gpu_sections_serial() != gpu_before) {
+                const auto waits = display_.frame_waits();
+                perf_ui_.record_gpu(display_.gpu_sections(), waits.command_ms, waits.splits);
+            }
         } catch (...) {
             retire_world_geometry();
             throw;
@@ -1001,6 +1051,7 @@ int ClientApp::run() {
             continue;
         }
         if (display_.portable()) weather_.discard_particle_steps();
+        if (metal && outcome->submitted) ++pace_draws;
         if (in_game && automation_ && !display_.portable()) automation_->world_finish(outcome->submitted, outcome->presented);
         perf_ui_.set_outcome(*outcome);
         perf_ui_.mark(FramePhase::Present);
@@ -1449,6 +1500,7 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
         spell_particles_->set_paths_visible(ui_.visible());
         spell_particles_->set_find_trail_style(find_trail_style_);
         spell_particles_->set_view(camera_.view());
+        spell_particles_->set_spell_fill(spell_crowd_limit_, conn_->world().player_id);
         spell_particles_->update(*conn_, cues, effect_packets, actor_renderer_.get(), dt);
         spell_particles_->request_textures();
         if (spell_bolts_)

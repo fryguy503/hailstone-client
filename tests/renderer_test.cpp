@@ -38,6 +38,7 @@
 #include "assets/zone.h"
 #include "render/atmosphere.h"
 #include "render/clouds.h"
+#include "render/contact_sun.h"
 #include "render/horizon.h"
 #include "render/lamp_shadow_plan.h"
 #include "render/scene_lighting.h"
@@ -1237,11 +1238,12 @@ TEST_CASE("Portable renderer zone: post settings, reverse depth, transient zone 
     render::Daylight day;
     day.to_sun = camera.forward();
     day.light = {2, 3, 4};
+    render::SceneLighting lighting{};
     const auto projection = render::scene_projection(camera, 640, 360, frame.far_plane);
     auto build = [&] {
         std::vector<Draw> draws;
         return passes.compose(draws, scene, 0, camera, projection, 640, 360, 0, options,
-                              {}, grade, day, 0.25f, frame)->post;
+                              lighting, grade, day, 0.25f, frame)->post;
     };
     passes.set_zone_post_effects({1.0f, 0.0f, 0.25f, 0.5f, 1.0f, 0.75f}, 0x123456u);
     auto p = build();
@@ -1252,10 +1254,11 @@ TEST_CASE("Portable renderer zone: post settings, reverse depth, transient zone 
     CHECK(p.tonemap == static_cast<std::uint32_t>(render::Tonemap::AgX));
     CHECK(p.depth[1] / (1.0f + p.depth[0]) == doctest::Approx(camera.near_plane));
     CHECK(p.depth[1] / p.depth[0] == doctest::Approx(frame.far_plane));
-    CHECK(p.depth[2] == options.ao_strength);
+    CHECK(p.depth[2] == 0.0f); // unused: the scene's alpha says what the AO darkens
     CHECK(p.depth[3] == frame.far_plane);
     const auto ao = camera.ao_view(640, 360, frame.far_plane);
-    CHECK(glm::make_vec4(p.ao) == glm::vec4(ao.tan_half_x, ao.tan_half_y, ao.radius, ao.intensity));
+    // No haze: the AO has faded out at 1200, short of the far plane (2400).
+    CHECK(glm::make_vec4(p.ao) == glm::vec4(ao.tan_half_x, ao.tan_half_y, ao.radius, 1200.0f));
     CHECK(glm::make_vec4(p.offset) == glm::vec4(0, 0, ao.tan_half_x, ao.tan_half_y));
     CHECK(glm::make_vec4(p.mood) == glm::vec4(grade.tint, grade.saturation));
     CHECK(glm::make_vec4(p.grade) == glm::vec4(options.brightness, options.contrast, options.gamma, 0.25f));
@@ -1268,6 +1271,21 @@ TEST_CASE("Portable renderer zone: post settings, reverse depth, transient zone 
     CHECK(p.sun[2] == doctest::Approx(0.75f));
     CHECK(p.sun[3] == 1.0f);
     CHECK(glm::make_vec3(p.sun_color) == day.light * 0.35f);
+    // The contact shadows' sun, in view space.
+    CHECK(p.sun_color[3] > 0.0f);
+    CHECK(p.sun_color[3] == render::pack_contact_sun(glm::mat3(camera.view()) * day.to_sun));
+    lighting.haze.x = 1.0f / 800.0f;
+    CHECK(build().ao[3] == doctest::Approx(800.0f)); // the haze ends the fade first
+    lighting.haze.x = 0.0f;
+    options.quality.indirect = false;
+    CHECK(build().sun_color[3] == 0.0f);
+    options.quality.indirect = true;
+    frame.shafts = false; // no sky
+    CHECK(build().sun_color[3] == 0.0f);
+    frame.shafts = true;
+    day.light = {0, 0, 0}; // neither sun nor moon
+    CHECK(build().sun_color[3] == 0.0f);
+    day.light = {2, 3, 4};
     options.quality = {};
     options.ao_half = options.color_grade = options.distance_blur = false;
     options.upscaler = render::Upscaler::Fsr1;
@@ -2411,6 +2429,7 @@ TEST_CASE("Portable renderer: the zone reaches the module as the device names it
     refused([](Zone&, Runs& c) { c[0].index_count = 6; });                // past the indices
     refused([](Zone&, Runs& c) { c[1].instance_count = 3; });             // past the instances
     refused([](Zone&, Runs& c) { c[2].pass = 3; });
+    refused([](Zone&, Runs& c) { c[0].ground_overlay = 2; });
     refused([](Zone& z, Runs&) { z.mirror = {0, 1}; });                   // no effects, no reflection
     refused([](Zone& z, Runs&) { z.mirror_slot = 2; });                   // past the textures
     refused([](Zone& z, Runs&) { z.cascade_count = 1; });                 // no shadow atlas
@@ -2749,6 +2768,7 @@ TEST_CASE("Portable renderer zone: a module that draws the zone gets the Vulkan 
         CHECK((first.push[6] & render::zone_flags::kWaterSurface) != 0); // tex2.z: the water's flags
         CHECK((first.push[6] & render::zone_flags::kWaterCopies) != 0);
         CHECK(first.pass == 1); // drawn blended
+        CHECK(first.ground_overlay == 0);
         CHECK(z->water_copies);
         CHECK(z->runs[z->translucent.first + 1].pass == 1);
         REQUIRE(renderer.present(64, 64, draws, clear, {}, nullptr, nullptr, nullptr, nullptr, z));
@@ -2797,6 +2817,34 @@ TEST_CASE("Portable renderer zone: a module that draws the zone gets the Vulkan 
         CHECK(z->colour_after_opaque == 0);
         CHECK(z->runs[z->opaque.first].pass == 0);
     }
+}
+
+TEST_CASE("Portable renderer zone: a layer of the ground over its base is marked for the module") {
+    Recorder r;
+    auto renderer = r.open();
+    assets::Zone zone;
+    zone.terrain.push_back(panel(0.25f));
+    zone.terrain.push_back(panel(0.25f, assets::BlendMode::Transparent50));
+    zone.terrain.back().materials.front().eqg_shader = assets::EqgShader::WldDetail;
+    for (auto& mesh : zone.terrain) mesh.materials.front().frames = {"ground.bmp"}; // absent: slot 0 drawn
+    const render::ZoneRenderOptions options;
+    render::PortableZone scene(renderer, zone, &options);
+
+    render::SceneLighting lighting{};
+    lighting.params.x = 1.0f;
+    render::PortableZoneScene frame;
+    frame.lighting = &lighting;
+    frame.eye = glm::vec3(0, 0, -1);
+    frame.modern = true;
+    const auto* z = scene.finish(frame);
+    REQUIRE(z);
+    REQUIRE(z->opaque.count == 2); // the layer draws with its base, before the characters
+    const auto& base = z->runs[z->opaque.first];
+    const auto& layer = z->runs[z->opaque.first + 1];
+    CHECK(base.pass == 0);
+    CHECK(base.ground_overlay == 0);
+    CHECK(layer.pass == 1);
+    CHECK(layer.ground_overlay == 1);
 }
 
 TEST_CASE("Portable renderer zone: a lamp's cube is drawn over three frames, two faces each, as Vulkan's") {

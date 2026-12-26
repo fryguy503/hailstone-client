@@ -511,7 +511,7 @@ struct Renderer::State {
         const auto indices = x->data.size() / sizeof(std::uint32_t);
         for (std::uint32_t i = 0; i < z.run_count; ++i) {
             const auto& r = z.runs[i];
-            if (r.pass >= rhi::kZonePasses || r.two_sided > 1 || r.front_ccw > 1 || !r.instance_count ||
+            if (r.pass >= rhi::kZonePasses || r.two_sided > 1 || r.front_ccw > 1 || r.ground_overlay > 1 || !r.instance_count ||
                 std::uint64_t{r.first_index} + r.index_count > indices ||
                 std::uint64_t{r.first_instance} + r.instance_count > instances)
                 return false;

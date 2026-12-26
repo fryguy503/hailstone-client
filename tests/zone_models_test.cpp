@@ -96,6 +96,29 @@ TEST_CASE("West Karana: only the floating willows share an extended generated mo
     CHECK(tree.vertices.front().position.z == -2.0f);
 }
 
+TEST_CASE("zone vertices: the two buffers hold every field of the prepared vertex between them") {
+    render::ZoneGpuVertex v{};
+    v.position = {1, 2, 3};
+    v.normal = {4, 5};
+    v.uv = {6, 7};
+    v.color = 8;
+    v.uv2 = {9, 10};
+    v.color2 = 11;
+    v.light_or_sway = {12, 13, 14, 15};
+    v.tangent = 16;
+    const render::ZonePlaceVertex place(v);
+    CHECK(place.position == v.position);
+    CHECK(place.uv == v.uv);
+    CHECK(place.light_or_sway == v.light_or_sway);
+    const render::ZoneShadeVertex shade(v);
+    CHECK(shade.normal == v.normal);
+    CHECK(shade.color == v.color);
+    CHECK(shade.uv2 == v.uv2);
+    CHECK(shade.color2 == v.color2);
+    CHECK(shade.tangent == v.tangent);
+    CHECK(sizeof(place) == 36);
+}
+
 TEST_CASE("West Karana: the willow base reaches below the road in local and world space") {
     for (float z : {0.0f, -3.93589f}) {
         std::array<render::ZoneGpuVertex, 4> vertices{};

@@ -19,7 +19,7 @@ void Renderer::prepare_object_programs() {
     const std::string lighting = HAILSTONE_LIGHTING_SHADER;
     const std::string vertex = HAILSTONE_SHARED_VERTEX;
     const std::string end = HAILSTONE_SHARED_VERTEX_END;
-    std::string fragment_text = shared + "#define HAILSTONE_LIGHT_GRID\n" + lighting;
+    std::string fragment_text = shared + lighting;
     for (const char* part : kOBJECT_FRAG_PARTS) fragment_text += part;
     const auto build = [&](ObjectProgram kind, const std::string& vs, const std::string& fs) {
         auto& program = object_programs[kind];
@@ -27,6 +27,7 @@ void Renderer::prepare_object_programs() {
         program.at = gl.GetUniformLocation(program.id, "zone_at");
         program.lamp_shadows_at = gl.GetUniformLocation(program.id, "lamp_shadows_at");
         program.coverage = gl.GetUniformLocation(program.id, "kAlphaToCoverage");
+        program.scene_pass = gl.GetUniformLocation(program.id, "kScenePass");
         const auto unit = [&](const char* name, GLuint n) {
             gl.Uniform1i(gl.GetUniformLocation(program.id, name), static_cast<GLint>(n));
         };
@@ -199,6 +200,7 @@ void Renderer::draw_object_parts(const ObjectRange& range, ObjectProgram kind) {
     bound.fill(~0u); // whatever another pass left on the units
     std::uint64_t bound_vertices = 0, bound_indices = 0;
     int covering = -1; // unknown for this program
+    int staged = -1;   // its kScenePass, likewise
     for (std::uint32_t i = range.first; i < range.first + range.count; ++i) {
         const ObjectPart& part = o.parts[i];
         if (!part.index_count) continue;
@@ -252,11 +254,17 @@ void Renderer::draw_object_parts(const ObjectRange& range, ObjectProgram kind) {
             covering = cover;
             cover_alpha(object_programs[kind].coverage, cover != 0);
         }
+        if (const int stage = blended ? static_cast<int>(part.pass) : 0; stage != staged) {
+            staged = stage;
+            gl.Uniform1i(object_programs[kind].scene_pass, stage);
+        }
         gl.DepthMask(blended ? GL_FALSE : GL_TRUE);
         if (blended) {
             gl.Enable(GL_BLEND);
-            if (part.pass == 1) gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            else gl.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover.
+            const GLenum src = part.pass == 1 ? GL_SRC_ALPHA : GL_ONE;
+            const GLenum dst = part.pass == 1 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+            gl.BlendFuncSeparate(src, dst, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
         } else {
             gl.Disable(GL_BLEND);
         }

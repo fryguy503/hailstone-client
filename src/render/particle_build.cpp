@@ -237,6 +237,8 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
     };
     const auto& emitters = particles.emitters();
     const auto& definitions = particles.definitions();
+    const bool spell_limited = s.spell_fill.limited;
+    if (!spell_limited) spell_budget_.reset();
     if (modern) {
         // Every particle in one stream, back to front by distance (the nearest kept when there are too many).
         const glm::vec3 camera(modern->camera);
@@ -250,13 +252,22 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
         std::vector<std::uint32_t>& firsts = emitter_firsts_;
         counts.assign(emitters.size(), 0);
         firsts.assign(emitters.size(), 0);
+        if (spell_limited) emitter_fill_.assign(emitters.size(), 0.0f);
         core::parallel_for_nested(emitters.size(), kEmitterGrain, [&](std::size_t begin, std::size_t end) {
             for (std::size_t ei = begin; ei < end; ++ei) {
                 if (ei < hidden.size() && hidden[ei]) continue;
+                const bool counted = spell_limited && emitters[ei].key.spell_group().has_value();
+                const auto& d = definitions[emitters[ei].definition];
                 std::uint32_t n = 0;
-                for (const auto& p : emitters[ei].particles)
-                    if (modern_shows(p)) ++n;
+                float share = 0.0f;
+                for (const auto& p : emitters[ei].particles) {
+                    if (!modern_shows(p)) continue;
+                    ++n;
+                    if (counted)
+                        share += particle_screen_share(p, d.billboard, d.depth_offset, right, up, eye, view_proj);
+                }
                 counts[ei] = n;
+                if (counted) emitter_fill_[ei] = share;
             }
         });
         std::size_t total = 0;
@@ -264,9 +275,13 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
             firsts[ei] = static_cast<std::uint32_t>(total);
             total += counts[ei];
         }
+        if (spell_limited)
+            spell_budget_.step(s.spell_fill, emitters, std::span<const std::uint32_t>(counts),
+                               std::span<const float>(emitter_fill_));
         // The two passes test each particle apart, maybe on different threads: an emitter writes no more than its
         // count, and a slot it leaves (a test that came out the other way) is dropped below.
         constexpr std::uint32_t kUnwritten = 0xffffffffu;
+        const bool spell_cut = spell_limited && spell_budget_.cuts();
         order.assign(total, OrderItem{0.0f, kUnwritten, 0});
         core::parallel_for_nested(emitters.size(), kEmitterGrain, [&](std::size_t begin, std::size_t end) {
             for (std::size_t ei = begin; ei < end; ++ei) {
@@ -274,9 +289,13 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
                 const auto& ps = emitters[ei].particles;
                 OrderItem* dst = order.data() + firsts[ei];
                 OrderItem* const dst_end = dst + counts[ei];
+                const float keep = spell_limited ? spell_budget_.keep(ei) : 1.0f;
+                const bool cut = spell_cut && keep < 1.0f;
+                const float upper = cut ? spell_keep_upper(keep) : 1.0f;
                 for (std::size_t pi = 0; pi < ps.size() && dst != dst_end; ++pi) {
                     const auto& p = ps[pi];
                     if (!modern_shows(p)) continue;
+                    if (cut && p.rank >= upper) continue;
                     glm::vec3 d = p.position - camera;
                     *dst++ = {glm::dot(d, d), static_cast<std::uint32_t>(ei), static_cast<std::uint32_t>(pi)};
                 }
@@ -323,7 +342,16 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
                 if (d.billboard == 2 || d.billboard == game::kWorldBasisBillboard ||
                     d.billboard == game::kTriangleBillboard)
                     soft = 0.25f;
-                if (!quad(dst, p, tex, dl.grid, dl.separate_frames ? 0u : p.frame, fl.rows_bottom_up,
+                const float keep = spell_limited ? spell_budget_.keep(item.emitter) : 1.0f;
+                const float alpha = keep < 1.0f ? spell_keep_alpha(p.rank, keep) : 1.0f;
+                game::Particle faded;
+                const game::Particle* drawn = &p;
+                if (alpha < 1.0f) {
+                    faded = p;
+                    faded.color.a *= alpha;
+                    drawn = &faded;
+                }
+                if (!quad(dst, *drawn, tex, dl.grid, dl.separate_frames ? 0u : p.frame, fl.rows_bottom_up,
                           glm::vec4(light, std::max(soft, 0.25f)), glm::vec4(h.color, h.through), d.billboard,
                           d.depth_offset))
                     empty_quad(dst);
@@ -366,17 +394,45 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
         std::vector<std::uint32_t>& firsts = emitter_firsts_;
         quads.assign(emitters.size(), 0);
         firsts.assign(emitters.size(), 0);
+        if (spell_limited) emitter_fill_.assign(emitters.size(), 0.0f);
         core::parallel_for_nested(emitters.size(), kEmitterGrain, [&](std::size_t begin, std::size_t end) {
             for (std::size_t ei = begin; ei < end; ++ei) {
                 const auto& e = emitters[ei];
                 if ((ei < hidden.size() && hidden[ei]) || e.particles.empty()) continue;
                 const ParticleDefinitionLook& dl = *looks[e.definition];
+                const bool counted = spell_limited && e.key.spell_group().has_value();
+                const auto& d = definitions[e.definition];
                 std::uint32_t n = 0;
+                float share = 0.0f;
                 for (const auto& p : e.particles)
-                    if (shows(p, dl)) ++n;
+                    if (shows(p, dl)) {
+                        ++n;
+                        if (counted)
+                            share += particle_screen_share(p, d.billboard, d.depth_offset, right, up, eye, view_proj);
+                    }
                 quads[ei] = n;
+                if (counted) emitter_fill_[ei] = share;
             }
         });
+        if (spell_limited)
+            spell_budget_.step(s.spell_fill, emitters, std::span<const std::uint32_t>(quads),
+                               std::span<const float>(emitter_fill_));
+        if (spell_limited && spell_budget_.cuts()) {
+            core::parallel_for_nested(emitters.size(), kEmitterGrain, [&](std::size_t begin, std::size_t end) {
+                for (std::size_t ei = begin; ei < end; ++ei) {
+                    const auto& e = emitters[ei];
+                    if ((ei < hidden.size() && hidden[ei]) || e.particles.empty()) continue;
+                    const float keep = spell_budget_.keep(ei);
+                    if (keep >= 1.0f) continue;
+                    const ParticleDefinitionLook& dl = *looks[e.definition];
+                    const float upper = spell_keep_upper(keep);
+                    std::uint32_t n = 0;
+                    for (const auto& p : e.particles)
+                        if (shows(p, dl) && p.rank < upper) ++n;
+                    quads[ei] = n;
+                }
+            });
+        }
         for (std::size_t ei = 0; ei < emitters.size(); ++ei) {
             const std::uint32_t free_quads = (kMaxVertices - count) / 6;
             quads[ei] = std::min(quads[ei], free_quads);
@@ -404,12 +460,24 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
                 const glm::vec4 shade(glm::vec3(d.additive ? glow : 1.0f), 0.0f);
                 ParticleVertex* dst = out + firsts[ei];
                 std::uint32_t written = 0;
+                const float keep = spell_limited ? spell_budget_.keep(ei) : 1.0f;
+                const bool cut = keep < 1.0f;
+                const float upper = cut ? spell_keep_upper(keep) : 1.0f;
                 for (const auto& p : e.particles) {
                     if (written == n) break;
                     if (!shows(p, dl)) continue;
+                    if (cut && p.rank >= upper) continue;
+                    const float alpha = cut ? spell_keep_alpha(p.rank, keep) : 1.0f;
                     const ParticleFrameLook& fl = dl.frames[p.frame % dl.frames.size()];
                     const auto texture = (fl.tex + s.texture_base) | (!s.scene && d.additive ? kParticleAdditiveBit : 0u) | wrap_bits(d);
-                    if (!quad(dst + written * 6, p, texture, dl.grid, dl.separate_frames ? 0u : p.frame,
+                    game::Particle faded;
+                    const game::Particle* drawn = &p;
+                    if (alpha < 1.0f) {
+                        faded = p;
+                        faded.color.a *= alpha;
+                        drawn = &faded;
+                    }
+                    if (!quad(dst + written * 6, *drawn, texture, dl.grid, dl.separate_frames ? 0u : p.frame,
                               fl.rows_bottom_up, shade, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), d.billboard, d.depth_offset))
                         empty_quad(dst + written * 6);
                     ++written;
@@ -417,6 +485,19 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
             }
         });
     }    return count;
+}
+
+bool particles_in_view(const game::ParticleSystem& particles, const glm::mat4& view_proj,
+                       std::span<const std::uint8_t> hidden) {
+    const Frustum frustum = frustum_from(view_proj);
+    const auto& emitters = particles.emitters();
+    for (std::size_t i = 0; i < emitters.size(); ++i) {
+        if (i < hidden.size() && hidden[i]) continue;
+        for (const auto& p : emitters[i].particles)
+            if (!p.hidden && particle_in_view(frustum, p.position, std::max(p.width, p.length), p.height, p.size_factor))
+                return true;
+    }
+    return false;
 }
 
 } // namespace hailstone::render

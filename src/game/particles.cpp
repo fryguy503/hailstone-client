@@ -23,6 +23,11 @@ SpellParticleSettings spell_particle_settings(std::optional<float> density, std:
     return s;
 }
 
+float birth_rank(std::uint32_t birth) {
+    const std::uint32_t bits = birth * 0x9e3779b1u;
+    return static_cast<float>(bits >> 8) / static_cast<float>(1u << 24);
+}
+
 SpellFxSource spell_fx_source(std::uint32_t caster, std::uint32_t struck, std::uint32_t me,
                               std::optional<bool> caster_is_npc, std::optional<bool> struck_is_npc) {
     if (me != 0 && (caster == me || struck == me)) return SpellFxSource::Self;
@@ -227,6 +232,7 @@ std::int32_t ParticleSystem::create(const SpellEmitterRequest& r) {
     e.point = r.actor != 0 ? r.bone_point : -1;
     e.point_only = r.point_only;
     e.server_effect = r.server_effect;
+    e.own_pet = r.own_pet;
     e.origin = r.position;
     e.scale = r.scale;
     e.shape_scale = r.shape_scale;
@@ -324,7 +330,7 @@ std::size_t ParticleSystem::add_definition(assets::EmitterDefinition d) {
     return definitions_.size() - 1;
 }
 
-void ParticleSystem::set_still(std::uint32_t key, std::size_t definition, std::vector<Particle> particles) {
+void ParticleSystem::set_still(EmitterKey key, std::size_t definition, std::vector<Particle> particles) {
     if (definition >= definitions_.size()) return;
     for (auto& e : emitters_)
         if (e.key == key && e.still) {
@@ -341,7 +347,7 @@ void ParticleSystem::set_still(std::uint32_t key, std::size_t definition, std::v
     emitters_.push_back(std::move(e));
 }
 
-void ParticleSystem::set_still(std::uint32_t key, std::size_t definition, std::span<const Particle> particles) {
+void ParticleSystem::set_still(EmitterKey key, std::size_t definition, std::span<const Particle> particles) {
     if (definition >= definitions_.size()) return;
     for (auto& e : emitters_)
         if (e.key == key && e.still) {
@@ -502,6 +508,7 @@ void ParticleSystem::spawn(Emitter& e, std::int32_t count, float offset_scale) {
         // rand() / 32767 x 1000: 0..1000 512ths (the start angle shows only while it spins).
         p.rotation0 = d.random_rotation ? random(0.0f, 1000.0f) : 0.0f;
         p.spin = random(d.spin, d.spin2);
+        p.rank = birth_rank(births_++);
         e.particles.push_back(p);
     }
 }

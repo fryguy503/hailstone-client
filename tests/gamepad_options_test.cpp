@@ -247,6 +247,20 @@ TEST_CASE("UI packs (gamepad): Options > Display edits the particle sets, openin
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Options > Display turns crowded spell effects on and off") {
+    PackFixture f({{"options.section", "Display"}});
+    f.options = {{"spell_crowd_limit", 1}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    f.wheel(-20); // (the last rows)
+    CHECK(f.drew("Thin crowded spell effects"));
+    f.click_row("setting:spell_crowd_limit");
+    CHECK(f.options["spell_crowd_limit"] == 0);
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Options > Display has the frame caps, resolution, field of view, picture and graphics") {
     PackFixture f({{"options.section", "Display"}});
     f.options = {{"window_mode", 0}, {"resolution", 0}, {"renderer", 0}, {"max_fps", 0}, {"background_fps", 0}, {"fov", 63},

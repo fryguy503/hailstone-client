@@ -41,7 +41,7 @@ public:
     // zone's layer, with the air's motes).
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
                 const game::ParticleSystem& particles, bool modern, std::span<const std::uint8_t> hidden = {},
-                PortableParticleFrame* frame = nullptr, bool air = false);
+                PortableParticleFrame* frame = nullptr, bool air = false, const SpellFill& spell_fill = {});
     // The module's: the textures by slot (slot 0 white), and the layer's stream written where `room` gives
     // (ParticleStreamBuilder::build, asked once for the most it may write; the slots' looks this layer's).
     std::span<const rhi::Texture> texture_table();

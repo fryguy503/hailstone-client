@@ -108,6 +108,55 @@ TEST_CASE("Frame pace: the background default is 30 drawn frames a second") {
     CHECK(app::frame_pace(0, app::kBackgroundFpsDefault, true, false, false).cap == 0);
 }
 
+TEST_CASE("Frame pace: a Metal set's first player and child share its background budget") {
+    using app::background_rate;
+    CHECK(background_rate({}, false, true, false, {}) == 30); // solo
+    CHECK(background_rate({}, false, false, true, {}) == 30); // another renderer
+    CHECK(background_rate({}, false, true, true, {}) == 10);
+    CHECK(background_rate({}, false, true, false, 0) == 10); // launcher, no set override
+    CHECK(background_rate(30, false, true, true, {}) == 30);
+    CHECK(background_rate(0, false, true, false, 0) == 0);
+    CHECK(background_rate(30, false, false, false, 5) == 5);
+    CHECK(background_rate(30, false, true, false, 5) == 5);
+    CHECK(background_rate(30, true, true, false, 5) == 30); // flag or in-game change
+    CHECK(background_rate(0, true, true, false, 5) == 0);
+    CHECK(background_rate(-1, true, true, true, {}) == -1);
+    CHECK(background_rate({}, false, true, false, -1) == -1);
+    const int loading = background_rate({}, false, true, false, -1, true);
+    CHECK(loading == 30);
+    CHECK(app::frame_pace(0, loading, false, true, true).draw_fps == app::kBackgroundNoDraw);
+    const int play = background_rate({}, false, true, false, 0);
+    CHECK(app::frame_pace(0, play, false).draw_fps == 10);
+    CHECK(app::frame_pace(0, play, false).cap == 30);
+    CHECK(app::frame_pace(0, play, true).cap == 0);
+    CHECK(app::frame_pace(0, play, true).draw_fps == 0);
+}
+
+TEST_CASE("Frame pace: the launcher follows focus and returns to its own rate when it leaves the set") {
+    const int loading = app::background_rate({}, false, true, false, 0, true);
+    const int playing = app::background_rate({}, false, true, false, 0);
+    CHECK(loading == 30);
+    CHECK(playing == 10);
+    CHECK(app::background_rate(5, true, true, true, {}, true) == 5);
+    CHECK(app::background_rate(17, false, true, false, {}) == 17);
+    CHECK(app::background_rate({}, false, true, false, {}) == 30);
+    const auto background = app::frame_pace(120, playing, false);
+    const auto foreground = app::frame_pace(120, playing, true);
+    CHECK(background.cap == 30);
+    CHECK(background.draw_fps == 10);
+    CHECK(foreground.cap == 120);
+    CHECK(app::frame_pace(15, playing, false).cap == 15);
+    CHECK(app::frame_pace(15, playing, false).draw_fps == 10);
+    app::DrawCadence cadence;
+    const std::chrono::steady_clock::time_point now{};
+    REQUIRE(cadence.due(background, now));
+    cadence.acquired(now);
+    CHECK_FALSE(cadence.due(background, now + milliseconds(33)));
+    CHECK(cadence.due(foreground, now + milliseconds(34)));
+    cadence.acquired(now + milliseconds(34));
+    CHECK(cadence.due(background, now + milliseconds(67)));
+}
+
 TEST_CASE("Frame pace: display.background_fps as it is kept") {
     CHECK(app::background_fps_setting(0) == 0);
     CHECK(app::background_fps_setting(-1) == app::kBackgroundNoDraw);

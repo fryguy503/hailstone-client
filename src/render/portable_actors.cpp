@@ -1562,7 +1562,17 @@ void PortableActors::set_hidden_spawns(const std::unordered_set<std::uint32_t>* 
 void PortableActors::set_actor_clip(float distance) { state_->clip = distance; }
 void PortableActors::set_camera_view(const glm::mat4& view) { state_->camera_view = view; }
 void PortableActors::set_player_motion(const PlayerMotion& motion) { state_->player = motion; }
-void PortableActors::set_head_look(const HeadLookTargets& targets) { state_->head_look = targets; }
+void PortableActors::set_head_look(const HeadLookTargets& targets) {
+    state_->head_look = targets;
+    // Where each spawn's head was drawn (HeadLookTargets::head_at), as ActorRenderer::set_head_look.
+    state_->head_look.head_at = [state = state_.get()](std::uint32_t id) -> std::optional<glm::vec3> {
+        const auto it = state->actors.find(id);
+        if (it == state->actors.end() || !it->second.draw.model) return std::nullopt;
+        const HeadLookState& look = it->second.animation.look;
+        if (look.head < 0 || look.model != it->second.draw.model) return std::nullopt;
+        return glm::vec3(actor_draw_matrix(it->second.draw) * glm::vec4(look.head_rest, 1.0f));
+    };
+}
 
 void PortableActors::poll_models(const std::shared_ptr<const game::HeightTables>& tables) {
     state_->tables = tables;

@@ -1,7 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "render/actor_lamps.h"
 #include "render/render_quality.h"
@@ -38,6 +42,45 @@ struct AoTestOptions {
     bool term = false;
 };
 
+// How the scene is drawn on a GPU with tile memory (DeviceCaps::tile_memory; docs/graphics.md "Tile memory"), a part
+// at a time.
+namespace tile_part {
+inline constexpr std::uint32_t kEarlyResolve = 1; // the samples resolved before the see-through draws, never stored
+inline constexpr std::uint32_t kSolidShaders = 2; // solid characters and objects without discard or a sample mask
+inline constexpr std::uint32_t kCutoutPrepass = 4; // multisampled, only the cut-outs get a depth pre-pass
+inline constexpr std::uint32_t kLayeredCubes = 8; // the lamps' shadow cubes in one layered pass
+inline constexpr std::uint32_t kMergedPasses = 16; // the zone's fog in the final pass, bloom without renderings
+inline constexpr std::uint32_t kPlainSurfaces = 32; // the zone's plain surfaces in a build without the rare ones
+inline constexpr std::uint32_t kNearCutouts = 64; // the depth pre-pass draws the zone's cut-outs nearest first
+inline constexpr std::uint32_t kClouds = 128; // the clouds behind the world marched less often, none finer than at 4K
+inline constexpr std::uint32_t kAll = 255;
+// /debug_tile_memory's words and /debug_perf_gather's steps.
+inline constexpr std::array<std::pair<std::string_view, std::uint32_t>, 8> kNames{{{"early_resolve", kEarlyResolve},
+                                                                                  {"solid_shaders", kSolidShaders},
+                                                                                  {"cutout_prepass", kCutoutPrepass},
+                                                                                  {"layered_cubes", kLayeredCubes},
+                                                                                  {"merged_passes", kMergedPasses},
+                                                                                  {"plain_surfaces", kPlainSurfaces},
+                                                                                  {"near_cutouts", kNearCutouts},
+                                                                                  {"clouds", kClouds}}};
+// The parts left out after /debug_tile_memory's words: each named part turned over, "off" all of them and "on" none.
+// The words that name nothing go to `unknown`.
+inline std::uint32_t toggled(std::uint32_t off, std::string_view words, std::string* unknown = nullptr) {
+    while (!words.empty()) {
+        const std::size_t end = std::min(words.find(' '), words.size());
+        const std::string_view word = words.substr(0, end);
+        words.remove_prefix(std::min(end + 1, words.size()));
+        if (word.empty()) continue;
+        const auto it = std::ranges::find(kNames, word, [](const auto& named) { return named.first; });
+        if (word == "off") off = kAll;
+        else if (word == "on") off = 0;
+        else if (it != kNames.end()) off ^= it->second;
+        else if (unknown) *unknown += std::string(unknown->empty() ? "" : ", ") + std::string(word);
+    }
+    return off;
+}
+} // namespace tile_part
+
 struct SceneOptions {
     std::uint32_t msaa = 4;         // samples per pixel; cut to kMaxMsaa and to what the device supports
     Tonemap tonemap = Tonemap::None;
@@ -49,9 +92,11 @@ struct SceneOptions {
     std::uint32_t light_shadows = 8;
     std::uint32_t light_shadow_size = 512;
     bool ambient_occlusion = true;    // screen-space AO (shaders/ao.frag) in frames that give set_ao_view
-    float ao_strength = 0.85f;        // how far the AO darkens the scene (0..1)
-    // Half-size AO (display.ao_half; the modern lighting, with ambient_occlusion on): the AO is worked out for one
-    // pixel of every 2 x 2 block and brought up to the scene's size by depth. On by default; off draws the sharper
+    // How far the simple darkening of a renderer without the AO passes darkens the scene (0..1). The AO passes
+    // go by the scene's alpha instead (shaders/post.frag).
+    float ao_strength = 0.85f;
+    // Half-size AO (display.ao_half; the modern lighting, with ambient_occlusion on): the AO is worked out for every
+    // row and every other pixel and brought up to the scene's size by depth. On by default; off draws the sharper
     // full-size AO.
     bool ao_half = true;
     bool distance_blur = true;        // soften the far distance a little, with the AO's frames
@@ -102,6 +147,9 @@ struct SceneOptions {
     ActorLampLight actor_lamps = ActorLampLight::Exact;
     RenderQuality quality{};
     AoTestOptions ao_test;
+    // Which of the tile memory drawing's parts are left out (tile_part, DeviceCaps::tile_memory), to measure what each
+    // saves (/debug_tile_memory, /debug_perf_gather). 0 for players; taken up by the next frame.
+    std::uint32_t tile_parts_off = 0;
 
     // Applied only to the session's copy, before the replacement pipelines choose a sample count.
     void limit_after_device_loss() {

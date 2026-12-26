@@ -5,6 +5,10 @@
 // workgroup a tile. A tile with sky marks itself and its 8 neighbours: the sky reads a cloud texel past a tile's edge
 // (shaders/atmosphere.frag), and the ring keeps the history for the sky a turning view uncovers. What is drawn after
 // the pre-pass only covers more, so no sky can show in an unmarked tile.
+//
+// Or from the last frame's whole depth (`quick`), before this frame's is drawn: a hint, since sky may come out from
+// behind something meanwhile. The tiles it does not mark are carried over and marched less often (shaders/clouds.comp),
+// so a pixel in sixteen is enough to look at.
 
 #include "cloud_mask.glsl"
 
@@ -13,11 +17,12 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // The scene's, reverse Z: 0 where nothing is drawn. The Direct3D 12 module's is conventional
 // (HAILSTONE_CONVENTIONAL_DEPTH): 1 there.
 layout(binding = 0) uniform sampler2D u_depth;
-layout(std430, binding = 1) buffer Mask { uint tiles[]; } u_mask; // zeroed; 1 where the clouds are marched
+layout(std430, binding = 1) buffer Mask { uint tiles[]; } u_mask; // cloud_mask.glsl's bits; the sky's zeroed
 // The tiles marked, for the CPU to judge whether the mask pays (render::CloudMaskChoice).
 layout(std430, binding = 2) buffer Count { uint marked; } u_count; // zeroed
 layout(push_constant) uniform Push {
     ivec2 clouds; // the cloud image's size
+    int quick;    // 1: a hint from the last frame's depth
 } pc;
 
 shared uint s_sky;
@@ -26,8 +31,9 @@ void main() {
     if (gl_LocalInvocationIndex == 0u) s_sky = 0u;
     barrier();
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-    if (all(lessThan(texel, pc.clouds))) {
+    if (all(lessThan(texel, pc.clouds)) && (pc.quick == 0 || ((texel.x | texel.y) & 1) == 0)) {
         ivec4 px = cloud_texel_pixels(texel, pc.clouds, textureSize(u_depth, 0));
+        if (pc.quick != 0) px.zw = px.xy + 1;
         for (int y = px.y; y < px.w; ++y)
             for (int x = px.x; x < px.z; ++x)
 #ifdef HAILSTONE_CONVENTIONAL_DEPTH
@@ -42,5 +48,6 @@ void main() {
     ivec2 tile = ivec2(gl_WorkGroupID.xy);
     for (int y = max(tile.y - 1, 0); y <= min(tile.y + 1, tiles.y - 1); ++y)
         for (int x = max(tile.x - 1, 0); x <= min(tile.x + 1, tiles.x - 1); ++x)
-            if (atomicOr(u_mask.tiles[y * tiles.x + x], 1u) == 0u) atomicAdd(u_count.marked, 1u);
+            if ((atomicOr(u_mask.tiles[y * tiles.x + x], uint(kCloudTileSky | kCloudTileKept)) & uint(kCloudTileSky)) == 0u)
+                atomicAdd(u_count.marked, 1u);
 }

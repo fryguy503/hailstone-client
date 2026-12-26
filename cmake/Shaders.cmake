@@ -35,9 +35,16 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/indirect.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_pack.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_half.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_share.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_shade.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky_scatter.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_mask.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_fog_span.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/zone_fog_over.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/bloom_filter.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/half.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ring_look.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_rings.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/reactive.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/coverage.glsl
@@ -73,18 +80,46 @@ set(HAILSTONE_MOTION_STAGES
     flora.vert flora.frag lawn.vert lawn.frag fire.frag precipitation.frag particle.frag
     spell_fx.frag target_ring.frag world_decal.frag world_geometry.frag)
 
-function(hailstone_compile_shader name src)
-  set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
-  hailstone_shader_check(${src} ${out})
+# These once more for a GPU with tile memory (docs/graphics.md "Tile memory"), as tile_<name>.spv; render/scene_shader.h
+# chooses them, so the other GPUs' code stays as it is. Keep the tiles' specializations with motion as well.
+set(HAILSTONE_TILE_STAGES zone.frag object.frag)
+set(HAILSTONE_MOTION_VARIANTS tile_zone_light.frag object_solid.frag actor_solid.frag)
+
+# And these with 16-bit colour maths (shaders/half.glsl, docs/graphics.md "16-bit maths"), for Metal's library alone:
+# cmake/MetalShaders.cmake translates them in the place of the installed builds of the same names. Compiled on every
+# platform, so a change to a shader cannot break them unseen.
+set(HAILSTONE_HALF_STAGES
+    post.frag post_fused.frag bloom_down.comp bloom_up.comp fsr_easu.frag fsr_rcas.frag
+    zone.frag tile_zone.frag tile_zone_light.frag motion_zone.frag object.frag tile_object.frag object_solid.frag
+    motion_object.frag actor.frag actor_solid.frag motion_actor.frag
+    motion_tile_zone.frag motion_tile_zone_light.frag motion_tile_object.frag motion_object_solid.frag
+    motion_actor_solid.frag)
+set(HAILSTONE_SHADER_HALF ${PROJECT_BINARY_DIR}/shaders_half)
+
+# The command that compiles `src` into `out` with the given flags, in `variable`.
+function(hailstone_shader_command variable src out)
   if(HAILSTONE_GLSLC)
     set(cmd ${HAILSTONE_GLSLC} --target-env=vulkan1.3 -O -I ${HAILSTONE_SHADER_INCLUDE_DIR} ${ARGN} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
   else()
     set(cmd ${HAILSTONE_GLSLANG} -V --target-env vulkan1.3 -I${HAILSTONE_SHADER_INCLUDE_DIR} ${ARGN} -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/${src})
   endif()
+  set(${variable} ${cmd} PARENT_SCOPE)
+endfunction()
+
+function(hailstone_compile_shader name src)
+  set(out ${HAILSTONE_SHADER_OUT}/${name}.spv)
+  hailstone_shader_check(${src} ${out})
+  hailstone_shader_command(cmd ${src} ${out} ${ARGN})
+  set(half)
+  if(name IN_LIST HAILSTONE_HALF_STAGES)
+    hailstone_shader_command(half_cmd ${src} ${HAILSTONE_SHADER_HALF}/${name}.spv ${ARGN} -DHAILSTONE_HALF=1)
+    set(half COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_HALF} COMMAND ${half_cmd})
+  endif()
   add_custom_command(OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${HAILSTONE_SHADER_OUT} ${HAILSTONE_SHADER_RUN}
     COMMAND ${cmd}
     ${check}
+    ${half}
     COMMAND ${CMAKE_COMMAND} -E copy ${out} ${HAILSTONE_SHADER_RUN}/${name}.spv
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${src} ${HAILSTONE_SHADER_INCLUDES} ${HAILSTONE_INDEX_CHECK}
     COMMENT "Compiling shader ${name}"
@@ -101,16 +136,39 @@ function(hailstone_add_shaders target)
       hailstone_compile_shader(motion_${name} ${src} -DHAILSTONE_SCENE_MOTION=1)
       list(APPEND outputs ${HAILSTONE_SHADER_OUT}/motion_${name}.spv)
     endif()
+    if(name IN_LIST HAILSTONE_TILE_STAGES)
+      hailstone_compile_shader(tile_${name} ${src} -DHAILSTONE_TILE=1)
+      list(APPEND outputs ${HAILSTONE_SHADER_OUT}/tile_${name}.spv)
+      hailstone_compile_shader(motion_tile_${name} ${src} -DHAILSTONE_TILE=1 -DHAILSTONE_SCENE_MOTION=1)
+      list(APPEND outputs ${HAILSTONE_SHADER_OUT}/motion_tile_${name}.spv)
+    endif()
   endforeach()
   add_custom_target(${target} DEPENDS ${outputs})
   set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
 endfunction()
 
-# Preview fragments have a different coverage policy, and never bind motion attachments.
+# The scene's solid variants need both interfaces. Preview fragments never bind motion attachments.
 function(hailstone_add_shader_variant target name src)
   hailstone_compile_shader(${name} ${src} ${ARGN})
-  add_custom_target(${target} DEPENDS ${HAILSTONE_SHADER_OUT}/${name}.spv)
-  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${HAILSTONE_SHADER_OUT}/${name}.spv")
+  set(outputs ${HAILSTONE_SHADER_OUT}/${name}.spv)
+  if(name IN_LIST HAILSTONE_MOTION_VARIANTS)
+    hailstone_compile_shader(motion_${name} ${src} ${ARGN} -DHAILSTONE_SCENE_MOTION=1)
+    list(APPEND outputs ${HAILSTONE_SHADER_OUT}/motion_${name}.spv)
+  endif()
+  add_custom_target(${target} DEPENDS ${outputs})
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
+endfunction()
+
+# The lamps' shadow cubes in one layered rendering (render/vk_context.h begin_point_shadow_layers): their vertex
+# shaders once more, choosing the layer, as <caster>_point_shadow_layer.vert.spv.
+function(hailstone_add_point_shadow_layer_shaders target)
+  set(outputs)
+  foreach(caster zone actor object)
+    hailstone_compile_shader(${caster}_point_shadow_layer.vert shaders/${caster}_point_shadow.vert -DHAILSTONE_LAYERED=1)
+    list(APPEND outputs ${HAILSTONE_SHADER_OUT}/${caster}_point_shadow_layer.vert.spv)
+  endforeach()
+  add_custom_target(${target} DEPENDS ${outputs})
+  set_property(TARGET ${target} PROPERTY HAILSTONE_SPIRV "${outputs}")
 endfunction()
 
 # SMAA's passes (shaders/smaa_*.frag, which include third_party/smaa/SMAA.hlsl): the edges and the weights once per

@@ -20,6 +20,7 @@ GpuFallbackParse parse_gpu_fallbacks(std::string_view text) {
         else if (word == "no-update-after-bind") f.no_update_after_bind = true;
         else if (word == "no-independent-blend") f.no_independent_blend = true;
         else if (word == "no-shading-rate") f.no_shading_rate = true;
+        else if (word == "tile-memory") f.tile_memory = true;
         else if (word == "all") {
             f.depth_stencil = f.non_coherent = f.shadow_d32 = f.no_bc = f.no_mip_blit = f.no_update_after_bind =
                 f.no_independent_blend = f.no_shading_rate = true;
@@ -46,6 +47,7 @@ std::string gpu_fallback_names(const GpuFallbacks& f) {
     add(f.no_update_after_bind, "no-update-after-bind");
     add(f.no_independent_blend, "no-independent-blend");
     add(f.no_shading_rate, "no-shading-rate");
+    add(f.tile_memory, "tile-memory");
     return out;
 }
 

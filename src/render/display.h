@@ -6,11 +6,13 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "render/device_status.h"
 #include "render/frame_gen_logic.h"
+#include "render/frame_waits.h"
 #include "render/gpu_timer.h"
 #include "render/graphics_tier.h"
 #include "render/renderer.h"
@@ -20,6 +22,7 @@
 namespace hailstone::render {
 
 class UpscalerProvider;
+struct BuiltInUpscaler;
 class SceneDevice;
 struct FrameInfo;
 
@@ -69,6 +72,8 @@ public:
     void release_device(DeviceOptions& options);
     void recreate(DeviceOptions options, std::string_view provider);
     void set_vsync(Vsync mode);
+    // In live play a display with no free image can skip drawing. Captures and benchmarks keep drawing.
+    void set_interactive_pacing(bool on);
     Vsync vsync() const;
     void set_scene_options(const SceneOptions& options, const std::filesystem::path& shaders);
     // Whether the modern lighting needs the sun's shadow map in the zone in play (render/sun_shadow_need.h); outside
@@ -77,6 +82,8 @@ public:
     const SceneOptions& scene_options() const;
     const UpscalerProvider* upscaler_provider() const;
     const UpscalerProvider* active_upscaler_provider() const;
+    // The upscalers the running renderer has of its own, beside the client's and the add-ons installed.
+    std::vector<BuiltInUpscaler> built_in_upscalers() const;
     const std::string& gpu_description() const;
     const std::string& gpu_name() const;
     GpuProfile gpu_profile() const;
@@ -87,7 +94,12 @@ public:
     // heap_use with the renderer's named parts (MemoryReport), for the performance window and /debug_perfdump.
     MemoryReport memory_report() const;
     bool timestamp_capable() const;
+    // Whether the scene is drawn for a GPU with tile memory (DeviceCaps::tile_memory).
+    bool tile_memory() const;
     FrameGenStats frame_gen_stats() const;
+    // How long the frames wait as they begin, and how the swapchain presents (empty: a module's own, not known here).
+    FrameWaits frame_waits() const;
+    std::string_view present_mode() const;
     std::span<const GpuSection> gpu_sections() const;
     std::uint64_t gpu_sections_serial() const;
     std::uint64_t frames_begun() const;

@@ -108,7 +108,7 @@ std::optional<int> ClientApp::video_option(std::string_view name) const {
     }
     if (name == "vsync") return static_cast<int>(display_.vsync());
     if (name == "max_fps") return opts_.max_fps;
-    if (name == "background_fps") return background_fps_;
+    if (name == "background_fps") return window_background_rate();
     if (name == "ui_refresh_fps") return ui_refresh_fps_;
     if (name == "ui_skip_unchanged_refreshes") return hud_skip_unchanged_ ? 1 : 0;
     if (name == "fov") return static_cast<int>(std::lround(camera_.fov_units * kDegreesPerFovUnit));
@@ -211,13 +211,14 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     } else if (name == "vsync") {
         int v = std::clamp(value, 0, 2);
         config_.set("display.vsync", kVsyncModes[v]);
-        display_.set_vsync(static_cast<render::Vsync>(v));
+        apply_vsync();
     } else if (name == "max_fps") {
         opts_.max_fps = max_fps_setting(value); // kMaxFpsAuto: just under the display's refresh rate
         config_.set_int("display.max_fps", opts_.max_fps);
     } else if (name == "background_fps") {
         background_fps_ = background_fps_setting(value);
-        config_.set_int("display.background_fps", background_fps_);
+        background_override_ = true;
+        config_.set_int("display.background_fps", *background_fps_);
     } else if (name == "ui_refresh_fps") {
         ui_refresh_fps_ = normalize_ui_refresh_fps(value);
         config_.set_int("ui.refresh_fps", ui_refresh_fps_);
@@ -242,12 +243,27 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     return true;
 }
 
+void ClientApp::apply_vsync() {
+    const int saved = index_of(kVsyncModes, 3, config_.get_string("display.vsync", "on"), 1);
+    display_.set_vsync(perf_gather_.unheld() ? render::Vsync::Off : static_cast<render::Vsync>(saved));
+}
+
+int ClientApp::window_background_rate(bool settling) const {
+    std::optional<int> set;
+    // A launch's rows survive the last child exiting. box_launching follows queued and running children.
+    if (login_view_.box_launching && !box_self_written_.empty() && !box_launcher_.empty())
+        set = box_launcher_.set().background_fps;
+    return background_rate(background_fps_, background_override_, choice_.name() == "metal", opts_.box_child, set,
+                           settling);
+}
+
 void ClientApp::apply_frame_options() {
-    display_.set_vsync(static_cast<render::Vsync>(
-        index_of(kVsyncModes, 3, config_.get_string("display.vsync", "on"), 1)));
+    apply_vsync();
     // --max-fps first (0 included); -1 (kMaxFpsAuto) is auto.
     opts_.max_fps = max_fps_in_use(max_fps_arg_, config_.get_int("display.max_fps", 0));
-    background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
+    background_fps_.reset();
+    if (config_.get("display.background_fps"))
+        background_fps_ = background_fps_setting(config_.get_int("display.background_fps", kBackgroundFpsDefault));
     ui_refresh_fps_ = normalize_ui_refresh_fps(config_.get_int("ui.refresh_fps", kDefaultUiRefreshFps));
     hud_skip_unchanged_ = config_.get_int("ui.skip_unchanged_refreshes", kDefaultSkipUnchangedRefreshes ? 1 : 0) != 0;
     float fov = config_float("display.fov", 0.0f);
@@ -580,10 +596,15 @@ std::vector<std::string> ClientApp::option_choices(std::string_view name) const 
         for (auto& f : ui::font_families(font_faces())) out.push_back(f);
     }
     // The upscaler providers installed (render/upscaler_provider.h): the Upscaler choices after FSR 3.1
-    // (display_option "upscaler" 4 on), each by its own name once it runs, else by its folder's.
+    // (display_option "upscaler" 4 on), each by its own name where the renderer has it or it runs, else by its folder's.
     if (name == "upscaler_providers") {
         const render::UpscalerProvider* running = display_.upscaler_provider();
-        for (const auto& p : upscaler_providers()) out.push_back(running && running->name() == p ? running->label() : p);
+        for (const auto& p : upscaler_providers()) {
+            const auto own = std::ranges::find(built_in_upscalers(), p, &render::BuiltInUpscaler::name);
+            out.push_back(own != built_in_upscalers().end()          ? own->label
+                          : running && running->name() == p ? running->label()
+                                                            : p);
+        }
     }
     // The asset folder the game runs with (one entry; "asset_folder_pick" changes it on the login screen).
     if (name == "asset_folder") out.push_back(game_.root().string());
@@ -1294,6 +1315,7 @@ void ClientApp::apply_settings() {
     relief_ = config_.get_bool("display.relief", true);
     volumetric_clouds_ = config_.get_bool("display.volumetric_clouds", true);
     breath_ = config_.get_bool("display.breath", true);
+    spell_crowd_limit_ = config_.get_bool("display.spell_crowd_limit", true);
     ambient_light_ = std::clamp(config_.get_int("display.ambient_light", 100), 0, 100);
     armor_min_brightness_ =
         std::clamp(config_.get_int("display.armor_min_brightness", 0), 0, render::kMaxArmorMinBrightness);

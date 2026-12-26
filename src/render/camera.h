@@ -64,6 +64,7 @@ struct FlyCamera {
         v.tan_half_y = fov.tan_half_y;
         v.near_plane = near_plane;
         v.far_plane = far_plane;
+        v.fade_end = ao_fade_end(0.0f, far_plane); // without haze; a caller with haze sets its own
         return v;
     }
 

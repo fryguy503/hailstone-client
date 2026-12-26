@@ -1,3 +1,4 @@
+#include "render/ao_half_extent.h"
 #include "render/rhi.h"
 #include "render/cloud_mask_choice.h"
 #include "render/heap_ranges.h"
@@ -1705,8 +1706,8 @@ void Renderer::warm_up(const Effects& effects) {
     if ((effects.warm & kWarmZoneLight) && shades_coarse_) {
         if (!post_.images[ZoneLight].image && zone_light_target()) note("the zone light pass's target");
         for (UINT culling = 0; culling < 3; ++culling) {
-            zone_pipelines_.ensure(device, kZonePassLight, true, 1, culling);
-            zone_pipelines_.ensure(device, kZonePassFetched, true, 1, culling);
+            zone_pipelines_.ensure(device, kZonePassLight, false, true, 1, culling);
+            zone_pipelines_.ensure(device, kZonePassFetched, false, true, 1, culling);
         }
     }
     const float spent = std::chrono::duration<float, std::milli>(Clock::now() - started).count();

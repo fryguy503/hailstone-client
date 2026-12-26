@@ -23,12 +23,10 @@ void Renderer::prepare_flora() {
     if (flora_program) return;
     prepare_zone_maps();
     flora_program = shared_program(
-        HAILSTONE_SHARED_VERTEX "#define HAILSTONE_PLANT_LIGHTS\n" HAILSTONE_LIGHTING_SHADER
-        HAILSTONE_FLORA_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
+        HAILSTONE_SHARED_VERTEX HAILSTONE_LIGHTING_SHADER HAILSTONE_FLORA_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
         HAILSTONE_SHARED_SHADER HAILSTONE_LIGHTING_SHADER HAILSTONE_FLORA_FRAG_SHADER);
     lawn_program = shared_program(
-        HAILSTONE_SHARED_VERTEX "#define HAILSTONE_PLANT_LIGHTS\n" HAILSTONE_LIGHTING_SHADER
-        HAILSTONE_LAWN_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
+        HAILSTONE_SHARED_VERTEX HAILSTONE_LIGHTING_SHADER HAILSTONE_LAWN_VERT_SHADER HAILSTONE_SHARED_VERTEX_END,
         HAILSTONE_SHARED_SHADER HAILSTONE_LIGHTING_SHADER HAILSTONE_LAWN_FRAG_SHADER);
     for (const GLuint program : {flora_program, lawn_program}) {
         gl.UseProgram(program);
@@ -85,8 +83,9 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
     gl.Disable(GL_BLEND);
     gl.Enable(GL_DEPTH_TEST);
     gl.DepthMask(GL_TRUE);
-    // The plants' cut edges over the samples (flora.frag); the lawn's alpha is 1.
-    if (multisample.samples > 1) gl.Enable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    // The plants' cut edges over the samples (flora.frag), the lawn's alpha then 1. Only with coverage: without it the
+    // alpha is the AO's share (ao_share.glsl).
+    if (multisample.samples > 1 && flora.coverage) gl.Enable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     gl.ActiveTexture(GL_TEXTURE0 + kFloraShadowUnit);
     gl.BindTexture(GL_TEXTURE_2D_ARRAY, shadow_depth); // the sun's shadow map, one layer
     gl.BindSampler(kFloraShadowUnit, shadow_sampler);

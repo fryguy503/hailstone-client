@@ -72,14 +72,15 @@ struct RingPipelines {
         desc.DepthStencilState.DepthEnable = TRUE;
         desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         desc.DepthStencilState.DepthFunc = hidden ? D3D12_COMPARISON_FUNC_GREATER : D3D12_COMPARISON_FUNC_LESS_EQUAL;
-        // Premultiplied: the ring tints what it lies on (target_ring_renderer.cpp's blend).
+        // Premultiplied: the ring tints what it lies on (target_ring_renderer.cpp's blend), and takes what it covers
+        // from the AO's share in the alpha.
         auto& color = desc.BlendState.RenderTarget[0];
         color.BlendEnable = TRUE;
         color.SrcBlend = D3D12_BLEND_ONE;
         color.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
         color.BlendOp = D3D12_BLEND_OP_ADD;
         color.SrcBlendAlpha = D3D12_BLEND_ZERO;
-        color.DestBlendAlpha = D3D12_BLEND_ONE;
+        color.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
         color.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&program)), "create ring pipeline");
         return program.Get();

@@ -10,6 +10,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
 
 namespace {
@@ -26,6 +27,7 @@ struct ColorWidgets {
         ImGui::SetCurrentContext(context.get());
         auto& io = ImGui::GetIO();
         io.IniFilename = nullptr;
+        hailstone::ui::configure_keys(); // as the client: Ctrl is Ctrl on macOS too
         io.DisplaySize = ImVec2(1000, 1000);
         io.DeltaTime = 1.0f / 60.0f;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame

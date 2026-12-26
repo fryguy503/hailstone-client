@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/build_info.h"
 #include "core/frame_sections.h"
 #include "core/profile.h"
 #include "core/ui_revision.h"
@@ -30,6 +31,7 @@
 #include "render/display.h"
 #include "render/renderer.h"
 #include "render/sun_shadow_need.h"
+#include "render/upscaler_provider.h"
 #include "render/zone_renderer.h"
 
 namespace hailstone::app {
@@ -63,6 +65,11 @@ void row(const char* label, const char* fmt, ...) {
 
 constexpr ImGuiTableFlags kTable = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;
 
+// A failed counter read can leave one frame-only sample alongside good stage measurements.
+bool has_elapsed_row(const std::vector<SectionAverages::Row>& rows) {
+    return std::ranges::any_of(rows, [](const auto& r) { return std::string_view(r.name) == "Metal frame"; });
+}
+
 } // namespace
 
 bool is_hitch(float frame_ms, float typical_ms) {
@@ -89,6 +96,17 @@ bool HitchBaseline::add(float frame_ms) {
     return false;
 }
 
+MetalProfile metal_profile(const render::Display& display, std::uint32_t world, bool focused, int updates, int draws) {
+    const auto& options = display.scene_options();
+    const auto* provider = display.active_upscaler_provider();
+    const auto samples = display.scene_samples();
+    const auto smaa = render::smaa_running(options.smaa, samples, options.upscaler);
+    return {world, display.scene_extent(), display.active_scene_rect().extent, samples,
+            provider ? provider->name() : std::string(render::upscaler_name(options.upscaler)),
+            render::smaa_preset_name(smaa), options.sharpness, display.frame_gen_stats().active,
+            focused, updates, draws == 0 ? updates : draws};
+}
+
 std::vector<std::string> perf_report_lines(const PerfReport& r) {
     std::vector<std::string> lines;
     char buf[256];
@@ -98,9 +116,41 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
     };
     line("renderer %s, zone %s, %zu spawns", r.renderer.empty() ? "?" : r.renderer.c_str(),
          r.zone.empty() ? "none" : r.zone.c_str(), r.spawns);
+    if (r.metal) {
+        const auto& m = *r.metal;
+        line("Metal profile, build %s, %s, update cap %d, draw cap %d (0 unlimited, -1 paused)",
+             build_version(), m.focused ? "focused" : "background", m.updates, m.draws);
+        line("Metal scene %ux%u to %ux%u, upscaler %s, samples %u, SMAA %s, sharpness %.2f, frame generation %s",
+             m.scene.width, m.scene.height, m.output.width, m.output.height, m.upscaler.c_str(), m.samples,
+             std::string(m.smaa).c_str(), static_cast<double>(m.sharpness), m.generation ? "on" : "off");
+    }
+    if (!r.present_mode.empty())
+        line("present mode %s; a frame waits %.2f ms for the GPU and %.2f ms for the display (mean of the last frames)",
+             r.present_mode.c_str(), static_cast<double>(r.waits.gpu_mean_ms),
+             static_cast<double>(r.waits.display_mean_ms));
+    if (!r.present_mode.empty() && r.waits.shown_mean < 0.995f)
+        line("%.0f %% of frames acquired a drawable, the rest rendered offscreen (running mean)",
+             static_cast<double>(r.waits.shown_mean) * 100.0);
+    if (r.waits.no_drawable)
+        line("frames skipped without a drawable since device start: %llu",
+             static_cast<unsigned long long>(r.waits.no_drawable));
+    const auto& presentation = r.waits.presentation;
+    if (presentation.displayed || presentation.dropped) {
+        line("Metal drawable callbacks this timing session: %llu displayed, %llu dropped",
+             static_cast<unsigned long long>(presentation.displayed), static_cast<unsigned long long>(presentation.dropped));
+        if (presentation.interval_ms > 0.0)
+            line("Metal display cadence: %.1f FPS (%.3f ms between displays, running mean)",
+                 1000.0 / presentation.interval_ms, presentation.interval_ms);
+    }
     if (r.frame_ms.empty()) {
         lines.emplace_back("no frames measured yet");
         return lines;
+    }
+    if (r.cpu_first) {
+        line("CPU update IDs %llu..%llu, sections %llu..%llu, last sample %llu updates ago",
+             static_cast<unsigned long long>(r.cpu_first), static_cast<unsigned long long>(r.cpu_last),
+             static_cast<unsigned long long>(r.section_first), static_cast<unsigned long long>(r.cpu_last),
+             static_cast<unsigned long long>(r.cpu_age));
     }
     const auto n = r.frame_ms.size();
     std::vector<float> sorted = r.frame_ms;
@@ -136,15 +186,54 @@ std::vector<std::string> perf_report_lines(const PerfReport& r) {
         line("  other: %.3f / %.3f", static_cast<double>(other_total / static_cast<float>(frames)),
              static_cast<double>(other_slowest));
     }
-    const auto rows = [&](const char* title, const std::vector<SectionAverages::Row>& list) {
+    const auto rows = [&](const char* title, const std::vector<SectionAverages::Row>& list, std::size_t samples) {
         if (list.empty()) return;
-        line("%s over the last %zu frames, ms (average / slowest, frames it ran in):", title, r.section_frames);
+        line("%s over the last %zu frames, ms (average / slowest, frames it ran in):", title, samples);
         for (const auto& row : list)
             line("  %s: %.3f / %.3f, %zu", row.name, static_cast<double>(row.avg_ms), static_cast<double>(row.max_ms),
                  row.frames);
     };
-    rows("frame sections", r.sections);
-    rows("GPU passes", r.gpu_sections);
+    rows("frame sections", r.sections, r.section_frames);
+    if (r.gpu_frames)
+        line("GPU samples: %zu, last readback %llu updates ago", r.gpu_frames,
+             static_cast<unsigned long long>(r.gpu_age));
+    if (r.command_mean_ms > 0.0f) {
+        line("Metal command buffer elapsed: %.3f ms mean (separate from pass totals)",
+             static_cast<double>(r.command_mean_ms));
+        if (has_elapsed_row(r.gpu_sections)) {
+            if (r.gpu_sections.size() > 1)
+                lines.emplace_back("Metal stage span unavailable, some samples have only command buffer time");
+        } else if (!r.gpu_sections.empty()) {
+            double span_ms = 0.0, uncovered_ms = 0.0;
+            for (const auto& row : r.gpu_sections) {
+                span_ms += row.avg_ms;
+                if (std::string_view(row.name).starts_with("unattributed ")) uncovered_ms += row.avg_ms;
+            }
+            line("Metal stage span: %.3f ms, %.3f attributed, %.3f uncovered (can include MetalFX and scheduling)",
+                 span_ms, span_ms - uncovered_ms, uncovered_ms);
+        }
+    }
+    if (r.splits.frames) {
+        constexpr std::array names{
+            "visibility (depth read)", "stationary capture (depth read)", "clouds (depth read)", "lamp light (depth test)",
+            "world projectors (depth copy)", "  ring", "  decals", "translucent snapshot (depth copy)",
+            "  color copy", "  water", "  flames", "  motes", "  bolts", "  particles", "snapshot omitted"};
+        static_assert(names.size() == render::SceneSplits::Count);
+        line("Metal scene splits over %zu samples (frame IDs %llu..%llu), reasons can overlap",
+             r.splits.frames, static_cast<unsigned long long>(r.splits.first),
+             static_cast<unsigned long long>(r.splits.last));
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (!r.splits.occurrences[i]) continue;
+            line("  %s: %zu frame%s (%.1f %%), %llu scene pixels total", names[i], r.splits.occurrences[i],
+                 r.splits.occurrences[i] == 1 ? "" : "s",
+                 100.0 * static_cast<double>(r.splits.occurrences[i]) / static_cast<double>(r.splits.frames),
+                 static_cast<unsigned long long>(r.splits.pixels[i]));
+        }
+    }
+    rows("GPU passes", r.gpu_sections, r.gpu_frames);
+    if (r.gpu_sections.empty())
+        lines.emplace_back(r.metal ? "GPU passes: awaiting current Metal samples"
+                                   : "GPU passes: not timed (they are while the performance window, /perf, is open)");
     const auto peaks = [&](const char* title, const std::vector<SectionPeaks::Row>& list, std::uint64_t counted) {
         if (list.empty()) return;
         line("%s since the last dump, over %llu frames, ms (slowest / average in the frames it ran in, frames it ran "
@@ -183,7 +272,7 @@ std::vector<std::string> present_report_lines(const render::PresentStats& p) {
     double p99 = 0.0;
     for (std::size_t b = 0; b < render::PresentStats::kBuckets; ++b) {
         below += p.intervals[b];
-        if (!p99 && below * 100 >= p.presents * 99) p99 = ms_of(b);
+        if (p99 == 0.0 && below * 100 >= p.presents * 99) p99 = ms_of(b);
         if (b >= 100) over_10 += p.intervals[b];
     }
     const double average = p.total_ms / static_cast<double>(p.presents);
@@ -256,8 +345,12 @@ std::vector<std::string> memory_report_lines(const render::MemoryReport& m) {
     return lines;
 }
 
-std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, std::size_t spawns) {
+std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, std::size_t spawns,
+                                        std::string_view present_mode, const render::FrameWaits& waits) {
     PerfReport r;
+    r.present_mode = present_mode;
+    r.waits = waits;
+    r.metal = metal_;
     r.renderer = std::move(renderer);
     r.zone = std::move(zone);
     r.spawns = spawns;
@@ -268,7 +361,17 @@ std::vector<std::string> PerfUi::report(std::string renderer, std::string zone, 
     }
     r.sections = sections_.rows();
     r.gpu_sections = gpu_sections_.rows();
+    r.gpu_frames = gpu_sections_.frames();
+    r.gpu_age = frames_ - gpu_read_at_;
+    r.command_mean_ms = gpu_sections_.command_mean_ms();
+    r.splits = gpu_sections_.split_summary();
     r.section_frames = sections_.frames();
+    if (count_) {
+        r.cpu_first = frame_ids_[(head_ + kFrames - count_) % kFrames];
+        r.cpu_last = frame_ids_[(head_ + kFrames - 1) % kFrames];
+        r.cpu_age = frames_ - 1 - r.cpu_last;
+        r.section_first = frame_ids_[(head_ + kFrames - r.section_frames) % kFrames];
+    }
     r.peak_frames = peaks_.frames();
     r.peaks = peaks_.take();
     r.gpu_peak_frames = gpu_peaks_.frames();
@@ -306,14 +409,41 @@ std::string hitch_text(float frame_ms, float typical_ms, const PhaseTimes& phase
     return text;
 }
 
-void SectionAverages::add_swap(Sections& sections, Allocations& bytes) {
+float SectionAverages::command_mean_ms() const {
+    if (history_.empty()) return 0.0f;
+    float sum = 0.0f;
+    for (const auto& frame : history_) sum += frame.command_ms;
+    return sum / static_cast<float>(history_.size());
+}
+
+SceneSplitSummary SectionAverages::split_summary() const {
+    SceneSplitSummary summary;
+    for (const auto& frame : history_) {
+        const auto& splits = frame.splits;
+        if (!splits.frame) continue;
+        if (!summary.frames || splits.frame < summary.first) summary.first = splits.frame;
+        summary.last = std::max(summary.last, splits.frame);
+        ++summary.frames;
+        for (std::size_t i = 0; i < splits.reasons.size(); ++i) {
+            if (!splits.reasons[i]) continue;
+            ++summary.occurrences[i];
+            summary.pixels[i] += splits.pixels;
+        }
+    }
+    return summary;
+}
+
+void SectionAverages::add_swap(Sections& sections, Allocations& bytes, float command_ms,
+                               const render::SceneSplits& splits) {
     if (history_.size() < frames_) {
-        history_.push_back(Frame{std::move(sections), std::move(bytes)});
+        history_.push_back(Frame{std::move(sections), std::move(bytes), command_ms, splits});
         sections.clear(); // (moved from: valid, its state unspecified)
         bytes.clear();
         return;
     }
     Frame& slot = history_[head_];
+    slot.command_ms = command_ms;
+    slot.splits = splits;
     slot.sections.swap(sections);
     slot.bytes.swap(bytes);
     head_ = (head_ + 1) % frames_;
@@ -437,6 +567,7 @@ FrameRates frame_rates(const std::vector<float>& ms, const std::vector<render::F
 
 void PerfUi::begin_frame() {
     core::profile::frame_mark();
+    if (!open_ && (metal_ || gpu_sections_.frames())) reset_gpu_history(); // the window's close button
     auto now = clock_();
     // Measure the cadence of real presents, including elapsed time on skipped iterations. The HUD's cadence
     // remains independent of the performance window's Pause button and of generated images.
@@ -467,6 +598,7 @@ void PerfUi::begin_frame() {
             log::info("perf: {}", hitch_text(frame, typical, current_, taken_sections_));
         if (!paused_) {
             frame_ms_[head_] = frame;
+            frame_ids_[head_] = frames_ - 1;
             phase_ms_[head_] = current_;
             peaks_.add(taken_sections_);
             sections_.add_swap(taken_sections_, taken_bytes_);
@@ -640,20 +772,35 @@ void PerfUi::hud_section(const PerfInputs& in) {
     }
 }
 
+void PerfUi::begin_metal_sample(std::uint64_t first_frame, const MetalProfile& profile) {
+    if (!open_ || paused_ || (metal_ == profile && first_gpu_frame_ <= first_frame)) return;
+    reset_gpu_history();
+    metal_ = profile;
+    first_gpu_frame_ = first_frame;
+}
+
+void PerfUi::reset_gpu_history() {
+    gpu_sections_.clear();
+    gpu_peaks_ = {};
+    gpu_read_at_ = 0;
+    metal_.reset();
+    first_gpu_frame_ = 0;
+}
+
+void PerfUi::record_gpu(std::span<const render::GpuSection> passes, float command_ms, const render::SceneSplits& splits) {
+    if (!open_ || paused_ || passes.empty() || splits.frame < first_gpu_frame_) return;
+    gpu_read_at_ = frames_;
+    gpu_taken_.clear();
+    for (const auto& s : passes) gpu_taken_.emplace_back(s.name, s.ms);
+    gpu_no_bytes_.clear();
+    gpu_peaks_.add(gpu_taken_);
+    gpu_sections_.add_swap(gpu_taken_, gpu_no_bytes_, command_ms, splits);
+}
+
 void PerfUi::draw(const PerfInputs& in) {
     if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P))
         toggle();
     if (!open_) return;
-    if (in.gpu && in.gpu->gpu_sections_serial() != gpu_serial_) {
-        gpu_serial_ = in.gpu->gpu_sections_serial();
-        if (!paused_) {
-            gpu_taken_.clear();
-            for (const auto& s : in.gpu->gpu_sections()) gpu_taken_.emplace_back(s.name, s.ms);
-            gpu_no_bytes_.clear();
-            gpu_peaks_.add(gpu_taken_);
-            gpu_sections_.add_swap(gpu_taken_, gpu_no_bytes_);
-        }
-    }
 
     // Between its updates the window keeps its drawing (keep_drawing), and asks the HUD to repaint for the next one.
     const auto opened_at = Clock::now();
@@ -910,7 +1057,17 @@ void PerfUi::draw(const PerfInputs& in) {
 
     // The GPU's time in each pass (VkContext::gpu_mark), a frame or two behind.
     if (ImGui::CollapsingHeader("GPU passes (avg of the last 60 frames, and the slowest)")) {
-        const bool frame_only = in.gpu && !in.gpu->timestamp_capable() && gpu_sections_.frames() > 0;
+        const float command_ms = gpu_sections_.command_mean_ms();
+        const auto pass_rows = gpu_sections_.rows();
+        const bool elapsed_row = has_elapsed_row(pass_rows);
+        if (command_ms > 0.0f) {
+            ImGui::Text("Metal command buffer %.3f ms (%zu samples)", static_cast<double>(command_ms),
+                        gpu_sections_.frames());
+            const auto times = in.gpu ? in.gpu->frame_waits().presentation : render::PresentationTimes{};
+            if (times.interval_ms > 0.0)
+                ImGui::Text("Display %.1f FPS, %llu dropped", 1000.0 / times.interval_ms,
+                            static_cast<unsigned long long>(times.dropped));
+        }
         if (gpu_sections_.frames() == 0) {
             ImGui::TextDisabled(in.gpu && !in.gpu->portable() ? "No GPU timings received yet."
                                                               : "GPU timings are unavailable on this renderer.");
@@ -920,7 +1077,7 @@ void PerfUi::draw(const PerfInputs& in) {
             ImGui::TableSetupColumn("slowest", ImGuiTableColumnFlags_WidthFixed, 60.0f);
             ImGui::TableHeadersRow();
             float total = 0.0f;
-            for (const auto& r : gpu_sections_.rows()) {
+            for (const auto& r : pass_rows) {
                 total += r.avg_ms;
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
@@ -930,7 +1087,7 @@ void PerfUi::draw(const PerfInputs& in) {
                 ImGui::TableSetColumnIndex(2);
                 ImGui::Text("%.3f", static_cast<double>(r.max_ms));
             }
-            if (!frame_only) {
+            if (!elapsed_row) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::TextDisabled("total");
@@ -940,9 +1097,14 @@ void PerfUi::draw(const PerfInputs& in) {
             ImGui::EndTable();
         }
         ImGui::PushTextWrapPos(0.0f);
-        if (frame_only)
+        if (elapsed_row && pass_rows.size() > 1)
+            ImGui::TextDisabled("Some samples have only command buffer time. Stage totals are unavailable.");
+        else if (elapsed_row)
             ImGui::TextDisabled("Metal measures elapsed GPU time for the frame command buffer. "
                                 "Waiting for a drawable and presenting it happen separately.");
+        else if (command_ms > 0.0f)
+            ImGui::TextDisabled("Metal counts overlapping stages once. Unattributed time may include MetalFX "
+                                "and scheduling. The command buffer is timed separately.");
         else if (gpu_sections_.frames())
             ImGui::TextDisabled("Each pass measures GPU time since the previous timestamp. "
                                 "The first includes the frame's uploads.");

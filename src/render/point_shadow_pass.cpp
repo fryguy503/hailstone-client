@@ -1,5 +1,8 @@
 #include "render/point_shadow_pass.h"
 
+#include <algorithm>
+#include <limits>
+
 #include "assets/model.h"
 #include "core/log.h"
 #include "render/actor_renderer.h"
@@ -65,12 +68,15 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
             log::debug("light shadow {}: light {} at ({:.0f}, {:.0f}, {:.0f}), reach {:.0f}", faces->slot,
                        s.light, l.position.x, l.position.y, l.position.z, l.radius);
         const DebugLabel label(frame.cmd, faces->refresh ? "light cube (cached, refreshed)" : "light cube (cached)");
+        const bool layered =
+            vk.begin_point_shadow_layers(frame, faces->slot * kPointShadowFaces + faces->first_face, faces->count, true);
         for (std::uint32_t i = 0; i < faces->count; ++i) {
             const std::uint32_t face = faces->first_face + i;
             vk.begin_point_shadow(frame, faces->slot, face, true);
             zone.draw_point_shadow(frame, l.position, l.radius, reach.chunks, face);
             vk.end_point_shadow(frame);
         }
+        if (layered) vk.end_point_shadow_layers(frame);
         shadows.finish_cube_faces(faces->count, reach.cutouts, reach.moving);
         drawn = true;
     }
@@ -89,6 +95,7 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
         const std::uint32_t cube = shadows.dynamic_cube(k);
         zone.point_reach(d.position, d.radius, reach);
         const DebugLabel label(frame.cmd, "light cube (moving light)");
+        const bool layered = vk.begin_point_shadow_layers(frame, cube * kPointShadowFaces, kPointShadowFaces, true);
         for (std::uint32_t face = 0; face < kPointShadowFaces; ++face) {
             vk.begin_point_shadow(frame, cube, face, true);
             zone.draw_point_shadow(frame, d.position, d.radius, reach.chunks, face);
@@ -96,21 +103,37 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
             if (actors) actors->draw_point_shadow(frame, d.position, d.radius, face, d.skip_spawn, d.skip_around);
             vk.end_point_shadow(frame);
         }
+        if (layered) vk.end_point_shadow_layers(frame);
     }
+    // Each live cube starts as the cache. Outside what the last drawing over it touched it still holds it: only that is
+    // copied back. All before the first is drawn over, so that one rendering can hold them all.
+    // Keep the last draw's touched rectangles while the lamp is out of view. They restore the cache
+    // before drawing the current casters on return, or mark_built asks for the whole new cache.
+    std::uint32_t first_live = std::numeric_limits<std::uint32_t>::max(), end_live = 0;
+    for (std::uint32_t slot = 0; slot < shadows.slot_count(); ++slot) {
+        const PointShadows::Slot& s = shadows.slots()[slot];
+        if (!s.live_in_view(lights, view_proj)) continue;
+        const std::uint32_t live = shadows.cube_of(slot);
+        first_live = std::min(first_live, live);
+        end_live = std::max(end_live, live + 1);
+        const DebugLabel label(frame.cmd, "light cube (live, cache)");
+        vk.copy_point_shadow(frame, slot, live, s.touched);
+    }
+    if (first_live >= end_live) {
+        if (drawn) vk.share_point_shadows(frame);
+        return;
+    }
+    const bool layered = vk.begin_point_shadow_layers(frame, first_live * kPointShadowFaces,
+                                                      (end_live - first_live) * kPointShadowFaces, false);
     // A zone can have moving scenery even in a viewer with no actors or placed objects.
     for (std::uint32_t slot = 0; slot < shadows.slot_count(); ++slot) {
         const PointShadows::Slot& s = shadows.slots()[slot];
-        // Keep the last draw's touched rectangles while the lamp is out of view. They restore the cache
-        // before drawing the current casters on return, or mark_built asks for the whole new cache.
         if (!s.live_in_view(lights, view_proj)) continue;
-        drawn = true;
         const auto& l = lights[static_cast<std::size_t>(s.light)];
         const std::uint32_t live = shadows.cube_of(slot);
         // The cache as it is now: a slot redrawn above has none yet.
         const auto occluder = shadows.occluder(slot, zone.shadow_texture_ms());
         const DebugLabel label(frame.cmd, "light cube (live)");
-        // Outside what the last drawing over it touched the live cube holds the cache: only that is copied back.
-        vk.copy_point_shadow(frame, slot, live, s.touched);
         PointShadowTouched touched = PointShadowTouched::none(vk.point_shadow_size());
         for (std::uint32_t face = 0; face < kPointShadowFaces; ++face) {
             vk.begin_point_shadow(frame, live, face, false);
@@ -122,7 +145,8 @@ void draw_point_shadows(VkContext& vk, const FrameInfo& frame, PointShadows& sha
         }
         shadows.set_touched(slot, touched);
     }
-    if (drawn) vk.share_point_shadows(frame);
+    if (layered) vk.end_point_shadow_layers(frame);
+    vk.share_point_shadows(frame);
 }
 
 } // namespace hailstone::render

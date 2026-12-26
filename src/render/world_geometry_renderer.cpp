@@ -182,8 +182,9 @@ void WorldGeometryRenderer::create_pipelines(const std::filesystem::path& shader
     attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attachment.colorBlendOp = VK_BLEND_OP_ADD;
+    // The scene's alpha is the AO's share (shaders/ao_share.glsl): this draw's alpha hides that much of the AO behind it.
     attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attachment.alphaBlendOp = VK_BLEND_OP_ADD;
     const SceneBlends blends = vk_.scene_blends(attachment, SceneOutput::Reactive);
     const VkPipelineColorBlendStateCreateInfo blend = blends.info();

@@ -68,6 +68,8 @@ public:
     // Without `flames`, the flame clouds are left out. `modern`: render::ParticleRenderer::draw's.
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view, float glow = 1.0f,
               bool flames = true, const render::SceneLighting* modern = nullptr);
+    // Whether any particle but the flame clouds' shows in the modern stream (render::particles_in_view).
+    bool in_view(const glm::mat4& view_proj) const;
     // EnvironmentParticleDensity: what the clouds emit from now on scales with it (0 nothing).
     void set_density(float density) {
         density_ = density;

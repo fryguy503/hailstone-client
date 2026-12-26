@@ -156,8 +156,9 @@ void TargetRingRenderer::create_pipeline(const std::filesystem::path& shader_dir
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
+    // The scene's alpha is the AO's share (shaders/ao_share.glsl): this draw's alpha hides that much of the AO behind it.
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
     const SceneBlends blends = vk_.scene_blends(ba, SceneOutput::Reactive);
     const VkPipelineColorBlendStateCreateInfo cb = blends.info();

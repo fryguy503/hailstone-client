@@ -129,6 +129,18 @@ bool is_player_pet(const WorldState& world, const Spawn& s) {
     return owner && !owner->is_npc;
 }
 
+bool is_own_pet(const WorldState& world, std::uint32_t id) {
+    if (id == 0 || world.player_id == 0 || id == world.player_id) return false;
+    const Spawn* s = find(world, id);
+    if (!s || s->mercenary) return false;
+    if (s->pet_owner_id != 0) return s->pet_owner_id == world.player_id;
+    if (!s->is_npc || s->is_corpse) return false;
+    const Spawn* player = find(world, world.player_id);
+    if (!player) return false;
+    const std::string prefix = player->name + "`s_";
+    return s->name.size() >= prefix.size() && s->name.compare(0, prefix.size(), prefix) == 0;
+}
+
 bool npc_in_target_view(const Spawn& spawn, const glm::mat4* view_projection,
                         const std::function<bool(const glm::vec3&)>& clear_line) {
     const glm::vec3 center = spawn.display_valid ? spawn.display_position : spawn.position;

@@ -8,6 +8,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include <memory>
+#include <string_view>
+
+#include "core/env.h"
 #include "metal_shaders.h"
 
 namespace hailstone::render::metal {
@@ -29,6 +33,11 @@ struct Binding {
     id<MTLBuffer> arguments = nil;
     std::vector<__unsafe_unretained id<MTLResource>> resident;
     std::uint64_t resident_encoder = 0;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    id residency = nil; // MTLResidencySet on macOS 15
+    std::shared_ptr<std::atomic<bool>> uploaded;
+    __weak id<MTLCommandBuffer> resident_commands = nil;
+#endif
 };
 
 struct LayoutBinding {
@@ -147,8 +156,61 @@ void update(VkDevice, std::uint32_t count, const VkWriteDescriptorSet* writes, s
     }
 }
 
+// Immutable material textures only. Unlike useResources, a residency set alone doesn't
+// track hazards. Keep declaring reads through the first completed use (uploads and mip
+// generation), for mutable images and whenever an argument buffer changes.
+void prepare_residency(Binding& binding, Bindings::State& state) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *)) {
+        binding.residency = nil;
+        binding.uploaded.reset();
+        binding.resident_commands = nil;
+        static const bool enabled = [] {
+            const char* value = core::env("METAL_RESIDENCY");
+            return value && std::string_view(value) == "1";
+        }();
+        if (!enabled || binding.resident.size() < 64 || !state.commands) return;
+        for (const auto& slot : binding.slots)
+            if (slot.texture.usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget)) return;
+        auto descriptor = [MTLResidencySetDescriptor new];
+        descriptor.initialCapacity = binding.resident.size();
+        id<MTLResidencySet> set = [state.commands.device newResidencySetWithDescriptor:descriptor error:nullptr];
+        if (!set) return;
+        for (auto texture : binding.resident) [set addAllocation:texture];
+        [set commit];
+        binding.residency = set;
+        auto ready = std::make_shared<std::atomic<bool>>(false);
+        binding.uploaded = ready;
+        [state.commands addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            if (cb.status == MTLCommandBufferStatusCompleted) ready->store(true, std::memory_order_release);
+        }];
+    }
+#else
+    (void)binding;
+    (void)state;
+#endif
+}
+
+bool make_resident(Binding& binding, Bindings::State& state) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *)) {
+        if (!binding.residency || !binding.uploaded->load(std::memory_order_acquire)) return false;
+        if (binding.resident_commands == state.commands) return true;
+        if (state.residency_sets >= 16) return false; // leave half the command buffer's limit free for MetalFX
+        [state.commands useResidencySet:binding.residency];
+        binding.resident_commands = state.commands;
+        ++state.residency_sets;
+        return true;
+    }
+#else
+    (void)binding;
+    (void)state;
+#endif
+    return false;
+}
+
 void texture_array(id<MTLRenderCommandEncoder> encoder, Binding& binding, const ShaderBinding& layout,
-                   std::uint64_t encoder_id) {
+                   Bindings::State& state) {
     if (!binding.arguments) {
         // Tier 2, MSL 3: each array element is one MTLResourceID. Replace
         // the entire buffer on change so earlier submissions keep their copy.
@@ -168,14 +230,16 @@ void texture_array(id<MTLRenderCommandEncoder> encoder, Binding& binding, const 
         }
         binding.arguments = data;
         binding.resident_encoder = 0;
+        prepare_residency(binding, state);
     }
     [encoder setFragmentBuffer:binding.arguments offset:0 atIndex:0];
     // Resource residency lasts for this entire encoder, even if a different
     // pipeline or texture array is bound between two draws of this one.
-    if (binding.resident_encoder != encoder_id && !binding.resident.empty()) {
-        [encoder useResources:binding.resident.data() count:binding.resident.size()
-                        usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
-        binding.resident_encoder = encoder_id;
+    if (binding.resident_encoder != state.encoder_id && !binding.resident.empty()) {
+        if (!make_resident(binding, state))
+            [encoder useResources:binding.resident.data() count:binding.resident.size()
+                            usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+        binding.resident_encoder = state.encoder_id;
     }
 }
 
@@ -205,7 +269,7 @@ void apply_stage(Encoder encoder, const ShaderInfo* shader, Bindings::State& sta
         auto& binding = set->bindings.at(entry.binding);
         if (entry.argument) {
             if constexpr (stage == Stage::Fragment)
-                if (dirty) texture_array(encoder, binding, entry, state.encoder_id);
+                if (dirty) texture_array(encoder, binding, entry, state);
             continue;
         }
         if (binding.slots.empty()) continue;
@@ -294,6 +358,16 @@ void Bindings::apply(id<MTLComputeCommandEncoder> encoder, VkPipeline pipeline) 
     apply_stage<Stage::Compute>(encoder, pipeline->kernel, compute, kernel, compute.pipeline != pipeline);
     compute.pipeline = pipeline;
     compute.dirty = 0;
+}
+
+id<MTLBuffer> visibility_commands(VkDescriptorSet set, std::uint32_t chunks) {
+    if (!set) return nil;
+    const auto item = set->bindings.find(3); // commands in zone_visibility.comp, the main and late lists
+    if (item == set->bindings.end() || item->second.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+        item->second.slots.size() != 1) return nil;
+    const auto& slot = item->second.slots.front();
+    if (slot.offset || slot.bytes != 2 * chunks * sizeof(VkDrawIndexedIndirectCommand)) return nil;
+    return slot.buffer;
 }
 
 void install_descriptors() {

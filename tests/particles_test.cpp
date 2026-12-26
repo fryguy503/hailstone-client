@@ -268,6 +268,33 @@ TEST_CASE("SpellEffect_SpawnStageEmitters: slots, levels, locations and settings
     CHECK(game::EmitterKey::spell(0, 66770) != game::EmitterKey(66770));
 }
 
+TEST_CASE("Spell emitter keys: the spell group holds the caster, and born particles get different ranks") {
+    assets::SpellEffect fx;
+    fx.stages[0].slots[0] = {10, 0, 1, 0};
+    game::StageActor caster{5, {0, 0, 0}, 10, 6.0f}, target{9, {0, 0, 0}, 1, 5.0f};
+    auto out = game::spawn_stage_emitters(fx, 0, 55, &caster, &target, {0, 0, 0}, 3000, game::SpellParticleSettings{});
+    REQUIRE(out.size() == 1);
+    REQUIRE(out[0].key.spell_group().has_value());
+    CHECK((*out[0].key.spell_group() >> 32) == 5u);
+    CHECK(*out[0].key.spell_group() == ((std::uint64_t{5} << 32) | 55u));
+    CHECK_FALSE(game::EmitterKey(7).spell_group().has_value());
+
+    std::vector<assets::EmitterDefinition> defs(2);
+    defs[1].duration = 1.0f;
+    defs[1].lifetime = 1.0f;
+    defs[1].initial_count = 2;
+    game::ParticleSystem ps(defs);
+    game::SpellEmitterRequest r;
+    r.emitter = 1;
+    r.duration_ms = 1000;
+    ps.create(r);
+    ps.update(0.01f, {});
+    REQUIRE(ps.emitters().size() == 1);
+    const auto& particles = ps.emitters()[0].particles;
+    REQUIRE(particles.size() >= 2);
+    CHECK(particles[0].rank != particles[1].rank);
+}
+
 TEST_CASE("Spell particle sources: self, other players and NPCs") {
     using game::SpellFxSource;
     const std::uint32_t me = 5;

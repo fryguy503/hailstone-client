@@ -42,6 +42,8 @@ public:
     void set_density(float density);
     void draw(const render::FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
               float glow = 1.0f, const render::SceneLighting* modern = nullptr);
+    // Whether any particle shows in the modern stream (render::particles_in_view).
+    bool in_view(const glm::mat4& view_proj) const;
     const game::ParticleSystem& simulation() const { return particles_; }
 
 private:

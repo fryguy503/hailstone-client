@@ -1,3 +1,4 @@
+#include "render/ground_shade.h"
 #include "render/scene_services.h"
 #include <algorithm>
 #include <chrono>
@@ -920,7 +921,13 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                     world_detail.update(lighting, ambient, camera.position, opts.scene.quality, outdoor, dt);
                     zone_renderer->update_ray_light(*f, lighting);
                     zone_renderer->set_lighting(lighting);
-                    zone_renderer->share_light_grid(*f);
+                    if (vk.caps().tile_memory && lighting.params.z >= 8) {
+                        const auto light_view = hailstone::render::jittered(
+                            camera.projection(width, height, draw_view.far_plane), vk.projection_jitter()) * camera.view();
+                        zone_renderer->share_light_grid(*f, &light_view);
+                    } else {
+                        zone_renderer->share_light_grid(*f);
+                    }
                     frame_lighting = lighting;
                     if (crowd) {
                         crowd->light(*f, lighting, camera.position, dt, t);
@@ -1022,7 +1029,22 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
         };
         pipeline.prepare({prepare_lighting, {}, prepare_clouds, reflection, begin_scene});
         if (zone_renderer && opts.modern) {
-            vk.set_ao_view(camera.ao_view(width, height, draw_view.far_plane));
+            render::AoView ao_view = camera.ao_view(width, height, draw_view.far_plane);
+            // As the client's: the AO fades out by the haze's length.
+            const float haze_per_unit = frame_lighting.haze.x;
+            ao_view.fade_end =
+                render::ao_fade_end(haze_per_unit > 0.0f ? 1.0f / haze_per_unit : 0.0f, draw_view.far_plane);
+            if (fog_frame.sky) {
+                render::Daylight sun = render::daylight(sky_hour, true, moon_phase, blood_moon);
+                render::apply_storm(sun, weather_look.storm);
+                if (sun.light != glm::vec3(0.0f)) ao_view.to_sun = glm::mat3(camera.view()) * sun.to_sun;
+            }
+            vk.set_ao_view(ao_view);
+            if (crowd && vk.scene_options().ambient_occlusion) { // the soft shade under them, as the client's
+                std::vector<render::GroundShade> shades;
+                render::spawn_ground_shades(crowd->world, *crowd->actors, shades);
+                vk.set_ground_shades(camera.view(), shades);
+            }
             if (zone_renderer->horizon_build() != zone_fog_build) {
                 zone_fog_build = zone_renderer->horizon_build();
                 zone_fog_field =
@@ -1106,7 +1128,16 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                 if (flora_renderer) flora_drawn = flora_renderer->draw(*f, vp, camera.position, t, frame_lighting, true);
                 vk.gpu_mark(*f, "flora");
             };
-            const auto snapshot = [&] { vk.begin_translucent(*f); };
+            const auto snapshot = [&] {
+                // As the client: whether anything reads the copies.
+                if (opts.modern)
+                    f->snapshot_unread =
+                        f->depth_only_snapshot && frame_lighting.detail.y <= 0.5f &&
+                        !(fire_renderer && render::any_fire_in_view(opts.fires, vp, camera.position, 1500.0f)) &&
+                        !(zone_particles && zone_particles->in_view(vp)) && !(bolt_renderer && !bolt_pieces.empty()) &&
+                        !(fx_renderer && render::particles_in_view(*fx_particles, vp));
+                vk.begin_translucent(*f);
+            };
             const auto translucent = [&] {
                 if (!opts.modern) return;
                 if (crowd) {

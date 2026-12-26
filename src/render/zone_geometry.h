@@ -41,6 +41,27 @@ struct ZoneGpuVertex {
 };
 static_assert(sizeof(ZoneGpuVertex) == 60);
 
+// The same vertex as ZoneRenderer's buffers hold it, in two: what decides where a pixel is and whether it is there
+// (the shadow maps and the depth pre-pass read no more), and what shades it.
+struct ZonePlaceVertex {
+    glm::vec3 position;
+    glm::vec2 uv;
+    glm::vec4 light_or_sway;
+    ZonePlaceVertex() = default;
+    explicit ZonePlaceVertex(const ZoneGpuVertex& v) : position(v.position), uv(v.uv), light_or_sway(v.light_or_sway) {}
+};
+struct ZoneShadeVertex {
+    glm::i16vec2 normal;
+    std::uint32_t color;
+    glm::vec2 uv2;
+    std::uint32_t color2;
+    std::uint32_t tangent;
+    ZoneShadeVertex() = default;
+    explicit ZoneShadeVertex(const ZoneGpuVertex& v)
+        : normal(v.normal), color(v.color), uv2(v.uv2), color2(v.color2), tangent(v.tangent) {}
+};
+static_assert(sizeof(ZonePlaceVertex) + sizeof(ZoneShadeVertex) == sizeof(ZoneGpuVertex));
+
 // WLD terrain only. Keep the authored UVs for classic lighting.
 bool repair_timber_uvs(std::vector<ZoneGpuVertex>& vertices, std::span<std::uint32_t> indices);
 

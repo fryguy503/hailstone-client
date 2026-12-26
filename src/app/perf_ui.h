@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -21,6 +22,9 @@
 #include "app/hud_refresh.h"
 #include "render/device_status.h"
 #include "render/frame_gen_logic.h"
+#include "render/frame_waits.h"
+#include "render/gpu_timer.h"
+#include "render/swapchain_size.h"
 
 namespace hailstone::net { class GameConnection; struct SessionStats; }
 namespace hailstone::render {
@@ -74,6 +78,13 @@ struct HitchBaseline {
 std::string hitch_text(float frame_ms, float typical_ms, const PhaseTimes& phases,
                        std::vector<std::pair<const char*, float>> sections = {});
 
+struct SceneSplitSummary {
+    std::uint64_t first = 0, last = 0;
+    std::size_t frames = 0;
+    std::array<std::size_t, render::SceneSplits::Count> occurrences{};
+    std::array<std::uint64_t, render::SceneSplits::Count> pixels{};
+};
+
 // The frame sections (core/frame_sections.h) of the last `frames` frames: each one's average per frame and its
 // slowest frame, longest average first, with the bytes each allocated a frame on average (frame_sections::add_bytes;
 // a section with bytes and no time is listed too). A section missing from a frame counts 0 there. Names are compared
@@ -95,7 +106,14 @@ public:
     void add(Sections sections, Allocations bytes = {}) { add_swap(sections, bytes); }
     // add() without a copy: the frame's vectors go into the ring and come back holding the dropped frame's (or
     // empty), whose storage the caller reuses (frame_sections::take_into), so the steady state allocates nothing.
-    void add_swap(Sections& sections, Allocations& bytes);
+    void add_swap(Sections& sections, Allocations& bytes, float command_ms = 0.0f,
+                  const render::SceneSplits& splits = {});
+    float command_mean_ms() const;
+    SceneSplitSummary split_summary() const;
+    void clear() {
+        history_.clear();
+        head_ = 0;
+    }
     std::vector<Row> rows() const;
     std::size_t frames() const { return history_.size(); }
 
@@ -103,6 +121,8 @@ private:
     struct Frame {
         Sections sections;
         Allocations bytes;
+        float command_ms = 0.0f;
+        render::SceneSplits splits;
     };
     std::size_t frames_;
     std::vector<Frame> history_; // a ring of up to frames_ frames
@@ -180,8 +200,22 @@ struct PerfInputs {
     bool hud_cached = false; // the HUD kept as an image between repaints this frame (hud_cache_used)
 };
 
+// A GPU sample can arrive after a zone transition or graphics change. Keep the history to a single setup.
+struct MetalProfile {
+    std::uint32_t world = 0;
+    render::Extent scene, output;
+    std::uint32_t samples = 0;
+    std::string upscaler;
+    std::string_view smaa;
+    float sharpness = 0.0f;
+    bool generation = false, focused = false;
+    int updates = 0, draws = 0;
+    bool operator==(const MetalProfile&) const = default;
+};
+MetalProfile metal_profile(const render::Display& display, std::uint32_t world, bool focused, int updates, int draws);
+
 // /debug_perfdump's report: everything the window shows of where the time goes, as log lines. `frame_ms` and `phases`
-// the same frames, oldest first; `sections` and `gpu_sections` SectionAverages::rows over `section_frames` frames.
+// the same frames, oldest first. GPU readbacks have their own count and can lag the CPU frames.
 struct PerfReport {
     std::string renderer, zone;
     std::size_t spawns = 0;
@@ -189,11 +223,19 @@ struct PerfReport {
     std::vector<PhaseTimes> phases;
     std::vector<SectionAverages::Row> sections, gpu_sections;
     std::size_t section_frames = 0;
+    std::uint64_t cpu_first = 0, cpu_last = 0, cpu_age = 0, section_first = 0;
+    std::optional<MetalProfile> metal;
+    std::size_t gpu_frames = 0;
+    std::uint64_t gpu_age = 0;
+    float command_mean_ms = 0.0f;
+    SceneSplitSummary splits;
+    std::string present_mode; // empty: not known
+    render::FrameWaits waits;
     // Since the last dump (SectionPeaks::take): each section's and GPU pass's slowest, over these many frames.
     std::vector<SectionPeaks::Row> peaks, gpu_peaks;
     std::uint64_t peak_frames = 0, gpu_peak_frames = 0;
 };
-// The lines: what was measured; the frame rate (average, 1% low: the slowest 1% of frames' rate, and the frame times'
+// The lines: what was measured, and how it was presented; the frame rate (average, 1% low: the slowest 1% of frames' rate, and the frame times'
 // median, p99 and slowest); each phase's average and slowest ("other": no phase's); then every section by average,
 // with its slowest frame and the frames it ran in, and the GPU's passes when timed.
 std::vector<std::string> perf_report_lines(const PerfReport& report);
@@ -248,14 +290,23 @@ public:
     float real_frame_ms() const { return real_frame_ms_; }
     void draw(const PerfInputs& in);
 
-    void toggle() { open_ = !open_; }
-    void set_open(bool open) { open_ = open; }
+    void toggle() { set_open(!open_); }
+    void set_open(bool open) {
+        if (open_ && !open) reset_gpu_history();
+        open_ = open;
+    }
+    void begin_metal_sample(std::uint64_t first_frame, const MetalProfile& profile);
+    // Record completed frames even when a cached HUD does not redraw the performance window.
+    void record_gpu(std::span<const render::GpuSection> passes, float command_ms,
+                    const render::SceneSplits& splits = {});
+    void reset_gpu_history();
     bool open() const { return open_; }
     // Each hitch (is_hitch) is logged with its phases (ui.perf_log_hitches).
     void set_log_hitches(bool on) { log_hitches_ = on; }
     // perf_report_lines of the history this window keeps (kept with the window closed too, unless paused), with each
     // section's slowest since the last report, whose count starts again.
-    std::vector<std::string> report(std::string renderer, std::string zone, std::size_t spawns);
+    std::vector<std::string> report(std::string renderer, std::string zone, std::size_t spawns,
+                                    std::string_view present_mode = {}, const render::FrameWaits& waits = {});
     bool log_hitches() const { return log_hitches_; }
 
 private:
@@ -278,6 +329,7 @@ private:
     std::uint64_t frames_ = 0;
     Clock::time_point started_ = Clock::now();
     std::array<float, kFrames> frame_ms_{};
+    std::array<std::uint64_t, kFrames> frame_ids_{};
     std::array<PhaseTimes, kFrames> phase_ms_{};
     std::array<render::FrameOutcome, kFrames> outcomes_{};
     PhaseTimes current_{};
@@ -289,7 +341,9 @@ private:
     SectionAverages gpu_sections_;
     SectionAverages::Sections gpu_taken_;
     SectionAverages::Allocations gpu_no_bytes_;
-    std::uint64_t gpu_serial_ = 0;
+    std::uint64_t gpu_read_at_ = 0;
+    std::optional<MetalProfile> metal_;
+    std::uint64_t first_gpu_frame_ = 0;
     std::vector<SectionAverages::Row> section_rows_; // the table's rows, filtered, as of sections_at_
     std::optional<float> section_total_ms_;           // section_total_ms of them
     SectionShow section_show_ = SectionShow::All;

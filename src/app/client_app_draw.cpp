@@ -105,6 +105,7 @@ render::HeadLookTargets ClientApp::head_look_targets(bool in_game) const {
     t.pet = conn_->pets().focused;
     t.pet_target = conn_->pets().pet_target;
     t.npcs = npc_looks_;
+    if (t.npcs) t.players = render::head_look_players(conn_->world());
     // The zone, its objects and doors, as the name plates' sight line (ClientApp::visible_head).
     t.in_sight = [this](const glm::vec3& from, const glm::vec3& to) {
         const core::frame_sections::Timed timed("head look line of sight");

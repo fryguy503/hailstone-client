@@ -65,7 +65,8 @@ public:
     virtual void draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
                       const game::ParticleSystem& particles, float glow = 1.0f,
                       std::span<const std::uint8_t> hidden = {},
-                      const SceneLighting* modern = nullptr, bool zone_air = false);
+                      const SceneLighting* modern = nullptr, bool zone_air = false,
+                      const SpellFill& spell_fill = {});
     // A loaded texture's colour, its brightest channel 1 (what its additive particles add, on average): the hue of
     // the light they give off (game::particle_lights). No colour until the sprite can draw.
     virtual std::optional<glm::vec3> texture_color(const std::string& name) const;

@@ -159,8 +159,9 @@ struct ObjectPipelines {
             color.SrcBlend = pass == 1 ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
             color.DestBlend = pass == 1 ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ONE;
             color.BlendOp = D3D12_BLEND_OP_ADD;
-            color.SrcBlendAlpha = D3D12_BLEND_ONE;
-            color.DestBlendAlpha = pass == 1 ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ONE;
+            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover.
+            color.SrcBlendAlpha = D3D12_BLEND_ZERO;
+            color.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
             color.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         }
         check(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&program)), "create object pipeline");

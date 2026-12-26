@@ -32,6 +32,9 @@ function(hailstone_metal_shaders target)
   # require Vulkan extensions outside the Metal module's device features.
   set(spirv)
   foreach(group hailstone_shaders hailstone_actor_preview_shader hailstone_zone_light_shader
+                hailstone_actor_solid_shader hailstone_object_solid_shader hailstone_point_shadow_layer_shaders
+                hailstone_post_fused_shader hailstone_bloom_down_shader hailstone_bloom_up_shader
+                hailstone_tile_zone_light_shader
                 hailstone_fsr3_shaders hailstone_smaa_shaders)
     get_target_property(outputs ${group} HAILSTONE_SPIRV)
     list(APPEND spirv ${outputs})
@@ -49,10 +52,12 @@ function(hailstone_metal_shaders target)
   endforeach()
   set(header "${dir}/metal_shaders.h")
   add_custom_command(OUTPUT "${header}" ${sources}
-    COMMAND hailstone_msl "${dir}" "${imgui_vulkan_backend}" ${spirv}
+    COMMAND hailstone_msl "${dir}" "${imgui_vulkan_backend}" "${HAILSTONE_SHADER_HALF}" ${spirv}
     DEPENDS hailstone_msl "${imgui_vulkan_backend}" ${spirv}
     COMMENT "Translating the scene and UI shaders to Metal"
     VERBATIM)
+  # The optional converter consumes zone_visibility.comp's draw list directly on Metal.
+  list(APPEND sources "${PROJECT_SOURCE_DIR}/src/render/metal/zone_icb.metal")
   set(objects)
   foreach(source IN LISTS sources)
     get_filename_component(stem "${source}" NAME_WLE)

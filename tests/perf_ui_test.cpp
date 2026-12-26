@@ -439,11 +439,130 @@ TEST_CASE("Perf report: the frame rate and 1% low, each phase, and every section
     CHECK(has("  other: 1.000 / 1.000")); // the frame's time no phase took
     CHECK(has("frame sections over the last 60 frames, ms (average / slowest, frames it ran in):"));
     CHECK(has("  zone finish: 3.500 / 9.000, 100"));
+    CHECK(lines.back() == "GPU passes: not timed (they are while the performance window, /perf, is open)");
+    static const char* kScene = "scene";
+    r.gpu_sections.push_back({kScene, 2.0f, 3.0f, 0.0f, false, 60, 2.0f});
+    r.gpu_frames = 60;
+    CHECK(perf_report_lines(r).back() == "  scene: 2.000 / 3.000, 60");
+    // How it was presented, and what the frames waited for: a display's wait is vertical sync's, not the GPU's.
+    r.present_mode = "FIFO (vsync), vertical sync on";
+    r.waits.add(3.25f, 5.0f);
+    CHECK(perf_report_lines(r)[1] == "present mode FIFO (vsync), vertical sync on; a frame waits 3.25 ms for the GPU "
+                                     "and 5.00 ms for the display (mean of the last frames)");
+    // Without vertical sync on Metal some frames are drawn and not shown.
+    CHECK(perf_report_lines(r)[2].find("100 frames: ") == 0);
+    r.waits.add(0.0f, 0.0f, false);
+    CHECK(perf_report_lines(r)[2] ==
+          "50 % of frames acquired a drawable, the rest rendered offscreen (running mean)");
     // Nothing measured yet.
     const auto empty = perf_report_lines({});
     REQUIRE(empty.size() == 2);
     CHECK(empty[0] == "renderer ?, zone none, 0 spawns");
     CHECK(empty[1] == "no frames measured yet");
+}
+
+TEST_CASE("Perf report: GPU samples follow completed frames without a HUD redraw and expire on close") {
+    hailstone::test::ManualClock clock;
+    clock.hold();
+    PerfUi ui;
+    ui.set_clock(clock.source());
+    ui.set_open(true);
+    ui.begin_frame();
+    const hailstone::render::GpuSection passes[] = {{"scene", 1.0f}, {"unattributed around MetalFX", 2.0f}};
+    using Split = hailstone::render::SceneSplits;
+    MetalProfile profile{3, {1280, 720}, {1920, 1080}, 1, "metalfx", "off", 0.3f, false, true, 60, 60};
+    ui.begin_metal_sample(77, profile);
+    ui.record_gpu(passes, 13.0f, Split{76, 600}); // still in flight when timing began
+    Split split{77, 600};
+    split.mark(Split::Snapshot);
+    split.mark(Split::Color);
+    split.mark(Split::Water);
+    split.mark(Split::Particles);
+    ui.record_gpu(passes, 3.0f, split);
+    ui.begin_metal_sample(79, profile);
+    split = Split{78, 500};
+    split.mark(Split::Snapshot);
+    split.mark(Split::Particles);
+    ui.record_gpu(passes, 5.0f, split);
+    for (int i = 0; i < 3; ++i) {
+        clock.advance(std::chrono::milliseconds(5));
+        ui.begin_frame();
+    }
+    auto lines = ui.report("metal", "test", 0);
+    const auto has = [&](std::string_view text) {
+        return std::ranges::any_of(lines, [&](const std::string& s) { return s.starts_with(text); });
+    };
+    CHECK(has("GPU samples: 2, last readback 3 updates ago"));
+    CHECK(has("CPU update IDs 1..3, sections 1..3, last sample 0 updates ago"));
+    CHECK(has("Metal scene 1280x720 to 1920x1080, upscaler metalfx, samples 1, SMAA off, sharpness 0.30"));
+    CHECK(has("GPU passes over the last 2 frames"));
+    CHECK(has("Metal command buffer elapsed: 4.000 ms"));
+    CHECK(has("Metal stage span: 3.000 ms, 1.000 attributed, 2.000 uncovered"));
+    CHECK(has("Metal scene splits over 2 samples (frame IDs 77..78)"));
+    CHECK(has("  translucent snapshot (depth copy): 2 frames (100.0 %), 1100 scene pixels total"));
+    CHECK(has("    color copy: 1 frame (50.0 %), 600 scene pixels total"));
+    CHECK(has("    particles: 2 frames (100.0 %), 1100 scene pixels total"));
+    ui.toggle();
+    ui.record_gpu(passes, 8.0f);
+    ui.set_open(true);
+    ui.begin_metal_sample(81, profile);
+    ui.record_gpu(passes, 8.0f, Split{80, 500});
+    lines = ui.report("metal", "test", 0);
+    CHECK(has("GPU passes: awaiting current Metal samples"));
+    CHECK_FALSE(has("Metal command buffer elapsed"));
+    CHECK_FALSE(has("Metal scene splits"));
+    ui.record_gpu(passes, 9.0f, Split{81, 500});
+    const hailstone::render::GpuSection fallback[] = {{"Metal frame", 5.0f}};
+    ui.record_gpu(fallback, 5.0f, Split{82, 500});
+    lines = ui.report("metal", "test", 0);
+    CHECK(has("Metal command buffer elapsed: 7.000 ms"));
+    CHECK(has("Metal stage span unavailable"));
+    CHECK_FALSE(has("Metal stage span:"));
+    profile.upscaler = "taa";
+    ui.begin_metal_sample(84, profile);
+    ui.record_gpu(passes, 9.0f, Split{83, 500});
+    lines = ui.report("metal", "test", 0);
+    CHECK(has("GPU passes: awaiting current Metal samples"));
+    CHECK_FALSE(has("slowest GPU passes"));
+    ui.record_gpu(passes, 9.0f, Split{84, 500});
+    ++profile.world;
+    ui.begin_metal_sample(87, profile);
+    lines = ui.report("metal", "other", 0);
+    CHECK_FALSE(has("Metal scene splits"));
+    ui.record_gpu(passes, 9.0f, Split{87, 500});
+    ui.reset_gpu_history();
+    lines = ui.report("metal", "test", 0);
+    CHECK_FALSE(has("slowest GPU passes"));
+}
+
+TEST_CASE("Perf report: Metal measures displayed drawables separately from draws and skipped frames") {
+    PerfReport r;
+    r.waits.presentation.add(1.0);
+    r.waits.presentation.add(0.0);
+    r.waits.presentation.add(1.01);
+    r.waits.no_drawable = 4;
+    const auto lines = perf_report_lines(r);
+    REQUIRE(lines.size() == 5);
+    CHECK(lines[1] == "frames skipped without a drawable since device start: 4");
+    CHECK(lines[2] == "Metal drawable callbacks this timing session: 2 displayed, 1 dropped");
+    CHECK(lines[3] == "Metal display cadence: 100.0 FPS (10.000 ms between displays, running mean)");
+}
+
+TEST_CASE("Frame waits: a plain mean of the first frames, then a running one that follows a change") {
+    hailstone::render::FrameWaits waits;
+    waits.add(2.0f, 0.0f);
+    waits.add(4.0f, 1.0f);
+    CHECK(waits.gpu_ms == 4.0f);
+    CHECK(waits.display_ms == 1.0f);
+    CHECK(waits.gpu_mean_ms == doctest::Approx(3.0));
+    CHECK(waits.display_mean_ms == doctest::Approx(0.5));
+    for (std::uint64_t i = 0; i < 20 * hailstone::render::FrameWaits::kFrames; ++i) waits.add(0.0f, 8.0f);
+    CHECK(waits.gpu_mean_ms < 0.01f);
+    CHECK(waits.display_mean_ms == doctest::Approx(8.0).epsilon(0.001));
+    CHECK(waits.shown_mean == 1.0f);
+    waits = {};
+    for (int i = 0; i < 4; ++i) waits.add(0.0f, 0.0f, i == 2);
+    CHECK(waits.shown_mean == doctest::Approx(0.25));
 }
 
 TEST_CASE("Present report: the rate and 1% low of the intervals between presents, and the frames held") {

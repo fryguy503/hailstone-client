@@ -178,8 +178,9 @@ void FireRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
+    // The scene's alpha is the AO's share (shaders/ao_share.glsl): this draw's alpha hides that much of the AO behind it.
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
     const SceneBlends blends = vk_.scene_blends(ba, SceneOutput::Reactive);
     const VkPipelineColorBlendStateCreateInfo cb = blends.info();
@@ -220,6 +221,7 @@ void FireRenderer::create_pipeline(const std::filesystem::path& shader_dir) {
         mirror_ri.depthAttachmentFormat = vk_.depth_format();
         VkPipelineColorBlendStateCreateInfo mirror_cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         mirror_cb.attachmentCount = 1;
+        ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE; // the mirror's cover, not the AO's share
         mirror_cb.pAttachments = &ba;
         info.pNext = &mirror_ri;
         info.pColorBlendState = &mirror_cb;

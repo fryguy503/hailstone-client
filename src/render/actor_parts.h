@@ -176,6 +176,11 @@ inline bool actor_part_in_pass(int pass, bool opaque_part, bool actor_faded, boo
 // this order from the per-character one.
 inline constexpr int kActorOpaqueStateGroups = 3;
 inline int actor_opaque_state_group(bool two_sided, bool eqg) { return two_sided ? 2 : eqg ? 1 : 0; }
+// Where the solid parts have a pipeline of their own (tile_part::kSolidShaders): they are swept first, then the parts
+// with an alpha test in groups of their own, after which a GPU with tile memory has to shade what they are tested over.
+inline int actor_opaque_state_group(bool two_sided, bool eqg, float alpha_ref) {
+    return actor_opaque_state_group(two_sided, eqg) + (alpha_ref > 0.0f ? kActorOpaqueStateGroups : 0);
+}
 
 // The order the opaque pass is drawn in: the instances' indexes by their centres' distance from `camera`, nearest
 // first, so a character in front fills the depth first and the ones behind it are not shaded where it covers them.
