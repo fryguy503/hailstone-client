@@ -95,9 +95,9 @@ struct Binding {
 using Metadata = std::pair<std::string, std::string>; // descriptor table and shader record
 
 // `code` into Metal's language, recorded under the hash of `installed`: the module the renderer creates the shader
-// from. The two differ where the library takes a 16-bit build.
+// from. The two differ where the library takes a 16-bit build. Its source goes into `library`, the hash of them all.
 Metadata translate(const std::filesystem::path& dir, const std::string& name, const Words& code, const Words& installed,
-                   bool flip) {
+                   bool flip, std::uint64_t& library) {
     CompilerMSL msl(code);
     const auto stage = msl.get_execution_model();
     const auto entry = name + (flip ? "_flip" : "");
@@ -185,6 +185,7 @@ Metadata translate(const std::filesystem::path& dir, const std::string& name, co
             throw std::runtime_error("a pixel shader's output has fewer than four components");
     }
     write(dir / (entry + ".metal"), source);
+    for (const char c : source) library = (library ^ static_cast<unsigned char>(c)) * 1099511628211ull;
     std::array<Word, 3> size{1, 1, 1};
     if (stage == spv::ExecutionModelGLCompute) {
         for (Word i = 0; i < 3; ++i) {
@@ -251,6 +252,7 @@ struct ShaderInfo {
 };
 )";
         std::map<std::uint64_t, Words> seen;
+        std::uint64_t library = 14695981039346656037ull;
         const auto backend = read(argv[2]);
         const std::filesystem::path halves(argv[3]);
         for (int i = 1; i < argc; ++i) {
@@ -269,8 +271,8 @@ struct ShaderInfo {
             Words half;
             if (!ui && std::filesystem::exists(small)) half = spirv(small.string().c_str());
             const Words& source = half.empty() ? code : half;
-            const auto data = translate(dir, name, source, code, false);
-            if (vertex && data != translate(dir, name, source, code, true))
+            const auto data = translate(dir, name, source, code, false, library);
+            if (vertex && data != translate(dir, name, source, code, true, library))
                 throw std::runtime_error("flipping the viewport changed the resource layout");
             const auto hash = fnv1a(code);
             if (auto found = seen.find(hash); found != seen.end()) {
@@ -281,7 +283,9 @@ struct ShaderInfo {
             header << data.first;
             records << data.second;
         }
-        header << "inline constexpr ShaderInfo shaders[]{\n" << records.str() << R"(};
+        header << "// Changes with the Metal source of any of them, also where the SPIR-V behind it (their hashes) did not.\n"
+                  "inline constexpr std::uint64_t library_hash = " << library << "ull;\n"
+               << "inline constexpr ShaderInfo shaders[]{\n" << records.str() << R"(};
 inline const ShaderInfo* find_shader(std::uint64_t hash) {
     for (const auto& shader : shaders)
         if (shader.hash == hash) return &shader;

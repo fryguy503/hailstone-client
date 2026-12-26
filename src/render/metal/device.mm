@@ -3,6 +3,7 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -278,15 +279,13 @@ void VkContext::create_metal_device(bool validation) {
         if (!native->library)
             throw std::runtime_error(std::string("Cannot open hailstone.metallib: ") +
                                      (error ? error.localizedDescription.UTF8String : "unknown error"));
-        std::filesystem::path archive;
+        std::string archives;
         if (!io_.cache_path.empty()) {
-            std::vector<std::uint64_t> hashes;
-            for (const auto& shader : metal::shaders) hashes.push_back(shader.hash);
-            archive = io_.cache_path.parent_path() /
-                      metal::archive_name(gpu.name.UTF8String,
-                                          NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String, hashes);
+            const std::array hashes{metal::library_hash};
+            archives = metal::archive_name(gpu.name.UTF8String,
+                                           NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String, hashes);
         }
-        native->pipelines = std::make_unique<metal::PipelineStore>(gpu, std::move(archive));
+        native->pipelines = std::make_unique<metal::PipelineStore>(gpu, io_.cache_path.parent_path(), archives);
         metal::install_resources();
         metal::install_commands();
         metal::install_pipelines();

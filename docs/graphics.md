@@ -337,11 +337,16 @@ Empty faces keep their cached depth. Clears and resolves still run.
 A run of compute dispatches stays in one encoder, with a memory barrier where Vulkan has its pipeline barrier (bloom,
 FSR 3.1's passes, the cloud mask). While the passes are timed, each pass label still starts its own.
 
-**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in an `MTLBinaryArchive`,
-`cache/metal-<key>.pipelines`. The key is a hash of the GPU's name, the macOS version and the shaders' fingerprints; the
-files of other keys are deleted at the start. A pipeline that is not in the archive is compiled, and put into it on a
-queue of low priority, which writes the file at most every ten seconds and when the device goes. The log tells how much
-was read and added. A damaged file is made again.
+**Compiled pipelines.** `render/metal/pipeline_store.h` keeps them between runs in `MTLBinaryArchive` files,
+`cache/metal-<key>-<n>.pipelines`. The key is a hash of the GPU's name, the macOS version and the library's Metal source
+(`metal::library_hash`); the files of other keys are deleted at the start. A pipeline that is in none of them is
+compiled, and put into this run's own archive on a queue of low priority, which writes the next file at most every ten
+seconds and when the device goes. The log tells how much was read and added. A damaged file is made again.
+
+An archive that was read from a file is not added to: on an M4 Max Metal could not write such a one again ("expecting
+'fragment' stage in pipeline no. '150'"), and nothing new was kept from then on. After 32 files the next run starts with
+none. Where a file cannot be written, the pipelines at fault are looked for by halves and left out
+(`metal::writable`), and the log says how many.
 
 A pipeline has up to four states: as made or for one sample (`early_resolve`), each for either sense of the viewport's
 height. One is made at once, so a pipeline that cannot be made is told then. The others a frame will want are compiled
