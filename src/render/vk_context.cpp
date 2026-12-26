@@ -1697,7 +1697,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         if (caps_.msaa_counts & n) samples = static_cast<VkSampleCountFlagBits>(n);
     if (!post_pipeline_) create_post_pipeline(shader_dir);
     if (frame_gen_changed) { // after the post pipelines: its RCAS uses their layout
-        if (!wait_idle()) return;
+        if (!wait_idle("wait idle (frame generation)")) return;
         if (scene_options_.frame_gen)
             create_frame_gen(shader_dir);
         else
@@ -1705,20 +1705,20 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         resize_pending_ = true; // the swapchain's image count and present mode
     }
     if (scene_options_.upscaler == Upscaler::Fsr3 && !fsr3_) {
-        if (!wait_idle()) return;
+        if (!wait_idle("wait idle (fsr3)")) return;
         fsr3_ = std::make_unique<Fsr3Upscaler>(device_, allocator_, pipeline_cache_, shader_dir);
         // HAILSTONE_FSR3_TIMING: each pass's GPU time (Fsr3Upscaler::timing_summary, logged by the viewer's --frames).
         if (core::env("FSR3_TIMING")) fsr3_->enable_timing(timestamp_period_ns_, timestamp_bits_);
     }
     std::uint32_t shadow = sun_shadow_needed_ ? sun_shadow_map_size() : 1u;
     if (new_shadow && shadow != shadow_size_) {
-        if (!wait_idle()) return;
+        if (!wait_idle("wait idle (shadow)")) return;
         create_shadow_map(shadow);
     }
     std::uint32_t point_slots = std::min(chosen.light_shadows, kMaxPointShadows);
     std::uint32_t point_size = point_slots ? std::clamp(options.light_shadow_size, 128u, 1024u) : 1u;
     if (new_point && (point_slots != point_slots_ || point_size != point_size_)) {
-        if (!wait_idle()) return;
+        if (!wait_idle("wait idle (shadow)")) return;
         create_point_shadow_map(point_size, point_slots);
     }
     if (device_lost_) return;
@@ -1730,7 +1730,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
                                                                scene_options_.upscaler);
     const bool smaa_targets_changed = (smaa != SmaaPreset::Off) != (smaa_preset_ != SmaaPreset::Off);
     if (smaa != SmaaPreset::Off && smaa != smaa_pipelines_preset_) {
-        if (!wait_idle()) return;
+        if (!wait_idle("wait idle (smaa)")) return;
         create_smaa(smaa, shader_dir);
     }
     smaa_preset_ = smaa;
@@ -1772,7 +1772,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         } else
 #endif
         {
-            if (!wait_idle()) return;
+            if (!wait_idle("wait idle (scene options)")) return;
             destroy_scene_targets();
             scene_samples_ = samples;
             create_scene_targets();
@@ -2344,7 +2344,7 @@ bool VkContext::recreate_swapchain() {
     if (!replacement_gate_.ready(old_swapchains_.size(),
             {{framebuffer.width, framebuffer.height}, {caps.currentExtent.width, caps.currentExtent.height},
              static_cast<int>(vsync_), scene_options_.frame_gen})) return false;
-    if (!wait_idle()) return false;
+    if (!wait_idle("wait idle (resize)")) return false;
     collect_old_swapchains();
     // A surface that repeatedly becomes unusable before even one reacquire
     // needs the normal surface restart. Never discard pending presentation waits.
@@ -2407,7 +2407,7 @@ void VkContext::note_device_lost(std::string_view where, bool simulated) {
     device_lost_reason_ = std::string(where);
     // What waits on the GPU (uploads, retired objects) stays queued: it is let go when the context is destroyed, after
     // the objects holding the device's handles, so nothing a frame being recorded still names goes first.
-    log::error("GPU device lost ({}), {} at frame {}, last CPU marker '{}', scene {}x{}, swapchain {}x{}, "
+    log::error("GPU reset: GPU device lost ({}), {} at frame {}, last CPU marker '{}', scene {}x{}, swapchain {}x{}, "
                "{}x MSAA, upscaler {}, frame generation {}, shadows {}, point {} x {}", where,
                simulated ? "simulation" : "detected", frames_begun_, last_marker_.data(), scene_extent_.width,
                scene_extent_.height, extent_.width, extent_.height, static_cast<int>(scene_samples_),
@@ -2477,7 +2477,7 @@ bool VkContext::wait_idle(const char* what) {
 
 void VkContext::request_renderer_restart(std::string_view reason, bool disable_sharing) {
     disable_sharing_ |= disable_sharing;
-    if (!wait_idle()) return;
+    if (!wait_idle("wait idle (renderer restart)")) return;
     restart_requested_ = true;
     device_lost_reason_ = std::string(reason);
     device_lost_ = true;
@@ -2550,7 +2550,11 @@ bool VkContext::submit_upload(const std::function<void(VkCommandBuffer)>& record
             submit.commandBufferInfoCount = 1;
             submit.pCommandBufferInfos = &cmd_info;
             uploads_.submitted(Upload{u.fence, u.cmd, std::move(release)}, staging_bytes);
-            const VkResult result = vkQueueSubmit2(queue_, 1, &submit, u.fence);
+            VkResult result;
+            {
+                const core::profile::Zone zone("vkQueueSubmit2 (upload)");
+                result = vkQueueSubmit2(queue_, 1, &submit, u.fence);
+            }
             if (result != VK_SUCCESS) {
                 uploads_.cancel_submission();
                 vk_check(result, "vkQueueSubmit2");
@@ -2635,11 +2639,26 @@ void VkContext::profile_memory() {
     core::profile::gpu_memory_frame();
 #endif
     core::profile::plot_memory("uploaded a frame", std::exchange(uploaded_bytes_, 0));
+    core::profile::plot_memory("upload staging in flight", uploads_.bytes_in_flight());
+    core::profile::plot("uploads pending", static_cast<float>(uploads_.pending()));
     if (!core::profile::sampling()) return;
-    std::uint64_t vram = 0;
+    std::uint64_t vram = 0, budget = 0, allocations = 0;
     for (const HeapUse& heap : heap_use())
-        if (heap.device_local) vram += heap.usage;
+        if (heap.device_local) {
+            vram += heap.usage;
+            budget += heap.budget;
+            allocations += heap.allocations;
+        }
     core::profile::plot_memory("video memory", vram);
+    core::profile::plot_memory("video memory budget", budget);
+    core::profile::plot("video memory allocations", static_cast<float>(allocations));
+    core::profile::plot("video memory percent", budget == 0 ? 0.0f
+        : static_cast<float>(static_cast<double>(vram) * 100.0 / static_cast<double>(budget)));
+    const FrameGenStats fg = frame_gen_stats();
+    core::profile::plot("frame generation images", static_cast<float>(fg.images));
+    core::profile::plot("frame generation generated", static_cast<float>(fg.generated));
+    core::profile::plot("frame generation skipped", static_cast<float>(fg.skipped_cut + fg.skipped_no_image));
+    core::profile::plot("frame generation active", fg.active ? 1.0f : 0.0f);
 #ifdef HAILSTONE_TRACY
     core::profile::plot_memory("video memory by kind", core::profile::gpu_memory_on_card());
     // What the allocator's blocks hold and nothing uses.
@@ -2778,7 +2797,7 @@ bool VkContext::request_readback(std::filesystem::path path, std::uint32_t max_w
 std::optional<FrameInfo> VkContext::begin_frame_commands() {
     if (simulate_lost_pending_ && !device_lost_) {
         simulate_lost_pending_ = false;
-        wait_idle(); // a real loss here takes precedence over the simulation
+        wait_idle("wait idle (simulate loss)"); // a real loss here takes precedence over the simulation
         note_device_lost("simulated by /debug_gpulost", true);
     }
     if (device_lost_) return std::nullopt;
@@ -2825,7 +2844,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     // once.
     if (VkRect2D area = scene_area(); scene_resize_.update(Extent{area.extent.width, area.extent.height},
                                                            Extent{view_extent_.width, view_extent_.height})) {
-        if (!wait_idle()) return std::nullopt;
+        if (!wait_idle("wait idle (scene-resize)")) return std::nullopt;
         destroy_scene_targets();
         create_scene_targets();
     } else if (area.extent.width == view_extent_.width && area.extent.height == view_extent_.height) {
@@ -2836,7 +2855,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     // Grow once before recording, then keep the chain through the effect's
     // fades until the next target rebuild.
     if (zone_post_effects_.w && !bloom_full_) {
-        wait_idle();
+        wait_idle("wait idle (bloom)");
         if (device_lost_) return std::nullopt;
         for (Image& level : bloom_) destroy_target(level);
         create_bloom_targets(true);
@@ -2846,7 +2865,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     // The colour copy is made at the scene's size only where the zone has water; a zone change is the one time it
     // changes.
     if (const bool wanted = scene_options_.modern_lighting && water_copy_wanted_; wanted != water_copy_full_) {
-        wait_idle();
+        wait_idle("wait idle (water)");
         if (device_lost_) return std::nullopt;
         destroy_target(water_color_);
         create_water_copy();
@@ -4760,7 +4779,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
 
     if (readback) f.readback.submitted = true;
     if (!old_swapchains_.empty()) presentation_.on_submit(frames_begun_, frame.image_index, generated);
-    auto present_image = [&](std::uint32_t index) {
+    auto present_image = [&](std::uint32_t index, const char* zone_name) {
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         present.waitSemaphoreCount = 1;
         present.pWaitSemaphores = &render_finished_[index];
@@ -4779,7 +4798,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
             fence_info.pFences = &fence.handle;
             present.pNext = &fence_info;
         }
-        const core::profile::Zone zone("vkQueuePresentKHR");
+        const core::profile::Zone zone(zone_name);
         const VkResult result = vkQueuePresentKHR(queue_, &present);
         if (present_fences_enabled_) present_fences_[index].pending = presentation_enqueued(result);
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -4793,7 +4812,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
     };
     // FIFO shows the in-between frame a refresh before the real one.
     if (generated) {
-        const VkResult gr = present_image(*generated);
+        const VkResult gr = present_image(*generated, "vkQueuePresentKHR (generated)");
         if (gr == VK_SUCCESS || gr == VK_SUBOPTIMAL_KHR) {
             outcome.generated = synthesized;
             outcome.repeated = !synthesized;
@@ -4802,12 +4821,13 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
             ++fg_stats_.skipped_no_image;
         }
     }
-    const VkResult r = present_image(frame.image_index);
+    const VkResult r = present_image(frame.image_index, "vkQueuePresentKHR (real)");
     suboptimal_.frame_finished();
 
     outcome.presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
     if (outcome.presented) last_present_ = {last_present_.count + 1, std::chrono::steady_clock::now()};
     if (frame_gen && outcome.presented) ++fg_stats_.real;
+    core::profile::plot("presents a frame", static_cast<float>(outcome.images()));
     if (gpu_benchmark_ && outcome.presented) {
         const auto at = std::chrono::steady_clock::now();
         if (++benchmark_present_submissions_ == 1) gpu_benchmark_start_ = at;
@@ -5163,7 +5183,7 @@ void VkContext::need_sun_shadow_map(bool needed) {
     if (size == shadow_size_) return;
     if (needed) log::info("sun shadow map: {} texels, this zone draws into it", size);
     else log::info("sun shadow map: let go in this zone, where nothing draws into or reads it");
-    if (!wait_idle()) return;
+    if (!wait_idle("wait idle (shadow)")) return;
     create_shadow_map(size);
 }
 

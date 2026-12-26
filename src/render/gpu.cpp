@@ -4,6 +4,8 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <format>
+#include <string>
 
 #include "assets/texture.h"
 #include "core/profile.h"
@@ -167,7 +169,7 @@ Buffer UploadBatch::buffer_pieces(std::size_t size, const Piece& piece, VkBuffer
             staging_buffer.destroy(vk_.allocator());
             buffers_.pop_back();
         }
-        vk_.wait_idle(); // an earlier piece may still be writing this target
+        vk_.wait_idle("wait idle (upload piece)"); // an earlier piece may still be writing this target
         target.destroy(vk_.allocator());
         throw;
     }
@@ -306,6 +308,13 @@ Texture UploadBatch::immutable_texture(const assets::Image& source, TextureUse u
 
 void UploadBatch::submit() {
     if (buffers_.empty() && textures_.empty()) return;
+    core::profile::plot_memory("upload batch bytes", static_cast<std::uint64_t>(staged_));
+    if (staged_ >= (std::size_t{64} << 20)) {
+        const bool large = staged_ >= (std::size_t{256} << 20);
+        core::profile::message(large ? core::profile::Severity::Error : core::profile::Severity::Warning,
+                               std::format("upload batch {} ({} MiB)", large ? "256 MiB or more" : "64 MiB or more",
+                                           staged_ >> 20));
+    }
     const core::profile::Zone timed("upload submit");
     // Allocate both the owner and its queue entry before submission. On failure the batch still owns staging.
     std::vector<Buffer> staging_buffers;
