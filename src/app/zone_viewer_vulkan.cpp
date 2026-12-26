@@ -919,6 +919,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                     }
                     // After the sun shadows, whose set_shadows would drop the soft edges it asks for.
                     world_detail.update(lighting, ambient, camera.position, opts.scene.quality, outdoor, dt);
+                    vk.gpu_mark(*f, "frame start, uploads");
                     zone_renderer->update_ray_light(*f, lighting);
                     zone_renderer->set_lighting(lighting);
                     if (vk.caps().tile_memory && lighting.params.z >= 8) {
@@ -933,7 +934,6 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
                         crowd->light(*f, lighting, camera.position, dt, t);
                         crowd->end_frame(!opts.frames || frame >= timed_from);
                     }
-                    vk.gpu_mark(*f, "frame start, uploads");
                     vk.gpu_pass(*f, "light shadows");
                     if (vk.point_shadow_slots() > 0)
                         pipeline.services().draw_point_shadows(vk, *f, point_shadows, zone->lights, point_builds, *zone_renderer,

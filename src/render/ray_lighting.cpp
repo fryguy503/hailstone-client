@@ -63,11 +63,13 @@ void RayLighting::update(const FrameInfo& frame, SceneLighting& lighting) {
     constexpr auto inputs = offsetof(Block, samples);
     std::memcpy(slot.mapped, &block, inputs);
     vk_check(vmaFlushAllocation(allocator, slot.buffer->allocation, 0, inputs), "update ray lighting");
+    rays_.vk.gpu_pass(frame, "ray lighting");
     vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rays_.pipeline);
     vkCmdBindDescriptorSets(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rays_.layout, 0, 1, &slot.set, 0, nullptr);
     vkCmdPushConstants(frame.cmd, rays_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(phase_), &phase_);
     ++phase_;
     vkCmdDispatch(frame.cmd, 75, 1, 1);
+    rays_.vk.gpu_mark(frame, "ray lighting");
     VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     ready.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
