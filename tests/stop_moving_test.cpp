@@ -16,7 +16,9 @@
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "game/collision.h"
+#include "game/coords.h"
 #include "game/mechanics/collision_movement.h"
+#include "game/race_models.h"
 #include "game/spells.h"
 #include "mock_server/harness.h"
 #include "net/game_connection.h"
@@ -198,6 +200,70 @@ TEST_CASE("Stop moving: the local player's stops count a stun that starts and si
     CHECK(conn.turn_stops() == turn + 2);
     conn.receive_zone_packet_for_test(appearance(conn.world().player_id, kStandLying));
     CHECK(conn.speed_stops() == speed + 3);
+}
+
+TEST_CASE("Camp: a mount that has come to a stop, or turns in place, lets its rider camp; riding off does not") {
+    // The movement code itself, as the frame runs it: what is left of a ride must not keep the rider from camping.
+    test::Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    auto& w = conn.world_for_test();
+    const std::uint32_t me = w.player_id;
+    game::Spawn horse;
+    horse.id = 9000;
+    horse.name = "Horse";
+    horse.race = 216;
+    horse.is_npc = true;
+    horse.rider_id = me;
+    horse.walk_speed = 0.46f;
+    horse.run_speed = 1.25f;
+    REQUIRE(game::is_mount_race(horse.race));
+    w.spawns[9000] = horse;
+    w.spawns[me].mount_id = 9000;
+    w.controlled_id = 9000;
+
+    const auto mesh = flat_scene();
+    const FlatWorld world(mesh);
+    app::PlayerMovement m;
+    constexpr float kAvatarHeight = 3.75f;
+    m.place(glm::vec3(0.0f));
+    std::uint32_t now = 1000;
+    float yaw = 0.0f;
+    const auto ride = [&](const app::MovementKeys& keys, int ms) {
+        const glm::vec3 from = m.controller().body.feet;
+        for (int t = 0; t < ms; t += 16) {
+            now += 16;
+            const auto frame = m.update(keys, yaw, 0.0f, 16.0f, now, conn, nullptr, kAvatarHeight, &world);
+            yaw = frame.yaw;
+            conn.set_speed_run(frame.speed_run);
+            conn.set_player_motion(frame.feet + glm::vec3(0, 0, kAvatarHeight), game::yaw_to_heading(yaw),
+                                   frame.velocity, frame.moving);
+        }
+        return glm::distance(glm::vec2(from), glm::vec2(m.controller().body.feet));
+    };
+    app::MovementKeys none, forward, turn, strafe;
+    forward.forward = true;
+    turn.turn_left = true;
+    strafe.strafe_left = true;
+    ride(none, 500);
+    for (const auto& away : {forward, strafe}) {
+        CAPTURE(away.forward);
+        REQUIRE(ride(away, 2000) > 5.0f);
+        conn.camp();
+        CHECK(conn.state() == ConnectionState::InZone); // riding
+        ride(none, 3000); // comes to a stop
+        conn.camp();
+        REQUIRE(conn.state() == ConnectionState::Camping);
+        const float facing = yaw;
+        ride(none, 1000);
+        ride(turn, 1000);
+        ride(none, 500);
+        CHECK(yaw != facing);
+        CHECK(conn.state() == ConnectionState::Camping);
+        ride(away, 200);
+        CHECK(conn.state() == ConnectionState::InZone);
+        ride(none, 3000);
+    }
 }
 
 TEST_CASE("Stun: StunMe's rules for the local player") {
