@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Riding away now cancels camping. You can still camp from the saddle once your mount stops.
 - Fixed browser shader errors that prevented zones from drawing, including on WebGL 2 devices with 16 fragment texture units.
 - Metal on Apple Silicon uses less work for moving crowds, lights on other floors and MetalFX motion. Target rings can stay in the scene pass with temporal upscaling. Unfocused windows in a box set default to 10 FPS while playing when no rate was chosen. A set's background limit also covers its first character.
 - The performance report separates submitted frames from actual Metal presentations and identifies scene splits. Performance gathering checks which graphics settings ran.

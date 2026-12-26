@@ -486,6 +486,13 @@ bool GameConnection::client_fast_camp_blocked() const {
     return (server_rules_ && !server_rules_->client_fast_camp) || server_ext().block_client_fast_camp(*this);
 }
 
+bool GameConnection::riding_in_motion() const {
+    if (!mount_id()) return false;
+    if (!world_.eye_id && speed_run_ != 0.0f) return true; // the Eye's SpeedRun belongs to the Eye
+    // A strafe can set moving before it builds speed. Vertical motion alone can be levitation's bob.
+    return velocity_.x != 0.0f || velocity_.y != 0.0f || (moving_ && velocity_.z == 0.0f);
+}
+
 void GameConnection::camp() {
     if (pstatus_.stand_state == 0x66) return;
     if (state_ == ConnectionState::Camping) {
@@ -498,8 +505,12 @@ void GameConnection::camp() {
     if (mez != 0) return system(12368);
     // Not sitting: CEverQuest::Sit, and 12291 when the player is still not sitting. The original refuses a mounted
     // player (Sit fails on a mount: 12291; already sitting on one, EQPlayer::GetMount: 12292). Hailstone (a deliberate
-    // difference, docs/mechanics.md "Camp"): on a mount the camp goes ahead from the saddle, without sitting. A stock
+    // difference, docs/mechanics.md "Camp"): a stopped rider can camp from the saddle, without sitting. A stock
     // EQEmu zone's Handle_OP_Camp checks neither sitting nor a mount.
+    if (riding_in_motion()) {
+        camp_kind_ = 0;
+        return system(12290);
+    }
     if (!mount_id() && !sitting()) {
         set_sitting(true);
         if (!sitting()) return system(12291);
@@ -524,7 +535,7 @@ void GameConnection::cancel_camp(std::uint32_t eqstr) {
 void GameConnection::camp_tick() {
     // DoPassageOfTime: 12684 every 5 s; standing by any other means than ChangePosition cancels with 12683.
     if (state_ != ConnectionState::Camping || camp_started_ == Clock::time_point{}) return;
-    // Hailstone: a camp made on a mount (above) holds while the player stays mounted; getting off cancels it.
+    // Hailstone: set_player_motion cancels a rider's camp on movement. Getting off leaves the rider standing.
     if (pstatus_.stand_state != kStandSitting && !mount_id()) {
         cancel_camp(12683);
         return;

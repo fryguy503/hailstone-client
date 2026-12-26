@@ -3274,9 +3274,9 @@ TEST_CASE("Options: a blocked Fast Camp reads off and keeps the player's saved c
     CHECK_FALSE(app::set_fast_camp_option(config, nullptr, "show_helm", 1));
 }
 
-TEST_CASE("mock server: /camp on a mount camps from the saddle; getting off cancels it") {
+TEST_CASE("mock server: /camp on a mount requires a stopped rider") {
     // Send_OP_Camp @0x5317a0 refuses a mounted player (12291 standing, 12292 sitting). Hailstone's deliberate
-    // difference (docs/mechanics.md "Camp"): the camp goes ahead on a mount without sitting, and holds while mounted.
+    // difference (docs/mechanics.md "Camp"): a stopped rider can camp without sitting.
     Rig rig;
     auto& conn = rig.conn;
     auto& server = rig.server;
@@ -3292,6 +3292,7 @@ TEST_CASE("mock server: /camp on a mount camps from the saddle; getting off canc
     horse.is_npc = true;
     horse.rider_id = me;
     w.spawns[me].mount_id = 9000;
+    const auto at = conn.player_position();
     conn.camp();
     CHECK(conn.state() == ConnectionState::Camping);
     CHECK(!conn.sitting());
@@ -3300,23 +3301,61 @@ TEST_CASE("mock server: /camp on a mount camps from the saddle; getting off canc
     CHECK(MockEqServer::count(server.zone_log, Op::SpawnAppearance) == 0); // no sit
     CHECK(has_line(rig.chat(), "CAMPING")); // eqstr 12293
     CHECK_FALSE(has_line(rig.chat(), "[12291]"));
-    // Still mounted and standing: the camp tick keeps it.
+    // Turning in place and the vertical bob of levitation are not riding away.
+    conn.set_player_motion(at, 128.0f, {}, false);
+    conn.set_player_motion(at, 128.0f, {0, 0, 0.05f}, true);
     rig.step();
-    CHECK(conn.state() == ConnectionState::Camping);
-    // Off the mount, standing: cancelled as any other stand (12683).
-    w.spawns[me].mount_id = 0;
-    rig.step();
-    CHECK(conn.state() == ConnectionState::InZone);
-    CHECK(has_line(rig.chat(), "[12683]"));
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    SUBCASE("a movement step with no remaining velocity also interrupts camp") {
+        conn.set_player_motion(at + glm::vec3(0.5f, 0, 0), 128.0f, {}, true);
+        CHECK(conn.state() == ConnectionState::InZone);
+        CHECK(has_line(rig.chat(), "[12290]"));
+    }
+    SUBCASE("riding away interrupts camp even if stopped by the next update") {
+        GameConnectionTestAccess::expire_camp(conn);
+        const auto moved = at + glm::vec3(0, 0.5f, 0);
+        conn.set_player_motion(moved, 128.0f, {0, 0.5f, 0}, true); // strafe with zero run speed
+        conn.set_player_motion(moved, 128.0f, {}, false);
+        rig.step();
+        REQUIRE(conn.state() == ConnectionState::InZone);
+        CHECK(has_line(rig.chat(), "[12290]"));
+        CHECK(conn.mount_id() == 9000);
+        CHECK(server.logouts == 0);
 
-    // Sitting, then mounted (12292 in the original): camps too.
-    conn.set_sitting(true);
-    REQUIRE(conn.sitting());
-    w.spawns[me].mount_id = 9000;
-    conn.camp();
-    CHECK(conn.state() == ConnectionState::Camping);
-    REQUIRE(rig.until([&] { return server.camp_requests == 2; }));
-    CHECK_FALSE(has_line(rig.chat(), "[12292]"));
+        // Fast Camp cannot start while backing up. A later camp after stopping goes to character select.
+        conn.set_fast_camp(true);
+        conn.set_speed_run(-0.5f);
+        conn.say("/camp desktop");
+        REQUIRE(conn.state() == ConnectionState::InZone);
+        CHECK(has_line(rig.chat(), "[12290]"));
+        conn.set_speed_run(0.0f);
+        conn.camp();
+        REQUIRE(rig.until_state(ConnectionState::Disconnected));
+        REQUIRE(conn.camped_out());
+        CHECK(*conn.camped_out() == 0);
+        CHECK(server.camp_requests == 2);
+        CHECK(server.logouts == 1);
+    }
+    SUBCASE("a stationary rider can finish camping") {
+        GameConnectionTestAccess::expire_camp(conn);
+        REQUIRE(rig.until([&] { return server.logouts == 1; }));
+        CHECK(in_order(server.zone_log, {Op::Camp, Op::Logout}));
+    }
+    SUBCASE("getting off cancels the camp") {
+        w.spawns[me].mount_id = 0;
+        rig.step();
+        CHECK(conn.state() == ConnectionState::InZone);
+        CHECK(has_line(rig.chat(), "[12683]"));
+
+        // Sitting, then mounted (12292 in the original): camps too.
+        conn.set_sitting(true);
+        REQUIRE(conn.sitting());
+        w.spawns[me].mount_id = 9000;
+        conn.camp();
+        CHECK(conn.state() == ConnectionState::Camping);
+        REQUIRE(rig.until([&] { return server.camp_requests == 2; }));
+        CHECK_FALSE(has_line(rig.chat(), "[12292]"));
+    }
 }
 
 TEST_CASE("mock server: on a boat the position goes out in its frame; a right click asks for the helm") {

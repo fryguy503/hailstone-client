@@ -1834,9 +1834,11 @@ earlier is a disconnect, leaving the character link dead for `Zone:ClientLinkdea
 Servers can suppress the shortcut with `[camping] client_fast_camp = off`, or a server add-on can set
 `HAILSTONE_FLAG_BLOCK_CLIENT_FAST_CAMP` while active. The rule only governs the client's early logout.
 
-Deliberate difference (always on): a mounted player camps from the saddle without sitting; getting off cancels it
-(12683). The original refuses ("You must dismount and be sitting": 12291, or 12292 when sitting). Stock EQEmu's
-`Handle_OP_Camp` checks neither.
+Deliberate difference (always on). A stopped rider can camp from the saddle without sitting. Riding away cancels
+the countdown (12290). If already moving, the rider sends no OP_Camp, even with Fast Camp. Turning in place and
+levitation's vertical bob leave the countdown running. Getting off the mount while standing cancels it (12683).
+The original refuses mounted camping ("You must dismount and be sitting": 12291, or 12292 when sitting).
+Stock EQEmu's `Handle_OP_Camp` checks neither.
 
 #### Saves and the position history
 
