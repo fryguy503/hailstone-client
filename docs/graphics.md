@@ -1167,6 +1167,8 @@ back what it holds, without loading the zone again; a module takes neither ray-t
 add-on, so a change in those alone offers no Apply there. An Apply on a healthy device is not a loss: it counts toward neither give-up limit.
 A loss during its rebuild, or within 20 seconds after, puts the settings back as they were before it (in
 `hailstone.ini` too, so the next start does not lose the device the same way) and is then counted as usual.
+Where the renderer cannot be made with them at all (a pipeline the driver refuses), they go back the same way, the
+renderer is made again with the ones before, and a line in the chat says so.
 An upscaler add-on is unloaded with the old device and loaded again for the new one, from its first call, so Apply
 can switch to, from or between add-ons. Apply checks the proposed upscaler against the current server rules first.
 The Advanced rendering quality set is the character's own (the sample count, the upscaler and ray-traced lighting are

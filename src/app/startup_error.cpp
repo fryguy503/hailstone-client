@@ -9,6 +9,9 @@ bool has(std::string_view text, std::string_view part) { return text.find(part) 
 constexpr std::string_view kUpdateDriver =
     "Install the current driver for your graphics card from its maker (NVIDIA, AMD or Intel). On Linux, install "
     "your distribution's Vulkan driver (Mesa's for AMD and Intel).";
+constexpr std::string_view kMacDriver =
+    "On a Mac the graphics driver is part of macOS: install the updates System Settings offers under General, "
+    "Software Update.";
 
 } // namespace
 
@@ -33,27 +36,28 @@ StartupProblem classify_startup_error(std::string_view what) {
 }
 
 std::string startup_error_text(std::string_view what, const std::filesystem::path& log,
-                               std::string_view overlays) {
+                               std::string_view overlays, bool mac) {
     std::string headline;
     std::string advice;
+    const std::string_view update_driver = mac ? kMacDriver : kUpdateDriver;
     const auto problem = classify_startup_error(what);
     switch (problem) {
     case StartupProblem::NoVulkan:
         headline = "Hailstone could not find Vulkan on this computer.";
         advice = "Hailstone draws with Vulkan 1.3, which comes with the graphics driver. ";
-        advice += kUpdateDriver;
+        advice += update_driver;
         break;
     case StartupProblem::OldVulkan:
         headline = "This computer's Vulkan is older than the 1.3 Hailstone needs.";
         advice = "Updating the graphics driver usually brings Vulkan 1.3. ";
-        advice += kUpdateDriver;
+        advice += update_driver;
         break;
     case StartupProblem::NoUsableGpu:
         headline = "No graphics card on this computer can run Hailstone.";
         advice = "Hailstone needs a graphics card whose driver offers Vulkan 1.3 with the features named below. "
                  "Updating the driver is often enough; a card that is too old cannot run it. The README's "
                  "\"System requirements\" lists what is needed. ";
-        advice += kUpdateDriver;
+        advice += update_driver;
         break;
     case StartupProblem::Window:
         headline = "Hailstone could not open its window.";
@@ -73,8 +77,9 @@ std::string startup_error_text(std::string_view what, const std::filesystem::pat
         break;
     case StartupProblem::GraphicsError:
         headline = "The graphics driver reported an error.";
-        advice = "Updating the graphics driver often fixes this. ";
-        advice += kUpdateDriver;
+        // Of Apple's own drivers a player can only take the next: what fails there is more likely Hailstone's doing.
+        advice = mac ? "Please report it with the log named below. " : "Updating the graphics driver often fixes this. ";
+        advice += update_driver;
         break;
     case StartupProblem::Other:
         headline = "Hailstone stopped because of an error.";

@@ -2171,14 +2171,16 @@ private:
     GraphicsSnapshot graphics_keys_at_start_;
     GraphicsApplyGuard graphics_apply_;
     bool graphics_apply_requested_ = false; // recover_device: the renderer restart is an Apply, counted as no loss
-    bool graphics_reverted_ = false;        // the last Apply was undone after a lost device (Options' note)
+    bool graphics_reverted_ = false;        // the last Apply was undone: it failed or lost the device (Options' note)
     int graphics_applies_ = 0; // Applies made or undone (Option "graphics_applied"): the window reads anew
     // Options > Graphics' Apply (set_display_option "apply_graphics"): drains the device and has the next frame make
     // the renderer again, uncounted (recover_device). False when nothing can be applied now (graphics_apply_now).
     bool request_graphics_apply();
     GraphicsApply graphics_apply_now() const;
     void reset_graphics_at_start();
-    void revert_recent_graphics_apply();
+    // Puts back the settings from before a recent Apply; false when there was none. `error`: why the renderer could
+    // not be made with the new ones, empty for a lost device.
+    bool revert_recent_graphics_apply(std::string_view error = {});
     DeviceLossPolicy renderer_restarts_;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
