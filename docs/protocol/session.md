@@ -227,7 +227,7 @@ Checked: `CEverQuest::ChatServerGiveTime` @0x5382d0.
 
 #### Beacon group and raid pings
 
-Beacon is off by default. Once enabled it is active while grouped or raided. Automatic uses the raid when present and otherwise
+Bastion enables Beacon by default for each character. It is active while grouped or raided. Automatic uses the raid when present and otherwise
 the group. Each call produces a readable `[PING]` line on channel 2 or 15. The marker itself travels only
 on the zone relay. Without an offer the chat call still goes out. Solo players send neither.
 

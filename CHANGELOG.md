@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.8-bastion.8
+
+- Beacon group and raid pings are on by default. Tap **G** to alert your group or raid, hold it for the wheel, or use `/ping settings` to turn pings off for your character. Each call posts a visible chat line. Servers running the updated Hailstone encounter can also relay markers in the same zone.
+- Share settings profiles, check key bindings, set up Click Casting and find recent teammates with `/recent`. Review temporary items before camping.
+- Customize idle fading, names and chat notifications. Try the Fast upscaler and the new grass and rendering controls.
+
 ## 0.7.8-bastion.7
 
 - Fixed the Direct3D 12 crash when Coarse Lamp Light activates. Flags ripple and hanging banners sway with separate movement and speed controls.
@@ -178,7 +184,7 @@
 - Streamer Mode (Vulkan only) opens **Hailstone Stream Output** for window capture. Play with the full UI while viewers see the world without chat, nameplates or menus. Choose 720p, 1080p or Native, optional vitals and a 15, 30 or 60 FPS limit. The stream drops frames when the output is busy. Turn off Frame Generation first.
 - Choose **Commands**, **Compact** or **Pack view** under **Options > Interface > Pet layout** in Modern and Gamepad. **Stock** remains the default. The new layouts keep your pet button assignments and ask before dismissing a pet.
 - Modern's three pet dashboards now use a smaller header by default. Choose **Show banner** from the pet window's **...** menu to restore the larger illustrated version.
-- Beacon pings for groups and raids are built in. They start off: turn them on with **Options → Pings → Enable pings**, for each character. Then point at a player, NPC or spot and tap **G** for Alert, or hold, flick and release for another call. Your combat target stays selected. Calls go to the raid when raided and otherwise to the group. The same page lets you prefer your subgroup, change the keys, wheel size and sound, or hide the movable bar. Pings and the bar turn off while solo. Ignored players' pings stay silent and hidden.
+- Beacon pings for groups and raids are built in. Bastion enables them by default. Turn them off per character with **Options → Pings → Enable pings**. Point at a player, NPC or spot and tap **G** for Alert, or hold, flick and release for another call. Your combat target stays selected. Calls go to the raid when raided and otherwise to the group. The same page lets you prefer your subgroup, change the keys, wheel size and sound, or hide the movable bar. Pings and the bar turn off while solo. Ignored players' pings stay silent and hidden.
 - The updated `hailstone.lua` relays same-zone markers over `OP_HailstonePing`. Servers can turn off the relay with `hailstone:pings`. Without a relay, group and raid members get the readable chat call only.
 - Save and share selected character settings with `/settingsprofiles`. Compare another character's settings, copy individual values or groups, preview a share code, and undo the last apply. Optional triggers can ask on login or group and raid changes, or apply approved audio and visual settings automatically.
 - Zooming the camera behind your character with the mouse wheel is smooth instead of jumping at each notch, and the steps are finer up close.

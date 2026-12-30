@@ -84,7 +84,7 @@ const std::array<ClientOptionInfo, kClientOptionCount> kClientOptions = {{
     {O::HideCorpses, "hide_corpses", "Hailstone", "HideCorpses", static_cast<int>(HideCorpseMode::None),
      static_cast<int>(HideCorpseMode::None), static_cast<int>(HideCorpseMode::Always)},
     {O::ShowExtendedSpellData, "show_extended_spell_data", "Hailstone", "ShowExtendedSpellData", 1, 0, 1},
-    {O::PingEnabled, "ping_enabled", "Hailstone", "PingEnabled", 0, 0, 1},
+    {O::PingEnabled, "ping_enabled", "Hailstone", "PingEnabled", 1, 0, 1},
     {O::PingMute, "ping_mute", "Hailstone", "PingMute", 0, 0, 1},
     {O::PingHideBar, "ping_hide_bar", "Hailstone", "PingHideBar", 0, 0, 1},
     {O::PingRadius, "ping_radius", "Hailstone", "PingRadius", 82, 64, 120},

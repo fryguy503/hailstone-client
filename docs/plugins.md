@@ -16,7 +16,7 @@ Players install them with the add-on manager on the login screen (docs/addons.md
 more than the capabilities its manifest declares. docs/scripting-reference.md lists every TLO, member, function, hook
 and struct; this page gives the rules.
 
-When [built-in Beacon pings](dev-ui.md) are enabled (they start off), the client skips the optional player copy of
+When [built-in Beacon pings](dev-ui.md) are enabled (the default in Bastion), the client skips the optional player copy of
 `fryguy503/hailstone-beacon` or a manually installed `beacon` library. Its files stay on disk. Turning
 off built-in pings lets an enabled add-on load under the usual policy and take over `/beacon`, `/ping`
 and `/pings`. Turning built-in pings back on unloads that optional copy. A different recorded source

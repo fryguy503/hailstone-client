@@ -1599,12 +1599,12 @@ TEST_CASE("native plugins: built-in Beacon replaces only the optional player cop
     h.policy.set_ceilings({entry});
     int native_calls = 0;
     h.plugins->set_beacon_command([&](std::string_view) { ++native_calls; });
-    SUBCASE("built-in pings start off, so an installed add-on loads") {
+    SUBCASE("built-in pings take precedence over the optional player add-on by default") {
         h.plugins->policy_changed({"beacon"});
-        CHECK(h.plugins->loaded("beacon"));
-        CHECK(h.plugins->legacy_beacon_active());
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        CHECK(h.hash() == original);
     }
-    h.world.conn->change_client_option(game::ClientOption::PingEnabled, 1);
     SUBCASE("a host without the native command still loads the plugin") {
         h.plugins->set_beacon_command({});
         h.plugins->policy_changed({"beacon"});

@@ -190,9 +190,9 @@ They are kept as `ChannelMap0..108` in the character's UI ini and `User_1..153` 
 
 ## Beacon pings
 
-In Modern and Gamepad, **Options → Pings** (or `/ping settings`) controls the character's pings. They are
-off until **Enable pings** is ticked, since each call posts a chat line the whole audience sees. Once on, the
-defaults show markers, sound and the movable quick bar in a group or raid. The wheel radius starts at 82 pixels
+In Modern and Gamepad, **Options → Pings** (or `/ping settings`) controls the character's pings. Bastion enables
+them by default. Uncheck **Enable pings** to turn them off for this character. The client remembers that choice.
+The defaults show markers, sound and the movable quick bar in a group or raid. The wheel radius starts at 82 pixels
 (range 64–120). Pings and the bar are inactive while solo. **Automatic** sends to the raid when raided
 and otherwise to the group. Choose **Group** to prefer your subgroup in a raid. When only one audience
 is available, the client uses it. Each call posts a readable `[PING]` line to that audience.
